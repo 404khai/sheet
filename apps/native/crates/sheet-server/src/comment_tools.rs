@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sheet_db::comments::{Anchor, Comment, Markup, NewComment, Position, Status};
+use sheet_db::comments::{Anchor, Comment, ImageSize, Markup, NewComment, Position, Status};
 use sheet_model::{Document, Node, PageId};
 
 use crate::presence::CLAIM_MS;
@@ -78,14 +78,20 @@ fn page(doc: &Document, c: &Comment) -> PageId {
 
 fn record(doc: &Document, c: &Comment, include_html: bool) -> Value {
     let exists = doc.nodes.contains_key(&c.node_id);
-    json!({
+    let mut record = json!({
         "id": c.id, "threadId": c.id, "nodeId": c.node_id, "nodeLabel": c.node_label,
         "body": c.body, "author": c.author, "resolved": c.resolved_at.is_some(), "createdAt": iso(c.created_at),
         "nodeExists": exists, "html": (exists && include_html).then(|| doc.node_html(&c.node_id)),
         "anchor": c.anchor, "status": status_json(&c.status), "messages": c.messages, "markup": c.markup,
         "allowDirectFix": c.allow_direct,
         "pageId": page(doc, c),
-    })
+    });
+    let count: usize = c.messages.iter().map(|m| m.attachments.len()).sum();
+    if count > 0 {
+        record["attachmentCount"] = json!(count);
+        record["attachmentHint"] = json!("Use getCommentContext with the threadId to view pictures, or add attachmentId to retrieve one picture.");
+    }
+    record
 }
 
 fn element_id<'a>(doc: &'a Document, id: &'a str) -> Option<&'a str> {
@@ -325,10 +331,14 @@ impl Ctx<'_> {
                             .is_some_and(|name| name.eq_ignore_ascii_case(a))
                     })
                 })
-                .map(|c| record(&doc, &c, !wait))
                 .collect();
             if !threads.is_empty() || Instant::now() >= deadline {
-                return Ok(json!(threads));
+                let records = Value::Array(threads.iter().map(|c| record(&doc, c, !wait)).collect());
+                return if wait && args["includeImage"] != false {
+                    self.with_pictures(design, &threads, records, Vec::new(), None)
+                } else {
+                    Ok(records)
+                };
             }
             std::thread::sleep(
                 deadline
@@ -441,23 +451,57 @@ impl Ctx<'_> {
         {
             return Ok(result);
         }
-        let images = design_images(self.db, &doc);
-        let Some((rect, mut markup)) = crop_area(&doc, &c, &page_id, &images) else {
-            result["imageError"] = json!("No drawn area remains for this comment.");
-            return Ok(result);
-        };
-        markup.extend(c.markup);
-        result["crop"] = json!({ "pageId": page_id, "rect": rect });
-        match sheet_render::capture::capture_region(doc, &page_id, rect, &markup, &images)
-        {
-            Ok(image) => Ok(json!({ (CONTENT_KEY): [
-                { "type": "text", "text": result.to_string() },
-                { "type": "image", "mimeType": image.format.mime(), "data": crate::base64_encode(&image.bytes) },
-            ] })),
-            Err(error) => {
-                result["imageError"] = json!(error.to_string());
-                Ok(result)
+        let only = opt_str(args, "attachmentId");
+        let mut blocks = Vec::new();
+        if only.is_none() {
+            let images = design_images(self.db, &doc);
+            if let Some((rect, mut markup)) = crop_area(&doc, &c, &page_id, &images) {
+                markup.extend(c.markup.iter().cloned());
+                result["crop"] = json!({ "pageId": page_id, "rect": rect });
+                match sheet_render::capture::capture_region(doc, &page_id, rect, &markup, &images) {
+                    Ok(image) => blocks.push(json!({
+                        "type": "image", "mimeType": image.format.mime(), "data": crate::base64_encode(&image.bytes)
+                    })),
+                    Err(error) => result["imageError"] = json!(error.to_string()),
+                }
+            } else {
+                result["imageError"] = json!("No drawn area remains for this comment.");
             }
         }
+        self.with_pictures(design, &[c], result, blocks, only)
+    }
+
+    /// Preserve the JSON record as the first block. The optional canvas crop comes
+    /// first, then the reference pictures in message order, each with its own label.
+    fn with_pictures(
+        &self, design: &str, threads: &[Comment], record: Value, mut blocks: Vec<Value>, only: Option<&str>,
+    ) -> Out {
+        let mut sent = 0;
+        let mut bytes = 0;
+        'threads: for thread in threads {
+            for message in &thread.messages {
+                for pic in &message.attachments {
+                    if only.is_some_and(|id| id != pic.id) { continue; }
+                    // A large batch must not turn a short poll into an unbounded response.
+                    if sent >= 4 || bytes >= 8 * 1024 * 1024 {
+                        blocks.push(json!({ "type": "text", "text": "More pictures are listed in messages[].attachments. Call getCommentContext with the threadId and attachmentId for any remaining picture." }));
+                        break 'threads;
+                    }
+                    let png = self.db.comment_image(design, &thread.id, &pic.id, ImageSize::Full)?;
+                    bytes += png.len();
+                    sent += 1;
+                    blocks.push(json!({ "type": "text", "text": json!({
+                        "threadId": thread.id, "messageId": message.id, "attachment": pic
+                    }).to_string() }));
+                    blocks.push(json!({ "type": "image", "mimeType": "image/png", "data": crate::base64_encode(&png) }));
+                }
+            }
+        }
+        if only.is_some() && sent == 0 {
+            return Err(ToolError("That picture is not attached to this thread. Check messages[].attachments.".into()));
+        }
+        if blocks.is_empty() { return Ok(record); }
+        blocks.insert(0, json!({ "type": "text", "text": record.to_string() }));
+        Ok(json!({ (CONTENT_KEY): blocks }))
     }
 }

@@ -34,6 +34,19 @@ CREATE TABLE IF NOT EXISTS comment_message (
     FOREIGN KEY (thread_id, user_id) REFERENCES comment_thread(id, user_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS comment_message_thread_idx ON comment_message(user_id, thread_id, created_at);
+CREATE TABLE IF NOT EXISTS comment_image (
+    id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    png BLOB NOT NULL,
+    thumbnail BLOB NOT NULL,
+    PRIMARY KEY (id, user_id),
+    FOREIGN KEY (message_id, user_id) REFERENCES comment_message(id, user_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS comment_image_message_idx ON comment_image(user_id, message_id);
 CREATE TABLE IF NOT EXISTS comment_reaction (
     message_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
@@ -390,6 +403,47 @@ pub struct Message {
     pub created_at: i64,
     pub edited_at: Option<i64>,
     pub agreements: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+}
+
+/// Only metadata is listed with a thread. Picture data is private to that thread,
+/// separate from design assets, handoff links and authored document history.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub struct NewImage {
+    pub name: String,
+    pub png: Vec<u8>,
+    pub thumbnail: Vec<u8>,
+}
+
+pub const MAX_IMAGES: usize = 4;
+pub const IMAGE_EDGE: u32 = 1600;
+
+pub enum ImageSize {
+    Full,
+    Thumbnail,
+}
+
+fn dimensions(png: &[u8], max: u32) -> Result<(u32, u32), DbError> {
+    if let Some(header) = png.get(..24)
+        && header.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+        && png.len() <= 12 * 1024 * 1024
+    {
+        let width = u32::from_be_bytes([header[16], header[17], header[18], header[19]]);
+        let height = u32::from_be_bytes([header[20], header[21], header[22], header[23]]);
+        if width.min(height) > 0 && width.max(height) <= max {
+            return Ok((width, height));
+        }
+    }
+    Err(DbError::Invalid("The attached picture is invalid or too large. Replace it and try again.".into()))
 }
 
 /// The root message fields also appear on the thread for older clients.
@@ -489,6 +543,13 @@ fn body(text: &str) -> Result<&str, DbError> {
         ));
     }
     Ok(text)
+}
+
+fn message_body<'a>(text: &'a str, images: &[NewImage]) -> Result<&'a str, DbError> {
+    if images.len() > MAX_IMAGES {
+        return Err(DbError::Invalid(format!("Attach up to {MAX_IMAGES} pictures per message. Nothing was saved.")));
+    }
+    if !images.is_empty() && text.trim().is_empty() { Ok("") } else { body(text) }
 }
 
 fn assigned(agent: &str) -> Result<Status, DbError> {
@@ -617,7 +678,13 @@ impl Db {
         design: &str,
         new: NewComment<'_>,
     ) -> Result<Comment, DbError> {
-        let text = body(new.body)?;
+        self.create_comment_with_images(design, new, &[])
+    }
+
+    pub fn create_comment_with_images(
+        &self, design: &str, new: NewComment<'_>, images: &[NewImage],
+    ) -> Result<Comment, DbError> {
+        let text = message_body(new.body, images)?;
         if new.markup.len() > 64 || new.markup.iter().any(|mark| !mark.valid()) {
             return Err(DbError::Invalid(
                 "A comment can contain up to 64 valid markup shapes.".into(),
@@ -646,7 +713,7 @@ impl Db {
             ],
         )
         .map_err(sql("save comment thread"))?;
-        self.insert_message(&id, new.author, text, now)?;
+        self.insert_message(&id, new.author, text, now, images)?;
         let thread = self.comment(design, &id)?;
         tx.commit().map_err(sql("commit comment"))?;
         Ok(thread)
@@ -660,6 +727,20 @@ impl Db {
             )
             .map_err(sql("delete comment"))?;
         Ok(())
+    }
+
+    pub fn comment_image(
+        &self, design: &str, thread: &str, image: &str, size: ImageSize,
+    ) -> Result<Vec<u8>, DbError> {
+        let thumb = matches!(size, ImageSize::Thumbnail);
+        self.conn.query_row(
+            "SELECT CASE WHEN ?5 THEN i.thumbnail ELSE i.png END
+             FROM comment_image i JOIN comment_message m ON m.id=i.message_id AND m.user_id=i.user_id
+             JOIN comment_thread t ON t.id=m.thread_id AND t.user_id=m.user_id
+             WHERE i.user_id=?1 AND t.design_id=?2 AND t.id=?3 AND i.id=?4",
+            params![LOCAL_USER, design, thread, image, thumb], |r| r.get(0),
+        ).optional().map_err(sql("read comment picture"))?
+            .ok_or_else(|| DbError::Invalid("This picture is no longer in the thread. Refresh the comments.".into()))
     }
 
     pub fn comments(&self, design: &str) -> Result<Vec<Comment>, DbError> {
@@ -710,10 +791,18 @@ impl Db {
                 (SELECT json_group_array(r.author) FROM comment_reaction r WHERE r.message_id = m.id AND r.user_id = m.user_id)
             FROM comment_message m WHERE m.thread_id = ?1 AND m.user_id = ?2 ORDER BY m.created_at, m.rowid",
         ).map_err(sql("list replies"))?;
+        let mut images = self.conn.prepare_cached(
+            "SELECT id, name, width, height FROM comment_image WHERE user_id=?1 AND message_id=?2 ORDER BY rowid"
+        ).map_err(sql("list comment pictures"))?;
         let messages = stmt
             .query_map(params![id, LOCAL_USER], |r| {
+                let message_id: String = r.get(0)?;
+                let attachments = images.query_map(params![LOCAL_USER, message_id], |pic| Ok(Attachment {
+                    id: pic.get(0)?, name: pic.get(1)?, width: pic.get(2)?, height: pic.get(3)?,
+                }))?.collect::<Result<Vec<_>, _>>()?;
                 Ok(Message {
-                    id: r.get(0)?,
+                    id: message_id,
+                    attachments,
                     author: display_author(r.get(1)?),
                     body: r.get(2)?,
                     created_at: r.get(3)?,
@@ -772,14 +861,16 @@ impl Db {
         author: &str,
         text: &str,
         at: i64,
+        images: &[NewImage],
     ) -> Result<Message, DbError> {
-        let message = Message {
+        let mut message = Message {
             id: new_id("reply"),
             author: display_author(author.into()),
             body: text.into(),
             created_at: at,
             edited_at: None,
             agreements: Vec::new(),
+            attachments: Vec::new(),
         };
         self.conn
             .execute(
@@ -787,6 +878,17 @@ impl Db {
                 params![message.id, id, LOCAL_USER, author, text, at],
             )
             .map_err(sql("save reply"))?;
+        for image in images {
+            let (width, height) = dimensions(&image.png, IMAGE_EDGE)?;
+            dimensions(&image.thumbnail, 256)?;
+            let id = new_id("picture");
+            self.conn.execute(
+                "INSERT INTO comment_image (id, message_id, user_id, name, width, height, png, thumbnail)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id, message.id, LOCAL_USER, image.name, width, height, image.png, image.thumbnail],
+            ).map_err(sql("save comment picture"))?;
+            message.attachments.push(Attachment { id, name: image.name.clone(), width, height });
+        }
         Ok(message)
     }
 
@@ -858,12 +960,18 @@ impl Db {
         author: &str,
         text: &str,
     ) -> Result<Message, DbError> {
-        let text = body(text)?;
+        self.reply_with_images(design, id, author, text, &[])
+    }
+
+    pub fn reply_with_images(
+        &self, design: &str, id: &str, author: &str, text: &str, images: &[NewImage],
+    ) -> Result<Message, DbError> {
+        let text = message_body(text, images)?;
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
             .map_err(sql("begin reply"))?;
         let thread = self.comment(design, id)?;
         let now = now_ms();
-        let message = self.insert_message(id, author, text, now)?;
+        let message = self.insert_message(id, author, text, now, images)?;
         if author == "user"
             && matches!(thread.status, Status::Open | Status::Assigned { .. })
             && let Some(agent) = mention(text)

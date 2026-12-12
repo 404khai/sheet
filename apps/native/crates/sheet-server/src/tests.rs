@@ -487,6 +487,69 @@ fn agent_builds_with_html_reads_the_tree_edits_text_and_exports_react() {
 }
 
 #[test]
+fn comment_pictures_reach_the_agent_even_when_the_anchor_is_gone() {
+    use sheet_db::comments::{Anchor, ImageSize, NewComment, NewImage};
+    let dir = tempfile::tempdir().expect("test directory");
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).expect("database");
+    let design = db.create("References").expect("design").id;
+    let note = || NewComment {
+        anchor: Anchor::Node { node_id: "removed".into(), at: None, fallback: None },
+        label: "Card", body: "Match the colors", author: "user", markup: vec![], assign: Some("codex"),
+    };
+    let picture = |name: &str, red| {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(3, 2, image::Rgba([red, 12, 81, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).expect("test PNG");
+        NewImage { name: name.into(), thumbnail: png.clone(), png }
+    };
+    let mut invalid = picture("bad.png", 1);
+    invalid.thumbnail.clear();
+    assert!(db.create_comment_with_images(&design, note(), &[picture("first.png", 5), invalid]).is_err());
+    assert!(db.comments(&design).expect("rollback").is_empty());
+    let first = picture("first.png", 42);
+    let second = picture("second.png", 247);
+    let thread = db.create_comment_with_images(&design, note(), std::slice::from_ref(&first)).expect("post");
+    let reply = db.reply_with_images(&design, &thread.id, "user", "", std::slice::from_ref(&second)).expect("reply");
+    let id = &reply.attachments[0].id;
+    assert!(db.comment_image("wrong design", &thread.id, id, ImageSize::Full).is_err());
+    assert!(db.comment_image(&design, "wrong thread", id, ImageSize::Full).is_err());
+
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).expect("server");
+    let sid = post(addr, None, &json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"codex"}}})).0;
+    let blocks = |name: &str, args: Value| {
+        let (_, r) = post(addr, Some(&sid), &json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name": name, "arguments": args}}));
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        r["result"]["content"].as_array().expect("MCP content").clone()
+    };
+    let args = json!({"designId":design, "threadId":thread.id});
+    let context = blocks("getCommentContext", args.clone());
+    let assigned = blocks("waitForComments", json!({"designId":design,"timeoutMs":100}));
+    for items in [&context, &assigned] {
+        assert_eq!(items[0]["type"], "text");
+        let images: Vec<_> = items.iter().filter(|v| v["type"] == "image").collect();
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0]["data"], crate::base64_encode(&first.png));
+        assert_eq!(images[1]["data"], crate::base64_encode(&second.png));
+        let label: Value = serde_json::from_str(items[3]["text"].as_str().expect("label")).expect("metadata");
+        assert_eq!(label["messageId"], reply.id);
+        assert_eq!(label["attachment"]["id"], *id);
+    }
+    let single = blocks("getCommentContext", json!({"designId":design, "threadId":thread.id, "attachmentId":id}));
+    assert_eq!(single.len(), 3);
+    assert_eq!(single[2]["data"], crate::base64_encode(&second.png));
+    let text = blocks("getCommentContext", json!({"designId":design,"threadId":thread.id,"includeImage":false}));
+    assert_eq!(text.len(), 1);
+    let record: Value = serde_json::from_str(text[0]["text"].as_str().expect("thread")).expect("thread JSON");
+    assert_eq!(record["thread"]["attachmentCount"], 2);
+    assert_eq!(record["thread"]["messages"][1]["attachments"][0]["width"], 3);
+    assert_eq!(blocks("waitForComments", json!({"designId":design,"timeoutMs":100,"includeImage":false})).len(), 1);
+    db.delete_comment(&design, &thread.id).expect("delete thread");
+    assert!(db.comment_image(&design, &thread.id, id, ImageSize::Full).is_err());
+}
+
+#[test]
 fn a_batch_of_comments_resolves_only_when_its_shared_fix_is_applied() {
     use sheet_db::comments::{Anchor, NewComment};
     let temp = tempfile::tempdir().expect("temp");
