@@ -909,8 +909,16 @@ fn ua_defaults(element: &sheet_model::ElementNode, declared: &BTreeMap<String, S
         if !set("font-size") {
             s.font_size = 13.333;
         }
-        if !set("box-sizing") && tag == "button" {
-            s.box_sizing_border = true;
+        if tag == "button" {
+            if !set("box-sizing") {
+                s.box_sizing_border = true;
+            }
+            if !set("text-align") {
+                s.text_align = crate::style::TextAlign::Center;
+            }
+            if !set("align-content") && matches!(s.display, Display::Block | Display::InlineBlock) {
+                s.align_content = Some(crate::style::Align::Center);
+            }
         }
     }
 }

@@ -440,8 +440,10 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
 }
 
 fn collect(taffy: &TaffyTree<Ctx>, meta: &mut HashMap<NodeId, Meta>, st: &StyledTree, id: NodeId, origin: (f32, f32), out: &mut Layout) -> Option<usize> {
-    let l = taffy.layout(id).ok()?;
     let m = meta.remove(&id)?;
+    // Rounding both edges of a flex item can lose almost a pixel. Reflowing at that
+    // width would wrap a label whose measured max-content width fitted on one line.
+    let l = if matches!(m.content, Content::Text(_)) { taffy.unrounded_layout(id) } else { taffy.layout(id).ok()? };
     let (dx, dy) = if m.anonymous { (0.0, 0.0) } else { relative_offset(&st.nodes[m.styled].style) };
     let x = origin.0 + l.location.x + dx;
     let y = origin.1 + l.location.y + dy;

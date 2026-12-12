@@ -178,6 +178,34 @@ fn nested_container_queries_use_resolved_sizes_and_container_font_units() {
 }
 
 #[test]
+fn flex_duration_and_default_button_label_match_browser_line_boxes() {
+    fonts::register();
+    let doc = Document::empty("d", "D", 0.0);
+    let html = r#"<div style="display:flex;width:314px;align-items:center;justify-content:space-between;gap:8px;font-family:Geist;font-size:21px;font-weight:550">
+        <div>10:10</div><div style="font-family:Geist Mono,monospace;font-size:12px;letter-spacing:.4px;font-weight:400">2H 48M</div><div>12:58</div>
+    </div><button style="height:48px;width:200px;padding:0 26px;font-size:16px;border:none">Book a place</button>
+    <button style="display:flex;align-items:start;text-align:left;height:48px;padding:0">Custom</button>"#;
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&sheet_model::Transaction::new("Fixture", import.operations)).expect("apply").document;
+    let (_, layout) = lay_out_in(&doc, &None, (402.0, 874.0), no_images());
+    let label = |s: &str| layout.boxes.iter().find_map(|b| match &b.content {
+        sheet_layout::Content::Text(run) if run.text == s => Some((run, b.rect)),
+        _ => None,
+    }).expect("label");
+    let (duration, rect) = label("2H 48M");
+    let lines = text_host::with_review_text(duration, rect[2], |_, visible| visible);
+    assert_eq!(lines, 1, "duration {rect:?}");
+    assert!(rect[3] < 20.0, "duration takes one line {rect:?}");
+    let (button, rect) = label("Book a place");
+    assert_eq!(button.align, sheet_css::style::TextAlign::Center);
+    let bounds = layout.boxes[layout.by_node[&doc.roots[1]]].rect;
+    assert!((rect[1] + rect[3] / 2.0 - bounds[1] - 24.0).abs() <= 1.0, "{rect:?} in {bounds:?}");
+    let (custom, rect) = label("Custom");
+    assert_eq!(custom.align, sheet_css::style::TextAlign::Start);
+    assert!((rect[1] - layout.boxes[layout.by_node[&doc.roots[2]]].rect[1]).abs() <= 1.0);
+}
+
+#[test]
 fn svg_export_draws_boxes_borders_gradients_and_wrapped_text_as_vectors() {
     let doc = Document::empty("d", "D", 0.0);
     let html = r#"<div style="position:absolute;left:0;top:0;width:240px;padding:12px;background:linear-gradient(90deg,#ff0000,#0000ff);border:2px solid #00ff00;border-radius:8px"><p style="margin:0;font-size:16px;color:#111111">A headline long enough to wrap onto a second line &amp; more</p></div>"#;
