@@ -1028,6 +1028,9 @@ impl Editor {
     pub fn refresh_comments(&mut self, db: &Db) {
         match db.comments(&self.design.id) {
             Ok(c) => {
+                if c != self.comments {
+                    self.refresh_comment_pictures(db, &c);
+                }
                 self.comments = c;
                 self.comment_ui.reconcile(&self.comments);
                 self.remember_comment_positions(db);

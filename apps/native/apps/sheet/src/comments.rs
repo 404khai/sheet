@@ -1,5 +1,8 @@
 //! Canvas review gestures, anchored threads and the proposed-fix preview.
 
+pub(crate) mod pictures;
+
+use pictures::Composer;
 use std::sync::Arc;
 
 use rune::{Color, Drag, El, Phase, ScrollSpec, TextEdit, Tx, col, el, row, text_input};
@@ -57,6 +60,7 @@ pub struct ReviewUi {
     pub pending: Option<Anchor>,
     hovered: Option<String>,
     pub reply: TextEdit,
+    pictures: pictures::Pictures,
     track: Vec<Point>,
     mark: Mark,
     markup: Vec<Markup>,
@@ -86,6 +90,7 @@ impl ReviewUi {
     fn focus(&mut self, thread: Option<String>) {
         if self.active != thread {
             self.reply = TextEdit::new("");
+            self.pictures.reply = Default::default();
             self.active = thread;
         }
     }
@@ -104,6 +109,7 @@ impl ReviewUi {
 
     pub fn clear_draft(&mut self) {
         self.pending = None;
+        self.pictures.pin = Default::default();
         self.track.clear();
         self.markup.clear();
         self.mark = Mark::Pin;
@@ -443,8 +449,15 @@ impl Editor {
             Anchor::Canvas { .. } => "Canvas".into(),
         };
         let assignee = mention(&self.comment_draft.text);
+        let images = match self.comment_ui.pictures.pin.ready() {
+            Ok(images) => images,
+            Err(reason) => {
+                self.status = Some(reason.into());
+                return;
+            }
+        };
         let result = anchor.validate(&self.doc).and_then(|()| {
-            db.create_comment_thread(
+            db.create_comment_with_images(
                 &self.design.id,
                 NewComment {
                     anchor,
@@ -454,6 +467,7 @@ impl Editor {
                     markup: self.comment_ui.markup.clone(),
                     assign: assignee,
                 },
+                images,
             )
         });
         match result {
@@ -494,8 +508,18 @@ impl Editor {
     }
 
     fn reply_comment(&mut self, db: &Db, id: &str) {
-        match db.reply_to_comment(&self.design.id, id, "user", &self.comment_ui.reply.text) {
-            Ok(_) => self.comment_ui.reply = TextEdit::new(""),
+        let images = match self.comment_ui.pictures.reply.ready() {
+            Ok(images) => images,
+            Err(reason) => {
+                self.status = Some(reason.into());
+                return;
+            }
+        };
+        match db.reply_with_images(&self.design.id, id, "user", &self.comment_ui.reply.text, images) {
+            Ok(_) => {
+                self.comment_ui.reply = TextEdit::new("");
+                self.comment_ui.pictures.reply = Default::default();
+            }
             Err(error) => self.status = Some(error.to_string()),
         }
         self.refresh_comments(db);
@@ -709,6 +733,7 @@ fn input(t: &Theme, ed: &Editor, key: &str) -> El {
         .w_full()
         .color(t.ink)
         .placeholder("Write a comment", t.muted_fg)
+        .on_input_paste(|s: &mut App, content, tx| pictures::paste(s, Composer::Pin, content, tx))
         .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.comment_draft)))
         .on_submit(|s: &mut App, _| s.with_editor(|e, db| e.add_comment(db)));
     field_input(t, input, key)
@@ -896,16 +921,14 @@ pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
             ));
         }
         let [_, _, vw, vh] = ed.viewport;
-        let dx = if x * z + ed.pan[0] + 274.0 > vw {
-            -264.0
-        } else {
-            14.0
+        // Fit both the text-only and picture composers at the canvas edges.
+        let place = |point: f32, pan: f32, space: f32, size: f32| {
+            let at = point * z + pan;
+            let start = if at + 14. + size > space { at - 14. - size } else { at + 14. };
+            start.clamp(6., (space - size - 6.).max(6.)) - pan
         };
-        let dy = if y * z + ed.pan[1] + 100.0 > vh {
-            -88.0
-        } else {
-            14.0
-        };
+        let width = (vw - 12.).clamp(180., 280.);
+        let height = if ed.comment_ui.pictures.pin.has_row() { 92. } else { 42. };
         layer = layer.child(
             el().absolute(x * z - 5.0, y * z - 5.0)
                 .size(10.0, 10.0)
@@ -915,8 +938,8 @@ pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
         layer = layer.child(
             col()
                 .key("comment-composer")
-                .absolute(x * z + dx, y * z + dy)
-                .w(260.0)
+                .absolute(place(x, ed.pan[0], vw, width), place(y, ed.pan[1], vh, height))
+                .w(width)
                 .padding(6.0)
                 .radius(12.0)
                 .continuous_corners()
@@ -924,17 +947,11 @@ pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
                 .border(1.0, t.border)
                 .transition(rune::Transition::offset(0.0, 4.0).combined(rune::Transition::opacity()))
                 .transition_motion(mo::ENTER, mo::EXIT)
-                .child(
-                    row()
-                        .w_full()
-                        .gap(6.0)
-                        .items_center()
-                        .child(input(t, ed, "comment-pin-draft").grow(1.0).min_w(0.0))
-                        .child(
-                            primary(t, "comment/add", "Post")
-                                .on_press(|s: &mut App| s.with_editor(|e, db| e.add_comment(db))),
-                        ),
-                ),
+                .child(pictures::composer(
+                    t, ed, Composer::Pin, input(t, ed, "comment-pin-draft"),
+                    primary(t, "comment/add", "Post")
+                        .on_press(|s: &mut App| s.with_editor(|e, db| e.add_comment(db))),
+                )),
         );
     }
     layer
@@ -1074,7 +1091,7 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
         card = card.child(label(state_text(&c.status), ty::XS, t.muted_fg).wrap().w_full());
     }
     for message in &c.messages {
-        card = card.child(message_view(t, message));
+        card = card.child(message_view(t, ed, &id, message));
     }
     if focused && c.resolved_at.is_none() {
         let reply_id = id.clone();
@@ -1084,9 +1101,14 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
             .w_full()
             .color(t.ink)
             .placeholder("Reply", t.muted_fg)
+            .on_input_paste(|s: &mut App, content, tx| pictures::paste(s, Composer::Reply, content, tx))
             .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.comment_ui.reply)))
             .on_submit(move |s: &mut App, _| s.with_editor(|e, db| e.reply_comment(db, &reply_id)));
-        card = card.child(field_input(t, input, "comment-reply"));
+        let reply_id = id.clone();
+        let send = crate::widgets::icon_button(t, "comment-reply/send", "send", "Send reply")
+            .label("Send reply")
+            .on_press(move |s: &mut App| s.with_editor(|e, db| e.reply_comment(db, &reply_id)));
+        card = card.child(pictures::composer(t, ed, Composer::Reply, field_input(t, input, "comment-reply"), send));
     }
     if let Status::Proposed { branch_id, .. } = &c.status {
         let (compare, apply) = (branch_id.clone(), branch_id.clone());
@@ -1150,13 +1172,14 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
     )
 }
 
-fn message_view(t: &Theme, message: &sheet_db::comments::Message) -> El {
+fn message_view(t: &Theme, ed: &Editor, thread: &str, message: &sheet_db::comments::Message) -> El {
     col()
         .key(format!("comment/message/{}", message.id))
         .w_full()
         .gap(2.0)
         .child(label(author(&message.author), ty::XS, if message.author == "user" { t.muted_fg } else { t.accent }))
-        .child(label(message.body.clone(), ty::SM, t.ink).wrap().w_full())
+        .children((!message.body.is_empty()).then(|| label(message.body.clone(), ty::SM, t.ink).wrap().w_full()))
+        .children((!message.attachments.is_empty()).then(|| pictures::attachments(t, ed, thread, &message.attachments)))
 }
 
 fn author(author: &str) -> &str {

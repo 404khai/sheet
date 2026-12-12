@@ -573,6 +573,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                 e.refresh_awaiting_previews(db);
                 changed = true;
             }
+            changed |= e.poll_comment_pictures(tx);
             changed |= e.step_motion(clock);
             changed |= e.step_prototype(clock, tx);
             if let Some(play) = &e.playing {
@@ -681,6 +682,13 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return matches!(ev.key, Key::Escape | Key::Enter | Key::Left | Key::Right)
             && onboarding::on_key(s, ev, tx);
     }
+    if s.editor().is_some_and(|e| e.comment_picture_open()) {
+        if ev.key == Key::Escape {
+            comments::pictures::dismiss(s);
+            return true;
+        }
+        return false;
+    }
     if let Screen::Home(h) = &mut s.screen && h.confirm_delete.is_some() {
         if ev.key == Key::Escape {
             h.confirm_delete = None;
@@ -739,7 +747,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(&s.screen, Screen::Home(h) if h.confirm_delete.is_some()) {
         return false;
     }
-    if s.editor().is_some_and(|e| e.review.is_some()) {
+    if s.editor().is_some_and(|e| e.review.is_some() || e.comment_picture_open()) {
         return false;
     }
     if s.figma_import.link_dialog.is_some() {

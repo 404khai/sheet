@@ -1075,6 +1075,9 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
             }
         }));
     }
+    if let Some(picture) = crate::comments::pictures::preview(t, ed, cx.window_size()) {
+        root = root.child(picture);
+    }
     vibrant(t, root)
 }
 
