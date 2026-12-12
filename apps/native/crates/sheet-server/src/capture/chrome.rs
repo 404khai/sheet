@@ -127,6 +127,10 @@ pub(super) fn capture(args: &Value) -> Result<Snapshot, ToolError> {
                 "--remote-debugging-port=0",
                 "--no-first-run",
                 "--no-default-browser-check",
+                // The disposable capture profile has no saved passwords. Do not
+                // wait for access to the user's login keychain during navigation.
+                #[cfg(target_os = "macos")]
+                "--use-mock-keychain",
                 "--disable-extensions",
                 "--hide-scrollbars",
             ])
