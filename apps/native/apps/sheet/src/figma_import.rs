@@ -833,13 +833,13 @@ mod tests {
             .apply(&Transaction::new("Import reference frame", plan.operations))
             .expect("apply the Figma transaction")
             .document;
-        let page = plan
-            .roots
-            .iter()
-            .find(|id| document.layer_name(id) == "page-with-frame")
+        let page = document
+            .pages()
+            .into_iter()
+            .find(|page| page.name == "page-with-frame")
             .expect("the reference page");
         let frame = document
-            .ordered_children(Some(page))
+            .ordered_children(page.id.as_deref())
             .into_iter()
             .find(|node| document.layer_name(node.id()) == "frame")
             .expect("the reference frame")
