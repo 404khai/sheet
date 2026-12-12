@@ -28,6 +28,7 @@ use tiny_http::{Header, Method, Request, Response, Server};
 pub use presence::{Activity, Agent, AgentKind, Presence};
 
 pub const DEFAULT_ADDR: &str = "127.0.0.1:4100";
+pub const DESIGN_URL_PREFIX: &str = "sheet://design/";
 const TOOLS_JSON: &str = include_str!("tools.json");
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const WORKERS: usize = 16;
@@ -404,7 +405,7 @@ fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Agent>) -> (u16, O
                 let agent = session.or(new_session.as_deref()).unwrap_or_else(|| &ANONYMOUS);
                 let ctx = tools::Ctx { db, pages: &shared.pages, screenshots: &shared.screenshots, agent, presence: &shared.presence };
                 let started = std::time::Instant::now();
-                let result = ctx.call(name, args);
+                let (result, company) = shared.call_tool(&ctx, name, args);
                 let is_error = result.is_err();
                 let text_block = |text: String| {
                     let mut block = json!({ "type": "text" });
@@ -418,11 +419,7 @@ fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Agent>) -> (u16, O
                     },
                     Err(e) => vec![text_block(e.0)],
                 };
-                if !agent.session.is_empty()
-                    && let Some(design) = args.get("designId").and_then(Value::as_str)
-                    && name != "finishWork"
-                    && let Some(note) = shared.company(agent, design, name, &tools::touched_nodes(name, args))
-                {
+                if let Some(note) = company {
                     content.push(text_block(note));
                 }
                 if started.elapsed().as_millis() > 2_000 {

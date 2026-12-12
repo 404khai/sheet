@@ -11,7 +11,7 @@ use sheet_model::{Document, Node, Operation, Transaction};
 
 use sheet_render::ImageFormat;
 
-use crate::presence::{Activity, Agent, CLAIM_MS, Presence};
+use crate::presence::{Activity, Agent, CLAIM_MS, FramePlacement, Intent, Phase, Presence, Target as CanvasTarget};
 
 fn device_json(device: DeviceFrame, scale: f64) -> Value {
     let inset = |px: f32| (f64::from(px) * scale).round();
@@ -43,8 +43,17 @@ pub(crate) fn opt_str<'a>(args: &'a Value, k: &str) -> Option<&'a str> {
 }
 
 
-pub fn app_url(design: &str) -> String {
-    format!("sheet://design/{design}")
+/// Only the macOS app bundle declares the URL handler. A standalone server or a
+/// development build may also be using a completely different local library.
+fn with_open_info(design: &str, mut value: Value) -> Value {
+    let shortcut = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" };
+    value["openHint"] = json!(format!("In Sheet, press {shortcut} and paste the design ID or name."));
+    static BUNDLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *BUNDLED.get_or_init(|| cfg!(target_os = "macos")
+        && std::env::current_exe().is_ok_and(|exe| exe.ends_with("Contents/MacOS/Sheet"))) {
+        value["openUrl"] = json!(format!("{}{design}", crate::DESIGN_URL_PREFIX));
+    }
+    value
 }
 
 pub fn iso(ms: i64) -> String {
@@ -190,7 +199,7 @@ fn draft_json(d: &Draft) -> Value {
 
 fn describe(a: &Activity, now: i64) -> String {
     let nodes = if a.node_ids.is_empty() { String::new() } else { format!(" on {}", a.node_ids.iter().take(8).map(String::as_str).collect::<Vec<_>>().join(", ")) };
-    let state = if a.working { format!("{} now", a.tool) } else { format!("last active {}s ago ({})", (now - a.at_ms) / 1000, a.tool) };
+    let state = if a.phase == Phase::Running { format!("{} now", a.tool) } else { format!("last active {}s ago ({})", (now - a.at_ms) / 1000, a.tool) };
     format!("{}: {state}{nodes}", a.agent.name)
 }
 
@@ -213,7 +222,7 @@ impl Ctx<'_> {
         };
         let applied = match draft {
             None => db.apply(design, expected, tx, &self.agent.name)?,
-            Some(id) => db.apply_draft_tx(design, id, expected, tx)?,
+            Some(id) => db.apply_draft_tx_as(design, id, expected, tx, &self.agent.name)?,
         };
         if let (Some(before), Applied::Applied { document, changed, .. }) = (before, &applied) {
             self.pages.inherit_frame(&before, document, changed);
@@ -233,8 +242,50 @@ impl Ctx<'_> {
 }
 
 impl crate::Shared {
-    /// The note appended to a design-scoped result while another agent is there.
-    pub(super) fn company(&self, agent: &Agent, design: &str, tool: &str, nodes: &[String]) -> Option<String> {
+    pub(super) fn call_tool(&self, ctx: &Ctx<'_>, name: &str, args: &Value) -> (Out, Option<String>) {
+        if ctx.agent.session.is_empty() || name == "finishWork" {
+            return (ctx.call(name, args), None);
+        }
+        // getSelection normally has no designId. Resolve it once so the signal
+        // and the actual read refer to the same editor, even across tab switches.
+        let focus = if name == "getSelection" {
+            match ctx.db.editor_focus() {
+                Ok(Some(focus)) => Some(focus),
+                Ok(None) => return (ctx.selection_at(args, None), None),
+                Err(e) => return (Err(e.into()), None),
+            }
+        } else { None };
+        let design = match &focus {
+            Some((f, _)) => f.design_id.as_str(),
+            None => match opt_str(args, "designId") {
+                Some(design) => design,
+                None => return (ctx.call(name, args), None),
+            },
+        };
+        let nodes = touched_nodes(name, args);
+        let intent = match &focus {
+            Some((f, _)) => Some(Intent {
+                draft: f.draft_id.clone(), page: f.page_id.clone(),
+                target: if f.selection.is_empty() { CanvasTarget::Canvas }
+                    else { CanvasTarget::Layers(f.selection.iter().take(8).cloned().collect()) },
+            }),
+            None => canvas_intent(name, args, &nodes),
+        };
+        let call = self.begin_call(ctx.agent, design, name, &nodes, intent);
+        let result = if let Some(focus) = &focus {
+            ctx.selection_at(args, Some(focus))
+        } else {
+            ctx.call(name, args)
+        };
+        let note = call.and_then(|call| {
+            let success = result.as_ref().is_ok_and(|v| v["applied"] != false);
+            self.presence.complete(design, call, success);
+            self.company(ctx.agent, design, &nodes)
+        });
+        (result, note)
+    }
+
+    pub(super) fn begin_call(&self, agent: &Agent, design: &str, tool: &str, nodes: &[String], intent: Option<Intent>) -> Option<u64> {
         // A long-running tool can outlive its session. Hold the registry lock
         // through touch, in the same order as disconnect, then format outside it.
         let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -242,9 +293,14 @@ impl crate::Shared {
         if !std::ptr::eq(current.as_ref(), agent) {
             return None;
         }
+        Some(self.presence.begin(design, agent, tool, nodes, intent))
+    }
+
+    /// The note appended to a design-scoped result while another agent is there.
+    pub(super) fn company(&self, agent: &Agent, design: &str, nodes: &[String]) -> Option<String> {
         let now = now_ms();
-        let others = self.presence.touch(design, agent, tool, nodes, now, true);
-        drop(sessions);
+        let mut others = self.presence.in_design(design, now);
+        others.retain(|other| other.agent.session != agent.session);
         if others.is_empty() {
             return None;
         }
@@ -450,7 +506,7 @@ impl Ctx<'_> {
                     list.into_iter()
                         .map(|d| {
                             let agents: Vec<String> = self.presence.in_design(&d.id, now).into_iter().filter(|a| a.agent.session != self.agent.session).map(|a| a.agent.name.clone()).collect();
-                            json!({ "id": d.id, "name": d.name, "revision": d.revision, "updatedAt": iso(d.updated_at), "openUrl": app_url(&d.id), "agents": agents })
+                            with_open_info(&d.id, json!({ "id": d.id, "name": d.name, "revision": d.revision, "updatedAt": iso(d.updated_at), "agents": agents }))
                         })
                         .collect(),
                 ))
@@ -556,7 +612,7 @@ impl Ctx<'_> {
             }
             "createDesign" => {
                 let d = db.create(str_arg(args, "name")?)?;
-                Ok(json!({ "id": d.id, "name": d.name, "revision": d.revision, "openUrl": app_url(&d.id) }))
+                Ok(with_open_info(&d.id, json!({ "id": d.id, "name": d.name, "revision": d.revision })))
             }
             "renameDesign" => {
                 let id = str_arg(args, "designId")?;
@@ -605,10 +661,14 @@ impl Ctx<'_> {
                 let name = opt_str(args, "name").unwrap_or(&default_name);
                 let width = args.get("width").and_then(Value::as_f64).unwrap_or(sheet_model::pages::DEFAULT_PAGE_WIDTH);
                 let height = args.get("height").and_then(Value::as_f64).unwrap_or(sheet_model::pages::DEFAULT_PAGE_HEIGHT);
-                let node = page_node(PageSpec { name, order: doc.next_order(None), width, height, background: opt_str(args, "background"), open: false });
+                if width <= 0.0 || height <= 0.0 {
+                    return Err(ToolError("Page width and height must be positive. Nothing was inserted.".into()));
+                }
+                let open = args.get("open").and_then(Value::as_bool).unwrap_or(false);
+                let node = page_node(PageSpec { name, order: doc.next_order(None), width, height, background: opt_str(args, "background"), open });
                 let id = node.id().to_owned();
                 let (revision, changed) = self.apply_ops(design, draft, read_at, "Create page", vec![Operation::NodeInsert { node }])?;
-                Ok(json!({ "pageId": id, "name": name, "revision": revision, "changedNodeIds": changed }))
+                Ok(json!({ "pageId": id, "name": name, "bounded": !open, "revision": revision, "changedNodeIds": changed }))
             }
             "listFramePresets" => Ok(Value::Array(
                 FRAME_PRESET_GROUPS
@@ -631,8 +691,8 @@ impl Ctx<'_> {
                     Some(p) => Some(find_preset(p).ok_or_else(|| ToolError(format!("No frame preset is called `{p}`; call listFramePresets for the names. Nothing was inserted.")))?),
                     None => None,
                 };
-                let width = args.get("width").and_then(Value::as_f64).or(preset.map(|p| p.width)).unwrap_or(NEW_FRAME_SIZE.0);
-                let height = args.get("height").and_then(Value::as_f64).or(preset.map(|p| p.height)).unwrap_or(NEW_FRAME_SIZE.1);
+                let placement = frame_placement(args, preset);
+                let (width, height) = (placement.width, placement.height);
                 let device = preset.and_then(|p| p.device());
                 let page = opt_str(args, "pageId").map(str::to_owned);
                 if let Some(p) = &page
@@ -640,9 +700,11 @@ impl Ctx<'_> {
                 {
                     return Err(ToolError(format!("`{p}` is not a page of this design; call listPages for page ids. Nothing was inserted.")));
                 }
-                let scale = device.map_or(1.0, |d| d.scale(width, height).max(0.0));
-                let outset = device.map_or(0.0, |d| d.outset * scale);
-                let (fx, fy) = doc.free_frame_spot_with_outset(page.as_deref(), outset);
+                if width <= 0.0 || height <= 0.0 {
+                    return Err(ToolError("Frame width and height must be positive. Nothing was inserted.".into()));
+                }
+                let (left, top) = placement.position(&doc, &page)
+                    .map_err(|e| ToolError(format!("{e} Use createPage with open=true for an infinite canvas. Nothing was inserted.")))?;
                 let name = opt_str(args, "name").map(str::to_owned).or(preset.map(|p| p.name.to_owned())).unwrap_or_else(|| "Frame".into());
                 let node = frame_node_with_device(FrameSpec {
                     parent: page.clone(),
@@ -650,14 +712,14 @@ impl Ctx<'_> {
                     name: &name,
                     width,
                     height,
-                    left: args.get("left").and_then(Value::as_f64).unwrap_or(fx),
-                    top: args.get("top").and_then(Value::as_f64).unwrap_or(fy),
+                    left,
+                    top,
                 }, device);
                 let id = node.id().to_owned();
                 let (revision, changed) = self.apply_ops(design, draft, read_at, "Create frame", vec![Operation::NodeInsert { node }])?;
                 let mut result = json!({ "frameId": id, "name": name, "width": width, "height": height, "revision": revision, "changedNodeIds": changed });
                 if let Some(device) = device {
-                    result["device"] = device_json(device, scale);
+                    result["device"] = device_json(device, device.scale(width, height).max(0.));
                 }
                 Ok(result)
             }
@@ -669,7 +731,7 @@ impl Ctx<'_> {
                     "you": self.agent.name,
                     "agents": self.presence.in_design(design, now).into_iter().filter(|a| a.agent.session != self.agent.session).map(|a| json!({
                         "name": a.agent.name, "kind": a.agent.kind.label(), "doing": a.tool, "nodeIds": a.node_ids,
-                        "working": a.working, "secondsAgo": (now - a.at_ms) / 1000,
+                        "working": a.phase == Phase::Running, "secondsAgo": (now - a.at_ms) / 1000,
                     })).collect::<Vec<_>>(),
                 }))
             }
@@ -717,11 +779,11 @@ impl Ctx<'_> {
                 let (document, revision) = load(db, design, draft)?;
                 let root = opt_str(args, "rootId");
                 let shot = self.screenshots.png(db, &document, args)?;
-                let meta = json!({
+                let meta = with_open_info(design, json!({
                     "mimeType": "image/png", "width": shot.width, "height": shot.height, "revision": revision,
                     "target": { "designId": design, "draftId": draft, "rootId": root }, "skippedImages": [],
-                    "openUrl": app_url(design),
-                });
+                    "name": document.name,
+                }));
                 Ok(json!({ CONTENT_KEY: [
                     { "type": "image", "data": crate::base64_encode(&shot.bytes), "mimeType": "image/png" },
                     { "type": "text", "text": meta.to_string() },
@@ -842,6 +904,48 @@ impl Ctx<'_> {
             Applied::Duplicate { revision } => Ok(json!({ "applied": true, "duplicate": true, "revision": revision, "changedNodeIds": [] })),
         }
     }
+}
+
+fn frame_placement(args: &Value, preset: Option<sheet_model::frames::FramePreset>) -> FramePlacement {
+    let width = args["width"].as_f64().or(preset.map(|p| p.width)).unwrap_or(NEW_FRAME_SIZE.0);
+    let height = args["height"].as_f64().or(preset.map(|p| p.height)).unwrap_or(NEW_FRAME_SIZE.1);
+    let outset = preset.and_then(|p| p.device()).map_or(0., |d| d.outset * d.scale(width, height).max(0.));
+    FramePlacement { left: args["left"].as_f64(), top: args["top"].as_f64(), width, height, outset }
+}
+
+/// Read-only inspection can point at layers without claiming them as edits.
+fn canvas_intent(name: &str, args: &Value, nodes: &[String]) -> Option<Intent> {
+    let mut page = opt_str(args, "pageId").map(str::to_owned);
+    let target = match name {
+        "createFrame" => CanvasTarget::Frame(frame_placement(args, opt_str(args, "preset").and_then(find_preset))),
+        "applyWebTransaction" if args["dryRun"] == true => return None,
+        "applyWebTransaction" => {
+            let ops = args.pointer("/transaction/operations")?.as_array()?;
+            if let Some(stage) = ops.iter().find(|op| op["type"] == "page.setStage") {
+                page = opt_str(stage, "pageId").map(str::to_owned);
+                CanvasTarget::Page
+            } else {
+                let ids: Vec<_> = ops.iter().filter_map(|op| {
+                    op.pointer("/node/parentId").and_then(Value::as_str)
+                        .or_else(|| opt_str(op, "instanceId")).or_else(|| opt_str(op, "id"))
+                }).take(8).map(str::to_owned).collect();
+                if ids.is_empty() { CanvasTarget::Canvas } else { CanvasTarget::Layers(ids) }
+            }
+        }
+        "getComputedStyles" => CanvasTarget::Layers(args["nodeIds"].as_array()?.iter()
+            .filter_map(Value::as_str).take(8).map(str::to_owned).collect()),
+        "getTreeSummary" | "getWebDocument" | "getWebScreenshot" | "getWebHTML" | "getWebCSS" => {
+            opt_str(args, "rootId").map_or(CanvasTarget::Canvas, |id| CanvasTarget::Layers(vec![id.into()]))
+        }
+        "writeHtml" | "setText" | "insertIcon" | "insertSvg" | "insertShader" | "styleIcon" | "styleShader"
+        | "setVariables" | "setInteractions" | "captureWebsite" => {
+            let mut ids = nodes.to_vec();
+            if ids.is_empty() && let Some(parent) = opt_str(args, "parentId") { ids.push(parent.into()); }
+            if ids.is_empty() { CanvasTarget::Canvas } else { CanvasTarget::Layers(ids) }
+        }
+        _ => return None,
+    };
+    Some(Intent { draft: opt_str(args, "draftId").map(str::to_owned), page, target })
 }
 
 /// Node ids a call names, for the presence cursor and clash notes.

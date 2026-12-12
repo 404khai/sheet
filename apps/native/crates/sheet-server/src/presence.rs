@@ -2,7 +2,8 @@
 //! note about the others.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// How long an agent's last touch claims its nodes against another agent.
 pub const CLAIM_MS: i64 = 30_000;
@@ -64,22 +65,64 @@ pub struct Agent {
     pub name: String,
 }
 
+/// A canvas location known before a tool executes. Claims retained for other
+/// agents are deliberately separate from the current request's visual target.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Layers(Vec<String>),
+    Frame(FramePlacement),
+    Page,
+    Canvas,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FramePlacement {
+    pub left: Option<f64>,
+    pub top: Option<f64>,
+    pub width: f64,
+    pub height: f64,
+    pub outset: f64,
+}
+
+impl FramePlacement {
+    /// The server and the editor use exactly the same slot, including the
+    /// space reserved for a device bezel and the bounds of a fixed page.
+    pub fn position(&self, doc: &sheet_model::Document, page: &Option<String>) -> Result<(f64, f64), String> {
+        if let Some(id) = page.as_deref().filter(|_| doc.is_bounded_page(page)) {
+            doc.bounded_frame_spot(id, self.width, self.height, self.left, self.top)
+        } else {
+            let (x, y) = doc.free_frame_spot_with_outset(page.as_deref(), self.outset);
+            Ok((self.left.unwrap_or(x), self.top.unwrap_or(y)))
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Intent {
+    pub draft: Option<String>,
+    pub page: Option<String>,
+    pub target: Target,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Running,
+    Complete,
+    Failed,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Activity {
     pub agent: Agent,
     pub tool: String,
     pub node_ids: Vec<String>,
     pub at_ms: i64,
-    pub working: bool,
+    pub call: u64,
+    pub phase: Phase,
+    pub intent: Option<Intent>,
 }
 
-/// Only what the editor displays. Updating timestamps and node claims shouldn't
-/// rebuild the UI or copy a potentially long list of selected nodes.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Badge {
-    pub agent: Agent,
-    pub tool: String,
-}
+pub type Badge = Arc<Activity>;
 
 /// Transient playback state from the focused editor.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -105,9 +148,18 @@ struct Active {
 pub struct Presence {
     inner: Arc<Mutex<Active>>,
     play: Arc<Mutex<Option<PlayState>>>,
+    wake: Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl Presence {
+    pub fn on_change(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let _ = self.wake.set(Box::new(wake));
+    }
+
+    fn changed(&self) {
+        if let Some(wake) = self.wake.get() { wake(); }
+    }
+
     pub fn publish_play(&self, state: Option<PlayState>) {
         *self.play.lock().unwrap_or_else(|poison| poison.into_inner()) = state;
     }
@@ -130,30 +182,45 @@ impl Presence {
         f(&mut active.designs)
     }
 
-    /// Snapshot the other agents' activity under the lock. Formatting their
-    /// notes outside the lock must not copy all the node ids on every call.
-    pub fn touch(&self, design: &str, agent: &Agent, tool: &str, nodes: &[String], now: i64, working: bool) -> Vec<Arc<Activity>> {
+    /// Announce intent before any expensive layout, rendering or database work.
+    pub fn begin(&self, design: &str, agent: &Agent, tool: &str, nodes: &[String], intent: Option<Intent>) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let call = NEXT.fetch_add(1, Ordering::Relaxed);
+        let now = sheet_db::now_ms();
         self.with(Some(now), |map| {
             let list = match map.get_mut(design) {
                 Some(list) => list,
                 None => map.entry(design.to_owned()).or_default(),
             };
             list.retain(|a| now - a.at_ms < IDLE_MS);
-            let others = list.iter().filter(|a| a.agent.session != agent.session).cloned().collect();
-            match list.iter_mut().find(|a| a.agent.session == agent.session) {
-                Some(a) => {
-                    let a = Arc::make_mut(a);
-                    tool.clone_into(&mut a.tool);
-                    if !nodes.is_empty() {
-                        nodes.clone_into(&mut a.node_ids);
-                    }
-                    a.at_ms = now;
-                    a.working = working;
-                }
-                None => list.push(Arc::new(Activity { agent: agent.clone(), tool: tool.to_owned(), node_ids: nodes.to_vec(), at_ms: now, working })),
-            }
-            others
-        })
+            let slot = list.iter_mut().find(|a| a.agent.session == agent.session);
+            let node_ids = if nodes.is_empty() {
+                slot.as_deref().map(|a| a.node_ids.clone()).unwrap_or_default()
+            } else {
+                nodes.to_vec()
+            };
+            let next = Arc::new(Activity {
+                agent: agent.clone(), tool: tool.to_owned(), node_ids, at_ms: now, call, phase: Phase::Running, intent,
+            });
+            if let Some(slot) = slot { *slot = next; } else { list.push(next); }
+        });
+        self.changed();
+        call
+    }
+
+    /// Calls can overlap. A late completion must never retire a newer action or
+    /// bring back a disconnected session.
+    pub fn complete(&self, design: &str, call: u64, success: bool) {
+        let changed = self.with(None, |map| {
+            let Some(a) = map.get_mut(design).and_then(|list| list.iter_mut().find(|a| a.call == call)) else {
+                return false;
+            };
+            let a = Arc::make_mut(a);
+            a.phase = if success { Phase::Complete } else { Phase::Failed };
+            a.at_ms = sheet_db::now_ms();
+            true
+        });
+        if changed { self.changed(); }
     }
 
     pub fn finish(&self, design: &str, session: &str) {
@@ -163,6 +230,7 @@ impl Presence {
                 if list.is_empty() { map.remove(design); }
             }
         });
+        self.changed();
     }
 
     pub(crate) fn disconnect(&self, session: &str) {
@@ -170,16 +238,17 @@ impl Presence {
             list.retain(|a| a.agent.session != session);
             !list.is_empty()
         }));
+        self.changed();
     }
 
     pub fn refresh_badges(&self, design: &str, now: i64, badges: &mut Vec<Badge>) -> bool {
         self.with(Some(now), |map| {
             let active = map.get(design).into_iter().flatten().filter(|a| now - a.at_ms < IDLE_MS);
-            if active.clone().map(|a| (&a.agent, &a.tool)).eq(badges.iter().map(|b| (&b.agent, &b.tool))) {
+            if active.clone().map(Arc::as_ptr).eq(badges.iter().map(Arc::as_ptr)) {
                 return false;
             }
             badges.clear();
-            badges.extend(active.map(|a| Badge { agent: a.agent.clone(), tool: a.tool.clone() }));
+            badges.extend(active.cloned());
             true
         })
     }

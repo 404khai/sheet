@@ -444,6 +444,60 @@ fn handoff_http_serves_only_assets_referenced_by_its_branch() {
 }
 
 #[test]
+fn web_exports_keep_the_selected_page_and_embed_assets_across_formats() {
+    let dir = tempfile::tempdir().expect("data dir");
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).expect("db");
+    let addr = crate::spawn("127.0.0.1:0", path, crate::Presence::default()).expect("serve");
+    let (sid, _) = post(addr, None, &json!({"id": 1, "method": "initialize", "params": {"clientInfo": {"name":"codex"}}}));
+    let tool = |name: &str, args: serde_json::Value| {
+        let (result, error) = call(addr, &sid, name, args);
+        assert!(!error, "{name} failed: {result}");
+        result
+    };
+    let d = tool("createDesign", json!({"name": "Untitled"}));
+    assert!(d.get("openUrl").is_none() && d["openHint"].is_string());
+    let design = d["id"].as_str().expect("design");
+    let asset = db.create_asset(Some(design), "Poster", "image/png", b"image bytes").expect("asset");
+    let html = format!(r#"<style>.poster{{background-image:url('/api/asset/{asset}')}}</style><div class="poster"><img src="/api/asset/{asset}" srcset="/api/asset/{asset} 1x, /api/asset/{asset} 2x"><p>Book a place</p></div>"#);
+    let written = tool("writeHtml", json!({"designId":design,"html":html}));
+    let selected = &written["rootIds"][0];
+    let page = tool("createPage", json!({"designId": design,"name":"Print assets"}));
+    let frame = tool("createFrame", json!({"designId": design, "pageId":page["pageId"], "preset":"Desktop"}));
+    let frame_id = frame["frameId"].as_str().expect("frame");
+    let doc = db.get(design).expect("read").document;
+    let styles = &doc.element(frame_id).expect("placed").styles;
+    assert_eq!((styles["left"].as_str(), styles["top"].as_str()), ("0px", "0px"));
+    let (_, error) = call(addr, &sid, "createFrame", json!({"designId": design, "pageId":page["pageId"], "preset":"Desktop"}));
+    assert!(error, "second frame would be clipped");
+    let open = tool("createPage", json!({"designId": design,"open":true}));
+    assert_eq!(open["bounded"], false);
+    tool("createFrame", json!({"designId": design, "pageId":open["pageId"], "preset":"Desktop"}));
+    tool("renameDesign", json!({"designId":design, "name":"Offprint"}));
+    let page_one = tool("exportDesign", json!({"designId": design,"format":"html"}));
+    let text = page_one["data"].as_str().expect("HTML");
+    assert!(text.contains("<title>Offprint</title>") && text.contains("Book a place") && !text.contains("Print assets"));
+    assert_eq!(text.matches("data:image/png;base64,aW1hZ2UgYnl0ZXM=").count(), 4);
+    assert!(text.contains(" 1x, data:image/png;base64,aW1hZ2UgYnl0ZXM= 2x"));
+    let other = tool("exportDesign", json!({"designId": design, "rootId":page["pageId"], "format":"html"}));
+    let text = other["data"].as_str().expect("page 2");
+    assert!(text.contains("Print assets") && !text.contains("Book a place") && !text.contains("aW1hZ2UgYnl0ZXM="));
+    for format in ["html", "tsx", "jsx"] {
+        let export = tool("exportDesign", json!({"designId":design, "rootId":selected, "format":format}));
+        let file = export["data"].as_str().expect("source");
+        assert!(file.contains("data:image/png;base64,") && !file.contains("/api/asset/"));
+    }
+    let module = tool("exportCode", json!({"designId":design,"rootId":selected}));
+    assert!(module["code"].as_str().expect("React").contains("data:image/png;base64,"));
+    let (_, error) = call(addr, &sid, "exportDesign", json!({"designId":design,"rootId":"missing","format":"html"}));
+    assert!(error);
+    db.delete_asset(&asset).expect("simulate missing image");
+    let (message, error) = call(addr, &sid, "exportDesign", json!({"designId":design,"format":"html"}));
+    assert!(error && message.to_string().contains(&asset), "missing asset must be actionable: {message}");
+    tool("exportDesign", json!({"designId":design, "rootId":page["pageId"], "format":"html"}));
+}
+
+#[test]
 fn agent_builds_with_html_reads_the_tree_edits_text_and_exports_react() {
     let dir = tempfile::tempdir().expect("data dir");
     let path = dir.path().join("sheet.db");
@@ -484,6 +538,58 @@ fn agent_builds_with_html_reads_the_tree_edits_text_and_exports_react() {
     let (sel, err) = call(addr, &sid, "getSelection", json!({}));
     assert!(!err && sel["designId"] == json!(design) && sel["selection"][0]["id"] == json!(root), "{sel}");
     assert!(sel["selection"][0]["html"].as_str().is_some_and(|h| h.contains("Welcome")), "{sel}");
+}
+
+#[test]
+fn presence_spans_the_call_and_points_at_the_selection_and_page() {
+    use crate::presence::{Phase, Target};
+    use std::sync::{Arc, mpsc};
+
+    let dir = tempfile::tempdir().expect("test directory");
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).expect("database");
+    let design = db.create("Live presence").expect("design").id;
+    let presence = Arc::new(crate::Presence::default());
+    let observed = Arc::downgrade(&presence);
+    let watched = design.clone();
+    let (send, events) = mpsc::channel();
+    presence.on_change(move || {
+        if let Some(p) = observed.upgrade() {
+            let active = p.in_design(&watched, sheet_db::now_ms());
+            send.send(active.first().cloned()).expect("presence event");
+        }
+    });
+    let addr = crate::spawn("127.0.0.1:0", path, (*presence).clone()).expect("server");
+    let sid = post(addr, None, &json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"codex"}}})).0;
+    let pair = |tool: &str, args: Value, expected: Phase| {
+        let (value, error) = call(addr, &sid, tool, args);
+        let start = events.try_recv().expect("immediate start").expect("agent");
+        let end = events.try_recv().expect("completion").expect("agent");
+        assert_eq!((start.tool.as_str(), start.phase), (tool, Phase::Running));
+        assert_eq!((end.call, end.phase), (start.call, expected));
+        assert_eq!(error, expected == Phase::Failed, "{value}");
+        (start.intent.clone(), value)
+    };
+    let doc = db.get(&design).expect("empty").document;
+    let (frame, result) = pair("createFrame", json!({"designId":design,"width":440,"height":300}), Phase::Complete);
+    let Target::Frame(placement) = frame.expect("frame target").target else { panic!("frame") };
+    let (x, y) = placement.position(&doc, &None).expect("slot");
+    let id = result["frameId"].as_str().expect("frame ID").to_owned();
+    let layer = db.get(&design).expect("updated").document;
+    let style = &layer.element(&id).expect("frame").styles;
+    assert_eq!(style["left"], sheet_model::frames::px(x));
+    assert_eq!(style["top"], sheet_model::frames::px(y));
+    db.set_editor_focus(&sheet_db::EditorFocus {
+        design_id: design.clone(), draft_id: None, page_id: None, selection: vec![id.clone()],
+    }).expect("focus");
+    let (selected, _) = pair("getSelection", json!({}), Phase::Complete);
+    assert_eq!(selected.expect("selection target").target, Target::Layers(vec![id]));
+    let (intent, _) = pair("applyWebTransaction", json!({"designId":design,"expectedRevision":result["revision"],
+        "transaction":{"id":"background","label":"Night","operations":[{"type":"page.setStage","pageId":null,"color":"#211f24"}]}}), Phase::Complete);
+    assert_eq!(intent.expect("background").target, Target::Page);
+    pair("createFrame", json!({"designId":design,"width":-1,"height":20}), Phase::Failed);
+    call(addr, &sid, "finishWork", json!({"designId":design}));
+    assert!(events.try_recv().expect("finish").is_none());
 }
 
 #[test]

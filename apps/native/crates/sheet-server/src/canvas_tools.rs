@@ -61,8 +61,12 @@ impl Ctx<'_> {
     }
 
     pub fn get_selection(&self, args: &Value) -> Out {
-        let Some((focus, at)) = self.db.editor_focus()? else {
-            return Ok(json!({ "open": false, "note": "No design has been open in Sheet yet. Ask the person to open one, or pass a designId to other tools." }));
+        self.selection_at(args, self.db.editor_focus()?.as_ref())
+    }
+
+    pub(crate) fn selection_at(&self, args: &Value, selected: Option<&(sheet_db::EditorFocus, i64)>) -> Out {
+        let Some((focus, at)) = selected else {
+            return Ok(json!({ "open": false, "note": "No active editor. Open a design in Sheet or pass a designId to other tools." }));
         };
         let mut note = None;
         if let Some(asked) = opt_str(args, "designId")
@@ -70,13 +74,11 @@ impl Ctx<'_> {
         {
             note = Some(format!("The person has design {} open, not {asked}; this is their selection there.", focus.design_id));
         }
-        // A branch that was closed since falls back to Main.
-        let (doc, revision, draft) = match load(self.db, &focus.design_id, focus.draft_id.as_deref()) {
-            Ok((d, r)) => (d, r, focus.draft_id.clone()),
-            Err(_) => {
-                let (d, r) = load(self.db, &focus.design_id, None)?;
-                (d, r, None)
-            }
+        let draft = &focus.draft_id;
+        let (revision, doc) = match self.db.live_document(&focus.design_id, draft.as_deref()) {
+            Ok(current) => current,
+            Err(sheet_db::DbError::NotFound { .. }) => return Ok(json!({ "open": false, "note": "The selected design or draft is no longer available. Reopen it in Sheet." })),
+            Err(e) => return Err(e.into()),
         };
         let mut boxes = Boxes::new(&doc, self.db, self.pages);
         let nodes: Vec<Value> = focus
@@ -97,11 +99,11 @@ impl Ctx<'_> {
                 })
             })
             .collect();
-        let name = self.db.design_name(&focus.design_id).unwrap_or_default();
-        let secs = (now_ms() - at) / 1000;
+        let name = &doc.name;
+        let secs = (now_ms() - at).max(0) / 1000;
         Ok(json!({
             "open": true, "designId": focus.design_id, "name": name, "draftId": draft, "pageId": focus.page_id,
-            "revision": revision, "selection": nodes, "updatedAt": iso(at), "secondsAgo": secs, "note": note,
+            "revision": revision, "selection": nodes, "updatedAt": iso(*at), "secondsAgo": secs, "note": note,
         }))
     }
 

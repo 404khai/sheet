@@ -78,6 +78,7 @@ pub const FRAME_PRESET_GROUPS: &[FramePresetGroup] = &[
         p("Surface Pro 11", 1440.0, 960.0),
     ] },
     FramePresetGroup { id: "desktop", label: "Desktop", presets: &[
+        p("Desktop", 1440.0, 900.0),
         p("MacBook Air", 1280.0, 832.0), p("MacBook Pro 14″", 1512.0, 982.0), p("MacBook Pro 16″", 1728.0, 1117.0),
         p("iMac 24″", 2240.0, 1260.0), p("Studio Display 27″", 2560.0, 1440.0), p("Full HD", 1920.0, 1080.0),
         p("Wireframe", 1440.0, 1024.0),
@@ -128,6 +129,35 @@ impl Document {
     /// Where the next top-level frame goes: a gap right of the rightmost positioned child.
     pub fn free_frame_spot(&self, parent: Option<&str>) -> (f64, f64) {
         self.free_frame_spot_with_outset(parent, 0.0)
+    }
+
+    /// A bounded page clips its children. Place from the top-left, wrapping
+    /// below the last row when needed. Explicit coordinates may overlap.
+    pub fn bounded_frame_spot(&self, page: &str, width: f64, height: f64, left: Option<f64>, top: Option<f64>) -> Result<(f64, f64), String> {
+        let bounds = self.element(page).and_then(|e| Some((pixels(e.styles.get("width"))?, pixels(e.styles.get("height"))?)));
+        let Some((w, h)) = bounds else {
+            return Err("This page needs a fixed pixel size. Set its width and height or use an open page.".into());
+        };
+        let fits = |x: f64, y: f64| x >= 0.0 && y >= 0.0 && x + width <= w && y + height <= h;
+        let (mut right, mut bottom) = (0.0_f64, 0.0_f64);
+        for child in self.ordered_children(Some(page)) {
+            let Some(e) = child.as_element() else { continue };
+            let px = |k: &str| pixels(e.styles.get(k)).unwrap_or(0.0);
+            right = right.max(px("left") + px("width"));
+            bottom = bottom.max(px("top") + px("height"));
+        }
+        let gap = |edge: f64, free: f64| if edge > 0.0 && free >= edge + FRAME_GAP { edge + FRAME_GAP } else { edge };
+        let x = left.unwrap_or_else(|| gap(right, w - width));
+        let y = top.unwrap_or(0.0);
+        if fits(x, y) && (left.is_none() || top.is_some() || x >= right) {
+            return Ok((x, y));
+        }
+        let x = left.unwrap_or(0.0);
+        let y = gap(bottom, h - height);
+        if top.is_none() && fits(x, y) {
+            return Ok((x, y));
+        }
+        Err(format!("A {width} × {height} frame won’t fit here on the {w} × {h} page. Use a smaller frame or add an open page."))
     }
 
     pub fn free_frame_spot_with_outset(&self, parent: Option<&str>, outset: f64) -> (f64, f64) {
