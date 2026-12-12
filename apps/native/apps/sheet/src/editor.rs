@@ -167,6 +167,7 @@ pub struct Editor {
     pub status: Option<String>,
     /// Agents working in this design now, from the server's presence.
     pub agents: Vec<sheet_server::presence::Badge>,
+    pub agent_motion: crate::agent_motion::AgentMotion,
     /// The branch being edited, or `None` for Main.
     pub branch: Option<Draft>,
     /// Open branches of this design (active or proposed).
@@ -757,6 +758,7 @@ impl Editor {
             name_edit: None,
             status: None,
             agents: Vec::new(),
+            agent_motion: Default::default(),
             branch: None,
             branches: Vec::new(),
             left: LeftTab::Layers,
@@ -1554,6 +1556,7 @@ impl Editor {
     }
 
     pub(crate) fn set_play_page(&mut self, page: PageId) {
+        self.agent_motion.clear();
         if self.page != page {
             self.comment_ui.clear_draft();
             self.comment_draft = TextEdit::new("");
@@ -1854,6 +1857,7 @@ impl Editor {
     /// Parked tabs keep their editable state. The player belongs to the visible
     /// screen, which will produce fresh pixel handles when the tab is restored.
     pub fn park(&mut self) {
+        self.agent_motion.clear();
         self.parked = true;
         self.shader_plan = None;
         if !self.shader_frames.is_empty() {
@@ -1929,6 +1933,9 @@ impl Editor {
                 self.right = RightTab::Design;
             }
             self.selected = id;
+            if let Some(rect) = self.selected.as_deref().and_then(|id| self.displayed_rect(id)) {
+                self.agent_motion.focus_layer(rect);
+            }
             self.sync_fields();
             self.sync_selection_vars();
             // A new selection shows its own variables again.
@@ -2440,6 +2447,7 @@ impl Editor {
     }
 
     fn accept_document(&mut self, document: Arc<Document>) {
+        self.agent_motion.clear();
         self.doc = document;
         if self.page.as_ref().is_some_and(|id| !self.doc.is_page_node(id)) {
             self.set_play_page(None);
@@ -2520,6 +2528,7 @@ impl Editor {
 
     /// Opens Main (`None`) or a branch for editing. History restarts: undo is per target.
     pub fn switch_branch(&mut self, db: &Db, id: Option<&str>) {
+        self.agent_motion.clear();
         self.stop_prototype();
         let loaded = match id {
             Some(id) => db.current_draft(&self.design.id, id).map(|(d, doc)| (Some(d), doc)),

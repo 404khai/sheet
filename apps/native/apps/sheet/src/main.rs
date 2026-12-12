@@ -7,6 +7,9 @@
 
 #[cfg(test)]
 mod benchmarks;
+#[cfg(test)]
+mod workflow_tests;
+mod agent_motion;
 mod code_clipboard;
 mod figma_import;
 mod component_props;
@@ -557,6 +560,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     match screen {
         Screen::Editor(e) => {
+            // Observe the request against the old layout before applying its revision.
+            changed |= e.observe_agents(&presence, now);
             // Local commits wake Rune immediately. Keep the timed fallback for
             // standalone writers, without hitting SQLite on every pointer move.
             // Do not consume the generation while a live preview is in progress.
@@ -566,13 +571,14 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                 if let Ok(Some(rev)) = match &e.branch { Some(b) => db.draft_revision(&e.design.id, &b.id), None => db.revision(&e.design.id) }
                     && rev != e.revision()
                 {
-                    changed |= e.reload(db);
+                    changed |= e.reload_external(db);
                 }
             }
             if e.images_arrived() {
                 e.refresh_awaiting_previews(db);
                 changed = true;
             }
+            changed |= e.agent_motion.step(tx);
             changed |= e.poll_comment_pictures(tx);
             changed |= e.step_motion(clock);
             changed |= e.step_prototype(clock, tx);
@@ -603,7 +609,6 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                 }
                 (Some(m), _) => e.status_seen = Some((m.clone(), clock)),
             }
-            changed |= presence.refresh_badges(&e.design.id, now, &mut e.agents);
         }
         Screen::Home(h) => {
             let _ = db.try_clear_editor_focus();
@@ -1274,6 +1279,8 @@ fn main() {
         if !state.headless {
             let window = handle.clone();
             state.player.observe_window(move || window.is_visible() && window.is_minimized() != Some(true));
+            let activity = handle.clone();
+            state.presence.on_change(move || activity.wake());
             if let Screen::Home(home) = &mut state.screen {
                 let thumbnails = handle.clone();
                 home.on_previews_ready(move || thumbnails.wake());

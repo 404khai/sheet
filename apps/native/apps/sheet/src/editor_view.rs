@@ -6,13 +6,11 @@ use rune::{Color, Cursor, Cx, Drag, El, GrowthSpec, MagnifyEvent, Phase, Pointer
 use rune::accesskit::Action;
 use sheet_model::pages::DropZone;
 use sheet_model::{Node, NodeId};
-use sheet_server::AgentKind;
-use sheet_setup::Agent;
 
 use crate::widgets::Felt;
 use crate::App;
 use crate::editor::{Editor, Gesture, IconFilter, LeftTab, RightTab, Tool};
-use crate::icons::{agent_tile, icon, solid};
+use crate::icons::{icon, solid};
 use crate::menu::{Item, Menu};
 use crate::theme::{Theme, mo, ty};
 use crate::widgets::{Notice, Seg, card, inset_rule, empty, field_input, ghost, icon_button, label, modal, primary, section, segmented, toast, tool, vdivider, vibrant};
@@ -35,32 +33,7 @@ const INDENT: f32 = 14.0;
 // Titlebar
 
 fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32, layers: bool, single_panel: bool) -> El {
-    // One glossy app-icon tile per agent in this design, as Settings shows them.
-    let mut agents = row().gap(5.0).items_center();
-    for a in &ed.agents {
-        let agent = match a.agent.kind {
-            AgentKind::Claude => Some(Agent::ClaudeCode),
-            AgentKind::Codex => Some(Agent::Codex),
-            AgentKind::Cursor => Some(Agent::Cursor),
-            AgentKind::VsCode => Some(Agent::VsCode),
-            AgentKind::Copilot => Some(Agent::GithubCopilot),
-            AgentKind::Opencode => Some(Agent::OpenCode),
-            AgentKind::Antigravity => Some(Agent::Antigravity),
-            AgentKind::Other => None,
-        };
-        // An agent Sheet has no logo for gets a plain graphite tile with a bot.
-        let tile = agent.map_or_else(
-            || crate::theme::gloss(t, rune::color::hex("#3d3d3b").unwrap_or(rune::Color::BLACK), el().size(22.0, 22.0).radius(6.3).continuous_corners().center()).child(icon("bot", 13.0, rune::Color::WHITE)),
-            |agent| agent_tile(agent, 22.0, t.dark),
-        );
-        agents = agents.child(
-            el().key(format!("presence/{}", a.agent.session))
-                .help(format!("{} — {}", a.agent.name, a.tool))
-                .transition(rune::Transition::scale(0.9).combined(rune::Transition::opacity()))
-                .transition_motion(mo::ENTER, mo::EXIT)
-                .child(tile),
-        );
-    }
+    let agents = crate::agent_motion::badges(t, ed, single_panel);
     // Flat chrome: plain icon buttons, flat tabs, and two 28pt actions on the right. Only
     // Commit, when there is something to commit, takes colour.
     let bar = row()
@@ -1009,6 +982,7 @@ impl App {
 
 pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     let t = &s.theme(cx);
+    ed.agent_motion.reduced.set(cx.is_reduced_motion());
     s.view_theme.set(*t);
     let leading = cx.chrome_insets().leading;
     let playing = ed.prototype.is_some();
@@ -1232,7 +1206,7 @@ fn shaders(t: &Theme, ed: &Editor) -> El {
 
 /// The colour behind a page's frames, for fields drawn over the canvas.
 fn stage_behind(t: &Theme, ed: &Editor) -> Color {
-    ed.doc.stage_color(&ed.page).and_then(sheet_css::color::parse_color).map(|c| sheet_render::color(c.resolve(sheet_css::Rgba::BLACK))).unwrap_or(t.surface)
+    ed.stage_fill(t.surface)
 }
 
 /// Selection and hover outlines, drawn in screen space over the canvas.
@@ -1242,6 +1216,9 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
     let mut layer = el().key("overlay").absolute(0.0, 0.0).w_full().h_full().live_offset(&ed.live_pan);
     if ed.prototype.is_some() {
         return crate::prototype::outline(t, ed, layer);
+    }
+    if ed.gesture.is_idle() {
+        layer = ed.agent_motion.overlay(t, ed, layer);
     }
     let rect_of = |id: &str| {
         let [x, y, w, h] = ed.displayed_rect(id)?;
@@ -1589,11 +1566,7 @@ fn canvas(t: &Theme, ed: &Editor) -> El {
     let selected = if ed.prototype.is_some() { None } else { ed.selected.clone() };
     let drag_live = ed.drag_live.clone();
     // A page's stage colour is the colour behind its frames: the whole canvas, not a box.
-    let stage = ed
-        .doc
-        .stage_color(&ed.page)
-        .and_then(sheet_css::color::parse_color)
-        .map(|c| sheet_render::color(c.resolve(sheet_css::Rgba::BLACK)));
+    let stage = ed.stage_fill(t.pane(t.canvas));
     // Each top-level frame is its own memo: a live resize lays out and repaints one frame,
     // and selecting rebuilds only the frames the selection leaves or enters.
     let lifted = match &ed.gesture {
@@ -1601,7 +1574,15 @@ fn canvas(t: &Theme, ed: &Editor) -> El {
         _ => None,
     };
     let paint = Paint { layout: &layout, styled: &styled, doc: &doc, media: &ed.shader_frames, images: &ed.images, skip: lifted };
-    let live = |id: &str| -> Option<El> { (selected.as_deref() == Some(id)).then(|| el().absolute(0.0, 0.0).live_offset(&drag_live)) };
+    let live = |id: &str| -> Option<El> {
+        let dragging = selected.as_deref() == Some(id);
+        let reveal = ed.agent_motion.reveal(id);
+        if !dragging && reveal.is_none() { return None; }
+        let mut wrapper = el().absolute(0., 0.);
+        if dragging { wrapper = wrapper.live_offset(&drag_live); }
+        if let Some(alpha) = reveal { wrapper = wrapper.live_opacity(alpha); }
+        Some(wrapper)
+    };
     let wrap = |id: &str, rect, clips, content| {
         match doc.nodes.get(id).and_then(sheet_model::frames::DeviceFrame::of) {
             Some(device) => crate::device_preview::wrap(device, rect, clips, content, (selected.as_deref() == Some(id)).then_some(t.selection)),
@@ -1671,7 +1652,7 @@ fn canvas(t: &Theme, ed: &Editor) -> El {
         .grow(1.0)
         .h_full()
         .min_w(0.0)
-        .fill(stage.unwrap_or(t.pane(t.canvas)))
+        .fill(stage)
         .clip_soft(0.0)
         // A canvas drop puts the image on the design as well as in Assets.
         .on_drop_files(|s: &mut App, files, tx| {
@@ -1861,6 +1842,9 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
                 return;
             }
             ed.select(hit.clone());
+            if hit.is_none() {
+                ed.agent_motion.focus_background(p);
+            }
             // The layers panel follows: unfold down to the layer and bring its row into view.
             if let Some(row) = hit.as_deref().and_then(|id| ed.expand_to(id)) {
                 let offset = (row.saturating_sub(3) as f32) * LAYER_ROW;

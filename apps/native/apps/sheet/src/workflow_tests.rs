@@ -1,0 +1,431 @@
+//! Exercise the same laid-out controls and pointer targets as the native editor.
+use crate::{App, editor::Tool};
+
+fn editor_with_text() -> App {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| ed.drop_text(db, [80.0, 80.0], "Members only"));
+    app
+}
+
+#[test]
+fn design_links_route_by_id_and_archived_or_missing_links_preserve_the_current_tab() {
+    let app = App::init_at(":memory:".into(), true);
+    let db = app.db.as_ref().expect("db");
+    let other = db.create("Untitled").expect("other");
+    let design = db.create("Untitled").expect("design");
+    let archived = db.create("Archive").expect("archived");
+    db.set_archived(&archived.id, true).expect("archive");
+    let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
+    rt.frame(0.);
+    rt.update(|app, tx| {
+        app.open_design_link(&format!("sheet://design/{}", design.id), tx);
+        assert_eq!(app.editor().expect("open").design.id, design.id);
+        app.open_palette(tx);
+        let palette = app.palette.as_mut().expect("palette");
+        palette.query = rune::TextEdit::new(&other.id);
+        assert!(matches!(palette.hits().as_slice(), [crate::palette::Hit::Design {id, ..}] if *id == other.id));
+        app.palette = None;
+        for (id, msg) in [(archived.id.as_str(), "archived"), ("design_missing", "missing"), ("../../etc", "invalid")] {
+            app.open_design_link(&format!("sheet://design/{id}"), tx);
+            let ed = app.editor().expect("still open");
+            assert_eq!(ed.design.id, design.id);
+            assert!(ed.status.as_deref().is_some_and(|v| v.contains(msg)), "{:?}", ed.status);
+        }
+        app.open_design_link(&format!("sheet://design/{}", other.id), tx);
+        assert_eq!(app.editor().expect("switched").design.id, other.id);
+        assert_eq!(app.tab_order.len(), 2);
+    });
+}
+
+#[test]
+fn escape_dismisses_permanent_delete_without_archiving_the_design() {
+    let mut app = App::init_at(":memory:".into(), true);
+    let design = app.db.as_ref().expect("db").create("Board").expect("design");
+    app.with_home(|h, db| {
+        h.refresh(db);
+        h.confirm_delete = Some(crate::home::ConfirmDelete { id: design.id.clone(), name: design.name });
+    });
+    let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    assert!(rt.find("home/confirm-delete/cancel").is_some());
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+    rt.frame(0.016);
+    assert!(matches!(&rt.state.screen, crate::Screen::Home(h) if h.confirm_delete.is_none()));
+    assert!(rt.state.db.as_ref().expect("db").get(&design.id).expect("kept").summary.archived_at.is_none());
+}
+
+#[test]
+fn shift_click_nudges_and_groups_siblings_without_changing_their_order() {
+    use rune::{Key, KeyEvent, Mods, PhysicalInput};
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        ed.add_rect(db, [70., 60., 92., 44.]);
+        ed.drop_text(db, [95., 148.], "Subtitle");
+    });
+    let ids = app.editor().expect("editor").doc.roots.clone();
+    assert_eq!(ids.len(), 2);
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.0);
+    let shift = Mods { shift: true, ..Mods::default() };
+    let cmd = Mods { cmd: true, ..Mods::default() };
+    rt.click(&format!("layer/{}", ids[1]));
+    rt.physical_input(PhysicalInput::Modifiers(shift));
+    rt.click(&format!("layer/{}", ids[0]));
+    rt.physical_input(PhysicalInput::Modifiers(Mods::default()));
+    rt.frame(0.016);
+    assert!(rt.find("selection/group").is_some());
+    rt.state.with_editor(|ed, db| {
+        assert_eq!(ed.ordered_selection(), ids);
+        ed.publish_focus(db);
+        let focus = db.editor_focus().expect("focus").expect("open").0;
+        assert_eq!(focus.selection, [ids[1].clone(), ids[0].clone()]);
+    });
+    let rects = |ed: &crate::editor::Editor| {
+        ids.iter().map(|id| ed.layout.boxes[ed.layout.by_node[id]].rect).collect::<Vec<_>>()
+    };
+    let before = rects(rt.state.editor().expect("editor"));
+    for (key, mods) in [(Key::Right, Mods::default()), (Key::Down, shift)] {
+        rt.key(KeyEvent { key, mods });
+        rt.frame(0.016);
+    }
+    let moved = rects(rt.state.editor().expect("editor"));
+    for ([x, y, w, h], actual) in before.into_iter().zip(&moved) {
+        assert_eq!(*actual, [x + 1., y + 10., w, h]);
+    }
+    let revision = rt.state.editor().expect("editor").revision();
+    rt.key(KeyEvent { key: Key::Command('g'), mods: cmd });
+    rt.frame(0.016);
+    let ed = rt.state.editor().expect("editor");
+    assert_eq!(ed.revision(), revision + 1, "{:?}", ed.status);
+    let group = ed.selected.as_ref().expect("group");
+    assert_eq!(ed.index.children(group), &ids);
+    assert_eq!(rects(ed), moved);
+    let [x, y, w, h] = ed.layout.boxes[ed.layout.by_node[group]].rect;
+    assert_eq!([x, y], [71., 70.]);
+    assert_eq!(w, (moved[1][0] + moved[1][2] - x).max(92.));
+    assert_eq!(h, moved[1][1] + moved[1][3] - y);
+    rt.key(KeyEvent { key: Key::Command('z'), mods: cmd });
+    rt.frame(0.016);
+    let ed = rt.state.editor().expect("editor");
+    assert_eq!(ed.doc.roots, ids);
+    assert_eq!(rects(ed), moved);
+}
+
+#[test]
+fn selection_tracks_a_parked_draft_and_clears_on_close_and_quit() {
+    let mut app = editor_with_text();
+    app.with_editor(|ed, db| {
+        ed.create_branch(db);
+        ed.add_page(db);
+        ed.add_rect(db, [70., 60., 92., 44.]);
+        ed.publish_focus(db);
+    });
+    let focus = |app: &App| app.db.as_ref().expect("db").editor_focus().expect("focus").map(|f| f.0);
+    let original = focus(&app).expect("draft selection");
+    assert!(original.draft_id.is_some() && original.page_id.is_some());
+    assert_eq!(original.selection.len(), 1);
+    app.go_home();
+    assert!(focus(&app).is_none());
+    app.open(&original.design_id);
+    assert_eq!(focus(&app).as_ref(), Some(&original));
+    app.close_tab(&original.design_id);
+    assert!(focus(&app).is_none());
+    app.open(&original.design_id);
+    assert!(focus(&app).is_some());
+    let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
+    rt.update(crate::save_cameras_on_quit);
+    assert!(focus(&rt.state).is_none());
+}
+
+#[test]
+fn assigning_one_pin_leaves_the_other_open() {
+    let mut app = editor_with_text();
+    app.with_editor(|ed, db| {
+        for body in ["Adjust the title", "Make this blue"] {
+            db.create_comment(&ed.design.id, &ed.doc.roots[0], "Title", body).expect("comment");
+        }
+        ed.set_right(db, crate::editor::RightTab::Comments);
+    });
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.frame(0.);
+    let id = rt.state.editor().expect("editor").comments[0].id.clone();
+    rt.click(&format!("comment/assign/{id}"));
+    rt.frame(0.016);
+    rt.click("menu/item/1/codex");
+    rt.frame(0.032);
+    let ed = rt.state.editor().expect("editor");
+    assert_eq!(ed.comments.len(), 2);
+    for c in &ed.comments {
+        assert_eq!(c.status.agent(), (c.id == id).then_some("codex"));
+        assert!(c.status.batch_id().is_none());
+    }
+}
+
+#[test]
+fn a_standalone_proposal_can_be_reviewed_after_relaunch() {
+    use sheet_db::branches::Status;
+    let dir = tempfile::tempdir().expect("sandbox");
+    let path = dir.path().join("review.db");
+    let (design, draft) = {
+        let mut app = App::init_at(path.clone(), true);
+        app.create();
+        app.with_editor(|ed, db| {
+            ed.create_branch(db);
+            ed.add_frame(db, 360., 720., "Ticket");
+        });
+        let ed = app.editor().expect("editor");
+        let draft = ed.branch.as_ref().expect("branch");
+        app.db
+            .as_ref()
+            .expect("db")
+            .transition_draft(&ed.design.id, &draft.id, &[Status::Active], Status::Proposed, None)
+            .expect("propose");
+        (ed.design.id.clone(), draft.id.clone())
+    };
+    let mut app = App::init_at(path, true);
+    let files = app.db.as_ref().expect("db").design_heads(sheet_db::Listing::Active).expect("files");
+    assert!(files.iter().any(|f| f.id == design && f.has_proposal));
+    app.open(&design);
+    app.with_editor(|ed, db| ed.set_right(db, crate::editor::RightTab::History));
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.frame(0.);
+    rt.click(&format!("draft/review/{draft}"));
+    rt.frame(0.016);
+    let ed = rt.state.editor().expect("editor");
+    assert!(ed.branch.is_none());
+    let review = ed.review.as_ref().expect("review");
+    assert_eq!(review.comparison.draft.id, draft);
+    assert!(review.changes.iter().any(|c| c.location.contains("Ticket") || c.detail.contains("Ticket")));
+}
+
+#[test]
+fn copy_duplicate_and_delete_keep_sibling_subtrees_together() {
+    let mut app = editor_with_text();
+    app.with_editor(|ed, db| {
+        ed.drop_text(db, [95., 148.], "Subtitle");
+        let original = ed.doc.roots.clone();
+        ed.select_pointer(original[0].clone(), true);
+        let html = ed.selection_html().expect("copy");
+        assert!(html.contains("Members only") && html.contains("Subtitle"));
+        ed.export_selection = true;
+        assert!(ed.export_file(db).is_err());
+        let revision = ed.revision();
+        ed.duplicate(db);
+        assert_eq!(ed.revision(), revision + 1);
+        assert_eq!(ed.doc.roots.len(), 4);
+        assert_eq!(ed.ordered_selection(), ed.doc.roots[2..]);
+        assert_eq!(ed.selection_html().expect("copy").matches("Subtitle").count(), 1);
+        let duplicated = ed.doc.roots.clone();
+        ed.delete_selected(db);
+        assert_eq!(ed.doc.roots, original);
+        ed.undo(db);
+        assert_eq!(ed.doc.roots, duplicated);
+        ed.undo(db);
+        assert_eq!(ed.doc.roots, original);
+    });
+}
+
+#[test]
+fn arrows_edit_text_without_nudging_the_layer() {
+    let mut app = editor_with_text();
+    app.with_editor(|ed, _| {
+        let id = ed.selected.clone().expect("text layer");
+        assert!(ed.begin_canvas_text(&id));
+    });
+    let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.0);
+    rt.update(|_, tx| tx.focus("canvas-text", false));
+    rt.frame(0.016);
+    let revision = rt.state.editor().expect("editor").revision();
+    for key in [rune::Key::End, rune::Key::Left, rune::Key::Text("!".into())] {
+        rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+        rt.frame(0.016);
+    }
+    let ed = rt.state.editor().expect("editor");
+    assert_eq!(ed.revision(), revision);
+    assert_eq!(ed.canvas_text.as_ref().expect("editing").edit.text, "Members onl!y");
+}
+
+#[test]
+fn canvas_toolbar_and_zoom_have_independent_targets_with_an_inspector() {
+    // Logical sizes include 1440 × 900 and the minimum 960 × 620 at 150% scale.
+    for size in [(960., 620.), (960., 600.), (640., 413.), (1280., 800.), (1800., 1125.)] {
+        let mut rt = rune::Runtime::new(editor_with_text(), crate::view, size, rune::Env::default());
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.016);
+        assert!(rt.find("right-island").is_some(), "{size:?}");
+        let zoom = rt.state.editor().expect("editor").zoom;
+        for (key, expected) in [("tool/text", Tool::Text), ("tool/comment", Tool::Comment)] {
+            let (x, y) = rt.find(key).expect("tool");
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.016);
+            let ed = rt.state.editor().expect("editor");
+            assert_eq!(ed.tool, expected, "{key} at {size:?}, ({x}, {y})");
+            assert_eq!(ed.zoom, zoom, "{key} at {size:?}");
+        }
+        rt.click("zoom/out");
+        assert!(rt.state.editor().expect("editor").zoom < zoom, "{size:?}");
+    }
+}
+
+#[test]
+fn opening_a_variable_reveals_the_form_and_alignment_has_names() {
+    let mut rt = rune::Runtime::new(editor_with_text(), crate::view, (1440.0, 900.0), rune::Env::default());
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.016);
+    let before = rt.elements();
+    for (value, name) in [("left", "Align text left"), ("center", "Center text"), ("right", "Align text right")] {
+        let key = format!("type/align/{value}");
+        let item = before.iter().find(|e| e.key.as_ref() == Some(&key)).expect("alignment option");
+        assert_eq!(item.label.as_deref(), Some(name));
+    }
+    rt.update(|_, tx| tx.scroll_into_view_in("inspector", "var/add"));
+    rt.settle_all();
+    rt.click("var/add");
+    rt.settle_all();
+    rt.frame(0.016);
+    let after = rt.elements();
+    let element = |key: &str| after.iter().find(|e| e.key.as_deref() == Some(key)).expect("control");
+    let [_, top, _, height] = element("inspector").rect;
+    assert!(element("var/new/name").focused);
+    for key in ["var/new/name", "var/new/value", "var/new/save"] {
+        let [_, y, _, h] = element(key).rect;
+        assert!(
+            y >= top - 1.0 && y + h <= top + height + 1.0,
+            "{key} at {y}..{}, inspector {top}..{}",
+            y + h,
+            top + height
+        );
+    }
+}
+
+#[test]
+fn component_resets_preserve_placement_and_separate_props_from_appearance() {
+    use sheet_model::PropValue;
+    let mut app = editor_with_text();
+    app.with_editor(|ed, db| {
+        ed.define_component(db);
+        ed.expose_text(db);
+        let component = ed.bound_selection().expect("component").component;
+        let prop = &component.props.first().expect("text prop").name;
+        ed.select(None);
+        ed.insert_instance(db, &component.id);
+        let instance = ed.bound_selection().expect("new instance").instance;
+        let root = &instance.root_id;
+        let origin = |e: &crate::editor::Editor| e.layout.boxes[e.layout.by_node[root]].rect[..2].to_vec();
+        let at = origin(ed);
+        assert_ne!(at, [0., 0.]);
+        assert!(ed.override_reset().is_none(), "placement alone is not a style override");
+        ed.set_prop(db, &instance.id, prop, Some(PropValue::Text("Invite only".into())));
+        ed.set_style(db, "color", Some("#ff0000".into()));
+        assert!(ed.override_reset().is_some());
+        ed.clear_override(db);
+        assert_eq!(origin(ed), at);
+        assert_eq!(ed.doc.instances[&instance.id].props[prop], PropValue::Text("Invite only".into()));
+        assert_ne!(ed.style("color"), Some("#ff0000"));
+        ed.undo(db);
+        assert_eq!(ed.style("color"), Some("#ff0000"));
+        ed.redo(db);
+        ed.set_prop(db, &instance.id, prop, None);
+        assert_eq!(
+            ed.prop_value(&ed.doc.instances[&instance.id], &component, prop),
+            PropValue::Text("Members only".into())
+        );
+        assert_eq!(origin(ed), at);
+    });
+}
+
+#[test]
+fn native_exports_follow_the_page_and_rename_and_keep_images_without_the_database() {
+    use crate::editor::ExportFormat;
+    let dir = tempfile::tempdir().expect("sandbox");
+    let poster = dir.path().join("poster.png");
+    let original = image::RgbaImage::from_pixel(4, 3, image::Rgba([84, 25, 128, 255]));
+    original.save(&poster).expect("png");
+    let mut app = App::init_at(dir.path().join("test.db"), true);
+    app.create();
+    let file = dir.path().join("offprint.html");
+    app.with_editor(|ed, db| {
+        ed.import_images(db, &[poster], Some([120., 120.]));
+        let id = ed.selected.clone().expect("poster");
+        let url = ed.assets[0].src();
+        ed.patch_styles(db, &id, [("background-image".into(), Some(format!("url('{url}')")))].into(), "Backdrop");
+        ed.add_page(db);
+        ed.drop_text(db, [80., 80.], "Second page");
+        db.rename(&ed.design.id, "Offprint").expect("rename");
+        ed.export_format = ExportFormat::Html;
+        let (bytes, name) = ed.export_file(db).expect("export second");
+        assert_eq!(name, "offprint.html");
+        let second = String::from_utf8(bytes).expect("page");
+        assert!(second.contains("Second page") && !second.contains("data:image"));
+        ed.select(None);
+        let code = ed.selection_code(db, sheet_model::code::Styling::Inline).expect("React");
+        assert!(code.contains("Second page") && !code.contains("data:image"));
+        ed.set_page(None);
+        let (bytes, _) = ed.export_file(db).expect("export first");
+        std::fs::write(&file, bytes).expect("move export");
+        ed.reload(db);
+        assert_eq!(ed.design.name, "Offprint");
+        assert_eq!(ed.doc.name, "Offprint");
+        ed.export_format = ExportFormat::Json;
+        let (bytes, name) = ed.export_file(db).expect("json");
+        assert_eq!(name, "offprint.json");
+        assert_eq!(serde_json::from_slice::<sheet_model::Document>(&bytes).expect("document").name, "Offprint");
+    });
+    drop(app);
+    let html = std::fs::read_to_string(file).expect("standalone file");
+    assert!(html.contains("<title>Offprint</title>") && !html.contains("Second page") && !html.contains("/api/asset/"));
+    let embedded: Vec<_> = html.split("data:image/png;base64,").skip(1).collect();
+    assert_eq!(embedded.len(), 2);
+    for data in embedded {
+        let encoded = data.split(['"', '\'', ')', '&']).next().expect("encoded png");
+        let bytes = sheet_db::b64::decode(encoded).expect("base64");
+        assert_eq!(image::load_from_memory(&bytes).expect("embedded png").to_rgba8(), original);
+    }
+}
+
+#[test]
+fn a_canvas_image_drop_creates_a_layer_at_the_pointer_and_a_reusable_asset() {
+    let dir = tempfile::tempdir().expect("sandbox");
+    let image = dir.path().join("poster.png");
+    image::RgbaImage::new(80, 40).save(&image).expect("png");
+    let mut app = App::init_at(dir.path().join("test.db"), true);
+    app.create();
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.016);
+    let (x, y) = rt.find("canvas-island").expect("canvas");
+    let ed = rt.state.editor().expect("editor");
+    let pt = ed.to_page([x - ed.viewport[0], y - ed.viewport[1]]);
+    rt.drop_files(vec![image], Some((x, y)));
+    rt.frame(0.016);
+    rt.state.with_editor(|ed, db| {
+        assert_eq!(ed.assets.len(), 1, "{:?}", ed.status);
+        let id = ed.selected.clone().expect("placed layer");
+        let node = ed.doc.element(&id).expect("image");
+        assert_eq!(node.tag, "img");
+        assert_eq!(node.attributes["src"], ed.assets[0].src());
+        let [left, top, w, h] = ed.layout.boxes[ed.layout.by_node[&id]].rect;
+        assert!(
+            (left + w / 2. - pt[0]).abs() <= 1. && (top + h / 2. - pt[1]).abs() <= 1.,
+            "image {left},{top} {w}×{h}, pointer {pt:?}, view {:?}, style {:?}",
+            ed.viewport,
+            node.styles
+        );
+        assert_eq!((w, h), (80., 40.));
+        ed.undo(db);
+        assert!(ed.doc.roots.is_empty());
+        assert!(db.asset_bytes(&ed.assets[0].id).expect("read asset").is_some());
+    });
+}
