@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 200 200">
+  <defs>
+    <path id="wave" d="M-10 40 Q40 -22 100 40 T210 40" fill="none" stroke="#241b17" stroke-width="10"/>
+    <g id="pair">
+      <use xlink:href="#wave"/>
+      <use xlink:href="#wave" y="14"/>
+    </g>
+  </defs>
+  <g transform="rotate(-24 100 100)">
+    <use xlink:href="#pair"/>
+    <use xlink:href="#pair" y="28"/>
+    <use xlink:href="#pair" y="56"/>
+    <use xlink:href="#pair" y="84"/>
+    <use xlink:href="#pair" y="112"/>
+  </g>
+</svg>

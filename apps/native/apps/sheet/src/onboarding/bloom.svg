@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 200 200">
+  <defs>
+    <path id="petal" d="M100 103 C83 85 62 10 100 5 C138 10 117 85 100 103" fill="#ff4328"/>
+    <g id="cluster">
+      <use xlink:href="#petal"/>
+      <use xlink:href="#petal" transform="rotate(30 100 100)"/>
+      <use xlink:href="#petal" transform="rotate(60 100 100)"/>
+    </g>
+  </defs>
+  <use xlink:href="#cluster"/>
+  <use xlink:href="#cluster" transform="rotate(90 100 100)"/>
+  <use xlink:href="#cluster" transform="rotate(180 100 100)"/>
+  <use xlink:href="#cluster" transform="rotate(270 100 100)"/>
+  <circle cx="100" cy="100" r="21" fill="#271c16"/>
+</svg>

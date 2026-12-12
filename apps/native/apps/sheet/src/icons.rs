@@ -2,6 +2,16 @@
 
 use rune::{Color, El, Icon};
 
+/// A white keyline keeps the pointer distinct over artwork in the same accent.
+pub fn cursor_mark(size: f32, color: Color) -> El {
+    static POINTER: Icon = Icon::svg("sheet-pointer", include_str!("onboarding/cursor.svg"));
+    let inset = size * 0.075;
+    rune::el().size(size, size).inert().a11y_hidden()
+        .child(rune::icon(&POINTER, size).absolute(0., 1.).color(Color::BLACK.alpha(0.24)))
+        .child(rune::icon(&POINTER, size).absolute(0., 0.).color(Color::WHITE))
+        .child(rune::icon(&POINTER, size * 0.82).absolute(inset, inset).color(color))
+}
+
 // Keep the optical masters intact. Rune tints currentColor paths at draw time
 // and renders the color set with its own gradients.
 macro_rules! glyphwork {

@@ -6,3 +6,5 @@ version.workspace = true
 
 [dependencies]
 serde_json = { workspace = true }
+tempfile = "3"
+toml_edit = "0.25"

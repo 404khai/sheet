@@ -95,7 +95,7 @@ pub enum Installed {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallError {
-    /// The config exists but is not readable JSON; it was left untouched.
+    /// The config cannot be safely updated in place.
     Unreadable { path: PathBuf, detail: String },
     WriteFailed { path: PathBuf, detail: String },
 }
@@ -103,7 +103,7 @@ pub enum InstallError {
 impl std::fmt::Display for InstallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            InstallError::Unreadable { path, detail } => write!(f, "Could not read {} as JSON ({detail}). The file was left untouched. Fix or remove it, then try again.", path.display()),
+            InstallError::Unreadable { path, detail } => write!(f, "Could not update {} ({detail}). The file was left untouched. Check the configuration and try again.", path.display()),
             InstallError::WriteFailed { path, detail } => write!(f, "Could not write {} ({detail}). Nothing was changed. Check the folder's permissions, then try again.", path.display()),
         }
     }
@@ -113,77 +113,128 @@ impl std::error::Error for InstallError {}
 
 /// Writes beside `path`, then renames over it, so a crash never leaves half a file.
 pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    use std::io::{self, Write};
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    // Agent configs can include credentials. A repair must not widen access or
+    // silently replace a symlink managed by the user's dotfiles.
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_symlink() => return Err(io::Error::other("This file is a symbolic link. Update its target manually.")),
+        Ok(meta) => temp.as_file().set_permissions(meta.permissions())?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
-    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let temp = path.with_extension(format!("sheet-{}-{nonce}.tmp", std::process::id()));
-    std::fs::write(&temp, text)?;
-    let renamed = std::fs::rename(&temp, path);
-    if renamed.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    renamed
+    temp.write_all(text.as_bytes())?;
+    temp.persist(path).map_err(|e| e.error)?;
+    Ok(())
 }
 
-/// Adds the local Sheet MCP server at `url` to `agent`'s config under `home`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Configuration {
+    Missing,
+    Current,
+    NeedsUpdate,
+    Invalid,
+}
+
+/// Use the same comparison for the status indicator and the repair action.
+pub fn configuration(agent: Agent, url: &str, home: &Path) -> Configuration {
+    match planned_config(agent, url, &agent.config_path(home)) {
+        Ok((Installed::AlreadyInstalled, _)) => Configuration::Current,
+        Ok((Installed::Installed, _)) => Configuration::Missing,
+        Ok((Installed::Updated, _)) => Configuration::NeedsUpdate,
+        Err(_) => Configuration::Invalid,
+    }
+}
+
 pub fn install_agent(agent: Agent, url: &str, home: &Path) -> Result<(PathBuf, Installed), InstallError> {
     let path = agent.config_path(home);
-    if agent == Agent::Codex {
-        return install_codex(&path, url).map(|s| (path, s));
+    let (status, text) = planned_config(agent, url, &path)?;
+    if status != Installed::AlreadyInstalled {
+        write_atomic(&path, &text).map_err(|e| InstallError::WriteFailed { path: path.clone(), detail: e.to_string() })?;
     }
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(InstallError::Unreadable { path, detail: e.to_string() }),
-    };
-    let mut root = if text.trim().is_empty() {
-        if agent == Agent::OpenCode { Json::object(&[("$schema", Json::str("https://opencode.ai/config.json"))]) } else { Json::Object(Vec::new()) }
-    } else {
-        match Json::parse(&text) {
-            Ok(v @ Json::Object(_)) => v,
-            Ok(_) => return Err(InstallError::Unreadable { path, detail: "the top-level value is not an object".into() }),
-            Err(detail) => return Err(InstallError::Unreadable { path, detail }),
-        }
-    };
-    let (key, entry) = agent.json_entry(url);
-    let mut servers = match root.get(key) {
-        Some(v @ Json::Object(_)) => v.clone(),
-        _ => Json::Object(Vec::new()),
-    };
-    let current = servers.get(SERVER_NAME).cloned();
-    if current.as_ref() == Some(&entry) {
-        return Ok((path, Installed::AlreadyInstalled));
-    }
-    servers.set(SERVER_NAME, entry);
-    root.set(key, servers);
-    write_atomic(&path, &format!("{}\n", root.pretty())).map_err(|e| InstallError::WriteFailed { path: path.clone(), detail: e.to_string() })?;
-    Ok((path, if current.is_some() { Installed::Updated } else { Installed::Installed }))
+    Ok((path, status))
 }
 
-fn install_codex(path: &Path, url: &str) -> Result<Installed, InstallError> {
+fn planned_config(agent: Agent, url: &str, path: &Path) -> Result<(Installed, String), InstallError> {
+    let unreadable = |detail| InstallError::Unreadable { path: path.into(), detail };
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(InstallError::Unreadable { path: path.into(), detail: e.to_string() }),
+        Err(e) => return Err(unreadable(e.to_string())),
     };
-    if text.lines().any(|l| l.trim_start().starts_with(&format!("[mcp_servers.{SERVER_NAME}]"))) {
-        return Ok(Installed::AlreadyInstalled);
+    if agent == Agent::Codex {
+        return codex_config(&text, url).map_err(unreadable);
     }
-    let sep = if text.is_empty() || text.ends_with("\n\n") { "" } else if text.ends_with('\n') { "\n" } else { "\n\n" };
-    write_atomic(path, &format!("{text}{sep}[mcp_servers.{SERVER_NAME}]\nurl = \"{url}\"\n")).map_err(|e| InstallError::WriteFailed { path: path.into(), detail: e.to_string() })?;
-    Ok(Installed::Installed)
+    let mut root = if text.trim().is_empty() {
+        if agent == Agent::OpenCode { Json::object(&[("$schema", Json::str("https://opencode.ai/config.json"))]) } else { Json::Object(Vec::new()) }
+    } else {
+        Json::parse(&text).map_err(unreadable)?
+    };
+    if !matches!(root, Json::Object(_)) {
+        return Err(unreadable("the top-level value must be an object".into()));
+    }
+    let (key, expected) = agent.json_entry(url);
+    let mut servers = root.get(key).cloned().unwrap_or_else(|| Json::Object(Vec::new()));
+    let current = servers.get(SERVER_NAME);
+    let mut entry = current.cloned().unwrap_or_else(|| Json::Object(Vec::new()));
+    if !matches!(servers, Json::Object(_)) || !matches!(entry, Json::Object(_)) || entry.get("command").is_some() {
+        return Err(unreadable(format!("expected an HTTP server entry at {key}.{SERVER_NAME}")));
+    }
+    if let Json::Object(fields) = expected {
+        for (k, v) in fields {
+            entry.set(&k, v);
+        }
+    }
+    for (key, value) in [("enabled", true), ("disabled", false)] {
+        if entry.get(key).is_some() {
+            entry.set(key, Json::Bool(value));
+        }
+    }
+    if current == Some(&entry) {
+        return Ok((Installed::AlreadyInstalled, text));
+    }
+    let status = if current.is_some() { Installed::Updated } else { Installed::Installed };
+    servers.set(SERVER_NAME, entry);
+    root.set(key, servers);
+    Ok((status, format!("{}\n", root.pretty())))
 }
 
-/// Whether `agent` already has a `sheet` server in its config.
-pub fn is_installed(agent: Agent, home: &Path) -> bool {
-    let path = agent.config_path(home);
-    let Ok(text) = std::fs::read_to_string(&path) else { return false };
-    if agent == Agent::Codex {
-        return text.lines().any(|l| l.trim_start().starts_with(&format!("[mcp_servers.{SERVER_NAME}]")));
+fn codex_config(text: &str, url: &str) -> Result<(Installed, String), String> {
+    use toml_edit::{DocumentMut, Item, Table, Value};
+    let mut doc = text.parse::<DocumentMut>().map_err(|e| e.message().to_owned())?;
+    let mut parent = Table::new();
+    parent.set_implicit(true);
+    let servers = doc.entry("mcp_servers").or_insert(Item::Table(parent)).as_table_like_mut()
+        .ok_or("mcp_servers must be a table")?;
+    let existing = servers.contains_key(SERVER_NAME);
+    let sheet = servers.entry(SERVER_NAME).or_insert(Item::Table(Table::new())).as_table_like_mut()
+        .ok_or("mcp_servers.sheet must be a table")?;
+    if sheet.contains_key("command") {
+        return Err("mcp_servers.sheet launches a command. Choose a different name for that server before adding Sheet’s HTTP endpoint".into());
     }
-    let (key, _) = agent.json_entry("");
-    Json::parse(&text).ok().and_then(|r| r.get(key).and_then(|s| s.get(SERVER_NAME)).cloned()).is_some()
+    let mut changed = false;
+    for (key, value) in [("url", Value::from(url)), ("enabled", Value::from(true)), ("disabled", Value::from(false))] {
+        match sheet.get_mut(key) {
+            Some(item) => {
+                let old = item.as_value_mut().ok_or_else(|| format!("invalid mcp_servers.sheet.{key}"))?;
+                if old.as_str() == value.as_str() && old.as_bool() == value.as_bool() {
+                    continue;
+                }
+                let decor = old.decor().clone();
+                *old = value;
+                *old.decor_mut() = decor;
+            }
+            None if key == "url" => { sheet.insert(key, Item::Value(value)); }
+            None => continue,
+        }
+        changed = true;
+    }
+    if !changed {
+        return Ok((Installed::AlreadyInstalled, text.to_owned()));
+    }
+    Ok((if existing { Installed::Updated } else { Installed::Installed }, doc.to_string()))
 }
 
 /// The skill's files, embedded so the app can install it without the repository.
@@ -205,7 +256,8 @@ pub const SKILL_FILES: &[(&str, &str)] = &[
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SkillStatus {
     Installed,
-    Updated,
+    Updated { backup: Option<PathBuf> },
+    Unchanged,
     /// The tool is not on this machine.
     Skipped,
     Failed(String),
@@ -218,10 +270,8 @@ pub struct SkillResult {
     pub status: SkillStatus,
 }
 
-/// Copies the design skill into every agent skills folder on this machine, replacing an older
-/// copy whole so retired reference files do not linger.
-pub fn install_skill(home: &Path) -> Vec<SkillResult> {
-    let targets: [(&'static str, PathBuf, Option<PathBuf>); 7] = [
+fn skill_targets(home: &Path) -> impl Iterator<Item = (&'static str, PathBuf, bool)> {
+    [
         ("Shared agents folder (Codex, OpenCode, Copilot, Cursor)", home.join(".agents").join("skills"), None),
         ("Claude Code", home.join(".claude").join("skills"), Some(home.join(".claude"))),
         ("Cursor", home.join(".cursor").join("skills"), Some(home.join(".cursor"))),
@@ -229,32 +279,108 @@ pub fn install_skill(home: &Path) -> Vec<SkillResult> {
         ("OpenCode", home.join(".config").join("opencode").join("skills"), Some(home.join(".config").join("opencode"))),
         ("Copilot", home.join(".copilot").join("skills"), Some(home.join(".copilot"))),
         ("Antigravity", home.join(".gemini").join("antigravity").join("skills"), Some(home.join(".gemini").join("antigravity"))),
-    ];
-    targets
-        .into_iter()
-        .map(|(label, dir, requires)| {
-            let path = dir.join(SKILL_NAME);
-            if requires.is_some_and(|r| !r.exists()) {
-                return SkillResult { label, path, status: SkillStatus::Skipped };
+    ].into_iter().map(|(label, dir, requires)| (label, dir.join(SKILL_NAME), requires.is_none_or(|r| r.is_dir())))
+}
+
+/// Only managed files with different contents need review. Other files are never touched.
+pub fn skill_changes(home: &Path) -> Vec<PathBuf> {
+    let mut changes = Vec::new();
+    for (_, path, available) in skill_targets(home) {
+        if available && let Ok(plan) = skill_plan(&path) {
+            changes.extend(plan.into_iter().filter(|f| f.replaces).map(|f| path.join(f.name)));
+        }
+    }
+    changes
+}
+
+struct GuideFile {
+    name: &'static str,
+    content: &'static str,
+    replaces: bool,
+}
+
+fn skill_plan(path: &Path) -> std::io::Result<Vec<GuideFile>> {
+    use std::{fs, io};
+    let mut plan = Vec::new();
+    for &(name, content) in SKILL_FILES {
+        let mut target = path.to_owned();
+        for part in Path::new(name).components() {
+            if target.is_symlink() {
+                return Err(io::Error::other(format!("{} is a symlink", target.display())));
             }
-            let existed = path.exists();
-            let written = (|| -> std::io::Result<()> {
-                if existed {
-                    std::fs::remove_dir_all(&path)?;
-                }
-                for (file, content) in SKILL_FILES {
-                    write_atomic(&path.join(file), content)?;
-                }
-                Ok(())
-            })();
-            let status = match written {
-                Ok(()) if existed => SkillStatus::Updated,
-                Ok(()) => SkillStatus::Installed,
-                Err(e) => SkillStatus::Failed(format!("Could not write {} ({e}). Check the folder's permissions, then try again.", path.display())),
-            };
-            SkillResult { label, path, status }
-        })
-        .collect()
+            target.push(part);
+        }
+        let replaces = match fs::symlink_metadata(&target) {
+            Ok(m) if !m.is_file() => return Err(io::Error::other(format!("{} is not a regular file", target.display()))),
+            Ok(_) if fs::read(&target)? == content.as_bytes() => continue,
+            Ok(_) => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        };
+        plan.push(GuideFile { name, content, replaces });
+    }
+    Ok(plan)
+}
+
+fn install_guide(path: &Path) -> std::io::Result<SkillStatus> {
+    use std::{fs, io};
+    let plan = skill_plan(path)?;
+    if plan.is_empty() {
+        return Ok(SkillStatus::Unchanged);
+    }
+    let dir = path.parent().ok_or_else(|| io::Error::other("missing skills folder"))?;
+    fs::create_dir_all(dir)?;
+    let stage = tempfile::Builder::new().prefix(".sheet-stage-").tempdir_in(dir)?;
+    // Keep backups outside skill discovery, so a saved SKILL.md cannot be loaded twice.
+    let backup = if plan.iter().any(|f| f.replaces) {
+        let owner = dir.parent().ok_or_else(|| io::Error::other("missing agent folder"))?;
+        Some(tempfile::Builder::new().prefix("sheet-guide-backup-").tempdir_in(owner)?)
+    } else { None };
+    for file in &plan {
+        write_atomic(&stage.path().join(file.name), file.content)?;
+        if file.replaces && let Some(saved) = &backup {
+            let copy = saved.path().join(file.name);
+            if let Some(parent) = copy.parent() { fs::create_dir_all(parent)?; }
+            fs::copy(path.join(file.name), copy)?;
+        }
+    }
+    if !path.exists() {
+        fs::rename(stage.path(), path)?;
+        return Ok(SkillStatus::Installed);
+    }
+    for file in &plan {
+        if let Some(parent) = path.join(file.name).parent() { fs::create_dir_all(parent)?; }
+    }
+    for (index, file) in plan.iter().enumerate() {
+        if let Err(e) = fs::rename(stage.path().join(file.name), path.join(file.name)) {
+            let mut failed = Vec::new();
+            for old in plan[..index].iter().rev() {
+                let dst = path.join(old.name);
+                let restored = match &backup {
+                    Some(saved) if old.replaces => fs::copy(saved.path().join(old.name), dst).map(|_| ()),
+                    _ => fs::remove_file(dst),
+                };
+                if restored.is_err() { failed.push(old.name); }
+            }
+            if !failed.is_empty() {
+                let saved = backup.map(|b| format!(" Originals saved in {}.", b.keep().display())).unwrap_or_default();
+                return Err(io::Error::other(format!("{e}. Check {} after recovery.{saved}", failed.join(", "))));
+            }
+            return Err(e);
+        }
+    }
+    Ok(SkillStatus::Updated { backup: backup.map(tempfile::TempDir::keep) })
+}
+
+pub fn install_skill(home: &Path) -> Vec<SkillResult> {
+    skill_targets(home).map(|(label, path, available)| {
+        let status = if available {
+            install_guide(&path).unwrap_or_else(|e| SkillStatus::Failed(format!("Could not update {} ({e}). Check the listed path and try again.", path.display())))
+        } else {
+            SkillStatus::Skipped
+        };
+        SkillResult { label, path, status }
+    }).collect()
 }
 
 #[cfg(test)]

@@ -138,7 +138,6 @@ impl App {
         let db = Db::open(&path).map_err(|e| e.to_string());
         let prefs_file = (path.as_os_str() != ":memory:").then(|| path.with_file_name("settings.json"));
         let prefs = prefs_file.as_deref().map(settings::Prefs::load_at).unwrap_or_default();
-        let onboarding = (!headless && (onboarding::ALWAYS || !prefs.onboarded)).then(|| onboarding::Onboarding::new());
         let images = sheet_render::Images::new(asset_source(path.clone()), true);
         let player = sheet_shaders::Player::spawn();
         // One folder per database file, so a copy (`SHEET_DATA_DIR`, a test db) beside the
@@ -167,6 +166,8 @@ impl App {
             let addr = std::env::var("SHEET_MCP_ADDR").unwrap_or_else(|_| sheet_server::DEFAULT_ADDR.into());
             sheet_server::spawn(&addr, path, presence.clone()).map_err(|e| e.to_string())
         };
+        let onboarding = (!headless && (onboarding::ALWAYS || !prefs.onboarded))
+            .then(|| onboarding::Onboarding::new(&server));
         App {
             db,
             presence,
@@ -212,7 +213,7 @@ impl App {
 
     pub fn open_settings(&mut self) {
         if self.settings.is_none() {
-            self.settings = Some(settings::Settings::open());
+            self.settings = Some(settings::Settings::open(settings::mcp_url(&self.server)));
         }
     }
 
@@ -493,7 +494,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     tx.wake_after(std::time::Duration::from_millis(every));
     let now = sheet_db::now_ms();
     let presence = s.presence.clone();
-    let mut changed = onboarding::poll(s, clock, tx);
+    let mut changed = onboarding::poll(s, tx);
     changed |= s.poll_figma_import(tx);
     let due_home = clock - s.last_home_poll > 2.0;
     // An update check and the agent status answer from threads: look often while one is
@@ -623,6 +624,10 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
 /// a field or the canvas alike, as in a browser. ⌃⇥ and ⌃⇧⇥, or ⌘⇧] and ⌘⇧[, step through
 /// the tabs; ⌘1 to ⌘9 jump to one. Dialogs and menus keep their keys.
 fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.onboarding.is_some() {
+        return matches!(ev.key, Key::Escape | Key::Enter | Key::Left | Key::Right)
+            && onboarding::on_key(s, ev, tx);
+    }
     if s.settings.is_some() || s.palette.is_some() || s.menu.is_some() || s.paint_picker.is_some() || s.figma_import.link_dialog.is_some() {
         return false;
     }
@@ -1049,21 +1054,21 @@ fn scene_home_light(s: &mut App) {
     s.theme_choice = ThemeChoice::Light;
 }
 
-/// The welcome's intro mid-beat, and its three pages a few seconds in.
+/// Keep the original snapshot name for the opening screen.
 fn scene_welcome_intro(s: &mut App) {
-    s.onboarding = Some(onboarding::Onboarding::new().at(onboarding::Page::Intro, 1.4));
+    scene_welcome(s);
 }
 
 fn scene_welcome(s: &mut App) {
-    s.onboarding = Some(onboarding::Onboarding::new().at(onboarding::Page::Tour, 6.0));
+    s.onboarding = Some(onboarding::Onboarding::new(&s.server).at(onboarding::Page::Tour));
 }
 
 fn scene_welcome_setup(s: &mut App) {
-    s.onboarding = Some(onboarding::Onboarding::new().at(onboarding::Page::Setup, 6.0));
+    s.onboarding = Some(onboarding::Onboarding::new(&s.server).at(onboarding::Page::Setup));
 }
 
 fn scene_welcome_ready(s: &mut App) {
-    s.onboarding = Some(onboarding::Onboarding::new().at(onboarding::Page::Welcome, 6.0));
+    s.onboarding = Some(onboarding::Onboarding::new(&s.server).at(onboarding::Page::Agents));
 }
 
 /// The file list's Undo notice up and the second tile lifted as if under the pointer. The

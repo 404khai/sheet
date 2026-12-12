@@ -3,13 +3,12 @@
 
 mod appearance;
 
-pub(crate) use appearance::theme_choices;
-
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use rune::{Color, El, ScrollSpec, col, el, row};
 use serde_json::{Value, json};
+use sheet_setup::Configuration;
 
 use crate::icons::{agent_logo_color, app_icon, color, icon};
 use crate::theme::{Accent, Theme, mo, ty};
@@ -35,6 +34,12 @@ pub enum UpdateState {
     Failed(String),
 }
 
+type AgentConfigs = [Configuration; sheet_setup::Agent::ALL.len()];
+
+pub(crate) fn mcp_url(server: &Result<std::net::SocketAddr, String>) -> Option<String> {
+    server.as_ref().ok().map(|addr| format!("http://{addr}/mcp"))
+}
+
 pub struct Settings {
     pub section: Section,
     #[cfg(debug_assertions)]
@@ -44,27 +49,28 @@ pub struct Settings {
     pub update: Arc<Mutex<UpdateState>>,
     /// Whether each of `Agent::ALL` points at Sheet, read from their config files on a thread
     /// when Settings opens (some are large); `None` until that answers.
-    pub connected: Arc<Mutex<Option<[bool; sheet_setup::Agent::ALL.len()]>>>,
+    pub connected: Arc<Mutex<Option<AgentConfigs>>>,
+    skill_changes: Vec<PathBuf>,
     /// The interface size while its slider is held; it applies (and saves) on release, so the
     /// window does not rescale under the pointer mid-drag.
     pub scale_draft: Option<f32>,
     /// What the threads had answered when the window last drew, so a poll redraws only when
     /// an answer arrives rather than on every tick while one is pending.
-    seen: (Option<[bool; sheet_setup::Agent::ALL.len()]>, UpdateState),
+    seen: (Option<AgentConfigs>, UpdateState),
 }
 
 impl Settings {
-    pub fn open() -> Settings {
+    pub fn open(url: Option<String>) -> Settings {
         let connected = Arc::new(Mutex::new(None));
         let slot = connected.clone();
         let _ = std::thread::Builder::new().name("sheet-agents".into()).spawn(move || {
             let home = home();
-            let found = sheet_setup::Agent::ALL.map(|a| sheet_setup::is_installed(a, &home));
+            let found = sheet_setup::Agent::ALL.map(|a| url.as_deref().map_or(Configuration::Missing, |url| sheet_setup::configuration(a, url, &home)));
             if let Ok(mut s) = slot.lock() {
                 *s = Some(found);
             }
         });
-        Settings { #[cfg(debug_assertions)] extension_setup: None, section: Section::Appearance, messages: Vec::new(), update: Arc::new(Mutex::new(UpdateState::Idle)), connected, scale_draft: None, seen: (None, UpdateState::Idle) }
+        Settings { #[cfg(debug_assertions)] extension_setup: None, section: Section::Appearance, messages: Vec::new(), update: Arc::new(Mutex::new(UpdateState::Idle)), connected, skill_changes: Vec::new(), scale_draft: None, seen: (None, UpdateState::Idle) }
     }
 
     /// Whether a thread is still working (the agent check or an update check).
@@ -239,46 +245,51 @@ impl App {
         }
     }
 
-    fn mcp_url(&self) -> String {
-        let addr = match &self.server {
-            Ok(a) => a.to_string(),
-            Err(_) => sheet_server::DEFAULT_ADDR.to_owned(),
-        };
-        format!("http://{addr}/mcp")
-    }
-
     pub fn connect_agent(&mut self, agent: sheet_setup::Agent) {
-        let url = self.mcp_url();
+        let Some(url) = mcp_url(&self.server) else { return };
         let line = match sheet_setup::install_agent(agent, &url, &home()) {
-            Ok((path, sheet_setup::Installed::AlreadyInstalled)) => format!("{} was already connected ({}).", agent.label(), path.display()),
+            Ok((_, sheet_setup::Installed::AlreadyInstalled)) => format!("{} is configured for {url}. Restart the agent if needed.", agent.label()),
             Ok((path, sheet_setup::Installed::Updated)) => format!("{} now points at {url} ({}). Restart it to pick this up.", agent.label(), path.display()),
-            Ok((path, sheet_setup::Installed::Installed)) => format!("{} is connected ({}). Restart it to pick this up.", agent.label(), path.display()),
+            Ok((_, sheet_setup::Installed::Installed)) => format!("{} is configured for {url}. Restart it to pick this up.", agent.label()),
             Err(e) => e.to_string(),
         };
+        if let Some(o) = self.onboarding.as_mut() {
+            o.message = Some(line.clone());
+        }
         if let Some(s) = self.settings.as_mut() {
+            s.skill_changes.clear();
             s.messages = vec![line];
             if let Ok(mut c) = s.connected.lock()
                 && let Some(found) = c.as_mut()
                 && let Some(i) = sheet_setup::Agent::ALL.iter().position(|a| *a == agent)
             {
-                found[i] = sheet_setup::is_installed(agent, &home());
+                found[i] = sheet_setup::configuration(agent, &url, &home());
             }
         }
     }
 
     pub fn install_skill(&mut self) {
-        let lines = sheet_setup::install_skill(&home())
+        let Some(s) = self.settings.as_mut() else { return };
+        let home = home();
+        let changes = sheet_setup::skill_changes(&home);
+        if !changes.is_empty() && changes != s.skill_changes {
+            s.messages = vec!["These guide files differ. Back up and update to replace them. Other files will stay in place.".into()];
+            s.messages.extend(changes.iter().map(|path| path.display().to_string()));
+            s.skill_changes = changes;
+            return;
+        }
+        s.skill_changes.clear();
+        s.messages = sheet_setup::install_skill(&home)
             .into_iter()
             .map(|r| match r.status {
                 sheet_setup::SkillStatus::Installed => format!("{}: installed", r.label),
-                sheet_setup::SkillStatus::Updated => format!("{}: updated", r.label),
+                sheet_setup::SkillStatus::Updated { backup: Some(path) } => format!("{} updated. Previous files saved in {}", r.label, path.display()),
+                sheet_setup::SkillStatus::Updated { backup: None } => format!("{} updated", r.label),
+                sheet_setup::SkillStatus::Unchanged => format!("{} is up to date", r.label),
                 sheet_setup::SkillStatus::Skipped => format!("{}: not on this machine", r.label),
                 sheet_setup::SkillStatus::Failed(e) => format!("{}: {e}", r.label),
             })
             .collect();
-        if let Some(s) = self.settings.as_mut() {
-            s.messages = lines;
-        }
     }
 }
 
@@ -337,6 +348,7 @@ fn copy_button(t: &Theme, key: &str, help: &'static str, text: String) -> El {
         .on_press(move |s: &mut App, tx: &mut rune::Tx| {
             tx.copy_rich(rune::ClipboardContent::new(text.clone()));
             if let Some(st) = s.settings.as_mut() {
+                st.skill_changes.clear();
                 st.messages = vec!["Copied to clipboard.".to_owned()];
             }
         })
@@ -345,8 +357,8 @@ fn copy_button(t: &Theme, key: &str, help: &'static str, text: String) -> El {
 fn agents(t: &Theme, app: &App) -> El {
     let found = app.settings.as_ref().and_then(|s| s.connected.lock().ok().and_then(|c| *c));
     let server = match &app.server {
-        Ok(_) => {
-            let url = app.mcp_url();
+        Ok(addr) => {
+            let url = format!("http://{addr}/mcp");
             row().w_full().h(38.0).pl(13.0).pr(6.0).radius(9.0).continuous_corners().fill(t.field).items_center().gap(8.0)
                 .child(el().size(7.0, 7.0).radius(3.5).fill(t.success))
                 .child(label("Local MCP server", ty::SM, t.ink).grow(1.0))
@@ -359,14 +371,22 @@ fn agents(t: &Theme, app: &App) -> El {
     for (i, agent) in sheet_setup::Agent::ALL.into_iter().enumerate() {
         let key = format!("settings/agent/{}", agent.id());
         let action = match found.map(|all| all[i]) {
-            Some(true) => {
-                let help = format!("Reconnect {}", agent.label());
+            _ if app.server.is_err() => label("Server offline", ty::SM, t.muted_fg),
+            Some(Configuration::Current) => {
+                let help = format!("Check {} configuration", agent.label());
                 row().items_center().gap(8.0)
                     .child(el().size(6.0, 6.0).radius(3.0).fill(t.success))
-                    .child(label("Connected", ty::SM, t.muted_fg))
+                    .child(label("Configured", ty::SM, t.muted_fg))
                     .child(icon_button(t, &key, "rotate", &help).label(help).on_press(move |s: &mut App| s.connect_agent(agent)))
             }
-            Some(false) => secondary(t, &key, "Connect")
+            Some(Configuration::NeedsUpdate) => secondary(t, &key, "Repair")
+                .label(format!("Repair {} configuration", agent.label()))
+                .help("Set the current Sheet URL and enable this entry")
+                .on_press(move |s: &mut App| s.connect_agent(agent)),
+            Some(Configuration::Invalid) => secondary(t, &key, "Check config")
+                .label(format!("Check {} configuration", agent.label()))
+                .on_press(move |s: &mut App| s.connect_agent(agent)),
+            Some(Configuration::Missing) => secondary(t, &key, "Connect")
                 .label(format!("Connect {}", agent.label()))
                 .help(format!("Add Sheet’s MCP address to the {} configuration", agent.label()))
                 .on_press(move |s: &mut App| s.connect_agent(agent)),
@@ -377,9 +397,10 @@ fn agents(t: &Theme, app: &App) -> El {
             .child(label(agent.label(), ty::MEDIUM, t.ink).grow(1.0))
             .child(action));
     }
+    let skill = if app.settings.as_ref().is_some_and(|s| !s.skill_changes.is_empty()) { "Back up and update" } else { "Install skill" };
     col().w_full().child(server).child(list).child(rule(t))
         .child(setting(t, "Design skill", "Add Sheet’s design guide to your local agents.",
-            secondary(t, "settings/skill", "Install skill").on_press(|s: &mut App| s.install_skill())))
+            secondary(t, "settings/skill", skill).on_press(|s: &mut App| s.install_skill())))
 }
 
 fn shortcuts(t: &Theme) -> El {
@@ -414,6 +435,8 @@ fn shortcuts(t: &Theme) -> El {
         ("Text", &[
             ("⌘B  ⌘I  ⌘U", "Bold, italic, and underline"),
             ("⌥⌘L  ⌥⌘T  ⌥⌘R", "Align left, center, or right"),
+            ("Shift-click", "Add or remove a sibling layer"),
+            ("Arrows  ⇧Arrows", "Move free layers by 1 or 10 px"),
             ("⇧⌘>  ⇧⌘<", "Increase or decrease size (⌥ for steps of 10)"),
         ]),
     ];
@@ -509,6 +532,7 @@ fn sidebar(t: &Theme, current: Section, width: f32) -> El {
             .on_press(move |a: &mut App| {
                 if let Some(st) = a.settings.as_mut() && st.section != sec {
                     st.section = sec;
+                    st.skill_changes.clear();
                     st.messages.clear();
                 }
             }));

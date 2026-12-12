@@ -1,4 +1,4 @@
-//! Appearance controls. The welcome flow and Settings use the same live editor previews.
+//! Appearance controls and live editor previews for Settings.
 
 use rune::{Color, El, Key, KeyEvent, Shadow, Tx, col, el, row};
 
@@ -41,7 +41,7 @@ fn miniature(t: Theme, width: f32, offset: f32) -> El {
         .children([81.0, 91.0, 101.0, 111.0].map(|x| rect(x, 77.0, 4.0, 4.0, 1.5, if x == 81.0 { t.selection } else { muted })))
 }
 
-pub(crate) fn theme_choices(t: &Theme, prefs: &Prefs, key: &str, width: f32) -> El {
+fn theme_choices(t: &Theme, prefs: &Prefs, key: &str, width: f32) -> El {
     let w = ((width - 24.0) / 3.0 - 8.0).floor();
     let h = w * 0.55;
     let mut choices = row().role("radiogroup").label("Appearance").w(width).justify_between();
