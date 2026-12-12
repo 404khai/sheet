@@ -68,8 +68,10 @@ client displays payload items as `unknown`, consult the reference for that type.
 - Prefer a branch when the user wants a proposal, an alternative, or review
   before Main changes. Proposed branches are read-only. A version records a
   checkpoint on the current target, while applying a branch changes Main.
-- For comments, read the anchor and discussion with `getCommentContext`, claim
-  the full batch, and work on one draft. Direct resolution requires reviewer
+- For comments, use `getCommentContext` to read the discussion and inspect the
+  canvas crop and attached reference pictures. For any missing picture, pass
+  its `attachmentId` from `messages[].attachments` with the thread ID.
+  Claim the full batch and work on one draft. Direct resolution requires reviewer
   permission, a live claim, and Main transaction IDs.
 - `deleteDesign` archives. `deleteDesign` and `closeBranch` require explicit
   authorization and `confirmed: true`. Re-read before destructive layer or page

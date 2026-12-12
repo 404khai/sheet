@@ -38,7 +38,9 @@ still uses Sheet's HTML/SVG and CSS model, so continue with ordinary
   name and stage color live in metadata. Use `page.setName` and
   `page.setStage` with `pageId: null` for those edits.
 - Pages added through the native **Add page** control are open. The MCP
-  `createPage` tool makes a bounded, painted page. Pass its `pageId` to
+  `createPage` tool makes a bounded, painted page by default. Pass
+  `open: true` for an infinite canvas. A bounded page must have enough
+  room for the entire frame. Pass its `pageId` to
   `createFrame`, or use it as `parentId` for content directly on the page.
   Place separate frames on one page for adjacent screens. Give each
   requested separate page its own wrapper and size.

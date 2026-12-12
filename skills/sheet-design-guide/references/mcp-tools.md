@@ -48,7 +48,7 @@ For payloads that the advertised schema describes as generic objects, read
 | `renameDesign` | `designId`, `name` | — |
 | `deleteDesign` | `designId`, `confirmed` | — |
 | `listPages` | `designId` | `draftId` |
-| `createPage` | `designId` | `draftId`, `name`, `width`, `height`, `background` |
+| `createPage` | `designId` | `draftId`, `name`, `width`, `height`, `background`, `open` |
 | `listFramePresets` | — | — |
 | `captureWebsite` | `designId`, `url` | `draftId`, `pageId`, `width`, `height`, `fullPage`, `waitMs` |
 | `createFrame` | `designId` | `draftId`, `preset`, `width`, `height`, `name`, `pageId`, `left`, `top` |
@@ -81,8 +81,8 @@ For payloads that the advertised schema describes as generic objects, read
 | Tool | Required arguments | Optional arguments |
 |---|---|---|
 | `listComments` | `designId` | `draftId`, `nodeId`, `pageId`, `author`, `status`, `agent` |
-| `waitForComments` | `designId` | `draftId`, `nodeId`, `pageId`, `author`, `timeoutMs`, `agent` |
-| `getCommentContext` | `designId` | `commentId`, `threadId`, `draftId`, `includeImage`, `includeActivity` |
+| `waitForComments` | `designId` | `draftId`, `nodeId`, `pageId`, `author`, `timeoutMs`, `agent`, `includeImage` |
+| `getCommentContext` | `designId` | `commentId`, `threadId`, `draftId`, `includeImage`, `includeActivity`, `attachmentId` |
 | `createComment` | `designId`, `body` | `nodeId`, `draftId`, `anchor`, `markup` |
 | `replyToComment` | `designId`, `commentId`, `body` | — |
 | `editCommentMessage` | `designId`, `commentId`, `messageId`, `body` | — |
@@ -97,7 +97,9 @@ For payloads that the advertised schema describes as generic objects, read
 ## Read results before continuing
 
 - `listDesigns` returns an array with each design’s `id`, `name`, `revision`,
-  `openUrl`, and agents. `getWebDocument` returns `status: "ready"`,
+  `openHint`, and agents. The macOS app bundle also returns a local `openUrl`
+  for the design. You can always open a design by pasting its ID into Sheet’s
+  search palette (⌘K on macOS, Ctrl+K elsewhere). `getWebDocument` returns `status: "ready"`,
   `designId`, `name`, `revision`, and `document`. Read a branch’s revision
   from a branch-scoped result.
 - `applyWebTransaction` returns `applied`, `revision`, and on success
