@@ -141,6 +141,8 @@ pub struct Editor {
     /// Bumped on every document or page change; the canvas memo keys on it.
     pub version: u64,
     pub selected: Option<NodeId>,
+    /// Siblings selected alongside the primary layer. The primary is always present first.
+    pub additional_selection: Vec<NodeId>,
     pub hovered: Option<NodeId>,
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -291,6 +293,8 @@ pub struct Editor {
     /// selection and closes without one; its button opens or closes it by hand.
     pub left_open: bool,
     pub right_open: bool,
+    /// On a narrow window, the Layers toggle can temporarily replace the inspector.
+    pub prefer_layers: bool,
     /// View > Rulers: pixel rulers along the canvas top and left edges.
     pub rulers: bool,
     /// View > Pixel Grid: a one-pixel grid drawn once zoomed in far enough to see pixels.
@@ -731,6 +735,7 @@ impl Editor {
             layout,
             version: 1,
             selected: None,
+            additional_selection: Vec::new(),
             hovered: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -822,6 +827,7 @@ impl Editor {
             pen_hover: None,
             left_open: true,
             right_open: true,
+            prefer_layers: false,
             rulers: false,
             pixel_grid: true,
             components_resize: None,
@@ -919,6 +925,7 @@ impl Editor {
     pub fn set_right(&mut self, db: &Db, tab: RightTab) {
         self.right = tab;
         self.right_open = true;
+        self.prefer_layers = false;
         self.confirm_restore = None;
         match tab {
             RightTab::Comments => self.refresh_comments(db),
@@ -1048,24 +1055,32 @@ impl Editor {
     }
 
     /// The file the Export tab makes: its bytes and a file name.
-    pub fn export_file(&self) -> Result<(Vec<u8>, String), String> {
-        let web_doc = &self.doc;
+    pub fn export_file(&self, db: &Db) -> Result<(Vec<u8>, String), String> {
+        if self.export_format != ExportFormat::Json && self.export_selection && !self.additional_selection.is_empty() {
+            return Err("Group the selected layers to export them together, or choose Page.".into());
+        }
         // Exports need every image now; the shared store would leave decoding ones out.
         let images = self.images.synchronous();
-        let base = slug(&self.design.name);
+        let current_name = db.design_name(&self.design.id).map_err(|e| say(&e))?;
+        let base = slug(&current_name);
         let root = if self.export_selection { self.selected.clone().or_else(|| self.page.clone()) } else { self.page.clone() };
         let name = |ext: &str| format!("{base}.{ext}");
         match self.export_format {
-            ExportFormat::Html if self.export_tailwind => Ok((web_doc.to_tailwind_page().into_bytes(), name("html"))),
-            ExportFormat::Html => Ok((web_doc.to_page().into_bytes(), name("html"))),
-            f @ (ExportFormat::Tsx | ExportFormat::Jsx) => {
+            f @ (ExportFormat::Html | ExportFormat::Tsx | ExportFormat::Jsx) => {
                 use sheet_model::code::{Lang, Styling};
                 let styling = if self.export_tailwind { Styling::Tailwind } else { Styling::Inline };
-                let lang = if f == ExportFormat::Tsx { Lang::Tsx } else { Lang::Jsx };
-                let code = web_doc.to_react(root.as_deref(), styling, lang)?;
-                Ok((code.into_bytes(), format!("{}.{}", sheet_model::code::pascal(&self.design.name), f.ext())))
+                let lang = match f { ExportFormat::Tsx => Some(Lang::Tsx), ExportFormat::Jsx => Some(Lang::Jsx), _ => None };
+                let file = if lang.is_some() { format!("{}.{}", sheet_model::code::pascal(&current_name), f.ext()) } else { name("html") };
+                let mut doc = self.doc.clone();
+                if doc.name != current_name { Arc::make_mut(&mut doc).name = current_name; }
+                let code = sheet_server::web_export::code(db, &doc, root.as_deref(), styling, lang)?;
+                Ok((code.into_bytes(), file))
             }
-            ExportFormat::Json => serde_json::to_vec_pretty(&*self.doc).map(|b| (b, name("json"))).map_err(|e| e.to_string()),
+            ExportFormat::Json => {
+                let mut doc = self.doc.clone();
+                if doc.name != current_name { Arc::make_mut(&mut doc).name = current_name; }
+                serde_json::to_vec_pretty(&*doc).map(|b| (b, name("json"))).map_err(|e| e.to_string())
+            }
             ExportFormat::Svg => {
                 let opts = sheet_render::CaptureOptions { root: root.as_deref(), width: 1440.0, pixel_ratio: self.export_scale, format: sheet_render::ImageFormat::Png, images: &images };
                 sheet_render::vector::svg(self.doc.clone(), &opts).map(|v| (v.svg.into_bytes(), name("svg"))).map_err(|e| e.to_string())
@@ -1154,9 +1169,11 @@ impl Editor {
         }
     }
 
-    /// Adds image files to the asset library.
-    pub fn upload_assets(&mut self, db: &Db, paths: &[std::path::PathBuf]) {
+    /// A canvas drop places each image and saves its bytes in the same transaction.
+    /// The library's upload button only adds assets.
+    pub fn import_images(&mut self, db: &Db, paths: &[std::path::PathBuf], at: Option<[f32; 2]>) {
         let mut problems = Vec::new();
+        let mut offset = 0.0;
         for path in paths {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Asset".into());
             let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -1170,7 +1187,7 @@ impl Editor {
                     continue;
                 }
             };
-            let result = (|| -> Result<String, String> {
+            let result = (|| -> Result<(), String> {
                 use std::io::Read;
                 let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
                 if file.metadata().map_err(|e| e.to_string())?.len() > Db::MAX_ASSET_BYTES as u64 {
@@ -1181,7 +1198,16 @@ impl Editor {
                 if bytes.len() > Db::MAX_ASSET_BYTES {
                     return Err(format!("{name} exceeds the 1 GiB file limit"));
                 }
-                db.create_asset(Some(&self.design.id), &name, media, &bytes).map_err(|e| e.to_string())
+                if let Some([x, y]) = at {
+                    let size = image::ImageReader::new(std::io::Cursor::new(&bytes))
+                        .with_guessed_format().map_err(|e| e.to_string())?
+                        .into_dimensions().map_err(|e| format!("Could not open {name} ({e})"))?;
+                    self.place_image(db, &name, media, &bytes, size, Some([x + offset, y + offset]))?;
+                    offset += 24.0;
+                } else {
+                    db.create_asset(Some(&self.design.id), &name, media, &bytes).map_err(|e| e.to_string())?;
+                }
+                Ok(())
             })();
             if let Err(e) = result {
                 problems.push(e);
@@ -1203,7 +1229,7 @@ impl Editor {
 
     /// An `<img>` of the asset, placed like any insert, 240×160 and cropped to fill.
     pub fn insert_asset(&mut self, db: &Db, asset: &AssetItem) {
-        let node = self.asset_layer(asset, 240.0, 160.0);
+        let node = self.asset_layer(asset, 240.0, 160.0, None);
         let id = node.id().to_owned();
         self.transact(db, Transaction::new("Insert image", vec![Operation::NodeInsert { node }]));
         self.select(Some(id));
@@ -1211,24 +1237,39 @@ impl Editor {
     }
 
     pub fn paste_image(&mut self, db: &Db, image: &rune::ClipboardImage) {
-        let (width, height) = image.size();
-        let scale = (1024.0 / width.max(height) as f32).min(1.0);
-        let name = "Pasted image.png";
-        let asset = ImportAsset::new(name.into(), "image/png", image.png());
-        let item = AssetItem { id: asset.id().into(), name: name.into(), size: image.png().len() as i64, media_type: "image/png".into() };
-        let node = self.asset_layer(&item, width as f32 * scale, height as f32 * scale);
-        let id = node.id().to_owned();
-        let tx = Transaction::new("Paste image", vec![Operation::NodeInsert { node }]);
-        if let Some(inverse) = self.commit_with_assets(db, &tx, &[asset]) {
-            self.record_undo(inverse);
+        if let Err(error) = self.place_image(db, "Pasted image.png", "image/png", image.png(), image.size(), None) {
+            self.status = Some(error);
+        } else {
             self.refresh_assets(db);
-            self.select(Some(id));
-            self.set_left(LeftTab::Layers);
         }
     }
 
-    fn asset_layer(&self, asset: &AssetItem, width: f32, height: f32) -> Node {
-        let (parent, x, y) = self.place_insert(f64::from(width), f64::from(height));
+    fn place_image(&mut self, db: &Db, name: &str, media: &str, bytes: &[u8], (width, height): (u32, u32), at: Option<[f32; 2]>) -> Result<(), String> {
+        if width == 0 || height == 0 {
+            return Err(format!("{name} has no visible pixels. Choose a different image."));
+        }
+        let scale = (1024.0 / width.max(height) as f32).min(1.0);
+        let asset = ImportAsset::new(name.into(), media, bytes);
+        let item = AssetItem { id: asset.id().into(), name: name.into(), size: bytes.len() as i64, media_type: media.into() };
+        let node = self.asset_layer(&item, width as f32 * scale, height as f32 * scale, at);
+        let id = node.id().to_owned();
+        let label = if at.is_some() { "Drop image" } else { "Paste image" };
+        let tx = Transaction::new(label, vec![Operation::NodeInsert { node }]);
+        let inverse = self.commit_with_assets(db, &tx, &[asset])
+            .ok_or_else(|| self.status.take().unwrap_or_else(|| format!("Could not insert {name}. Try again.")))?;
+        self.record_undo(inverse);
+        self.select(Some(id));
+        self.set_left(LeftTab::Layers);
+        Ok(())
+    }
+
+    fn asset_layer(&self, asset: &AssetItem, width: f32, height: f32, at: Option<[f32; 2]>) -> Node {
+        let (parent, x, y) = if let Some(p) = at {
+            let (parent, [x, y]) = self.draw_parent(p);
+            (parent, f64::from(p[0] - x - width / 2.0), f64::from(p[1] - y - height / 2.0))
+        } else {
+            self.place_insert(f64::from(width), f64::from(height))
+        };
         let attributes = BTreeMap::from([("src".to_owned(), asset.src()), ("alt".to_owned(), asset.name.clone())]);
         let mut styles = BTreeMap::new();
         for (k, v) in [("position", "absolute".to_owned()), ("left", fmt_px(x as f32)), ("top", fmt_px(y as f32)), ("width", fmt_px(width)), ("height", fmt_px(height)), ("object-fit", "cover".to_owned())] {
@@ -1338,6 +1379,11 @@ impl Editor {
             && !self.doc.nodes.contains_key(id)
         {
             self.select(None);
+        }
+        if let Some(primary) = self.selected.as_ref().and_then(|id| self.doc.nodes.get(id)) {
+            self.additional_selection.retain(|id| self.doc.nodes.get(id).is_some_and(|n| n.parent_id() == primary.parent_id()));
+        } else {
+            self.additional_selection.clear();
         }
         if same_tree {
             // A patch can still change SVG attributes or variable references.
@@ -1825,7 +1871,7 @@ impl Editor {
         if self.published_focus.as_ref().is_some_and(|old| {
             old.design_id == self.design.id && old.page_id == self.page
                 && old.draft_id.as_ref() == self.branch.as_ref().map(|b| &b.id)
-                && old.selection == self.selected.as_slice()
+                && old.selection.iter().eq(self.selection())
         }) {
             // Transient busy failures are retried by the next poll.
             let _ = db.refresh_editor_focus();
@@ -1835,14 +1881,43 @@ impl Editor {
             design_id: self.design.id.clone(),
             draft_id: self.branch.as_ref().map(|b| b.id.clone()),
             page_id: self.page.clone(),
-            selection: self.selected.iter().cloned().collect(),
+            selection: self.selection().cloned().collect(),
         };
         if db.try_set_editor_focus(&focus).is_ok() {
             self.published_focus = Some(focus);
         }
     }
 
+    pub fn selection(&self) -> impl Iterator<Item = &NodeId> {
+        self.selected.iter().chain(&self.additional_selection)
+    }
+
+    pub fn is_selected(&self, id: &str) -> bool {
+        self.selection().any(|selected| selected == id)
+    }
+
+    /// Shift toggles one sibling. Clicking another container starts a new selection.
+    pub fn select_pointer(&mut self, id: NodeId, shift: bool) {
+        let id = self.selection_target(&id).to_owned();
+        let siblings = self.selected.as_ref().and_then(|sel| self.doc.nodes.get(sel))
+            .zip(self.doc.nodes.get(&id)).is_some_and(|(a, b)| a.parent_id() == b.parent_id());
+        if !shift || !siblings {
+            self.select(Some(id));
+        } else if self.selected.as_ref() == Some(&id) {
+            let mut rest = std::mem::take(&mut self.additional_selection).into_iter();
+            self.select(rest.next());
+            self.additional_selection.extend(rest);
+        } else if let Some(i) = self.additional_selection.iter().position(|n| *n == id) {
+            self.additional_selection.remove(i);
+        } else {
+            self.additional_selection.push(id);
+        }
+        self.rows_gen += 1;
+    }
+
     pub fn select(&mut self, id: Option<NodeId>) {
+        self.prefer_layers = false;
+        self.additional_selection.clear();
         let id = id.map(|id| self.selection_target(&id).to_owned());
         if self.selected != id {
             // Deselecting hides the right panel: it goes back to Design, which shows only with
@@ -2597,18 +2672,49 @@ impl Editor {
     }
 
     /// The instance the selection belongs to, with its component's name.
-    pub fn selected_instance(&self) -> Option<(&sheet_model::Instance, String, bool)> {
+    pub fn selected_instance(&self) -> Option<(&sheet_model::Instance, String)> {
         let id = self.selected.as_deref()?;
         let b = self.doc.bound_index().get(id).cloned()?;
         let inst = self.doc.instances.get(&b.instance)?;
         let name = self.doc.components.get(&inst.component_id).map(|c| c.name.clone()).unwrap_or_default();
-        Some((inst, name, inst.overrides.contains_key(id)))
+        Some((inst, name))
+    }
+
+    /// A root's position is stored alongside style overrides. Reset only appearance
+    /// here. Exposed properties have their own individual reset controls.
+    pub fn override_reset(&self) -> Option<(&'static str, Operation)> {
+        use sheet_model::Override;
+        let id = self.selected.clone()?;
+        let (instance, _) = self.selected_instance()?;
+        let instance_id = instance.id.clone();
+        let current = instance.overrides.get(&id)?;
+        let label = match current {
+            Override::Text { .. } => "Reset text",
+            Override::Attributes { .. } => "Reset appearance and attributes",
+            Override::CustomProperties { .. } => "Reset appearance",
+        };
+        if instance.root_id == id && !matches!(current, Override::Text { .. }) {
+            let mut value = current.clone();
+            let properties = match &mut value {
+                Override::Attributes { attributes, properties } => {
+                    attributes.clear();
+                    properties
+                }
+                Override::CustomProperties { properties } => properties,
+                Override::Text { .. } => return None,
+            };
+            properties.retain(|key, _| matches!(key.as_str(), "position" | "left" | "top" | "right" | "bottom" | "inset" | "translate" | "z-index") || key.starts_with("inset-"));
+            if !properties.is_empty() {
+                return (&value != current).then_some((label, Operation::InstanceSetOverride { instance_id, id, value }));
+            }
+        }
+        Some((label, Operation::InstanceClearOverride { instance_id, id }))
     }
 
     pub fn clear_override(&mut self, db: &Db) {
-        let Some(id) = self.selected.clone() else { return };
-        let Some(b) = self.doc.bound_index().get(&id).cloned() else { return };
-        self.transact(db, Transaction::new("Clear override", vec![Operation::InstanceClearOverride { instance_id: b.instance, id }]));
+        if let Some((label, op)) = self.override_reset() {
+            self.transact(db, Transaction::new(label, vec![op]));
+        }
     }
 
     /// Makes a component from the selected element: its subtree, copied as the template, and
@@ -3137,6 +3243,22 @@ impl Editor {
         self.patch_styles(db, id, styles, "Place freely");
     }
 
+    pub fn nudge(&mut self, db: &Db, dx: f32, dy: f32) {
+        let mut ops = Vec::new();
+        for id in self.selection() {
+            let Some((left, top)) = self.movable(id).filter(|_| self.can_move(id)) else { return };
+            let mut styles = BTreeMap::new();
+            if dx != 0.0 { styles.insert("left".into(), Some(fmt_px(left + dx))); }
+            if dy != 0.0 { styles.insert("top".into(), Some(fmt_px(top + dy))); }
+            self.keep_constraints(id, &mut styles);
+            let Some(op) = style_operation(&self.doc, id, styles) else { return };
+            ops.push(op);
+        }
+        if !ops.is_empty() {
+            self.transact(db, Transaction::new("Nudge", ops));
+        }
+    }
+
     pub fn commit_move(&mut self, db: &Db, id: &str, left: f32, top: f32) {
         let mut styles = BTreeMap::new();
         styles.insert("left".to_owned(), Some(fmt_px(left)));
@@ -3227,21 +3349,25 @@ impl Editor {
     }
 
     pub fn delete_selected(&mut self, db: &Db) {
-        let Some(id) = self.selected.clone() else { return };
-        if self.page.as_deref() == Some(id.as_str()) {
-            self.status = Some("A page's root can't be deleted from the canvas; delete the page instead.".into());
-            return;
+        if self.selected.is_none() { return; }
+        let mut ops = Vec::new();
+        // Delete back to front so Undo reinserts siblings in their original order.
+        for id in self.ordered_selection().into_iter().rev() {
+            if self.doc.is_page_node(&id) {
+                self.status = Some("Use the Pages panel to delete a page. No layers were deleted.".into());
+                return;
+            }
+            if let Some(instance) = self.doc.instance_rooted_at(&id) {
+                ops.push(Operation::InstanceDelete { id: instance.id.clone() });
+            } else if self.in_instance.contains(&id) {
+                self.status = Some("This layer is part of a component instance. Delete the whole instance, or edit the component.".into());
+                return;
+            } else {
+                ops.push(Operation::NodeDelete { id });
+            }
         }
-        if let Some(inst) = self.doc.instance_rooted_at(&id).map(|i| i.id.clone()) {
-            self.select(None);
-            self.transact(db, Transaction::new("Delete instance", vec![Operation::InstanceDelete { id: inst }]));
-            return;
-        }
-        if self.doc.bound_index().contains_key(&id) {
-            self.status = Some("This layer is part of a component instance. Delete the whole instance, or edit the component.".into());
-            return;
-        }
-        self.transact(db, Transaction::new("Delete", vec![Operation::NodeDelete { id }]));
+        let label = if matches!(ops.as_slice(), [Operation::InstanceDelete { .. }]) { "Delete instance" } else { "Delete" };
+        self.transact(db, Transaction::new(label, ops));
     }
 
     /// Commits the inspector row `name` from its edit field (an empty value removes it).
@@ -3425,21 +3551,26 @@ impl Editor {
         self.patch_styles(db, &id, styles, "Add style");
     }
 
-    /// The selection's subtree, parents first, for ⌘C. Empty with nothing (or a page) selected.
+    pub fn copy_roots(&self) -> Vec<NodeId> {
+        self.ordered_selection().into_iter()
+            .filter(|id| !self.doc.is_page_node(id) && self.doc.nodes.contains_key(id))
+            .collect()
+    }
+
+    /// Selected sibling subtrees, in paint order and parents first.
     pub fn copy_selection(&self) -> Vec<Node> {
-        let Some(id) = self.selected.as_deref() else { return Vec::new() };
-        if self.page.as_deref() == Some(id) || !self.doc.nodes.contains_key(id) {
-            return Vec::new();
-        }
-        let index = self.doc.index();
-        std::iter::once(id.to_owned()).chain(self.doc.descendants(&index, id)).filter_map(|n| self.doc.nodes.get(&n).cloned()).collect()
+        self.copy_roots().into_iter().flat_map(|id| {
+            let children = self.doc.descendants(&self.index, &id);
+            std::iter::once(id).chain(children)
+        }).filter_map(|id| self.doc.nodes.get(&id).cloned()).collect()
     }
 
     /// Inserts copied layers with fresh ids under `parent`.
     fn insert_copy(&mut self, db: &Db, nodes: &[Node], parent: Option<NodeId>, label: &str) {
         let Some(first) = nodes.first() else { return };
+        let multiple = nodes[1..].iter().any(|n| n.parent_id() == first.parent_id());
         let device_spot = match first {
-            Node::Element(e) if parent.as_deref().is_none_or(|id| self.doc.is_page_node(id)) => {
+            Node::Element(e) if !multiple && parent.as_deref().is_none_or(|id| self.doc.is_page_node(id)) => {
                 sheet_model::frames::DeviceFrame::of(first).map(|d| {
                     let w = px(e.styles.get("width")).map_or(d.preset.width, f64::from);
                     let h = px(e.styles.get("height")).map_or(d.preset.height, f64::from);
@@ -3449,11 +3580,12 @@ impl Editor {
             _ => None,
         };
         let fresh: std::collections::HashMap<&str, String> = nodes.iter().map(|n| (n.id(), sheet_model::new_id(if matches!(n, Node::Text(_)) { "text" } else { "element" }))).collect();
-        let order = self.doc.next_order(parent.as_deref());
+        let mut order = self.doc.next_order(parent.as_deref());
+        let mut roots = Vec::new();
         let mut ops = Vec::new();
         for n in nodes {
             let mut n = n.clone();
-            let is_root = n.id() == first.id();
+            let is_root = n.parent_id() == first.parent_id();
             let new_parent = if is_root { parent.clone() } else { n.parent_id().and_then(|p| fresh.get(p).cloned()) };
             match &mut n {
                 Node::Element(e) => {
@@ -3482,12 +3614,16 @@ impl Editor {
                     }
                 }
             }
+            if is_root {
+                roots.push(n.id().to_owned());
+                order += 1024.0;
+            }
             ops.push(Operation::NodeInsert { node: n });
         }
-        let root = fresh[first.id()].clone();
         self.transact(db, Transaction::new(label, ops));
-        if self.doc.nodes.contains_key(&root) {
-            self.select(Some(root));
+        if let Some(root) = roots.first().filter(|id| self.doc.nodes.contains_key(*id)) {
+            self.select(Some(root.clone()));
+            self.additional_selection.extend(roots.into_iter().skip(1));
         }
     }
 
@@ -3511,7 +3647,7 @@ impl Editor {
     pub fn duplicate(&mut self, db: &Db) {
         let nodes = self.copy_selection();
         let Some(first) = nodes.first() else { return };
-        if self.doc.bound_index().contains_key(first.id()) && self.doc.instance_rooted_at(first.id()).is_none() {
+        if self.selection().any(|id| self.in_instance.contains(id) && !self.instance_roots.contains(id)) {
             self.status = Some("Part of a component instance can't be duplicated on its own; duplicate the whole instance.".into());
             return;
         }
@@ -3540,55 +3676,83 @@ impl Editor {
         self.wrap_selection(db, "Frame", &[("overflow", "hidden")]);
     }
 
-    /// Wraps the selection in a new box that takes its place, named `name`, with `extra` styles.
+    /// Siblings stay in paint order, independent of which one was clicked first.
+    pub fn ordered_selection(&self) -> Vec<NodeId> {
+        let mut ids: Vec<_> = self.selection().cloned().collect();
+        ids.sort_by(|a, b| {
+            let order = |id: &NodeId| self.doc.nodes.get(id).map_or(0.0, Node::order);
+            order(a).total_cmp(&order(b))
+        });
+        ids
+    }
+
+    /// A positioned wrapper uses the union of the selected border boxes. Rebase each
+    /// child's offsets into that box before reparenting, all in one transaction.
     fn wrap_selection(&mut self, db: &Db, name: &str, extra: &[(&str, &str)]) {
-        let Some(id) = self.selected.clone() else { return };
-        if !self.editable(&id) {
-            return;
-        }
-        let Some(node) = self.doc.nodes.get(&id).cloned() else { return };
+        use sheet_css::style::Position;
+        let ids = self.ordered_selection();
+        let Some(first) = ids.first() else { return };
+        if !ids.iter().all(|id| self.editable(id)) { return; }
+        let Some(node) = self.doc.nodes.get(first) else { return };
+        let parent_id = node.parent_id().map(str::to_owned);
         let gid = sheet_model::new_id("element");
-        let mut gstyles = BTreeMap::new();
+        let mut styles = BTreeMap::new();
         let mut ops = Vec::new();
-        if let Some(&i) = self.styled.by_id.get(&id)
-            && let Some(&b) = self.layout.by_node.get(&id)
-            && matches!(self.styled.nodes[i].style.position, sheet_css::style::Position::Absolute | sheet_css::style::Position::Fixed)
-        {
-            let [x, y, width, height] = self.layout.boxes[b].rect;
-            let fixed = self.styled.nodes[i].style.position == sheet_css::style::Position::Fixed;
+        let position = |id: &NodeId| self.styled.by_id.get(id).map(|&i| self.styled.nodes[i].style.position);
+        let positioned = |id: &NodeId| matches!(position(id), Some(Position::Absolute | Position::Fixed));
+        if ids.iter().any(positioned) {
+            if !ids.iter().all(|id| position(id) == position(first) && self.layout.by_node.contains_key(id)) {
+                self.status = Some("Group layers with the same positioning. Select only free layers or only layers in the flow.".into());
+                return;
+            }
+            let rect = |id: &NodeId| self.layout.boxes[self.layout.by_node[id]].rect;
+            let [mut x, mut y, w, h] = rect(first);
+            let (mut right, mut bottom) = (x + w, y + h);
+            for id in &ids[1..] {
+                let [a, b, w, h] = rect(id);
+                x = x.min(a);
+                y = y.min(b);
+                right = right.max(a + w);
+                bottom = bottom.max(b + h);
+            }
+            let fixed = position(first) == Some(Position::Fixed);
             let [left, top, ..] = if fixed {
                 [0.0; 4]
             } else {
-                self.containing_box(&id).or_else(|| self.page.as_ref()
+                self.containing_box(first).or_else(|| self.page.as_ref()
                     .and_then(|page| self.layout.by_node.get(page).map(|&i| self.layout.boxes[i].rect)))
                     .unwrap_or([0.0; 4])
             };
-            gstyles.extend([
+            styles.extend([
                 ("position".into(), if fixed { "fixed" } else { "absolute" }.into()),
-                ("left".into(), fmt_px(x - left)),
-                ("top".into(), fmt_px(y - top)),
-                ("width".into(), fmt_px(width)),
-                ("height".into(), fmt_px(height)),
+                ("left".into(), fmt_px(x - left)), ("top".into(), fmt_px(y - top)),
+                ("width".into(), fmt_px(right - x)), ("height".into(), fmt_px(bottom - y)),
                 ("box-sizing".into(), "border-box".into()),
             ]);
-            let child = [
-                ("position", "absolute".into()), ("left", "0px".into()), ("top", "0px".into()),
-                ("right", "auto".into()), ("bottom", "auto".into()), ("margin", "0px".into()),
-                ("box-sizing", "border-box".into()), ("width", fmt_px(width)), ("height", fmt_px(height)),
-            ];
-            let styles = child.into_iter().map(|(key, value)| (key.to_owned(), Some(value))).collect();
-            ops.push(Operation::NodePatch { id: id.clone(), patch: NodePatch::Element { tag: None, attributes: BTreeMap::new(), styles } });
+            for id in &ids {
+                let [a, b, w, h] = rect(id);
+                let child = [
+                    ("position", "absolute".into()), ("left", fmt_px(a - x)), ("top", fmt_px(b - y)),
+                    ("right", "auto".into()), ("bottom", "auto".into()), ("margin", "0px".into()),
+                    ("box-sizing", "border-box".into()), ("width", fmt_px(w)), ("height", fmt_px(h)),
+                ];
+                let styles = child.into_iter().map(|(key, value)| (key.to_owned(), Some(value))).collect();
+                ops.push(Operation::NodePatch { id: id.clone(), patch: NodePatch::Element { tag: None, attributes: BTreeMap::new(), styles } });
+            }
         }
         for (k, v) in extra {
-            gstyles.insert((*k).to_owned(), (*v).to_owned());
+            styles.insert((*k).to_owned(), (*v).to_owned());
         }
-        let mut attrs = BTreeMap::new();
-        attrs.insert(sheet_model::NAME_ATTRIBUTE.to_owned(), name.to_owned());
-        let group = Node::Element(sheet_model::ElementNode { id: gid.clone(), parent_id: node.parent_id().map(str::to_owned), order: node.order(), namespace: sheet_model::Namespace::Html, tag: "div".into(), attributes: attrs, styles: gstyles });
+        let attributes = BTreeMap::from([(sheet_model::NAME_ATTRIBUTE.to_owned(), name.to_owned())]);
+        let group = Node::Element(sheet_model::ElementNode { id: gid.clone(), parent_id, order: node.order(), namespace: sheet_model::Namespace::Html, tag: "div".into(), attributes, styles });
         ops.insert(0, Operation::NodeInsert { node: group });
-        ops.push(Operation::NodeMove { id: id.clone(), parent_id: Some(gid.clone()), order: 1024.0 });
+        for (i, id) in ids.into_iter().enumerate() {
+            ops.push(Operation::NodeMove { id, parent_id: Some(gid.clone()), order: (i + 1) as f64 * 1024.0 });
+        }
         self.transact(db, Transaction::new(name, ops));
-        self.select(Some(gid));
+        if self.doc.nodes.contains_key(&gid) {
+            self.select(Some(gid));
+        }
     }
 
     /// View > Hide UI: closes both side panels, or opens both when either is closed.
@@ -3596,6 +3760,7 @@ impl Editor {
         let show = !(self.left_open && self.right_open);
         self.left_open = show;
         self.right_open = show;
+        self.prefer_layers = false;
     }
 
     /// Moves a group's children into its place and removes the group.
@@ -4009,11 +4174,20 @@ impl Editor {
 
     fn add_frame_with_device(&mut self, db: &Db, width: f64, height: f64, name: &str, device: Option<sheet_model::frames::DeviceFrame>) {
         use sheet_model::frames::{FrameSpec, frame_node_with_device};
-        let bounds = sheet_render::content_bounds(&self.layout);
-        let (left, top) = match (device, bounds) {
-            (Some(d), _) => self.doc.free_frame_spot_with_outset(self.page.as_deref(), d.outset),
-            (_, Some(b)) => ((b[0] + b[2] + 80.0).into(), b[1].into()),
-            (_, None) => (80.0, 80.0),
+        let (left, top) = if let Some(page) = self.page.as_deref().filter(|_| self.doc.is_bounded_page(&self.page)) {
+            match self.doc.bounded_frame_spot(page, width, height, None, None) {
+                Ok(at) => at,
+                Err(message) => {
+                    self.status = Some(message);
+                    return;
+                }
+            }
+        } else {
+            match (device, sheet_render::content_bounds(&self.layout)) {
+                (Some(d), _) => self.doc.free_frame_spot_with_outset(self.page.as_deref(), d.outset),
+                (_, Some(b)) => ((b[0] + b[2] + 80.0).into(), b[1].into()),
+                (_, None) => (80.0, 80.0),
+            }
         };
         let spec = FrameSpec { parent: self.page.clone(), order: self.doc.next_order(self.page.as_deref()), name, width, height, left, top };
         let node = frame_node_with_device(spec, device);

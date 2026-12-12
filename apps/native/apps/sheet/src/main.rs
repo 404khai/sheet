@@ -942,6 +942,20 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             true
         }
+        (Key::Left | Key::Right | Key::Up | Key::Down, m)
+            if !in_field && !m.cmd && !m.ctrl && !m.alt && !m.logo
+                && s.editor().is_some_and(|e| e.canvas_text.is_none() && e.selected.is_some() && e.tool == editor::Tool::Select) =>
+        {
+            let step = if m.shift { 10.0 } else { 1.0 };
+            let (dx, dy) = match ev.key {
+                Key::Left => (-step, 0.0),
+                Key::Right => (step, 0.0),
+                Key::Up => (0.0, -step),
+                _ => (0.0, step),
+            };
+            s.with_editor(|e, db| e.nudge(db, dx, dy));
+            true
+        }
         (Key::Backspace | Key::Delete, _) if !in_field => {
             s.with_editor(|e, db| e.delete_selected(db));
             true

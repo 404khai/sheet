@@ -34,7 +34,7 @@ const INDENT: f32 = 14.0;
 // ---------------------------------------------------------------------------------------------
 // Titlebar
 
-fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32) -> El {
+fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32, layers: bool, single_panel: bool) -> El {
     // One glossy app-icon tile per agent in this design, as Settings shows them.
     let mut agents = row().gap(5.0).items_center();
     for a in &ed.agents {
@@ -75,9 +75,12 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32) -> El {
     #[cfg(not(target_os = "macos"))]
     let bar = bar.child(crate::menu::file_button(t));
     bar
-        .child(bar_icon(t, "panel/left", "sidebar", ed.left_open, if ed.left_open { "Hide layers" } else { "Show layers" }).on_press(|s: &mut App| {
+        .child(bar_icon(t, "panel/left", "sidebar", layers, if layers { "Hide layers" } else { "Show layers" }).on_press(move |s: &mut App| {
             if let Some(e) = s.editor_mut() {
-                e.left_open = !e.left_open;
+                e.prefer_layers = single_panel && !layers;
+                if !single_panel || !layers {
+                    e.left_open = !layers;
+                }
             }
         }))
         .child(bar_icon(t, "titlebar/home", "home", false, "All files").on_press(|s: &mut App| s.go_home()))
@@ -262,14 +265,14 @@ fn band(ed: &Editor, id: &str) -> Band {
     if ed.page.as_deref() == Some(selected) {
         return Band::Out;
     }
-    if id == selected {
+    if ed.is_selected(id) {
         return Band::Head;
     }
     let mut up = 0;
     let mut at = ed.doc.nodes.get(id).and_then(|n| n.parent_id());
     while let Some(p) = at {
         up += 1;
-        if p == selected {
+        if ed.is_selected(p) {
             return Band::Inside { up };
         }
         at = ed.doc.nodes.get(p).and_then(|n| n.parent_id());
@@ -411,7 +414,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
         })
         .children(guide)
         .on_secondary_press(move |s: &mut App, p: rune::PointerPress, _tx: &mut Tx| {
-            if let Some(e) = s.editor_mut() {
+            if let Some(e) = s.editor_mut() && !e.is_selected(&menu_id) {
                 e.select(Some(menu_id.clone()));
             }
             s.open_layer_menu(p);
@@ -421,12 +424,12 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
             match d.phase {
                 Phase::Down => {
                     if let Some(e) = s.editor_mut() {
-                        e.select(Some(id));
+                        e.select_pointer(id, d.press_mods().shift);
                     }
                 }
                 Phase::Move => {
                     let Some(e) = s.editor_mut() else { return };
-                    if d.dy.abs() < 4.0 {
+                    if d.press_mods().shift || d.dy.abs() < 4.0 {
                         e.layer_drop = None;
                         return;
                     }
@@ -558,7 +561,7 @@ fn page_menu(page: &sheet_model::PageId, deletable: bool, at: crate::menu::Ancho
 
 fn layers(t: &Theme, ed: &Editor) -> El {
     let tree = if ed.rows.is_empty() {
-        empty(t, "This page is empty", "Add a frame from the toolbar, or let an agent design here.", Some(primary(t, "empty/frame", "Add a frame").on_press(|s: &mut App| s.with_editor(|e, db| e.add_frame(db, 1440.0, 900.0, "Desktop")))))
+        empty(t, "This page is empty", "Desktop is 1440 × 900. Press F to choose another size.", Some(primary(t, "empty/frame", "Add Desktop frame").on_press(|s: &mut App| s.with_editor(|e, db| e.add_frame(db, 1440.0, 900.0, "Desktop")))))
     } else {
         let top_level = matches!(ed.layer_drop, Some(None));
         col().w_full()
@@ -638,8 +641,10 @@ fn components(t: &Theme, ed: &Editor, height: f32) -> El {
     });
     // The rule above is the grip: drag it to give the components or the layers more room.
     let held = ed.components_resize.is_some();
-    let grip = el().key("components/resize").w_full().h(9.0).px(12.0).items_center().hit().cursor(Cursor::ResizeNs).label("Resize components")
-        .child(el().w_full().h(1.0).fill(if held { t.accent } else { t.line.alpha(0.7) }))
+    // Use foreground contrast here. The opaque panel seam disappears over macOS vibrancy.
+    let rule = if t.vibrant_window() { t.ink.alpha(if t.dark { 0.24 } else { 0.19 }) } else { t.line };
+    let grip = el().key("components/resize").w_full().h(9.0).px(10.0).center().hit().cursor(Cursor::ResizeNs).label("Resize components")
+        .child(el().key("components/divider").w_full().h(1.0).fill(if held { t.accent } else { rule }))
         .on_drag(|s: &mut App, d: &mut Drag, _tx: &mut Tx| {
             let now = s.prefs.components_h;
             let Some(e) = s.editor_mut() else { return };
@@ -845,10 +850,9 @@ fn frame_menu() -> Menu {
     let phone = sheet_model::frames::IPHONE_18_PRO;
     let mut m = Menu::new("tool/frame", |s: &mut App, picked, _| {
         let Some(name) = picked.strip_prefix("frame:").or_else(|| picked.strip_prefix("quick:")) else { return };
-        s.with_editor(|e, db| match sheet_model::frames::find_preset(name) {
-            Some(preset) => e.add_preset_frame(db, preset),
-            None => e.add_frame(db, 1440.0, 900.0, "Desktop"),
-        });
+        if let Some(preset) = sheet_model::frames::find_preset(name) {
+            s.with_editor(|e, db| e.add_preset_frame(db, preset));
+        }
     })
     .item(Item::new("quick:Desktop", "Desktop").detail("1440 × 900"))
     .item(Item::new(format!("quick:{}", phone.name), phone.name).detail(format!("{} × {}", phone.width, phone.height)));
@@ -1008,11 +1012,21 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     s.view_theme.set(*t);
     let leading = cx.chrome_insets().leading;
     let playing = ed.prototype.is_some();
+    let width = cx.window_size().0;
+    let inspector = ed.right_open && !playing && right_has_content(ed);
+    // Reserve the toolbar's 306 pt width plus a gutter on either side. At large
+    // interface scales a minimum-size window has room for only one side panel.
+    let single_panel = inspector && width < LEFT + RIGHT + 6.0 * GUTTER + 306.0;
+    let layers = ed.left_open && !playing && (!single_panel || ed.prefer_layers);
+    let inspector = inspector && !(single_panel && layers);
+    let available = width - 2.0 * GUTTER - if layers { LEFT + GUTTER } else { 0.0 }
+        - if inspector { RIGHT + GUTTER } else { 0.0 };
+    let stack_zoom = available < 306.0 + 2.0 * (120.0 + 16.0 + GUTTER);
     let mut center = el().key("canvas-card").grow(1.0).h_full().min_w(0.0).child(canvas(t, ed));
     if !playing {
         center = center
         .child(guides(t, ed))
-        .child(col().pin(Some(0.0), None, Some(0.0), Some(16.0)).px(16.0).items_center().gap(10.0)
+        .child(col().pin(Some(0.0), None, Some(0.0), Some(16.0)).px(8.0).items_center().gap(10.0)
             .child(match &ed.status {
                 Some(msg) => toast(t, "status", msg, Notice::of(msg), |s: &mut App| {
                     if let Some(e) = s.editor_mut() {
@@ -1021,8 +1035,11 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
                 }),
                 None => el(),
             })
-            .child(toolbar(t, ed)))
-        .child(zoom_pill(t, ed).pin(None, None, Some(16.0), Some(20.0)));
+            .children(stack_zoom.then(|| row().w_full().pr(8.0).justify_end().child(zoom_pill(t, ed))))
+            .child(toolbar(t, ed)));
+        if !stack_zoom {
+            center = center.child(zoom_pill(t, ed).pin(None, None, Some(16.0), Some(20.0)));
+        }
     } else {
         center = center.child(crate::prototype::play_bar(t, ed));
     }
@@ -1031,13 +1048,13 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     // around them: the layers, the canvas and the inspector, clear over the vibrancy,
     // which runs the window's full height. A closed panel gives its room to the canvas.
     let mut panels = row().w_full().grow(1.0).min_h(0.0).px(GUTTER).pb(GUTTER).gap(GUTTER);
-    if ed.left_open && !playing {
+    if layers {
         panels = panels.child(crate::theme::island(t, left_panel(t, ed, s.prefs.components_h)).key("left-island"));
     }
     panels = panels.child(center);
-    let main = col().key("editor-main").grow(1.0).min_w(0.0).h_full().child(titlebar(t, s, ed, leading)).child(panels.key("editor-panels"));
+    let main = col().key("editor-main").grow(1.0).min_w(0.0).h_full().child(titlebar(t, s, ed, leading, layers, single_panel)).child(panels.key("editor-panels"));
     let mut root = row().w_full().h_full().child(main);
-    if ed.right_open && !playing && right_has_content(ed) {
+    if inspector {
         root = root.child(right_panel(t, ed));
     }
     if ed.committing {
@@ -1128,7 +1145,7 @@ fn assets(t: &Theme, ed: &Editor) -> El {
     let upload = primary(t, "assets/upload", "Upload assets").on_press(|_: &mut App, tx: &mut rune::Tx| {
         let options = rune::FileDialogOptions { title: "Upload assets".into(), ..Default::default() }.filter("Images", &["png", "jpg", "jpeg", "gif", "webp"]);
         tx.open_files(options, |s: &mut App, result, _| match result {
-            Ok(Some(paths)) => s.with_editor(|e, db| e.upload_assets(db, &paths)),
+            Ok(Some(paths)) => s.with_editor(|e, db| e.import_images(db, &paths, None)),
             Ok(None) => {}
             Err(err) => {
                 if let Some(e) = s.editor_mut() {
@@ -1272,9 +1289,9 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
         let title = label(name.clone(), ty::XS, t.muted_fg)
             .truncate().max_w(width).absolute(x, y).key(format!("frame-label/{id}"));
         layer = layer.child(if ed.tool == Tool::Select {
-            title.hit().label(name).on_press(move |s: &mut App| {
+            title.hit().label(name).on_press(move |s: &mut App, tx: &mut Tx| {
                 if let Some(e) = s.editor_mut() {
-                    e.select(Some(id.clone()));
+                    e.select_pointer(id.clone(), tx.mods().shift);
                 }
             })
         } else {
@@ -1327,8 +1344,14 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
         let z = ed.zoom;
         layer = layer.child(el().absolute(x * z, y * z).size((w * z).max(2.0), (h * z).max(2.0)).radius(1.0).fill(t.selection));
     }
+    for id in &ed.additional_selection {
+        if let Some([x, y, w, h]) = rect_of(id) {
+            let tint = if ed.in_instance.contains(id) { t.component } else { t.selection };
+            layer = layer.child(el().absolute(x, y).size(w.max(1.0), h.max(1.0)).border(1.5, tint));
+        }
+    }
     if let Some(h) = &ed.hovered
-        && ed.selected.as_ref() != Some(h)
+        && !ed.is_selected(h)
         && let Some([x, y, w, hh]) = rect_of(h)
     {
         let tint = if ed.in_instance.contains(h) { t.component } else { t.selection };
@@ -1347,7 +1370,7 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
         let size = ed.displayed_rect(sel).map(|r| format!("{} × {}", r[2].round(), r[3].round())).unwrap_or_default();
         let outline = el().absolute(x, y).size(w.max(1.0), h.max(1.0)).border(1.5, tint).live_offset(&ed.drag_screen);
         layer = layer.child(outline);
-        if ed.playing.is_none() && ed.tool != Tool::Comment {
+        if ed.playing.is_none() && ed.tool != Tool::Comment && ed.additional_selection.is_empty() {
             // Edges first (thin strips), corners over them (the squares people grab).
             let edges: [([i8; 2], [f32; 4], Cursor); 4] = [
                 ([0, -1], [x, y - 4.0, w, 8.0], Cursor::ResizeNs),
@@ -1647,14 +1670,15 @@ fn canvas(t: &Theme, ed: &Editor) -> El {
         .min_w(0.0)
         .fill(stage.unwrap_or(t.pane(t.canvas)))
         .clip_soft(0.0)
-        // Files from Finder: Figma and code open as layers, images upload as assets.
-        .on_drop_files(|s: &mut App, files, _tx| {
+        // A canvas drop puts the image on the design as well as in Assets.
+        .on_drop_files(|s: &mut App, files, tx| {
             let ext = |p: &std::path::PathBuf| p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
             let (figma, other): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|p| ext(p) == "fig");
             let (code, images): (Vec<_>, Vec<_>) = other.into_iter().partition(|p| matches!(ext(p).as_str(), "html" | "htm"));
             s.with_editor(|e, db| {
                 if !images.is_empty() {
-                    e.upload_assets(db, &images);
+                    let at = tx.drop_point().map(|p| [p.x, p.y]).unwrap_or([e.viewport[2] / 2.0, e.viewport[3] / 2.0]);
+                    e.import_images(db, &images, Some(e.to_page(at)));
                 }
                 if !code.is_empty() {
                     e.open_html(db, &code);
@@ -1785,6 +1809,11 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
         Phase::Down => {
             let p = ed.to_page([d.x, d.y]);
             ed.commit_canvas_text(db);
+            if ed.canvas_text.is_some() {
+                ed.gesture = Gesture::Inert;
+                tx.focus("canvas-text", false);
+                return;
+            }
             match ed.tool {
                 Tool::Rect => {
                     ed.gesture = Gesture::Drawing { start: p, now: p };
@@ -1808,6 +1837,13 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
             let deepest = ed.hit(p);
             ed.stop_motion();
             let hit = deepest.as_ref().map(|h| ed.pick(h));
+            if d.press_mods().shift {
+                if let Some(id) = hit {
+                    ed.select_pointer(id, true);
+                }
+                ed.gesture = Gesture::Inert;
+                return;
+            }
             // A double click on text edits it in place: the text under the pointer, however
             // deep, not the layer one click deeper.
             if d.clicks >= 2

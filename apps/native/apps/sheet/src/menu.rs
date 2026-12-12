@@ -131,6 +131,7 @@ const HTML: FileAction = ("file/import-html", "Import HTML…", |_, tx| {
             }
         });
 });
+#[cfg(not(target_os = "macos"))]
 const IMPORTS: [FileAction; 3] = [FIGMA_LINK, FIGMA_FILE, HTML];
 
 const FIGMA_IMPORTS: [FileAction; 2] = [FIGMA_LINK, FIGMA_FILE];
@@ -341,15 +342,17 @@ pub fn view(t: &Theme, menu: &Menu) -> El {
         Anchor::Point([x, y]) => (POINT_KEY.to_owned(), Some(el().key(POINT_KEY).absolute(*x, *y).size(1.0, 1.0))),
     };
     let mut list = col().w_full().padding(INSET);
-    let mut min_width = 178.0;
+    let mut min_width: f32 = 178.0;
     for (n, entry) in menu.entries.iter().enumerate() {
         list = list.child(match entry {
             Entry::Separator => el().w_full().py(4.0).px(ROW_PAD).child(el().w_full().h(1.0).fill(t.edge)),
             Entry::Heading(title) => row().w_full().h(24.0).px(ROW_PAD).items_center()
                 .child(label(title.clone(), ty::LABEL, t.muted_fg)),
             Entry::Item(item) => {
-                if item.mark.is_some() && item.detail.is_some() {
-                    min_width = if cfg!(target_os = "macos") { 232.0 } else { 268.0 };
+                if let Some(detail) = &item.detail {
+                    let text = rune::text::measure(&item.label, &[], ty::SM, None).0 + rune::text::measure(detail, &[], ty::XS, None).0;
+                    let space = if item.mark.is_some() { 80.0 } else { 58.0 };
+                    min_width = min_width.max((text + space).ceil().min(320.0));
                 }
                 item_row(t, item, n, menu.pick.clone())
             }

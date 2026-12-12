@@ -351,7 +351,9 @@ pub fn segmented(t: &Theme, key: &str, segs: Vec<Seg>, chosen: &str, pick: impl 
         };
         let text_w = if s.label.is_empty() { 0.0 } else { rune::text::measure(&s.label, &[], ty::SM, None).0 };
         let natural = text_w + if s.icon.is_some() { 15.0 } else { 0.0 } + if s.icon.is_some() && text_w > 0.0 { 6.0 } else { 0.0 } + 18.0;
-        let mut cell = el().key(format!("{key}/{}", s.id)).grow(1.0).min_w(natural).h_full().radius(8.0).center().focusable(true).felt().on_press(press).on_drag(drag);
+        let name = if s.label.is_empty() { s.help.as_ref().unwrap_or(&s.id) } else { &s.label };
+        let mut cell = el().key(format!("{key}/{}", s.id)).grow(1.0).min_w(natural).h_full().radius(8.0).center().focusable(true)
+            .label(name.clone()).a11y_selected(on).felt().on_press(press).on_drag(drag);
         if on {
             // The knob: translucent white in light (a step brighter than the track, so the
             // window's material still shows), smoked glass in dark; a specular line along the

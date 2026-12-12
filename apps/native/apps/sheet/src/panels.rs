@@ -125,13 +125,25 @@ pub struct CodePreview {
 
 /// Lines of code the preview shows; the file holds all of it.
 const CODE_PREVIEW_LINES: usize = 60;
+const CODE_PREVIEW_COLUMNS: usize = 512;
 
 impl CodePreview {
-    fn of(ed: &Editor) -> Result<CodePreview, String> {
-        let (bytes, _) = ed.export_file()?;
+    fn of(ed: &Editor, db: &sheet_db::Db) -> Result<CodePreview, String> {
+        let (bytes, _) = ed.export_file(db)?;
         let text = String::from_utf8_lossy(&bytes);
         let total = text.lines().count();
-        let mut shown: String = text.lines().take(CODE_PREVIEW_LINES).collect::<Vec<_>>().join("\n");
+        // A single embedded image can be megabytes of Base64 on one line. Only
+        // shape a bounded preview, while Save and Copy keep the full output.
+        let mut shown = String::new();
+        for (n, line) in text.lines().take(CODE_PREVIEW_LINES).enumerate() {
+            if n != 0 { shown.push('\n'); }
+            if let Some((end, _)) = line.char_indices().nth(CODE_PREVIEW_COLUMNS) {
+                shown.push_str(&line[..end]);
+                shown.push('…');
+            } else {
+                shown.push_str(line);
+            }
+        }
         if total > CODE_PREVIEW_LINES {
             shown.push_str(&format!("\n… {} more lines in the file", total - CODE_PREVIEW_LINES));
         }
@@ -239,7 +251,7 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
         });
         body = body.child(label("Styling", ty::LABEL, t.muted_fg)).child(styling);
     }
-    if image || code {
+    if image || code || ed.export_format == ExportFormat::Html {
         let what = segmented(t, "export/what", segs(&[("page", "Page"), ("selection", "Selection")]), if ed.export_selection { "selection" } else { "page" }, |s: &mut App, id, _| {
             if let Some(e) = s.editor_mut() {
                 e.export_selection = id == "selection";
@@ -255,19 +267,36 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
             body = body.child(label("Scale", ty::LABEL, t.muted_fg)).child(scales);
         }
         body = if ed.selected.is_some() {
-            body.child(label("What", ty::LABEL, t.muted_fg)).child(what)
+            body.child(label("Export area", ty::LABEL, t.muted_fg)).child(what)
         } else {
             body.child(label("Current page", ty::SM, t.ink))
         };
-        if code {
-            body = body.child(label("A React module: components become function components with their props (typed in TSX).", ty::XS, t.muted_fg).wrap().w_full());
+        if ed.export_selection && !ed.additional_selection.is_empty() {
+            body = body.child(label("Group the selected layers to export them together, or choose Page.", ty::SM, t.ink).wrap().w_full())
+                .child(ghost(t, "export/group", "Group selection").on_press(|a: &mut App| a.with_editor(|e, db| e.group(db))));
+            return col().key("export").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body);
+        }
+        if !image {
+            let scope = if ed.export_selection && ed.selected.is_some() {
+                "Only the selected layer and its contents.".to_owned()
+            } else {
+                let page = ed.doc.pages().into_iter().find(|p| p.id == ed.page).map(|p| p.name).unwrap_or_default();
+                format!("Only {page}.")
+            };
+            body = body.child(label(format!("{scope} Local images are embedded."), ty::XS, t.muted_fg).wrap().w_full());
+            if code {
+                body = body.child(label("React components keep their props. TSX includes types.", ty::XS, t.muted_fg).wrap().w_full());
+            } else if ed.export_tailwind {
+                body = body.child(label("The Tailwind browser script needs an internet connection.", ty::XS, t.muted_fg).wrap().w_full());
+            }
         }
     } else {
-        body = body.child(label(if ed.export_format == ExportFormat::Html { "Exports HTML and CSS." } else { "The authored web document, as agents and the TS app read it." }, ty::XS, t.muted_fg).wrap().w_full());
+        body = body.child(label("The full document, including every page. Local assets remain references.", ty::XS, t.muted_fg).wrap().w_full());
     }
     let save = primary(t, "export/save", "Export…").on_press(|s: &mut App, tx: &mut rune::Tx| {
         let Some(e) = s.editor() else { return };
-        let (bytes, name) = match e.export_file() {
+        let Ok(db) = &s.db else { return };
+        let (bytes, name) = match e.export_file(db) {
             Ok(export) => export,
             Err(err) => {
                 if let Some(e) = s.editor_mut() {
@@ -291,11 +320,10 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
     let mut actions = row().gap(6.0).flex_wrap().child(save);
     if ed.export_format == ExportFormat::Png {
         actions = actions.child(ghost(t, "export/copy", "Copy PNG").on_press(|s: &mut App, tx: &mut rune::Tx| {
-            let Some(e) = s.editor_mut() else { return };
-            match e.export_file().ok().and_then(|(bytes, _)| rune::ClipboardImage::from_png(bytes)) {
+            s.with_editor(|e, db| match e.export_file(db).ok().and_then(|(bytes, _)| rune::ClipboardImage::from_png(bytes)) {
                 Some(img) => tx.copy_rich(rune::ClipboardContent::default().with_image(img)),
                 None => e.status = Some("The image could not be copied (too large for the clipboard, or it could not render). Try 1× or Export….".into()),
-            }
+            });
         }));
     }
     if image {
@@ -323,11 +351,10 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
         }
     } else {
         actions = actions.child(ghost(t, "export/code-preview", "Preview").on_press(|s: &mut App| {
-            let Some(ed) = s.editor_mut() else { return };
-            match CodePreview::of(ed) {
+            s.with_editor(|ed, db| match CodePreview::of(ed, db) {
                 Ok(preview) => ed.export_code_preview = Some(preview),
                 Err(err) => ed.status = Some(format!("Could not preview the code ({err}). The design is unchanged.")),
-            }
+            });
         }));
         if let Some(preview) = ed.export_code_preview.as_ref().filter(|p| p.current(ed)) {
             body = body.child(

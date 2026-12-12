@@ -253,6 +253,15 @@ fn styles(pairs: &[(&str, &str)]) -> BTreeMap<String, Option<String>> {
 }
 
 pub fn view(t: &Theme, ed: &Editor) -> El {
+    if !ed.additional_selection.is_empty() {
+        let title = format!("{} layers selected", ed.selection().count());
+        let actions = col().w_full().gap(8.0)
+            .child(label("Shift-click a sibling to add or remove it.", ty::SM, t.muted_fg).wrap().w_full())
+            .child(row().items_center().gap(8.0)
+                .child(primary(t, "selection/group", "Group").help("Group  ⌘G").on_press(|s: &mut App| s.with_editor(|ed, db| ed.group(db))))
+                .child(ghost(t, "selection/frame", "Frame selection").on_press(|s: &mut App| s.with_editor(|ed, db| ed.frame_selection(db)))));
+        return section(t, &title, true, None, Some(actions));
+    }
     match ed.selected.clone() {
         Some(id) => col().key("selection-settings").w_full().child(selection(t, ed, id)).child(variables(t, ed)),
         None => col().key("page-settings").w_full().child(page(t, ed)).child(variables(t, ed)),
@@ -481,6 +490,7 @@ fn variables(t: &Theme, ed: &Editor) -> El {
             e.var_edit = Some(VarEdit::New { name: rune::TextEdit::new(""), value: rune::TextEdit::new("") });
         }
         tx.focus("var/new/name", false);
+        tx.scroll_into_view_in("inspector", "var/new/form");
     });
     // With a layer selected, the panel lists what that layer (and what is inside it) uses.
     let scoped = ed.selection_vars.as_ref().filter(|_| !ed.vars_all);
@@ -532,7 +542,7 @@ fn variables(t: &Theme, ed: &Editor) -> El {
     }
     if let Some(VarEdit::New { name, value }) = &ed.var_edit {
         c = c.child(
-            col().w_full().gap(6.0).py(4.0)
+            col().key("var/new/form").w_full().gap(6.0).py(4.0)
                 .child(inline_field(t, "var/new/name", name, false, "Name, e.g. brand", var_new_name, |_s: &mut App, tx: &mut Tx| tx.focus("var/new/value", false)))
                 .child(inline_field(t, "var/new/value", value, true, "Value, e.g. #2563eb or 16px", var_new_value, |s: &mut App, _tx: &mut Tx| s.with_editor(|e, db| e.commit_variable(db))))
                 .child(row().gap(6.0)
@@ -950,17 +960,18 @@ fn add_chip(t: &Theme, key: &str, text: &str) -> El {
 }
 
 fn component(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
-    let (inst, name, overridden) = ed.selected_instance()?;
+    let (inst, name) = ed.selected_instance()?;
+    let reset = ed.override_reset();
     let is_root = inst.root_id == id;
     let mut actions = row().gap(0.0).items_center();
-    if overridden {
-        actions = actions.child(icon_button(t, "instance/clear", "undo", "Clear override").on_press(|s: &mut App| s.with_editor(|e, db| e.clear_override(db))));
+    if let Some((label, _)) = &reset {
+        actions = actions.child(icon_button(t, "instance/clear", "undo", label).on_press(|s: &mut App| s.with_editor(|e, db| e.clear_override(db))));
     }
     if is_root {
         actions = actions.child(icon_button(t, "instance/delete", "trash", "Delete instance").on_press(|s: &mut App| s.with_editor(|e, db| e.delete_selected(db))));
     }
     actions = actions.child(icon_button(t, "instance/detach", "instance-detach", "Detach: turn this instance into ordinary layers you can move and restyle freely").on_press(|s: &mut App| s.with_editor(|e, db| e.detach_instance(db))));
-    let note = if overridden {
+    let note = if reset.is_some() {
         "This layer overrides the component."
     } else if is_root {
         "Edits here override this instance only. Detach it to move its layers freely."
@@ -1805,9 +1816,9 @@ fn type_section(t: &Theme, ed: &Editor) -> El {
         t,
         "type/align",
         vec![
-            Seg { id: "left".into(), icon: Some("text-left"), label: String::new(), help: None },
-            Seg { id: "center".into(), icon: Some("text-center"), label: String::new(), help: None },
-            Seg { id: "right".into(), icon: Some("text-right"), label: String::new(), help: None },
+            Seg { id: "left".into(), icon: Some("text-left"), label: String::new(), help: Some("Align text left".into()) },
+            Seg { id: "center".into(), icon: Some("text-center"), label: String::new(), help: Some("Center text".into()) },
+            Seg { id: "right".into(), icon: Some("text-right"), label: String::new(), help: Some("Align text right".into()) },
         ],
         match align {
             "center" => "center",

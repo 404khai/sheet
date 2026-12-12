@@ -53,14 +53,17 @@ impl Editor {
 
     /// The selection as portable HTML, for the system clipboard.
     pub fn selection_html(&self) -> Option<String> {
-        let id = self.selected.as_deref().filter(|id| self.page.as_deref() != Some(*id) && self.doc.nodes.contains_key(*id))?;
-        Some(self.doc.portable_node_html(id))
+        let ids = self.copy_roots();
+        (!ids.is_empty()).then(|| ids.iter().map(|id| self.doc.portable_node_html(id)).collect())
     }
 
     /// The selection (or the whole page with nothing selected) as a React module.
-    pub fn selection_code(&self, styling: Styling) -> Result<String, String> {
-        let root = self.selected.as_deref().filter(|id| self.page.as_deref() != Some(*id));
-        self.doc.to_react(root, styling, sheet_model::code::Lang::Tsx)
+    pub fn selection_code(&self, db: &Db, styling: Styling) -> Result<String, String> {
+        if !self.additional_selection.is_empty() {
+            return Err("Group the selected layers to copy them as one React component.".into());
+        }
+        let root = self.selected.as_deref().or(self.page.as_deref());
+        sheet_server::web_export::code(db, &self.doc, root, styling, Some(sheet_model::code::Lang::Tsx))
     }
 }
 
@@ -108,15 +111,14 @@ impl crate::App {
 
     /// Copies the selection (or the page) as a React module with inline styles or Tailwind.
     pub fn copy_code(&mut self, styling: Styling, tx: &mut rune::Tx) {
-        let Some(e) = self.editor_mut() else { return };
         let what = if matches!(styling, Styling::Tailwind) { "React with Tailwind" } else { "React" };
-        match e.selection_code(styling) {
+        self.with_editor(|e, db| match e.selection_code(db, styling) {
             Ok(code) => {
                 tx.copy_rich(rune::ClipboardContent::new(code));
                 e.status = Some(format!("Copied as {what}."));
             }
-            Err(err) => e.status = Some(format!("Could not copy as {what}: {err}")),
-        }
+            Err(err) => e.status = Some(format!("Could not copy as {what}. {err}")),
+        });
     }
 }
 
