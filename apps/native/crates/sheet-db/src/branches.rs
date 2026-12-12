@@ -114,7 +114,11 @@ impl Db {
             .optional()
             .map_err(sql("read branch"))?;
         let (draft, base, doc) = found.ok_or_else(|| DbError::NotFound { design: format!("{design} branch {id}") })?;
-        Ok((draft, parse(design, base)?, parse(design, doc)?))
+        let mut base = parse(design, base)?;
+        let mut doc = parse(design, doc)?;
+        doc.name = self.design_name(design)?;
+        base.name.clone_from(&doc.name);
+        Ok((draft, base, doc))
     }
 
     /// A branch's working document. Only merges and comparisons need the base as well.
@@ -129,16 +133,20 @@ impl Db {
             "AND status IN ('active', 'proposed') AND EXISTS (
                 SELECT 1 FROM design WHERE id = ?2 AND user_id = ?3 AND archived_at IS NULL)"
         } else { "" };
-        let query = format!("SELECT {COLUMNS}, CASE WHEN revision = ?4 THEN NULL ELSE canvas_document END
+        let query = format!("SELECT {COLUMNS}, CASE WHEN revision = ?4 THEN NULL ELSE canvas_document END,
+            (SELECT name FROM design WHERE id = ?2 AND user_id = ?3)
             FROM design_draft WHERE id = ?1 AND design_id = ?2 AND user_id = ?3 {filter}");
         let found = self.conn.prepare_cached(&query).and_then(|mut stmt| {
-            stmt.query_row(params![id, design, LOCAL_USER, revision], |r| Ok((row(r)?, r.get(11)?))).optional()
+            stmt.query_row(params![id, design, LOCAL_USER, revision], |r| Ok((row(r)?, r.get(11)?, r.get::<_, String>(12)?))).optional()
         }).map_err(sql("read current branch"))?;
-        let (draft, json) = found.ok_or_else(|| DbError::NotFound { design: format!("{design} branch {id}") })?;
-        let doc = match cached {
+        let (draft, json, name) = found.ok_or_else(|| DbError::NotFound { design: format!("{design} branch {id}") })?;
+        let mut doc = match cached {
             Some((rev, doc)) if rev == draft.revision => doc,
             _ => self.shared.remember(design, Some(id), draft.revision, Arc::new(parse(design, json)?)),
         };
+        if doc.name != name {
+            Arc::make_mut(&mut doc).name = name;
+        }
         Ok((draft, doc))
     }
 
@@ -208,7 +216,21 @@ impl Db {
             self.finish_branch_comments(design, id, None)?;
         }
         tx.commit().map_err(sql("commit branch status change"))?;
+        self.shared.signal();
         Ok(draft)
+    }
+
+    /// Never discard edits that arrived while the confirmation was on screen.
+    pub fn discard_reviewed_draft(&self, design: &str, reviewed: &Draft) -> Result<(), DbError> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin discard draft"))?;
+        let current = self.set_draft_status(design, &reviewed.id, &[Status::Active, Status::Proposed], Status::Closed, None)?;
+        if current.revision != reviewed.revision {
+            return Err(conflict(design, "the draft changed during review. Review the new changes before discarding it"));
+        }
+        self.finish_branch_comments(design, &current.id, None)?;
+        tx.commit().map_err(sql("commit discard draft"))?;
+        self.shared.signal();
+        Ok(())
     }
 
     pub(crate) fn set_draft_status(&self, design: &str, id: &str, from: &[Status], to: Status, description: Option<&str>) -> Result<Draft, DbError> {
@@ -239,15 +261,19 @@ impl Db {
 
     /// Applies `tx` to an active branch at `expected` (the branch's own revision).
     pub fn apply_draft_tx(&self, design: &str, id: &str, expected: i64, tx: &Transaction) -> Result<Applied, DbError> {
+        self.apply_draft_tx_as(design, id, expected, tx, "editor")
+    }
+
+    pub fn apply_draft_tx_as(&self, design: &str, id: &str, expected: i64, tx: &Transaction, author: &str) -> Result<Applied, DbError> {
         let writer = self.shared.writer();
         let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin branch edit"))?;
-        let applied = self.apply_draft_locked(design, id, expected, tx)?;
+        let applied = self.apply_draft_locked(design, id, expected, tx, author)?;
         write.commit().map_err(sql("commit branch edit"))?;
         self.shared.publish(writer, design, Some(id), &applied);
         Ok(applied)
     }
 
-    pub(super) fn apply_draft_locked(&self, design: &str, id: &str, expected: i64, tx: &Transaction) -> Result<Applied, DbError> {
+    pub(super) fn apply_draft_locked(&self, design: &str, id: &str, expected: i64, tx: &Transaction, author: &str) -> Result<Applied, DbError> {
         let target = format!("draft:{id}");
         if let Some(revision) = self.conn.query_row(
             "SELECT revision FROM canvas_transaction WHERE user_id = ?1 AND design_id = ?2 AND target_key = ?3 AND transaction_id = ?4",
@@ -274,8 +300,8 @@ impl Db {
             return Ok(Applied::Stale { revision: expected + 1 });
         }
         self.conn.execute(
-            "INSERT INTO canvas_transaction (design_id, user_id, target_key, transaction_id, base_revision, revision, \"transaction\", created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![design, LOCAL_USER, target, tx.id, expected, expected + 1, serde_json::to_string(tx).map_err(|e| DbError::Invalid(e.to_string()))?, now_ms()],
+            "INSERT INTO canvas_transaction (design_id, user_id, target_key, transaction_id, base_revision, revision, \"transaction\", created_at, author_user_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![design, LOCAL_USER, target, tx.id, expected, expected + 1, serde_json::to_string(tx).map_err(|e| DbError::Invalid(e.to_string()))?, now_ms(), author],
         ).map_err(sql("log branch transaction"))?;
         let mut changed: Vec<String> = result.changed.into_iter().collect();
         changed.sort();
@@ -283,10 +309,17 @@ impl Db {
     }
 
     pub fn compare_draft(&self, design: &str, id: &str) -> Result<Comparison, DbError> {
+        self.review_draft(design, id).map(|(comparison, _, _)| comparison)
+    }
+
+    /// Include the exact base and proposal used for a review. A second read
+    /// could describe changes from a different revision than the Apply button.
+    pub fn review_draft(&self, design: &str, id: &str) -> Result<(Comparison, Document, Document), DbError> {
         let main = self.get(design)?;
         let (draft, base, doc) = self.draft(design, id)?;
         let merged = merge(&base, &main.document, &doc, &BTreeMap::new()).map_err(|source| DbError::Document { design: design.into(), source })?;
-        Ok(Comparison { draft, main_revision: main.summary.revision, summary: merged.summary, conflicts: merged.conflicts, unresolved: merged.unresolved })
+        let summary = sheet_model::merge::summary(&base, &doc);
+        Ok((Comparison { draft, main_revision: main.summary.revision, summary, conflicts: merged.conflicts, unresolved: merged.unresolved }, base, doc))
     }
 
     /// Merges the branch into Main when both are still at the reviewed revisions and every

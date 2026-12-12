@@ -189,6 +189,17 @@ pub fn merge(base: &Document, main: &Document, branch: &Document, resolutions: &
     instances.retain(|_, inst| inst.get("rootId").and_then(Value::as_str).is_none_or(|root| nodes.contains_key(root)));
 
     let mut doc_value = l.clone();
+    // Merge authored page settings, leaving timestamps and migration records on Main.
+    for field in ["page", "pageOneName", "stageColors"] {
+        let path = format!("metadata.{field}");
+        let value = merge_value(b["metadata"].get(field), l["metadata"].get(field), r["metadata"].get(field), Scope::Document, &main.id, &path, &mut cx);
+        if let Some(fields) = doc_value["metadata"].as_object_mut() {
+            match value {
+                Some(v) => { fields.insert(field.to_owned(), v); }
+                None => { fields.remove(field); }
+            }
+        }
+    }
     doc_value["name"] = name;
     doc_value["nodes"] = Value::Object(nodes);
     doc_value["stylesheets"] = Value::Object(sheets);

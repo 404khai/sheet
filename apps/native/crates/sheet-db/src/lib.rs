@@ -81,6 +81,7 @@ pub struct DesignHead {
     pub id: String,
     pub name: String,
     pub revision: i64,
+    pub has_proposal: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -196,6 +197,8 @@ pub struct Db {
     conn: Connection,
     asset_dir: Option<PathBuf>,
     shared: Arc<snapshots::Shared>,
+    /// The last focus write owned by this connection, used for conditional release.
+    focus_stamp: std::cell::Cell<Option<i64>>,
 }
 
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -271,7 +274,7 @@ impl Db {
         }
         Self::configure(&conn)?;
         let shared = snapshots::Shared::for_file(conn.path());
-        Ok(Db { conn, asset_dir: Some(path.with_file_name("assets")), shared })
+        Ok(Db { conn, asset_dir: Some(path.with_file_name("assets")), shared, focus_stamp: Default::default() })
     }
 
     fn configure(conn: &Connection) -> Result<(), DbError> {
@@ -297,7 +300,7 @@ impl Db {
         )
         .map_err(sql("create the local user"))?;
         let shared = snapshots::Shared::for_file(conn.path());
-        Ok(Db { conn, asset_dir, shared })
+        Ok(Db { conn, asset_dir, shared, focus_stamp: Default::default() })
     }
 
     pub fn list(&self, listing: Listing) -> Result<Vec<DesignSummary>, DbError> {
@@ -336,10 +339,12 @@ impl Db {
             Listing::Active => "archived_at IS NULL",
             Listing::Archived => "archived_at IS NOT NULL",
         };
-        let q = format!("SELECT id, name, revision, created_at, updated_at FROM design INDEXED BY design_head_idx WHERE user_id = ?1 AND {filter} ORDER BY updated_at DESC");
+        let q = format!("SELECT id, name, revision, created_at, updated_at,
+            EXISTS (SELECT 1 FROM design_draft b WHERE b.user_id = ?1 AND b.design_id = design.id AND b.status = 'proposed')
+            FROM design INDEXED BY design_head_idx WHERE user_id = ?1 AND {filter} ORDER BY updated_at DESC");
         let mut stmt = self.conn.prepare_cached(&q).map_err(sql("list design heads"))?;
         let rows = stmt
-            .query_map(params![LOCAL_USER], |r| Ok(DesignHead { id: r.get(0)?, name: r.get(1)?, revision: r.get(2)?, created_at: r.get(3)?, updated_at: r.get(4)? }))
+            .query_map(params![LOCAL_USER], |r| Ok(DesignHead { id: r.get(0)?, name: r.get(1)?, revision: r.get(2)?, created_at: r.get(3)?, updated_at: r.get(4)?, has_proposal: r.get(5)? }))
             .map_err(sql("list design heads"))?;
         rows.collect::<Result<Vec<_>, _>>().map_err(sql("read design heads"))
     }
@@ -388,13 +393,17 @@ impl Db {
         let Some((name, revision, archived_at, created_at, updated_at, json)) = row else {
             return Err(DbError::NotFound { design: id.into() });
         };
-        let document = match cached {
+        let mut document = match cached {
             Some((rev, doc)) if rev == revision => doc,
             _ => {
                 let json = json.ok_or_else(|| DbError::NoDocument { design: id.into() })?;
                 Arc::new(Document::parse(&json).map_err(|source| DbError::Document { design: id.into(), source })?)
             }
         };
+        // Renaming is metadata-only and does not advance the canvas revision.
+        if document.name != name {
+            Arc::make_mut(&mut document).name.clone_from(&name);
+        }
         let summary = DesignSummary {
             id: id.into(), name, revision, archived_at, created_at, updated_at, node_count: document.node_count(),
         };
@@ -448,6 +457,7 @@ impl Db {
         if n == 0 {
             return Err(DbError::NotFound { design: id.into() });
         }
+        self.release_snapshots(id);
         self.signal_if_committed();
         Ok(())
     }
@@ -463,6 +473,26 @@ impl Db {
         }
         self.signal_if_committed();
         Ok(())
+    }
+
+    /// Only a pristine scratch file may leave the active list on tab close. Check
+    /// the store in the same statement as the write: a parked tab can be stale.
+    pub fn archive_untouched(&self, id: &str) -> Result<bool, DbError> {
+        let changed = self.conn.execute(
+            "UPDATE design SET archived_at = ?3
+             WHERE id = ?1 AND user_id = ?2 AND archived_at IS NULL AND revision = 0
+               AND name = 'Untitled' AND created_at = updated_at
+               AND NOT EXISTS (SELECT 1 FROM design_draft WHERE design_id = ?1 AND user_id = ?2)
+               AND NOT EXISTS (SELECT 1 FROM design_version WHERE design_id = ?1 AND user_id = ?2)
+               AND NOT EXISTS (SELECT 1 FROM design_comment WHERE design_id = ?1 AND user_id = ?2)
+               AND NOT EXISTS (SELECT 1 FROM asset WHERE design_id = ?1 AND user_id = ?2)
+               AND NOT EXISTS (SELECT 1 FROM canvas_transaction WHERE design_id = ?1 AND user_id = ?2)",
+            params![id, LOCAL_USER, now_ms()],
+        ).map_err(sql("archive an untouched design"))?;
+        if changed > 0 {
+            self.signal_if_committed();
+        }
+        Ok(changed > 0)
     }
 
     /// The only hard delete, and only for an archived design.
@@ -643,12 +673,23 @@ impl Db {
     /// the selected node ids. One row; the latest editor to write wins.
     pub fn set_editor_focus(&self, focus: &EditorFocus) -> Result<(), DbError> {
         let json = serde_json::to_string(&focus.selection).map_err(|e| DbError::Invalid(format!("The selection could not be encoded ({e}); agents keep the previous one.")))?;
-        self.conn
-            .execute(
-                "INSERT INTO editor_focus (user_id, design_id, draft_id, page_id, selection, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(user_id) DO UPDATE SET design_id = excluded.design_id, draft_id = excluded.draft_id, page_id = excluded.page_id, selection = excluded.selection, updated_at = excluded.updated_at",
-                params![LOCAL_USER, focus.design_id, focus.draft_id, focus.page_id, json, now_ms()],
-            )
-            .map_err(sql("save the editor selection"))?;
+        let stamp = self.conn.query_row(
+            "INSERT INTO editor_focus (user_id, design_id, draft_id, page_id, selection, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(user_id) DO UPDATE SET
+             design_id = excluded.design_id, draft_id = excluded.draft_id, page_id = excluded.page_id,
+             selection = excluded.selection, updated_at = max(excluded.updated_at, editor_focus.updated_at + 1)
+             RETURNING updated_at",
+            params![LOCAL_USER, focus.design_id, focus.draft_id, focus.page_id, json, now_ms()], |r| r.get(0),
+        ).map_err(sql("save the editor selection"))?;
+        self.focus_stamp.set(Some(stamp));
+        Ok(())
+    }
+
+    pub fn clear_editor_focus(&self) -> Result<(), DbError> {
+        let Some(stamp) = self.focus_stamp.get() else { return Ok(()) };
+        self.conn.execute("DELETE FROM editor_focus WHERE user_id = ?1 AND updated_at = ?2", params![LOCAL_USER, stamp])
+            .map_err(sql("clear the editor selection"))?;
+        self.focus_stamp.set(None);
         Ok(())
     }
 
@@ -656,17 +697,51 @@ impl Db {
     /// including one by a standalone MCP process. The next poll retries with
     /// the latest selection. This connection is exclusively owned by the UI.
     pub fn try_set_editor_focus(&self, focus: &EditorFocus) -> Result<(), DbError> {
+        self.try_focus_write(|| self.set_editor_focus(focus))
+    }
+
+    pub fn try_clear_editor_focus(&self) -> Result<(), DbError> {
+        if self.focus_stamp.get().is_none() {
+            return Ok(());
+        }
+        self.try_focus_write(|| self.clear_editor_focus())
+    }
+
+    /// Renew a live editor without reclaiming focus from a different window.
+    pub fn refresh_editor_focus(&self) -> Result<(), DbError> {
+        let Some(stamp) = self.focus_stamp.get() else { return Ok(()) };
+        let now = now_ms();
+        if now - stamp < 10_000 {
+            return Ok(());
+        }
+        self.try_focus_write(|| {
+            let updated = self.conn.execute(
+                "UPDATE editor_focus SET updated_at = ?3 WHERE user_id = ?1 AND updated_at = ?2",
+                params![LOCAL_USER, stamp, now],
+            ).map_err(sql("renew the editor selection"))?;
+            self.focus_stamp.set((updated > 0).then_some(now));
+            Ok(())
+        })
+    }
+
+    fn try_focus_write(&self, write: impl FnOnce() -> Result<(), DbError>) -> Result<(), DbError> {
         self.conn.busy_timeout(std::time::Duration::ZERO).map_err(sql("set focus timeout"))?;
-        let result = self.set_editor_focus(focus);
+        let result = write();
         self.conn.busy_timeout(BUSY_TIMEOUT).map_err(sql("restore busy timeout"))?;
         result
     }
 
-    /// What the person last had open and selected, if an editor has said.
+    /// Ignore abandoned sessions and targets that are no longer openable.
     pub fn editor_focus(&self) -> Result<Option<(EditorFocus, i64)>, DbError> {
         let row: Option<(String, Option<String>, Option<String>, String, i64)> = self
             .conn
-            .query_row("SELECT design_id, draft_id, page_id, selection, updated_at FROM editor_focus WHERE user_id = ?1", params![LOCAL_USER], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .query_row("SELECT f.design_id, f.draft_id, f.page_id, f.selection, f.updated_at
+                FROM editor_focus f JOIN design d ON d.id = f.design_id AND d.user_id = f.user_id
+                WHERE f.user_id = ?1 AND f.updated_at >= ?2 AND d.archived_at IS NULL
+                AND (f.draft_id IS NULL OR EXISTS (SELECT 1 FROM design_draft b
+                    WHERE b.user_id = f.user_id AND b.design_id = f.design_id AND b.id = f.draft_id
+                    AND b.status IN ('active', 'proposed')))",
+                params![LOCAL_USER, now_ms() - 30_000], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
             .optional()
             .map_err(sql("read the editor selection"))?;
         Ok(row.map(|(design_id, draft_id, page_id, sel, at)| (EditorFocus { design_id, draft_id, page_id, selection: serde_json::from_str(&sel).unwrap_or_default() }, at)))
@@ -700,7 +775,7 @@ impl Db {
         let writer = self.shared.writer();
         let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin import"))?;
         let applied = match branch {
-            Some(branch) => self.apply_draft_locked(design, branch, expected, tx),
+            Some(branch) => self.apply_draft_locked(design, branch, expected, tx, "editor"),
             None => self.apply_main_locked(design, expected, tx, "editor"),
         }?;
         let mut files = Vec::new();
@@ -720,6 +795,18 @@ impl Db {
         result
     }
 
+    /// Read from the transaction log so standalone MCP writers work too. Don't replay
+    /// old activity when someone returns to a parked tab or wakes their machine.
+    pub fn recent_agent_edit(&self, design: &str, draft: Option<&str>, revision: i64) -> Result<Option<String>, DbError> {
+        let target = draft.map_or_else(|| "main".to_owned(), |id| format!("draft:{id}"));
+        self.conn.query_row(
+            "SELECT author_user_id FROM canvas_transaction
+             WHERE user_id = ?1 AND design_id = ?2 AND target_key = ?3 AND revision = ?4
+             AND author_user_id <> 'editor' AND created_at >= ?5 LIMIT 1",
+            params![LOCAL_USER, design, target, revision, now_ms() - 2500], |row| row.get(0),
+        ).optional().map_err(sql("check for a recent agent edit"))
+    }
+
     fn apply_main_locked(&self, design: &str, expected: i64, tx: &sheet_model::Transaction, author: &str) -> Result<Applied, DbError> {
         let logged: Option<i64> = self
             .conn
@@ -737,10 +824,7 @@ impl Db {
         if revision != expected {
             return Ok(Applied::Stale { revision });
         }
-        let working = match self.shared.get(design, None, revision) {
-            Some(doc) => Arc::unwrap_or_clone(doc),
-            None => self.get(design)?.document,
-        };
+        let working = Arc::unwrap_or_clone(self.current_design(design)?.1);
         let result = working.apply_owned(tx).map_err(|source| DbError::Apply { design: design.into(), source })?;
         let mut doc = result.document;
         doc.metadata.updated_at = now_ms() as f64;
@@ -919,7 +1003,7 @@ impl Db {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|source| DbError::Open { path: path.into(), source })?;
         conn.busy_timeout(BUSY_TIMEOUT).map_err(sql("set busy timeout"))?;
-        Db { conn, asset_dir: Some(path.with_file_name("assets")), shared: Arc::default() }.asset_bytes(id)
+        Db { conn, asset_dir: Some(path.with_file_name("assets")), shared: Arc::default(), focus_stamp: Default::default() }.asset_bytes(id)
     }
 
     /// Opens the asset as a stream. Sidecar assets can go directly to an HTTP response.
@@ -956,6 +1040,45 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stale_editor_cannot_clear_newer_focus_or_claim_an_archived_design() {
+        let dir = tempfile::tempdir().expect("directory");
+        let path = dir.path().join("test.db");
+        let first = Db::open(&path).expect("first");
+        let second = Db::open_worker(&path).expect("second");
+        let id = first.create("Poster").expect("design").id;
+        let focus = EditorFocus { design_id: id.clone(), ..Default::default() };
+        first.set_editor_focus(&focus).expect("publish");
+        second.set_editor_focus(&focus).expect("republish");
+        first.clear_editor_focus().expect("first closes");
+        assert!(first.editor_focus().expect("second active").is_some());
+        second.clear_editor_focus().expect("second closes");
+        assert!(first.editor_focus().expect("none").is_none());
+        first.set_editor_focus(&focus).expect("reopen");
+        first.conn.execute("UPDATE editor_focus SET updated_at=0", []).expect("abandon");
+        assert!(second.editor_focus().expect("expired").is_none());
+        first.set_editor_focus(&focus).expect("reopen");
+        first.set_archived(&id, true).expect("archive");
+        assert!(second.editor_focus().expect("archived").is_none());
+        first.delete(&id).expect("delete");
+        assert!(second.editor_focus().expect("deleted").is_none());
+    }
+
+    #[test]
+    fn renames_reach_warm_snapshots_and_drafts_without_changing_revision() {
+        let db = Db::in_memory().expect("db");
+        let id = db.create("Untitled").expect("new").id;
+        let draft = db.create_draft(&id, "Concept").expect("draft");
+        db.current_design(&id).expect("load");
+        db.current_draft(&id, &draft.id).expect("load draft");
+        db.rename(&id, "Type practice").expect("rename");
+        let (head, doc) = db.current_design(&id).expect("read");
+        assert_eq!(head.revision, 0);
+        assert_eq!(doc.name, "Type practice");
+        assert_eq!(db.current_draft(&id, &draft.id).expect("read draft").1.name, doc.name);
+        assert_eq!(db.get(&id).expect("record").document.name, doc.name);
+    }
 
     #[test]
     fn transient_selection_skips_busy_writer_and_restores_normal_save_timeout() {
