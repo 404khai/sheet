@@ -10,6 +10,11 @@ pub fn id(url: &str) -> Option<&str> {
 }
 
 pub fn css_references(value: &str) -> impl Iterator<Item = &str> {
+    css_urls(value).map(|(_, id)| id)
+}
+
+/// Local references and their exact byte ranges, excluding CSS quotes.
+pub fn css_urls(value: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &str)> {
     let mut quote = None;
     let mut escaped = false;
     let mut previous = None;
@@ -41,7 +46,8 @@ pub fn css_references(value: &str) -> impl Iterator<Item = &str> {
             b'"' => tail[1..].split_once('"')?.0,
             _ => tail.split_once(')')?.0.trim_end(),
         };
-        id(url)
+        let start = value.len() - tail.len() + usize::from(tail.starts_with(['\'', '"']));
+        Some((start..start + url.len(), id(url)?))
     })
 }
 

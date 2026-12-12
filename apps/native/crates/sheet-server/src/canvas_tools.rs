@@ -315,11 +315,11 @@ impl Ctx<'_> {
             if !path.is_absolute() || !path.parent().is_some_and(std::path::Path::is_dir) {
                 return Err(ToolError(format!("`path` must be absolute, in a folder that exists, not \"{raw}\". Nothing was exported.")));
             }
-            let code = doc.to_react(opt_str(args, "rootId"), styling, lang).map_err(ToolError)?;
+            let code = crate::web_export::code(self.db, &doc, opt_str(args, "rootId"), styling, Some(lang)).map_err(ToolError)?;
             std::fs::write(&path, &code).map_err(|e| ToolError(format!("Could not write {} ({e}). The design is unchanged; pass a path you can write to.", path.display())))?;
             return Ok(json!({ "revision": revision, "path": path.display().to_string(), "bytes": code.len() }));
         }
-        let code = doc.to_react(opt_str(args, "rootId"), styling, lang).map_err(ToolError)?;
+        let code = crate::web_export::code(self.db, &doc, opt_str(args, "rootId"), styling, Some(lang)).map_err(ToolError)?;
         Ok(json!({ "revision": revision, "code": code }))
     }
 }

@@ -13,6 +13,7 @@ pub mod play;
 pub mod presence;
 mod screenshots;
 pub mod tools;
+pub mod web_export;
 
 use std::collections::HashMap;
 use std::io::Read;

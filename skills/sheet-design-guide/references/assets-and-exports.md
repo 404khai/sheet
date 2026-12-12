@@ -17,13 +17,16 @@ Large library files live alongside the database, so backups need both
 | Output | Route and behavior |
 |---|---|
 | PNG / JPG | `getWebScreenshot` for a PNG check, or `exportDesign` with `format: "png"` or `"jpg"`. Use `rootId` for a frame crop. Set `pixelRatio` between 1 and 3 |
-| HTML | `exportDesign` with `format: "html"`. Outputs the design as HTML and CSS. Pass `styling: "tailwind"` for utilities |
+| HTML | `exportDesign` with `format: "html"`. Defaults to Page 1. Pass `rootId` for a page, frame or layer. Local images are embedded. The optional Tailwind browser script needs network access |
 | React / Tailwind | `exportCode` with `format: "react"` or `"tailwind"`, `language: "tsx"` or `"jsx"`, and optional `rootId`. Or use `exportDesign` with `format: "tsx"` or `"jsx"` and optional `styling` |
 | JSON | `exportDesign` with `format: "json"` for the authored model |
 | SVG / PDF | Use the native Export inspector. SVG retains supported vector shapes, gradients, images and text; shaders and blur need a raster capture. PDF is one page with a flattened raster image |
 
 An absolute `path` in an existing folder lets file exports return metadata
 instead of embedding the content in the MCP response.
+
+React exports also embed local images. A missing local image stops the export.
+Restore or replace the asset before retrying.
 
 Use the Design inspector's **Export** section for per-layer presets. Add one
 or more 1×, 2×, or 3× outputs in PNG, JPG, SVG, or PDF. The filename uses the

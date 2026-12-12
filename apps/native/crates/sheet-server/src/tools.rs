@@ -517,12 +517,11 @@ impl Ctx<'_> {
                 let (document, revision) = load(db, design, opt_str(args, "draftId"))?;
                 let filename = format!("{}.{format}", slug(&document.name));
                 let (mime, bytes, size) = match format {
-                    "html" if tailwind => ("text/html", document.to_tailwind_page().into_bytes(), None),
-                    "html" => ("text/html", document.to_page().into_bytes(), None),
-                    "tsx" | "jsx" => {
+                    "html" | "tsx" | "jsx" => {
                         let styling = if tailwind { sheet_model::code::Styling::Tailwind } else { sheet_model::code::Styling::Inline };
-                        let lang = if format == "tsx" { sheet_model::code::Lang::Tsx } else { sheet_model::code::Lang::Jsx };
-                        ("text/plain", document.to_react(opt_str(args, "rootId"), styling, lang).map_err(ToolError)?.into_bytes(), None)
+                        let lang = match format { "tsx" => Some(sheet_model::code::Lang::Tsx), "jsx" => Some(sheet_model::code::Lang::Jsx), _ => None };
+                        let code = crate::web_export::code(db, &document, opt_str(args, "rootId"), styling, lang).map_err(ToolError)?;
+                        (if lang.is_some() { "text/plain" } else { "text/html" }, code.into_bytes(), None)
                     }
                     "json" => ("application/json", serde_json::to_string_pretty(&*document)?.into_bytes(), None),
                     _ => {
