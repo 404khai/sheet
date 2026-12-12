@@ -32,17 +32,37 @@ pub fn history(t: &Theme, ed: &Editor) -> El {
         .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.version_name)))
         .on_submit(|s: &mut App, _| s.with_editor(|e, db| e.save_version(db)));
     let target = ed.target_name();
+    let versions = if ed.versions.len() == 1 { "1 version".to_owned() } else { format!("{} versions", ed.versions.len()) };
     let mut body = col().w_full().gap(8.0).px(12.0).py(10.0)
         .child(row().w_full().gap(6.0).items_center()
             .child(icon("branch", 13.0, t.muted_fg))
             .child(label(target.clone(), ty::MEDIUM, t.ink).truncate().grow(1.0).min_w(0.0))
-            .child(label(format!("{} versions", ed.versions.len()), ty::XS, t.muted_fg)))
+            .child(label(versions, ty::XS, t.muted_fg)))
         .child(field_input(t, input, "version-name"))
         .child(if ed.dirty {
             primary(t, "version/save", format!("Save version of {target}")).on_press(|s: &mut App| s.with_editor(|e, db| e.save_version(db)))
         } else {
             row().key("version/save").h(28.0).px(12.0).radius(8.0).items_center().justify_center().fill(t.well).child(label("No changes to commit", ty::MEDIUM, t.muted_fg.alpha(0.7)))
         });
+    body = body.child(row().w_full().items_center()
+        .child(label("Drafts", ty::MEDIUM, t.ink).grow(1.0))
+        .child(ghost(t, "draft/new", "New draft").on_press(|a: &mut App| a.with_editor(|e, db| e.create_branch(db)))));
+    for draft in &ed.branches {
+        let current = ed.branch.as_ref().is_some_and(|b| b.id == draft.id);
+        let proposed = draft.status == sheet_db::branches::Status::Proposed;
+        let open = draft.id.clone();
+        let review = open.clone();
+        body = body.child(card(t)
+            .child(label(draft.name.clone(), ty::MEDIUM, t.ink).wrap().w_full())
+            .child(label(if proposed { "Proposed" } else { "In progress" }, ty::XS, if proposed { t.accent } else { t.muted_fg }))
+            .children((!draft.description.is_empty()).then(|| label(draft.description.clone(), ty::SM, t.muted_fg).wrap().w_full()))
+            .child(row().w_full().gap(6.0)
+                .child(ghost(t, &format!("draft/open/{open}"), if current { "Back to Main" } else { "Open" })
+                    .on_press(move |a: &mut App| a.with_editor(|e, db| e.switch_branch(db, (!current).then_some(open.as_str())))))
+                .child(ghost(t, &format!("draft/review/{review}"), "Review draft")
+                    .on_press(move |a: &mut App| a.with_editor(|e, db| e.review_branch(db, &review, None))))));
+    }
+    body = body.child(label("Versions", ty::MEDIUM, t.ink));
     if ed.versions.is_empty() {
         let hint = if ed.branch.is_some() { "No saved versions in this draft yet. Save one to keep a point you can go back to." } else { "No saved versions yet. Save one to keep a point you can go back to; applying a draft saves one too." };
         body = body.child(label(hint, ty::XS, t.muted_fg).wrap().w_full());
@@ -333,8 +353,10 @@ fn short_value(v: Option<&serde_json::Value>) -> String {
     }
 }
 
-/// The branch review: one row per conflict, Main's value against the branch's, a side each.
-pub fn review(t: &Theme, ed: &Editor) -> Option<El> {
+/// The shared modal supplies the backdrop. Its child needs a definite height
+/// so the list can scroll without displacing the decision buttons.
+pub fn review(t: &Theme, ed: &Editor, window: (f32, f32)) -> Option<El> {
+    use crate::review::{PAGE_SIZE, summary};
     use sheet_model::merge::Side;
     let r = ed.review.as_ref()?;
     let open = r.comparison.unresolved.iter().filter(|id| !r.picks.contains_key(*id)).count();
@@ -345,9 +367,10 @@ pub fn review(t: &Theme, ed: &Editor) -> Option<El> {
         let side = |key: &str, name: &str, value: String, s: Side| {
             let id = c.id.clone();
             col().key(format!("review/{key}/{}", c.id)).grow(1.0).min_w(0.0).gap(4.0).padding(8.0).radius(6.0).focusable(true)
+                .role("button").label(format!("{name} · {value}")).a11y_selected(picked == Some(s))
                 .fill(if picked == Some(s) { t.accent.alpha(0.14) } else { t.surface })
                 .border(1.0, if picked == Some(s) { t.accent } else { t.line })
-                .child(label(name, ty::XS, t.muted_fg))
+                .child(label(if picked == Some(s) { format!("✓ {name}") } else { name.to_owned() }, ty::XS, t.muted_fg))
                 .child(label(value, ty::SM, t.ink).wrap().w_full())
                 .on_press(move |a: &mut App| {
                     if let Some(e) = a.editor_mut() {
@@ -363,36 +386,54 @@ pub fn review(t: &Theme, ed: &Editor) -> Option<El> {
                     .child(side("branch", "This draft", short_value(c.draft.as_ref()), Side::Branch))),
         );
     }
-    let apply = if open == 0 {
-        primary(t, "review/apply", "Apply to main design").on_press(|a: &mut App| a.with_editor(|e, db| e.apply_branch(db)))
-    } else {
-        ghost(t, "review/apply", format!("{open} left to pick"))
+    let conflicts = r.comparison.unresolved.len();
+    let pages = r.changes.len().div_ceil(PAGE_SIZE);
+    list = list.child(label("All proposed changes", ty::MEDIUM, t.ink));
+    for change in r.changes.iter().skip(r.page * PAGE_SIZE).take(PAGE_SIZE) {
+        list = list.child(card(t)
+            .child(label(change.location.clone(), ty::XS, t.muted_fg).wrap().w_full())
+            .child(label(change.detail.clone(), ty::SM, t.ink).wrap().w_full()));
+    }
+    let dismiss = |a: &mut App| {
+        if let Some(e) = a.editor_mut() { e.review = None; }
     };
-    let summary = &r.comparison.summary;
-    Some(
-        el().key("review").absolute(0.0, 0.0).w_full().h_full().fill(Color::BLACK.alpha(0.3)).center().child(
-            col().w(640.0).max_h(620.0).radius(12.0).fill(t.background).border(1.0, t.line).padding(20.0).gap(12.0)
-                .child(label(format!("Apply \"{}\" to the main design", r.comparison.draft.name), ty::TITLE, t.ink))
-                .child(label(format!("+{} −{} ~{}. The main design and this draft both changed the same things in {} places; pick which to keep.", summary.added, summary.removed, summary.changed, r.comparison.unresolved.len()), ty::SM, t.muted_fg).wrap().w_full())
-                .child(row().gap(6.0)
-                    .child(ghost(t, "review/all-main", "Keep all of main design").on_press(|a: &mut App| {
-                        if let Some(e) = a.editor_mut() {
-                            e.pick_side(None, Side::Main);
-                        }
-                    }))
-                    .child(ghost(t, "review/all-branch", "Take all of the draft").on_press(|a: &mut App| {
-                        if let Some(e) = a.editor_mut() {
-                            e.pick_side(None, Side::Branch);
-                        }
-                    })))
-                .child(col().key("review-list").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list))
-                .child(row().gap(6.0).child(el().grow(1.0))
-                    .child(ghost(t, "review/cancel", "Cancel").on_press(|a: &mut App| {
-                        if let Some(e) = a.editor_mut() {
-                            e.review = None;
-                        }
-                    }))
-                    .child(apply)),
-        ),
-    )
+    let heading = format!("Review {}", r.comparison.draft.name);
+    let mut panel = col().size((window.0 - 32.0).clamp(300.0, 640.0), (window.1 - 32.0).clamp(280.0, 620.0))
+        .key("review/content").role("dialog").label(heading.clone()).modal(true, dismiss)
+        .padding(18.0).gap(10.0)
+        .child(label(heading, ty::TITLE, t.ink).truncate().w_full())
+        .child(label(format!("{} · Applying merges the whole draft into Main.", summary(&r.changes)), ty::SM, t.muted_fg).wrap().w_full());
+    if conflicts > 0 {
+        panel = panel.child(row().w_full().gap(6.0).items_center()
+            .child(ghost(t, "review/all-main", "Keep all Main").on_press(|a: &mut App| {
+                if let Some(e) = a.editor_mut() { e.pick_side(None, Side::Main); }
+            }))
+            .child(ghost(t, "review/all-branch", "Use all draft").on_press(|a: &mut App| {
+                if let Some(e) = a.editor_mut() { e.pick_side(None, Side::Branch); }
+            }))
+            .child(label(format!("{open} of {conflicts} unresolved"), ty::XS, t.muted_fg)));
+    }
+    panel = panel.child(col().key(format!("review-list/{}", r.page)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list));
+    if pages > 1 {
+        let mut nav = row().w_full().gap(6.0).items_center();
+        for (text, target) in [("Previous", r.page.checked_sub(1)), ("Next", (r.page + 1 < pages).then_some(r.page + 1))] {
+            if let Some(page) = target {
+                nav = nav.child(ghost(t, &format!("review/{text}"), text).on_press(move |a: &mut App| {
+                    if let Some(r) = a.editor_mut().and_then(|e| e.review.as_mut()) { r.page = page; }
+                }));
+            }
+        }
+        panel = panel.child(nav.child(label(format!("Page {} of {pages}", r.page + 1), ty::XS, t.muted_fg)));
+    }
+    let mut actions = row().w_full().gap(6.0).items_center()
+        .child(ghost(t, "review/discard", if r.confirm_discard { "Confirm discard" } else { "Discard draft" })
+            .on_press(|a: &mut App| a.with_editor(|e, db| e.close_branch(db))))
+        .child(el().grow(1.0))
+        .child(ghost(t, "review/cancel", "Cancel").on_press(dismiss));
+    if open == 0 {
+        actions = actions.child(primary(t, "review/apply", "Apply draft to Main").on_press(|a: &mut App| a.with_editor(|e, db| e.apply_branch(db))));
+    } else {
+        actions = actions.child(label("Resolve conflicts to apply", ty::XS, t.muted_fg));
+    }
+    Some(panel.child(actions))
 }

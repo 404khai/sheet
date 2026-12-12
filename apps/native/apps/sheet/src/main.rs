@@ -16,6 +16,8 @@ mod constraints;
 mod text_keys;
 mod variable_modes;
 mod editor;
+mod history;
+mod review;
 mod editor_view;
 mod device_preview;
 mod home;
@@ -277,6 +279,35 @@ impl App {
         }
     }
 
+    /// An external link may select a live design, never restore a file or edit it.
+    fn open_design_link(&mut self, url: &str, tx: &mut Tx) {
+        let Some(id) = url.strip_prefix(sheet_server::DESIGN_URL_PREFIX) else { return };
+        let message = if id.is_empty() || id.len() > 128 || !id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')) {
+            "This design link is invalid. Open the design by name with the search palette.".to_owned()
+        } else {
+            let Ok(db) = &self.db else { return };
+            match db.current_design(id) {
+                Ok((summary, _)) if summary.archived_at.is_some() =>
+                    format!("“{}” is archived. Restore it from Archived to open it.", summary.name),
+                Err(sheet_db::DbError::NotFound { .. }) =>
+                    "This design is missing from the local library. Check the link or open it on the Mac where it was created.".to_owned(),
+                Err(error) => format!("Could not open this design ({error}). Your current tab is unchanged."),
+                Ok(_) => {
+                    self.onboarding = None;
+                    self.settings = None;
+                    self.paint_picker = None;
+                    self.open(id);
+                    tabs::reveal_active(self, tx);
+                    return;
+                }
+            }
+        };
+        match &mut self.screen {
+            Screen::Home(h) => h.error = Some(message),
+            Screen::Editor(e) => e.status = Some(message),
+        }
+    }
+
     /// Shows design `id` in its tab: the one on screen, a tab behind it brought forward, or a
     /// new tab. The screen it replaces stays open behind it.
     pub fn open(&mut self, id: &str) {
@@ -314,6 +345,7 @@ impl App {
         match opened {
             Ok(mut ed) => {
                 ed.global_assets = self.prefs.global_assets;
+                ed.publish_focus(db);
                 if !self.tab_order.iter().any(|t| t == id) {
                     self.tab_order.push(id.to_owned());
                 }
@@ -342,6 +374,8 @@ impl App {
         self.with_editor(|e, db| e.save_cameras(db));
         let mut home = self.parked_home.take().unwrap_or_else(|| Home::new(self.images.clone(), self.player.clone(), self.thumbs.clone()));
         if let Ok(db) = &self.db {
+            // Retry on the next Home poll if another process holds the writer.
+            let _ = db.try_clear_editor_focus();
             home.refresh(db);
             home.build_previews(db, std::time::Duration::from_millis(12));
         }
@@ -354,9 +388,10 @@ impl App {
         self.publish_play();
     }
 
-    /// The Home tab: the file browser. A new design left empty is discarded on the way.
+    /// Dismiss the tab for a seemingly untouched scratch file. The database
+    /// decides whether it actually qualifies for recoverable archival.
     pub fn go_home(&mut self) {
-        let empty_new = self.editor().filter(|e| e.created_here && e.doc.nodes.is_empty()).map(|e| e.design.id.clone());
+        let empty_new = self.editor().filter(|e| e.created_here && e.design.revision == 0 && e.doc.nodes.is_empty()).map(|e| e.design.id.clone());
         self.close_editor();
         if let Some(id) = empty_new {
             self.close_tab(&id);
@@ -364,7 +399,7 @@ impl App {
     }
 
     /// Closes design `id`'s tab, freeing its document, layout and history. A design made here
-    /// and left empty is discarded. Closing the tab on screen shows the next one, or the files.
+    /// and never edited can be restored from Archived. Closing the tab shows the next one, or the files.
     pub fn close_tab(&mut self, id: &str) {
         self.menu = None;
         let Some(at) = self.tab_order.iter().position(|t| t == id) else { return };
@@ -393,15 +428,23 @@ impl App {
         }
         if let (Some(ed), Ok(db)) = (closed, &self.db)
             && ed.created_here
-            && ed.doc.nodes.is_empty()
+            && ed.design.revision == 0
         {
-            // Never designed in: as if New design had not been pressed.
-            let _ = db.set_archived(id, true).and_then(|_| db.delete(id));
-            self.with_home(|h, db| h.refresh(db));
+            match db.archive_untouched(id) {
+                Ok(true) => self.with_home(|h, db| h.refresh(db)),
+                Ok(false) => {}
+                Err(e) => {
+                    let message = format!("Could not archive the blank design ({e}). It remains in your files.");
+                    match &mut self.screen {
+                        Screen::Home(h) => h.error = Some(message),
+                        Screen::Editor(e) => e.status = Some(message),
+                    }
+                }
+            }
         }
     }
 
-    /// A new, empty design in a new tab. It is kept only once something is added to it.
+    /// A new, empty design in a new tab.
     pub fn create(&mut self) {
         self.create_named("Untitled");
     }
@@ -414,7 +457,7 @@ impl App {
         match created {
             Ok(d) => {
                 self.open(&d.id);
-                if let Some(e) = self.editor_mut() {
+                if let Some(e) = self.editor_mut().filter(|e| e.design.id == d.id) {
                     e.created_here = true;
                 }
             }
@@ -505,8 +548,13 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         }
         changed |= st.arrived();
     }
-    let App { db, screen, last_home_poll, last_library_change, last_revision_poll, .. } = s;
+    let App { db, screen, last_home_poll, last_library_change, last_revision_poll, background, .. } = s;
     let Ok(db) = db else { return false };
+    if due_home {
+        for ed in background {
+            changed |= ed.refresh_name(db);
+        }
+    }
     match screen {
         Screen::Editor(e) => {
             // Local commits wake Rune immediately. Keep the timed fallback for
@@ -534,6 +582,10 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             // Agents resolve comments over MCP; pick that up every couple of seconds.
             if due_home {
                 *last_home_poll = clock;
+                changed |= e.refresh_name(db);
+                let previous = e.branches.clone();
+                e.refresh_branches(db);
+                changed |= previous != e.branches;
                 let before = e.comments.clone();
                 e.refresh_comments(db);
                 changed |= before != e.comments;
@@ -553,6 +605,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             changed |= presence.refresh_badges(&e.design.id, now, &mut e.agents);
         }
         Screen::Home(h) => {
+            let _ = db.try_clear_editor_focus();
             // A local write wakes Rune. Coalesce a stream of edits without
             // postponing library refresh indefinitely, even while agents type.
             let generation = db.edit_generation();
@@ -628,6 +681,22 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return matches!(ev.key, Key::Escape | Key::Enter | Key::Left | Key::Right)
             && onboarding::on_key(s, ev, tx);
     }
+    if let Screen::Home(h) = &mut s.screen && h.confirm_delete.is_some() {
+        if ev.key == Key::Escape {
+            h.confirm_delete = None;
+            return true;
+        }
+        return false;
+    }
+    if s.editor().is_some_and(|e| e.review.is_some()) {
+        if ev.key == Key::Escape {
+            if let Some(e) = s.editor_mut() {
+                e.review = None;
+            }
+            return true;
+        }
+        return false;
+    }
     if s.settings.is_some() || s.palette.is_some() || s.menu.is_some() || s.paint_picker.is_some() || s.figma_import.link_dialog.is_some() {
         return false;
     }
@@ -642,7 +711,8 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn with_window_input(app: rune::App<App>) -> rune::App<App> {
-    app.on_key_capture(on_key_capture)
+    app.on_open_url(App::open_design_link)
+        .on_key_capture(on_key_capture)
         .on_key_up_capture(|s, ev, tx| {
             if tx.physical_key() == Some(rune::PhysicalKeyCode::Space)
                 || matches!(&ev.key, Key::Text(t) if t == " ")
@@ -656,11 +726,22 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
             s.player.refresh_visibility();
             if !focused {
                 s.space_held = false;
+            } else {
+                s.with_editor(|e, db| {
+                    e.reactivated();
+                    e.publish_focus(db);
+                });
             }
         })
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if matches!(&s.screen, Screen::Home(h) if h.confirm_delete.is_some()) {
+        return false;
+    }
+    if s.editor().is_some_and(|e| e.review.is_some()) {
+        return false;
+    }
     if s.figma_import.link_dialog.is_some() {
         return false;
     }
@@ -1193,12 +1274,53 @@ fn save_cameras_on_quit(app: &mut App, _: &mut Tx) {
     eprintln!("sheet: quitting ({:?}){}", rune::quit_reason(), if playing { " while playing a prototype" } else { "" });
     let App { db, screen, background, .. } = app;
     let Ok(db) = db else { return };
+    if let Err(e) = db.clear_editor_focus() {
+        eprintln!("sheet: could not clear editor selection on quit ({e}). It will expire automatically.");
+    }
     if let Screen::Editor(ed) = screen {
         ed.save_cameras(db);
     }
     for ed in background.iter_mut() {
         ed.save_cameras(db);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn navigation_preserves_work_even_when_the_tab_looks_empty() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    let first = app.editor().expect("new").design.id.clone();
+    app.with_editor(|e, db| {
+        e.add_frame(db, 240.0, 180.0, "Ticket");
+        db.save_version(&first, "Ticket", &e.doc).expect("save version");
+        e.undo(db);
+        assert!(e.doc.nodes.is_empty());
+    });
+    app.go_home();
+    let db = app.db.as_ref().expect("db");
+    assert!(db.get(&first).expect("kept design").summary.archived_at.is_none());
+    assert_eq!(db.versions(&first).expect("history").len(), 1);
+
+    app.create();
+    let background = app.editor().expect("new").design.id.clone();
+    app.create();
+    let draft_only = app.editor().expect("new").design.id.clone();
+    let db = app.db.as_ref().expect("db");
+    db.create_draft(&draft_only, "Proposal").expect("draft");
+    let tx = sheet_model::Transaction::new("Agent", vec![sheet_model::Operation::PageSetName { name: Some("Poster".into()) }]);
+    db.apply(&background, 0, &tx, "agent").expect("external write");
+    app.close_tab(&background);
+    app.go_home();
+    let db = app.db.as_ref().expect("db");
+    assert_eq!(db.get(&background).expect("agent work").document.metadata.page_one_name.as_deref(), Some("Poster"));
+    assert!(db.get(&draft_only).expect("draft parent").summary.archived_at.is_none());
+    assert_eq!(db.drafts(&draft_only).expect("drafts").len(), 1);
+
+    app.create();
+    let scratch = app.editor().expect("new").design.id.clone();
+    app.go_home();
+    assert!(app.db.as_ref().expect("db").get(&scratch).expect("recoverable").summary.archived_at.is_some());
 }
 
 #[cfg(test)]

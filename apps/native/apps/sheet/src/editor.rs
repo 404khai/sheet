@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use rune::{Live, TextEdit};
 use crate::motion::Motion;
+use crate::history::{Step, can_rebase};
 use sheet_css::StyledTree;
 use sheet_db::branches::{Draft, Status};
 use sheet_db::{Db, DesignSummary, ImportAsset};
@@ -141,8 +142,8 @@ pub struct Editor {
     pub version: u64,
     pub selected: Option<NodeId>,
     pub hovered: Option<NodeId>,
-    pub undo: Vec<Transaction>,
-    pub redo: Vec<Transaction>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     pub pan: [f32; 2],
     page_cameras: std::collections::HashMap<PageId, ([f32; 2], f32)>,
     pub zoom: f32,
@@ -316,8 +317,7 @@ pub struct Editor {
     pub rules: Vec<sheet_css::rules::Matched>,
     /// Whether the commit dialog is open.
     pub committing: bool,
-    /// Whether New design made this design in this session: left empty, it is discarded
-    /// when its tab closes.
+    /// Only a scratch file created in this session is eligible for automatic archival.
     pub created_here: bool,
     /// The document the next commit counts from (the last commit, or where it began).
     pub head: Option<Rc<Document>>,
@@ -351,6 +351,10 @@ impl<'a> Drawn<'a> {
 pub struct Review {
     pub comparison: sheet_db::branches::Comparison,
     pub picks: BTreeMap<String, sheet_model::merge::Side>,
+    pub changes: Vec<crate::review::Change>,
+    pub page: usize,
+    pub thread: Option<String>,
+    pub confirm_discard: bool,
 }
 
 /// A database error as the person reads it in a toast: what happened and what to do, in
@@ -432,6 +436,7 @@ fn svg_name(root: &sheet_icons::svg::SvgElement) -> String {
 pub struct CanvasText {
     pub text: NodeId,
     pub owner: NodeId,
+    original: String,
     pub edit: TextEdit,
 }
 
@@ -917,7 +922,10 @@ impl Editor {
         self.confirm_restore = None;
         match tab {
             RightTab::Comments => self.refresh_comments(db),
-            RightTab::History => self.refresh_versions(db),
+            RightTab::History => {
+                self.refresh_versions(db);
+                self.refresh_branches(db);
+            }
             _ => {}
         }
     }
@@ -1819,6 +1827,8 @@ impl Editor {
                 && old.draft_id.as_ref() == self.branch.as_ref().map(|b| &b.id)
                 && old.selection == self.selected.as_slice()
         }) {
+            // Transient busy failures are retried by the next poll.
+            let _ = db.refresh_editor_focus();
             return;
         }
         let focus = sheet_db::EditorFocus {
@@ -2311,7 +2321,14 @@ impl Editor {
                     return None;
                 }
                 Ok(sheet_db::Applied::Stale { .. }) => {
-                    self.reload(db);
+                    let before = self.doc.clone();
+                    if !self.reload(db) {
+                        return None;
+                    }
+                    if !can_rebase(tx, &before, &self.doc) {
+                        self.status = Some("Another edit changed the same content. The newer version was kept. Review it before trying again.".into());
+                        return None;
+                    }
                     // Deletion plans depend on the old tree, and undo can generate one too.
                     if tx.operations.iter().any(|op| matches!(op, Operation::NodeDelete { .. })) {
                         self.status = Some("The design changed before this deletion was saved. Review the updated layers and try again.".into());
@@ -2354,7 +2371,7 @@ impl Editor {
     }
 
     pub(crate) fn record_undo(&mut self, inverse: Transaction) {
-        self.undo.push(inverse);
+        self.undo.push(Step::Edit(inverse));
         if self.undo.len() > 200 {
             self.undo.remove(0);
         }
@@ -2363,15 +2380,24 @@ impl Editor {
 
     fn replay(&mut self, db: &Db, undo: bool) {
         let stack = if undo { &mut self.undo } else { &mut self.redo };
-        let Some(mut tx) = stack.pop() else { return };
+        let Some(step) = stack.pop() else { return };
+        let Step::Edit(mut tx) = step else {
+            self.status = Some("This edit was superseded by a change from another client. The newer work was kept.".into());
+            return;
+        };
         // A replayed inverse is a new write: it needs its own idempotency id.
         tx.id = sheet_model::new_id("tx");
+        let before = self.doc.clone();
         match self.commit(db, &tx) {
             Some(inverse) => {
-                if undo { self.redo.push(inverse) } else { self.undo.push(inverse) }
+                let reverse = if undo { &mut self.redo } else { &mut self.undo };
+                reverse.push(Step::Edit(inverse));
             }
             None => {
-                if undo { self.undo.push(tx) } else { self.redo.push(tx) }
+                if Arc::ptr_eq(&before, &self.doc) || can_rebase(&tx, &before, &self.doc) {
+                    let stack = if undo { &mut self.undo } else { &mut self.redo };
+                    stack.push(Step::Edit(tx));
+                }
             }
         }
     }
@@ -2379,13 +2405,21 @@ impl Editor {
     /// Takes the stored document when it moved (an agent wrote), keeping selection and camera.
     pub fn reload(&mut self, db: &Db) -> bool {
         let fresh = match &self.branch {
-            Some(b) => db.current_draft(&self.design.id, &b.id).map(|(d, doc)| (d.revision != b.revision).then_some((Some(d), None, doc))),
-            None => db.current_design(&self.design.id).map(|(s, doc)| (s.revision != self.design.revision).then_some((None, Some(s), doc))),
+            Some(b) => db.current_draft(&self.design.id, &b.id).map(|(d, doc)| (d != *b || doc.name != self.design.name).then_some((Some(d), None, doc))),
+            None => db.current_design(&self.design.id).map(|(s, doc)|
+                (s.revision != self.design.revision || s.name != self.design.name).then_some((None, Some(s), doc))),
         };
         match fresh {
             Ok(Some((branch, summary, doc))) => {
+                let revision = branch.as_ref().map(|b| b.revision).or_else(|| summary.as_ref().map(|s| s.revision));
+                if revision != Some(self.revision()) {
+                    for step in self.undo.iter_mut().chain(&mut self.redo) {
+                        step.rebase(&self.doc, &doc);
+                    }
+                }
                 if let Some(b) = branch {
                     self.branch = Some(b);
+                    self.design.name.clone_from(&doc.name);
                 }
                 if let Some(s) = summary {
                     self.design = s;
@@ -2418,6 +2452,7 @@ impl Editor {
         };
         match loaded {
             Ok((branch, doc)) => {
+                self.review = None;
                 self.branch = branch;
                 self.doc = doc;
                 self.undo.clear();
@@ -2449,35 +2484,61 @@ impl Editor {
         }
     }
 
-    /// Applies the branch to Main. With no conflicts it applies at once; otherwise it opens the
-    /// review, and applies once every conflict has a side picked.
-    pub fn apply_branch(&mut self, db: &Db) {
-        let Some(b) = self.branch.clone() else { return };
-        let comparison = match db.compare_draft(&self.design.id, &b.id) {
-            Ok(c) => c,
+    /// Review without changing the active tab, target, camera or undo history.
+    pub fn review_branch(&mut self, db: &Db, id: &str, thread: Option<&str>) {
+        let (comparison, base, draft) = match db.review_draft(&self.design.id, id) {
+            Ok(parts) => parts,
             Err(e) => {
                 self.status = Some(say(&e));
                 return;
             }
         };
-        let picks = match &self.review {
-            Some(r) if r.comparison.main_revision == comparison.main_revision && r.comparison.draft.revision == comparison.draft.revision => r.picks.clone(),
-            _ => BTreeMap::new(),
-        };
-        let open: Vec<&String> = comparison.unresolved.iter().filter(|id| !picks.contains_key(*id)).collect();
-        if !open.is_empty() {
-            self.review = Some(Review { comparison, picks });
+        if !matches!(comparison.draft.status, Status::Active | Status::Proposed) {
+            self.status = Some("This draft is no longer open. Check History for the latest version.".into());
+            self.refresh_branches(db);
             return;
         }
-        match db.apply_draft(&self.design.id, &b.id, comparison.main_revision, comparison.draft.revision, &picks) {
+        if let Some(expected) = thread.and_then(|t| self.comment_ui.reviewed_revisions(t, id))
+            && expected != (comparison.main_revision, comparison.draft.revision)
+        {
+            self.status = Some("Main or the proposed fix changed. Compare it again before applying.".into());
+            return;
+        }
+        self.review = Some(Review {
+            changes: crate::review::changes(&base, &draft),
+            comparison,
+            thread: thread.map(str::to_owned),
+            picks: BTreeMap::new(),
+            page: 0,
+            confirm_discard: false,
+        });
+    }
+
+    pub fn apply_branch(&mut self, db: &Db) {
+        let Some(r) = &self.review else { return };
+        if r.comparison.unresolved.iter().any(|id| !r.picks.contains_key(id)) {
+            return;
+        }
+        let Some(r) = self.review.take() else { return };
+        let c = r.comparison;
+        let id = &c.draft.id;
+        if let Some(thread) = &r.thread && !self.current_proposal(db, thread, id) {
+            return;
+        }
+        // Apply the reviewed revisions only. Never substitute a newer comparison.
+        match db.apply_draft(&self.design.id, id, c.main_revision, c.draft.revision, &r.picks) {
             Ok(sheet_db::branches::BranchApply::Applied { .. }) => {
-                self.review = None;
+                let page = self.page.clone();
                 self.switch_branch(db, None);
+                self.set_page(page.filter(|id| self.doc.is_page_node(id)));
+                self.refresh_comments(db);
+                self.show_resolved = r.thread.is_some();
+                self.status = Some(format!("Applied {}. The previous version is in History.", c.draft.name));
             }
-            Ok(sheet_db::branches::BranchApply::Unresolved { unresolved, .. }) => {
-                self.status = Some(format!("{} conflicts are still open; nothing was applied.", unresolved.len()));
+            Ok(sheet_db::branches::BranchApply::Unresolved { .. }) => {
+                self.status = Some("Some conflicts remain. Review the latest draft before applying.".into());
             }
-            Err(e) => self.status = Some(e.to_string()),
+            Err(e) => self.status = Some(say(&e)),
         }
     }
 
@@ -2497,9 +2558,22 @@ impl Editor {
     }
 
     pub fn close_branch(&mut self, db: &Db) {
-        let Some(b) = self.branch.clone() else { return };
-        match db.transition_draft(&self.design.id, &b.id, &[Status::Active, Status::Proposed], Status::Closed, None) {
-            Ok(_) => self.switch_branch(db, None),
+        let Some(r) = &mut self.review else { return };
+        if !r.confirm_discard {
+            r.confirm_discard = true;
+            return;
+        }
+        let b = r.comparison.draft.clone();
+        self.review = None;
+        match db.discard_reviewed_draft(&self.design.id, &b) {
+            Ok(()) => {
+                if self.branch.as_ref().is_some_and(|open| open.id == b.id) {
+                    self.switch_branch(db, None);
+                }
+                self.refresh_branches(db);
+                self.refresh_comments(db);
+                self.status = Some(format!("Discarded {}. Main is unchanged.", b.name));
+            }
             Err(e) => self.status = Some(e.to_string()),
         }
     }
@@ -3594,7 +3668,7 @@ impl Editor {
     pub fn begin_canvas_text(&mut self, id: &str) -> bool {
         let Some((text, owner)) = self.text_target(id) else { return false };
         let Some(Node::Text(t)) = self.doc.nodes.get(&text) else { return false };
-        self.canvas_text = Some(CanvasText { edit: TextEdit::new(t.text.clone()), text, owner });
+        self.canvas_text = Some(CanvasText { edit: TextEdit::new(t.text.clone()), original: t.text.clone(), text, owner });
         true
     }
 
@@ -3602,6 +3676,14 @@ impl Editor {
     /// SVG markup (`<svg …>…</svg>`) becomes an icon in the text layer's place instead.
     pub fn commit_canvas_text(&mut self, db: &Db) {
         let Some(ct) = self.canvas_text.take() else { return };
+        if ct.edit.text == ct.original {
+            return;
+        }
+        if !matches!(self.doc.nodes.get(&ct.text), Some(Node::Text(t)) if t.text == ct.original || t.text == ct.edit.text) {
+            self.status = Some("Text changed elsewhere. Copy your unsaved text and press Escape to see the saved version.".into());
+            self.canvas_text = Some(ct);
+            return;
+        }
         let mut refused = None;
         if sheet_icons::svg::looks_like_svg(&ct.edit.text) && !self.doc.bound_index().contains_key(&ct.owner) {
             match self.text_to_svg(&ct.owner, &ct.edit.text) {
@@ -3616,6 +3698,10 @@ impl Editor {
             }
         }
         self.set_text(db, &ct.text, ct.edit.text.clone());
+        if !matches!(self.doc.nodes.get(&ct.text), Some(Node::Text(t)) if t.text == ct.edit.text) {
+            self.canvas_text = Some(ct);
+            return;
+        }
         // Kept as typed so it can be fixed; said after the save, which clears the status line.
         if let Some(e) = refused {
             self.status = Some(format!("{e} The text was kept as typed."));
@@ -3745,9 +3831,24 @@ impl Editor {
             return;
         }
         match db.rename(&self.design.id, &name) {
-            Ok(()) => self.design.name = name,
+            Ok(()) => self.update_name(name),
             Err(e) => self.status = Some(e.to_string()),
         }
+    }
+
+    pub fn refresh_name(&mut self, db: &Db) -> bool {
+        if let Ok(name) = db.design_name(&self.design.id)
+            && self.design.name != name
+        {
+            self.update_name(name);
+            return true;
+        }
+        false
+    }
+
+    fn update_name(&mut self, name: String) {
+        Arc::make_mut(&mut self.doc).name.clone_from(&name);
+        self.design.name = name;
     }
 
     /// The layers panel's rows top to bottom, with their depth, as `layer_row` draws them.
@@ -4169,6 +4270,53 @@ mod tests {
         let Ok(rec) = db.get(&d.id) else { panic!("get") };
         let ed = Editor::open(rec.summary, rec.document, sheet_shaders::Player::spawn(), sheet_render::Images::default());
         (db, ed)
+    }
+
+    #[test]
+    fn agent_edits_survive_text_blur_undo_redo_and_late_writes() {
+        let (db, mut ed) = editor();
+        ed.add_frame(&db, 220.0, 180.0, "Poster");
+        let frame = ed.selected.clone().expect("frame");
+        ed.transact(&db, Transaction::new("Headline", vec![Operation::NodeInsert {
+            node: Node::Text(sheet_model::TextNode { id: "title".into(), parent_id: Some(frame), order: 1.0, text: "Spring".into() }),
+        }]));
+        let agent = |ed: &Editor, value: &str| {
+            let tx = Transaction::new("Agent edit", vec![Operation::NodePatch {
+                id: "title".into(), patch: NodePatch::Text { text: value.into() },
+            }]);
+            assert!(matches!(db.apply(&ed.design.id, ed.revision(), &tx, "agent"), Ok(sheet_db::Applied::Applied { .. })));
+        };
+        let saved = |ed: &Editor| match db.get(&ed.design.id).expect("read").document.nodes.get("title").expect("headline") {
+            Node::Text(t) => t.text.clone(),
+            _ => panic!("expected a title"),
+        };
+        assert!(ed.begin_canvas_text("title"));
+        ed.canvas_text.as_mut().expect("edit").edit = TextEdit::new("Fall");
+        agent(&ed, "Summer");
+        ed.reload(&db);
+        ed.commit_canvas_text(&db);
+        assert_eq!(saved(&ed), "Summer");
+        assert_eq!(ed.canvas_text.take().expect("local draft").edit.text, "Fall");
+        ed.set_text(&db, "title", "Autumn".into());
+        agent(&ed, "Winter");
+        ed.reload(&db);
+        ed.undo(&db);
+        assert_eq!(saved(&ed), "Winter");
+        ed.set_text(&db, "title", "Autumn".into());
+        ed.undo(&db);
+        agent(&ed, "Closed");
+        // No poll between the agent write and the local Redo.
+        ed.redo(&db);
+        assert_eq!(saved(&ed), "Closed");
+        ed.redo(&db);
+        assert_eq!(saved(&ed), "Closed");
+        ed.set_text(&db, "title", "Open".into());
+        let tx = Transaction::new("Agent page name", vec![Operation::PageSetName { name: Some("Times".into()) }]);
+        db.apply(&ed.design.id, ed.revision(), &tx, "agent").expect("other field");
+        ed.reload(&db);
+        ed.undo(&db);
+        assert_eq!(saved(&ed), "Closed");
+        assert_eq!(ed.doc.metadata.page_one_name.as_deref(), Some("Times"));
     }
 
     /// A frame laid out as a flex column holding three 50px boxes, `a`, `b`, `c`.

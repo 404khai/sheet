@@ -25,6 +25,12 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Sheet</string>
   <key>CFBundleDisplayName</key><string>Sheet</string>
   <key>CFBundleIdentifier</key><string>design.sheet.desktop</string>
+  <key>CFBundleURLTypes</key>
+  <array><dict>
+    <key>CFBundleURLName</key><string>design.sheet.desktop.design</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>CFBundleURLSchemes</key><array><string>sheet</string></array>
+  </dict></array>
   <key>CFBundleExecutable</key><string>Sheet</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>

@@ -501,7 +501,8 @@ fn tile(t: &Theme, d: &DesignHead, thumb: Option<&Thumb>, hovered: bool, menu_ke
         .help("More")
         .child(crate::icons::icon("more", 16.0, t.ink))
         .on_press(move |s: &mut App| s.open_file_menu(id_more.clone(), Anchor::Key(more_key.clone())));
-    let footer = caption(t, &d.name, format!("Edited {}", ago(d.updated_at)), more);
+    let note = if d.has_proposal { "Review draft in History".into() } else { format!("Edited {}", ago(d.updated_at)) };
+    let footer = caption(t, &d.name, note, more);
     arrive(
         col().key(key).w_full().min_w(0.0).radius(RADIUS)
             .hover_group_pointer()
@@ -668,6 +669,7 @@ fn design_cell(t: &Theme, s: &App, home: &Home, d: &DesignHead, order: usize) ->
         return row().key(format!("tile/{id}")).w_full().h(34.0).px(8.0).items_center().gap(8.0)
             .hover(t.hover).focusable(true).label(d.name.clone())
             .child(label(d.name.clone(), ty::SM, t.ink).truncate().grow(1.0))
+            .children(d.has_proposal.then(|| label("Review draft in History", ty::XS, t.accent)))
             .child(label(crate::panels::ago(d.updated_at), ty::XS, t.muted_fg))
             .on_press(move |s: &mut App| s.open(&id));
     }
@@ -723,6 +725,8 @@ fn virtual_grid(home: &Home, columns: usize, cell_w: f32) -> El {
 /// "Delete forever?": names the design and says it cannot come back.
 fn delete_dialog(t: &Theme, name: &str) -> El {
     col().w(380.0).padding(18.0).gap(10.0)
+        .key("home/confirm-delete/dialog").role("dialog").label(format!("Delete {name} forever?"))
+        .modal(true, |s: &mut App| s.with_home(|h, _| h.confirm_delete = None))
         .child(label(format!("Delete \u{201c}{name}\u{201d} forever?"), ty::TITLE, t.ink).wrap().w_full())
         .child(label("Its pages, versions, drafts and comments are removed from this Mac. This cannot be undone. To keep it out of the way instead, archive it.", ty::SM, t.muted_fg).wrap().w_full())
         .child(row().w_full().gap(6.0).pt(6.0)

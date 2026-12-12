@@ -67,6 +67,7 @@ pub struct ReviewUi {
 struct Comparison {
     thread: String,
     branch: String,
+    scope: String,
     before: rune::Pixels,
     after: rune::Pixels,
     main_revision: i64,
@@ -77,6 +78,11 @@ struct Comparison {
 }
 
 impl ReviewUi {
+    pub fn reviewed_revisions(&self, thread: &str, branch: &str) -> Option<(i64, i64)> {
+        self.comparison.as_ref().filter(|p| p.thread == thread && p.branch == branch)
+            .map(|p| (p.main_revision, p.draft_revision))
+    }
+
     fn focus(&mut self, thread: Option<String>) {
         if self.active != thread {
             self.reply = TextEdit::new("");
@@ -85,6 +91,9 @@ impl ReviewUi {
     }
 
     pub fn reconcile(&mut self, comments: &[Comment]) {
+        if self.active.as_ref().is_some_and(|id| !comments.iter().any(|c| &c.id == id)) {
+            self.focus(None);
+        }
         self.marked.retain(|id| comments.iter().any(|c| c.id == *id && batch_eligible(c)));
         if self.comparison.as_ref().is_some_and(|preview| !comments.iter().any(|c| {
             c.id == preview.thread && matches!(&c.status, Status::Proposed { branch_id, .. } if branch_id == &preview.branch)
@@ -428,7 +437,7 @@ impl Editor {
         };
         let label = match &anchor {
             Anchor::Node { node_id, .. } | Anchor::Text { node_id, .. } => {
-                self.doc.layer_name(node_id)
+                crate::review::layer_label(&self.doc, node_id)
             }
             Anchor::Region { .. } => "Region".into(),
             Anchor::Canvas { .. } => "Canvas".into(),
@@ -516,6 +525,7 @@ impl Editor {
             sheet_model::merge::merge(&base, &main.document, &proposed, &Default::default())
                 .map_err(|e| e.to_string())?;
         let conflicted = !merged.unresolved.is_empty();
+        let scope = crate::review::summary(&crate::review::changes(&base, &proposed));
         let after = if !conflicted {
             merged.document
         } else {
@@ -554,6 +564,7 @@ impl Editor {
         self.comment_ui.comparison = Some(Comparison {
             thread: id.into(),
             branch: branch.into(),
+            scope,
             conflicted,
             images: crate::panels::ImagesShown::of(awaiting, failed),
             before,
@@ -564,59 +575,14 @@ impl Editor {
         Ok(())
     }
 
-    fn apply_comment_fix(&mut self, db: &Db, id: &str, branch: &str) {
-        use sheet_db::branches::BranchApply;
-
-        let comparison = match db.compare_draft(&self.design.id, branch) {
-            Ok(comparison) => comparison,
-            Err(error) => {
-                self.status = Some(error.to_string());
-                return;
-            }
-        };
+    fn review_comment_fix(&mut self, db: &Db, id: &str, branch: &str) {
         if !self.current_proposal(db, id, branch) {
             return;
         }
-        if self.comment_ui.comparison.as_ref().is_some_and(|preview| {
-            preview.thread == id && (preview.branch != branch
-                || preview.main_revision != comparison.main_revision
-                || preview.draft_revision != comparison.draft.revision)
-        }) {
-            self.status = Some("Main or the proposed fix changed. Compare it again before applying.".into());
-            return;
-        }
-        if !comparison.unresolved.is_empty() {
-            self.switch_branch(db, Some(branch));
-            if self.branch.as_ref().is_some_and(|b| b.id == branch) {
-                self.review = Some(crate::editor::Review {
-                    comparison,
-                    picks: Default::default(),
-                });
-            }
-            return;
-        }
-        match db.apply_draft(
-            &self.design.id,
-            branch,
-            comparison.main_revision,
-            comparison.draft.revision,
-            &Default::default(),
-        ) {
-            Ok(BranchApply::Applied { .. }) => {
-                let page = self.page.clone();
-                self.switch_branch(db, None);
-                self.set_page(page.filter(|id| self.doc.is_page_node(id)));
-                self.refresh_comments(db);
-                self.show_resolved = true;
-            }
-            Ok(BranchApply::Unresolved { .. }) => {
-                self.status = Some("Review the merge conflicts before applying this fix.".into())
-            }
-            Err(error) => self.status = Some(error.to_string()),
-        }
+        self.review_branch(db, branch, Some(id));
     }
 
-    fn current_proposal(&mut self, db: &Db, id: &str, branch: &str) -> bool {
+    pub(crate) fn current_proposal(&mut self, db: &Db, id: &str, branch: &str) -> bool {
         match db.comment(&self.design.id, id) {
             Ok(c) if matches!(&c.status, Status::Proposed { branch_id, .. } if branch_id == branch) => true,
             Ok(_) => {
@@ -631,28 +597,6 @@ impl Editor {
         }
     }
 
-    fn discard_comment_fix(&mut self, db: &Db, id: &str, branch: &str) {
-        use sheet_db::branches::Status as BranchStatus;
-        if !self.current_proposal(db, id, branch) {
-            return;
-        }
-        match db.transition_draft(
-            &self.design.id,
-            branch,
-            &[BranchStatus::Proposed],
-            BranchStatus::Closed,
-            None,
-        ) {
-            Ok(_) => {
-                if self.branch.as_ref().is_some_and(|b| b.id == branch) {
-                    self.switch_branch(db, None);
-                }
-                self.refresh_comments(db);
-                self.refresh_branches(db);
-            }
-            Err(error) => self.status = Some(error.to_string()),
-        }
-    }
 }
 
 /// Handles comment gestures after the editor has given Space and middle-button panning priority.
@@ -1000,6 +944,25 @@ fn batch_eligible(comment: &Comment) -> bool {
     comment.resolved_at.is_none() && matches!(comment.status, Status::Open)
 }
 
+fn assign_menu(s: &mut App, anchor: &str, ids: Vec<String>) {
+    use crate::menu::{Item, Menu};
+    use sheet_setup::Agent;
+    s.open_menu(Menu::new(anchor, move |s, agent, _| {
+        s.with_editor(|ed, db| {
+            let selected: Vec<_> = ids.iter().map(String::as_str).collect();
+            match db.assign_comments(&ed.design.id, &selected, agent) {
+                Ok(()) => ed.comment_ui.marked.retain(|id| !ids.contains(id)),
+                Err(error) => ed.status = Some(error.to_string()),
+            }
+            ed.refresh_comments(db);
+        });
+    })
+    .item(Item::agent("claude", Agent::ClaudeCode))
+    .item(Item::agent("codex", Agent::Codex))
+    .item(Item::agent("cursor", Agent::Cursor))
+    .item(Item::agent("opencode", Agent::OpenCode)));
+}
+
 pub fn panel(t: &Theme, ed: &Editor) -> El {
     let mut body = col().w_full().gap(8.0).px(12.0).py(10.0);
     let resolved = ed.comments.iter().filter(|c| c.resolved_at.is_some()).count();
@@ -1044,23 +1007,9 @@ pub fn panel(t: &Theme, ed: &Editor) -> El {
     let count = ed.comment_ui.marked.len();
     if !ed.show_resolved && count > 0 {
         body = body.child(ghost(t, "comments/assign", format!("Send {count} to agent")).on_press(|s: &mut App| {
-            use crate::menu::{Item, Menu};
-            use sheet_setup::Agent;
-            s.open_menu(Menu::new("comments/assign", |s, agent, _| {
-                s.with_editor(|ed, db| {
-                    ed.refresh_comments(db);
-                    let ids: Vec<_> = ed.comment_ui.marked.iter().map(String::as_str).collect();
-                    match db.assign_comments(&ed.design.id, &ids, agent) {
-                        Ok(()) => ed.comment_ui.marked.clear(),
-                        Err(error) => ed.status = Some(error.to_string()),
-                    }
-                    ed.refresh_comments(db);
-                });
-            })
-            .item(Item::agent("claude", Agent::ClaudeCode))
-            .item(Item::agent("codex", Agent::Codex))
-            .item(Item::agent("cursor", Agent::Cursor))
-            .item(Item::agent("opencode", Agent::OpenCode)));
+            if let Some(ed) = s.editor() {
+                assign_menu(s, "comments/assign", ed.comment_ui.marked.clone());
+            }
         }));
     }
     let mut any = false;
@@ -1097,6 +1046,8 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
         && !ed.doc.nodes.contains_key(&c.node_id);
     let layer = if removed {
         format!("{} · removed", c.node_label)
+    } else if matches!(c.anchor, Anchor::Node { .. } | Anchor::Text { .. }) {
+        crate::review::layer_label(&ed.doc, &c.node_id)
     } else {
         c.node_label.clone()
     };
@@ -1119,6 +1070,9 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
                 .child(label(layer, ty::XS, t.muted_fg).truncate().grow(1.0).min_w(0.0))
                 .child(label(ago(c.created_at), ty::XS, t.muted_fg)),
         );
+    if !matches!(c.status, Status::Open) {
+        card = card.child(label(state_text(&c.status), ty::XS, t.muted_fg).wrap().w_full());
+    }
     for message in &c.messages {
         card = card.child(message_view(t, message));
     }
@@ -1135,8 +1089,8 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
         card = card.child(field_input(t, input, "comment-reply"));
     }
     if let Status::Proposed { branch_id, .. } = &c.status {
-        let (compare, apply, discard) = (branch_id.clone(), branch_id.clone(), branch_id.clone());
-        let (compare_thread, apply_thread, discard_thread) = (id.clone(), id.clone(), id.clone());
+        let (compare, apply) = (branch_id.clone(), branch_id.clone());
+        let (compare_thread, apply_thread) = (id.clone(), id.clone());
         card = card.child(
             row().gap(4.0)
                 .child(ghost(t, &format!("comment/compare/{id}"), "Compare").on_press(move |s: &mut App| {
@@ -1148,14 +1102,12 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
                         }
                     })
                 }))
-                .child(primary(t, &format!("comment/apply/{id}"), "Apply fix").on_press(move |s: &mut App| {
-                    s.with_editor(|e, db| e.apply_comment_fix(db, &apply_thread, &apply))
-                }))
-                .child(ghost(t, &format!("comment/discard/{id}"), "Discard").on_press(move |s: &mut App| {
-                    s.with_editor(|e, db| e.discard_comment_fix(db, &discard_thread, &discard))
+                .child(primary(t, &format!("comment/apply/{id}"), "Review draft").on_press(move |s: &mut App| {
+                    s.with_editor(|e, db| e.review_comment_fix(db, &apply_thread, &apply))
                 })),
         );
         if let Some(preview) = ed.comment_ui.comparison.as_ref().filter(|p| p.thread == id && &p.branch == branch_id) {
+            card = card.child(label(format!("{} in the full draft. These crops show only this pin.", preview.scope), ty::SM, t.ink).wrap().w_full());
             for (title, pixels) in [
                 ("Before", &preview.before),
                 (if preview.conflicted { "Draft · conflicts pending" } else { "After" }, &preview.after),
@@ -1170,6 +1122,10 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
         return card;
     }
     if batch_eligible(c) {
+        let assign = id.clone();
+        let key = format!("comment/assign/{id}");
+        card = card.child(ghost(t, &key, "Assign to agent")
+            .on_press(move |s: &mut App| assign_menu(s, &key, vec![assign.clone()])));
         let marked = ed.comment_ui.marked.contains(&id);
         let mark = id.clone();
         card = card.child(ghost(t, &format!("comment/mark/{id}"), if marked { "Unselect" } else { "Select for batch" })

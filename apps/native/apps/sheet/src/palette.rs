@@ -41,7 +41,7 @@ impl Palette {
         let mut out: Vec<Hit> = self
             .designs
             .iter()
-            .filter(|d| matches(&d.name))
+            .filter(|d| d.id.eq_ignore_ascii_case(&q) || matches(&d.name))
             .take(50)
             .map(|d| Hit::Design { id: d.id.clone(), name: d.name.clone(), updated_at: d.updated_at })
             .collect();
