@@ -11,7 +11,7 @@ use crate::widgets::{Felt, label, tick};
 use crate::{App, Screen, ThemeChoice};
 
 /// Replay the welcome once per interactive launch while testing the flow.
-pub const ALWAYS: bool = true;
+pub const ALWAYS: bool = false;
 
 const TEXT: rune::Family = rune::Family::Named("Stack Sans Text, Geist, SF Pro Text");
 const HEAD: rune::Family = rune::Family::Named("Stack Sans Headline, Stack Sans Text, Geist");
