@@ -1566,6 +1566,7 @@ impl Editor {
 
     fn reset_page(&mut self, page: PageId) {
         self.agent_motion.clear();
+        self.agent_motion.land();
         if self.page != page {
             self.comment_ui.clear_draft();
             self.comment_draft = TextEdit::new("");

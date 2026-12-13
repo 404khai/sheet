@@ -3,7 +3,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use super::{AgentMotion, Area, Beat, FOCUS, Trace};
+use super::{ARRIVE, AgentMotion, Area, Beat, Build, FOCUS, Trace};
 use crate::{
     editor::Editor,
     icons::cursor_mark,
@@ -86,6 +86,21 @@ impl AgentMotion {
         }
         let [px, py] = ed.pan;
         let accent = t.selection;
+        // A page reached by following fades in from its stage colour.
+        if let Some(at) = self.arrived {
+            let p = at.elapsed().as_secs_f32() / ARRIVE;
+            if p < 1. {
+                let [_, _, vw, vh] = ed.viewport;
+                layer = layer.child(
+                    el().key("agent/arrive")
+                        .absolute(-px, -py)
+                        .size(vw, vh)
+                        .inert()
+                        .a11y_hidden()
+                        .fill(ed.stage_fill(t.pane(t.canvas)).alpha(1. - ease(p))),
+                );
+            }
+        }
         if let Some((at, target)) = self.focus
             && let Some([x, y, w, h]) = target.screen(ed)
         {
@@ -104,6 +119,9 @@ impl AgentMotion {
                 layer =
                     layer.child(el().key("canvas/focus").absolute(x - px, y - py).inert().a11y_hidden().child(mark));
             }
+        }
+        if let Some(build) = &self.build {
+            layer = build_up(accent, build, ed, layer);
         }
         let Some(trace) = &self.trace else { return layer };
         let age = trace.age();
@@ -134,6 +152,65 @@ impl AgentMotion {
         }
         layer
     }
+}
+
+/// 4×4 ordered-dither thresholds.
+const BAYER: [[f32; 4]; 4] = [[0., 8., 2., 10.], [12., 4., 14., 6.], [3., 11., 1., 9.], [15., 7., 13., 5.]];
+/// Most dither cells across one new subtree.
+const CELLS: f32 = 480.;
+
+/// Each new layer's outline flashes in turn, outermost first, while a band of
+/// dithered cells sweeps down each new subtree.
+fn build_up(accent: Color, build: &Build, ed: &Editor, mut layer: El) -> El {
+    let [px, py] = ed.pan;
+    let z = ed.zoom;
+    let age = build.started.elapsed().as_secs_f32();
+    let stagger = build.stagger();
+    for (i, &[x, y, w, h]) in build.outlines.iter().enumerate() {
+        let local = age - i as f32 * stagger;
+        if !(0. ..0.55).contains(&local) {
+            continue;
+        }
+        let alpha = ease(local / 0.06) * (1. - ease((local - 0.12) / 0.43));
+        layer = layer.child(
+            el().key(format!("agent/build/{i}"))
+                .absolute(x * z, y * z)
+                .size((w * z).max(1.), (h * z).max(1.))
+                .inert()
+                .a11y_hidden()
+                .border(1., accent.alpha(0.85 * alpha))
+                .fill(accent.alpha(0.05 * alpha)),
+        );
+    }
+    let p = age / 0.7;
+    if p >= 1. {
+        return layer;
+    }
+    for (n, &rect) in build.roots.iter().take(4).enumerate() {
+        let Some([sx, sy, sw, sh]) = Area::Layer(rect).screen(ed) else { continue };
+        let cell = (sw * sh / CELLS).sqrt().max(6.);
+        let (cols, rows) = ((sw / cell).ceil() as usize, (sh / cell).ceil() as usize);
+        let mut sweep = el().key(format!("agent/dither/{n}")).absolute(sx - px, sy - py).size(sw, sh).inert().a11y_hidden().clip_rounded(0.);
+        for r in 0..rows {
+            for c in 0..cols {
+                // Mostly top to bottom, broken up by the dither threshold.
+                let threshold = 0.6 * r as f32 / rows.max(1) as f32 + 0.4 * (BAYER[r % 4][c % 4] + 0.5) / 16.;
+                let d = (threshold - p * 1.15 + 0.1).abs();
+                if d >= 0.1 {
+                    continue;
+                }
+                let strength = 1. - d / 0.1;
+                let tint = if (r + c) % 3 == 0 { Color::WHITE } else { accent };
+                sweep = sweep.child(
+                    el().absolute(c as f32 * cell, r as f32 * cell)
+                        .size(cell - 1., cell - 1.)
+                        .fill(tint.alpha(0.32 * strength)),
+                );
+            }
+        }
+        layer = layer.child(sweep);
+    }
+    layer
 }
 
 fn ripple(accent: Color, p: f32, w: f32, h: f32) -> El {

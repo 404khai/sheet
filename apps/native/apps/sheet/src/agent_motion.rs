@@ -1,8 +1,11 @@
 //! Editor-only feedback, from a tool's first target to the revision it actually wrote.
 //! This never alters the document, hit testing, or exported content.
 mod badge;
+pub(crate) mod dither;
+mod follow;
 mod paint;
 pub(crate) use badge::badges;
+pub(crate) use follow::pill as follow_pill;
 
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -13,7 +16,7 @@ use sheet_db::Db;
 use sheet_model::Document;
 use sheet_server::{
     Activity, Presence,
-    presence::{Phase, Target},
+    presence::{Intent, Phase, Target},
 };
 
 use crate::editor::Editor;
@@ -29,6 +32,42 @@ pub struct AgentMotion {
     trace: Option<Trace>,
     focus: Option<(Instant, Area)>,
     reveal: Option<Reveal>,
+    build: Option<Build>,
+    follow: follow::Follow,
+    glide: Option<follow::Glide>,
+    /// The last target the camera went to, so each target is visited once.
+    followed: Option<(Option<u64>, Area)>,
+    /// An agent is at work in this design.
+    present: bool,
+    /// When following last brought you to another page; it fades in from here.
+    arrived: Option<Instant>,
+    /// A page an agent is writing to that this editor has not loaded yet.
+    pending_page: Option<Option<String>>,
+}
+
+/// How long a page reached by following takes to fade in.
+const ARRIVE: f32 = 0.32;
+
+/// New layers arrive one outline at a time, with a dither sweep over each new subtree.
+struct Build {
+    started: Instant,
+    /// The new subtrees' own boxes, in page points.
+    roots: Vec<[f32; 4]>,
+    /// Every new element's box, roots first, in page points.
+    outlines: Vec<[f32; 4]>,
+}
+
+/// Most outlines drawn for one arrival.
+const OUTLINES: usize = 40;
+
+impl Build {
+    fn stagger(&self) -> f32 {
+        (0.45 / self.outlines.len().max(1) as f32).min(0.03)
+    }
+
+    fn length(&self) -> f32 {
+        self.stagger() * self.outlines.len() as f32 + 0.55
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,6 +86,8 @@ struct Trace {
     start_alpha: f32,
     rects: Vec<Area>,
     phase: Beat,
+    /// A write the camera flies to while following.
+    follows: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -95,9 +136,14 @@ impl Trace {
 impl Editor {
     pub fn observe_agents(&mut self, presence: &Presence, now: i64) -> bool {
         let resumed = self.agent_motion.resume_at.take().is_some();
-        if !presence.refresh_badges(&self.design.id, now, &mut self.agents)
-            && !(resumed && self.agents.iter().any(|a| a.phase == Phase::Running))
-        {
+        let refreshed = presence.refresh_badges(&self.design.id, now, &mut self.agents);
+        self.agent_motion.present = self.agents.iter().any(|a| dither::working(a, now));
+        if self.agents.is_empty() {
+            // Everyone left: the next agent to arrive is followed again.
+            self.agent_motion.follow = follow::Follow::On;
+            self.agent_motion.followed = None;
+        }
+        if !refreshed && !(resumed && self.agents.iter().any(|a| a.phase == Phase::Running)) {
             return false;
         }
         if self.prototype.is_some() || self.agent_motion.reduced.get() {
@@ -114,9 +160,18 @@ impl Editor {
             .iter()
             .filter(|a| a.intent.is_some() && a.phase != Phase::Failed)
             .max_by_key(|a| (a.phase == Phase::Running, a.call));
-        let Some(a) = latest else { return true };
+        let Some(a) = latest.cloned() else { return true };
+        let a = a.as_ref();
         if self.agent_motion.active_call(a.call) || (a.phase != Phase::Running && now - a.at_ms > 1200) {
             return true;
+        }
+        // Reads hop between layers quickly; only a write moves your camera.
+        let writes = !a.tool.starts_with("get");
+        let follows = writes && a.intent.as_ref().is_some_and(|i| !matches!(i.target, Target::Canvas));
+        // Tool calls often finish before the editor sees them: a recent
+        // completed write still says where the agent is.
+        if writes {
+            self.follow_to_page(a);
         }
         let rects = self.agent_targets(a);
         if rects.is_empty() {
@@ -133,6 +188,7 @@ impl Editor {
             start_alpha,
             rects,
             phase,
+            follows,
         });
         true
     }
@@ -178,7 +234,9 @@ impl Editor {
                 ));
             }
         }
-        areas.retain(|a| a.screen(self).is_some());
+        // While following, an off-screen target is where the camera goes next.
+        let following = self.agent_motion.following();
+        areas.retain(|a| following && matches!(a, Area::Layer(_)) || a.screen(self).is_some());
         areas
     }
 
@@ -189,6 +247,147 @@ impl Editor {
                 return Some(rect);
             }
             node = self.doc.nodes.get(node)?.parent_id()?;
+        }
+    }
+
+    /// The boxes of the elements in the new subtrees, outermost first.
+    fn new_outlines(&self, roots: &[String]) -> Vec<[f32; 4]> {
+        let mut queue: std::collections::VecDeque<&str> = roots.iter().map(String::as_str).collect();
+        let mut rects = Vec::new();
+        while let Some(id) = queue.pop_front() {
+            if rects.len() == OUTLINES {
+                break;
+            }
+            if matches!(self.doc.nodes.get(id), Some(sheet_model::Node::Element(_)))
+                && let Some(rect) = self.displayed_rect(id)
+                && rect[2] >= 1.
+                && rect[3] >= 1.
+            {
+                rects.push(rect);
+            }
+            queue.extend(self.index.children(id).iter().map(String::as_str));
+        }
+        rects
+    }
+
+    /// The top-level frame on this page that holds `id`.
+    fn top_level(&self, id: &str) -> Option<String> {
+        let mut node = id;
+        loop {
+            let parent = self.doc.nodes.get(node)?.parent_id();
+            if parent == self.page.as_deref() {
+                return Some(node.to_owned());
+            }
+            node = parent?;
+        }
+    }
+
+    /// Agents at work on this draft, now.
+    fn working_here(&self, now: i64) -> impl Iterator<Item = &Activity> {
+        let branch = self.branch.as_ref().map(|b| b.id.as_str());
+        self.agents
+            .iter()
+            .map(|a| a.as_ref())
+            .filter(move |a| dither::working(a, now))
+            .filter(move |a| a.intent.as_ref().is_none_or(|i| i.draft.as_deref() == branch))
+    }
+
+    /// The top-level frames an agent is working in on this page.
+    pub fn agent_frames(&self, now: i64) -> Vec<String> {
+        let mut frames: Vec<String> = Vec::new();
+        for a in self.working_here(now) {
+            let layers = match a.intent.as_ref().map(|i| &i.target) {
+                Some(Target::Layers(ids)) => ids.as_slice(),
+                _ => &[],
+            };
+            for id in layers.iter().chain(&a.node_ids) {
+                if let Some(frame) = self.top_level(id)
+                    && !frames.contains(&frame)
+                {
+                    frames.push(frame);
+                }
+            }
+        }
+        frames
+    }
+
+    /// Whether an agent is working on `page` of this draft.
+    pub fn agent_on_page(&self, page: &Option<String>, now: i64) -> bool {
+        self.working_here(now).any(|a| self.agent_page(a).as_ref() == Some(page))
+    }
+
+    /// The page `a` is working on, when it can be told.
+    fn agent_page(&self, a: &Activity) -> Option<Option<String>> {
+        match a.intent.as_ref() {
+            Some(intent) if intent.page.is_some() || matches!(intent.target, Target::Page | Target::Frame(_)) => {
+                Some(intent.page.clone())
+            }
+            // A layer's page is wherever the layer lives.
+            Some(Intent { target: Target::Layers(ids), .. }) => ids.iter().find_map(|id| self.page_of(id)),
+            _ => a.node_ids.iter().find_map(|id| self.page_of(id)),
+        }
+    }
+
+    /// While following, go to the page an agent starts writing on. The new
+    /// page fades in under its saved camera, then the camera flies to the target.
+    fn follow_to_page(&mut self, a: &Activity) {
+        if !self.agent_motion.following()
+            || !self.gesture.is_idle()
+            || self.canvas_text.is_some()
+            || self.page_edit.is_some()
+            || a.intent.as_ref().is_none_or(|i| i.draft.as_deref() != self.branch.as_ref().map(|b| b.id.as_str()))
+        {
+            return;
+        }
+        let Some(page) = self.agent_page(a) else { return };
+        if page.as_deref().is_some_and(|id| !self.doc.is_page_node(id)) {
+            // A page this editor has not loaded yet: go once its revision arrives.
+            self.agent_motion.pending_page = Some(page);
+            return;
+        }
+        self.go_to_agent_page(page);
+    }
+
+    fn go_to_agent_page(&mut self, page: Option<String>) -> bool {
+        if page == self.page {
+            return false;
+        }
+        self.set_page(page);
+        if !self.fitted {
+            self.fit_or_restore();
+        }
+        self.agent_motion.arrived = Some(Instant::now());
+        true
+    }
+
+    /// After an agent's write lands: go to the page it was heading for, or to
+    /// a page it just created.
+    fn follow_new_page(&mut self, before: &Document) -> bool {
+        let pending = self.agent_motion.pending_page.take();
+        if !self.agent_motion.following()
+            || !self.agent_motion.present
+            || !self.gesture.is_idle()
+            || self.canvas_text.is_some()
+            || self.page_edit.is_some()
+        {
+            return false;
+        }
+        if let Some(page) = pending.filter(|p| p.as_deref().is_none_or(|id| self.doc.is_page_node(id))) {
+            return self.go_to_agent_page(page);
+        }
+        let created = self.doc.pages().into_iter().map(|p| p.id).find(|id| id.as_deref().is_some_and(|id| !before.is_page_node(id)));
+        created.is_some_and(|page| self.go_to_agent_page(page))
+    }
+
+    /// The page holding layer `id`, or `None` for a layer not in the document.
+    fn page_of(&self, id: &str) -> Option<Option<String>> {
+        let mut node = id;
+        loop {
+            match self.doc.nodes.get(node)?.parent_id() {
+                Some(parent) if self.doc.is_page_node(parent) => return Some(Some(parent.to_owned())),
+                Some(parent) => node = parent,
+                None => return Some(None),
+            }
         }
     }
 
@@ -210,6 +409,9 @@ impl Editor {
             return false;
         }
         if self.prototype.is_some() || self.agent_motion.reduced.get() {
+            return true;
+        }
+        if self.follow_new_page(&before) {
             return true;
         }
         let name =
@@ -250,7 +452,15 @@ impl Editor {
             start_alpha,
             rects,
             phase: Beat::Applied,
+            follows: true,
         });
+        if !roots.is_empty() {
+            self.agent_motion.build = Some(Build {
+                started: start,
+                roots: roots.iter().filter_map(|id| self.displayed_rect(id)).collect(),
+                outlines: self.new_outlines(&roots),
+            });
+        }
         if stage_changed || !roots.is_empty() {
             self.agent_motion.reveal = Some(Reveal {
                 started: start,
@@ -296,7 +506,7 @@ fn changed_boxes(ed: &Editor, before: &Document, styles: &StyledTree) -> (Vec<Ar
         }
         let Some(rect) = ed.agent_box(id) else { continue };
         let area = Area::Layer(rect);
-        if area.screen(ed).is_none() || areas.contains(&area) {
+        if (area.screen(ed).is_none() && !ed.agent_motion.following()) || areas.contains(&area) {
             continue;
         }
         let [x, y, w, h] = rect;
@@ -322,9 +532,12 @@ impl AgentMotion {
     /// then let Rune move the retained canvas without a cursor animation rebuilding it.
     pub fn camera_input(&mut self, tx: &Tx) -> bool {
         self.resume_at = Some(tx.clock() + 0.1);
-        let redraw = self.trace.is_some() || self.focus.is_some() || self.reveal.is_some();
+        let redraw = self.trace.is_some() || self.focus.is_some() || self.reveal.is_some() || self.build.is_some();
+        // Your camera wins: stop following until you ask again.
+        let pill = self.present && self.follow == follow::Follow::On;
+        self.pause_follow();
         self.clear();
-        redraw
+        redraw || pill
     }
 
     pub fn paused(&self, clock: f64, tx: &mut Tx) -> bool {
@@ -339,6 +552,18 @@ impl AgentMotion {
         self.trace = None;
         self.reveal = None;
         self.focus = None;
+        self.build = None;
+    }
+
+    /// An agent is at work in this design.
+    pub fn present(&self) -> bool {
+        self.present
+    }
+
+    /// Ends a camera flight where it is, for a page or draft change.
+    pub fn land(&mut self) {
+        self.glide = None;
+        self.followed = None;
     }
 
     pub fn focus_layer(&mut self, rect: [f32; 4]) {
@@ -366,8 +591,15 @@ impl AgentMotion {
     }
 
     pub fn step(&mut self, tx: &mut Tx) -> bool {
-        if self.trace.is_none() && self.focus.is_none() {
-            return false;
+        if self.build.as_ref().is_some_and(|b| b.started.elapsed().as_secs_f32() > b.length()) {
+            self.build = None;
+        }
+        let arriving = self.arrived.is_some();
+        if self.arrived.is_some_and(|at| at.elapsed().as_secs_f32() > ARRIVE) {
+            self.arrived = None;
+        }
+        if self.trace.is_none() && self.focus.is_none() && self.build.is_none() && self.arrived.is_none() {
+            return arriving;
         }
         if self.reduced.get() {
             self.clear();
@@ -388,7 +620,7 @@ impl AgentMotion {
                 reveal.alpha.set(p * p * (3. - 2. * p));
             }
         }
-        if self.trace.is_some() || self.focus.is_some() {
+        if self.trace.is_some() || self.focus.is_some() || self.build.is_some() || self.arrived.is_some() {
             tx.wake_after(Duration::from_millis(16));
         }
         true
@@ -446,6 +678,126 @@ mod tests {
         rt.update(|app, tx| {
             crate::poll(app, tx.clock(), tx);
             assert!(app.editor().expect("open").agent_motion.active_call(latest), "a long call can span a pan");
+        });
+    }
+
+    #[test]
+    fn the_camera_follows_a_write_off_screen_until_you_move_it() {
+        use sheet_server::{Agent, AgentKind, presence::Intent};
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        app.with_editor(|ed, db| ed.add_frame(db, 440., 320., "Window"));
+        let presence = app.presence.clone();
+        let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
+        rt.frame(0.);
+        rt.frame(0.02);
+        rt.update(|app, tx| {
+            let ed = app.editor_mut().expect("editor");
+            let id = ed.selected.clone().expect("frame");
+            let design = ed.design.id.clone();
+            // Look far away from the frame.
+            ed.set_camera([-40_000., -40_000.], 1.);
+            let codex = Agent { session: "follow".into(), kind: AgentKind::Codex, name: "Codex".into() };
+            let intent = Intent { draft: None, page: None, target: Target::Layers(vec![id.clone()]) };
+            presence.begin(&design, &codex, "writeHtml", &[], Some(intent));
+            assert!(ed.observe_agents(&presence, sheet_db::now_ms()));
+            assert!(ed.agent_motion.following());
+            assert_eq!(ed.agent_frames(sheet_db::now_ms()), vec![id.clone()]);
+            assert!(ed.agent_on_page(&None, sheet_db::now_ms()));
+            assert!(ed.step_follow(tx), "an off-screen write starts a flight");
+            let glide = ed.agent_motion.glide.as_mut().expect("in flight");
+            glide.start -= Duration::from_secs(2);
+            ed.step_follow(tx);
+            assert!(ed.agent_motion.glide.is_none(), "landed");
+            let [x, y, w, h] = ed.displayed_rect(&id).expect("frame");
+            let [sx, sy] = [x * ed.zoom + ed.pan[0], y * ed.zoom + ed.pan[1]];
+            let [_, _, vw, vh] = ed.viewport;
+            assert!(sx >= 0. && sy >= 0. && sx + w * ed.zoom <= vw && sy + h * ed.zoom <= vh, "the frame is in view");
+            ed.agent_motion.camera_input(tx);
+            assert!(!ed.agent_motion.following(), "your own pan pauses following");
+            presence.finish(&design, &codex.session);
+            ed.observe_agents(&presence, sheet_db::now_ms());
+            assert!(ed.agent_motion.following(), "the next agent is followed again");
+        });
+    }
+
+    #[test]
+    fn following_goes_to_the_page_the_agent_writes_on() {
+        use sheet_server::{Agent, AgentKind, presence::Intent};
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        app.with_editor(|ed, db| {
+            ed.add_page(db);
+            ed.add_frame(db, 440., 320., "Elsewhere");
+        });
+        let presence = app.presence.clone();
+        let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
+        rt.frame(0.);
+        rt.frame(0.02);
+        rt.update(|app, tx| {
+            let ed = app.editor_mut().expect("editor");
+            let other = ed.page.clone();
+            assert!(other.is_some(), "on the added page");
+            let frame = ed.selected.clone().expect("frame");
+            ed.set_page(None);
+            let design = ed.design.id.clone();
+            let codex = Agent { session: "pages".into(), kind: AgentKind::Codex, name: "Codex".into() };
+            // A read on the other page leaves you where you are.
+            let read = Intent { draft: None, page: None, target: Target::Layers(vec![frame.clone()]) };
+            presence.begin(&design, &codex, "getComputedStyles", &[], Some(read));
+            ed.observe_agents(&presence, sheet_db::now_ms());
+            assert_eq!(ed.page, None);
+            // A write there takes you along.
+            let write = Intent { draft: None, page: None, target: Target::Layers(vec![frame.clone()]) };
+            presence.begin(&design, &codex, "writeHtml", &[], Some(write));
+            assert!(ed.observe_agents(&presence, sheet_db::now_ms()));
+            assert_eq!(ed.page, other, "following switched to the agent's page");
+            assert!(ed.agent_motion.arrived.is_some(), "the page fades in");
+            assert!(ed.agent_motion.trace.as_ref().is_some_and(|t| t.follows), "and the camera targets the frame");
+            ed.step_follow(tx);
+            // Paused, a write on another page leaves you put.
+            ed.set_page(None);
+            ed.agent_motion.camera_input(tx);
+            presence.begin(&design, &codex, "applyWebTransaction", &[], Some(Intent {
+                draft: None, page: None, target: Target::Layers(vec![frame]),
+            }));
+            ed.observe_agents(&presence, sheet_db::now_ms());
+            assert_eq!(ed.page, None, "a paused follow never changes the page");
+        });
+    }
+
+    #[test]
+    fn following_goes_to_a_page_the_agent_creates_or_writes_on_by_id() {
+        use sheet_server::{Agent, AgentKind, presence::Intent};
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        let presence = app.presence.clone();
+        app.with_editor(|ed, db| {
+            let design = ed.design.id.clone();
+            let claude = Agent { session: "new-page".into(), kind: AgentKind::Claude, name: "Claude".into() };
+            // createPage names no page: the editor learns of it from the write.
+            let call = presence.begin(&design, &claude, "createPage", &[], None);
+            presence.complete(&design, call, true);
+            ed.observe_agents(&presence, sheet_db::now_ms());
+            assert!(ed.agent_motion.present());
+            let (w, h) = ed.doc.page_box();
+            let node = sheet_model::frames::page_node(sheet_model::frames::PageSpec {
+                name: "Design System", order: 4096., width: w, height: h, background: None, open: true,
+            });
+            let page = node.id().to_owned();
+            db.apply(&design, ed.revision(), &Transaction::new("Add page", vec![Operation::NodeInsert { node }]), "Claude")
+                .expect("agent page");
+            assert!(ed.reload_external(db));
+            assert_eq!(ed.page.as_deref(), Some(page.as_str()), "the new page is shown");
+            assert!(ed.agent_motion.arrived.is_some());
+            // Back on Page 1, a completed writeHtml naming that page by id brings you there.
+            ed.set_page(None);
+            let write = presence.begin(&design, &claude, "writeHtml", &[], Some(Intent {
+                draft: None, page: Some(page.clone()), target: Target::Canvas,
+            }));
+            presence.complete(&design, write, true);
+            ed.observe_agents(&presence, sheet_db::now_ms());
+            assert_eq!(ed.page.as_deref(), Some(page.as_str()), "a finished write still leads");
         });
     }
 

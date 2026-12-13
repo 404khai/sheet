@@ -453,7 +453,8 @@ fn pages(t: &Theme, ed: &Editor) -> El {
                 None => el(),
             },
         )
-        .virtual_rows_version((&ed.design.id, ed.design.revision));
+        // The working mark on a page row changes with each dither step.
+        .virtual_rows_version((&ed.design.id, ed.design.revision, ed.agent_motion.present().then(|| crate::agent_motion::dither::frame(ed.agent_motion.reduced.get()))));
     col().w_full().px(8.0).pb(6.0)
         .child(section(t, "Pages", Some(icon_button(t, "page/new", "plus", "Add a page").on_press(|s: &mut App| s.with_editor(|e, db| e.add_page(db))))).px(4.0))
         .child(col().key("pages").w_full().max_h((LAYER_ROW + 1.0) * 4.0 - 1.0).scroll(ScrollSpec::default()).child(list))
@@ -468,6 +469,7 @@ fn page_row(t: &Theme, ed: &Editor, i: usize) -> El {
     let id = page.id.clone();
     let key = format!("page/{}", page.id.as_deref().unwrap_or("main"));
     let row_key = format!("page-row/{}", page.id.as_deref().unwrap_or("main"));
+    let mark_key = format!("page/{}", page.id.as_deref().unwrap_or("main"));
     if let Some((editing, edit)) = &ed.page_edit
         && *editing == page.id
     {
@@ -509,7 +511,12 @@ fn page_row(t: &Theme, ed: &Editor, i: usize) -> El {
                     s.with_editor(|e, db| e.rename_page(db));
                     s.open_menu(page_menu(&menu_page, deletable, p.into()));
                 })
-                .child(el().size(14.0, 14.0).center().child(icon("file", 12.0, if on { t.ink } else { t.muted_fg.alpha(0.7) })))
+                .child(el().size(14.0, 14.0).center().child(if ed.agent_on_page(&page.id, sheet_db::now_ms()) {
+                    // An agent is working on this page.
+                    crate::agent_motion::dither::dots(&mark_key, 10.0, crate::agent_motion::dither::frame(ed.agent_motion.reduced.get()))
+                } else {
+                    icon("file", 12.0, if on { t.ink } else { t.muted_fg.alpha(0.7) })
+                }))
                 .child(label(page.name.clone(), ty::SM, if on { t.ink } else { t.muted_fg }).truncate().grow(1.0).min_w(0.0)),
     )
 }
@@ -1000,6 +1007,8 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     if !playing {
         center = center
         .child(guides(t, ed))
+        .child(row().key("follow-bar").pin(Some(0.0), Some(12.0), Some(0.0), None).justify_center()
+            .child(crate::agent_motion::follow_pill(t, ed)))
         .child(col().pin(Some(0.0), None, Some(0.0), Some(16.0)).px(8.0).items_center().gap(10.0)
             .child(match &ed.status {
                 Some(msg) => toast(t, "status", msg, Notice::of(msg), |s: &mut App| {
@@ -1277,6 +1286,17 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
         } else {
             title
         });
+    }
+    // A frame an agent is working in carries the working mark at its top right.
+    let busy = ed.agent_frames(sheet_db::now_ms());
+    if !busy.is_empty() {
+        let frame = crate::agent_motion::dither::frame(ed.agent_motion.reduced.get());
+        for (id, x, y, w) in candidates.iter().filter(|(id, ..)| busy.contains(id)) {
+            layer = layer.child(
+                crate::agent_motion::dither::dots(&format!("frame/{id}"), 9.0, frame)
+                    .absolute(x + (w - 10.0).max(0.0), y + 3.0),
+            );
+        }
     }
     // The in-place text field, over the text's own box, at its size and zoom.
     if let Some(ct) = &ed.canvas_text

@@ -37,8 +37,14 @@ fn tab_shell(t: &Theme, key: String, on: bool) -> El {
     if on { raised(t, e) } else { e.fill(crate::theme::wash(t)).hover(t.hover) }
 }
 
-/// One design's tab: its name, and a close button.
+/// One design's tab: its name, and a close button. While an agent works in the
+/// design, the working mark leads the name, on tabs in the background as well.
 fn design_tab(t: &Theme, app: &App, id: &str, name: &str, on: bool) -> El {
+    use crate::agent_motion::dither;
+    let now = sheet_db::now_ms();
+    let working = app.presence.in_design(id, now).iter().any(|a| dither::working(a, now));
+    let reduced = app.editor().is_some_and(|e| e.agent_motion.reduced.get());
+    let mark = working.then(|| dither::dots(&format!("tab/{id}"), 10.0, dither::frame(reduced)).mr(2.0));
     let open_id = id.to_owned();
     let close_id = id.to_owned();
     let name_el = match app.editor().filter(|_| on).and_then(|e| e.name_edit.as_ref()) {
@@ -53,6 +59,7 @@ fn design_tab(t: &Theme, app: &App, id: &str, name: &str, on: bool) -> El {
     // Every tab is the same width, as a browser's are, and they narrow together when crowded.
     tab_shell(t, format!("tab/{id}"), on).pl(10.0).pr(5.0).w(180.0).min_w(64.0).shrink()
         .help(if on { "Double-click to rename".to_owned() } else { name.to_owned() })
+        .children(mark)
         .child(name_el.grow(1.0))
         .child(close)
         .on_press(move |s: &mut App| s.open(&open_id))

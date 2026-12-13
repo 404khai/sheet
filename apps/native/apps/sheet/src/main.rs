@@ -552,6 +552,11 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         }
         changed |= st.arrived();
     }
+    // The working mark flickers on every tab with an agent at work.
+    let dithering = s.tab_order.iter().any(|id| {
+        s.presence.in_design(id, now).iter().any(|a| agent_motion::dither::working(a, now))
+    });
+    let dither_step = std::time::Duration::from_millis(agent_motion::dither::STEP_MS);
     let App { db, screen, last_home_poll, last_library_change, external_edits, background, .. } = s;
     let Ok(db) = db else { return false };
     if due_home {
@@ -572,7 +577,12 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                 changed = true;
             }
             if !navigating {
+                changed |= e.step_follow(tx);
                 changed |= e.agent_motion.step(tx);
+                if dithering {
+                    tx.wake_after(dither_step);
+                    changed = true;
+                }
             }
             changed |= e.poll_comment_pictures(tx);
             changed |= e.step_motion(clock);
@@ -607,6 +617,10 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         }
         Screen::Home(h) => {
             let _ = db.try_clear_editor_focus();
+            if dithering {
+                tx.wake_after(dither_step);
+                changed = true;
+            }
             // A local write wakes Rune. Coalesce a stream of edits without
             // postponing library refresh indefinitely, even while agents type.
             let generation = db.edit_generation();
