@@ -1693,6 +1693,7 @@ fn canvas(t: &Theme, ed: &Editor) -> El {
         .on_wheel(|s: &mut App, e: WheelEvent, tx: &mut Tx| {
             let Some(ed) = s.editor_mut() else { return false };
             if e.mods.cmd || e.mods.ctrl {
+                ed.agent_motion.camera_input(tx);
                 ed.zoom_about([e.x, e.y], crate::editor::wheel_zoom_factor(&e));
             } else if ed.prototype.is_some() {
                 if !ed.prototype_wheel(ed.to_page([e.x, e.y]), [-e.dx / ed.zoom, -e.dy / ed.zoom], tx.clock()) {
@@ -1703,7 +1704,8 @@ fn canvas(t: &Theme, ed: &Editor) -> El {
                 // fingers under natural scrolling), and the pan is the content's offset, so
                 // they add. Guides need fresh geometry as the viewport crosses ticks.
                 ed.set_camera([ed.pan[0] + e.dx, ed.pan[1] + e.dy], ed.zoom);
-                if !ed.rulers && !(ed.pixel_grid && ed.zoom >= PIXEL_GRID_ZOOM) && ed.pan_is_covered() {
+                let redraw = ed.agent_motion.camera_input(tx);
+                if !redraw && !ed.rulers && !(ed.pixel_grid && ed.zoom >= PIXEL_GRID_ZOOM) && ed.pan_is_covered() {
                     tx.live_only();
                 }
             }
@@ -1724,8 +1726,9 @@ fn canvas(t: &Theme, ed: &Editor) -> El {
             }
             s.open_layer_menu(p);
         })
-        .on_magnify(|s: &mut App, e: MagnifyEvent, _tx| {
+        .on_magnify(|s: &mut App, e: MagnifyEvent, tx| {
             let Some(ed) = s.editor_mut() else { return false };
+            ed.agent_motion.camera_input(tx);
             ed.zoom_about([e.x, e.y], 1.0 + e.delta);
             true
         })
@@ -1783,6 +1786,7 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
         return;
     }
     if d.phase == Phase::Down && (tx.button() == PointerButton::Middle || space_held || ed.tool == Tool::Hand) {
+        ed.agent_motion.camera_input(tx);
         ed.gesture = Gesture::Panning { pan_at_press: ed.pan };
         return;
     }

@@ -9,6 +9,77 @@ fn editor_with_text() -> App {
 }
 
 #[test]
+fn agent_edits_arrive_between_frames_without_interrupting_navigation_or_a_preview() {
+    use sheet_model::{Transaction, html::Target};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().expect("temporary catalog");
+    let path = dir.path().join("sheet.db");
+    let mut app = App::init_at(path.clone(), true);
+    let (wake, ready) = std::sync::mpsc::channel();
+    app.external_edits.on_ready(move || { let _ = wake.send(()); });
+    app.create();
+    app.with_editor(|ed, db| ed.add_frame(db, 320., 160., "Local"));
+    let ed = app.editor().expect("open");
+    let design = ed.design.id.clone();
+    let selected = ed.selected.clone();
+    let initial = ed.revision();
+    let agent = sheet_db::Db::open_worker(&path).expect("second connection");
+    let append = || {
+        let (summary, doc) = agent.current_design(&design).expect("read design");
+        let plan = doc.import_html("<main style='width:120px;height:100px'>Added</main>", Target::Append { parent: None }).expect("import");
+        let id = plan.roots[0].clone();
+        let saved = agent.apply(&design, summary.revision, &Transaction::new("Append", plan.operations), "Claude").expect("append");
+        assert!(matches!(saved, sheet_db::Applied::Applied { .. }));
+        id
+    };
+    let mut rt = rune::Runtime::new(app, crate::view, (1200., 800.), rune::Env::default());
+    rt.frame(0.);
+    let first = append();
+    rt.update(|app, tx| {
+        crate::poll(app, 0.1, tx);
+        let ed = app.editor_mut().expect("editor");
+        assert_eq!(ed.revision(), initial, "poll must return before laying out the agent's page");
+        ed.set_camera([41., 65.], 1.25);
+        ed.begin_resize([1, 1]);
+        ed.preview_resize([10., 15.], false);
+    });
+    ready.recv_timeout(Duration::from_secs(5)).expect("first layout ready");
+    let last = append();
+    rt.update(|app, tx| {
+        crate::poll(app, 0.2, tx);
+        app.with_editor(|ed, db| {
+            assert_eq!(ed.revision(), initial);
+            assert!(ed.live_base.is_some());
+            ed.end_resize(db, true);
+        });
+    });
+    rt.update(|app, tx| { crate::poll(app, 0.3, tx); });
+    ready.recv_timeout(Duration::from_secs(5)).expect("latest layout ready");
+    rt.update(|app, tx| { crate::poll(app, 0.4, tx); });
+    let ed = rt.state.editor().expect("open");
+    assert_eq!(ed.revision(), initial + 2);
+    assert_eq!((ed.pan, ed.zoom), ([41., 65.], 1.25));
+    assert_eq!(ed.selected, selected);
+    assert!(ed.layout.by_node.contains_key(&first) && ed.layout.by_node.contains_key(&last));
+
+    let another = append();
+    rt.update(|app, tx| { crate::poll(app, 0.5, tx); });
+    ready.recv_timeout(Duration::from_secs(5)).expect("layout for previous tab");
+    rt.update(|app, tx| {
+        app.create();
+        let other = app.editor().expect("new tab").design.id.clone();
+        assert_ne!(other, design);
+        crate::poll(app, 0.6, tx);
+        let ed = app.editor().expect("new tab");
+        assert_eq!(ed.design.id, other);
+        assert!(ed.doc.nodes.is_empty());
+        app.open(&design);
+        assert!(app.editor().expect("original tab").layout.by_node.contains_key(&another));
+    });
+}
+
+#[test]
 fn design_links_route_by_id_and_archived_or_missing_links_preserve_the_current_tab() {
     let app = App::init_at(":memory:".into(), true);
     let db = app.db.as_ref().expect("db");

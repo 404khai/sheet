@@ -11,7 +11,7 @@ pub mod paint;
 pub mod text_host;
 
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use sheet_css::{Env, StyledTree};
 use sheet_layout::Layout;
@@ -153,14 +153,14 @@ pub fn relayout_root_live(doc: &Document, page: &PageId, images: &Images, styled
         let mut lay = layout.clone();
         for (dst, mut node) in st.nodes[old_styled..].iter_mut().zip(one_styled.nodes.drain(1..)) {
             if old_styled != 1 {
-                let n = Rc::make_mut(&mut node);
+                let n = Arc::make_mut(&mut node);
                 if let Some(p) = n.parent.as_mut().filter(|p| **p != 0) { *p += old_styled - 1; }
                 for child in &mut n.children { *child += old_styled - 1; }
             }
             *dst = node;
         }
         for (dst, mut item) in lay.boxes[old_box..].iter_mut().zip(one.boxes.drain(1..)) {
-            let b = Rc::make_mut(&mut item);
+            let b = Arc::make_mut(&mut item);
             b.styled += old_styled - 1;
             for child in &mut b.children { *child += old_box - 1; }
             *dst = item;
@@ -172,7 +172,7 @@ pub fn relayout_root_live(doc: &Document, page: &PageId, images: &Images, styled
     // of the old one leaves nothing of the old subtree behind: every index stays reachable.
     let mut st = StyledTree {
         nodes: Vec::with_capacity(styled.nodes.len()),
-        by_id: Rc::new(HashMap::with_capacity(styled.by_id.len())),
+        by_id: Arc::new(HashMap::with_capacity(styled.by_id.len())),
         container_queries: styled.container_queries,
         sibling_selectors: styled.sibling_selectors,
     };
@@ -198,15 +198,15 @@ pub fn relayout_root_live(doc: &Document, page: &PageId, images: &Images, styled
         if n.parent.is_none_or(|p| p == map[p]) && n.children.iter().all(|&c| c == map[c]) {
             continue;
         }
-        let n = Rc::make_mut(n);
+        let n = Arc::make_mut(n);
         n.parent = n.parent.map(|p| map[p]);
         n.children.iter_mut().for_each(|c| *c = map[*c]);
     }
-    Rc::make_mut(&mut st.by_id).extend(styled.by_id.iter().filter(|&(_, &i)| old_s[i] != usize::MAX).map(|(id, &i)| (id.clone(), old_s[i])));
-    Rc::make_mut(&mut st.by_id).extend(one_styled.by_id.iter().filter(|&(_, &i)| i != 0 && new_s[i] != usize::MAX).map(|(id, &i)| (id.clone(), new_s[i])));
+    Arc::make_mut(&mut st.by_id).extend(styled.by_id.iter().filter(|&(_, &i)| old_s[i] != usize::MAX).map(|(id, &i)| (id.clone(), old_s[i])));
+    Arc::make_mut(&mut st.by_id).extend(one_styled.by_id.iter().filter(|&(_, &i)| i != 0 && new_s[i] != usize::MAX).map(|(id, &i)| (id.clone(), new_s[i])));
 
     // Boxes likewise; the page box (0) stays the old one.
-    let mut lay = Layout { boxes: Vec::with_capacity(layout.boxes.len()), by_node: Rc::new(HashMap::with_capacity(layout.by_node.len())), size: layout.size };
+    let mut lay = Layout { boxes: Vec::with_capacity(layout.boxes.len()), by_node: Arc::new(HashMap::with_capacity(layout.by_node.len())), size: layout.size };
     let (mut old_b, mut new_b) = (vec![usize::MAX; layout.boxes.len()], vec![usize::MAX; one.boxes.len()]);
     old_b[0] = 0;
     new_b[0] = 0;
@@ -228,12 +228,12 @@ pub fn relayout_root_live(doc: &Document, page: &PageId, images: &Images, styled
         if b.styled == styles[b.styled] && b.children.iter().all(|&c| c == boxes[c]) {
             continue;
         }
-        let b = Rc::make_mut(b);
+        let b = Arc::make_mut(b);
         b.styled = styles[b.styled];
         b.children.iter_mut().for_each(|c| *c = boxes[*c]);
     }
-    Rc::make_mut(&mut lay.by_node).extend(layout.by_node.iter().filter(|&(_, &j)| old_b[j] != usize::MAX).map(|(id, &j)| (id.clone(), old_b[j])));
-    Rc::make_mut(&mut lay.by_node).extend(one.by_node.iter().filter(|&(_, &j)| j != 0 && new_b[j] != usize::MAX).map(|(id, &j)| (id.clone(), new_b[j])));
+    Arc::make_mut(&mut lay.by_node).extend(layout.by_node.iter().filter(|&(_, &j)| old_b[j] != usize::MAX).map(|(id, &j)| (id.clone(), old_b[j])));
+    Arc::make_mut(&mut lay.by_node).extend(one.by_node.iter().filter(|&(_, &j)| j != 0 && new_b[j] != usize::MAX).map(|(id, &j)| (id.clone(), new_b[j])));
     Some((st, lay))
 }
 

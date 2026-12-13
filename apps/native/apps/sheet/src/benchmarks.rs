@@ -349,9 +349,17 @@ fn editor_during_mcp() {
         .expect("log frame");
     }
     let expected = receive().parse::<i64>().expect("final revision");
-    rt.update(|app, tx| {
-        crate::poll(app, epoch.elapsed().as_secs_f64() + 1.0, tx);
-        assert_eq!(app.editor().expect("open").revision(), expected);
-    });
+    // A write can land on the final tick. Drain the layout worker outside the trace.
+    let drain = Instant::now();
+    loop {
+        rt.update(|app, tx| { crate::poll(app, epoch.elapsed().as_secs_f64() + 1.0, tx); });
+        let revision = rt.state.editor().expect("open").revision();
+        assert!(revision >= previous, "editor moved back a revision");
+        if revision == expected { break; }
+        assert!(revision < expected && drain.elapsed() < Duration::from_secs(5),
+            "expected final revision {expected}, got {revision}");
+        previous = revision;
+        std::thread::sleep(Duration::from_millis(1));
+    }
     std::fs::write(trace, log).expect("write frame timings");
 }

@@ -1,0 +1,334 @@
+//! The editor can keep presenting its current page while an MCP revision is laid out.
+//! Only the visible editor requests work. Changes during a layout share the next read.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Weak, mpsc};
+
+use sheet_css::StyledTree;
+use sheet_db::{Db, DbError, DesignSummary, branches::Draft};
+use sheet_layout::Layout;
+use sheet_model::{Document, NodeId, PageId};
+use sheet_render::{Images, lay_out};
+
+use super::{Editor, changed_frame, say};
+
+enum Head {
+    Main(DesignSummary),
+    Branch(Draft),
+}
+
+struct Revision {
+    head: Head,
+    doc: Arc<Document>,
+}
+
+impl Revision {
+    fn read(db: &Db, design: &str, branch: Option<&str>) -> Result<Self, DbError> {
+        let (head, doc) = match branch {
+            Some(id) => {
+                let (draft, doc) = db.current_draft(design, id)?;
+                (Head::Branch(draft), doc)
+            }
+            None => {
+                let (summary, doc) = db.current_design(design)?;
+                (Head::Main(summary), doc)
+            }
+        };
+        Ok(Self { head, doc })
+    }
+
+    fn number(&self) -> i64 {
+        match &self.head {
+            Head::Main(s) => s.revision,
+            Head::Branch(d) => d.revision,
+        }
+    }
+}
+
+impl Editor {
+    /// Local retries and reopening a tab need the current document synchronously.
+    pub fn reload(&mut self, db: &Db) -> bool {
+        match Revision::read(
+            db,
+            &self.design.id,
+            self.branch.as_ref().map(|b| b.id.as_str()),
+        ) {
+            Ok(next) => self.accept_revision(next, None),
+            Err(e) => {
+                self.status = Some(say(&e));
+                false
+            }
+        }
+    }
+
+    fn accept_revision(&mut self, next: Revision, page: Option<PageLayout>) -> bool {
+        if next.number() != self.revision() {
+            for step in self.undo.iter_mut().chain(&mut self.redo) {
+                step.rebase(&self.doc, &next.doc);
+            }
+        } else if next.doc.name == self.design.name
+            && !matches!(&next.head, Head::Branch(d) if self.branch.as_ref() != Some(d))
+        {
+            return false;
+        }
+        match next.head {
+            Head::Main(summary) => self.design = summary,
+            Head::Branch(draft) => {
+                self.branch = Some(draft);
+                self.design.name.clone_from(&next.doc.name);
+            }
+        }
+        if let Some(page) = page {
+            self.agent_motion.clear();
+            self.stop_motion();
+            self.doc = next.doc;
+            if self
+                .page
+                .as_ref()
+                .is_some_and(|id| !self.doc.is_page_node(id))
+            {
+                self.reset_page(None);
+            }
+            self.install_layout(page);
+        } else {
+            self.accept_document(next.doc);
+        }
+        true
+    }
+}
+
+pub(super) struct PageLayout {
+    pub(super) styled: StyledTree,
+    pub(super) layout: Layout,
+    pub(super) awaits: bool,
+    pub(super) frame: Option<NodeId>,
+}
+
+impl PageLayout {
+    pub(super) fn full(doc: &Document, page: &PageId, images: &Images) -> Self {
+        let ((styled, layout), awaits) = Images::awaiting(|| lay_out(doc, page, images));
+        Self {
+            styled,
+            layout,
+            awaits,
+            frame: None,
+        }
+    }
+
+    pub(super) fn splice(
+        before: &Document,
+        doc: &Document,
+        page: &PageId,
+        images: &Images,
+        styled: &StyledTree,
+        layout: &Layout,
+    ) -> Option<Self> {
+        let frame = changed_frame(before, doc, page, layout)?;
+        let (result, awaits) = Images::awaiting(|| {
+            sheet_render::relayout_root(doc, page, images, styled, layout, &frame)
+        });
+        let (styled, layout) = result?;
+        Some(Self {
+            styled,
+            layout,
+            awaits,
+            frame: Some(frame),
+        })
+    }
+}
+
+type Snapshot = (Arc<Document>, Arc<StyledTree>, Arc<Layout>);
+
+struct Request {
+    design: String,
+    branch: Option<String>,
+    page: PageId,
+    images: Images,
+    base: Option<Snapshot>,
+}
+
+impl Request {
+    fn new(ed: &Editor) -> Self {
+        let base = ed
+            .laid
+            .as_ref()
+            .filter(|(_, layout)| {
+                Arc::ptr_eq(layout, &ed.layout) && ed.playing.is_none() && ed.motion_frame.is_none()
+            })
+            .map(|(doc, layout)| (doc.clone(), ed.styled.clone(), layout.clone()));
+        Self {
+            design: ed.design.id.clone(),
+            branch: ed.branch.as_ref().map(|b| b.id.clone()),
+            page: ed.page.clone(),
+            images: ed.images.clone(),
+            base,
+        }
+    }
+
+    fn prepare(self, db: &Db) -> Result<(Revision, PageLayout), DbError> {
+        let next = Revision::read(db, &self.design, self.branch.as_deref())?;
+        let page = self.page.filter(|id| next.doc.is_page_node(id));
+        let layout = self
+            .base
+            .and_then(|(before, styled, layout)| {
+                PageLayout::splice(&before, &next.doc, &page, &self.images, &styled, &layout)
+            })
+            .unwrap_or_else(|| PageLayout::full(&next.doc, &page, &self.images));
+        Ok((next, layout))
+    }
+}
+
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+enum Job {
+    Prepare(Request),
+    Release(Snapshot),
+}
+
+struct Worker {
+    requests: mpsc::Sender<Job>,
+    results: mpsc::Receiver<Result<(Revision, PageLayout), DbError>>,
+}
+
+impl Worker {
+    fn start(path: PathBuf, wake: Option<Wake>) -> std::io::Result<Self> {
+        let (requests, jobs) = mpsc::channel();
+        let (send, results) = mpsc::channel();
+        std::thread::Builder::new().name("sheet-layout".into()).spawn(move || {
+            let db = match Db::open_worker(&path) {
+                Ok(db) => db,
+                Err(e) => {
+                    eprintln!("Sheet could not open the canvas layout worker ({e}). Reloading in the editor.");
+                    drop(send);
+                    if let Some(wake) = &wake { wake(); }
+                    return;
+                }
+            };
+            for job in jobs {
+                match job {
+                    Job::Release(old) => drop(old),
+                    Job::Prepare(request) => {
+                        if send.send(request.prepare(&db)).is_err() { return; }
+                        if let Some(wake) = &wake { wake(); }
+                    }
+                }
+            }
+        })?;
+        Ok(Self { requests, results })
+    }
+}
+
+struct Pending {
+    doc: Weak<Document>,
+    layout: Weak<Layout>,
+    images: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct ExternalEdits {
+    last_poll: Option<(u64, f64)>,
+    worker: Option<Worker>,
+    pending: Option<Pending>,
+    wake: Option<Wake>,
+}
+
+impl ExternalEdits {
+    pub fn on_ready(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.wake = Some(Arc::new(wake));
+    }
+
+    pub fn park(&mut self) {
+        self.worker = None;
+        self.pending = None;
+        self.last_poll = None;
+    }
+
+    pub fn poll(&mut self, ed: &mut Editor, db: &Db, clock: f64) -> bool {
+        if !ed.gesture.is_idle() {
+            return false;
+        }
+        let mut changed = false;
+        if let (Some(worker), Some(pending)) = (&self.worker, &self.pending) {
+            // Camera and selection changes are fine. A tab, page, branch, local commit,
+            // or replacement layout invalidates the base of the prepared page.
+            let current = std::ptr::eq(pending.doc.as_ptr(), Arc::as_ptr(&ed.doc))
+                && std::ptr::eq(pending.layout.as_ptr(), Arc::as_ptr(&ed.layout));
+            match worker.results.try_recv() {
+                Ok(Ok((next, page))) => {
+                    // Destroying thousands of old styles and boxes can itself cost
+                    // a frame. Release them before the worker takes its next job.
+                    let retired = if current
+                        && (!page.awaits || pending.images == ed.images.generation())
+                    {
+                        let old = (ed.doc.clone(), ed.styled.clone(), ed.layout.clone());
+                        changed = ed.show_external(db, |ed| ed.accept_revision(next, Some(page)));
+                        old
+                    } else {
+                        self.last_poll = None;
+                        (next.doc, Arc::new(page.styled), Arc::new(page.layout))
+                    };
+                    let _ = worker.requests.send(Job::Release(retired));
+                }
+                Ok(Err(e)) if current => {
+                    ed.status = Some(say(&e));
+                    changed = true;
+                }
+                Ok(Err(_)) => self.last_poll = None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.park();
+                    return ed.reload_external(db);
+                }
+                Err(mpsc::TryRecvError::Empty) => return false,
+            }
+            self.pending = None;
+        }
+
+        // Read the generation before the query. While the worker is busy we leave it
+        // untouched, so the next job always starts with the latest committed snapshot.
+        let generation = db.edit_generation();
+        if self
+            .last_poll
+            .is_some_and(|(seen, at)| seen == generation && clock - at < 0.4)
+        {
+            return changed;
+        }
+        self.last_poll = Some((generation, clock));
+        let revision = match &ed.branch {
+            Some(b) => db.draft_revision(&ed.design.id, &b.id),
+            None => db.revision(&ed.design.id),
+        };
+        match revision {
+            Ok(Some(rev)) if rev != ed.revision() => {}
+            Err(e) => {
+                ed.status = Some(say(&e));
+                return true;
+            }
+            _ => return changed,
+        }
+        let Some(path) = db.file() else {
+            return ed.reload_external(db) || changed;
+        };
+        if self.worker.is_none() {
+            match Worker::start(path.into(), self.wake.clone()) {
+                Ok(worker) => self.worker = Some(worker),
+                Err(e) => eprintln!(
+                    "Sheet could not start the canvas layout worker ({e}). Reloading in the editor."
+                ),
+            }
+        }
+        let images = ed.images.generation();
+        if let Some(worker) = &self.worker
+            && worker.requests.send(Job::Prepare(Request::new(ed))).is_ok()
+        {
+            self.pending = Some(Pending {
+                doc: Arc::downgrade(&ed.doc),
+                layout: Arc::downgrade(&ed.layout),
+                images,
+            });
+            changed
+        } else {
+            self.worker = None;
+            ed.reload_external(db) || changed
+        }
+    }
+}

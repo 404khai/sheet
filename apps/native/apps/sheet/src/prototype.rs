@@ -1,7 +1,6 @@
 //! Live canvas playback. Session state and sampled styles never reach the transaction log.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,8 +14,8 @@ use crate::{App, editor::Editor, icons::solid, playback::Playback};
 
 type Frame = (
     Arc<Document>,
-    Rc<sheet_css::StyledTree>,
-    Rc<sheet_layout::Layout>,
+    Arc<sheet_css::StyledTree>,
+    Arc<sheet_layout::Layout>,
 );
 type Declarations = HashMap<NodeId, BTreeMap<String, String>>;
 
@@ -347,7 +346,7 @@ impl Prototype {
         self.transitions
             .retain(|id, _| declarations.contains_key(id));
         self.declarations = declarations;
-        self.basis = Some((Arc::new(doc), Rc::new(styled), Rc::new(layout)));
+        self.basis = Some((Arc::new(doc), Arc::new(styled), Arc::new(layout)));
         self.revision = ed.revision();
         self.canvas_version = ed.version;
         self.sample(ed, clock);
@@ -404,7 +403,7 @@ impl Prototype {
                 .unwrap_or_else(|| {
                     sheet_render::lay_out_live_in(&next, &ed.page, viewport, &ed.images, state)
                 });
-                render = (Arc::new(next), Rc::new(styled), Rc::new(layout));
+                render = (Arc::new(next), Arc::new(styled), Arc::new(layout));
             }
             self.transitions.retain(|_, track| track.running(clock));
         }
@@ -417,7 +416,7 @@ impl Prototype {
                 delta: [f32; 2],
             ) {
                 if delta != [0.0; 2] {
-                    let b = Rc::make_mut(&mut layout.boxes[i]);
+                    let b = Arc::make_mut(&mut layout.boxes[i]);
                     b.rect[0] += delta[0];
                     b.rect[1] += delta[1];
                 }
@@ -439,7 +438,7 @@ impl Prototype {
                 }
             }
             offset(
-                Rc::make_mut(&mut render.2),
+                Arc::make_mut(&mut render.2),
                 &render.1,
                 &self.scroll,
                 0,

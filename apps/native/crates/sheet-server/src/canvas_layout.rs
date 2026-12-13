@@ -273,7 +273,7 @@ impl<'d> Boxes<'d> {
                         }
                     }
                 };
-                let ids = std::rc::Rc::unwrap_or_clone(layout.by_node);
+                let ids = Arc::unwrap_or_clone(layout.by_node);
                 geometry.rects.extend(
                     ids.into_iter()
                         .map(|(id, i)| (id, layout.boxes[i].rect.map(f32::round))),

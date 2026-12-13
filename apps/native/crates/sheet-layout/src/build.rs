@@ -1,7 +1,7 @@
 //! Styled tree → Taffy tree → laid-out boxes in page coordinates.
 
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use sheet_css::cascade::{Source, StyledTree};
 use sheet_css::length::Length;
@@ -46,9 +46,9 @@ pub struct LaidBox {
 
 #[derive(Clone, Debug)]
 pub struct Layout {
-    pub boxes: Vec<Rc<LaidBox>>,
+    pub boxes: Vec<Arc<LaidBox>>,
     /// The box of each document node that produced one.
-    pub by_node: Rc<HashMap<String, usize>>,
+    pub by_node: Arc<HashMap<String, usize>>,
     /// The page's laid-out size: at least the page box, grown to fit content.
     pub size: (f32, f32),
 }
@@ -370,7 +370,7 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
         ..Style::default()
     };
     let Ok(root) = b.taffy.new_with_children(root_style, &kids) else {
-        return Layout { boxes: Vec::new(), by_node: Rc::default(), size: page };
+        return Layout { boxes: Vec::new(), by_node: Arc::default(), size: page };
     };
     b.meta.insert(root, Meta { styled: 0, anonymous: false, content: Content::Box });
 
@@ -431,7 +431,7 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
         run_layout(&mut b.taffy);
     }
 
-    let mut out = Layout { boxes: Vec::new(), by_node: Rc::default(), size: page };
+    let mut out = Layout { boxes: Vec::new(), by_node: Arc::default(), size: page };
     collect(&b.taffy, &mut b.meta, styled, root, (0.0, 0.0), &mut out);
     if let Some(first) = out.boxes.first() {
         out.size = (first.rect[2], first.rect[3]);
@@ -451,13 +451,13 @@ fn collect(taffy: &TaffyTree<Ctx>, meta: &mut HashMap<NodeId, Meta>, st: &Styled
     if !m.anonymous
         && let Some(node) = st.nodes[m.styled].node_id()
     {
-        Rc::make_mut(&mut out.by_node).insert(node.to_owned(), index);
+        Arc::make_mut(&mut out.by_node).insert(node.to_owned(), index);
     }
     let content_size = (
         (l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right - l.scrollbar_size.width).max(0.0),
         (l.size.height - l.padding.top - l.padding.bottom - l.border.top - l.border.bottom - l.scrollbar_size.height).max(0.0),
     );
-    out.boxes.push(Rc::new(LaidBox { content_size, styled: m.styled, anonymous: m.anonymous, content: m.content, rect: [x, y, l.size.width, l.size.height], children: Vec::new() }));
+    out.boxes.push(Arc::new(LaidBox { content_size, styled: m.styled, anonymous: m.anonymous, content: m.content, rect: [x, y, l.size.width, l.size.height], children: Vec::new() }));
     let kids: Vec<NodeId> = taffy.children(id).unwrap_or_default();
     let mut child_indices = Vec::with_capacity(kids.len());
     for k in kids {
@@ -465,6 +465,6 @@ fn collect(taffy: &TaffyTree<Ctx>, meta: &mut HashMap<NodeId, Meta>, st: &Styled
             child_indices.push(c);
         }
     }
-    Rc::make_mut(&mut out.boxes[index]).children = child_indices;
+    Arc::make_mut(&mut out.boxes[index]).children = child_indices;
     Some(index)
 }

@@ -1,5 +1,8 @@
 //! An open design: its document, layout, selection, camera and history.
 
+mod external;
+pub(crate) use external::ExternalEdits;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::rc::Rc;
@@ -136,8 +139,8 @@ pub struct Editor {
     pub design: DesignSummary,
     pub doc: Arc<Document>,
     pub page: PageId,
-    pub styled: Rc<StyledTree>,
-    pub layout: Rc<Layout>,
+    pub styled: Arc<StyledTree>,
+    pub layout: Arc<Layout>,
     /// Bumped on every document or page change; the canvas memo keys on it.
     pub version: u64,
     pub selected: Option<NodeId>,
@@ -188,7 +191,7 @@ pub struct Editor {
     /// The last committed layout and the document it was made from. A commit splices one
     /// frame into it only while it is still the layout shown (or the gesture's base), diffing
     /// against that document; a preview's layout never becomes a splice base.
-    laid: Option<(Arc<Document>, Rc<Layout>)>,
+    laid: Option<(Arc<Document>, Arc<Layout>)>,
     /// A frame painted while an image it shows was loading: its arrival repaints the canvas.
     pub paint_awaits: std::cell::Cell<bool>,
     /// The page and component lists of the document they were read from; see [`Editor::lists`].
@@ -228,7 +231,7 @@ pub struct Editor {
     pub frame_gens: HashMap<NodeId, u64>,
     /// During a live resize or restyle: the press-time layout that previews splice one
     /// frame into, the frame being laid out again, and a counter for its redraws.
-    pub live_base: Option<(Rc<StyledTree>, Rc<Layout>)>,
+    pub live_base: Option<(Arc<StyledTree>, Arc<Layout>)>,
     pub live_root: Option<NodeId>,
     pub live_gen: u64,
     /// The page's shader boxes (id, page rect, shader, params) for a layout version.
@@ -310,7 +313,7 @@ pub struct Editor {
     /// The selection's motion playing on the canvas, previewed each frame and never saved.
     pub playing: Option<crate::playback::Playback>,
     pub(crate) prototype: Option<Box<crate::prototype::Prototype>>,
-    pub(crate) motion_frame: Option<(Arc<Document>, Rc<StyledTree>, Rc<Layout>)>,
+    pub(crate) motion_frame: Option<(Arc<Document>, Arc<StyledTree>, Arc<Layout>)>,
     motion_sample: Option<BTreeMap<String, Option<String>>>,
     pub(crate) motion_root: Option<NodeId>,
     pub(crate) motion_gen: u64,
@@ -726,13 +729,13 @@ impl Editor {
         let images_seen = images.generation();
         let ((styled, layout), layout_awaits) = sheet_render::Images::awaiting(|| lay_out(&doc, &page, &images));
         let stage_edit = TextEdit::new(doc.stage_color(&page).unwrap_or(""));
-        let layout = Rc::new(layout);
+        let layout = Arc::new(layout);
         let mut ed = Editor {
             design,
             laid: Some((doc.clone(), layout.clone())),
             doc,
             page,
-            styled: Rc::new(styled),
+            styled: Arc::new(styled),
             layout,
             version: 1,
             selected: None,
@@ -1334,15 +1337,7 @@ impl Editor {
     }
 
     fn layout_document(&mut self) {
-        let ((styled, layout), awaits) = sheet_render::Images::awaiting(|| lay_out(&self.doc, &self.page, &self.images));
-        self.layout_awaits = awaits;
-        self.paint_awaits.set(false);
-        self.styled = Rc::new(styled);
-        self.layout = Rc::new(layout);
-        self.laid = Some((self.doc.clone(), self.layout.clone()));
-        self.canvas_gen += 1;
-        self.frame_gens.clear();
-        self.laid_out(false);
+        self.install_layout(external::PageLayout::full(&self.doc, &self.page, &self.images));
     }
 
     /// Lays out only the top-level frame that changed since the last committed layout, when
@@ -1355,22 +1350,31 @@ impl Editor {
         // A gesture's preview spliced into the press-time layout; otherwise the one shown.
         let (styled, layout) = self.live_base.clone().unwrap_or_else(|| (self.styled.clone(), self.layout.clone()));
         let Some((base_doc, base_layout)) = self.laid.clone() else { return false };
-        if !Rc::ptr_eq(&layout, &base_layout) {
+        if !Arc::ptr_eq(&layout, &base_layout) {
             return false;
         }
-        let Some(frame) = changed_frame(&base_doc, &self.doc, &self.page, &layout) else { return false };
-        let (relaid, awaits) = sheet_render::Images::awaiting(|| sheet_render::relayout_root(&self.doc, &self.page, &self.images, &styled, &layout, &frame));
-        let Some((styled, layout)) = relaid else { return false };
-        self.layout_awaits |= awaits;
-        self.styled = Rc::new(styled);
-        self.layout = Rc::new(layout);
-        self.laid = Some((self.doc.clone(), self.layout.clone()));
-        self.frame_gens.insert(frame, next_frame_gen());
-        // changed_frame verified that roots, components, instances and CSS
-        // are unchanged. An identical index also guarantees the same hierarchy.
-        let same_tree = Arc::ptr_eq(&self.index, &self.doc.index());
-        self.laid_out(same_tree);
+        let Some(page) = external::PageLayout::splice(&base_doc, &self.doc, &self.page, &self.images, &styled, &layout) else { return false };
+        self.install_layout(page);
         true
+    }
+
+    fn install_layout(&mut self, page: external::PageLayout) {
+        self.styled = Arc::new(page.styled);
+        self.layout = Arc::new(page.layout);
+        self.laid = Some((self.doc.clone(), self.layout.clone()));
+        let same_tree = if let Some(frame) = page.frame {
+            self.layout_awaits |= page.awaits;
+            self.frame_gens.insert(frame, next_frame_gen());
+            // A splice verified the roots, components, instances and CSS.
+            Arc::ptr_eq(&self.index, &self.doc.index())
+        } else {
+            self.layout_awaits = page.awaits;
+            self.paint_awaits.set(false);
+            self.canvas_gen += 1;
+            self.frame_gens.clear();
+            false
+        };
+        self.laid_out(same_tree);
     }
 
     /// What follows a new layout of the current document, whole or one frame.
@@ -1556,6 +1560,11 @@ impl Editor {
     }
 
     pub(crate) fn set_play_page(&mut self, page: PageId) {
+        self.reset_page(page);
+        self.relayout();
+    }
+
+    fn reset_page(&mut self, page: PageId) {
         self.agent_motion.clear();
         if self.page != page {
             self.comment_ui.clear_draft();
@@ -1564,7 +1573,6 @@ impl Editor {
         self.page = page;
         self.selected = None;
         self.sync_stage_fields();
-        self.relayout();
         self.fitted = false;
     }
 
@@ -2311,7 +2319,7 @@ impl Editor {
             }
         };
         self.motion_sample = Some(styles);
-        self.motion_frame = Some((doc, Rc::new(styled), Rc::new(layout)));
+        self.motion_frame = Some((doc, Arc::new(styled), Arc::new(layout)));
         true
     }
 
@@ -2484,39 +2492,6 @@ impl Editor {
                     let stack = if undo { &mut self.undo } else { &mut self.redo };
                     stack.push(Step::Edit(tx));
                 }
-            }
-        }
-    }
-
-    /// Takes the stored document when it moved (an agent wrote), keeping selection and camera.
-    pub fn reload(&mut self, db: &Db) -> bool {
-        let fresh = match &self.branch {
-            Some(b) => db.current_draft(&self.design.id, &b.id).map(|(d, doc)| (d != *b || doc.name != self.design.name).then_some((Some(d), None, doc))),
-            None => db.current_design(&self.design.id).map(|(s, doc)|
-                (s.revision != self.design.revision || s.name != self.design.name).then_some((None, Some(s), doc))),
-        };
-        match fresh {
-            Ok(Some((branch, summary, doc))) => {
-                let revision = branch.as_ref().map(|b| b.revision).or_else(|| summary.as_ref().map(|s| s.revision));
-                if revision != Some(self.revision()) {
-                    for step in self.undo.iter_mut().chain(&mut self.redo) {
-                        step.rebase(&self.doc, &doc);
-                    }
-                }
-                if let Some(b) = branch {
-                    self.branch = Some(b);
-                    self.design.name.clone_from(&doc.name);
-                }
-                if let Some(s) = summary {
-                    self.design = s;
-                }
-                self.accept_document(doc);
-                true
-            }
-            Ok(None) => false,
-            Err(e) => {
-                self.status = Some(say(&e));
-                false
             }
         }
     }
@@ -2953,8 +2928,8 @@ impl Editor {
         self.gesture = Gesture::Variable { name: name.to_owned(), base, value };
         self.doc = Arc::new(result.document);
         let (styled, layout) = lay_out(&self.doc, &self.page, &self.images);
-        self.styled = Rc::new(styled);
-        self.layout = Rc::new(layout);
+        self.styled = Arc::new(styled);
+        self.layout = Arc::new(layout);
         self.canvas_gen += 1;
         self.version += 1;
     }
@@ -3318,15 +3293,15 @@ impl Editor {
         let partial = root.as_deref().and_then(|r| sheet_render::relayout_root(&self.doc, &self.page, &self.images, &base.0, &base.1, r));
         match (root, partial) {
             (Some(root), Some((styled, layout))) => {
-                self.styled = Rc::new(styled);
-                self.layout = Rc::new(layout);
+                self.styled = Arc::new(styled);
+                self.layout = Arc::new(layout);
                 self.live_root = Some(root);
                 self.live_gen += 1;
             }
             _ => {
                 let (styled, layout) = lay_out(&self.doc, &self.page, &self.images);
-                self.styled = Rc::new(styled);
-                self.layout = Rc::new(layout);
+                self.styled = Arc::new(styled);
+                self.layout = Arc::new(layout);
                 self.canvas_gen += 1;
                 self.live_root = None;
             }
@@ -4764,7 +4739,7 @@ mod tests {
         let base = ed.doc.clone();
         let Some(op) = style_operation(&base, &a, BTreeMap::from([("width".to_owned(), Some("300px".to_owned()))])) else { panic!("a style op") };
         let Ok(preview) = base.apply(&Transaction::new("Preview", vec![op])) else { panic!("preview") };
-        ed.layout = Rc::new(lay_out(&preview.document, &ed.page, &ed.images).1);
+        ed.layout = Arc::new(lay_out(&preview.document, &ed.page, &ed.images).1);
         ed.doc = base;
         ed.patch_styles(&db, &b, BTreeMap::from([("width".to_owned(), Some("130px".to_owned()))]), "Resize");
         assert_same_as_full_layout(&ed);

@@ -25,6 +25,7 @@ const FOCUS: f32 = 0.33;
 #[derive(Default)]
 pub struct AgentMotion {
     pub reduced: Cell<bool>,
+    resume_at: Option<f64>,
     trace: Option<Trace>,
     focus: Option<(Instant, Area)>,
     reveal: Option<Reveal>,
@@ -93,7 +94,10 @@ impl Trace {
 
 impl Editor {
     pub fn observe_agents(&mut self, presence: &Presence, now: i64) -> bool {
-        if !presence.refresh_badges(&self.design.id, now, &mut self.agents) {
+        let resumed = self.agent_motion.resume_at.take().is_some();
+        if !presence.refresh_badges(&self.design.id, now, &mut self.agents)
+            && !(resumed && self.agents.iter().any(|a| a.phase == Phase::Running))
+        {
             return false;
         }
         if self.prototype.is_some() || self.agent_motion.reduced.get() {
@@ -191,10 +195,17 @@ impl Editor {
     /// Fast tool calls can begin and finish between display frames. Start the
     /// visual arrival at the first painted frame, never by delaying the write.
     pub fn reload_external(&mut self, db: &Db) -> bool {
+        self.show_external(db, |ed| ed.reload(db))
+    }
+
+    pub(crate) fn show_external(&mut self, db: &Db, apply: impl FnOnce(&mut Self) -> bool) -> bool {
+        if self.agent_motion.resume_at.is_some() {
+            return apply(self);
+        }
         let before = self.doc.clone();
         let styles = self.styled.clone();
         let previous = self.agent_motion.trace.take();
-        if !self.reload(db) {
+        if !apply(self) {
             self.agent_motion.trace = previous;
             return false;
         }
@@ -278,7 +289,7 @@ fn changed_boxes(ed: &Editor, before: &Document, styles: &StyledTree) -> (Vec<Ar
             continue;
         }
         let old = before.nodes.get(id);
-        if old == ed.doc.nodes.get(id)
+        if old.zip(ed.doc.nodes.get(id)).is_some_and(|(a, b)| std::ptr::eq(a, b) || a == b)
             && !(css_changed && styles.by_id.get(id).is_some_and(|&i| styles.nodes[i].style != node.style))
         {
             continue;
@@ -307,6 +318,23 @@ fn changed_boxes(ed: &Editor, before: &Document, styles: &StyledTree) -> (Vec<Ar
 }
 
 impl AgentMotion {
+    /// Wheel and pinch events leave the edit gesture idle. Clear the overlay once,
+    /// then let Rune move the retained canvas without a cursor animation rebuilding it.
+    pub fn camera_input(&mut self, tx: &Tx) -> bool {
+        self.resume_at = Some(tx.clock() + 0.1);
+        let redraw = self.trace.is_some() || self.focus.is_some() || self.reveal.is_some();
+        self.clear();
+        redraw
+    }
+
+    pub fn paused(&self, clock: f64, tx: &mut Tx) -> bool {
+        if let Some(due) = self.resume_at && clock < due {
+            tx.wake_at(due);
+            return true;
+        }
+        false
+    }
+
     pub fn clear(&mut self) {
         self.trace = None;
         self.reveal = None;
@@ -370,6 +398,56 @@ impl AgentMotion {
 mod tests {
     use super::*;
     use sheet_model::{Operation, Transaction, ops::NodePatch};
+
+    #[test]
+    fn wheel_and_pinch_pause_agent_motion_until_the_camera_settles() {
+        use sheet_server::{Agent, AgentKind, presence::Intent};
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        let design = app.editor().expect("open").design.id.clone();
+        let presence = app.presence.clone();
+        let agent = Agent { session: "s".into(), kind: AgentKind::Claude, name: "Claude".into() };
+        let start = || presence.begin(&design, &agent, "getSelection", &[], Some(Intent {
+            draft: None, page: None, target: Target::Canvas,
+        }));
+        let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
+        rt.frame(0.);
+        rt.frame(0.016);
+        start();
+        rt.update(|app, tx| { crate::poll(app, tx.clock(), tx); });
+        rt.frame(0.016);
+        let ed = rt.state.editor().expect("open");
+        assert!(ed.agent_motion.trace.is_some());
+        let (pan, zoom) = (ed.pan, ed.zoom);
+        rt.wheel_xy(640., 400., 14., -5.);
+        rt.frame(0.06);
+        let ed = rt.state.editor().expect("open");
+        assert_eq!(ed.pan, [pan[0] + 14., pan[1] - 5.]);
+        assert!(ed.agent_motion.trace.is_none());
+        let latest = start();
+        rt.magnify_event(rune::MagnifyEvent::new(0.1).at(640., 400.).phase(rune::GesturePhase::Began));
+        rt.frame(0.06);
+        rt.update(|app, tx| {
+            crate::poll(app, tx.clock(), tx);
+            let ed = app.editor().expect("open");
+            assert!(ed.zoom > zoom);
+            assert!(ed.agent_motion.trace.is_none(), "the pinch extended the pause");
+        });
+        rt.frame(0.11);
+        rt.update(|app, tx| {
+            crate::poll(app, tx.clock(), tx);
+            let ed = app.editor().expect("open");
+            assert!(ed.agent_motion.active_call(latest), "resume with the current tool");
+        });
+        rt.wheel_xy(640., 400., -7., 10.);
+        rt.frame(0.016); // Dispatch the queued wheel event before advancing past the pause.
+        assert!(rt.state.editor().expect("open").agent_motion.trace.is_none());
+        rt.frame(0.12);
+        rt.update(|app, tx| {
+            crate::poll(app, tx.clock(), tx);
+            assert!(app.editor().expect("open").agent_motion.active_call(latest), "a long call can span a pan");
+        });
+    }
 
     #[test]
     fn the_cursor_precedes_the_write_and_reveals_only_the_new_layer() {

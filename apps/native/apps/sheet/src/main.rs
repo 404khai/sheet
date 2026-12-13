@@ -83,7 +83,7 @@ pub struct App {
     pub server: Result<std::net::SocketAddr, String>,
     last_home_poll: f64,
     last_library_change: u64,
-    last_revision_poll: Option<(u64, f64)>,
+    external_edits: editor::ExternalEdits,
     last_press_haptic: Option<f64>,
     space_held: bool,
     pub screen: Screen,
@@ -179,7 +179,7 @@ impl App {
             server,
             last_home_poll: 0.0,
             last_library_change: 0,
-            last_revision_poll: None,
+            external_edits: Default::default(),
             last_press_haptic: None,
             space_held: false,
             screen: Screen::Home(home),
@@ -374,6 +374,7 @@ impl App {
     /// Goes to the file browser; the open design stays in its tab.
     pub fn close_editor(&mut self) {
         self.menu = None;
+        self.external_edits.park();
         self.with_editor(|e, db| e.save_cameras(db));
         let mut home = self.parked_home.take().unwrap_or_else(|| Home::new(self.images.clone(), self.player.clone(), self.thumbs.clone()));
         if let Ok(db) = &self.db {
@@ -551,7 +552,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         }
         changed |= st.arrived();
     }
-    let App { db, screen, last_home_poll, last_library_change, last_revision_poll, background, .. } = s;
+    let App { db, screen, last_home_poll, last_library_change, external_edits, background, .. } = s;
     let Ok(db) = db else { return false };
     if due_home {
         for ed in background {
@@ -561,24 +562,18 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     match screen {
         Screen::Editor(e) => {
             // Observe the request against the old layout before applying its revision.
-            changed |= e.observe_agents(&presence, now);
-            // Local commits wake Rune immediately. Keep the timed fallback for
-            // standalone writers, without hitting SQLite on every pointer move.
-            // Do not consume the generation while a live preview is in progress.
-            let generation = db.edit_generation();
-            if e.gesture.is_idle() && last_revision_poll.is_none_or(|(seen, at)| seen != generation || clock - at >= 0.4) {
-                *last_revision_poll = Some((generation, clock));
-                if let Ok(Some(rev)) = match &e.branch { Some(b) => db.draft_revision(&e.design.id, &b.id), None => db.revision(&e.design.id) }
-                    && rev != e.revision()
-                {
-                    changed |= e.reload_external(db);
-                }
+            let navigating = matches!(e.gesture, editor::Gesture::Panning { .. }) || e.agent_motion.paused(clock, tx);
+            if !navigating {
+                changed |= e.observe_agents(&presence, now);
             }
-            if e.images_arrived() {
+            changed |= external_edits.poll(e, db, clock);
+            if !navigating && e.images_arrived() {
                 e.refresh_awaiting_previews(db);
                 changed = true;
             }
-            changed |= e.agent_motion.step(tx);
+            if !navigating {
+                changed |= e.agent_motion.step(tx);
+            }
             changed |= e.poll_comment_pictures(tx);
             changed |= e.step_motion(clock);
             changed |= e.step_prototype(clock, tx);
@@ -1281,6 +1276,8 @@ fn main() {
             state.player.observe_window(move || window.is_visible() && window.is_minimized() != Some(true));
             let activity = handle.clone();
             state.presence.on_change(move || activity.wake());
+            let layout = handle.clone();
+            state.external_edits.on_ready(move || layout.wake());
             if let Screen::Home(home) = &mut state.screen {
                 let thumbnails = handle.clone();
                 home.on_previews_ready(move || thumbnails.wake());

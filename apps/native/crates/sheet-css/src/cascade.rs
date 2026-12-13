@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use sheet_model::{Condition, Document, Node, NodeId};
 
@@ -28,7 +29,7 @@ pub struct Styled {
     pub attributes: BTreeMap<String, String>,
     /// The custom properties (without `--`) this node's winning declarations name in
     /// `var()`, sorted; empty for most nodes, so it costs no allocation.
-    pub uses: Vec<Rc<str>>,
+    pub uses: Vec<Arc<str>>,
     /// Set when this box is a query container (`container-type: inline-size` or `size`).
     pub container: Option<Container>,
 }
@@ -66,8 +67,8 @@ impl Styled {
 pub struct StyledTree {
     /// Immutable nodes and lookup tables survive a style-only splice. A drag
     /// can keep its press-time tree without cloning every unrelated style.
-    pub nodes: Vec<Rc<Styled>>,
-    pub by_id: Rc<HashMap<NodeId, usize>>,
+    pub nodes: Vec<Arc<Styled>>,
+    pub by_id: Arc<HashMap<NodeId, usize>>,
     /// Whether any `@container` rule could apply, so a caller knows to measure the
     /// containers and style again (`build_in`).
     pub container_queries: bool,
@@ -187,7 +188,7 @@ fn split_important(v: &str) -> (String, bool) {
 /// Whether `query` holds for node `i`: tested against its nearest ancestor container that
 /// answers the query's name, at the size an earlier layout measured. No such container, or
 /// no measurement yet, means the rule does not apply.
-fn container_holds(query: &ContainerQuery, nodes: &[Rc<Styled>], parent: &[Option<usize>], i: usize, sizes: &ContainerSizes, root_units: crate::length::Units) -> bool {
+fn container_holds(query: &ContainerQuery, nodes: &[Arc<Styled>], parent: &[Option<usize>], i: usize, sizes: &ContainerSizes, root_units: crate::length::Units) -> bool {
     let mut at = parent.get(i).copied().flatten();
     while let Some(p) = at {
         if let Some(c) = nodes.get(p).and_then(|n| n.container.as_ref())
@@ -618,7 +619,7 @@ impl StyledTree {
             }
         }
 
-        let mut nodes: Vec<Rc<Styled>> = Vec::with_capacity(n);
+        let mut nodes: Vec<Arc<Styled>> = Vec::with_capacity(n);
         let mut vars: Vec<Rc<HashMap<String, Rc<str>>>> = Vec::with_capacity(n);
         let mut container_properties: Vec<[Option<String>; 2]> = Vec::with_capacity(n);
         let mut by_id = HashMap::with_capacity(n.saturating_sub(1));
@@ -701,7 +702,7 @@ impl StyledTree {
                     }
                     refs.sort_unstable();
                     refs.dedup();
-                    let uses: Vec<Rc<str>> = refs.into_iter().map(Rc::from).collect();
+                    let uses: Vec<Arc<str>> = refs.into_iter().map(Arc::from).collect();
 
                     let mut declared: BTreeMap<String, String> = BTreeMap::new();
                     let mut captured = match (node, capture.as_mut()) {
@@ -779,9 +780,9 @@ impl StyledTree {
             }
             vars.push(own_vars);
             container_properties.push(container_values);
-            nodes.push(Rc::new(Styled { source, parent, children: std::mem::take(&mut children_of[i]), style, attributes, uses, container }));
+            nodes.push(Arc::new(Styled { source, parent, children: std::mem::take(&mut children_of[i]), style, attributes, uses, container }));
         }
-        StyledTree { nodes, by_id: Rc::new(by_id), container_queries, sibling_selectors }
+        StyledTree { nodes, by_id: Arc::new(by_id), container_queries, sibling_selectors }
     }
 }
 

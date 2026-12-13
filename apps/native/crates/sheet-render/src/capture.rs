@@ -3,7 +3,6 @@
 //! shows what the person sees.
 
 use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
@@ -306,7 +305,7 @@ pub fn capture_surface(doc: &Document, id: &str, viewport: (f32, f32), images: &
         .filter(|b| b.rect[2] > 0.0 && b.rect[3] > 0.0)
         .ok_or_else(|| CaptureError::NotDrawn(id.into()))?;
     let scale = (1_200.0 / laid.rect[2].max(laid.rect[3])).min(1.0);
-    let single = Layout { boxes: vec![laid], by_node: Rc::default(), size: layout.size };
+    let single = Layout { boxes: vec![laid], by_node: Arc::default(), size: layout.size };
     let device = gpu()?;
     let pixels = surface_stills(&device, doc, &styled, &single, scale, None)
         .nodes.remove(id).ok_or_else(|| CaptureError::NotDrawn(id.into()))?;
