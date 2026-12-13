@@ -113,6 +113,82 @@ fn disconnect(addr: std::net::SocketAddr, session: &str) {
 }
 
 #[test]
+fn one_shot_helpers_do_not_leave_extra_agents_beside_claude() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let presence = crate::Presence::default();
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), presence.clone()).expect("server");
+    let open = |client| post(addr, None, &json!({
+        "id":1, "method":"initialize", "params":{"clientInfo":{"name":client, "version":"1"}}
+    })).0;
+    let discover = |session: &str| {
+        post(addr, Some(session), &json!({"method":"notifications/initialized"}));
+        post(addr, Some(session), &json!({"id":2,"method":"tools/list"}));
+    };
+    let claude = open("claude-code");
+    discover(&claude);
+    let retry = json!({"id":3, "method":"initialize", "params":{"clientInfo":{"name":"claude-code"}}});
+    assert_eq!(post(addr, Some(&claude), &retry).0, claude);
+    let design = call(addr, &claude, "createDesign", json!({"name":"Shared"})).0["id"].as_str().expect("design").to_owned();
+    let args = json!({"designId":design});
+    let read = |sid: &str| assert!(!call(addr, sid, "listPages", args.clone()).1);
+    read(&claude);
+    let mut badges = Vec::new();
+    assert!(presence.refresh_badges(&design, sheet_db::now_ms(), &mut badges));
+    assert_eq!(badges[0].agent.name, "Claude");
+    for _ in 0..10 {
+        let sid = open("helper");
+        let (_, reply) = post(addr, Some(&sid), &json!({
+            "id":2, "method":"tools/call", "params":{"name":"listPages", "arguments":args}
+        }));
+        assert_eq!(reply["result"]["isError"], false);
+        assert!(reply["result"]["content"][1]["text"].as_str().is_some_and(|note| note.contains("Claude")));
+    }
+    let (roster, failed) = call(addr, &claude, "listAgents", args.clone());
+    assert!(!failed);
+    assert_eq!(roster["agents"], json!([]));
+    presence.refresh_badges(&design, sheet_db::now_ms(), &mut badges);
+    assert_eq!(badges.len(), 1);
+    assert_eq!(badges[0].agent.session, claude);
+    let other = open("claude-code");
+    discover(&other);
+    read(&other);
+    let bridge = open("bridge");
+    discover(&bridge);
+    read(&bridge);
+    let script = open("helper");
+    read(&script);
+    read(&script);
+    let (roster, _) = call(addr, &claude, "listAgents", args.clone());
+    assert_eq!(roster["agents"][0]["name"], "Claude 2");
+    assert_eq!(roster["agents"].as_array().expect("other participants").len(), 3);
+    disconnect(addr, &other);
+    disconnect(addr, &bridge);
+    disconnect(addr, &script);
+    assert!(!call(addr, &claude, "finishWork", args).1);
+    assert!(presence.in_design(&design, sheet_db::now_ms()).is_empty());
+}
+
+#[test]
+fn abandoned_helpers_release_their_labels_without_expiring_active_clients() {
+    let shared = crate::Shared::new(Default::default(), Default::default());
+    let open = |sid| shared.sessions.lock().expect("sessions").add(sid, crate::AgentKind::Other);
+    let helper = open("helper");
+    let busy = open("busy");
+    let author = open("author");
+    let call = |agent: &crate::Agent, tool: &str| shared.begin_call(agent, "d", tool, &[], None);
+    assert!(call(&helper, "listPages").is_none());
+    assert!(call(&busy, "writeHtml").is_none());
+    assert!(call(&author, "createComment").is_some());
+    drop((helper, author));
+    let later = sheet_db::now_ms() + crate::presence::IDLE_MS + 1;
+    shared.sessions.lock().expect("sessions").sweep(later);
+    assert!(shared.agent("helper").is_none());
+    assert_eq!(open("next").name, "Agent");
+    assert!(shared.agent("author").is_some());
+    assert!(call(&busy, "listPages").is_some());
+}
+
+#[test]
 fn unknown_http_sessions_require_reinitialization_before_any_tool_runs() {
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("sheet.db");

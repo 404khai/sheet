@@ -60,14 +60,44 @@ struct Numbers {
 
 #[derive(Default)]
 struct Sessions {
-    active: HashMap<String, (usize, Arc<Agent>)>,
+    active: HashMap<String, Session>,
     labels: HashMap<AgentKind, Numbers>,
+    sweep_at: i64,
+}
+
+struct Session {
+    number: usize,
+    agent: Arc<Agent>,
+    participation: Participation,
+}
+
+// A script can open a fresh HTTP session for each tool and never DELETE it.
+// Keep its identity for authorization, but wait for discovery or reuse before
+// giving an unidentified client a lasting place in the design.
+enum Participation {
+    New,
+    OneCall(i64),
+    Established,
 }
 
 impl Sessions {
+    // Only the registry may still hold an abandoned one-shot session. A long
+    // tool call or another request on its way to dispatch keeps it alive.
+    fn sweep(&mut self, now: i64) {
+        if now < self.sweep_at { return; }
+        let expired: Vec<_> = self.active.iter()
+            .filter(|(_, s)| matches!(s.participation, Participation::OneCall(at) if now - at >= presence::IDLE_MS)
+                && Arc::strong_count(&s.agent) == 1)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in expired { self.remove(&id); }
+        self.sweep_at = now.saturating_add(presence::CLAIM_MS);
+    }
+
     /// Reuse the lowest free number without scanning or formatting every
     /// active name while other requests are waiting on the session lock.
     fn add(&mut self, sid: &str, kind: AgentKind) -> Arc<Agent> {
+        self.sweep(sheet_db::now_ms());
         let labels = self.labels.entry(kind).or_default();
         let number = labels.free.pop_first().unwrap_or_else(|| {
             labels.last += 1;
@@ -75,12 +105,13 @@ impl Sessions {
         });
         let name = if number == 1 { kind.label().to_owned() } else { format!("{} {number}", kind.label()) };
         let agent = Arc::new(Agent { session: sid.to_owned(), kind, name });
-        self.active.insert(sid.to_owned(), (number, agent.clone()));
+        let participation = if kind == AgentKind::Other { Participation::New } else { Participation::Established };
+        self.active.insert(sid.to_owned(), Session { number, agent: agent.clone(), participation });
         agent
     }
 
     fn remove(&mut self, sid: &str) -> bool {
-        let Some((number, agent)) = self.active.remove(sid) else { return false };
+        let Some(Session { number, agent, .. }) = self.active.remove(sid) else { return false };
         let labels = self.labels.entry(agent.kind).or_default();
         labels.free.insert(number);
         while labels.last > 0 && labels.free.remove(&labels.last) {
@@ -105,7 +136,7 @@ struct Shared {
 impl Shared {
     fn agent(&self, sid: &str) -> Option<Arc<Agent>> {
         let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        sessions.active.get(sid).map(|(_, agent)| agent.clone())
+        sessions.active.get(sid).map(|s| s.agent.clone())
     }
 
     fn disconnect(&self, sid: &str) -> bool {
@@ -133,7 +164,7 @@ pub fn serve_stdio(db_path: PathBuf, presence: Presence, input: impl std::io::Bu
         if line.trim().is_empty() {
             continue;
         }
-        let (_, reply, opened) = mcp(&shared, &db, &line, session.as_deref());
+        let (_, reply, opened) = mcp(&shared, &db, &line, session.as_ref());
         if opened.is_some() {
             session = opened;
         }
@@ -277,7 +308,7 @@ fn handle(shared: &Shared, db: &Db, bound: SocketAddr, mut request: Request) {
                     Some(agent)
                 }
             };
-            let (status, out, opened) = mcp(shared, db, &body, session.as_deref());
+            let (status, out, opened) = mcp(shared, db, &body, session.as_ref());
             let extra = opened.and_then(|a| header("Mcp-Session-Id", &a.session)).into_iter().collect();
             match out {
                 Some(v) => respond(request, status, v.to_string(), extra),
@@ -364,7 +395,7 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 
 /// One JSON-RPC message (or batch). Returns the HTTP status, the response (none for
 /// notifications), and the new session after `initialize`.
-fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Agent>) -> (u16, Option<Value>, Option<Arc<Agent>>) {
+fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>) -> (u16, Option<Value>, Option<Arc<Agent>>) {
     static ANONYMOUS: std::sync::LazyLock<Agent> = std::sync::LazyLock::new(|| Agent {
         session: String::new(), kind: AgentKind::Other, name: "Agent".into(),
     });
@@ -372,7 +403,7 @@ fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Agent>) -> (u16, O
         Ok(v) => v,
         Err(e) => return (400, Some(rpc_error(Value::Null, -32700, &format!("The body is not JSON: {e}"))), None),
     };
-    let mut new_session = None;
+    let mut new_session: Option<Arc<Agent>> = None;
     let mut one = |msg: &Value| -> Option<Value> {
         let id = msg.get("id").cloned();
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
@@ -380,14 +411,19 @@ fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Agent>) -> (u16, O
         let id = id?;
         Some(match method {
             "initialize" => {
-                let client = params.pointer("/clientInfo/name").and_then(Value::as_str).unwrap_or("agent");
-                let mut bytes = [0; 16];
-                if getrandom::getrandom(&mut bytes).is_err() {
-                    return Some(rpc_error(id, -32603, "Unable to open a new session. Retry initialize."));
+                // A retry on the same transport must not allocate a second agent.
+                if let Some(existing) = session {
+                    new_session = Some(existing.clone());
+                } else if new_session.is_none() {
+                    let client = params.pointer("/clientInfo/name").and_then(Value::as_str).unwrap_or("agent");
+                    let mut bytes = [0; 16];
+                    if getrandom::getrandom(&mut bytes).is_err() {
+                        return Some(rpc_error(id, -32603, "Unable to open a new session. Retry initialize."));
+                    }
+                    let sid = format!("mcp_{:032x}", u128::from_be_bytes(bytes));
+                    let kind = AgentKind::from_client(client);
+                    new_session = Some(shared.sessions.lock().unwrap_or_else(|e| e.into_inner()).add(&sid, kind));
                 }
-                let sid = format!("mcp_{:032x}", u128::from_be_bytes(bytes));
-                let kind = AgentKind::from_client(client);
-                new_session = Some(shared.sessions.lock().unwrap_or_else(|e| e.into_inner()).add(&sid, kind));
                 let version = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18");
                 json!({ "jsonrpc": "2.0", "id": id, "result": {
                     "protocolVersion": version,
@@ -397,12 +433,19 @@ fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Agent>) -> (u16, O
                 } })
             }
             "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
-            "tools/list" => json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": shared.tools } }),
+            "tools/list" => {
+                if let Some(agent) = session.or(new_session.as_ref())
+                    && let Some(s) = shared.sessions.lock().unwrap_or_else(|e| e.into_inner()).active.get_mut(&agent.session)
+                {
+                    s.participation = Participation::Established;
+                }
+                json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": shared.tools } })
+            }
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let empty = Value::Object(Default::default());
                 let args = params.get("arguments").unwrap_or(&empty);
-                let agent = session.or(new_session.as_deref()).unwrap_or_else(|| &ANONYMOUS);
+                let agent = session.or(new_session.as_ref()).map(Arc::as_ref).unwrap_or_else(|| &ANONYMOUS);
                 let ctx = tools::Ctx { db, pages: &shared.pages, screenshots: &shared.screenshots, agent, presence: &shared.presence };
                 let started = std::time::Instant::now();
                 let (result, company) = shared.call_tool(&ctx, name, args);

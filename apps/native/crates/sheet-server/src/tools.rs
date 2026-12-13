@@ -277,22 +277,30 @@ impl crate::Shared {
         } else {
             ctx.call(name, args)
         };
-        let note = call.and_then(|call| {
+        if let Some(call) = call {
             let success = result.as_ref().is_ok_and(|v| v["applied"] != false);
             self.presence.complete(design, call, success);
-            self.company(ctx.agent, design, &nodes)
-        });
-        (result, note)
+        }
+        // A one-off caller still needs the conflict warnings for other agents.
+        (result, self.company(ctx.agent, design, &nodes))
     }
 
     pub(super) fn begin_call(&self, agent: &Agent, design: &str, tool: &str, nodes: &[String], intent: Option<Intent>) -> Option<u64> {
         // A long-running tool can outlive its session. Hold the registry lock
         // through touch, in the same order as disconnect, then format outside it.
-        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        let (_, current) = sessions.active.get(&agent.session)?;
-        if !std::ptr::eq(current.as_ref(), agent) {
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let current = sessions.active.get_mut(&agent.session)?;
+        if !std::ptr::eq(current.agent.as_ref(), agent) {
             return None;
         }
+        // Comment authorship, reactions and claims can outlive the badge.
+        if matches!(current.participation, crate::Participation::New)
+            && !matches!(tool, "claimComment" | "createComment" | "replyToComment" | "reactToComment")
+        {
+            current.participation = crate::Participation::OneCall(now_ms());
+            return None;
+        }
+        current.participation = crate::Participation::Established;
         Some(self.presence.begin(design, agent, tool, nodes, intent))
     }
 
