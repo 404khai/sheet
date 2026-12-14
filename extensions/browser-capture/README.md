@@ -2,19 +2,16 @@
 
 ## Capture a tab
 
-The Chrome Web Store listing is pending. Release builds show **Coming soon**.
-For a development build, follow these steps.
+The Chrome Web Store listing is pending. To try the extension from source:
 
-1. In **Settings → General**, click **Load unpacked…** beside **Chrome extension**. Sheet opens the
-   bundled **Sheet Capture** folder. Leave this folder in place.
+1. Open Sheet and locate `extensions/browser-capture` in your checkout.
 2. In Chrome, open `chrome://extensions`, enable **Developer mode**, choose
    **Load unpacked**, and select that folder. Pin **Capture to Sheet** for quick access.
 3. Open a website, scroll to the view you want and let it finish loading.
    Click **Capture to Sheet → Capture visible page**. Keep the popup open
    until the new design appears in Sheet Home.
 
-After updating Sheet, click **Load unpacked…** again and reload the extension
-in Chrome. To develop the extension, load this source folder directly.
+After updating the extension files, reload the extension in Chrome.
 
 The popup uses activeTab and scripting on demand. It sends measured layers
 and, when needed, one viewport PNG to Sheet at `127.0.0.1:4100`. Sheet keeps
