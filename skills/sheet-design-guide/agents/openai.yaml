@@ -1,7 +1,7 @@
 interface:
   display_name: "Sheet Design Guide"
-  short_description: "Build, prototype, review, and export designs in Sheet"
-  default_prompt: "Use $sheet-design-guide to build or review an editable Sheet design. Check the tool catalog for exact schemas and verify the result in the intended canvas, Play, or export format."
+  short_description: "Design and refine editable screens on the Sheet canvas"
+  default_prompt: "Use $sheet-design-guide to work in the intended Sheet design. Match the brief and existing visual language, keep layers editable, inspect the rendered frame, and refine any visible issues before handoff."
 dependencies:
   tools:
     - type: "mcp"

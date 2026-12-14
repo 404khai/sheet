@@ -12,7 +12,9 @@ handles visual states and animation. A prototype is still an editable design.
 2. Add real controls inside the frames. Use buttons for actions, links for
    navigation, and labeled form inputs. Keep the controls inside the device's
    safe area.
-3. Read the source element and existing interactions. Use `setInteractions`
+3. Read the source element with `getWebDocument` scoped by `rootId`. Existing
+   bindings are encoded as JSON in `attributes["data-sheet-interactions"]`.
+   Inspect them, but edit through interaction tools. Use `setInteractions`
    to replace the complete list on one element. Send `[]` to clear it. Use
    `interaction.add`, `interaction.update`, or `interaction.remove` in a
    transaction when another binding on the element must survive.
@@ -41,6 +43,12 @@ This `setInteractions` call opens the details frame.
   ]
 }
 ```
+
+Use the live button's **element** ID, not its text child. Read back the
+binding and verify the destination frame exists on the same draft. For a
+round trip, put a `click` → `{"kind":"back"}` binding on the return control.
+If someone can start directly on the detail screen, provide a destination
+that doesn't depend on prior history.
 
 ## Interaction schema
 
@@ -79,11 +87,13 @@ source element, while the changes they make in Play are temporary.
 - In Sheet, select a screen and use the titlebar **Play**. Sheet can also pick
   the first playable screen on the page. Try pointer input, Tab traversal,
   focus, disabled states, timed actions, back navigation, and scroll triggers.
+  Check the supplied frame size and relevant preview sizes (Phone 402 × 874,
+  Tablet 820 × 1180, Desktop 1440 × 900).
   Press Escape to return to the editing camera and selection.
 - In Play, open **Browser previews** for **Open in browser** or
   **Compare**. Compare puts a native capture next to the browser rendering.
   Browser Play uses a signed loopback URL and refreshes as the design is saved.
-  Share the design's editor link for durable collaboration.
+  Don't publish that URL. Share the design ID or `openUrl` when returned.
 - Use `getPlayState { designId }` to observe native Play in the focused Sheet
   editor. It returns `{ playing, state }`; when playing, the state identifies
   the design, draft, current frame, hovered node, and focused node. It cannot

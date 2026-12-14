@@ -1,11 +1,12 @@
 # Authoring in the web-native model
 
-How to compose designs as real DOM and CSS. Pair with `web-schema.md` for exact
-payload shapes and `design-craft.md` for visual judgment.
+Pair with [web schema](web-schema.md) for transaction shapes and
+[design craft](design-craft.md) for visual judgment.
 
 ## Contents
 
 - [The mental model](#the-mental-model)
+- [Write HTML into a design](#write-html-into-a-design)
 - [Pages and naming](#pages-and-naming)
 - [Set up the system first](#set-up-the-system-first)
 - [Layout with flex and grid](#layout-with-flex-and-grid)
@@ -19,10 +20,12 @@ payload shapes and `design-craft.md` for visual judgment.
 
 ## The mental model
 
-A design is a page-sized DOM. Use real tags: `header`, `nav`, `main`, `section`,
-`h1`–`h3`, `p`, `a`, `button`, `ul`, `img`, `form`, `input`. The browser lays it
-out, so anything CSS can do, a design can do. Nothing about layout is stored:
-there is no fill/hug/absolute-frame model, only CSS.
+A design is an editable tree of HTML and SVG nodes with authored CSS. Use
+real tags: `header`, `nav`, `main`, `section`, `h1`–`h3`, `p`, `a`, `button`,
+`ul`, `img`, `form`, `input`. Sheet computes styles, lays out through Taffy
+and paints with Rune. It is **not Chromium**. A CSS declaration can survive
+import without painting as expected. Prefer simple, explicit properties and
+compare the native screenshot with browser output when both matter.
 
 Split styling between two places:
 
@@ -32,70 +35,119 @@ Split styling between two places:
 | A stylesheet rule | Anything shared, themed, responsive, or stateful: classes, media/container queries, `:hover`, `:focus-visible`, `@supports`, keyframes |
 
 Default to classes for repeated things. Inline `styles` cannot express pseudo
-classes or conditions.
+classes or conditions. They can also mask a later responsive rule.
+
+## Write HTML into a design
+
+`writeHtml` imports plain HTML and optional `<style>` in one undoable step.
+Here's a **section** inside an existing shell, assuming the variables exist:
+
+```json
+{
+  "designId":"D","parentId":"S","label":"Add pickup details",
+  "html":"<style>.pickup-note{display:flex;gap:var(--gap);justify-content:space-between;color:var(--ink)}</style><section class='pickup-note' data-name='Pickup'><strong>Collect at counter 4</strong><span>Ready at 12:40</span></section>"
+}
+```
+
+- Choose **one placement**: `parentId` appends inside an element, `pageId`
+  appends directly to a named page, `replaceId` replaces a subtree. Without
+  one, page-level elements become separate top-level objects on Page 1.
+- The response includes `rootIds`, `revision`, `nodes`, `rules` and `warnings`.
+  An HTML `id` or `data-name` is **not** a Sheet node ID. Get nested IDs via
+  `getTreeSummary`. Keep a map of frame → content root → important controls.
+- Write one meaningful section at a time (5,000 imported nodes maximum per
+  call). New CSS is **appended** to the shared `Imported CSS` stylesheet,
+  including on replacement. Namespace classes such as `.orders-total` or
+  `.trip-summary`; avoid broad resets that restyle unrelated screens.
+  For later changes, find and patch the original rule.
+- Use explicit CSS, not JSX, utility classes without definitions, external
+  stylesheets, scripts, event handlers or remote font imports. Inspect
+  warnings for dropped content or component props. For interactive behavior,
+  use [prototype records](prototypes.md), not inline scripts.
 
 ## Pages and naming
 
 Page 1 is empty when a design is created and has no edge. Use `createFrame`
-once per screen or variant to place top-level frames side by side. For
-mobile, use `preset: "iPhone 18 Pro"` for each screen and pass its returned
+once per screen or variant to place top-level frames side by side. Omit
+coordinates; specify a preset from `listFramePresets` or both dimensions.
+For mobile, default to `preset: "iPhone 18 Pro"` and pass its returned
 `frameId` as `parentId` for its content. The preset creates a 402 × 874
 logical screen and accounts for editor hardware in automatic spacing.
 The screen supports inline-size container queries. Use the returned
 `device.safeArea` for interactive content and let backgrounds fill the screen.
-Extra pages (`createPage`) are for when the user asks for separate pages.
-Each is isolated, with its own layers. Reuse a theme
-stylesheet across frames and pages; rules are global, content is not.
+Don't redraw the editor's bezel or camera. Extra pages (`createPage`) are for
+separate canvases, not adjacent screens. Use `open: true` for an unbounded
+page, or size a bounded page to fit its frames. Each has its own layers;
+rules and tokens can still affect other pages.
 
 Name layers you will want to find again with `data-name` (`"Nav"`, `"Hero"`,
 `"Pricing card"`). Unnamed frames show as "Frame" and text shows its own copy.
 
 ## Set up the system first
 
-For a new design, insert one `theme` stylesheet before the content:
+`listVariables` returns `variables` and `modes`. Reuse them first. For new
+roles use `setVariables`, not a duplicate `theme` stylesheet:
 
-- a `:root` rule with custom properties: `--bg`, `--surface`, `--text`,
-  `--muted`, `--border`, `--accent`, `--radius`, `--space-1`…`--space-8`,
-  `--font-body`, `--font-display`
-- a base rule for `body`/`:root` typography and color (these are re-scoped to
-  the design root)
-- reusable class rules: `.btn`, `.btn-primary`, `.card`, `.container`, `.stack`
+```json
+{
+  "designId":"D",
+  "variables":{"paper":"#F8FAF7","ink":"#142821","gap":"12px","label":"600"},
+  "modes":{"dark":{"paper":"#142821","ink":"#F8FAF7"}}
+}
+```
 
-Then reference tokens with `var(--accent)` everywhere. Changing one custom
-property restyles the whole design, which is the token workflow.
+Pass bare names, then reference `var(--paper)` etc. in CSS. Use short names
+starting with a letter, followed by letters, digits, hyphens or underscores.
+Give dimensions units. New variables go on `:root`; existing ones change
+where declared. `rename: {"ink":"text"}` rewrites references. `null` deletes
+a token; `deleteModes` removes named modes. Check all uses before changing
+shared values.
 
-Themes are just alternate custom-property sets: a second rule such as
-`[data-theme="dark"] { --bg: … }` with the attribute set on a root element.
-Screenshots only show the default state, so verify a theme structurally.
-
-Fonts: use system stacks or fonts already in the editor's font list. There is no
-`@font-face` and `link` tags are rejected.
+Modes override base variables. Put `data-theme="dark"` on a frame or wrapper
+for a persistent variant, or use `setVariableMode` in Play. Capture each
+authored mode and check contrast separately. Use available fonts with a
+fallback stack. Set typography on the content shell and explicitly style
+headings, paragraphs and controls where defaults affect the result.
 
 ## Layout with flex and grid
 
-- Page shell: a root `div` or `main` with `display: flex; flex-direction: column`
-  and the page width set by `page.resize`.
-- Full-bleed background plus centered content: section (full width, padding) →
-  `.container` (`max-width`, `margin: 0 auto`).
+- `createFrame` gives a positioned white box with fixed width and height and
+  `overflow: hidden`. Give the inner `main` a background, `width:100%`,
+  `box-sizing:border-box` and `min-height:100%` for a page or `height:100%`
+  for a viewport. `page.resize` doesn't resize a frame.
+- For a centered column, use a full-width section with padding around an
+  inner `max-width` and `margin:0 auto`. Set `box-sizing:border-box` on
+  padded elements that have an explicit width.
 - Rows: `display: flex; gap`. Card grids: `display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap`.
-- Avoid fixed heights; let content size itself. Use `min-height` for heroes.
+- For a header, scroll area and persistent footer use a column flex shell.
+  Keep header and footer from shrinking and set `flex:1;min-height:0;overflow:auto`
+  on the middle region. Check scroll behavior in Play. For a long static page,
+  measure the final content extent and adjust frame height intentionally.
 - Reserve `position: absolute` for badges, overlays, and decorative layers; give
   the parent `position: relative`.
 
 ## Responsive rules
 
-Prefer content-driven rules over device names.
+Choose breakpoints from where the actual content stops fitting. **Frames
+sharing a page can have different widths but the same media viewport.** Put
+`container-type:inline-size` on an ancestor, not the element you want to
+restyle. Here `.stay` fills a frame and `.stay-body` is its child:
 
-- Desktop first: write the wide layout, then add `media` conditions such as
-  `(max-width: 900px)` and `(max-width: 600px)` on the specific classes that
-  change (collapse `grid-template-columns`, reduce padding, stack rows).
-- Use `container` conditions for a component that must adapt to its own width;
-  give the ancestor `container-type: inline-size`.
-- One rule per class per breakpoint. Use `rule.patch` to adjust, not a new
-  duplicate rule.
-- Verify with `getWebScreenshot` at a narrow `width`. A media query only applies
-  when the render width matches it.
+```css
+.stay { width:100%; container-type:inline-size }
+.stay-body { display:grid; grid-template-columns:2fr 1fr; gap:32px }
+.stay-summary { min-width:0 }
+@container (max-width:720px) {
+  .stay-body { grid-template-columns:1fr; gap:16px }
+}
+```
+
+Use `@media` for actual viewport changes in exports and preferences such as
+reduced motion. Use `rule.patch` to adjust an existing breakpoint. Check both
+sides of the transition with **real content widths**, not just a change to
+`getWebScreenshot.width` or `pixelRatio`. Inspect the last row and longest
+label at each size.
 
 ## States and motion
 
@@ -125,19 +177,26 @@ It does **not** hold `@font-face`. So:
 Make a component when a structure repeats with shared identity: a nav item, a
 pricing card, a button with variants. Not because two rectangles look alike.
 
-- `component.define` with a single template root, its template nodes, and
-  (optionally) a scoped stylesheet. Component CSS reaches instances through the
-  normal cascade.
+- `listComponents` gives `tag`, `props`, `instances`, `templateRootId` and
+  a preview. In `writeHtml`, `<PricingCard plan="pro">…</PricingCard>` places
+  an instance **only if** the tag exists. Attributes set declared props, `style`
+  places it, children fill the `children` slot, `slot="name"` selects a named
+  slot. Unknown tags, props or missing slots can produce warnings.
+- `component.define` needs a single template root, its template nodes, and
+  optionally a stylesheet. Use specific classes; CSS participates in the
+  normal cascade. See [a definition with text props](worked-examples.md#define-once-place-with-html).
 - `instance.create` to place copies. Use `instance.setOverride` for per-instance
   text, attributes, or custom properties (`--accent` is a good variant switch).
 - Edit the template to change all instances at once. Do not patch bound nodes
   directly.
-- To pass different content per instance, override the text of the specific
-  bound node id. Read the instance's `bindings` from `getWebDocument` to find it.
+- `setText` on a live text node sets its matching prop or overrides that
+  instance only. `instance.setProps` uses the instance **record** ID, not
+  the root's node ID. Inspect `document.instances` and `bindings` when unsure.
 
 ## Icons
 
-Do not hand-write svg paths.
+Use a library for common UI glyphs. Reserve original SVG for artwork and
+custom marks; don't approximate familiar icons with emoji or text characters.
 
 1. `searchIcons { query, library? }` (libraries: `hugeicons`, `lucide`).
 2. `insertIcon` with the returned `library` and `name`, plus `parentId`, `size`,
@@ -154,16 +213,17 @@ first drag pins it with `position: absolute`. So decide on purpose. An icon that
 is part of a row or a button belongs in flow (inside that element, no position).
 One that is a free-standing element of the design belongs on its frame with
 `position: absolute`, `left`, `top`, `width` and `height`, since a frame is
-positioned and its children measure from it. Without a `parentId`, `insertIcon`
-and `insertShader` already place the object free-positioned at the top level.
+positioned and its children measure from it. Pass `parentId` explicitly.
+`insertSvg` accepts SVG markup for a custom icon or logo. For a larger
+illustration, inline `<svg viewBox="…">` in `writeHtml` with explicit CSS size;
+use simple shapes and `currentColor`. Inspect the actual render.
 
 ## Shaders
 
-Paper shaders give animated WebGL gradients and textures for backdrops and
-accents.
+Paper shaders give animated gradients and textures for backdrops and accents.
 
 1. `listShaders` to see names, params, ranges, and defaults.
-2. `insertShader { shader, parentId?, left?, top?, width?, height?, params? }`.
+2. `insertShader { designId, draftId?, shader, parentId?, left?, top?, width?, height?, params? }`.
    It inserts a `div` with `data-shader` and `data-shader-params`. With no
    `parentId` it is its own free-positioned object on the page, set beside the
    other top-level objects, so the person can move and resize it like a frame;
@@ -183,19 +243,20 @@ Guidance:
   and a low `speed` for backdrops behind copy.
 - `speed: 0` (or the `static-mesh-gradient` shader) gives a still image with no
   animation cost.
-- Shaders render live in the editor and preview. `getWebScreenshot` and PNG/JPG
+- `getWebScreenshot` and PNG/JPG
   `exportDesign` show one still frame, so a screenshot is a fair check of the
-  colors and shape but not of the motion. HTML and JSON export show an empty
-  box, so do not rely on the shader for legibility (give the parent a matching
-  fallback `background`).
+  colors and shape but not of the motion. JSON preserves the authored shader
+  data. Don't rely on an animated shader in exported markup; give the parent
+  a matching fallback `background` and inspect the actual export.
 - Only the shaders `listShaders` returns are available; do not invent names.
 
 ## Images and assets
 
-- Uploaded assets: `listAssets`, then an `img` with `src: "/api/asset/<id>"`, an
+- Uploaded assets: `listAssets {designId}`, then an `img` with `src: "/api/asset/<id>"`, an
   `alt`, and explicit `width`/`height` or `aspect-ratio` plus `object-fit`.
-- External images must be `https://` urls. `data:` urls only for base64
-  avif/gif/jpeg/png/webp.
+- Prefer local assets. Use trusted HTTPS sources only when appropriate and
+  check they actually load. For embedded raster images prefer base64 PNG,
+  JPEG or WebP. Don't depend on paths local to the agent.
 - No `script`, `iframe`, `object`, `embed`, or `link`.
 - Give an image a pixel `width` and `height` (not `auto`) when it is a freely
   placed piece of the design. The editor can resize one with `auto` sizing, but
@@ -213,14 +274,6 @@ Guidance:
 - Provide `alt` on images and `aria-label` on icon-only controls.
 - Keep body text at a readable size and contrast, and visible `:focus-visible`
   styles.
-
-## Write HTML into a design
-
-`writeHtml` takes `html` (plain HTML and CSS; class utilities such as
-Tailwind's are not expanded). Pass `parentId` to append inside a frame,
-`pageId` to append to a named page, or `replaceId` to replace a subtree in
-place. Use one placement field. It returns `rootIds`, the new `revision`, and
-`warnings`. Sheet reads HTML in only; to hand off React, use `exportCode`.
 
 Use [prototypes](prototypes.md) for interaction records and screen flows.
 Use [assets and exports](assets-and-exports.md) for images and delivery

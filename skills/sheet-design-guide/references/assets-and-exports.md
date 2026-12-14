@@ -3,11 +3,15 @@
 ## Assets
 
 1. Use `listAssets { designId }` for this design's uploads plus shared assets.
-   Omit `designId` to inspect the whole library. Use `/api/asset/<id>` for
-   local image references.
-2. Drop an image onto the canvas or add it through the app's Assets tab.
-   Uploads are library entries until placed, and ownership is at the design
-   level.
+   Omitting `designId` lists the whole library; only do that when requested.
+   Use the returned `url` (`/api/asset/<id>`) rather than guessing a filename.
+2. If an image isn't available, Sheet has no MCP upload tool. The designer
+   can drop it onto the canvas or add it through the Assets tab. Recheck the
+   library and tree before placing it to avoid duplicates. Ownership is at
+   design level, not branch level.
+3. For an `img`, set `alt`, reserve dimensions and choose `object-fit:cover`
+   for an intentional crop or `contain` when the whole object must survive.
+   Check the actual pixels. A valid box doesn't mean the intended image loaded.
 
 Large library files live alongside the database, so backups need both
 `sheet.db` and its adjacent `assets` directory.
@@ -19,14 +23,22 @@ Large library files live alongside the database, so backups need both
 | PNG / JPG | `getWebScreenshot` for a PNG check, or `exportDesign` with `format: "png"` or `"jpg"`. Use `rootId` for a frame crop. Set `pixelRatio` between 1 and 3 |
 | HTML | `exportDesign` with `format: "html"`. Defaults to Page 1. Pass `rootId` for a page, frame or layer. Local images are embedded. The optional Tailwind browser script needs network access |
 | React / Tailwind | `exportCode` with `format: "react"` or `"tailwind"`, `language: "tsx"` or `"jsx"`, and optional `rootId`. Or use `exportDesign` with `format: "tsx"` or `"jsx"` and optional `styling` |
-| JSON | `exportDesign` with `format: "json"` for the authored model |
+| JSON | `exportDesign` with `format: "json"` for the **whole document** including other pages, regardless of `rootId`. Local assets stay references. Don't send it for a frame-only request. |
 | SVG / PDF | Use the native Export inspector. SVG retains supported vector shapes, gradients, images and text; shaders and blur need a raster capture. PDF is one page with a flattened raster image |
 
-An absolute `path` in an existing folder lets file exports return metadata
-instead of embedding the content in the MCP response.
+An absolute `path` in an existing folder on **Sheet's machine** lets file
+exports return metadata instead of embedding content in the MCP response.
+Use a new filename unless overwrite was requested. Check the returned path,
+bytes and revision. Deliver the actual file, not a path the recipient can't
+access. With no `path`, raster exports arrive as image blocks.
 
 React exports also embed local images. A missing local image stops the export.
 Restore or replace the asset before retrying.
+
+Before handoff, open the raster and check its crop, dimensions and transparency
+(prefer PNG for transparency); render HTML at the requested viewport; compile
+or inspect React in its target project; parse JSON and check scope. Report
+what you actually tested. Exports are one-way, not a synchronized editing path.
 
 Use the Design inspector's **Export** section for per-layer presets. Add one
 or more 1×, 2×, or 3× outputs in PNG, JPG, SVG, or PDF. The filename uses the

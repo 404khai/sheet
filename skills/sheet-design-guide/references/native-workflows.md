@@ -19,9 +19,9 @@ Sheet MCP catalog has no Figma import or token tool.
   with a design open. Use this for a selection on the current page. Keep
   the rich clipboard intact so Sheet receives Figma's payload.
 - **Design link.** Choose **Import Figma Link…** and paste the link in the
-  native dialog. A `node-id` link selects a subtree. Enter a Figma personal
-  access token with `file_content:read` in Sheet's secure field when
-  prompted. The token is sent to the Figma API. Image fills and variable
+  native dialog. A `node-id` link selects a subtree. Have the designer enter
+  a Figma personal access token with `file_content:read` directly in Sheet's
+  secure field when prompted, never in chat. Image fills and variable
   collections depend on what the API returns and the token can access.
 
 After import, read the report in Export and inspect the imported pages. Check
@@ -35,8 +35,8 @@ still uses Sheet's HTML/SVG and CSS model, so continue with ordinary
 ## Pages, frames, and the canvas
 
 - **Page 1** has no page node. Its content is the set of non-page roots. Its
-  name and stage color live in metadata. Use `page.setName` and
-  `page.setStage` with `pageId: null` for those edits.
+  name and stage color live in metadata. Use `page.setName {name}` and
+  `page.setStage {pageId: null, color}` inside a transaction.
 - Pages added through the native **Add page** control are open. The MCP
   `createPage` tool makes a bounded, painted page by default. Pass
   `open: true` for an infinite canvas. A bounded page must have enough
@@ -59,10 +59,12 @@ still uses Sheet's HTML/SVG and CSS model, so continue with ordinary
 
 ## Local settings
 
-The **Liquid Glass** preference controls the editor's panels, toolbars, and
-controls. The **Shared assets** preference shows the full library in each design's Assets
-tab. It leaves uploads owned by their original design. Use an explicit
-`designId` when you want the equivalent scoped view over MCP.
+**Settings → General** controls appearance, accent color, interface size,
+vibrancy and shared assets. **Shared assets** shows the full library in
+each design's Assets tab without changing ownership. Use `listAssets` with
+an explicit `designId` for a scoped view over MCP. **Settings → Agents**
+shows the local MCP address, connection controls and **Install skill**.
+Installing the guide and connecting the server are separate steps.
 
 ## History and review
 

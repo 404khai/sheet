@@ -1,7 +1,8 @@
 # Web document and transaction schema
 
-Exact shapes for `getWebDocument` and `applyWebTransaction`. Grounded in
-`apps/native/crates/sheet-model/src/` (`lib.rs`, `ops.rs`, `components.rs`).
+Use `writeHtml` for new content. Use `applyWebTransaction` for precise
+patches, structural changes, components and revision-checked edits. The
+operation `type` values below are **not** standalone tools.
 
 ## Contents
 
@@ -19,25 +20,31 @@ Exact shapes for `getWebDocument` and `applyWebTransaction`. Grounded in
 
 ```json
 {
-  "designId": "design_...",
-  "draftId": "optional branch id",
+  "designId": "design_demo",
   "expectedRevision": 3,
+  "dryRun": true,
   "transaction": {
-    "id": "landing-hero-1",
-    "label": "Add hero section",
-    "operations": []
+    "id": "booking-wrap-01",
+    "label": "Give the fare label room to wrap",
+    "operations": [
+      {"type":"node.patch","id":"element_fare","patch":{
+        "kind":"element","styles":{"min-width":"0","height":null}
+      }}
+    ]
   }
 }
 ```
 
-- `expectedRevision` is the `revision` from your last `getWebDocument` (or the
+- Substitute actual IDs and revision. `expectedRevision` is the `revision`
+  from your last `getWebDocument` (or the
   previous transaction's result). A stale value returns `applied: false` with
   reason `stale`; nothing is written.
 - `transaction.id` is an idempotency key: reuse it only to retry the identical
   transaction. `label` appears in history.
 - Operations run in order; the whole transaction applies or none of it does.
   1–2000 operations.
-- Omit `draftId` for Main. A branch write needs an active branch.
+- Omit `draftId` for Main. A branch write needs the active `draftId` beside
+  `designId`, not inside `transaction`.
 
 A committed write returns `{ applied: true, revision, changedNodeIds }`.
 Pass top-level `verbose: true` to include the full document on a new write.
@@ -48,7 +55,8 @@ revision }`. Re-read and replan before sending a new transaction.
 Use top-level `dryRun: true` to validate against the current stored document
 without saving, advancing the revision, or recording the transaction ID.
 Check for `dryRun: true, valid: true` in the result. Compare the returned
-revision with your read if the plan assumed a particular document snapshot.
+revision with your read. Dry run does **not** enforce revision equality.
+If it still matches, remove `dryRun` to save.
 
 ## Document shape
 
@@ -68,7 +76,9 @@ document = {
 ```
 
 A new design is empty: no roots, no stylesheets. Its first node must have
-`parentId: null`.
+`parentId: null`. A scoped `getWebDocument` trims `nodes` to the requested
+subtree and sets `roots` to that ID; a node can still name a parent outside
+the result. It retains the design's stylesheet, component and instance maps.
 
 ## Nodes
 
@@ -83,13 +93,11 @@ type WebNode =
 - `order` is a sortable number among siblings. Space siblings by 1024 so later
   inserts can use midpoints or `node.move`.
 - `styles` are inline declarations by property name: kebab-case
-  (`background-color`) or custom (`--accent`). Values must not contain
-  `</style`, `<script`, `<!--`, `expression(`, `-moz-binding`, or a
-  `javascript:` url.
-- `attributes`: any name matching `[a-z_:][a-z0-9:._-]*` except `style`,
-  `srcdoc`, `data-sheet-node`, and anything starting with `on`. Attributes
-  `src`, `href`, `action`, `formaction`, `poster`, `xlink:href` must be `#…`,
-  `/…`, `http(s)://`, `mailto:`, `tel:`, or a base64 `data:image/(avif|gif|jpeg|png|webp)`.
+  (`background-color`) or custom (`--accent`). Supply strings, including
+  numeric CSS values (`"1"`, `"16px"`), not JS style objects.
+- Use standard attributes, `aria-*` and `data-name`. Don't put `style`,
+  `srcdoc`, scripts, executable URLs, event handlers or renderer identity
+  fields in `attributes`. Use Sheet operations for interactions.
 - Use `class` to attach stylesheet rules. Uploaded assets are `/api/asset/<id>`
   urls (ids from `listAssets`).
 - Void tags (`img`, `input`, `br`, `hr`, …) take no children.
@@ -110,20 +118,17 @@ rule = { id, selector, declarations: Record<string,string>,
          order }
 ```
 
-- `ruleOrder` is optional. When omitted it is derived from each rule's `order`
-  (then id). When given, it must list every rule id in `rules` exactly once; a
-  missing or unknown id is rejected with the ids named.
+- `ruleOrder` is optional. Prefer distinct numeric orders. If supplying
+  `ruleOrder`, list every rule ID in `rules` exactly once in cascade order.
 - Declaration names are lowercase CSS properties (`font-size`), vendor-prefixed
   properties (`-webkit-font-smoothing`), or `--custom-properties`. Values are
-  strings under 10,000 characters with no `<style>`, `<script>`, comments,
-  `expression()` or `javascript:` URLs.
+  CSS strings, not markup or scripts.
 - Conditions hold the prelude without `@` or braces:
   `{ "kind": "media", "query": "(max-width: 720px)" }`. For
   `@keyframes reveal`, use `{ "kind": "keyframes", "name": "reveal" }`
   with an offset selector such as `from`, `50%`, or `to` on each rule.
-- Selectors are ordinary CSS. Rejected: empty or padded selectors, `{ } ; \``,
-  `<`, `javascript:`, `expression(`, and `data-sheet-node`. `:root`, `html`, and
-  `body` are re-scoped to the design root, so put custom properties on `:root`.
+- Use selectors without braces. `:root`, `html` and `body` target the design
+  scope, not just the frame being edited. Prefer `setVariables` for tokens.
 - Later stylesheets in `stylesheetOrder` (then higher rule `order`) win ties,
   like a normal cascade.
 - Insert a stylesheet with its rules in one op, or insert an empty one and add
@@ -132,21 +137,23 @@ rule = { id, selector, declarations: Record<string,string>,
 ## Components and instances
 
 ```ts
-component = { id, name, templateRootIds: id[], stylesheetId: id | null, description? }
+component = { id, name, templateRootIds: id[], stylesheetId: id | null, description?, props? }
 ```
 
 `component.define` carries the component, its `template` nodes (flat list, root
 has `parentId: null`, every other node's parent is inside the template), and an
-optional scoped `stylesheet`. Template node ids must be new and unique. Exactly
-one template root.
+optional `stylesheet`. Template node IDs must be new and unique. Exactly
+one template root, an element. Namespace selectors to avoid unrelated matches.
 
 `instance.create` places a live copy with
 `{ componentId, parentId, order, id?, rootId?, props?, slots? }`.
 `id` identifies the instance record. Use `rootId` when a later operation in
 the same transaction needs the root element's ID.
 The server clones the template into live nodes and records `bindings`
-(live id → template id). Live ids are `<instance root id>-<template id>`, so a
-later operation in the same transaction can address them.
+(live id → template id). Read `document.instances[instanceId].bindings`:
+to override a particular template child, find the **key** whose **value** is
+the template ID. Don't synthesize live IDs; collisions and later template
+edits can change how they are allocated.
 
 Props make a component behave like a code component. Declare them with
 `component.setProps { id, props }`; each prop is `{ name, kind, … }`:
@@ -180,7 +187,7 @@ one, plus optional `properties`), or `custom-properties` (`properties`,
 
 | Operation | Payload |
 |---|---|
-| `page.resize` | `width`, `height` (1–100000 px) |
+| `page.resize` | `width`, `height` in logical px for Page 1 metadata, not a frame |
 | `page.reset` | none |
 | `page.setName` | `name`, string or `null` to restore the Page 1 default |
 | `page.setStage` | `pageId` (named page root or `null` for Page 1), `color` (CSS color string or `null` to clear) |
@@ -218,14 +225,17 @@ and a stylesheet before its rules.
 ## Validation limits
 
 - Up to 25,000 nodes per document.
+- Up to 256 component definitions, 64 props per component and 2,000 instances.
 - Patching a node that is bound to a component instance is rejected: edit the
   template or use `instance.setOverride`.
 - Inserting under a bound node is rejected; insert into the template instead
   and the change propagates to every instance. Slot elements are the
   exception: insert into an instance's slot freely.
-- Ids: `[A-Za-z0-9:_-]`, 1–200 chars, unique per kind.
-- Rule selector, condition query, and style value length are capped; long
-  values are rejected with the offending key in the message.
+- Prefer short, unique ASCII IDs with letters, digits, `_` and `-`. Use the
+  actual stored IDs for later edits, including generated rule IDs.
+- `writeHtml` imports at most 5,000 nodes per call. `applyWebTransaction`
+  accepts 1–2,000 operations. Split at section boundaries, not halfway
+  through a component. A valid payload still needs a visual check.
 
 ## Pages and layer names
 
@@ -237,12 +247,12 @@ unnamed page: roots without the attribute. It is always listed first, starts
 empty, and has no size or edge of its own; its roots are top-level frames
 placed with `position: absolute`, `left` and `top`. Pages made in the editor are
 open the same way (`overflow: visible`, transparent); pages made by `createPage`
-are bounded, painted artboards.
+are bounded by default. Pass `open: true` to make one unbounded.
 
-- `createPage { designId, draftId?, name?, width?, height?, background? }`
+- `createPage { designId, draftId?, name?, width?, height?, background?, open? }`
   returns `pageId`, the page root node id.
-- `listPages { designId, draftId? }` returns `[{ pageId, name, width, height }]`;
-  `pageId: null` is the original page.
+- `listPages { designId, draftId? }` returns `{revision, pages: [{pageId, name, bounded}]}`;
+  `pageId: null` is the original page. Read a named page's node for dimensions.
 - Use `pageId` as `parentId` for `node.insert`, or pass it as `pageId` to
   `insertIcon` / `insertShader`, and as `rootId` to `getWebScreenshot` and
   `exportDesign` to capture one page.
@@ -252,8 +262,8 @@ are bounded, painted artboards.
   behind a page's frames is `metadata.stageColors`, set by
   `{ "type": "page.setStage", "pageId": null, "color": "#272727" }`, where
   `pageId: null` is Page 1 and `color` is `#rrggbb` (`null` clears it).
-  `listPages` returns both: the name, and `stageColor`. Exports carry the
-  colour: Page 1's becomes the body background of the HTML export and the ground
+  Read `document.metadata.stageColors` for stage colors. Page 1's becomes
+  the body background of the HTML export and the ground
   of a whole-document screenshot, and a named open page's paints that page when
   you capture it by `rootId`. A screenshot of one frame shows the frame alone.
 - Rename: `node.patch` the root's `data-sheet-page`. Resize: `node.patch` its
@@ -282,6 +292,8 @@ Prefer dedicated tools over hand-built nodes.
   unknown keys dropped. Params: numbers (`speed`, `distortion`, …), a `colors`
   list of up to 10 CSS colors, single `colorBack`, and enums such as
   `grain-gradient`'s `shape`.
-- Both tools default `parentId` to the first root, return the new `nodeId`, and
-  write through the same transaction path as `applyWebTransaction`, so they bump
-  the revision. Re-read before your next `applyWebTransaction`.
+- Always give icons a `parentId` when placing them in a frame. Without it or
+  `pageId`, `insertIcon` and `insertSvg` choose the only top-level element on
+  Page 1, reject ambiguity if several exist, or place at top level if empty.
+  `insertShader` without a parent is a free object. All three insertions
+  return `nodeId` and `result.revision`.

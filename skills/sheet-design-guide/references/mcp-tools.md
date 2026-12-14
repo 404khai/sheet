@@ -1,5 +1,37 @@
 # Sheet MCP tools
 
+## Connect from any client
+
+1. Use the Sheet tools exposed by your client. They may appear as
+   `sheet.writeHtml`, `mcp__sheet__writeHtml` or a searchable catalog. Match
+   the final tool name exactly, including case. Send **one arguments object**
+   per call. Don't send an MCP envelope through an already-wrapped tool.
+2. If the server isn't connected, open Sheet on the same machine. Use
+   **Settings → Agents** to connect the client or copy the live MCP address.
+   Default: Streamable HTTP `http://127.0.0.1:4100/mcp`. Refresh the client's
+   tools after setup. `GET /ready` on that origin checks the service, not
+   access to a specific design. A remote runner's `127.0.0.1` is not the
+   designer's computer. Don't expose the local server publicly.
+3. A stdio client can launch an installed `sheet-mcp --stdio`. A source
+   checkout can use `cargo run -p sheet-server --bin sheet-mcp -- --stdio`
+   from `apps/native`. Use the intended database and a single session.
+   Don't start another server to work around a permission denial. Never
+   write the SQLite file directly.
+4. **No MCP wrapper, but authorized local HTTP access?** See the
+   [protocol recipe](#local-protocol-recipe). If no authorized path exists,
+   name the missing capability and the step to reconnect. Don't claim a
+   canvas write, create an unrelated substitute, or ask for credentials.
+
+| Available capability | What still works |
+|---|---|
+| Read-only | Review a frame, explain a binding, or plan an edit. Don't claim it was applied. |
+| `setText` but no transaction tool | Edit a single unambiguous text value. Not a way to resolve feedback that requires a known transaction ID. |
+| Typed transactions but no `writeHtml` | Use `node.insert` and `rule.insert` with the [web schema](web-schema.md); insert parents first. |
+| No `getSelection` | For an explicit design and frame use scoped reads. For an ambiguous “this” ask for the target; don't guess from list order. |
+| No visible image blocks | Use [file or geometry checks](tool-workflows.md#without-image-vision). Report the level of verification. |
+
+## Argument catalog
+
 The table lists argument names for the available tools. The callable server’s
 `tools/list` response gives exact JSON Schema, including types, defaults,
 enums, and bounds. Sheet’s installed skill also includes `mcp-tools.json`, a
@@ -111,3 +143,37 @@ For payloads that the advertised schema describes as generic objects, read
   optional `designId` narrows the library to that design’s uploads and shared
   assets. Asset uploads and comment writes do not advance canvas revisions.
 - `finishWork` accepts only `designId` and ends your presence for that design.
+
+## Local protocol recipe
+
+For an authorized client implementing MCP directly against Sheet:
+
+1. POST JSON-RPC to the live `/mcp` endpoint with `Content-Type: application/json`
+   and `Accept: application/json, text/event-stream`. Use a fresh request ID
+   for every RPC, distinct from a canvas transaction ID.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"design-client","version":"1.0"}}}
+```
+
+2. Check `result.serverInfo.name` is `sheet` and read `result.instructions`.
+   Keep the returned `Mcp-Session-Id` header private and send it on subsequent
+   requests together with `MCP-Protocol-Version` set to the negotiated version.
+   Send `{"jsonrpc":"2.0","method":"notifications/initialized"}` (no `id`),
+   then `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`.
+   Verify the needed tools before writes.
+3. Call tools with `params.name` and `params.arguments`. For example:
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"getSelection","arguments":{}}}
+```
+
+4. Check both RPC `error` and `result.isError`. Read **all** `result.content`
+   blocks. JSON results are usually encoded in a text block. Images are
+   separate base64 blocks with `mimeType`; decode to an image viewer rather
+   than dumping bytes into context. Read trailing collaboration notes too.
+   On an expired session, initialize again and recheck target, claims and
+   prior writes. Never replay a whole batch blindly.
+5. Send `finishWork` for each design when done. For HTTP, close the session
+   with `DELETE /mcp` and its session header. For stdio, use the same RPC
+   messages one per line in a single process, without HTTP headers.
