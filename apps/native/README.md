@@ -14,7 +14,33 @@ cargo run -p sheet-server --bin sheet-mcp -- --stdio # MCP over stdio, for clien
 
 From the extracted Linux release, run `./Sheet/install-desktop.sh` to add Sheet and its icon to your app menu.
 
-Headless (Rune's tooling, debug builds):
+## macOS updates
+
+Use **Sheet → Check for Updates…** or **Settings → About**. Installed Apple Silicon
+builds check GitHub after launch and every ten minutes while active. By default Sheet
+downloads and verifies new versions in the background, then installs on quit without
+reopening. Choose **Restart now** to switch immediately, or turn off **Automatic
+updates** for manual checks and restarts only. Run Sheet from a writable Applications
+folder, not the DMG. Debug and unbundled builds keep the manual release link;
+headless runs never start the updater.
+
+Publish a stable `vX.Y.Z` release to distribute an update. The release workflow
+packages `Sheet.app` once, verifies its macOS code signature, and signs updates with
+the existing `TAURI_SIGNING_PRIVATE_KEY` GitHub secret (and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if set). The private key must match the
+Minisign public key in `crates/sheet-updates/src/lib.rs`. It is used only by the
+packager, not the app build. This is update signing, not Apple notarization.
+
+- Rune reads `sheet-macos.json` and verifies the Ed25519 signature, release sequence
+  and SHA-256 of `Sheet-macos-arm64.tar.zst` before installing the matching bundle.
+- Older Tauri clients use `latest.json` and the signed `Sheet_aarch64.app.tar.gz`
+  to move to the native app. The DMG remains the standalone download.
+
+`cargo test -p sheet-updates` uses a disposable signing key and temporary bundles.
+Changes to release tooling exercise all three packaging jobs on pull requests
+without publishing. Dependency changes on `main` warm release caches for future tags.
+
+## Headless tooling (debug builds)
 
 ```sh
 target/debug/sheet --snap home.png --settle --size 1440x900
@@ -62,6 +88,7 @@ after navigation.
 | `crates/sheet-figma` | Figma clipboard, .fig files, and REST import into editable layers |
 | `crates/sheet-shaders` | The 19 Paper shaders: params and uniforms, GLSL rewritten and translated to WGSL by naga, a GPU renderer and a live player thread |
 | `crates/sheet-server` | MCP over Streamable HTTP on `127.0.0.1:4100` and over stdio (HTML in; HTML and React out, with Tailwind or CSS; selection and tree reads), agent sessions and presence, `/ready`, `/api/asset/:id` |
+| `crates/sheet-updates` | macOS update feed, verification policy and release packager |
 | `apps/sheet` | The Rune app: design browser with live thumbnails, editor with layers, canvas, inspector, undo/redo; starts the server and reloads when agents write |
 
 The canvas is drawn by `crates/sheet-render/src/paint.rs`: every laid-out box becomes a Rune element
@@ -161,4 +188,3 @@ SHEET_TEST_FIGMA_FILE="$figma_fixture_dir/frame.fig" \
 SHEET_TEST_FIGMA_THUMBNAIL="$figma_fixture_dir/thumbnail.png" \
   cargo test -p sheet figma_frame_matches_its_saved_thumbnail -- --ignored --nocapture
 ```
-

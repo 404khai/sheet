@@ -557,7 +557,7 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     let t = &s.theme(cx);
     s.view_theme.set(*t);
     let leading = cx.chrome_insets().leading;
-    let (window_w, _) = cx.window_size();
+    let window_w = cx.window_width();
 
     // Search opens the ⌘K palette: a glass field leading the bar, the open tabs right after it.
     const SEARCH_W: f32 = 300.0;
@@ -710,6 +710,7 @@ fn virtual_grid(home: &Home, columns: usize, cell_w: f32) -> El {
                 cells_row
             },
         )
+        .virtual_fill(rune::VirtualFill::Lazy)
         .virtual_rows_version((list, columns, home.by_name, home.grid_version))
         .on_visible_rows(move |s: &mut App, rows| {
             if !list && let crate::Screen::Home(home) = &mut s.screen {

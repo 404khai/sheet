@@ -1,0 +1,21 @@
+[package]
+name = "sheet-updates"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+base64 = "0.22"
+rune-update = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+minisign = "0.11"
+minisign-verify = "0.2.5"
+rune-update = { workspace = true, features = ["packaging"] }
+serde_json = { workspace = true }
+tempfile = "3"
+zeroize = "1"
+
+[[example]]
+name = "package-macos"
+test = true

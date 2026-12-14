@@ -2,10 +2,22 @@ name: Release
 
 # Publishing a GitHub release builds the native app (Rust + Rune) for Apple
 # Silicon, Windows x64 and Linux x64 and attaches each under a fixed name the
-# website links to. The version comes from the tag. The app's Updates screen
-# reads the latest release from the GitHub API.
+# website links to. The version comes from the tag. macOS also publishes signed
+# updates for both the native app and existing Tauri installations.
 
 on:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - apps/native/scripts/bundle-macos.sh
+      - apps/native/crates/sheet-updates/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/release.yml
+      - apps/native/**/Cargo.toml
+      - apps/native/Cargo.lock
+      - apps/native/rust-toolchain.toml
   release:
     types: [published]
   workflow_dispatch:
@@ -15,18 +27,19 @@ on:
         required: true
         type: string
 
-permissions:
-  contents: write
-
 concurrency:
-  group: ${{ github.workflow }}
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
 
 jobs:
   build:
-    name: ${{ matrix.name }}
+    name: ${{ github.event_name == 'push' && 'Warm cache' || 'Build' }} · ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
     strategy:
       fail-fast: false
       matrix:
@@ -41,13 +54,19 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Resolve version from tag
+        if: github.event_name != 'push'
         id: version
         env:
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            TAG="v$(perl -ne 'print $1 if /^version = "([^"]+)"/' apps/native/Cargo.toml)"
+          fi
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Tag must use the vX.Y.Z format, got $TAG"
             exit 1
@@ -58,27 +77,45 @@ jobs:
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pigz libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
             libxrandr-dev libxi-dev libvulkan-dev libfontconfig1-dev libdbus-1-dev build-essential
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned Rust toolchain
+        run: |
+          toolchain=$(perl -ne 'print $1 if /^channel = "([^"]+)"/' apps/native/rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
 
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: apps/native
+          shared-key: native-release-${{ runner.os }}-${{ runner.arch }}
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' }}
 
       - name: Stamp the version
+        if: github.event_name != 'push'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           perl -0pi -e "s/(\[workspace\.package\][^\[]*?version = )\"[^\"]*\"/\$1\"$VERSION\"/s" apps/native/Cargo.toml
+          perl -0pi -e 's/^(name = "sheet(?:-[a-z]+)?"\r?\nversion = )"[^"]+"/$1"$ENV{VERSION}"/gm' apps/native/Cargo.lock
           grep -n '^version' apps/native/Cargo.toml
 
       - name: Build
-        run: cargo build --release -p sheet -p sheet-server --manifest-path apps/native/Cargo.toml
+        working-directory: apps/native
+        run: cargo build --locked --release -p sheet -p sheet-server
+
+      - name: Build and test the macOS update packager
+        if: runner.os == 'macOS'
+        working-directory: apps/native
+        run: |
+          cargo test --locked --release -p sheet-updates
+          cargo build --locked --release -p sheet-updates --example package-macos
 
       - name: Package
+        if: github.event_name != 'push'
         id: package
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -86,14 +123,17 @@ jobs:
           case "$RUNNER_OS" in
             macOS)
               apps/native/scripts/bundle-macos.sh "$VERSION"
-              echo "file=apps/native/target/bundle/Sheet-macos-arm64.dmg" >> "$GITHUB_OUTPUT" ;;
+              cd apps/native/target/bundle
+              codesign --verify --strict --deep Sheet.app
+              COPYFILE_DISABLE=1 tar -cf - Sheet.app | gzip -1 > Sheet_aarch64.app.tar.gz
+              ;;
             Windows)
               mkdir -p dist/Sheet
               cp apps/native/target/release/sheet.exe dist/Sheet/Sheet.exe
               cp apps/native/target/release/sheet-mcp.exe dist/Sheet/
               cp LICENSE dist/Sheet/
               cp apps/native/crates/sheet-shaders/data/LICENSE-paper-shaders dist/Sheet/
-              (cd dist && 7z a ../Sheet-windows-x64.zip Sheet)
+              (cd dist && 7z a -mx=3 -mmt=on ../Sheet-windows-x64.zip Sheet)
               echo "file=Sheet-windows-x64.zip" >> "$GITHUB_OUTPUT" ;;
             Linux)
               mkdir -p dist/Sheet
@@ -103,12 +143,28 @@ jobs:
               install -m755 apps/native/scripts/install-linux-desktop.sh dist/Sheet/install-desktop.sh
               cp LICENSE dist/Sheet/
               cp apps/native/crates/sheet-shaders/data/LICENSE-paper-shaders dist/Sheet/
-              tar -C dist -czf Sheet-linux-x64.tar.gz Sheet
+              tar -C dist -cf - Sheet | pigz -3 > Sheet-linux-x64.tar.gz
               echo "file=Sheet-linux-x64.tar.gz" >> "$GITHUB_OUTPUT" ;;
           esac
 
+      - name: Sign macOS updates
+        if: runner.os == 'macOS' && (github.event_name == 'release' || github.event_name == 'workflow_dispatch')
+        working-directory: apps/native/target
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: release/examples/package-macos bundle
+
       - name: Attach to the release
+        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
-        run: gh release upload "$TAG" "${{ steps.package.outputs.file }}" --clobber --repo "${{ github.repository }}"
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            cd apps/native/target/bundle
+            gh release upload "$TAG" Sheet-macos-arm64.dmg Sheet-macos-arm64.tar.zst Sheet_aarch64.app.tar.gz --clobber --repo "${{ github.repository }}"
+            gh release upload "$TAG" sheet-macos.json latest.json --clobber --repo "${{ github.repository }}"
+          else
+            gh release upload "$TAG" "${{ steps.package.outputs.file }}" --clobber --repo "${{ github.repository }}"
+          fi
