@@ -170,3 +170,31 @@ fn restart_saves_parked_edits_but_keeps_a_conflicting_draft_and_refuses_to_quit(
         assert!(app.updates.as_ref().expect("updates").service.pending_quit_consent().is_some());
     });
 }
+
+#[test]
+fn restart_keeps_a_parked_svg_draft_when_both_tabs_conflict() {
+    use sheet_model::{Node, Operation, Transaction, ops::NodePatch};
+
+    let svg = r#"<svg><path d="M0 0L10 10"/></svg>"#;
+    let mut rt = staged_app(None);
+    rt.update(|app, tx| {
+        for text in [svg, "Local text"] {
+            app.create();
+            app.with_editor(|ed, db| {
+                assert!(ed.add_text(db, [10.0, 10.0]));
+                let draft = ed.canvas_text.as_mut().expect("draft");
+                draft.edit = rune::TextEdit::new(text);
+                let patch = Operation::NodePatch { id: draft.text.clone(), patch: NodePatch::Text { text: "Agent text".into() } };
+                db.apply(&ed.design.id, ed.revision(), &Transaction::new("External", vec![patch]), "agent").expect("agent edit");
+            });
+        }
+        app.show_updates();
+        app.restart_to_update(tx);
+        for (ed, text) in [(&*app.background[0], svg), (app.editor().expect("active"), "Local text")] {
+            let draft = ed.canvas_text.as_ref().expect("preserved draft");
+            assert_eq!(draft.edit.text, text);
+            assert!(matches!(ed.doc.nodes.get(&draft.text), Some(Node::Text(t)) if t.text == "Agent text"));
+        }
+        assert!(app.updates.as_ref().expect("updates").service.pending_quit_consent().is_none());
+    });
+}
