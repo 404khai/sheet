@@ -94,6 +94,7 @@ impl Settings {
 pub struct Prefs {
     pub theme: ThemeChoice,
     pub accent: Accent,
+    pub automatic_updates: bool,
     /// Allow translucent window materials, panels and controls.
     pub vibrancy: bool,
     /// Retained separately so turning vibrancy off preserves the glass preference.
@@ -146,7 +147,7 @@ pub const COMPONENTS_H: f32 = 160.0;
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { theme: ThemeChoice::System, accent: Accent::Mono, vibrancy: true, liquid_glass: true, global_assets: false, components_h: COMPONENTS_H, onboarded: false, ui_scale: 1.0 }
+        Prefs { theme: ThemeChoice::System, accent: Accent::Mono, automatic_updates: true, vibrancy: true, liquid_glass: true, global_assets: false, components_h: COMPONENTS_H, onboarded: false, ui_scale: 1.0 }
     }
 }
 
@@ -169,6 +170,7 @@ impl Prefs {
                 _ => ThemeChoice::System,
             },
             accent: v["accent"].as_str().and_then(Accent::parse).unwrap_or_default(),
+            automatic_updates: v["automaticUpdates"].as_bool().unwrap_or(true),
             vibrancy: v["vibrancy"].as_bool().unwrap_or(true),
             liquid_glass: v["liquidGlass"].as_bool().unwrap_or(true),
             global_assets: v["globalAssets"].as_bool().unwrap_or(false),
@@ -185,7 +187,7 @@ impl Prefs {
             ThemeChoice::Light => "light",
             ThemeChoice::Dark => "dark",
         };
-        let text = serde_json::to_string_pretty(&json!({ "theme": theme, "accent": self.accent.id(), "vibrancy": self.vibrancy, "liquidGlass": self.liquid_glass, "globalAssets": self.global_assets, "componentsHeight": self.components_h.round(), "onboarded": self.onboarded, "uiScale": self.ui_scale })).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string_pretty(&json!({ "theme": theme, "accent": self.accent.id(), "automaticUpdates": self.automatic_updates, "vibrancy": self.vibrancy, "liquidGlass": self.liquid_glass, "globalAssets": self.global_assets, "componentsHeight": self.components_h.round(), "onboarded": self.onboarded, "uiScale": self.ui_scale })).map_err(|e| e.to_string())?;
         sheet_setup::write_atomic(path, &format!("{text}\n")).map_err(|e| format!("Settings could not be saved ({e}); they apply until Sheet quits."))
     }
 }
@@ -220,6 +222,17 @@ pub fn newer(a: &str, b: &str) -> bool {
 }
 
 impl App {
+    pub fn check_for_updates(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(updates) = &mut self.updates {
+            updates.check();
+            return;
+        }
+        if let Some(st) = &self.settings && st.update.lock().is_ok_and(|u| *u != UpdateState::Checking) {
+            check_updates(st.update.clone());
+        }
+    }
+
     pub fn set_prefs(&mut self, f: impl FnOnce(&mut Prefs)) {
         f(&mut self.prefs);
         self.theme_choice = self.prefs.theme;
@@ -335,7 +348,7 @@ fn rule(t: &Theme) -> El {
     el().w_full().h(1.0).fill(t.edge)
 }
 
-fn setting(t: &Theme, title: &str, hint: &str, control: El) -> El {
+pub(crate) fn setting(t: &Theme, title: &str, hint: &str, control: El) -> El {
     let text = col().grow(1.0).min_w(0.0).gap(3.0)
         .child(label(title, ty::MEDIUM, t.ink))
         .children((!hint.is_empty()).then(|| label(hint, ty::SM, t.muted_fg).wrap().w_full()));
@@ -458,7 +471,11 @@ fn shortcuts(t: &Theme) -> El {
     body.child(rule(t).mt(14.0)).child(label("Double-click text to edit it. Drag a field’s label to adjust its value, or right-click a layer for more actions.", ty::SM, t.muted_fg).wrap().w_full().pt(14.0))
 }
 
-fn about(t: &Theme, app: &App) -> El {
+fn update_settings(t: &Theme, app: &App) -> El {
+    #[cfg(target_os = "macos")]
+    if let Some(updates) = &app.updates {
+        return updates.settings(t, app.prefs.automatic_updates);
+    }
     let state = app.settings.as_ref().and_then(|s| s.update.lock().ok().map(|u| u.clone())).unwrap_or(UpdateState::Idle);
     let line = match &state {
         UpdateState::Idle => "Check GitHub for a newer version of Sheet.".to_owned(),
@@ -472,15 +489,15 @@ fn about(t: &Theme, app: &App) -> El {
             let _ = tx.open_url(&url);
         }),
         UpdateState::Checking => secondary(t, "settings/update/check", "Check now").disabled(true).opacity(0.5),
-        _ => secondary(t, "settings/update/check", "Check now").on_press(|s: &mut App| {
-            if let Some(st) = &s.settings {
-                check_updates(st.update.clone());
-            }
-        }),
+        _ => secondary(t, "settings/update/check", "Check now").on_press(App::check_for_updates),
     };
+    setting(t, "Updates", &line, control)
+}
+
+fn about(t: &Theme, app: &App) -> El {
     let path = sheet_db::default_path();
     let display = path.strip_prefix(home()).map(|tail| PathBuf::from("~").join(tail)).unwrap_or_else(|_| path.clone());
-    let identity = col().w_full().h(230.0).center()
+    let identity = col().w_full().h(if cfg!(target_os = "macos") { 194.0 } else { 230.0 }).center()
         .child(app_icon(104.0))
         .child(label("Sheet", ty::HEADING, t.ink))
         .child(label(concat!("Version ", env!("CARGO_PKG_VERSION")), ty::SM, t.muted_fg).mt(4.0));
@@ -489,7 +506,7 @@ fn about(t: &Theme, app: &App) -> El {
         .child(label("Your designs live in one SQLite file on this device.", ty::SM, t.muted_fg).wrap().w_full())
         .child(label(display.display().to_string(), ty::MONO_XS, t.muted_fg).wrap().w_full().mt(3.0));
     col().w_full().child(identity).child(rule(t))
-        .child(setting(t, "Updates", &line, control)).child(rule(t))
+        .child(update_settings(t, app)).child(rule(t))
         .child(row().w_full().gap(12.0).items_center().py(16.0).child(data)
             .child(copy_button(t, "settings/path/copy", "Copy database path", path.display().to_string())))
 }

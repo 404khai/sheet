@@ -3844,6 +3844,8 @@ impl Editor {
                     self.transact(db, Transaction::new("Turn SVG text into an icon", ops));
                     if self.doc.nodes.contains_key(&id) {
                         self.select(Some(id));
+                    } else {
+                        self.canvas_text = Some(ct);
                     }
                     return;
                 }

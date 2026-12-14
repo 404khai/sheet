@@ -993,7 +993,7 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     s.view_theme.set(*t);
     let leading = cx.chrome_insets().leading;
     let playing = ed.prototype.is_some();
-    let width = cx.window_size().0;
+    let width = cx.window_width();
     let inspector = ed.right_open && !playing && right_has_content(ed);
     // Reserve the toolbar's 306 pt width plus a gutter on either side. At large
     // interface scales a minimum-size window has room for only one side panel.
@@ -1051,14 +1051,14 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
         // No dismiss on the backdrop: a stray click must not throw away pasted markup.
         root = root.child(modal(t, "svg", crate::inspector::svg_dialog(t, d), |_: &mut App| {}));
     }
-    if let Some(r) = crate::panels::review(t, ed, cx.window_size()) {
+    if ed.review.is_some() && let Some(r) = crate::panels::review(t, ed, cx.window_size()) {
         root = root.child(modal(t, "review", r, |s: &mut App| {
             if let Some(e) = s.editor_mut() {
                 e.review = None;
             }
         }));
     }
-    if let Some(picture) = crate::comments::pictures::preview(t, ed, cx.window_size()) {
+    if ed.comment_picture_open() && let Some(picture) = crate::comments::pictures::preview(t, ed, cx.window_size()) {
         root = root.child(picture);
     }
     vibrant(t, root)

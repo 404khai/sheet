@@ -36,6 +36,8 @@ mod tabs;
 mod panels;
 mod props;
 mod settings;
+#[cfg(target_os = "macos")]
+mod updates;
 mod sound;
 mod lens;
 mod theme;
@@ -108,6 +110,8 @@ pub struct App {
     pub prefs_file: Option<std::path::PathBuf>,
     /// The Settings sheet, while it is open.
     pub settings: Option<settings::Settings>,
+    #[cfg(target_os = "macos")]
+    updates: Option<updates::Updates>,
     /// Layers copied with ⌘C, as their subtrees (parents first).
     pub clipboard: Vec<sheet_model::Node>,
     /// The HTML that copy also put on the system clipboard, so paste can tell its own copy
@@ -195,6 +199,8 @@ impl App {
             prefs,
             prefs_file,
             settings: None,
+            #[cfg(target_os = "macos")]
+            updates: None,
             clipboard: Vec::new(),
             clipboard_html: String::new(),
             figma_import: figma_import::ImportState::default(),
@@ -543,6 +549,10 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let presence = s.presence.clone();
     let mut changed = onboarding::poll(s, tx);
     changed |= s.poll_figma_import(tx);
+    #[cfg(target_os = "macos")]
+    if let Some(updates) = &mut s.updates {
+        changed |= updates.poll(tx, s.settings.as_ref().is_some_and(|st| st.section == settings::Section::Updates));
+    }
     let due_home = clock - s.last_home_poll > 2.0;
     // An update check and the agent status answer from threads: look often while one is
     // pending, and redraw only when an answer lands.
@@ -558,7 +568,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     });
     let dither_step = std::time::Duration::from_millis(agent_motion::dither::STEP_MS);
     let App { db, screen, last_home_poll, last_library_change, external_edits, background, .. } = s;
-    let Ok(db) = db else { return false };
+    let Ok(db) = db else { return changed };
     if due_home {
         for ed in background {
             changed |= ed.refresh_name(db);
@@ -666,6 +676,10 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     // `instant_changes`: layout, text, mounts and screen switches land at once instead of on
     // Rune's default springs and fades. Menus, dialogs and toasts opt back in.
     let mut root = el().key("root").w_full().h_full().instant_changes().child(screen);
+    #[cfg(target_os = "macos")]
+    if let Some(notice) = updates::notice(s, &s.theme(cx)) {
+        root = root.child(notice);
+    }
     // The welcome covers the window while it is up, and fades off the file list at the end.
     if s.onboarding.is_some() {
         root = root.child(onboarding::view(s, cx));
@@ -746,6 +760,10 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
         .on_visibility(|s, visible, _| s.player.set_live_visibility(visible))
         .on_focus(|s, focused, _| {
             s.player.refresh_visibility();
+            #[cfg(target_os = "macos")]
+            if let Some(updates) = &mut s.updates {
+                updates.service.set_app_focused(focused);
+            }
             if !focused {
                 s.space_held = false;
             } else {
@@ -1240,6 +1258,8 @@ fn set_unbundled_app_icon() {
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    updates::init();
     onboarding::register_fonts();
     // Geist and Geist Mono (the interface's type, `theme::ty`) ship with the renderer; load
     // them before the first screen, not with the first design, or Home draws in the fallback.
@@ -1286,6 +1306,10 @@ fn main() {
     app.init(move || {
         let mut state = App::init();
         if !state.headless {
+            #[cfg(target_os = "macos")]
+            {
+                state.updates = updates::Updates::start(state.prefs.automatic_updates, handle.clone());
+            }
             let window = handle.clone();
             state.player.observe_window(move || window.is_visible() && window.is_minimized() != Some(true));
             let activity = handle.clone();
@@ -1312,6 +1336,11 @@ fn save_cameras_on_quit(app: &mut App, _: &mut Tx) {
     // reason and what was on screen in the log.
     let playing = app.editor().is_some_and(|e| e.prototype.is_some());
     eprintln!("sheet: quitting ({:?}){}", rune::quit_reason(), if playing { " while playing a prototype" } else { "" });
+    #[cfg(target_os = "macos")]
+    if let Some(updates) = &mut app.updates {
+        updates.service.quitting();
+        updates.service.finish_quit();
+    }
     let App { db, screen, background, .. } = app;
     let Ok(db) = db else { return };
     if let Err(e) = db.clear_editor_focus() {
