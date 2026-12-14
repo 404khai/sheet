@@ -49,7 +49,6 @@ impl Updates {
         if self.pending.is_none()
             && !matches!(self.service.snapshot().state, View::Disabled | View::Installing(_) | View::Ready(_))
         {
-            self.install_failed = false;
             self.pending = Some(self.service.check());
         }
     }
@@ -68,6 +67,13 @@ impl Updates {
                 tx.cancel_quit();
                 self.install_failed = why != "Update cancelled";
             }
+        }
+        if self.install_failed
+            && let Some(failure) = self.service.failed_apply()
+            && let View::Ready(version) | View::Installed(version) = &self.service.snapshot().state
+            && rune_update::feed::compare_semver(version, &failure.version) == Some(std::cmp::Ordering::Greater)
+        {
+            self.install_failed = false;
         }
         if self.service.take_handoff_quit() {
             tx.quit();
@@ -166,9 +172,17 @@ impl App {
 
     fn restart_to_update(&mut self, tx: &mut Tx) {
         self.with_editor(|ed, db| ed.commit_canvas_text(db));
-        if self.editor().is_some_and(|ed| ed.canvas_text.is_some()) {
+        if let Ok(db) = &self.db {
+            for ed in &mut self.background {
+                ed.commit_canvas_text(db);
+            }
+        }
+        if let Some(ed) =
+            self.editor().into_iter().chain(self.background.iter().map(Box::as_ref)).find(|ed| ed.canvas_text.is_some())
+        {
+            let message = format!("Finish or discard the unsaved text edit in “{}” before restarting.", ed.design.name);
             if let Some(st) = &mut self.settings {
-                st.messages = vec!["Finish or discard the unsaved text edit before restarting.".into()];
+                st.messages = vec![message];
             }
             return;
         }
