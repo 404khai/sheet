@@ -1097,33 +1097,38 @@ fn icons(t: &Theme, ed: &Editor) -> El {
         IconFilter::All => None,
         IconFilter::Library(l) => Some(l),
     };
-    let query = ed.icon_query.text.clone();
-    let found = sheet_icons::search(&query, library, 240);
+    let query = &ed.icon_query.text;
     let ink = t.ink;
     let hover = t.hover;
-    let grid = memo(format!("icon-grid/{query}/{:?}", library), (query.clone(), library.map(|l| l.id()), t.dark), move || {
-        let mut grid = row().w_full().flex_wrap().gap(2.0).px(8.0).pb(12.0);
-        for m in &found {
-            let Some(icon) = sheet_icons::icon(m.library, &m.name) else { continue };
-            let (lib, name) = (m.library, m.name.clone());
-            grid = grid.child(
-                el().key(format!("icon/{}/{}", lib.id(), m.name)).size(36.0, 36.0).radius(8.0).center().hover(hover).press(hover).focusable(true)
-                    .help(format!("{} · {}", m.name, lib.label()))
-                    .child(sheet_render::icon_el(&icon.shapes, 20.0, lib.default_stroke() as f32, ink))
-                    .on_press(move |s: &mut App| s.with_editor(|e, db| e.insert_icon(db, lib, &name))),
-            );
-        }
+    let grid = memo("icon-grid", (query, library, t.dark), || {
+        let found = std::rc::Rc::new(sheet_icons::search(query, library, usize::MAX));
         if found.is_empty() {
-            grid = grid.child(label("No icons match.", ty::SM, ink.alpha(0.5)).px(4.0));
+            return label("No icons match.", ty::SM, ink.alpha(0.5)).px(12.0);
         }
-        grid
+        let keys = found.clone();
+        col().w_full().gap(2.0).px(8.0).pb(12.0)
+            .virtual_grid(
+                found.len(),
+                (36.0, 36.0),
+                move |_: &App, i| format!("icon/{}/{}", keys[i].library.id(), keys[i].name).into(),
+                move |_: &App, i| {
+                    let (lib, name) = (found[i].library, found[i].name.clone());
+                    let Some(icon) = sheet_icons::icon(lib, &name) else { return el() };
+                    el().size(36.0, 36.0).radius(8.0).center().hover(hover).press(hover).focusable(true)
+                        .help(format!("{name} · {}", lib.label()))
+                        .child(sheet_render::icon_el(&icon.shapes, 20.0, lib.default_stroke() as f32, ink))
+                        .on_press(move |s: &mut App| s.with_editor(|e, db| e.insert_icon(db, lib, &name)))
+                },
+            )
+            .virtual_rows_version((query, library))
     });
-    col()
+    let scroll_key = format!("icons/{}/{query}", library.map_or("all", |l| l.id()));
+    col().key("icons-panel")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .child(top)
-        .child(col().key("icons").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(grid))
+        .child(col().key(scroll_key).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(grid))
 }
 
 /// The Assets tab: upload files or insert a file already in the library.
@@ -1966,6 +1971,32 @@ fn drag_rect(a: [f32; 2], b: [f32; 2]) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn icon_grid_reaches_the_last_result_and_inserts_it_after_scrolling() {
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        let id = app.db.as_ref().unwrap().create("Icons").unwrap().id;
+        app.open(&id);
+        app.editor_mut().unwrap().set_left(crate::editor::LeftTab::Icons);
+        let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
+        rt.frame(0.);
+        rt.frame(0.016);
+        let results = sheet_icons::search("", None, usize::MAX);
+        let key = |m: &sheet_icons::Match| format!("icon/{}/{}", m.library.id(), m.name);
+        let last = results.last().unwrap();
+        assert!(rt.find(&key(&results[0])).is_some());
+        assert!(rt.find(&key(last)).is_none());
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("icons/all/"));
+        rt.frame(0.032);
+        rt.frame(0.048);
+        let (x, y) = rt.find(&key(last)).expect("last icon in the library");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.064);
+        let ed = rt.state.editor().unwrap();
+        let icon = ed.selected.as_ref().and_then(|id| ed.doc.nodes.get(id));
+        assert_eq!(sheet_icons::info(icon), Some((last.library, last.name.clone())));
+    }
+
     /// Times what a person waits for in a large design: opening it, the left tabs, each page
     /// (twice, to show what a second visit costs) and the first components. Run on a copy:
     /// `SHEET_BENCH_DIR=<data dir> SHEET_BENCH_DESIGN=<id> cargo test --release -p sheet bench_switches -- --ignored --nocapture`

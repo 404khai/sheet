@@ -48,10 +48,10 @@ sheet-server = { path = "crates/sheet-server" }
 sheet-setup = { path = "crates/sheet-setup" }
 sheet-updates = { path = "crates/sheet-updates" }
 
-rune = { git = "https://github.com/anomalyco/rune", rev = "df725c3afdb2aa9ea7de2757daa2b908685fb2e6", features = ["native-file-dialog"] }
-rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "df725c3afdb2aa9ea7de2757daa2b908685fb2e6", default-features = false, features = ["code-editor", "syntax"] }
-rune-fx = { git = "https://github.com/anomalyco/rune", rev = "df725c3afdb2aa9ea7de2757daa2b908685fb2e6" }
-rune-update = { git = "https://github.com/anomalyco/rune", rev = "df725c3afdb2aa9ea7de2757daa2b908685fb2e6" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "e4a1c3f9043aa7bfcc0659b2b018b4c22bf18d12", features = ["native-file-dialog"] }
+rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "e4a1c3f9043aa7bfcc0659b2b018b4c22bf18d12", default-features = false, features = ["code-editor", "syntax"] }
+rune-fx = { git = "https://github.com/anomalyco/rune", rev = "e4a1c3f9043aa7bfcc0659b2b018b4c22bf18d12" }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "e4a1c3f9043aa7bfcc0659b2b018b4c22bf18d12" }
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -62,11 +62,11 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 [patch.crates-io]
 # Grafta 0.7.1 pins the affected decoder. Use the fixed decoder for Figma imports.
 grafta-figfile = { path = "vendor/grafta-figfile" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "df725c3afdb2aa9ea7de2757daa2b908685fb2e6" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "df725c3afdb2aa9ea7de2757daa2b908685fb2e6" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "df725c3afdb2aa9ea7de2757daa2b908685fb2e6" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "df725c3afdb2aa9ea7de2757daa2b908685fb2e6" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "df725c3afdb2aa9ea7de2757daa2b908685fb2e6" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "e4a1c3f9043aa7bfcc0659b2b018b4c22bf18d12" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "e4a1c3f9043aa7bfcc0659b2b018b4c22bf18d12" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "e4a1c3f9043aa7bfcc0659b2b018b4c22bf18d12" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "e4a1c3f9043aa7bfcc0659b2b018b4c22bf18d12" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "e4a1c3f9043aa7bfcc0659b2b018b4c22bf18d12" }
 
 # The lens keeps its backdrop's alpha, so liquid glass over the window's vibrancy stays clear
 # (see vendor/rune-fx/Cargo.toml).

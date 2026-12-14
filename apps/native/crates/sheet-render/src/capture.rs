@@ -217,7 +217,7 @@ fn gpu() -> Result<Arc<Gpu>, CaptureError> {
     thread_local! {
         static LOCAL: RefCell<Option<Arc<Gpu>>> = const { RefCell::new(None) };
     }
-    LOCAL.with(|slot| {
+    let acquire = |slot: &RefCell<Option<Arc<Gpu>>>| {
         let mut slot = slot.borrow_mut();
         if let Some(g) = slot.as_ref().filter(|g| !g.is_lost()) {
             return Ok(g.clone());
@@ -233,7 +233,11 @@ fn gpu() -> Result<Arc<Gpu>, CaptureError> {
         };
         *slot = Some(gpu.clone());
         Ok(gpu)
-    })
+    };
+    #[cfg(target_os = "macos")]
+    return objc2::rc::autoreleasepool(|_| LOCAL.with(acquire));
+    #[cfg(not(target_os = "macos"))]
+    LOCAL.with(acquire)
 }
 
 /// The region and background a capture of `opts.root` shows, with the layout it comes from.
