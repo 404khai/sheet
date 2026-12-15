@@ -474,7 +474,7 @@ fn px(v: Option<&String>) -> Option<f64> {
 
 struct Builder<'d> {
     doc: &'d Document,
-    components: HashMap<String, String>,
+    components: HashMap<String, Option<String>>,
     /// Plain nodes, parents first.
     nodes: Vec<Node>,
     /// Instance creations, after the nodes they sit in.
@@ -487,7 +487,10 @@ struct Builder<'d> {
 
 impl Builder<'_> {
     fn new(doc: &Document) -> Builder<'_> {
-        let components = doc.components.values().map(|c| (squash(&c.name), c.id.clone())).collect();
+        let mut components = HashMap::new();
+        for component in doc.components.values() {
+            components.entry(squash(&component.name)).and_modify(|id| *id = None).or_insert_with(|| Some(component.id.clone()));
+        }
         Builder { doc, components, nodes: Vec::new(), later: Vec::new(), placed: Vec::new(), count: 0, warnings: Vec::new() }
     }
 
@@ -531,7 +534,11 @@ impl Builder<'_> {
             }
             Raw::El { tag, attrs, children } => {
                 if !svg && tag.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
-                    if let Some(component) = self.components.get(&squash(tag)).cloned() {
+                    if let Some(candidate) = self.components.get(&squash(tag)).cloned() {
+                        let Some(component) = candidate else {
+                            self.warnings.push(format!("Several components match <{tag}>. Use instance.create with its componentId or rename one. This tag was skipped."));
+                            return None;
+                        };
                         return self.instance(&component, attrs, children, parent, order);
                     }
                     self.warnings.push(format!("No component is called {tag}; it was imported as a plain <{}> element.", tag.to_ascii_lowercase()));
@@ -573,6 +580,13 @@ impl Builder<'_> {
             };
             let value = match &def.kind {
                 PropKind::Boolean { .. } => PropValue::Bool(!v.eq_ignore_ascii_case("false")),
+                PropKind::Number { .. } => match v.parse() {
+                    Ok(n) => PropValue::Number(n),
+                    Err(_) => {
+                        self.warnings.push(format!("{}.{} needs a number, not `{v}`.", component.name, def.name));
+                        continue;
+                    }
+                },
                 PropKind::Slot { .. } => continue,
                 _ => PropValue::Text(v.clone()),
             };
@@ -613,7 +627,9 @@ impl Builder<'_> {
         for (name, raws) in by_slot {
             let saved_nodes = std::mem::take(&mut self.nodes);
             let saved_later = std::mem::take(&mut self.later);
-            let target = slots.iter().find(|(n, _)| *n == name).map(|(_, t)| format!("{root}-{t}")).unwrap_or_default();
+            let target = slots.iter().find(|(n, _)| *n == name).map(|(_, t)| {
+                if component.template_root_ids.first() == Some(t) { root.clone() } else { format!("{root}-{t}") }
+            }).unwrap_or_default();
             let mut n = 0.0;
             for raw in &raws {
                 n += 1.0;

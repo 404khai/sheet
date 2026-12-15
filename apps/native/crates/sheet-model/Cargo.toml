@@ -5,5 +5,7 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+sheet-jsx.workspace = true
+sha2 = "0.10"
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }

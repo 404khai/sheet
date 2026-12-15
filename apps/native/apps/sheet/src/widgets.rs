@@ -303,6 +303,14 @@ pub struct Seg {
 /// the knob follows the pointer from option to option, each one a haptic tick, as iOS's
 /// segmented controls do. `pick` runs with the option's id whenever the choice changes.
 pub fn segmented(t: &Theme, key: &str, segs: Vec<Seg>, chosen: &str, pick: impl Fn(&mut App, &str, &mut Tx) + Clone + 'static) -> El {
+    segments(t, key, segs, chosen, false, pick)
+}
+
+pub fn segmented_commit(t: &Theme, key: &str, segs: Vec<Seg>, chosen: &str, pick: impl Fn(&mut App, &str, &mut Tx) + Clone + 'static) -> El {
+    segments(t, key, segs, chosen, true, pick)
+}
+
+fn segments(t: &Theme, key: &str, segs: Vec<Seg>, chosen: &str, commit_on_release: bool, pick: impl Fn(&mut App, &str, &mut Tx) + Clone + 'static) -> El {
     // The track sits on the window's vibrancy: clear lens glass with Liquid Glass on, a slab
     // of the vibrancy with it off (macOS), so content scrolled under it stays out of the way.
     // Never a dark well.
@@ -325,8 +333,10 @@ pub fn segmented(t: &Theme, key: &str, segs: Vec<Seg>, chosen: &str, pick: impl 
         let id = s.id.clone();
         let press = {
             let pick = pick.clone();
+            let landed = landed.clone();
             move |a: &mut App, tx: &mut Tx| {
-                if !on {
+                if !on && landed.borrow().as_ref() != Some(&id) {
+                    *landed.borrow_mut() = Some(id.clone());
                     pick(a, &id, tx);
                 }
             }
@@ -337,7 +347,7 @@ pub fn segmented(t: &Theme, key: &str, segs: Vec<Seg>, chosen: &str, pick: impl 
             let (pick, ids, landed, held_key) = (pick.clone(), ids.clone(), landed.clone(), key.to_owned());
             move |a: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
                 hold(&held_key, d.phase);
-                if d.phase == rune::Phase::Down || d.w <= 0.0 {
+                if d.phase == rune::Phase::Down || d.w <= 0.0 || d.cancelled() || (commit_on_release && d.phase != rune::Phase::Up) {
                     return;
                 }
                 let under = (at as f32 + (d.x / d.w).floor()).clamp(0.0, (ids.len() - 1) as f32) as usize;

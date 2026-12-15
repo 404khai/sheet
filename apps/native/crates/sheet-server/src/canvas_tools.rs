@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use sheet_db::now_ms;
 use sheet_model::code::{Lang, Styling};
 use sheet_model::html::Target;
-use sheet_model::{Document, Node, NodeId, Operation, Override, PropKind, PropValue};
+use sheet_model::{Document, Node, NodeId, PropValue};
 
 use crate::canvas_layout::Boxes;
 use crate::tools::{Ctx, Out, ToolError, iso, load, opt_str, str_arg};
@@ -27,13 +27,15 @@ fn clip(s: &str, n: usize) -> Cow<'_, str> {
 
 /// The instance `id` is the root of, as an agent reads it: component and prop values.
 fn instance_json(doc: &Document, id: &str) -> Value {
-    let Some(inst) = doc.instance_rooted_at(id) else { return Value::Null };
+    let Some(inst) = doc.instance_rooted_at(id).or_else(|| doc.instances.values().find(|i| i.bindings.contains_key(id))) else { return Value::Null };
     let component = doc.components.get(&inst.component_id);
     json!({
         "instanceId": inst.id,
         "componentId": inst.component_id,
         "component": component.map(|c| c.name.clone()),
-        "props": inst.props,
+        "props": doc.effective_props(inst).unwrap_or_else(|_| inst.props.clone()),
+        "source": component.and_then(|c| c.source()),
+        "usage": inst.source,
     })
 }
 
@@ -154,9 +156,11 @@ impl Ctx<'_> {
             if let Some(inst) = instances.get(id) {
                 let cname = doc.components.get(&inst.component_id).map_or("?", |c| c.name.as_str());
                 write!(outline, "<{cname}")?;
-                for (key, value) in &inst.props {
+                let props = doc.effective_props(inst)?;
+                for (key, value) in &props {
                     match value {
                         PropValue::Bool(b) => write!(outline, " {key}={b}")?,
+                        PropValue::Number(n) => write!(outline, " {key}={n}")?,
                         PropValue::Text(s) => write!(outline, " {key}=\"{}\"", clip(s, 30))?,
                     }
                 }
@@ -168,16 +172,22 @@ impl Ctx<'_> {
                     let mut todo = vec![id];
                     let mut slot_kids = Vec::new();
                     while let Some(n) = todo.pop() {
+                        if slots.contains(n) {
+                            slot_kids.push(n);
+                            continue;
+                        }
                         for k in index.children(n) {
-                            if slots.contains(k) {
-                                slot_kids.push(k.as_str());
-                            } else if bound.contains(k.as_str()) {
+                            if bound.contains(k.as_str()) {
                                 todo.push(k);
                             }
                         }
                     }
                     for slot in slot_kids.into_iter().rev() {
+                        let name = inst.bindings.get(slot).and_then(|template| doc.components.get(&inst.component_id)?.props.iter().find_map(|p| {
+                            matches!(&p.kind, sheet_model::PropKind::Slot {target} if target == template).then_some(&p.name)
+                        }));
                         write!(outline, "\n{:width$}[slot] #{slot}", "", width = (d + 1) * 2)?;
+                        if let Some(name) = name { write!(outline, " {name}")?; }
                         lines += 1;
                         stack.extend(index.children(slot).iter().rev().map(|k| (k.as_str(), d + 2)));
                     }
@@ -264,19 +274,8 @@ impl Ctx<'_> {
             }
             None => return Err(ToolError(format!("\"{node}\" is not in this design. Nothing was changed."))),
         };
-        let op = match doc.bound_index().get(&target).cloned() {
-            None => Operation::NodePatch { id: target.clone(), patch: sheet_model::ops::NodePatch::Text { text: text.to_owned() } },
-            Some(b) => {
-                // A text prop says it best; else the instance overrides that text.
-                let inst = &doc.instances[&b.instance];
-                let prop = doc.components.get(&inst.component_id).and_then(|c| c.props.iter().find(|p| matches!(&p.kind, PropKind::Text { target } if *target == b.template)));
-                match prop {
-                    Some(p) => Operation::InstanceSetProps { instance_id: b.instance.clone(), props: BTreeMap::from([(p.name.clone(), Some(PropValue::Text(text.to_owned())))]) },
-                    None => Operation::InstanceSetOverride { instance_id: b.instance.clone(), id: target.clone(), value: Override::Text { text: text.to_owned() } },
-                }
-            }
-        };
-        let (revision, changed) = self.apply_ops(design, draft, read_at, "Set text", vec![op])?;
+        let ops = doc.plan_text_edit(&target, text.to_owned())?;
+        let (revision, changed) = self.apply_ops(design, draft, read_at, "Set text", ops)?;
         Ok(json!({ "applied": true, "revision": revision, "textNodeId": target, "changedNodeIds": changed }))
     }
 
@@ -287,11 +286,11 @@ impl Ctx<'_> {
             .components
             .values()
             .map(|c| {
-                let uses = doc.instances.values().filter(|i| i.component_id == c.id).count();
+                let uses = doc.instances.values().filter(|i| i.component_id == c.id && doc.template_owner(&i.root_id).is_none()).count();
                 let root = c.template_root_ids.first().cloned().unwrap_or_default();
                 json!({
                     "id": c.id, "name": c.name, "tag": sheet_model::code::pascal(&c.name), "description": c.description,
-                    "props": c.props, "instances": uses, "templateRootId": root,
+                    "props": c.props, "instances": uses, "templateRootId": root, "source": c.source(),
                     "html": clip(&doc.node_html(&root), 3_000),
                 })
             })

@@ -137,7 +137,7 @@ rule = { id, selector, declarations: Record<string,string>,
 ## Components and instances
 
 ```ts
-component = { id, name, templateRootIds: id[], stylesheetId: id | null, description?, props? }
+component = { id, name, templateRootIds: id[], stylesheetId: id | null, description?, props?, program? }
 ```
 
 `component.define` carries the component, its `template` nodes (flat list, root
@@ -155,12 +155,16 @@ to override a particular template child, find the **key** whose **value** is
 the template ID. Don't synthesize live IDs; collisions and later template
 edits can change how they are allocated.
 
-Props make a component behave like a code component. Declare them with
+For a [linked component](web-authoring.md#linked-code-components), `program`
+holds typed expression bindings, not executable source. Let `importComponent`
+maintain them. For a canvas definition declare props with
 `component.setProps { id, props }`; each prop is `{ name, kind, … }`:
 
 | `kind` | Fields | Effect |
 |---|---|---|
 | `text` | `target` (template text node) | The instance's text there; the template text is the default |
+| `string` | `default` | String input to one or more JSX expressions |
+| `number` | `default`, `options?` | Numeric expression input, e.g. `columns: 2` (not `"2"`) |
 | `variant` | `options`, `default` | Sets `data-<name>` on the root; style each option with rules such as `[data-size="lg"]` in the component stylesheet |
 | `boolean` | `default`, `target?` | `false` hides `target` |
 | `attribute` | `target`, `attribute` | Sets that attribute (an `src`, an `href`) |

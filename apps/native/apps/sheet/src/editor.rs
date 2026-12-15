@@ -16,14 +16,18 @@ use sheet_db::branches::{Draft, Status};
 use sheet_db::{Db, DesignSummary, ImportAsset};
 use sheet_layout::Layout;
 use sheet_model::ops::NodePatch;
+use sheet_model::clipboard::Layers;
 use sheet_model::export_presets::{self, ExportPreset, PresetFormat};
 use sheet_model::{Document, Node, NodeId, Operation, PageId, Transaction};
 
 use sheet_render::lay_out;
 
 fn style_operation(doc: &Document, id: &str, styles: BTreeMap<String, Option<String>>) -> Option<Operation> {
-    if let Some(binding) = doc.bound_index().remove(id) {
-        let instance = doc.instances.get(&binding.instance)?;
+    layer_style_operation(bound_instance(doc, id), id, styles)
+}
+
+fn layer_style_operation(instance: Option<&sheet_model::Instance>, id: &str, styles: BTreeMap<String, Option<String>>) -> Option<Operation> {
+    if let Some(instance) = instance {
         use sheet_model::Override;
         let value = match instance.overrides.get(id) {
             None => Override::CustomProperties { properties: styles },
@@ -40,13 +44,17 @@ fn style_operation(doc: &Document, id: &str, styles: BTreeMap<String, Option<Str
             Some(_) => return None,
         };
         Some(Operation::InstanceSetOverride {
-            instance_id: binding.instance,
+            instance_id: instance.id.clone(),
             id: id.to_owned(),
             value,
         })
     } else {
         Some(Operation::NodePatch { id: id.to_owned(), patch: NodePatch::Element { tag: None, attributes: BTreeMap::new(), styles } })
     }
+}
+
+fn bound_instance<'a>(doc: &'a Document, id: &str) -> Option<&'a sheet_model::Instance> {
+    doc.instance_rooted_at(id).or_else(|| doc.instances.values().find(|i| i.bindings.contains_key(id)))
 }
 
 /// What a pointer drag on the canvas is doing.
@@ -284,6 +292,9 @@ pub struct Editor {
     pub component_edit: Option<(String, TextEdit)>,
     /// A prop value or a new variant being typed in the instance inspector.
     pub prop_edit: Option<crate::component_props::PropEdit>,
+    pub editing_shared_props: bool,
+    pub component_drag: Option<(String, [f32; 2])>,
+    pub slot_drop: Option<NodeId>,
     /// The selection last written for agents.
     published_focus: Option<sheet_db::EditorFocus>,
     pub tool: Tool,
@@ -825,6 +836,9 @@ impl Editor {
             svg_draft: None,
             component_edit: None,
             prop_edit: None,
+            editing_shared_props: false,
+            component_drag: None,
+            slot_drop: None,
             published_focus: None,
             tool: Tool::Select,
             status_seen: None,
@@ -1281,6 +1295,9 @@ impl Editor {
         for (k, v) in [("position", "absolute".to_owned()), ("left", fmt_px(x as f32)), ("top", fmt_px(y as f32)), ("width", fmt_px(width)), ("height", fmt_px(height)), ("object-fit", "cover".to_owned())] {
             styles.insert(k.to_owned(), v);
         }
+        if parent.as_ref().is_some_and(|id| self.slots.contains(id)) {
+            styles.retain(|k, _| !matches!(k.as_str(), "position" | "left" | "top"));
+        }
         let order = self.doc.next_order(parent.as_deref());
         Node::Element(sheet_model::ElementNode { id: sheet_model::new_id("element"), parent_id: parent, order, namespace: sheet_model::Namespace::Html, tag: "img".into(), attributes, styles })
     }
@@ -1406,10 +1423,10 @@ impl Editor {
     pub fn refresh_rows(&mut self) {
         self.index = self.doc.index();
         self.instance_roots = Rc::new(self.doc.instances.values().map(|i| i.root_id.clone()).collect());
-        self.rows = Rc::new(self.layer_rows());
-        self.rows_gen += 1;
         self.in_instance = Rc::new(self.doc.instances.values().flat_map(|i| std::iter::once(i.root_id.clone()).chain(i.bindings.keys().cloned())).collect());
         self.slots = Rc::new(self.doc.live_slots());
+        self.rows = Rc::new(self.layer_rows());
+        self.rows_gen += 1;
         self.variables = Rc::new(crate::variables::Variable::collect(&self.doc));
         self.icons_used = Rc::new(self.icons_in_use());
         self.sync_selection_vars();
@@ -1691,8 +1708,7 @@ impl Editor {
         styled.nodes[b.styled].node_id().map(str::to_owned)
     }
 
-    /// Every layer drawn at page point `p`, deepest first, as the selection would take it: a
-    /// node inside a component instance counts as its instance, listed once.
+    /// Every layer drawn at page point `p`, deepest first.
     pub fn hits_at(&self, p: [f32; 2]) -> Vec<NodeId> {
         fn walk(l: &Layout, st: &StyledTree, i: usize, p: [f32; 2], out: &mut Vec<usize>) {
             let Some(p) = unproject_hit_point(l, st, i, p) else { return };
@@ -1717,9 +1733,8 @@ impl Editor {
             if self.page.as_deref() == Some(id) {
                 continue;
             }
-            let target = self.selection_target(id).to_owned();
-            if !out.contains(&target) {
-                out.push(target);
+            if !out.iter().any(|item| item == id) {
+                out.push(id.to_owned());
             }
         }
         out
@@ -1734,6 +1749,9 @@ impl Editor {
                 root = node;
             }
             at = self.doc.nodes.get(node).and_then(Node::parent_id);
+            if at.is_some_and(|parent| self.slots.contains(parent)) {
+                break;
+            }
         }
         root
     }
@@ -1756,7 +1774,9 @@ impl Editor {
     }
 
     pub fn can_move(&self, id: &str) -> bool {
-        self.page.as_deref() != Some(id) && self.selection_target(id) == id
+        self.page.as_deref() != Some(id) && (!self.in_instance.contains(id)
+            || self.instance_roots.contains(id) && self.doc.nodes.get(id).and_then(Node::parent_id)
+                .is_none_or(|p| !self.in_instance.contains(p) || self.slots.contains(p)))
     }
 
     /// Selection goes to the top-level frame first, then deeper on repeated clicks inside it,
@@ -1912,7 +1932,6 @@ impl Editor {
 
     /// Shift toggles one sibling. Clicking another container starts a new selection.
     pub fn select_pointer(&mut self, id: NodeId, shift: bool) {
-        let id = self.selection_target(&id).to_owned();
         let siblings = self.selected.as_ref().and_then(|sel| self.doc.nodes.get(sel))
             .zip(self.doc.nodes.get(&id)).is_some_and(|(a, b)| a.parent_id() == b.parent_id());
         if !shift || !siblings {
@@ -1932,8 +1951,8 @@ impl Editor {
     pub fn select(&mut self, id: Option<NodeId>) {
         self.prefer_layers = false;
         self.additional_selection.clear();
-        let id = id.map(|id| self.selection_target(&id).to_owned());
         if self.selected != id {
+            self.editing_shared_props = false;
             // Deselecting hides the right panel: it goes back to Design, which shows only with
             // a selection. Comment mode keeps its tab, as a click there is for a comment.
             if id.is_none() && self.tool != Tool::Comment {
@@ -2364,6 +2383,9 @@ impl Editor {
 
     /// Whether dragging `id` moves it: a box positioned by `left`/`top`.
     pub fn movable(&self, id: &str) -> Option<(f32, f32)> {
+        if !self.can_move(id) {
+            return None;
+        }
         let e = self.doc.element(id)?;
         let pos = e.styles.get("position").map(String::as_str);
         let i = *self.styled.by_id.get(id)?;
@@ -2660,10 +2682,24 @@ impl Editor {
     /// The instance the selection belongs to, with its component's name.
     pub fn selected_instance(&self) -> Option<(&sheet_model::Instance, String)> {
         let id = self.selected.as_deref()?;
-        let b = self.doc.bound_index().get(id).cloned()?;
-        let inst = self.doc.instances.get(&b.instance)?;
+        let inst = bound_instance(&self.doc, id)?;
         let name = self.doc.components.get(&inst.component_id).map(|c| c.name.clone()).unwrap_or_default();
         Some((inst, name))
+    }
+
+    pub fn slot_name(&self, id: &str) -> Option<&str> {
+        if !self.slots.contains(id) { return None; }
+        let inst = bound_instance(&self.doc, id)?;
+        let template = inst.bindings.get(id)?;
+        self.doc.components.get(&inst.component_id)?.props.iter().find_map(|p| {
+            matches!(&p.kind, sheet_model::PropKind::Slot { target } if target == template).then_some(p.name.as_str())
+        })
+    }
+
+    pub fn can_define_component(&self) -> bool {
+        self.additional_selection.is_empty() && self.selected.as_deref().is_some_and(|id| {
+            self.doc.element(id).is_some() && !self.doc.is_page_node(id) && !self.in_instance.contains(id)
+        })
     }
 
     /// A root's position is stored alongside style overrides. Reset only appearance
@@ -2679,20 +2715,8 @@ impl Editor {
             Override::Attributes { .. } => "Reset appearance and attributes",
             Override::CustomProperties { .. } => "Reset appearance",
         };
-        if instance.root_id == id && !matches!(current, Override::Text { .. }) {
-            let mut value = current.clone();
-            let properties = match &mut value {
-                Override::Attributes { attributes, properties } => {
-                    attributes.clear();
-                    properties
-                }
-                Override::CustomProperties { properties } => properties,
-                Override::Text { .. } => return None,
-            };
-            properties.retain(|key, _| matches!(key.as_str(), "position" | "left" | "top" | "right" | "bottom" | "inset" | "translate" | "z-index") || key.starts_with("inset-"));
-            if !properties.is_empty() {
-                return (&value != current).then_some((label, Operation::InstanceSetOverride { instance_id, id, value }));
-            }
+        if let Some(value) = current.placement(instance.root_id == id) {
+            return (&value != current).then_some((label, Operation::InstanceSetOverride { instance_id, id, value }));
         }
         Some((label, Operation::InstanceClearOverride { instance_id, id }))
     }
@@ -2706,11 +2730,15 @@ impl Editor {
     /// Makes a component from the selected element: its subtree, copied as the template, and
     /// the element itself replaced in place by the component's first instance.
     pub fn define_component(&mut self, db: &Db) {
+        if !self.additional_selection.is_empty() {
+            self.status = Some("Group the selection first to make one component.".into());
+            return;
+        }
         let Some(id) = self.selected.clone() else {
             self.status = Some("Select an element to make a component from it.".into());
             return;
         };
-        let Some(Node::Element(original)) = self.doc.nodes.get(&id) else {
+        let Some(Node::Element(_)) = self.doc.nodes.get(&id) else {
             self.status = Some("Select an element, not text, to make a component from it.".into());
             return;
         };
@@ -2718,53 +2746,69 @@ impl Editor {
             self.status = Some("A page can't become a component; select a frame or layer on it instead.".into());
             return;
         }
-        let (parent, order) = (original.parent_id.clone(), original.order);
-        let place: BTreeMap<String, Option<String>> = ["position", "left", "top"].into_iter().filter_map(|k| original.styles.get(k).map(|v| (k.to_owned(), Some(v.clone())))).collect();
-        let index = self.doc.index();
-        let mut ids = vec![id.clone()];
-        ids.extend(self.doc.descendants(&index, &id));
-        let bound = self.doc.bound_index();
-        if ids.iter().any(|n| bound.contains_key(n)) {
+        if self.in_instance.contains(&id) {
             self.status = Some("Components are made from ordinary layers, not from an instance's content.".into());
             return;
         }
-        let fresh: std::collections::HashMap<String, String> = ids.iter().map(|n| (n.clone(), sheet_model::new_id(if matches!(self.doc.nodes.get(n), Some(Node::Text(_))) { "text" } else { "element" }))).collect();
-        let template: Vec<Node> = ids
-            .iter()
-            .filter_map(|n| self.doc.nodes.get(n).cloned())
-            .map(|mut node| {
-                let new_id = fresh[node.id()].clone();
-                let parent = if node.id() == id { None } else { node.parent_id().map(|p| fresh[p].clone()) };
-                match &mut node {
-                    Node::Element(e) => {
-                        e.id = new_id;
-                        e.parent_id = parent;
-                        sheet_model::interactions::remap_element(e, |target| fresh.get(target).cloned());
-                        if e.id == fresh[&id] {
-                            // The template root sits off the page; a position belongs to instances.
-                            for k in ["position", "left", "top"] {
-                                e.styles.remove(k);
-                            }
-                        }
-                    }
-                    Node::Text(t) => {
-                        t.id = new_id;
-                        t.parent_id = parent;
-                    }
-                }
-                node
-            })
-            .collect();
+        let mut original = Layers::capture(&self.doc, std::slice::from_ref(&id));
+        let mut copy = match original.fresh_copy() {
+            Ok(layers) => layers,
+            Err(error) => {
+                self.status = Some(error);
+                return;
+            }
+        };
+        let Some(Node::Element(root)) = copy.nodes.first_mut() else { return };
+        root.parent_id = None;
+        let template_root = root.id.clone();
+        let mut properties = BTreeMap::new();
+        root.styles.retain(|k, v| {
+            if sheet_model::is_placement(k) {
+                properties.insert(k.clone(), Some(v.clone()));
+                false
+            } else {
+                true
+            }
+        });
+        let mut template = Vec::new();
+        let mut nested = Layers { instances: copy.instances, ..Default::default() };
+        let mut interiors = HashSet::new();
+        let mut bindings = BTreeMap::new();
+        for (live, node) in original.nodes.iter().zip(copy.nodes) {
+            let inside = live.parent_id().is_some_and(|p| interiors.contains(p));
+            if !inside {
+                bindings.insert(live.id().to_owned(), node.id().to_owned());
+            }
+            if inside || self.instance_roots.contains(live.id()) {
+                interiors.insert(live.id().to_owned());
+                nested.nodes.push(node);
+            } else {
+                template.push(node);
+            }
+        }
         let name = self.doc.layer_name(&id);
-        let (component, define) = Self::define_op(&name, fresh[&id].clone(), template);
-        self.create_placed_instance(db, format!("Make {name} a component"), component, parent, order, place, vec![define, Operation::NodeDelete { id }]);
+        let (component_id, define) = Self::define_op(&name, template_root, template);
+        let mut ops = vec![define];
+        if !nested.is_empty() {
+            ops.push(nested.into_operation());
+        }
+        let mut overrides = BTreeMap::new();
+        if !properties.is_empty() {
+            overrides.insert(id.clone(), sheet_model::Override::CustomProperties { properties });
+        }
+        original.instances.push(sheet_model::Instance {
+            id: sheet_model::new_id("instance"), component_id, root_id: id.clone(), bindings, overrides, props: BTreeMap::new(), populated: false, source: None,
+        });
+        ops.push(Operation::NodeDelete { id });
+        ops.push(original.into_operation());
+        self.transact(db, Transaction::new(format!("Make {name} a component"), ops));
     }
 
     /// The operation defining component `name` from `template` (rooted at `root`, off every
     /// page), with the new component's id.
     fn define_op(name: &str, root: NodeId, template: Vec<Node>) -> (String, Operation) {
         let sheet = sheet_model::StyleSheet { id: sheet_model::new_id("stylesheet"), name: format!("component:{name}"), order: 1024.0, rules: Default::default(), rule_order: Vec::new() };
-        let component = sheet_model::Component { id: sheet_model::new_id("component"), name: name.to_owned(), template_root_ids: vec![root], stylesheet_id: Some(sheet.id.clone()), description: None, props: Vec::new() };
+        let component = sheet_model::Component { id: sheet_model::new_id("component"), name: name.to_owned(), template_root_ids: vec![root], stylesheet_id: Some(sheet.id.clone()), description: None, props: Vec::new(), program: None };
         (component.id.clone(), Operation::ComponentDefine { component, template, stylesheet: Some(sheet) })
     }
 
@@ -2816,43 +2860,26 @@ impl Editor {
     /// it does now (overrides included), in its place, as one undo step. The component itself
     /// stays; this copy just stops following it, so its layers can be moved and restyled.
     pub fn detach_instance(&mut self, db: &Db) {
-        let Some(sel) = self.selected.clone() else { return };
-        let inst = match self.doc.bound_index().get(&sel) {
-            Some(b) => self.doc.instances.get(&b.instance).cloned(),
-            None => self.doc.instance_rooted_at(&sel).cloned(),
-        };
-        let Some(inst) = inst else {
+        let Some((inst, _)) = self.selected_instance() else {
             self.status = Some("Select a component instance to detach it.".into());
             return;
         };
-        let index = self.doc.index();
-        let mut ids = vec![inst.root_id.clone()];
-        ids.extend(self.doc.descendants(&index, &inst.root_id));
-        let fresh: std::collections::HashMap<String, String> =
-            ids.iter().map(|n| (n.clone(), sheet_model::new_id(if matches!(self.doc.nodes.get(n), Some(Node::Text(_))) { "text" } else { "element" }))).collect();
-        let mut ops = vec![Operation::InstanceDelete { id: inst.id.clone() }];
-        for n in &ids {
-            let Some(mut node) = self.doc.nodes.get(n).cloned() else { continue };
-            let is_root = *n == inst.root_id;
-            match &mut node {
-                Node::Element(e) => {
-                    e.id = fresh[n].clone();
-                    sheet_model::interactions::remap_element(e, |target| fresh.get(target).cloned());
-                    if !is_root {
-                        e.parent_id = e.parent_id.as_ref().map(|p| fresh.get(p).cloned().unwrap_or_else(|| p.clone()));
-                    }
-                }
-                Node::Text(t) => {
-                    t.id = fresh[n].clone();
-                    t.parent_id = t.parent_id.as_ref().map(|p| fresh.get(p).cloned().unwrap_or_else(|| p.clone()));
-                }
-            }
-            ops.push(Operation::NodeInsert { node });
+        if !self.can_move(&inst.root_id) {
+            self.status = Some("This instance is part of another component. Detach the outer instance first.".into());
+            return;
         }
+        let root = inst.root_id.clone();
+        let layers = match Layers::standalone(&self.doc, std::slice::from_ref(&root), Some(&inst.id)) {
+            Ok(layers) => layers,
+            Err(error) => {
+                self.status = Some(error);
+                return;
+            }
+        };
+        let ops = vec![Operation::InstanceDelete { id: inst.id.clone() }, layers.into_operation()];
         let name = self.doc.components.get(&inst.component_id).map(|c| c.name.clone()).unwrap_or_else(|| "instance".into());
-        let root = fresh[&inst.root_id].clone();
         self.transact(db, Transaction::new(format!("Detach {name}"), ops));
-        if self.doc.nodes.contains_key(&root) {
+        if self.doc.instance_rooted_at(&root).is_none() {
             self.select(Some(root));
         }
     }
@@ -2960,14 +2987,19 @@ impl Editor {
     /// Selects an instance of `component` and brings it into view, switching page if needed.
     /// Pressing again steps to its next instance; with none placed yet, inserts the first.
     pub fn go_to_component(&mut self, db: &Db, component: &str) {
-        let roots: Vec<NodeId> = self.doc.instances.values().filter(|i| i.component_id == component).map(|i| i.root_id.clone()).collect();
+        let roots: Vec<NodeId> = self.component_uses(component).map(|i| i.root_id.clone()).collect();
         let next = self.selected.as_ref().and_then(|s| roots.iter().position(|r| r == s)).map_or(0, |i| (i + 1) % roots.len());
         let Some(root) = roots.get(next).cloned() else {
             self.insert_instance(db, component);
             return;
         };
         self.reveal(&root);
+        self.expand_to(&root);
         self.zoom_to_selection();
+    }
+
+    pub fn component_uses<'a>(&'a self, component: &'a str) -> impl Iterator<Item = &'a sheet_model::Instance> {
+        self.doc.instances.values().filter(move |i| i.component_id == component && self.doc.template_owner(&i.root_id).is_none())
     }
 
     /// Centres the selection on the canvas, zoomed to fit it (never past 100%).
@@ -2981,32 +3013,144 @@ impl Editor {
 
     /// An instance of `component`: inside the selected element, or placed like an insert.
     pub fn insert_instance(&mut self, db: &Db, component: &str) {
-        let (parent, x, y) = self.place_insert(0.0, 0.0);
-        let order = self.doc.next_order(parent.as_deref());
-        let name = self.doc.components.get(component).map(|c| c.name.clone()).unwrap_or_default();
-        let place = BTreeMap::from([
-            ("position".to_owned(), Some("absolute".to_owned())),
-            ("left".to_owned(), Some(fmt_px(x as f32))),
-            ("top".to_owned(), Some(fmt_px(y as f32))),
-        ]);
-        self.create_placed_instance(db, format!("Insert {name}"), component.to_owned(), parent, order, place, Vec::new());
+        self.insert_instance_in(db, component, None, Vec::new());
     }
 
-    fn create_placed_instance(&mut self, db: &Db, label: String, component_id: String, parent_id: PageId, order: f64, properties: BTreeMap<String, Option<String>>, mut ops: Vec<Operation>) {
+    pub fn paste_component(&mut self, db: &Db, code: &str) {
+        let plan = sheet_model::jsx::single_component_name(code).and_then(|symbol| {
+            if self.doc.components.values().any(|c| c.name.eq_ignore_ascii_case(&symbol)) {
+                return Err(format!("A component named {symbol} already exists. Rename the pasted component or refresh the original with your agent."));
+            }
+            self.doc.import_component(&sheet_model::jsx::Import { symbol, code: code.into(), ..Default::default() })
+        });
+        match plan {
+            Ok(plan) => self.insert_instance_in(db, &plan.component_id, None, plan.operations),
+            Err(reason) => self.status = Some(reason),
+        }
+    }
+
+    pub fn drop_instance(&mut self, db: &Db, component: &str, at: [f32; 2]) {
+        let (parent, [x, y]) = self.draw_parent(at);
+        if parent.as_ref().is_some_and(|id| !self.doc.accepts_children(id)) {
+            self.status = Some("Drop into an editable slot, or outside the instance.".into());
+            return;
+        }
+        self.insert_instance_in(db, component, Some((parent, [(at[0] - x).round(), (at[1] - y).round()])), Vec::new());
+    }
+
+    fn insert_instance_in(&mut self, db: &Db, component: &str, drop: Option<(PageId, [f32; 2])>, mut ops: Vec<Operation>) {
+        let automatic = drop.is_none();
+        let (parent, [x, y]) = drop.unwrap_or_else(|| {
+            let (parent, mut x, y) = self.place_insert(0.0, 0.0);
+            if parent == self.page && !self.doc.is_bounded_page(&parent) {
+                let left = parent.as_deref().and_then(|p| self.displayed_rect(p)).map_or(0., |r| r[0]);
+                for child in self.doc.ordered_children(parent.as_deref()) {
+                    if !self.doc.is_page_node(child.id()) && let Some([start, _, w, _]) = self.displayed_rect(child.id()) {
+                        x = x.max(f64::from(start + w - left) + sheet_model::frames::FRAME_GAP);
+                    }
+                }
+            }
+            (parent, [x as f32, y as f32])
+        });
+        let reveal = automatic && parent == self.page;
+        let order = self.doc.next_order(parent.as_deref());
+        let label = self.doc.components.get(component).map_or_else(|| "Paste code component".to_owned(), |c| format!("Insert {}", c.name));
+        let place = if parent.as_ref().is_some_and(|id| self.slots.contains(id)) {
+            BTreeMap::new()
+        } else {
+            BTreeMap::from([
+                ("position".to_owned(), Some("absolute".to_owned())),
+                ("left".to_owned(), Some(fmt_px(x))),
+                ("top".to_owned(), Some(fmt_px(y))),
+            ])
+        };
         let instance_id = sheet_model::new_id("instance");
         let root = sheet_model::new_id("element");
-        ops.push(Operation::InstanceCreate { id: Some(instance_id.clone()), root_id: Some(root.clone()), component_id, parent_id, order, props: BTreeMap::new(), slots: BTreeMap::new() });
-        if !properties.is_empty() {
+        ops.push(Operation::InstanceCreate {
+            id: Some(instance_id.clone()), root_id: Some(root.clone()), component_id: component.to_owned(), parent_id: parent,
+            order, props: BTreeMap::new(), slots: BTreeMap::new(),
+        });
+        if !place.is_empty() {
             ops.push(Operation::InstanceSetOverride {
                 instance_id,
                 id: root.clone(),
-                value: sheet_model::Override::CustomProperties { properties },
+                value: sheet_model::Override::CustomProperties { properties: place },
             });
         }
         self.transact(db, Transaction::new(label, ops));
         if self.doc.nodes.contains_key(&root) {
+            self.expand_to(&root);
+            if reveal && let Some([x, y, w, h]) = self.displayed_rect(&root) {
+                let [_, _, vw, vh] = self.viewport;
+                let [x0, y0] = self.to_page([0., 0.]);
+                let [x1, y1] = self.to_page([vw, vh]);
+                if x < x0 || y < y0 || x + w > x1 || y + h > y1 {
+                    self.fit();
+                }
+            }
             self.select(Some(root));
         }
+    }
+
+    pub fn slot_rect(&self, id: &str) -> Option<[f32; 4]> {
+        let [x, y, w, h] = self.displayed_rect(id)?;
+        if !self.index.children(id).is_empty() {
+            return Some([x, y, w, h]);
+        }
+        Some([x, y, w.max(92.0 / self.zoom), h.max(24.0 / self.zoom)])
+    }
+
+    pub fn visible_empty_slot(&self, id: &str) -> bool {
+        self.index.children(id).is_empty() && (self.component_drag.is_some()
+            || matches!(self.gesture, Gesture::Moving { .. } | Gesture::Reordering { .. })
+            || self.selected.as_deref().is_some_and(|selected| self.selection_target(id) == self.selection_target(selected)))
+    }
+
+    pub fn slot_at(&self, p: [f32; 2], skip: &HashSet<NodeId>) -> Option<NodeId> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mut target = self.hit_outside(p, skip);
+        while let Some(id) = target {
+            if self.slots.contains(&id) {
+                return Some(id);
+            }
+            target = self.doc.nodes.get(&id).and_then(Node::parent_id).map(str::to_owned);
+        }
+        self.slots.iter().find(|id| {
+            !skip.contains(*id) && self.visible_empty_slot(id)
+                && self.slot_rect(id).is_some_and(|[x, y, w, h]| p[0] >= x && p[0] <= x + w && p[1] >= y && p[1] <= y + h)
+        }).cloned()
+    }
+
+    pub fn move_to_slot(&mut self, db: &Db, id: &str, slot: &str) {
+        if !self.can_move(id) || !self.slots.contains(slot) {
+            return;
+        }
+        let mut ops = vec![Operation::NodeMove {
+            id: id.to_owned(), parent_id: Some(slot.to_owned()), order: self.doc.next_order(Some(slot)),
+        }];
+        if self.movable(id).is_some() {
+            let styles = ["position", "left", "top", "right", "bottom", "inset"].into_iter().map(|k| (k.to_owned(), None)).collect();
+            let Some(op) = style_operation(&self.doc, id, styles) else { return };
+            ops.push(op);
+        }
+        self.transact(db, Transaction::new("Move into slot", ops));
+        self.expand_to(id);
+    }
+
+    pub fn preview_slot_drop(&mut self, id: &str, at: [f32; 2]) -> bool {
+        if self.slots.is_empty() {
+            return false;
+        }
+        let mut skip: HashSet<_> = self.doc.descendants(&self.index, id).into_iter().collect();
+        skip.insert(id.to_owned());
+        let target = self.slot_at(at, &skip).filter(|slot| self.doc.nodes.get(id).and_then(Node::parent_id) != Some(slot));
+        if target == self.slot_drop {
+            return false;
+        }
+        self.slot_drop = target;
+        true
     }
 
     /// The deepest box at page point `p` outside `skip` (the dragged layer and its subtree).
@@ -3044,7 +3188,7 @@ impl Editor {
         let index = self.index.clone();
         let mut skip: std::collections::HashSet<NodeId> = self.doc.descendants(&index, id).into_iter().collect();
         skip.insert(id.to_owned());
-        let target = self.hit_outside(p, &skip).map(|id| self.drop_target(&id).to_owned());
+        let target = self.slot_at(p, &skip).or_else(|| self.hit_outside(p, &skip).map(|id| self.drop_target(&id).to_owned()));
         let holds = |n: &str| {
             self.slots.contains(n) || !self.in_instance.contains(n) && self.doc.element(n).is_some_and(|e| {
                 e.namespace == sheet_model::Namespace::Html
@@ -3343,11 +3487,11 @@ impl Editor {
                 self.status = Some("Use the Pages panel to delete a page. No layers were deleted.".into());
                 return;
             }
-            if let Some(instance) = self.doc.instance_rooted_at(&id) {
-                ops.push(Operation::InstanceDelete { id: instance.id.clone() });
-            } else if self.in_instance.contains(&id) {
+            if !self.can_move(&id) {
                 self.status = Some("This layer is part of a component instance. Delete the whole instance, or edit the component.".into());
                 return;
+            } else if let Some(instance) = self.doc.instance_rooted_at(&id) {
+                ops.push(Operation::InstanceDelete { id: instance.id.clone() });
             } else {
                 ops.push(Operation::NodeDelete { id });
             }
@@ -3544,15 +3688,20 @@ impl Editor {
     }
 
     /// Selected sibling subtrees, in paint order and parents first.
-    pub fn copy_selection(&self) -> Vec<Node> {
-        self.copy_roots().into_iter().flat_map(|id| {
-            let children = self.doc.descendants(&self.index, &id);
-            std::iter::once(id).chain(children)
-        }).filter_map(|id| self.doc.nodes.get(&id).cloned()).collect()
+    pub fn copy_selection(&mut self) -> Layers {
+        if self.selection().any(|id| self.in_instance.contains(id) && !self.instance_roots.contains(id)) {
+            self.status = Some("Copy the whole instance or select layers inside one of its slots.".into());
+            return Layers::default();
+        }
+        Layers::standalone(&self.doc, &self.copy_roots(), None).unwrap_or_else(|error| {
+            self.status = Some(error);
+            Layers::default()
+        })
     }
 
     /// Inserts copied layers with fresh ids under `parent`.
-    fn insert_copy(&mut self, db: &Db, nodes: &[Node], parent: Option<NodeId>, label: &str) {
+    fn insert_copy(&mut self, db: &Db, clip: &Layers, parent: PageId, label: &str) {
+        let nodes = &clip.nodes;
         let Some(first) = nodes.first() else { return };
         let multiple = nodes[1..].iter().any(|n| n.parent_id() == first.parent_id());
         let device_spot = match first {
@@ -3565,61 +3714,74 @@ impl Editor {
             }
             _ => None,
         };
-        let fresh: std::collections::HashMap<&str, String> = nodes.iter().map(|n| (n.id(), sheet_model::new_id(if matches!(n, Node::Text(_)) { "text" } else { "element" }))).collect();
+        let mut copy = match clip.fresh_copy() {
+            Ok(layers) => layers,
+            Err(e) => {
+                self.status = Some(e);
+                return;
+            }
+        };
         let mut order = self.doc.next_order(parent.as_deref());
         let mut roots = Vec::new();
-        let mut ops = Vec::new();
-        for n in nodes {
-            let mut n = n.clone();
-            let is_root = n.parent_id() == first.parent_id();
-            let new_parent = if is_root { parent.clone() } else { n.parent_id().and_then(|p| fresh.get(p).cloned()) };
-            match &mut n {
+        let mut placement = Vec::new();
+        let into_slot = parent.as_ref().is_some_and(|id| self.slots.contains(id)) && parent.as_deref() != first.parent_id();
+        for n in &mut copy.nodes {
+            if n.parent_id() != first.parent_id() { continue; }
+            roots.push(n.id().to_owned());
+            match n {
                 Node::Element(e) => {
-                    e.id = fresh[e.id.as_str()].clone();
-                    sheet_model::interactions::remap_element(e, |target| fresh.get(target).cloned());
-                    e.parent_id = new_parent;
-                    if is_root {
-                        e.order = order;
-                        if let Some((left, top)) = device_spot {
-                            e.styles.insert("left".into(), sheet_model::frames::px(left));
-                            e.styles.insert("top".into(), sheet_model::frames::px(top));
-                        } else {
-                            for k in ["left", "top"] {
-                                if let Some(v) = px(e.styles.get(k)) {
-                                    e.styles.insert(k.to_owned(), fmt_px(v + 16.0));
-                                }
+                    e.parent_id = parent.clone();
+                    e.order = order;
+                    let mut patch = BTreeMap::new();
+                    if into_slot {
+                        for k in ["position", "left", "top", "right", "bottom", "inset"] {
+                            if e.styles.contains_key(k) {
+                                patch.insert(k.to_owned(), None);
+                            }
+                        }
+                    } else if let Some((left, top)) = device_spot {
+                        patch.insert("left".into(), Some(sheet_model::frames::px(left)));
+                        patch.insert("top".into(), Some(sheet_model::frames::px(top)));
+                    } else {
+                        for k in ["left", "top"] {
+                            if let Some(v) = px(e.styles.get(k)) {
+                                patch.insert(k.to_owned(), Some(fmt_px(v + 16.0)));
                             }
                         }
                     }
-                }
-                Node::Text(t) => {
-                    t.id = fresh[t.id.as_str()].clone();
-                    t.parent_id = new_parent;
-                    if is_root {
-                        t.order = order;
+                    if !patch.is_empty() {
+                        let instance = copy.instances.iter().find(|i| i.root_id == e.id);
+                        let Some(op) = layer_style_operation(instance, &e.id, patch) else {
+                            self.status = Some("This copy has a conflicting placement override. Reset its appearance first.".into());
+                            return;
+                        };
+                        placement.push(op);
                     }
                 }
+                Node::Text(t) => {
+                    t.parent_id = parent.clone();
+                    t.order = order;
+                }
             }
-            if is_root {
-                roots.push(n.id().to_owned());
-                order += 1024.0;
-            }
-            ops.push(Operation::NodeInsert { node: n });
+            order += 1024.0;
         }
+        let mut ops = vec![copy.into_operation()];
+        ops.extend(placement);
         self.transact(db, Transaction::new(label, ops));
         if let Some(root) = roots.first().filter(|id| self.doc.nodes.contains_key(*id)) {
+            self.expand_to(root);
             self.select(Some(root.clone()));
             self.additional_selection.extend(roots.into_iter().skip(1));
         }
     }
 
     /// Pastes beside the selection (in its parent), or into the page with nothing selected.
-    pub fn paste(&mut self, db: &Db, nodes: &[Node]) {
+    pub fn paste(&mut self, db: &Db, nodes: &Layers) {
         if nodes.is_empty() {
             return;
         }
         let parent = match self.selected.as_deref().and_then(|s| self.doc.nodes.get(s)) {
-            Some(n) if self.page.as_deref() == Some(n.id()) => Some(n.id().to_owned()),
+            Some(n) if self.page.as_deref() == Some(n.id()) || self.slots.contains(n.id()) => Some(n.id().to_owned()),
             Some(n) => n.parent_id().map(str::to_owned),
             None => self.page.clone(),
         };
@@ -3631,25 +3793,14 @@ impl Editor {
     }
 
     pub fn duplicate(&mut self, db: &Db) {
-        let nodes = self.copy_selection();
-        let Some(first) = nodes.first() else { return };
-        if self.selection().any(|id| self.in_instance.contains(id) && !self.instance_roots.contains(id)) {
+        if self.selection().any(|id| !self.can_move(id)) {
             self.status = Some("Part of a component instance can't be duplicated on its own; duplicate the whole instance.".into());
             return;
         }
+        let nodes = self.copy_selection();
+        let Some(first) = nodes.nodes.first() else { return };
         let parent = first.parent_id().map(str::to_owned);
         self.insert_copy(db, &nodes, parent, "Duplicate");
-    }
-
-    fn editable(&mut self, id: &str) -> bool {
-        if self.doc.bound_index().contains_key(id) {
-            self.status = Some("This layer belongs to a component instance; edit the component instead.".into());
-            return false;
-        }
-        if self.page.as_deref() == Some(id) {
-            return false;
-        }
-        true
     }
 
     /// Wraps the selection in a group: a plain box in its place, keeping where it sits.
@@ -3678,7 +3829,10 @@ impl Editor {
         use sheet_css::style::Position;
         let ids = self.ordered_selection();
         let Some(first) = ids.first() else { return };
-        if !ids.iter().all(|id| self.editable(id)) { return; }
+        if ids.iter().any(|id| !self.can_move(id)) {
+            self.status = Some("Group whole instances, or select layers inside their slots.".into());
+            return;
+        }
         let Some(node) = self.doc.nodes.get(first) else { return };
         let parent_id = node.parent_id().map(str::to_owned);
         let gid = sheet_model::new_id("element");
@@ -3723,7 +3877,8 @@ impl Editor {
                     ("box-sizing", "border-box".into()), ("width", fmt_px(w)), ("height", fmt_px(h)),
                 ];
                 let styles = child.into_iter().map(|(key, value)| (key.to_owned(), Some(value))).collect();
-                ops.push(Operation::NodePatch { id: id.clone(), patch: NodePatch::Element { tag: None, attributes: BTreeMap::new(), styles } });
+                let Some(op) = style_operation(&self.doc, id, styles) else { return };
+                ops.push(op);
             }
         }
         for (k, v) in extra {
@@ -3752,7 +3907,8 @@ impl Editor {
     /// Moves a group's children into its place and removes the group.
     pub fn ungroup(&mut self, db: &Db) {
         let Some(id) = self.selected.clone() else { return };
-        if !self.editable(&id) {
+        if self.in_instance.contains(&id) || !self.can_move(&id) {
+            self.status = Some("Detach this instance before ungrouping its layers.".into());
             return;
         }
         let Some(Node::Element(g)) = self.doc.nodes.get(&id).cloned() else { return };
@@ -3773,7 +3929,8 @@ impl Editor {
                 let mut at = BTreeMap::new();
                 at.insert("left".to_owned(), Some(fmt_px(px(e.styles.get("left")).unwrap_or(0.0) + gl)));
                 at.insert("top".to_owned(), Some(fmt_px(px(e.styles.get("top")).unwrap_or(0.0) + gt)));
-                ops.push(Operation::NodePatch { id: e.id.clone(), patch: NodePatch::Element { tag: None, attributes: BTreeMap::new(), styles: at } });
+                let Some(op) = style_operation(&self.doc, &e.id, at) else { return };
+                ops.push(op);
             }
         }
         ops.push(Operation::NodeDelete { id: id.clone() });
@@ -3785,7 +3942,7 @@ impl Editor {
     /// Swaps the selection with its next (`up`) or previous sibling in paint order.
     pub fn restack(&mut self, db: &Db, up: bool) {
         let Some(id) = self.selected.clone() else { return };
-        if !self.editable(&id) {
+        if !self.can_move(&id) {
             return;
         }
         let Some(node) = self.doc.nodes.get(&id) else { return };
@@ -3794,7 +3951,7 @@ impl Editor {
         let Some(i) = sibs.iter().position(|(s, _)| *s == id) else { return };
         let j = if up { i + 1 } else { i.wrapping_sub(1) };
         let Some((other, other_order)) = sibs.get(j).cloned() else { return };
-        if self.doc.bound_index().contains_key(&other) {
+        if !self.can_move(&other) {
             return;
         }
         let mine = sibs[i].1;
@@ -3956,24 +4113,18 @@ impl Editor {
         if matches!(self.doc.nodes.get(target), Some(Node::Text(t)) if t.text == text) {
             return;
         }
-        if let Some(b) = self.doc.bound_index().get(target).cloned() {
-            let op = Operation::InstanceSetOverride { instance_id: b.instance, id: target.to_owned(), value: sheet_model::Override::Text { text } };
-            self.transact(db, Transaction::new("Override text", vec![op]));
-            return;
+        match self.doc.plan_text_edit(target, text) {
+            Ok(ops) if ops.is_empty() => {}
+            Ok(ops) => self.transact(db, Transaction::new("Edit text", ops)),
+            Err(error) => self.status = Some(error),
         }
-        self.transact(db, Transaction::new("Edit text", vec![Operation::NodePatch { id: target.to_owned(), patch: NodePatch::Text { text } }]));
     }
 
     pub fn commit_text(&mut self, db: &Db) {
         let Some(id) = self.selected.clone() else { return };
         let Some(edit) = &self.text_edit else { return };
         let text = edit.text.clone();
-        let target = match self.doc.nodes.get(&id) {
-            Some(Node::Text(_)) => Some(id.clone()),
-            Some(Node::Element(_)) => self.doc.index().children(&id).first().cloned(),
-            None => None,
-        };
-        let Some(target) = target else { return };
+        let Some((target, _)) = self.text_target(&id) else { return };
         self.set_text(db, &target, text);
     }
 
@@ -4010,13 +4161,17 @@ impl Editor {
             if out.len() >= 3000 {
                 return;
             }
-            out.push((id.clone(), depth));
-            if ed.instance_roots.contains(id) {
+            if ed.doc.element(id).and_then(|e| e.styles.get("display")).is_some_and(|d| d == "none")
+                && let Some(inst) = bound_instance(&ed.doc, id)
+                && let Some(program) = ed.doc.components.get(&inst.component_id).and_then(|c| c.program.as_ref())
+                && inst.bindings.get(id).and_then(|target| program.parts.get(target)).is_some_and(|part| part.show.is_some())
+            {
                 return;
             }
+            out.push((id.clone(), depth));
             let kids = index.children(id);
             // A text node that is an element's only child is its label.
-            if let [only] = kids && !matches!(ed.doc.nodes.get(only), Some(Node::Element(_))) {
+            if let [only] = kids && !ed.in_instance.contains(id) && !matches!(ed.doc.nodes.get(only), Some(Node::Element(_))) {
                 return;
             }
             if collapse && ed.collapsed.contains(id) {
@@ -4049,9 +4204,15 @@ impl Editor {
         if let Some((t, zone)) = target
             && self.in_instance.contains(t)
             && !(self.slots.contains(t) && matches!(zone, sheet_model::pages::DropZone::Inside))
-            && (self.selection_target(t) != t || matches!(zone, sheet_model::pages::DropZone::Inside))
+            && (!self.can_move(t) || matches!(zone, sheet_model::pages::DropZone::Inside))
         {
             self.status = Some("Layers inside a component instance cannot be moved by hand.".into());
+            return;
+        }
+        if let Some((slot, sheet_model::pages::DropZone::Inside)) = target
+            && self.slots.contains(slot)
+        {
+            self.move_to_slot(db, id, slot);
             return;
         }
         let Some((parent, order)) = self.doc.plan_layer_move(id, target, &self.page) else { return };
@@ -4188,6 +4349,11 @@ impl Editor {
     /// page under it, with its box's origin (its children are placed from there), else the
     /// page itself.
     fn draw_parent(&self, p: [f32; 2]) -> (Option<NodeId>, [f32; 2]) {
+        if let Some(slot) = self.slot_at(p, &HashSet::new())
+            && let Some([x, y, ..]) = self.slot_rect(&slot)
+        {
+            return (Some(slot), [x, y]);
+        }
         let roots: Vec<NodeId> = match &self.page {
             Some(pg) => self.index.children(pg).to_vec(),
             None => self.doc.visible_roots(&None),
@@ -4213,11 +4379,15 @@ impl Editor {
         let Drawn { rect, size, name, namespace, tag, extra, attributes, children, label } = d;
         let (parent, origin) = self.draw_parent([rect[0], rect[1]]);
         let id = sheet_model::new_id("element");
-        let mut styles = BTreeMap::from([
-            ("position".to_owned(), "absolute".to_owned()),
-            ("left".to_owned(), fmt_px((rect[0] - origin[0]).round())),
-            ("top".to_owned(), fmt_px((rect[1] - origin[1]).round())),
-        ]);
+        let mut styles = if parent.as_ref().is_some_and(|id| self.slots.contains(id)) {
+            BTreeMap::new()
+        } else {
+            BTreeMap::from([
+                ("position".to_owned(), "absolute".to_owned()),
+                ("left".to_owned(), fmt_px((rect[0] - origin[0]).round())),
+                ("top".to_owned(), fmt_px((rect[1] - origin[1]).round())),
+            ])
+        };
         if size {
             styles.insert("width".into(), fmt_px(rect[2].round().max(MIN_SIZE)));
             styles.insert("height".into(), fmt_px(rect[3].round().max(MIN_SIZE)));
@@ -4396,7 +4566,7 @@ impl Editor {
         if let Some(id) = &self.selected
             && let Some(Node::Element(e)) = self.doc.nodes.get(id)
             && e.namespace == sheet_model::Namespace::Html
-            && !self.in_instance.contains(id)
+            && (!self.in_instance.contains(id) || self.slots.contains(id))
             && !matches!(e.tag.as_str(), "img" | "input" | "textarea" | "video" | "canvas")
         {
             let size = |k: &str| e.styles.get(k).and_then(|v| v.trim().strip_suffix("px")).and_then(|v| v.parse::<f64>().ok());

@@ -81,6 +81,7 @@ after navigation.
 | Crate | What it does |
 | --- | --- |
 | `crates/sheet-model` | The web document (nodes, stylesheets, pages, frames) with the TS JSON shape; typed transactions with inverses; HTML/CSS export |
+| `crates/sheet-jsx` | Parses named JSX/TSX functions and locates source ranges without executing JavaScript |
 | `crates/sheet-css` | Our CSS engine: values (colours, lengths, `calc()`, gradients, shadows, transforms), selectors with specificity, the cascade with `!important`, custom properties and `var()`, media queries, a UA sheet, computed styles |
 | `crates/sheet-layout` | CSS layout on Taffy: block, flex, grid, absolute, two-pass `calc()`, replaced elements, and an inline formatting context that turns text and inline elements into styled paragraphs |
 | `crates/sheet-db` | The SQLite schema the TS server migrated; designs, versions, comments, assets; compare-and-swap saves; an idempotent transaction log |
@@ -115,6 +116,29 @@ a CSS list that shows the rules styling the selection, `:hover` looks and keyfra
 agents editing live over MCP with avatars.
 
 MCP is available over Streamable HTTP and stdio.
+
+### Code components
+
+Copy one named JSX or TSX function and choose **Components → + → Paste JSX or
+TSX**. Sheet creates the definition and its first instance in one undo step,
+without running the code. Paste dependencies first. A pasted component starts
+on the canvas only. Right-click its library row for **Copy as TSX**.
+
+Drag a component from the library or use its insert button. Expand an instance
+in Layers to edit text, styles or a slot. Duplicate keeps the component link
+but never copies a call-site link. Detach removes just the outer link. Reset
+one slot or the whole instance without moving it.
+
+Ask an agent to bring a component from the project into Sheet. `importComponent`
+compiles the supported JSX into native nodes, props and expression bindings.
+`linkComponentUsage` associates one placed instance with an unambiguous call
+site. In the inspector, **Connect to code** or **Copy sync request** copies
+instructions for your agent. Choose **This usage only**, **Shared component**
+or **New variant**. `previewComponentSync` proposes scoped edits. After you
+review and approve them, the agent applies the patch in the source project;
+`confirmComponentSync` verifies the supplied updated files before recording
+the change in Sheet. No runtime, source watcher or automatic repository writes.
+[Workflow and limits](../../skills/sheet-design-guide/references/web-authoring.md#linked-code-components).
 
 ## Play, review, and canvas materials
 

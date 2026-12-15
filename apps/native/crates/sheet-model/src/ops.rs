@@ -58,6 +58,10 @@ pub enum Operation {
     PageSetStage { page_id: Option<NodeId>, color: Option<String> },
     #[serde(rename = "node.insert")]
     NodeInsert { node: Node },
+    #[serde(rename = "subtree.insert")]
+    SubtreeInsert { nodes: Vec<Node>, instances: Vec<Instance> },
+    #[serde(rename = "subtree.restore")]
+    SubtreeRestore { id: NodeId, previous: Option<crate::clipboard::Layers> },
     #[serde(rename = "node.patch")]
     NodePatch { id: NodeId, patch: NodePatch },
     #[serde(rename = "interaction.set")]
@@ -100,6 +104,10 @@ pub enum Operation {
     /// Replaces a component's props; every instance re-renders.
     #[serde(rename = "component.setProps")]
     ComponentSetProps { id: String, props: Vec<PropDef> },
+    #[serde(rename = "component.setProgram")]
+    ComponentSetProgram { id: String, program: Option<Box<crate::jsx::Program>> },
+    #[serde(rename = "instance.setSource", rename_all = "camelCase")]
+    InstanceSetSource { instance_id: String, source: Option<Box<crate::component_sync::UsageLink>> },
     #[serde(rename = "instance.create", rename_all = "camelCase")]
     InstanceCreate {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -212,25 +220,23 @@ fn comp(reason: impl Into<String>) -> ApplyError {
     ApplyError::Component { reason: reason.into() }
 }
 
-/// Removes `root`'s subtree, prunes instance records it touched, and records the inverse:
-/// node inserts parents first, then the record restores.
 fn remove_subtree(doc: &mut Document, root: &str, inverse: &mut Vec<Operation>, changed: &mut HashSet<NodeId>) {
     let ids = components::subtree(doc, root);
     let removed: HashSet<NodeId> = ids.iter().cloned().collect();
+    let linked = doc.template_owner(root).is_some() || doc.nodes.get(root).and_then(Node::parent_id).is_some_and(|p| doc.is_bound(p));
     let snaps = components::prune_records(doc, &removed);
-    // `inverse` is reversed at the end, so push what must run last first.
-    for snap in snaps {
-        inverse.push(Operation::InstanceRestore { instance: snap });
-    }
     let mut restore = Vec::new();
     for id in &ids {
         if let Some(node) = doc.nodes.remove(id) {
-            restore.push(Operation::NodeInsert { node });
+            restore.push(node);
             changed.insert(id.clone());
         }
     }
-    for op in restore.into_iter().rev() {
-        inverse.push(op);
+    if linked || !snaps.is_empty() {
+        let previous = crate::clipboard::Layers { nodes: restore, instances: snaps };
+        inverse.push(Operation::SubtreeRestore { id: root.to_owned(), previous: Some(previous) });
+    } else {
+        inverse.extend(restore.into_iter().rev().map(|node| Operation::NodeInsert { node }));
     }
 }
 
@@ -253,7 +259,6 @@ impl Document {
             .filter_map(|op| if let Operation::InstanceRestore { instance } = op { Some(instance.bindings.keys().cloned()) } else { None })
             .flatten()
             .collect();
-
         for op in &tx.operations {
             match op {
                 Operation::PageResize { width, height } => {
@@ -283,6 +288,19 @@ impl Document {
                     doc.metadata.stage_colors = if colors.is_empty() { None } else { Some(colors) };
                     inverse.push(Operation::PageSetStage { page_id: page_id.clone(), color: prev });
                 }
+                Operation::SubtreeInsert { nodes, instances } => {
+                    crate::clipboard::insert(&mut doc, nodes, instances, &mut inverse, &mut changed)?;
+                }
+                Operation::SubtreeRestore { id, previous: Some(layers) } => {
+                    layers.restore(&mut doc, id, &mut changed)?;
+                    inverse.push(Operation::SubtreeRestore { id: id.clone(), previous: None });
+                }
+                Operation::SubtreeRestore { id, previous: None } => {
+                    if !doc.nodes.contains_key(id) {
+                        return Err(ApplyError::MissingNode { id: id.clone(), op: "subtree.restore" });
+                    }
+                    remove_subtree(&mut doc, id, &mut inverse, &mut changed);
+                }
                 Operation::NodeInsert { node } => {
                     if doc.nodes.contains_key(node.id()) {
                         return Err(ApplyError::NodeExists { id: node.id().into() });
@@ -308,7 +326,7 @@ impl Document {
                         && let Some(owner) = doc.template_owner(parent)
                         && !slot_content_parent(&doc, parent)
                     {
-                        for outer in doc.instances_of(&owner) {
+                        for outer in doc.materialized_instances(&owner) {
                             let live_parent = doc.bound_clone(&outer, parent).ok_or_else(|| comp(format!("instance {outer} is missing its template content")))?;
                             let mut clone = node.clone();
                             let nid = crate::new_id(if matches!(node, Node::Text(_)) { "text" } else { "element" });
@@ -463,7 +481,7 @@ impl Document {
                     }
                     changed.insert(id.clone());
                     if let Some(o) = owner.filter(|_| !was_slot_content) {
-                        for outer in doc.instances_of(&o) {
+                        for outer in doc.materialized_instances(&o) {
                             let clone = doc.bound_clone(&outer, id).ok_or_else(|| comp(format!("instance {outer} is missing its template content")))?;
                             let live_parent = match parent_id {
                                 Some(p) => Some(doc.bound_clone(&outer, p).ok_or_else(|| comp(format!("instance {outer} is missing its template content")))?),
@@ -486,7 +504,7 @@ impl Document {
                     }
                     let mut removals = vec![id.clone()];
                     if let Some(owner) = doc.template_owner(id).filter(|_| !doc.in_slot_defaults(id)) {
-                        for outer in doc.instances_of(&owner) {
+                        for outer in doc.materialized_instances(&owner) {
                             removals.push(doc.bound_clone(&outer, id).ok_or_else(|| comp(format!("instance {outer} is missing its template content")))?);
                         }
                     }
@@ -555,6 +573,9 @@ impl Document {
                     if doc.components.len() >= components::MAX_COMPONENTS {
                         return Err(comp("the document has too many components"));
                     }
+                    if doc.nodes.len() + template.len() > crate::MAX_NODES {
+                        return Err(ApplyError::TooManyNodes);
+                    }
                     let ids: HashSet<&str> = template.iter().map(Node::id).collect();
                     if ids.len() != template.len() {
                         return Err(comp("the component template repeats a node id"));
@@ -585,6 +606,9 @@ impl Document {
                     }
                     doc.components.insert(component.id.clone(), component.clone());
                     doc.check_props(component, &component.props).map_err(comp)?;
+                    if let Some(program) = &component.program {
+                        program.validate().map_err(comp)?;
+                    }
                     if let Some(sheet) = stylesheet {
                         doc.stylesheets.insert(sheet.id.clone(), sheet.clone());
                         sync_stylesheet_order(&mut doc);
@@ -623,6 +647,29 @@ impl Document {
                         inverse.push(Operation::InstanceRestore { instance: snap });
                     }
                     inverse.push(Operation::ComponentDefine { component, template: removed, stylesheet: sheet });
+                }
+                Operation::ComponentSetProgram { id, program } => {
+                    if let Some(next) = program {
+                        next.validate().map_err(comp)?;
+                    }
+                    let component = doc.components.get_mut(id).ok_or_else(|| comp(format!("component {id} does not exist")))?;
+                    let old = std::mem::replace(&mut component.program, program.clone());
+                    inverse.push(Operation::ComponentSetProgram { id: id.clone(), program: old });
+                    for user in doc.instances_of(id) {
+                        doc.rerender_instance(&user, &mut changed).map_err(comp)?;
+                    }
+                }
+                Operation::InstanceSetSource { instance_id, source } => {
+                    if let Some(link) = source {
+                        link.validate().map_err(comp)?;
+                        if doc.instances.values().any(|other| other.id != *instance_id && other.source.as_ref().is_some_and(|s| s.same_usage(link))) {
+                            return Err(comp("that source usage is already linked to a different instance"));
+                        }
+                    }
+                    let instance = doc.instances.get_mut(instance_id).ok_or_else(|| comp(format!("instance {instance_id} does not exist")))?;
+                    let previous = std::mem::replace(&mut instance.source, source.clone());
+                    changed.insert(instance.root_id.clone());
+                    inverse.push(Operation::InstanceSetSource { instance_id: instance_id.clone(), source: previous });
                 }
                 Operation::ComponentSetProps { id, props } => {
                     let component = doc.components.get(id).cloned().ok_or_else(|| comp(format!("component {id} does not exist")))?;
@@ -675,16 +722,19 @@ impl Document {
                             None => values.remove(name),
                         };
                     }
-                    // A record in a template carries its props to every expanded copy.
-                    let mut targets = vec![instance_id.clone()];
-                    if doc.template_owner(&inst.root_id).is_some() {
-                        targets.extend(doc.expanded_copies(&inst));
-                    }
-                    for t in &targets {
-                        if let Some(rec) = doc.instances.get_mut(t) {
-                            rec.props = values.clone();
+                    if let Some(rec) = doc.instances.get_mut(instance_id) {
+                        rec.props = values;
+                        for (live, target) in &inst.bindings {
+                            if component.text_prop_for(target).is_some_and(|name| props.contains_key(name))
+                                && let Some(value) = rec.overrides.remove(live)
+                            {
+                                inverse.push(Operation::InstanceSetOverride { instance_id: instance_id.clone(), id: live.clone(), value });
+                            }
                         }
-                        doc.rerender_instance(t, &mut changed).map_err(comp)?;
+                    }
+                    doc.rerender_instance(instance_id, &mut changed).map_err(comp)?;
+                    for copy in doc.expanded_copies(&inst) {
+                        doc.rerender_instance(&copy, &mut changed).map_err(comp)?;
                     }
                     inverse.push(Operation::InstanceSetProps { instance_id: instance_id.clone(), props: previous });
                 }
@@ -741,10 +791,11 @@ impl Document {
                         if !slots.is_empty() {
                             return Err(comp("an instance inside a component template takes no slot content; edit the slot's default content instead"));
                         }
-                        let nested = Instance { id: record_id.clone(), component_id: component.id.clone(), root_id: pid.clone(), bindings: [(pid.clone(), template_root.id.clone())].into(), overrides: Default::default(), props: props.clone() };
+                        let nested = Instance { id: record_id.clone(), component_id: component.id.clone(), root_id: pid.clone(), bindings: [(pid.clone(), template_root.id.clone())].into(), overrides: Default::default(), props: props.clone(), source: None, populated: false };
                         doc.instances.insert(record_id.clone(), nested.clone());
                         doc.rerender_instance(&record_id, &mut changed).map_err(comp)?;
-                        for outer in doc.instances_of(&owner) {
+                        let owners = if doc.in_slot_defaults(&pid) { Vec::new() } else { doc.materialized_instances(&owner) };
+                        for outer in owners {
                             let live_parent = doc.bound_clone(&outer, parent).ok_or_else(|| comp(format!("instance {outer} is missing its template content")))?;
                             let mut clone = placeholder.clone();
                             let cid = crate::new_id("element");
@@ -764,7 +815,7 @@ impl Document {
                         );
                         let mut bindings = std::collections::BTreeMap::new();
                         components::fill_instance(&mut doc, &component, &root_id, &mut bindings, &mut changed, 1).map_err(comp)?;
-                        doc.instances.insert(record_id.clone(), Instance { id: record_id.clone(), component_id: component.id.clone(), root_id, bindings, overrides: Default::default(), props: props.clone() });
+                        doc.instances.insert(record_id.clone(), Instance { id: record_id.clone(), component_id: component.id.clone(), root_id, bindings, overrides: Default::default(), props: props.clone(), source: None, populated: false });
                         doc.rerender_instance(&record_id, &mut changed).map_err(comp)?;
                         for (name, content) in slots {
                             fill_slot(&mut doc, &component, &record_id, name, content, &mut changed)?;
@@ -773,7 +824,16 @@ impl Document {
                     inverse.push(Operation::InstanceDelete { id: record_id });
                 }
                 Operation::InstanceDelete { id } => {
-                    let root = doc.instances.get(id).map(|i| i.root_id.clone()).ok_or_else(|| comp(format!("instance {id} does not exist")))?;
+                    let record = doc.instances.get(id).ok_or_else(|| comp(format!("instance {id} does not exist")))?;
+                    if doc.enclosing_instance(record).is_some() {
+                        return Err(comp("a nested instance belongs to the enclosing component; edit its definition or detach the parent first"));
+                    }
+                    let root = record.root_id.clone();
+                    for copy in doc.expanded_copies(record) {
+                        if let Some(copy_root) = doc.instances.get(&copy).map(|i| i.root_id.clone()) {
+                            remove_subtree(&mut doc, &copy_root, &mut inverse, &mut changed);
+                        }
+                    }
                     remove_subtree(&mut doc, &root, &mut inverse, &mut changed);
                 }
                 Operation::InstanceRestore { instance } => {
@@ -782,6 +842,9 @@ impl Document {
                 }
                 Operation::InstanceSetOverride { instance_id, id, value } => {
                     let inst = doc.instances.get(instance_id).cloned().ok_or_else(|| comp(format!("instance {instance_id} does not exist")))?;
+                    if *id != inst.root_id && let Some(child) = doc.instance_rooted_at(id) {
+                        return Err(comp(format!("set this override on nested instance `{}` instead of its parent", child.id)));
+                    }
                     let template = inst.bindings.get(id).ok_or_else(|| comp(format!("node {id} is not bound in instance {instance_id}")))?;
                     let (Some(t), Some(live)) = (doc.nodes.get(template).cloned(), doc.nodes.get(id).cloned()) else {
                         return Err(ApplyError::MissingNode { id: id.clone(), op: "instance.setOverride" });
@@ -805,6 +868,9 @@ impl Document {
                         doc.nodes.insert(id.clone(), next);
                     }
                     changed.insert(id.clone());
+                    for copy in doc.expanded_copies(&inst) {
+                        doc.rerender_instance(&copy, &mut changed).map_err(comp)?;
+                    }
                     inverse.push(match previous {
                         None => Operation::InstanceClearOverride { instance_id: instance_id.clone(), id: id.clone() },
                         Some(p) => Operation::InstanceSetOverride { instance_id: instance_id.clone(), id: id.clone(), value: p },
@@ -825,11 +891,23 @@ impl Document {
                         doc.nodes.insert(id.clone(), next);
                     }
                     changed.insert(id.clone());
+                    for copy in doc.expanded_copies(&inst) {
+                        doc.rerender_instance(&copy, &mut changed).map_err(comp)?;
+                    }
                     inverse.push(Operation::InstanceSetOverride { instance_id: instance_id.clone(), id: id.clone(), value: previous });
                 }
             }
         }
 
+        if doc.nodes.len() > crate::MAX_NODES {
+            return Err(ApplyError::TooManyNodes);
+        }
+        if tx.operations.iter().any(|op| matches!(op, Operation::ComponentDefine { .. } | Operation::ComponentSetProgram { .. }
+            | Operation::ComponentSetProps { .. } | Operation::NodeDelete { .. } | Operation::InstanceRestore { .. }
+            | Operation::SubtreeRestore { .. } | Operation::InstanceDelete { .. }))
+        {
+            doc.check_code_components().map_err(comp)?;
+        }
         sync_roots(&mut doc);
         inverse.reverse();
         Ok(TransactionResult {
@@ -842,9 +920,9 @@ impl Document {
 
 /// Whether a node placed under template element `parent` is a slot's default content
 /// (copied into each new instance once, never bound).
-fn slot_content_parent(doc: &Document, parent: &str) -> bool {
+pub(crate) fn slot_content_parent(doc: &Document, parent: &str) -> bool {
     let is_target = doc.template_owner(parent).and_then(|c| doc.components.get(&c)).is_some_and(|c| c.slot_targets().any(|t| t == parent));
-    is_target || doc.in_slot_defaults(parent)
+    is_target || doc.populated_slot(parent) || doc.in_slot_defaults(parent)
 }
 
 /// Replaces slot `name`'s default content in instance `inst` with `content`.

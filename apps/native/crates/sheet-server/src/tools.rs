@@ -854,6 +854,8 @@ impl Ctx<'_> {
             "getComputedStyles" => self.get_computed_styles(args),
             "setText" => self.set_text(args),
             "listComponents" => self.list_components(args),
+            "importComponent" | "getComponent" | "linkComponentUsage" | "previewComponentSync"
+            | "confirmComponentSync" | "resetInstance" => self.component_tool(name, args),
             "exportCode" => self.export_code(args),
             _ => Err(ToolError(format!("There is no tool called `{name}`; tools/list names every tool."))),
         }
@@ -892,6 +894,13 @@ impl Ctx<'_> {
             .map_err(|e| ToolError(format!("The transaction is not a valid WebTransaction ({e}); nothing was applied. Each operation needs a `type` such as node.insert, node.patch, node.move, node.delete, rule.insert or rule.patch.")))?;
         if tx.operations.is_empty() || tx.operations.len() > 2_000 {
             return Err(ToolError("A transaction carries 1 to 2000 operations; nothing was applied.".into()));
+        }
+        if tx.operations.iter().any(|op| matches!(op,
+            Operation::InstanceRestore { .. } | Operation::ComponentSetProgram { .. } | Operation::InstanceSetSource { .. }
+            | Operation::SubtreeInsert { .. } | Operation::SubtreeRestore { .. }
+            | Operation::ComponentDefine { component: sheet_model::Component { program: Some(_), .. }, .. }
+        )) {
+            return Err(ToolError("Use importComponent or linkComponentUsage to set source links. Restore records are reserved for undo.".into()));
         }
         if args.get("dryRun").and_then(Value::as_bool) == Some(true) {
             let (doc, revision) = load(self.db, design, draft)?;

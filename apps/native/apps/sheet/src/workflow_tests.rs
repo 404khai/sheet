@@ -8,6 +8,623 @@ fn editor_with_text() -> App {
     app
 }
 
+fn editor_with_card() -> App {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(ed.paste_html(db, r#"<article data-name="Card" style="position:absolute;left:80px;top:60px;display:flex;flex-direction:column;width:260px;padding:16px;gap:12px"><h2 data-name="Title" style="margin:0px">Team</h2><div data-name="Actions" style="display:flex;min-height:36px"></div></article>"#));
+        ed.define_component(db);
+        let root = ed.selected.clone().expect("card");
+        let children = ed.index.children(&root).to_vec();
+        ed.select(Some(children[0].clone()));
+        ed.expose_text(db);
+        ed.select(Some(children[1].clone()));
+        ed.make_slot(db);
+        ed.select(Some(root));
+        let c = ed.selected_instance().expect("card instance").0.component_id.clone();
+        ed.add_variant(db, &c, "size: sm, lg");
+        assert!(ed.status.is_none(), "{:?}", ed.status);
+    });
+    app
+}
+
+fn same_design(actual: &sheet_model::Document, expected: &sheet_model::Document) {
+    let mut actual = actual.clone();
+    actual.metadata.updated_at = expected.metadata.updated_at;
+    assert_eq!(&actual, expected);
+}
+
+#[test]
+fn pasted_tsx_is_one_undoable_component_with_editable_typed_props() {
+    use sheet_model::{PropValue, Transaction, component_sync::LinkUsage, jsx::Import};
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        let before = ed.doc.clone();
+        let code = r#"export const Metric = ({ label = "Revenue", count = 2, active = false }: {
+            label?: string; count?: number; active?: boolean
+        }) => <section><b>{label}</b><span>{count}</span>{active && <i>New</i>}</section>"#;
+        ed.paste_component(db, code);
+        let inst = ed.selected_instance().expect("placed metric").0.clone();
+        let c = &ed.doc.components[&inst.component_id];
+        assert_eq!(c.name, "Metric");
+        assert!(c.source().is_none());
+        assert!(ed.component_request(&inst.id, "connect").unwrap().contains("importComponent"));
+        assert!(ed.doc.node_html(&inst.root_id).contains("Revenue"));
+        let inactive = ed.doc.descendants(&ed.index, &inst.root_id).into_iter()
+            .find(|id| ed.doc.element(id).is_some_and(|el| el.tag == "i")).unwrap();
+        assert!(!ed.rows.iter().any(|(id, _)| id == &inactive));
+        let after = ed.doc.clone();
+        ed.undo(db);
+        same_design(&ed.doc, &before);
+        ed.redo(db);
+        same_design(&ed.doc, &after);
+        ed.paste_component(db, code);
+        ed.paste_component(db, "function Bad() { useEffect(() => {}); return <span/> }");
+        ed.paste_component(db, "function A(){return <i/>} function B(){return <b/>}");
+        same_design(&ed.doc, &after);
+        for (prop, value) in [("label", "Orders"), ("count", "17")] {
+            ed.start_prop_value(&inst.id, prop);
+            *ed.prop_edit.as_mut().unwrap().field_mut() = rune::TextEdit::new(value);
+            ed.commit_prop_edit(db);
+        }
+        assert_eq!(ed.doc.instances[&inst.id].props["label"], PropValue::Text("Orders".into()));
+        assert_eq!(ed.doc.instances[&inst.id].props["count"], PropValue::Number(17.into()));
+        ed.start_prop_value(&inst.id, "count");
+        *ed.prop_edit.as_mut().unwrap().field_mut() = rune::TextEdit::new("no");
+        ed.commit_prop_edit(db);
+        assert_eq!(ed.doc.instances[&inst.id].props["count"], PropValue::Number(17.into()));
+        ed.set_prop(db, &inst.id, "active", Some(PropValue::Bool(true)));
+        assert!(ed.rows.iter().any(|(id, _)| id == &inactive));
+        let plan = ed.doc.import_component(&Import {
+            code: code.into(), path: Some("src/Metric.tsx".into()), symbol: "Metric".into(), component_id: Some(inst.component_id.clone()),
+            reviewed_baseline: Some(ed.doc.component_fingerprint(&ed.doc.components[&inst.component_id]).unwrap()), ..Default::default()
+        }).unwrap();
+        ed.transact(db, Transaction::new("Link Metric", plan.operations));
+        assert!(ed.component_request(&inst.id, "instance").is_err());
+        assert!(ed.component_request(&inst.id, "link").unwrap().contains("linkComponentUsage"));
+        let ops = ed.doc.link_usage(&LinkUsage {
+            instance_id: inst.id.clone(), path: "src/App.tsx".into(), owner: "App".into(),
+            code: "function App(){return <Metric/>}".into(), ..Default::default()
+        }).unwrap();
+        ed.transact(db, Transaction::new("Link usage", ops));
+        for scope in ["instance", "component", "variant"] {
+            let prompt = ed.component_request(&inst.id, scope).unwrap();
+            assert!(prompt.contains(&ed.design.id) && prompt.contains(&inst.id));
+            assert!(prompt.contains(&format!("scope \"{scope}\"")) && prompt.contains("previewComponentSync") && prompt.contains("approval"));
+        }
+    });
+}
+
+#[test]
+fn component_layers_drill_into_text_but_protect_structure_and_keep_edits_local() {
+    use sheet_model::{Node, Operation, Override, PropValue, Transaction};
+    let mut app = editor_with_card();
+    app.with_editor(|ed, db| {
+        let (first, _) = ed.selected_instance().expect("first");
+        let (root, iid, component) = (first.root_id.clone(), first.id.clone(), first.component_id.clone());
+        let title = ed.index.children(&root)[0].clone();
+        let label = ed.index.children(&title)[0].clone();
+        assert_eq!(ed.pick(&title), root);
+        assert!(ed.rows.contains(&(title.clone(), 1)) && ed.rows.contains(&(label.clone(), 2)));
+        ed.toggle_collapsed(db, &root, false);
+        assert!(!ed.rows.iter().any(|(id, _)| id == &title));
+        ed.expand_to(&label).expect("expand nested text layer");
+        ed.select(None);
+        ed.insert_instance(db, &component);
+        let other = ed.selected.clone().expect("second");
+        ed.select_pointer(title.clone(), false);
+        assert_eq!(ed.selected.as_ref(), Some(&title));
+        assert!(!ed.can_move(&title));
+        let before = ed.revision();
+        ed.duplicate(db);
+        ed.delete_selected(db);
+        ed.move_layer(db, &title, None);
+        ed.define_component(db);
+        assert_eq!(ed.revision(), before);
+        ed.transact(db, Transaction::new("Legacy override", vec![Operation::InstanceSetOverride {
+            instance_id: iid.clone(), id: label.clone(), value: Override::Text { text: "Legacy".into() },
+        }]));
+        let legacy = ed.doc.clone();
+        assert!(ed.begin_canvas_text(&title));
+        ed.canvas_text.as_mut().expect("editing").edit = rune::TextEdit::new("Business");
+        ed.commit_canvas_text(db);
+        let record = &ed.doc.instances[&iid];
+        assert_eq!(record.props["title"], PropValue::Text("Business".into()));
+        assert!(!record.overrides.contains_key(&label));
+        let other_title = &ed.index.children(&other)[0];
+        assert!(matches!(&ed.doc.nodes[&ed.index.children(other_title)[0]], Node::Text(t) if t.text == "Team"));
+        ed.undo(db);
+        same_design(&ed.doc, &legacy);
+        ed.redo(db);
+        ed.select(Some(label));
+        ed.text_edit = Some(rune::TextEdit::new("Enterprise"));
+        ed.commit_text(db);
+        assert_eq!(ed.doc.instances[&iid].props["title"], PropValue::Text("Enterprise".into()));
+    });
+}
+
+#[test]
+fn component_double_click_keeps_the_editor_focused_and_commits_the_prop() {
+    let app = editor_with_card();
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    rt.settle_all();
+    rt.frame(0.016);
+    let ed = rt.state.editor().expect("editor");
+    let card = ed.selected_instance().expect("card").0.clone();
+    let title = ed.index.children(&card.root_id)[0].clone();
+    let [x, y, _, h] = ed.displayed_rect(&title).expect("layout");
+    let (x, y) = (ed.viewport[0] + ed.pan[0] + (x + 12.) * ed.zoom, ed.viewport[1] + ed.pan[1] + (y + h / 2.) * ed.zoom);
+    let revision = ed.revision();
+    rt.pointer_move(x, y);
+    for _ in 0..2 {
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+    }
+    rt.pointer_move(x + 320., y);
+    rt.frame(0.016);
+    let ed = rt.state.editor().expect("editing");
+    assert_eq!(ed.selected.as_ref(), Some(&title));
+    assert!(rt.find("canvas-text").is_some());
+    for key in [rune::Key::End, rune::Key::Text(" plan".into()), rune::Key::Enter] {
+        rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+        rt.frame(0.016);
+    }
+    let ed = rt.state.editor().expect("committed");
+    assert!(ed.canvas_text.is_none());
+    assert_eq!(ed.revision(), revision + 1);
+    assert_eq!(ed.doc.instances[&card.id].props["title"], sheet_model::PropValue::Text("Team plan".into()));
+}
+
+#[test]
+fn component_slot_paste_reset_and_instance_reset_are_independent_undo_steps() {
+    use sheet_model::PropValue;
+    let mut app = editor_with_card();
+    app.with_editor(|ed, db| {
+        let (card, _) = ed.selected_instance().expect("card");
+        let (root, iid) = (card.root_id.clone(), card.id.clone());
+        let slot = ed.index.children(&root)[1].clone();
+        let at = ed.movable(&root);
+        ed.set_prop(db, &iid, "title", Some(PropValue::Text("Studio".into())));
+        ed.set_style(db, "background", Some("#ff0000".into()));
+        ed.select(None);
+        ed.new_component(db);
+        let button = ed.selected_instance().expect("button").0.clone();
+        let clip = ed.copy_selection();
+        ed.select(Some(slot.clone()));
+        ed.paste(db, &clip);
+        let copy = ed.selected_instance().expect("copied button").0.clone();
+        assert_ne!(copy.id, button.id);
+        assert_eq!(copy.component_id, button.component_id);
+        assert_eq!(ed.index.children(&slot), [copy.root_id.clone()]);
+        assert!(ed.can_move(&copy.root_id));
+        assert!(!ed.doc.element(&copy.root_id).expect("button").styles.contains_key("position"));
+        ed.select(Some(slot.clone()));
+        assert!(ed.paste_html(db, "<span>Instructions</span>"));
+        assert_eq!(ed.index.children(&slot).len(), 2);
+        let filled = ed.doc.clone();
+        ed.reset_instance(db, &iid, Some("children"));
+        assert!(ed.index.children(&slot).is_empty(), "{:?}", ed.status);
+        assert!(ed.doc.instances[&iid].props.contains_key("title"));
+        assert!(!ed.doc.instances.contains_key(&copy.id));
+        ed.undo(db);
+        same_design(&ed.doc, &filled);
+        ed.reset_instance(db, &iid, None);
+        assert_eq!(ed.movable(&root), at);
+        assert!(ed.doc.instances[&iid].props.is_empty());
+        assert!(ed.index.children(&slot).is_empty());
+        assert!(!ed.doc.element(&root).expect("card").styles.contains_key("background"));
+        ed.undo(db);
+        same_design(&ed.doc, &filled);
+    });
+}
+
+#[test]
+fn component_frame_duplicate_and_copy_preserve_slots_overrides_links_and_interactions() {
+    use sheet_model::{Operation, Override, PropValue, Transaction, interactions::{Action, Interaction, Trigger}};
+    let mut app = editor_with_card();
+    app.with_editor(|ed, db| {
+        let card = ed.selected_instance().expect("card").0.clone();
+        let slot = ed.index.children(&card.root_id)[1].clone();
+        let title = ed.index.children(&card.root_id)[0].clone();
+        ed.set_prop(db, &card.id, "title", Some(PropValue::Text("Members".into())));
+        ed.set_prop(db, &card.id, "size", Some(PropValue::Text("lg".into())));
+        ed.select(Some(title.clone()));
+        ed.set_style(db, "color", Some("#5533aa".into()));
+        ed.select(Some(slot.clone()));
+        ed.new_component(db);
+        let action = ed.selected_instance().expect("action").0.clone();
+        ed.set_style(db, "border-radius", Some("16px".into()));
+        ed.add_frame(db, 480., 360., "Screen");
+        let frame = ed.selected.clone().expect("frame");
+        ed.transact(db, Transaction::new("Compose", vec![
+            Operation::NodeMove { id: card.root_id.clone(), parent_id: Some(frame.clone()), order: 1. },
+            Operation::InteractionSet { id: frame.clone(), interactions: vec![Interaction {
+                id: "large".into(), trigger: Trigger::Click, action: Action::SetVariant { instance: card.root_id.clone(), prop: "size".into(), value: "lg".into() },
+            }] },
+        ]));
+        ed.select(Some(frame.clone()));
+        let clip = ed.copy_selection();
+        let before = ed.doc.clone();
+        for paste in [false, true] {
+            ed.select(Some(frame.clone()));
+            if paste { ed.paste(db, &clip); } else { ed.duplicate(db); }
+            let copy = ed.selected.clone().expect("copied frame");
+            assert_ne!(copy, frame, "{:?}", ed.status);
+            let child = &ed.index.children(&copy)[0];
+            let cloned = ed.doc.instance_rooted_at(child).expect("linked card");
+            assert_ne!(cloned.id, card.id);
+            assert_eq!(cloned.component_id, card.component_id);
+            assert_eq!(cloned.props, before.instances[&card.id].props);
+            assert_eq!(ed.movable(child), ed.movable(&card.root_id));
+            let header = &ed.index.children(child)[0];
+            assert_eq!(cloned.overrides[header], before.instances[&card.id].overrides[&title]);
+            let body = &ed.index.children(child)[1];
+            let button = ed.doc.instance_rooted_at(&ed.index.children(body)[0]).expect("linked action");
+            assert_ne!(button.id, action.id);
+            assert_eq!(button.component_id, action.component_id);
+            assert!(matches!(&button.overrides[&button.root_id], Override::CustomProperties { properties } if properties["border-radius"].as_deref() == Some("16px")));
+            assert!(matches!(&ed.doc.interactions(&copy)[0].action, Action::SetVariant { instance, .. } if instance == child));
+            let copied = ed.doc.clone();
+            assert!(ed.doc.descendants(&ed.index, &copy).iter().all(|id| !before.nodes.contains_key(id)));
+            ed.undo(db);
+            same_design(&ed.doc, &before);
+            ed.redo(db);
+            same_design(&ed.doc, &copied);
+            ed.undo(db);
+            same_design(&ed.doc, &before);
+        }
+    });
+}
+
+#[test]
+fn component_duplicate_group_and_ungroup_keep_instance_placement_and_attributes() {
+    use sheet_model::{Operation, Override, PropValue, Transaction};
+    let mut app = editor_with_card();
+    app.with_editor(|ed, db| {
+        let card = ed.selected_instance().expect("card").0.clone();
+        let root = card.root_id.clone();
+        let (x, y) = ed.movable(&root).expect("original placement");
+        let Override::CustomProperties { mut properties } = card.overrides[&root].clone() else { panic!("placed card") };
+        properties.insert("background".into(), Some("#ddd".into()));
+        ed.transact(db, Transaction::new("Customize", vec![
+            Operation::InstanceClearOverride { instance_id: card.id.clone(), id: root.clone() },
+            Operation::InstanceSetOverride {
+                instance_id: card.id.clone(), id: root.clone(),
+                value: Override::Attributes { attributes: [("aria-label".into(), Some("Plan".into()))].into(), properties },
+            },
+        ]));
+        let before = ed.doc.clone();
+        ed.duplicate(db);
+        let copy = ed.selected_instance().expect("duplicate").0.clone();
+        assert_ne!(copy.id, card.id, "{:?}", ed.status);
+        let copied = copy.root_id.clone();
+        ed.set_prop(db, &copy.id, "title", Some(PropValue::Text("New plan".into())));
+        assert_eq!(ed.movable(&copied), Some((x + 16., y + 16.)));
+        assert_eq!(ed.doc.element(&copied).expect("copy").attributes["aria-label"], "Plan");
+        assert_eq!(ed.doc.element(&copied).expect("copy").styles["background"], "#ddd");
+        let placed = ed.doc.clone();
+        ed.frame_selection(db);
+        let frame = ed.selected.clone().expect("wrapper");
+        assert_ne!(frame, copied, "{:?}", ed.status);
+        assert_eq!(ed.index.children(&frame), [copied.clone()]);
+        assert_eq!(ed.movable(&copied), Some((0., 0.)));
+        ed.ungroup(db);
+        assert_eq!(ed.movable(&copied), Some((x + 16., y + 16.)), "{:?}", ed.status);
+        assert_eq!(ed.doc.instance_rooted_at(&copied).expect("link").id, copy.id);
+        assert_eq!(ed.doc.element(&copied).expect("unwrapped").attributes["aria-label"], "Plan");
+        ed.undo(db);
+        ed.undo(db);
+        same_design(&ed.doc, &placed);
+        ed.undo(db);
+        ed.undo(db);
+        same_design(&ed.doc, &before);
+    });
+}
+
+#[test]
+fn component_interactions_target_copied_siblings_after_a_rerender() {
+    use sheet_model::{Operation, PropValue, Transaction, interactions::{Action, Interaction, Trigger}};
+    let mut app = editor_with_card();
+    app.with_editor(|ed, db| {
+        let card = ed.selected_instance().expect("card").0.clone();
+        let template = card.bindings[&card.root_id].clone();
+        ed.add_rect(db, [470., 110., 160., 70.]);
+        let target = ed.selected.clone().expect("sibling");
+        ed.transact(db, Transaction::new("Link", vec![Operation::InteractionSet {
+            id: template, interactions: vec![Interaction {
+                id: "highlight".into(), trigger: Trigger::Click, action: Action::ToggleClass { target: target.clone(), class: "highlight".into() },
+            }],
+        }]));
+        ed.select_pointer(card.root_id.clone(), true);
+        let before = ed.doc.clone();
+        ed.duplicate(db);
+        let roots = ed.ordered_selection();
+        assert_eq!(roots.len(), 2);
+        let copy = ed.doc.instance_rooted_at(&roots[0]).expect("copied card").clone();
+        assert_ne!(copy.id, card.id, "{:?}", ed.status);
+        assert_ne!(roots[1], target);
+        ed.set_prop(db, &copy.id, "size", Some(PropValue::Text("lg".into())));
+        assert!(matches!(&ed.doc.interactions(&copy.root_id)[0].action, Action::ToggleClass { target, .. } if target == &roots[1]));
+        assert!(matches!(&ed.doc.interactions(&card.root_id)[0].action, Action::ToggleClass { target: old, .. } if old == &target));
+        ed.undo(db);
+        ed.undo(db);
+        same_design(&ed.doc, &before);
+    });
+}
+
+#[test]
+fn component_wrapping_an_explicitly_emptied_root_slot_does_not_restore_its_default() {
+    use sheet_model::{Operation, Transaction};
+    let mut app = editor_with_text();
+    app.with_editor(|ed, db| {
+        ed.define_component(db);
+        ed.make_slot(db);
+        let inner = ed.selected.clone().expect("root slot");
+        let text = ed.index.children(&inner)[0].clone();
+        ed.select(Some(text));
+        ed.delete_selected(db);
+        assert!(ed.index.children(&inner).is_empty());
+        ed.add_frame(db, 420., 260., "Container");
+        let frame = ed.selected.clone().expect("frame");
+        ed.transact(db, Transaction::new("Move", vec![Operation::NodeMove { id: inner, parent_id: Some(frame), order: 1. }]));
+        let before = ed.doc.clone();
+        ed.define_component(db);
+        let component = ed.selected_instance().expect("outer").0.component_id.clone();
+        let after = ed.doc.clone();
+        ed.undo(db);
+        same_design(&ed.doc, &before);
+        ed.redo(db);
+        same_design(&ed.doc, &after);
+        ed.select(None);
+        ed.insert_instance(db, &component);
+        let outer = ed.selected.as_ref().expect("second");
+        let child = &ed.index.children(outer)[0];
+        assert!(ed.doc.instance_rooted_at(child).is_some());
+        assert!(ed.slots.contains(child));
+        assert!(ed.index.children(child).is_empty(), "intentionally empty, not an unexpanded placeholder");
+        let root = child.clone();
+        let iid = ed.doc.instance_rooted_at(&root).expect("inner card").id.clone();
+        ed.reset_instance(db, &iid, Some("children"));
+        assert!(ed.index.children(&root).is_empty(), "reset must honor an empty default in the enclosing template");
+    });
+}
+
+#[test]
+fn component_creation_preserves_nested_instances_and_their_defaults_on_future_uses() {
+    use sheet_model::{Operation, PropValue, Transaction};
+    let mut app = editor_with_card();
+    app.with_editor(|ed, db| {
+        let card = ed.selected_instance().expect("card").0.clone();
+        let title = ed.index.children(&card.root_id)[0].clone();
+        let slot = ed.index.children(&card.root_id)[1].clone();
+        ed.set_prop(db, &card.id, "title", Some(PropValue::Text("Nested title".into())));
+        ed.select(Some(title.clone()));
+        ed.set_style(db, "color", Some("#5533aa".into()));
+        ed.select(Some(slot));
+        ed.new_component(db);
+        let button = ed.selected_instance().expect("slot button").0.clone();
+        ed.add_frame(db, 480., 360., "Screen");
+        let frame = ed.selected.clone().expect("frame");
+        ed.transact(db, Transaction::new("Move", vec![Operation::NodeMove { id: card.root_id.clone(), parent_id: Some(frame.clone()), order: 1. }]));
+        let before = ed.doc.clone();
+        ed.define_component(db);
+        let outer = ed.doc.instance_rooted_at(&frame).unwrap_or_else(|| panic!("{:?}", ed.status)).clone();
+        assert_eq!(ed.doc.instances[&card.id], before.instances[&card.id]);
+        assert!(outer.bindings.contains_key(&card.root_id) && !outer.bindings.contains_key(&title));
+        assert_eq!(ed.component_uses(&card.component_id).count(), 1);
+        let after = ed.doc.clone();
+        ed.undo(db);
+        same_design(&ed.doc, &before);
+        ed.redo(db);
+        same_design(&ed.doc, &after);
+        ed.select(None);
+        ed.insert_instance(db, &outer.component_id);
+        let second = ed.selected.clone().expect("second");
+        let nested = ed.index.children(&second)[0].clone();
+        assert_eq!(ed.index.children(&nested).len(), 2);
+        let nested_title = &ed.index.children(&nested)[0];
+        let nested_slot = &ed.index.children(&nested)[1];
+        let new_card = ed.doc.instance_rooted_at(&nested).expect("nested card");
+        let placeholder = ed.doc.instance_rooted_at(&outer.bindings[&card.root_id]).expect("nested template");
+        assert!(placeholder.populated);
+        assert_eq!(placeholder.props["title"], PropValue::Text("Nested title".into()));
+        let placeholder_title = &ed.index.children(&placeholder.root_id)[0];
+        assert_eq!(placeholder.overrides[placeholder_title], after.instances[&card.id].overrides[&title]);
+        assert_eq!(ed.doc.effective_props(new_card).expect("inherited title")["title"], PropValue::Text("Nested title".into()));
+        assert!(matches!(&ed.doc.nodes[&ed.index.children(nested_title)[0]], sheet_model::Node::Text(t) if t.text == "Nested title"));
+        assert_eq!(ed.doc.element(nested_title).expect("title").styles["color"], "#5533aa");
+        assert_eq!(ed.index.children(nested_slot).len(), 1);
+        let new_button = ed.doc.instance_rooted_at(&ed.index.children(nested_slot)[0]).expect("nested button");
+        assert_eq!(new_button.component_id, button.component_id);
+        assert_ne!(new_button.id, button.id);
+        assert!(!ed.doc.instance_rooted_at(&second).expect("outer").bindings.contains_key(nested_title));
+        let new_id = new_button.id.clone();
+        let slot_id = nested_slot.clone();
+        let outer_id = ed.doc.instance_rooted_at(&second).expect("outer").id.clone();
+        let before_reset = ed.doc.clone();
+        ed.reset_instance(db, &outer_id, None);
+        assert_eq!(ed.index.children(&slot_id).len(), 1, "{:?}", ed.status);
+        let restored = ed.doc.instance_rooted_at(&ed.index.children(&slot_id)[0]).expect("restored button");
+        assert_eq!(restored.component_id, button.component_id);
+        assert_ne!(restored.id, new_id);
+        ed.undo(db);
+        same_design(&ed.doc, &before_reset);
+        ed.select(Some(nested.clone()));
+        assert_eq!(ed.selected_instance().expect("nested selected").0.component_id, card.component_id);
+        let revision = ed.revision();
+        ed.delete_selected(db);
+        ed.detach_instance(db);
+        ed.duplicate(db);
+        assert_eq!(ed.revision(), revision);
+        let clip = ed.copy_selection();
+        ed.select(None);
+        ed.paste(db, &clip);
+        let copied = ed.selected_instance().expect("independent linked card").0;
+        assert_ne!(copied.root_id, nested);
+        assert_eq!(copied.props["title"], PropValue::Text("Nested title".into()));
+        let copied_title = &ed.index.children(&copied.root_id)[0];
+        assert_eq!(copied.overrides[copied_title], after.instances[&card.id].overrides[&title]);
+        ed.undo(db);
+        ed.select(Some(second.clone()));
+        let before_detach = ed.doc.clone();
+        ed.detach_instance(db);
+        assert!(ed.doc.instance_rooted_at(&second).is_none(), "{:?}", ed.status);
+        let child = ed.doc.instance_rooted_at(&nested).expect("nested link survived");
+        assert_eq!(child.component_id, card.component_id);
+        assert_eq!(child.props["title"], PropValue::Text("Nested title".into()));
+        assert_eq!(child.overrides[&ed.index.children(&nested)[0]], after.instances[&card.id].overrides[&title]);
+        assert!(ed.can_move(&nested));
+        let detached = ed.doc.clone();
+        ed.undo(db);
+        same_design(&ed.doc, &before_detach);
+        ed.redo(db);
+        same_design(&ed.doc, &detached);
+    });
+}
+
+#[test]
+fn choosing_a_component_option_commits_one_transaction_on_release() {
+    let app = editor_with_card();
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.frame(0.);
+    rt.settle_all();
+    rt.frame(0.016);
+    let revision = rt.state.editor().unwrap().revision();
+    rt.click("prop/size/options/lg");
+    rt.frame(0.016);
+    assert_eq!(rt.state.editor().unwrap().revision(), revision + 1);
+    let (x, y) = rt.find("prop/size/options/lg").unwrap();
+    let (end, _) = rt.find("prop/size/options/sm").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_move(end, y);
+    rt.frame(0.016);
+    assert_eq!(rt.state.editor().unwrap().revision(), revision + 1);
+    rt.pointer_up(end, y);
+    rt.frame(0.016);
+    assert_eq!(rt.state.editor().unwrap().revision(), revision + 2);
+    let ed = rt.state.editor().unwrap();
+    assert_eq!(ed.selected_instance().unwrap().0.props["size"], sheet_model::PropValue::Text("sm".into()));
+}
+
+#[test]
+fn component_library_inserts_by_button_or_drag_and_the_slot_accepts_a_real_paste() {
+    let app = editor_with_card();
+    let ed = app.editor().expect("editor");
+    let card = ed.selected_instance().expect("card").0.clone();
+    let slot = ed.index.children(&card.root_id)[1].clone();
+    let library = format!("component/{}", card.component_id);
+    let board = rune::clipboard::memory();
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.use_clipboard(&board);
+    rt.frame(0.);
+    rt.settle_all();
+    rt.frame(0.016);
+    assert!(rt.find("prop/add/variant").is_none());
+    rt.click("instance/shared");
+    rt.frame(0.016);
+    assert!(rt.find("prop/add/variant").is_some());
+    rt.click(&format!("layer/{slot}"));
+    rt.frame(0.016);
+    let ed = rt.state.editor().expect("slot selected");
+    assert_eq!(ed.selected.as_ref(), Some(&slot));
+    assert!(!ed.editing_shared_props);
+    assert!(rt.find(&format!("slot/{slot}")).is_some());
+    rt.click(&format!("layer/{}", card.root_id));
+    rt.frame(0.016);
+    rt.click(&format!("{library}/insert"));
+    rt.frame(0.016);
+    let ed = rt.state.editor().expect("instance inserted");
+    assert_eq!(ed.component_uses(&card.component_id).count(), 2);
+    assert_ne!(ed.selected.as_ref(), Some(&card.root_id));
+    rt.click(&library);
+    rt.frame(0.016);
+    let ed = rt.state.editor().expect("navigated");
+    assert_eq!(ed.selected.as_ref(), Some(&card.root_id));
+    let before = ed.revision();
+    let [x, y, w, h] = ed.viewport;
+    let point = [x + w * 0.2, y + h * 0.2];
+    let (sx, sy) = rt.find(&library).expect("library row");
+    rt.pointer_move(sx, sy);
+    rt.pointer_down(sx, sy);
+    rt.pointer_move(point[0], point[1]);
+    rt.frame(0.016);
+    assert_eq!(rt.state.editor().expect("preview").revision(), before);
+    assert!(rt.find("component/preview").is_some());
+    rt.pointer_up(point[0], point[1]);
+    rt.frame(0.016);
+    let ed = rt.state.editor().expect("placed");
+    assert_eq!(ed.revision(), before + 1, "{:?}", ed.status);
+    assert_eq!(ed.component_uses(&card.component_id).count(), 3);
+    assert!(ed.component_drag.is_none());
+    rt.update(|app, tx| app.copy_layers(tx));
+    rt.frame(0.016);
+    rt.click(&format!("layer/{}", card.root_id));
+    rt.frame(0.016);
+    rt.click("prop/children/paste");
+    rt.frame(0.016);
+    rt.frame(0.016);
+    let ed = rt.state.editor().expect("pasted");
+    assert_eq!(ed.index.children(&slot).len(), 1, "{:?}", ed.status);
+    let child = &ed.index.children(&slot)[0];
+    assert_eq!(ed.doc.instance_rooted_at(child).expect("linked paste").component_id, card.component_id);
+    assert_eq!(ed.selected.as_ref(), Some(child));
+}
+
+#[test]
+fn component_subtree_transactions_reject_invalid_or_incomplete_graphs_atomically() {
+    use sheet_model::{Operation, Transaction};
+    let mut app = editor_with_card();
+    let ed = app.editor_mut().expect("editor");
+    let clip = ed.copy_selection();
+    let card = ed.selected_instance().expect("card").0;
+    let copy = clip.fresh_copy().expect("copy");
+    let invalid = |layers: sheet_model::clipboard::Layers| {
+        assert!(ed.doc.apply(&Transaction::new("Invalid", vec![layers.into_operation()])).is_err());
+    };
+    invalid(clip.clone());
+    let mut tampered = copy.clone();
+    tampered.instances[0].bindings.remove(tampered.nodes[1].id());
+    invalid(tampered);
+    let mut foreign = copy.clone();
+    foreign.instances[0].bindings.insert(card.root_id.clone(), card.bindings[&card.root_id].clone());
+    invalid(foreign);
+    let mut duplicate_id = copy.clone();
+    duplicate_id.instances[0].id = card.id.clone();
+    invalid(duplicate_id);
+    let mut stale = copy.clone();
+    stale.instances[0].component_id = "missing".into();
+    invalid(stale);
+    let mut wrong_parent = copy.clone();
+    if let sheet_model::Node::Element(node) = &mut wrong_parent.nodes[0] {
+        node.parent_id = Some(card.root_id.clone());
+    }
+    invalid(wrong_parent);
+    let mut cycle = copy.clone();
+    if let sheet_model::Node::Element(node) = &mut cycle.nodes[0] {
+        node.parent_id = Some(node.id.clone());
+    }
+    invalid(cycle);
+    let mut unbound = copy;
+    let stray = sheet_model::TextNode {
+        id: "rogue".into(), parent_id: Some(unbound.instances[0].root_id.clone()), order: 4., text: "Not in the template".into(),
+    };
+    unbound.nodes.push(sheet_model::Node::Text(stray));
+    invalid(unbound);
+    let mut recursive = clip.fresh_copy().expect("copy");
+    if let sheet_model::Node::Element(node) = &mut recursive.nodes[0] {
+        node.parent_id = Some(card.bindings[&card.root_id].clone());
+    }
+    let transaction = Transaction::new("Recursive template", vec![Operation::InstanceDelete { id: card.id.clone() }, recursive.into_operation()]);
+    assert!(ed.doc.apply(&transaction).is_err());
+    assert!(ed.doc.instances.contains_key(&card.id));
+}
+
 #[test]
 fn agent_edits_arrive_between_frames_without_interrupting_navigation_or_a_preview() {
     use sheet_model::{Transaction, html::Target};

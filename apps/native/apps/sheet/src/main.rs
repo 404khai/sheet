@@ -113,7 +113,7 @@ pub struct App {
     #[cfg(target_os = "macos")]
     updates: Option<updates::Updates>,
     /// Layers copied with ⌘C, as their subtrees (parents first).
-    pub clipboard: Vec<sheet_model::Node>,
+    pub clipboard: sheet_model::clipboard::Layers,
     /// The HTML that copy also put on the system clipboard, so paste can tell its own copy
     /// (pasted as layers, losslessly) from markup copied elsewhere (imported).
     pub clipboard_html: String,
@@ -219,7 +219,7 @@ impl App {
             settings: None,
             #[cfg(target_os = "macos")]
             updates: None,
-            clipboard: Vec::new(),
+            clipboard: Default::default(),
             clipboard_html: String::new(),
             figma_import: figma_import::ImportState::default(),
             view_theme: std::cell::Cell::new(Theme::dark()),

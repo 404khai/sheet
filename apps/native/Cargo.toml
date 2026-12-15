@@ -16,6 +16,7 @@ resolver = "3"
 members = [
   "crates/sheet-appkit",
   "crates/sheet-model",
+  "crates/sheet-jsx",
   "crates/sheet-css",
   "crates/sheet-layout",
   "crates/sheet-db",
@@ -36,6 +37,7 @@ version = "1.2.0"
 
 [workspace.dependencies]
 sheet-model = { path = "crates/sheet-model" }
+sheet-jsx = { path = "crates/sheet-jsx" }
 sheet-css = { path = "crates/sheet-css" }
 sheet-layout = { path = "crates/sheet-layout" }
 sheet-db = { path = "crates/sheet-db" }

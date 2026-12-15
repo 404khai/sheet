@@ -34,25 +34,48 @@ pub struct Bound {
     pub component: Component,
 }
 
-/// Placement belongs to the instance, never to a variant's look.
-const PLACEMENT: [&str; 6] = ["position", "left", "top", "right", "bottom", "z-index"];
-
 /// The attribute that marks a component's root, so its stylesheet rules match its copies.
 const MARK: &str = "data-component";
 
 impl Editor {
+    pub fn component_request(&self, id: &str, action: &str) -> Result<String, String> {
+        let instance = self.doc.instances.get(id).ok_or("Select the instance again before copying a request.")?;
+        let component = self.doc.components.get(&instance.component_id).ok_or("The component is no longer available.")?;
+        let draft = self.branch.as_ref().map(|b| format!(", draftId {}", b.id)).unwrap_or_default();
+        let read = format!("Read getComponent for Sheet designId {}{draft}, instanceId {id}.", self.design.id);
+        if action == "connect" {
+            return Ok(format!("{read} Help me connect this component to my project. Compare the definition with the repository, preserve the existing Sheet componentId and instances, and show me any differences before using importComponent. Don't edit files or replace local work without my approval."));
+        }
+        if component.source().is_none() {
+            return Err("Connect the component to a source file first.".into());
+        }
+        if action == "link" {
+            return Ok(format!("{read} Identify where this instance is used in the repository. Show me the exact call site and confirm it with me before using linkComponentUsage. Don't guess between matches or change any source files."));
+        }
+        if action != "component" && instance.source.is_none() {
+            return Err("Link this instance to a call site first.".into());
+        }
+        let goal = match action {
+            "instance" => "Change only this linked usage. Leave the shared definition and other uses untouched.",
+            "component" => "Promote my visual edits to the shared definition. Show which other uses will change.",
+            "variant" => "Turn my visual edits into a new variant and select it only at this linked usage. Ask me for the variant name if needed.",
+            _ => return Err("Choose what to sync first.".into()),
+        };
+        Ok(format!("{read} {goal} Read the linked files from the repository, use previewComponentSync with scope \"{action}\", and show me the diff. Wait for my approval before editing files. Verify the patch and project checks before calling confirmComponentSync. Stop if the files or design have changed."))
+    }
+
     pub fn bound_selection(&self) -> Option<Bound> {
         let id = self.selected.as_deref()?;
-        let b = self.doc.bound_index().get(id).cloned()?;
-        let instance = self.doc.instances.get(&b.instance)?.clone();
+        let instance = self.selected_instance()?.0.clone();
+        let template = instance.bindings.get(id)?.clone();
         let component = self.doc.components.get(&instance.component_id)?.clone();
-        Some(Bound { instance, template: b.template, component })
+        Some(Bound { instance, template, component })
     }
 
     /// The value an instance shows for prop `name`: its own, else the template's.
     pub fn prop_value(&self, instance: &Instance, component: &Component, name: &str) -> PropValue {
-        if let Some(v) = instance.props.get(name) {
-            return v.clone();
+        if let Some(v) = self.doc.effective_props(instance).ok().and_then(|mut props| props.remove(name)) {
+            return v;
         }
         match component.prop(name).map(|p| &p.kind) {
             Some(PropKind::Text { target }) => match self.doc.nodes.get(target) {
@@ -60,24 +83,40 @@ impl Editor {
                 _ => PropValue::Text(String::new()),
             },
             Some(PropKind::Attribute { target, attribute }) => PropValue::Text(self.doc.element(target).and_then(|e| e.attributes.get(attribute)).cloned().unwrap_or_default()),
-            Some(PropKind::Variant { default, .. }) => PropValue::Text(default.clone()),
+            Some(PropKind::String { default } | PropKind::Variant { default, .. }) => PropValue::Text(default.clone()),
+            Some(PropKind::Number { default, .. }) => PropValue::Number(default.clone()),
             Some(PropKind::Boolean { default, .. }) => PropValue::Bool(*default),
             Some(PropKind::Slot { .. }) | None => PropValue::Text(String::new()),
         }
     }
 
     pub fn set_prop(&mut self, db: &Db, instance: &str, name: &str, value: Option<PropValue>) {
+        if let Some(inst) = self.doc.instances.get(instance)
+            && inst.props.get(name) == value.as_ref()
+            && !inst.overrides.values().any(|v| matches!(v, Override::Text { .. }))
+        {
+            return;
+        }
         let label = format!("Set {name}");
         self.transact(db, Transaction::new(label, vec![Operation::InstanceSetProps { instance_id: instance.to_owned(), props: BTreeMap::from([(name.to_owned(), value)]) }]));
+    }
+
+    pub fn reset_instance(&mut self, db: &Db, instance: &str, slot: Option<&str>) {
+        let (label, plan) = match slot {
+            Some(name) => (format!("Reset {name} slot"), self.doc.reset_slot(instance, name)),
+            None => ("Reset instance".into(), self.doc.reset_instance(instance)),
+        };
+        match plan {
+            Ok(ops) if ops.is_empty() => {}
+            Ok(ops) => self.transact(db, Transaction::new(label, ops)),
+            Err(error) => self.status = Some(error),
+        }
     }
 
     pub fn start_prop_value(&mut self, instance: &str, prop: &str) {
         let Some(inst) = self.doc.instances.get(instance).cloned() else { return };
         let Some(component) = self.doc.components.get(&inst.component_id).cloned() else { return };
-        let current = match self.prop_value(&inst, &component, prop) {
-            PropValue::Text(s) => s,
-            PropValue::Bool(b) => b.to_string(),
-        };
+        let current = self.prop_value(&inst, &component, prop).display();
         self.prop_edit = Some(PropEdit::Value { instance: instance.to_owned(), prop: prop.to_owned(), field: TextEdit::new(current) });
     }
 
@@ -87,7 +126,19 @@ impl Editor {
 
     pub fn commit_prop_edit(&mut self, db: &Db) {
         match self.prop_edit.take() {
-            Some(PropEdit::Value { instance, prop, field }) => self.set_prop(db, &instance, &prop, Some(PropValue::Text(field.text.clone()))),
+            Some(PropEdit::Value { instance, prop, field }) => {
+                let kind = self.doc.instances.get(&instance).and_then(|i| self.doc.components.get(&i.component_id)?.prop(&prop)).map(|p| &p.kind);
+                let value = if matches!(kind, Some(PropKind::Number { .. })) {
+                    let Ok(n) = field.text.trim().parse() else {
+                        self.status = Some(format!("Enter a number for {prop}. The old value was kept."));
+                        return;
+                    };
+                    PropValue::Number(n)
+                } else {
+                    PropValue::Text(field.text.clone())
+                };
+                self.set_prop(db, &instance, &prop, Some(value));
+            }
             Some(PropEdit::NewVariant { component, field }) => self.add_variant(db, &component, &field.text),
             None => {}
         }
@@ -126,7 +177,7 @@ impl Editor {
     }
 
     pub fn can_expose_text(&self) -> bool {
-        self.bound_selection().is_some_and(|b| self.template_text(&b.template).is_some_and(|t| !b.component.props.iter().any(|p| matches!(&p.kind, PropKind::Text { target } if *target == t))))
+        self.bound_selection().is_some_and(|b| self.template_text(&b.template).is_some_and(|t| b.component.text_prop_for(&t).is_none()))
     }
 
     /// Makes the selected text of an instance a text prop of its component.
@@ -210,7 +261,7 @@ impl Editor {
             Some(Override::Attributes { attributes, properties }) => (attributes.clone(), properties.clone()),
             _ => (BTreeMap::new(), BTreeMap::new()),
         };
-        let (look, keep): (BTreeMap<_, _>, BTreeMap<_, _>) = styles.into_iter().partition(|(k, v)| v.is_some() && !PLACEMENT.contains(&k.as_str()));
+        let (look, keep): (BTreeMap<_, _>, BTreeMap<_, _>) = styles.into_iter().partition(|(k, v)| v.is_some() && !sheet_model::is_placement(k));
         if look.is_empty() {
             self.status = Some(format!("Restyle this instance first; its style changes become the {prop}={value} look."));
             return;

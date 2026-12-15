@@ -101,7 +101,7 @@ pub const FRAME_PRESET_GROUPS: &[FramePresetGroup] = &[
 ];
 
 pub const NEW_FRAME_SIZE: (f64, f64) = (320.0, 240.0);
-const FRAME_GAP: f64 = 48.0;
+pub const FRAME_GAP: f64 = 48.0;
 const FIRST_FRAME_ORIGIN: (f64, f64) = (80.0, 80.0);
 
 pub fn find_preset(name: &str) -> Option<FramePreset> {

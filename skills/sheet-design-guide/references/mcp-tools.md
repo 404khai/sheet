@@ -71,6 +71,12 @@ For payloads that the advertised schema describes as generic objects, read
 | `listVariables` | `designId` | `draftId` |
 | `setVariables` | `designId` | `modes`, `deleteModes`, `draftId`, `variables`, `rename` |
 | `listComponents` | `designId` | `draftId` |
+| `getComponent` | `designId`, `componentId` or `instanceId` | `draftId` |
+| `importComponent` | `designId`, `symbol`, `code`, `expectedRevision` | `draftId`, `repository`, `path`, `componentId`, `baseRevision`, `css`, `dependencies`, `defaults`, `options`, `reviewedBaseline`, `confirmed` |
+| `linkComponentUsage` | `designId`, `instanceId`, `expectedRevision`, `path`, `owner`, `code` (or `unlink` and `confirmed`) | `draftId`, `tag`, `key`, `baseRevision` |
+| `previewComponentSync` | `designId`, `scope`, `code`, `instanceId` or `componentId` | `draftId`, `usageCode`, `variantName`, `variantValue`, `proposedDefinition`, `includeSlots` |
+| `confirmComponentSync` | Original `designId`, `scope`, `code`, `instanceId` or `componentId`, plus `previewId`, `expectedRevision`, `confirmed`, `appliedFiles` | Repeat the preview's `draftId`, `usageCode`, `variantName`, `variantValue`, `proposedDefinition`, `includeSlots` |
+| `resetInstance` | `designId`, `instanceId`, `expectedRevision`, `confirmed` | `draftId`, `slot` |
 
 ## Designs, pages, versions, and branches
 

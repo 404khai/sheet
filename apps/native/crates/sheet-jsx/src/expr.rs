@@ -1,0 +1,179 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Number;
+
+use crate::syntax::MAX_SOURCE;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Value {
+    Text(String),
+    Number(Number),
+    Bool(bool),
+    Null,
+}
+
+impl Value {
+    pub fn truthy(&self) -> bool {
+        match self {
+            Self::Text(s) => !s.is_empty(),
+            Self::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
+            Self::Bool(b) => *b,
+            Self::Null => false,
+        }
+    }
+
+    fn equals(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => a.as_f64() == b.as_f64(),
+            _ => self == other,
+        }
+    }
+
+    pub(super) fn string(self) -> String {
+        match self {
+            Self::Text(s) => s,
+            Self::Number(n) => n.as_f64().map_or_else(|| n.to_string(), |n| n.to_string()),
+            Self::Bool(b) => b.to_string(),
+            Self::Null => "null".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Expr {
+    Literal(Value),
+    Prop(String),
+    Not(Box<Expr>),
+    Equal(Box<Expr>, Box<Expr>),
+    If(Box<Expr>, Box<Expr>, Box<Expr>),
+    Concat(Vec<Expr>),
+    Coalesce(Box<Expr>, Box<Expr>),
+}
+
+impl Expr {
+    pub fn eval(&self, props: &BTreeMap<String, Value>) -> Value {
+        match self {
+            Self::Literal(v) => v.clone(),
+            Self::Prop(name) => props.get(name).cloned().unwrap_or(Value::Null),
+            Self::Not(e) => Value::Bool(!e.eval(props).truthy()),
+            Self::Equal(a, b) => Value::Bool(a.eval(props).equals(&b.eval(props))),
+            Self::If(c, yes, no) => if c.eval(props).truthy() { yes } else { no }.eval(props),
+            Self::Concat(parts) => {
+                let mut text = String::new();
+                for part in parts {
+                    let value = part.eval(props).string();
+                    if text.len() + value.len() > MAX_SOURCE {
+                        return Value::Null;
+                    }
+                    text.push_str(&value);
+                }
+                Value::Text(text)
+            }
+            Self::Coalesce(a, b) => match a.eval(props) {
+                Value::Null => b.eval(props),
+                v => v,
+            },
+        }
+    }
+
+    /// A JSX expression, not including the surrounding `{}`. Never splice untrusted
+    /// identifiers or unescaped strings from a stored document into source.
+    pub fn jsx(&self) -> String {
+        match self {
+            Self::Literal(v) => serde_json::to_string(v).unwrap_or_else(|_| "null".into()),
+            Self::Prop(name) if identifier(name) => name.clone(),
+            Self::Prop(_) => "null".into(),
+            Self::Not(e) => format!("!({})", e.jsx()),
+            Self::Equal(a, b) => format!("({} === {})", a.jsx(), b.jsx()),
+            Self::If(c, yes, no) => format!("({} ? {} : {})", c.jsx(), yes.jsx(), no.jsx()),
+            Self::Concat(parts) => {
+                let mut out = String::from("`");
+                for part in parts {
+                    out.push_str("${");
+                    out.push_str(&part.jsx());
+                    out.push('}');
+                }
+                out.push('`');
+                out
+            }
+            Self::Coalesce(a, b) => format!("({} ?? {})", a.jsx(), b.jsx()),
+        }
+    }
+
+    pub fn optional_jsx(&self) -> String {
+        match self {
+            Self::Literal(Value::Null) => "undefined".into(),
+            Self::If(c, yes, no) => format!(
+                "({} ? {} : {})",
+                c.jsx(),
+                yes.optional_jsx(),
+                no.optional_jsx()
+            ),
+            Self::Coalesce(a, b) => format!("({} ?? {})", a.jsx(), b.optional_jsx()),
+            _ => self.jsx(),
+        }
+    }
+}
+
+pub fn identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '$' | '_'))
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '$' | '_'))
+        && !matches!(
+            s,
+            "arguments"
+                | "await"
+                | "break"
+                | "case"
+                | "catch"
+                | "class"
+                | "const"
+                | "continue"
+                | "debugger"
+                | "default"
+                | "delete"
+                | "do"
+                | "else"
+                | "enum"
+                | "eval"
+                | "export"
+                | "extends"
+                | "false"
+                | "finally"
+                | "for"
+                | "function"
+                | "if"
+                | "implements"
+                | "import"
+                | "in"
+                | "instanceof"
+                | "interface"
+                | "let"
+                | "new"
+                | "null"
+                | "package"
+                | "private"
+                | "protected"
+                | "public"
+                | "return"
+                | "static"
+                | "super"
+                | "switch"
+                | "this"
+                | "throw"
+                | "true"
+                | "try"
+                | "typeof"
+                | "undefined"
+                | "var"
+                | "void"
+                | "while"
+                | "with"
+                | "yield"
+        )
+}

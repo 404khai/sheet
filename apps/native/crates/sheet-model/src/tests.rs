@@ -75,7 +75,7 @@ mod components {
         let doc = Document::empty("d", "D", 0.0);
         let doc = run(&doc, vec![Operation::NodeInsert { node: el("f", None, "div") }]).document;
         run(&doc, vec![Operation::ComponentDefine {
-            component: Component { id: "c".into(), name: "Button".into(), template_root_ids: vec!["t".into()], stylesheet_id: None, description: None, props: Vec::new() },
+            component: Component { id: "c".into(), name: "Button".into(), template_root_ids: vec!["t".into()], stylesheet_id: None, description: None, props: Vec::new(), program: None },
             template: vec![el("t", None, "button"), text("tt", "t", "Go")],
             stylesheet: None,
         }])
@@ -107,6 +107,22 @@ mod components {
         // A template insert appears in each instance.
         let added = run(&doc, vec![Operation::NodeInsert { node: text("t2", "t", "!") }]).document;
         assert_eq!(texts(&added).iter().filter(|t| t.as_str() == "!").count(), 3);
+    }
+
+    #[test]
+    fn a_text_override_survives_react_export_as_an_instance_edit() {
+        let mut doc = with_button();
+        for (index, name) in ["one", "two"].into_iter().enumerate() {
+            doc = run(&doc, vec![Operation::InstanceCreate {
+                id: Some(name.into()), root_id: Some(format!("root-{name}")), component_id: "c".into(),
+                parent_id: Some("f".into()), order: index as f64, props: Default::default(), slots: Default::default(),
+            }]).document;
+        }
+        let doc = run(&doc, doc.plan_text_edit("root-one-tt", "Buy".into()).unwrap()).document;
+        let doc = run(&doc, doc.plan_text_edit("tt", "Start".into()).unwrap()).document;
+        let jsx = doc.to_react(None, crate::code::Styling::Inline, crate::code::Lang::Tsx).unwrap();
+        assert!(jsx.contains("text: \"Buy\"") && jsx.contains("?.text ?? \"Start\"") && jsx.contains("<Button />"), "{jsx}");
+        assert!(jsx.contains("export function Button("));
     }
 
     #[test]
@@ -199,6 +215,7 @@ mod components {
                 component: Component {
                     id: "c".into(),
                     name: "Card".into(),
+                    program: None,
                     template_root_ids: vec!["t".into()],
                     stylesheet_id: None,
                     description: None,
@@ -208,6 +225,53 @@ mod components {
                 stylesheet: None,
             }])
             .document
+        }
+
+        #[test]
+        fn canvas_components_can_be_linked_without_replacing_their_instances() {
+            let doc = run(&button_with_props(), vec![create("i", &[("label", PropValue::Text("Mine".into()))])]).document;
+            let source = doc.component_jsx("c", crate::code::Lang::Tsx).unwrap();
+            let input = crate::jsx::Import {
+                component_id: Some("c".into()), symbol: "Button".into(), path: Some("src/Button.tsx".into()),
+                reviewed_baseline: Some(doc.component_fingerprint(&doc.components["c"]).unwrap()), code: source, ..Default::default()
+            };
+            let plan = doc.import_component(&input).expect("our own definition can be linked");
+            assert_eq!(plan.component_id, "c");
+            let linked = run(&doc, plan.operations);
+            assert_eq!(linked.document.instances, doc.instances);
+            assert_eq!(linked.document.components.len(), 1);
+            assert_eq!(text_of(&linked.document, &live_of(&doc, "i", "tt")), "Mine");
+            assert!(linked.document.import_component(&input).unwrap().operations.is_empty());
+            assert_eq!(run(&linked.document, linked.inverse.operations).document, doc);
+        }
+
+        #[test]
+        fn text_edit_clears_a_legacy_mask_and_resets_with_exact_undo() {
+            let doc = run(&button_with_props(), vec![create("i", &[])]).document;
+            let live = live_of(&doc, "i", "tt");
+            let masked = run(&doc, vec![Operation::InstanceSetOverride {
+                instance_id: "i".into(), id: live.clone(), value: Override::Text { text: "Old".into() },
+            }]).document;
+            let edited = run(&masked, masked.plan_text_edit(&live, "New".into()).unwrap());
+            assert_eq!(edited.document.instances["i"].props["label"], PropValue::Text("New".into()));
+            assert!(edited.document.instances["i"].overrides.is_empty());
+            assert_eq!(text_of(&edited.document, &live), "New");
+            assert_eq!(run(&edited.document, edited.inverse.operations).document, masked);
+            let back = run(&edited.document, edited.document.reset_instance("i").unwrap());
+            assert_eq!(back.document, doc);
+            assert_eq!(run(&back.document, back.inverse.operations).document, edited.document);
+        }
+
+        #[test]
+        fn clearing_a_slot_does_not_resurrect_its_fallback_on_export() {
+            let doc = run(&card(), vec![create("i", &[])]).document;
+            let slot = live_of(&doc, "i", "body");
+            let cleared = run(&doc, vec![Operation::NodeDelete { id: doc.index().children(&slot)[0].clone() }]).document;
+            let jsx = cleared.to_react(None, crate::code::Styling::Inline, crate::code::Lang::Jsx).unwrap();
+            assert!(jsx.contains("content={<></>}"), "{jsx}");
+            let reset = run(&cleared, cleared.reset_slot("i", "content").unwrap());
+            assert_eq!(text_of(&reset.document, &reset.document.index().children(&slot)[0]), "Body");
+            assert_eq!(run(&reset.document, reset.inverse.operations).document, cleared);
         }
 
         #[test]
@@ -236,6 +300,493 @@ mod components {
             let back = run(&gone.document, gone.inverse.operations.clone()).document;
             assert_eq!(back.nodes, added.document.nodes);
         }
+    }
+}
+
+mod linked {
+    use super::*;
+    use crate::{jsx::Import, PropValue, Override, code::{Lang, Styling}};
+    use crate::component_sync::{LinkUsage, Sync, Scope, digest};
+    use std::collections::BTreeMap;
+
+    const APP: &str = include_str!("../../sheet-jsx/fixtures/app.tsx");
+    const CONTROLS: &str = include_str!("../../sheet-jsx/fixtures/window-controls.tsx");
+
+    fn source(symbol: &str, path: &str, code: &str) -> Import {
+        Import { symbol: symbol.into(), path: Some(path.into()), code: code.into(), ..Import::default() }
+    }
+
+    fn edit(doc: &Document, ops: Vec<Operation>) -> Document {
+        doc.apply(&Transaction::new("test", ops)).expect("apply").document
+    }
+
+    fn import(doc: &Document, input: &Import) -> (Document, String) {
+        let plan = doc.import_component(input).expect("compile");
+        (edit(doc, plan.operations), plan.component_id)
+    }
+
+    fn app() -> (Document, Import, String) {
+        let doc = Document::empty("window", "Window", 0.);
+        let (doc, _) = import(&doc, &source("WindowControls", "src/window-controls.tsx", CONTROLS));
+        let mut input = source("AppWindow", "src/app.tsx", APP);
+        input.options.insert("platform".into(), vec!["macOS".into(), "Windows".into(), "Linux".into()]);
+        let (doc, component) = import(&doc, &input);
+        let placed = edit(&doc, vec![Operation::InstanceCreate {
+            id: Some("window".into()), root_id: Some("window-root".into()), parent_id: None,
+            component_id: component.clone(), order: 1.,
+            props: [
+                ("platform".into(), PropValue::Text("macOS".into())),
+                ("title".into(), PropValue::Text("Sheet — Pricing".into())),
+                ("columns".into(), PropValue::Number(2.into())),
+            ].into(),
+            slots: [("children".into(), vec![Node::Text(crate::TextNode { id: "content".into(), text: "Keep me".into(), parent_id: None, order: 1. })])].into(),
+        }]);
+        (placed, input, component)
+    }
+
+    fn set(id: &str, name: &str, value: PropValue) -> Operation {
+        Operation::InstanceSetProps { instance_id: id.into(), props: [(name.into(), Some(value))].into() }
+    }
+
+    fn visible(doc: &Document, class: &str) -> bool {
+        doc.descendants(&doc.index(), "window-root").iter().any(|id| {
+            let Some(e) = doc.element(id) else { return false };
+            if e.attributes.get("class").is_none_or(|c| c != class) { return false }
+            let mut at = Some(id.as_str());
+            while let Some(parent) = at.and_then(|p| doc.element(p)) {
+                if parent.styles.get("display").is_some_and(|d| d == "none") { return false }
+                at = parent.parent_id.as_deref();
+            }
+            true
+        })
+    }
+
+    #[test]
+    fn real_site_components_switch_nested_structure_without_losing_slots() {
+        let (doc, input, component) = app();
+        assert!(visible(&doc, "lights") && !visible(&doc, "win-controls") && !visible(&doc, "linux-controls"));
+        let switched = doc.apply(&Transaction::new("Windows", vec![
+            set("window", "platform", PropValue::Text("Windows".into())),
+            set("window", "columns", PropValue::Number(3.into())),
+        ])).unwrap();
+        let win = &switched.document;
+        assert!(visible(win, "win-controls") && !visible(win, "lights") && !visible(win, "linux-controls"));
+        assert!(win.node_html("window-root").contains("data-columns=\"3\""));
+        assert_eq!(win.nodes["content"], doc.nodes["content"]);
+        assert_eq!(doc.instances.keys().collect::<Vec<_>>(), win.instances.keys().collect::<Vec<_>>());
+        assert_eq!(edit(win, switched.inverse.operations), doc);
+        assert!(win.apply(&Transaction::new("no 5", vec![set("window", "columns", PropValue::Number(5.into()))])).is_err());
+        let jsx = win.to_react(None, Styling::Inline, Lang::Tsx).unwrap();
+        assert!(jsx.contains("columns?: 2 | 3") && jsx.contains("<WindowControls platform={platform}") && jsx.contains("platform === \"Windows\""), "{jsx}");
+        assert!(jsx.contains("Keep me") && jsx.contains("columns={3}"));
+        assert_eq!(Document::parse(&win.to_json()).unwrap(), *win);
+        assert!(!win.to_json().contains("function AppWindow"));
+        let repeated = win.import_component(&input).unwrap();
+        assert_eq!(repeated.component_id, component);
+        assert!(repeated.operations.is_empty());
+    }
+
+    #[test]
+    fn source_refresh_checks_revisions_and_preserves_edited_parts() {
+        let (doc, mut input, component) = app();
+        let current = &doc.components[&component];
+        let title = doc.instances["window"].bindings.iter().find(|(_, t)| current.text_prop_for(t) == Some("title")).unwrap().0;
+        let mut edited = edit(&doc, doc.plan_text_edit(title, "New title".into()).unwrap());
+        edited = edit(&edited, vec![Operation::InstanceSetOverride {
+            instance_id: "window".into(), id: "window-root".into(),
+            value: Override::CustomProperties { properties: [("color".into(), Some("tomato".into()))].into() },
+        }]);
+        input.code = APP.replace("className=\"window\" data-os", "className=\"window\" style={{ padding: 14 }} data-os")
+            .replace("<WindowControls platform={platform} />", "<i data-sheet-key=\"badge\" /> <WindowControls platform={platform} />");
+        assert!(edited.import_component(&input).unwrap_err().contains("baseRevision"));
+        input.base_revision = Some(current.source().unwrap().revision.clone());
+        let plan = edited.import_component(&input).unwrap();
+        assert_eq!(plan.component_id, component);
+        let refreshed = edited.apply(&Transaction::new("Refresh", plan.operations)).unwrap();
+        let after = &refreshed.document;
+        let root = after.element("window-root").unwrap();
+        assert_eq!((&root.styles["padding"][..], &root.styles["color"][..]), ("14px", "tomato"));
+        assert!(matches!(&after.nodes[title], Node::Text(t) if t.text == "New title"));
+        assert_eq!(after.nodes["content"], edited.nodes["content"]);
+        assert_eq!(after.instances.len(), edited.instances.len());
+        assert!(after.import_component(&input).unwrap().operations.is_empty());
+        assert_eq!(edit(after, refreshed.inverse.operations), edited);
+    }
+
+    #[test]
+    fn conditions_drive_classes_styles_and_tokens_without_code_execution() {
+        let doc = Document::empty("d", "Card", 0.);
+        let input = source("Badge", "src/Badge.tsx", r#"
+          function Badge({ tone = 'brand', size = 14, active = true }: {tone: 'brand' | 'quiet'; size: number; active: boolean}) {
+            const dark = tone === 'brand'
+            return <div className={dark ? 'solid' : 'flat'} style={{color: dark ? 'var(--brand)' : 'gray', fontSize: size}}>
+              {active && <b>Active</b>}
+            </div>
+          }"#);
+        let (doc, _) = import(&doc, &input);
+        let html = doc.import_html("<Badge tone=\"quiet\" size=\"16\" active=\"false\" />", crate::html::Target::Append {parent:None}).unwrap();
+        let doc = edit(&doc, html.operations);
+        let id = &html.roots[0];
+        let root = doc.element(id).unwrap();
+        assert_eq!(root.styles["color"], "gray");
+        assert_eq!(root.styles["font-size"], "16px");
+        assert_eq!(root.attributes["class"], "flat");
+        let instance_id = &doc.instance_rooted_at(id).unwrap().id;
+        let doc = edit(&doc, vec![set(instance_id, "tone", PropValue::Text("brand".into()))]);
+        assert_eq!(doc.element(id).unwrap().styles["color"], "var(--brand)");
+        assert!(doc.import_component(&source("Unsafe", "src/x.tsx", "function Unsafe(){ return <script>oops</script> }")).is_err());
+        assert!(doc.import_component(&source("Badge", "../x.tsx", &input.code)).is_err());
+    }
+
+    #[test]
+    fn duplicating_a_linked_usage_preserves_the_component_not_the_call_site() {
+        let (doc, _, _) = app();
+        let linked = edit(&doc, doc.link_usage(&LinkUsage {
+            instance_id: "window".into(), path: "src/app.tsx".into(), owner: "PlatformWindow".into(), code: APP.into(), ..Default::default()
+        }).unwrap());
+        let copy = crate::clipboard::Layers::capture(&linked, &["window-root".into()]).fresh_copy().unwrap();
+        let new_root = copy.nodes[0].id().to_owned();
+        let placed = linked.apply(&Transaction::new("Duplicate", vec![copy.into_operation()])).unwrap();
+        let other = placed.document.instance_rooted_at(&new_root).expect("linked duplicate");
+        assert!(other.source.is_none());
+        assert_eq!(other.component_id, linked.instances["window"].component_id);
+        assert_eq!(other.props, linked.instances["window"].props);
+        assert!(placed.document.portable_node_html(&new_root).contains("Keep me"));
+        let undo = placed.document.apply(&placed.inverse).unwrap();
+        assert_eq!(undo.document, linked);
+        assert_eq!(edit(&undo.document, undo.inverse.operations), placed.document);
+    }
+
+    #[test]
+    fn shared_changes_keep_unrelated_source_and_one_off_overrides() {
+        let source_code = "export const Tag = ({ label = 'Tag' }) => <b className=\"tag\">{label}</b>;\nconst other = 42;";
+        let (doc, id) = import(&Document::empty("d", "Tags", 0.), &source("Tag", "Tag.tsx", source_code));
+        let plan = doc.import_html("<Tag style=\"color:red\"/><Tag style=\"color:blue\"/>", crate::html::Target::Append {parent:None}).unwrap();
+        let doc = edit(&doc, plan.operations);
+        let one = &plan.roots[0];
+        let two = &plan.roots[1];
+        let first = doc.instance_rooted_at(one).unwrap();
+        let request = Sync { scope: Scope::Component, instance_id: Some(first.id.clone()), code: source_code.into(), ..Default::default() };
+        let mut preview = doc.preview_component_sync(&request).unwrap();
+        let updated = preview.files[0].apply(source_code).unwrap();
+        assert!(updated.ends_with(";\nconst other = 42;") && updated.contains("red"), "{updated}");
+        let applied = edit(&doc, preview.confirm(&[("Tag.tsx".into(), updated)].into()).unwrap());
+        assert_eq!(applied.element(one).unwrap().styles["color"], "red");
+        assert_eq!(applied.element(two).unwrap().styles["color"], "blue");
+        assert_eq!(applied.element(&applied.components[&id].template_root_ids[0]).unwrap().styles["color"], "red");
+        assert!(!applied.instances[&first.id].overrides.values().any(|v| matches!(v, Override::CustomProperties {properties} if properties.contains_key("color"))));
+    }
+
+    #[test]
+    fn repeated_siblings_need_stable_keys_before_transferring_local_edits() {
+        for key in ["", " key=\"first\""] {
+            let original = format!("function Row(){{return <div><span{key}>First</span></div>}}");
+            let mut input = source("Row", "Row.tsx", &original);
+            let (doc, _) = import(&Document::empty("s", "Repeated", 0.), &input);
+            let html = doc.import_html("<Row/>", crate::html::Target::Append {parent:None}).unwrap();
+            let doc = edit(&doc, html.operations);
+            let text = &doc.descendants(&doc.index(), &html.roots[0])[1];
+            let doc = edit(&doc, doc.plan_text_edit(text, "Mine".into()).unwrap());
+            input.code = original.replace("<div>", "<div><span>Earlier</span>");
+            input.base_revision = Some(digest(&original));
+            if key.is_empty() {
+                assert!(doc.import_component(&input).unwrap_err().contains("stable key"));
+            } else {
+                let (updated, _) = import(&doc, &input);
+                let body = updated.node_html(&html.roots[0]);
+                assert!(body.find("Earlier").unwrap() < body.find("Mine").unwrap());
+                assert_eq!(updated.nodes[text], doc.nodes[text]);
+            }
+        }
+    }
+
+    #[test]
+    fn changing_a_slot_requires_explicit_scope_and_only_replaces_its_children() {
+        let code = "function Panel({children}) {return <article>{children}</article>}";
+        let caller = "function App(){return <main><Panel><b>Original</b></Panel><i>Outside</i></main>}";
+        let (doc, _) = import(&Document::empty("s", "Slot", 0.), &source("Panel", "Panel.tsx", code));
+        let html = doc.import_html("<Panel><b>Original</b></Panel>", crate::html::Target::Append {parent:None}).unwrap();
+        let doc = edit(&doc, html.operations);
+        let root = &html.roots[0];
+        let id = doc.instance_rooted_at(root).unwrap().id.clone();
+        let doc = edit(&doc, doc.link_usage(&LinkUsage {
+            instance_id: id.clone(), path: "App.tsx".into(), owner: "App".into(), code: caller.into(), ..Default::default()
+        }).unwrap());
+        let text = &doc.descendants(&doc.index(), root)[1];
+        let doc = edit(&doc, doc.plan_text_edit(text, "Yes & no".into()).unwrap());
+        let mut request = Sync { instance_id: Some(id), code: caller.into(), ..Default::default() };
+        assert!(doc.preview_component_sync(&request).unwrap_err().contains("includeSlots"));
+        request.include_slots = true;
+        let mut patch = doc.preview_component_sync(&request).unwrap();
+        let file = &mut patch.files[0];
+        assert_eq!(file.edits.len(), 1);
+        assert_eq!(file.edits[0].before, "<b>Original</b>");
+        let updated = file.apply(caller).unwrap();
+        assert!(updated.contains("Yes & no") && updated.ends_with("</Panel><i>Outside</i></main>}"));
+        let after = edit(&doc, patch.confirm(&[("App.tsx".to_owned(), updated.clone())].into()).unwrap());
+        request.code = updated;
+        assert!(after.preview_component_sync(&request).unwrap().files.is_empty());
+    }
+
+    #[test]
+    fn nested_instances_cannot_be_removed_or_linked_as_independent_call_sites() {
+        let (doc, _, _) = app();
+        let nested = doc.instances.values().find(|i| doc.parent_instance(i).is_some()).unwrap();
+        let link = LinkUsage { instance_id: nested.id.clone(), owner: "AppWindow".into(), path: "src/app.tsx".into(), code: APP.into(), ..Default::default() };
+        assert!(doc.link_usage(&link).unwrap_err().contains("enclosing"));
+        let remove = Operation::InstanceDelete { id: nested.id.clone() };
+        assert!(doc.apply(&Transaction::new("Remove", vec![remove])).is_err());
+        let wrong_owner = Operation::InstanceSetOverride {
+            instance_id: "window".into(), id: nested.root_id.clone(),
+            value: Override::CustomProperties { properties: [("color".into(), Some("red".into()))].into() },
+        };
+        assert!(doc.apply(&Transaction::new("Misplaced", vec![wrong_owner])).is_err());
+    }
+
+    #[test]
+    fn branches_merge_the_authored_props_then_recompute_shared_text_once() {
+        let code = "function Label({name='My', item='order'}) {return <span>{`${name} ${item}`}</span>}";
+        let (doc, _) = import(&Document::empty("s", "Orders", 0.), &source("Label", "Label.tsx", code));
+        let html = doc.import_html("<Label/>", crate::html::Target::Append { parent: None }).unwrap();
+        let base = edit(&doc, html.operations);
+        let inst = base.instance_rooted_at(&html.roots[0]).unwrap();
+        let main = edit(&base, vec![set(&inst.id, "name", PropValue::Text("Your".into()))]);
+        let branch = edit(&base, vec![set(&inst.id, "item", PropValue::Text("plans".into()))]);
+        let result = crate::merge::merge(&base, &main, &branch, &BTreeMap::new()).unwrap();
+        assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+        assert!(result.document.node_html(&inst.root_id).contains("Your plans"));
+        let branch = edit(&base, vec![set(&inst.id, "name", PropValue::Text("Shared".into()))]);
+        let clash = crate::merge::merge(&base, &main, &branch, &BTreeMap::new()).unwrap();
+        assert_eq!(clash.conflicts.len(), 1);
+        assert_eq!(clash.conflicts[0].scope, crate::merge::Scope::Instance);
+        let resolution = [(clash.conflicts[0].id.clone(), crate::merge::Side::Branch)].into();
+        let chosen = crate::merge::merge(&base, &main, &branch, &resolution).unwrap();
+        assert!(chosen.document.node_html(&inst.root_id).contains("Shared order"));
+    }
+
+    #[test]
+    fn removing_referenced_props_or_forwarding_targets_is_atomic() {
+        let (doc, _, id) = app();
+        let c = &doc.components[&id];
+        let props = c.props.iter().filter(|p| p.name != "title").cloned().collect();
+        let tx = Transaction::new("Remove title", vec![Operation::ComponentSetProps { id, props }]);
+        assert!(doc.apply(&tx).unwrap_err().to_string().contains("title"));
+        let child = doc.components.values().find(|c| c.name == "WindowControls").unwrap();
+        let tx = Transaction::new("Remove platform", vec![Operation::ComponentSetProps { id: child.id.clone(), props: Vec::new() }]);
+        assert!(doc.apply(&tx).unwrap_err().to_string().contains("platform"));
+        assert!(doc.node_html("window-root").contains("Sheet — Pricing"));
+    }
+
+    #[test]
+    fn nested_jsx_slot_content_stays_linked_and_refresh_preserves_a_custom_slot() {
+        let doc = Document::empty("d", "Composition", 0.);
+        let (doc, _) = import(&doc, &source("BuyButton", "Button.tsx", "function BuyButton({children}) {return <button>{children}</button>}"));
+        let (doc, _) = import(&doc, &source("Panel", "Panel.tsx", "function Panel({label,children}) {return <article><b>{label}</b><footer>{children}</footer></article>}"));
+        let mut campaign = source("Campaign", "Campaign.tsx", r#"function Campaign({title="Launch"}) {
+            return <div><Panel label={title} style={{padding:8}}><i>New</i><BuyButton>Buy</BuyButton></Panel></div>
+        }"#);
+        let (defined, id) = import(&doc, &campaign);
+        let html = defined.import_html("<Campaign title=\"Today\"/><Campaign title=\"Soon\"/>", crate::html::Target::Append { parent: None }).unwrap();
+        let doc = edit(&defined, html.operations);
+        let index = doc.index();
+        let [first, second] = html.roots.as_slice() else { panic!("two uses") };
+        let panel = &index.children(first)[0];
+        let nested = doc.instance_rooted_at(panel).unwrap();
+        let slot = &index.children(panel)[1];
+        let button = &index.children(slot)[1];
+        assert!(doc.instance_rooted_at(button).is_some());
+        assert!(doc.node_html(first).contains("Today") && doc.node_html(first).contains("Buy"));
+        assert_eq!(doc.element(panel).unwrap().styles["padding"], "8px");
+        assert!(doc.import_component(&campaign).unwrap().operations.is_empty());
+        let tsx = doc.to_react(None, Styling::Inline, Lang::Tsx).unwrap();
+        assert!(tsx.contains("<Panel label={title}") && tsx.contains("<BuyButton>") && !tsx.contains("$parts"), "{tsx}");
+        let text = &index.children(button)[0];
+        let custom = edit(&doc, doc.plan_text_edit(text, "Subscribe".into()).unwrap());
+        assert!(custom.node_html(first).contains("Subscribe") && custom.node_html(second).contains("Buy"));
+        campaign.base_revision = Some(digest(&campaign.code));
+        campaign.code = campaign.code.replace("Buy</", "Join</").replace("padding:8", "padding:12");
+        let plan = custom.import_component(&campaign).unwrap();
+        assert_eq!(plan.component_id, id);
+        let refreshed = custom.apply(&Transaction::new("Refresh nested", plan.operations)).unwrap();
+        let after = &refreshed.document;
+        assert!(after.node_html(first).contains("Subscribe") && after.node_html(second).contains("Join"));
+        assert_eq!(after.element(panel).unwrap().styles["padding"], "12px");
+        assert_eq!(after.instance_rooted_at(panel).unwrap().id, nested.id);
+        assert!(after.import_component(&campaign).unwrap().operations.is_empty());
+        let reset = edit(after, after.reset_slot(&nested.id, "children").unwrap());
+        assert!(reset.node_html(first).contains("Join"));
+        assert_eq!(edit(after, refreshed.inverse.operations), custom);
+    }
+
+    #[test]
+    fn adding_a_nested_call_with_children_updates_existing_uses_and_undo_restores_them() {
+        let (doc, _) = import(&Document::empty("d", "Cards", 0.), &source("Box", "Box.tsx", "function Box({children}) {return <aside>{children}</aside>}"));
+        let mut owner = source("Owner", "Owner.tsx", "function Owner(){return <main/>}");
+        let (doc, _) = import(&doc, &owner);
+        let html = doc.import_html("<Owner/><Owner/>", crate::html::Target::Append {parent:None}).unwrap();
+        let doc = edit(&doc, html.operations);
+        owner.base_revision = Some(digest(&owner.code));
+        owner.code = "function Owner(){return <main><Box><b>Now</b></Box></main>}".into();
+        let imported = doc.apply(&Transaction::new("Compose", doc.import_component(&owner).unwrap().operations)).unwrap();
+        for id in html.roots {
+            assert!(imported.document.node_html(&id).contains("Now"));
+            assert!(imported.document.instance_rooted_at(&imported.document.index().children(&id)[0]).is_some());
+        }
+        let undo = imported.document.apply(&imported.inverse).unwrap();
+        assert_eq!(undo.document, doc);
+        let redo = undo.document.apply(&undo.inverse).unwrap();
+        assert_eq!(redo.document, imported.document);
+        assert_eq!(edit(&redo.document, redo.inverse.operations), doc);
+    }
+
+    #[test]
+    fn conditional_styles_and_custom_properties_stay_typed_in_tsx() {
+        let code = "function Token({open=false}){return <div style={{'--ink':'tomato', color:'var(--ink)', padding:open?8:undefined}}/>}";
+        let (doc, id) = import(&Document::empty("d", "Tokens", 0.), &source("Token", "Token.tsx", code));
+        let typed = doc.component_jsx(&id, Lang::Tsx).unwrap();
+        assert!(typed.contains("open ? 8 : undefined") && typed.contains("as React.CSSProperties"));
+        let js = doc.component_jsx(&id, Lang::Jsx).unwrap();
+        assert!(!js.contains("as React.CSSProperties"));
+        let fresh = Document::empty("d", "Import", 0.);
+        assert!(fresh.import_component(&source("Token", "Token.tsx", &typed)).is_ok(), "{typed}");
+    }
+
+    #[test]
+    fn a_root_slot_can_take_a_linked_child_and_undo_the_insertion() {
+        let (doc, _) = import(&Document::empty("s", "Root slot", 0.), &source("Panel", "Panel.tsx", "function Panel({children}){return <article>{children}</article>}"));
+        let (doc, _) = import(&doc, &source("Tag", "Tag.tsx", "function Tag({title}){return <b>{title}</b>}"));
+        let html = doc.import_html("<Panel><Tag title=\"Active\"/></Panel>", crate::html::Target::Append { parent: None }).unwrap();
+        assert!(html.warnings.is_empty(), "{:?}", html.warnings);
+        let applied = doc.apply(&Transaction::new("Root slot", html.operations)).unwrap();
+        let outer = &html.roots[0];
+        let index = applied.document.index();
+        let child = &index.children(outer)[0];
+        assert!(applied.document.instance_rooted_at(child).is_some());
+        assert!(applied.document.node_html(outer).contains("Active"));
+        assert_eq!(edit(&applied.document, applied.inverse.operations), doc);
+    }
+
+    #[test]
+    fn inactive_parts_stay_hidden_until_their_condition_is_true() {
+        let (doc, _) = import(&Document::empty("s", "Conditional", 0.), &source("Details", "Details.tsx",
+            "function Details({open=false}){return <section>{open && <aside>Info</aside>}</section>}"));
+        let plan = doc.import_html("<Details/>", crate::html::Target::Append { parent: None }).unwrap();
+        let doc = edit(&doc, plan.operations);
+        let instance = doc.instance_rooted_at(&plan.roots[0]).unwrap();
+        let part = doc.index().children(&instance.root_id)[0].clone();
+        let hidden = edit(&doc, vec![Operation::InstanceSetOverride {
+            instance_id: instance.id.clone(), id: part.clone(),
+            value: Override::CustomProperties { properties: [("display".into(), Some("flex".into()))].into() },
+        }]);
+        assert_eq!(hidden.element(&part).unwrap().styles["display"], "none");
+        let shown = edit(&hidden, vec![set(&instance.id, "open", PropValue::Bool(true))]);
+        assert_eq!(shown.element(&part).unwrap().styles["display"], "flex");
+    }
+
+    #[test]
+    fn shared_style_edits_touch_one_value_and_never_replace_a_computed_field() {
+        let code = "function Card({active=true}) { return <div style={{ padding: 10, /* Keep */ color: active ? 'red' : 'gray', opacity: .7 }} /> }";
+        let (doc, cid) = import(&Document::empty("d", "Changes", 0.), &source("Card", "Card.tsx", code));
+        let sync_style = |property: &str, value: &str| {
+            let id = doc.components[&cid].template_root_ids[0].clone();
+            let changed = edit(&doc, vec![Operation::NodePatch {
+                id, patch: NodePatch::Element { tag: None, attributes: BTreeMap::new(), styles: [(property.into(), Some(value.into()))].into() },
+            }]);
+            changed.preview_component_sync(&Sync { scope: Scope::Component, component_id: Some(cid.clone()), code: code.into(), ..Default::default() })
+        };
+        let mut preview = sync_style("padding", "22px").unwrap();
+        assert_eq!(preview.files[0].edits.len(), 1);
+        assert_eq!(preview.files[0].edits[0].before, "10");
+        assert_eq!(preview.files[0].apply(code).unwrap(), code.replace("10", "\"22px\""));
+        assert!(sync_style("color", "blue").unwrap_err().contains("computed"));
+        let mut preview = sync_style("border-radius", "8px").unwrap();
+        assert!(preview.files[0].apply(code).unwrap().contains("padding: 10, /* Keep */ color: active ? 'red' : 'gray', opacity: .7"));
+    }
+
+    #[test]
+    fn variants_work_on_no_arg_functions_and_extend_an_inline_union() {
+        for definition in [
+            "function Tag() {return <b>Tag</b>}",
+            "function Tag({variant='list'}:{variant?:'list'|'row'}) {return <b>Tag</b>}",
+        ] {
+            let code = format!("{definition}\nfunction List(){{return <Tag/>}}");
+            let (doc, cid) = import(&Document::empty("d", "Tags", 0.), &source("Tag", "Tag.tsx", &code));
+            let parsed = doc.import_html("<Tag style=\"color:purple\"/><Tag/>", crate::html::Target::Append {parent:None}).unwrap();
+            let doc = edit(&doc, parsed.operations);
+            let iid = doc.instance_rooted_at(&parsed.roots[0]).unwrap().id.clone();
+            let doc = edit(&doc, doc.link_usage(&LinkUsage {
+                instance_id: iid.clone(), path: "Tag.tsx".into(), owner: "List".into(), code: code.clone(), ..Default::default()
+            }).unwrap());
+            let request = Sync { scope: Scope::Variant, code: code.clone(), instance_id: Some(iid.clone()), variant_value: Some("tile".into()), ..Default::default() };
+            let mut plan = doc.preview_component_sync(&request).unwrap();
+            assert_eq!(plan.files.len(), 1);
+            let next = plan.files[0].apply(&code).unwrap();
+            assert!(next.contains("<Tag variant=\"tile\"/>"), "{next}");
+            let after = edit(&doc, plan.confirm(&[("Tag.tsx".into(), next)].into()).unwrap());
+            assert!(matches!(&after.components[&cid].prop("variant").unwrap().kind, PropKind::Variant { options, .. } if options.contains(&"tile".into())));
+            assert_eq!(after.element(&parsed.roots[0]).unwrap().styles["color"], "purple");
+            assert!(!after.element(&parsed.roots[1]).unwrap().styles.contains_key("color"));
+        }
+    }
+
+    #[test]
+    fn the_real_app_window_title_sync_changes_exactly_one_attribute() {
+        let (doc, _, component) = app();
+        let linked = edit(&doc, doc.link_usage(&LinkUsage {
+            instance_id: "window".into(), path: "src/app.tsx".into(), owner: "PlatformWindow".into(), code: APP.into(), ..Default::default()
+        }).unwrap());
+        let changed = edit(&linked, vec![set("window", "title", PropValue::Text("Account settings".into()))]);
+        let mut request = Sync { instance_id: Some("window".into()), code: APP.into(), ..Default::default() };
+        let mut plan = changed.preview_component_sync(&request).unwrap();
+        assert_eq!(plan.files.len(), 1);
+        assert_eq!(plan.files[0].edits.len(), 1);
+        let next = plan.files[0].apply(APP).unwrap();
+        assert_eq!(next, APP.replacen("title=\"Sheet — Pricing\"", "title=\"Account settings\"", 1));
+        assert!(changed.preview_component_sync(&request).unwrap().confirm(&BTreeMap::new()).is_err());
+        let accepted = edit(&changed, plan.confirm(&[("src/app.tsx".into(), next.clone())].into()).unwrap());
+        assert_eq!(accepted.components[&component].source().unwrap().revision, digest(&next));
+        assert_eq!(accepted.instances["window"].source.as_ref().unwrap().revision, digest(&next));
+        assert!(accepted.preview_component_sync(&request).unwrap_err().contains("changed"));
+        request.code = next;
+        assert!(accepted.preview_component_sync(&request).unwrap().files.is_empty());
+        let changed = edit(&accepted, vec![set("window", "platform", PropValue::Text("Windows".into()))]);
+        assert!(changed.preview_component_sync(&request).unwrap_err().contains("dynamic"));
+    }
+
+    #[test]
+    fn extract_a_variant_to_its_definition_and_only_the_linked_key() {
+        let def = r#"export function Card({ title }: { title: string }) { return <section style={{padding: 10}}>{title}</section> }"#;
+        let caller = r#"function Planner(){ return <><Card key="one" title="Mint"/><Card key="two" title="Basil"/></> }"#;
+        let (doc, id) = import(&Document::empty("d", "Plants", 0.), &source("Card", "Card.tsx", def));
+        let mut doc = edit(&doc, ["one", "two"].into_iter().map(|name| Operation::InstanceCreate {
+            id: Some(name.into()), root_id: Some(format!("root-{name}")), parent_id: None,
+            component_id: id.clone(), order: 1., props: Default::default(), slots: Default::default(),
+        }).collect());
+        let mut link = LinkUsage { instance_id: "one".into(), path: "Planner.tsx".into(), owner: "Planner".into(), code: caller.into(), ..Default::default() };
+        assert!(doc.link_usage(&link).unwrap_err().contains("Ambiguous"));
+        link.key = Some("one".into());
+        doc = edit(&doc, doc.link_usage(&link).unwrap());
+        assert_eq!(doc.instances["one"].props["title"], PropValue::Text("Mint".into()));
+        doc = edit(&doc, vec![Operation::InstanceSetOverride {
+            instance_id: "one".into(), id: "root-one".into(), value: Override::CustomProperties { properties: [
+                ("padding".into(), Some("20px".into())), ("left".into(), Some("45px".into())),
+            ].into() },
+        }]);
+        let request = Sync { scope: Scope::Variant, instance_id: Some("one".into()), code: def.into(),
+            usage_code: Some(caller.into()), variant_value: Some("tile".into()), ..Default::default() };
+        let mut plan = doc.preview_component_sync(&request).unwrap();
+        assert_eq!(plan.files.len(), 2);
+        let new_def = plan.files[0].apply(def).unwrap();
+        let new_call = plan.files[1].apply(caller).unwrap();
+        assert!(new_def.contains("variant === \"tile\"") && !new_def.contains("45px"), "{new_def}");
+        assert_eq!(new_call, caller.replace("title=\"Mint\"", "title=\"Mint\" variant=\"tile\""));
+        let accepted = doc.apply(&Transaction::new("Confirm patch", plan.confirm(&[("Card.tsx".into(), new_def), ("Planner.tsx".into(), new_call)].into()).unwrap())).unwrap();
+        let one = accepted.document.element("root-one").unwrap();
+        assert_eq!(one.styles["padding"], "20px");
+        assert_eq!(one.styles["left"], "45px");
+        assert_eq!(accepted.document.element("root-two").unwrap().styles["padding"], "10px");
+        assert_eq!(accepted.document.instances["one"].props["variant"], PropValue::Text("tile".into()));
+        assert_eq!(edit(&accepted.document, accepted.inverse.operations), doc);
     }
 }
 

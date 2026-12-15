@@ -91,6 +91,7 @@ fn merge_value(base: Option<&Value>, left: Option<&Value>, right: Option<&Value>
     }
     if let (Some(Value::Object(l)), Some(Value::Object(r))) = (left, right)
         && matches!(base, None | Some(Value::Object(_)))
+        && !matches!((scope, path), (Scope::Component, "program.source") | (Scope::Instance, "source"))
     {
         let empty = Map::new();
         let b = match base {
@@ -163,9 +164,27 @@ pub fn summary(a: &Document, b: &Document) -> Summary {
 
 pub fn merge(base: &Document, main: &Document, branch: &Document, resolutions: &BTreeMap<String, Side>) -> Result<Merged, ParseError> {
     let to = |d: &Document| serde_json::to_value(d).unwrap_or(Value::Null);
-    let (b, l, r) = (to(base), to(main), to(branch));
+    let (b, mut l, mut r) = (to(base), to(main), to(branch));
     let mut cx = Ctx { conflicts: Vec::new(), unresolved: Vec::new(), resolutions };
 
+    if !base.instances.is_empty() {
+        let left = main.bound_index();
+        let right = branch.bound_index();
+        for (id, binding) in base.bound_index() {
+            if left.get(&id) != Some(&binding) || right.get(&id) != Some(&binding) {
+                continue;
+            }
+            for side in [&mut l, &mut r] {
+                if let Some(layer) = side["nodes"].get_mut(&id) {
+                    for property in ["tag", "text", "attributes", "styles"] {
+                        if let Some(value) = b["nodes"][&id].get(property) {
+                            layer[property] = value.clone();
+                        }
+                    }
+                }
+            }
+        }
+    }
     let nodes = merge_collection(Scope::Node, &obj(&b["nodes"]), &obj(&l["nodes"]), &obj(&r["nodes"]), &mut cx);
     let mut sheets = merge_collection(Scope::Stylesheet, &strip_sheets(&obj(&b["stylesheets"])), &strip_sheets(&obj(&l["stylesheets"])), &strip_sheets(&obj(&r["stylesheets"])), &mut cx);
     let ids: Vec<String> = sheets.keys().cloned().collect();
@@ -208,6 +227,11 @@ pub fn merge(base: &Document, main: &Document, branch: &Document, resolutions: &
     let mut document: Document = serde_json::from_value(doc_value).map_err(ParseError::Json)?;
     document.sync_orders();
     document.validate_tree()?;
+    let mut changed = std::collections::HashSet::new();
+    let roots: Vec<_> = document.instances.values().filter(|i| document.enclosing_instance(i).is_none()).map(|i| i.id.clone()).collect();
+    for id in roots {
+        document.rerender_instance(&id, &mut changed).map_err(ParseError::Component)?;
+    }
     let summary = summary(base, &document);
     Ok(Merged { document, conflicts: cx.conflicts, unresolved: cx.unresolved, summary })
 }

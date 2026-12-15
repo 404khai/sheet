@@ -34,6 +34,8 @@ pub struct Component {
     /// The component's interface, as a code component's props: what an instance sets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub props: Vec<PropDef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<Box<crate::jsx::Program>>,
 }
 
 /// One prop of a component. Names are camelCase identifiers, as JSX props are.
@@ -48,6 +50,12 @@ pub struct PropDef {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PropKind {
+    String { default: String },
+    Number {
+        default: serde_json::Number,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: Vec<serde_json::Number>,
+    },
     /// The text of a template text node; the template's text is the default.
     Text { target: NodeId },
     /// One of `options`, set on the template root as `data-<name>`, so variant looks are
@@ -66,11 +74,11 @@ pub enum PropKind {
     Slot { target: NodeId },
 }
 
-/// A prop value an instance sets: a boolean for boolean props, a string for the rest.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PropValue {
     Bool(bool),
+    Number(serde_json::Number),
     Text(String),
 }
 
@@ -78,7 +86,15 @@ impl PropValue {
     pub fn as_text(&self) -> Option<&str> {
         match self {
             PropValue::Text(s) => Some(s),
-            PropValue::Bool(_) => None,
+            PropValue::Bool(_) | PropValue::Number(_) => None,
+        }
+    }
+
+    pub fn display(&self) -> String {
+        match self {
+            Self::Bool(b) => b.to_string(),
+            Self::Number(n) => n.to_string(),
+            Self::Text(s) => s.clone(),
         }
     }
 }
@@ -88,6 +104,8 @@ impl PropValue {
 pub(crate) enum Effect {
     Text(String),
     Attr(String, String),
+    RemoveAttr(String),
+    Style(String, Option<String>),
     Hide,
 }
 
@@ -112,6 +130,7 @@ pub fn valid_prop_name(name: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_alphanumeric())
         && name.len() <= 48
+        && sheet_jsx::identifier(name)
         && !matches!(name, "children" | "key" | "ref" | "style" | "class" | "classname")
 }
 
@@ -157,7 +176,7 @@ impl Component {
     }
 
     /// Template node → what `values` (falling back to defaults) do to its copies.
-    pub(crate) fn effects(&self, values: &BTreeMap<String, PropValue>) -> HashMap<NodeId, Vec<Effect>> {
+    pub(crate) fn effects(&self, values: &BTreeMap<String, PropValue>) -> Result<HashMap<NodeId, Vec<Effect>>, String> {
         let mut out: HashMap<NodeId, Vec<Effect>> = HashMap::new();
         let root = self.template_root_ids.first().cloned().unwrap_or_default();
         for p in &self.props {
@@ -187,10 +206,13 @@ impl Component {
                         out.entry(target.clone()).or_default().push(Effect::Attr(attribute.clone(), value.to_owned()));
                     }
                 }
-                PropKind::Slot { .. } => {}
+                PropKind::Slot { .. } | PropKind::String { .. } | PropKind::Number { .. } => {}
             }
         }
-        out
+        if let Some(program) = &self.program {
+            program.effects(self, values, &mut out)?;
+        }
+        Ok(out)
     }
 
     /// Whether `value` is a value prop `name` accepts; the reason when it is not.
@@ -202,8 +224,14 @@ impl Component {
         match (&def.kind, value) {
             (PropKind::Slot { .. }, _) => Err(format!("`{name}` is a slot: put layers inside the instance's slot element instead of setting a value")),
             (PropKind::Boolean { .. }, PropValue::Bool(_)) => Ok(()),
-            (PropKind::Boolean { .. }, PropValue::Text(_)) => Err(format!("`{name}` is a boolean prop: pass true or false")),
-            (_, PropValue::Bool(_)) => Err(format!("`{name}` takes a string, not a boolean")),
+            (PropKind::Boolean { .. }, _) => Err(format!("`{name}` is a boolean prop: pass true or false")),
+            (PropKind::Number { options, .. }, PropValue::Number(n)) if options.is_empty() || options.contains(n) => Ok(()),
+            (PropKind::Number { options, .. }, _) => Err(if options.is_empty() {
+                format!("`{name}` takes a number")
+            } else {
+                format!("`{name}` must be one of {options:?}")
+            }),
+            (_, PropValue::Bool(_) | PropValue::Number(_)) => Err(format!("`{name}` takes a string")),
             (PropKind::Variant { options, .. }, PropValue::Text(s)) if !options.contains(s) => Err(format!("`{name}` is one of {}, not \"{s}\"", options.join(", "))),
             (_, PropValue::Text(s)) if s.chars().count() > 10_000 => Err(format!("the value for `{name}` is over 10000 characters")),
             _ => Ok(()),
@@ -247,6 +275,10 @@ pub struct Instance {
     /// Prop name → value; props it leaves out take the component's defaults.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub props: BTreeMap<String, PropValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Box<crate::component_sync::UsageLink>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub populated: bool,
 }
 
 /// A bound live node: which instance holds it and which template node it mirrors.
@@ -318,7 +350,9 @@ impl Document {
         let mut out = HashMap::new();
         for inst in self.instances.values() {
             for (live, template) in &inst.bindings {
-                out.insert(live.clone(), Binding { instance: inst.id.clone(), template: template.clone() });
+                if inst.root_id == *live || !out.contains_key(live) {
+                    out.insert(live.clone(), Binding { instance: inst.id.clone(), template: template.clone() });
+                }
             }
         }
         out
@@ -350,17 +384,20 @@ impl Document {
         !self.is_bound(id) || self.live_slots().contains(id)
     }
 
+    pub(crate) fn populated_slot(&self, id: &str) -> bool {
+        self.instances.values().any(|i| i.populated && i.bindings.get(id).is_some_and(|target| {
+            self.components.get(&i.component_id).is_some_and(|c| c.slot_targets().any(|t| t == target))
+        }))
+    }
+
     /// The slot prop of `component` that `id` (a template node) sits under, as default
     /// content: such nodes are copied into instances once and never bound.
     pub fn in_slot_defaults(&self, id: &str) -> bool {
         let Some(owner) = self.template_owner(id).and_then(|c| self.components.get(&c)) else { return false };
         let targets: HashSet<&str> = owner.slot_targets().collect();
-        if targets.is_empty() {
-            return false;
-        }
         let mut at = self.nodes.get(id).and_then(Node::parent_id);
         while let Some(p) = at {
-            if targets.contains(p) {
+            if targets.contains(p) || self.populated_slot(p) {
                 return true;
             }
             at = self.nodes.get(p).and_then(Node::parent_id);
@@ -386,6 +423,13 @@ impl Document {
             }
             let in_template = |t: &str| self.template_owner(t).as_deref() == Some(component.id.as_str());
             let target = match &p.kind {
+                PropKind::String { .. } => None,
+                PropKind::Number { default, options } => {
+                    if options.len() > 32 || (!options.is_empty() && !options.contains(default)) {
+                        return Err(format!("`{}` needs at most 32 numeric options including the default", p.name));
+                    }
+                    None
+                }
                 PropKind::Text { target, .. } => {
                     if !matches!(self.nodes.get(target), Some(Node::Text(_))) {
                         return Err(format!("the text prop `{}` must target a text node, and `{target}` is not one", p.name));
@@ -441,7 +485,7 @@ impl Document {
             let t = match &p.kind {
                 PropKind::Text { target, .. } | PropKind::Attribute { target, .. } | PropKind::Slot { target } => Some(target),
                 PropKind::Boolean { target, .. } => target.as_ref(),
-                PropKind::Variant { .. } => None,
+                PropKind::Variant { .. } | PropKind::String { .. } | PropKind::Number { .. } => None,
             };
             if let Some(t) = t
                 && under_slot(t)
@@ -452,11 +496,70 @@ impl Document {
         Ok(())
     }
 
-    /// Live node `live` of instance `inst`, recomputed: template, then props, then override.
+    pub(crate) fn enclosing_instance(&self, inst: &Instance) -> Option<(&Instance, &Instance)> {
+        self.instances.values().find_map(|parent| {
+            if parent.id == inst.id {
+                return None;
+            }
+            let template = parent.bindings.get(&inst.root_id)?;
+            let nested = self.instance_rooted_at(template)?;
+            (nested.component_id == inst.component_id).then_some((parent, nested))
+        })
+    }
+
+    pub fn parent_instance(&self, inst: &Instance) -> Option<&Instance> {
+        self.enclosing_instance(inst).map(|(parent, _)| parent)
+    }
+
+    pub fn effective_props(&self, inst: &Instance) -> Result<BTreeMap<String, PropValue>, String> {
+        self.resolve_props(inst, 0)
+    }
+
+    fn resolve_props(&self, inst: &Instance, depth: usize) -> Result<BTreeMap<String, PropValue>, String> {
+        if depth >= MAX_NESTING {
+            return Err("Components are nested too deeply. Check the component references.".into());
+        }
+        let Some((parent, template)) = self.enclosing_instance(inst) else { return Ok(inst.props.clone()) };
+        let mut values = template.props.clone();
+        if let Some(owner) = self.components.get(&parent.component_id)
+            && let Some(program) = &owner.program
+            && let Some(part) = program.parts.get(&template.root_id)
+            && !part.forward.is_empty()
+        {
+            let inputs = program.inputs(owner, &self.resolve_props(parent, depth + 1)?);
+            let child = self.components.get(&inst.component_id).ok_or("The nested component is missing.")?;
+            for (name, expression) in &part.forward {
+                if let Some(value) = PropValue::from_jsx(expression.eval(&inputs)) {
+                    child.check_value(name, &value)?;
+                    values.insert(name.clone(), value);
+                } else {
+                    values.remove(name);
+                }
+            }
+        }
+        values.extend(inst.props.clone());
+        Ok(values)
+    }
+
+    pub(crate) fn resolved_instance<'a>(&self, inst: &'a Instance) -> Result<std::borrow::Cow<'a, Instance>, String> {
+        let Some((_, template)) = self.enclosing_instance(inst) else {
+            return Ok(std::borrow::Cow::Borrowed(inst));
+        };
+        let mut resolved = inst.clone();
+        resolved.props = self.effective_props(inst)?;
+        resolved.inherit_overrides(template);
+        Ok(std::borrow::Cow::Owned(resolved))
+    }
+
     pub(crate) fn render_live(&self, inst: &Instance, live: &str) -> Result<Option<Node>, String> {
+        let inst = self.resolved_instance(inst)?;
+        let c = self.components.get(&inst.component_id).ok_or("The component is missing. Reload the design.")?;
+        self.render_part(&inst, live, &c.effects(&inst.props)?)
+    }
+
+    pub(crate) fn render_part(&self, inst: &Instance, live: &str, effects: &HashMap<NodeId, Vec<Effect>>) -> Result<Option<Node>, String> {
         let Some(template_id) = inst.bindings.get(live) else { return Ok(None) };
         let (Some(t), Some(l)) = (self.nodes.get(template_id), self.nodes.get(live)) else { return Ok(None) };
-        let effects = self.components.get(&inst.component_id).map(|c| c.effects(&inst.props)).unwrap_or_default();
         let fx = effects.get(template_id).map(Vec::as_slice).unwrap_or(&[]);
         let mut node = live_from_template(t, l, fx, inst.overrides.get(live))?;
         if let Node::Element(e) = &mut node {
@@ -479,18 +582,28 @@ impl Document {
 
     /// Recomputes every bound node of instance `id`.
     pub(crate) fn rerender_instance(&mut self, id: &str, changed: &mut HashSet<NodeId>) -> Result<(), String> {
-        let Some(inst) = self.instances.get(id).cloned() else { return Ok(()) };
-        // A nested instance's root is bound in both records; its own record renders it.
-        let lives: Vec<NodeId> = {
-            let nested_roots: HashSet<&str> = self.instances.values().filter(|i| i.id != id).map(|i| i.root_id.as_str()).collect();
-            inst.bindings.keys().filter(|l| !nested_roots.contains(l.as_str())).cloned().collect()
-        };
-        for live in &lives {
-            if let Some(node) = self.render_live(&inst, live)? {
-                if self.nodes.get(live) != Some(&node) {
-                    changed.insert(live.clone());
+        let roots: HashMap<_, _> = self.instances.values().map(|i| (i.root_id.as_str(), i.id.as_str())).collect();
+        let mut stack = vec![id];
+        let mut seen = HashSet::new();
+        while let Some(current) = stack.pop() {
+            if !seen.insert(current) {
+                return Err("A cycle in the nested components prevents updating this instance.".into());
+            }
+            let Some(inst) = self.instances.get(current) else { continue };
+            let inst = self.resolved_instance(inst)?;
+            let component = self.components.get(&inst.component_id).ok_or("The component is missing. Reload the design.")?;
+            let effects = component.effects(&inst.props)?;
+            for live in inst.bindings.keys() {
+                if live != &inst.root_id && let Some(child) = roots.get(live.as_str()) {
+                    stack.push(child);
+                    continue;
                 }
-                self.nodes.insert(live.clone(), node);
+                if let Some(node) = self.render_part(&inst, live, &effects)?
+                    && self.nodes.get(live) != Some(&node)
+                {
+                    changed.insert(live.clone());
+                    self.nodes.insert(live.clone(), node);
+                }
             }
         }
         Ok(())
@@ -511,10 +624,28 @@ impl Document {
         self.instances.values().filter(|i| i.component_id == component).map(|i| i.id.clone()).collect()
     }
 
+    pub(crate) fn materialized_instances(&self, component: &str) -> Vec<String> {
+        self.instances.values().filter(|i| i.component_id == component && (i.populated || self.template_owner(&i.root_id).is_none())).map(|i| i.id.clone()).collect()
+    }
+
     /// The live clone of `template` within instance `inst`.
     pub(crate) fn bound_clone(&self, inst: &str, template: &str) -> Option<NodeId> {
         let i = self.instances.get(inst)?;
         i.bindings.iter().find(|(live, t)| t.as_str() == template && self.nodes.contains_key(*live)).map(|(l, _)| l.clone())
+    }
+
+    pub(crate) fn component_parts(&self, root: &str) -> Vec<NodeId> {
+        let index = self.index();
+        let nested: HashSet<_> = self.instances.values().filter(|i| i.populated).map(|i| i.root_id.as_str()).collect();
+        let mut parts = Vec::new();
+        let mut stack = vec![root.to_owned()];
+        while let Some(id) = stack.pop() {
+            if !nested.contains(id.as_str()) {
+                stack.extend(index.children(&id).iter().rev().cloned());
+            }
+            parts.push(id);
+        }
+        parts
     }
 
     /// Records rooted inside `component`'s template: nested placeholders.
@@ -571,10 +702,16 @@ pub(crate) fn live_from_template(template: &Node, live: &Node, effects: &[Effect
                     Effect::Attr(k, v) => {
                         e.attributes.insert(k.clone(), v.clone());
                     }
-                    Effect::Hide => {
-                        e.styles.insert("display".into(), "none".into());
+                    Effect::RemoveAttr(k) => {
+                        e.attributes.remove(k);
                     }
-                    Effect::Text(_) => {}
+                    Effect::Style(k, Some(v)) => {
+                        e.styles.insert(k.clone(), v.clone());
+                    }
+                    Effect::Style(k, None) => {
+                        e.styles.remove(k);
+                    }
+                    Effect::Text(_) | Effect::Hide => {}
                 }
             }
             match ov {
@@ -585,6 +722,9 @@ pub(crate) fn live_from_template(template: &Node, live: &Node, effects: &[Effect
                     merge_record(&mut e.styles, properties);
                 }
                 Some(Override::CustomProperties { properties }) => merge_record(&mut e.styles, properties),
+            }
+            if effects.iter().any(|fx| matches!(fx, Effect::Hide)) {
+                e.styles.insert("display".into(), "none".into());
             }
             Ok(Node::Element(e))
         }
@@ -606,14 +746,19 @@ pub(crate) fn fill_instance(doc: &mut Document, component: &Component, live_root
     bindings.insert(live_root.to_owned(), t.id.clone());
     changed.insert(live_root.to_owned());
     let slots: HashSet<String> = component.slot_targets().map(str::to_owned).collect();
+    let nested = doc.nested_records_of(&component.id);
+    let populated: HashSet<_> = nested.iter().filter(|i| i.populated).map(|i| i.root_id.as_str()).collect();
+    let index = doc.index();
     let mut clone_map: HashMap<NodeId, NodeId> = HashMap::from([(t.id.clone(), live_root.to_owned())]);
     // (template parent, live parent, whether the copies are a slot's default content).
     let mut stack = vec![(t.id.clone(), live_root.to_owned(), false)];
     while let Some((tp, lp, in_slot)) = stack.pop() {
-        let mut kids: Vec<Node> = doc.nodes.values().filter(|n| n.parent_id() == Some(tp.as_str())).cloned().collect();
-        kids.sort_by(|a, b| a.order().total_cmp(&b.order()).then_with(|| a.id().cmp(b.id())));
-        let unbound = in_slot || slots.contains(&tp);
-        for child in kids {
+        let unbound = in_slot || slots.contains(&tp) || populated.contains(tp.as_str());
+        for child_id in index.children(&tp) {
+            let child = doc.nodes[child_id].clone();
+            if doc.nodes.len() >= crate::MAX_NODES {
+                return Err(format!("The component expansion would exceed {} layers", crate::MAX_NODES));
+            }
             let mut clone = child.clone();
             // Copies are named after the instance root and the template node, so a caller
             // that chose the root id can address a copy (a slot) in the same transaction.
@@ -637,9 +782,21 @@ pub(crate) fn fill_instance(doc: &mut Document, component: &Component, live_root
             crate::interactions::remap_element(element, |target| clone_map.get(target).cloned());
         }
     }
-    for nested in doc.nested_records_of(&component.id) {
+    for nested in nested {
         if let Some(placeholder) = clone_map.get(&nested.root_id).cloned() {
-            expand_nested(doc, &nested, &placeholder, changed, depth + 1)?;
+            if nested.populated {
+                if doc.instances.len() >= MAX_INSTANCES {
+                    return Err("the document has too many instances".into());
+                }
+                let mut record = crate::clipboard::copy_instance(&nested, &clone_map)?;
+                if bindings.contains_key(&record.root_id) {
+                    record.props.clear();
+                    record.overrides.clear();
+                }
+                doc.instances.insert(record.id.clone(), record);
+            } else {
+                expand_nested(doc, &nested, &placeholder, changed, depth + 1)?;
+            }
         }
     }
     Ok(())
@@ -654,7 +811,8 @@ pub(crate) fn expand_nested(doc: &mut Document, nested: &Instance, live_placehol
     let mut bindings = BTreeMap::new();
     fill_instance(doc, &component, live_placeholder, &mut bindings, changed, depth)?;
     let id = crate::new_id("instance");
-    doc.instances.insert(id.clone(), Instance { id: id.clone(), component_id: component.id.clone(), root_id: live_placeholder.to_owned(), bindings, overrides: BTreeMap::new(), props: nested.props.clone() });
+    let props = if doc.in_slot_defaults(&nested.root_id) { nested.props.clone() } else { BTreeMap::new() };
+    doc.instances.insert(id.clone(), Instance { id: id.clone(), component_id: component.id.clone(), root_id: live_placeholder.to_owned(), bindings, overrides: BTreeMap::new(), props, source: None, populated: false });
     doc.rerender_instance(&id, changed)
 }
 

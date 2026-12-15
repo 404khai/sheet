@@ -85,6 +85,10 @@ for rules, text nodes, bindings and revision. Don't guess IDs from HTML.
   the old subtree; don't use it for routine edits.
 - **Component:** change one instance with props or `instance.setOverride`;
   change the template only for all instances. See [transaction shapes](references/web-schema.md).
+- **Existing React component:** follow the [source-link workflow](references/web-authoring.md#linked-code-components).
+  Import the named function with `importComponent`, reuse its tag, and link a
+  specific use with `linkComponentUsage`. Preview changes before touching the
+  repo. Never overwrite an existing module with a generated `exportCode` file.
 - **Writes:** serialize dependent edits. Use the latest `expectedRevision`
   and a fresh transaction ID; only an identical retry reuses the ID. On stale,
   re-read, replan and retry once. After a timeout inspect the tree before

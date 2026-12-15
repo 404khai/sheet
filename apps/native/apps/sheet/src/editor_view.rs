@@ -253,13 +253,20 @@ fn band(ed: &Editor, id: &str) -> Band {
     Band::Out
 }
 
+fn layer_title(ed: &Editor, id: &str) -> String {
+    if !ed.instance_roots.contains(id) { return ed.doc.layer_name(id) }
+    ed.doc.instance_rooted_at(id)
+        .and_then(|i| ed.doc.components.get(&i.component_id))
+        .map_or_else(|| ed.doc.layer_name(id), |c| c.name.clone())
+}
+
 /// One row of the layers tree. Built only while it is in view (the list is virtual).
 fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
     let Some((id, depth)) = ed.rows.get(row_at).cloned() else { return el() };
     let Some(node) = ed.doc.nodes.get(&id) else { return el() };
     let kids = ed.index.children(&id);
     let element_kids = kids.iter().filter(|k| matches!(ed.doc.nodes.get(*k), Some(Node::Element(_)))).count();
-    let has_kids = !ed.instance_roots.contains(&id) && !(element_kids == 0 && kids.len() <= 1);
+    let has_kids = !kids.is_empty() && (ed.in_instance.contains(&id) || element_kids != 0 || kids.len() > 1);
     let open = !ed.collapsed.contains(&id);
     let hovered = ed.hovered.as_ref() == Some(&id);
     // The selected layer and everything inside it read as one group: a solid head and a faint
@@ -277,12 +284,25 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
     let hover_id = id.clone();
     // Instances (and everything bound inside one) read in the component colour.
     let instance_root = ed.instance_roots.contains(&id);
-    let tint = ed.in_instance.contains(&id).then_some(t.component);
-    let glyph = if instance_root { "component" } else { layer_glyph(node, depth) };
+    let slot = ed.slots.contains(&id);
+    let bound = ed.in_instance.contains(&id) && !instance_root && !slot;
+    let tint = if bound { Some(t.muted_fg) } else { (instance_root || slot).then_some(t.component) };
+    let glyph = if instance_root { "component" } else if slot { "viewfinder" } else { layer_glyph(node, depth) };
     let frame = glyph == "hash";
     // A layer still called by its tag (div, span, a) steps back, so named layers lead.
-    let name = ed.doc.layer_name(&id);
-    let generic = matches!(node, Node::Element(e) if e.tag == name);
+    let name = if !instance_root && let Some(name) = ed.slot_name(&id) {
+        name.to_owned()
+    } else {
+        let name = layer_title(ed, &id);
+        if bound && let Node::Element(e) = node && name == e.tag
+            && let Some(class) = e.attributes.get("class").and_then(|classes| classes.split_whitespace().next())
+        {
+            class.to_owned()
+        } else {
+            name
+        }
+    };
+    let generic = !instance_root && !slot && matches!(node, Node::Element(e) if e.tag == name);
     // An unnamed layer that holds text is called by its text ("Try Daymark", not "span"); its
     // text node is folded into the row, so this is the only place the words show.
     let spoken = if generic && element_kids == 0 { spoken_text(ed, kids) } else { None };
@@ -310,7 +330,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
         (_, Band::Out) => (Color::TRANSPARENT, [r; 4]),
     };
     let head = here == Band::Head;
-    let ink = tint.unwrap_or(if head || frame { t.ink } else { t.ink.alpha(0.86) });
+    let ink = if head && bound { t.ink } else { tint.unwrap_or(if head || frame { t.ink } else { t.ink.alpha(0.86) }) };
     // Marks inside a frame stay quiet; the names carry the tree.
     let mark_ink = tint.unwrap_or(if head { group_tint } else if frame { t.ink.alpha(0.7) } else { t.muted_fg.alpha(0.55) });
     let tile = frame.then(|| if head { group_tint.alpha(0.16) } else { t.ink.alpha(if t.dark { 0.08 } else { 0.05 }) });
@@ -363,6 +383,13 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
         .row_index(row_at + 1)
         .a11y_selected(head);
     let item = if has_kids { item.expanded(open) } else { item };
+    let item = if slot {
+        item.help("Select to paste here, or drop layers into this slot")
+    } else if bound {
+        item.help("Linked layer · edits override this instance only")
+    } else {
+        item
+    };
     item
         .w_full()
         .h(LAYER_ROW)
@@ -402,7 +429,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
                 }
                 Phase::Move => {
                     let Some(e) = s.editor_mut() else { return };
-                    if d.press_mods().shift || d.dy.abs() < 4.0 {
+                    if d.press_mods().shift || d.dy.abs() < 4.0 || !e.can_move(&id) {
                         e.layer_drop = None;
                         return;
                     }
@@ -413,8 +440,16 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
                     } else if (at as usize) < rows.len() {
                         let i = at as usize;
                         let frac = d.y / LAYER_ROW - (d.y / LAYER_ROW).floor();
-                        let nest = !e.instance_roots.contains(&rows[i].0) && matches!(e.doc.nodes.get(&rows[i].0), Some(Node::Element(_)));
-                        Some((i, drop_zone(frac, nest)))
+                        let target = &rows[i].0;
+                        let zone = if e.slots.contains(target) {
+                            DropZone::Inside
+                        } else if !e.can_move(target) {
+                            e.layer_drop = None;
+                            return;
+                        } else {
+                            drop_zone(frac, !e.in_instance.contains(target) && e.doc.element(target).is_some())
+                        };
+                        Some((i, zone))
                     } else {
                         None
                     });
@@ -434,6 +469,8 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
         })
         .child(mark)
         .child(text.truncate().grow(1.0).min_w(0.0))
+        .children(slot.then(|| label(if kids.is_empty() { "Drop here" } else { "Slot" }, ty::XS, t.component)
+            .px(5.0).h(17.0).radius(5.0).fill(t.component.alpha(0.1))))
         .children(tag.map(|tag| label(tag, ty::MONO_XS, t.muted_fg.alpha(0.6))))
         .children(count)
 }
@@ -608,15 +645,19 @@ fn components(t: &Theme, ed: &Editor, height: f32) -> El {
                 .virtual_rows_version((&ed.design.id, ed.design.revision)),
         );
     }
-    let selected = ed.selected.as_ref().is_some_and(|id| matches!(ed.doc.nodes.get(id), Some(Node::Element(_))));
+    let selected = ed.can_define_component();
     let add = icon_button(t, "component/new", "plus", "New component").on_press(move |s: &mut App| {
-        let m = Menu::new("component/new", |s: &mut App, picked, _| match picked {
+        let m = Menu::new("component/new", |s: &mut App, picked, tx| match picked {
             "blank" => s.with_editor(|e, db| e.new_component(db)),
             "selection" => s.with_editor(|e, db| e.define_component(db)),
+            "paste" => tx.read_clipboard::<App>(|s, content, _| {
+                s.with_editor(|e, db| e.paste_component(db, content.text()));
+            }),
             _ => {}
         })
         .item(Item::new("blank", "New component").icon(&solid::COMPONENT))
-        .item(Item::new("selection", "From selection").icon(&solid::LAYERS).enabled(selected));
+        .item(Item::new("selection", "From selection").icon(&solid::LAYERS).enabled(selected))
+        .item(Item::new("paste", "Paste JSX or TSX").icon(&solid::CODE_XML));
         s.open_menu(m);
     });
     // The rule above is the grip: drag it to give the components or the layers more room.
@@ -671,19 +712,45 @@ fn component_row(t: &Theme, ed: &Editor, i: usize) -> El {
             &key,
         ));
     }
-    let (id, menu_id) = (c.id.clone(), c.id.clone());
-    let uses = ed.doc.instances.values().filter(|i| i.component_id == c.id).count();
+    let (id, menu_id, insert_id, drag_id) = (c.id.clone(), c.id.clone(), c.id.clone(), c.id.clone());
+    let uses = ed.component_uses(&c.id).count();
     let duplicate = ed.doc.components.values().any(|other| other.id != c.id && other.name.eq_ignore_ascii_case(&c.name));
     let generic = matches!(c.name.as_str(), "div" | "span" | "a" | "p" | "svg" | "nav" | "button");
     el().w_full().pb(1.0).child(
         row().key(format!("component/{}", c.id)).w_full().h(LAYER_ROW).px(6.0).gap(7.0).items_center().radius(6.0).hover(t.component.alpha(0.08)).focusable(true).felt().press_scale(mo::PRESS)
-            .help("Click to go to it · right-click to insert, rename, copy or delete")
+            .help("Drag to insert · click to find the next use · right-click for more")
             .child(el().size(14.0, 14.0).center().child(icon("component", 12.0, t.component)))
             .child(label(c.name.clone(), ty::SM, t.ink).truncate().grow(1.0).min_w(0.0))
+            .children(c.source().map(|source| icon("code-xml", 14.0, t.muted_fg).help(format!("{} · {}", source.path, source.symbol))))
             .children((duplicate || generic).then(|| icon("warning-triangle", 13.0, t.destructive)
                 .help(if duplicate { "Another component has this name" } else { "Name this component for what it does" })))
             .child(label(format!("{uses}"), ty::MONO_XS, t.muted_fg).px(5.0).h(16.0).radius(5.0).fill(t.field))
+            .child(el().key(format!("component/{id}/insert")).size(22.0, 22.0).radius(6.0).center().hover(t.component.alpha(0.12))
+                .focusable(true).label(format!("Insert {} instance", c.name)).help("Insert instance")
+                .child(icon("plus", 14.0, t.component))
+                .on_press(move |s: &mut App| s.with_editor(|e, db| e.insert_instance(db, &insert_id))))
             .on_press(move |s: &mut App| s.with_editor(|e, db| e.go_to_component(db, &id)))
+            .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
+                let Some(ed) = s.editor_mut() else { return };
+                let [x, y] = d.window_point();
+                let [vx, vy, w, h] = ed.viewport;
+                let at = (x >= vx && x < vx + w && y >= vy && y < vy + h).then(|| ed.to_page([x - vx, y - vy]));
+                match d.phase {
+                    Phase::Down => ed.component_drag = None,
+                    Phase::Move => ed.component_drag = at.map(|p| (drag_id.clone(), p)),
+                    Phase::Up => {
+                        if ed.component_drag.is_some() && !d.cancelled()
+                            && let Some(point) = at
+                        {
+                            crate::widgets::thud(tx);
+                            s.with_editor(|e, db| e.drop_instance(db, &drag_id, point));
+                        }
+                        if let Some(ed) = s.editor_mut() {
+                            ed.component_drag = None;
+                        }
+                    }
+                }
+            })
             .on_secondary_press(move |s: &mut App, p: rune::PointerPress, _tx: &mut Tx| s.open_menu(component_menu(&menu_id, p.into()))),
     )
 }
@@ -693,6 +760,16 @@ fn component_menu(id: &str, at: crate::menu::Anchor) -> Menu {
     let id = id.to_owned();
     Menu::new(at, move |s: &mut App, picked, tx: &mut Tx| match picked {
         "insert" => s.with_editor(|e, db| e.insert_instance(db, &id)),
+        "tsx" => {
+            let Some(e) = s.editor_mut() else { return };
+            match e.doc.component_jsx(&id, sheet_model::code::Lang::Tsx) {
+                Ok(code) => {
+                    tx.copy_rich(rune::ClipboardContent::new(code));
+                    e.status = Some("Copied the component definition as TSX.".into());
+                }
+                Err(reason) => e.status = Some(reason),
+            }
+        }
         "code" => {
             let Some(e) = s.editor_mut() else { return };
             match e.component_code(&id) {
@@ -715,6 +792,7 @@ fn component_menu(id: &str, at: crate::menu::Anchor) -> Menu {
     })
     .item(Item::new("insert", "Insert instance").icon(&solid::PLUS))
     .item(Item::new("rename", "Rename").icon(&solid::PENCIL))
+    .item(Item::new("tsx", "Copy as TSX").icon(&solid::CODE_XML))
     .item(Item::new("code", "Copy as HTML").icon(&solid::CODE_XML))
     .separator()
     .item(Item::new("delete", "Delete component").icon(&solid::TRASH).destructive())
@@ -910,23 +988,24 @@ fn zoom_pill(t: &Theme, ed: &Editor) -> El {
 /// Shared by the canvas and the layer list.
 pub fn layer_menu(ed: &Editor, at: rune::PointerPress) -> Menu {
     let any = ed.selected.is_some();
+    let movable = any && ed.selection().all(|id| ed.can_move(id));
     Menu::new(at, |s: &mut App, id, tx| s.layer_action(id, tx))
         .item(Item::new("copy", "Copy").icon(&solid::COPY).keys("mod+c").enabled(any))
         .item(Item::new("paste", "Paste").icon(&solid::PASTE).keys("mod+v"))
         .item(Item::new("react", "Copy as React").icon(&solid::ATOM))
         .item(Item::new("tailwind", "Copy as Tailwind").icon(&solid::WIND))
-        .item(Item::new("duplicate", "Duplicate").icon(&solid::COPY_PLUS).keys("mod+d").enabled(any))
+        .item(Item::new("duplicate", "Duplicate").icon(&solid::COPY_PLUS).keys("mod+d").enabled(movable))
         .separator()
-        .item(Item::new("group", "Group").icon(&solid::GROUP).keys("mod+g").enabled(any))
-        .item(Item::new("ungroup", "Ungroup").icon(&solid::UNGROUP).keys("mod+shift+g").enabled(any))
-        .item(Item::new("forward", "Bring forward").icon(&solid::BRING_FRONT).keys("bracketright").enabled(any))
-        .item(Item::new("backward", "Send backward").icon(&solid::SEND_BACK).keys("bracketleft").enabled(any))
+        .item(Item::new("group", "Group").icon(&solid::GROUP).keys("mod+g").enabled(movable))
+        .item(Item::new("ungroup", "Ungroup").icon(&solid::UNGROUP).keys("mod+shift+g").enabled(movable && ed.selected_instance().is_none()))
+        .item(Item::new("forward", "Bring forward").icon(&solid::BRING_FRONT).keys("bracketright").enabled(movable))
+        .item(Item::new("backward", "Send backward").icon(&solid::SEND_BACK).keys("bracketleft").enabled(movable))
         .separator()
-        .item(Item::new("component", "Create component").icon(&solid::COMPONENT).keys("mod+alt+k").enabled(any))
-        .item(Item::new("detach", "Detach instance").icon(&solid::INSTANCE_DETACH).enabled(ed.selected.as_ref().is_some_and(|s| ed.in_instance.contains(s))))
+        .item(Item::new("component", "Create component").icon(&solid::COMPONENT).keys("mod+alt+k").enabled(ed.can_define_component()))
+        .item(Item::new("detach", "Detach instance").icon(&solid::INSTANCE_DETACH).enabled(ed.selected_instance().is_some_and(|(i, _)| ed.can_move(&i.root_id))))
         .item(Item::new("comment", "Comment").icon(&solid::MESSAGE_SQUARE).enabled(any))
         .separator()
-        .item(Item::new("delete", "Delete").icon(&solid::TRASH).keys("backspace").enabled(any).destructive())
+        .item(Item::new("delete", "Delete").icon(&solid::TRASH).keys("backspace").enabled(movable).destructive())
 }
 
 impl App {
@@ -958,7 +1037,7 @@ impl App {
                 Some("toggle") => &solid::TOGGLE_LEFT,
                 _ => &solid::WINDOW,
             };
-            m = m.item(Item::new(id, e.doc.layer_name(id)).icon(glyph).checked(e.selected.as_deref() == Some(id.as_str())));
+            m = m.item(Item::new(id, layer_title(e, id)).icon(glyph).checked(e.selected.as_deref() == Some(id.as_str())));
         }
         self.open_menu(m);
     }
@@ -1219,7 +1298,16 @@ fn shaders(t: &Theme, ed: &Editor) -> El {
 }
 
 /// The colour behind a page's frames, for fields drawn over the canvas.
-fn stage_behind(t: &Theme, ed: &Editor) -> Color {
+fn layer_background(t: &Theme, ed: &Editor, id: &str) -> Color {
+    let mut at = ed.styled.by_id.get(id).copied();
+    while let Some(i) = at {
+        let node = &ed.styled.nodes[i];
+        let color = node.style.background_color;
+        if color.a > 0.95 {
+            return sheet_render::color(color);
+        }
+        at = node.parent;
+    }
     ed.stage_fill(t.surface)
 }
 
@@ -1277,7 +1365,7 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
         if width < 24.0 {
             continue;
         }
-        let name = ed.doc.layer_name(&id);
+        let name = layer_title(ed, &id);
         let measured = rune::text::measure(&name, &[], ty::XS, None).0;
         titles.push([x, y, width.min(measured)]);
         let title = label(name.clone(), ty::XS, t.muted_fg)
@@ -1323,10 +1411,11 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
             let typed = rune::text::measure(&ct.edit.text, &[], font, None).0 + 4.0;
             let fw = (w * ed.zoom).max(typed).max(60.0);
             layer = layer.child(
-                el().absolute(sx - 4.0, sy - 2.0).size(fw + 8.0, (h * ed.zoom).max(font.line_px()) + 4.0).radius(6.0).fill(stage_behind(t, ed)).border(1.5, t.selection)
+                el().key("canvas-text-editor").absolute(sx - 4.0, sy - 2.0).size(fw + 8.0, (h * ed.zoom).max(font.line_px()) + 4.0).radius(6.0).fill(layer_background(t, ed, &ct.owner)).border(1.5, t.selection)
                     .child(
                         text_input(&ct.edit, font)
                             .key("canvas-text")
+                            .autofocus()
                             .label("Text")
                             .absolute(4.0, 2.0)
                             .w(fw)
@@ -1343,6 +1432,47 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
         }
     }
     if ed.prototype.is_none() { layer = crate::comments::overlay(t, ed, layer); }
+    if ed.tool == Tool::Select && ed.canvas_text.is_none() && ed.playing.is_none() {
+        let active = ed.component_drag.as_ref().and_then(|(_, p)| ed.slot_at(*p, &Default::default()));
+        let active = active.as_ref().or(ed.slot_drop.as_ref()).or_else(|| match &ed.gesture {
+            Gesture::Reordering { drop: Some(drop), .. } => drop.parent.as_ref(),
+            _ => None,
+        });
+        for id in ed.slots.iter() {
+            let over = active == Some(id);
+            let empty = ed.visible_empty_slot(id);
+            if !over && !empty { continue; }
+            let Some([x, y, w, h]) = ed.slot_rect(id) else { continue };
+            let z = ed.zoom;
+            let tint = Theme::of(layer_background(t, ed, id).luminance() < 0.179).component;
+            let mut target = el().key(format!("slot/{id}")).absolute(x * z, y * z).size(w * z, h * z)
+                .radius(6.0).fill(tint.alpha(if over { 0.16 } else { 0.065 }))
+                .border(1.0, tint.alpha(if over { 0.9 } else { 0.4 })).center();
+            if empty {
+                let slot = id.clone();
+                target = target.hit().label(format!("Empty {} slot", ed.slot_name(id).unwrap_or("content")))
+                    .help("Select the slot to paste layers here").hover(tint.alpha(0.14))
+                    .on_press(move |s: &mut App| {
+                        if let Some(ed) = s.editor_mut() {
+                            ed.select(Some(slot.clone()));
+                            ed.expand_to(&slot);
+                        }
+                    })
+                    .child(row().items_center().gap(5.0)
+                        .child(icon("plus", 12.0, tint))
+                        .child(label("Drop here", ty::XS, tint)));
+            }
+            layer = layer.child(target);
+        }
+        if let Some((component, [x, y])) = &ed.component_drag
+            && let Some(c) = ed.doc.components.get(component)
+        {
+            layer = layer.child(row().key("component/preview").absolute(x * ed.zoom + 10.0, y * ed.zoom + 10.0).h(26.0)
+                .px(9.0).gap(6.0).items_center().radius(7.0).fill(t.component)
+                .child(icon("component", 13.0, Color::WHITE))
+                .child(label(c.name.clone(), ty::SM, Color::WHITE).truncate().max_w(180.0)));
+        }
+    }
     // Where a dragged flow layer will land: a line in the gap it will take.
     if let Gesture::Reordering { drop: Some(drop), .. } = &ed.gesture {
         let [x, y, w, h] = drop.line;
@@ -1368,14 +1498,11 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
     {
         // A selected instance (or part of one) is outlined in the component colour.
         let tint = if ed.in_instance.contains(sel) { t.component } else { t.selection };
-        let name = match ed.doc.instance_rooted_at(sel).and_then(|i| ed.doc.components.get(&i.component_id)) {
-            Some(c) => c.name.clone(),
-            None => ed.doc.layer_name(sel),
-        };
+        let name = layer_title(ed, sel);
         let size = ed.displayed_rect(sel).map(|r| format!("{} × {}", r[2].round(), r[3].round())).unwrap_or_default();
         let outline = el().absolute(x, y).size(w.max(1.0), h.max(1.0)).border(1.5, tint).live_offset(&ed.drag_screen);
         layer = layer.child(outline);
-        if ed.playing.is_none() && ed.tool != Tool::Comment && ed.additional_selection.is_empty() {
+        if ed.playing.is_none() && ed.tool != Tool::Comment && ed.additional_selection.is_empty() && ed.can_move(sel) {
             // Edges first (thin strips), corners over them (the squares people grab).
             let edges: [([i8; 2], [f32; 4], Cursor); 4] = [
                 ([0, -1], [x, y - 4.0, w, 8.0], Cursor::ResizeNs),
@@ -1739,7 +1866,7 @@ fn canvas(t: &Theme, ed: &Editor) -> El {
         .on_secondary_press(|s: &mut App, p: rune::PointerPress, tx: &mut Tx| {
             if s.editor().is_some_and(|ed| ed.prototype.is_some()) { return; }
             // ⌘ right-click lists every layer under the pointer, to reach a buried one.
-            if tx.mods().cmd {
+            if tx.mods().cmd || tx.mods().ctrl {
                 s.open_layer_picker(p);
                 return;
             }
@@ -1786,7 +1913,7 @@ fn canvas(t: &Theme, ed: &Editor) -> El {
                 ed.pen_hover = hover;
                 return;
             }
-            let hit = ed.hit(ed.to_page([p.x, p.y])).map(|h| ed.pick(&h));
+            let hit = ed.hit(ed.to_page([p.x, p.y])).map(|h| if tx.mods().cmd || tx.mods().ctrl { h } else { ed.pick(&h) });
             if hit == ed.hovered {
                 tx.live_only();
             } else {
@@ -1849,7 +1976,8 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
             }
             let deepest = ed.hit(p);
             ed.stop_motion();
-            let hit = deepest.as_ref().map(|h| ed.pick(h));
+            let direct = d.press_mods().cmd || d.press_mods().ctrl || d.clicks >= 2;
+            let hit = deepest.as_ref().map(|h| if direct { h.clone() } else { ed.pick(h) });
             if d.press_mods().shift {
                 if let Some(id) = hit {
                     ed.select_pointer(id, true);
@@ -1861,10 +1989,10 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
             // deep, not the layer one click deeper.
             if d.clicks >= 2
                 && let Some(id) = &deepest
-                && !ed.in_instance.contains(id)
                 && ed.begin_canvas_text(id)
             {
                 let owner = ed.canvas_text.as_ref().map(|c| c.owner.clone());
+                if let Some(id) = &owner { ed.expand_to(id); }
                 ed.select(owner);
                 ed.gesture = Gesture::Inert;
                 tx.focus("canvas-text", false);
@@ -1921,23 +2049,29 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
                     tx.live_only();
                 }
             }
-            Gesture::Moving { moved, .. } => {
+            Gesture::Moving { id, moved, .. } => {
                 *moved = [d.dx / ed.zoom, d.dy / ed.zoom];
                 ed.drag_live.set(*moved);
                 ed.drag_screen.set([d.dx, d.dy]);
-                tx.live_only();
+                let id = id.clone();
+                if !ed.preview_slot_drop(&id, at) {
+                    tx.live_only();
+                }
             }
             Gesture::Pen => ed.pen_bend(at),
             _ => {}
         },
         Phase::Up => {
             let gesture = std::mem::replace(&mut ed.gesture, Gesture::Idle);
+            let slot_drop = ed.slot_drop.take();
             ed.drag_live.set([0.0, 0.0]);
             ed.drag_screen.set([0.0, 0.0]);
             match gesture {
                 Gesture::Moving { id, left, top, moved } if !d.cancelled() && (moved[0].abs() > 0.01 || moved[1].abs() > 0.01) => {
                     crate::widgets::thud(tx);
-                    if ed.instance_leaves_frame(&id, at) {
+                    if let Some(slot) = slot_drop {
+                        ed.move_to_slot(db, &id, &slot);
+                    } else if ed.instance_leaves_frame(&id, at) {
                         ed.commit_instance_canvas_drop(db, &id, moved);
                     } else {
                         ed.commit_move(db, &id, (left + moved[0]).round(), (top + moved[1]).round());

@@ -435,6 +435,7 @@ impl Mapper<'_> {
                 stylesheet_id: None,
                 description: None,
                 props: text_props(&template),
+                program: None,
             };
             self.node_count += template.len();
             templates.insert(figma_id, components.len());

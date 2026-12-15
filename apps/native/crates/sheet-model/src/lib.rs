@@ -8,13 +8,17 @@
 
 pub mod annotations;
 pub mod assets;
+pub mod clipboard;
 pub mod code;
+mod component_edits;
 pub mod components;
 pub mod diff;
 mod export;
 pub mod export_presets;
 pub mod html;
 pub mod interactions;
+pub mod jsx;
+pub mod component_sync;
 pub mod merge;
 pub mod frames;
 mod nodes;
@@ -28,6 +32,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 
 pub use components::{Binding, Component, Instance, Override, PropDef, PropKind, PropValue};
+pub use component_edits::is_placement;
 pub use nodes::Nodes;
 pub use ops::{ApplyError, Operation, Transaction, TransactionResult};
 pub use pages::{Page, PageId};
@@ -225,6 +230,7 @@ pub struct Document {
 #[derive(Debug)]
 pub enum ParseError {
     Json(serde_json::Error),
+    Component(String),
     NotWebModel { model: String },
     UnsupportedSchema { version: u32 },
     TooManyNodes { count: usize },
@@ -235,6 +241,7 @@ impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ParseError::Json(e) => write!(f, "the design's document is not valid JSON ({e}); the stored row is unchanged"),
+            ParseError::Component(reason) => write!(f, "the component bindings are inconsistent: {reason}"),
             ParseError::NotWebModel { model } => write!(f, "the design uses the `{model}` model, which this app cannot open; only `web` documents are supported"),
             ParseError::UnsupportedSchema { version } => write!(f, "the document is schema version {version}; this build reads version {SCHEMA_VERSION}. Update the app to open it"),
             ParseError::TooManyNodes { count } => write!(f, "the document has {count} nodes, over the {MAX_NODES} limit"),
@@ -311,7 +318,7 @@ impl Document {
                 }
             }
         }
-        Ok(())
+        self.check_code_components().map_err(ParseError::Component)
     }
 
     pub fn index(&self) -> std::sync::Arc<Index> {

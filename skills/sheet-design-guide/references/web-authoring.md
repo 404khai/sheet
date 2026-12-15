@@ -193,6 +193,79 @@ pricing card, a button with variants. Not because two rectangles look alike.
   instance only. `instance.setProps` uses the instance **record** ID, not
   the root's node ID. Inspect `document.instances` and `bindings` when unsure.
 
+### Linked code components
+
+**Read, don't run.** Take the current source from the checked-out repo. Pass
+the module text to Sheet; the MCP server doesn't load imports or touch repo
+files. Use a logical `repository` name (e.g. `team/dashboard`) and paths
+relative to that repo, never a user's home directory. Keep `draftId` consistent.
+
+1. Check `listComponents` for the same repository, path and symbol. Start
+   with dependencies, then their parents. Use the current **Sheet revision**
+   as `expectedRevision` on each write. A small complete example:
+
+   ```json
+   {"designId":"D","expectedRevision":0,"path":"src/Badge.tsx","symbol":"Badge","code":"export function Badge({ tone = 'ink', label }: { tone?: 'brand' | 'ink'; label: string }) { return <span style={{color: tone === 'brand' ? 'var(--brand)' : 'var(--ink)'}}>{label}</span> }"}
+   ```
+
+   `importComponent` returns `componentId` and a **sourceRevision** (SHA-256 of
+   the complete file). A later import using that source identity updates the
+   same component. Pass the previous `sourceRevision` as `baseRevision` for
+   changed files. Repeating identical input makes no new revision. Omit `path`
+   for a canvas-only JSX definition; update it by `componentId`.
+2. Reuse with `writeHtml`: `<Badge tone="brand" label="Paid" />`. For a
+   selected instance, `getComponent {designId, instanceId}` gives the JSX
+   view, prop values, live slot IDs, overrides and linked source. Its `code`
+   is **not the original module**. For a component created on the canvas,
+   write its definition to the repo after review, then `importComponent`
+   with the same `componentId`, `path`, `reviewedBaseline` from `getComponent`
+   and `confirmed:true`. Link before rearranging layers.
+3. To edit a specific use in code, `linkComponentUsage` takes the instance
+   record ID, `path` of the caller, `owner` function, and its full `code`.
+   `tag` is the JSX name if aliased. Supply a unique literal React `key` if
+   there are several uses. Don't guess which call site a copy represents.
+   Duplicate instances share a definition but never the same usage link.
+   A call inside a loop or render callback is not a unique instance. For a
+   changed caller, re-read its `source.revision` and pass that `baseRevision`.
+   Keep edits made on the canvas: resolve conflicts with the person rather
+   than automatically unlinking and relinking.
+4. Call `previewComponentSync`. For `scope:"instance"` pass `instanceId` and
+   the current caller as `code`; computed values aren't safe to overwrite.
+   Set `includeSlots:true` only when replacing the original slot contents is
+   intended. For `scope:"component"` pass `componentId` and the definition
+   file as `code`; specify `instanceId` to promote that instance's overrides.
+   For `scope:"variant"`, pass the instance, `variantValue`, optional
+   `variantName` (default `variant`), definition `code` and the current
+   `usageCode` if the caller is a different file. A `proposedDefinition` is
+   a single reviewed function declaration without `export`, never a module.
+5. Show the proposed edits and get approval. Check every original file's
+   SHA-256 against `baseRevision`. Apply the returned edits **in listed order**
+   to UTF-8 bytes `[startByte,endByte)`, checking `before`. If any file,
+   target, or design changed, stop and replan. Verify the resulting files
+   and run the project's checks. Call `confirmComponentSync` with the same
+   **original** preview inputs, its `previewId`, the preview's Sheet revision
+   as `expectedRevision`, `confirmed:true`, and `appliedFiles` mapping each
+   changed path to its entire updated file text. Only this step advances
+   Sheet's links. Sheet undo does not undo separate edits to project files.
+
+In the native app **Components → + → Paste JSX or TSX** imports one copied
+definition without a source link. **Connect to code** and **Copy sync request**
+in the inspector copy a request to paste into an agent, not permission to
+apply a patch. Read the state again even if the request includes an ID.
+
+Use static named functions with destructured props, literal defaults,
+conditions, style objects, CSS tokens, children or named `ReactNode` slots,
+and nested components with value props. Nested calls accept static children
+(including other component instances) and literal root styles. For changing
+content, pass a value prop to the nested component instead of using an
+expression inside the call's children. Map aliases via `dependencies`
+(tag → component ID), imported union types via `options` (prop → list of
+strings), and example values via `defaults`. Supply scoped `css` explicitly.
+Give repeated parts stable literal keys. If a hook, handler, dynamic loop,
+spread, or other unsupported expression blocks import, isolate the pure
+rendering part in the project or offer an unlinked example. Don't silently
+strip behavior, call a static drawing linked, or use `exportCode` as sync.
+
 ## Icons
 
 Use a library for common UI glyphs. Reserve original SVG for artwork and

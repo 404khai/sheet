@@ -23,7 +23,7 @@ impl Editor {
     pub fn paste_html(&mut self, db: &Db, html: &str) -> bool {
         let selected = self.selected.as_deref().and_then(|s| self.doc.nodes.get(s));
         let parent = match selected {
-            Some(n) if self.page.as_deref() == Some(n.id()) => Some(n.id().to_owned()),
+            Some(n) if self.page.as_deref() == Some(n.id()) || self.slots.contains(n.id()) => Some(n.id().to_owned()),
             Some(Node::Element(e)) if CONTAINERS.contains(&e.tag.as_str()) && self.doc.accepts_children(&e.id) => Some(e.id.clone()),
             Some(n) => n.parent_id().map(str::to_owned),
             None => self.page.clone(),
@@ -71,7 +71,7 @@ impl crate::App {
     /// ⌘C: keeps the layers for a lossless paste here and puts their HTML on the system
     /// clipboard for code editors and other apps.
     pub fn copy_layers(&mut self, tx: &mut rune::Tx) {
-        let Some(e) = self.editor() else { return };
+        let Some(e) = self.editor_mut() else { return };
         let (copied, html) = (e.copy_selection(), e.selection_html());
         if copied.is_empty() {
             return;
@@ -105,6 +105,10 @@ impl crate::App {
                 });
             } else if let Some(image) = content.image() {
                 s.with_editor(|e, db| e.paste_image(db, image));
+            } else if !text.is_empty() && s.editor().is_some_and(|ed| ed.selected.as_ref().is_some_and(|id| ed.slots.contains(id))) {
+                s.with_editor(|e, db| {
+                    e.paste_html(db, &text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"));
+                });
             }
         });
     }

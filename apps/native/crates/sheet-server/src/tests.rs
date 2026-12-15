@@ -574,6 +574,61 @@ fn web_exports_keep_the_selected_page_and_embed_assets_across_formats() {
 }
 
 #[test]
+fn code_components_are_linked_reviewed_and_synced_over_mcp() {
+    let db = sheet_db::Db::in_memory().expect("database");
+    let agent = crate::Agent { session: "components".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, screenshots: &Default::default(), pages: &Default::default(), agent: &agent, presence: &Default::default() };
+    let design = db.create("Linked").expect("design").id;
+    let call = |name: &str, mut args: Value| {
+        args["designId"] = json!(design);
+        ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0))
+    };
+    let initial = call("listComponents", json!({}));
+    let module = r#"export function Tag({text,children}: {text: string; children?: ReactNode}) { return <div><span>{text}</span><i>{children}</i></div> }"#;
+    let mut input = json!({ "expectedRevision": initial["revision"], "symbol":"Tag", "path":"src/Tag.tsx", "code":module });
+    let created = call("importComponent", input.clone());
+    input["expectedRevision"] = created["revision"].clone();
+    let again = call("importComponent", input);
+    assert_eq!(again["applied"], false);
+    assert_eq!(again["componentId"], created["componentId"]);
+    let placed = call("writeHtml", json!({"html":"<Tag text=\"One\"><b>Slot</b></Tag>"}));
+    let state = call("getComponent", json!({"componentId": created["componentId"]}));
+    assert_eq!(state["source"]["path"], "src/Tag.tsx");
+    assert_eq!(state["uses"][0]["rootId"], placed["rootIds"][0]);
+    let instance = &state["uses"][0]["id"];
+    let caller = "function Home(){return <Tag text=\"One\"><b>Slot</b></Tag>}";
+    let linked = call("linkComponentUsage", json!({"expectedRevision": placed["revision"], "instanceId":instance,
+        "path":"Home.tsx","owner":"Home","code":caller}));
+    let (_, full) = db.current_design(&design).expect("saved component");
+    let label = full.nodes.iter().find(|(_, v)| matches!(v, sheet_model::Node::Text(t) if t.text == "One")).expect("label").0;
+    let edit = call("setText", json!({"nodeId":label, "text":"Two"}));
+    let details = call("getComponent", json!({"instanceId":instance}));
+    assert_eq!(details["instance"]["props"]["text"], "Two");
+    assert!(details["instance"]["slots"]["children"].is_string());
+    let mut request = json!({"designId":design,"scope":"instance","instanceId":instance,"code":caller});
+    let preview = call("previewComponentSync", request.clone());
+    assert_eq!(preview["revision"], edit["revision"]);
+    assert_eq!(preview["files"][0]["edits"][0]["before"], "text=\"One\"");
+    assert_eq!(preview["files"][0]["edits"][0]["after"], "text=\"Two\"");
+    request["previewId"] = preview["previewId"].clone();
+    request["expectedRevision"] = edit["revision"].clone();
+    request["appliedFiles"] = json!({"Home.tsx":caller.replace("One","Two")});
+    assert!(ctx.call("confirmComponentSync", &request).is_err());
+    request["confirmed"] = json!(true);
+    let mut stale = request.clone();
+    stale["expectedRevision"] = linked["revision"].clone();
+    assert!(ctx.call("confirmComponentSync", &stale).is_err());
+    let result = call("confirmComponentSync", request.clone());
+    assert_eq!(result["applied"], true);
+    assert!(ctx.call("confirmComponentSync", &request).is_err());
+    let read = call("getComponent", json!({"instanceId": instance}));
+    assert_eq!(read["instance"]["source"]["revision"], preview["files"][0]["revision"]);
+    let reset = call("resetInstance", json!({"instanceId":instance, "expectedRevision":read["revision"],"confirmed":true,"slot":"children"}));
+    assert_eq!(reset["applied"], true);
+    assert!(!call("getWebHTML", json!({}))["html"].as_str().unwrap().contains("Slot"));
+}
+
+#[test]
 fn agent_builds_with_html_reads_the_tree_edits_text_and_exports_react() {
     let dir = tempfile::tempdir().expect("data dir");
     let path = dir.path().join("sheet.db");

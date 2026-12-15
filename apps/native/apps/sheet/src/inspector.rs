@@ -871,12 +871,12 @@ fn selection(t: &Theme, ed: &Editor, id: String) -> El {
         name
     };
     let glyph_name = ed.doc.nodes.get(&id).map(|n| crate::editor_view::layer_glyph(n, 1)).unwrap_or("app-window");
-    let mut body = col().w_full().child(
+    let mut body = col().w_full().children((!ed.instance_roots.contains(&id)).then(||
         row().w_full().px(12.0).py(10.0).gap(8.0).items_center().border_sides([0.0, 0.0, 1.0, 0.0], t.line)
             .child(icon(glyph_name, 16.0, t.ink))
             .child(label(name, ty::MEDIUM, t.ink).truncate().grow(1.0).min_w(0.0))
-            .child(row().h(20.0).px(6.0).radius(6.0).items_center().fill(t.well).child(label(tag, ty::MONO_XS, t.muted_fg))),
-    );
+            .child(row().h(20.0).px(6.0).radius(6.0).items_center().fill(t.well).child(label(tag, ty::MONO_XS, t.muted_fg)))
+    ));
     if let Some(device) = ed.doc.nodes.get(&id).and_then(sheet_model::frames::DeviceFrame::of)
         && let Some(i) = ed.layout.by_node.get(&id)
     {
@@ -959,6 +959,31 @@ fn add_chip(t: &Theme, key: &str, text: &str) -> El {
         .child(label(text.to_owned(), ty::XS, t.ink))
 }
 
+fn component_request_menu(instance: String, linked: bool, usage: bool, nested: bool) -> Menu {
+    let mut menu = Menu::new("instance/sync", move |s, action, tx| {
+        let Some(ed) = s.editor_mut() else { return };
+        match ed.component_request(&instance, action) {
+            Ok(request) => {
+                tx.copy_rich(rune::ClipboardContent::new(request));
+                ed.status = Some("Request copied. Paste it into your coding agent to review the changes.".into());
+            }
+            Err(reason) => ed.status = Some(reason),
+        }
+    }).heading("Copy agent request");
+    if !linked {
+        return menu.item(Item::new("connect", "Link source file").icon(&solid::LINK));
+    }
+    menu = if usage {
+        menu.item(Item::new("instance", "This usage only").icon(&solid::CODE_XML))
+    } else if !nested {
+        menu.item(Item::new("link", "Link this usage").icon(&solid::LINK))
+    } else {
+        menu
+    };
+    menu.item(Item::new("component", "Shared component").icon(&solid::COMPONENT))
+        .item(Item::new("variant", "New variant").icon(&solid::COPY_PLUS).enabled(usage))
+}
+
 fn component(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
     let (inst, name) = ed.selected_instance()?;
     let reset = ed.override_reset();
@@ -967,16 +992,20 @@ fn component(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
     if let Some((label, _)) = &reset {
         actions = actions.child(icon_button(t, "instance/clear", "undo", label).on_press(|s: &mut App| s.with_editor(|e, db| e.clear_override(db))));
     }
-    if is_root {
+    if is_root && ed.can_move(id) {
         actions = actions.child(icon_button(t, "instance/delete", "trash", "Delete instance").on_press(|s: &mut App| s.with_editor(|e, db| e.delete_selected(db))));
     }
-    actions = actions.child(icon_button(t, "instance/detach", "instance-detach", "Detach: turn this instance into ordinary layers you can move and restyle freely").on_press(|s: &mut App| s.with_editor(|e, db| e.detach_instance(db))));
-    let note = if reset.is_some() {
-        "This layer overrides the component."
+    if ed.can_move(&inst.root_id) {
+        actions = actions.child(icon_button(t, "instance/detach", "instance-detach", "Detach this instance, keeping nested instances linked").on_press(|s: &mut App| s.with_editor(|e, db| e.detach_instance(db))));
+    }
+    let note = if ed.editing_shared_props {
+        "Adding or removing props changes every instance."
+    } else if ed.slots.contains(id) {
+        "Paste or drop layers here. This slot belongs to this instance."
     } else if is_root {
-        "Edits here override this instance only. Detach it to move its layers freely."
+        "Edits apply to this instance only."
     } else {
-        "Follows the component. Edits override it here; detach to rearrange it."
+        "Linked layer. Edit its text or style here without changing other instances."
     };
     let mut body = col().w_full().gap(6.0)
         .child(row().w_full().h(28.0).gap(8.0).items_center()
@@ -984,6 +1013,29 @@ fn component(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
             .child(label(name.to_string(), ty::MEDIUM, t.ink).truncate().grow(1.0).min_w(0.0))
             .child(actions))
         .child(label(note, ty::XS, t.muted_fg).wrap().w_full());
+    let source = ed.doc.components.get(&inst.component_id).and_then(|c| c.source());
+    let linked = source.is_some();
+    let has_usage = inst.source.is_some();
+    let nested = ed.doc.parent_instance(inst).is_some();
+    let instance = inst.id.clone();
+    let mut reference = col().gap(2.0).grow(1.0).min_w(0.0);
+    if let Some(source) = source {
+        let file = source.path.rsplit('/').next().unwrap_or(&source.path);
+        reference = reference.child(label(file.to_owned(), ty::MONO_XS, t.component).truncate().help(format!("{} · {}", source.symbol, source.path)));
+        if let Some(usage) = &inst.source {
+            reference = reference.child(label(format!("In {}", usage.owner), ty::XS, t.muted_fg).truncate().help(format!("Used by {} in {}", usage.owner, usage.path)));
+        } else {
+            reference = reference.child(label(if nested { "Nested part" } else { "No linked usage" }, ty::XS, t.muted_fg));
+        }
+    } else {
+        reference = reference.child(label("Canvas only", ty::XS, t.muted_fg));
+    }
+    body = body.child(row().key("instance/source").py(3.0).w_full().gap(6.0).items_center()
+        .child(icon("code-xml", 14.0, if linked { t.component } else { t.muted_fg }))
+        .child(reference)
+        .child(ghost(t, "instance/sync", if linked { "Copy sync request" } else { "Connect to code" })
+            .help("Choose a request to copy to your coding agent. Sheet won't write any files.")
+            .on_press(move |s: &mut App| s.open_menu(component_request_menu(instance.clone(), linked, has_usage, nested)))));
     if let Some(props) = instance_props(t, ed) {
         body = body.child(props);
     }
@@ -992,6 +1044,33 @@ fn component(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
 
 fn prop_field(e: &mut Editor) -> Option<&mut rune::TextEdit> {
     e.prop_edit.as_mut().map(crate::component_props::PropEdit::field_mut)
+}
+
+fn prop_options(t: &Theme, id: &str, name: &str, chosen: &str, options: Vec<sheet_model::PropValue>) -> El {
+    let key = format!("prop/{name}/options");
+    let (id, name) = (id.to_owned(), name.to_owned());
+    let values: Vec<_> = options.iter().map(sheet_model::PropValue::display).collect();
+    let pick = move |s: &mut App, choice: &str, _tx: &mut Tx| {
+        if let Some(value) = options.iter().find(|v| v.display() == choice) {
+            s.with_editor(|e, db| e.set_prop(db, &id, &name, Some(value.clone())));
+        }
+    };
+    let longest = values.iter().map(|v| rune::text::measure(v, &[], ty::SM, None).0).fold(0.0, f32::max);
+    if (longest + 18.0) * values.len() as f32 <= 250.0 {
+        let segs = values.into_iter().map(|id| Seg { label: id.clone(), id, icon: None, help: None }).collect();
+        return crate::widgets::segmented_commit(t, &key, segs, chosen, pick);
+    }
+    let chosen = chosen.to_owned();
+    row().key(key.clone()).w_full().h(28.0).px(8.0).radius(8.0).items_center().fill(t.surface).border(1.0, t.line).hover(t.hover).focusable(true)
+        .child(label(chosen.clone(), ty::SM, t.ink).truncate().grow(1.0).min_w(0.0))
+        .child(icon("chevron-down", 12.0, t.muted_fg))
+        .on_press(move |s: &mut App| {
+            let mut menu = Menu::new(key.as_str(), pick.clone());
+            for value in &values {
+                menu = menu.item(Item::new(value.clone(), value.clone()).checked(value == &chosen));
+            }
+            s.open_menu(menu);
+        })
 }
 
 /// The selected instance's props, each with its control, and the ways to add props.
@@ -1004,30 +1083,31 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
     let mut list = col().w_full().gap(8.0).pt(4.0);
     for p in &c.props {
         let (iid, name) = (inst.id.clone(), p.name.clone());
-        let title = row().w_full().items_center().gap(6.0)
-            .child(label(p.name.clone(), ty::MONO_XS, t.muted_fg).grow(1.0))
-            .child({
+        let title = row().w_full().h(20.0).items_center().gap(6.0)
+            .child(label(p.name.clone(), ty::MONO_XS, t.muted_fg).truncate().min_w(0.0).grow(1.0))
+            .children((inst.props.contains_key(&p.name) && (matches!(&p.kind, PropKind::Boolean { .. } | PropKind::Variant { .. })
+                || matches!(&p.kind, PropKind::Number { options, .. } if !options.is_empty()))).then(|| {
+                let (iid, name) = (iid.clone(), name.clone());
+                el().key(format!("prop/{name}/reset")).size(20.0, 20.0).center().radius(5.0).hover(t.hover).focusable(true)
+                    .help("Reset this value").child(icon("reset", 12.0, t.muted_fg))
+                    .on_press(move |s: &mut App| s.with_editor(|e, db| e.set_prop(db, &iid, &name, None)))
+            }))
+            .children(ed.editing_shared_props.then(|| {
                 let (cid, name) = (c.id.clone(), p.name.clone());
                 el().key(format!("prop/{}/remove", p.name)).size(20.0, 20.0).radius(5.0).center().hover(t.hover).focusable(true)
-                    .help("Remove this prop from the component")
+                    .help("Remove this prop from every instance")
                     .child(icon("close", 12.0, t.muted_fg))
                     .on_press(move |s: &mut App| s.with_editor(|e, db| e.remove_prop(db, &cid, &name)))
-            });
+            }));
         let control = match &p.kind {
             PropKind::Variant { options, .. } => {
                 let chosen = match ed.prop_value(inst, c, &p.name) {
                     PropValue::Text(v) => v,
                     _ => String::new(),
                 };
-                // The options are one segmented control: press one, or hold and drag across.
-                let segs = options.iter().map(|o| Seg { id: o.clone(), icon: None, label: o.clone(), help: None }).collect();
-                let (iid, pname) = (iid.clone(), name.clone());
-                let options = segmented(t, &format!("prop/{name}/options"), segs, &chosen, move |s: &mut App, value, _| {
-                    let value = value.to_owned();
-                    s.with_editor(|e, db| e.set_prop(db, &iid, &pname, Some(PropValue::Text(value))))
-                });
+                let options = prop_options(t, &iid, &name, &chosen, options.iter().cloned().map(PropValue::Text).collect());
                 let mut r = col().w_full().gap(6.0).child(options);
-                if at_root {
+                if at_root && ed.editing_shared_props {
                     let name = name.clone();
                     r = r.child(ghost(t, &format!("prop/{name}/save"), "Save look").help("Move this instance's style changes into the component, for the chosen option").on_press(move |s: &mut App| {
                         s.with_editor(|e, db| e.save_variant_style(db, &name))
@@ -1041,17 +1121,20 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
                     s.with_editor(|e, db| e.set_prop(db, &iid, &name, Some(PropValue::Bool(v))))
                 })
             }
-            PropKind::Text { .. } | PropKind::Attribute { .. } => match &ed.prop_edit {
+            PropKind::Number { options, .. } if !options.is_empty() => {
+                let chosen = ed.prop_value(inst, c, &p.name).display();
+                prop_options(t, &iid, &name, &chosen, options.iter().cloned().map(PropValue::Number).collect())
+            }
+            PropKind::Text { .. } | PropKind::Attribute { .. } | PropKind::String { .. } | PropKind::Number { .. } => match &ed.prop_edit {
                 Some(PropEdit::Value { instance, prop, field }) if *instance == inst.id && *prop == p.name => {
                     let key = format!("prop/{name}/value");
                     let save = |s: &mut App, _tx: &mut Tx| s.with_editor(|e, db| e.commit_prop_edit(db));
-                    row().w_full().child(field_input(t, inline_input(t, field, &key, false, "", prop_field).on_submit(save).on_focus_lost(save), &key))
+                    row().w_full().h(28.0).child(field_input(t, inline_input(t, field, &key, false, "", prop_field).on_submit(save).on_focus_lost(save), &key))
                 }
                 _ => {
                     let shown = match ed.prop_value(inst, c, &p.name) {
                         PropValue::Text(s) if s.is_empty() => "Empty".to_owned(),
-                        PropValue::Text(s) => s,
-                        PropValue::Bool(b) => b.to_string(),
+                        value => value.display(),
                     };
                     let set = inst.props.contains_key(&p.name);
                     let reset = set.then(|| {
@@ -1064,9 +1147,10 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
                     let mut r = row().w_full().gap(4.0).items_center().child(
                         row().key(format!("prop/{name}/show")).grow(1.0).min_w(0.0).h(28.0).px(8.0).radius(8.0).items_center().fill(t.surface).border(1.0, t.line).hover(t.hover).focusable(true)
                             .child(label(shown, ty::SM, if set { t.ink } else { t.muted_fg }).truncate())
-                            .on_press(move |s: &mut App| {
+                            .on_press(move |s: &mut App, tx: &mut Tx| {
                                 if let Some(e) = s.editor_mut() {
                                     e.start_prop_value(&iid, &name);
+                                    tx.focus(&format!("prop/{name}/value"), false);
                                 }
                             }),
                     );
@@ -1077,14 +1161,53 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
                 }
             },
             PropKind::Slot { target } => {
-                let n = ed.doc.instances.get(&inst.id).and_then(|i| i.bindings.iter().find(|(_, t)| *t == target)).map(|(l, _)| ed.index.children(l).len()).unwrap_or(0);
-                row().child(label(format!("Slot · {n} layer{}", if n == 1 { "" } else { "s" }), ty::SM, t.muted_fg))
+                let Some((slot, _)) = inst.bindings.iter().find(|(_, t)| *t == target) else { continue };
+                let n = ed.index.children(slot).len();
+                let shown = if n == 0 { "Empty slot".to_owned() } else { format!("Slot · {n} layer{}", if n == 1 { "" } else { "s" }) };
+                let (select, paste) = (slot.clone(), slot.clone());
+                row().w_full().gap(4.0).items_center()
+                    .child(row().key(format!("prop/{name}/slot")).h(28.0).px(8.0).gap(6.0).items_center().radius(7.0)
+                        .grow(1.0).min_w(0.0).fill(t.component.alpha(0.08)).hover(t.component.alpha(0.14)).focusable(true)
+                        .help("Select this slot to add, paste or drop layers")
+                        .child(icon("viewfinder", 13.0, t.component))
+                        .child(label(shown, ty::SM, t.component).truncate())
+                        .on_press(move |s: &mut App| {
+                            if let Some(ed) = s.editor_mut() {
+                                ed.select(Some(select.clone()));
+                                ed.expand_to(&select);
+                            }
+                        }))
+                    .child(icon_button(t, &format!("prop/{name}/paste"), "paste", "Paste into this slot")
+                        .on_press(move |s: &mut App, tx: &mut Tx| {
+                            if let Some(ed) = s.editor_mut() {
+                                ed.select(Some(paste.clone()));
+                                ed.expand_to(&paste);
+                            }
+                            s.paste_layers(tx);
+                        }))
+                    .child(icon_button(t, &format!("prop/{name}/reset"), "reset", "Restore this slot’s default layers")
+                        .on_press(move |s: &mut App| s.with_editor(|e, db| e.reset_instance(db, &iid, Some(&name)))))
             }
         };
-        list = list.child(col().w_full().gap(4.0).child(title).child(control));
+        list = list.child(col().key(format!("prop/{}/row", p.name)).w_full().gap(4.0).child(title).child(control));
     }
+    let iid = inst.id.clone();
+    let shared = ed.editing_shared_props;
+    list = list.child(row().key("instance/actions").w_full().items_center().gap(8.0)
+        .children(at_root.then(|| ghost(t, "instance/reset", "Reset instance")
+            .help("Restore props, slots and overrides without moving this instance")
+            .on_press(move |s: &mut App| s.with_editor(|e, db| e.reset_instance(db, &iid, None)))))
+        .child(row().key("instance/shared").h(26.0).px(6.0).radius(6.0).items_center().focusable(true).hover(t.hover)
+            .child(label(if shared { "Done" } else { "Edit shared props" }, ty::XS, t.muted_fg))
+            .on_press(move |s: &mut App| {
+                if let Some(ed) = s.editor_mut() {
+                    ed.editing_shared_props = !shared;
+                    ed.prop_edit = None;
+                }
+            })));
+    if !shared { return Some(list); }
     // New props from the selection.
-    let mut add = row().w_full().gap(4.0).flex_wrap();
+    let mut add = row().key("instance/add-props").w_full().gap(4.0).flex_wrap();
     if ed.can_expose_text() {
         add = add.child(add_chip(t, "prop/add/text", "Text").help("Let each instance set this text").on_press(|s: &mut App| s.with_editor(|e, db| e.expose_text(db))));
     }
