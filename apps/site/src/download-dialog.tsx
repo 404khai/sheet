@@ -1,153 +1,81 @@
 import { useEffect, useRef, useState } from 'react'
-import { play } from 'cuelume'
-import { downloadUrl, type DownloadTarget } from './download'
+import { getRelease, platforms, RELEASES, REPO, type Platform } from './download'
+import { DownloadIcon, Icon } from './icons'
+import { PlatformMark } from './marks'
 
-/** Sheet is ad-hoc signed, not notarized, so macOS quarantines the first copy it downloads. */
-export const UNQUARANTINE = 'sudo xattr -rd com.apple.quarantine /Applications/Sheet.app'
-
-const COUNTDOWN_SECONDS = 3
-
-/** Hands the file to the browser without leaving the page. */
-function startDownload(href: string) {
-  const link = document.createElement('a')
-  link.href = href
-  link.rel = 'noopener'
-  document.body.append(link)
-  link.click()
-  link.remove()
+function instructions(platform: Platform, file: string) {
+  if (platform === 'macOS') {
+    return <>Open the disk image and drag Sheet into Applications. This build is not notarized by Apple. <a href="https://support.apple.com/en-us/102445">About macOS security</a></>
+  }
+  if (platform === 'Windows') {
+    return file.endsWith('.exe')
+      ? 'Run the installer and follow the prompts. Windows may flag the unsigned installer.'
+      : 'Extract the archive and open Sheet.exe. Windows may flag the unsigned app.'
+  }
+  return file.endsWith('.AppImage')
+    ? 'Make the AppImage executable in its file properties, then open it to launch Sheet.'
+    : 'Extract the archive and run Sheet/sheet. Requires Vulkan and Wayland or X11.'
 }
 
-/**
- * Shown when Download is pressed. It says why the system will object to the app
- * and, on macOS, gives the one command that fixes it, then starts the download
- * itself after a short countdown, so the instruction is read before the file
- * arrives.
- */
-export function DownloadDialog({
-  open,
-  target,
-  onClose,
-}: {
-  open: boolean
-  target: DownloadTarget
-  onClose: () => void
-}) {
+export function DownloadDialog({ initial, onClose }: { initial: Platform; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
-  const [left, setLeft] = useState(COUNTDOWN_SECONDS)
-  const [started, setStarted] = useState(false)
-  const [copied, setCopied] = useState(false)
-  const href = downloadUrl(target)
+  const [platform, setPlatform] = useState(initial)
+  const [release, setRelease] = useState<Awaited<ReturnType<typeof getRelease>> | null>()
+  const file = release?.file(platform)
 
   useEffect(() => {
     const dialog = ref.current
-    if (!dialog) return
-    if (open && !dialog.open) {
-      setLeft(COUNTDOWN_SECONDS)
-      setStarted(false)
-      setCopied(false)
-      dialog.showModal()
-      play('open', { emphasis: 'subtle' })
-    } else if (!open && dialog.open) {
-      dialog.close()
-    }
-  }, [open])
-
-  useEffect(() => {
-    if (!open || started) return
-    if (left <= 0) {
-      startDownload(href)
-      setStarted(true)
-      play('success', { emphasis: 'subtle' })
-      return
-    }
-    const timer = window.setTimeout(() => setLeft((seconds) => seconds - 1), 1_000)
-    return () => window.clearTimeout(timer)
-  }, [open, left, started, href])
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(UNQUARANTINE)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1_800)
-    } catch {
-      setCopied(false)
-    }
-  }
+    if (!dialog || dialog.open) return
+    dialog.showModal()
+    getRelease().then(setRelease, () => setRelease(null))
+  }, [])
 
   return (
     <dialog
-      ref={ref}
-      className="dialog"
+      className="download-dialog"
       aria-labelledby="download-title"
+      ref={ref}
       onClose={onClose}
       onClick={(event) => {
-        // A press on the backdrop lands on the dialog element itself.
-        if (event.target === event.currentTarget) onClose()
+        if (event.target === event.currentTarget) ref.current?.close()
       }}
     >
-      <div className="dialog-panel">
-        <h2 id="download-title">Before you open Sheet</h2>
-        {target === 'macos' ? (
-          <>
-            <p className="muted">
-              Sheet is not signed by Apple yet, so macOS will refuse to open it the first time. After
-              you drag it into Applications, run this once in Terminal:
-            </p>
-
-            <div className="code">
-              <code>{UNQUARANTINE}</code>
-              <button
-                type="button"
-                className="button button-small"
-                data-cuelume-tap
-                onClick={() => void copy()}
-              >
-                {copied ? 'Copied' : 'Copy'}
-              </button>
-            </div>
-          </>
-        ) : target === 'linux' ? (
-          <p className="muted">
-            Unpack it, then run Sheet:{' '}
-            <code>tar xzf Sheet-linux-x64.tar.gz &amp;&amp; ./Sheet/sheet</code>. It needs a Vulkan
-            driver and Wayland or X11.
-          </p>
-        ) : (
-          <p className="muted">
-            Unzip it and run <code>Sheet.exe</code>. Sheet is not code-signed yet, so Windows
-            SmartScreen will warn about an unrecognised app the first time. Click <strong>More info</strong> in the warning, then{' '}
-            <strong>Run anyway</strong>.
-          </p>
-        )}
-
-        <p className="muted dialog-note">
-          Only the first {target === 'macos' ? 'install' : 'launch'} needs it. After that, Sheet
-          updates itself.{' '}
-          {target === 'macos'
-            ? 'Apple Silicon Macs only.'
-            : target === 'linux'
-              ? 'Linux x86_64 (tar.gz).'
-              : 'Windows 10 or 11, 64-bit.'}
-        </p>
-
-        <div className="dialog-foot">
-          <div className="countdown" role="status">
-            <span>{started ? 'Download started.' : `Download starts in ${left}s`}</span>
-            <span className="countdown-bar" aria-hidden="true" data-done={started}>
-              <i style={{ animationDuration: `${COUNTDOWN_SECONDS}s` }} />
-            </span>
-          </div>
-          <div className="dialog-actions">
-            {started ? null : (
-              <button type="button" className="button" data-cuelume-tap onClick={() => setLeft(0)}>
-                Download now
-              </button>
-            )}
-            <button type="button" className="button button-solid" data-cuelume-tap onClick={onClose}>
-              {started ? 'Done' : 'Cancel'}
+      <div className="download-inner">
+        <button className="icon-button close-dialog" aria-label="Close" onClick={() => ref.current?.close()}>
+          <Icon name="close" />
+        </button>
+        <img src="/sheet.png" alt="" width="62" height="62" />
+        <h2 id="download-title">Download Sheet</h2>
+        <p>Free and open source. No account required.</p>
+        <div className="platforms" role="group" aria-label="Operating system">
+          {platforms.map((name) => (
+            <button key={name} aria-pressed={platform === name} onClick={() => setPlatform(name)}>
+              <PlatformMark target={name} />{name}
             </button>
-          </div>
+          ))}
         </div>
+        <div className="install" aria-live="polite">
+          <h3>{platform} · {platform === 'macOS' ? 'Apple silicon' : 'x86-64'}</h3>
+          <p>
+            {release === undefined ? 'Checking the latest release…' : file
+              ? instructions(platform, file)
+              : 'Choose the latest available build for your system on GitHub.'}
+          </p>
+        </div>
+        {release === undefined ? (
+          <button className="button primary" disabled>Checking release…</button>
+        ) : file && release ? (
+          <a className="button primary" href={`${RELEASES}/download/${encodeURIComponent(release.version)}/${file}`}>
+            <DownloadIcon /> Download {file.slice(file.indexOf('.'))}
+          </a>
+        ) : (
+          <a className="button primary" href={`${RELEASES}/latest`}>Find downloads on GitHub <Icon name="external" /></a>
+        )}
+        <p className="build-note">
+          {release?.native === false && <>The editor shown here is newer than {release.version}. </>}
+          {!release && release !== undefined && <>The native preview may be ahead of the latest release. </>}
+          <a href={`${REPO}#run-from-source`}>Build from source <Icon name="external" /></a>
+        </p>
       </div>
     </dialog>
   )

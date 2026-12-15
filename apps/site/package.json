@@ -10,9 +10,6 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
-    "@animate-ui/react": "^2.4.1",
-    "@fontsource/poppins": "^5.3.0",
-    "cuelume": "^0.2.4",
     "motion": "^14.7.1",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"

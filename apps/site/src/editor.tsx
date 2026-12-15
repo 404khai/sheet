@@ -1,0 +1,493 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { animate, motion, useMotionValue, useReducedMotion, useTransform, type MotionValue } from 'motion/react'
+import { CopyButton } from './copy-button'
+import { Icon, type IconName } from './icons'
+import { AgentMark, type Agent } from './marks'
+import { Picker } from './picker'
+import type { Scene } from './showcase'
+
+type PanelProps = {
+  scene: Scene
+  select: (scene: Scene) => void
+  agent: Agent
+}
+
+const covers = ['Summer', 'Autumn', 'Winter'] as const
+const tabs = ['Design', 'Review', 'History', 'Export'] as const
+const typography = [
+  { family: 'Geist Serif', weight: 'Regular', size: 187, font: '400 13cqw/1.18 Geist Serif, serif' },
+  { family: 'Satoshi', weight: 'Medium', size: 187, font: '500 13cqw/1.18 Satoshi, sans-serif' },
+  { family: 'Geist Mono', weight: 'Medium', size: 158, font: '500 11cqw/1.18 Geist Mono, monospace' },
+]
+const families = typography.map(({ family }) => family)
+
+type TitleStyle = { font: string; color: string }
+
+const layers: [IconName, string, number][] = [
+  ['hash', 'Desktop', 0], ['group', 'Navigation', 1], ['component', 'Logo', 2],
+  ['group', 'Menu', 2], ['group', 'Hero', 1], ['type', 'Dolomites', 2],
+  ['image', 'Landscape', 2], ['group', 'Controls', 1], ['type', 'Season', 2],
+  ['component', 'Arrows', 2],
+]
+
+function Titlebar({ scene, select, agent }: PanelProps) {
+  const playing = scene === 'Play'
+  return (
+    <div className="titlebar">
+      <div className="chrome" aria-hidden="true">
+        <span className="lights"><i /><i /><i /></span>
+        <Icon name="sidebar" /><Icon name="home" />
+        <span className="file-tab"><Icon name="file" /> Alpine Journal <Icon name="close" /></span>
+        <Icon name="plus" />
+      </div>
+      <div className="participants" aria-hidden="true">
+        <AgentMark name={agent === 'Codex' ? 'Claude Code' : 'Codex'} />
+        <AgentMark name={agent} />
+      </div>
+      <button className="preview-action" onClick={() => select(playing ? 'Design' : 'Play')}>
+        <Icon name={playing ? 'stop' : 'play'} />{playing ? 'Stop' : 'Play'}
+      </button>
+      <span className="committed" aria-hidden="true"><Icon name="check" /> Committed</span>
+      <div className="inspector-tabs">
+        {tabs.map((tab) => (
+          <button key={tab} aria-pressed={scene === tab} onClick={() => select(tab)}>
+            {tab === 'Review' ? 'Comments' : tab}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function Layers({ scene }: { scene: Scene }) {
+  return (
+    <div className="layers-panel panel" aria-hidden="true">
+      <div className="tools-strip">
+        <span><Icon name="layers" /></span>
+        <Icon name="images" />
+        <Icon name="shapes" />
+        <Icon name="sparkles" />
+      </div>
+      <h4>Pages <Icon name="plus" /></h4>
+      <div className="page-row"><Icon name="file" />Page 1</div>
+      <div className="layer-list">
+        <h4>Layers</h4>
+        {layers.map(([icon, label, level]) => (
+          <div
+            key={label}
+            className="layer-row"
+            data-child={level}
+            data-selected={label === (scene === 'Design' ? 'Dolomites' : scene === 'Review' ? 'Landscape' : 'Desktop')}
+          >
+            {level < 2 && <Icon name="down" />}
+            <Icon name={icon} />
+            {label}
+          </div>
+        ))}
+      </div>
+      <div className="components-list">
+        <h4>Components<Icon name="plus" /></h4>
+        <span><Icon name="component" />Logo</span>
+        <span><Icon name="component" />Arrows</span>
+      </div>
+    </div>
+  )
+}
+
+function Toolbar() {
+  return (
+    <div className="canvas-tools" aria-hidden="true">
+      <div className="dock">
+        <span><Icon name="cursor" /></span>
+        <Icon name="hand" />
+        <i />
+        <Icon name="hash" />
+        <Icon name="square" />
+        <Icon name="pen" />
+        <Icon name="type" />
+        <i />
+        <Icon name="comment" />
+      </div>
+      <div className="zoom"><Icon name="minus" /> 48% <Icon name="plus" /></div>
+    </div>
+  )
+}
+
+function Properties({ x, y, font, color, changeFont, changeColor }: {
+  x: MotionValue<number>
+  y: MotionValue<number>
+  font: number
+  color: string
+  changeFont: (index: number) => void
+  changeColor: (color: string) => void
+}) {
+  const left = useTransform(x, (v) => Math.round(320 + v * 14.4))
+  const top = useTransform(y, (v) => Math.round(324 + v * 9))
+  const indicator = useTransform(x, [-20, 20], ['0%', '200%'])
+  const reduce = useReducedMotion()
+  const face = typography[font]
+  return (
+    <div className="properties" role="group" aria-label="Title properties">
+      <h4 aria-hidden="true"><Icon name="type" /> Dolomites <code>text</code></h4>
+      <div aria-hidden="true">
+        <h4>Layout</h4>
+        <div className="control-pair">
+          <span><i>X</i> <motion.span>{left}</motion.span></span>
+          <span><i>Y</i> <motion.span>{top}</motion.span></span>
+          <span><i>W</i> 800</span><span><i>H</i> 252</span>
+        </div>
+      </div>
+      <div aria-hidden="true">
+        <h4>Blending</h4>
+        <div className="control-pair"><span>Normal <Icon name="down" /></span><span>100%</span></div>
+      </div>
+      <div>
+        <strong className="panel-heading">Fill</strong>
+        <label className="control color-control">
+          <b style={{ backgroundColor: color }} /> {color.slice(1).toUpperCase()} <i>100%</i>
+          <input type="color" aria-label="Title color" value={color} onChange={(event) => changeColor(event.target.value)} />
+        </label>
+      </div>
+      <div>
+        <strong className="panel-heading">Typography</strong>
+        <Picker
+          className="control family"
+          label="Title font"
+          value={face.family}
+          options={families}
+          onChange={(family) => changeFont(families.indexOf(family))}
+        />
+        <div className="control-pair"><span>{face.weight}</span><span>{face.size}</span></div>
+        <div className="text-align">
+          <motion.span className="position-indicator" style={{ x: indicator }} />
+          {(['alignLeft', 'alignCenter', 'alignRight'] as const).map((icon, index) => (
+            <button
+              key={icon}
+              aria-label={`Position title ${['left', 'center', 'right'][index]}`}
+              onClick={() => {
+                const value = (index - 1) * 20
+                if (reduce) x.jump(value)
+                else animate(x, value, { type: 'spring', duration: 0.32, bounce: 0.06 })
+              }}
+            >
+              <Icon name={icon} />
+            </button>
+          ))}
+        </div>
+      </div>
+      <h4 aria-hidden="true">Shadow <Icon name="plus" /></h4>
+      <h4 aria-hidden="true">Effects <Icon name="plus" /></h4>
+      <h4 aria-hidden="true">Motion <Icon name="plus" /></h4>
+    </div>
+  )
+}
+
+function Discussion({ agent, onApply }: { agent: Agent; onApply: () => void }) {
+  return (
+    <div className="discussion">
+      <strong className="panel-heading">Comments <span>1</span></strong>
+      <div className="thread">
+        <b>1 · Landscape</b>
+        <strong>You</strong>
+        <p>Can we try the winter photo for the cover?</p>
+        <strong><AgentMark name={agent} /> {agent}</strong>
+        <p>I swapped the photo in a draft. Slide across to compare.</p>
+        <img src="/art/winter.webp" alt="Winter draft" />
+        <button className="mini-primary" onClick={onApply}>Apply draft</button>
+      </div>
+    </div>
+  )
+}
+
+function History({ cover, change }: { cover: number; change: (index: number) => void }) {
+  return (
+    <div className="versions">
+      <strong className="panel-heading">Version history</strong>
+      {covers.map((label, index) => (
+        <button key={label} aria-pressed={index === cover} onClick={() => change(index)}>
+          <Icon name="history" />
+          {label} cover
+          <img src={`/art/${label.toLowerCase()}.webp`} alt="" />
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function Export({ cover, x, y, title }: { cover: number; x: number; y: number; title: TitleStyle }) {
+  const [react, setReact] = useState(true)
+  const src = `${window.location.origin}/art/${covers[cover].toLowerCase()}.webp`
+  const offset = `translate(${x.toFixed(1)}%, ${y.toFixed(1)}%)`
+  const snippet = react
+    ? `export function Cover() {
+  return (
+    <section style={{
+      background: 'center / cover url(${src})',
+      display: 'grid',
+      placeItems: 'center',
+      aspectRatio: '16 / 10',
+      containerType: 'inline-size'
+    }}>
+      <h1 style={{
+        margin: 0,
+        width: '100%',
+        height: '100%',
+        display: 'grid',
+        placeItems: 'center',
+        boxSizing: 'border-box',
+        paddingBottom: '1.5cqw',
+        letterSpacing: '-0.055em',
+        font: '${title.font}',
+        color: '${title.color}',
+        transform: '${offset}'
+      }}>Dolomites</h1>
+    </section>
+  )
+}`
+    : `<section style="background: center / cover url(${src}); aspect-ratio: 16 / 10; container-type: inline-size">
+  <h1 style="display: grid; place-items: center; margin: 0; height: 100%; box-sizing: border-box; padding-bottom: 1.5cqw; letter-spacing: -0.055em; color: ${title.color}; font: ${title.font}; transform: ${offset}">Dolomites</h1>
+</section>`
+
+  return (
+    <div className="export-panel">
+      <strong className="panel-heading">Export cover</strong>
+      <div className="export-tabs">
+        <button aria-pressed={react} onClick={() => setReact(true)}>React</button>
+        <button aria-pressed={!react} onClick={() => setReact(false)}>HTML</button>
+      </div>
+      <pre tabIndex={0}><code>{snippet}</code></pre>
+      <CopyButton key={snippet} text={snippet} label={react ? 'Copy React' : 'Copy HTML'} />
+    </div>
+  )
+}
+
+function Compare({ playing, stop }: { playing: boolean; stop: () => void }) {
+  const progress = useMotionValue(50)
+  const clip = useTransform(progress, (value) => `inset(0 0 0 ${value}%)`)
+  const translate = useTransform(progress, (value) => `${value}%`)
+  const control = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (!playing) return
+    const tour = animate(progress, [95, 24, 68, 38], { duration: 4.2, ease: 'easeInOut' })
+    const unbind = progress.on('change', (value) => {
+      if (control.current) control.current.value = String(value)
+    })
+    return () => {
+      tour.stop()
+      unbind()
+    }
+  }, [playing, progress])
+
+  return (
+    <>
+      <motion.img className="landscape" src="/art/winter.webp" style={{ clipPath: clip }} alt="" />
+      <motion.div aria-hidden="true" className="divider" style={{ x: translate }}>
+        <span><Icon name="next" /><Icon name="next" /></span>
+      </motion.div>
+      <input
+        ref={control}
+        aria-label="Compare summer and winter covers"
+        type="range"
+        min="0"
+        max="100"
+        step="0.1"
+        defaultValue="50"
+        onPointerDown={stop}
+        onChange={(event) => {
+          stop()
+          progress.set(event.currentTarget.valueAsNumber)
+        }}
+      />
+    </>
+  )
+}
+
+function LandingTitle({ x, y, active, stop, title }: {
+  x: MotionValue<number>
+  y: MotionValue<number>
+  active: boolean
+  stop: () => void
+  title: TitleStyle
+}) {
+  const reduce = useReducedMotion()
+  const grab = useRef<{ id: number; dx: number; dy: number; w: number; h: number } | null>(null)
+  const left = useTransform(x, (v) => `${v}%`)
+  const top = useTransform(y, (v) => `${v}%`)
+  const guideX = useTransform(x, (v) => Math.abs(v) < 2 ? 1 : 0)
+  const guideY = useTransform(y, (v) => Math.abs(v) < 2 ? 1 : 0)
+
+  function finish() {
+    if (!grab.current) return
+    grab.current = null
+    for (const [axis, edge] of [[x, 20], [y, 22]] as const) {
+      const next = Math.abs(axis.get()) < 2 ? 0 : Math.max(-edge, Math.min(edge, axis.get()))
+      if (reduce) axis.jump(next)
+      else if (next !== axis.get()) {
+        animate(axis, next, { type: 'spring', damping: 27, stiffness: 430, velocity: axis.getVelocity() })
+      }
+    }
+  }
+
+  function move(event: KeyboardEvent) {
+    const step = event.shiftKey ? 5 : 1
+    switch (event.key) {
+      case 'ArrowLeft': x.jump(Math.max(-20, x.get() - step)); break
+      case 'ArrowRight': x.jump(Math.min(20, x.get() + step)); break
+      case 'ArrowUp': y.jump(Math.max(-22, y.get() - step)); break
+      case 'ArrowDown': y.jump(Math.min(22, y.get() + step)); break
+      case 'Home': case 'Enter': case ' ': x.jump(0); y.jump(0); break
+      default: return
+    }
+    event.preventDefault()
+    stop()
+  }
+
+  return (
+    <>
+      {active && (
+        <div className="snap-guides" aria-hidden="true">
+          <motion.i style={{ opacity: guideX }} />
+          <motion.i style={{ opacity: guideY }} />
+        </div>
+      )}
+      <motion.div className="title-position" style={{ x: left, y: top }}>
+        <button
+          disabled={!active}
+          aria-label="Dolomites title. Drag or use arrow keys to move. Enter to center."
+          className="design-title"
+          style={title}
+          onKeyDown={move}
+          onPointerDown={(event) => {
+            if (!event.isPrimary || event.button !== 0 || grab.current) return
+            const target = event.currentTarget
+            const box = target.parentElement!.getBoundingClientRect()
+            target.setPointerCapture(event.pointerId)
+            stop()
+            x.stop()
+            y.stop()
+            grab.current = {
+              id: event.pointerId, w: box.width, h: box.height,
+              dx: event.clientX - x.get() * box.width / 100, dy: event.clientY - y.get() * box.height / 100,
+            }
+          }}
+          onPointerMove={(event) => {
+            const start = grab.current
+            if (!start || event.pointerId !== start.id) return
+            const damp = (n: number, edge: number) => Math.sign(n) * (Math.abs(n) < edge ? Math.abs(n) : edge + 3 * Math.tanh((Math.abs(n) - edge) / 15))
+            x.set(damp((event.clientX - start.dx) * 100 / start.w, 20))
+            y.set(damp((event.clientY - start.dy) * 100 / start.h, 22))
+          }}
+          onLostPointerCapture={finish}
+        >
+          Dolomites
+          {active && <span className="selection"><i /><i /><i /><i /></span>}
+        </button>
+      </motion.div>
+    </>
+  )
+}
+
+export function Editor({ scene, select, playing, agent }: PanelProps & { playing: boolean }) {
+  const [cover, setCover] = useState(0)
+  const [font, setFont] = useState(0)
+  const [color, setColor] = useState('#e5e5e5')
+  const title = { font: typography[font].font, color }
+  const reduce = useReducedMotion()
+  const x = useMotionValue(0)
+  const y = useMotionValue(0)
+  const designing = scene === 'Design'
+  const comparing = scene === 'Review'
+  const showSlides = scene === 'Play' || scene === 'History' || designing
+  const current = comparing ? 0 : cover
+
+  useEffect(() => {
+    if (!playing) return
+    if (scene === 'History') setCover(2)
+    if (scene === 'Design') {
+      setCover(0)
+      const move = animate(y, [y.get(), -11, -11, 0], { duration: 3.5, ease: 'easeInOut', delay: 0.65 })
+      const center = animate(x, 0, { duration: 0.4 })
+      return () => { move.stop(); center.stop() }
+    }
+    if (scene === 'Play') {
+      const a = window.setTimeout(() => setCover(1), 850)
+      const b = window.setTimeout(() => setCover(0), 2700)
+      return () => { window.clearTimeout(a); window.clearTimeout(b) }
+    }
+  }, [scene, playing, x, y])
+
+  function step(delta: number) {
+    select(scene)
+    setCover((previous) => (previous + delta + covers.length) % covers.length)
+  }
+
+  return (
+    <div className="editor-shell">
+      <div
+        className="editor"
+        data-scene={scene}
+        data-running={playing}
+        onPointerDownCapture={() => { if (playing) select(scene) }}
+        onFocusCapture={() => { if (playing) select(scene) }}
+      >
+        <Titlebar scene={scene} select={select} agent={agent} />
+        <Layers scene={scene} />
+        <div className="canvas">
+          <div className="artboard">
+            <div className="art-label" aria-hidden="true">Desktop</div>
+            <motion.div
+              className="cover"
+              layout={!reduce}
+              layoutDependency={scene === 'Play'}
+              transition={{ layout: { duration: 0.28, ease: [0.2, 0.8, 0.25, 1] } }}
+            >
+              {covers.map((name, index) => (
+                <img
+                  key={name}
+                  className="landscape"
+                  data-visible={index === current}
+                  src={`/art/${name.toLowerCase()}.webp`}
+                  fetchPriority={index ? 'low' : 'high'}
+                  alt={index === current ? `${name} in the Italian Dolomites` : ''}
+                />
+              ))}
+              {comparing && <Compare playing={playing} stop={() => select(scene)} />}
+              <div className="alpine-nav" aria-hidden="true">
+                <span>
+                  <svg viewBox="0 0 36 23" fill="currentColor">
+                    <path d="M0 22 13 0l4 7-9 15zm12 0L25 0l11 22h-8l-4-8-5 8z" />
+                  </svg>
+                  Alto
+                </span>
+                <span>Destinations</span><span>Journal</span><span>About</span>
+                <span>Plan a trip <Icon name="external" /></span>
+              </div>
+              <LandingTitle x={x} y={y} active={designing} title={title} stop={() => select(scene)} />
+              {designing && (
+                <div className="agent-cursor" aria-hidden="true" data-agent={agent}>
+                  <Icon name="cursor" />
+                  <span><AgentMark name={agent} plain />{agent === 'Claude Code' ? 'Claude' : agent === 'GitHub Copilot' ? 'Copilot' : agent}</span>
+                </div>
+              )}
+              {showSlides && (
+                <div className="season">
+                  <span aria-hidden="true">0{current + 1}<i />03</span>
+                  <button aria-label="Previous season" onClick={() => step(-1)}><Icon name="arrow" /></button>
+                  <button aria-label="Next season" onClick={() => step(1)}><Icon name="arrow" /></button>
+                </div>
+              )}
+            </motion.div>
+          </div>
+          <Toolbar />
+        </div>
+        <div className="inspector panel">
+          {designing && <Properties x={x} y={y} font={font} color={color} changeFont={setFont} changeColor={setColor} />}
+          {comparing && <Discussion agent={agent} onApply={() => { setCover(2); select('Design') }} />}
+          {scene === 'History' && <History cover={cover} change={(n) => { select(scene); setCover(n) }} />}
+          {scene === 'Export' && <Export cover={cover} x={x.get()} y={y.get()} title={title} />}
+        </div>
+      </div>
+    </div>
+  )
+}

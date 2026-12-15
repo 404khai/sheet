@@ -1,0 +1,97 @@
+.sticker {
+  position: relative;
+  display: inline-block;
+  vertical-align: -.12em;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sticker-art {
+  display: block;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  filter: drop-shadow(0 .045em .035em #12203c24);
+}
+.sticker-art > img { width: 100%; height: 100%; }
+.sticker-pointer { width: .71em; aspect-ratio: 258 / 320; margin-left: .21em; }
+.sticker-chat { width: .9em; aspect-ratio: 320 / 295; margin-left: .16em; vertical-align: -.15em; }
+.click-lines {
+  position: absolute;
+  top: -.27em;
+  left: -.24em;
+  width: .54em;
+  color: var(--blue);
+  opacity: 0;
+  transform-origin: 50% 100%;
+}
+.eyes { position: absolute; inset: 0; }
+.eyes img { position: absolute; top: 34%; left: 28%; width: 12.6%; }
+.eyes img + img { left: 59.4%; }
+
+.flight {
+  position: absolute;
+  width: min(38%, 410px);
+  aspect-ratio: 400 / 130;
+  top: 90px;
+  left: 50%;
+  translate: 0 -50%;
+  pointer-events: none;
+}
+.flight svg {
+  width: 100%;
+  overflow: visible;
+  stroke-width: 2.2;
+  color: color-mix(in srgb, var(--secondary) 65%, transparent);
+}
+.sticker-plane {
+  position: absolute;
+  width: clamp(46px, 24%, 96px);
+  aspect-ratio: 320 / 270;
+  left: 92.5%;
+  top: 50%;
+  translate: -18% -79%;
+  pointer-events: auto;
+}
+.sticker-plane .sticker-art {
+  filter: drop-shadow(0 2px 2px #2734611f) drop-shadow(0 10px 8px #1d31581a);
+}
+@media (max-width: 680px) {
+  .flight { top: 52px; }
+  .flight svg { stroke-width: 3.5; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sticker { cursor: grab; }
+  .sticker:active { cursor: grabbing; z-index: 1; }
+  .sticker-art { transition: transform 260ms var(--ease-out); }
+  .sticker-pointer { animation: stick 460ms 120ms backwards; }
+  .sticker-chat { animation: stick 460ms 210ms backwards; }
+  .sticker:active .sticker-art { transform: scale(.92); }
+  .sticker-pointer:active .click-lines { animation: click-lines 380ms var(--ease-out); }
+  .sticker-chat:active .eyes img { transform: scaleY(.18); }
+}
+
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  .sticker-pointer:hover:not(:active) .sticker-art { transform: translate(-4%, -5%) rotate(-7deg); }
+  .sticker-plane:hover:not(:active) .sticker-art { transform: translate(7%, -8%) rotate(-5deg); }
+  .sticker-pointer:hover:not(:active) .click-lines { animation: click-lines 440ms var(--ease-out); }
+  .sticker-chat:hover:not(:active) .sticker-art { transform: rotate(8deg) scale(1.06); }
+  .sticker-chat:hover:not(:active) .eyes img:last-child { animation: wink 380ms ease; }
+}
+
+@keyframes stick {
+  0% { opacity: 0; scale: .78; rotate: -12deg; }
+  60% { opacity: 1; scale: 1.045; rotate: 3deg; }
+}
+@keyframes click-lines {
+  0% { opacity: 0; transform: scale(.55); }
+  32%, 58% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-7%, -18%) scale(1.04); }
+}
+@keyframes wink {
+  30%, 62% { transform: scaleY(.16); }
+}

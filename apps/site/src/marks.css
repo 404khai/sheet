@@ -1,0 +1,59 @@
+.app-tile {
+  --size: var(--tile-size, 36px);
+  --rim: max(1px, var(--size) * .044);
+  --curve: calc(var(--size) * .22);
+  --enamel: #f7f7f8;
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: var(--size);
+  height: calc(var(--size) * .78);
+  border-radius: var(--curve);
+  background: linear-gradient(#fff, #fafafa);
+  box-shadow: 0 0 0 .7px #0003, 0 1px 2px #0001, 0 3px 7px -3px #10131d26;
+  pointer-events: none;
+  user-select: none;
+}
+.dark .app-tile {
+  background: linear-gradient(#fafafa, #dfdfdf);
+  box-shadow: 0 0 0 .8px #0006, 0 1px 3px #0003, 0 3px 7px -3px #0006;
+}
+.tile-face {
+  position: absolute;
+  inset: var(--rim);
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  border-radius: calc(var(--curve) - var(--rim));
+  background: linear-gradient(180deg, #fff4, #ffffff0a 56%, transparent 74%, #0000000d), var(--enamel);
+  box-shadow: inset 0 0 0 .75px #0002, inset 0 1.65px 0 #fff4, inset 0 -1px 0 #0001;
+}
+.tile-face > :is(img, svg) {
+  min-width: 0;
+  min-height: 0;
+  width: 74%;
+  height: 75%;
+  object-fit: contain;
+  filter: drop-shadow(0 .5px .35px #0001);
+}
+.app-tile:is([data-app="Claude Code"], [data-app="Codex"], [data-app="Cursor"], [data-app="GitHub Copilot"], [data-app="VS Code"], [data-app="React"]) .tile-face > * {
+  filter: brightness(0) invert(1) drop-shadow(0 .5px .45px #0002);
+}
+.app-tile[data-app="Claude Code"] { --enamel: #e56439; }
+.app-tile[data-app="Codex"] { --enamel: #5865e9; }
+.app-tile[data-app="Cursor"] { --enamel: #18191a; }
+.app-tile[data-app="GitHub Copilot"] { --enamel: #7441cc; }
+.app-tile[data-app="VS Code"] { --enamel: #087fce; }
+.app-tile[data-app="Figma"] { --enamel: #212125; }
+.app-tile[data-app="HTML"] { --enamel: #ef541f; }
+.app-tile[data-app="React"] { --enamel: #0086a8; }
+.app-tile[data-app="Antigravity"] img { height: 72%; }
+.app-tile[data-app="Figma"] img { height: 80%; }
+.app-tile[data-app="Website"] svg { height: 81%; }
+@media (prefers-reduced-motion: no-preference) {
+  :is(.clients, .source-options) .app-tile { transition: transform 220ms var(--ease-out); }
+  :is(.clients, .source-options) button:active .app-tile { transform: scale(.96) translateY(1px); }
+}
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  :is(.clients, .source-options) button:hover:not(:active) .app-tile { transform: translateY(-3px) scale(1.055); }
+}

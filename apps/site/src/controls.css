@@ -1,0 +1,65 @@
+:root {
+  --silver-face: linear-gradient(#ffffffed, #ffffff70 43%, #ffffff0f 71%, #0000000c);
+  --silver-edge: inset 0 1.25px #fff, inset 0 -1px #00000014, inset 0 0 0 1px #ffffff85, 0 0 0 1px #0003;
+  --ink-face: linear-gradient(#ffffff38, #ffffff0e 48%, transparent 69%, #0000001f);
+  --ink-edge: inset 0 1.25px #ffffff58, inset 0 -1.5px #0003, inset 0 0 0 1px #ffffff1f, 0 0 0 1px #0009;
+  --cap-face: var(--silver-face);
+  --cap-edge: var(--silver-edge);
+  --action-face: var(--ink-face);
+  --action-edge: var(--ink-edge);
+  --cap-color: #f1f1f1;
+}
+:root.dark {
+  --cap-face: var(--ink-face);
+  --cap-edge: var(--ink-edge);
+  --action-face: var(--silver-face);
+  --action-edge: var(--silver-edge);
+  --cap-color: #2d2d2d;
+}
+
+.primary, .mini-primary, .export-panel .copy-button {
+  --cap-face: var(--action-face);
+  --cap-edge: var(--action-edge);
+}
+.save-trail, .button-source .copy-button, .season button {
+  --cap-face: var(--ink-face);
+  --cap-edge: var(--ink-edge);
+}
+.back-trail { --cap-face: var(--silver-face); --cap-edge: var(--silver-edge); }
+
+.icon-button, .edit-print, .agent-picker, .preview-action, .copy-button, .chapter-chip,
+.toggle-track, .platforms button[aria-pressed=true] {
+  background-color: var(--cap-color);
+}
+.small-download, .secondary, .theme { background-color: var(--hero-surface); }
+
+.button, .small-download, .copy-button, .icon-button, .picker, .edit-print, .mini-primary,
+.preview-action, .season button, .back-trail, .save-trail {
+  background-image: var(--cap-face);
+  box-shadow: var(--cap-edge), 0 1px 0 1px #0002, 0 3px 4px #0001, 0 5px 10px -5px #0002;
+  transition: transform 150ms var(--ease-out), box-shadow 150ms ease, background-color 160ms ease, color 160ms ease;
+}
+.chapter-chip, .toggle-track, .platforms button[aria-pressed=true],
+.inspector-tabs button[aria-pressed=true], .export-tabs button[aria-pressed=true],
+.text-align .position-indicator, .versions button[aria-pressed=true] {
+  background-image: var(--cap-face);
+  box-shadow: var(--cap-edge), 0 1px 2px #0002;
+}
+.season button { --cap-edge: inset 0 1px #ffffff44, inset 0 -1px #0002; }
+.button-source .copy-button { background-color: #2c2c2c; }
+.copy-button[data-copied=true] { color: var(--blue); }
+
+@media (hover: hover) and (pointer: fine) {
+  :is(.button, .small-download, .copy-button, .icon-button, .picker, .edit-print,
+      .mini-primary, .preview-action, .save-trail, .back-trail):not(:disabled):hover {
+    box-shadow: var(--cap-edge), 0 1px 0 1px #0002, 0 3px 5px #0002, 0 7px 12px -6px #0003;
+  }
+}
+:is(.button, .small-download, .copy-button, .icon-button, .picker, .edit-print,
+    .mini-primary, .preview-action, .season button, .back-trail, .save-trail):not(:disabled):active,
+.picker[aria-expanded=true] {
+  box-shadow: var(--cap-edge), inset 0 2px 3px #0002;
+  transform: translateY(1px) scale(.98);
+  transition-duration: 80ms;
+}
+.picker[aria-expanded=true] { transform: none; }
