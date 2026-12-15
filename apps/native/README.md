@@ -37,8 +37,9 @@ packager, not the app build. This is update signing, not Apple notarization.
   to move to the native app. The DMG remains the standalone download.
 
 `cargo test -p sheet-updates` uses a disposable signing key and temporary bundles.
-Changes to release tooling exercise all three packaging jobs on pull requests
-without publishing. Dependency changes on `main` warm release caches for future tags.
+Pull requests that change release tooling, native dependencies or the Rust toolchain
+run all three packaging jobs without publishing. Only published releases sign and
+upload artifacts. Direct pushes do not start the workflow.
 
 ## Headless tooling (debug builds)
 

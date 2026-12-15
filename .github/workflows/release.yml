@@ -11,29 +11,19 @@ on:
       - .github/workflows/release.yml
       - apps/native/scripts/bundle-macos.sh
       - apps/native/crates/sheet-updates/**
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/release.yml
       - apps/native/**/Cargo.toml
       - apps/native/Cargo.lock
       - apps/native/rust-toolchain.toml
   release:
     types: [published]
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing release tag to build and attach to (e.g. v1.2.3)
-        required: true
-        type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.release.tag_name || inputs.tag || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
-    name: ${{ github.event_name == 'push' && 'Warm cache' || 'Build' }} · ${{ matrix.name }}
+    name: Build · ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:
@@ -59,10 +49,9 @@ jobs:
           persist-credentials: false
 
       - name: Resolve version from tag
-        if: github.event_name != 'push'
         id: version
         env:
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             TAG="v$(perl -ne 'print $1 if /^version = "([^"]+)"/' apps/native/Cargo.toml)"
@@ -92,10 +81,8 @@ jobs:
           workspaces: apps/native
           shared-key: native-release-${{ runner.os }}-${{ runner.arch }}
           cache-bin: false
-          save-if: ${{ github.event_name == 'push' }}
 
       - name: Stamp the version
-        if: github.event_name != 'push'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -115,7 +102,6 @@ jobs:
           cargo build --locked --release -p sheet-updates --example package-macos
 
       - name: Package
-        if: github.event_name != 'push'
         id: package
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -148,7 +134,7 @@ jobs:
           esac
 
       - name: Sign macOS updates
-        if: runner.os == 'macOS' && (github.event_name == 'release' || github.event_name == 'workflow_dispatch')
+        if: runner.os == 'macOS' && github.event_name == 'release'
         working-directory: apps/native/target
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -156,7 +142,7 @@ jobs:
         run: release/examples/package-macos bundle
 
       - name: Attach to the release
-        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
