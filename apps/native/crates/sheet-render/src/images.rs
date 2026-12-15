@@ -13,12 +13,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-use rune::Pixels;
+use rune::{ImageError, ImageLimits, Pixels, RasterFormat};
 
 /// Remote images larger than this are refused, as a browser tab would struggle with them too.
 const MAX_REMOTE_BYTES: u64 = 25 * 1024 * 1024;
 /// Decoded images are scaled down to this many pixels a side.
 const MAX_SIDE: u32 = 4096;
+const MAX_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
+const IMAGE_LIMITS: ImageLimits = ImageLimits::new()
+    .with_max_source_side(65_535)
+    .with_max_source_pixels(MAX_SOURCE_BYTES / 4)
+    .with_max_source_alloc(MAX_SOURCE_BYTES);
 
 /// Asset bytes by id, from whichever database the caller has open.
 pub type AssetSource = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
@@ -239,6 +244,10 @@ impl Images {
         Images { remote_via: Some(Box::new(self.clone())), ..self.synchronous() }
     }
 
+    pub fn inline_local(&self) -> Images {
+        Images { background: false, remote_via: Some(Box::new(self.clone())), ..self.clone() }
+    }
+
     /// One visible batch can share background downloads without keeping remote
     /// originals in the editor. Its last waiting tile releases the entire cache.
     pub fn thumbnail_batch(&self) -> Images {
@@ -434,20 +443,30 @@ pub(crate) fn percent_decode(s: &str) -> Vec<u8> {
     out
 }
 
+pub fn natural_size(bytes: &[u8]) -> Result<(u32, u32), ImageError> {
+    let (info, format) = rune::probe_raster_with_format(bytes, IMAGE_LIMITS)?;
+    if !matches!(format, RasterFormat::Png | RasterFormat::Jpeg | RasterFormat::Gif | RasterFormat::Webp) {
+        return Err(ImageError("Choose a PNG, JPEG, GIF or WebP image.".into()));
+    }
+    let [w, h] = info.upright_size.unwrap_or(info.encoded_size);
+    Ok((w, h))
+}
+
 /// Decodes `src`, scaled down to fit `side` px a side.
 fn load(src: &str, assets: &AssetSource, side: u32) -> Slot {
     let bytes = match bytes_of(src, assets) {
         Ok(b) => b,
         Err(e) => return Slot::Failed(e),
     };
-    let img = match image::load_from_memory(&bytes) {
-        Ok(i) => i,
-        Err(e) => return Slot::Failed(format!("could not decode {}: {e}", short(src))),
+    let failed = |e| Slot::Failed(format!("could not decode {}: {e}", short(src)));
+    let (w, h) = match natural_size(&bytes) {
+        Ok(size) => size,
+        Err(e) => return failed(e),
     };
-    let (w, h) = (img.width(), img.height());
-    let img = if w.max(h) > side { img.thumbnail(side, side) } else { img };
-    let rgba = img.into_rgba8();
-    let pixels = Pixels::from_rgba(rgba.width(), rgba.height(), rgba.into_raw());
+    let pixels = match rune::raster_rgba_contain(&bytes, side, side, IMAGE_LIMITS) {
+        Ok((width, height, rgba)) => Pixels::from_rgba(width, height, rgba),
+        Err(e) => return failed(e),
+    };
     Slot::Ready { pixels, size: (w as f32, h as f32) }
 }
 

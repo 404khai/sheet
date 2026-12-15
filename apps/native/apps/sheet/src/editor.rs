@@ -1207,9 +1207,7 @@ impl Editor {
                     return Err(format!("{name} exceeds the 1 GiB file limit"));
                 }
                 if let Some([x, y]) = at {
-                    let size = image::ImageReader::new(std::io::Cursor::new(&bytes))
-                        .with_guessed_format().map_err(|e| e.to_string())?
-                        .into_dimensions().map_err(|e| format!("Could not open {name} ({e})"))?;
+                    let size = sheet_render::images::natural_size(&bytes).map_err(|e| format!("Could not open {name} ({e})"))?;
                     self.place_image(db, &name, media, &bytes, size, Some([x + offset, y + offset]))?;
                     offset += 24.0;
                 } else {

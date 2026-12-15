@@ -156,10 +156,6 @@ pub fn prefs_path() -> PathBuf {
 }
 
 impl Prefs {
-    pub fn load() -> Prefs {
-        Prefs::load_at(&prefs_path())
-    }
-
     pub fn load_at(path: &std::path::Path) -> Prefs {
         let Ok(text) = std::fs::read_to_string(path) else { return Prefs::default() };
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);

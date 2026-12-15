@@ -236,9 +236,7 @@ impl Home {
 /// A kept thumbnail's file, by the design's revision and the asset `stamp` it was drawn
 /// with. Design ids are generated (`design_…`); any other id keeps none.
 fn thumb_path(dir: &Path, id: &str, revision: i64, stamp: i64) -> Option<PathBuf> {
-    // The original thumbnails have opaque black margins. Replace them lazily
-    // as each design comes into view, using the same per-design cleanup.
-    id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-').then(|| dir.join(format!("{id}@v2-{revision}-{stamp}.png")))
+    id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-').then(|| dir.join(format!("{id}@v3-{revision}-{stamp}.png")))
 }
 
 /// The thumbnail kept for `id` at `revision` and `stamp`; an empty file is a page that draws nothing.

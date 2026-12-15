@@ -138,15 +138,33 @@ fn asset_source(path: std::path::PathBuf) -> sheet_render::AssetSource {
     std::sync::Arc::new(move |id: &str| Db::read_asset_at(&path, id).ok().flatten().map(|(_, b)| b))
 }
 
-impl App {
-    fn init() -> App {
-        Self::init_at(sheet_db::default_path(), rune::is_headless())
-    }
+struct Startup {
+    path: std::path::PathBuf,
+    prefs_file: Option<std::path::PathBuf>,
+    prefs: settings::Prefs,
+}
 
-    fn init_at(path: std::path::PathBuf, headless: bool) -> App {
-        let db = Db::open(&path).map_err(|e| e.to_string());
+impl Startup {
+    fn new(path: std::path::PathBuf) -> Self {
         let prefs_file = (path.as_os_str() != ":memory:").then(|| path.with_file_name("settings.json"));
         let prefs = prefs_file.as_deref().map(settings::Prefs::load_at).unwrap_or_default();
+        Self { path, prefs_file, prefs }
+    }
+
+    fn open(self) -> (Self, Result<Db, String>) {
+        let db = Db::open(&self.path).map_err(|e| e.to_string());
+        (self, db)
+    }
+}
+
+impl App {
+    #[cfg(test)]
+    fn init_at(path: std::path::PathBuf, headless: bool) -> App {
+        Self::from_startup(Startup::new(path).open(), headless)
+    }
+
+    fn from_startup((startup, db): (Startup, Result<Db, String>), headless: bool) -> App {
+        let Startup { path, prefs_file, prefs } = startup;
         let images = sheet_render::Images::new(asset_source(path.clone()), true);
         let player = sheet_shaders::Player::spawn();
         // One folder per database file, so a copy (`SHEET_DATA_DIR`, a test db) beside the
@@ -341,8 +359,8 @@ impl App {
             }
             None => db.current_design(id).map(|(summary, doc)| {
                 // Images only the closed screen used are dropped once the design is laid out.
-                let (player, imgs) = (player.clone(), images.clone());
-                let mut ed = images.sweep(|| Editor::open(summary, doc, player, imgs));
+                let imgs = if self.headless { images.inline_local() } else { images.clone() };
+                let mut ed = images.sweep(|| Editor::open(summary, doc, player.clone(), imgs));
                 ed.refresh_branches(db);
                 ed.refresh_comments(db);
                 ed.refresh_versions(db);
@@ -1278,12 +1296,13 @@ fn main() {
         min_size: Some((960.0, 620.0)),
         on_key: Some(on_key),
         poll: Some(poll),
-        ..AppSpec::new("Sheet", (1440.0, 900.0), App::init, view)
+        ..AppSpec::without_init("Sheet", (1440.0, 900.0), view)
     };
     // The view draws the titlebar (traffic lights over it on macOS); panels sit on the
     // window's vibrancy there, Mica on Windows 11, compositor blur on Wayland. macOS draws its
     // materials only in a transparent window.
-    let prefs = settings::Prefs::load();
+    let startup = Startup::new(sheet_db::default_path());
+    let prefs = startup.prefs;
     let options = rune::WindowOptions::default().transparent(cfg!(target_os = "macos") && prefs.vibrancy);
     let app = with_window_input(rune::App::new(spec))
         .window_options(options)
@@ -1303,8 +1322,8 @@ fn main() {
     let app = window_haptics::install(app);
     // Rune coalesces wakeups. Poll still checks for edits from standalone MCP processes.
     let handle = app.handle();
-    app.init(move || {
-        let mut state = App::init();
+    app.init_send(move || startup.open(), move |opened| {
+        let mut state = App::from_startup(opened, rune::is_headless());
         if !state.headless {
             #[cfg(target_os = "macos")]
             {

@@ -115,6 +115,34 @@ fn independent_draws_read_back_their_own_pixels() {
 }
 
 #[test]
+fn rotated_images_keep_their_upright_layout_size_when_decoded_at_a_smaller_scale() {
+    use image::ImageEncoder;
+    let mut png = Vec::new();
+    let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+    let rotate_90 = b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+    encoder.set_exif_metadata(rotate_90.to_vec()).expect("orientation");
+    encoder.write_image(&vec![255; 9216 * 36 * 4], 9216, 36, image::ExtendedColorType::Rgba8).expect("png");
+    let store = Images::new(Arc::new(move |_| Some(png.clone())), true);
+    let snapshot = store.inline_local();
+    let (pixels, size) = snapshot.get("asset:portrait").expect("portrait on the first frame");
+    assert_eq!(size, (36.0, 9216.0));
+    assert_eq!(pixels.size(), (16, 4096));
+    assert_eq!(store.get("asset:portrait").expect("shared cache").1, size);
+    assert_eq!(snapshot.thumb("asset:portrait", 512).expect("preview").size(), (2, 512));
+}
+
+#[test]
+fn asset_thumbnails_ignore_colors_hidden_in_transparent_pixels() {
+    let mut png = std::io::Cursor::new(Vec::new());
+    let image = image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 0]).expect("pixels");
+    image.write_to(&mut png, image::ImageFormat::Png).expect("png");
+    let store = Images::new(Arc::new(move |_| Some(png.get_ref().clone())), false);
+    let thumb = store.thumb("asset:edge", 1).expect("thumbnail");
+    assert_eq!(thumb.rgba(), [255, 0, 0, 128]);
+    assert_eq!(store.get("asset:edge").expect("original").0.size(), (2, 1));
+}
+
+#[test]
 fn concurrent_image_misses_share_one_decode_until_retry() {
     use std::sync::{Barrier, atomic::{AtomicUsize, Ordering}, mpsc};
     let calls = Arc::new(AtomicUsize::new(0));
