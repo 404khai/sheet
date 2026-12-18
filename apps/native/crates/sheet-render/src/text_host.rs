@@ -318,10 +318,10 @@ pub struct RuneHost<'a> {
     pub images: &'a dyn Fn(&str) -> Option<(f32, f32)>,
 }
 
-const MEASURE_CACHE_LEN: usize = 8192;
+const MEASURE_CACHE_LEN: usize = 1024;
 
 struct MeasureEntry {
-    text: String,
+    text: Box<str>,
     family: Arc<str>,
     size: u32,
     weight: u32,
@@ -367,7 +367,7 @@ impl Host for RuneHost<'_> {
                         && e.letter_spacing == tracking_bits
                         && e.italic == run.base.italic
                         && e.max_width == max_bits
-                        && e.text == run.text
+                        && &*e.text == run.text.as_str()
                         && e.family == run.base.family)
                         .then_some(e.result)
                 })
@@ -381,7 +381,7 @@ impl Host for RuneHost<'_> {
             let result = (w, h.max(lines * run.base.line_height));
             CACHE.with_borrow_mut(|cache| {
                 cache[slot] = Some(MeasureEntry {
-                    text: run.text.clone(),
+                    text: run.text.as_str().into(),
                     family: run.base.family.clone(),
                     size: size_bits,
                     weight: weight_bits,

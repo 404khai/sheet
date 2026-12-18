@@ -33,12 +33,20 @@ impl Container {
     /// The container a box's declared values make it, if any. `container-type: normal` (the
     /// default) is not a size container, so it answers no size query.
     pub fn from_declared(declared: &BTreeMap<String, String>) -> Option<Container> {
-        let axes = match declared.get("container-type").map(String::as_str) {
+        Self::from_parts(declared.get("container-type").map(String::as_str), declared.get("container-name").map(String::as_str))
+    }
+
+    pub(crate) fn from_slice(declared: &[(String, String)]) -> Option<Container> {
+        let get = |key: &str| declared.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        Self::from_parts(get("container-type"), get("container-name"))
+    }
+
+    fn from_parts(kind: Option<&str>, names: Option<&str>) -> Option<Container> {
+        let axes = match kind {
             Some("inline-size") => Axes::Inline,
             Some("size") => Axes::Both,
             _ => return None,
         };
-        let names = declared.get("container-name");
         let names = names.map(|n| n.split_whitespace().filter(|n| *n != "none").map(str::to_owned).collect()).unwrap_or_default();
         Some(Container { names, axes })
     }

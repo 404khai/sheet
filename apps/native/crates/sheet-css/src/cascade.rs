@@ -11,7 +11,53 @@ use sheet_model::{Condition, Document, Node, NodeId};
 use crate::container::{Container, ContainerQuery, ContainerSizes};
 use crate::selector::{Element, Selector, Specificity, matches, parse_list};
 use crate::shorthand::expand_into;
-use crate::style::{ComputedStyle, compute};
+use crate::style::{ComputedStyle, compute_slice};
+
+/// Reusable flat declaration map that retains String capacities across nodes in a cascade,
+/// eliminating tens of thousands of BTreeMap + String heap allocations per layout pass.
+#[derive(Default)]
+struct DeclMap {
+    entries: Vec<(String, String)>,
+    len: usize,
+}
+
+impl DeclMap {
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+    fn slice(&self) -> &[(String, String)] {
+        &self.entries[..self.len]
+    }
+    fn get(&self, key: &str) -> Option<&str> {
+        self.entries[..self.len].iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+    fn contains_key(&self, key: &str) -> bool {
+        self.entries[..self.len].iter().any(|(k, _)| k == key)
+    }
+    fn set(&mut self, key: &str, val: &str) {
+        if let Some((_, slot)) = self.entries[..self.len].iter_mut().find(|(k, _)| k == key) {
+            slot.clear();
+            slot.push_str(val);
+            return;
+        }
+        if self.len < self.entries.len() {
+            let slot = &mut self.entries[self.len];
+            slot.0.clear();
+            slot.0.push_str(key);
+            slot.1.clear();
+            slot.1.push_str(val);
+        } else {
+            self.entries.push((key.to_owned(), val.to_owned()));
+        }
+        self.len += 1;
+    }
+    fn remove(&mut self, key: &str) -> Option<String> {
+        let pos = self.entries[..self.len].iter().position(|(k, _)| k == key)?;
+        self.len -= 1;
+        self.entries.swap(pos, self.len);
+        Some(self.entries[self.len].1.clone())
+    }
+}
 
 /// What a styled box comes from.
 #[derive(Clone, Debug, PartialEq)]
@@ -286,7 +332,7 @@ impl Sheets {
                 return compiled;
             }
             let compiled = Arc::new(Sheets::compile(doc, viewport));
-            if cache.len() >= 4 {
+            if cache.len() >= 2 {
                 cache.remove(0);
             }
             cache.push(Entry {
@@ -715,7 +761,7 @@ impl StyledTree {
         let root_style = ComputedStyle::root();
         let mut candidates = Vec::new();
         let mut decls: Vec<((bool, u8, Specificity, usize), Cow<'_, str>, &str)> = Vec::with_capacity(32);
-        let mut declared: BTreeMap<String, String> = BTreeMap::new();
+        let mut declared = DeclMap::default();
         let mut refs: Vec<&str> = Vec::new();
         let mut rem = 16.0;
         for i in 0..n {
@@ -822,26 +868,23 @@ impl StyledTree {
                             }
                             if lv.eq_ignore_ascii_case("revert") {
                                 declared.remove(lk);
-                            } else if let Some(slot) = declared.get_mut(lk) {
-                                slot.clear();
-                                slot.push_str(lv);
                             } else {
-                                declared.insert(lk.to_owned(), lv.to_owned());
+                                declared.set(lk, lv);
                             }
                         });
                     }
                     for (slot, key) in ["container-type", "container-name"].into_iter().enumerate() {
                         if declared.get(key).is_some_and(|value| value.eq_ignore_ascii_case("inherit")) {
-                            if let Some(value) = parent.and_then(|p| container_properties[p][slot].clone()) {
-                                declared.insert(key.to_owned(), value);
+                            if let Some(value) = parent.and_then(|p| container_properties[p][slot].as_deref()) {
+                                declared.set(key, value);
                             } else {
                                 declared.remove(key);
                             }
                         }
-                        container_values[slot] = declared.get(key).cloned();
+                        container_values[slot] = declared.get(key).map(str::to_owned);
                     }
-                    let mut style = compute(&declared, parent_style, rem, env.viewport);
-                    let container = node.and_then(|_| Container::from_declared(&declared));
+                    let mut style = compute_slice(declared.slice(), parent_style, rem, env.viewport);
+                    let container = node.and_then(|_| Container::from_slice(declared.slice()));
                     let (source, attributes) = match node {
                         Some(Node::Element(e)) => {
                             ua_defaults(e, &declared, &mut style);
@@ -932,7 +975,7 @@ fn capture_inherited_text(style: &ComputedStyle, values: &mut BTreeMap<String, S
 }
 
 /// The user-agent sheet, as far as designs lean on it: block tags, headings, buttons.
-fn ua_defaults(element: &sheet_model::ElementNode, declared: &BTreeMap<String, String>, s: &mut ComputedStyle) {
+fn ua_defaults(element: &sheet_model::ElementNode, declared: &DeclMap, s: &mut ComputedStyle) {
     use crate::length::Length;
     use crate::style::Display;
     let set = |k: &str| declared.contains_key(k);

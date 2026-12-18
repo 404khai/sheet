@@ -92,3 +92,36 @@ incremental = false
 lto = "thin"
 opt-level = 3
 strip = true
+
+# Optimize cold importers, parsers, TLS/HTTP, and IPC dependencies for minimum binary size
+# while keeping hot canvas/layout/CSS/render/DB/MCP crates at opt-level = 3.
+[profile.release.package.sheet-figma]
+opt-level = "z"
+[profile.release.package.sheet-jsx]
+opt-level = "z"
+[profile.release.package.sheet-setup]
+opt-level = "z"
+[profile.release.package.sheet-icons]
+opt-level = "z"
+[profile.release.package.tree-sitter]
+opt-level = "z"
+[profile.release.package.tree-sitter-typescript]
+opt-level = "z"
+[profile.release.package.grafta-figfile]
+opt-level = "z"
+[profile.release.package.grafta-kiwi]
+opt-level = "z"
+[profile.release.package.grafta-model]
+opt-level = "z"
+[profile.release.package.grafta-schema]
+opt-level = "z"
+[profile.release.package.zip]
+opt-level = "z"
+[profile.release.package.rustls]
+opt-level = "z"
+[profile.release.package.ureq]
+opt-level = "z"
+[profile.release.package.zbus]
+opt-level = "z"
+[profile.release.package.naga]
+opt-level = "z"

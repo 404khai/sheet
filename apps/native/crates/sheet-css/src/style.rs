@@ -507,10 +507,19 @@ fn font_size(v: &str, parent: f32, rem: f32, u: &Units) -> Option<f32> {
 
 /// Applies the winning declarations of one element on top of its inherited start.
 pub fn compute(declared: &BTreeMap<String, String>, parent: &ComputedStyle, rem: f32, viewport: (f32, f32)) -> ComputedStyle {
+    if declared.is_empty() {
+        return compute_slice(&[], parent, rem, viewport);
+    }
+    let slice: Vec<(String, String)> = declared.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    compute_slice(&slice, parent, rem, viewport)
+}
+
+pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyle, rem: f32, viewport: (f32, f32)) -> ComputedStyle {
+    let get = |key: &str| declared.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
     let mut s = parent.inherit();
     let base = Units { em: parent.font_size, rem, vw: viewport.0, vh: viewport.1 };
     // Font size first: em units elsewhere follow it.
-    if let Some(v) = declared.get("font-size") {
+    if let Some(v) = get("font-size") {
         match v.trim() {
             "inherit" | "unset" => {}
             "initial" => s.font_size = 16.0,
@@ -524,7 +533,7 @@ pub fn compute(declared: &BTreeMap<String, String>, parent: &ComputedStyle, rem:
     let u = Units { em: s.font_size, ..base };
     let len = |v: &str| parse_length(v, &u);
     let mut current = s.color;
-    if let Some(v) = declared.get("color")
+    if let Some(v) = get("color")
         && let Some(c) = parse_color(v)
     {
         current = c.resolve(parent.color);

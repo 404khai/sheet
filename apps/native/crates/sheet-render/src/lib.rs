@@ -50,7 +50,7 @@ pub fn lay_out_roots(doc: &Document, roots: &[String], size: (f32, f32), images:
 /// Falls back to single-threaded layout if any root is in normal flow or if container
 /// queries / sibling selectors can couple roots.
 fn lay_out_roots_parallel(doc: &Document, roots: &[String], size: (f32, f32), images: &Images) -> Option<(StyledTree, Layout)> {
-    if roots.len() < 8 || doc.nodes.len() < 1000 {
+    if roots.len() < 8 || doc.nodes.len() < 4000 {
         return None;
     }
     // Fast pre-check: all roots must appear to be free-positioned elements.
