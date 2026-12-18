@@ -100,7 +100,19 @@ bun run build
 
 ## CI and release workflow
 
-[.github/workflows/release.yml](../.github/workflows/release.yml) runs on:
+[.github/workflows/release.yml](../.github/workflows/release.yml) runs only when a `vX.Y.Z` tag is pushed:
 
-- **Pull requests** touching `.github/workflows/release.yml`, `apps/native/scripts/bundle-macos.sh`, `apps/native/crates/sheet-updates/**`, `apps/native/**/Cargo.toml`, `apps/native/Cargo.lock`, or `apps/native/rust-toolchain.toml` (builds and packages all three OS targets without signing or publishing).
-- **Published GitHub releases** tagged `vX.Y.Z` (builds, packages, signs macOS updates with `TAURI_SIGNING_PRIVATE_KEY`, and uploads release artifacts).
+1. **Verify** checks the tag equals `[workspace.package] version` in `apps/native/Cargo.toml` and that every Sheet crate in `apps/native/Cargo.lock` carries the same version. A mismatch fails in seconds, before any build starts.
+2. **Build** packages macOS arm64, Windows x64 and Linux x64 in parallel (and signs macOS updates with `TAURI_SIGNING_PRIVATE_KEY`). One failed platform cancels the others.
+3. **Publish** creates the GitHub release with all artifacts in one step, so a release never appears half-built. A rerun finishes and publishes a draft left by a cancelled run, but refuses to touch an already published release (delete it or release a new version). Only the highest version is marked Latest, so an older tag published late never replaces it.
+
+To release:
+
+```sh
+# bump [workspace.package] version in apps/native/Cargo.toml, then
+cd apps/native && cargo update --workspace && cd ../..
+git commit -am "chore(release): v1.3.0" && git push
+git tag v1.3.0 && git push origin v1.3.0
+```
+
+[.github/workflows/release-cache.yml](../.github/workflows/release-cache.yml) keeps the Cargo cache warm on `main` (GitHub lets a tag run restore only caches from its own ref or the default branch). It rebuilds when `Cargo.lock` or the toolchain changes and touches the cache weekly so it is not evicted. Both workflows share [.github/actions/setup-native](../.github/actions/setup-native/action.yml) so their cache keys match.

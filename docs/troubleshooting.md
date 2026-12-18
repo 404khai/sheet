@@ -8,7 +8,7 @@ Solutions to common build, runtime, MCP, import, and export issues in Sheet.
 
 Compilation or linking fails with missing `xkbcommon`, `wayland`, `x11`, `vulkan`, `fontconfig`, or `dbus` symbols.
 
-Install the required Ubuntu/Debian development headers (see [.github/workflows/release.yml](../.github/workflows/release.yml)):
+Install the required Ubuntu/Debian development headers (see [.github/actions/setup-native/action.yml](../.github/actions/setup-native/action.yml)):
 
 ```sh
 sudo apt-get update && sudo apt-get install -y \

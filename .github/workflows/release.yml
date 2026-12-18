@@ -1,111 +1,107 @@
 name: Release
 
-# Publishing a GitHub release builds the native app (Rust + Rune) for Apple
-# Silicon, Windows x64 and Linux x64 and attaches each under a fixed name the
-# website links to. The version comes from the tag. macOS also publishes signed
-# updates for both the native app and existing Tauri installations.
+# Pushing a `vX.Y.Z` tag releases Sheet:
+#   1. verify  - the tag must equal the workspace version in apps/native/Cargo.toml and Cargo.lock
+#   2. build   - macOS arm64, Windows x64 and Linux x64 build and package in parallel
+#   3. publish - one job creates the GitHub release with every artifact at once
+# The release only appears once all three builds succeed, so the website and the updater
+# never see a partial release. Asset names are fixed; the website and updater link to them.
 
 on:
-  pull_request:
-    paths:
-      - .github/workflows/release.yml
-      - apps/native/scripts/bundle-macos.sh
-      - apps/native/crates/sheet-updates/**
-      - apps/native/**/Cargo.toml
-      - apps/native/Cargo.lock
-      - apps/native/rust-toolchain.toml
-  release:
-    types: [published]
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
+  verify:
+    name: Verify version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            apps/native/Cargo.toml
+            apps/native/Cargo.lock
+          sparse-checkout-cone-mode: false
+
+      - name: Match the tag against the app version
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(perl -0ne 'print $1 if /\[workspace\.package\][^\[]*?^version = "([^"]+)"/ms' apps/native/Cargo.toml)
+          if [[ -z "$version" ]]; then
+            echo "::error file=apps/native/Cargo.toml::No version under [workspace.package]"
+            exit 1
+          fi
+          if [[ "$TAG" != "v$version" ]]; then
+            echo "::error file=apps/native/Cargo.toml::Tag $TAG does not match the app version $version. Set [workspace.package] version to ${TAG#v}, run cargo update --workspace, commit, then tag again."
+            exit 1
+          fi
+          stale=$(V="$version" perl -0ne 'while (/^name = "(sheet(?:-[a-z]+)?)"\nversion = "([^"]+)"/mg) { print "$1 $2\n" if $2 ne $ENV{V} }' apps/native/Cargo.lock)
+          if [[ -n "$stale" ]]; then
+            echo "::error file=apps/native/Cargo.lock::Cargo.lock still has older Sheet crate versions; run cargo update --workspace and commit:"
+            echo "$stale"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Releasing Sheet $version" >> "$GITHUB_STEP_SUMMARY"
+
   build:
     name: Build · ${{ matrix.name }}
+    needs: verify
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    permissions:
-      contents: write
-    env:
-      CARGO_PROFILE_RELEASE_LTO: "false"
+    timeout-minutes: 60
     strategy:
-      fail-fast: false
+      # Any failed platform blocks the release, so stop the others and save the minutes.
+      fail-fast: true
       matrix:
         include:
           - name: macOS arm64
             os: macos-latest
+            artifact: macos-arm64
           - name: Windows x64
             os: windows-latest
+            artifact: windows-x64
           - name: Linux x64
             os: ubuntu-22.04
+            artifact: linux-x64
     defaults:
       run:
         shell: bash
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
-      - name: Resolve version from tag
-        id: version
-        env:
-          TAG: ${{ github.event.release.tag_name }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            TAG="v$(perl -ne 'print $1 if /^version = "([^"]+)"/' apps/native/Cargo.toml)"
-          fi
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Tag must use the vX.Y.Z format, got $TAG"
-            exit 1
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
-
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends pigz libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
-            libxrandr-dev libxi-dev libvulkan-dev libfontconfig1-dev libdbus-1-dev build-essential
-
-      - name: Install the pinned Rust toolchain
-        run: |
-          toolchain=$(perl -ne 'print $1 if /^channel = "([^"]+)"/' apps/native/rust-toolchain.toml)
-          rustup toolchain install "$toolchain" --profile minimal --no-self-update
-          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
-
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: apps/native
-          shared-key: native-release-${{ runner.os }}-${{ runner.arch }}
-          cache-bin: false
-
-      - name: Stamp the version
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          perl -0pi -e "s/(\[workspace\.package\][^\[]*?version = )\"[^\"]*\"/\$1\"$VERSION\"/s" apps/native/Cargo.toml
-          perl -0pi -e 's/^(name = "sheet(?:-[a-z]+)?"\r?\nversion = )"[^"]+"/$1"$ENV{VERSION}"/gm' apps/native/Cargo.lock
-          grep -n '^version' apps/native/Cargo.toml
+      - uses: ./.github/actions/setup-native
 
       - name: Build
         working-directory: apps/native
-        run: cargo build --locked --release -p sheet -p sheet-server
-
-      - name: Build and test the macOS update packager
-        if: runner.os == 'macOS'
-        working-directory: apps/native
         run: |
-          cargo test --locked --release -p sheet-updates
-          cargo build --locked --release -p sheet-updates --example package-macos
+          cargo build --locked --release -p sheet -p sheet-server
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            cargo build --locked --release -p sheet-updates --example package-macos
+          fi
 
       - name: Package
-        id: package
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
         run: |
+          mkdir -p out
           case "$RUNNER_OS" in
             macOS)
               apps/native/scripts/bundle-macos.sh "$VERSION"
@@ -117,40 +113,78 @@ jobs:
               mkdir -p dist/Sheet
               cp apps/native/target/release/sheet.exe dist/Sheet/Sheet.exe
               cp apps/native/target/release/sheet-mcp.exe dist/Sheet/
-              cp LICENSE dist/Sheet/
-              cp apps/native/crates/sheet-shaders/data/LICENSE-paper-shaders dist/Sheet/
-              (cd dist && 7z a -mx=3 -mmt=on ../Sheet-windows-x64.zip Sheet)
-              echo "file=Sheet-windows-x64.zip" >> "$GITHUB_OUTPUT" ;;
+              cp LICENSE apps/native/crates/sheet-shaders/data/LICENSE-paper-shaders dist/Sheet/
+              (cd dist && 7z a -bd -mx=3 -mmt=on ../out/Sheet-windows-x64.zip Sheet)
+              ;;
             Linux)
               mkdir -p dist/Sheet
               cp apps/native/target/release/sheet apps/native/target/release/sheet-mcp dist/Sheet/
               cp apps/native/apps/sheet/icons/icon.png dist/Sheet/sheet.png
               cp -R apps/native/apps/sheet/icons/linux dist/Sheet/icons
               install -m755 apps/native/scripts/install-linux-desktop.sh dist/Sheet/install-desktop.sh
-              cp LICENSE dist/Sheet/
-              cp apps/native/crates/sheet-shaders/data/LICENSE-paper-shaders dist/Sheet/
-              tar -C dist -cf - Sheet | pigz -3 > Sheet-linux-x64.tar.gz
-              echo "file=Sheet-linux-x64.tar.gz" >> "$GITHUB_OUTPUT" ;;
+              cp LICENSE apps/native/crates/sheet-shaders/data/LICENSE-paper-shaders dist/Sheet/
+              tar -C dist -cf - Sheet | pigz -3 > out/Sheet-linux-x64.tar.gz
+              ;;
           esac
 
       - name: Sign macOS updates
-        if: runner.os == 'macOS' && github.event_name == 'release'
+        if: runner.os == 'macOS'
         working-directory: apps/native/target
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: release/examples/package-macos bundle
+        run: |
+          release/examples/package-macos bundle
+          cd bundle
+          mv Sheet-macos-arm64.dmg Sheet-macos-arm64.tar.zst Sheet_aarch64.app.tar.gz sheet-macos.json latest.json \
+            "$GITHUB_WORKSPACE/out/"
 
-      - name: Attach to the release
-        if: github.event_name == 'release'
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.artifact }}
+          path: out/*
+          if-no-files-found: error
+          # Everything is already compressed; re-zipping only costs time.
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    name: Publish release
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            cd apps/native/target/bundle
-            gh release upload "$TAG" Sheet-macos-arm64.dmg Sheet-macos-arm64.tar.zst Sheet_aarch64.app.tar.gz --clobber --repo "${{ github.repository }}"
-            gh release upload "$TAG" sheet-macos.json latest.json --clobber --repo "${{ github.repository }}"
-          else
-            gh release upload "$TAG" "${{ steps.package.outputs.file }}" --clobber --repo "${{ github.repository }}"
+          ls -lh assets
+          # Only the highest version becomes Latest; the website and the updater read it.
+          latest=true
+          current=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          if [[ -n "$current" && "$(printf '%s\n%s\n' "${current#v}" "$VERSION" | sort -V | tail -n1)" != "$VERSION" ]]; then
+            latest=false
           fi
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo missing)
+          case "$draft" in
+            missing)
+              gh release create "$TAG" assets/* --verify-tag --title "Sheet $VERSION" --generate-notes --latest="$latest" ;;
+            true)
+              # A cancelled earlier run left its draft behind: finish the uploads, then publish it.
+              gh release upload "$TAG" assets/* --clobber
+              gh release edit "$TAG" --draft=false --latest="$latest" ;;
+            *)
+              echo "::error::$TAG is already published. Published releases are never modified; delete it or release a new version."
+              exit 1 ;;
+          esac
+          echo "Published [$TAG](https://github.com/$GH_REPO/releases/tag/$TAG)" >> "$GITHUB_STEP_SUMMARY"

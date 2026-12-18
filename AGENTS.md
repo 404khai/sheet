@@ -53,8 +53,9 @@ Rust commands run from `apps/native`; the site has its own `package.json`.
 `SHEET_DATA_DIR` points the app and server at another database folder (use a
 copy when scripting edits). Headless: `target/debug/sheet --snap out.png --scene editor --settle`.
 
-Releases: publishing a GitHub release runs `.github/workflows/release.yml`,
-which builds macOS (DMG), Windows (zip) and Linux (tar.gz).
+Releases: pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, which checks
+the tag equals the workspace version, builds macOS (DMG), Windows (zip) and Linux
+(tar.gz) in parallel, then publishes the GitHub release with every artifact.
 
 ---
 
