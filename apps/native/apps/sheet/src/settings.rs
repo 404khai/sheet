@@ -602,6 +602,28 @@ pub fn view(t: &Theme, app: &App, s: &Settings, window: (f32, f32)) -> El {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn window_tint_follows_system_appearance_above_the_material() {
+        let app = App::init_at(":memory:".into(), true);
+        assert_eq!(app.prefs.theme, ThemeChoice::System);
+        let mut rt = rune::Runtime::new(app, crate::view, (1100.0, 760.0), rune::Env::default());
+        let sidebar = Color::srgba_u8(28, 28, 28, 255);
+        for dark in [false, true, false] {
+            rt.set_system_dark(dark);
+            rt.frame(0.016);
+            rt.settle_all();
+            rt.frame(0.5);
+            assert_eq!(rt.state.view_theme.get().dark, dark);
+            assert_eq!(rt.system_materials().iter().any(|m| m.material == rune::SystemMaterial::Sidebar), dark);
+            let fills: Vec<_> = rt.elements().into_iter()
+                .filter(|e| e.rect == [0.0, 0.0, 1100.0, 760.0] && e.fill.a > 0.0)
+                .map(|e| e.fill).collect();
+            let expected = if dark { vec![sidebar.alpha(0.7), sidebar.alpha(0.6)] } else { vec![Color::WHITE.alpha(0.72)] };
+            assert_eq!(fills, expected);
+        }
+    }
+
     #[test]
     fn changing_vibrancy_preserves_other_saved_preferences() {
         let dir = tempfile::tempdir().expect("settings folder");

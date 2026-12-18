@@ -74,11 +74,8 @@ impl Theme {
             destructive: hex("#dc2626"),
             selection: hex("#2563eb"),
             component: hex("#a33ee0"),
-            // Light: a thin white lift over the window's full-screen UI material
-            // (`window_material`), which runs a little dark on its own; the desktop's colour
-            // still comes through. Chrome takes only this colour (see `vibrant_fill`).
             vibrancy: true,
-            vibrancy_tint: hex("#ffffff").alpha(0.18),
+            vibrancy_tint: hex("#ffffff").alpha(0.72),
             card: hex("#ffffff"),
             float: hex("#ffffff"),
             shadow: Color::BLACK.alpha(0.08),
@@ -112,7 +109,7 @@ impl Theme {
             selection: hex("#4d8dff"),
             component: hex("#c77dff"),
             vibrancy: true,
-            vibrancy_tint: hex("#1c1c1c").alpha(0.7),
+            vibrancy_tint: hex("#1c1c1c").alpha(0.6),
             card: hex("#212121"),
             float: hex("#262626"),
             shadow: Color::BLACK.alpha(0.4),

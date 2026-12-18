@@ -417,8 +417,12 @@ pub fn vibrant(t: &Theme, e: El) -> El {
     if !t.vibrant_window() {
         return screen.fill(t.background).child(e);
     }
-    let screen = screen.fill(t.vibrancy_tint);
-    if t.dark { screen.system_material(rune::SystemMaterial::Sidebar).child(e) } else { screen.child(e) }
+    let screen = if t.dark {
+        screen.fill(t.vibrancy_tint.alpha(0.7)).system_material(rune::SystemMaterial::Sidebar)
+    } else {
+        screen
+    };
+    screen.child(e.fill(t.vibrancy_tint))
 }
 
 /// The light/dark switch beside Settings: shows where a press goes.
