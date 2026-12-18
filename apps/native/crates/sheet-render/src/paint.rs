@@ -555,21 +555,22 @@ pub fn in_paint_order<'a>(layout: &Layout, styled: &StyledTree, kids: &'a [usize
 }
 
 impl Paint<'_> {
-    /// Only a clipped, undecorated root has a known conservative paint bound.
-    /// A child of an overflow-visible box can be arbitrarily far outside it.
+    /// True when box `i` and its entire visual subtree (including overflow-visible
+    /// children, shadows, blurs, transforms, and device bezels) lie outside the bounds.
     pub fn clipped_outside(&self, i: usize, [left, top, right, bottom]: [f32; 4]) -> bool {
         let b = &self.layout.boxes[i];
-        let [x, y, w, h] = b.rect;
-        if !(x + w.max(0.0) < left || y + h.max(0.0) < top || x > right || y > bottom) {
-            return false;
+        let [mut x0, mut y0, mut x1, mut y1] = b.paint_bounds;
+        if !b.anonymous {
+            let node = &self.styled.nodes[b.styled];
+            if let Some(device) = node.node_id().and_then(|id| self.doc.nodes.get(id)).and_then(sheet_model::frames::DeviceFrame::of) {
+                let pad = (device.outset * device.scale(b.rect[2].into(), b.rect[3].into())) as f32 + 64.0;
+                x0 -= pad;
+                y0 -= pad;
+                x1 += pad;
+                y1 += pad;
+            }
         }
-        let node = &self.styled.nodes[b.styled];
-        let s = &node.style;
-        !b.anonymous && !matches!(b.content, Content::Text(_))
-            && (s.overflow_x != sheet_css::style::Overflow::Visible || s.overflow_y != sheet_css::style::Overflow::Visible)
-            && s.transforms.is_empty() && s.shadows.is_empty() && s.drop_shadows.is_empty()
-            && s.filter_blur == 0.0 && s.backdrop_blur == 0.0
-            && node.node_id().and_then(|id| self.doc.nodes.get(id)).and_then(sheet_model::frames::DeviceFrame::of).is_none()
+        x1 < left || y1 < top || x0 > right || y0 > bottom
     }
 
     pub fn boxed(&self, i: usize, parent: [f32; 2], live: &dyn Fn(&str) -> Option<El>) -> Option<El> {

@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use sheet_css::cascade::{Source, StyledTree};
 use sheet_css::length::Length;
-use sheet_css::style::{ComputedStyle, Display, Position, TextAlign};
+use sheet_css::paint::Transform;
+use sheet_css::style::{ComputedStyle, Display, Overflow, Position, TextAlign};
 use taffy::prelude::*;
 use taffy::style::{AlignContent, AlignItems};
 
@@ -39,6 +40,13 @@ pub struct LaidBox {
     pub content: Content,
     /// Border box `[x, y, w, h]` in page coordinates, with relative offsets applied.
     pub rect: [f32; 4],
+    /// Conservative subtree AABB `[min_x, min_y, max_x, max_y]` in parent-local coordinates
+    /// (after this box's own transform) for O(depth) hit-testing.
+    pub hit_bounds: [f32; 4],
+    /// Conservative subtree paint AABB `[min_x, min_y, max_x, max_y]` in parent-local
+    /// coordinates (including shadows, blur, unclipped children, and this box's transform)
+    /// for universal viewport culling.
+    pub paint_bounds: [f32; 4],
     /// Dimensions inside the resolved padding, borders, and scrollbars.
     pub content_size: (f32, f32),
     pub children: Vec<usize>,
@@ -436,7 +444,140 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
     if let Some(first) = out.boxes.first() {
         out.size = (first.rect[2], first.rect[3]);
     }
+    compute_bounds(&mut out, styled);
     out
+}
+
+fn union_aabb(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+fn transform_aabb(rect: [f32; 4], aabb: [f32; 4], transforms: &[Transform], origin: [f32; 2]) -> [f32; 4] {
+    let [rx, ry, rw, rh] = rect;
+    let mut m = [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0];
+    for t in transforms {
+        let n = match *t {
+            Transform::Translate(tx, ty) => [1.0, 0.0, 0.0, 1.0, tx.resolve(rw).unwrap_or(0.0), ty.resolve(rh).unwrap_or(0.0)],
+            Transform::Scale(sx, sy) => [sx, 0.0, 0.0, sy, 0.0, 0.0],
+            Transform::Rotate(r) => {
+                let (sin, cos) = r.sin_cos();
+                [cos, sin, -sin, cos, 0.0, 0.0]
+            }
+            Transform::Skew(ax, ay) => [1.0, ay.tan(), ax.tan(), 1.0, 0.0, 0.0],
+            Transform::Matrix(matrix) => matrix,
+        };
+        m = [
+            m[0] * n[0] + m[2] * n[1],
+            m[1] * n[0] + m[3] * n[1],
+            m[0] * n[2] + m[2] * n[3],
+            m[1] * n[2] + m[3] * n[3],
+            m[0] * n[4] + m[2] * n[5] + m[4],
+            m[1] * n[4] + m[3] * n[5] + m[5],
+        ];
+    }
+    if !m.iter().all(|v| v.is_finite()) {
+        return aabb;
+    }
+    let px = rx + rw * origin[0];
+    let py = ry + rh * origin[1];
+    let proj = |[x, y]: [f32; 2]| {
+        let (dx, dy) = (x - px, y - py);
+        [px + m[0] * dx + m[2] * dy + m[4], py + m[1] * dx + m[3] * dy + m[5]]
+    };
+    let [p0, p1, p2, p3] = [
+        proj([aabb[0], aabb[1]]),
+        proj([aabb[2], aabb[1]]),
+        proj([aabb[0], aabb[3]]),
+        proj([aabb[2], aabb[3]]),
+    ];
+    [
+        p0[0].min(p1[0]).min(p2[0]).min(p3[0]),
+        p0[1].min(p1[1]).min(p2[1]).min(p3[1]),
+        p0[0].max(p1[0]).max(p2[0]).max(p3[0]),
+        p0[1].max(p1[1]).max(p2[1]).max(p3[1]),
+    ]
+}
+
+fn compute_bounds(layout: &mut Layout, st: &StyledTree) {
+    // Preorder guarantees children have indices > parent.
+    for i in (0..layout.boxes.len()).rev() {
+        let b = &layout.boxes[i];
+        let [x, y, w, h] = b.rect;
+        let own = [x, y, x + w.max(0.0), y + h.max(0.0)];
+        let s = &st.nodes[b.styled].style;
+        let clips = !b.anonymous
+            && (s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
+        let mut hit = own;
+        let mut paint = own;
+        if !clips {
+            for &c in &b.children {
+                let child = &layout.boxes[c];
+                hit = union_aabb(hit, child.hit_bounds);
+                paint = union_aabb(paint, child.paint_bounds);
+            }
+        }
+        if !b.anonymous {
+            for sh in &s.shadows {
+                if !sh.inset {
+                    let outset = sh.blur.max(0.0) * 3.0 + sh.spread.max(0.0);
+                    paint = union_aabb(paint, [
+                        own[0] + sh.x - outset,
+                        own[1] + sh.y - outset,
+                        own[2] + sh.x + outset,
+                        own[3] + sh.y + outset,
+                    ]);
+                }
+            }
+            for sh in &s.drop_shadows {
+                let outset = sh.blur.max(0.0) * 3.0;
+                paint = union_aabb(paint, [
+                    paint[0] + sh.x - outset,
+                    paint[1] + sh.y - outset,
+                    paint[2] + sh.x + outset,
+                    paint[3] + sh.y + outset,
+                ]);
+            }
+            let blur = s.filter_blur.max(0.0) * 3.0;
+            if blur > 0.0 {
+                paint = [paint[0] - blur, paint[1] - blur, paint[2] + blur, paint[3] + blur];
+            }
+            if !s.transforms.is_empty() {
+                hit = transform_aabb(b.rect, hit, &s.transforms, s.transform_origin);
+                paint = transform_aabb(b.rect, paint, &s.transforms, s.transform_origin);
+            }
+        } else {
+            for sh in &s.text_shadows {
+                let outset = sh.blur.max(0.0) * 3.0;
+                paint = union_aabb(paint, [
+                    own[0] + sh.x - outset,
+                    own[1] + sh.y - outset,
+                    own[2] + sh.x + outset,
+                    own[3] + sh.y + outset,
+                ]);
+            }
+        }
+        let b_mut = Arc::make_mut(&mut layout.boxes[i]);
+        b_mut.hit_bounds = hit;
+        b_mut.paint_bounds = paint;
+    }
+}
+
+impl Layout {
+    /// Updates root box 0's conservative subtree bounds after a single top-level root is spliced.
+    pub fn recompute_root_bounds(&mut self) {
+        let Some(root) = self.boxes.first() else { return };
+        let [x, y, w, h] = root.rect;
+        let mut hit = [x, y, x + w.max(0.0), y + h.max(0.0)];
+        let mut paint = hit;
+        for &c in &root.children {
+            let child = &self.boxes[c];
+            hit = union_aabb(hit, child.hit_bounds);
+            paint = union_aabb(paint, child.paint_bounds);
+        }
+        let root_mut = Arc::make_mut(&mut self.boxes[0]);
+        root_mut.hit_bounds = hit;
+        root_mut.paint_bounds = paint;
+    }
 }
 
 fn collect(taffy: &TaffyTree<Ctx>, meta: &mut HashMap<NodeId, Meta>, st: &StyledTree, id: NodeId, origin: (f32, f32), out: &mut Layout) -> Option<usize> {
@@ -457,7 +598,9 @@ fn collect(taffy: &TaffyTree<Ctx>, meta: &mut HashMap<NodeId, Meta>, st: &Styled
         (l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right - l.scrollbar_size.width).max(0.0),
         (l.size.height - l.padding.top - l.padding.bottom - l.border.top - l.border.bottom - l.scrollbar_size.height).max(0.0),
     );
-    out.boxes.push(Arc::new(LaidBox { content_size, styled: m.styled, anonymous: m.anonymous, content: m.content, rect: [x, y, l.size.width, l.size.height], children: Vec::new() }));
+    let rect = [x, y, l.size.width, l.size.height];
+    let own = [x, y, x + l.size.width.max(0.0), y + l.size.height.max(0.0)];
+    out.boxes.push(Arc::new(LaidBox { content_size, styled: m.styled, anonymous: m.anonymous, content: m.content, rect, hit_bounds: own, paint_bounds: own, children: Vec::new() }));
     let kids: Vec<NodeId> = taffy.children(id).unwrap_or_default();
     let mut child_indices = Vec::with_capacity(kids.len());
     for k in kids {

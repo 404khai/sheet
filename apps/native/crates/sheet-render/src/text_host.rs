@@ -1,8 +1,10 @@
 //! Layout's text and image questions, answered by Rune's shaper.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
 
 use rune::text::{Span, SpanBox, SpanBoxRun, parley::Alignment};
 use rune::{Color, Family, TextStyle};
@@ -31,8 +33,7 @@ fn intern(name: &str) -> &'static str {
     leaked
 }
 
-/// A CSS `font-family` list → Rune's family: generic names to Rune's slots, the rest by name.
-pub fn family(css: &str) -> Family {
+fn resolve_family(css: &str) -> Family {
     let mut named = Vec::new();
     for part in css.split(',') {
         let p = part.trim().trim_matches(['"', '\'']).trim();
@@ -48,6 +49,29 @@ pub fn family(css: &str) -> Family {
         }
     }
     if named.is_empty() { Family::Sans } else { Family::Named(intern(&named.join(", "))) }
+}
+
+/// A CSS `font-family` list → Rune's family: generic names to Rune's slots, the rest by name.
+pub fn family(css: &str) -> Family {
+    match css {
+        "" | "sans-serif" | "system-ui" | "-apple-system" | "ui-sans-serif" => return Family::Sans,
+        "monospace" | "ui-monospace" => return Family::SystemMono,
+        _ => {}
+    }
+    thread_local! {
+        static FAMILIES: RefCell<HashMap<String, Family>> = RefCell::new(HashMap::new());
+    }
+    FAMILIES.with_borrow_mut(|cache| {
+        if let Some(&fam) = cache.get(css) {
+            return fam;
+        }
+        let fam = resolve_family(css);
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(css.to_owned(), fam);
+        fam
+    })
 }
 
 pub fn style(run: &TextRun) -> TextStyle {
@@ -286,8 +310,80 @@ pub struct RuneHost<'a> {
     pub images: &'a dyn Fn(&str) -> Option<(f32, f32)>,
 }
 
+const MEASURE_CACHE_LEN: usize = 2048;
+
+struct MeasureEntry {
+    text: String,
+    family: Arc<str>,
+    size: u32,
+    weight: u32,
+    line_height: u32,
+    letter_spacing: u32,
+    italic: bool,
+    max_width: Option<u32>,
+    result: (f32, f32),
+}
+
+fn measure_slot(run: &TextRun, max_width: Option<u32>) -> usize {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    run.text.hash(&mut h);
+    run.base.family.hash(&mut h);
+    run.base.size.to_bits().hash(&mut h);
+    run.base.weight.to_bits().hash(&mut h);
+    run.base.line_height.to_bits().hash(&mut h);
+    run.base.letter_spacing.to_bits().hash(&mut h);
+    run.base.italic.hash(&mut h);
+    max_width.hash(&mut h);
+    (h.finish() as usize) & (MEASURE_CACHE_LEN - 1)
+}
+
 impl Host for RuneHost<'_> {
     fn measure_text(&mut self, run: &TextRun, max_width: Option<f32>) -> (f32, f32) {
+        if run.spans.is_empty() && run.boxes.is_empty() {
+            let max_bits = max_width.map(f32::to_bits);
+            let slot = measure_slot(run, max_bits);
+            let size_bits = run.base.size.to_bits();
+            let weight_bits = run.base.weight.to_bits();
+            let lh_bits = run.base.line_height.to_bits();
+            let tracking_bits = run.base.letter_spacing.to_bits();
+            thread_local! {
+                static CACHE: RefCell<Vec<Option<MeasureEntry>>> = RefCell::new((0..MEASURE_CACHE_LEN).map(|_| None).collect());
+            }
+            let hit = CACHE.with_borrow(|cache| {
+                cache[slot].as_ref().and_then(|e| {
+                    (e.size == size_bits
+                        && e.weight == weight_bits
+                        && e.line_height == lh_bits
+                        && e.letter_spacing == tracking_bits
+                        && e.italic == run.base.italic
+                        && e.max_width == max_bits
+                        && e.text == run.text
+                        && e.family == run.base.family)
+                        .then_some(e.result)
+                })
+            });
+            if let Some(res) = hit {
+                return res;
+            }
+            let style = style(run);
+            let (w, h) = rune::text::measure(&run.text, &[], style, max_width);
+            let lines = (h / style.line_px()).round().max(1.0);
+            let result = (w, h.max(lines * run.base.line_height));
+            CACHE.with_borrow_mut(|cache| {
+                cache[slot] = Some(MeasureEntry {
+                    text: run.text.clone(),
+                    family: run.base.family.clone(),
+                    size: size_bits,
+                    weight: weight_bits,
+                    line_height: lh_bits,
+                    letter_spacing: tracking_bits,
+                    italic: run.base.italic,
+                    max_width: max_bits,
+                    result,
+                });
+            });
+            return result;
+        }
         let style = style(run);
         let spans = spans(run);
         let (w, h) = if run.boxes.is_empty() {

@@ -43,6 +43,146 @@ fn border_parts(v: &str) -> (String, String, String) {
     (width, style, color)
 }
 
+fn is_shorthand(name: &str) -> bool {
+    matches!(
+        name,
+        "container"
+            | "margin"
+            | "padding"
+            | "inset"
+            | "border-width"
+            | "border-style"
+            | "border-color"
+            | "border"
+            | "border-top"
+            | "border-right"
+            | "border-bottom"
+            | "border-left"
+            | "border-radius"
+            | "gap"
+            | "grid-gap"
+            | "grid-row-gap"
+            | "grid-column-gap"
+            | "place-items"
+            | "place-content"
+            | "place-self"
+            | "flex-flow"
+            | "flex"
+            | "overflow"
+            | "grid-column"
+            | "grid-row"
+            | "background"
+            | "font"
+            | "text-decoration"
+            | "outline"
+    )
+}
+
+/// Expands `name: value` into `emit(longhand, value)` with zero allocations for non-shorthands.
+pub fn expand_into(name: &str, value: &str, mut emit: impl FnMut(&str, &str)) {
+    let v = value.trim();
+    if !is_shorthand(name) {
+        emit(name, v);
+        return;
+    }
+    match name {
+        "grid-row-gap" => {
+            emit("row-gap", v);
+            return;
+        }
+        "grid-column-gap" => {
+            emit("column-gap", v);
+            return;
+        }
+        "gap" | "grid-gap" => {
+            let p = split_ws(v);
+            match p.len() {
+                1 => {
+                    emit("row-gap", p[0]);
+                    emit("column-gap", p[0]);
+                }
+                2 => {
+                    emit("row-gap", p[0]);
+                    emit("column-gap", p[1]);
+                }
+                _ => {}
+            }
+            return;
+        }
+        "overflow" => {
+            let p = split_ws(v);
+            match p.len() {
+                1 => {
+                    emit("overflow-x", p[0]);
+                    emit("overflow-y", p[0]);
+                }
+                2 => {
+                    emit("overflow-x", p[0]);
+                    emit("overflow-y", p[1]);
+                }
+                _ => {}
+            }
+            return;
+        }
+        "margin" | "padding" | "inset" => {
+            let keys = match name {
+                "margin" => ["margin-top", "margin-right", "margin-bottom", "margin-left"],
+                "padding" => ["padding-top", "padding-right", "padding-bottom", "padding-left"],
+                _ => ["top", "right", "bottom", "left"],
+            };
+            if v.eq_ignore_ascii_case("inherit")
+                || v.eq_ignore_ascii_case("initial")
+                || v.eq_ignore_ascii_case("unset")
+                || v.eq_ignore_ascii_case("revert")
+            {
+                for k in keys {
+                    emit(k, v);
+                }
+                return;
+            }
+            let p = split_ws(v);
+            let vals = match p.len() {
+                1 => [p[0], p[0], p[0], p[0]],
+                2 => [p[0], p[1], p[0], p[1]],
+                3 => [p[0], p[1], p[2], p[1]],
+                4 => [p[0], p[1], p[2], p[3]],
+                _ => return,
+            };
+            for (k, val) in keys.into_iter().zip(vals) {
+                emit(k, val);
+            }
+            return;
+        }
+        "border-radius" => {
+            let h = split_top(v, '/').into_iter().next().unwrap_or(v);
+            let p = split_ws(h);
+            let vals = match p.len() {
+                1 => [p[0], p[0], p[0], p[0]],
+                2 => [p[0], p[1], p[0], p[1]],
+                3 => [p[0], p[1], p[2], p[1]],
+                4 => [p[0], p[1], p[2], p[3]],
+                _ => return,
+            };
+            for (k, val) in [
+                "border-top-left-radius",
+                "border-top-right-radius",
+                "border-bottom-right-radius",
+                "border-bottom-left-radius",
+            ]
+            .into_iter()
+            .zip(vals)
+            {
+                emit(k, val);
+            }
+            return;
+        }
+        _ => {}
+    }
+    for (k, val) in expand(name, v) {
+        emit(&k, &val);
+    }
+}
+
 /// Expands `name: value` into longhands; anything that is not a shorthand passes through.
 pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
     let v = value.trim();

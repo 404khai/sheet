@@ -204,7 +204,7 @@ pub fn spawn(addr: &str, db_path: PathBuf, presence: Presence) -> Result<SocketA
             // Serial requests can reuse one connection, prepared statements and
             // SQLite page cache even when they land on different workers. Borrow
             // exclusively and never hold the pool lock across a request or open.
-            const MAX_IDLE: usize = 4;
+            const MAX_IDLE: usize = 8;
             for request in server.incoming_requests() {
                 let available = idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
                 let db = match available.map_or_else(|| Db::open_worker(&shared.db_path), Ok) {

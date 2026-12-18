@@ -84,9 +84,11 @@ debug = false
 opt-level = 2
 
 [profile.release]
-# Thin LTO across crates (layout, CSS and painting call through several per frame), no
-# incremental artefacts, and no symbol tables in the shipped binary so it loads faster.
-codegen-units = 16
+# Full LTO with a single codegen unit eliminates cross-crate dead code and duplicate
+# monomorphizations, shrinking the shipped binaries while enabling full inlining across
+# sheet-model, sheet-css, sheet-layout, sheet-render, and rune.
+codegen-units = 1
 incremental = false
-lto = "thin"
-strip = "symbols"
+lto = "fat"
+opt-level = 3
+strip = true

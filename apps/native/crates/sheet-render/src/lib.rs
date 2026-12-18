@@ -165,6 +165,7 @@ pub fn relayout_root_live(doc: &Document, page: &PageId, images: &Images, styled
             for child in &mut b.children { *child += old_box - 1; }
             *dst = item;
         }
+        lay.recompute_root_bounds();
         return Some((st, lay));
     }
 
@@ -234,6 +235,7 @@ pub fn relayout_root_live(doc: &Document, page: &PageId, images: &Images, styled
     }
     Arc::make_mut(&mut lay.by_node).extend(layout.by_node.iter().filter(|&(_, &j)| old_b[j] != usize::MAX).map(|(id, &j)| (id.clone(), old_b[j])));
     Arc::make_mut(&mut lay.by_node).extend(one.by_node.iter().filter(|&(_, &j)| j != 0 && new_b[j] != usize::MAX).map(|(id, &j)| (id.clone(), new_b[j])));
+    lay.recompute_root_bounds();
     Some((st, lay))
 }
 

@@ -1,6 +1,7 @@
 //! The computed style of one box: typed, with inheritance applied.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 use crate::color::{ColorValue, Rgba, parse_color};
 use crate::length::{Length, Units, parse_length};
@@ -260,7 +261,7 @@ pub struct ComputedStyle {
     pub color: Rgba,
     pub font_size: f32,
     pub font_weight: f32,
-    pub font_family: String,
+    pub font_family: Arc<str>,
     pub italic: bool,
     pub line_height: LineHeight,
     pub letter_spacing: f32,
@@ -272,6 +273,16 @@ pub struct ComputedStyle {
     pub text_overflow_ellipsis: bool,
     pub line_clamp: Option<u32>,
     pub cursor_pointer: bool,
+}
+
+pub(crate) fn default_font_family() -> Arc<str> {
+    static DEFAULT: OnceLock<Arc<str>> = OnceLock::new();
+    DEFAULT.get_or_init(|| Arc::from("Arial, sans-serif")).clone()
+}
+
+pub(crate) fn monospace_font_family() -> Arc<str> {
+    static MONO: OnceLock<Arc<str>> = OnceLock::new();
+    MONO.get_or_init(|| Arc::from("monospace")).clone()
 }
 
 impl ComputedStyle {
@@ -333,7 +344,7 @@ impl ComputedStyle {
             color: Rgba::BLACK,
             font_size: 16.0,
             font_weight: 400.0,
-            font_family: "Arial, sans-serif".into(),
+            font_family: default_font_family(),
             italic: false,
             line_height: LineHeight::Normal,
             letter_spacing: 0.0,
@@ -750,7 +761,7 @@ pub fn compute(declared: &BTreeMap<String, String>, parent: &ComputedStyle, rem:
                 }
             }
             "font-weight" => s.font_weight = weight(v, parent.font_weight).unwrap_or(s.font_weight),
-            "font-family" => s.font_family = v.to_owned(),
+            "font-family" => s.font_family = Arc::from(v),
             "font-style" => s.italic = lower == "italic" || lower.starts_with("oblique"),
             "line-height" => {
                 s.line_height = if lower == "normal" {

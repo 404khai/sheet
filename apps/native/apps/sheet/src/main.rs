@@ -85,6 +85,7 @@ pub struct App {
     pub server: Result<std::net::SocketAddr, String>,
     last_home_poll: f64,
     last_library_change: u64,
+    last_db_stamp: Option<(u64, i64)>,
     external_edits: editor::ExternalEdits,
     last_press_haptic: Option<f64>,
     space_held: bool,
@@ -201,6 +202,7 @@ impl App {
             server,
             last_home_poll: 0.0,
             last_library_change: 0,
+            last_db_stamp: None,
             external_edits: Default::default(),
             last_press_haptic: None,
             space_held: false,
@@ -587,13 +589,19 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         changed |= st.arrived();
     }
     // The working mark flickers on every tab with an agent at work.
-    let dithering = s.tab_order.iter().any(|id| {
-        s.presence.in_design(id, now).iter().any(|a| agent_motion::dither::working(a, now))
-    });
+    let dithering = s.presence.any_matching(&s.tab_order, now, |a| agent_motion::dither::working(a, now));
     let dither_step = std::time::Duration::from_millis(agent_motion::dither::STEP_MS);
-    let App { db, screen, last_home_poll, last_library_change, external_edits, background, .. } = s;
+    let App { db, screen, last_home_poll, last_library_change, last_db_stamp, external_edits, background, .. } = s;
     let Ok(db) = db else { return changed };
-    if due_home {
+    let db_changed = if due_home {
+        let stamp = (db.edit_generation(), db.data_version());
+        let moved = *last_db_stamp != Some(stamp);
+        *last_db_stamp = Some(stamp);
+        moved
+    } else {
+        false
+    };
+    if due_home && db_changed {
         for ed in background {
             changed |= ed.refresh_name(db);
         }
@@ -625,16 +633,18 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                 tx.wake_after(play.next_wake(clock));
             }
             e.publish_focus(db);
-            // Agents resolve comments over MCP; pick that up every couple of seconds.
+            // Agents resolve comments over MCP; pick that up when the database has moved.
             if due_home {
                 *last_home_poll = clock;
-                changed |= e.refresh_name(db);
-                let previous = e.branches.clone();
-                e.refresh_branches(db);
-                changed |= previous != e.branches;
-                let before = e.comments.clone();
-                e.refresh_comments(db);
-                changed |= before != e.comments;
+                if db_changed {
+                    changed |= e.refresh_name(db);
+                    let previous = e.branches.clone();
+                    e.refresh_branches(db);
+                    changed |= previous != e.branches;
+                    let before = e.comments.clone();
+                    e.refresh_comments(db);
+                    changed |= before != e.comments;
+                }
             }
             // A notice leaves on its own after six seconds.
             match (&e.status, &e.status_seen) {

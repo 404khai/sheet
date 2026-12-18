@@ -61,7 +61,7 @@ impl Shared {
     pub(super) fn remember(&self, design: &str, draft: Option<&str>, revision: i64, document: Arc<Document>) -> Arc<Document> {
         // Coalesce concurrent cold reads to one identity. A delayed reader must
         // never evict a newer commit. Drop the old tree outside the lock.
-        const KEPT: usize = 4;
+        const KEPT: usize = 8;
         let mut recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
         let old = if let Some(i) = recent.iter().position(|s| s.design == design && s.draft.as_deref() == draft) {
             match recent[i].revision.cmp(&revision) {

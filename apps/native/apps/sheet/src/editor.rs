@@ -608,6 +608,8 @@ pub fn slug(name: &str) -> String {
 pub struct Lists {
     pub pages: Vec<sheet_model::Page>,
     pub components: Vec<String>,
+    pub component_uses: HashMap<String, usize>,
+    pub duplicate_components: HashSet<String>,
 }
 
 /// An uploaded image in the Assets tab.
@@ -1375,7 +1377,29 @@ impl Editor {
         {
             return lists.clone();
         }
-        let lists = Rc::new(Lists { pages: self.doc.pages(), components: self.doc.components.keys().cloned().collect() });
+        let mut component_uses: HashMap<String, usize> = HashMap::new();
+        for inst in self.doc.instances.values() {
+            if self.doc.template_owner(&inst.root_id).is_none() {
+                *component_uses.entry(inst.component_id.clone()).or_insert(0) += 1;
+            }
+        }
+        let mut name_counts: HashMap<String, usize> = HashMap::with_capacity(self.doc.components.len());
+        for c in self.doc.components.values() {
+            *name_counts.entry(c.name.to_ascii_lowercase()).or_insert(0) += 1;
+        }
+        let duplicate_components: HashSet<String> = self
+            .doc
+            .components
+            .values()
+            .filter(|c| name_counts.get(&c.name.to_ascii_lowercase()).copied().unwrap_or(0) > 1)
+            .map(|c| c.id.clone())
+            .collect();
+        let lists = Rc::new(Lists {
+            pages: self.doc.pages(),
+            components: self.doc.components.keys().cloned().collect(),
+            component_uses,
+            duplicate_components,
+        });
         *cached = Some((Arc::downgrade(&self.doc), lists.clone()));
         lists
     }
@@ -1741,6 +1765,10 @@ impl Editor {
     pub(crate) fn hit_layout(styled: &StyledTree, layout: &Layout, root: usize, p: [f32; 2], preview: bool) -> Option<NodeId> {
         fn walk(l: &Layout, st: &StyledTree, i: usize, p: [f32; 2], preview: bool) -> Option<usize> {
             let b = &l.boxes[i];
+            let [bx0, by0, bx1, by1] = b.hit_bounds;
+            if p[0] < bx0 - 0.5 || p[0] > bx1 + 0.5 || p[1] < by0 - 0.5 || p[1] > by1 + 0.5 {
+                return None;
+            }
             let [x, y, w, h] = b.rect;
             let s = &st.nodes[b.styled].style;
             if preview && i != 0 && !b.anonymous && (!s.visible || s.opacity <= 0.001) {
@@ -1764,8 +1792,12 @@ impl Editor {
     /// Every layer drawn at page point `p`, deepest first.
     pub fn hits_at(&self, p: [f32; 2]) -> Vec<NodeId> {
         fn walk(l: &Layout, st: &StyledTree, i: usize, p: [f32; 2], out: &mut Vec<usize>) {
-            let Some(p) = unproject_hit_point(l, st, i, p) else { return };
             let b = &l.boxes[i];
+            let [bx0, by0, bx1, by1] = b.hit_bounds;
+            if p[0] < bx0 - 0.5 || p[0] > bx1 + 0.5 || p[1] < by0 - 0.5 || p[1] > by1 + 0.5 {
+                return;
+            }
+            let Some(p) = unproject_hit_point(l, st, i, p) else { return };
             let [x, y, w, h] = b.rect;
             let inside = p[0] >= x && p[0] <= x + w && p[1] >= y && p[1] <= y + h;
             if st.nodes[b.styled].style.overflow_x != sheet_css::style::Overflow::Visible && !inside {

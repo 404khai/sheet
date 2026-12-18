@@ -691,7 +691,8 @@ fn components(t: &Theme, ed: &Editor, height: f32) -> El {
 
 /// Row `i` of the components list: the component, or its name field while it is renamed.
 fn component_row(t: &Theme, ed: &Editor, i: usize) -> El {
-    let Some(c) = ed.lists().components.get(i).and_then(|id| ed.doc.components.get(id)) else { return el() };
+    let lists = ed.lists();
+    let Some(c) = lists.components.get(i).and_then(|id| ed.doc.components.get(id)) else { return el() };
     if let Some((editing, edit)) = &ed.component_edit
         && *editing == c.id
     {
@@ -710,8 +711,8 @@ fn component_row(t: &Theme, ed: &Editor, i: usize) -> El {
         ));
     }
     let (id, menu_id, insert_id, drag_id) = (c.id.clone(), c.id.clone(), c.id.clone(), c.id.clone());
-    let uses = ed.component_uses(&c.id).count();
-    let duplicate = ed.doc.components.values().any(|other| other.id != c.id && other.name.eq_ignore_ascii_case(&c.name));
+    let uses = lists.component_uses.get(&c.id).copied().unwrap_or(0);
+    let duplicate = lists.duplicate_components.contains(&c.id);
     let generic = matches!(c.name.as_str(), "div" | "span" | "a" | "p" | "svg" | "nav" | "button");
     el().w_full().pb(1.0).child(
         row().key(format!("component/{}", c.id)).w_full().h(LAYER_ROW).px(6.0).gap(7.0).items_center().radius(6.0).hover(t.component.alpha(0.08)).focusable(true).felt().press_scale(mo::PRESS)
@@ -1342,12 +1343,22 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
         None => ed.doc.visible_roots(&None),
     };
     // Later roots paint above earlier ones. Reserve the selected title first.
+    // Skip frames whose title sits outside the padded viewport so large multi-frame
+    // canvases don't run O(F^2) label collision or shape off-screen titles.
+    let view = ed.padded_view();
     let mut titles = Vec::new();
     let candidates: Vec<_> = frames.into_iter().rev().filter_map(|id| {
         if !matches!(ed.doc.nodes.get(&id), Some(Node::Element(_))) {
             return None;
         }
-        let [x, y, w, h] = rect_of(&id)?;
+        let raw = ed.displayed_rect(&id)?;
+        if let Some([vl, vt, vr, vb]) = view {
+            let title_pad = 32.0 / ed.zoom.max(0.01);
+            if raw[0] + raw[2].max(0.0) < vl || raw[0] > vr || raw[1] > vb || raw[1] - title_pad < vt && raw[1] + raw[3].max(0.0) < vt {
+                return None;
+            }
+        }
+        let [x, y, w, h] = [raw[0] * ed.zoom, raw[1] * ed.zoom, raw[2] * ed.zoom, raw[3] * ed.zoom];
         Some((id.clone(), x, y - 17.0 - device_outset(&id, w.into(), h.into()), w))
     }).collect();
     if let Some(sel) = &ed.selected

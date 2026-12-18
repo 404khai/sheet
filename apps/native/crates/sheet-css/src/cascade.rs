@@ -1,5 +1,6 @@
 //! The cascade: which declarations win on each box, `var()` substitution, and the styled tree.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -9,7 +10,7 @@ use sheet_model::{Condition, Document, Node, NodeId};
 
 use crate::container::{Container, ContainerQuery, ContainerSizes};
 use crate::selector::{Element, Selector, Specificity, matches, parse_list};
-use crate::shorthand::expand;
+use crate::shorthand::expand_into;
 use crate::style::{ComputedStyle, compute};
 
 /// What a styled box comes from.
@@ -175,15 +176,20 @@ impl RuleIndex {
     }
 }
 
-fn split_important(v: &str) -> (String, bool) {
+fn split_important_ref(v: &str) -> (&str, bool) {
     let t = v.trim();
-    let lower = t.to_ascii_lowercase();
-    if let Some(i) = lower.rfind("!important")
-        && lower[i + 10..].trim().is_empty()
-    {
-        return (t[..i].trim().to_owned(), true);
+    if t.len() >= 10 {
+        let start = t.len() - 10;
+        if t.is_char_boundary(start) && t[start..].eq_ignore_ascii_case("!important") {
+            return (t[..start].trim_end(), true);
+        }
     }
-    (t.to_owned(), false)
+    (t, false)
+}
+
+fn split_important(v: &str) -> (String, bool) {
+    let (val, imp) = split_important_ref(v);
+    (val.to_owned(), imp)
 }
 
 /// Whether `query` holds for node `i`: tested against its nearest ancestor container that
@@ -302,9 +308,9 @@ impl KeepCustom for str {
 
 /// Replaces `var(--x, fallback)` with values from `vars`. `None` when a reference has no
 /// value and no fallback, which makes the declaration invalid at computed-value time.
-pub fn substitute(value: &str, vars: &HashMap<String, Rc<str>>, depth: u8) -> Option<String> {
+pub fn substitute<'a>(value: &'a str, vars: &HashMap<String, Rc<str>>, depth: u8) -> Option<Cow<'a, str>> {
     if !value.contains("var(") {
-        return Some(value.to_owned());
+        return Some(Cow::Borrowed(value));
     }
     if depth > 16 {
         return None;
@@ -344,7 +350,7 @@ pub fn substitute(value: &str, vars: &HashMap<String, Rc<str>>, depth: u8) -> Op
         rest = &after[end + 1..];
     }
     out.push_str(rest);
-    Some(out)
+    Some(Cow::Owned(out))
 }
 
 /// The tree shape selectors walk before any style exists.
@@ -625,13 +631,19 @@ impl StyledTree {
             }
             shape.parent.push(*parent);
         }
-        let find_id = |id: Option<&str>| id.and_then(|id| {
-            order.iter().position(|(node, _)| node.is_some_and(|n| n.id() == id))
-        });
-        shape.focus = find_id(state.focus);
+        let (mut hovered_idx, mut active_idx, mut focus_idx) = (None, None, None);
+        if state.hovered.is_some() || state.active.is_some() || state.focus.is_some() {
+            for (idx, (node, _)) in order.iter().enumerate() {
+                let Some(id) = node.map(Node::id) else { continue };
+                if state.hovered == Some(id) { hovered_idx = Some(idx); }
+                if state.active == Some(id) { active_idx = Some(idx); }
+                if state.focus == Some(id) { focus_idx = Some(idx); }
+            }
+        }
+        shape.focus = focus_idx;
         for (mut at, states) in [
-            (find_id(state.hovered), &mut shape.hovered),
-            (find_id(state.active), &mut shape.active),
+            (hovered_idx, &mut shape.hovered),
+            (active_idx, &mut shape.active),
             (shape.focus, &mut shape.focus_path),
         ] {
             while let Some(i) = at {
@@ -662,6 +674,9 @@ impl StyledTree {
         let mut by_id = HashMap::with_capacity(n.saturating_sub(1));
         let root_style = ComputedStyle::root();
         let mut candidates = Vec::new();
+        let mut decls: Vec<((bool, u8, Specificity, usize), Cow<'_, str>, &str)> = Vec::with_capacity(32);
+        let mut declared: BTreeMap<String, String> = BTreeMap::new();
+        let mut refs: Vec<&str> = Vec::new();
         let mut rem = 16.0;
         for i in 0..n {
             let (node, parent) = order[i];
@@ -672,14 +687,14 @@ impl StyledTree {
                 None | Some(Node::Element(_)) => {
                     let el = El { shape: &shape, i };
                     // (important, origin, specificity, order) → later wins.
-                    let mut decls: Vec<((bool, u8, Specificity, usize), &str, &str)> = Vec::new();
+                    decls.clear();
                     let mut seq = 0usize;
                     let svg = matches!(node, Some(Node::Element(e)) if e.namespace == sheet_model::Namespace::Svg);
                     const SVG_PAINT: &[&str] = &["fill", "stroke", "color", "fill-opacity", "stroke-opacity", "stroke-width", "stroke-linecap", "opacity"];
                     if let Some(Node::Element(e)) = node.filter(|_| svg) {
                         for &property in SVG_PAINT {
                             if let Some(value) = e.attributes.get(property) {
-                                decls.push(((false, 0, Specificity::default(), seq), property, value));
+                                decls.push(((false, 0, Specificity::default(), seq), Cow::Borrowed(property), value));
                                 seq += 1;
                             }
                         }
@@ -696,7 +711,7 @@ impl StyledTree {
                         let best = rule.selectors.iter().filter(|s| matches(s, el)).map(|s| s.specificity).max();
                         if let Some(spec) = best {
                             for (k, v, imp) in &rule.declarations {
-                                decls.push(((*imp, 0, spec, seq), k, v));
+                                decls.push(((*imp, 0, spec, seq), Cow::Borrowed(k.as_str()), v.as_str()));
                                 seq += 1;
                             }
                         }
@@ -708,69 +723,72 @@ impl StyledTree {
                             inputs.entry(source.to_owned()).or_default().entry(input).or_default().insert(subject.to_owned());
                         }
                     }
-                    let inline: Vec<(String, String, bool)> = match node {
-                        Some(Node::Element(e)) => e
-                            .styles
-                            .iter()
-                            .map(|(k, v)| {
-                                let (v, imp) = split_important(v);
-                                (k.to_ascii_lowercase_keep_custom(), v, imp)
-                            })
-                            .collect(),
-                        _ => Vec::new(),
-                    };
-                    for (k, v, imp) in &inline {
-                        decls.push(((*imp, 1, Specificity::default(), seq), k, v));
-                        seq += 1;
+                    if let Some(Node::Element(e)) = node {
+                        for (k, v) in &e.styles {
+                            let (val, imp) = split_important_ref(v);
+                            let key = if k.starts_with("--") || !k.bytes().any(|b| b.is_ascii_uppercase()) {
+                                Cow::Borrowed(k.as_str())
+                            } else {
+                                Cow::Owned(k.to_ascii_lowercase())
+                            };
+                            decls.push(((imp, 1, Specificity::default(), seq), key, val));
+                            seq += 1;
+                        }
                     }
-                    decls.sort_by_key(|a| a.0);
+                    if decls.len() > 1 {
+                        decls.sort_by_key(|a| a.0);
+                    }
 
                     // Most descendants simply inherit the same variables.
                     let mut own_vars = parent_vars;
                     let mut uses_vars = false;
                     for (_, k, v) in &decls {
                         if k.starts_with("--") {
-                            Rc::make_mut(&mut own_vars).insert((*k).to_owned(), Rc::from(*v));
+                            Rc::make_mut(&mut own_vars).insert(k.as_ref().to_owned(), Rc::from(*v));
                         } else {
                             uses_vars |= v.contains("var(");
                         }
                     }
-                    let mut refs = Vec::new();
+                    refs.clear();
                     if uses_vars {
-                        let mut seen = HashSet::new();
-                        for &(_, k, v) in decls.iter().rev() {
-                            if !k.starts_with("--") && seen.insert(k) {
+                        let mut seen_vars: HashSet<&str> = HashSet::new();
+                        for (_, k, v) in decls.iter().rev() {
+                            if !k.starts_with("--") && seen_vars.insert(k.as_ref()) {
                                 var_refs(v, &mut refs);
                             }
                         }
+                        refs.sort_unstable();
+                        refs.dedup();
                     }
-                    refs.sort_unstable();
-                    refs.dedup();
-                    let uses: Vec<Arc<str>> = refs.into_iter().map(Arc::from).collect();
+                    let uses: Vec<Arc<str>> = if refs.is_empty() { Vec::new() } else { refs.iter().copied().map(Arc::from).collect() };
 
-                    let mut declared: BTreeMap<String, String> = BTreeMap::new();
+                    declared.clear();
                     let mut captured = match (node, capture.as_mut()) {
                         (Some(Node::Element(e)), Some((_, ids, _))) if ids.contains(&e.id) => Some(BTreeMap::new()),
                         _ => None,
                     };
                     for ((important, ..), k, v) in &decls {
+                        let k = k.as_ref();
                         if k.starts_with("--") {
                             continue;
                         }
                         let Some(v) = substitute(v, &own_vars, 0) else { continue };
-                        for (lk, lv) in expand(k, &v) {
+                        expand_into(k, &v, |lk, lv| {
                             if let Some(captured) = &mut captured {
-                                if matches!(lk.as_str(), "animation" | "transition") {
-                                    captured.retain(|key: &String, _| !key.strip_prefix(&lk).is_some_and(|suffix| suffix.starts_with('-')));
+                                if matches!(lk, "animation" | "transition") {
+                                    captured.retain(|key: &String, _| !key.strip_prefix(lk).is_some_and(|suffix| suffix.starts_with('-')));
                                 }
-                                captured.insert(lk.clone(), if *important { format!("{lv} !important") } else { lv.clone() });
+                                captured.insert(lk.to_owned(), if *important { format!("{lv} !important") } else { lv.to_owned() });
                             }
                             if lv.eq_ignore_ascii_case("revert") {
-                                declared.remove(&lk);
+                                declared.remove(lk);
+                            } else if let Some(slot) = declared.get_mut(lk) {
+                                slot.clear();
+                                slot.push_str(lv);
                             } else {
-                                declared.insert(lk, lv);
+                                declared.insert(lk.to_owned(), lv.to_owned());
                             }
-                        }
+                        });
                     }
                     for (slot, key) in ["container-type", "container-name"].into_iter().enumerate() {
                         if declared.get(key).is_some_and(|value| value.eq_ignore_ascii_case("inherit")) {
@@ -858,7 +876,7 @@ fn capture_inherited_text(style: &ComputedStyle, values: &mut BTreeMap<String, S
         WhiteSpace::PreLine => "pre-line",
     };
     for (name, value) in [
-        ("font-family", style.font_family.clone()),
+        ("font-family", style.font_family.to_string()),
         ("font-size", format!("{}px", style.font_size)),
         ("font-weight", style.font_weight.to_string()),
         ("font-style", if style.italic { "italic".into() } else { "normal".into() }),
@@ -938,13 +956,13 @@ fn ua_defaults(element: &sheet_model::ElementNode, declared: &BTreeMap<String, S
                 s.padding.left = Length::px(40.0);
             }
             if tag == "pre" && !set("font-family") {
-                s.font_family = "monospace".into();
+                s.font_family = crate::style::monospace_font_family();
             }
         }
         "strong" | "b" | "th" if !set("font-weight") => s.font_weight = 700.0,
         "em" | "i" | "cite" if !set("font-style") => s.italic = true,
         "small" if !set("font-size") => s.font_size *= 0.83,
-        "code" | "kbd" | "samp" if !set("font-family") => s.font_family = "monospace".into(),
+        "code" | "kbd" | "samp" if !set("font-family") => s.font_family = crate::style::monospace_font_family(),
         "u" | "ins" if !set("text-decoration-line") => s.underline = true,
         "s" | "del" | "strike" if !set("text-decoration-line") => s.line_through = true,
         "a" if !set("text-decoration-line") => s.underline = true,
