@@ -42,7 +42,7 @@ impl Subjects {
                     for part in program.parts.values() {
                         subjects.dynamic_class |= part.attrs.contains_key("class");
                         subjects.dynamic_id |= part.attrs.contains_key("id");
-                        subjects.dynamic_values |= !part.styles.is_empty() || !part.forward.is_empty();
+                        subjects.dynamic_values |= !part.styles.is_empty() || !part.forward.is_empty() || !part.attrs.is_empty();
                     }
                 }
             }
@@ -130,6 +130,21 @@ fn dependencies(doc: &Document) -> Option<HashSet<String>> {
         }
     }
     Some(needed)
+}
+
+/// Whether a rule's local assets may be needed: false only when its selector provably matches no
+/// exported element in any state, ancestors included. React props and state-changing interactions
+/// can add classes and attributes later, so then every rule may apply.
+pub(super) fn assets_reachable(doc: &Document, react: bool) -> impl Fn(&StyleRule) -> bool + '_ {
+    let dynamic = (react && doc.components.values()
+        .any(|c| c.template_root_ids.iter().any(|id| doc.nodes.contains_key(id)) && (!c.props.is_empty() || c.program.is_some())))
+        || doc.nodes.keys().flat_map(|id| doc.interactions(id)).any(|i| matches!(i.action,
+            Action::ToggleClass { .. } | Action::SetAttribute { .. } | Action::SetVariant { .. } | Action::SetVariableMode { .. }));
+    let index = doc.index();
+    move |rule| {
+        dynamic || keyframe(rule).is_some() || sheet_css::selector::parse_list(&rule.selector).is_none()
+            || sheet_css::rules::preview_selector_matches(doc, &index, &rule.selector)
+    }
 }
 
 /// Returns whether dependencies were retained because their use could not be established.

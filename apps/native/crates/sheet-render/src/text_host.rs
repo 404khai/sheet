@@ -41,20 +41,29 @@ fn intern(name: &str) -> &'static str {
     leaked
 }
 
+/// The generic families and system aliases Rune draws with a system slot, not by name.
+pub(crate) fn system_family(name: &str) -> Option<Family> {
+    match name.to_ascii_lowercase().as_str() {
+        "monospace" | "ui-monospace" => Some(Family::SystemMono),
+        "sans-serif" | "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" => Some(Family::Sans),
+        _ => None,
+    }
+}
+
 /// A CSS `font-family` list → Rune's family: generic names to Rune's slots, the rest by name.
 pub fn family(css: &str) -> Family {
     let mut named = Vec::new();
     for part in sheet_css::tokens::split_top(css, ',') {
         let p = part.trim().trim_matches(['"', '\'']).trim();
+        let slot = system_family(p).or_else(|| {
+            matches!(p.to_ascii_lowercase().as_str(), "sfmono-regular" | "menlo" | "monaco" | "consolas").then_some(Family::SystemMono)
+        });
+        if let Some(slot) = slot {
+            return if named.is_empty() { slot } else { Family::Named(intern(&named.join(", "))) };
+        }
         match p.to_ascii_lowercase().as_str() {
             "" => {}
             "inter" => named.push(crate::fonts::CANVAS_INTER.to_owned()),
-            "monospace" | "ui-monospace" | "sfmono-regular" | "menlo" | "monaco" | "consolas" => {
-                return if named.is_empty() { Family::SystemMono } else { Family::Named(intern(&named.join(", "))) };
-            }
-            "sans-serif" | "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" => {
-                return if named.is_empty() { Family::Sans } else { Family::Named(intern(&named.join(", "))) };
-            }
             _ => named.push(p.to_owned()),
         }
     }

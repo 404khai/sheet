@@ -363,11 +363,18 @@ impl<'d> Writer<'d> {
             || instance.bindings.keys().any(|id| *id != instance.root_id && self.doc.instance_rooted_at(id).is_some_and(|child| self.nested_edits(child)))
     }
 
+    fn hides_bound(&self, instance: &Instance) -> bool {
+        instance.bindings.keys().any(|id| {
+            self.doc.layer_state(id).hidden
+                || (*id != instance.root_id && self.doc.instance_rooted_at(id).is_some_and(|child| self.hides_bound(child)))
+        })
+    }
+
     /// A live node (and its subtree) as JSX.
     fn node(&mut self, id: &str, depth: usize, out: &mut String) {
         if self.omit_hidden && self.doc.layer_state(id).hidden { return; }
         if let Some(inst) = self.doc.instance_rooted_at(id).cloned()
-            && (!self.omit_hidden || !inst.bindings.keys().any(|id| self.doc.layer_state(id).hidden))
+            && (!self.omit_hidden || !self.hides_bound(&inst))
         {
             self.instance(&inst, depth, out);
             return;

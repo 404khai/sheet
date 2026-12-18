@@ -97,8 +97,9 @@ pub fn export(
     if options.embed_fonts && styling == Styling::Tailwind {
         warnings.push("Tailwind HTML still uses its CDN. Choose CSS styling for offline use.");
     }
-    let mut code = inline_code(db, out, root, styling, react)?;
-    if options.embed_fonts { fonts::embed(&mut code, &fonts); }
+    let responsive = if options.embed_fonts { fonts::responsive(&out, &fonts) } else { Vec::new() };
+    let mut code = inline_code(db, out, root, styling, react, !options.full_css)?;
+    if options.embed_fonts { fonts::embed(&mut code, &fonts, &responsive); }
     Ok(Export { code, fonts, warnings })
 }
 
@@ -183,15 +184,24 @@ fn project(doc: &Document, root: Option<&str>, react: bool) -> Result<Document, 
     Ok(out)
 }
 
-fn inline_code(db: &Db, mut out: Document, root: Option<&str>, styling: Styling, react: Option<Lang>) -> Result<String, String> {
+fn inline_code(db: &Db, mut out: Document, root: Option<&str>, styling: Styling, react: Option<Lang>, scoped: bool) -> Result<String, String> {
     let mut inline = Inline { db, cache: HashMap::new() };
-    for sheet in out.stylesheets.values_mut() {
-        for rule in sheet.rules.values_mut() {
-            for value in rule.declarations.values_mut() {
-                inline.css(value)?;
+    let mut stylesheets = std::mem::take(&mut out.stylesheets);
+    {
+        let reachable = projection::assets_reachable(&out, react.is_some());
+        for sheet in stylesheets.values_mut() {
+            for rule in sheet.rules.values_mut() {
+                if scoped && !reachable(rule) {
+                    rule.declarations.retain(|_, value| assets::css_urls(value).next().is_none());
+                }
+                for value in rule.declarations.values_mut() {
+                    inline.css(value)?;
+                }
             }
+            sheet.rules.retain(|_, rule| !rule.declarations.is_empty());
         }
     }
+    out.stylesheets = stylesheets;
     for (_, node) in out.nodes.iter_mut() {
         if let Node::Element(e) = node {
             for (name, value) in &mut e.attributes {
@@ -203,17 +213,20 @@ fn inline_code(db: &Db, mut out: Document, root: Option<&str>, styling: Styling,
         }
     }
     if let Some(lang) = react {
-        for i in out.instances.values_mut().filter(|i| out.nodes.contains_key(&i.root_id)) {
+        // Hidden layers are left out of the projection, and so out of the JSX.
+        let nodes = &out.nodes;
+        for i in out.instances.values_mut().filter(|i| nodes.contains_key(&i.root_id)) {
             if let Some(component) = out.components.get(&i.component_id) {
                 for prop in &component.props {
-                    if let PropKind::Attribute { attribute, .. } = &prop.kind
+                    if let PropKind::Attribute { attribute, target } = &prop.kind
+                        && !i.bindings.iter().any(|(live, t)| t == target && !nodes.contains_key(live))
                         && let Some(PropValue::Text(value)) = i.props.get_mut(&prop.name)
                     {
                         inline.attr(attribute, value)?;
                     }
                 }
             }
-            for value in i.overrides.values_mut() {
+            for value in i.overrides.iter_mut().filter(|(live, _)| nodes.contains_key(*live)).map(|(_, value)| value) {
                 if let Override::Attributes { attributes, .. } = value {
                     for (name, value) in attributes {
                         if let Some(value) = value {

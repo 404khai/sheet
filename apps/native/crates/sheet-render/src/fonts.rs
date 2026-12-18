@@ -148,7 +148,7 @@ fn resolve<'a>(texts: impl IntoIterator<Item = &'a str>, family: &str, weight: f
                             .find(|(tag, _)| tag.to_be_bytes() == *b"wght").map_or(face.weight, |(_, v)| v.clamp(min, max)),
                         None => face.weight,
                     };
-                    let changed_family = !matches!(requested, "system-ui" | "sans-serif" | "monospace" | "ui-monospace" | "ui-sans-serif")
+                    let changed_family = crate::text_host::system_family(requested).is_none()
                         && !face.family.eq_ignore_ascii_case(requested);
                     let font = ResolvedFont {
                         family: face.family, weight: actual,

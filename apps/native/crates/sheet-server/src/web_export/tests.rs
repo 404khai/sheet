@@ -136,6 +136,103 @@ fn react_keeps_nested_templates_slots_toggle_classes_and_animation_actions() {
     }
 }
 
+fn mcp(db: &Db) -> (String, impl Fn(&str, Value) -> Value + '_) {
+    let design = db.create("Component").expect("create").id;
+    let id = design.clone();
+    let call = move |name: &str, mut args: Value| {
+        let agent = crate::Agent { session: "test".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+        let ctx = crate::tools::Ctx { db, screenshots: &Default::default(), pages: &Default::default(), agent: &agent, presence: &Default::default() };
+        args["designId"] = json!(id);
+        ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0))
+    };
+    (design, call)
+}
+
+#[test]
+fn template_attribute_expressions_keep_the_custom_properties_they_name() {
+    let db = Db::in_memory().expect("db");
+    let (_, call) = mcp(&db);
+    let revision = call("listComponents", json!({}))["revision"].clone();
+    call("importComponent", json!({"symbol":"Dot","expectedRevision":revision,
+        "code":r#"export function Dot({on}: {on?: boolean}) { return <svg width="8" height="8"><circle r="4" fill={on ? "var(--on)" : "var(--off)"} /></svg> }"#}));
+    let written = call("writeHtml", json!({"html":"<style>:root{--on:green;--off:gray;--unused:red}</style><section><Dot /></section>"}));
+    let root = &written["rootIds"][0];
+    let result = call("exportCode", json!({"rootId":root}));
+    let code = result["code"].as_str().expect("module");
+    assert!(code.contains("var(--on)") && code.contains("--on:green") && code.contains("--off:gray"), "{code}");
+    assert!(result["warnings"].to_string().contains("uncertain"), "{result}");
+}
+
+#[test]
+fn scoped_exports_skip_assets_of_rules_that_cannot_match_but_resolve_reachable_ones() {
+    let db = Db::in_memory().expect("db");
+    let image = db.create_asset(None, "Cover", "image/png", b"png").expect("asset");
+    let (doc, root) = sample(&format!(r#"<style>
+        .other-page .card{{background-image:url(asset:missing);color:red}}
+        .card{{background-image:url(asset:{image})}}
+        </style><div class='card'>Radio</div>"#));
+    for react in [None, Some(Lang::Jsx)] {
+        let out = export(&db, &doc, Some(&root), Styling::Inline, react, Options::default()).expect("scoped");
+        assert!(out.code.contains(".other-page .card") && out.code.contains("color:red"), "{}", out.code);
+        assert!(out.code.contains("data:image/png;base64,cG5n") && !out.code.contains("asset:"), "{}", out.code);
+    }
+    let (hover, root) = sample("<style>.card:hover{background-image:url(asset:missing)}</style><div class='card'>Radio</div>");
+    assert!(export(&db, &hover, Some(&root), Styling::Inline, None, Options::default()).is_err());
+    let (toggled, root) = sample("<style>.card.on{background-image:url(asset:missing)}</style><div class='card'>Radio</div>");
+    let toggled = toggled.apply(&Transaction::new("Toggle", vec![sheet_model::Operation::InteractionAdd {
+        id: root.clone(),
+        interaction: serde_json::from_value(json!({"id":"a","trigger":{"kind":"click"},"action":{"kind":"toggleClass","class":"on","target":root}})).expect("interaction"),
+    }])).expect("interactions").document;
+    assert!(export(&db, &toggled, Some(&root), Styling::Inline, None, Options::default()).is_err());
+}
+
+#[test]
+fn hidden_instance_layers_do_not_resolve_their_override_assets() {
+    let db = Db::in_memory().expect("db");
+    let (design, call) = mcp(&db);
+    let revision = call("listComponents", json!({}))["revision"].clone();
+    call("importComponent", json!({"symbol":"Cover","expectedRevision":revision,
+        "code":r#"export function Cover() { return <figure><img src="https://example.com/a.png" /><figcaption>Night</figcaption></figure> }"#}));
+    let written = call("writeHtml", json!({"html":"<section><Cover /></section>"}));
+    let root = written["rootIds"][0].as_str().expect("root").to_owned();
+    let doc = db.get(&design).expect("design").document;
+    assert!(export(&db, &doc, Some(&root), Styling::Inline, Some(Lang::Jsx), Options::default()).is_ok());
+    let instance = doc.instances.values().find(|i| doc.nodes.contains_key(&i.root_id) && doc.template_owner(&i.root_id).is_none()).expect("instance");
+    let image = instance.bindings.keys().find(|id| doc.element(id).is_some_and(|e| e.tag == "img")).expect("live image").clone();
+    let missing = "/api/asset/asset_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let doc = doc.apply(&Transaction::new("Override", vec![sheet_model::Operation::InstanceSetOverride {
+        instance_id: instance.id.clone(), id: image.clone(),
+        value: sheet_model::Override::Attributes { attributes: [("src".into(), Some(missing.into()))].into(), properties: Default::default() },
+    }])).expect("override").document;
+    assert!(export(&db, &doc, Some(&root), Styling::Inline, Some(Lang::Jsx), Options::default()).is_err());
+    let hidden = doc.apply(&Transaction::new("Hide", vec![sheet_model::Operation::LayerSetState {
+        id: image, state: sheet_model::LayerState { hidden: true, locked: false },
+    }])).expect("hide").document;
+    let out = export(&db, &hidden, Some(&root), Styling::Inline, Some(Lang::Jsx), Options::default()).expect("hidden image");
+    assert!(out.code.contains("Night") && !out.code.contains("asset_bbbb"), "{}", out.code);
+}
+
+#[test]
+fn container_rules_feed_the_font_report_and_responsive_rules_feed_embedding() {
+    let db = Db::in_memory().expect("db");
+    let (doc, root) = sample(r#"<style>
+        .box{container-type:inline-size;width:400px}
+        .t{font-family:Inter}
+        @container (min-width:100px){.t{font-family:'IBM Plex Mono';font-weight:500}}
+        @container (min-width:9000px){.t{font-family:'Space Mono';font-weight:700}}
+        @media (min-width:9000px){.t{font-weight:700}}
+        </style><div class='box'><p class='t'>Air</p></div>"#);
+    let options = Options { embed_fonts: true, full_css: false };
+    let out = export(&db, &doc, Some(&root), Styling::Inline, None, options).expect("embedded");
+    assert!(out.fonts.iter().any(|f| f.family.contains("IBM Plex Mono") && f.weight == 500), "{:?}", out.fonts);
+    assert!(out.fonts.iter().all(|f| !f.family.contains("Space Mono")), "{:?}", out.fonts);
+    for face in ["font-family:'IBM Plex Mono';font-weight:500", "font-family:'IBM Plex Mono';font-weight:700", "font-family:'Space Mono';font-weight:700"] {
+        assert!(out.code.contains(face), "missing {face}");
+    }
+    assert!(!out.code.contains("font-family:'Space Mono';font-weight:400"));
+    assert_eq!(font_requirements(&doc, Some(&root), true).expect("preflight"), out.fonts);
+}
+
 #[test]
 fn html_embeds_only_explicit_licensed_faces_once_and_reports_substitutions() {
     let db = Db::in_memory().expect("db");

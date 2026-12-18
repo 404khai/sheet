@@ -333,10 +333,11 @@ pub fn capture_region(doc: Arc<Document>, page: &PageId, region: [f32; 4], marku
 }
 
 fn draw(scene: Scene, ratio: f32, format: ImageFormat) -> Result<Captured, CaptureError> {
-    draw_observed(scene, ratio, format, |_| ()).map(|(image, ())| image)
+    draw_observed(scene, ratio, format, |_, _| ()).map(|(image, ())| image)
 }
 
-fn draw_observed<T>(mut scene: Scene, ratio: f32, format: ImageFormat, inspect: impl FnOnce(&Scene) -> T) -> Result<(Captured, T), CaptureError> {
+/// `inspect` sees the scene and what each image drew as in the painted frame.
+fn draw_observed<T>(mut scene: Scene, ratio: f32, format: ImageFormat, inspect: impl FnOnce(&Scene, &crate::images::Painted) -> T) -> Result<(Captured, T), CaptureError> {
     let (w, h) = (scene.region[2], scene.region[3]);
     let (pw, ph) = ((w * ratio).ceil() as u32, (h * ratio).ceil() as u32);
     if pw > MAX_SIDE || ph > MAX_SIDE {
@@ -350,8 +351,8 @@ fn draw_observed<T>(mut scene: Scene, ratio: f32, format: ImageFormat, inspect: 
     // allocating another large one, even when many agents export at once.
     static LARGE: Mutex<()> = Mutex::new(());
     let _large = (pw * ph > 2_000_000).then(|| LARGE.lock().unwrap_or_else(|e| e.into_inner()));
-    let rgba = draw_pixels(&gpu, pw, ph, &mut rt);
-    let evidence = inspect(&rt.state);
+    let (rgba, painted) = crate::Images::painted(|| draw_pixels(&gpu, pw, ph, &mut rt));
+    let evidence = inspect(&rt.state, &painted);
     encode(&rgba, pw, ph, format).map(|bytes| (Captured { bytes, width: pw, height: ph, format }, evidence))
 }
 
