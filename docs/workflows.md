@@ -1,0 +1,158 @@
+# Editor Workflows
+
+This guide covers the design, prototyping, import, collaboration, and export workflows built into the native Sheet desktop app on `main`.
+
+## Design browser and workspaces
+
+- **Home grid:** Search designs (`⌘K` / `Ctrl+K`), create a blank design, duplicate, archive, restore from **Archived**, or permanently delete an archived design (hard delete always asks for confirmation and archives first).
+- **Design tabs:** Open multiple designs as tabs; close a tab with `⌘W` (`Ctrl+W`).
+- **Pages:** Each design starts with **Page 1** (whose name and stage color live in document metadata). Added pages open as infinite canvases; bounded pages can also be created via MCP. Use the page menu to rename, set stage color, or delete a page (deleting Page 1 promotes the next page; the last page cannot be deleted). Sheet remembers camera pan and zoom per page.
+
+## Canvas, layout, and styling
+
+Every layer in Sheet is a real web element styled with authored CSS — there is no opaque "code node" escape hatch.
+
+- **Tools:** Select (**V**), Hand (**H**), Frame (**F**), Rectangle (**R**), Pen (**P**), Text (**T**), and Comment (**C**).
+- **Frames:** Choose device presets from `Phone`, `Tablet`, `Desktop`, `Presentation`, `Smartwatch`, `Paper`, and `Social media`, or draw free-positioned frames. Wrap and clip existing layers with **Object → Frame Selection**.
+- **Selection and manipulation:** Click drills one level deeper into nested layers; `Shift`-click adds or removes sibling layers; `⌘` + right-click opens the layer picker under the pointer. Resize from any of the four corners (hold `Shift` to lock aspect ratio), adjust padding and gap directly with on-canvas handles, and drag inspector field labels to scrub numeric values.
+- **Layers tree:** Drag to reorder or nest layers (cycle-safe), fold/unfold subtrees (folded state persists), group/ungroup, and restack.
+- **CSS and Taffy layout:** Full block, flexbox, and grid layout with `calc()`, per-side borders, border radii, shadows, linear/radial/conic gradients (including tiled `background-size`), opacity, clipping, transforms, blur, `@container` queries, and inline rich text with horizontally padded inline boxes (badges/chips). The **CSS** section in the inspector lists every rule styling the selection, including `:hover` styles and `@keyframes`.
+- **View aids:** Toggle **Rulers**, **Pixel Grid**, and **Toggle UI** from the View menu; these are view-only aids and never modify the document.
+
+## Variables, icons, shaders, and assets
+
+- **Design variables and modes:** Author CSS custom properties and switchable variable modes (for example, Light/Dark themes) in the Variables panel or via MCP.
+- **Icons:** Browse and search **6,990 Hugeicons** and **2,100 Lucide** icons in the virtualized Icons tab, or paste/edit raw SVG source via the SVG code dialog with live preview. Icons insert as editable vector `svg` nodes using `currentColor`.
+- **Paper shaders:** Choose from **19 live GPU Paper shaders** (including `mesh-gradient`, `static-mesh-gradient`, `grain-gradient`, `swirl`, `voronoi`, `waves`, `god-rays`, `metaballs`, and more) in the Shaders tab. Customize colors, speed, and shader parameters live on the canvas.
+- **Assets:** Drag and drop images onto the canvas or manage uploads in the **Assets** tab. Enable **Shared assets** in **Settings → General** to show uploads from every design in the Assets tab without changing design ownership.
+- **Artwork placement:** Newly inserted icons, SVGs, and assets without an explicit target land clear of existing designs and the camera follows to reveal them; intentional canvas drops and explicit slot or paste targets are respected.
+
+## Components and linked JSX/TSX code sync
+
+### Visual components
+
+- Create reusable components (highlighted in purple in Layers) with **props**, **variants**, and **slots**.
+- Drag a component from the **Components** library (under Layers) or click its insert button to place a linked instance.
+- Expand an instance in Layers to override text, styles, or slot content.
+- **Duplicate** preserves the component definition link (never copying a source call-site link). **Detach** removes the outer link only. **Reset** restores a single slot or the whole instance without moving it.
+
+### Pasting JSX or TSX
+
+Copy a single named JSX or TSX function and choose **Components → + → Paste JSX or TSX**:
+
+- Sheet parses and compiles supported JSX into native layers, props, and expression bindings in one undo step — **without executing JavaScript**.
+- Paste child dependencies before components that reference them.
+- Right-click any component in the library and choose **Copy as TSX** to copy it back out.
+
+### Agent-assisted code sync
+
+To link a Sheet component to a real source repository, ask a connected MCP agent to import and sync it:
+
+1. `importComponent` brings supported JSX from your project into Sheet as editable native nodes.
+2. `linkComponentUsage` links a placed instance to an unambiguous call site.
+3. After editing in Sheet, click **Connect to code** or **Copy sync request** in the inspector and pick the sync scope: **This usage only**, **Shared component**, or **New variant**.
+4. The agent calls `previewComponentSync` to propose scoped patches. Once you approve and the agent edits your project files, `confirmComponentSync` verifies the updated files before recording the sync in Sheet.
+
+Sheet runs no JavaScript runtime, no file watcher, and never writes to your repository automatically. See [web-authoring.md — Linked code components](../skills/sheet-design-guide/references/web-authoring.md#linked-code-components) for detailed rules and limits.
+
+## Motion and Play
+
+### Motion inspector
+
+The inspector's **Motion** section edits CSS `transition` and `animation` rules directly:
+
+- Pick properties, easing curves, keyframes, and repeat counts from menus, or drag-to-scrub timing values.
+- Save animation presets as reusable `@keyframes` rules.
+- Preview transitions to `:hover` states and back whether the motion is authored inline or via CSS classes.
+
+### Native Play and browser preview
+
+Select an interactive layer or frame and click **Play** in the titlebar (or press `⌘↩` on macOS):
+
+- **Scoped to interactive selections:** Play appears when the selected layer or frame has native controls, prototype interactions, interactive CSS states (`:hover`, `:focus`, etc.), or playable animations. Selecting a nested control plays it inside its own screen, with no fallback to an unrelated screen.
+- **Native Play:** Test clicks, pointer hover/press, Tab focus traversal, form input values (preserved across navigation), timed `afterDelay` triggers, combined CSS states, resized `@container` query containers, and frame-to-frame transitions (`instant`, `dissolve`, `slide`, `push`, `back`). Press `Esc` to return to your editing camera and selection.
+- **Browser preview & Compare:** While in Play, open **Browser previews** to launch **Open in browser** or **Compare**. Browser Play runs on a signed loopback URL (`/api/play/:token`) and refreshes automatically whenever Sheet or an agent saves edits. Switch between preview sizes (Phone `402 × 874`, Tablet `820 × 1180`, Desktop `1440 × 900`) and use **Compare** to view a native Sheet capture side-by-side with the browser render at the exact same size.
+- **No JavaScript execution:** Imported JSX layers play through Sheet's native interaction records and CSS engine, not a JS runtime.
+
+## Import from Figma or HTML
+
+- **Figma clipboard:** Copy layers in Figma Design and paste directly on the Sheet canvas. If image fills are missing from clipboard data, import a local `.fig` file or a Figma link instead.
+- **Local `.fig` file:** Save a local copy in Figma, then drop the `.fig` file onto the canvas or choose **File → Import Figma File…**. Figma pages become Sheet pages, auto layout maps to CSS flexbox, text stays editable, vectors convert to SVG, and supported components/instances and variable modes remain linked.
+- **Figma link:** Choose **File → Import Figma Link…** and paste a Figma design or layer (`node-id`) URL. Enter a Figma personal access token with `file_content:read` scope in the dialog, or leave the field blank to use the `FIGMA_TOKEN` environment variable. Sheet sends the token directly to Figma's API for that import only ([Figma token docs](https://developers.figma.com/docs/rest-api/personal-access-tokens/)).
+- **Import destination:** Importing from Home creates a new design; importing with a design open adds to the active design or branch in a single undo step. Review the import report in the Export panel for layout counts, omissions, or approximations.
+- **HTML:** Paste HTML directly on the canvas, choose **File → Import HTML…**, or open `.html` files from Export. Agents can write HTML via `writeHtml`.
+- **Live websites:** See [Browser Capture](./browser-capture.md) for the Chrome extension and `captureWebsite` MCP tool.
+
+## Comments, branches (drafts), and version history
+
+### Canvas review comments
+
+- Press **C** (or right-click a layer → **Comment**) to pin a thread: click a layer or canvas point, drag a region, or `Shift`-drag a text range.
+- Attach **Markup** drawings (Arrow, Box, Highlight, Freehand) or image attachments to comments and replies.
+- Assign individual threads with an `@agent` mention, or use **Select for batch → Send … to agent** to group multiple pins into one agent draft.
+- When an agent proposes a fix, click **Compare** for per-thread before/after crops, continue replying if needed, then click **Apply fix** to merge and resolve or **Discard** to close the proposal.
+
+### Branches (drafts)
+
+Branches in Sheet are local drafts with the lifecycle `active → proposed → applied | closed`:
+
+- Work on variations without touching Main; agents can work in a draft while you continue reviewing.
+- Proposed branches freeze for review and compare against Main using a three-way merge with **conflict-by-conflict resolution**.
+- Apply merges the branch into Main and creates a version record; use **Return to Main** to leave a draft.
+
+### Version history
+
+Every edit saves as an undoable transaction (undo/redo via `⌘Z` / `⇧⌘Z`). Click **Commit** in the titlebar (or press `⌘S` / `Ctrl+S`) to save a named checkpoint on Main or on the active branch, and browse saved checkpoints in the **History** panel.
+
+## Exports and hand-off links
+
+All exports are **one-way** (they do not create a two-way synced file).
+
+| Format | Where to use it | Behavior |
+| --- | --- | --- |
+| **PNG / JPG** | Export panel, layer presets (1×/2×/3×), or MCP (`exportDesign`, `getWebScreenshot`) | GPU-rendered raster; Paper shaders render a still frame. |
+| **SVG** | Native Export panel / layer presets | Editable vector boxes, borders, gradients, icons, images, and text; shaders and blur require raster export. |
+| **PDF** | Native Export panel / layer presets | Single-page flattened raster at the selected scale. |
+| **HTML** | Export panel, right-click → **Copy as HTML**, or MCP (`exportDesign`) | Embeds local images; optional Tailwind browser script requires network access. |
+| **React (TSX / JSX)** | Export panel, right-click → **Copy as React** / **Copy as Tailwind**, or MCP (`exportCode`, `exportDesign`) | CSS or Tailwind styling; keeps component props; embeds local images. |
+| **JSON** | Export panel or MCP (`exportDesign`) | Exports the entire document (all pages); local assets stay references. |
+
+### Hand-off links
+
+Generate a local **hand-off link** from the Export panel to give an external tool read-only access to one design's document (`sheet.design-handoff` schema v4), HTML/CSS, and assets at `http://127.0.0.1:4100/api/handoff/<token>` without requiring MCP. Tokens are HMAC-SHA256 signed with `handoff.key` (or `SHEET_HANDOFF_SECRET`) and expire after 7 days.
+
+## Settings and keyboard shortcuts
+
+Open Settings with `⌘,` (`Ctrl+,` on Windows/Linux):
+
+- **General:** Appearance (System, Light, Dark), Accent color (Mono default), Interface size (80%–150% in 5% steps), Vibrancy toggle (translucent macOS per-view materials, Windows Mica, Linux Blur), and Shared assets toggle.
+- **Agents:** Live local MCP server status and address, one-click configuration/repair for all 7 supported agents, and **Install skill**.
+- **Shortcuts:** In-app shortcut reference.
+- **About:** Version, update checks (plus Automatic updates toggle on bundled Apple Silicon macOS builds), and local SQLite database path with copy button.
+
+### Key shortcuts
+
+On Windows and Linux, substitute `Ctrl` for `⌘` and `Alt` for `⌥`.
+
+| Context | Shortcut | Action |
+| --- | --- | --- |
+| **Workspace** | `⌘K` | Search designs |
+| | `⌘S` | Save version commit |
+| | `⌘W` | Close design tab |
+| | `⌘,` | Open Settings |
+| | `⌘↩` | Toggle Play (when an interactive layer or frame is selected) |
+| **Tools & canvas** | `V` / `H` / `F` / `R` / `P` / `T` / `C` | Select / Hand / Frame / Rectangle / Pen / Text / Comment |
+| | `Space` + drag | Pan canvas |
+| | `⌘+` / `⌘-` / `⌘0` | Zoom in / Zoom out / Zoom to fit |
+| | `⌘` + right-click | Pick layer under pointer |
+| | `Esc` | Deselect, exit text editing, or exit Play |
+| **Layers** | `⌘Z` / `⇧⌘Z` | Undo / Redo |
+| | `⌘C` / `⌘V` | Copy / Paste layers, Figma clipboard, or HTML |
+| | `⌘D` | Duplicate |
+| | `⌘G` / `⇧⌘G` | Group / Ungroup |
+| | `]` / `[` | Bring forward / Send backward |
+| | `⌫` | Delete selection |
+| **Text & nudge** | `⌘B` / `⌘I` / `⌘U` | Bold / Italic / Underline |
+| | `⌥⌘L` / `⌥⌘T` / `⌥⌘R` | Align left / center / right |
+| | `Arrows` / `⇧Arrows` | Move free layers by 1 px / 10 px |
+| | `⇧⌘>` / `⇧⌘<` | Increase / decrease font size (hold `⌥` for steps of 10) |
