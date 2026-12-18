@@ -17,6 +17,15 @@ pub fn looks_like_html(text: &str) -> bool {
     t.starts_with('<') && t.ends_with('>') && !t.starts_with("<?")
 }
 
+fn standalone_svg(text: &str) -> Option<sheet_icons::svg::SvgElement> {
+    let text = text.trim();
+    if !text.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("<svg")) && !text.starts_with("<?xml") {
+        return None;
+    }
+    let root = sheet_icons::svg::parse(text).ok()?;
+    (!["left", "right", "top", "bottom", "inset"].iter().any(|k| root.styles.contains_key(*k))).then_some(root)
+}
+
 impl Editor {
     /// Imports `html` as layers: inside the selected container, else beside the selection,
     /// else on the page. Returns whether anything was added.
@@ -91,13 +100,16 @@ impl crate::App {
                 s.paste_figma(figma.to_owned());
                 return;
             }
-            let markup = if looks_like_html(text) { Some(text) } else { content.html().filter(|html| looks_like_html(html)) };
+            let into_slot = s.editor().is_some_and(|ed| ed.selected.as_ref().is_some_and(|id| ed.slots.contains(id)));
+            let markup = [text].into_iter().chain(content.html()).find(|html| looks_like_html(html) || sheet_icons::svg::looks_like_svg(html));
             let copied = s.clipboard_html.trim();
             let ours = !s.clipboard.is_empty() && !copied.is_empty()
                 && (text == copied || content.html().is_some_and(|html| html.trim() == copied));
             if ours {
                 let clip = s.clipboard.clone();
                 s.with_editor(|e, db| e.paste(db, &clip));
+            } else if !into_slot && let Some(root) = standalone_svg(text).or_else(|| content.html().and_then(standalone_svg)) {
+                s.with_editor(|e, db| { e.insert_svg_root(db, &root, ""); });
             } else if let Some(markup) = markup {
                 let html = markup.to_owned();
                 s.with_editor(|e, db| {
@@ -105,7 +117,7 @@ impl crate::App {
                 });
             } else if let Some(image) = content.image() {
                 s.with_editor(|e, db| e.paste_image(db, image));
-            } else if !text.is_empty() && s.editor().is_some_and(|ed| ed.selected.as_ref().is_some_and(|id| ed.slots.contains(id))) {
+            } else if !text.is_empty() && into_slot {
                 s.with_editor(|e, db| {
                     e.paste_html(db, &text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"));
                 });
@@ -150,6 +162,16 @@ impl Editor {
             self.status = Some(format!("{}. {} other file(s) opened.", problems.join("; "), opened));
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn svg_clipboard_rejects_multibyte_xml_and_accepts_an_svg_with_a_prolog() {
+    for text in ["<?xml version=\"1.0\"?><αβ/>", "<?xml version=\"1.0\"?><abcdefgβ/>"] {
+        assert!(standalone_svg(text).is_none());
+        assert!(!sheet_icons::svg::looks_like_svg(text));
+    }
+    assert!(standalone_svg("<?xml version=\"1.0\"?><svg viewBox='0 0 24 24'/>").is_some());
 }
 
 #[cfg(test)]

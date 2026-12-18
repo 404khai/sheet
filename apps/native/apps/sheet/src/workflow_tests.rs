@@ -730,6 +730,29 @@ fn choosing_a_component_option_commits_one_transaction_on_release() {
 }
 
 #[test]
+fn svg_clipboard_paste_into_this_slot_keeps_the_explicit_target() {
+    let app = editor_with_card();
+    let ed = app.editor().expect("editor");
+    let slot = ed.index.children(&ed.selected_instance().expect("card").0.root_id)[1].clone();
+    let board = rune::clipboard::memory();
+    board.set_text("<svg style='width:100px;height:60px'><rect width='100' height='60'/></svg>");
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.use_clipboard(&board);
+    rt.frame(0.);
+    rt.settle_all();
+    rt.frame(0.016);
+    rt.click("prop/children/paste");
+    rt.frame(0.016);
+    rt.frame(0.016);
+    let ed = rt.state.editor().expect("pasted");
+    let svg = ed.doc.element(ed.selected.as_deref().expect("selection")).expect("artwork");
+    assert_eq!(svg.tag, "svg");
+    assert_eq!(svg.parent_id.as_ref(), Some(&slot));
+    assert_eq!(ed.index.children(&slot), [svg.id.clone()]);
+    assert!(!svg.styles.contains_key("position"));
+}
+
+#[test]
 fn component_library_inserts_by_button_or_drag_and_the_slot_accepts_a_real_paste() {
     let app = editor_with_card();
     let ed = app.editor().expect("editor");

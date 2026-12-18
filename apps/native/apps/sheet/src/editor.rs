@@ -1,6 +1,9 @@
 //! An open design: its document, layout, selection, camera and history.
 
 mod external;
+mod media;
+#[cfg(test)]
+mod resize_tests;
 pub(crate) use external::ExternalEdits;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -166,6 +169,7 @@ pub struct Editor {
     /// The dragged box's offset in page points, and the same in screen points for its outline.
     pub drag_live: Live<[f32; 2]>,
     pub drag_screen: Live<[f32; 2]>,
+    pub resize_region: rune::RetainedRegion,
     pub viewport: [f32; 4],
     /// Page-space edges covered by the retained canvas, or None if it includes every root.
     pub paint_bounds: std::cell::Cell<Option<[f32; 4]>>,
@@ -615,6 +619,13 @@ pub struct AssetItem {
     pub media_type: String,
 }
 
+#[derive(Clone, Copy)]
+enum ImagePlacement {
+    Paste,
+    Drop([f32; 2]),
+    Automatic,
+}
+
 impl AssetItem {
     pub fn src(&self) -> String {
         format!("/api/asset/{}", self.id)
@@ -763,6 +774,7 @@ impl Editor {
             gesture: Gesture::Idle,
             drag_live: Live::new([0.0, 0.0]),
             drag_screen: Live::new([0.0, 0.0]),
+            resize_region: rune::RetainedRegion::new(),
             viewport: [0.0, 0.0, 0.0, 0.0],
             paint_bounds: std::cell::Cell::new(None),
             fitted: false,
@@ -1193,11 +1205,18 @@ impl Editor {
         }
     }
 
-    /// A canvas drop places each image and saves its bytes in the same transaction.
-    /// The library's upload button only adds assets.
     pub fn import_images(&mut self, db: &Db, paths: &[std::path::PathBuf], at: Option<[f32; 2]>) {
+        self.load_images(db, paths, at.map(ImagePlacement::Drop));
+    }
+
+    pub fn drop_images(&mut self, db: &Db, paths: &[std::path::PathBuf], at: Option<[f32; 2]>) {
+        self.load_images(db, paths, Some(at.map_or(ImagePlacement::Automatic, ImagePlacement::Drop)));
+    }
+
+    fn load_images(&mut self, db: &Db, paths: &[std::path::PathBuf], placement: Option<ImagePlacement>) {
         let mut problems = Vec::new();
         let mut offset = 0.0;
+        let mut batch = None;
         for path in paths {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Asset".into());
             let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -1222,9 +1241,18 @@ impl Editor {
                 if bytes.len() > Db::MAX_ASSET_BYTES {
                     return Err(format!("{name} exceeds the 1 GiB file limit"));
                 }
-                if let Some([x, y]) = at {
+                if let Some(target) = placement {
                     let size = sheet_render::images::natural_size(&bytes).map_err(|e| format!("Could not open {name} ({e})"))?;
-                    self.place_image(db, &name, media, &bytes, size, Some([x + offset, y + offset]))?;
+                    let at = match target {
+                        ImagePlacement::Drop([x, y]) => ImagePlacement::Drop([x + offset, y + offset]),
+                        _ => target,
+                    };
+                    self.place_image(db, &name, media, &bytes, size, at)?;
+                    if matches!(at, ImagePlacement::Automatic)
+                        && let Some(r) = self.selected.as_deref().and_then(|id| self.media_rect(id))
+                    {
+                        batch = Some(batch.map_or(r, |b| media::union(b, r)));
+                    }
                     offset += 24.0;
                 } else {
                     db.create_asset(Some(&self.design.id), &name, media, &bytes).map_err(|e| e.to_string())?;
@@ -1237,6 +1265,9 @@ impl Editor {
         }
         if !problems.is_empty() {
             self.status = Some(problems.join(" · "));
+        }
+        if let Some(rect) = batch {
+            self.reveal_insert(rect);
         }
         self.refresh_assets(db);
     }
@@ -1251,47 +1282,66 @@ impl Editor {
 
     /// An `<img>` of the asset, placed like any insert, 240×160 and cropped to fill.
     pub fn insert_asset(&mut self, db: &Db, asset: &AssetItem) {
-        let node = self.asset_layer(asset, 240.0, 160.0, None);
+        let spot = match self.media_spot(240., 160.) {
+            Ok(spot) => spot,
+            Err(message) => {
+                self.status = Some(message);
+                return;
+            }
+        };
+        let node = self.asset_layer(asset, 240.0, 160.0, spot);
         let id = node.id().to_owned();
         self.transact(db, Transaction::new("Insert image", vec![Operation::NodeInsert { node }]));
-        self.select(Some(id));
-        self.set_left(LeftTab::Layers);
+        if self.select_media(id) {
+            self.set_left(LeftTab::Layers);
+        }
     }
 
     pub fn paste_image(&mut self, db: &Db, image: &rune::ClipboardImage) {
-        if let Err(error) = self.place_image(db, "Pasted image.png", "image/png", image.png(), image.size(), None) {
+        if let Err(error) = self.place_image(db, "Pasted image.png", "image/png", image.png(), image.size(), ImagePlacement::Paste) {
             self.status = Some(error);
         } else {
             self.refresh_assets(db);
         }
     }
 
-    fn place_image(&mut self, db: &Db, name: &str, media: &str, bytes: &[u8], (width, height): (u32, u32), at: Option<[f32; 2]>) -> Result<(), String> {
+    fn place_image(&mut self, db: &Db, name: &str, media: &str, bytes: &[u8], (width, height): (u32, u32), placement: ImagePlacement) -> Result<(), String> {
         if width == 0 || height == 0 {
             return Err(format!("{name} has no visible pixels. Choose a different image."));
         }
         let scale = (1024.0 / width.max(height) as f32).min(1.0);
         let asset = ImportAsset::new(name.into(), media, bytes);
         let item = AssetItem { id: asset.id().into(), name: name.into(), size: bytes.len() as i64, media_type: media.into() };
-        let node = self.asset_layer(&item, width as f32 * scale, height as f32 * scale, at);
+        let (width, height) = (width as f32 * scale, height as f32 * scale);
+        let spot = match placement {
+            ImagePlacement::Drop(p) => {
+                let (parent, [x, y]) = self.draw_parent(p);
+                (parent, f64::from(p[0] - x - width / 2.0), f64::from(p[1] - y - height / 2.0))
+            }
+            ImagePlacement::Paste => {
+                let target = self.place_insert(width.into(), height.into());
+                if target.0 == self.page { self.media_spot(width.into(), height.into())? } else { target }
+            }
+            ImagePlacement::Automatic => self.media_spot(width.into(), height.into())?,
+        };
+        let reveal = matches!(placement, ImagePlacement::Paste) && spot.0 == self.page;
+        let node = self.asset_layer(&item, width, height, spot);
         let id = node.id().to_owned();
-        let label = if at.is_some() { "Drop image" } else { "Paste image" };
+        let label = if matches!(placement, ImagePlacement::Paste) { "Paste image" } else { "Drop image" };
         let tx = Transaction::new(label, vec![Operation::NodeInsert { node }]);
         let inverse = self.commit_with_assets(db, &tx, &[asset])
             .ok_or_else(|| self.status.take().unwrap_or_else(|| format!("Could not insert {name}. Try again.")))?;
         self.record_undo(inverse);
-        self.select(Some(id));
+        if reveal {
+            self.select_media(id);
+        } else {
+            self.select(Some(id));
+        }
         self.set_left(LeftTab::Layers);
         Ok(())
     }
 
-    fn asset_layer(&self, asset: &AssetItem, width: f32, height: f32, at: Option<[f32; 2]>) -> Node {
-        let (parent, x, y) = if let Some(p) = at {
-            let (parent, [x, y]) = self.draw_parent(p);
-            (parent, f64::from(p[0] - x - width / 2.0), f64::from(p[1] - y - height / 2.0))
-        } else {
-            self.place_insert(f64::from(width), f64::from(height))
-        };
+    fn asset_layer(&self, asset: &AssetItem, width: f32, height: f32, (parent, x, y): (PageId, f64, f64)) -> Node {
         let attributes = BTreeMap::from([("src".to_owned(), asset.src()), ("alt".to_owned(), asset.name.clone())]);
         let mut styles = BTreeMap::new();
         for (k, v) in [("position", "absolute".to_owned()), ("left", fmt_px(x as f32)), ("top", fmt_px(y as f32)), ("width", fmt_px(width)), ("height", fmt_px(height)), ("object-fit", "cover".to_owned())] {
@@ -1595,6 +1645,7 @@ impl Editor {
     }
 
     pub fn set_camera(&mut self, pan: [f32; 2], zoom: f32) {
+        self.agent_motion.cancel_insert();
         self.pan = pan;
         self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         self.live_pan.set(self.pan);
@@ -3408,25 +3459,73 @@ impl Editor {
         let start = self.layout.boxes[i].rect;
         let origin = self.movable(&id);
         let content_box = self.styled.by_id.get(&id).is_some_and(|&s| !self.styled.nodes[s].style.box_sizing_border);
+        self.agent_motion.clear();
+        self.live_base = self.open_page_resize_base(&id);
+        if let Some((styled, layout)) = &self.live_base {
+            self.styled = styled.clone();
+            self.layout = layout.clone();
+        }
         self.gesture = Gesture::Resizing { id, handle, start, origin, content_box, base: self.doc.clone(), styles: BTreeMap::new() };
     }
 
+    fn open_page_resize_base(&self, id: &str) -> Option<(Arc<StyledTree>, Arc<Layout>)> {
+        use sheet_css::{ComputedStyle, Length, style::{Display, Position}};
+        let page = self.page.as_deref()?;
+        let roots = self.index.children(page);
+        if roots.len() < 2 || self.styled.container_queries || self.doc.is_bounded_page(&self.page) {
+            return None;
+        }
+        let size = sheet_render::page_box(&self.doc, &self.page);
+        let scope = &self.styled.nodes[0].style;
+        let plain = ComputedStyle {
+            display: Display::Block,
+            position: Position::Relative,
+            width: Length::px(size.0),
+            height: Length::px(size.1),
+            ..sheet_css::style::compute(&BTreeMap::new(), scope, scope.font_size, size)
+        };
+        let wrapper = &self.layout.boxes[*self.layout.by_node.get(page)?];
+        if wrapper.rect != [0., 0., size.0, size.1] || self.styled.nodes[wrapper.styled].style != plain {
+            return None;
+        }
+        let (styled, layout) = sheet_render::lay_out_roots(&self.doc, roots, size, &self.images);
+        let frame = self.top_root(&layout, id)?;
+        if styled.sibling_selectors || layout.size != size || !sheet_render::anchored_root(&styled.nodes[*styled.by_id.get(&frame)?].style) {
+            return None;
+        }
+        let same_styles = self.styled.nodes.len() == styled.nodes.len() + 1
+            && self.styled.nodes[2..].iter().zip(&styled.nodes[1..]).all(|(a, b)| {
+                a.node_id() == b.node_id() && a.style == b.style && a.attributes == b.attributes
+            });
+        let same_boxes = self.layout.boxes.len() == layout.boxes.len() + 1
+            && self.layout.boxes[2..].iter().zip(&layout.boxes[1..]).all(|(a, b)| {
+                a.styled == b.styled + 1 && a.rect == b.rect && a.content == b.content
+            });
+        (same_styles && same_boxes).then(|| (Arc::new(styled), Arc::new(layout)))
+    }
+
     /// Redraws the resized box from the press-time document, without saving.
-    pub fn preview_resize(&mut self, delta: [f32; 2], keep_ratio: bool) {
-        let Gesture::Resizing { id, handle, start, origin, content_box, base, styles } = &mut self.gesture else { return };
-        *styles = resize_styles(*handle, *start, *origin, delta, keep_ratio);
+    pub fn preview_resize(&mut self, delta: [f32; 2], keep_ratio: bool) -> bool {
+        let Gesture::Resizing { id, handle, start, origin, content_box, base, styles } = &mut self.gesture else { return false };
+        let mut next = resize_styles(*handle, *start, *origin, delta, keep_ratio);
         // The handles drag the border box; a content-box size would jump by the padding.
-        if *content_box && !styles.is_empty() {
-            styles.insert("box-sizing".to_owned(), Some("border-box".to_owned()));
+        if *content_box && !next.is_empty() {
+            next.insert("box-sizing".to_owned(), Some("border-box".to_owned()));
+        }
+        if *styles == next {
+            return false;
         }
         let id = id.clone();
         // An instance's nodes take styles as overrides; a plain patch would be refused and the
         // box would only move on release.
-        let Some(op) = style_operation(base, &id, styles.clone()) else { return };
-        if let Ok(result) = base.apply(&Transaction::new("Resize", vec![op])) {
-            self.doc = Arc::new(result.document);
-            self.lay_out_live(&id);
-        }
+        let Some(op) = style_operation(base, &id, next.clone()) else { return false };
+        let tx = Transaction::new("Resize", vec![op]);
+        let preview = std::mem::replace(&mut self.doc, base.clone());
+        let Ok(result) = Arc::unwrap_or_clone(preview).apply_owned(&tx) else { return false };
+        *styles = next;
+        self.doc = Arc::new(result.document);
+        self.lay_out_live(&id);
+        true
     }
 
     /// Lays out a live preview that changed `id`: only its top-level frame when that frame is
@@ -4046,17 +4145,24 @@ impl Editor {
                 return false;
             }
         };
-        let (parent, x, y) = self.place_insert(24.0, 24.0);
-        let opts = sheet_icons::Options { order: self.doc.next_order(parent.as_deref()), parent, at: Some((x, y)), ..Default::default() };
-        let name = if name.trim().is_empty() { svg_name(&root) } else { name.trim().to_owned() };
-        let nodes = sheet_icons::svg::custom_nodes(&root, &name, &opts);
-        let id = nodes.first().map(|n| n.id().to_owned()).unwrap_or_default();
-        self.transact(db, Transaction::new(format!("Insert {name} icon"), nodes.into_iter().map(|node| Operation::NodeInsert { node }).collect()));
-        if !self.doc.nodes.contains_key(&id) {
-            return false;
+        self.insert_svg_root(db, &root, name)
+    }
+
+    pub(crate) fn insert_svg_root(&mut self, db: &Db, root: &sheet_icons::svg::SvgElement, name: &str) -> bool {
+        let name = if name.trim().is_empty() { svg_name(root) } else { name.trim().to_owned() };
+        let mut nodes = sheet_icons::svg::custom_nodes(root, &name, &Default::default());
+        if (root.styles.contains_key("width") || root.styles.contains_key("height"))
+            && let Some(Node::Element(svg)) = nodes.first_mut()
+        {
+            svg.styles.clone_from(&root.styles);
+            svg.attributes.remove("viewBox");
+            for key in ["width", "height", "viewBox"] {
+                if let Some(value) = root.attributes.get(key) {
+                    svg.attributes.insert(key.into(), value.clone());
+                }
+            }
         }
-        self.select(Some(id));
-        true
+        self.insert_icon_nodes(db, &name, nodes)
     }
 
     /// Places another copy of icon `source` (its svg and every shape under it, with new ids)
@@ -4066,22 +4172,16 @@ impl Editor {
             self.status = Some("That icon is no longer in the design. Nothing was inserted.".into());
             return;
         };
-        let (parent, x, y) = self.place_insert(24.0, 24.0);
         let index = self.doc.index();
         let mut ids = vec![source.to_owned()];
         ids.extend(self.doc.descendants(&index, source));
         let fresh: std::collections::HashMap<String, String> = ids.iter().map(|n| (n.clone(), sheet_model::new_id("element"))).collect();
-        let mut ops = Vec::new();
+        let mut nodes = Vec::new();
         for n in &ids {
             let Some(mut node) = self.doc.nodes.get(n).cloned() else { continue };
             match &mut node {
                 Node::Element(e) if e.id == source => {
                     e.id = fresh[source].clone();
-                    e.parent_id = parent.clone();
-                    e.order = self.doc.next_order(parent.as_deref());
-                    e.styles.insert("position".into(), "absolute".into());
-                    e.styles.insert("left".into(), format!("{}px", x.round()));
-                    e.styles.insert("top".into(), format!("{}px", y.round()));
                 }
                 Node::Element(e) => {
                     e.parent_id = e.parent_id.as_ref().map(|p| fresh[p].clone());
@@ -4092,14 +4192,10 @@ impl Editor {
                     t.id = fresh[&t.id].clone();
                 }
             }
-            ops.push(Operation::NodeInsert { node });
+            nodes.push(node);
         }
         let name = root.attributes.get("data-icon-name").cloned().unwrap_or_else(|| "icon".into());
-        let id = fresh[source].clone();
-        self.transact(db, Transaction::new(format!("Insert {name} icon"), ops));
-        if self.doc.nodes.contains_key(&id) {
-            self.select(Some(id));
-        }
+        self.insert_icon_nodes(db, &name, nodes);
     }
 
     /// Creates the icon the SVG dialog holds, and closes it when that worked.
@@ -4581,16 +4677,13 @@ impl Editor {
     }
 
     pub fn insert_icon(&mut self, db: &Db, library: sheet_icons::Library, name: &str) {
-        let (parent, x, y) = self.place_insert(24.0, 24.0);
-        let opts = sheet_icons::Options { order: self.doc.next_order(parent.as_deref()), parent, at: Some((x, y)), ..Default::default() };
-        let Some(nodes) = sheet_icons::nodes(library, name, &opts) else {
+        let Some(nodes) = sheet_icons::nodes(library, name, &Default::default()) else {
             self.status = Some(format!("The {} icon \"{name}\" could not be found. Nothing was inserted.", library.id()));
             return;
         };
-        let id = nodes[0].id().to_owned();
-        self.transact(db, Transaction::new(format!("Insert {name} icon"), nodes.into_iter().map(|node| Operation::NodeInsert { node }).collect()));
-        self.select(Some(id));
-        self.set_left(LeftTab::Layers);
+        if self.insert_icon_nodes(db, name, nodes) {
+            self.set_left(LeftTab::Layers);
+        }
     }
 }
 

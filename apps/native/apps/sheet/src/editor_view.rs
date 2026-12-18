@@ -1079,7 +1079,15 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     let available = width - 2.0 * GUTTER - if layers { LEFT + GUTTER } else { 0.0 }
         - if inspector { RIGHT + GUTTER } else { 0.0 };
     let stack_zoom = available < 306.0 + 2.0 * (120.0 + 16.0 + GUTTER);
-    let mut center = el().key("canvas-card").grow(1.0).h_full().min_w(0.0).child(canvas(t, ed));
+    let surface = el().key("canvas-surface").w_full().h_full();
+    let surface = if matches!(ed.gesture, Gesture::Resizing { .. }) {
+        surface.retained(&ed.resize_region, |s: &App, _| {
+            s.editor().map_or_else(el, |e| canvas(&s.view_theme.get(), e))
+        })
+    } else {
+        surface.child(canvas(t, ed))
+    };
+    let mut center = el().key("canvas-card").grow(1.0).h_full().min_w(0.0).child(surface);
     if !playing {
         center = center
         .child(guides(t, ed))
@@ -1810,8 +1818,8 @@ fn canvas(t: &Theme, ed: &Editor) -> El {
             let (code, images): (Vec<_>, Vec<_>) = other.into_iter().partition(|p| matches!(ext(p).as_str(), "html" | "htm"));
             s.with_editor(|e, db| {
                 if !images.is_empty() {
-                    let at = tx.drop_point().map(|p| [p.x, p.y]).unwrap_or([e.viewport[2] / 2.0, e.viewport[3] / 2.0]);
-                    e.import_images(db, &images, Some(e.to_page(at)));
+                    let at = tx.drop_point().map(|p| e.to_page([p.x, p.y]));
+                    e.drop_images(db, &images, at);
                 }
                 if !code.is_empty() {
                     e.open_html(db, &code);

@@ -81,7 +81,7 @@ impl BoxTransform {
         [px + a * x + c * y + e, py + b * x + d * y + f]
     }
 
-    pub(crate) fn bounds(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+    pub fn bounds(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
         let [p, q, r, s] = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(|point| self.project(point));
         let left = p[0].min(q[0]).min(r[0]).min(s[0]);
         let top = p[1].min(q[1]).min(r[1]).min(s[1]);

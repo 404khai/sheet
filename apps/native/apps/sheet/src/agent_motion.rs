@@ -35,6 +35,7 @@ pub struct AgentMotion {
     build: Option<Build>,
     follow: follow::Follow,
     glide: Option<follow::Glide>,
+    insert: Option<follow::InsertReveal>,
     /// The last target the camera went to, so each target is visited once.
     followed: Option<(Option<u64>, Area)>,
     /// An agent is at work in this design.
@@ -549,10 +550,15 @@ impl AgentMotion {
     }
 
     pub fn clear(&mut self) {
+        self.cancel_insert();
         self.trace = None;
         self.reveal = None;
         self.focus = None;
         self.build = None;
+    }
+
+    pub(crate) fn cancel_insert(&mut self) {
+        self.insert = None;
     }
 
     /// An agent is at work in this design.
