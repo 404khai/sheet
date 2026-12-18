@@ -259,6 +259,7 @@ fn open_link(s: &mut App, tx: &mut Tx, url: &str) {
 pub fn file_button(t: &Theme) -> El {
     crate::widgets::ghost(t, "file/menu", "File").on_press(|app: &mut App| {
         let item = |(id, title, _): FileAction| Item::new(id, title);
+        let editing = app.editor().is_some();
         app.open_menu(Menu::new("file/menu", |app, picked, tx| {
             if let Some((_, _, action)) = std::iter::once(NEW_DESIGN).chain(IMPORTS).chain(MORE)
                 .find(|(id, _, _)| *id == picked)
@@ -276,7 +277,7 @@ pub fn file_button(t: &Theme) -> El {
         .item(item(PIXEL_GRID).icon(&solid::GRID_3X3))
         .item(item(TOGGLE_UI).icon(&solid::SIDEBAR_BOTH))
         .item(item(FRAME_SELECTION).icon(&solid::FRAME))
-        .item(item(WRAP_LAYOUT).icon(&solid::FRAME).keys("shift+a"))
+        .item(item(WRAP_LAYOUT).icon(&solid::FRAME).keys("shift+a").enabled(editing))
         .separator()
         .item(item(DOCS).icon(&solid::BOOK_OPEN))
         .item(item(REPORT_BUG).icon(&solid::BUG)));

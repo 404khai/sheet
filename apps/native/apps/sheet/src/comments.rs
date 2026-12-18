@@ -520,6 +520,7 @@ impl Editor {
                 self.zoom,
             );
             self.fitted = true;
+            self.comment_reveal = Some(center);
             if removed {
                 self.status = Some("Layer removed. Showing the last known position.".into());
             }

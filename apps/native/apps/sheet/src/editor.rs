@@ -157,6 +157,8 @@ pub struct Editor {
     /// Page-space edges covered by the retained canvas, or None if it includes every root.
     pub paint_bounds: std::cell::Cell<Option<[f32; 4]>>,
     pub fitted: bool,
+    /// The page point an opened comment centred, kept for the next viewport resize.
+    pub comment_reveal: Option<[f32; 2]>,
     pub collapsed: HashSet<NodeId>,
     pub fields: Vec<PropField>,
     pub new_prop: TextEdit,
@@ -776,6 +778,7 @@ impl Editor {
             viewport: [0.0, 0.0, 0.0, 0.0],
             paint_bounds: std::cell::Cell::new(None),
             fitted: false,
+            comment_reveal: None,
             collapsed: HashSet::new(),
             fields: Vec::new(),
             new_prop: TextEdit::new(""),
@@ -2203,11 +2206,19 @@ impl Editor {
 
     /// Writes `styles` on the inspector's target as one undo step.
     pub fn set_styles(&mut self, db: &Db, styles: BTreeMap<String, Option<String>>, label: &str) {
-        let Some(id) = self.style_target() else { return };
+        self.commit_styles(db, styles, label);
+    }
+
+    /// As `set_styles`, returning whether a local transaction was committed.
+    pub(crate) fn commit_styles(&mut self, db: &Db, styles: BTreeMap<String, Option<String>>, label: &str) -> bool {
+        let Some(id) = self.style_target() else { return false };
         match self.local_style_operation(&self.doc, &id, styles) {
-            Ok(Some(op)) => self.transact(db, Transaction::new(label, vec![op])),
-            Ok(None) => {}
-            Err(message) => self.status = Some(message),
+            Ok(Some(op)) => match self.commit(db, &Transaction::new(label, vec![op])) {
+                Some(inverse) => { self.record_undo(inverse); true }
+                None => false,
+            },
+            Ok(None) => false,
+            Err(message) => { self.status = Some(message); false }
         }
     }
 
@@ -5030,6 +5041,30 @@ mod tests {
     }
 
     #[test]
+    fn selection_colours_skip_layers_inside_hidden_ancestors() {
+        let (db, mut ed) = editor();
+        assert!(ed.paste_html(&db, "<section><div style='display:none'><div style='background:#f00;width:10px;height:10px'></div></div><div style='background:#00f;width:10px;height:10px'></div></section>"));
+        let board = ed.selected.clone().expect("board");
+        let kids = ed.index.children(&board).to_vec();
+        let hidden = ed.index.children(&kids[0])[0].clone();
+        ed.toggle_selection_colors();
+        let list = ed.selection_colors.as_ref().expect("colours");
+        assert!(list.iter().any(|g| g.targets.iter().any(|(id, _)| *id == kids[1])));
+        assert!(!list.iter().any(|g| g.targets.iter().any(|(id, _)| *id == hidden)));
+    }
+
+    #[test]
+    fn bind_variable_offers_mode_only_tokens() {
+        let (db, mut ed) = editor();
+        assert!(ed.paste_html(&db, "<style>[data-theme=\"night\"]{--accent:#f00}</style><section data-theme='night'><div style='color:#123456'>Night</div></section>"));
+        let board = ed.selected.clone().expect("board");
+        let layer = ed.index.children(&board)[0].clone();
+        ed.select(Some(layer));
+        assert!(ed.variables.iter().all(|v| v.name != "accent"));
+        assert!(ed.bindable("color"));
+    }
+
+    #[test]
     fn inspector_reads_the_cascade_without_rewriting_it_and_edits_locally() {
         let (db, mut ed) = editor();
         let html = r##"<style>
@@ -5133,6 +5168,44 @@ mod tests {
         assert!(ed.style("background").is_some_and(|v| v.contains("linear-gradient")));
         ed.undo(&db);
         assert_eq!(ed.effective("column-gap"), Some("20px"));
+    }
+
+    #[test]
+    fn an_all_none_image_list_keeps_the_solid_fill_editable() {
+        let (db, mut ed) = editor();
+        assert!(ed.paste_html(&db, "<div style='background-image:none, none;background-color:#111;width:20px;height:20px'></div>"));
+        assert!(!ed.layered_fill());
+        let revision = ed.revision();
+        ed.set_style(&db, "background-color", Some("#ff0000".into()));
+        assert_eq!(ed.revision(), revision + 1, "{:?}", ed.status);
+        assert!(ed.paste_html(&db, "<div style='background-image:none, linear-gradient(red, blue)'></div>"));
+        assert!(ed.layered_fill());
+    }
+
+    #[test]
+    fn a_reviewed_edit_that_goes_stale_reopens_for_a_fresh_review() {
+        let (db, mut ed) = editor();
+        let html = "<style>:root{--signal:#2248e8}</style><section><div style='color:var(--signal)'>Time</div><div style='color:var(--signal)'>Venue</div></section>";
+        assert!(ed.paste_html(&db, html));
+        ed.toggle_selection_colors();
+        ed.inspect_group(true, 0, "colors");
+        ed.property_editor.as_mut().expect("dialog").value = TextEdit::new("#d05020");
+        ed.submit_property(&db);
+        assert!(ed.property_editor.as_ref().and_then(|p| p.review.as_ref()).is_some());
+        let revision = ed.revision();
+        let other = Transaction::new("Agent", ed.doc.variable_ops(&[("other".into(), Some("1px".into()))].into()).expect("ops"));
+        assert!(matches!(db.apply(&ed.design.id, revision, &other, "agent"), Ok(sheet_db::Applied::Applied { .. })));
+        ed.submit_property(&db);
+        let panel = ed.property_editor.as_ref().expect("panel stays open");
+        assert_eq!(panel.value.text, "#d05020");
+        assert!(panel.review.is_none());
+        assert!(panel.error.is_some());
+        assert_eq!(ed.revision(), revision + 1);
+        ed.submit_property(&db);
+        assert!(ed.property_editor.as_ref().and_then(|p| p.review.as_ref()).is_some());
+        ed.submit_property(&db);
+        assert!(ed.property_editor.is_none());
+        assert_eq!(ed.revision(), revision + 2);
     }
 
     #[test]

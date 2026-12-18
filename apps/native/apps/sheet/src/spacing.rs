@@ -133,16 +133,18 @@ impl Editor {
                     && style.transforms.is_empty() && style.visible)).then_some(child.rect)
             }).collect();
             kids.sort_by(|a, b| a[axis].total_cmp(&b[axis]));
-            for (k, pair) in kids.windows(2).enumerate() {
-                let (a, c) = (pair[0], pair[1]);
+            let shared = |a: [f32; 4], c: [f32; 4]| {
+                (a[cross].max(c[cross]), (a[cross] + a[cross + 2]).min(c[cross] + c[cross + 2]))
+            };
+            for (k, &a) in kids.iter().enumerate() {
+                let Some(&c) = kids[k + 1..].iter().find(|&&c| { let (lo, hi) = shared(a, c); hi > lo }) else { continue };
                 let end = a[axis] + a[axis + 2];
-                let lo = a[cross].max(c[cross]);
-                let hi = (a[cross] + a[cross + 2]).min(c[cross] + c[cross + 2]);
-                if hi <= lo || (c[axis] - end - v.gap).abs() > 0.1 { continue; }
+                let (lo, hi) = shared(a, c);
+                if (c[axis] - end - v.gap).abs() > 0.1 { continue; }
                 let main = (end + c[axis]) * z / 2.0;
                 let mid = (lo + hi) * z / 2.0;
                 let rect = if row { hit(main, mid, true) } else { hit(mid, main, false) };
-                if out.last().is_none_or(|other| !overlaps(other.hit, rect)) {
+                if !out.iter().any(|other| overlaps(other.hit, rect)) {
                     out.push(Handle { key: 4 + k, kind: Spacing::Gap, hit: rect, along_x: row, value: v.gap });
                 }
             }

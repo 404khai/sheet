@@ -14,7 +14,7 @@ use crate::editor::Editor;
 /// A field open in the instance inspector.
 pub enum PropEdit {
     /// The value of a text or attribute prop of one instance.
-    Value { instance: String, prop: String, original: String, version: u64, field: TextEdit },
+    Value { instance: String, prop: String, original: String, base: Base, field: TextEdit },
     /// A new variant prop, typed as `size: sm, md, lg`.
     NewVariant { component: String, field: TextEdit },
 }
@@ -34,8 +34,11 @@ pub struct Bound {
     pub component: Component,
 }
 
+/// The document revision and branch a pending edit was planned against.
+pub type Base = (i64, Option<String>);
+
 pub struct ResetPreview {
-    version: u64,
+    base: Base,
     transaction: Transaction,
     changes: Vec<sheet_model::ResetChange>,
 }
@@ -139,7 +142,7 @@ impl Editor {
         self.reset_preview = None;
         let plan = self.doc.plan_reset(instance, slot).and_then(|tx| {
             let changes = self.doc.review_reset(&tx)?;
-            Ok(ResetPreview { version: self.version, transaction: tx, changes })
+            Ok(ResetPreview { base: self.edit_base(), transaction: tx, changes })
         });
         match plan {
             Ok(preview) if preview.changes.is_empty() => self.status = Some("Already at the component defaults.".into()),
@@ -148,9 +151,13 @@ impl Editor {
         }
     }
 
+    fn edit_base(&self) -> Base {
+        (self.revision(), self.branch.as_ref().map(|b| b.id.clone()))
+    }
+
     pub fn apply_reset(&mut self, db: &Db) {
         let Some(preview) = self.reset_preview.take() else { return };
-        if self.version != preview.version {
+        if self.edit_base() != preview.base {
             self.status = Some("The component changed. Check the reset again.".into());
             return;
         }
@@ -175,7 +182,7 @@ impl Editor {
         let current = self.prop_value(&inst, &component, prop).display();
         self.prop_edit = Some(PropEdit::Value {
             instance: instance.to_owned(), prop: prop.to_owned(), field: TextEdit::new(current.clone()),
-            original: current, version: self.version,
+            original: current, base: self.edit_base(),
         });
     }
 
@@ -185,9 +192,9 @@ impl Editor {
 
     pub fn commit_prop_edit(&mut self, db: &Db) {
         match self.prop_edit.take() {
-            Some(PropEdit::Value { instance, prop, field, original, version }) => {
+            Some(PropEdit::Value { instance, prop, field, original, base }) => {
                 if field.text == original { return; }
-                if self.version != version {
+                if self.edit_base() != base {
                     self.status = Some("The design changed. Check the current prop before editing it again.".into());
                     return;
                 }

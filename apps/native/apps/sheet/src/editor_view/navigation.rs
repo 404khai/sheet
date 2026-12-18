@@ -37,7 +37,7 @@ pub(super) fn reveal_row(ed: &mut Editor, id: &str, tx: &mut Tx) {
 pub(crate) fn navigate(ed: &mut Editor, id: &str, tx: &mut Tx) {
     ed.reveal(id);
     reveal_row(ed, id, tx);
-    ed.reveal_selection();
+    ed.reveal_selection_now();
 }
 
 pub(crate) fn trail(t: &Theme, ed: &Editor, id: &str) -> Option<El> {

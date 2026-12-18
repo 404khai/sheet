@@ -211,6 +211,34 @@ fn irregular_geometry_and_unsafe_reparenting_never_commit() {
 }
 
 #[test]
+fn fixed_spacing_review_discloses_a_cross_axis_change() {
+    let mut app = scene("<div style='display:flex;justify-content:space-between;align-items:center;width:576px;height:144px'><div style='width:298px;height:96px'></div><div style='width:144px;height:144px'></div></div>");
+    app.with_editor(|ed, db| {
+        ed.align_layout(db, "flex-start", Some("center"));
+        let preview = ed.layout_preview.take().expect("preview");
+        assert!(!preview.summary.contains("align items") && !preview.detail.contains("Cross-axis"), "{}", preview.summary);
+        ed.align_layout(db, "flex-start", Some("flex-end"));
+        let preview = ed.layout_preview.take().expect("preview");
+        assert!(preview.summary.contains("align items “flex end”"), "{}", preview.summary);
+        assert!(preview.detail.contains("from “center” to “flex end”"), "{}", preview.detail);
+    });
+}
+
+#[test]
+fn a_rule_that_paints_the_new_wrapper_blocks_the_wrap() {
+    let tile = "<div class='tile' style='position:absolute;top:0;width:20px;height:20px;left:";
+    for rule in ["box-shadow:0 0 8px red", "filter:drop-shadow(0 0 4px red)", "backdrop-filter:blur(4px)"] {
+        let html = format!("<style>div:not(.tile){{{rule}}}</style>{tile}0'></div>{tile}32px'></div>");
+        let mut app = scene(&html);
+        app.with_editor(|ed, _| {
+            ed.preview_wrap();
+            assert!(ed.layout_preview.is_none(), "{rule}");
+            assert!(ed.status.as_deref().is_some_and(|msg| msg.contains("CSS rule")), "{rule}: {:?}", ed.status);
+        });
+    }
+}
+
+#[test]
 fn a_stale_layout_preview_cannot_wrap_an_agents_newer_document() {
     let mut app = scene("<div style='position:absolute;left:50px;top:70px;width:56px;height:56px'></div>");
     app.with_editor(|ed, db| {

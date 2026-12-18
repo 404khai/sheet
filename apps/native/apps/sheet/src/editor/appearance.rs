@@ -47,7 +47,10 @@ impl Editor {
 
     pub fn layered_fill(&self) -> bool {
         !self.is_text() && (self.target_style().is_some_and(|s| !s.background_images.is_empty())
-            || self.inspection.declared.get("background-image").is_some_and(|v| !matches!(split_important(v).0.as_str(), "none" | "initial" | "unset" | "revert")))
+            || self.inspection.declared.get("background-image").is_some_and(|v| {
+                let v = split_important(v).0;
+                !matches!(v.as_str(), "initial" | "unset" | "revert") && !v.split(',').all(|layer| layer.trim().eq_ignore_ascii_case("none"))
+            }))
     }
 
     pub fn main_gap(&self) -> &'static str {
@@ -204,8 +207,15 @@ impl Editor {
         if panel.variables.is_some() { self.property_editor = Some(panel); return; }
         if panel.shared.is_some() || panel.group.is_some() {
             if let Some(review) = panel.review.take().filter(|p| p.value == value && p.revision == self.revision()) {
-                if let Some(inverse) = self.commit_with_assets(db, &review.transaction, &[], false) { self.record_undo(inverse); }
-                return;
+                match self.commit_with_assets(db, &review.transaction, &[], false) {
+                    Some(inverse) => { self.record_undo(inverse); return; }
+                    None => {
+                        if review.revision == self.revision() { panel.review = Some(review); }
+                        panel.error = Some(self.status.take().unwrap_or_else(|| "The change was not saved. Try again.".into()));
+                        self.property_editor = Some(panel);
+                        return;
+                    }
+                }
             }
             let impact = match (&panel.group, &panel.shared) {
                 (Some(group), _) => self.group_impact(group, value),

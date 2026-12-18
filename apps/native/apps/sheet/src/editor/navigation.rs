@@ -14,6 +14,13 @@ impl Editor {
         })
     }
 
+    /// Explicit navigation wins over an insert flight or an agent glide.
+    pub fn reveal_selection_now(&mut self) {
+        self.agent_motion.cancel_insert();
+        self.agent_motion.land();
+        self.reveal_selection();
+    }
+
     pub fn reveal_selection(&mut self) {
         if !self.fitted || self.prototype.is_some() || self.agent_motion.moving_camera()
             || matches!(self.gesture, Gesture::Panning { .. } | Gesture::Resizing { .. } | Gesture::Styling { .. })

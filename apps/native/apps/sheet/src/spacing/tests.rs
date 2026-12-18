@@ -109,6 +109,15 @@ fn compact_station_has_a_safe_drag_target_and_independent_gaps() {
 }
 
 #[test]
+fn wrapped_rows_pair_gap_neighbours_within_each_line() {
+    let mut app = scene("<div style='display:flex;flex-wrap:wrap;gap:20px;width:120px;height:120px'><div style='width:40px;height:40px'></div><div style='width:40px;height:40px'></div><div style='width:40px;height:40px'></div><div style='width:40px;height:40px'></div></div>");
+    app.with_editor(|ed, _| {
+        let gaps = handles(ed).into_iter().filter(|h| h.kind == Spacing::Gap).count();
+        assert_eq!(gaps, 2);
+    });
+}
+
+#[test]
 fn grid_inspector_edits_only_the_chosen_side_and_gutter() {
     let mut app = scene("<div style='display:grid;grid-template-columns:1fr 1fr;--a:12px;padding:var(--a) 10%;gap:var(--a) 18px'><div></div><div></div></div>");
     app.with_editor(|ed, db| {

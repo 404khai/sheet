@@ -38,18 +38,38 @@ impl Editor {
             .find_map(|n| n.as_element()?.attributes.get("data-theme").map(String::as_str))
     }
 
+    fn binding_mode(&self) -> Option<&str> {
+        let group = self.property_editor.as_ref().and_then(|p| p.group.as_ref());
+        let id = group.and_then(|g| g.targets.first().map(|(id, _)| id)).or(self.selected.as_ref());
+        id.and_then(|id| self.active_mode(id))
+    }
+
+    fn binding_choices(&self, property: &str) -> Vec<Variable> {
+        match self.binding_mode() {
+            Some(mode) => Variable::collect_in(&self.doc, Some(mode)),
+            None => self.variables.to_vec(),
+        }.into_iter().filter(|v| compatible(property, v)).collect()
+    }
+
     pub fn show_bindings(&mut self) {
         let Some(panel) = &self.property_editor else { return };
-        let id = panel.group.as_ref().and_then(|g| g.targets.first().map(|(id, _)| id)).or(self.selected.as_ref());
-        let mode = id.and_then(|id| self.active_mode(id));
-        let variables = Variable::collect_in(&self.doc, mode).into_iter().filter(|v| compatible(&panel.property, v)).collect();
+        let variables = self.binding_choices(&panel.property);
         if let Some(panel) = &mut self.property_editor {
             panel.variables = Some((TextEdit::new(""), variables));
         }
     }
 
     pub fn bindable(&self, property: &str) -> bool {
-        self.variables.iter().any(|v| compatible(property, v))
+        match self.binding_mode() {
+            Some(_) => !self.binding_choices(property).is_empty(),
+            None => self.variables.iter().any(|v| compatible(property, v)),
+        }
+    }
+
+    fn rendered(&self, id: &str) -> bool {
+        std::iter::successors(self.doc.nodes.get(id), |n| self.doc.nodes.get(n.parent_id()?)).all(|n| {
+            self.styled.by_id.get(n.id()).is_none_or(|&i| self.styled.nodes[i].style.display != sheet_css::style::Display::None)
+        })
     }
 
     pub fn choose_binding(&mut self, name: &str) {
@@ -137,7 +157,7 @@ impl Editor {
         for (id, style) in styles {
             let Some(&n) = self.styled.by_id.get(&id) else { continue };
             let computed = &self.styled.nodes[n].style;
-            if !computed.visible || computed.display == sheet_css::style::Display::None { continue; }
+            if !computed.visible || !self.rendered(&id) { continue; }
             let background = computed.background_images.is_empty().then_some("background-color");
             for key in [background, self.text_paint(&id, &style)].into_iter().flatten() {
                 let color = if key == "background-color" { computed.background_color } else { computed.color };
