@@ -169,9 +169,22 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           ls -lh assets
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" assets/* --clobber
-          else
-            gh release create "$TAG" assets/* --verify-tag --title "Sheet $VERSION" --generate-notes --latest
+          # Only the highest version becomes Latest; the website and the updater read it.
+          latest=true
+          current=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          if [[ -n "$current" && "$(printf '%s\n%s\n' "${current#v}" "$VERSION" | sort -V | tail -n1)" != "$VERSION" ]]; then
+            latest=false
           fi
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo missing)
+          case "$draft" in
+            missing)
+              gh release create "$TAG" assets/* --verify-tag --title "Sheet $VERSION" --generate-notes --latest="$latest" ;;
+            true)
+              # A cancelled earlier run left its draft behind: finish the uploads, then publish it.
+              gh release upload "$TAG" assets/* --clobber
+              gh release edit "$TAG" --draft=false --latest="$latest" ;;
+            *)
+              echo "::error::$TAG is already published. Published releases are never modified; delete it or release a new version."
+              exit 1 ;;
+          esac
           echo "Published [$TAG](https://github.com/$GH_REPO/releases/tag/$TAG)" >> "$GITHUB_STEP_SUMMARY"

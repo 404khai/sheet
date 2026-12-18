@@ -104,7 +104,7 @@ bun run build
 
 1. **Verify** checks the tag equals `[workspace.package] version` in `apps/native/Cargo.toml` and that every Sheet crate in `apps/native/Cargo.lock` carries the same version. A mismatch fails in seconds, before any build starts.
 2. **Build** packages macOS arm64, Windows x64 and Linux x64 in parallel (and signs macOS updates with `TAURI_SIGNING_PRIVATE_KEY`). One failed platform cancels the others.
-3. **Publish** creates the GitHub release with all artifacts in one step, so a release never appears half-built.
+3. **Publish** creates the GitHub release with all artifacts in one step, so a release never appears half-built. A rerun finishes and publishes a draft left by a cancelled run, but refuses to touch an already published release (delete it or release a new version). Only the highest version is marked Latest, so an older tag published late never replaces it.
 
 To release:
 
