@@ -656,7 +656,7 @@ fn px(v: Option<&String>) -> Option<f32> {
 fn unproject_hit_point(layout: &Layout, styled: &StyledTree, index: usize, point: [f32; 2]) -> Option<[f32; 2]> {
     let b = &layout.boxes[index];
     let style = &styled.nodes[b.styled].style;
-    if index == 0 || b.anonymous || style.transforms.is_empty() {
+    if index == 0 || b.anonymous || style.transforms().is_empty() {
         Some(point)
     } else {
         sheet_render::paint::BoxTransform::new(b.rect, style).unproject(point)
@@ -1739,7 +1739,7 @@ impl Editor {
         let mut at = styled.by_id.get(id).copied();
         while let Some(i) = at {
             let node = &styled.nodes[i];
-            if !node.style.transforms.is_empty()
+            if !node.style.transforms().is_empty()
                 && let Some(b) = node.node_id().and_then(|id| layout.by_node.get(id)).map(|&i| &layout.boxes[i])
                 && !b.anonymous
             {
@@ -2085,7 +2085,7 @@ impl Editor {
         if self.is_text() {
             Some(crate::props::Paint::from_rgba(computed.color))
         } else {
-            computed.background_images.is_empty().then(|| crate::props::Paint::from_rgba(computed.background_color))
+            computed.background_images().is_empty().then(|| crate::props::Paint::from_rgba(computed.background_color))
         }
     }
 

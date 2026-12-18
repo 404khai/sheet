@@ -197,6 +197,63 @@ pub enum GridLine {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct GridStyle {
+    pub columns: TrackList,
+    pub rows: TrackList,
+    pub auto_rows: Vec<Track>,
+    pub auto_flow_column: bool,
+    pub column: (GridLine, GridLine),
+    pub row: (GridLine, GridLine),
+}
+
+impl Default for GridStyle {
+    fn default() -> Self {
+        Self {
+            columns: TrackList::None,
+            rows: TrackList::None,
+            auto_rows: Vec::new(),
+            auto_flow_column: false,
+            column: (GridLine::Auto, GridLine::Auto),
+            row: (GridLine::Auto, GridLine::Auto),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectsStyle {
+    pub background_images: Vec<Image>,
+    /// `background-size` per layer, raw (the paint pass resolves it against the box).
+    pub background_size: Vec<String>,
+    pub shadows: Vec<Shadow>,
+    pub text_shadows: Vec<Shadow>,
+    /// `filter: drop-shadow(…)` layers, drawn under the shape itself.
+    pub drop_shadows: Vec<Shadow>,
+    pub transforms: Vec<Transform>,
+    pub transform_origin: [f32; 2],
+    pub filter_blur: f32,
+    /// `filter: brightness(…)` as a factor; 1 leaves colours unchanged.
+    pub brightness: f32,
+    pub backdrop_blur: f32,
+}
+
+impl Default for EffectsStyle {
+    fn default() -> Self {
+        Self {
+            background_images: Vec::new(),
+            background_size: Vec::new(),
+            shadows: Vec::new(),
+            text_shadows: Vec::new(),
+            drop_shadows: Vec::new(),
+            transforms: Vec::new(),
+            transform_origin: [0.5, 0.5],
+            filter_blur: 0.0,
+            brightness: 1.0,
+            backdrop_blur: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
     pub display: Display,
     pub position: Position,
@@ -229,12 +286,7 @@ pub struct ComputedStyle {
     pub row_gap: Length,
     pub column_gap: Length,
     pub order: i32,
-    pub grid_columns: TrackList,
-    pub grid_rows: TrackList,
-    pub grid_auto_rows: Vec<Track>,
-    pub grid_auto_flow_column: bool,
-    pub grid_column: (GridLine, GridLine),
-    pub grid_row: (GridLine, GridLine),
+    pub grid: Option<Box<GridStyle>>,
 
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
@@ -243,19 +295,7 @@ pub struct ComputedStyle {
     pub visible: bool,
 
     pub background_color: Rgba,
-    pub background_images: Vec<Image>,
-    /// `background-size` per layer, raw (the paint pass resolves it against the box).
-    pub background_size: Vec<String>,
-    pub shadows: Vec<Shadow>,
-    pub text_shadows: Vec<Shadow>,
-    /// `filter: drop-shadow(…)` layers, drawn under the shape itself.
-    pub drop_shadows: Vec<Shadow>,
-    pub transforms: Vec<Transform>,
-    pub transform_origin: [f32; 2],
-    pub filter_blur: f32,
-    /// `filter: brightness(…)` as a factor; 1 leaves colours unchanged.
-    pub brightness: f32,
-    pub backdrop_blur: f32,
+    pub effects: Option<Box<EffectsStyle>>,
     pub object_fit: ObjectFit,
 
     // Inherited.
@@ -319,28 +359,14 @@ impl ComputedStyle {
             row_gap: Length::ZERO,
             column_gap: Length::ZERO,
             order: 0,
-            grid_columns: TrackList::None,
-            grid_rows: TrackList::None,
-            grid_auto_rows: Vec::new(),
-            grid_auto_flow_column: false,
-            grid_column: (GridLine::Auto, GridLine::Auto),
-            grid_row: (GridLine::Auto, GridLine::Auto),
+            grid: None,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
             z_index: None,
             opacity: 1.0,
             visible: true,
             background_color: Rgba::TRANSPARENT,
-            background_images: Vec::new(),
-            background_size: Vec::new(),
-            shadows: Vec::new(),
-            text_shadows: Vec::new(),
-            drop_shadows: Vec::new(),
-            transforms: Vec::new(),
-            transform_origin: [0.5, 0.5],
-            filter_blur: 0.0,
-            brightness: 1.0,
-            backdrop_blur: 0.0,
+            effects: None,
             object_fit: ObjectFit::Fill,
             color: Rgba::BLACK,
             font_size: 16.0,
@@ -360,12 +386,71 @@ impl ComputedStyle {
         }
     }
 
+    #[inline]
+    pub fn grid_mut(&mut self) -> &mut GridStyle {
+        self.grid.get_or_insert_with(|| Box::new(GridStyle::default()))
+    }
+
+    #[inline]
+    pub fn effects_mut(&mut self) -> &mut EffectsStyle {
+        self.effects.get_or_insert_with(|| Box::new(EffectsStyle::default()))
+    }
+
+    #[inline]
+    pub fn transforms(&self) -> &[Transform] {
+        self.effects.as_deref().map_or(&[], |e| &e.transforms)
+    }
+
+    #[inline]
+    pub fn transform_origin(&self) -> [f32; 2] {
+        self.effects.as_deref().map_or([0.5, 0.5], |e| e.transform_origin)
+    }
+
+    #[inline]
+    pub fn background_images(&self) -> &[Image] {
+        self.effects.as_deref().map_or(&[], |e| &e.background_images)
+    }
+
+    #[inline]
+    pub fn shadows(&self) -> &[Shadow] {
+        self.effects.as_deref().map_or(&[], |e| &e.shadows)
+    }
+
+    #[inline]
+    pub fn text_shadows(&self) -> &[Shadow] {
+        self.effects.as_deref().map_or(&[], |e| &e.text_shadows)
+    }
+
+    #[inline]
+    pub fn drop_shadows(&self) -> &[Shadow] {
+        self.effects.as_deref().map_or(&[], |e| &e.drop_shadows)
+    }
+
+    #[inline]
+    pub fn filter_blur(&self) -> f32 {
+        self.effects.as_deref().map_or(0.0, |e| e.filter_blur)
+    }
+
+    #[inline]
+    pub fn brightness(&self) -> f32 {
+        self.effects.as_deref().map_or(1.0, |e| e.brightness)
+    }
+
+    #[inline]
+    pub fn backdrop_blur(&self) -> f32 {
+        self.effects.as_deref().map_or(0.0, |e| e.backdrop_blur)
+    }
+
     /// A child's starting point: inherited properties from `self`, the rest initial.
     pub fn inherit(&self) -> ComputedStyle {
         let mut s = ComputedStyle::root();
         s.display = Display::Inline;
         s.color = self.color;
-        s.text_shadows = self.text_shadows.clone();
+        if let Some(fx) = self.effects.as_deref()
+            && !fx.text_shadows.is_empty()
+        {
+            s.effects_mut().text_shadows = fx.text_shadows.clone();
+        }
         s.font_size = self.font_size;
         s.font_weight = self.font_weight;
         s.font_family = self.font_family.clone();
@@ -693,14 +778,14 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             "row-gap" => s.row_gap = if lower == "normal" { Length::ZERO } else { len(v).unwrap_or(s.row_gap) },
             "column-gap" => s.column_gap = if lower == "normal" { Length::ZERO } else { len(v).unwrap_or(s.column_gap) },
             "order" => s.order = v.parse().unwrap_or(0),
-            "grid-template-columns" => s.grid_columns = track_list(v, &u).unwrap_or(TrackList::None),
-            "grid-template-rows" => s.grid_rows = track_list(v, &u).unwrap_or(TrackList::None),
-            "grid-auto-rows" => s.grid_auto_rows = split_ws(v).into_iter().filter_map(|t| track(t, &u)).collect(),
-            "grid-auto-flow" => s.grid_auto_flow_column = lower.contains("column"),
-            "grid-column-start" => s.grid_column.0 = grid_line(v),
-            "grid-column-end" => s.grid_column.1 = grid_line(v),
-            "grid-row-start" => s.grid_row.0 = grid_line(v),
-            "grid-row-end" => s.grid_row.1 = grid_line(v),
+            "grid-template-columns" => s.grid_mut().columns = track_list(v, &u).unwrap_or(TrackList::None),
+            "grid-template-rows" => s.grid_mut().rows = track_list(v, &u).unwrap_or(TrackList::None),
+            "grid-auto-rows" => s.grid_mut().auto_rows = split_ws(v).into_iter().filter_map(|t| track(t, &u)).collect(),
+            "grid-auto-flow" => s.grid_mut().auto_flow_column = lower.contains("column"),
+            "grid-column-start" => s.grid_mut().column.0 = grid_line(v),
+            "grid-column-end" => s.grid_mut().column.1 = grid_line(v),
+            "grid-row-start" => s.grid_mut().row.0 = grid_line(v),
+            "grid-row-end" => s.grid_mut().row.1 = grid_line(v),
             "overflow-x" | "overflow-y" => {
                 let o = match lower.as_ref() {
                     "hidden" | "clip" => Overflow::Hidden,
@@ -720,17 +805,55 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             }
             "visibility" => s.visible = lower == "visible",
             "background-color" => s.background_color = color(v).unwrap_or(s.background_color),
-            "background-image" => s.background_images = parse_images(v),
-            "background-size" => s.background_size = crate::tokens::split_top(v, ',').into_iter().map(str::to_owned).collect(),
-            "box-shadow" => s.shadows = parse_shadows(v, &u),
-            "text-shadow" => {
-                s.text_shadows = crate::tokens::split_top(v, ',').into_iter()
-                    .filter_map(|layer| crate::paint::parse_drop_shadow(layer, &u)).collect();
+            "background-image" => {
+                let imgs = parse_images(v);
+                if !imgs.is_empty() || s.effects.is_some() {
+                    s.effects_mut().background_images = imgs;
+                }
             }
-            "transform" => s.transforms = parse_transforms(v, &u),
-            "translate" => s.transforms.extend(parse_transforms(&format!("translate({})", split_ws(v).join(",")), &u)),
-            "scale" => s.transforms.extend(parse_transforms(&format!("scale({})", split_ws(v).join(",")), &u)),
-            "rotate" => s.transforms.extend(parse_transforms(&format!("rotate({v})"), &u)),
+            "background-size" => {
+                let sizes: Vec<String> = crate::tokens::split_top(v, ',').into_iter().map(str::to_owned).collect();
+                if !sizes.is_empty() || s.effects.is_some() {
+                    s.effects_mut().background_size = sizes;
+                }
+            }
+            "box-shadow" => {
+                let sh = parse_shadows(v, &u);
+                if !sh.is_empty() || s.effects.is_some() {
+                    s.effects_mut().shadows = sh;
+                }
+            }
+            "text-shadow" => {
+                let sh: Vec<Shadow> = crate::tokens::split_top(v, ',').into_iter()
+                    .filter_map(|layer| crate::paint::parse_drop_shadow(layer, &u)).collect();
+                if !sh.is_empty() || s.effects.is_some() {
+                    s.effects_mut().text_shadows = sh;
+                }
+            }
+            "transform" => {
+                let tr = parse_transforms(v, &u);
+                if !tr.is_empty() || s.effects.is_some() {
+                    s.effects_mut().transforms = tr;
+                }
+            }
+            "translate" => {
+                let tr = parse_transforms(&format!("translate({})", split_ws(v).join(",")), &u);
+                if !tr.is_empty() {
+                    s.effects_mut().transforms.extend(tr);
+                }
+            }
+            "scale" => {
+                let tr = parse_transforms(&format!("scale({})", split_ws(v).join(",")), &u);
+                if !tr.is_empty() {
+                    s.effects_mut().transforms.extend(tr);
+                }
+            }
+            "rotate" => {
+                let tr = parse_transforms(&format!("rotate({v})"), &u);
+                if !tr.is_empty() {
+                    s.effects_mut().transforms.extend(tr);
+                }
+            }
             "transform-origin" => {
                 let mut o = [0.5, 0.5];
                 for (i, w) in split_ws(v).into_iter().take(2).enumerate() {
@@ -741,7 +864,9 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                         x => x.strip_suffix('%').and_then(|p| p.parse::<f32>().ok()).map(|p| p / 100.0).unwrap_or(0.5),
                     };
                 }
-                s.transform_origin = o;
+                if o != [0.5, 0.5] || s.effects.is_some() {
+                    s.effects_mut().transform_origin = o;
+                }
             }
             "filter" | "backdrop-filter" | "-webkit-backdrop-filter" => {
                 let blur = split_ws(v).into_iter().find_map(|f| {
@@ -749,8 +874,8 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     if n == "blur" { len(body).and_then(|l| l.fixed()) } else { None }
                 });
                 if name == "filter" {
-                    s.filter_blur = blur.unwrap_or(0.0);
-                    s.brightness = split_ws(v)
+                    let fb = blur.unwrap_or(0.0);
+                    let br = split_ws(v)
                         .into_iter()
                         .filter_map(crate::tokens::function)
                         .find(|(n, _)| n == "brightness")
@@ -763,14 +888,23 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                         })
                         .filter(|b| b.is_finite())
                         .map_or(1.0, |b| b.max(0.0));
-                    s.drop_shadows = split_ws(v)
+                    let ds: Vec<Shadow> = split_ws(v)
                         .into_iter()
                         .filter_map(crate::tokens::function)
                         .filter(|(name, _)| name == "drop-shadow")
                         .filter_map(|(_, body)| crate::paint::parse_drop_shadow(body, &u))
                         .collect();
+                    if fb != 0.0 || br != 1.0 || !ds.is_empty() || s.effects.is_some() {
+                        let fx = s.effects_mut();
+                        fx.filter_blur = fb;
+                        fx.brightness = br;
+                        fx.drop_shadows = ds;
+                    }
                 } else {
-                    s.backdrop_blur = blur.unwrap_or(0.0);
+                    let bb = blur.unwrap_or(0.0);
+                    if bb != 0.0 || s.effects.is_some() {
+                        s.effects_mut().backdrop_blur = bb;
+                    }
                 }
             }
             "object-fit" => {

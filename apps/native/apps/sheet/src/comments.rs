@@ -284,7 +284,7 @@ fn text_box<'a>(
             return None;
         };
         // The run's byte offsets describe authored text only when the strings agree.
-        (b.styled == *owner && run.text == text.text).then_some((text.text.as_str(), run, b.rect))
+        (b.styled == *owner && run.text == text.text).then_some((text.text.as_str(), run.as_ref(), b.rect))
     })
 }
 

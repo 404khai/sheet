@@ -25,12 +25,12 @@ pub trait Host {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Box,
-    Text(TextRun),
+    Text(Box<TextRun>),
     /// An inline `<svg>`, drawn from its subtree by the painter.
     Svg,
     Image { src: String },
     /// A form control's value or placeholder.
-    Field(TextRun),
+    Field(Box<TextRun>),
 }
 
 #[derive(Clone, Debug)]
@@ -182,7 +182,7 @@ impl<'a> Builder<'a> {
         self.runs.push(run.clone());
         let style = Style { display: taffy::style::Display::Block, ..Style::default() };
         let id = self.taffy.new_leaf_with_context(style, Ctx::Text(idx)).ok()?;
-        self.meta.insert(id, Meta { styled: owner, anonymous: true, content: Content::Text(run) });
+        self.meta.insert(id, Meta { styled: owner, anonymous: true, content: Content::Text(Box::new(run)) });
         Some(id)
     }
 
@@ -350,7 +350,7 @@ impl<'a> Builder<'a> {
                 }
                 let idx = self.runs.len();
                 self.runs.push(run.clone());
-                (self.taffy.new_leaf_with_context(mapped.style, Ctx::Text(idx)).ok()?, Content::Field(run))
+                (self.taffy.new_leaf_with_context(mapped.style, Ctx::Text(idx)).ok()?, Content::Field(Box::new(run)))
             }
             "hr" => {
                 (self.taffy.new_leaf(mapped.style).ok()?, Content::Box)
@@ -531,10 +531,39 @@ fn compute_bounds(boxes: &mut [LaidBox], st: &StyledTree) {
                 paint = union_aabb(paint, boxes[c].paint_bounds);
             }
         }
-        if !anonymous {
-            for sh in &s.shadows {
-                if !sh.inset {
-                    let outset = sh.blur.max(0.0) * 3.0 + sh.spread.max(0.0);
+        if let Some(fx) = s.effects.as_deref() {
+            if !anonymous {
+                for sh in &fx.shadows {
+                    if !sh.inset {
+                        let outset = sh.blur.max(0.0) * 3.0 + sh.spread.max(0.0);
+                        paint = union_aabb(paint, [
+                            own[0] + sh.x - outset,
+                            own[1] + sh.y - outset,
+                            own[2] + sh.x + outset,
+                            own[3] + sh.y + outset,
+                        ]);
+                    }
+                }
+                for sh in &fx.drop_shadows {
+                    let outset = sh.blur.max(0.0) * 3.0;
+                    paint = union_aabb(paint, [
+                        paint[0] + sh.x - outset,
+                        paint[1] + sh.y - outset,
+                        paint[2] + sh.x + outset,
+                        paint[3] + sh.y + outset,
+                    ]);
+                }
+                let blur = fx.filter_blur.max(0.0) * 3.0;
+                if blur > 0.0 {
+                    paint = [paint[0] - blur, paint[1] - blur, paint[2] + blur, paint[3] + blur];
+                }
+                if !fx.transforms.is_empty() {
+                    hit = transform_aabb(rect, hit, &fx.transforms, fx.transform_origin);
+                    paint = transform_aabb(rect, paint, &fx.transforms, fx.transform_origin);
+                }
+            } else {
+                for sh in &fx.text_shadows {
+                    let outset = sh.blur.max(0.0) * 3.0;
                     paint = union_aabb(paint, [
                         own[0] + sh.x - outset,
                         own[1] + sh.y - outset,
@@ -542,33 +571,6 @@ fn compute_bounds(boxes: &mut [LaidBox], st: &StyledTree) {
                         own[3] + sh.y + outset,
                     ]);
                 }
-            }
-            for sh in &s.drop_shadows {
-                let outset = sh.blur.max(0.0) * 3.0;
-                paint = union_aabb(paint, [
-                    paint[0] + sh.x - outset,
-                    paint[1] + sh.y - outset,
-                    paint[2] + sh.x + outset,
-                    paint[3] + sh.y + outset,
-                ]);
-            }
-            let blur = s.filter_blur.max(0.0) * 3.0;
-            if blur > 0.0 {
-                paint = [paint[0] - blur, paint[1] - blur, paint[2] + blur, paint[3] + blur];
-            }
-            if !s.transforms.is_empty() {
-                hit = transform_aabb(rect, hit, &s.transforms, s.transform_origin);
-                paint = transform_aabb(rect, paint, &s.transforms, s.transform_origin);
-            }
-        } else {
-            for sh in &s.text_shadows {
-                let outset = sh.blur.max(0.0) * 3.0;
-                paint = union_aabb(paint, [
-                    own[0] + sh.x - outset,
-                    own[1] + sh.y - outset,
-                    own[2] + sh.x + outset,
-                    own[3] + sh.y + outset,
-                ]);
             }
         }
         boxes[i].hit_bounds = hit;

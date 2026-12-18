@@ -13,16 +13,12 @@ fn paint_only(old: &ComputedStyle, new: &ComputedStyle) -> bool {
     paint.opacity = new.opacity;
     paint.color = new.color;
     paint.background_color = new.background_color;
-    paint.background_images.clone_from(&new.background_images);
-    paint.background_size.clone_from(&new.background_size);
-    paint.shadows.clone_from(&new.shadows);
-    paint.drop_shadows.clone_from(&new.drop_shadows);
-    paint.transforms.clone_from(&new.transforms);
-    paint.transform_origin = new.transform_origin;
     paint.radius = new.radius;
-    paint.filter_blur = new.filter_blur;
-    paint.backdrop_blur = new.backdrop_blur;
-    paint.brightness = new.brightness;
+    let old_text_shadows = paint.text_shadows().to_vec();
+    paint.effects.clone_from(&new.effects);
+    if paint.text_shadows() != old_text_shadows.as_slice() {
+        paint.effects_mut().text_shadows = old_text_shadows;
+    }
     paint.border.top.color = new.border.top.color;
     paint.border.bottom.color = new.border.bottom.color;
     paint.border.left.color = new.border.left.color;
