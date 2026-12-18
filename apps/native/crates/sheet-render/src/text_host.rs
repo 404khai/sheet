@@ -86,6 +86,14 @@ pub fn style(run: &TextRun) -> TextStyle {
 pub fn spans(run: &TextRun) -> Vec<Span> {
     run.spans
         .iter()
+        .filter(|s| {
+            s.size.is_some()
+                || s.weight.is_some()
+                || s.color.is_some()
+                || s.italic
+                || s.mono
+                || s.underline.is_some()
+        })
         .map(|s| {
             let mut out = Span::new(s.start, s.end);
             out.size = s.size;
@@ -310,7 +318,7 @@ pub struct RuneHost<'a> {
     pub images: &'a dyn Fn(&str) -> Option<(f32, f32)>,
 }
 
-const MEASURE_CACHE_LEN: usize = 2048;
+const MEASURE_CACHE_LEN: usize = 8192;
 
 struct MeasureEntry {
     text: String,
@@ -339,7 +347,9 @@ fn measure_slot(run: &TextRun, max_width: Option<u32>) -> usize {
 
 impl Host for RuneHost<'_> {
     fn measure_text(&mut self, run: &TextRun, max_width: Option<f32>) -> (f32, f32) {
-        if run.spans.is_empty() && run.boxes.is_empty() {
+        let metric_plain = run.boxes.is_empty()
+            && run.spans.iter().all(|s| s.size.is_none() && s.weight.is_none() && !s.italic && !s.mono);
+        if metric_plain {
             let max_bits = max_width.map(f32::to_bits);
             let slot = measure_slot(run, max_bits);
             let size_bits = run.base.size.to_bits();

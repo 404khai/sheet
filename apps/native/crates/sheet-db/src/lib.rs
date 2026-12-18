@@ -439,10 +439,10 @@ impl Db {
         let now = now_ms();
         let changed = self
             .conn
-            .execute(
+            .prepare_cached(
                 "UPDATE design SET canvas_document = ?1, canvas_version = 3, revision = revision + 1, updated_at = ?2 WHERE id = ?3 AND user_id = ?4 AND revision = ?5",
-                params![doc.to_json(), now, id, LOCAL_USER, expected],
             )
+            .and_then(|mut stmt| stmt.execute(params![doc.to_json(), now, id, LOCAL_USER, expected]))
             .map_err(sql("save design"))?;
         if changed == 1 {
             self.signal_if_committed();
@@ -450,8 +450,8 @@ impl Db {
         }
         let actual: Option<i64> = self
             .conn
-            .query_row("SELECT revision FROM design WHERE id = ?1 AND user_id = ?2", params![id, LOCAL_USER], |r| r.get(0))
-            .optional()
+            .prepare_cached("SELECT revision FROM design WHERE id = ?1 AND user_id = ?2")
+            .and_then(|mut stmt| stmt.query_row(params![id, LOCAL_USER], |r| r.get(0)).optional())
             .map_err(sql("read revision"))?;
         match actual {
             None => Err(DbError::NotFound { design: id.into() }),

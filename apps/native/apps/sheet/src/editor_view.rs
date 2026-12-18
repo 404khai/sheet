@@ -922,25 +922,28 @@ fn frame_menu() -> Menu {
 }
 
 fn toolbar(t: &Theme, ed: &Editor) -> El {
-    let pick = |kind: Tool| {
-        move |s: &mut App, _tx: &mut Tx| {
-            s.with_editor(|e, db| e.set_tool(db, kind));
-        }
-    };
-    crate::theme::glass(t, row().key("toolbar").h(48.0).px(6.0).gap(2.0).radius(24.0).continuous_corners().items_center(), 24.0, crate::lens::Glass::chrome(t.dark))
-        .child(tool(t, "tool/select", "pointer", ed.tool == Tool::Select).help("Select  V").on_press(pick(Tool::Select)))
-        .child(tool(t, "tool/hand", "hand", ed.tool == Tool::Hand).help("Hand  H").on_press(pick(Tool::Hand)))
-        .child(el().w(4.0))
-        .child(vdivider(t))
-        .child(el().w(4.0))
-        .child(tool(t, "tool/frame", "hash", false).help("Frame  F").on_press(|s: &mut App| s.open_frame_menu()))
-        .child(tool(t, "tool/rect", "square", ed.tool == Tool::Rect).help("Rectangle  R").on_press(pick(Tool::Rect)))
-        .child(tool(t, "tool/pen", "pen-tool", ed.tool == Tool::Pen).help("Pen  P").on_press(pick(Tool::Pen)))
-        .child(tool(t, "tool/text", "type", ed.tool == Tool::Text).help("Text  T").on_press(pick(Tool::Text)))
-        .child(el().w(4.0))
-        .child(vdivider(t))
-        .child(el().w(4.0))
-        .child(tool(t, "tool/comment", "comment", ed.tool == Tool::Comment).help("Comment  C").on_press(|s: &mut App| s.with_editor(|e, db| e.begin_comment_mode(db))))
+    let active = ed.tool;
+    memo("toolbar", (active, t.dark, t.vibrant_window()), || {
+        let pick = |kind: Tool| {
+            move |s: &mut App, _tx: &mut Tx| {
+                s.with_editor(|e, db| e.set_tool(db, kind));
+            }
+        };
+        crate::theme::glass(t, row().key("toolbar").h(48.0).px(6.0).gap(2.0).radius(24.0).continuous_corners().items_center(), 24.0, crate::lens::Glass::chrome(t.dark))
+            .child(tool(t, "tool/select", "pointer", active == Tool::Select).help("Select  V").on_press(pick(Tool::Select)))
+            .child(tool(t, "tool/hand", "hand", active == Tool::Hand).help("Hand  H").on_press(pick(Tool::Hand)))
+            .child(el().w(4.0))
+            .child(vdivider(t))
+            .child(el().w(4.0))
+            .child(tool(t, "tool/frame", "hash", false).help("Frame  F").on_press(|s: &mut App| s.open_frame_menu()))
+            .child(tool(t, "tool/rect", "square", active == Tool::Rect).help("Rectangle  R").on_press(pick(Tool::Rect)))
+            .child(tool(t, "tool/pen", "pen-tool", active == Tool::Pen).help("Pen  P").on_press(pick(Tool::Pen)))
+            .child(tool(t, "tool/text", "type", active == Tool::Text).help("Text  T").on_press(pick(Tool::Text)))
+            .child(el().w(4.0))
+            .child(vdivider(t))
+            .child(el().w(4.0))
+            .child(tool(t, "tool/comment", "comment", active == Tool::Comment).help("Comment  C").on_press(|s: &mut App| s.with_editor(|e, db| e.begin_comment_mode(db))))
+    })
 }
 
 fn zoom_pill(t: &Theme, ed: &Editor) -> El {
@@ -1336,11 +1339,18 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
         ed.doc.nodes.get(id).and_then(sheet_model::frames::DeviceFrame::of)
             .map_or(0.0, |d| (d.outset * d.scale(w, h)) as f32)
     };
+    let resizing = matches!(ed.gesture, Gesture::Resizing { .. });
     // Each top-level frame's name above it, as the editor labels frames.
-    let index = ed.index.clone();
-    let frames: Vec<NodeId> = match &ed.page {
-        Some(p) => index.children(p).to_vec(),
-        None => ed.doc.visible_roots(&None),
+    // During an active corner resize drag, skip shaping unrelated frame titles so every
+    // pointer move stays strictly inside the sub-frame budget.
+    let frames: Vec<NodeId> = if resizing {
+        Vec::new()
+    } else {
+        let index = ed.index.clone();
+        match &ed.page {
+            Some(p) => index.children(p).to_vec(),
+            None => ed.doc.visible_roots(&None),
+        }
     };
     // Later roots paint above earlier ones. Reserve the selected title first.
     // Skip frames whose title sits outside the padded viewport so large multi-frame
@@ -1447,7 +1457,7 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
             );
         }
     }
-    if ed.prototype.is_none() { layer = crate::comments::overlay(t, ed, layer); }
+    if ed.prototype.is_none() && !resizing { layer = crate::comments::overlay(t, ed, layer); }
     if ed.tool == Tool::Select && ed.canvas_text.is_none() && ed.playing.is_none() {
         let active = ed.component_drag.as_ref().and_then(|(_, p)| ed.slot_at(*p, &Default::default()));
         let active = active.as_ref().or(ed.slot_drop.as_ref()).or_else(|| match &ed.gesture {

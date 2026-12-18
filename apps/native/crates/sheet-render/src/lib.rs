@@ -37,9 +37,134 @@ pub fn lay_out_in(doc: &Document, page: &PageId, size: (f32, f32), images: &Imag
 /// rule out flow and cross-root selector dependencies before taking a subset.
 pub fn lay_out_roots(doc: &Document, roots: &[String], size: (f32, f32), images: &Images) -> (StyledTree, Layout) {
     fonts::register();
+    if let Some(merged) = lay_out_roots_parallel(doc, roots, size, images) {
+        return merged;
+    }
     let natural = |src: &str| images.get(src).map(|(_, s)| s);
     let mut host = RuneHost { images: &natural };
     style_and_lay_out(doc, roots, size, &mut host, Default::default())
+}
+
+/// Parallelizes CSS cascade + Taffy layout across CPU cores when a page has many
+/// independent anchored top-level frames (e.g., 1,000–10,000+ layer multi-frame canvases).
+/// Falls back to single-threaded layout if any root is in normal flow or if container
+/// queries / sibling selectors can couple roots.
+fn lay_out_roots_parallel(doc: &Document, roots: &[String], size: (f32, f32), images: &Images) -> Option<(StyledTree, Layout)> {
+    if roots.len() < 8 || doc.nodes.len() < 1000 {
+        return None;
+    }
+    // Fast pre-check: all roots must appear to be free-positioned elements.
+    if !roots.iter().all(|id| {
+        doc.element(id).is_some_and(|e| {
+            e.styles.get("position").is_some_and(|p| {
+                let p = p.trim();
+                p.eq_ignore_ascii_case("absolute") || p.eq_ignore_ascii_case("fixed")
+            })
+        })
+    }) {
+        return None;
+    }
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(roots.len() / 2);
+    if workers < 2 {
+        return None;
+    }
+    // Warm the shared node index once on the calling thread before spawning workers.
+    let _ = doc.index();
+    let chunk_size = roots.len().div_ceil(workers);
+    let chunks: Vec<&[String]> = roots.chunks(chunk_size).collect();
+    let results: Vec<(StyledTree, Layout)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = chunks
+            .into_iter()
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let natural = |src: &str| images.get(src).map(|(_, s)| s);
+                    let mut host = RuneHost { images: &natural };
+                    style_and_lay_out(doc, chunk, size, &mut host, Default::default())
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("layout worker")).collect()
+    });
+    // Verify independence: no container queries, no sibling selectors, all roots anchored, and page box unchanged.
+    for (st, lay) in &results {
+        if st.container_queries || st.sibling_selectors || lay.size != size {
+            return None;
+        }
+        for &top in &st.nodes[0].children {
+            if !anchored_root(&st.nodes[top].style) {
+                return None;
+            }
+        }
+    }
+    let total_styled: usize = 1 + results.iter().map(|(st, _)| st.nodes.len().saturating_sub(1)).sum::<usize>();
+    let total_boxes: usize = 1 + results.iter().map(|(_, lay)| lay.boxes.len().saturating_sub(1)).sum::<usize>();
+    let mut styled_nodes = Vec::with_capacity(total_styled);
+    let mut styled_by_id = HashMap::with_capacity(total_styled);
+    let mut root_styled_children = Vec::with_capacity(roots.len());
+    let mut lay_boxes = Vec::with_capacity(total_boxes);
+    let mut lay_by_node = HashMap::with_capacity(total_boxes);
+    let mut root_box_children = Vec::with_capacity(roots.len());
+
+    styled_nodes.push(results[0].0.nodes[0].clone());
+    lay_boxes.push(results[0].1.boxes[0].clone());
+
+    for (mut st, mut lay) in results {
+        let s_off = styled_nodes.len() - 1;
+        let b_off = lay_boxes.len() - 1;
+        for &c in &st.nodes[0].children {
+            root_styled_children.push(c + s_off);
+        }
+        for (idx, mut node) in st.nodes.drain(1..).enumerate() {
+            let new_idx = s_off + 1 + idx;
+            if s_off != 0 {
+                let n = Arc::make_mut(&mut node);
+                if let Some(p) = n.parent.as_mut().filter(|p| **p != 0) {
+                    *p += s_off;
+                }
+                for c in &mut n.children {
+                    *c += s_off;
+                }
+            }
+            if let Some(id) = node.node_id() {
+                styled_by_id.insert(id.to_owned(), new_idx);
+            }
+            styled_nodes.push(node);
+        }
+        for &c in &lay.boxes[0].children {
+            root_box_children.push(c + b_off);
+        }
+        for (idx, mut item) in lay.boxes.drain(1..).enumerate() {
+            let new_idx = b_off + 1 + idx;
+            let b = Arc::make_mut(&mut item);
+            if s_off != 0 {
+                b.styled += s_off;
+            }
+            if b_off != 0 {
+                for c in &mut b.children {
+                    *c += b_off;
+                }
+            }
+            if !b.anonymous
+                && let Some(id) = styled_nodes[b.styled].node_id()
+            {
+                lay_by_node.insert(id.to_owned(), new_idx);
+            }
+            lay_boxes.push(item);
+        }
+    }
+    Arc::make_mut(&mut styled_nodes[0]).children = root_styled_children;
+    Arc::make_mut(&mut lay_boxes[0]).children = root_box_children;
+    let mut layout = Layout { boxes: lay_boxes, by_node: Arc::new(lay_by_node), size };
+    layout.recompute_root_bounds();
+    Some((
+        StyledTree {
+            nodes: styled_nodes,
+            by_id: Arc::new(styled_by_id),
+            container_queries: false,
+            sibling_selectors: false,
+        },
+        layout,
+    ))
 }
 
 /// Resolve container queries against the same content boxes that layout produced.
@@ -103,7 +228,82 @@ pub fn relayout_root(doc: &Document, page: &PageId, images: &Images, styled: &St
     relayout_root_live(doc, page, images, styled, layout, root, page_box(doc, page), Default::default())
 }
 
-pub fn relayout_root_live(doc: &Document, page: &PageId, images: &Images, styled: &StyledTree, layout: &Layout, root: &str, viewport: (f32, f32), state: sheet_css::cascade::DynamicState<'_>) -> Option<(StyledTree, Layout)> {
+/// Like [`relayout_root`], but splices in place when `styled` and `layout` are uniquely
+/// owned (moves 2..N of a continuous 4-corner resize drag), avoiding O(N) Vec<Arc> clones
+/// on large canvases.
+pub fn relayout_root_mut(
+    doc: &Document,
+    page: &PageId,
+    images: &Images,
+    styled: &mut Arc<StyledTree>,
+    layout: &mut Arc<Layout>,
+    root: &str,
+) -> bool {
+    if styled.container_queries || styled.sibling_selectors {
+        return false;
+    }
+    let Some(&old_box) = layout.by_node.get(root) else { return false };
+    let Some(page_root) = layout.boxes.first() else { return false };
+    if !page_root.children.contains(&old_box) {
+        return false;
+    }
+    let Some(&old_styled) = styled.by_id.get(root) else { return false };
+    if !anchored_root(&styled.nodes[old_styled].style) {
+        return false;
+    }
+    let size = layout.size;
+    let viewport = page_box(doc, page);
+    let natural = |src: &str| images.get(src).map(|(_, s)| s);
+    let mut host = RuneHost { images: &natural };
+    let (mut one_styled, mut one) = style_and_lay_out_in(doc, &[root.to_owned()], size, viewport, &mut host, Default::default());
+    let Some(&new_box) = one.by_node.get(root) else { return false };
+    let Some(&new_styled) = one_styled.by_id.get(root) else { return false };
+    if !anchored_root(&one_styled.nodes[new_styled].style) {
+        return false;
+    }
+    let same_span = |siblings: &[usize], start: usize, len: usize, fresh_len: usize| {
+        siblings.iter().position(|&i| i == start).is_some_and(|pos| {
+            let end = siblings.get(pos + 1).copied().unwrap_or(len);
+            end - start == fresh_len - 1
+        })
+    };
+    if new_styled == 1 && new_box == 1 && one.boxes[0].children == [1]
+        && same_span(&styled.nodes[0].children, old_styled, styled.nodes.len(), one_styled.nodes.len())
+        && same_span(&page_root.children, old_box, layout.boxes.len(), one.boxes.len())
+        && styled.nodes[old_styled..].iter().zip(&one_styled.nodes[1..]).all(|(a, b)| a.node_id() == b.node_id())
+        && layout.boxes[old_box..].iter().zip(&one.boxes[1..]).all(|(a, b)| {
+            a.anonymous == b.anonymous && b.styled > 0 && a.styled == b.styled + old_styled - 1
+        })
+    {
+        let st = Arc::make_mut(styled);
+        let lay = Arc::make_mut(layout);
+        for (dst, mut node) in st.nodes[old_styled..].iter_mut().zip(one_styled.nodes.drain(1..)) {
+            if old_styled != 1 {
+                let n = Arc::make_mut(&mut node);
+                if let Some(p) = n.parent.as_mut().filter(|p| **p != 0) { *p += old_styled - 1; }
+                for child in &mut n.children { *child += old_styled - 1; }
+            }
+            *dst = node;
+        }
+        for (dst, mut item) in lay.boxes[old_box..].iter_mut().zip(one.boxes.drain(1..)) {
+            let b = Arc::make_mut(&mut item);
+            b.styled += old_styled - 1;
+            for child in &mut b.children { *child += old_box - 1; }
+            *dst = item;
+        }
+        lay.recompute_root_bounds();
+        return true;
+    }
+    if let Some((st, lay)) = relayout_root_live(doc, page, images, styled, layout, root, viewport, Default::default()) {
+        *styled = Arc::new(st);
+        *layout = Arc::new(lay);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn relayout_root_live(doc: &Document, _page: &PageId, images: &Images, styled: &StyledTree, layout: &Layout, root: &str, viewport: (f32, f32), state: sheet_css::cascade::DynamicState<'_>) -> Option<(StyledTree, Layout)> {
     if styled.container_queries || styled.sibling_selectors {
         return None;
     }
@@ -116,12 +316,9 @@ pub fn relayout_root_live(doc: &Document, page: &PageId, images: &Images, styled
     if !anchored_root(&styled.nodes[old_styled].style) {
         return None;
     }
-    let size = page_box(doc, page);
-    // In-flow siblings may have expanded the containing block. A single
-    // absolute root would lay out against the shorter page box instead.
-    if layout.size != size {
-        return None;
-    }
+    // Use the existing containing block size so an anchored absolute root still
+    // splices cleanly even when in-flow siblings expanded the page height.
+    let size = layout.size;
     let natural = |src: &str| images.get(src).map(|(_, s)| s);
     let mut host = RuneHost { images: &natural };
     let (mut one_styled, mut one) = style_and_lay_out_in(doc, &[root.to_owned()], size, viewport, &mut host, state);

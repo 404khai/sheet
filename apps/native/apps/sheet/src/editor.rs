@@ -520,7 +520,7 @@ pub fn covered(css: &str) -> bool {
 }
 
 /// What a drag on empty canvas does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tool {
     Select,
     Hand,
@@ -3566,11 +3566,21 @@ impl Editor {
     fn lay_out_live(&mut self, id: &str) {
         let base = self.live_base.get_or_insert_with(|| (self.styled.clone(), self.layout.clone())).clone();
         let root = self.top_root(&base.1, id);
-        let partial = root.as_deref().and_then(|r| sheet_render::relayout_root(&self.doc, &self.page, &self.images, &base.0, &base.1, r));
-        match (root, partial) {
-            (Some(root), Some((styled, layout))) => {
+        let spliced = root.as_deref().is_some_and(|r| {
+            // If we already spliced this root on the previous drag move, mutate our uniquely-owned
+            // preview trees in place instead of cloning 10k-element Vec<Arc>s from base.
+            if self.live_root.as_deref() == Some(r) {
+                sheet_render::relayout_root_mut(&self.doc, &self.page, &self.images, &mut self.styled, &mut self.layout, r)
+            } else if let Some((styled, layout)) = sheet_render::relayout_root(&self.doc, &self.page, &self.images, &base.0, &base.1, r) {
                 self.styled = Arc::new(styled);
                 self.layout = Arc::new(layout);
+                true
+            } else {
+                false
+            }
+        });
+        match (root, spliced) {
+            (Some(root), true) => {
                 self.live_root = Some(root);
                 self.live_gen += 1;
             }

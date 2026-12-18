@@ -1,5 +1,6 @@
 //! The computed style of one box: typed, with inheritance applied.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
@@ -537,31 +538,43 @@ pub fn compute(declared: &BTreeMap<String, String>, parent: &ComputedStyle, rem:
 
     for (name, value) in declared {
         let v = value.trim();
-        let lower = v.to_ascii_lowercase();
-        if lower == "inherit" {
+        let lower: Cow<'_, str> = if v.bytes().any(|b| b.is_ascii_uppercase()) {
+            Cow::Owned(v.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(v)
+        };
+        let lower_str = lower.as_ref();
+        if lower_str == "inherit" {
             apply_inherit(&mut s, parent, name);
             continue;
         }
-        if lower == "initial" || lower == "unset" || lower == "revert" {
+        if lower_str == "initial" || lower_str == "unset" || lower_str == "revert" {
             continue;
         }
         match name.as_str() {
             "display" => {
-                s.display = match lower.split_whitespace().collect::<Vec<_>>().as_slice() {
-                    ["none"] => Display::None,
-                    ["block"] | ["flow-root"] | ["list-item"] | ["block", "flow"] | ["table"] | ["table-row"] | ["table-cell"] => Display::Block,
-                    ["inline"] => Display::Inline,
-                    ["inline-block"] | ["inline-table"] => Display::InlineBlock,
-                    ["flex"] | ["block", "flex"] | ["-webkit-box"] | ["-webkit-flex"] => Display::Flex,
-                    ["inline-flex"] | ["inline", "flex"] => Display::InlineFlex,
-                    ["grid"] | ["block", "grid"] => Display::Grid,
-                    ["inline-grid"] | ["inline", "grid"] => Display::InlineGrid,
-                    ["contents"] => Display::Contents,
-                    _ => s.display,
+                s.display = match lower_str {
+                    "none" => Display::None,
+                    "block" | "flow-root" | "list-item" | "table" | "table-row" | "table-cell" => Display::Block,
+                    "inline" => Display::Inline,
+                    "inline-block" | "inline-table" => Display::InlineBlock,
+                    "flex" | "-webkit-box" | "-webkit-flex" => Display::Flex,
+                    "inline-flex" => Display::InlineFlex,
+                    "grid" => Display::Grid,
+                    "inline-grid" => Display::InlineGrid,
+                    "contents" => Display::Contents,
+                    _ => match lower_str.split_whitespace().collect::<Vec<_>>().as_slice() {
+                        ["block", "flow"] => Display::Block,
+                        ["block", "flex"] => Display::Flex,
+                        ["inline", "flex"] => Display::InlineFlex,
+                        ["block", "grid"] => Display::Grid,
+                        ["inline", "grid"] => Display::InlineGrid,
+                        _ => s.display,
+                    },
                 }
             }
             "position" => {
-                s.position = match lower.as_str() {
+                s.position = match lower.as_ref() {
                     "relative" => Position::Relative,
                     "absolute" => Position::Absolute,
                     "fixed" => Position::Fixed,
@@ -612,7 +625,7 @@ pub fn compute(declared: &BTreeMap<String, String>, parent: &ComputedStyle, rem:
                     _ => continue,
                 };
                 if n.ends_with("-width") {
-                    b.width = match lower.as_str() {
+                    b.width = match lower.as_ref() {
                         "thin" => 1.0,
                         "medium" => 3.0,
                         "thick" => 5.0,
@@ -620,7 +633,7 @@ pub fn compute(declared: &BTreeMap<String, String>, parent: &ComputedStyle, rem:
                     }
                     .max(0.0);
                 } else if n.ends_with("-style") {
-                    b.style = match lower.as_str() {
+                    b.style = match lower.as_ref() {
                         "solid" | "groove" | "ridge" | "inset" | "outset" => BorderStyle::Solid,
                         "dashed" => BorderStyle::Dashed,
                         "dotted" => BorderStyle::Dotted,
@@ -645,7 +658,7 @@ pub fn compute(declared: &BTreeMap<String, String>, parent: &ComputedStyle, rem:
             }
             "box-sizing" => s.box_sizing_border = lower == "border-box",
             "flex-direction" => {
-                s.flex_direction = match lower.as_str() {
+                s.flex_direction = match lower.as_ref() {
                     "row-reverse" => FlexDirection::RowReverse,
                     "column" => FlexDirection::Column,
                     "column-reverse" => FlexDirection::ColumnReverse,
@@ -653,7 +666,7 @@ pub fn compute(declared: &BTreeMap<String, String>, parent: &ComputedStyle, rem:
                 }
             }
             "flex-wrap" => {
-                s.flex_wrap = match lower.as_str() {
+                s.flex_wrap = match lower.as_ref() {
                     "wrap" => Wrap::Wrap,
                     "wrap-reverse" => Wrap::WrapReverse,
                     _ => Wrap::NoWrap,
@@ -680,7 +693,7 @@ pub fn compute(declared: &BTreeMap<String, String>, parent: &ComputedStyle, rem:
             "grid-row-start" => s.grid_row.0 = grid_line(v),
             "grid-row-end" => s.grid_row.1 = grid_line(v),
             "overflow-x" | "overflow-y" => {
-                let o = match lower.as_str() {
+                let o = match lower.as_ref() {
                     "hidden" | "clip" => Overflow::Hidden,
                     "scroll" | "auto" | "overlay" => Overflow::Scroll,
                     _ => Overflow::Visible,
@@ -752,7 +765,7 @@ pub fn compute(declared: &BTreeMap<String, String>, parent: &ComputedStyle, rem:
                 }
             }
             "object-fit" => {
-                s.object_fit = match lower.as_str() {
+                s.object_fit = match lower.as_ref() {
                     "contain" => ObjectFit::Contain,
                     "cover" => ObjectFit::Cover,
                     "none" => ObjectFit::None,
@@ -781,7 +794,7 @@ pub fn compute(declared: &BTreeMap<String, String>, parent: &ComputedStyle, rem:
                 s.letter_spacing = if lower == "normal" { 0.0 } else { len(v).and_then(|l| l.resolve(s.font_size)).unwrap_or(s.letter_spacing) }
             }
             "text-align" => {
-                s.text_align = match lower.as_str() {
+                s.text_align = match lower.as_ref() {
                     "center" | "-webkit-center" => TextAlign::Center,
                     "right" | "end" => TextAlign::End,
                     "justify" => TextAlign::Justify,
@@ -789,7 +802,7 @@ pub fn compute(declared: &BTreeMap<String, String>, parent: &ComputedStyle, rem:
                 }
             }
             "text-transform" => {
-                s.text_transform = match lower.as_str() {
+                s.text_transform = match lower.as_ref() {
                     "uppercase" => TextTransform::Upper,
                     "lowercase" => TextTransform::Lower,
                     "capitalize" => TextTransform::Capitalize,
@@ -797,7 +810,7 @@ pub fn compute(declared: &BTreeMap<String, String>, parent: &ComputedStyle, rem:
                 }
             }
             "white-space" | "text-wrap" | "text-wrap-mode" => {
-                s.white_space = match lower.as_str() {
+                s.white_space = match lower.as_ref() {
                     "nowrap" => WhiteSpace::NoWrap,
                     "pre" => WhiteSpace::Pre,
                     "pre-wrap" | "break-spaces" => WhiteSpace::PreWrap,

@@ -84,11 +84,11 @@ debug = false
 opt-level = 2
 
 [profile.release]
-# Full LTO with a single codegen unit eliminates cross-crate dead code and duplicate
-# monomorphizations, shrinking the shipped binaries while enabling full inlining across
-# sheet-model, sheet-css, sheet-layout, sheet-render, and rune.
+# Single codegen unit with thin LTO eliminates cross-crate dead code and duplicate
+# monomorphizations, shrinking the shipped binaries and enabling cross-crate inlining
+# across sheet-model, sheet-css, sheet-layout, sheet-render, and rune without stalling CI.
 codegen-units = 1
 incremental = false
-lto = "fat"
+lto = "thin"
 opt-level = 3
 strip = true

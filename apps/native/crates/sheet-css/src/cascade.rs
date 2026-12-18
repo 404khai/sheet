@@ -259,6 +259,46 @@ pub fn media_matches(query: &str, viewport: (f32, f32), dark: bool) -> bool {
 }
 
 impl Sheets {
+    /// Caches compiled stylesheets on this thread so repeated live resizes, hover
+    /// previews, and single-frame splices skip reparsing unchanged CSS rules.
+    pub fn compile_cached(doc: &Document, viewport: (f32, f32)) -> Arc<Sheets> {
+        if doc.stylesheets.is_empty() {
+            static EMPTY: std::sync::OnceLock<Arc<Sheets>> = std::sync::OnceLock::new();
+            return EMPTY.get_or_init(|| Arc::new(Sheets { rules: Vec::new(), index: RuleIndex::default() })).clone();
+        }
+        struct Entry {
+            viewport: (u32, u32),
+            order: Vec<String>,
+            sheets: HashMap<String, sheet_model::StyleSheet>,
+            compiled: Arc<Sheets>,
+        }
+        thread_local! {
+            static CACHE: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
+        }
+        let vp = (viewport.0.to_bits(), viewport.1.to_bits());
+        CACHE.with_borrow_mut(|cache| {
+            if let Some(pos) = cache.iter().position(|e| {
+                e.viewport == vp && e.order == doc.stylesheet_order && e.sheets == doc.stylesheets
+            }) {
+                let entry = cache.remove(pos);
+                let compiled = entry.compiled.clone();
+                cache.push(entry);
+                return compiled;
+            }
+            let compiled = Arc::new(Sheets::compile(doc, viewport));
+            if cache.len() >= 4 {
+                cache.remove(0);
+            }
+            cache.push(Entry {
+                viewport: vp,
+                order: doc.stylesheet_order.clone(),
+                sheets: doc.stylesheets.clone(),
+                compiled: compiled.clone(),
+            });
+            compiled
+        })
+    }
+
     pub fn compile(doc: &Document, viewport: (f32, f32)) -> Sheets {
         let mut rules = Vec::new();
         for sheet in doc.ordered_stylesheets() {
@@ -560,7 +600,7 @@ impl StyledTree {
         mut capture: Option<(&str, &HashSet<NodeId>, &mut HashMap<NodeId, BTreeMap<String, String>>)>,
         mut inputs: Option<&mut LiveInputs>,
     ) -> StyledTree {
-        let sheets = Sheets::compile(doc, env.viewport);
+        let sheets = Sheets::compile_cached(doc, env.viewport);
         let container_queries = sheets.rules.iter().any(|r| !r.containers.is_empty());
         let index = doc.index();
         let uses_siblings = sheets.rules.iter().flat_map(|r| &r.selectors).any(Selector::uses_siblings);

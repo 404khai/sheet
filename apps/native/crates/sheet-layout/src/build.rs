@@ -1,5 +1,6 @@
 //! Styled tree → Taffy tree → laid-out boxes in page coordinates.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -97,17 +98,27 @@ impl<'a> Builder<'a> {
     }
 
     /// Children with `display: contents` spliced in and `display: none` dropped.
-    fn flat_children(&self, i: usize) -> Vec<usize> {
-        let mut out = Vec::new();
-        for &c in &self.st.nodes[i].children {
+    fn flat_children(&self, i: usize) -> Cow<'a, [usize]> {
+        let raw = &self.st.nodes[i].children;
+        let needs_filter = raw.iter().any(|&c| {
+            matches!(
+                (&self.st.nodes[c].source, self.style(c).display),
+                (Source::Element { .. }, Display::None | Display::Contents)
+            )
+        });
+        if !needs_filter {
+            return Cow::Borrowed(raw.as_slice());
+        }
+        let mut out = Vec::with_capacity(raw.len());
+        for &c in raw {
             let s = self.style(c);
             match (&self.st.nodes[c].source, s.display) {
                 (Source::Element { .. }, Display::None) => {}
-                (Source::Element { .. }, Display::Contents) => out.extend(self.flat_children(c)),
+                (Source::Element { .. }, Display::Contents) => out.extend_from_slice(&self.flat_children(c)),
                 _ => out.push(c),
             }
         }
-        out
+        Cow::Owned(out)
     }
 
     fn is_text(&self, i: usize) -> bool {
@@ -152,7 +163,7 @@ impl<'a> Builder<'a> {
             Source::Element { .. } if self.tag(i) == "br" => b.line_break(),
             Source::Element { .. } => {
                 let start = b.open_box();
-                for c in self.flat_children(i) {
+                for &c in self.flat_children(i).iter() {
                     self.push_inline(b, c);
                 }
                 if let Some(boxed) = crate::text::InlineBox::from_style(self.style(i)) {
@@ -247,7 +258,7 @@ impl<'a> Builder<'a> {
         let s = self.style(i);
         let mut out = Vec::new();
         if s.display.is_flex() || s.display.is_grid() {
-            for k in kids {
+            for &k in kids.iter() {
                 if self.is_text(k) {
                     let mut b = RunBuilder::new(s);
                     self.push_inline(&mut b, k);
@@ -261,7 +272,7 @@ impl<'a> Builder<'a> {
             return out;
         }
         let mut run = Vec::new();
-        for k in kids {
+        for &k in kids.iter() {
             if self.inline_level(k) {
                 run.push(k);
             } else if self.out_of_flow(k) {
@@ -369,7 +380,8 @@ fn relative_offset(s: &ComputedStyle) -> (f32, f32) {
 
 /// Lays out `styled` (built for one page) in a page box of `page` points.
 pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Layout {
-    let mut b = Builder { st: styled, taffy: TaffyTree::new(), runs: Vec::new(), meta: HashMap::new(), calcs: Vec::new(), host };
+    let cap = styled.nodes.len();
+    let mut b = Builder { st: styled, taffy: TaffyTree::with_capacity(cap), runs: Vec::new(), meta: HashMap::with_capacity(cap), calcs: Vec::new(), host };
     let kids = b.children(0);
     let root_style = Style {
         display: taffy::style::Display::Block,
@@ -439,13 +451,16 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
         run_layout(&mut b.taffy);
     }
 
-    let mut out = Layout { boxes: Vec::new(), by_node: Arc::default(), size: page };
-    collect(&b.taffy, &mut b.meta, styled, root, (0.0, 0.0), &mut out);
-    if let Some(first) = out.boxes.first() {
-        out.size = (first.rect[2], first.rect[3]);
+    let mut boxes = Vec::with_capacity(cap);
+    let mut by_node = HashMap::with_capacity(cap);
+    collect(&b.taffy, &mut b.meta, styled, root, (0.0, 0.0), &mut boxes, &mut by_node);
+    let size = boxes.first().map_or(page, |first| (first.rect[2], first.rect[3]));
+    compute_bounds(&mut boxes, styled);
+    Layout {
+        boxes: boxes.into_iter().map(Arc::new).collect(),
+        by_node: Arc::new(by_node),
+        size,
     }
-    compute_bounds(&mut out, styled);
-    out
 }
 
 fn union_aabb(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
@@ -498,25 +513,25 @@ fn transform_aabb(rect: [f32; 4], aabb: [f32; 4], transforms: &[Transform], orig
     ]
 }
 
-fn compute_bounds(layout: &mut Layout, st: &StyledTree) {
+fn compute_bounds(boxes: &mut [LaidBox], st: &StyledTree) {
     // Preorder guarantees children have indices > parent.
-    for i in (0..layout.boxes.len()).rev() {
-        let b = &layout.boxes[i];
-        let [x, y, w, h] = b.rect;
+    for i in (0..boxes.len()).rev() {
+        let (rect, styled, anonymous) = (boxes[i].rect, boxes[i].styled, boxes[i].anonymous);
+        let [x, y, w, h] = rect;
         let own = [x, y, x + w.max(0.0), y + h.max(0.0)];
-        let s = &st.nodes[b.styled].style;
-        let clips = !b.anonymous
+        let s = &st.nodes[styled].style;
+        let clips = !anonymous
             && (s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
         let mut hit = own;
         let mut paint = own;
         if !clips {
-            for &c in &b.children {
-                let child = &layout.boxes[c];
-                hit = union_aabb(hit, child.hit_bounds);
-                paint = union_aabb(paint, child.paint_bounds);
+            for idx in 0..boxes[i].children.len() {
+                let c = boxes[i].children[idx];
+                hit = union_aabb(hit, boxes[c].hit_bounds);
+                paint = union_aabb(paint, boxes[c].paint_bounds);
             }
         }
-        if !b.anonymous {
+        if !anonymous {
             for sh in &s.shadows {
                 if !sh.inset {
                     let outset = sh.blur.max(0.0) * 3.0 + sh.spread.max(0.0);
@@ -542,8 +557,8 @@ fn compute_bounds(layout: &mut Layout, st: &StyledTree) {
                 paint = [paint[0] - blur, paint[1] - blur, paint[2] + blur, paint[3] + blur];
             }
             if !s.transforms.is_empty() {
-                hit = transform_aabb(b.rect, hit, &s.transforms, s.transform_origin);
-                paint = transform_aabb(b.rect, paint, &s.transforms, s.transform_origin);
+                hit = transform_aabb(rect, hit, &s.transforms, s.transform_origin);
+                paint = transform_aabb(rect, paint, &s.transforms, s.transform_origin);
             }
         } else {
             for sh in &s.text_shadows {
@@ -556,9 +571,8 @@ fn compute_bounds(layout: &mut Layout, st: &StyledTree) {
                 ]);
             }
         }
-        let b_mut = Arc::make_mut(&mut layout.boxes[i]);
-        b_mut.hit_bounds = hit;
-        b_mut.paint_bounds = paint;
+        boxes[i].hit_bounds = hit;
+        boxes[i].paint_bounds = paint;
     }
 }
 
@@ -580,7 +594,15 @@ impl Layout {
     }
 }
 
-fn collect(taffy: &TaffyTree<Ctx>, meta: &mut HashMap<NodeId, Meta>, st: &StyledTree, id: NodeId, origin: (f32, f32), out: &mut Layout) -> Option<usize> {
+fn collect(
+    taffy: &TaffyTree<Ctx>,
+    meta: &mut HashMap<NodeId, Meta>,
+    st: &StyledTree,
+    id: NodeId,
+    origin: (f32, f32),
+    boxes: &mut Vec<LaidBox>,
+    by_node: &mut HashMap<String, usize>,
+) -> Option<usize> {
     let m = meta.remove(&id)?;
     // Rounding both edges of a flex item can lose almost a pixel. Reflowing at that
     // width would wrap a label whose measured max-content width fitted on one line.
@@ -588,11 +610,11 @@ fn collect(taffy: &TaffyTree<Ctx>, meta: &mut HashMap<NodeId, Meta>, st: &Styled
     let (dx, dy) = if m.anonymous { (0.0, 0.0) } else { relative_offset(&st.nodes[m.styled].style) };
     let x = origin.0 + l.location.x + dx;
     let y = origin.1 + l.location.y + dy;
-    let index = out.boxes.len();
+    let index = boxes.len();
     if !m.anonymous
         && let Some(node) = st.nodes[m.styled].node_id()
     {
-        Arc::make_mut(&mut out.by_node).insert(node.to_owned(), index);
+        by_node.insert(node.to_owned(), index);
     }
     let content_size = (
         (l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right - l.scrollbar_size.width).max(0.0),
@@ -600,14 +622,14 @@ fn collect(taffy: &TaffyTree<Ctx>, meta: &mut HashMap<NodeId, Meta>, st: &Styled
     );
     let rect = [x, y, l.size.width, l.size.height];
     let own = [x, y, x + l.size.width.max(0.0), y + l.size.height.max(0.0)];
-    out.boxes.push(Arc::new(LaidBox { content_size, styled: m.styled, anonymous: m.anonymous, content: m.content, rect, hit_bounds: own, paint_bounds: own, children: Vec::new() }));
+    boxes.push(LaidBox { content_size, styled: m.styled, anonymous: m.anonymous, content: m.content, rect, hit_bounds: own, paint_bounds: own, children: Vec::new() });
     let kids: Vec<NodeId> = taffy.children(id).unwrap_or_default();
     let mut child_indices = Vec::with_capacity(kids.len());
     for k in kids {
-        if let Some(c) = collect(taffy, meta, st, k, (x, y), out) {
+        if let Some(c) = collect(taffy, meta, st, k, (x, y), boxes, by_node) {
             child_indices.push(c);
         }
     }
-    Arc::make_mut(&mut out.boxes[index]).children = child_indices;
+    boxes[index].children = child_indices;
     Some(index)
 }

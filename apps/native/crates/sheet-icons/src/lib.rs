@@ -120,8 +120,16 @@ pub fn search(query: &str, library: Option<Library>, limit: usize) -> Vec<Match>
         .into_iter()
         .flat_map(|l| l.index().icons.iter().filter(|(k, _)| k.contains(&needle)).map(move |(_, i)| Match { library: l, name: i.name.clone() }))
         .collect();
-    out.sort_by(|a, b| a.name.len().cmp(&b.name.len()).then_with(|| a.name.cmp(&b.name)));
-    out.truncate(limit);
+    let cmp = |a: &Match, b: &Match| a.name.len().cmp(&b.name.len()).then_with(|| a.name.cmp(&b.name));
+    if limit == 0 {
+        out.clear();
+    } else if out.len() > limit {
+        out.select_nth_unstable_by(limit - 1, cmp);
+        out.truncate(limit);
+        out.sort_unstable_by(cmp);
+    } else {
+        out.sort_unstable_by(cmp);
+    }
     out
 }
 
