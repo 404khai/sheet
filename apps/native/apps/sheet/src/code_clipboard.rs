@@ -17,6 +17,15 @@ pub fn looks_like_html(text: &str) -> bool {
     t.starts_with('<') && t.ends_with('>') && !t.starts_with("<?")
 }
 
+fn standalone_svg(text: &str) -> Option<sheet_icons::svg::SvgElement> {
+    let text = text.trim();
+    if !text.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("<svg")) && !text.starts_with("<?xml") {
+        return None;
+    }
+    let root = sheet_icons::svg::parse(text).ok()?;
+    (!["left", "right", "top", "bottom", "inset"].iter().any(|k| root.styles.contains_key(*k))).then_some(root)
+}
+
 impl Editor {
     /// Imports `html` as layers: inside the selected container, else beside the selection,
     /// else on the page. Returns whether anything was added.
@@ -98,6 +107,8 @@ impl crate::App {
             if ours {
                 let clip = s.clipboard.clone();
                 s.with_editor(|e, db| e.paste(db, &clip));
+            } else if let Some(root) = standalone_svg(text).or_else(|| content.html().and_then(standalone_svg)) {
+                s.with_editor(|e, db| { e.insert_svg_root(db, &root, ""); });
             } else if let Some(markup) = markup {
                 let html = markup.to_owned();
                 s.with_editor(|e, db| {

@@ -551,7 +551,13 @@ impl App {
         let shift = tx.mods().shift;
         self.with_editor(|e, db| match d.phase {
             rune::Phase::Down => e.begin_resize(handle),
-            rune::Phase::Move => e.preview_resize([d.dx / e.zoom, d.dy / e.zoom], shift),
+            rune::Phase::Move => {
+                if !e.preview_resize([d.dx / e.zoom, d.dy / e.zoom], shift) {
+                    tx.live_only();
+                } else if e.live_root.is_some() && !e.rulers && let Some(token) = e.resize_region.mount_token() {
+                    tx.retained_only(token);
+                }
+            }
             rune::Phase::Up => e.end_resize(db, d.cancelled()),
         });
     }

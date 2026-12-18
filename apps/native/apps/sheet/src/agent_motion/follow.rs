@@ -4,6 +4,9 @@
 
 use std::time::{Duration, Instant};
 
+mod insert;
+pub(super) use insert::InsertReveal;
+
 use rune::{El, Tx, row};
 
 use super::{AgentMotion, Area, dither};
@@ -117,6 +120,9 @@ impl Editor {
     /// Starts a flight to the newest place a followed agent writes, and moves the
     /// camera along one in flight.
     pub fn step_follow(&mut self, tx: &mut Tx) -> bool {
+        if let Some(insert) = self.agent_motion.insert.take() {
+            return self.step_insert(insert, tx);
+        }
         if !self.agent_motion.following() || self.prototype.is_some() || !self.gesture.is_idle() {
             self.agent_motion.glide = None;
             return false;
