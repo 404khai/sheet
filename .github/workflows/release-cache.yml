@@ -1,0 +1,62 @@
+name: Release cache
+
+# GitHub only lets a tag run restore caches saved on its own ref or the default branch, so a
+# cache saved by one release is invisible to the next. This keeps the Cargo cache the release
+# workflow restores fresh on main: it rebuilds only when dependencies or the toolchain change,
+# and the weekly run just touches the cache so GitHub does not evict it after 7 idle days.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/native/Cargo.lock
+      - apps/native/rust-toolchain.toml
+      - .github/actions/setup-native/**
+      - .github/workflows/release-cache.yml
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: release-cache
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  warm:
+    name: Warm · ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-latest
+          - name: Windows x64
+            os: windows-latest
+          - name: Linux x64
+            os: ubuntu-22.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-native
+        id: setup
+        with:
+          save-cache: "true"
+
+      - name: Build
+        if: steps.setup.outputs.cache-hit != 'true'
+        working-directory: apps/native
+        run: |
+          cargo build --locked --release -p sheet -p sheet-server
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            cargo build --locked --release -p sheet-updates --example package-macos
+          fi

@@ -1,0 +1,45 @@
+name: Set up the native build
+description: >
+  System packages, the pinned Rust toolchain and the shared Cargo cache. The release and
+  cache-warming workflows both use this so their cache keys match exactly.
+
+inputs:
+  save-cache:
+    description: Save the Cargo cache after the job (only the default branch should).
+    default: "false"
+
+outputs:
+  cache-hit:
+    description: Whether an exact Cargo cache entry was restored.
+    value: ${{ steps.cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Linux dependencies
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq --no-install-recommends pigz libxkbcommon-dev libwayland-dev libx11-dev \
+          libxcursor-dev libxrandr-dev libxi-dev libvulkan-dev libfontconfig1-dev libdbus-1-dev build-essential
+
+    - name: Install the pinned Rust toolchain
+      shell: bash
+      run: |
+        toolchain=$(perl -ne 'print $1 if /^channel = "([^"]+)"/' apps/native/rust-toolchain.toml)
+        rustup toolchain install "$toolchain" --profile minimal --no-self-update
+        {
+          echo "RUSTUP_TOOLCHAIN=$toolchain"
+          echo "CARGO_PROFILE_RELEASE_LTO=false"
+          echo "CARGO_NET_RETRY=10"
+          echo "CARGO_TERM_COLOR=always"
+        } >> "$GITHUB_ENV"
+
+    - uses: swatinem/rust-cache@v2
+      id: cache
+      with:
+        workspaces: apps/native
+        shared-key: native-release-${{ runner.os }}-${{ runner.arch }}
+        cache-bin: false
+        save-if: ${{ inputs.save-cache }}
