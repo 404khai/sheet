@@ -1315,7 +1315,11 @@ fn main() {
     #[cfg(target_os = "linux")]
     let app = app.app_id("design.sheet");
     // On macOS, chrome over Sheet's own content is liquid glass drawn in the window.
-    let app = app.compositor(lens::GlassCompositor::default());
+    let app = if lens::ON && settings::LIQUID_GLASS_SETTING {
+        app.compositor(lens::GlassCompositor::default())
+    } else {
+        app
+    };
     #[cfg(target_os = "macos")]
     let app = menu::install_file_menu(app);
     #[cfg(target_os = "macos")]
