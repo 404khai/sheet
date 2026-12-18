@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
-use rune::text::{Span, SpanBox, SpanBoxRun, parley::Alignment};
+use rune::text::{Alignment, BrokenParagraph, Span, SpanBox, SpanBoxRun};
 use rune::{Color, Family, TextStyle};
 use sheet_css::Rgba;
 use sheet_layout::{Host, TextRun};
@@ -251,7 +251,7 @@ fn with_box_layout<T>(
     boxes: &[SpanBoxRun],
     width: Option<f32>,
     align: Alignment,
-    read: impl FnOnce(&rune::text::parley::Layout<rune::text::Ink>) -> T,
+    read: impl FnOnce(&BrokenParagraph) -> T,
 ) -> T {
     use rune::text::{self, TextInput, TextSystem};
 
@@ -266,6 +266,7 @@ fn with_box_layout<T>(
         text_indent: 0.0, hanging_indent: text::HangingIndent::None, shape_key: None, wrap_anywhere: false,
         pretty: false, total_fit: false, redacted: false, masked_display: false, by_line: false, by_paragraph: false,
         dir: text::TextDir::Auto,
+        language: None,
     };
     TEXT.with_borrow_mut(|system| {
         system.begin_frame();
@@ -274,7 +275,7 @@ fn with_box_layout<T>(
 }
 
 /// Hit tests and highlights use the same shaping and alignment as the canvas renderer.
-pub(crate) fn with_review_text<T>(run: &TextRun, width: f32, read: impl FnOnce(&rune::text::parley::Layout<rune::text::Ink>, usize) -> T) -> T {
+pub(crate) fn with_review_text<T>(run: &TextRun, width: f32, read: impl FnOnce(&BrokenParagraph, usize) -> T) -> T {
     let boxes: Vec<_> = span_boxes(run, false).into_iter().map(|(range, style)| SpanBoxRun {
         start: range.start as u32, end: range.end as u32, style,
     }).collect();

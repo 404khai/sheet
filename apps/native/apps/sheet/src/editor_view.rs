@@ -3,7 +3,7 @@
 //! panels sit on the window's vibrancy; the canvas card is solid.
 
 use rune::{Color, Cursor, Cx, Drag, El, GrowthSpec, MagnifyEvent, Phase, PointerButton, ScrollGlide, ScrollSpec, Tx, WheelEvent, col, el, memo, row, text_input};
-use rune::accesskit::Action;
+use rune::a11y::Action;
 use sheet_model::pages::DropZone;
 use sheet_model::{Node, NodeId};
 
