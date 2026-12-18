@@ -5054,6 +5054,21 @@ mod tests {
     }
 
     #[test]
+    fn group_edits_accept_nested_variables_and_check_the_resolved_value() {
+        let (db, mut ed) = editor();
+        assert!(ed.paste_html(&db, "<style>:root{--spacing:8px;--word:potato}</style><section><div style='display:flex'></div><div style='display:flex'></div></section>"));
+        let board = ed.selected.clone().expect("board");
+        let kids = ed.index.children(&board).to_vec();
+        ed.select(Some(kids[0].clone()));
+        ed.select_pointer(kids[1].clone(), true);
+        let row = ed.common_styles.iter().position(|g| g.title == "Row gap").expect("row gap");
+        let group = ed.common_styles[row].clone();
+        let impact = ed.group_impact(&group, "calc(4px + var(--spacing))").expect("nested variable");
+        assert_eq!(impact.affected, 2);
+        assert!(ed.group_impact(&group, "calc(4px + var(--word))").is_err());
+    }
+
+    #[test]
     fn bind_variable_offers_mode_only_tokens() {
         let (db, mut ed) = editor();
         assert!(ed.paste_html(&db, "<style>[data-theme=\"night\"]{--accent:#f00}</style><section data-theme='night'><div style='color:#123456'>Night</div></section>"));

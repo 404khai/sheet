@@ -223,9 +223,14 @@ impl Editor {
             let sizes = sheet_render::container_sizes(&self.styled, &self.layout);
             let preview = StyledTree::inspect(&next, &self.page, env, &ids, &sizes, Default::default());
             for (id, key) in &group.targets {
-                let source = preview.get(id).and_then(|p| p.sources.get(*key));
+                let inspection = preview.get(id);
+                let source = inspection.and_then(|p| p.sources.get(*key));
                 if !source.is_some_and(|s| s.declaration.node.as_ref() == Some(id) && s.declaration.value == input) {
                     return Err("The variable does not resolve on every layer. Choose another variable.".into());
+                }
+                let resolved = inspection.and_then(|p| p.declared.get(*key));
+                if !resolved.is_some_and(|v| !v.contains("var(") && sheet_css::cascade::supports_declaration(key, &split_important(v).0)) {
+                    return Err(format!("“{input}” doesn’t resolve to a supported value for {key} on every layer. No layers were changed."));
                 }
             }
         }
