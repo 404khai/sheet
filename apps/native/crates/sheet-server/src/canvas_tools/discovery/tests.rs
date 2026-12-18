@@ -376,3 +376,46 @@ fn search_preserves_the_matched_text_after_unicode_case_expansion() {
     assert_eq!(result["total"], 1);
     assert!(result["matches"][0]["match"]["value"].as_str().is_some_and(|s| s.ends_with("Résumé")));
 }
+
+#[test]
+fn search_folds_final_sigma_and_finds_hidden_authored_tokens() {
+    let f = Fixture::new();
+    f.call("setVariables", json!({"variables":{"signal":"#2248E8"}}));
+    let written = f.call("writeHtml", json!({"html":"<main><div data-name='ΟΣ'>ΟΣ</div><div data-name='Muted' style='background-color:var(--signal)'></div></main>"}));
+    let names = f.call("getTreeSummary", json!({"query":"Σ","field":"name"}));
+    assert_eq!(names["total"], 1, "{names}");
+    assert_eq!(names["matches"][0]["match"]["value"], "ΟΣ");
+    let text = f.call("getTreeSummary", json!({"query":"σ","field":"text"}));
+    assert_eq!(text["total"], 1, "{text}");
+    let root = written["rootIds"][0].as_str().expect("root");
+    let muted = f.db.get(&f.design).expect("design").document.index().children(root)[1].clone();
+    let revision = f.db.revision(&f.design).expect("revision").expect("design");
+    let state = sheet_model::LayerState { locked: false, hidden: true };
+    let hide = sheet_model::Transaction::new("Hide", vec![sheet_model::Operation::LayerSetState { id: muted.clone(), state }]);
+    f.db.apply(&f.design, revision, &hide, "editor").expect("hide");
+    let tokens = f.call("getTreeSummary", json!({"field":"token","query":"--signal","property":"background-color"}));
+    assert_eq!(tokens["total"], 1, "{tokens}");
+    assert_eq!(tokens["matches"][0]["id"], json!(muted));
+    assert_eq!(tokens["matches"][0]["match"]["authored"], "var(--signal)");
+}
+
+#[test]
+fn conditional_reads_validate_their_targets_before_reporting_unchanged() {
+    let f = Fixture::new();
+    f.call("writeHtml", json!({"html":"<div>One</div>"}));
+    let revision = f.call("getWebDocument", json!({}))["revision"].as_i64().expect("revision");
+    for since in [revision, revision + 5] {
+        assert!(f.request("getWebDocument", json!({"ifChangedSince":since,"rootId":"missing"})).is_err(), "{since}");
+        assert!(f.request("getWebDocument", json!({"ifChangedSince":since,"nodeIds":[]})).is_err(), "{since}");
+        assert!(f.request("getWebDocument", json!({"ifChangedSince":since,"nodesOnly":true,"rootId":"missing"})).is_err(), "{since}");
+    }
+    assert_eq!(f.call("getWebDocument", json!({"ifChangedSince":revision}))["status"], "unchanged");
+}
+
+#[test]
+fn strict_selection_arguments_are_checked_without_an_open_editor() {
+    let f = Fixture::new();
+    assert!(f.request("getSelection", json!({"strict":true})).is_err());
+    assert!(f.request("getSelection", json!({"draftId":"d"})).is_err());
+    assert_eq!(f.call("getSelection", json!({"strict":true,"designId":f.design}))["open"], false);
+}

@@ -149,7 +149,9 @@ impl Shared {
         if !sessions.remove(sid) {
             return false;
         }
-        self.presence.disconnect(sid);
+        self.presence.leave(sid);
+        drop(sessions);
+        self.presence.changed();
         true
     }
 

@@ -87,21 +87,29 @@ fn instance_json(doc: &Document, id: &str, compact: bool) -> Value {
     })
 }
 
-pub(crate) fn selection_guard(args: &Value, focus: &sheet_db::EditorFocus) -> Option<Out> {
-    let strict = match discovery::flag(args, "strict") {
-        Ok(strict) => strict,
-        Err(error) => return Some(Err(error)),
-    };
+/// Rejects malformed selection arguments whether or not an editor is open.
+pub(crate) fn check_selection_args(args: &Value) -> Result<bool, ToolError> {
+    let strict = discovery::flag(args, "strict")?;
     if !strict {
-        return args.get("draftId").map(|_| Err(ToolError("To check a draft, pass `strict:true` and `designId`.".into())));
+        if args.get("draftId").is_some() {
+            return Err(ToolError("To check a draft, pass `strict:true` and `designId`.".into()));
+        }
+        return Ok(false);
     }
-    let design = match str_arg(args, "designId") {
-        Ok(id) => id,
-        Err(error) => return Some(Err(error)),
-    };
+    str_arg(args, "designId")?;
     if !args["draftId"].is_null() && opt_str(args, "draftId").is_none() {
-        return Some(Err(ToolError("Pass a draft ID or null for Main.".into())));
+        return Err(ToolError("Pass a draft ID or null for Main.".into()));
     }
+    Ok(true)
+}
+
+pub(crate) fn selection_guard(args: &Value, focus: &sheet_db::EditorFocus) -> Option<Out> {
+    match check_selection_args(args) {
+        Ok(true) => {}
+        Ok(false) => return None,
+        Err(error) => return Some(Err(error)),
+    }
+    let design = opt_str(args, "designId").unwrap_or_default();
     let reason = if design != focus.design_id {
         "design"
     } else if args.get("draftId").is_some_and(|draft| *draft != json!(focus.draft_id)) {
@@ -149,13 +157,21 @@ impl Call<'_> {
             result["applied"] = json!(false);
             result["reason"] = json!("Nothing changed.");
             result["revision"] = json!(read_at);
-            return Ok(result);
+            let (Some(key), Some(fingerprint)) = (key, fingerprint.as_ref()) else { return Ok(result) };
+            return match self.db.record_noop(design, draft, read_at, key, Receipt { fingerprint, result: &result })? {
+                None => Ok(result),
+                Some(Applied::Stale { revision }) => Ok(json!({ "applied": false, "reason": "stale", "revision": revision })),
+                Some(_) => {
+                    let missing = || ToolError("Could not recover the original receipt. Read the design before retrying.".into());
+                    let (revision, result) = self.db.receipt(design, draft, key, fingerprint)?.ok_or_else(missing)?;
+                    self.duplicate(design, draft, revision, result)
+                }
+            };
         }
         if let Some(key) = key { tx.id = key.to_owned(); }
         let receipt = fingerprint.as_ref().map(|fingerprint| Receipt { fingerprint, result: &result });
         match self.apply_target(design, draft, read_at, &tx, receipt)?.0 {
             Applied::Applied { revision, changed, .. } => {
-                self.record(draft, revision, &changed);
                 result["applied"] = json!(true);
                 result["revision"] = json!(revision);
                 if result.get("rootIds").is_some() {
@@ -263,6 +279,7 @@ impl Call<'_> {
 
 impl Ctx<'_> {
     pub fn get_selection(&self, args: &Value) -> Out {
+        check_selection_args(args)?;
         let selected = self.db.editor_focus()?;
         if let Some((focus, _)) = &selected && let Some(reply) = selection_guard(args, focus) {
             return reply;

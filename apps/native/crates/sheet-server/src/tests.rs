@@ -381,15 +381,59 @@ fn reads_do_not_extend_claims_and_late_completions_do_not_resurrect_them() {
     assert!(end(start(&b), 2).is_empty());
     let older = start(&a);
     let newer = p.begin("d", &a, "listPages", &[], None);
-    assert!(end(older, 3).is_empty());
+    assert_eq!(end(older, 3), vec!["B edited x".to_owned()]);
     assert_eq!(p.in_design("d", sheet_db::now_ms())[0].call, newer);
-    assert!(end(start(&b), 4).is_empty());
+    assert_eq!(end(start(&b), 4), vec!["A edited x".to_owned()]);
     let pending = start(&a);
     p.finish("d", "a");
     assert!(end(pending, 5).is_empty());
     p.disconnect("b");
     assert!(p.in_design("d", sheet_db::now_ms()).is_empty());
     assert!(end(start(&a), 6).is_empty());
+}
+
+#[test]
+fn overlap_claims_follow_commit_order_when_calls_conclude_out_of_order() {
+    use crate::presence::{Agent, AgentKind, Commit, Presence};
+    let p = Presence::default();
+    let a = Agent { session: "a".into(), kind: AgentKind::Codex, name: "A".into() };
+    let b = Agent { session: "b".into(), kind: AgentKind::Claude, name: "B".into() };
+    let commit = |revision| Commit { draft: None, revision, nodes: vec!["x".into()] };
+    let first = p.begin("d", &a, "setText", &["x".into()], None);
+    p.claim("d", first, &commit(10));
+    let second = p.begin("d", &b, "setText", &["x".into()], None);
+    p.claim("d", second, &commit(11));
+    assert_eq!(p.conclude("d", Some(second), true, false, Some(commit(11))), vec!["A edited x".to_owned()]);
+    assert!(p.conclude("d", Some(first), true, false, Some(commit(10))).is_empty());
+    let late = p.begin("d", &a, "setText", &["x".into()], None);
+    p.finish("d", "a");
+    p.claim("d", late, &commit(12));
+    let third = p.begin("d", &b, "setText", &["x".into()], None);
+    assert!(p.conclude("d", Some(third), true, false, Some(commit(13))).is_empty());
+}
+
+#[test]
+fn keyed_no_op_replays_its_original_result_instead_of_overwriting_newer_text() {
+    let db = sheet_db::Db::in_memory().expect("database");
+    let design = db.create("Retry").expect("design").id;
+    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let ctx = crate::tools::Ctx { db: &db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let call = |name, args: Value| ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0));
+    let written = call("writeHtml", json!({"designId":design,"html":"<p>A</p>"}));
+    let node = &written["rootIds"][0];
+    let retry = json!({"designId":design,"nodeId":node,"text":"A","idempotencyKey":"same"});
+    let first = call("setText", retry.clone());
+    assert_eq!((first["applied"].clone(), first["revision"].clone()), (json!(false), json!(1)), "{first}");
+    assert_eq!(db.revision(&design).expect("revision"), Some(1));
+    call("setText", json!({"designId":design,"nodeId":node,"text":"B","expectedRevision":1}));
+    let replay = call("setText", retry);
+    assert_eq!(replay["applied"], false, "{replay}");
+    assert_eq!(replay["duplicate"], true);
+    assert_eq!(replay["reason"], "Nothing changed.");
+    assert_eq!(replay["currentRevision"], 2);
+    let doc = db.get(&design).expect("design").document;
+    let text = doc.index().children(node.as_str().expect("id"))[0].clone();
+    assert!(matches!(doc.nodes.get(&text), Some(sheet_model::Node::Text(t)) if t.text == "B"));
 }
 
 #[test]

@@ -44,11 +44,15 @@ Here's a **section** inside an existing shell, assuming the variables exist:
 
 ```json
 {
-  "designId":"D","parentId":"S","label":"Add pickup details","cssScope":"local",
+  "designId":"D","expectedRevision":7,"idempotencyKey":"add-pickup-details-1",
+  "parentId":"S","label":"Add pickup details","cssScope":"local",
   "html":"<style>.pickup-note{display:flex;gap:var(--gap);justify-content:space-between;color:var(--ink)}</style><section class='pickup-note' data-name='Pickup'><strong>Collect at counter 4</strong><span>Ready at 12:40</span></section>"
 }
 ```
 
+- Pass the `revision` you last read as `expectedRevision` and a fresh
+  `idempotencyKey` per intended write; retrying with the same key after a lost
+  response replays the original result instead of inserting a second section.
 - Choose **one placement**: `parentId` appends inside an element, `pageId`
   appends directly to a named page, `replaceId` replaces a subtree. Without
   one, page-level elements become separate top-level objects on Page 1.
