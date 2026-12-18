@@ -32,7 +32,7 @@ pub(crate) fn paging_requested(args: &Value) -> bool {
     ["limit", "maxBytes", "cursor"].iter().any(|key| args.get(key).is_some())
 }
 
-pub(super) struct Page {
+pub(crate) struct Page {
     limit: usize,
     bytes: usize,
     start: usize,
@@ -127,25 +127,43 @@ impl Page {
     }
 }
 
-pub(crate) fn read_nodes(doc: &Document, revision: i64, args: &Value) -> Out {
+/// The exact nodes, or the paged subtree root, a `nodesOnly` read names, once they exist.
+pub(crate) enum NodeTargets<'a> {
+    Exact(Vec<&'a str>),
+    Subtree(&'a str, Page),
+}
+
+pub(crate) fn node_targets<'a>(doc: &Document, revision: i64, args: &'a Value) -> Result<NodeTargets<'a>, ToolError> {
     let root = optional_id(args, "rootId")?;
-    let mut result = json!({
-        "status":"ready", "projection":"nodes", "designId":args["designId"], "draftId":args["draftId"],
-        "revision":revision, "nodes":{},
-    });
     if let Some(ids) = args.get("nodeIds") {
         let ids = ids.as_array().filter(|a| (1..=20).contains(&a.len()))
             .ok_or("Pass 1 to 20 nodeIds for an exact read.")?;
+        let mut exact = Vec::with_capacity(ids.len());
         for id in ids {
             let id = id.as_str().ok_or("Each nodeId must be a string.")?;
-            let node = doc.nodes.get(id).ok_or_else(|| ToolError(format!("Node \"{id}\" is missing. Check getTreeSummary.")))?;
-            result["nodes"][id] = json!(node);
+            if !doc.nodes.contains_key(id) { return Err(ToolError(format!("Node \"{id}\" is missing. Check getTreeSummary."))); }
+            exact.push(id);
         }
-        return Ok(result);
+        return Ok(NodeTargets::Exact(exact));
     }
     let root = root.ok_or("Pass `rootId` with `nodesOnly`, or request exact `nodeIds`.")?;
     let page = Page::new(args, ("getWebDocument", revision))?;
     if !doc.nodes.contains_key(root) { return Err(ToolError(format!("Node \"{root}\" is missing. Check getTreeSummary."))); }
+    Ok(NodeTargets::Subtree(root, page))
+}
+
+pub(crate) fn read_nodes(doc: &Document, revision: i64, args: &Value) -> Out {
+    let mut result = json!({
+        "status":"ready", "projection":"nodes", "designId":args["designId"], "draftId":args["draftId"],
+        "revision":revision, "nodes":{},
+    });
+    let (root, page) = match node_targets(doc, revision, args)? {
+        NodeTargets::Exact(ids) => {
+            for id in ids { result["nodes"][id] = json!(&doc.nodes[id]); }
+            return Ok(result);
+        }
+        NodeTargets::Subtree(root, page) => (root, page),
+    };
     let index = doc.index();
     let mut ids = Vec::new();
     let mut stack = vec![root];

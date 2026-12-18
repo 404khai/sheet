@@ -828,6 +828,37 @@ impl Db {
         Ok(applied)
     }
 
+    /// Reserves `tx.id` for a request that changed nothing at `expected`, so an identical
+    /// retry replays `receipt` instead of applying again. The revision does not advance.
+    /// Returns `None` once recorded, or the stale or duplicate outcome that won instead.
+    pub fn record_noop(&self, design: &str, draft: Option<&str>, expected: i64, key: &str, receipt: Receipt<'_>) -> Result<Option<Applied>, DbError> {
+        let _writer = self.shared.writer();
+        let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin no-op receipt"))?;
+        if let Some((revision, _)) = self.receipt(design, draft, key, receipt.fingerprint)? {
+            return Ok(Some(Applied::Duplicate { revision }));
+        }
+        let revision = match draft {
+            Some(id) => self.draft_revision(design, id)?,
+            None => self.revision(design)?,
+        }.ok_or_else(|| DbError::NotFound { design: design.into() })?;
+        if revision != expected {
+            return Ok(Some(Applied::Stale { revision }));
+        }
+        let target = draft.map_or_else(|| "main".to_owned(), |id| format!("draft:{id}"));
+        let tx = sheet_model::Transaction { id: key.to_owned(), ..sheet_model::Transaction::new("No change", Vec::new()) };
+        let inserted = write.execute(
+            "INSERT OR IGNORE INTO canvas_transaction (design_id, user_id, author_user_id, target_key, transaction_id, base_revision, revision, \"transaction\", created_at) VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?5, ?6, ?7)",
+            params![design, LOCAL_USER, target, key, revision, serde_json::to_string(&tx).map_err(|e| DbError::Invalid(e.to_string()))?, now_ms()],
+        ).map_err(sql("reserve no-op key"))?;
+        if inserted == 0 { return Err(reused_key()); }
+        write.execute(
+            "INSERT INTO canvas_receipt (user_id, design_id, target_key, transaction_id, fingerprint, result) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![LOCAL_USER, design, target, key, receipt.fingerprint.as_slice(), receipt.result.to_string()],
+        ).map_err(sql("save no-op receipt"))?;
+        write.commit().map_err(sql("commit no-op receipt"))?;
+        Ok(None)
+    }
+
     /// Installs an import's assets and revisions together. A stale, failed, or duplicate
     /// transaction cannot leave asset rows behind. Large content-addressed blobs are safe
     /// to reuse even if the database write that staged one was rolled back.

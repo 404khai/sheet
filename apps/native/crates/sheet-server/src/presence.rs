@@ -135,6 +135,7 @@ pub struct PlayState {
     pub focused_node_id: Option<String>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Commit {
     pub draft: Option<String>,
     pub revision: i64,
@@ -151,17 +152,33 @@ struct Edit {
 struct Room {
     badges: Vec<Badge>,
     edits: Vec<Edit>,
+    /// Calls that began and have not concluded, by session. A call's edits count as
+    /// claims only while it is here: finishWork and disconnect drop it.
+    running: HashMap<u64, String>,
 }
 
 impl Room {
     fn expire(&mut self, now: i64) {
         self.badges.retain(|a| now - a.at_ms < IDLE_MS);
         self.edits.retain(|e| now - e.at_ms < CLAIM_MS);
+        let badges = &self.badges;
+        self.running.retain(|_, session| badges.iter().any(|a| a.agent.session == *session));
     }
 
     fn remove(&mut self, session: &str) {
         self.badges.retain(|a| a.agent.session != session);
         self.edits.retain(|e| e.session != session);
+        self.running.retain(|_, s| s != session);
+    }
+
+    /// Records a committed edit once, so a later writer sees it whatever order calls conclude in.
+    fn claim(&mut self, session: &str, now: i64, commit: &Commit) {
+        let known = self.edits.iter().any(|e| {
+            e.session == session && e.commit.draft == commit.draft && e.commit.revision == commit.revision
+        });
+        if !known {
+            self.edits.push(Edit { session: session.to_owned(), at_ms: now, commit: commit.clone() });
+        }
     }
 
     fn crossings(&self, session: &str, commit: &Commit) -> Vec<String> {
@@ -198,6 +215,7 @@ pub struct Presence {
     inner: Arc<Mutex<Active>>,
     play: Arc<Mutex<Option<PlayState>>>,
     wake: Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>,
+    commits: Arc<Mutex<()>>,
 }
 
 impl Presence {
@@ -219,7 +237,7 @@ impl Presence {
         let _ = self.wake.set(Box::new(wake));
     }
 
-    fn changed(&self) {
+    pub(crate) fn changed(&self) {
         if let Some(wake) = self.wake.get() { wake(); }
     }
 
@@ -247,6 +265,13 @@ impl Presence {
 
     /// Announce intent before any expensive layout, rendering or database work.
     pub fn begin(&self, design: &str, agent: &Agent, tool: &str, nodes: &[String], intent: Option<Intent>) -> u64 {
+        let call = self.enter(design, agent, tool, nodes, intent);
+        self.changed();
+        call
+    }
+
+    /// `begin` without notifying observers, for callers holding locks an observer may take.
+    pub(crate) fn enter(&self, design: &str, agent: &Agent, tool: &str, nodes: &[String], intent: Option<Intent>) -> u64 {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let call = NEXT.fetch_add(1, Ordering::Relaxed);
         let now = sheet_db::now_ms();
@@ -262,9 +287,27 @@ impl Presence {
                 agent: agent.clone(), tool: tool.to_owned(), node_ids: nodes.to_vec(), at_ms: now, call, phase: Phase::Running, intent,
             });
             if let Some(slot) = slot { *slot = next; } else { list.push(next); }
+            room.running.insert(call, agent.session.clone());
         });
-        self.changed();
         call
+    }
+
+    /// Held from a write's database commit until its claim is registered, so claims
+    /// appear in commit order before any later writer checks for overlaps.
+    pub(crate) fn committing(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.commits.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Registers a committed edit while its call is still running in the design.
+    pub(crate) fn claim(&self, design: &str, call: u64, commit: &Commit) {
+        if commit.nodes.is_empty() { return; }
+        let now = sheet_db::now_ms();
+        self.with(Some(now), |map| {
+            let Some(room) = map.get_mut(design) else { return };
+            if let Some(session) = room.running.get(&call).cloned() {
+                room.claim(&session, now, commit);
+            }
+        });
     }
 
     /// Calls can overlap. A late completion must never retire a newer action or
@@ -282,22 +325,23 @@ impl Presence {
             let Some(call) = call else {
                 return (false, commit.map_or_else(Vec::new, |c| room.crossings("", &c)));
             };
-            let Some(a) = room.badges.iter_mut().find(|a| a.call == call && a.phase == Phase::Running) else {
-                return (false, Vec::new());
-            };
-            let session = a.agent.session.clone();
-            let a = Arc::make_mut(a);
-            a.phase = if success { Phase::Complete } else { Phase::Failed };
-            a.at_ms = now;
-            if inactive || !success {
-                a.node_ids.clear();
-                a.intent = None;
-            }
-            let Some(commit) = commit else { return (true, Vec::new()) };
-            a.node_ids = commit.nodes.iter().take(8).cloned().collect();
-            let crossed = room.crossings(&session, &commit);
-            room.edits.push(Edit { session, at_ms: now, commit });
-            (true, crossed)
+            let Some(session) = room.running.remove(&call) else { return (false, Vec::new()) };
+            // A newer call from the same session may own the badge; this call's
+            // committed edit still counts, but the badge stays the newer call's.
+            let badge = room.badges.iter_mut().find(|a| a.call == call && a.phase == Phase::Running).map(|a| {
+                let a = Arc::make_mut(a);
+                a.phase = if success { Phase::Complete } else { Phase::Failed };
+                a.at_ms = now;
+                if inactive || !success {
+                    a.node_ids.clear();
+                    a.intent = None;
+                }
+                if let Some(commit) = &commit { a.node_ids = commit.nodes.iter().take(8).cloned().collect(); }
+            });
+            let changed = badge.is_some();
+            let Some(commit) = commit else { return (changed, Vec::new()) };
+            room.claim(&session, now, &commit);
+            (changed, room.crossings(&session, &commit))
         });
         if changed { self.changed(); }
         crossed
@@ -313,12 +357,18 @@ impl Presence {
         self.changed();
     }
 
+    #[cfg(test)]
     pub(crate) fn disconnect(&self, session: &str) {
+        self.leave(session);
+        self.changed();
+    }
+
+    /// `disconnect` without notifying observers.
+    pub(crate) fn leave(&self, session: &str) {
         self.with(None, |map| map.retain(|_, room| {
             room.remove(session);
             !room.badges.is_empty()
         }));
-        self.changed();
     }
 
     pub fn refresh_badges(&self, design: &str, now: i64, badges: &mut Vec<Badge>) -> bool {
@@ -358,5 +408,18 @@ mod tests {
         assert!(presence.connected_clients(now + IDLE_MS).is_empty());
         assert!(server.disconnect("one"));
         assert!(presence.connected_clients(now).is_empty());
+    }
+
+    #[test]
+    fn observers_can_read_connected_clients_when_a_tool_starts_or_a_session_leaves() {
+        let presence = Presence::default();
+        let server = crate::Shared::new(Default::default(), presence.clone());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (observer, log) = (presence.clone(), seen.clone());
+        presence.on_change(move || log.lock().expect("log").push(observer.connected_clients(sheet_db::now_ms()).len()));
+        let agent = server.sessions.lock().expect("sessions").add("one", AgentKind::Codex);
+        assert!(server.begin_call(&agent, "d", "writeHtml", &[], None).is_some());
+        assert!(server.disconnect("one"));
+        assert_eq!(*seen.lock().expect("log"), vec![1, 0]);
     }
 }

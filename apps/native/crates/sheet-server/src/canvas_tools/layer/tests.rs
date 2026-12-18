@@ -251,3 +251,35 @@ fn guarded_layer_edits_refuse_ambiguous_targets_cycles_and_component_internals()
     assert_eq!(db.get(&design).expect("unchanged").document, before);
     assert_eq!(db.revision(&design).expect("revision"), Some(2));
 }
+
+#[test]
+fn moves_refuse_unrendered_destinations_and_transformed_ancestors_and_keep_stretched_sizes() {
+    let db = Db::in_memory().expect("db");
+    let design = db.create("Moves").expect("design").id;
+    let html = tool(&db, "writeHtml", json!({"designId":design,"html":"
+        <div style='display:none'><div></div></div>
+        <select><option>One</option></select>
+        <div style='position:absolute;left:0;top:600px;width:300px;height:300px;transform:translateX(100px)'><div style='width:200px;height:200px'></div></div>
+        <div style='position:absolute;left:0;top:0;width:300px;height:300px'><div style='position:absolute;left:10px;right:10px;top:20px;bottom:30px'></div></div>
+        <div style='position:absolute;left:500px;top:0;width:400px;height:400px'></div>
+        <div style='width:80px'>Plain</div>"}));
+    let roots: Vec<&str> = html["rootIds"].as_array().expect("roots").iter().map(|v| v.as_str().expect("id")).collect();
+    let [hidden, select, transformed, frame, board, plain] = roots.as_slice() else { panic!("six roots") };
+    let index = db.get(&design).expect("doc").document.index();
+    let inner = index.children(transformed)[0].clone();
+    let stretched = index.children(frame)[0].clone();
+    let before = db.get(&design).expect("before").document;
+    let request = |node: &str, target: &str| json!({
+        "designId":design, "nodeId":node, "action":"move", "position":"inside", "targetId":target, "expectedRevision":1,
+    });
+    assert!(call(&db, "editLayer", &request(plain, hidden)).is_err());
+    assert!(call(&db, "editLayer", &request(plain, select)).is_err());
+    assert!(call(&db, "editLayer", &request(&stretched, &inner)).is_err());
+    assert_eq!(db.get(&design).expect("unchanged").document, before);
+    let moved = tool(&db, "editLayer", request(&stretched, board));
+    assert_eq!(moved["position"], json!({"left":"-490px","top":"20px"}), "{moved}");
+    let after = db.get(&design).expect("after").document;
+    let styles = &after.element(&stretched).expect("stretched").styles;
+    assert_eq!((styles["width"].as_str(), styles["height"].as_str()), ("280px", "250px"));
+    assert!(!styles.contains_key("right") && !styles.contains_key("bottom"));
+}

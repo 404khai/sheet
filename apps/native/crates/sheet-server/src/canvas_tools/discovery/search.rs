@@ -11,13 +11,24 @@ use crate::canvas_layout::Boxes;
 use crate::canvas_tools::clip;
 use crate::tools::ToolError;
 
+/// Lowercases per character and folds final sigma, so both sides of a search agree.
+/// Each folded byte records the byte offset of the character it came from.
+fn fold(value: &str) -> (String, Vec<usize>) {
+    let mut folded = String::with_capacity(value.len());
+    let mut origin = Vec::with_capacity(value.len());
+    for (pos, ch) in value.char_indices() {
+        for c in ch.to_lowercase() {
+            let c = if c == 'ς' { 'σ' } else { c };
+            folded.push(c);
+            origin.extend(std::iter::repeat_n(pos, c.len_utf8()));
+        }
+    }
+    (folded, origin)
+}
+
 fn snippet(value: &str, needle: &str) -> Option<String> {
-    let at = value.to_lowercase().find(needle)?;
-    let mut bytes = 0;
-    let original = value.char_indices().find_map(|(pos, ch)| {
-        bytes += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
-        (bytes > at).then_some(pos)
-    })?;
+    let (folded, origin) = fold(value);
+    let original = origin[folded.find(needle)?];
     let start = value[..original].char_indices().rev().nth(31).map_or(0, |(pos, _)| pos);
     let head = if start > 0 { "…" } else { "" };
     Some(format!("{head}{}", clip(&value[start..], 100.max(needle.chars().count() + 32))))
@@ -48,10 +59,10 @@ fn style_match(id: &str, style: &Inspection, property: Option<&str>, query: &str
     None
 }
 
-fn token_match(doc: &Document, id: &str, style: &Inspection, property: Option<&str>, token: &str) -> Option<Value> {
+fn token_match(doc: &Document, id: &str, style: Option<&Inspection>, property: Option<&str>, token: &str) -> Option<Value> {
     let uses = |raw: &str| raw.split("var(").skip(1)
         .any(|v| v.split([',', ')']).next().is_some_and(|s| s.trim() == token));
-    for (name, source) in &style.sources {
+    for (name, source) in style.into_iter().flat_map(|style| &style.sources) {
         let d = &source.declaration;
         if d.node.as_deref() == Some(id) && property.is_none_or(|p| p == name) && uses(&d.value) {
             return Some(json!({"field":"token","property":name,"value":token,"authored":clip(&d.value, 100)}));
@@ -84,13 +95,20 @@ fn style_hits(
         let env = sheet_css::Env { viewport: sheet_render::page_box(doc, &page) };
         let geometry = boxes.page(&page);
         let styles = sheet_css::StyledTree::inspect(doc, &page, env, &ids, &geometry.sizes, Default::default());
+        let mut uninspected = ids;
         for (id, style) in styles {
+            uninspected.remove(&id);
             let hit = if tokens {
-                token_match(doc, &id, &style, property, &token)
+                token_match(doc, &id, Some(&style), property, &token)
             } else {
                 style_match(&id, &style, property, query, rgb.as_deref())
             };
             if let Some(hit) = hit { hits.insert(id, hit); }
+        }
+        if tokens {
+            for id in uninspected {
+                if let Some(hit) = token_match(doc, &id, None, property, &token) { hits.insert(id, hit); }
+            }
         }
     }
     hits
@@ -118,7 +136,7 @@ pub(super) fn find<'a>(
     if property.is_some() || !matches!(field, None | Some("name" | "text" | "component")) {
         return Err(ToolError("Choose field name, text, component, token or style. `property` narrows token/style matches.".into()));
     }
-    let needle = query.to_lowercase();
+    let needle = fold(query).0;
     Ok(rows.iter().filter_map(|row| {
         let id = row.id;
         let node = doc.nodes.get(id)?;

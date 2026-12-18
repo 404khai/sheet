@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use sheet_css::{StyledTree, style::Position};
+use sheet_css::{Length, StyledTree, style::{Display, Position}};
 use sheet_layout::Layout;
 use sheet_model::clipboard::{Layers, layer_style_operation};
 use sheet_model::{Document, Node, NodeId, Operation, Transaction, frames::px, pages::DropZone};
@@ -131,9 +131,10 @@ fn clone_layer(doc: &Document, node: &Node, requested: &[Value]) -> Plan {
     let after = doc.apply(&tx)?.document;
     let root = &plan.mapping[node.id()];
     let ordered = children(&after, parent);
+    let at = ordered.iter().position(|n| n == root).unwrap_or(ordered.len());
     let mut result = json!({
         "rootIds": plan.roots, "idMap": mapping,
-        "parents": [parent_order(parent, &ordered, ordered.len())],
+        "parents": [parent_order(parent, &ordered, at)],
     });
     if let Some(e) = after.element(root)
         && let (Some(x), Some(y)) = (e.styles.get("left"), e.styles.get("top"))
@@ -174,7 +175,8 @@ fn rebase(
     let style = &styled.nodes[*styled.by_id.get(id).ok_or("The source layer is not laid out on its page.")?].style;
     if !matches!(style.position, Position::Absolute | Position::Fixed) {
         let after = doc.apply(tx)?.document;
-        let (styled, _) = sheet_render::lay_out(&after, &destination, images);
+        let (styled, layout) = sheet_render::lay_out(&after, &destination, images);
+        rendered(&styled, &layout, id)?;
         let in_flow = in_flow(&styled, id)?;
         result["inFlow"] = json!(in_flow);
         result["flowChanged"] = json!(!in_flow);
@@ -195,6 +197,17 @@ fn rebase(
     }
     for key in ["inset", "right", "bottom"] {
         styles.insert(key.into(), None);
+    }
+    let &b = layout.by_node.get(id).ok_or("Make the layer and its parent visible before moving.")?;
+    let laid = &layout.boxes[b];
+    let sizes = [
+        ("width", &style.width, [&style.inset.left, &style.inset.right], if style.box_sizing_border { laid.rect[2] } else { laid.content_size.0 }),
+        ("height", &style.height, [&style.inset.top, &style.inset.bottom], if style.box_sizing_border { laid.rect[3] } else { laid.content_size.1 }),
+    ];
+    for (key, size, insets, used) in sizes {
+        if matches!(size, Length::Auto) && insets.iter().all(|inset| !matches!(inset, Length::Auto)) {
+            styles.insert(key.into(), Some(px(used.into())));
+        }
     }
     let expected = if flow {
         styles.insert("position".into(), Some("static".into()));
@@ -218,6 +231,7 @@ fn rebase(
     );
     let after = doc.apply(tx)?.document;
     let (styled, layout) = sheet_render::lay_out(&after, &destination, images);
+    rendered(&styled, &layout, id)?;
     if flow != in_flow(&styled, id)? {
         return Err(ToolError("CSS overrides this placement. Check position on the layer and destination before moving.".into()));
     }
@@ -235,6 +249,29 @@ fn rebase(
 fn in_flow(styled: &StyledTree, id: &str) -> Result<bool, ToolError> {
     let &index = styled.by_id.get(id).ok_or("Choose a layer on the canvas.")?;
     Ok(!matches!(styled.nodes[index].style.position, Position::Absolute | Position::Fixed))
+}
+
+/// Fails unless layout renders `id` at its destination: no `display:none` ancestor, no
+/// leaf ancestor such as `select`, and a laid-out box for it or its nearest boxed ancestor.
+/// A layer that hides itself never renders, so moving it changes nothing visible.
+fn rendered(styled: &StyledTree, layout: &Layout, id: &str) -> Result<(), ToolError> {
+    let hidden = || ToolError("The destination would not render this layer (display:none or a leaf such as select). Choose a visible container.".into());
+    let start = *styled.by_id.get(id).ok_or("Choose a layer on the canvas.")?;
+    if styled.nodes[start].style.display == Display::None { return Ok(()); }
+    let mut boxed = false;
+    let mut at = Some(start);
+    while let Some(index) = at {
+        let node = &styled.nodes[index];
+        if index != start
+            && (node.style.display == Display::None
+                || matches!(node.tag(), Some("img" | "svg" | "input" | "textarea" | "select" | "canvas" | "video" | "iframe" | "hr")))
+        {
+            return Err(hidden());
+        }
+        boxed |= node.node_id().is_some_and(|n| layout.by_node.contains_key(n));
+        at = node.parent;
+    }
+    if boxed { Ok(()) } else { Err(hidden()) }
 }
 
 fn world(styled: &StyledTree, layout: &Layout, id: &str) -> Result<[f32; 2], ToolError> {
@@ -261,6 +298,13 @@ fn world(styled: &StyledTree, layout: &Layout, id: &str) -> Result<[f32; 2], Too
             point[1] += layout.boxes[b].rect[1];
             break;
         }
+    }
+    let mut above = styled.nodes[index].parent;
+    while let Some(at) = above {
+        if !styled.nodes[at].style.transforms.is_empty() {
+            return Err(ToolError("Move between untransformed containers to preserve page position.".into()));
+        }
+        above = styled.nodes[at].parent;
     }
     Ok(point)
 }
