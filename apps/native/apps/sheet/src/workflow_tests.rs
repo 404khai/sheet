@@ -287,6 +287,27 @@ fn opening_a_prop_keeps_its_override_and_reviewing_a_reset_never_saves() {
 }
 
 #[test]
+fn a_layout_rebuild_keeps_pending_prop_edits_and_resets_valid() {
+    use sheet_model::PropValue;
+    let mut app = editor_with_card();
+    app.with_editor(|ed, db| {
+        let iid = ed.selected_instance().expect("card").0.id.clone();
+        ed.set_prop(db, &iid, "title", Some(PropValue::Text("Live now".into())));
+        let revision = ed.revision();
+        ed.preview_reset(&iid, None);
+        ed.version += 1;
+        ed.apply_reset(db);
+        assert_eq!(ed.revision(), revision + 1, "{:?}", ed.status);
+        ed.start_prop_value(&iid, "title");
+        ed.version += 1;
+        if let Some(edit) = &mut ed.prop_edit { *edit.field_mut() = rune::TextEdit::new("Encore"); }
+        ed.commit_prop_edit(db);
+        assert_eq!(ed.revision(), revision + 2, "{:?}", ed.status);
+        assert_eq!(ed.doc.instances[&iid].props["title"].display(), "Encore");
+    });
+}
+
+#[test]
 fn pasted_tsx_is_one_undoable_component_with_editable_typed_props() {
     use sheet_model::{PropValue, Transaction, component_sync::LinkUsage, jsx::Import};
     let mut app = App::init_at(":memory:".into(), true);

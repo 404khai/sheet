@@ -123,6 +123,25 @@ fn composing_or_stale_selections_cannot_format_newer_text() {
 }
 
 #[test]
+fn a_rejected_alignment_keeps_the_stale_selection_stale() {
+    let mut app = poster();
+    app.with_editor(|ed, db| {
+        let revision = ed.revision();
+        let input = ed.canvas_text.as_ref().expect("input");
+        let (text, owner) = (input.text.clone(), input.owner.clone());
+        let mut ops = ed.doc.plan_text_edit(&text, "Agent text".into()).expect("plan");
+        ops.push(crate::editor::style_operation(&ed.doc, &owner, [("text-align".to_owned(), Some("center".to_owned()))].into()).expect("align"));
+        db.apply(&ed.design.id, revision, &Transaction::new("Other editor", ops), "agent").expect("external write");
+        ed.text_command(db, crate::text_keys::TextCommand::Align("right"));
+        assert_eq!(ed.revision(), revision + 1, "{:?}", ed.status);
+        assert_eq!(ed.canvas_text.as_ref().expect("selection").revision, revision);
+        ed.format_selection(db, "font-weight", "700");
+        assert_eq!(ed.revision(), revision + 1);
+        assert!(matches!(ed.doc.nodes.get(&text), Some(Node::Text(t)) if t.text == "Agent text"));
+    });
+}
+
+#[test]
 fn reopening_by_text_id_and_committing_ime_keeps_the_bound_span() {
     let mut app = poster();
     app.with_editor(|ed, db| {

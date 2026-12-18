@@ -47,8 +47,8 @@ impl Editor {
             self.format_selection(db, name, &value);
         } else {
             let previous = self.revision();
-            self.set_styles(db, std::collections::BTreeMap::from([(name.to_owned(), Some(value))]), label);
-            self.text_command_saved(previous);
+            let committed = self.commit_styles(db, std::collections::BTreeMap::from([(name.to_owned(), Some(value))]), label);
+            self.text_command_saved(previous, committed);
         }
         true
     }

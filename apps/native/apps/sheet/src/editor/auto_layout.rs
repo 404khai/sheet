@@ -101,6 +101,9 @@ impl Editor {
 
     fn fixed_gap_plan(&self, styles: BTreeMap<String, Option<String>>) -> Result<Preview, String> {
         let target = self.style_target().ok_or("Select a flex container.")?;
+        let current = self.effective("align-items").unwrap_or("stretch");
+        let cross = styles.get("align-items").cloned().flatten().filter(|value| value != current)
+            .map(|value| (current.replace('-', " "), value.replace('-', " ")));
         let op = self.local_style_operation(&self.doc, &target, styles)?.ok_or("The spacing is already fixed.")?;
         let transaction = Transaction::new("Use fixed spacing", vec![op]);
         let next = self.doc.apply(&transaction).map_err(|e| e.to_string())?.document;
@@ -114,8 +117,14 @@ impl Editor {
             selection: self.ordered_selection(),
             transaction,
             wrapper: None,
-            summary: format!("Change “{mode}” to a fixed {gap} gap"),
-            detail: before.movement(&after),
+            summary: match &cross {
+                Some((_, to)) => format!("Change “{mode}” to a fixed {gap} gap and align items “{to}”"),
+                None => format!("Change “{mode}” to a fixed {gap} gap"),
+            },
+            detail: match &cross {
+                Some((from, to)) => format!("{} Cross-axis alignment changes from “{from}” to “{to}”.", before.movement(&after)),
+                None => before.movement(&after),
+            },
             before: Some(before),
             after,
         })

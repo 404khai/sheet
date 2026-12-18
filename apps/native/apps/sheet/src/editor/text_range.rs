@@ -216,9 +216,9 @@ impl Editor {
         }
     }
 
-    pub(crate) fn text_command_saved(&mut self, previous: i64) {
+    pub(crate) fn text_command_saved(&mut self, previous: i64, committed: bool) {
         let revision = self.revision();
-        if revision == previous + 1 && let Some(ct) = &mut self.canvas_text && ct.revision == previous {
+        if committed && revision == previous + 1 && let Some(ct) = &mut self.canvas_text && ct.revision == previous {
             ct.revision = revision;
         }
     }

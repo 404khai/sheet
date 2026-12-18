@@ -453,7 +453,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
                 Phase::Down => {
                     if let Some(e) = s.editor_mut() {
                         e.select_pointer(id, d.press_mods().shift);
-                        e.reveal_selection();
+                        e.reveal_selection_now();
                     }
                 }
                 Phase::Move => {
@@ -621,7 +621,7 @@ fn layers(t: &Theme, ed: &Editor) -> El {
                             return false;
                         }
                     ed.select(Some(id.to_owned()));
-                    ed.reveal_selection();
+                    ed.reveal_selection_now();
                         true
                     })
                     .virtual_rows(
@@ -1924,10 +1924,13 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
             if let Some(e) = s.editor_mut() {
                 let resized = e.viewport[2..] != r[2..];
                 e.viewport = r;
+                let comment = e.comment_reveal.take();
                 if e.prototype.is_some() && resized {
                     e.fit_prototype();
                 } else if !e.fitted && e.prototype.is_none() {
                     e.fit_or_restore();
+                } else if resized && let Some([x, y]) = comment {
+                    e.set_camera([r[2] * 0.5 - e.zoom * x, r[3] * 0.5 - e.zoom * y], e.zoom);
                 } else if resized {
                     e.reveal_selection();
                 }
