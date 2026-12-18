@@ -16,6 +16,8 @@ use crate::theme::{Theme, mo, ty};
 use crate::widgets::{Notice, Seg, card, inset_rule, empty, field_input, ghost, icon_button, label, modal, primary, section, segmented, toast, tool, vdivider, vibrant};
 use sheet_render::Paint;
 
+pub(crate) mod navigation;
+
 const LEFT: f32 = 260.0;
 const RIGHT: f32 = 288.0;
 const BAR: f32 = 48.0;
@@ -33,7 +35,17 @@ const INDENT: f32 = 14.0;
 // Titlebar
 
 fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32, layers: bool, single_panel: bool) -> El {
-    let agents = crate::agent_motion::badges(t, ed, single_panel);
+    let compact = single_panel || (ed.viewport[2] > 0. && ed.viewport[2] < 480.);
+    let agents = if ed.agents.is_empty() {
+        row().key("titlebar/agents").h(28.).px(7.).gap(5.).items_center().radius(7.).hover(t.hover)
+            .focusable(true).felt().label("Agents").help("Agent setup and connection")
+            .child(icon("bot", 15., t.muted_fg))
+            .children((!compact).then(|| label("Agents", ty::SM, t.ink)))
+            .on_press(App::open_agents)
+    } else {
+        crate::agent_motion::badges(t, ed, compact)
+            .role("button").focusable(true).help("Agent activity and setup").on_press(App::open_agents)
+    };
     // Flat chrome: plain icon buttons, flat tabs, and two 28pt actions on the right. Only
     // Commit, when there is something to commit, takes colour.
     let bar = row()
@@ -63,6 +75,22 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32, layers: bool, single_
             crate::tabs::reveal_active(s, tx);
         }))))
         .child(el().w(12.0))
+        .children((ed.selected.is_none() && ed.prototype.is_none()).then(|| {
+            let shown = ed.page_inspector && ed.right_open && !(single_panel && layers);
+            let name = "Page & theme";
+            row().key("titlebar/page").h(28.).px(7.).items_center().gap(5.).radius(7.)
+                .fill(if shown { t.hover } else { Color::TRANSPARENT }).hover(t.hover)
+                .focusable(true).felt().label(name).help("Page colour, theme variables and appearance")
+                .child(icon("file", 15., if shown { t.ink } else { t.muted_fg }))
+                .children((!compact).then(|| label(name, ty::SM, t.ink)))
+                .on_press(move |s: &mut App| {
+                    if shown {
+                        if let Some(e) = s.editor_mut() { e.page_inspector = false; }
+                    } else {
+                        open_right(s, RightTab::Design);
+                    }
+                })
+        }))
         .child(agents.mr(6.0))
         .children(ed.branch.as_ref().map(|branch| {
             ghost(t, "titlebar/main", "Return to Main").help(format!("Editing {}", branch.name))
@@ -284,7 +312,9 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
     let slot = ed.slots.contains(&id);
     let bound = ed.in_instance.contains(&id) && !instance_root && !slot;
     let tint = if bound { Some(t.muted_fg) } else { (instance_root || slot).then_some(t.component) };
-    let glyph = if instance_root { "component" } else if slot { "viewfinder" } else { layer_glyph(node, depth) };
+    let glyph = if instance_root { "component" } else if slot { "viewfinder" }
+        else if matches!(node, Node::Element(e) if e.tag == "div") && matches!(kids, [only] if matches!(ed.doc.nodes.get(only), Some(Node::Text(_)))) { "type" }
+        else { layer_glyph(node, depth) };
     let frame = glyph == "hash";
     // A layer still called by its tag (div, span, a) steps back, so named layers lead.
     let name = if !instance_root && let Some(name) = ed.slot_name(&id) {
@@ -303,7 +333,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
     // An unnamed layer that holds text is called by its text ("Try Daymark", not "span"); its
     // text node is folded into the row, so this is the only place the words show.
     let spoken = if generic && element_kids == 0 { spoken_text(ed, kids) } else { None };
-    let tag = generic.then(|| name.clone());
+    let tag = (generic && glyph != "type").then(|| name.clone());
     let name = match (tag.as_deref(), spoken) {
         (Some("a"), Some(words)) => format!("Link: {words}"),
         (_, Some(words)) => words,
@@ -390,7 +420,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
     item
         .w_full()
         .h(LAYER_ROW)
-        .pl(ROW_PAD + depth as f32 * INDENT)
+        .pl(ROW_PAD + (depth.min(7) as f32) * INDENT)
         .pr(8.0)
         .gap(8.0)
         .items_center()
@@ -399,6 +429,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
         .fill(fill)
         .border_sides([edge(DropZone::Before), 0.0, edge(DropZone::After), 0.0], t.selection)
         .hover(if here == Band::Out { t.hover } else { fill })
+        .hover_group_pointer()
         .motion(mo::HOVER)
         // The layer under the pointer is outlined on the canvas too, and the other way round.
         .on_hover_change(move |s: &mut App, inside: bool, _tx: &mut Tx| {
@@ -422,6 +453,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
                 Phase::Down => {
                     if let Some(e) = s.editor_mut() {
                         e.select_pointer(id, d.press_mods().shift);
+                        e.reveal_selection();
                     }
                 }
                 Phase::Move => {
@@ -465,11 +497,12 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
             }
         })
         .child(mark)
-        .child(text.truncate().grow(1.0).min_w(0.0))
+        .child(text.truncate().grow(1.0).min_w(0.0).opacity(if ed.doc.hidden_by(&id).is_some() { 0.5 } else { 1.0 }))
         .children(slot.then(|| label(if kids.is_empty() { "Drop here" } else { "Slot" }, ty::XS, t.component)
             .px(5.0).h(17.0).radius(5.0).fill(t.component.alpha(0.1))))
         .children(tag.map(|tag| label(tag, ty::MONO_XS, t.muted_fg.alpha(0.6))))
         .children(count)
+        .child(navigation::layer_controls(t, ed, &id, head))
 }
 
 fn pages(t: &Theme, ed: &Editor) -> El {
@@ -575,7 +608,7 @@ fn page_menu(page: &sheet_model::PageId, deletable: bool, at: crate::menu::Ancho
 
 fn layers(t: &Theme, ed: &Editor) -> El {
     let tree = if ed.rows.is_empty() {
-        empty(t, "This page is empty", "Desktop is 1440 × 900. Press F to choose another size.", Some(primary(t, "empty/frame", "Add Desktop frame").on_press(|s: &mut App| s.with_editor(|e, db| e.add_frame(db, 1440.0, 900.0, "Desktop")))))
+        empty(t, "This page is empty", "Press F for frame sizes. Draw freely or use Auto layout for in-flow layers.", Some(primary(t, "empty/frame", "Add Desktop frame").help("Desktop · 1440 × 900").on_press(|s: &mut App| s.with_editor(|e, db| e.add_frame(db, 1440.0, 900.0, "Desktop")))))
     } else {
         let top_level = matches!(ed.layer_drop, Some(None));
         col().w_full()
@@ -587,7 +620,8 @@ fn layers(t: &Theme, ed: &Editor) -> El {
                         if action != Action::Click || !ed.doc.nodes.contains_key(id) {
                             return false;
                         }
-                        ed.select(Some(id.to_owned()));
+                    ed.select(Some(id.to_owned()));
+                    ed.reveal_selection();
                         true
                     })
                     .virtual_rows(
@@ -599,14 +633,14 @@ fn layers(t: &Theme, ed: &Editor) -> El {
                             None => el(),
                         },
                     )
-                    .virtual_rows_version((&ed.design.id, ed.design.revision, ed.rows_gen, ed.version)),
+                .virtual_rows_version((&ed.design.id, ed.revision(), ed.rows_gen, ed.version, &ed.selected)),
             )
             .child(el().w_full().h(2.0).radius(1.0).fill(if top_level { t.selection } else { Color::TRANSPARENT }))
     };
     col().w_full().grow(1.0).min_h(0.0)
         .child(pages(t, ed))
         .child(inset_rule(t))
-        .child(section(t, "Layers", None).px(12.0).pt(4.0))
+        .child(navigation::find_bar(t, ed))
         .child(col().key("layers").w_full().grow(1.0).min_h(0.0).px(8.0).scroll(ScrollSpec::default()).child(tree))
 }
 
@@ -686,7 +720,19 @@ fn components(t: &Theme, ed: &Editor, height: f32) -> El {
     // A floor so a long layers list never squeezes the components down to their header.
     col().key("components/panel").w_full().h(height).shrink().min_h(COMPONENTS_MIN).child(grip)
         .child(section(t, "Components", Some(add)).px(12.0).pt(4.0))
+        .children((!ed.doc.components.is_empty()).then(|| {
+            let target = insert_destination(ed);
+            label(format!("Insert into {target}"), ty::XS, t.muted_fg).w_full().px(12.0).pb(5.0).truncate().help(target)
+        }))
         .child(col().key("components").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list))
+}
+
+fn insert_destination(ed: &Editor) -> String {
+    match ed.place_insert(0., 0.).0 {
+        Some(id) if ed.slots.contains(&id) => format!("{} · slot", ed.slot_name(&id).unwrap_or("Selected")),
+        Some(id) => format!("{} · free position", ed.doc.layer_name(&id)),
+        None => ed.doc.metadata.page_one_name.clone().unwrap_or_else(|| sheet_model::pages::IMPLICIT_PAGE_NAME.into()),
+    }
 }
 
 /// Row `i` of the components list: the component, or its name field while it is renamed.
@@ -723,7 +769,7 @@ fn component_row(t: &Theme, ed: &Editor, i: usize) -> El {
                 .help(if duplicate { "Another component has this name" } else { "Name this component for what it does" })))
             .child(label(format!("{uses}"), ty::MONO_XS, t.muted_fg).px(5.0).h(16.0).radius(5.0).fill(t.field))
             .child(el().key(format!("component/{id}/insert")).size(22.0, 22.0).radius(6.0).center().hover(t.component.alpha(0.12))
-                .focusable(true).label(format!("Insert {} instance", c.name)).help("Insert instance")
+            .focusable(true).label(format!("Insert {} instance", c.name)).help(format!("Insert {} into {}", c.name, insert_destination(ed)))
                 .child(icon("plus", 14.0, t.component))
                 .on_press(move |s: &mut App| s.with_editor(|e, db| e.insert_instance(db, &insert_id))))
             .on_press(move |s: &mut App| s.with_editor(|e, db| e.go_to_component(db, &id)))
@@ -834,10 +880,8 @@ fn left_panel(t: &Theme, ed: &Editor, components_h: f32) -> El {
 // ---------------------------------------------------------------------------------------------
 // Right: the inspector (`inspector.rs`), comments, history and export
 
-/// Whether the right panel shows: a selection to inspect, or Comments (comment mode).
-/// Deselecting returns it to Design (`Editor::select`), which hides it.
 fn right_has_content(ed: &Editor) -> bool {
-    ed.right != RightTab::Design || ed.selected.is_some()
+    ed.right != RightTab::Design || ed.selected.is_some() || ed.page_inspector
 }
 
 fn right_panel(t: &Theme, ed: &Editor) -> El {
@@ -909,6 +953,7 @@ fn frame_menu() -> Menu {
             s.with_editor(|e, db| e.add_preset_frame(db, preset));
         }
     })
+    .heading("Free frame · add Auto layout for flow")
     .item(Item::new("quick:Desktop", "Desktop").detail("1440 × 900"))
     .item(Item::new(format!("quick:{}", phone.name), phone.name).detail(format!("{} × {}", phone.width, phone.height)));
     for g in sheet_model::frames::FRAME_PRESET_GROUPS {
@@ -955,18 +1000,23 @@ fn zoom_pill(t: &Theme, ed: &Editor) -> El {
             row().key("zoom/menu").h(28.0).w(52.0).radius(6.0).center().hover(t.hover).focusable(true).felt().motion(mo::HOVER)
                 .label("Zoom")
                 .child(label(pct, ty::MONO_SM, t.ink))
-                .on_press(|s: &mut App| {
-                    let percent = s.editor().map(|e| (e.zoom * 100.0).round() as i32);
-                    let menu = Menu::new("zoom/menu", |s: &mut App, picked, _| {
-                        let Some(e) = s.editor_mut() else { return };
-                        if picked == "fit" {
-                            e.fit();
+        .on_press(|s: &mut App| {
+            let percent = s.editor().map(|e| (e.zoom * 100.0).round() as i32);
+            let selection = s.editor().is_some_and(|e| e.selection_area().is_some());
+            let menu = Menu::new("zoom/menu", |s: &mut App, picked, tx| {
+                let Some(e) = s.editor_mut() else { return };
+                e.agent_motion.camera_input(tx);
+                if picked == "fit" {
+                    e.fit();
+                } else if picked == "selection" {
+                    e.zoom_to_selection();
                         } else if let Ok(z) = picked.parse::<f32>() {
                             let c = [e.viewport[2] / 2.0, e.viewport[3] / 2.0];
                             e.zoom_about(c, z / e.zoom);
                         }
                     })
                     .item(Item::new("fit", "Zoom to fit").keys("mod+0"))
+                    .item(Item::new("selection", "Zoom to selection").keys("shift+2").enabled(selection))
                     .separator()
                     .item(Item::new("0.5", "50%").checked(percent == Some(50)))
                     .item(Item::new("1", "100%").checked(percent == Some(100)))
@@ -989,11 +1039,13 @@ pub fn layer_menu(ed: &Editor, at: rune::PointerPress) -> Menu {
     Menu::new(at, |s: &mut App, id, tx| s.layer_action(id, tx))
         .item(Item::new("copy", "Copy").icon(&solid::COPY).keys("mod+c").enabled(any))
         .item(Item::new("paste", "Paste").icon(&solid::PASTE).keys("mod+v"))
+        .item(Item::new("paste-local", "Paste HTML with local CSS").icon(&solid::CODE_XML))
         .item(Item::new("react", "Copy as React").icon(&solid::ATOM))
         .item(Item::new("tailwind", "Copy as Tailwind").icon(&solid::WIND))
         .item(Item::new("duplicate", "Duplicate").icon(&solid::COPY_PLUS).keys("mod+d").enabled(movable))
         .separator()
         .item(Item::new("group", "Group").icon(&solid::GROUP).keys("mod+g").enabled(movable))
+        .item(Item::new("wrap-layout", "Wrap in auto layout").icon(&solid::FRAME).keys("shift+a").enabled(movable))
         .item(Item::new("ungroup", "Ungroup").icon(&solid::UNGROUP).keys("mod+shift+g").enabled(movable && ed.selected_instance().is_none()))
         .item(Item::new("forward", "Bring forward").icon(&solid::BRING_FRONT).keys("bracketright").enabled(movable))
         .item(Item::new("backward", "Send backward").icon(&solid::SEND_BACK).keys("bracketleft").enabled(movable))
@@ -1047,10 +1099,12 @@ impl App {
         match id {
             "copy" => self.copy_layers(tx),
             "paste" => self.paste_layers(tx),
+            "paste-local" => self.paste_local_html(tx),
             "react" => self.copy_code(sheet_model::code::Styling::Inline, tx),
             "tailwind" => self.copy_code(sheet_model::code::Styling::Tailwind, tx),
             "duplicate" => self.with_editor(|e, db| e.duplicate(db)),
             "group" => self.with_editor(|e, db| e.group(db)),
+            "wrap-layout" => self.with_editor(|e, _| e.preview_wrap()),
             "ungroup" => self.with_editor(|e, db| e.ungroup(db)),
             "forward" => self.with_editor(|e, db| e.restack(db, true)),
             "backward" => self.with_editor(|e, db| e.restack(db, false)),
@@ -1073,7 +1127,7 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     let inspector = ed.right_open && !playing && right_has_content(ed);
     // Reserve the toolbar's 306 pt width plus a gutter on either side. At large
     // interface scales a minimum-size window has room for only one side panel.
-    let single_panel = inspector && width < LEFT + RIGHT + 6.0 * GUTTER + 306.0;
+    let single_panel = inspector && width < LEFT + RIGHT + 4.0 * GUTTER + 480.0;
     let layers = ed.left_open && !playing && (!single_panel || ed.prefer_layers);
     let inspector = inspector && !(single_panel && layers);
     let available = width - 2.0 * GUTTER - if layers { LEFT + GUTTER } else { 0.0 }
@@ -1081,16 +1135,17 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     let stack_zoom = available < 306.0 + 2.0 * (120.0 + 16.0 + GUTTER);
     let surface = el().key("canvas-surface").w_full().h_full();
     let surface = if matches!(ed.gesture, Gesture::Resizing { .. }) {
-        surface.retained(&ed.resize_region, |s: &App, _| {
-            s.editor().map_or_else(el, |e| canvas(&s.view_theme.get(), e))
+        surface.retained(&ed.resize_region, |s: &App, cx| {
+            s.editor().map_or_else(el, |e| canvas(&s.view_theme.get(), e, cx.env().scale))
         })
     } else {
-        surface.child(canvas(t, ed))
+        surface.child(canvas(t, ed, cx.env().scale))
     };
     let mut center = el().key("canvas-card").grow(1.0).h_full().min_w(0.0).child(surface);
     if !playing {
         center = center
         .child(guides(t, ed))
+        .children(crate::inspector::text_range_bar(t, ed))
         .child(row().key("follow-bar").pin(Some(0.0), Some(12.0), Some(0.0), None).justify_center()
             .child(crate::agent_motion::follow_pill(t, ed)))
         .child(col().pin(Some(0.0), None, Some(0.0), Some(16.0)).px(8.0).items_center().gap(10.0)
@@ -1123,6 +1178,12 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     let mut root = row().w_full().h_full().child(main);
     if inspector {
         root = root.child(right_panel(t, ed));
+    }
+    if let Some(preview) = &ed.layout_preview {
+        root = root.child(crate::editor::preview_dialog(t, preview));
+    }
+    if let Some(preview) = &ed.reset_preview {
+        root = root.child(crate::component_props::reset_dialog(t, preview));
     }
     if ed.committing {
         root = root.child(modal(t, "commit", commit_dialog(t, ed), |s: &mut App| {
@@ -1317,7 +1378,7 @@ fn layer_background(t: &Theme, ed: &Editor, id: &str) -> Color {
 }
 
 /// Selection and hover outlines, drawn in screen space over the canvas.
-fn overlay(t: &Theme, ed: &Editor) -> El {
+fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     // Laid out in zoomed page points and shifted by the live pan, so panning moves it
     // without building the view again.
     let mut layer = el().key("overlay").absolute(0.0, 0.0).w_full().h_full().live_offset(&ed.live_pan);
@@ -1412,13 +1473,32 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
                 ink = sheet_render::color(run.base.color);
             }
             let (sx, sy) = (x * ed.zoom, y * ed.zoom);
-            // As wide as the box, or the text as typed when it outgrows it.
-            let typed = rune::text::measure(&ct.edit.text, &[], font, None).0 + 4.0;
-            let fw = (w * ed.zoom).max(typed).max(60.0);
+            let spans = ct.spans(ed);
+            let wrap = matches!(&b.content, sheet_layout::Content::Text(run) if run.wrap);
+            let style = &ed.styled.nodes[owner].style;
+            let grow = ct.changed() && style.width.is_auto() && style.max_width.is_auto()
+                && matches!(style.position, sheet_css::style::Position::Absolute | sheet_css::style::Position::Fixed)
+                && (style.inset.left.is_auto() || style.inset.right.is_auto());
+            let (fw, typed_height) = if wrap && !grow && w > 0.0 {
+                let fw = sheet_render::text_host::paint_width(w, scale * ed.zoom) * ed.zoom;
+                let height = if ct.changed() { rune::text::measure(&ct.edit.text, &spans, font, Some(fw)).1 } else { 0.0 };
+                (fw, height)
+            } else {
+                let (width, height) = rune::text::measure(&ct.edit.text, &spans, font, None);
+                ((w * ed.zoom).max(width + 4.0).max(60.0), height)
+            };
+            let height = (h * ed.zoom).max(font.line_px()).max(typed_height);
+            let mut paper = layer_background(t, ed, &ct.owner);
+            let (fg, bg) = (ink.luminance(), paper.luminance());
+            if (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05) < 3.0 {
+                paper = if fg < 0.179 { Color::WHITE } else { Color::BLACK };
+            }
+            let input = text_input(&ct.edit, font).spans(spans);
+            let input = if wrap { input } else { input.nowrap() };
             layer = layer.child(
-                el().key("canvas-text-editor").absolute(sx - 4.0, sy - 2.0).size(fw + 8.0, (h * ed.zoom).max(font.line_px()) + 4.0).radius(6.0).fill(layer_background(t, ed, &ct.owner)).border(1.5, t.selection)
+                el().key("canvas-text-editor").absolute(sx - 4.0, sy - 2.0).size(fw + 8.0, height + 4.0).radius(6.0).fill(paper).border(1.5, t.selection)
                     .child(
-                        text_input(&ct.edit, font)
+                        input
                             .key("canvas-text")
                             .autofocus()
                             .label("Text")
@@ -1426,9 +1506,17 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
                             .w(fw)
                             .color(ink)
                             .on_edit(|s: &mut App| s.editor_edit(|e| e.canvas_text.as_mut().map(|c| &mut c.edit)))
+                            .on_input_change(|s: &mut App, _| {
+                                if let Some(ct) = s.editor_mut().and_then(|e| e.canvas_text.as_mut()) { ct.update_runs(); }
+                            })
+                            .on_input_key(|s: &mut App, ev, _| {
+                                let mut handled = false;
+                                s.with_editor(|ed, db| handled = ed.canvas_text_key(db, ev));
+                                handled
+                            })
                             .on_submit(|s: &mut App, _| s.with_editor(|e, db| e.commit_canvas_text(db)))
                             .on_focus_change(|s: &mut App, focused, _| {
-                                if !focused {
+                                if !focused && !crate::inspector::range_popup_open(s) {
                                     s.with_editor(|e, db| e.commit_canvas_text(db));
                                 }
                             }),
@@ -1522,7 +1610,7 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
                 );
             }
             // Padding and gap pills on an auto-layout frame, under the corner squares.
-            if (matches!(ed.gesture, Gesture::Idle) || ed.spacing_start.is_some()) && w >= 48.0 && h >= 48.0 {
+            if matches!(ed.gesture, Gesture::Idle) || ed.spacing_start.is_some() {
                 layer = spacing_handles(t, ed, layer, [x, y, w, h]);
             }
             for (hx, hy) in [(-1i8, -1i8), (1, -1), (-1, 1), (1, 1)] {
@@ -1554,10 +1642,11 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
     if let Gesture::Drawing { start, now } = &ed.gesture {
         let [x, y, w, h] = drag_rect(*start, *now);
         let z = ed.zoom;
+        let placement = if ed.slot_at([x, y], &Default::default()).is_some() { "Flow" } else { "Free" };
         layer = layer
             .child(el().absolute(x * z, y * z).size((w * z).max(1.0), (h * z).max(1.0)).fill(t.selection.alpha(0.08)).border(1.0, t.selection))
-            .child(el().absolute(x * z + w * z / 2.0 - 40.0, (y + h) * z + 6.0).w(80.0).center().child(
-                el().px(6.0).py(2.0).radius(6.0).fill(t.selection).child(label(format!("{} × {}", w.round(), h.round()), ty::MONO_XS, Color::WHITE)),
+            .child(el().absolute(x * z + w * z / 2.0 - 72.0, (y + h) * z + 6.0).w(144.0).center().child(
+                el().px(6.0).py(2.0).radius(6.0).fill(t.selection).child(label(format!("{placement} · {} × {}", w.round(), h.round()), ty::MONO_XS, Color::WHITE)),
             ));
     }
     if !ed.pen.is_empty() {
@@ -1569,27 +1658,21 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
 /// The selected auto-layout frame's padding and gap handles: a pill in each band (kept a
 /// little inside the edge so it never sits on the resize strip). Drag it to change the value,
 /// ⌥ to change the opposite side too.
-fn spacing_handles(t: &Theme, ed: &Editor, mut layer: El, [x, y, w, h]: [f32; 4]) -> El {
+fn spacing_handles(t: &Theme, ed: &Editor, mut layer: El, bounds: [f32; 4]) -> El {
     use crate::spacing::Spacing;
-    let z = ed.zoom;
-    for (k, handle) in ed.spacing_handles().into_iter().enumerate() {
-        let [bx, by, bw, bh] = handle.band;
-        let (mut cx, mut cy) = ((bx + bw / 2.0) * z, (by + bh / 2.0) * z);
-        match handle.kind {
-            Spacing::Pad(0) => cy = cy.max(y + 10.0),
-            Spacing::Pad(1) => cx = cx.min(x + w - 10.0),
-            Spacing::Pad(2) => cy = cy.min(y + h - 10.0),
-            Spacing::Pad(_) => cx = cx.max(x + 10.0),
-            Spacing::Gap => {}
-        }
-        let (hit, pill, cursor) = if handle.along_x { ([12.0, 28.0], [4.0, 16.0], Cursor::ResizeEw) } else { ([28.0, 12.0], [16.0, 4.0], Cursor::ResizeNs) };
+    for handle in ed.spacing_handles(bounds) {
+        let [x, y, w, h] = handle.hit;
+        let (pill, cursor) = if handle.along_x { ([4.0, (h - 4.0).min(16.0)], Cursor::ResizeEw) } else { ([(w - 4.0).min(16.0), 4.0], Cursor::ResizeNs) };
         let (kind, along_x) = (handle.kind, handle.along_x);
-        let help = match kind {
-            Spacing::Gap => "Drag to change the gap",
-            _ => "Drag to change padding, ⌥ for both sides",
+        let name = match kind {
+            Spacing::Gap if along_x => "Column gap",
+            Spacing::Gap => "Row gap",
+            Spacing::Pad(side) => ["Top padding", "Right padding", "Bottom padding", "Left padding"][side],
         };
+        let value = crate::editor::fmt_px(handle.value);
+        let help = if kind == Spacing::Gap { format!("{name} · {value}") } else { format!("{name} · {value} · Alt-drag for both sides") };
         layer = layer.child(
-            el().key(format!("spacing:{k}")).absolute(cx - hit[0] / 2.0, cy - hit[1] / 2.0).size(hit[0], hit[1]).center().cursor(cursor).help(help)
+            el().key(format!("spacing:{}", handle.key)).absolute(x, y).size(w, h).center().cursor(cursor).label(name).help(help)
                 .child(el().size(pill[0], pill[1]).radius(2.0).fill(t.selection).border(1.0, Color::WHITE))
                 .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
                     let alt = tx.mods().alt;
@@ -1598,7 +1681,7 @@ fn spacing_handles(t: &Theme, ed: &Editor, mut layer: El, [x, y, w, h]: [f32; 4]
                         match d.phase {
                             Phase::Down => e.begin_spacing(),
                             Phase::Move => e.drag_spacing(kind, delta, alt),
-                            Phase::Up => e.end_spacing(db, kind, d.cancelled()),
+                            Phase::Up => e.end_spacing(db, d.cancelled()),
                         }
                     });
                 }),
@@ -1717,7 +1800,8 @@ pub fn ruler_label(v: f32) -> String {
     if (k - k.round()).abs() < 0.05 { format!("{:.0}k", k) } else { format!("{:.1}k", k) }
 }
 
-fn canvas(t: &Theme, ed: &Editor) -> El {
+fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
+    ed.frame_grids.sync_tiles(ed, scale);
     let (doc, styled, layout) = ed.prototype.as_ref().and_then(|play| play.render.clone())
         .or_else(|| ed.motion_frame.clone()).unwrap_or_else(|| (ed.doc.clone(), ed.styled.clone(), ed.layout.clone()));
     let selected = if ed.prototype.is_some() { None } else { ed.selected.clone() };
@@ -1730,7 +1814,7 @@ fn canvas(t: &Theme, ed: &Editor) -> El {
         Gesture::Moving { id, .. } | Gesture::Reordering { id, .. } if ed.nested_instance(id) => Some(id.as_str()),
         _ => None,
     };
-    let paint = Paint { layout: &layout, styled: &styled, doc: &doc, media: &ed.shader_frames, images: &ed.images, skip: lifted };
+    let paint = Paint { layout: &layout, styled: &styled, doc: &doc, media: &ed.shader_frames, images: &ed.images, skip: lifted, scale };
     let live = |id: &str| -> Option<El> {
         let dragging = selected.as_deref() == Some(id);
         let reveal = ed.agent_motion.reveal(id);
@@ -1741,6 +1825,7 @@ fn canvas(t: &Theme, ed: &Editor) -> El {
         Some(wrapper)
     };
     let wrap = |id: &str, rect, clips, content| {
+        let content = ed.frame_grids.paint(ed, id, rect, content);
         match doc.nodes.get(id).and_then(sheet_model::frames::DeviceFrame::of) {
             Some(device) => crate::device_preview::wrap(device, rect, clips, content, (selected.as_deref() == Some(id)).then_some(t.selection)),
             None => content,
@@ -1776,7 +1861,7 @@ fn canvas(t: &Theme, ed: &Editor) -> El {
         // Duplicated designs share node IDs, and Rune keeps these memos across tabs. A commit
         // inside one frame bumps that frame's generation only, so the rest keep their memo.
         let frame_gen = id.and_then(|id| ed.frame_gens.get(id)).copied().unwrap_or(0);
-        let version = (&ed.design.id, ed.canvas_gen, frame_gen, live_gen, motion_gen, holds_selection, t.dark, lifting);
+        let version = (&ed.design.id, ed.canvas_gen, frame_gen, live_gen, motion_gen, holds_selection, t.dark, lifting, scale.to_bits());
         let paint_awaits = &ed.paint_awaits;
         world = world.child(memo(key.clone(), version, move || {
             let (painted, awaits) = sheet_render::Images::awaiting(|| paint.boxed_with(r, [0.0, 0.0], live, wrap));
@@ -1843,6 +1928,8 @@ fn canvas(t: &Theme, ed: &Editor) -> El {
                     e.fit_prototype();
                 } else if !e.fitted && e.prototype.is_none() {
                     e.fit_or_restore();
+                } else if resized {
+                    e.reveal_selection();
                 }
                 e.sync_shaders();
             }
@@ -1928,7 +2015,7 @@ fn canvas(t: &Theme, ed: &Editor) -> El {
         .pointer_buttons([PointerButton::Primary, PointerButton::Middle])
         .on_drag(|s: &mut App, d: &mut Drag, tx: &mut Tx| s.canvas_drag(d, tx))
         .child(world)
-        .child(overlay(t, ed))
+        .child(overlay(t, ed, scale))
 }
 
 /// What a canvas drag does, by phase.
@@ -1997,7 +2084,7 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
                 && ed.begin_canvas_text(id)
             {
                 let owner = ed.canvas_text.as_ref().map(|c| c.owner.clone());
-                if let Some(id) = &owner { ed.expand_to(id); }
+                if let Some(id) = &owner { navigation::reveal_row(ed, id, tx); }
                 ed.select(owner);
                 ed.gesture = Gesture::Inert;
                 tx.focus("canvas-text", false);
@@ -2008,10 +2095,7 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
                 ed.agent_motion.focus_background(p);
             }
             // The layers panel follows: unfold down to the layer and bring its row into view.
-            if let Some(row) = hit.as_deref().and_then(|id| ed.expand_to(id)) {
-                let offset = (row.saturating_sub(3) as f32) * LAYER_ROW;
-                tx.scroll_to_glide("layers", 0.0, offset, ScrollGlide::new().pre_jump(false));
-            }
+            if let Some(id) = hit.as_deref() { navigation::reveal_row(ed, id, tx); }
             ed.gesture = match hit.as_deref() {
                 Some(id) => match ed.movable(id) {
                     Some((left, top)) => Gesture::Moving { id: id.to_owned(), left, top, moved: [0.0, 0.0] },

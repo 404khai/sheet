@@ -2,6 +2,7 @@
 //! database so they survive restarts.
 
 mod appearance;
+mod agents;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -49,43 +50,49 @@ pub struct Settings {
     pub update: Arc<Mutex<UpdateState>>,
     /// Whether each of `Agent::ALL` points at Sheet, read from their config files on a thread
     /// when Settings opens (some are large); `None` until that answers.
-    pub connected: Arc<Mutex<Option<AgentConfigs>>>,
+    agent_check: Arc<Mutex<Option<agents::Report>>>,
+    clients: std::collections::HashSet<sheet_server::AgentKind>,
     skill_changes: Vec<PathBuf>,
     /// The interface size while its slider is held; it applies (and saves) on release, so the
     /// window does not rescale under the pointer mid-drag.
     pub scale_draft: Option<f32>,
     /// What the threads had answered when the window last drew, so a poll redraws only when
     /// an answer arrives rather than on every tick while one is pending.
-    seen: (Option<AgentConfigs>, UpdateState),
+    seen: (Option<agents::Report>, UpdateState),
 }
 
 impl Settings {
     pub fn open(url: Option<String>) -> Settings {
-        let connected = Arc::new(Mutex::new(None));
-        let slot = connected.clone();
-        let _ = std::thread::Builder::new().name("sheet-agents".into()).spawn(move || {
-            let home = home();
-            let found = sheet_setup::Agent::ALL.map(|a| url.as_deref().map_or(Configuration::Missing, |url| sheet_setup::configuration(a, url, &home)));
-            if let Ok(mut s) = slot.lock() {
-                *s = Some(found);
-            }
-        });
-        Settings { #[cfg(debug_assertions)] extension_setup: None, section: Section::Appearance, messages: Vec::new(), update: Arc::new(Mutex::new(UpdateState::Idle)), connected, skill_changes: Vec::new(), scale_draft: None, seen: (None, UpdateState::Idle) }
+        Settings {
+            #[cfg(debug_assertions)]
+            extension_setup: None,
+            section: Section::Appearance,
+            messages: Vec::new(),
+            update: Arc::new(Mutex::new(UpdateState::Idle)),
+            agent_check: agents::scan(url, None),
+            clients: Default::default(),
+            skill_changes: Vec::new(),
+            scale_draft: None,
+            seen: (None, UpdateState::Idle),
+        }
     }
 
     /// Whether a thread is still working (the agent check or an update check).
     pub fn busy(&self) -> bool {
-        self.connected.lock().is_ok_and(|c| c.is_none()) || self.update.lock().is_ok_and(|u| *u == UpdateState::Checking)
+        self.agent_check.lock().is_ok_and(|c| c.is_none()) || self.update.lock().is_ok_and(|u| *u == UpdateState::Checking)
     }
 
     /// Whether a thread answered since the last call: the only time Settings needs a redraw.
-    pub fn arrived(&mut self) -> bool {
-        let now = (self.connected.lock().ok().and_then(|c| *c), self.update.lock().map(|u| u.clone()).unwrap_or(UpdateState::Idle));
-        if now == self.seen {
-            return false;
+    pub fn arrived(&mut self, presence: &sheet_server::Presence, now: i64) -> bool {
+        let result = (self.agent_check.lock().ok().and_then(|c| *c), self.update.lock().map(|u| u.clone()).unwrap_or(UpdateState::Idle));
+        let mut changed = result != self.seen;
+        self.seen = result;
+        if self.section == Section::Agents {
+            let clients = presence.connected_clients(now);
+            changed |= clients != self.clients;
+            self.clients = clients;
         }
-        self.seen = now;
-        true
+        changed
     }
 }
 
@@ -268,12 +275,8 @@ impl App {
         if let Some(s) = self.settings.as_mut() {
             s.skill_changes.clear();
             s.messages = vec![line];
-            if let Ok(mut c) = s.connected.lock()
-                && let Some(found) = c.as_mut()
-                && let Some(i) = sheet_setup::Agent::ALL.iter().position(|a| *a == agent)
-            {
-                found[i] = sheet_setup::configuration(agent, &url, &home());
-            }
+            s.seen.0 = None;
+            s.agent_check = agents::scan(Some(url), None);
         }
     }
 
@@ -363,8 +366,8 @@ fn copy_button(t: &Theme, key: &str, help: &'static str, text: String) -> El {
         })
 }
 
-fn agents(t: &Theme, app: &App) -> El {
-    let found = app.settings.as_ref().and_then(|s| s.connected.lock().ok().and_then(|c| *c));
+fn agents(t: &Theme, app: &App, settings: &Settings) -> El {
+    let report = settings.agent_check.lock().ok().and_then(|c| *c);
     let server = match &app.server {
         Ok(addr) => {
             let url = format!("http://{addr}/mcp");
@@ -379,35 +382,30 @@ fn agents(t: &Theme, app: &App) -> El {
     let mut list = col().w_full().py(8.0);
     for (i, agent) in sheet_setup::Agent::ALL.into_iter().enumerate() {
         let key = format!("settings/agent/{}", agent.id());
-        let action = match found.map(|all| all[i]) {
+        let action = match report.map(|r| r.configured[i]) {
             _ if app.server.is_err() => label("Server offline", ty::SM, t.muted_fg),
-            Some(Configuration::Current) => {
-                let help = format!("Check {} configuration", agent.label());
-                row().items_center().gap(8.0)
-                    .child(el().size(6.0, 6.0).radius(3.0).fill(t.success))
-                    .child(label("Configured", ty::SM, t.muted_fg))
-                    .child(icon_button(t, &key, "rotate", &help).label(help).on_press(move |s: &mut App| s.connect_agent(agent)))
-            }
+            Some(Configuration::Current) => label("Configured", ty::SM, t.muted_fg),
             Some(Configuration::NeedsUpdate) => secondary(t, &key, "Repair")
                 .label(format!("Repair {} configuration", agent.label()))
                 .help("Set the current Sheet URL and enable this entry")
                 .on_press(move |s: &mut App| s.connect_agent(agent)),
-            Some(Configuration::Invalid) => secondary(t, &key, "Check config")
-                .label(format!("Check {} configuration", agent.label()))
-                .on_press(move |s: &mut App| s.connect_agent(agent)),
-            Some(Configuration::Missing) => secondary(t, &key, "Connect")
-                .label(format!("Connect {}", agent.label()))
+            Some(Configuration::Invalid) => label("Check config", ty::SM, t.destructive)
+                .help(format!("Check {} and test again. Sheet won’t change this file.", agent.config_path(&home()).display())),
+            Some(Configuration::Missing) => secondary(t, &key, "Set up")
+                .label(format!("Set up {}", agent.label()))
                 .help(format!("Add Sheet’s MCP address to the {} configuration", agent.label()))
                 .on_press(move |s: &mut App| s.connect_agent(agent)),
             None => label("Checking…", ty::SM, t.muted_fg),
         };
         list = list.child(row().w_full().h(44.0).gap(10.0).items_center()
             .child(el().size(26.0, 26.0).center().child(agent_logo_color(agent, 20.0, t.ink)))
-            .child(label(agent.label(), ty::MEDIUM, t.ink).grow(1.0))
+            .child(agents::client(t, app, settings, agent))
             .child(action));
     }
     let skill = if app.settings.as_ref().is_some_and(|s| !s.skill_changes.is_empty()) { "Back up and update" } else { "Install skill" };
-    col().w_full().child(server).child(list).child(rule(t))
+    col().w_full().child(server).child(agents::diagnostics(t, app, settings, report))
+        .children(app.editor().map(|ed| agents::starter(t, ed)))
+        .child(list).child(rule(t))
         .child(setting(t, "Design skill", "Add Sheet’s design guide to your local agents.",
             secondary(t, "settings/skill", skill).on_press(|s: &mut App| s.install_skill())))
 }
@@ -567,7 +565,7 @@ pub fn view(t: &Theme, app: &App, s: &Settings, window: (f32, f32)) -> El {
     let name = s.section.name();
     let body = match s.section {
         Section::Appearance => appearance::general(t, app, width - nav_w - 2.0 * pad),
-        Section::Agents => agents(t, app),
+        Section::Agents => agents(t, app, s),
         Section::Shortcuts => shortcuts(t),
         Section::Updates => about(t, app),
     };

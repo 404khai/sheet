@@ -19,6 +19,59 @@ fn sample() -> Document {
 }
 
 #[test]
+fn layer_visibility_and_locks_survive_undo_and_never_modify_authored_styles() {
+    let doc = sample();
+    let state = |locked, hidden| Transaction::new("Layer", vec![Operation::LayerSetState {
+        id: "b".into(), state: LayerState { locked, hidden },
+    }]);
+    let lock = doc.apply(&state(true, false)).expect("lock");
+    let locked = &lock.document;
+    assert_eq!(locked.locked_by("t"), Some("b"));
+    assert_eq!(locked.nodes, doc.nodes);
+    assert_eq!(locked.portable_html(), doc.portable_html());
+    assert_eq!(locked.to_css(), doc.to_css());
+    assert_eq!(locked.diff(&doc).changed, 1);
+    assert!(locked.differs(&doc));
+    let edit = Transaction::new("Overwrite", vec![Operation::NodePatch { id: "t".into(), patch: NodePatch::Text { text: "Changed".into() } }]);
+    let delete = Transaction::new("Delete", vec![Operation::NodeDelete { id: "a".into() }]);
+    let insert = Transaction::new("Insert", vec![Operation::NodeInsert { node: Node::Text(TextNode { id: "n".into(), text: "Added".into(), parent_id: Some("b".into()), order: 2. }) }]);
+    for tx in [&edit, &delete, &insert] {
+        assert!(matches!(locked.apply(tx), Err(ApplyError::Locked { .. })));
+        let draft = doc.apply(tx).expect("branch edit").document;
+        assert!(locked.check_merge_locks(&draft).is_err());
+    }
+    assert_eq!(locked.apply(&lock.inverse).expect("unlock").document, doc);
+    let hide = doc.apply(&state(false, true)).expect("hide");
+    let hidden = &hide.document;
+    assert_eq!(hidden.hidden_by("t"), Some("b"));
+    assert_eq!(hidden.nodes, doc.nodes);
+    assert!(hidden.node_html("a").contains("hi"));
+    assert!(!hidden.portable_html().contains("hi"));
+    let jsx = |d: &Document| d.to_react(None, code::Styling::Inline, code::Lang::Jsx).expect("JSX");
+    assert!(jsx(&doc).contains("<span"));
+    assert!(!jsx(hidden).contains("<span"));
+    assert_eq!(Document::parse(&hidden.to_json()).expect("round trip"), *hidden);
+    let removed = hidden.apply(&delete).expect("delete hidden");
+    assert!(removed.document.metadata.layer_states.is_empty());
+    assert_eq!(removed.document.apply(&removed.inverse).expect("restore").document, *hidden);
+    assert_eq!(hidden.apply(&hide.inverse).expect("show").document, doc);
+    assert_eq!(merge::merge(&doc, &doc, hidden, &BTreeMap::new()).expect("merge").document, *hidden);
+}
+
+#[test]
+fn a_board_copy_keeps_child_visibility_and_locks_in_one_reversible_edit() {
+    let state = LayerState { locked: true, hidden: true };
+    let doc = sample().apply(&Transaction::new("Hide", vec![Operation::LayerSetState { id: "b".into(), state }])).expect("hide").document;
+    let clip = clipboard::Layers::capture(&doc, &["a".into()]);
+    let copy = clip.plan_copy(&doc, None).expect("copy");
+    let next = doc.apply(&Transaction::new("Duplicate", copy.operations)).expect("duplicate");
+    assert_eq!(next.document.layer_state(&copy.mapping["b"]), state);
+    let undo = next.document.apply(&next.inverse).expect("undo");
+    assert_eq!(undo.document, doc);
+    assert_eq!(undo.document.apply(&undo.inverse).expect("redo").document, next.document);
+}
+
+#[test]
 fn rejects_a_missing_parent() {
     let json = r#"{"model":"web","schemaVersion":3,"id":"d","name":"D","nodes":{
       "x":{"kind":"text","id":"x","parentId":"nope","order":1,"text":""}},"roots":[]}"#;
@@ -877,6 +930,27 @@ mod variables {
         assert_eq!(back.variables(), doc.variables());
         assert_eq!(doc.rename_variable_ops("ink", "ink-2"), Err(VariableError::Exists { name: "ink-2".into() }));
         assert_eq!(rename_references("calc(var(--ink) + var(--inkwell))", "ink", "fg").as_deref(), Some("calc(var(--fg) + var(--inkwell))"));
+    }
+}
+
+#[test]
+fn local_css_import_marks_only_new_roots_and_undo_removes_the_rules() {
+    use crate::html::{CssScope, Target};
+    let doc = Document::empty("d", "Scope", 0.);
+    let target = Target::Append { parent: None };
+    let html = "<style>:root{--paint:blue}.kicker, :is(p, b){color:var(--paint)}</style><div class='kicker'><b>One</b></div><p>Two</p>";
+    let plan = doc.import_html_with_scope(html, target, CssScope::Local).expect("local");
+    let result = doc.apply(&Transaction::new("Import", plan.operations)).expect("apply");
+    let imported = &result.document;
+    assert_eq!(plan.roots.len(), 2);
+    let key = imported.element(&plan.roots[0]).expect("first").attributes.keys().find(|k| k.starts_with("data-scope_")).expect("scope");
+    assert!(imported.element(&plan.roots[1]).expect("second").attributes.contains_key(key));
+    assert!(imported.stylesheets.values().flat_map(|s| s.rules.values()).all(|r| r.selector.contains(key)));
+    assert!(imported.to_html().contains(key));
+    assert!(!imported.apply(&result.inverse).expect("undo").document.differs(&doc));
+    for css in ["<style>body{color:red}</style>", "<style>@keyframes blink{to{opacity:0}}</style><div></div>"] {
+        assert!(doc.import_html_with_scope(css, target, CssScope::Local).is_err());
+        assert!(doc.import_html(css, target).is_ok());
     }
 }
 

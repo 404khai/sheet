@@ -529,6 +529,10 @@ fn changed_boxes(ed: &Editor, before: &Document, styles: &StyledTree) -> (Vec<Ar
 }
 
 impl AgentMotion {
+    pub(crate) fn moving_camera(&self) -> bool {
+        self.insert.is_some() || self.glide.is_some()
+    }
+
     /// Wheel and pinch events leave the edit gesture idle. Clear the overlay once,
     /// then let Rune move the retained canvas without a cursor animation rebuilding it.
     pub fn camera_input(&mut self, tx: &Tx) -> bool {

@@ -39,7 +39,8 @@ pub struct TextSpan {
     pub italic: bool,
     pub underline: Option<Rgba>,
     pub background: Option<Rgba>,
-    pub mono: bool,
+    pub family: Option<String>,
+    pub letter_spacing: Option<f32>,
     /// The node the range came from, for hit testing text back to its layer.
     pub node: Option<String>,
 }
@@ -125,11 +126,6 @@ pub struct RunBuilder {
     run: TextRun,
     pending_space: bool,
     base_style: ComputedStyle,
-}
-
-fn is_mono(family: &str) -> bool {
-    let f = family.to_ascii_lowercase();
-    f.starts_with("monospace") || f.starts_with("ui-monospace") || f.contains("mono\"") || f.contains("mono'") || f.contains("courier") || f.contains("menlo")
 }
 
 impl RunBuilder {
@@ -255,8 +251,12 @@ impl RunBuilder {
             span.background = Some(s.background_color);
             differs = true;
         }
-        if s.font_family != b.font_family && is_mono(&s.font_family) && !is_mono(&b.font_family) {
-            span.mono = true;
+        if s.font_family != b.font_family {
+            span.family = Some(s.font_family.clone());
+            differs = true;
+        }
+        if s.letter_spacing != b.letter_spacing {
+            span.letter_spacing = Some(s.letter_spacing);
             differs = true;
         }
         if differs {

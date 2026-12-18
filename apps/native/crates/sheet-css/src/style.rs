@@ -379,7 +379,7 @@ impl ComputedStyle {
     }
 }
 
-fn align(v: &str) -> Option<Option<Align>> {
+pub(crate) fn align(v: &str) -> Option<Option<Align>> {
     let v = v.trim().to_ascii_lowercase();
     let v = v.trim_start_matches("safe ").trim_start_matches("unsafe ");
     Some(Some(match v {
@@ -419,7 +419,7 @@ fn track(s: &str, u: &Units) -> Option<Track> {
     parse_length(s, u).map(Track::Fixed)
 }
 
-fn track_list(s: &str, u: &Units) -> Option<TrackList> {
+pub(crate) fn track_list(s: &str, u: &Units) -> Option<TrackList> {
     let l = s.trim().to_ascii_lowercase();
     if l == "none" {
         return Some(TrackList::None);
@@ -472,7 +472,7 @@ fn weight(v: &str, parent: f32) -> Option<f32> {
     })
 }
 
-fn font_size(v: &str, parent: f32, rem: f32, u: &Units) -> Option<f32> {
+pub(crate) fn font_size(v: &str, parent: f32, rem: f32, u: &Units) -> Option<f32> {
     let l = v.trim().to_ascii_lowercase();
     Some(match l.as_str() {
         "xx-small" => 9.0,
@@ -490,6 +490,21 @@ fn font_size(v: &str, parent: f32, rem: f32, u: &Units) -> Option<f32> {
             let units = Units { em: parent, rem, ..*u };
             parse_length(v, &units)?.resolve(parent)?
         }
+    })
+}
+
+pub(crate) fn display(lower: &str) -> Option<Display> {
+    Some(match lower.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["none"] => Display::None,
+        ["block"] | ["flow-root"] | ["list-item"] | ["block", "flow"] | ["table"] | ["table-row"] | ["table-cell"] => Display::Block,
+        ["inline"] => Display::Inline,
+        ["inline-block"] | ["inline-table"] => Display::InlineBlock,
+        ["flex"] | ["block", "flex"] | ["-webkit-box"] | ["-webkit-flex"] => Display::Flex,
+        ["inline-flex"] | ["inline", "flex"] => Display::InlineFlex,
+        ["grid"] | ["block", "grid"] => Display::Grid,
+        ["inline-grid"] | ["inline", "grid"] => Display::InlineGrid,
+        ["contents"] => Display::Contents,
+        _ => return None,
     })
 }
 
@@ -535,20 +550,7 @@ pub fn compute(declared: &BTreeMap<String, String>, parent: &ComputedStyle, rem:
             continue;
         }
         match name.as_str() {
-            "display" => {
-                s.display = match lower.split_whitespace().collect::<Vec<_>>().as_slice() {
-                    ["none"] => Display::None,
-                    ["block"] | ["flow-root"] | ["list-item"] | ["block", "flow"] | ["table"] | ["table-row"] | ["table-cell"] => Display::Block,
-                    ["inline"] => Display::Inline,
-                    ["inline-block"] | ["inline-table"] => Display::InlineBlock,
-                    ["flex"] | ["block", "flex"] | ["-webkit-box"] | ["-webkit-flex"] => Display::Flex,
-                    ["inline-flex"] | ["inline", "flex"] => Display::InlineFlex,
-                    ["grid"] | ["block", "grid"] => Display::Grid,
-                    ["inline-grid"] | ["inline", "grid"] => Display::InlineGrid,
-                    ["contents"] => Display::Contents,
-                    _ => s.display,
-                }
-            }
+            "display" => s.display = display(&lower).unwrap_or(s.display),
             "position" => {
                 s.position = match lower.as_str() {
                     "relative" => Position::Relative,

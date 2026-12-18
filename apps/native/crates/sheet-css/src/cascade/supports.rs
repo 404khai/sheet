@@ -1,0 +1,124 @@
+use crate::{Length, color::parse_color, length::{Units, parse_length}, paint, selector::{Pseudo, Selector}, style, tokens};
+
+pub fn supports_matches(query: &str) -> bool {
+    fn condition(s: &str, depth: u8) -> Option<bool> {
+        if depth >= 32 { return None; }
+        let term = |part: &str| {
+            if let Some((name, body)) = tokens::function(part) {
+                return Some(name == "selector" && crate::selector::parse_list(body).is_some_and(|list| {
+                    list.len() == 1 && list.iter().all(supported_selector)
+                }));
+            }
+            let inner = part.strip_prefix('(')?.strip_suffix(')')?.trim();
+            if let Some((property, value)) = tokens::split_once_top(inner, ':') {
+                return Some(supports_declaration(property, value));
+            }
+            condition(inner, depth + 1)
+        };
+        let parts = tokens::split_ws(s);
+        if let [not, part] = parts.as_slice() && not.eq_ignore_ascii_case("not") {
+            return Some(!term(part)?);
+        }
+        let mut result = term(parts.first()?)?;
+        let mut join = None;
+        for pair in parts[1..].chunks(2) {
+            let [operator, value] = pair else { return None };
+            let and = operator.eq_ignore_ascii_case("and");
+            if !and && !operator.eq_ignore_ascii_case("or") || join.is_some_and(|prev| prev != and) { return None; }
+            join = Some(and);
+            let right = term(value)?;
+            result = if and { result && right } else { result || right };
+        }
+        Some(result)
+    }
+    balanced(query) && condition(query, 0) == Some(true)
+}
+
+fn balanced(s: &str) -> bool {
+    let mut depth = 0;
+    let mut quote = None;
+    let mut escaped = false;
+    for c in s.chars() {
+        if std::mem::take(&mut escaped) { continue; }
+        if c == '\\' { escaped = true; continue; }
+        if let Some(q) = quote {
+            if q == c { quote = None; }
+        } else {
+            match c {
+                '"' | '\'' => quote = Some(c),
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            if !(0..=32).contains(&depth) { return false; }
+        }
+    }
+    !escaped && quote.is_none() && depth == 0
+}
+
+fn supported_selector(selector: &Selector) -> bool {
+    selector.parts.iter().all(|(part, _)| part.pseudos.iter().all(|pseudo| match pseudo {
+        Pseudo::Never => false,
+        Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list) => list.iter().all(supported_selector),
+        _ => true,
+    }))
+}
+
+pub fn supports_declaration(property: &str, value: &str) -> bool {
+    let name = property.trim().to_ascii_lowercase();
+    let value = value.trim().to_ascii_lowercase();
+    let v = value.as_str();
+    if v.is_empty() || !balanced(v) || tokens::split_once_top(v, ';').is_some() || v.ends_with("!important") { return false; }
+    if name.starts_with("--") { return name.len() > 2 && !name.contains(char::is_whitespace); }
+    let units = Units { em: 16., rem: 16., vw: 1280., vh: 720. };
+    let numeric = |s: &str| s.parse::<f32>().ok().filter(|n| n.is_finite());
+    let size = |s: &str| matches!(parse_length(s, &units), Some(Length::Calc { px, pct }) if px.is_finite() && pct.is_finite());
+    let wide = matches!(v, "initial" | "inherit" | "unset" | "revert")
+        || tokens::function(v).is_some_and(|(f, body)| f == "var" && body.trim().starts_with("--"));
+    let supported = match name.as_str() {
+        "display" => style::display(v).is_some(),
+        "position" => matches!(v, "absolute" | "fixed" | "sticky" | "relative" | "static" | "-webkit-sticky"),
+        "color" | "background-color" | "-webkit-text-fill-color" | "fill" | "stroke" => parse_color(v).is_some(),
+        "background" | "background-image" => v == "none" || name == "background" && parse_color(v).is_some()
+            || tokens::split_top(v, ',').iter().all(|s| paint::parse_image(s).is_some()),
+        "box-sizing" => matches!(v, "border-box" | "content-box"),
+        "box-shadow" | "text-shadow" => v == "none" || !paint::parse_shadows(v, &units).is_empty(),
+        "transform" => v == "none" || !paint::parse_transforms(v, &units).is_empty(),
+        "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "flex-basis" =>
+            (v == "none" && name.starts_with("max-")) || parse_length(v, &units).is_some(),
+        "top" | "right" | "bottom" | "left" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => v == "auto" || size(v),
+        "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "row-gap" | "column-gap" =>
+            v == "normal" && name.ends_with("gap") || !v.starts_with('-') && size(v),
+        "flex-direction" => matches!(v, "column" | "row" | "column-reverse" | "row-reverse"),
+        "flex-wrap" => matches!(v, "nowrap" | "wrap" | "wrap-reverse"),
+        "flex-grow" | "flex-shrink" => numeric(v).is_some_and(|n| n >= 0.),
+        "align-items" | "justify-content" | "align-self" | "align-content" | "justify-items" | "justify-self" => style::align(v).is_some(),
+        "grid-template-columns" | "grid-template-rows" => style::track_list(v, &units).is_some(),
+        "grid-auto-flow" => matches!(v, "row" | "column"),
+        "overflow-x" | "overflow-y" => matches!(v, "visible" | "hidden" | "clip" | "scroll" | "auto"),
+        "visibility" => matches!(v, "visible" | "hidden" | "collapse"),
+        "opacity" => numeric(v.trim_end_matches('%')).is_some(),
+        "z-index" | "order" => v.parse::<i32>().is_ok() || name == "z-index" && v == "auto",
+        "object-fit" => matches!(v, "contain" | "cover" | "fill" | "none" | "scale-down"),
+        "font-family" => tokens::split_top(v, ',').iter().all(|f| !f.is_empty()),
+        "font-size" => style::font_size(v, 16., 16., &units).is_some_and(|n| n >= 0.),
+        "font-weight" => matches!(v, "normal" | "bold" | "bolder" | "lighter") || numeric(v).is_some_and(|n| (1.0..=1000.0).contains(&n)),
+        "font-style" => matches!(v, "italic" | "oblique" | "normal"),
+        "white-space" => matches!(v, "normal" | "nowrap" | "pre" | "pre-wrap" | "pre-line" | "break-spaces"),
+        "text-align" => matches!(v, "left" | "right" | "start" | "end" | "center" | "justify"),
+        "text-transform" => matches!(v, "none" | "uppercase" | "lowercase" | "capitalize"),
+        "line-height" => v == "normal" || size(v) || numeric(v).is_some_and(|n| n >= 0.),
+        "letter-spacing" => v == "normal" || size(v),
+        "text-overflow" => matches!(v, "clip" | "ellipsis"),
+        "line-clamp" | "-webkit-line-clamp" => v.parse::<u32>().is_ok_and(|n| n > 0),
+        "container-type" => matches!(v, "normal" | "size" | "inline-size"),
+        "gap" | "padding" | "margin" | "inset" | "overflow" | "flex" | "flex-flow" | "border-radius" => {
+            let expanded = crate::shorthand::expand(&name, v);
+            !expanded.is_empty() && expanded.iter().all(|(k, v)| k != &name && supports_declaration(k, v))
+        }
+        "border-top-left-radius" | "border-top-right-radius" | "border-bottom-left-radius" | "border-bottom-right-radius" =>
+            tokens::split_ws(v).into_iter().all(size),
+        _ => return false,
+    };
+    wide || supported
+}

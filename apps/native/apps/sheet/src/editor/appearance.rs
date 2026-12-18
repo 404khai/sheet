@@ -1,0 +1,227 @@
+use super::{Editor, StyleGroup, bound_instance, style_operation};
+use rune::TextEdit;
+use sheet_css::cascade::{Declaration, Origin, split_important};
+use sheet_css::{ComputedStyle, StyledTree};
+use sheet_db::Db;
+use sheet_model::{Document, Operation, Override, Transaction, ops::RulePatch};
+use std::collections::BTreeMap;
+
+pub(crate) struct PropertyEditor {
+    pub anchor: String,
+    pub property: String,
+    pub shared: Option<Declaration>,
+    pub value: TextEdit,
+    pub review: Option<Impact>,
+    pub error: Option<String>,
+    pub group: Option<StyleGroup>,
+    pub variables: Option<(TextEdit, Vec<crate::variables::Variable>)>,
+}
+
+pub(crate) struct Impact {
+    pub value: String,
+    pub affected: usize,
+    pub examples: Vec<String>,
+    pub(super) transaction: Transaction,
+    pub(super) revision: i64,
+}
+
+pub(super) fn local_value(inspection: &sheet_css::cascade::Inspection, id: &str, key: &str, value: &mut String) -> Result<(), String> {
+    let Some(source) = inspection.sources.get(key).map(|s| &s.declaration).filter(|d| d.node.as_deref() == Some(id)) else { return Ok(()) };
+    let later = source.property.as_str() > key && matches!(source.origin, Origin::Inline | Origin::Override { .. } | Origin::Template { .. });
+    if later && source.important {
+        return Err(format!("{} !important would hide this edit. Edit the shorthand in CSS first.", source.property));
+    }
+    if (source.important || later) && !split_important(value).1 { value.push_str(" !important"); }
+    Ok(())
+}
+
+impl Editor {
+    pub fn target_style(&self) -> Option<&ComputedStyle> {
+        let id = self.style_target()?;
+        Some(&self.styled.nodes[*self.styled.by_id.get(&id)?].style)
+    }
+
+    pub fn effective(&self, key: &str) -> Option<&str> {
+        self.inspection.effective.get(key).map(String::as_str)
+    }
+
+    pub fn layered_fill(&self) -> bool {
+        !self.is_text() && (self.target_style().is_some_and(|s| !s.background_images.is_empty())
+            || self.inspection.declared.get("background-image").is_some_and(|v| !matches!(split_important(v).0.as_str(), "none" | "initial" | "unset" | "revert")))
+    }
+
+    pub fn main_gap(&self) -> &'static str {
+        if self.effective("flex-direction").is_some_and(|d| d.starts_with("column")) { "row-gap" } else { "column-gap" }
+    }
+
+    pub(super) fn padding_value(&self) -> String {
+        let Some(s) = self.target_style() else { return String::new() };
+        let p = &s.padding;
+        let values = [p.top, p.right, p.bottom, p.left];
+        if values.iter().all(|v| *v == p.top) && let Some(px) = p.top.fixed() { return px.to_string(); }
+        let sides: Vec<_> = ["padding-top", "padding-right", "padding-bottom", "padding-left"].into_iter()
+            .map(|name| self.inspection.declared.get(name).map_or_else(|| "0px".into(), |s| split_important(s).0)).collect();
+        if sides.iter().all(|s| s == &sides[0]) { sides[0].clone() } else { sides.join(" ") }
+    }
+
+    pub fn has_local(&self, property: &str) -> bool {
+        let Some(id) = self.style_target() else { return false };
+        match bound_instance(&self.doc, &id) {
+            Some(instance) => matches!(instance.overrides.get(&id),
+                Some(Override::CustomProperties { properties } | Override::Attributes { properties, .. }) if properties.contains_key(property)),
+            None => self.style(property).is_some(),
+        }
+    }
+
+    pub(super) fn local_style_operation(&self, doc: &Document, id: &str, mut styles: BTreeMap<String, Option<String>>) -> Result<Option<Operation>, String> {
+        let element = doc.element(id).ok_or("Select an element to style.")?;
+        if styles.len() == 1 && let Some(value) = styles.remove("gap") {
+            styles.insert(self.main_gap().into(), value);
+        }
+        if styles.contains_key("background-color") && self.layered_fill() {
+            return Err("This fill includes an image or gradient. Edit its layers in CSS instead of replacing the colour underneath.".into());
+        }
+        for (key, value) in &mut styles {
+            let Some(value) = value else { continue };
+            local_value(&self.inspection, id, key, value)?;
+        }
+        styles.retain(|key, v| element.styles.get(key) != v.as_ref());
+        if styles.is_empty() { return Ok(None); }
+        if let Some(instance) = bound_instance(doc, id) {
+            if styles.len() == 1 && styles.values().next() == Some(&None) {
+                let Some(mut value) = instance.overrides.get(id).cloned() else { return Ok(None) };
+                let (properties, has_attributes) = match &mut value {
+                    Override::Attributes { attributes, properties } => (properties, !attributes.is_empty()),
+                    Override::CustomProperties { properties } => (properties, false),
+                    Override::Text { .. } => return Err("Select the text's parent to edit its style.".into()),
+                };
+                let old = properties.len();
+                properties.retain(|k, _| !styles.contains_key(k));
+                if properties.len() == old { return Ok(None); }
+                return Ok(Some(if properties.is_empty() && !has_attributes {
+                    Operation::InstanceClearOverride { instance_id: instance.id.clone(), id: id.to_owned() }
+                } else {
+                    Operation::InstanceSetOverride { instance_id: instance.id.clone(), id: id.to_owned(), value }
+                }));
+            }
+            if styles.contains_key("display") && self.target_style().is_some_and(|s| s.display == sheet_css::style::Display::None)
+                && element.styles.get("display").is_some_and(|v| v == "none") && !self.has_local("display")
+            {
+                return Err("The component hides this layer. Change its visibility prop before changing layout.".into());
+            }
+        }
+        style_operation(doc, id, styles).map(Some).ok_or_else(|| "This layer has an incompatible override. Edit the component prop instead.".into())
+    }
+
+    pub fn inspect_property(&mut self, property: &str, anchor: &str) {
+        let key = if property == "-webkit-text-fill-color" { "color" } else { property };
+        let value = self.effective(key).map(str::to_owned)
+            .or_else(|| self.inspection.declared.get(key).map(|s| split_important(s).0))
+            .or_else(|| self.style(key).map(|s| split_important(s).0)).unwrap_or_default();
+        self.property_editor = Some(PropertyEditor {
+            anchor: anchor.to_owned(), property: property.to_owned(), shared: None,
+            value: TextEdit::new(value), review: None, error: None, group: None, variables: None,
+        });
+    }
+
+    pub fn edit_shared(&mut self, declaration: Declaration) {
+        let Some(panel) = &mut self.property_editor else { return };
+        panel.value = TextEdit::new(declaration.value.clone());
+        panel.shared = Some(declaration);
+        panel.review = None;
+        panel.error = None;
+    }
+
+    pub fn reset_local(&mut self, db: &Db, key: &str) {
+        self.property_editor = None;
+        if self.has_local(key) {
+            self.set_styles(db, [(key.to_owned(), None)].into(), "Reset local style");
+        }
+    }
+
+    pub fn detach_variable(&mut self, db: &Db, key: &str) {
+        let effective = if key == "-webkit-text-fill-color" { "color" } else { key };
+        let value = self.effective(effective).map(str::to_owned)
+            .or_else(|| self.inspection.declared.get(key).map(|v| split_important(v).0));
+        self.property_editor = None;
+        if let Some(value) = value {
+            self.set_styles(db, [(key.into(), Some(value))].into(), "Detach variable here");
+        }
+    }
+
+    fn shared_impact(&self, declaration: &Declaration, value: &str) -> Result<Impact, String> {
+        if value.is_empty() || value.contains([';', '{', '}']) {
+            return Err("Enter a single CSS value, without a semicolon or braces.".into());
+        }
+        let mut css = value.to_owned();
+        if declaration.important && !split_important(value).1 { css.push_str(" !important"); }
+        let styles = BTreeMap::from([(declaration.property.clone(), Some(css))]);
+        let op = match &declaration.origin {
+            Origin::Rule { sheet, rule, .. } => Operation::RulePatch {
+                stylesheet_id: sheet.clone(), id: rule.clone(),
+                patch: RulePatch { declarations: Some(styles), ..Default::default() },
+            },
+            Origin::Attribute => return Err("Edit this SVG attribute on its source layer.".into()),
+            origin => {
+                let id = match origin {
+                    Origin::Template { template, .. } => template.as_str(),
+                    _ => declaration.node.as_deref().ok_or("Select the layer that owns this value.")?,
+                };
+                style_operation(&self.doc, id, styles).ok_or("This source has an incompatible component override.")?
+            }
+        };
+        let transaction = Transaction::new(format!("Edit shared {}", declaration.property), vec![op]);
+        let next = self.doc.apply(&transaction).map_err(|e| e.to_string())?.document;
+        let target = self.style_target().ok_or("Select a layer first.")?;
+        let mut affected = 0;
+        let mut examples = Vec::new();
+        let mut selected = false;
+        for page in self.doc.pages() {
+            let resolve = |doc: &Document| {
+                let viewport = sheet_render::page_box(doc, &page.id);
+                let tree = StyledTree::build(doc, &doc.visible_roots(&page.id), sheet_css::Env { viewport });
+                if tree.container_queries { sheet_render::lay_out(doc, &page.id, &self.images).0 } else { tree }
+            };
+            let before = resolve(&self.doc);
+            let after = resolve(&next);
+            for node in &after.nodes {
+                let Some(id) = node.node_id().filter(|id| next.element(id).is_some()) else { continue };
+                if before.by_id.get(id).is_some_and(|&i| before.nodes[i].style == node.style) { continue; }
+                affected += 1;
+                selected |= id == target;
+                if examples.len() < 3 { examples.push(next.layer_name(id)); }
+            }
+        }
+        if !selected {
+            return Err("The selected layer would not change. Check the value, winning declarations and component overrides.".into());
+        }
+        Ok(Impact { affected, examples, value: value.to_owned(), transaction, revision: self.revision() })
+    }
+
+    pub fn submit_property(&mut self, db: &Db) {
+        let Some(mut panel) = self.property_editor.take() else { return };
+        let value = panel.value.text.trim();
+        if panel.variables.is_some() { self.property_editor = Some(panel); return; }
+        if panel.shared.is_some() || panel.group.is_some() {
+            if let Some(review) = panel.review.take().filter(|p| p.value == value && p.revision == self.revision()) {
+                if let Some(inverse) = self.commit_with_assets(db, &review.transaction, &[], false) { self.record_undo(inverse); }
+                return;
+            }
+            let impact = match (&panel.group, &panel.shared) {
+                (Some(group), _) => self.group_impact(group, value),
+                (_, Some(shared)) => self.shared_impact(shared, value),
+                _ => return,
+            };
+            match impact {
+                Ok(review) => { panel.review = Some(review); panel.error = None; }
+                Err(message) => panel.error = Some(message),
+            }
+        } else if value.is_empty() || value.contains([';', '{', '}']) {
+            panel.error = Some("Enter a single CSS value or reset the local style.".into());
+        } else {
+            self.set_style(db, &panel.property, Some(value.to_owned()));
+            return;
+        }
+        self.property_editor = Some(panel);
+    }
+}

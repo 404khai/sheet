@@ -21,10 +21,12 @@ pub mod jsx;
 pub mod component_sync;
 pub mod merge;
 pub mod frames;
+mod layer_state;
 mod nodes;
 pub mod ops;
 pub mod pages;
 pub mod tailwind;
+pub mod text_range;
 pub mod variables;
 
 use std::collections::{BTreeMap, HashMap};
@@ -32,7 +34,8 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 
 pub use components::{Binding, Component, Instance, Override, PropDef, PropKind, PropValue};
-pub use component_edits::is_placement;
+pub use component_edits::{ResetChange, TextBinding, is_placement};
+pub use layer_state::LayerState;
 pub use nodes::Nodes;
 pub use ops::{ApplyError, Operation, Transaction, TransactionResult};
 pub use pages::{Page, PageId};
@@ -204,6 +207,8 @@ pub struct Metadata {
     pub page_one_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage_colors: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layer_states: BTreeMap<NodeId, LayerState>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -383,11 +388,13 @@ impl Document {
     /// This is a projection for export, never an editable replacement document.
     pub fn project(&self, roots: Vec<NodeId>, ids: impl IntoIterator<Item = NodeId>) -> Document {
         let nodes = self.nodes.subset(ids);
+        let mut metadata = self.metadata.clone();
+        metadata.layer_states.retain(|id, _| nodes.contains_key(id));
         Document {
             model: self.model.clone(), schema_version: self.schema_version,
             id: self.id.clone(), name: self.name.clone(), nodes, roots,
             stylesheets: self.stylesheets.clone(), stylesheet_order: self.stylesheet_order.clone(),
-            components: self.components.clone(), instances: self.instances.clone(), metadata: self.metadata.clone(),
+            components: self.components.clone(), instances: self.instances.clone(), metadata,
         }
     }
 }

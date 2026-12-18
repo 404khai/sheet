@@ -120,6 +120,7 @@ pub struct CodePreview {
     root: Option<String>,
     format: ExportFormat,
     tailwind: bool,
+    embed_fonts: bool,
     text: String,
 }
 
@@ -147,12 +148,16 @@ impl CodePreview {
         if total > CODE_PREVIEW_LINES {
             shown.push_str(&format!("\n… {} more lines in the file", total - CODE_PREVIEW_LINES));
         }
-        Ok(CodePreview { doc: std::sync::Arc::downgrade(&ed.doc), root: export_root(ed), format: ed.export_format, tailwind: ed.export_tailwind, text: shown })
+        Ok(CodePreview {
+            doc: std::sync::Arc::downgrade(&ed.doc), root: export_root(ed), format: ed.export_format,
+            tailwind: ed.export_tailwind, embed_fonts: ed.export_embed_fonts, text: shown,
+        })
     }
 
     fn current(&self, ed: &Editor) -> bool {
         self.format == ed.export_format
             && self.tailwind == ed.export_tailwind
+            && self.embed_fonts == ed.export_embed_fonts
             && self.root == export_root(ed)
             && std::sync::Weak::ptr_eq(&self.doc, &std::sync::Arc::downgrade(&ed.doc))
     }
@@ -160,6 +165,56 @@ impl CodePreview {
 
 fn export_root(ed: &Editor) -> Option<String> {
     if ed.export_selection { ed.selected.clone().or_else(|| ed.page.clone()) } else { ed.page.clone() }
+}
+
+pub struct ExportCheck {
+    doc: std::sync::Weak<sheet_model::Document>,
+    root: Option<String>,
+    embed: bool,
+    fonts: Result<Vec<sheet_server::web_export::FontRequirement>, String>,
+}
+
+pub(crate) fn export_check(t: &Theme, ed: &Editor, root: Option<&str>, web: bool) -> Option<El> {
+    let embed = web && ed.export_format == ExportFormat::Html && ed.export_embed_fonts;
+    let doc = std::sync::Arc::downgrade(&ed.doc);
+    let mut cache = ed.export_check.borrow_mut();
+    if cache.as_ref().is_none_or(|c| !c.doc.ptr_eq(&doc) || c.root.as_deref() != root || c.embed != embed) {
+        *cache = Some(ExportCheck {
+            doc, root: root.map(str::to_owned), embed,
+            fonts: sheet_server::web_export::font_requirements(&ed.doc, root, embed),
+        });
+    }
+    let check = cache.as_ref()?;
+    let mut rows = Vec::new();
+    match &check.fonts {
+        Err(e) => rows.push((e.clone(), true)),
+        Ok(fonts) => {
+            for f in fonts.iter().filter(|f| web || f.fallback) {
+                let family = f.family.split(',').next().unwrap_or_default().trim().trim_matches(['"', '\'']);
+                let style = if f.style == "italic" { " italic" } else { "" };
+                let mut line = format!("{family} {}{style}", f.weight);
+                if f.fallback { line.push_str(&format!(" → {}", f.rendered.join(", "))); }
+                if web { line.push_str(if f.embedded { " · embedded" } else { " · required" }); }
+                rows.push((line, f.fallback || embed && !f.embedded));
+            }
+        }
+    }
+    let issues = sheet_render::capture::export_image_issues(&ed.styled, &ed.layout, &ed.images, root);
+    for issue in &issues {
+        rows.push((format!("{} · image {}", ed.doc.layer_name(&issue.node_id), issue.reason), true));
+    }
+    if rows.is_empty() { return None; }
+    let mut info = col().w_full().gap(5.0).padding(9.0).radius(8.0).fill(t.field)
+        .child(label(if issues.is_empty() { "Fonts" } else { "Export checks" }, ty::MEDIUM, t.ink));
+    let mut details = col().key("export/requirements").w_full().max_h(125.0).gap(5.0).scroll(ScrollSpec::default());
+    for (message, warning) in rows {
+        details = details.child(label(message, ty::XS, if warning { t.destructive } else { t.muted_fg }).wrap().w_full());
+    }
+    info = info.child(details);
+    if !issues.is_empty() {
+        info = info.child(label("Affected images may be missing. Check the source before sharing.", ty::XS, t.ink).wrap().w_full());
+    }
+    Some(info)
 }
 
 /// Whether a preview shows every image it names. Kept with the preview, so its note stays
@@ -286,10 +341,19 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
             body = body.child(label(format!("{scope} Local images are embedded."), ty::XS, t.muted_fg).wrap().w_full());
             if code {
                 body = body.child(label("React components keep their props. TSX includes types.", ty::XS, t.muted_fg).wrap().w_full());
-            } else if ed.export_tailwind {
-                body = body.child(label("The Tailwind browser script needs an internet connection.", ty::XS, t.muted_fg).wrap().w_full());
+            } else {
+                body = body.child(crate::inspector::checkbox(t, "export/embed-fonts", "Embed licensed fonts", ed.export_embed_fonts, |s, on| {
+                    if let Some(e) = s.editor_mut() { e.export_embed_fonts = on; }
+                }).help("Package supported Inter, IBM Plex Mono and Space Mono faces with their licenses. System fonts are never copied."));
+                if ed.export_tailwind {
+                    body = body.child(label("The Tailwind browser script needs an internet connection.", ty::XS, t.muted_fg).wrap().w_full());
+                }
+            }
+            if ed.export_selection && ed.selected.as_deref().and_then(|id| ed.doc.nodes.get(id)).and_then(sheet_model::Node::parent_id).is_some() {
+                body = body.child(label("The parent isn’t included. Check inherited styles and layout in the destination.", ty::XS, t.muted_fg).wrap().w_full());
             }
         }
+        body = body.children(export_check(t, ed, export_root(ed).as_deref(), !image));
     } else {
         body = body.child(label("The full document, including every page. Local assets remain references.", ty::XS, t.muted_fg).wrap().w_full());
     }

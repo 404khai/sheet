@@ -105,7 +105,20 @@ static LOADS: AtomicU64 = AtomicU64::new(0);
 enum Slot {
     Loading(u64),
     Ready { pixels: Pixels, size: (f32, f32) },
-    Failed(String),
+    Failed(Failure),
+}
+
+#[derive(Clone)]
+struct Failure {
+    reason: &'static str,
+    detail: String,
+}
+
+#[derive(Clone, Copy)]
+enum Sources {
+    All,
+    Web,
+    Embedded,
 }
 
 /// A slot and the sweep epoch it was last used in.
@@ -126,7 +139,7 @@ pub struct Images {
     /// Moves at each [`Images::sweep`]; a slot not used since is dropped.
     epoch: Arc<AtomicU64>,
     background: bool,
-    embedded_only: bool,
+    sources: Sources,
     /// Where a remote image this store lacks is asked for instead of fetched inline: the
     /// shared store, which fetches it in the background. Set on [`Images::preview`] stores.
     remote_via: Option<Box<Images>>,
@@ -141,7 +154,7 @@ impl Default for Images {
 impl Images {
     /// `background`: load remote images on a thread instead of inline.
     pub fn new(assets: AssetSource, background: bool) -> Images {
-        Images { slots: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, embedded_only: false, remote_via: None }
+        Images { slots: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, sources: Sources::All, remote_via: None }
     }
 
     /// Wake the UI when an asynchronous result is ready. Rune coalesces wakes.
@@ -151,7 +164,12 @@ impl Images {
 
     /// Browser preview captures can read embedded and stored assets through their resolver.
     pub fn embedded(assets: AssetSource) -> Images {
-        Images { embedded_only: true, ..Images::new(assets, false) }
+        Images { sources: Sources::Embedded, ..Images::new(assets, false) }
+    }
+
+    /// Agent screenshots may resolve web images, but not paths on the host filesystem.
+    pub fn web(assets: AssetSource) -> Images {
+        Images { sources: Sources::Web, ..Images::new(assets, false) }
     }
 
     pub fn asset_source(&self) -> AssetSource {
@@ -227,7 +245,7 @@ impl Images {
     /// A store reading the same assets that decodes inline, for exports: they need every
     /// image now, not on a later frame. It starts with the images this one has decoded.
     pub fn synchronous(&self) -> Images {
-        let warm = Images { embedded_only: self.embedded_only, ..Images::new(self.assets.clone(), false) };
+        let warm = Images { sources: self.sources, ..Images::new(self.assets.clone(), false) };
         if let (Ok(mine), Ok(mut theirs)) = (self.slots.lock(), warm.slots.lock()) {
             for (&side, entries) in mine.iter() {
                 let ready = entries.iter().filter(|(_, e)| matches!(e.slot, Slot::Ready { .. }));
@@ -253,7 +271,7 @@ impl Images {
     pub fn thumbnail_batch(&self) -> Images {
         Images {
             wake: self.wake.clone(),
-            embedded_only: self.embedded_only,
+            sources: self.sources,
             ..Images::new(self.assets.clone(), self.background)
         }
     }
@@ -263,7 +281,7 @@ impl Images {
     /// still share the window's bounded decoder pool and wake it on completion.
     pub fn for_thumbnail(&self) -> Images {
         Images {
-            embedded_only: self.embedded_only,
+            sources: self.sources,
             remote_via: Some(Box::new(self.clone())),
             // A tile waiting on an HTTP image observes the batch's generation.
             generation: self.generation.clone(),
@@ -281,12 +299,20 @@ impl Images {
         self.fetch(src.trim(), side.clamp(1, MAX_SIDE)).map(|(px, _)| px)
     }
 
-    fn fetch(&self, src: &str, side: u32) -> Option<(Pixels, (f32, f32))> {
-        if src.is_empty()
-            || (self.embedded_only && asset_id(src).is_none() && !src.starts_with("data:"))
-        {
-            return None;
+    fn denied(&self, src: &str) -> Option<&'static str> {
+        if src.is_empty() {
+            return Some("missing");
         }
+        match self.sources {
+            Sources::All => None,
+            _ if asset_id(src).is_some() || src.starts_with("data:") => None,
+            Sources::Web if src.starts_with("http://") || src.starts_with("https://") => None,
+            _ => Some("blocked"),
+        }
+    }
+
+    fn fetch(&self, src: &str, side: u32) -> Option<(Pixels, (f32, f32))> {
+        if self.denied(src).is_some() { return None; }
         let remote = src.starts_with("http://") || src.starts_with("https://");
         if asset_id(src).is_none() && !src.starts_with("data:") {
             EXTERNAL.set(true);
@@ -330,9 +356,9 @@ impl Images {
                 }
                 let slot = if started {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(&key, &assets, side)))
-                        .unwrap_or_else(|_| Slot::Failed(format!("decoding {} stopped unexpectedly", short(&key))))
+                        .unwrap_or_else(|_| Slot::Failed(Failure { reason: "decoding", detail: format!("decoding {} stopped unexpectedly", short(&key)) }))
                 } else {
-                    Slot::Failed(format!("could not start an image worker for {}", short(&key)))
+                    Slot::Failed(Failure { reason: "unavailable", detail: format!("could not start an image worker for {}", short(&key)) })
                 };
                 // A forgotten (or replaced) image must not return or wake a view.
                 let Ok(mut slots) = store.lock() else { return };
@@ -365,8 +391,25 @@ impl Images {
     /// Why `src` did not load, when it failed.
     pub fn error(&self, src: &str) -> Option<String> {
         match self.slots.lock().ok()?.get(&MAX_SIDE)?.get(src.trim()).map(|e| &e.slot) {
-            Some(Slot::Failed(e)) => Some(e.clone()),
+            Some(Slot::Failed(e)) => Some(e.detail.clone()),
             _ => None,
+        }
+    }
+
+    /// A source-free reason for an omitted image. Never initiate a read while inspecting a frame.
+    pub(crate) fn skipped(&self, src: &str) -> Option<&'static str> {
+        let src = src.trim();
+        if let Some(reason) = self.denied(src) { return Some(reason); }
+        let slots = self.slots.lock().ok()?;
+        match slots.get(&MAX_SIDE).and_then(|m| m.get(src)).map(|e| &e.slot) {
+            Some(Slot::Failed(failure)) => Some(failure.reason),
+            Some(Slot::Loading(_)) => Some("pending"),
+            Some(Slot::Ready { .. }) => None,
+            None if src.starts_with("http://") || src.starts_with("https://") => {
+                drop(slots);
+                self.remote_via.as_ref()?.skipped(src)
+            }
+            None => None,
         }
     }
 
@@ -400,27 +443,38 @@ pub fn asset_id(src: &str) -> Option<&str> {
     src.strip_prefix("/api/asset/").or_else(|| src.strip_prefix("asset:")).map(|id| id.split(['?', '#']).next().unwrap_or(id)).filter(|id| !id.is_empty())
 }
 
-fn bytes_of(src: &str, assets: &AssetSource) -> Result<Vec<u8>, String> {
+fn bytes_of(src: &str, assets: &AssetSource) -> Result<Vec<u8>, Failure> {
     if let Some(id) = asset_id(src) {
-        return assets(id).ok_or_else(|| format!("asset {id} is not in this database"));
+        return assets(id).ok_or_else(|| Failure { reason: "missing", detail: format!("asset {id} is not in this database") });
     }
     if let Some(rest) = src.strip_prefix("data:") {
-        let (meta, body) = rest.split_once(',').ok_or("a data URL without a comma")?;
+        let (meta, body) = rest.split_once(',').ok_or_else(|| Failure { reason: "decoding", detail: "a data URL without a comma".into() })?;
         return if meta.ends_with(";base64") {
-            sheet_db::b64::decode(body).ok_or_else(|| "a data URL with broken base64".to_owned())
+            sheet_db::b64::decode(body).ok_or_else(|| Failure { reason: "decoding", detail: "a data URL with broken base64".into() })
         } else {
             Ok(percent_decode(body))
         };
     }
     if src.starts_with("http://") || src.starts_with("https://") {
         let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).build();
-        let response = agent.get(src).call().map_err(|e| format!("could not fetch {src}: {e}"))?;
+        let response = agent.get(src).call().map_err(|e| Failure {
+            reason: match &e {
+                ureq::Error::Status(401 | 403, _) => "blocked",
+                ureq::Error::Status(404 | 410, _) => "missing",
+                _ => "unavailable",
+            },
+            detail: format!("could not fetch {src}: {e}"),
+        })?;
         let mut buf = Vec::new();
-        response.into_reader().take(MAX_REMOTE_BYTES).read_to_end(&mut buf).map_err(|e| format!("could not read {src}: {e}"))?;
+        response.into_reader().take(MAX_REMOTE_BYTES).read_to_end(&mut buf)
+            .map_err(|e| Failure { reason: "unavailable", detail: format!("could not read {src}: {e}") })?;
         return Ok(buf);
     }
     let path = src.strip_prefix("file://").unwrap_or(src);
-    std::fs::read(path).map_err(|e| format!("could not read {path}: {e}"))
+    std::fs::read(path).map_err(|e| Failure {
+        reason: if e.kind() == std::io::ErrorKind::NotFound { "missing" } else { "unavailable" },
+        detail: format!("could not read {path}: {e}"),
+    })
 }
 
 pub(crate) fn percent_decode(s: &str) -> Vec<u8> {
@@ -458,7 +512,7 @@ fn load(src: &str, assets: &AssetSource, side: u32) -> Slot {
         Ok(b) => b,
         Err(e) => return Slot::Failed(e),
     };
-    let failed = |e| Slot::Failed(format!("could not decode {}: {e}", short(src)));
+    let failed = |e| Slot::Failed(Failure { reason: "decoding", detail: format!("could not decode {}: {e}", short(src)) });
     let (w, h) = match natural_size(&bytes) {
         Ok(size) => size,
         Err(e) => return failed(e),

@@ -202,6 +202,7 @@ pub fn install_file_menu(app: rune::App<App>) -> rune::App<App> {
             s.with_editor(|e, db| e.group(db));
         }).id("object/group").menu("Object"))
         .menu_item(rune::MenuItem::new(FRAME_SELECTION.1, FRAME_SELECTION.2).id(FRAME_SELECTION.0).menu("Object"))
+        .menu_item(rune::MenuItem::new(WRAP_LAYOUT.1, WRAP_LAYOUT.2).id(WRAP_LAYOUT.0).menu("Object"))
         .menu_item(rune::MenuItem::new("Bring Forward", |s: &mut App, _| {
             s.with_editor(|e, db| e.restack(db, true));
         }).id("object/forward").menu("Object"))
@@ -237,10 +238,11 @@ const TOGGLE_UI: FileAction = ("view/toggle-ui", "Show/Hide UI", |s, _| {
     if let Some(e) = s.editor_mut() { e.toggle_ui(); }
 });
 const FRAME_SELECTION: FileAction = ("object/frame", "Frame Selection", |s, _| s.with_editor(|e, db| e.frame_selection(db)));
+const WRAP_LAYOUT: FileAction = ("object/wrap-layout", "Wrap in Auto Layout…", |s, _| s.with_editor(|e, _| e.preview_wrap()));
 const DOCS: FileAction = ("help/docs", "Sheet Documentation", |s, tx| open_link(s, tx, "https://github.com/DeepanshuMishraa/sheet#readme"));
 const REPORT_BUG: FileAction = ("help/bug", "Report a Bug…", |s, tx| open_link(s, tx, "https://github.com/DeepanshuMishraa/sheet/issues/new"));
 #[cfg(not(target_os = "macos"))]
-const MORE: [FileAction; 6] = [RULERS, PIXEL_GRID, TOGGLE_UI, FRAME_SELECTION, DOCS, REPORT_BUG];
+const MORE: [FileAction; 7] = [RULERS, PIXEL_GRID, TOGGLE_UI, FRAME_SELECTION, WRAP_LAYOUT, DOCS, REPORT_BUG];
 
 fn open_link(s: &mut App, tx: &mut Tx, url: &str) {
     if let Err(err) = tx.open_url(url) {
@@ -274,6 +276,7 @@ pub fn file_button(t: &Theme) -> El {
         .item(item(PIXEL_GRID).icon(&solid::GRID_3X3))
         .item(item(TOGGLE_UI).icon(&solid::SIDEBAR_BOTH))
         .item(item(FRAME_SELECTION).icon(&solid::FRAME))
+        .item(item(WRAP_LAYOUT).icon(&solid::FRAME).keys("shift+a"))
         .separator()
         .item(item(DOCS).icon(&solid::BOOK_OPEN))
         .item(item(REPORT_BUG).icon(&solid::BUG)));

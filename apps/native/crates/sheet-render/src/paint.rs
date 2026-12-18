@@ -116,6 +116,7 @@ pub struct Paint<'a> {
     pub layout: &'a Layout,
     pub styled: &'a StyledTree,
     pub doc: &'a Document,
+    pub scale: f32,
     /// Pixels for shaders, by node ID.
     pub media: &'a dyn Media,
     pub images: &'a crate::Images,
@@ -494,7 +495,7 @@ fn svg(p: &Paint<'_>, b: &LaidBox) -> El {
     svg.child(el().absolute(0.0, 0.0).size(w, h).shape(paths(None)))
 }
 
-fn text_el(run: &TextRun, w: f32, h: f32, tint: Option<Color>) -> El {
+fn text_el(run: &TextRun, w: f32, h: f32, scale: f32, tint: Option<Color>) -> El {
     let mut sp = spans(run);
     if run.underline {
         let mut s = rune::text::Span::new(0, run.text.len());
@@ -508,7 +509,9 @@ fn text_el(run: &TextRun, w: f32, h: f32, tint: Option<Color>) -> El {
         }
     }
     let ink = tint.map_or_else(|| color(run.base.color), |tint| tint.alpha(tint.a * run.base.color.a));
-    let mut t = rich(run.text.clone(), sp).font(style(run)).color(ink).w(w + 0.5).h(h).span_boxes(span_boxes(run, tint.is_none()));
+    let width = if run.wrap { crate::text_host::paint_width(w, scale) } else { w };
+    let mut t = rich(run.text.clone(), sp).font(style(run)).color(ink).w(width).h(h)
+        .span_styles(crate::text_host::span_styles(run)).span_boxes(span_boxes(run, tint.is_none()));
     t = match run.align {
         TextAlign::Center => t.align(Align::Center),
         TextAlign::End => t.align(Align::End),
@@ -516,14 +519,14 @@ fn text_el(run: &TextRun, w: f32, h: f32, tint: Option<Color>) -> El {
         TextAlign::Start => t,
     };
     if !run.wrap {
-        t = t.truncate();
+        t = if run.ellipsis { t.truncate() } else { t.nowrap() };
     } else if let Some(n) = run.line_clamp {
         t = t.max_lines(n as usize);
     }
     if tint.is_none() {
-        let rings = crate::text_host::nested_borders(run, w + 0.5);
+        let rings = crate::text_host::nested_borders(run, w);
         if !rings.is_empty() {
-            let mut text = el().size(w + 0.5, h).child(t.absolute(0.0, 0.0));
+            let mut text = el().size(w, h).child(t.absolute(0.0, 0.0));
             for ([x, y, w, h], radius, ink, stroke) in rings {
                 text = text.child(el().absolute(x, y).size(w, h).corners(radius).border(stroke, ink));
             }
@@ -593,7 +596,7 @@ impl Paint<'_> {
         // Layout has already resolved inline formatting. A plain paragraph needs one
         // Rune text element after its anonymous run has been positioned.
         if b.anonymous && s.text_shadows.is_empty() && let Content::Text(run) = &b.content {
-            return Some(text_el(run, w, h, None).absolute(x - parent[0], y - parent[1]));
+            return Some(text_el(run, w, h, self.scale, None).absolute(x - parent[0], y - parent[1]));
         }
         let media = if b.anonymous { None } else { node.node_id().and_then(|id| self.media.frame(id)) };
         if let [only] = b.children.as_slice()
@@ -610,7 +613,7 @@ impl Paint<'_> {
             && self.doc.nodes.get(id).and_then(sheet_model::frames::DeviceFrame::of).is_none()
         {
             let [tx, ty, tw, th] = child.rect;
-            let text = text_el(run, tw, th, None).key(id.to_owned()).absolute(tx - parent[0], ty - parent[1]);
+            let text = text_el(run, tw, th, self.scale, None).key(id.to_owned()).absolute(tx - parent[0], ty - parent[1]);
             let text = wrap(id, [x - parent[0], y - parent[1], w, h], false, text);
             return Some(match live(id) {
                 Some(wrapper) => wrapper.child(text),
@@ -627,10 +630,10 @@ impl Paint<'_> {
             Content::Text(run) => {
                 for shadow in s.text_shadows.iter().rev() {
                     let ink = color(shadow.color.resolve(run.base.color));
-                    let text = text_el(run, w, h, Some(ink));
+                    let text = text_el(run, w, h, self.scale, Some(ink));
                     e = e.child(el().absolute(shadow.x, shadow.y).size(w, h).blur(shadow.blur).child(text));
                 }
-                return Some(e.child(text_el(run, w, h, None).absolute(0.0, 0.0)));
+                return Some(e.child(text_el(run, w, h, self.scale, None).absolute(0.0, 0.0)));
             }
             _ if b.anonymous => {}
             _ => {
@@ -706,7 +709,7 @@ impl Paint<'_> {
                 let inner_w = (w - pl - pr).max(0.0);
                 let line = run.base.line_height;
                 let top = if run.wrap { pt } else { ((h - line) / 2.0).max(0.0) };
-                e = e.child(text_el(run, inner_w, line, None).absolute(pl, top));
+                e = e.child(text_el(run, inner_w, line, self.scale, None).absolute(pl, top));
             }
             _ => {}
         }

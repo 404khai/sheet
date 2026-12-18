@@ -23,6 +23,7 @@ mod history;
 mod review;
 mod editor_view;
 mod device_preview;
+mod frame_grids;
 mod home;
 mod icons;
 mod menu;
@@ -366,6 +367,7 @@ impl App {
                 ed.refresh_versions(db);
                 ed.load_collapsed(db);
                 ed.load_cameras(db);
+                ed.load_frame_grids(db);
                 Box::new(ed)
             }),
         };
@@ -584,7 +586,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         if st.busy() {
             tx.wake_after(std::time::Duration::from_millis(100));
         }
-        changed |= st.arrived();
+        changed |= st.arrived(&presence, now);
     }
     // The working mark flickers on every tab with an agent at work.
     let dithering = s.tab_order.iter().any(|id| {
@@ -717,6 +719,9 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(picker) = &s.paint_picker {
         root = root.child(inspector::paint_picker(&s.theme(cx), picker));
     }
+    if let Some(panel) = s.editor().and_then(|ed| inspector::property_editor(&s.theme(cx), ed)) {
+        root = root.child(panel);
+    }
     if let Some(m) = &s.menu {
         root = root.child(menu::view(&s.theme(cx), m));
     }
@@ -757,7 +762,9 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    if s.settings.is_some() || s.palette.is_some() || s.menu.is_some() || s.paint_picker.is_some() || s.figma_import.link_dialog.is_some() {
+    if s.settings.is_some() || s.palette.is_some() || s.menu.is_some() || s.paint_picker.is_some() || s.figma_import.link_dialog.is_some()
+        || s.editor().is_some_and(|e| e.property_editor.is_some() || e.layout_preview.is_some() || e.reset_preview.is_some())
+    {
         return false;
     }
     let taken = match ev.key {
@@ -812,6 +819,35 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if onboarding::on_key(s, ev, tx) {
         return true;
     }
+    if let Some(ed) = s.editor_mut() && ed.reset_preview.is_some() {
+        if ev.key == Key::Escape {
+            ed.reset_preview = None;
+            return true;
+        }
+        return false;
+    }
+    if let Some(ed) = s.editor_mut() && ed.layout_preview.is_some() {
+        if ev.key == Key::Escape {
+            ed.layout_preview = None;
+            return true;
+        }
+        if ev.key == Key::Enter && tx.focused() != Some("layout-preview/cancel") {
+            s.with_editor(|e, db| e.apply_layout_preview(db));
+            return true;
+        }
+        return false;
+    }
+    if ev.key == Key::Escape && s.editor().is_some_and(|e| e.spacing_start.is_some()) {
+        s.with_editor(|e, db| e.end_spacing(db, true));
+        return true;
+    }
+    if let Some(ed) = s.editor_mut() && ed.property_editor.is_some() {
+        if ev.key == Key::Escape {
+            ed.property_editor = None;
+            return true;
+        }
+        return false;
+    }
     if s.paint_picker.is_some() {
         if ev.key == Key::Escape {
             inspector::close_paint_picker(s, false);
@@ -831,6 +867,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let in_field = tx.focused().is_some_and(|k| k.starts_with("prop/") || k.starts_with("page/") || (k.starts_with("component/") && k.ends_with("/name")) || k.starts_with("var/") || k.starts_with("svg/") || k.starts_with("comment-") || matches!(k, "search" | "design-name" | "canvas-text" | "icon-search" | "comment-draft" | "version-name"));
+    let in_field = in_field || tx.focused() == Some("layer-search");
     if s.menu.is_some() {
         if ev.key == Key::Escape {
             s.menu = None;
@@ -940,7 +977,23 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.with_editor(|e, db| e.begin_comment_mode(db));
         return true;
     }
+    if ev.key == Key::Escape && let Some(e) = s.editor_mut() && e.layer_find.take().is_some() {
+        e.prefer_layers = false;
+        return true;
+    }
     match (&ev.key, ev.mods) {
+        (Key::Command(c), m) if c.eq_ignore_ascii_case(&'f') && !m.alt && !in_field && s.editor().is_some() => {
+            editor_view::navigation::open_find(s, tx);
+            true
+        }
+        (Key::Text(t), m) if !in_field && m.shift && !m.cmd && !m.alt && !m.ctrl && !m.logo
+            && matches!(t.as_str(), "1" | "!" | "2" | "@") && s.editor().is_some() => {
+            if let Some(e) = s.editor_mut() {
+                e.agent_motion.camera_input(tx);
+                if matches!(t.as_str(), "2" | "@") { e.zoom_to_selection(); } else { e.fit(); }
+            }
+            true
+        }
         (Key::Command(c), _) if c.eq_ignore_ascii_case(&'s') && s.editor().is_some() => {
             s.with_editor(|e, db| {
                 if !e.committing {
@@ -967,6 +1020,12 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         (Key::Command('\\'), m) if !m.alt && !in_field && s.editor().is_some() => {
             if let Some(e) = s.editor_mut() { e.toggle_ui(); }
+            true
+        }
+        (Key::Text(t), m) if t.eq_ignore_ascii_case("a") && m.shift && !m.cmd && !m.ctrl && !m.alt && !m.logo
+            && !in_field && s.editor().is_some_and(|e| e.canvas_text.is_none() && !e.committing) =>
+        {
+            s.with_editor(|e, _| e.preview_wrap());
             true
         }
         (Key::Command(c), m) if c.eq_ignore_ascii_case(&'g') && m.alt && !in_field => {

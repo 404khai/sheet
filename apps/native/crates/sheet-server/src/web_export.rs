@@ -1,13 +1,62 @@
 //! Portable web exports for the native editor and both MCP export tools.
 //! Project the requested page or subtree before reading any local assets.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
+use serde_json::{Value, json};
 use sheet_db::Db;
 use sheet_model::{
     Document, Node, Override, PropKind, PropValue, assets,
     code::{Lang, Styling},
 };
+
+mod fonts;
+mod projection;
+#[cfg(test)]
+mod tests;
+
+pub use fonts::FontRequirement;
+
+const FRAGMENT_CONTEXT: &str = "This fragment omits its ancestors. Check parent layout, container queries, inherited variables and ancestor selectors in the destination.";
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    pub embed_fonts: bool,
+    pub full_css: bool,
+}
+
+impl Options {
+    pub(super) fn from_args(args: &Value, format: &str) -> Result<Self, String> {
+        let flag = |name: &str| match args.get(name) {
+            None => Ok(false),
+            Some(value) => value.as_bool().ok_or_else(|| format!("Pass `{name}` as true or false. Nothing was exported.")),
+        };
+        let options = Self { embed_fonts: flag("embedFonts")?, full_css: flag("fullCss")? };
+        if options.embed_fonts && format != "html" {
+            return Err("Choose HTML to embed bundled fonts. Nothing was exported.".into());
+        }
+        if options.full_css && !matches!(format, "html" | "tsx" | "jsx") {
+            return Err("Choose HTML, TSX or JSX to export full CSS. Nothing was exported.".into());
+        }
+        Ok(options)
+    }
+}
+
+#[derive(Debug)]
+pub struct Export {
+    pub code: String,
+    pub fonts: Vec<FontRequirement>,
+    pub warnings: Vec<&'static str>,
+}
+
+impl Export {
+    pub(super) fn annotate(&self, result: &mut Value) {
+        result["fonts"] = json!(self.fonts);
+        if self.warnings.contains(&FRAGMENT_CONTEXT) { result["context"] = json!(FRAGMENT_CONTEXT); }
+        let warnings: Vec<_> = self.warnings.iter().copied().filter(|w| *w != FRAGMENT_CONTEXT).collect();
+        if !warnings.is_empty() { result["warnings"] = json!(warnings); }
+    }
+}
 
 pub fn code(
     db: &Db,
@@ -16,8 +65,53 @@ pub fn code(
     styling: Styling,
     react: Option<Lang>,
 ) -> Result<String, String> {
+    export(db, doc, root, styling, react, Options::default()).map(|out| out.code)
+}
+
+pub fn export(
+    db: &Db,
+    doc: &Document,
+    root: Option<&str>,
+    styling: Styling,
+    react: Option<Lang>,
+    options: Options,
+) -> Result<Export, String> {
+    if options.embed_fonts && react.is_some() {
+        return Err("Choose HTML to embed bundled fonts. Nothing was exported.".into());
+    }
+    let mut out = project(doc, root, react.is_some())?;
+    let mut warnings = Vec::new();
+    if !options.full_css && projection::compact(&mut out, styling, react.is_some()) {
+        warnings.push("Kept CSS with uncertain selectors or dynamic dependencies. Use fullCss for all authored rules.");
+    }
+    if root.and_then(|id| doc.nodes.get(id)).and_then(Node::parent_id).is_some() {
+        warnings.push(FRAGMENT_CONTEXT);
+    }
+    let fonts = fonts::requirements(&out, options.embed_fonts);
+    if fonts.iter().any(|f| f.fallback) {
+        warnings.push("Sheet substituted a requested face or weight. Check rendered fonts and fallback stacks at the destination.");
+    }
+    if options.embed_fonts && fonts.iter().any(|f| !f.embedded) {
+        warnings.push("Some requested faces cannot be embedded. Supply licensed fonts or check fallback rendering.");
+    }
+    if options.embed_fonts && styling == Styling::Tailwind {
+        warnings.push("Tailwind HTML still uses its CDN. Choose CSS styling for offline use.");
+    }
+    let mut code = inline_code(db, out, root, styling, react)?;
+    if options.embed_fonts { fonts::embed(&mut code, &fonts); }
+    Ok(Export { code, fonts, warnings })
+}
+
+/// Check the same active text styles as an HTML export, without reading any image assets.
+pub fn font_requirements(doc: &Document, root: Option<&str>, embed_fonts: bool) -> Result<Vec<FontRequirement>, String> {
+    let projected = project(doc, root, false)?;
+    Ok(fonts::requirements(&projected, embed_fonts))
+}
+
+fn project(doc: &Document, root: Option<&str>, react: bool) -> Result<Document, String> {
     let roots = match root {
         None => doc.visible_roots(&None),
+        Some(id) if doc.hidden_by(id).is_some() => return Err("This layer is hidden. Show it in Layers before exporting it.".into()),
         Some(id) if doc.nodes.contains_key(id) => vec![id.to_owned()],
         Some(id) => {
             return Err(format!(
@@ -25,6 +119,7 @@ pub fn code(
             ));
         }
     };
+    let roots: Vec<_> = roots.into_iter().filter(|id| !doc.layer_state(id).hidden).collect();
     let index = doc.index();
     let mut ids = BTreeSet::new();
     let mut pending = roots.clone();
@@ -35,17 +130,18 @@ pub fn code(
         .filter_map(|i| Some((i.root_id.as_str(), &doc.components.get(&i.component_id)?.template_root_ids)))
         .collect();
     while let Some(id) = pending.pop() {
-        if !ids.insert(id.clone()) {
+        if doc.layer_state(&id).hidden || !ids.insert(id.clone()) {
             continue;
         }
         pending.extend(index.children(&id).iter().cloned());
-        if react.is_some()
+        if react
             && let Some(roots) = templates.get(id.as_str())
         {
             pending.extend(roots.iter().cloned());
         }
     }
     let mut out = doc.project(roots, ids);
+    out.metadata.layer_states.clone_from(&doc.metadata.layer_states);
     if let Some(id) = root {
         let page = sheet_render::page_of(doc, id);
         out.metadata.stage_colors =
@@ -59,26 +155,43 @@ pub fn code(
                 element.styles.insert("position".into(), "relative".into());
             }
         }
+        if doc.element(id).is_some_and(|e| e.parent_id.is_some()) {
+            let ids: HashSet<_> = out.nodes.keys().cloned().collect();
+            let env = sheet_css::Env { viewport: sheet_render::page_box(doc, &page) };
+            let original = sheet_css::StyledTree::inspect(doc, &page, env, &ids, &Default::default(), Default::default());
+            if let Some(Node::Element(element)) = out.nodes.get_mut(id) {
+                for source in original.values().flat_map(|inspection| inspection.sources.values()) {
+                    for var in &source.variables {
+                        if var.node.as_ref().is_some_and(|node| !ids.contains(node)) {
+                            element.styles.entry(var.property.clone()).or_insert_with(|| var.value.clone());
+                        }
+                    }
+                }
+            }
+            let isolated = sheet_css::StyledTree::inspect(&out, &None, env, &[id.to_owned()].into(), &Default::default(), Default::default());
+            if let (Some(original), Some(isolated)) = (original.get(id), isolated.get(id))
+                && let Some(Node::Element(element)) = out.nodes.get_mut(id)
+            {
+                for name in sheet_css::ComputedStyle::root().typography().keys() {
+                    if let Some(value) = original.effective.get(name) && Some(value) != isolated.effective.get(name) {
+                        element.styles.insert(name.clone(), value.clone());
+                    }
+                }
+            }
+        }
     }
-    let index = out.index();
+    Ok(out)
+}
+
+fn inline_code(db: &Db, mut out: Document, root: Option<&str>, styling: Styling, react: Option<Lang>) -> Result<String, String> {
     let mut inline = Inline { db, cache: HashMap::new() };
-    let mut stylesheets = std::mem::take(&mut out.stylesheets);
-    for sheet in stylesheets.values_mut() {
+    for sheet in out.stylesheets.values_mut() {
         for rule in sheet.rules.values_mut() {
-            if !rule.declarations.values().any(|v| assets::css_references(v).next().is_some()) {
-                continue;
-            }
-            let keyframe = rule.conditions.iter().any(|c| matches!(c, sheet_model::Condition::Keyframes { .. }));
-            if !keyframe && !sheet_css::rules::preview_selector_matches(&out, &index, &rule.selector) {
-                rule.declarations.retain(|_, value| assets::css_references(value).next().is_none());
-                continue;
-            }
             for value in rule.declarations.values_mut() {
                 inline.css(value)?;
             }
         }
     }
-    out.stylesheets = stylesheets;
     for (_, node) in out.nodes.iter_mut() {
         if let Node::Element(e) = node {
             for (name, value) in &mut e.attributes {

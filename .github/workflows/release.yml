@@ -113,7 +113,7 @@ jobs:
               mkdir -p dist/Sheet
               cp apps/native/target/release/sheet.exe dist/Sheet/Sheet.exe
               cp apps/native/target/release/sheet-mcp.exe dist/Sheet/
-              cp LICENSE apps/native/crates/sheet-shaders/data/LICENSE-paper-shaders dist/Sheet/
+              bash apps/native/scripts/package-licenses.sh dist/Sheet
               (cd dist && 7z a -bd -mx=3 -mmt=on ../out/Sheet-windows-x64.zip Sheet)
               ;;
             Linux)
@@ -122,7 +122,7 @@ jobs:
               cp apps/native/apps/sheet/icons/icon.png dist/Sheet/sheet.png
               cp -R apps/native/apps/sheet/icons/linux dist/Sheet/icons
               install -m755 apps/native/scripts/install-linux-desktop.sh dist/Sheet/install-desktop.sh
-              cp LICENSE apps/native/crates/sheet-shaders/data/LICENSE-paper-shaders dist/Sheet/
+              bash apps/native/scripts/package-licenses.sh dist/Sheet
               tar -C dist -cf - Sheet | pigz -3 > out/Sheet-linux-x64.tar.gz
               ;;
           esac

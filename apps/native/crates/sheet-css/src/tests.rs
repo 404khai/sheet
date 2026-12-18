@@ -30,6 +30,95 @@ fn doc() -> Document {
 }
 
 #[test]
+fn feature_queries_only_apply_supported_values_and_remain_in_exports() {
+    use crate::cascade::supports_matches;
+    for yes in [
+        "(display:grid)", "(display:flex) and (gap: 1rem)", "(unknown:x) or (color: #2248e8)",
+        "not (not-a-css-prop:abc)", "((display: flex) and (font-weight:700)) or (unsupported:no)",
+        "(width: calc(100% - 12px))", "(--brand: blue)", "selector(.kicker:hover)",
+    ] {
+        assert!(supports_matches(yes), "{yes}");
+    }
+    for no in [
+        "(display: pretend)", "(display: grid) and (not-a-css-prop:abc)", "(unknown:1) or (width: potato)",
+        "not (color: rgb(10, 50, 80))", "((color:red) and (display:grid)", "(gap:bad)",
+        "selector(:unknown)", "not (width: 1px", "(opacity:1) and (color:red) or (color:blue)",
+    ] {
+        assert!(!supports_matches(no), "{no}");
+    }
+    let base = doc();
+    let html = "<style>.line{color:#006245}@supports (not-a-css-prop:abc){.line{color:#cc1111}}@supports (display:flex){.line{display:flex}}</style><div class='line'>Feature</div>";
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("plan");
+    let root = &plan.roots[0];
+    let d = base.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let env = Env { viewport: (640., 360.) };
+    let tree = StyledTree::build(&d, &d.roots, env);
+    assert_eq!(tree.nodes[tree.by_id[root]].style.color.to_hex(), "#006245");
+    assert_eq!(tree.nodes[tree.by_id[root]].style.display, Display::Flex);
+    assert!(!crate::rules::rules_for(&d, env.viewport, root).iter().any(|r| r.declarations.values().any(|v| v == "#cc1111")));
+    assert!(d.to_css().contains("@supports (not-a-css-prop:abc)"));
+}
+
+#[test]
+fn hidden_layers_leave_layout_but_locks_leave_it_intact() {
+    use sheet_model::{LayerState, Operation, Transaction};
+    let base = doc();
+    let build = |d: &Document| StyledTree::build(d, &d.roots, Env { viewport: (640., 360.) });
+    let change = |hidden| base.apply(&Transaction::new("Layer", vec![Operation::LayerSetState {
+        id: "title".into(), state: LayerState { locked: true, hidden },
+    }])).expect("apply").document;
+    let (before, locked) = (build(&base), build(&change(false)));
+    assert_eq!(before.by_id, locked.by_id);
+    assert_eq!(before.nodes.len(), locked.nodes.len());
+    for (a, b) in before.nodes.iter().zip(&locked.nodes) {
+        assert_eq!((&a.source, &a.style, &a.attributes, &a.children), (&b.source, &b.style, &b.attributes, &b.children));
+    }
+    let tree = build(&change(true));
+    assert!(!tree.by_id.contains_key("title") && !tree.by_id.contains_key("t") && tree.by_id.contains_key("btn"));
+}
+
+#[test]
+fn inspection_follows_actual_shorthands_importance_inheritance_and_mode_bindings() {
+    use crate::cascade::{DynamicState, Origin};
+    use sheet_model::{Transaction, html::Target};
+    let base = doc();
+    let html = r##"<style>
+        :root { --signal: #336699; --alias: var(--signal); --weight: 700; }
+        [data-theme="night"] { --signal: #2248e8 }
+        .kicker { display:flex; gap:8px 20px; background: var(--missing, var(--alias)) !important; font-weight:var(--weight); color:#2248e8 }
+        .kicker:hover { color:#d05020 }
+    </style><section data-theme="night"><div class="kicker" style="background-color:red"><span>Radio</span></div></section>"##;
+    let plan = base.import_html(html, Target::Append { parent: None }).expect("import");
+    let root = &plan.roots[0];
+    let d = base.apply(&Transaction::new("Import", plan.operations)).expect("apply").document;
+    let index = d.index();
+    let row = &index.children(root)[0];
+    let child = &index.children(row)[0];
+    let ids = [row.clone(), child.clone()].into();
+    let env = Env { viewport: (640., 360.) };
+    let inspect = |state| StyledTree::inspect(&d, &None, env, &ids, &Default::default(), state);
+    let rest = inspect(DynamicState::default());
+    let fill = &rest[row].sources["background-color"];
+    assert!(fill.declaration.important);
+    assert_eq!(fill.declaration.property, "background");
+    assert!(matches!(&fill.declaration.origin, Origin::Rule { selector, .. } if selector == ".kicker"));
+    assert_eq!(fill.variables.iter().map(|v| v.property.as_str()).collect::<Vec<_>>(), ["--alias", "--signal"]);
+    assert_eq!(fill.variables[1].node.as_ref(), Some(root));
+    assert_eq!(rest[row].effective["background-color"], "#2248e8");
+    assert_eq!(rest[row].effective["column-gap"], "20px");
+    assert_eq!(rest[row].effective["row-gap"], "8px");
+    assert_eq!(rest[row].sources["column-gap"].declaration.property, "gap");
+    assert_eq!(rest[child].effective["font-weight"], "700");
+    assert_eq!(rest[child].sources["font-weight"].declaration.node.as_ref(), Some(row));
+    assert!(rest[child].declared.is_empty());
+    assert!(!rest[child].sources.contains_key("background-color"));
+    let hover = inspect(DynamicState { hovered: Some(child), ..Default::default() });
+    assert_eq!(hover[child].effective["color"], "#d05020");
+    assert!(matches!(&hover[child].sources["color"].declaration.origin, Origin::Rule { selector, .. } if selector == ".kicker:hover"));
+    assert_eq!(rest[row].declared, StyledTree::matched_declarations(&d, &None, env, &ids, &Default::default())[row]);
+}
+
+#[test]
 fn cascade_vars_and_inheritance() {
     let d = doc();
     let t = StyledTree::build(&d, &d.roots, Env { viewport: (1440.0, 900.0) });

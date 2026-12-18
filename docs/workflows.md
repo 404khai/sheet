@@ -10,6 +10,12 @@ This guide covers the design, prototyping, import, collaboration, and export wor
 
 ## Canvas, layout, and styling
 
+- **Find and reveal:** `⌘F` searches layers on this page. Use Enter and Shift+Enter to step through matches, and the inspector breadcrumb to select an ancestor. `Shift+1` fits the page; `Shift+2` fits the selection. On narrow windows, switch between Layers and the inspector with the sidebar button.
+- **Visibility and locks:** The eye hides a subtree from layout and visual exports without removing its authored content. The lock protects it against direct edits, including agent edits, without changing its appearance. Show or unlock it from Layers.
+- **Auto layout:** `Shift+A` previews wrapping compatible siblings. Fixed gaps and distributed space have separate controls. Change one padding edge without replacing bindings on the others. Use the link beside a field to inspect its source, bind a variable or detach it locally.
+- **Mixed values:** Shift-select siblings to replace a shared property in one undo step. Selection colors distinguish a variable from a literal with the same value. Select a word while editing text to style it without replacing the paragraph.
+- **Canvas controls:** **Page & theme** and **Agents** work without a selection. Design grids are local frame guides, not canvas content; they don't appear in exports. The Comments panel filters by page, author and text, and can jump to a thread's target.
+
 Every layer in Sheet is a real web element styled with authored CSS — there is no opaque "code node" escape hatch.
 
 - **Tools:** Select (**V**), Hand (**H**), Frame (**F**), Rectangle (**R**), Pen (**P**), Text (**T**), and Comment (**C**).
@@ -113,7 +119,7 @@ All exports are **one-way** (they do not create a two-way synced file).
 | **PNG / JPG** | Export panel, layer presets (1×/2×/3×), or MCP (`exportDesign`, `getWebScreenshot`) | GPU-rendered raster; Paper shaders render a still frame. |
 | **SVG** | Native Export panel / layer presets | Editable vector boxes, borders, gradients, icons, images, and text; shaders and blur require raster export. |
 | **PDF** | Native Export panel / layer presets | Single-page flattened raster at the selected scale. |
-| **HTML** | Export panel, right-click → **Copy as HTML**, or MCP (`exportDesign`) | Embeds local images; optional Tailwind browser script requires network access. |
+| **HTML** | Export panel, right-click → **Copy as HTML**, or MCP (`exportDesign`) | Embeds local images. **Embed licensed fonts** packages supported Inter, IBM Plex Mono and Space Mono faces with notices. Tailwind's browser script still needs network access. |
 | **React (TSX / JSX)** | Export panel, right-click → **Copy as React** / **Copy as Tailwind**, or MCP (`exportCode`, `exportDesign`) | CSS or Tailwind styling; keeps component props; embeds local images. |
 | **JSON** | Export panel or MCP (`exportDesign`) | Exports the entire document (all pages); local assets stay references. |
 

@@ -30,6 +30,12 @@ pub enum Target<'a> {
     Replace { id: &'a str },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CssScope {
+    Global,
+    Local,
+}
+
 /// The planned import: one transaction's operations, the new top-level node ids, and what
 /// was left out.
 #[derive(Clone, Debug)]
@@ -278,7 +284,10 @@ pub fn parse_declarations(s: &str) -> BTreeMap<String, String> {
 fn split_top(s: &str, sep: char) -> Vec<&str> {
     let mut out = Vec::new();
     let (mut depth, mut quote, mut start) = (0i32, None::<char>, 0);
+    let mut escaped = false;
     for (i, c) in s.char_indices() {
+        if std::mem::take(&mut escaped) { continue; }
+        if c == '\\' { escaped = true; continue; }
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}
@@ -688,13 +697,17 @@ impl Document {
 
     /// Plans `html` (markup with optional `<style>` blocks) as one transaction at `target`.
     pub fn import_html(&self, html: &str, target: Target<'_>) -> Result<Import, String> {
+        self.import_html_with_scope(html, target, CssScope::Global)
+    }
+
+    pub fn import_html_with_scope(&self, html: &str, target: Target<'_>, scope: CssScope) -> Result<Import, String> {
         let mut warnings = Vec::new();
         let (raws, css) = parse(html, &mut warnings);
-        self.import_raw(&raws, &css, target, warnings)
+        self.import_raw(&raws, &css, target, scope, warnings)
     }
 
     /// Plans parsed markup and its CSS as one transaction at `target`.
-    pub(crate) fn import_raw(&self, raws: &[Raw], css: &str, target: Target<'_>, mut warnings: Vec<String>) -> Result<Import, String> {
+    fn import_raw(&self, raws: &[Raw], css: &str, target: Target<'_>, scope: CssScope, mut warnings: Vec<String>) -> Result<Import, String> {
         let (parent, base_order, replaced) = match target {
             Target::Append { parent } => {
                 if let Some(p) = parent {
@@ -717,7 +730,7 @@ impl Document {
                 (node.parent_id().map(str::to_owned), node.order(), Some(node.clone()))
             }
         };
-        let rules = parse_css(css, &mut warnings);
+        let mut rules = parse_css(css, &mut warnings);
         let mut b = Builder::new(self);
         let mut roots = Vec::new();
         let step = if replaced.is_some() { 1.0 / (raws.len() as f64 + 1.0) } else { 1024.0 };
@@ -738,6 +751,27 @@ impl Document {
         let node_count = b.nodes.len();
         let mut nodes = b.nodes;
         remap_imported_interactions(&mut nodes, &mut b.later, self, &mut warnings);
+        let marker = if scope == CssScope::Local && !rules.is_empty() {
+            if roots.is_empty() || nodes.iter().any(|node| matches!(node, Node::Text(_)) && roots.contains(&node.id().to_owned())) {
+                return Err("Local CSS needs element roots. Wrap the markup in an element or explicitly choose global CSS.".into());
+            }
+            let marker = format!("data-{}", new_id("scope"));
+            for (selector, _, conditions) in &mut rules {
+                if conditions.iter().any(|c| matches!(c, Condition::Keyframes { .. })) {
+                    return Err("Keyframes are document-wide. Remove them or explicitly choose global CSS.".into());
+                }
+                let parts = split_top(selector, ',').into_iter().map(|part| {
+                    let part = part.trim();
+                    match part {
+                        ":root" | ":scope" => format!("[{marker}]"),
+                        "html" | "body" => format!(":where([{marker}])"),
+                        _ => format!("{part}:where([{marker}], [{marker}] *)"),
+                    }
+                }).collect::<Vec<_>>();
+                *selector = parts.join(", ");
+            }
+            Some(marker)
+        } else { None };
 
         // Top-level elements on a page are frames: placed side by side unless the markup
         // places them. A replacement keeps the replaced node's place.
@@ -748,6 +782,9 @@ impl Document {
             let Node::Element(e) = node else { continue };
             if !roots.contains(&e.id) {
                 continue;
+            }
+            if let Some(attribute) = &marker {
+                e.attributes.insert(attribute.clone(), String::new());
             }
             if let Some(place) = replaced_place.as_ref().filter(|p| !p.is_empty()) {
                 if !e.styles.contains_key("position") {
@@ -787,12 +824,14 @@ impl Document {
                     spot.0 += 480.0 + GAP;
                 }
             }
-            if !placement.is_empty() {
-                operations.push(Operation::InstanceSetOverride {
-                    instance_id,
-                    id: root,
-                    value: crate::Override::CustomProperties { properties: placement.into_iter().map(|(k, v)| (k, Some(v))).collect() },
-                });
+            let attribute = marker.as_ref().filter(|_| roots.contains(&root));
+            if !placement.is_empty() || attribute.is_some() {
+                let properties = placement.into_iter().map(|(k, v)| (k, Some(v))).collect();
+                let value = match attribute {
+                    Some(key) => crate::Override::Attributes { properties, attributes: [(key.clone(), Some(String::new()))].into() },
+                    None => crate::Override::CustomProperties { properties },
+                };
+                operations.push(Operation::InstanceSetOverride { instance_id, id: root, value });
             }
         }
         if operations.is_empty() {

@@ -154,7 +154,7 @@ pub fn summary(a: &Document, b: &Document) -> Summary {
     for (id, node) in b.nodes.iter() {
         match a.nodes.get(id) {
             None => s.added += 1,
-            Some(old) if old != node => s.changed += 1,
+            Some(old) if old != node || a.layer_state(id) != b.layer_state(id) => s.changed += 1,
             Some(_) => {}
         }
     }
@@ -209,7 +209,7 @@ pub fn merge(base: &Document, main: &Document, branch: &Document, resolutions: &
 
     let mut doc_value = l.clone();
     // Merge authored page settings, leaving timestamps and migration records on Main.
-    for field in ["page", "pageOneName", "stageColors"] {
+    for field in ["page", "pageOneName", "stageColors", "layerStates"] {
         let path = format!("metadata.{field}");
         let value = merge_value(b["metadata"].get(field), l["metadata"].get(field), r["metadata"].get(field), Scope::Document, &main.id, &path, &mut cx);
         if let Some(fields) = doc_value["metadata"].as_object_mut() {
@@ -225,6 +225,7 @@ pub fn merge(base: &Document, main: &Document, branch: &Document, resolutions: &
     doc_value["components"] = Value::Object(components);
     doc_value["instances"] = Value::Object(instances);
     let mut document: Document = serde_json::from_value(doc_value).map_err(ParseError::Json)?;
+    document.metadata.layer_states.retain(|id, _| document.nodes.contains_key(id));
     document.sync_orders();
     document.validate_tree()?;
     let mut changed = std::collections::HashSet::new();

@@ -3,7 +3,7 @@
 
 use sheet_db::Db;
 use sheet_model::code::Styling;
-use sheet_model::html::Target;
+use sheet_model::html::{CssScope, Target};
 use sheet_model::{Node, Transaction};
 
 use crate::editor::Editor;
@@ -30,6 +30,10 @@ impl Editor {
     /// Imports `html` as layers: inside the selected container, else beside the selection,
     /// else on the page. Returns whether anything was added.
     pub fn paste_html(&mut self, db: &Db, html: &str) -> bool {
+        self.paste_html_with_scope(db, html, CssScope::Global)
+    }
+
+    fn paste_html_with_scope(&mut self, db: &Db, html: &str, scope: CssScope) -> bool {
         let selected = self.selected.as_deref().and_then(|s| self.doc.nodes.get(s));
         let parent = match selected {
             Some(n) if self.page.as_deref() == Some(n.id()) || self.slots.contains(n.id()) => Some(n.id().to_owned()),
@@ -41,7 +45,7 @@ impl Editor {
             self.status = Some("HTML can't be pasted into a component instance outside its slots; paste beside it, or into a slot.".into());
             return false;
         }
-        let plan = match self.doc.import_html(html, Target::Append { parent: parent.as_deref() }) {
+        let plan = match self.doc.import_html_with_scope(html, Target::Append { parent: parent.as_deref() }, scope) {
             Ok(plan) => plan,
             Err(e) => {
                 self.status = Some(format!("The pasted HTML was not added: {e}"));
@@ -56,7 +60,8 @@ impl Editor {
         let Some(root) = plan.roots.first().filter(|r| self.doc.nodes.contains_key(*r)).cloned() else { return false };
         self.select(Some(root));
         let skipped = if plan.warnings.is_empty() { String::new() } else { format!(" {}", plan.warnings.join(" ")) };
-        self.status = Some(format!("Pasted {} layers from HTML.{skipped}", plan.node_count));
+        let local = if scope == CssScope::Local && plan.rule_count > 0 { " with local CSS" } else { "" };
+        self.status = Some(format!("Pasted {} layers from HTML{local}.{skipped}", plan.node_count));
         true
     }
 
@@ -125,6 +130,16 @@ impl crate::App {
         });
     }
 
+    pub fn paste_local_html(&mut self, tx: &mut rune::Tx) {
+        tx.read_clipboard::<crate::App>(|s, content, _| {
+            let markup = [content.text()].into_iter().chain(content.html()).find(|html| looks_like_html(html) && !sheet_figma::is_clipboard(html));
+            s.with_editor(|e, db| match markup {
+                Some(html) => { e.paste_html_with_scope(db, html.trim(), CssScope::Local); }
+                None => e.status = Some("Copy HTML first, or use Paste for layers, images and Figma content.".into()),
+            });
+        });
+    }
+
     /// Copies the selection (or the page) as a React module with inline styles or Tailwind.
     pub fn copy_code(&mut self, styling: Styling, tx: &mut rune::Tx) {
         let what = if matches!(styling, Styling::Tailwind) { "React with Tailwind" } else { "React" };
@@ -172,6 +187,36 @@ fn svg_clipboard_rejects_multibyte_xml_and_accepts_an_svg_with_a_prolog() {
         assert!(!sheet_icons::svg::looks_like_svg(text));
     }
     assert!(standalone_svg("<?xml version=\"1.0\"?><svg viewBox='0 0 24 24'/>").is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn local_html_paste_does_not_restyle_existing_layers_and_undo_removes_the_rules() {
+    let mut app = crate::App::init_at(":memory:".into(), true);
+    app.create();
+    let mut first = String::new();
+    app.with_editor(|ed, db| {
+        assert!(ed.paste_html(db, "<style>.kicker{color:#2248e8}</style><div class='kicker'>Radio</div>"));
+        first = ed.selected.clone().expect("original");
+        ed.select(None);
+    });
+    let board = rune::clipboard::memory();
+    board.set_text("<style>.kicker{color:#d05020}</style><div class='kicker'>Hall</div>");
+    let mut rt = rune::Runtime::new(app, crate::view, (1100.0, 760.0), rune::Env::default());
+    rt.use_clipboard(&board);
+    rt.frame(0.0);
+    let mut before = (*rt.state.editor().expect("editor").doc).clone();
+    rt.update(|app, tx| app.layer_action("paste-local", tx));
+    rt.frame(0.016);
+    rt.frame(0.032);
+    rt.state.with_editor(|ed, db| {
+        assert_eq!(ed.effective("color"), Some("#d05020"));
+        ed.select(Some(first));
+        assert_eq!(ed.effective("color"), Some("#2248e8"));
+        ed.undo(db);
+        before.metadata.updated_at = ed.doc.metadata.updated_at;
+        assert_eq!(ed.doc.as_ref(), &before);
+    });
 }
 
 #[cfg(test)]

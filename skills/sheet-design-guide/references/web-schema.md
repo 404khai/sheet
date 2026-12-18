@@ -49,14 +49,27 @@ operation `type` values below are **not** standalone tools.
 A committed write returns `{ applied: true, revision, changedNodeIds }`.
 Pass top-level `verbose: true` to include the full document on a new write.
 An identical retry already recorded returns `duplicate: true` and an empty
-`changedNodeIds`. A stale write returns `{ applied: false, reason: "stale",
+`changedNodeIds`. `revision` and `originalRevision` refer to the first commit;
+`currentRevision` is the target's latest revision. Reusing the ID with a
+different label, operation or operation order is a conflict, not a retry.
+JSON object key order doesn't matter. A stale write returns `{ applied: false, reason: "stale",
 revision }`. Re-read and replan before sending a new transaction.
 
 Use top-level `dryRun: true` to validate against the current stored document
 without saving, advancing the revision, or recording the transaction ID.
-Check for `dryRun: true, valid: true` in the result. Compare the returned
-revision with your read. Dry run does **not** enforce revision equality.
-If it still matches, remove `dryRun` to save.
+Check for `dryRun: true, valid: true` and `fresh: true`. A valid dry run with
+`fresh: false` checked a newer or different revision, not `expectedRevision`.
+Re-read and replan. A preview never reserves the revision or key. Remove
+`dryRun` to save against the same revision.
+
+`writeHtml` and `setText` accept the same optional revision check and a
+top-level `idempotencyKey` (non-blank, at most 256 characters). Keys are
+shared with transaction IDs within a design and target (Main or one draft).
+The key identifies the request before layer IDs are allocated. Replaying a
+committed replacement returns its original `rootIds` even if the old target
+is gone. Use a different key for an intentional second copy. Omitting
+`expectedRevision` edits the latest document; omitting the key gives no
+retry protection. Don't add these arguments to tools that don't declare them.
 
 ## Document shape
 

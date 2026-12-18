@@ -15,8 +15,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$target/sheet" "$app/Contents/MacOS/Sheet"
 cp "$target/sheet-mcp" "$app/Contents/MacOS/sheet-mcp"
 cp "$here/apps/sheet/icons/icon.icns" "$app/Contents/Resources/icon.icns"
-cp "$here/../../LICENSE" "$app/Contents/Resources/"
-cp "$here/crates/sheet-shaders/data/LICENSE-paper-shaders" "$app/Contents/Resources/"
+bash "$here/scripts/package-licenses.sh" "$app/Contents/Resources"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

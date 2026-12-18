@@ -80,7 +80,7 @@ impl AgentMotion {
         self.follow == Follow::On && !self.reduced.get()
     }
 
-    pub(super) fn pause_follow(&mut self) {
+    pub(crate) fn pause_follow(&mut self) {
         if self.present {
             self.follow = Follow::Paused;
         }

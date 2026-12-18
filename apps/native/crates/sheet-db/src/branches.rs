@@ -265,20 +265,12 @@ impl Db {
     }
 
     pub fn apply_draft_tx_as(&self, design: &str, id: &str, expected: i64, tx: &Transaction, author: &str) -> Result<Applied, DbError> {
-        let writer = self.shared.writer();
-        let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin branch edit"))?;
-        let applied = self.apply_draft_locked(design, id, expected, tx, author)?;
-        write.commit().map_err(sql("commit branch edit"))?;
-        self.shared.publish(writer, design, Some(id), &applied);
-        Ok(applied)
+        self.apply_canvas(design, Some(id), expected, tx, author, None)
     }
 
     pub(super) fn apply_draft_locked(&self, design: &str, id: &str, expected: i64, tx: &Transaction, author: &str) -> Result<Applied, DbError> {
         let target = format!("draft:{id}");
-        if let Some(revision) = self.conn.query_row(
-            "SELECT revision FROM canvas_transaction WHERE user_id = ?1 AND design_id = ?2 AND target_key = ?3 AND transaction_id = ?4",
-            params![LOCAL_USER, design, target, tx.id], |r| r.get(0),
-        ).optional().map_err(sql("read branch transaction"))? {
+        if let Some(revision) = self.duplicate_revision(design, &target, tx)? {
             return Ok(Applied::Duplicate { revision });
         }
         let (draft, doc) = self.current_draft(design, id)?;
@@ -288,7 +280,7 @@ impl Db {
         if draft.revision != expected {
             return Ok(Applied::Stale { revision: draft.revision });
         }
-        let result = doc.apply(tx).map_err(|source| DbError::Apply { design: design.into(), source })?;
+        let result = (*doc).clone().apply_indexed(tx).map_err(|(operation, source)| DbError::Apply { design: design.into(), operation, source })?;
         let changed_rows = self
             .conn
             .execute(
@@ -338,6 +330,7 @@ impl Db {
         if !merged.unresolved.is_empty() {
             return Ok(BranchApply::Unresolved { unresolved: merged.unresolved, conflicts: merged.conflicts });
         }
+        main.document.check_merge_locks(&merged.document).map_err(|source| DbError::Apply { design: design.into(), operation: None, source })?;
         let before = format!("Before applying: {}", draft.name);
         self.save_version(design, &before, &main.document)?;
         let revision = self.save(design, &merged.document, expected_main)?;

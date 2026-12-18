@@ -156,6 +156,7 @@ struct Writer<'d> {
     play_ids: bool,
     patched: BTreeSet<NodeId>,
     standalone: bool,
+    omit_hidden: bool,
 }
 
 impl<'d> Writer<'d> {
@@ -172,7 +173,7 @@ impl<'d> Writer<'d> {
             }
             names.insert(c.id.clone(), n);
         }
-        Self { doc, styling, lang, names, used: BTreeSet::new(), index: doc.index(), frames: BTreeSet::new(), play_ids: false, patched: BTreeSet::new(), standalone: false }
+        Self { doc, styling, lang, names, used: BTreeSet::new(), index: doc.index(), frames: BTreeSet::new(), play_ids: false, patched: BTreeSet::new(), standalone: false, omit_hidden: false }
     }
 
     fn style_expression(&self, body: &str) -> String {
@@ -364,7 +365,10 @@ impl<'d> Writer<'d> {
 
     /// A live node (and its subtree) as JSX.
     fn node(&mut self, id: &str, depth: usize, out: &mut String) {
-        if let Some(inst) = self.doc.instance_rooted_at(id).cloned() {
+        if self.omit_hidden && self.doc.layer_state(id).hidden { return; }
+        if let Some(inst) = self.doc.instance_rooted_at(id).cloned()
+            && (!self.omit_hidden || !inst.bindings.keys().any(|id| self.doc.layer_state(id).hidden))
+        {
             self.instance(&inst, depth, out);
             return;
         }
@@ -597,12 +601,17 @@ impl Document {
 
     /// The design, or the subtree at `root`, as a React module.
     pub fn to_react(&self, root: Option<&str>, styling: Styling, lang: Lang) -> Result<String, String> {
-        let roots: Vec<NodeId> = match root {
+        if root.is_some_and(|id| self.hidden_by(id).is_some()) {
+            return Err("The selection is hidden. Show it in Layers before exporting.".into());
+        }
+        let mut roots: Vec<NodeId> = match root {
             Some(r) if self.nodes.contains_key(r) => vec![r.to_owned()],
             Some(r) => return Err(format!("`{r}` is not in this design. Omit rootId to export Page 1, or pass a frame id. Nothing was exported.")),
             None => self.visible_roots(&None),
         };
+        roots.retain(|id| !self.layer_state(id).hidden);
         let mut w = Writer::new(self, styling, lang);
+        w.omit_hidden = true;
         let main = match root.and_then(|r| self.element(r)).map(|e| self.layer_name(&e.id)) {
             Some(n) => pascal(&n),
             None => pascal(&self.name),

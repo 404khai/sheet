@@ -132,7 +132,8 @@ pub fn rules_for(doc: &Document, viewport: (f32, f32), id: &str) -> Vec<Matched>
         for rule in sheet.ordered_rules() {
             let applies = rule.conditions.iter().all(|c| match c {
                 Condition::Media { query } => media_matches(query, viewport, false),
-                Condition::Container { .. } | Condition::Supports { .. } => true,
+                Condition::Container { .. } => true,
+                Condition::Supports { query } => crate::cascade::supports_matches(query),
                 Condition::Keyframes { .. } => false,
             });
             if !applies {
