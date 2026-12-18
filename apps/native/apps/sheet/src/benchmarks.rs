@@ -53,6 +53,75 @@ fn samples() -> usize {
     n
 }
 
+#[test]
+#[ignore = "native Play pointer benchmark, see LATENCY.md"]
+fn play_hover() {
+    for (name, transition) in [("hover", ""), ("transition", "transition:background-color 120ms linear")] {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        let mut targets = Vec::new();
+        app.with_editor(|ed, db| {
+            ed.add_frame(db, 1200.0, 800.0, "Inventory");
+            let frame = ed.selected.clone().expect("frame");
+            let mut html = format!(
+                "<style>article{{display:flex;align-items:center;gap:12px;background:#f0f4f8;width:270px;height:54px;{transition}}}
+                 article:hover{{background-color:#126fe3}}h3,p{{margin:0;font-size:14px}}</style>"
+            );
+            for n in 0..96 {
+                let (x, y) = (12 + (n % 4) * 294, 12 + (n / 4) * 62);
+                write!(
+                    html,
+                    "<article style='position:absolute;left:{x}px;top:{y}px'><div><h3>Product {n}</h3><p>In stock</p></div><button>Details</button></article>"
+                ).expect("card");
+            }
+            assert!(ed.paste_html(db, &html), "{:?}", ed.status);
+            targets = ed.index.children(&frame).to_vec();
+            assert_eq!(targets.len(), 96);
+            ed.select(Some(frame));
+        });
+        let mut rt = rune::Runtime::new(app, crate::view, (1440.0, 900.0), rune::Env::default());
+        rt.poll = Some(crate::poll);
+        rt.frame(0.0);
+        rt.click("titlebar/play");
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        let ed = rt.state.editor().expect("editor");
+        let points: Vec<_> = targets.iter().take(40).map(|id| {
+            let [x, y, w, h] = ed.displayed_rect(id).expect("card");
+            (ed.viewport[0] + ed.pan[0] + (x + w - 10.) * ed.zoom,
+             ed.viewport[1] + ed.pan[1] + (y + h / 2.) * ed.zoom)
+        }).collect();
+        let mut log = String::new();
+        for i in 0..samples() + 8 {
+            let n = i % points.len();
+            let (x, y) = points[n];
+            let start = Instant::now();
+            rt.pointer_move(x, y);
+            rt.frame(1.0 / 60.0);
+            let us = start.elapsed().as_micros();
+            let ed = rt.state.editor().expect("editor");
+            let play = ed.prototype.as_ref().expect("playing");
+            assert_eq!(play.hovered.as_ref(), Some(&targets[n]));
+            let (_, styled, _) = play.render.as_ref().expect("render");
+            let color = styled.nodes[styled.by_id[&targets[n]]].style.background_color.to_hex();
+            if transition.is_empty() {
+                assert_eq!(color, "#126fe3");
+            } else {
+                assert_eq!(color, "#f0f4f8");
+                for _ in 0..8 {
+                    rt.frame(1.0 / 60.0);
+                }
+                let (_, styled, _) = rt.state.editor().unwrap().prototype.as_ref().unwrap().render.as_ref().unwrap();
+                assert_eq!(styled.nodes[styled.by_id[&targets[n]]].style.background_color.to_hex(), "#126fe3");
+            }
+            if i >= 8 {
+                writeln!(log, "{name},{us},{}", start.elapsed().as_micros()).expect("sample");
+            }
+        }
+        println!("action,first_frame_us,through_transition_us\n{log}");
+    }
+}
+
 fn timed_frame(
     rt: &mut rune::Runtime<App>,
     log: &mut String,

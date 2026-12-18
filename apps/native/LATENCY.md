@@ -88,6 +88,20 @@ The two timers start together. These intervals exclude display presentation.
 The first four cases run eight warmups and 100 measured iterations. For a quick
 standalone check, use `cargo test --locked --release -p sheet benchmarks::editing -- --ignored --exact --nocapture`.
 
+### Native Play hover
+
+```sh
+cargo test --locked -p sheet benchmarks::play_hover -- --ignored --exact --nocapture
+```
+
+This standalone test opens Play on a 96-card inventory screen, then moves the
+pointer between 40 visible cards. After eight warmups it records 100 moves per
+case (`SHEET_BENCH_SAMPLES` overrides the count). `first_frame_us` times pointer
+dispatch through the next Rune CPU frame, including Sheet's normal poll. For a
+120 ms linear CSS transition, `through_transition_us` includes eight more frames
+on a virtual 60 Hz clock. The test checks the hit and the resulting colors. These
+are CPU work measurements, not wall-clock transition duration or display latency.
+
 The shader player has a separate visibility check. The following test needs a GPU.
 It runs a 640 × 360 animated mesh gradient. The test supplies the visibility
 signal normally read from Rune, and counts pixel updates during three two-second

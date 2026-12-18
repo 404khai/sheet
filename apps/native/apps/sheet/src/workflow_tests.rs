@@ -1,6 +1,144 @@
 //! Exercise the same laid-out controls and pointer targets as the native editor.
 use crate::{App, editor::Tool};
 
+#[test]
+fn play_follows_one_live_selection_and_exits_without_a_selection() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    let mut ids = Vec::new();
+    let mut frame = String::new();
+    app.with_editor(|ed, db| {
+        ed.add_frame(db, 1200., 750., "First");
+        assert!(ed.paste_html(db, "<input placeholder='Search'>"));
+        ed.add_frame(db, 840., 540., "Second");
+        frame = ed.selected.clone().expect("second frame");
+        assert!(ed.paste_html(db, "<style>.tile:hover{opacity:.4}</style><div class='tile' style='height:80px'>Preview</div><p>Static</p><input disabled>"));
+        ids = ed.index.children(&frame).to_vec();
+        ed.select(None);
+    });
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.on_key = Some(crate::on_key);
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+    assert!(rt.find("titlebar/play").is_none());
+    for id in [&ids[1], &ids[2], &"removed".to_owned()] {
+        rt.update(|s, _| s.editor_mut().expect("editor").select(Some(id.clone())));
+        rt.frame(0.016);
+        assert!(rt.find("titlebar/play").is_none());
+        rt.update(|s, tx| s.toggle_play(tx));
+        assert!(rt.state.editor().expect("editor").prototype.is_none());
+    }
+    rt.update(|s, _| s.editor_mut().expect("editor").select(Some(ids[0].clone())));
+    rt.frame(0.016);
+    assert!(rt.find("titlebar/play").is_some());
+    rt.update(|s, _| s.editor_mut().expect("editor").select_pointer(ids[1].clone(), true));
+    rt.frame(0.016);
+    assert!(rt.find("titlebar/play").is_none());
+    rt.update(|s, _| s.editor_mut().expect("editor").select_pointer(ids[1].clone(), true));
+    rt.frame(0.016);
+    rt.click("titlebar/play");
+    let ed = rt.state.editor().expect("editor");
+    assert_eq!(ed.prototype.as_ref().expect("playing").current, frame);
+    let [x, y, w, h] = ed.displayed_rect(&ids[0]).expect("tile");
+    rt.pointer_move(ed.viewport[0] + ed.pan[0] + (x + w / 2.) * ed.zoom, ed.viewport[1] + ed.pan[1] + (y + h / 2.) * ed.zoom);
+    rt.frame(0.016);
+    let play = rt.state.editor().expect("editor").prototype.as_ref().expect("playing");
+    let (_, styled, _) = play.render.as_ref().expect("live render");
+    assert_eq!(styled.nodes[styled.by_id[&ids[0]]].style.opacity, 0.4);
+    rt.update(|s, _| s.editor_mut().expect("editor").select(None));
+    rt.frame(0.016);
+    rt.click("titlebar/play");
+    let ed = rt.state.editor().expect("editor");
+    assert!(ed.prototype.is_none());
+    assert_eq!(ed.selected.as_ref(), Some(&ids[0]));
+    rt.click("titlebar/play");
+    rt.click("prototype/stop");
+    assert!(rt.state.editor().expect("editor").prototype.is_none());
+}
+
+#[test]
+fn play_uses_rendered_behavior_not_layer_names_size_or_source_language() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        for (html, eligible) in [
+            ("<div data-name='React button' style='width:1200px;height:600px'>Static</div>", false),
+            ("<div style='width:100px;height:50px'><input disabled></div>", false),
+            ("<div inert><input type='checkbox'></div>", false),
+            ("<div style='display:none'><input></div>", false),
+            ("<div style='width:320px;height:400px;transition:opacity .2s'>Still</div>", false),
+            ("<div style='width:320px;height:400px;animation:missing 1s'>Missing</div>", false),
+            ("<style>.other:hover{opacity:.5}</style><div>Unrelated</div>", false),
+            ("<style>.fixed:hover{opacity:.5}</style><div class='fixed' style='opacity:1'>Overridden</div>", false),
+            ("<style>.small:hover{opacity:.5}</style><div class='small' style='width:96px;height:34px'>More</div>", true),
+            ("<style>.row:hover .tag{color:red}</style><div class='row'><p class='tag'>Details</p></div>", true),
+            ("<style>@keyframes enter{from{opacity:.2}to{opacity:1}}</style><div style='animation:enter .3s'>Animated</div>", true),
+            ("<input type='text' placeholder='Email'>", true),
+            ("<a href='https://example.org' style='display:block'>Link</a>", true),
+        ] {
+            ed.select(None);
+            assert!(ed.paste_html(db, html), "{html}: {:?}", ed.status);
+            assert_eq!(ed.play_frame().is_some(), eligible, "{html}");
+        }
+        ed.select(None);
+        ed.paste_component(db, "export function Search() { return <input placeholder='Find' /> }");
+        let placed = ed.selected_instance().expect("imported JSX").0.root_id.clone();
+        assert_eq!(ed.play_frame(), Some(placed.clone()));
+        ed.start_prototype(placed.clone(), 0.);
+        assert_eq!(ed.prototype.as_ref().expect("playing").current, placed);
+        ed.stop_prototype();
+        ed.select(None);
+        ed.paste_component(db, "export function Static() { return <div>Not a control</div> }");
+        assert!(ed.selected_instance().is_some());
+        assert!(ed.play_frame().is_none());
+    });
+}
+
+#[test]
+fn play_hover_respects_css_timing_and_lays_out_geometry_changes() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(ed.paste_html(db, "<style>main{width:720px;height:480px}.hit{width:120px;height:64px;transition:opacity 200ms linear 50ms}.hit:hover{opacity:.4}.grow{width:140px;height:64px}.grow:hover{width:210px}</style><main><div class='hit'>Fade</div><div class='grow'>Expand</div></main>"));
+    });
+    let mut rt = rune::Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+    rt.click("titlebar/play");
+    rt.settle_all();
+    rt.frame(0.016);
+    let ed = rt.state.editor().expect("editor");
+    let frame = ed.selected.as_ref().expect("frame");
+    let ids = ed.index.children(frame).to_vec();
+    let point = |id: &str| {
+        let [x, y, ..] = ed.displayed_rect(id).expect("control");
+        (ed.viewport[0] + ed.pan[0] + (x + 5.) * ed.zoom, ed.viewport[1] + ed.pan[1] + (y + 5.) * ed.zoom)
+    };
+    let (fade, grow) = (point(&ids[0]), point(&ids[1]));
+    let render = |rt: &rune::Runtime<App>| {
+        let (_, styled, layout) = rt.state.editor().expect("editor").prototype.as_ref().expect("playing").render.as_ref().expect("render");
+        (styled.nodes[styled.by_id[&ids[0]]].style.opacity, layout.clone())
+    };
+    let initial = render(&rt).1;
+    rt.pointer_move(fade.0, fade.1);
+    rt.frame(0.016);
+    rt.frame(0.025);
+    assert_eq!(render(&rt).0, 1.);
+    rt.frame(0.125);
+    let (midway, layout) = render(&rt);
+    assert!((midway - 0.7).abs() < 0.01, "{midway}");
+    assert!(std::sync::Arc::ptr_eq(&initial, &layout));
+    rt.frame(0.110);
+    assert_eq!(render(&rt).0, 0.4);
+    rt.pointer_move(grow.0, grow.1);
+    rt.frame(0.016);
+    let (_, layout) = render(&rt);
+    assert_eq!(layout.boxes[layout.by_node[&ids[1]]].rect[2], 210.);
+    rt.frame(0.2);
+    rt.frame(0.1);
+    assert_eq!(render(&rt).0, 1.);
+}
+
 fn editor_with_text() -> App {
     let mut app = App::init_at(":memory:".into(), true);
     app.create();

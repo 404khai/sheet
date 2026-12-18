@@ -142,8 +142,10 @@ the change in Sheet. No runtime, source watcher or automatic repository writes.
 
 ## Play, review, and canvas materials
 
-- Select a top-level frame and use **Play** to try its CSS states and prototype
-  interactions on the canvas. Choose **Browser** for a browser preview
+- Select one interactive layer or frame. **Play** (⌘↩) appears in the titlebar
+  for native controls, prototype interactions, CSS states and playable animations.
+  Nested controls play in their own screen. JSX imports use the same native
+  layers as HTML; Play doesn't run JavaScript. Choose **Browser** for a browser preview
   that refreshes as Sheet or an agent saves edits. Pick a preview size and use
   **Compare** to see the native capture alongside the browser at the same size.
   Press Escape to leave native Play.

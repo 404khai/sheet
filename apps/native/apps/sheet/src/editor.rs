@@ -324,6 +324,7 @@ pub struct Editor {
     /// The selection's motion playing on the canvas, previewed each frame and never saved.
     pub playing: Option<crate::playback::Playback>,
     pub(crate) prototype: Option<Box<crate::prototype::Prototype>>,
+    pub(crate) play_targets: std::cell::RefCell<crate::prototype::Targets>,
     pub(crate) motion_frame: Option<(Arc<Document>, Arc<StyledTree>, Arc<Layout>)>,
     motion_sample: Option<BTreeMap<String, Option<String>>>,
     pub(crate) motion_root: Option<NodeId>,
@@ -854,6 +855,7 @@ impl Editor {
             scrub: None,
             playing: None,
             prototype: None,
+            play_targets: Default::default(),
             motion_frame: None,
             motion_sample: None,
             motion_root: None,

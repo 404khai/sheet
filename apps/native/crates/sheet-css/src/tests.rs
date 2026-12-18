@@ -54,3 +54,26 @@ fn cascade_vars_and_inheritance() {
     assert_eq!(names("card"), ["accent", "pad"]);
     assert_eq!(names("btn"), ["missing"]);
 }
+
+#[test]
+fn live_selectors_track_the_input_node_separately_from_the_styled_subject() {
+    use crate::cascade::{DynamicState, LiveInput};
+    use std::collections::HashSet;
+
+    let mut d = doc();
+    let rules = &mut d.stylesheets.get_mut("s").expect("sheet").rules;
+    rules.get_mut("r2").expect("card rule").selector = ".card:hover > h2".into();
+    rules.get_mut("r3").expect("button rule").selector = "h2:is(:hover, :active) + .btn".into();
+    rules.get_mut("r4").expect("media rule").selector = "button:focus".into();
+    let env = Env { viewport: (1100., 760.) };
+    let ids = HashSet::from(["card".into(), "title".into(), "btn".into()]);
+    let rest = StyledTree::live_styles(&d, &d.roots, env, &Default::default(), DynamicState::default(), &ids);
+    assert!(rest.inputs["card"][&LiveInput::Hover].contains("title"));
+    assert!(rest.inputs["title"][&LiveInput::Hover].contains("btn"));
+    assert!(rest.inputs["title"][&LiveInput::Active].contains("btn"));
+    assert!(!rest.inputs.contains_key("btn"));
+    let hover = DynamicState { hovered: Some("title"), ..Default::default() };
+    let live = StyledTree::live_styles(&d, &d.roots, env, &Default::default(), hover, &HashSet::from(["btn".into()]));
+    assert_eq!(live.tree.nodes[live.tree.by_id["btn"]].style.color, Rgba::rgb8(0, 0, 255));
+    assert_eq!(live.declarations["btn"]["color"], "blue !important");
+}
