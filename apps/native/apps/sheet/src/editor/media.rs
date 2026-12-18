@@ -1,6 +1,7 @@
 use super::{Db, Editor, Node, NodeId, Operation, PageId, Transaction, fmt_px, px};
 use sheet_css::style::Overflow;
 use sheet_model::frames::{DeviceFrame, FRAME_GAP};
+use sheet_render::paint::BoxTransform;
 
 impl Editor {
     fn media_bounds(&self, index: usize) -> [f32; 4] {
@@ -22,8 +23,12 @@ impl Editor {
         if b.anonymous || style.transforms.is_empty() {
             bounds
         } else {
-            sheet_render::paint::BoxTransform::new(b.rect, style).bounds(bounds)
+            BoxTransform::new(b.rect, style).bounds(bounds)
         }
+    }
+
+    pub(super) fn media_rect(&self, id: &str) -> Option<[f32; 4]> {
+        self.layout.by_node.get(id).map(|&i| self.media_bounds(i))
     }
 
     pub(super) fn media_spot(&self, width: f64, height: f64) -> Result<(PageId, f64, f64), String> {
@@ -57,21 +62,43 @@ impl Editor {
         Ok((parent, x, y))
     }
 
+    fn icon_spot(&self, root: &sheet_model::ElementNode) -> Result<(f32, f32), String> {
+        let [dx, dy, w, h] = if self.doc.stylesheets.is_empty()
+            && root.styles.keys().all(|k| matches!(k.as_str(), "width" | "height" | "position" | "left" | "top"))
+            && let (Some(w), Some(h)) = (px(root.styles.get("width")), px(root.styles.get("height")))
+        {
+            [0., 0., w, h]
+        } else {
+            let tx = Transaction::new("Measure icon", vec![Operation::NodeInsert { node: Node::Element(root.clone()) }]);
+            let preview = self.doc.apply(&tx).map_err(|e| e.to_string())?;
+            let (styled, layout) = sheet_render::lay_out(&preview.document, &self.page, &self.images);
+            let i = layout.by_node.get(&root.id).ok_or("The SVG is hidden. Check its display style before inserting it.")?;
+            let b = &layout.boxes[*i];
+            let [x, y, w, h] = BoxTransform::new(b.rect, &styled.nodes[b.styled].style).bounds(b.rect);
+            let page = self.page.as_ref().and_then(|id| layout.by_node.get(id)).copied().unwrap_or(0);
+            let [left, top, ..] = layout.boxes[page].rect;
+            [x - left, y - top, w, h]
+        };
+        let (_, x, y) = self.media_spot(w.into(), h.into())?;
+        Ok((x as f32 - dx, y as f32 - dy))
+    }
+
     pub(super) fn insert_icon_nodes(&mut self, db: &Db, name: &str, mut nodes: Vec<Node>) -> bool {
         let Some(Node::Element(root)) = nodes.first_mut() else { return false };
-        let dimension = |k: &str| f64::from(px(root.styles.get(k)).unwrap_or(24.));
-        let (parent, x, y) = match self.media_spot(dimension("width"), dimension("height")) {
+        root.order = self.doc.next_order(self.page.as_deref());
+        root.parent_id = self.page.clone();
+        root.styles.insert("position".into(), "absolute".into());
+        root.styles.insert("left".into(), "0px".into());
+        root.styles.insert("top".into(), "0px".into());
+        let (x, y) = match self.icon_spot(root) {
             Ok(spot) => spot,
             Err(message) => {
                 self.status = Some(message);
                 return false;
             }
         };
-        root.order = self.doc.next_order(parent.as_deref());
-        root.parent_id = parent;
-        root.styles.insert("position".into(), "absolute".into());
-        root.styles.insert("left".into(), fmt_px(x as f32));
-        root.styles.insert("top".into(), fmt_px(y as f32));
+        root.styles.insert("left".into(), fmt_px(x));
+        root.styles.insert("top".into(), fmt_px(y));
         let id = root.id.clone();
         let ops = nodes.into_iter().map(|node| Operation::NodeInsert { node }).collect();
         self.transact(db, Transaction::new(format!("Insert {name} icon"), ops));
@@ -82,7 +109,7 @@ impl Editor {
         if !self.doc.nodes.contains_key(&id) {
             return false;
         }
-        let rect = self.displayed_rect(&id);
+        let rect = self.media_rect(&id);
         self.select(Some(id));
         if let Some(rect) = rect {
             self.reveal_insert(rect);
@@ -181,6 +208,62 @@ mod tests {
             assert!(!ed.insert_svg(db, "<svg viewBox='0 0 140 190'/>", "Oversized"));
             assert_eq!(ed.revision(), revision);
             assert!(ed.status.is_some());
+        });
+    }
+
+    #[test]
+    fn svg_clipboard_preserves_css_dimensions_and_places_the_artwork_outside_the_frame() {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        app.with_editor(|ed, db| ed.add_frame(db, 280., 160., "Selected"));
+        let board = rune::clipboard::memory();
+        board.set_text("<svg style='width:100px;height:60px'><rect width='100' height='60'/></svg>");
+        let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
+        rt.use_clipboard(&board);
+        rt.frame(0.);
+        rt.update(|s, tx| s.paste_layers(tx));
+        rt.frame(0.016);
+        rt.frame(0.016);
+        let ed = rt.state.editor().expect("open");
+        assert_eq!(selected(ed), [408., 80., 100., 60.]);
+        let svg = ed.doc.element(ed.selected.as_deref().expect("selected")).expect("svg");
+        assert_eq!(svg.tag, "svg");
+        assert_ne!(svg.attributes.get("viewBox").map(String::as_str), Some("0 0 24 24"));
+    }
+
+    #[test]
+    fn svg_placement_compensates_for_the_incoming_transform_and_copies_it() {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        app.with_editor(|ed, db| {
+            ed.add_rect(db, [80., 80., 120., 80.]);
+            let svg = "<svg viewBox='0 0 24 24' style='transform:translateX(-100px)'/>";
+            assert!(ed.insert_svg(db, svg, "Shifted"));
+            let id = ed.selected.clone().expect("shifted");
+            assert_eq!(ed.media_bounds(ed.layout.by_node[&id]), [248., 80., 24., 24.]);
+            assert_eq!(ed.doc.element(&id).expect("svg").styles["transform"], "translateX(-100px)");
+            ed.insert_icon_copy(db, &id);
+            let copy = ed.selected.as_ref().expect("copy");
+            assert_eq!(ed.media_bounds(ed.layout.by_node[copy]), [320., 80., 24., 24.]);
+        });
+    }
+
+    #[test]
+    fn svg_bounded_page_checks_the_transformed_size_before_saving() {
+        use sheet_model::frames::{PageSpec, page_node};
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        app.with_editor(|ed, db| {
+            let node = page_node(PageSpec { name: "Small", order: 1., width: 160., height: 160., background: None, open: false });
+            let page = node.id().to_owned();
+            ed.transact(db, Transaction::new("Page", vec![Operation::NodeInsert { node }]));
+            ed.set_page(Some(page));
+            let revision = ed.revision();
+            assert!(!ed.insert_svg(db, "<svg viewBox='0 0 90 30' style='transform:scale(2)'/>", "Too wide"));
+            assert_eq!(ed.revision(), revision);
+            assert!(ed.insert_svg(db, "<svg viewBox='0 0 64 30' style='transform:scale(2)'/>", "Fits"));
+            let id = ed.selected.as_ref().expect("scaled");
+            assert_eq!(ed.media_bounds(ed.layout.by_node[id]), [0., 0., 128., 60.]);
         });
     }
 

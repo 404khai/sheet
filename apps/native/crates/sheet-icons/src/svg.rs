@@ -59,7 +59,13 @@ impl std::error::Error for SvgError {}
 /// text box holding it can become an icon.
 pub fn looks_like_svg(text: &str) -> bool {
     let t = skip_prolog(text.trim_start());
-    t.len() > 5 && t[..4].eq_ignore_ascii_case("<svg") && t[4..].starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/') && text.trim_end().ends_with('>')
+    t.len() > 5 && starts_svg(t) && text.trim_end().ends_with('>')
+}
+
+fn starts_svg(t: &str) -> bool {
+    t.split_at_checked(4).is_some_and(|(tag, rest)| {
+        tag.eq_ignore_ascii_case("<svg") && rest.starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/')
+    })
 }
 
 fn skip_prolog(mut t: &str) -> &str {
@@ -69,7 +75,7 @@ fn skip_prolog(mut t: &str) -> &str {
             t = rest.split_once("?>").map_or("", |(_, r)| r);
         } else if let Some(rest) = t.strip_prefix("<!--") {
             t = rest.split_once("-->").map_or("", |(_, r)| r);
-        } else if t.len() >= 9 && t[..9].eq_ignore_ascii_case("<!doctype") {
+        } else if t.get(..9).is_some_and(|s| s.eq_ignore_ascii_case("<!doctype")) {
             t = t.split_once('>').map_or("", |(_, r)| r);
         } else {
             return t;
@@ -290,8 +296,7 @@ pub fn parse(markup: &str) -> Result<SvgElement, SvgError> {
     }
     let mut r = Reader { s: text, at: 0, count: 0 };
     r.skip_misc()?;
-    let rest = r.rest();
-    if !(rest.len() > 4 && rest[..4].eq_ignore_ascii_case("<svg") && !rest[4..].starts_with(|c: char| c.is_alphanumeric() || c == '-')) {
+    if !starts_svg(r.rest()) {
         return Err(SvgError::NotSvg);
     }
     let root = r.element(0)?.ok_or(SvgError::NotSvg)?;

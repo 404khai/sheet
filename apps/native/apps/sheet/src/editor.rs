@@ -1247,7 +1247,7 @@ impl Editor {
                     };
                     self.place_image(db, &name, media, &bytes, size, at)?;
                     if matches!(at, ImagePlacement::Automatic)
-                        && let Some(r) = self.selected.as_deref().and_then(|id| self.displayed_rect(id))
+                        && let Some(r) = self.selected.as_deref().and_then(|id| self.media_rect(id))
                     {
                         batch = Some(batch.map_or(r, |b| media::union(b, r)));
                     }
@@ -4148,7 +4148,18 @@ impl Editor {
 
     pub(crate) fn insert_svg_root(&mut self, db: &Db, root: &sheet_icons::svg::SvgElement, name: &str) -> bool {
         let name = if name.trim().is_empty() { svg_name(root) } else { name.trim().to_owned() };
-        let nodes = sheet_icons::svg::custom_nodes(root, &name, &Default::default());
+        let mut nodes = sheet_icons::svg::custom_nodes(root, &name, &Default::default());
+        if (root.styles.contains_key("width") || root.styles.contains_key("height"))
+            && let Some(Node::Element(svg)) = nodes.first_mut()
+        {
+            svg.styles.clone_from(&root.styles);
+            svg.attributes.remove("viewBox");
+            for key in ["width", "height", "viewBox"] {
+                if let Some(value) = root.attributes.get(key) {
+                    svg.attributes.insert(key.into(), value.clone());
+                }
+            }
+        }
         self.insert_icon_nodes(db, &name, nodes)
     }
 

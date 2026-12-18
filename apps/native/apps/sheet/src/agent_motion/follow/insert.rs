@@ -111,6 +111,23 @@ mod tests {
     }
 
     #[test]
+    fn svg_reveal_centers_the_rendered_artwork_not_the_layout_box() {
+        let mut rt = editor();
+        rt.update(|s, tx| {
+            s.with_editor(|ed, db| {
+                ed.agent_motion.reduced.set(true);
+                assert!(ed.insert_svg(db, "<svg viewBox='0 0 24 24' style='transform:translateX(2000px)'/>", "Shifted"));
+                assert!(ed.step_follow(tx));
+                let [x, y, w, h] = ed.displayed_rect(ed.selected.as_deref().expect("svg")).expect("layout");
+                let [_, _, vw, vh] = ed.viewport;
+                let [cx, cy] = ed.to_page([vw * 0.5, vh * 0.5]);
+                assert!((cx - (x + 2000. + w * 0.5)).abs() < 0.1, "center {cx}, nominal x {x}");
+                assert!((cy - (y + h * 0.5)).abs() < 0.1);
+            })
+        });
+    }
+
+    #[test]
     fn reduced_motion_fits_large_artwork_without_an_intermediate_camera() {
         let mut rt = editor();
         rt.update(|s, tx| {
