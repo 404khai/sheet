@@ -77,7 +77,7 @@ On macOS, package `Sheet.app` and a standalone DMG from the release build:
 
 ```sh
 cd apps/native
-scripts/bundle-macos.sh 1.2.0
+scripts/bundle-macos.sh 1.3.0
 ```
 
 Output lands in `apps/native/target/bundle/` (`Sheet.app` and `Sheet-macos-arm64.dmg`). The bundle registers the `sheet://` URL scheme (`CFBundleIdentifier` `design.sheet.desktop`) and declares `LSMinimumSystemVersion` `13.0`.
