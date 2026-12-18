@@ -84,8 +84,9 @@ source element, while the changes they make in Play are temporary.
 
 ## Try the result
 
-- In Sheet, select a screen and use the titlebar **Play**. Sheet can also pick
-  the first playable screen on the page. Try pointer input, Tab traversal,
+- In Sheet, select one interactive layer or frame and use the titlebar **Play**.
+  A nested control plays in its own frame. There is no fallback to another
+  screen when the selection cannot play. Try pointer input, Tab traversal,
   focus, disabled states, timed actions, back navigation, and scroll triggers.
   Check the supplied frame size and relevant preview sizes (Phone 402 × 874,
   Tablet 820 × 1180, Desktop 1440 × 900).

@@ -197,14 +197,7 @@ pub fn install_file_menu(app: rune::App<App>) -> rune::App<App> {
         .menu_item(rune::MenuItem::new(PIXEL_GRID.1, PIXEL_GRID.2).id(PIXEL_GRID.0).menu("View"))
         .menu_item(rune::MenuItem::new(TOGGLE_UI.1, TOGGLE_UI.2).id(TOGGLE_UI.0).menu("View"))
         .menu_item(rune::MenuItem::separator().menu("View"))
-        .menu_item(rune::MenuItem::new("Play", |s: &mut App, tx| {
-            s.with_editor(|e, db| {
-                if let Some(frame) = e.play_frame() {
-                    e.commit_canvas_text(db);
-                    e.start_prototype(frame, tx.clock());
-                }
-            });
-        }).id("view/play").menu("View"))
+        .menu_item(rune::MenuItem::new("Play", App::toggle_play).id("view/play").menu("View"))
         .menu_item(rune::MenuItem::new("Group", |s: &mut App, _| {
             s.with_editor(|e, db| e.group(db));
         }).id("object/group").menu("Object"))

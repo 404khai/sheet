@@ -1,7 +1,7 @@
 [
   {"t": 1, "type": "click", "key": "frame-label/element_c24baa156ab5d48f2e262ed5416631d9"},
-  {"t": 2, "type": "click", "key": "prototype/play"},
+  {"t": 2, "type": "click", "key": "titlebar/play"},
   {"t": 3, "type": "click", "key": "prototype/stop"},
-  {"t": 4, "type": "click", "key": "prototype/play"},
+  {"t": 4, "type": "click", "key": "titlebar/play"},
   {"t": 5, "type": "click", "key": "prototype/stop"}
 ]

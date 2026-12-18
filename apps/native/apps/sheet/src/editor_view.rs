@@ -68,7 +68,7 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32, layers: bool, single_
             ghost(t, "titlebar/main", "Return to Main").help(format!("Editing {}", branch.name))
                 .on_press(|s: &mut App| s.with_editor(|ed, db| ed.switch_branch(db, None)))
         }))
-        .child(play_button(t, ed))
+        .children(play_button(t, ed))
         .child(commit_button(t, ed).ml(2.0))
 }
 
@@ -81,24 +81,21 @@ fn bar_icon(t: &Theme, key: &str, glyph: &'static str, on: bool, help: &str) -> 
         .child(icon(glyph, 15.0, if on { t.ink } else { t.muted_fg }).group_color(t.ink))
 }
 
-/// The titlebar's one Play button: plays this page from the selected frame, else its first
-/// screen (desktop first). While playing it stops.
-fn play_button(t: &Theme, ed: &Editor) -> El {
+fn play_button(t: &Theme, ed: &Editor) -> Option<El> {
     let playing = ed.prototype.is_some();
-    let start = ed.global_play_frame();
+    if !playing {
+        ed.play_frame()?;
+    }
     let tint = if playing { t.ink } else { t.muted_fg };
     let button = row().key("titlebar/play").h(28.0).pl(8.0).pr(10.0).gap(5.0).radius(7.0).continuous_corners().items_center()
         .hover(t.hover).press(t.hover).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
         .hover_group_pointer()
         .label(if playing { "Stop" } else { "Play" })
-        .help(if playing { "Stop playing  Esc" } else { "Play this page  ⌘↩" })
+        .help(if playing { "Stop playing  Esc" } else { "Play selection  ⌘↩" })
         .child(icon(if playing { "stop" } else { "play" }, 12.0, tint).group_color(t.ink))
         .child(label(if playing { "Stop" } else { "Play" }, ty::SM, tint).group_color(t.ink));
     let button = if playing { button.fill(t.hover) } else { button };
-    if !playing && start.is_none() {
-        return button.opacity(0.4).help("Add a screen-sized frame to play this page");
-    }
-    button.on_press(|s: &mut App, tx: &mut Tx| s.toggle_play(tx))
+    Some(button.on_press(|s: &mut App, tx: &mut Tx| s.toggle_play(tx)))
 }
 
 /// The titlebar's Commit button: records what is open (Main or the branch) in its history.

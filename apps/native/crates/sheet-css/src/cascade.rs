@@ -1,5 +1,6 @@
 //! The cascade: which declarations win on each box, `var()` substitution, and the styled tree.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -360,12 +361,22 @@ struct Shape<'a> {
     focus_path: Vec<bool>,
     focus: Option<usize>,
     focus_visible: bool,
+    observed: Option<RefCell<Vec<(usize, LiveInput)>>>,
 }
 
 #[derive(Clone, Copy)]
 struct El<'s, 'a> {
     shape: &'s Shape<'a>,
     i: usize,
+}
+
+impl El<'_, '_> {
+    fn observe(self, input: LiveInput, value: bool) -> bool {
+        if let Some(reads) = &self.shape.observed {
+            reads.borrow_mut().push((self.i, input));
+        }
+        value
+    }
 }
 
 impl Element for El<'_, '_> {
@@ -396,11 +407,11 @@ impl Element for El<'_, '_> {
     fn has_children(&self) -> bool {
         self.shape.has_children[self.i]
     }
-    fn hovered(&self) -> bool { self.shape.hovered[self.i] }
-    fn active(&self) -> bool { self.shape.active[self.i] }
-    fn focused(&self) -> bool { self.shape.focus == Some(self.i) }
-    fn focus_visible(&self) -> bool { self.focused() && self.shape.focus_visible }
-    fn focus_within(&self) -> bool { self.shape.focus_path[self.i] }
+    fn hovered(&self) -> bool { self.observe(LiveInput::Hover, self.shape.hovered[self.i]) }
+    fn active(&self) -> bool { self.observe(LiveInput::Active, self.shape.active[self.i]) }
+    fn focused(&self) -> bool { self.observe(LiveInput::Focus, self.shape.focus == Some(self.i)) }
+    fn focus_visible(&self) -> bool { self.observe(LiveInput::FocusVisible, self.shape.focus == Some(self.i) && self.shape.focus_visible) }
+    fn focus_within(&self) -> bool { self.observe(LiveInput::FocusWithin, self.shape.focus_path[self.i]) }
 }
 
 /// Inputs that change what the cascade yields.
@@ -418,27 +429,51 @@ pub struct DynamicState<'a> {
     pub focus_visible: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LiveInput {
+    Hover,
+    Active,
+    Focus,
+    FocusVisible,
+    FocusWithin,
+}
+
+pub type LiveInputs = HashMap<NodeId, HashMap<LiveInput, HashSet<NodeId>>>;
+
+pub struct LiveStyles {
+    pub tree: StyledTree,
+    pub declarations: HashMap<NodeId, BTreeMap<String, String>>,
+    pub inputs: LiveInputs,
+}
+
 impl StyledTree {
     pub fn build_live(doc: &Document, roots: &[NodeId], env: Env, sizes: &ContainerSizes, state: DynamicState<'_>) -> StyledTree {
-        Self::build_inner(doc, roots, env, sizes, state, None)
+        Self::build_inner(doc, roots, env, sizes, state, None, None)
+    }
+
+    pub fn live_styles(doc: &Document, roots: &[NodeId], env: Env, sizes: &ContainerSizes, state: DynamicState<'_>, ids: &HashSet<NodeId>) -> LiveStyles {
+        let mut declarations = HashMap::new();
+        let mut inputs = LiveInputs::new();
+        let tree = Self::build_inner(doc, roots, env, sizes, state, Some(("", ids, &mut declarations)), Some(&mut inputs));
+        LiveStyles { tree, declarations, inputs }
     }
 
     pub fn live_declarations(doc: &Document, roots: &[NodeId], env: Env, sizes: &ContainerSizes, state: DynamicState<'_>, ids: &HashSet<NodeId>) -> HashMap<NodeId, BTreeMap<String, String>> {
         let mut declarations = HashMap::new();
-        Self::build_inner(doc, roots, env, sizes, state, Some(("", ids, &mut declarations)));
+        Self::build_inner(doc, roots, env, sizes, state, Some(("", ids, &mut declarations)), None);
         declarations
     }
 
     /// Styles `roots` (one page's top-level nodes) under the document scope.
     /// No `@container` rule applies here; see [`StyledTree::build_in`].
     pub fn build(doc: &Document, roots: &[NodeId], env: Env) -> StyledTree {
-        Self::build_inner(doc, roots, env, &ContainerSizes::new(), DynamicState::default(), None)
+        Self::build_inner(doc, roots, env, &ContainerSizes::new(), DynamicState::default(), None, None)
     }
 
     /// [`StyledTree::build`] with the containers measured by a layout of an earlier pass, so
     /// `@container` rules apply where their container's size matches.
     pub fn build_in(doc: &Document, roots: &[NodeId], env: Env, sizes: &ContainerSizes) -> StyledTree {
-        Self::build_inner(doc, roots, env, sizes, DynamicState::default(), None)
+        Self::build_inner(doc, roots, env, sizes, DynamicState::default(), None, None)
     }
 
     /// CSS overrides for declarations that change when a subtree is reparented.
@@ -478,7 +513,7 @@ impl StyledTree {
     /// before units are resolved).
     pub fn matched_declarations(doc: &Document, page: &sheet_model::PageId, env: Env, ids: &HashSet<NodeId>, sizes: &ContainerSizes) -> HashMap<NodeId, BTreeMap<String, String>> {
         let mut declarations = HashMap::new();
-        Self::build_inner(doc, &doc.visible_roots(page), env, sizes, DynamicState::default(), Some(("", ids, &mut declarations)));
+        Self::build_inner(doc, &doc.visible_roots(page), env, sizes, DynamicState::default(), Some(("", ids, &mut declarations)), None);
         declarations
     }
 
@@ -489,8 +524,8 @@ impl StyledTree {
         let roots = doc.visible_roots(page);
         let mut rest = HashMap::new();
         let mut hovered = HashMap::new();
-        let rest_tree = Self::build_inner(doc, &roots, env, sizes, DynamicState::default(), Some(("", &ids, &mut rest)));
-        let hover_tree = Self::build_inner(doc, &roots, env, sizes, DynamicState { hovered: Some(id), ..DynamicState::default() }, Some(("", &ids, &mut hovered)));
+        let rest_tree = Self::build_inner(doc, &roots, env, sizes, DynamicState::default(), Some(("", &ids, &mut rest)), None);
+        let hover_tree = Self::build_inner(doc, &roots, env, sizes, DynamicState { hovered: Some(id), ..DynamicState::default() }, Some(("", &ids, &mut hovered)), None);
         let colors = |tree: &StyledTree, mut values: BTreeMap<String, String>| {
             if let Some(&i) = tree.by_id.get(id) {
                 let (value, important) = values.get("color").map_or_else(|| (String::new(), false), |v| split_important(v));
@@ -506,7 +541,7 @@ impl StyledTree {
 
     fn subtree_declarations(doc: &Document, page: &sheet_model::PageId, env: Env, root: &str, ids: &HashSet<NodeId>, sizes: &ContainerSizes) -> HashMap<NodeId, BTreeMap<String, String>> {
         let mut declarations = HashMap::new();
-        Self::build_inner(doc, &doc.visible_roots(page), env, sizes, DynamicState::default(), Some((root, ids, &mut declarations)));
+        Self::build_inner(doc, &doc.visible_roots(page), env, sizes, DynamicState::default(), Some((root, ids, &mut declarations)), None);
         declarations
     }
 
@@ -517,6 +552,7 @@ impl StyledTree {
         sizes: &ContainerSizes,
         state: DynamicState<'_>,
         mut capture: Option<(&str, &HashSet<NodeId>, &mut HashMap<NodeId, BTreeMap<String, String>>)>,
+        mut inputs: Option<&mut LiveInputs>,
     ) -> StyledTree {
         let sheets = Sheets::compile(doc, env.viewport);
         let container_queries = sheets.rules.iter().any(|r| !r.containers.is_empty());
@@ -574,6 +610,7 @@ impl StyledTree {
             focus_path: vec![false; n],
             focus: None,
             focus_visible: state.focus_visible,
+            observed: inputs.as_ref().map(|_| RefCell::default()),
         };
         for (node, parent) in &order {
             match node {
@@ -662,6 +699,13 @@ impl StyledTree {
                                 decls.push(((*imp, 0, spec, seq), k, v));
                                 seq += 1;
                             }
+                        }
+                    }
+                    if let (Some(inputs), Some(reads)) = (inputs.as_deref_mut(), &shape.observed) {
+                        let subject = node.map_or("", Node::id);
+                        for (source, input) in reads.borrow_mut().drain(..) {
+                            let source = order[source].0.map_or("", Node::id);
+                            inputs.entry(source.to_owned()).or_default().entry(input).or_default().insert(subject.to_owned());
                         }
                     }
                     let inline: Vec<(String, String, bool)> = match node {
