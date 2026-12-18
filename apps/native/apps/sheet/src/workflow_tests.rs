@@ -95,6 +95,85 @@ fn play_uses_rendered_behavior_not_layer_names_size_or_source_language() {
 }
 
 #[test]
+fn play_combined_states_require_reachable_hover_press_and_focus() {
+    for (selector, attrs, keyboard, playable) in [
+        (":hover:active", "", false, true),
+        (":hover:focus", "tabindex='0'", false, true),
+        (":focus-visible:hover", "tabindex='0'", true, true),
+        (":hover:focus", "", false, false),
+    ] {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        app.with_editor(|ed, db| {
+            let html = format!("<style>.tile{selector}{{opacity:.4}}</style><div {attrs} class='tile' style='width:720px;height:480px'>Preview</div>");
+            assert!(ed.paste_html(db, &html), "{html}");
+        });
+        let mut rt = rune::Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
+        rt.frame(0.);
+        assert_eq!(rt.find("titlebar/play").is_some(), playable, "{selector} {attrs}");
+        if !playable { continue; }
+        rt.click("titlebar/play");
+        rt.settle_all();
+        rt.frame(0.016);
+        let ed = rt.state.editor().expect("editor");
+        let tile = ed.selected.clone().expect("tile");
+        let [x, y, w, h] = ed.displayed_rect(&tile).expect("tile bounds");
+        let x = ed.viewport[0] + ed.pan[0] + (x + w / 2.) * ed.zoom;
+        let y = ed.viewport[1] + ed.pan[1] + (y + h / 2.) * ed.zoom;
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        if keyboard {
+            rt.update(|app, tx| {
+                let tab = rune::KeyEvent { key: rune::Key::Tab, mods: Default::default() };
+                assert!(crate::on_key(app, &tab, tx));
+            });
+        } else {
+            rt.pointer_down(x, y);
+        }
+        rt.frame(0.016);
+        let play = rt.state.editor().expect("editor").prototype.as_ref().expect("playing");
+        let (_, styled, _) = play.render.as_ref().expect("render");
+        assert_eq!(styled.nodes[styled.by_id[&tile]].style.opacity, 0.4, "{selector}");
+    }
+}
+
+#[test]
+fn play_hover_checks_container_queries_after_a_filled_width_animation() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(ed.paste_html(db, "<style>
+            @keyframes widen{from{width:100px}to{width:300px}}
+            main{width:720px;height:480px}
+            section{container-type:inline-size;width:100px;animation:widen 80ms linear forwards}
+            .target{height:56px;background-color:#000}
+            @container (min-width:200px){.target:hover{background-color:red}}
+            </style><main><section><div class='target'>Hover</div></section></main>"));
+    });
+    let mut rt = rune::Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
+    rt.poll = Some(crate::poll);
+    rt.frame(0.);
+    rt.click("titlebar/play");
+    rt.settle_all();
+    rt.frame(0.120);
+    let ed = rt.state.editor().expect("editor");
+    let frame = ed.selected.as_ref().expect("frame");
+    let container = &ed.index.children(frame)[0];
+    let target = ed.index.children(container)[0].clone();
+    assert_eq!(ed.displayed_rect(container).expect("filled container")[2], 300.);
+    let [x, y, w, h] = ed.displayed_rect(&target).expect("target");
+    let x = ed.viewport[0] + ed.pan[0] + (x + w / 2.) * ed.zoom;
+    let y = ed.viewport[1] + ed.pan[1] + (y + h / 2.) * ed.zoom;
+    for (px, expected) in [(x, "#ff0000"), (x + w, "#000000")] {
+        rt.pointer_move(px, y);
+        rt.frame(0.016);
+        let play = rt.state.editor().expect("editor").prototype.as_ref().expect("playing");
+        let (_, styled, _) = play.render.as_ref().expect("render");
+        assert_eq!(styled.nodes[styled.by_id[&target]].style.background_color.to_hex(), expected);
+    }
+}
+
+#[test]
 fn play_hover_respects_css_timing_and_lays_out_geometry_changes() {
     let mut app = App::init_at(":memory:".into(), true);
     app.create();

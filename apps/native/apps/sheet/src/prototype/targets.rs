@@ -132,15 +132,19 @@ impl Editor {
         for (source, inputs) in &rest.inputs {
             let source = if source.is_empty() { frame } else { source.as_str() };
             if !scope.contains(source) { continue; }
+            let focus_in = || {
+                if focusable(&doc, source) { return Some(source); }
+                scope.iter().copied().find(|&id| {
+                    focusable(&doc, id) && !parent_chain(&doc, Some(id), source).is_empty()
+                })
+            };
             for (input, subjects) in inputs {
                 let mut state = DynamicState::default();
                 match input {
                     LiveInput::Hover => state.hovered = Some(source),
                     LiveInput::Active => state.active = Some(source),
                     LiveInput::FocusWithin => {
-                        state.focus = scope.iter().copied().find(|&id| {
-                            focusable(&doc, id) && !parent_chain(&doc, Some(id), source).is_empty()
-                        });
+                        state.focus = focus_in();
                         if state.focus.is_none() { continue; }
                     }
                     LiveInput::Focus | LiveInput::FocusVisible => {
@@ -150,13 +154,20 @@ impl Editor {
                     }
                 }
                 let targets = subjects.iter().flat_map(|id| tree_ids(&doc, if id.is_empty() { frame } else { id })).collect();
-                let changed = sheet_css::StyledTree::live_styles(&doc, &roots, env, &sizes, state, &targets);
-                if targets.iter().any(|id| {
-                    let (Some(&i), Some(&j)) = (rest.tree.by_id.get(id), changed.tree.by_id.get(id)) else { return false };
-                    rest.tree.nodes[i].style != changed.tree.nodes[j].style
-                        || (rest.declarations.get(id) != changed.declarations.get(id)
-                            && changed.declarations.get(id).is_some_and(|values| animated(id, values)))
-                }) {
+                let responds = |state| {
+                    let changed = sheet_css::StyledTree::live_styles(&doc, &roots, env, &sizes, state, &targets);
+                    targets.iter().any(|id| {
+                        let (Some(&i), Some(&j)) = (rest.tree.by_id.get(id), changed.tree.by_id.get(id)) else { return false };
+                        rest.tree.nodes[i].style != changed.tree.nodes[j].style
+                            || (rest.declarations.get(id) != changed.declarations.get(id)
+                                && changed.declarations.get(id).is_some_and(|values| animated(id, values)))
+                    })
+                };
+                if responds(state) { return true; }
+                let over = DynamicState { hovered: Some(source), focus: state.focus.or_else(focus_in), ..Default::default() };
+                if responds(DynamicState { active: Some(source), ..over })
+                    || (over.focus.is_some() && (responds(over) || responds(DynamicState { focus_visible: true, ..over })))
+                {
                     return true;
                 }
             }

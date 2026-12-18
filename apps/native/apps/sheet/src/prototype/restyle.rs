@@ -100,6 +100,14 @@ impl Prototype {
         if self.canvas_version != ed.version || self.revision != ed.revision() || self.inputs.contains_key("") {
             return None;
         }
+        let (_, basis, layout) = self.basis.as_ref()?;
+        if basis.container_queries
+            && let Some((_, rendered, sampled)) = &self.render
+            && !Arc::ptr_eq(layout, sampled)
+            && sheet_render::container_sizes(basis, layout) != sheet_render::container_sizes(rendered, sampled)
+        {
+            return None;
+        }
         let subjects: HashSet<_> = changed
             .filter_map(|id| self.inputs.get(&id)?.get(&LiveInput::Hover))
             .flatten()
