@@ -195,3 +195,44 @@ fn rejects_invalid_or_unsafe_targets_and_styles() {
     let child = doc.index().children(&id)[0].clone();
     assert_eq!(format(&doc, &child, 0..4, BOLD).0.nodes[&child], doc.nodes[&child]);
 }
+
+#[test]
+fn hidden_or_locked_neighbouring_runs_never_absorb_the_selection() {
+    use crate::LayerState;
+    const RED: (&str, &str) = ("color", "#ff0000");
+    let (doc, id) = paragraph("XAB");
+    let (red, spans) = format(&doc, &id, 2..3, RED);
+    let first = red.index().children(&id)[0].clone();
+    for state in [LayerState { locked: false, hidden: true }, LayerState { locked: true, hidden: false }] {
+        let held = red.apply(&Transaction::new("Layer", vec![Operation::LayerSetState { id: spans[0].clone(), state }])).expect("layer").document;
+        let (next, ids) = format(&held, &first, 1..2, RED);
+        assert_ne!(ids, spans);
+        assert_eq!(next.nodes[&spans[0]], held.nodes[&spans[0]]);
+        assert_eq!(next.inline_text(&spans[0]).expect("held run").text, "B");
+        assert_eq!(next.inline_text(&ids[0]).expect("new run").text, "A");
+        assert_eq!(next.inline_text(&first).expect("plain").text, "X");
+    }
+}
+
+#[test]
+fn a_nested_block_does_not_skip_the_grapheme_check_for_its_inline_neighbours() {
+    let blank = Document::empty("d", "Poster", 0.0);
+    let plan = blank.import_html("<div>e<span>\u{301}</span><div>Other</div></div>", Target::Append { parent: None }).expect("import");
+    let doc = blank.apply(&Transaction::new("Import", plan.operations)).expect("apply").document;
+    let first = doc.index().children(&plan.roots[0])[0].clone();
+    let style = [("font-weight".into(), "700".into())].into();
+    assert!(doc.plan_text_range(&first, TextRange::Graphemes(0..1), &style).is_err());
+}
+
+#[test]
+fn a_combining_mark_typed_into_a_split_grapheme_keeps_the_other_runs() {
+    let (doc, id) = paragraph("e<a href='/live'>\u{301}</a>x");
+    let mut text = doc.inline_text(&id).expect("paragraph");
+    let [(plain, _), (mark, _), ..] = text.runs.as_slice() else { panic!("runs") };
+    let (plain, mark) = (plain.clone(), mark.clone());
+    text.update("e\u{301}\u{300}x", "e\u{301}\u{300}".len());
+    let next = doc.apply(&Transaction::new("Edit", text.text_operations(&doc).expect("edit"))).expect("apply").document;
+    assert_eq!(next.nodes[&plain], doc.nodes[&plain]);
+    assert!(matches!(&next.nodes[&mark], Node::Text(t) if t.text == "\u{301}\u{300}"));
+    assert_eq!(next.inline_text(&id).expect("paragraph").text, "e\u{301}\u{300}x");
+}

@@ -107,7 +107,8 @@ impl Document {
             let mut left = None;
             for child in index.children(parent) {
                 let node = &self.nodes[child];
-                if let Some(source) = self.run_source(node) {
+                let fixed = |source: &Source<'_>| self.hidden_by(&source.text.id).is_some() || self.locked_by(&source.text.id).is_some();
+                if let Some(source) = self.run_source(node).filter(|source| !fixed(source)) {
                     let cut = cuts.get(&source.text.id);
                     source.split(cut, style, &mut pieces);
                 } else {
@@ -128,13 +129,49 @@ impl Document {
             let Some(parent) = node.parent_id() else { break };
             owner = parent;
         }
-        if owner != id && let Ok(paragraph) = self.inline_text(owner)
-            && let Some((first, _)) = content.runs.first()
+        if owner != id && let Some((first, _)) = content.runs.first()
+            && let Some(paragraph) = self.inline_segment(owner, first)
             && let Some((_, at)) = paragraph.runs.iter().find(|(node, _)| node == first)
         {
             paragraph.resolve(TextRange::Bytes(at.start + range.start..at.start + range.end))?;
         }
         Ok(())
+    }
+
+    /// The run of inline content inside `owner` that holds `first`; other layout
+    /// content, such as a nested block, ends the segment.
+    fn inline_segment(&self, owner: &str, first: &str) -> Option<InlineText> {
+        if !self.element(owner).is_some_and(text_container) { return None; }
+        let index = self.index();
+        let empty = || InlineText { text: String::new(), runs: Vec::new(), breaks: BTreeSet::new() };
+        let mut out = empty();
+        let mut found = false;
+        let mut pending: Vec<&str> = index.children(owner).iter().rev().map(String::as_str).collect();
+        let mut visited = 0;
+        while let Some(next) = pending.pop() {
+            visited += 1;
+            if visited > self.nodes.len() { return None; }
+            let start = out.text.len();
+            match self.nodes.get(next) {
+                Some(Node::Text(t)) => out.text.push_str(&t.text),
+                Some(Node::Element(e)) if e.namespace == Namespace::Html && e.tag == "br" => {
+                    out.breaks.insert(out.runs.len());
+                    out.text.push('\n');
+                }
+                Some(Node::Element(e)) if text_container(e) && inline(&e.tag) => {
+                    pending.extend(index.children(next).iter().rev().map(String::as_str));
+                    continue;
+                }
+                _ if found => break,
+                _ => {
+                    out = empty();
+                    continue;
+                }
+            }
+            found |= next == first;
+            out.runs.push((next.to_owned(), start..out.text.len()));
+        }
+        found.then_some(out)
     }
 
     fn generated_run(&self, e: &ElementNode) -> bool {
@@ -195,14 +232,14 @@ impl InlineText {
 
     pub fn update(&mut self, next: &str, caret: usize) {
         if next == self.text { return; }
-        let mut start: usize = self.text.graphemes(true).zip(next.graphemes(true))
-            .take_while(|(a, b)| a == b).map(|(a, _)| a.len()).sum();
-        let mut suffix: usize = self.text.graphemes(true).rev().zip(next.graphemes(true).rev())
-            .take_while(|(a, b)| a == b).map(|(a, _)| a.len()).sum();
+        let mut start: usize = self.text.chars().zip(next.chars())
+            .take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum();
+        let mut suffix: usize = self.text.chars().rev().zip(next.chars().rev())
+            .take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum();
         let shared = self.text.len().min(next.len());
         if start + suffix > shared {
             let before = caret.saturating_sub(next.len() - shared).clamp(shared - suffix, start);
-            start = self.text.grapheme_indices(true).map(|(i, _)| i).chain([self.text.len()])
+            start = self.text.char_indices().map(|(i, _)| i).chain([self.text.len()])
                 .take_while(|&i| i <= before).last().unwrap_or(0);
             suffix = shared - start;
         }

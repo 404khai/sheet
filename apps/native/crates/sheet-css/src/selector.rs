@@ -26,7 +26,7 @@ pub enum Pseudo {
     FirstOfType,
     LastOfType,
     Empty,
-    NthChild { a: i32, b: i32, from_end: bool },
+    NthChild { a: i32, b: i32, from_end: bool, of: Option<Vec<Selector>> },
     Not(Vec<Selector>),
     Is(Vec<Selector>),
     Where(Vec<Selector>),
@@ -210,6 +210,7 @@ fn compound_specificity(c: &Compound) -> Specificity {
         s = add(s, match p {
             Pseudo::Where(_) => Specificity::default(),
             Pseudo::Not(list) | Pseudo::Is(list) => list.iter().map(|x| x.specificity).max().unwrap_or_default(),
+            Pseudo::NthChild { of: Some(list), .. } => add(Specificity(0, 1, 0), list.iter().map(|x| x.specificity).max().unwrap_or_default()),
             _ => Specificity(0, 1, 0),
         });
     }
@@ -318,25 +319,33 @@ fn parse_attr(c: &mut Cursor<'_>) -> Option<(String, AttrOp)> {
     }))
 }
 
-fn parse_nth(arg: &str) -> Option<(i32, i32)> {
-    let s: String = arg.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
-    let s = s.split("of").next().unwrap_or("");
-    match s {
-        "odd" => return Some((2, 1)),
-        "even" => return Some((2, 0)),
-        _ => {}
-    }
-    if let Some(n) = s.find('n') {
-        let a = match &s[..n] {
-            "" | "+" => 1,
-            "-" => -1,
-            x => x.parse().ok()?,
-        };
-        let b = if s[n + 1..].is_empty() { 0 } else { s[n + 1..].parse().ok()? };
-        Some((a, b))
-    } else {
-        Some((0, s.parse().ok()?))
-    }
+fn parse_nth(arg: &str) -> Option<(i32, i32, Option<Vec<Selector>>)> {
+    let lower = arg.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let split = (1..lower.len().saturating_sub(2)).find(|&i| {
+        bytes[i..].starts_with(b"of") && bytes[i - 1].is_ascii_whitespace() && bytes[i + 2].is_ascii_whitespace()
+    });
+    let (anb, of) = match split {
+        Some(i) => (&lower[..i], Some(parse_list(&arg[i + 2..])?)),
+        None => (lower.as_str(), None),
+    };
+    let s: String = anb.chars().filter(|c| !c.is_whitespace()).collect();
+    let (a, b) = match s.as_str() {
+        "odd" => (2, 1),
+        "even" => (2, 0),
+        s => if let Some(n) = s.find('n') {
+            let a = match &s[..n] {
+                "" | "+" => 1,
+                "-" => -1,
+                x => x.parse().ok()?,
+            };
+            let b = if s[n + 1..].is_empty() { 0 } else { s[n + 1..].parse().ok()? };
+            (a, b)
+        } else {
+            (0, s.parse().ok()?)
+        },
+    };
+    Some((a, b, of))
 }
 
 fn parse_pseudo(name: &str, arg: Option<&str>) -> Option<Pseudo> {
@@ -349,12 +358,12 @@ fn parse_pseudo(name: &str, arg: Option<&str>) -> Option<Pseudo> {
         ("last-of-type", None) => Pseudo::LastOfType,
         ("empty", None) => Pseudo::Empty,
         ("nth-child", Some(a)) => {
-            let (a, b) = parse_nth(a)?;
-            Pseudo::NthChild { a, b, from_end: false }
+            let (a, b, of) = parse_nth(a)?;
+            Pseudo::NthChild { a, b, from_end: false, of }
         }
         ("nth-last-child", Some(a)) => {
-            let (a, b) = parse_nth(a)?;
-            Pseudo::NthChild { a, b, from_end: true }
+            let (a, b, of) = parse_nth(a)?;
+            Pseudo::NthChild { a, b, from_end: true, of }
         }
         ("not", Some(a)) => Pseudo::Not(parse_list(a)?),
         ("is" | "matches", Some(a)) => Pseudo::Is(parse_list(a)?),
@@ -449,7 +458,11 @@ fn pseudo_matches<E: Element>(p: &Pseudo, e: E) -> bool {
         Pseudo::FirstOfType => position(e, false, true) == 1,
         Pseudo::LastOfType => position(e, true, true) == 1,
         Pseudo::Empty => !e.has_children(),
-        Pseudo::NthChild { a, b, from_end } => nth_matches(*a, *b, position(e, *from_end, false)),
+        Pseudo::NthChild { a, b, from_end, of: None } => nth_matches(*a, *b, position(e, *from_end, false)),
+        Pseudo::NthChild { a, b, from_end, of: Some(list) } => {
+            let filtered = |s: E| list.iter().any(|sel| matches(sel, s));
+            filtered(e) && nth_matches(*a, *b, 1 + std::iter::successors(Some(e), |s| if *from_end { s.next_sibling() } else { s.prev_sibling() }).skip(1).filter(|&s| filtered(s)).count() as i32)
+        }
         Pseudo::Not(list) => !list.iter().any(|s| matches(s, e)),
         Pseudo::Is(list) | Pseudo::Where(list) => list.is_empty() || list.iter().any(|s| matches(s, e)),
         Pseudo::Hover => e.hovered(),

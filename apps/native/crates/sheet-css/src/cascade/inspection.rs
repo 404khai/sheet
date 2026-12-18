@@ -57,11 +57,16 @@ pub struct Inspection {
 }
 
 #[derive(Default)]
-pub(super) struct Trace(HashMap<usize, BTreeMap<String, (Declaration, Vec<String>)>>);
+pub(super) struct Trace(HashMap<usize, BTreeMap<String, (Declaration, Vec<String>)>>, HashMap<usize, Vec<&'static str>>);
 
 impl Trace {
     pub(super) fn insert(&mut self, i: usize, key: &str, source: Declaration, variables: Vec<String>) {
         self.0.entry(i).or_default().insert(key.to_owned(), (source, variables));
+    }
+
+    /// Inherited properties the user-agent sheet sets on node `i`.
+    pub(super) fn user_agent(&mut self, i: usize, keys: Vec<&'static str>) {
+        if !keys.is_empty() { self.1.insert(i, keys); }
     }
 
     fn source(&self, tree: &StyledTree, start: usize, key: &str) -> Option<StyleSource> {
@@ -74,6 +79,7 @@ impl Trace {
                 }).collect();
                 return Some(StyleSource { declaration: declaration.clone(), variables });
             }
+            if self.1.get(&at).is_some_and(|keys| keys.contains(&key)) { return None; }
             let parent = tree.nodes[at].parent?;
             let a = &tree.nodes[at].style;
             let b = &tree.nodes[parent].style;

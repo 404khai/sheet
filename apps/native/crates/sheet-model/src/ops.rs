@@ -275,6 +275,7 @@ impl Document {
             .collect();
         for (index, op) in tx.operations.iter().enumerate() {
             *operation = Some(index);
+            let start = inverse.len();
             match op {
                 Operation::LayerSetState { id, state } => {
                     inverse.push(doc.set_layer_state(id, *state)?);
@@ -919,6 +920,17 @@ impl Document {
                     inverse.push(Operation::InstanceSetOverride { instance_id: instance_id.clone(), id: id.clone(), value: previous });
                 }
             }
+            // Undo replays the inverse backwards, so states of layers this operation
+            // removed are restored right after their nodes, before earlier operations.
+            if !doc.metadata.layer_states.is_empty() {
+                let mut removed = Vec::new();
+                doc.metadata.layer_states.retain(|id, state| {
+                    if doc.nodes.contains_key(id) { return true; }
+                    removed.push(Operation::LayerSetState { id: id.clone(), state: *state });
+                    false
+                });
+                inverse.splice(start..start, removed);
+            }
         }
 
         *operation = None;
@@ -934,11 +946,6 @@ impl Document {
         if let Some(before) = locked { before.check_locks(&doc, &changed)?; }
         sync_roots(&mut doc);
         inverse.reverse();
-        doc.metadata.layer_states.retain(|id, state| {
-            if doc.nodes.contains_key(id) { return true; }
-            inverse.push(Operation::LayerSetState { id: id.clone(), state: *state });
-            false
-        });
         Ok(TransactionResult {
             document: doc,
             inverse: Transaction { id: crate::new_id("tx"), label: format!("Undo {}", tx.label), operations: inverse },

@@ -211,7 +211,12 @@ pub fn merge(base: &Document, main: &Document, branch: &Document, resolutions: &
     // Merge authored page settings, leaving timestamps and migration records on Main.
     for field in ["page", "pageOneName", "stageColors", "layerStates"] {
         let path = format!("metadata.{field}");
-        let value = merge_value(b["metadata"].get(field), l["metadata"].get(field), r["metadata"].get(field), Scope::Document, &main.id, &path, &mut cx);
+        // An empty layer-state map is omitted when saved; merge it as `{}` so independent
+        // per-layer changes merge instead of conflicting on the whole map.
+        let empty = Value::Object(Map::new());
+        let [bv, lv, rv] = [&b, &l, &r].map(|doc| doc["metadata"].get(field).or((field == "layerStates").then_some(&empty)));
+        let value = merge_value(bv, lv, rv, Scope::Document, &main.id, &path, &mut cx)
+            .filter(|v| field != "layerStates" || v.as_object().is_none_or(|m| !m.is_empty()));
         if let Some(fields) = doc_value["metadata"].as_object_mut() {
             match value {
                 Some(v) => { fields.insert(field.to_owned(), v); }

@@ -435,7 +435,10 @@ pub(crate) fn track_list(s: &str, u: &Units) -> Option<TrackList> {
             let p = crate::tokens::split_top(body, ',');
             let count = p.first()?.trim().to_ascii_lowercase();
             let inner = p.get(1)?;
-            let tracks: Vec<Track> = split_ws(inner).into_iter().filter(|x| !x.starts_with('[')).filter_map(|x| track(x, u)).collect();
+            let tracks: Vec<Track> = split_ws(inner).into_iter().filter(|x| !x.starts_with('[')).map(|x| track(x, u)).collect::<Option<_>>()?;
+            if tracks.is_empty() {
+                return None;
+            }
             match count.as_str() {
                 "auto-fill" | "auto-fit" => {
                     return Some(TrackList::AutoRepeat { fit: count == "auto-fit", track: tracks.into_iter().next()? });

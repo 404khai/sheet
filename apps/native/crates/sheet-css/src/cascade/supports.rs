@@ -59,7 +59,7 @@ fn balanced(s: &str) -> bool {
 fn supported_selector(selector: &Selector) -> bool {
     selector.parts.iter().all(|(part, _)| part.pseudos.iter().all(|pseudo| match pseudo {
         Pseudo::Never => false,
-        Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list) => list.iter().all(supported_selector),
+        Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list) | Pseudo::NthChild { of: Some(list), .. } => list.iter().all(supported_selector),
         _ => true,
     }))
 }
@@ -74,7 +74,9 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
     let numeric = |s: &str| s.parse::<f32>().ok().filter(|n| n.is_finite());
     let size = |s: &str| matches!(parse_length(s, &units), Some(Length::Calc { px, pct }) if px.is_finite() && pct.is_finite());
     let wide = matches!(v, "initial" | "inherit" | "unset" | "revert")
-        || tokens::function(v).is_some_and(|(f, body)| f == "var" && body.trim().starts_with("--"));
+        || v.contains("var(") && v.match_indices("var(").all(|(at, _)| {
+            v[at + 4..].trim_start().starts_with("--") && !v[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        });
     let supported = match name.as_str() {
         "display" => style::display(v).is_some(),
         "position" => matches!(v, "absolute" | "fixed" | "sticky" | "relative" | "static" | "-webkit-sticky"),
@@ -97,8 +99,17 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "grid-auto-flow" => matches!(v, "row" | "column"),
         "overflow-x" | "overflow-y" => matches!(v, "visible" | "hidden" | "clip" | "scroll" | "auto"),
         "visibility" => matches!(v, "visible" | "hidden" | "collapse"),
-        "opacity" => numeric(v.trim_end_matches('%')).is_some(),
+        "opacity" => numeric(v.strip_suffix('%').unwrap_or(v)).is_some(),
         "z-index" | "order" => v.parse::<i32>().is_ok() || name == "z-index" && v == "auto",
+        "aspect-ratio" => v == "auto" || {
+            let ratio = v.strip_prefix("auto").or_else(|| v.strip_suffix("auto")).unwrap_or(v);
+            let part = |x: &str| numeric(x.trim()).is_some_and(|n| n >= 0.);
+            match tokens::split_top(ratio, '/').as_slice() {
+                [a] => part(a),
+                [a, b] => part(a) && part(b),
+                _ => false,
+            }
+        },
         "object-fit" => matches!(v, "contain" | "cover" | "fill" | "none" | "scale-down"),
         "font-family" => tokens::split_top(v, ',').iter().all(|f| !f.is_empty()),
         "font-size" => style::font_size(v, 16., 16., &units).is_some_and(|n| n >= 0.),

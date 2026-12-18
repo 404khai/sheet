@@ -56,6 +56,30 @@ fn layer_visibility_and_locks_survive_undo_and_never_modify_authored_styles() {
     assert_eq!(removed.document.apply(&removed.inverse).expect("restore").document, *hidden);
     assert_eq!(hidden.apply(&hide.inverse).expect("show").document, doc);
     assert_eq!(merge::merge(&doc, &doc, hidden, &BTreeMap::new()).expect("merge").document, *hidden);
+    let hide_then_delete = Transaction::new("Hide and delete", vec![
+        Operation::LayerSetState { id: "b".into(), state: LayerState { locked: false, hidden: true } },
+        Operation::NodeDelete { id: "a".into() },
+    ]);
+    let gone = doc.apply(&hide_then_delete).expect("hide and delete");
+    assert!(gone.document.metadata.layer_states.is_empty());
+    let undone = gone.document.apply(&gone.inverse).expect("undo");
+    assert_eq!(undone.document, doc);
+    assert_eq!(undone.document.apply(&undone.inverse).expect("redo").document, gone.document);
+}
+
+#[test]
+fn layer_state_merges_treat_an_absent_map_as_empty() {
+    let set = |d: &Document, id: &str, hidden| d.apply(&Transaction::new("Layer", vec![Operation::LayerSetState {
+        id: id.into(), state: LayerState { locked: false, hidden },
+    }])).expect("layer").document;
+    let base = set(&sample(), "b", true);
+    let main = set(&base, "b", false);
+    assert!(!main.to_json().contains("layerStates"));
+    let branch = set(&base, "t", true);
+    let merged = merge::merge(&base, &main, &branch, &BTreeMap::new()).expect("merge");
+    assert!(merged.unresolved.is_empty(), "{:?}", merged.conflicts);
+    assert!(!merged.document.layer_state("b").hidden);
+    assert!(merged.document.layer_state("t").hidden);
 }
 
 #[test]
@@ -955,6 +979,27 @@ fn local_css_import_marks_only_new_roots_and_undo_removes_the_rules() {
 }
 
 #[test]
+fn local_css_binds_root_references_inside_selectors_to_the_new_roots() {
+    use crate::html::{CssScope, Target};
+    let doc = Document::empty("d", "Scope", 0.);
+    let html = "<style>:root > p{color:red}:ROOT.dark, .note{color:blue}:not(:scope) b{color:green}.a\\:root{color:gray}</style><section class='dark'><p>Text</p></section>";
+    let plan = doc.import_html_with_scope(html, Target::Append { parent: None }, CssScope::Local).expect("local");
+    let imported = doc.apply(&Transaction::new("Import", plan.operations)).expect("apply").document;
+    let key = imported.element(&plan.roots[0]).expect("root").attributes.keys().find(|k| k.starts_with("data-scope_")).expect("scope").clone();
+    let mut selectors: Vec<String> = imported.stylesheets.values().flat_map(|s| s.rules.values()).map(|r| r.selector.clone()).collect();
+    selectors.sort();
+    let local = format!(":where([{key}], [{key}] *)");
+    let mut expected = vec![
+        format!("[{key}] > p"),
+        format!("[{key}].dark, .note{local}"),
+        format!(":not([{key}]) b{local}"),
+        format!(".a\\:root{local}"),
+    ];
+    expected.sort();
+    assert_eq!(selectors, expected);
+}
+
+#[test]
 fn markup_and_style_blocks_become_nodes_and_rules() {
     let html = r#"<!doctype html><html><head><title>x</title><style>
         /* cards */ .card { padding: 4px; color: var(--ink) }
@@ -1058,6 +1103,22 @@ fn deleting_page_one_promotes_the_next_page_and_deleting_a_page_removes_its_laye
     let doc = doc.apply(&Transaction::new("Delete page", ops)).expect("delete art").document;
     assert!(!doc.nodes.contains_key(&art_id));
     assert_eq!(doc.plan_page_delete(&None), None, "the last page stays");
+}
+
+#[test]
+fn bounded_page_copies_clear_existing_device_bezels() {
+    use crate::frames::{FrameSpec, IPHONE_18_PRO, PageSpec, frame_node_with_device, page_node};
+    let page = page_node(PageSpec { name: "Phones", order: 1024.0, width: 900.0, height: 940.0, background: None, open: false });
+    let page_id = page.id().to_owned();
+    let phone = frame_node_with_device(FrameSpec { parent: Some(page_id.clone()), order: 1024.0, name: "Phone", width: 402.0, height: 874.0, left: 21.0, top: 21.0 }, IPHONE_18_PRO.device());
+    let phone_id = phone.id().to_owned();
+    let doc = Document::empty("p", "P", 1.0)
+        .apply(&Transaction::new("Setup", vec![Operation::NodeInsert { node: page }, Operation::NodeInsert { node: phone }]))
+        .expect("setup").document;
+    let plan = clipboard::Layers::capture(&doc, &[phone_id]).plan_copy(&doc, Some(page_id)).expect("copy fits beside the bezel");
+    let next = doc.apply(&Transaction::new("Duplicate", plan.operations)).expect("duplicate").document;
+    let copy = next.element(&plan.roots[0]).expect("copy");
+    assert_eq!(copy.styles["left"], "465px");
 }
 
 #[test]

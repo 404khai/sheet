@@ -588,7 +588,7 @@ impl StyledTree {
         // A declaration read needs the requested elements and their ancestors
         // (inheritance, variables, query containers and dynamic state). Preserve
         // sibling positions for combinators and :nth-child, and read :empty from
-        // the full index even where descendants are pruned.
+        // the full index (through the same child policy) even where descendants are pruned.
         let paths = capture.as_ref().filter(|c| c.ids.len() < doc.nodes.len() / 2).map(|c| {
             let mut paths = HashSet::new();
             for target in c.ids.iter().map(String::as_str).chain([state.hovered, state.active, state.focus].into_iter().flatten()) {
@@ -601,13 +601,14 @@ impl StyledTree {
             paths
         });
         let on_path = |id: &str| paths.as_ref().is_none_or(|path| path.contains(id));
+        let selector_child = |id: &str| !doc.layer_state(id).hidden && doc.nodes.contains_key(id);
 
         // Flatten: scope first, then depth-first in document order.
         let mut order: Vec<(Option<&Node>, Option<usize>)> = vec![(None, None)];
         let mut children_of: Vec<Vec<usize>> = vec![Vec::new()];
         let mut stack: Vec<(&str, usize)> = roots.iter().rev().map(|r| (r.as_str(), 0usize)).collect();
         while let Some((id, parent)) = stack.pop() {
-            if doc.layer_state(id).hidden { continue; }
+            if !selector_child(id) { continue; }
             let visit = on_path(id);
             if !visit && !uses_siblings { continue; }
             let Some(node) = doc.nodes.get(id) else { continue };
@@ -667,7 +668,8 @@ impl StyledTree {
         }
         for (i, kids) in children_of.iter().enumerate() {
             shape.has_children[i] = if paths.is_some() {
-                order[i].0.map_or(!roots.is_empty(), |node| !index.children(node.id()).is_empty())
+                let children = order[i].0.map_or(roots, |node| index.children(node.id()));
+                children.iter().any(|child| selector_child(child))
             } else {
                 !kids.is_empty()
             };
@@ -817,7 +819,9 @@ impl StyledTree {
                     let container = node.and_then(|_| Container::from_declared(&declared));
                     let (source, attributes) = match node {
                         Some(Node::Element(e)) => {
-                            ua_defaults(e, &declared, &mut style);
+                            let mut defaults = Vec::new();
+                            ua_defaults(e, &declared, &mut style, &mut defaults);
+                            if let Some(t) = capture.as_mut().and_then(|c| c.trace.as_deref_mut()) { t.user_agent(i, defaults); }
                             if let (Some(mut values), Some(c)) = (captured, capture.as_mut()) {
                                 if e.id == c.root {
                                     capture_inherited_text(&style, &mut values);
@@ -905,7 +909,8 @@ fn capture_inherited_text(style: &ComputedStyle, values: &mut BTreeMap<String, S
 }
 
 /// The user-agent sheet, as far as designs lean on it: block tags, headings, buttons.
-fn ua_defaults(element: &sheet_model::ElementNode, declared: &BTreeMap<String, String>, s: &mut ComputedStyle) {
+/// `own` collects the inherited properties it sets, which the element then no longer inherits.
+fn ua_defaults(element: &sheet_model::ElementNode, declared: &BTreeMap<String, String>, s: &mut ComputedStyle, own: &mut Vec<&'static str>) {
     use crate::length::Length;
     use crate::style::Display;
     let set = |k: &str| declared.contains_key(k);
@@ -943,12 +948,14 @@ fn ua_defaults(element: &sheet_model::ElementNode, declared: &BTreeMap<String, S
         && !set("font-size")
     {
         s.font_size *= size;
+        own.push("font-size");
     }
     let font_size = s.font_size;
     let em = |f: f32| Length::px(f * font_size);
     if let Some((_, margin)) = heading {
         if !set("font-weight") {
             s.font_weight = 700.0;
+            own.push("font-weight");
         }
         if !set("margin-top") {
             s.margin.top = em(margin);
@@ -970,20 +977,39 @@ fn ua_defaults(element: &sheet_model::ElementNode, declared: &BTreeMap<String, S
             }
             if tag == "pre" && !set("font-family") {
                 s.font_family = "monospace".into();
+                own.push("font-family");
             }
         }
-        "strong" | "b" | "th" if !set("font-weight") => s.font_weight = 700.0,
-        "em" | "i" | "cite" if !set("font-style") => s.italic = true,
-        "small" if !set("font-size") => s.font_size *= 0.83,
-        "code" | "kbd" | "samp" if !set("font-family") => s.font_family = "monospace".into(),
-        "u" | "ins" if !set("text-decoration-line") => s.underline = true,
-        "s" | "del" | "strike" if !set("text-decoration-line") => s.line_through = true,
-        "a" if !set("text-decoration-line") => s.underline = true,
+        "strong" | "b" | "th" if !set("font-weight") => {
+            s.font_weight = 700.0;
+            own.push("font-weight");
+        }
+        "em" | "i" | "cite" if !set("font-style") => {
+            s.italic = true;
+            own.push("font-style");
+        }
+        "small" if !set("font-size") => {
+            s.font_size *= 0.83;
+            own.push("font-size");
+        }
+        "code" | "kbd" | "samp" if !set("font-family") => {
+            s.font_family = "monospace".into();
+            own.push("font-family");
+        }
+        "u" | "ins" | "a" if !set("text-decoration-line") => {
+            s.underline = true;
+            own.push("text-decoration-line");
+        }
+        "s" | "del" | "strike" if !set("text-decoration-line") => {
+            s.line_through = true;
+            own.push("text-decoration-line");
+        }
         _ => {}
     }
     if matches!(tag.as_str(), "button" | "input" | "select" | "textarea") {
         if !set("font-size") {
             s.font_size = 13.333;
+            own.push("font-size");
         }
         if tag == "button" {
             if !set("box-sizing") {
@@ -991,6 +1017,7 @@ fn ua_defaults(element: &sheet_model::ElementNode, declared: &BTreeMap<String, S
             }
             if !set("text-align") {
                 s.text_align = crate::style::TextAlign::Center;
+                own.push("text-align");
             }
             if !set("align-content") && matches!(s.display, Display::Block | Display::InlineBlock) {
                 s.align_content = Some(crate::style::Align::Center);

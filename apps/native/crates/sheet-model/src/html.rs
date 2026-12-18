@@ -306,6 +306,50 @@ fn split_top(s: &str, sep: char) -> Vec<&str> {
 }
 
 /// The index of the `}` closing the block whose `{` is at `open`.
+/// Rewrites every `:root` / `:scope` in `selector` to `[marker]`, and reports whether one
+/// sits outside any pseudo-class argument (the selector is then already bound to the roots).
+fn bind_root(selector: &str, marker: &str) -> (String, bool) {
+    let mut out = String::with_capacity(selector.len());
+    let (mut depth, mut bracket, mut quote, mut top) = (0usize, false, None, false);
+    let mut chars = selector.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if let Some(q) = quote {
+            if c == q { quote = None; }
+            out.push(c);
+            if c == '\\' && let Some((_, next)) = chars.next() { out.push(next); }
+            continue;
+        }
+        match c {
+            '\\' => {
+                out.push(c);
+                if let Some((_, next)) = chars.next() { out.push(next); }
+                continue;
+            }
+            '"' | '\'' => quote = Some(c),
+            '[' => bracket = true,
+            ']' => bracket = false,
+            '(' if !bracket => depth += 1,
+            ')' if !bracket => depth = depth.saturating_sub(1),
+            ':' if !bracket => {
+                let rest = &selector[i + 1..];
+                let name = ["root", "scope"].into_iter().find(|name| {
+                    rest.get(..name.len()).is_some_and(|n| n.eq_ignore_ascii_case(name))
+                        && !rest[name.len()..].starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '(' | '\\'))
+                });
+                if let Some(name) = name && !out.ends_with(':') {
+                    out.push_str(&format!("[{marker}]"));
+                    top |= depth == 0;
+                    for _ in 0..name.len() { chars.next(); }
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        out.push(c);
+    }
+    (out, top)
+}
+
 fn block_end(s: &str, open: usize) -> usize {
     let mut depth = 0;
     let mut quote = None::<char>;
@@ -763,9 +807,11 @@ impl Document {
                 let parts = split_top(selector, ',').into_iter().map(|part| {
                     let part = part.trim();
                     match part {
-                        ":root" | ":scope" => format!("[{marker}]"),
                         "html" | "body" => format!(":where([{marker}])"),
-                        _ => format!("{part}:where([{marker}], [{marker}] *)"),
+                        _ => match bind_root(part, &marker) {
+                            (bound, true) => bound,
+                            (bound, false) => format!("{bound}:where([{marker}], [{marker}] *)"),
+                        },
                     }
                 }).collect::<Vec<_>>();
                 *selector = parts.join(", ");
