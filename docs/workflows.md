@@ -14,7 +14,7 @@ Every layer in Sheet is a real web element styled with authored CSS — there is
 
 - **Tools:** Select (**V**), Hand (**H**), Frame (**F**), Rectangle (**R**), Pen (**P**), Text (**T**), and Comment (**C**).
 - **Frames:** Choose device presets from `Phone`, `Tablet`, `Desktop`, `Presentation`, `Smartwatch`, `Paper`, and `Social media`, or draw free-positioned frames. Wrap and clip existing layers with **Object → Frame Selection**.
-- **Selection and manipulation:** Click drills one level deeper into nested layers; `Shift`-click adds or removes sibling layers; `⌘` + right-click opens the layer picker under the pointer. Resize with eight handles (hold `Shift` to lock aspect ratio), adjust padding and gap directly with on-canvas handles, and drag inspector field labels to scrub numeric values.
+- **Selection and manipulation:** Click drills one level deeper into nested layers; `Shift`-click adds or removes sibling layers; `⌘` + right-click opens the layer picker under the pointer. Resize from any of the four corners (hold `Shift` to lock aspect ratio), adjust padding and gap directly with on-canvas handles, and drag inspector field labels to scrub numeric values.
 - **Layers tree:** Drag to reorder or nest layers (cycle-safe), fold/unfold subtrees (folded state persists), group/ungroup, and restack.
 - **CSS and Taffy layout:** Full block, flexbox, and grid layout with `calc()`, per-side borders, border radii, shadows, linear/radial/conic gradients (including tiled `background-size`), opacity, clipping, transforms, blur, `@container` queries, and inline rich text with horizontally padded inline boxes (badges/chips). The **CSS** section in the inspector lists every rule styling the selection, including `:hover` styles and `@keyframes`.
 - **View aids:** Toggle **Rulers**, **Pixel Grid**, and **Toggle UI** from the View menu; these are view-only aids and never modify the document.
@@ -25,6 +25,7 @@ Every layer in Sheet is a real web element styled with authored CSS — there is
 - **Icons:** Browse and search **6,990 Hugeicons** and **2,100 Lucide** icons in the virtualized Icons tab, or paste/edit raw SVG source via the SVG code dialog with live preview. Icons insert as editable vector `svg` nodes using `currentColor`.
 - **Paper shaders:** Choose from **19 live GPU Paper shaders** (including `mesh-gradient`, `static-mesh-gradient`, `grain-gradient`, `swirl`, `voronoi`, `waves`, `god-rays`, `metaballs`, and more) in the Shaders tab. Customize colors, speed, and shader parameters live on the canvas.
 - **Assets:** Drag and drop images onto the canvas or manage uploads in the **Assets** tab. Enable **Shared assets** in **Settings → General** to show uploads from every design in the Assets tab without changing design ownership.
+- **Artwork placement:** Newly inserted icons, SVGs, and assets without an explicit target land clear of existing designs and the camera follows to reveal them; intentional canvas drops and explicit slot or paste targets are respected.
 
 ## Components and linked JSX/TSX code sync
 
