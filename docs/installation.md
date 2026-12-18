@@ -1,0 +1,120 @@
+# Installation & Packaging
+
+This guide covers installing pre-built Sheet releases, building the native Rust desktop app from source, packaging release artifacts, macOS signed updates, and running the optional website.
+
+## Published releases vs. `main`
+
+- **Latest published binary release (`v1.2.0`):** Built on the previous Tauri/TypeScript architecture and available on [GitHub Releases](https://github.com/DeepanshuMishraa/sheet/releases/tag/v1.2.0) for macOS Apple Silicon (`.dmg`), Windows x64 (`.exe`), and Linux x64 (`.AppImage`, `.deb`).
+- **Current `main` (source-only until the next `vX.Y.Z` release):** The native Rust + Rune rewrite in `apps/native` — no webview, no Node, no Tauri — plus Figma import, browser capture, JSX/TSX code components, interactive Play, Paper shaders, and signed macOS updates.
+- **Database compatibility:** The native app keeps the same SQLite schema and document JSON shape, so existing `sheet.db` files written by `v1.2.0` open unchanged.
+
+## Supported platforms and artifacts
+
+The release workflow ([.github/workflows/release.yml](../.github/workflows/release.yml)) builds native binaries when a `vX.Y.Z` GitHub release is published:
+
+| Platform | Target | Native release artifact | Notes |
+| --- | --- | --- | --- |
+| **macOS** | Apple Silicon (`arm64`) | `Sheet-macos-arm64.dmg`, `Sheet-macos-arm64.tar.zst`, `sheet-macos.json`, `Sheet_aarch64.app.tar.gz`, `latest.json` | Requires macOS 13.0+. Run `Sheet.app` from a writable Applications folder, not the mounted DMG. |
+| **Windows** | x64 | `Sheet-windows-x64.zip` | Contains `Sheet.exe`, `sheet-mcp.exe`, and license files. |
+| **Linux** | x64 (built on Ubuntu 22.04) | `Sheet-linux-x64.tar.gz` | Contains `sheet`, `sheet-mcp`, icons, `install-desktop.sh`, and license files. |
+
+### Installing the Linux desktop entry
+
+From an extracted native Linux release tarball (`Sheet-linux-x64.tar.gz`), run:
+
+```sh
+./Sheet/install-desktop.sh
+```
+
+This installs the `design.sheet` desktop entry into `${XDG_DATA_HOME:-~/.local/share}/applications/` and the hicolor icon sizes into `${XDG_DATA_HOME:-~/.local/share}/icons/hicolor/`.
+
+## Building from source
+
+### Prerequisites
+
+1. **Rust toolchain:** Install [rustup](https://rustup.rs/). The workspace pins **Rust 1.99.1** (edition 2024) with `clippy` and `rustfmt` in [apps/native/rust-toolchain.toml](../apps/native/rust-toolchain.toml). Running `cargo` inside `apps/native` activates the pinned toolchain automatically.
+2. **GPU driver:** Any GPU supported by `wgpu` (Metal on macOS, Vulkan or DX12 on Windows, Vulkan on Linux).
+3. **Platform libraries:**
+   - **macOS:** Xcode Command Line Tools (`xcode-select --install`).
+   - **Windows:** Visual Studio Build Tools with the **Desktop development with C++** workload (MSVC linker and Windows SDK).
+   - **Linux (Ubuntu/Debian):**
+     ```sh
+     sudo apt-get update && sudo apt-get install -y \
+       libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
+       libxrandr-dev libxi-dev libvulkan-dev libfontconfig1-dev \
+       libdbus-1-dev build-essential
+     ```
+
+### Running in development
+
+```sh
+cd apps/native
+cargo run -p sheet
+```
+
+Note that `apps/native/Cargo.toml` compiles dev builds with `opt-level = 1` (and dependencies at `opt-level = 2`) so per-frame CSS cascade, layout, and rendering stay responsive during development.
+
+### Standalone MCP server
+
+To run the local MCP server without opening the desktop window:
+
+```sh
+cd apps/native
+cargo run -p sheet-server --bin sheet-mcp            # Streamable HTTP on 127.0.0.1:4100
+cargo run -p sheet-server --bin sheet-mcp -- --stdio # MCP over stdio
+```
+
+### Release builds and macOS bundling
+
+Build optimized release binaries for both the desktop app and the standalone MCP server:
+
+```sh
+cd apps/native
+cargo build --locked --release -p sheet -p sheet-server
+```
+
+On macOS, package `Sheet.app` and a standalone DMG from the release build:
+
+```sh
+cd apps/native
+scripts/bundle-macos.sh 1.2.0
+```
+
+Output lands in `apps/native/target/bundle/` (`Sheet.app` and `Sheet-macos-arm64.dmg`). The bundle registers the `sheet://` URL scheme (`CFBundleIdentifier` `design.sheet.desktop`) and declares `LSMinimumSystemVersion` `13.0`.
+
+## macOS in-app updates
+
+In bundled Apple Silicon builds, use **Sheet → Check for Updates…** or **Settings → About**:
+
+- Installed Apple Silicon builds check GitHub after launch and every ten minutes while active.
+- By default, Sheet downloads and verifies updates in the background, then installs on quit without reopening.
+- Choose **Restart now** to apply immediately, or disable **Automatic updates** for manual checks and restarts only.
+- Run Sheet from a writable Applications folder, not from a mounted DMG. Debug and unbundled builds show a manual link to GitHub Releases; headless runs never start the updater.
+
+### Release signing mechanics
+
+Publishing a stable `vX.Y.Z` GitHub release triggers [.github/workflows/release.yml](../.github/workflows/release.yml):
+
+1. The workflow builds `sheet` and `sheet-server` for macOS arm64, Windows x64, and Linux x64, stamping `apps/native/Cargo.toml` and `apps/native/Cargo.lock` with the release tag version.
+2. On macOS, it packages `Sheet.app` via `apps/native/scripts/bundle-macos.sh`, verifies its macOS code signature (`codesign --verify --strict --deep`), and signs updates with `crates/sheet-updates/examples/package-macos` using the `TAURI_SIGNING_PRIVATE_KEY` GitHub secret (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if set).
+3. The private key must match the Minisign public key embedded in [apps/native/crates/sheet-updates/src/lib.rs](../apps/native/crates/sheet-updates/src/lib.rs). This signs updates only — it is not Apple notarization.
+4. Two feeds are uploaded:
+   - `sheet-macos.json` + `Sheet-macos-arm64.tar.zst`: Native Rune updater verifies the Ed25519 signature, release sequence, and SHA-256 before replacing the bundle.
+   - `latest.json` + `Sheet_aarch64.app.tar.gz`: Allows older `v1.2.0` Tauri installations to upgrade to the native app.
+   - `Sheet-macos-arm64.dmg`: Standalone download.
+
+Pull requests that modify release tooling, manifests, `Cargo.lock`, or `rust-toolchain.toml` run all three packaging jobs without signing or uploading. Direct pushes do not trigger the workflow.
+
+## Optional: running the website (`apps/site`)
+
+`apps/site` is the standalone marketing website for [sheet.dipxsy.app](https://sheet.dipxsy.app) built with Vite, React 19, TypeScript, and Cloudflare Wrangler. It is completely separate from the native desktop app and is not required to build or use Sheet.
+
+```sh
+cd apps/site
+bun install
+bun run dev     # local Vite dev server
+bun run check   # TypeScript typecheck (tsc --noEmit)
+bun run build   # production bundle into apps/site/dist
+```
+
+Deployment (`bun run deploy`) runs `vite build && wrangler deploy` against the Cloudflare route configured in [apps/site/wrangler.jsonc](../apps/site/wrangler.jsonc).

@@ -1,0 +1,106 @@
+# Developer & Testing Guide
+
+Sheet's desktop app and MCP server live in the Rust workspace under `apps/native` and run on [Rune](https://github.com/anomalyco/rune) (no webview, no Node, no Tauri). The optional marketing website for [sheet.dipxsy.app](https://sheet.dipxsy.app) lives separately in `apps/site`.
+
+## Architecture and crate map
+
+Keep workspace crates acyclic (`sheet-model` imports no database, rendering, or app code). All mutations flow through typed `Transaction`s of `Operation`s in `sheet-model` that yield inverses for undo/redo and commit via compare-and-swap on revision.
+
+| Path | Role |
+| --- | --- |
+| `apps/native/apps/sheet` | The Rune desktop app: design browser with live thumbnails, editor (layers, canvas, inspector, components, icons, shaders, comments, history, export, Play), settings, macOS menus; starts `sheet-server` and reloads when agents write |
+| `apps/native/crates/sheet-model` | Document source of truth (nodes, stylesheets, pages, frames, components, variable modes, interactions) matching the SQLite JSON shape; typed transactions with inverses; three-way branch merge; JSX/TSX compiler & sync refresh; HTML/CSS/React/Tailwind export |
+| `apps/native/crates/sheet-jsx` | Parses named JSX/TSX functions and locates source ranges without executing JavaScript |
+| `apps/native/crates/sheet-css` | CSS engine: values (colors, lengths, `calc()`, gradients, shadows, transforms), selectors & specificity, cascade with `!important`, custom properties and `var()`, media and `@container` queries, UA stylesheet, computed styles |
+| `apps/native/crates/sheet-layout` | CSS layout on [Taffy](https://github.com/DioxusLabs/taffy): block, flex, grid, absolute, two-pass `calc()`, replaced elements, and inline formatting for styled rich text |
+| `apps/native/crates/sheet-render` | Paints laid-out boxes as Rune elements (`paint.rs`) for the canvas, thumbnails, and icon previews, plus offscreen GPU PNG/JPG captures of a page or node |
+| `apps/native/crates/sheet-db` | SQLite schema (`rusqlite`), designs, branches (drafts), versions, comments & attachments, content-addressed large assets (`> 8 MiB`), compare-and-swap saves, idempotent `canvas_transaction` log |
+| `apps/native/crates/sheet-server` | Loopback Streamable HTTP (`127.0.0.1:4100`) and `--stdio` MCP server (`sheet-mcp`), 61 tools (`tools.json`), agent sessions & presence, `/ready`, `/api/asset/:id`, `/api/handoff/:token`, `/api/play/:token`, `/api/capture` |
+| `apps/native/crates/sheet-figma` | Figma clipboard, `.fig` file, and REST API import into editable layers, components, and variable modes |
+| `apps/native/crates/sheet-icons` | Compressed Hugeicons (6,990) and Lucide (2,100) data: search, editable `svg` node generation, restyling |
+| `apps/native/crates/sheet-shaders` | 19 Paper shaders: parameter registry, GLSL-to-WGSL translation via `naga`, GPU renderer, live player thread |
+| `apps/native/crates/sheet-setup` | Atomic user-level MCP configuration for 7 agents and installation of the embedded `sheet-design-guide` skill |
+| `apps/native/crates/sheet-updates` | macOS update feed (`sheet-macos.json`, `latest.json`), Ed25519/Minisign verification, and release packager example |
+| `apps/native/crates/sheet-appkit` | Minimal `unsafe` macOS AppKit integrations isolated behind safe Rust functions |
+| `apps/native/vendor/grafta-figfile` | Vendored patched Figma `.fig` decoder (pinned via `[patch.crates-io]`) |
+| `apps/native/vendor/rune-fx` | Vendored patched Rune GPU effects crate (pinned via `[patch."https://github.com/anomalyco/rune"]`) |
+
+### Rendering and compositor notes
+
+- `crates/sheet-render/src/paint.rs` translates every laid-out box into Rune elements with fills, per-side borders, border radii, shadows, linear/radial/conic gradients (tiled when `background-size` requests it), opacity layers, clipping, transforms, blur, inline SVG vector shapes, rich text with horizontally padded inline boxes (inline boxes use text line-height and omit top/bottom padding), and live shader frames.
+- `@container` rules resolve after a first layout pass measures each query container; resized query containers and combined CSS states restyle in Play without redundant hover layout passes.
+- **Compositor:** `LIQUID_GLASS_SETTING` is currently `false` on `main`, so `apps/sheet/src/main.rs` skips installing the inactive glass compositor at startup. Vibrancy (macOS per-view materials, Windows Mica, Linux Blur) is controlled independently via the **Vibrancy** switch in **Settings → General**.
+
+## Common commands
+
+Run Rust commands from `apps/native` (the workspace pins Rust `1.99.1` in [apps/native/rust-toolchain.toml](../apps/native/rust-toolchain.toml)):
+
+```sh
+cd apps/native
+cargo check --workspace                                # typecheck every crate
+cargo test --workspace                                 # run all unit and workflow tests
+cargo test -p sheet-updates                            # test macOS update verification with disposable keys
+cargo run -p sheet                                     # launch desktop app + loopback MCP server
+cargo run -p sheet-server --bin sheet-mcp              # launch standalone HTTP MCP server
+cargo run -p sheet-server --bin sheet-mcp -- --stdio   # launch stdio MCP server
+cargo build --locked --release -p sheet -p sheet-server
+```
+
+### Coding conventions
+
+- Rust 2024 edition; `#![forbid(unsafe_code)]` is enforced where present.
+- Avoid `.unwrap()` on fallible paths in app code; return errors with actionable recovery messages.
+- Place crate tests in each crate's `tests.rs` (or `workflow_tests.rs` in `apps/sheet`).
+- Use Conventional Commits with scopes (e.g., `feat(native): …`, `fix(server): …`, `docs(…): …`).
+- When updating `skills/sheet-design-guide`, note that `sheet-setup` embeds those files via `include_str!`, and users install them locally with **Settings → Agents → Install skill**.
+
+## Headless snapshots and scripted replays (debug builds)
+
+Debug builds expose Rune's headless snapshot and input-script flags. Always point `SHEET_DATA_DIR` at a **temporary copy** of a database when scripting edits — headless runs never start the MCP server or updater.
+
+```sh
+cd apps/native
+target/debug/sheet --snap home.png --settle --size 1440x900
+SHEET_SCENE_DESIGN="Crypto Profile Card" target/debug/sheet --snap editor.png --scene editor --settle
+target/debug/sheet --script drag.json --scene editor --snap after.png --at 2
+```
+
+- `--scene <name>` selects a built-in scene (for example `editor`, `inspector`, `component`, `layers`, `motion`, `settings`, `palette`, `dark`, `welcome`).
+- `SHEET_SCENE_DESIGN` picks the design by name or ID (otherwise the most recently edited design opens).
+- `--realtime` lets live Paper shaders step on wall-clock time during a snapshot.
+
+### Play window smoke replay (macOS)
+
+On macOS, replay Play in a real window against a **temporary copy** of a database containing the `system` design and its `Desktop` frame:
+
+```sh
+cd apps/native
+SHEET_DATA_DIR=/path/to/temp-copy SHEET_SCENE_DESIGN=system \
+  target/debug/sheet --scene editor --window-script scripts/play-window-smoke.json
+```
+
+The script selects `Desktop` by its canvas label, enters and exits Play twice, prints `rune-script-done` on completion, and leaves the editor window open.
+
+## Specialized verification suites
+
+- **Figma reference & thumbnail checks:** See [Figma Acceptance Checks](./figma-acceptance.md) for optional Grida corpus clipboard, Auto Layout Playground geometry, and rendered PNG thumbnail tests.
+- **Latency, Play hover, and concurrent MCP benchmarks:** See [Performance & Benchmarks](./performance.md) and the [12 December 2026 report](../apps/native/benchmarks/2026-12-12/README.md).
+
+## Optional: website development (`apps/site`)
+
+`apps/site` is an independent Vite + React + TypeScript project for [sheet.dipxsy.app](https://sheet.dipxsy.app) and is not part of the Cargo workspace:
+
+```sh
+cd apps/site
+bun install
+bun run dev
+bun run check
+bun run build
+```
+
+## CI and release workflow
+
+[.github/workflows/release.yml](../.github/workflows/release.yml) runs on:
+
+- **Pull requests** touching `.github/workflows/release.yml`, `apps/native/scripts/bundle-macos.sh`, `apps/native/crates/sheet-updates/**`, `apps/native/**/Cargo.toml`, `apps/native/Cargo.lock`, or `apps/native/rust-toolchain.toml` (builds and packages all three OS targets without signing or publishing).
+- **Published GitHub releases** tagged `vX.Y.Z` (builds, packages, signs macOS updates with `TAURI_SIGNING_PRIVATE_KEY`, and uploads release artifacts).

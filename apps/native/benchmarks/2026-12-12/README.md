@@ -3,7 +3,7 @@
 This comparison starts with the build that included [the first performance pass](https://github.com/DeepanshuMishraa/sheet/pull/6).
 It tests an active editor, interactions, concurrent agents, rendered output and memory after the clients leave.
 
-[Reproduce the workloads](../../LATENCY.md) · [Every metric](summary.csv) · [Individual runs](rounds.csv) · [Pooled tail latencies](tails.csv) · [Memory samples](residency.csv) · [Editor revisions and deadlines](sample-checks.csv)
+[Reproduce the workloads](../../../../docs/performance.md) · [Every metric](summary.csv) · [Individual runs](rounds.csv) · [Pooled tail latencies](tails.csv) · [Memory samples](residency.csv) · [Editor revisions and deadlines](sample-checks.csv)
 
 With eight MCP clients sending 160 requests per second to a moving 2,904-node design, the updated build used **70% less process CPU time and 75% less peak resident memory** over two minutes. The median run missed 12 of 7,200 headless frame deadlines, down from 1,354. At the 95th percentile, agents received a response in 4.29 ms, down from 10.21 ms.
 
@@ -15,7 +15,7 @@ For latency each entry shows **p50 / p95** in milliseconds. For CPU time, reside
 
 A headless frame ends when Rune completes its CPU work. Frame completion includes the delay from the scheduled tick. The pan, pinch and Home click replays include offscreen GPU submission. These tests do not measure physical display presentation or keystroke-to-screen latency.
 
-The 10-second editor workload runs 160 requests per second on a moving 2,904-node design. The double-rate test schedules 320 requests per second against the same design. The two-minute test uses 160 requests per second and takes roughly one resident memory sample per second. The eight-writer editor test schedules 32 edits per second, plus retries and verification calls. The library and large-file cases use different catalogs, described in the [methodology](../../LATENCY.md).
+The 10-second editor workload runs 160 requests per second on a moving 2,904-node design. The double-rate test schedules 320 requests per second against the same design. The two-minute test uses 160 requests per second and takes roughly one resident memory sample per second. The eight-writer editor test schedules 32 edits per second, plus retries and verification calls. The library and large-file cases use different catalogs, described in the [methodology](../../../../docs/performance.md).
 
 For latency, the CSV `base` and `head` columns give each build’s median p50 and the `_p95` columns give its median p95. The `_max` columns retain the slowest observed sample across the three runs. The percentage changes below use the values before rounding. Each test uses the same machine, so results can vary with scheduling and GPU activity.
 

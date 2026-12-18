@@ -1,0 +1,97 @@
+# Troubleshooting
+
+Solutions to common build, runtime, MCP, import, and export issues in Sheet.
+
+## Building from source
+
+### Missing system libraries on Linux
+
+Compilation or linking fails with missing `xkbcommon`, `wayland`, `x11`, `vulkan`, `fontconfig`, or `dbus` symbols.
+
+Install the required Ubuntu/Debian development headers (see [.github/workflows/release.yml](../.github/workflows/release.yml)):
+
+```sh
+sudo apt-get update && sudo apt-get install -y \
+  libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
+  libxrandr-dev libxi-dev libvulkan-dev libfontconfig1-dev \
+  libdbus-1-dev build-essential
+```
+
+### Wrong Rust version or edition errors
+
+Sheet uses **Rust 2024** and pins toolchain `1.99.1` in [apps/native/rust-toolchain.toml](../apps/native/rust-toolchain.toml). Run Cargo commands from inside `apps/native` with [rustup](https://rustup.rs/) installed so the pinned toolchain is selected automatically.
+
+## macOS updates
+
+### "Check for Updates" opens GitHub instead of installing automatically
+
+- Automatic signed updates run only in bundled Apple Silicon `Sheet.app` release builds launched from a **writable Applications folder** — not when launched directly from the mounted `.dmg`, and not in debug/unbundled `cargo run` builds or headless runs.
+- Drag `Sheet.app` into `/Applications` (or `~/Applications`) and relaunch it from there.
+
+## Play and editor UI
+
+### The Play button does not appear in the titlebar
+
+**Play** (`⌘↩`) is intentionally scoped to playable selections. Select a frame or layer that contains at least one native interactive control (`button`, `a[href]`, `input`, `textarea`, `select`, `summary`), a prototype interaction record, an interactive CSS state (such as `:hover` or `:focus`), or a playable CSS animation. Selecting a nested control plays it inside its own screen.
+
+### Browser Play says it requires `127.0.0.1`
+
+Browser Play requires Sheet's loopback HTTP server on `127.0.0.1`. If you overrode `SHEET_MCP_ADDR`, make sure it uses `127.0.0.1:<port>`.
+
+## MCP server and agents
+
+### "Sheet's MCP server is offline" or port `4100` is already in use
+
+Another process (such as an already-running `sheet` or standalone `sheet-mcp`) is bound to `127.0.0.1:4100`.
+
+- Check if Sheet's server is already answering: `curl http://127.0.0.1:4100/ready` (returns `{"ready":true}`).
+- To run on another port, set `SHEET_MCP_ADDR=127.0.0.1:4101` before launching `sheet` or `sheet-mcp`, then open **Settings → Agents** and click **Repair** next to your agent so its config points at the new URL.
+
+### Agent setup reports `NeedsUpdate`, `Invalid`, or refuses to write a config
+
+Sheet protects your existing agent config files:
+
+- **`Repair` (`NeedsUpdate`):** Your config points at an old Sheet URL or has the entry disabled. Click **Repair** in **Settings → Agents** and restart the agent.
+- **`Check config` (`Invalid`):** The JSON or TOML file has a syntax error, or `sheet` is already configured as a `command` (stdio) entry instead of an HTTP entry. Sheet leaves the file untouched; inspect the file path shown in the status message (see [docs/mcp-and-agents.md](./mcp-and-agents.md#connecting-supported-agents)).
+- **Symbolic link error:** Sheet refuses to overwrite symlinked dotfiles. Update the symlink's target file manually.
+
+### Agent is connected but doesn't follow Sheet design workflows
+
+Connecting the MCP server and installing the skill are separate steps. Click **Install skill** in **Settings → Agents**, then start a fresh agent session so it picks up `sheet-design-guide`.
+
+### HTTP server refuses an in-memory database
+
+Standalone HTTP workers require a real SQLite file on disk. Set `SHEET_DATA_DIR` or `SHEET_SQLITE_PATH` to a writable file path, or pass `--stdio` for stdio mode.
+
+## Imports and browser capture
+
+### `captureWebsite` says "Install Chrome or set SHEET_CHROME"
+
+Install Google Chrome or Chromium, or export `SHEET_CHROME=/path/to/chrome` before launching Sheet or `sheet-mcp`.
+
+### Chrome extension doesn't show up in Settings → General
+
+The Chrome Web Store listing is pending and the in-app extension row is hidden on `main`. Load `extensions/browser-capture` unpacked via `chrome://extensions` as described in [docs/browser-capture.md](./browser-capture.md).
+
+### Figma clipboard paste is missing image fills
+
+Figma's clipboard payload does not always include embedded image fill bytes. Export a local `.fig` file from Figma and drop it onto Sheet, or use **File → Import Figma Link…** with a Figma personal access token (`file_content:read` scope) or `FIGMA_TOKEN`.
+
+## Assets, exports, and data isolation
+
+### Export fails because a local image is missing
+
+HTML and React exports embed local images and stop if an asset file is missing. If you moved or restored `sheet.db` from a backup, make sure you also copied the adjacent `assets/` directory (which stores assets larger than 8 MiB).
+
+### Testing or scripting without touching personal designs
+
+Set `SHEET_DATA_DIR` to a temporary directory before running `sheet` or `sheet-mcp`:
+
+```sh
+tmp=$(mktemp -d)
+SHEET_DATA_DIR="$tmp" cargo run -p sheet
+```
+
+## Reporting a bug
+
+Use **Help → Report a Bug…** in Sheet or open an issue at [github.com/DeepanshuMishraa/sheet/issues/new](https://github.com/DeepanshuMishraa/sheet/issues/new) with your OS, whether you are running a release binary or building from `main` (include `git rev-parse --short HEAD`), and reproduction steps.
