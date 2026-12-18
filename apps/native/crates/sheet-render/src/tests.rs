@@ -319,6 +319,16 @@ fn selected_static_faces_report_real_weights_including_substitutions() {
 }
 
 #[test]
+fn system_family_aliases_resolve_like_system_ui_without_a_substitution() {
+    let system = fonts::sample("system-ui", 400, false, "Hello");
+    assert!(!system.is_empty());
+    for alias in ["-apple-system", "BlinkMacSystemFont", "System-UI"] {
+        assert_eq!(fonts::sample(alias, 400, false, "Hello"), system, "{alias}");
+    }
+    assert!(fonts::sample("Not A Bundled Face", 400, false, "Hello").iter().all(|f| f.substituted));
+}
+
+#[test]
 fn flex_duration_and_default_button_label_match_browser_line_boxes() {
     fonts::register();
     let doc = Document::empty("d", "D", 0.0);

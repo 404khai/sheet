@@ -95,7 +95,12 @@ thread_local! {
     /// Set when a [`Images::get`] on this thread read a source outside the database (a file,
     /// a URL), which can change without the design or its assets changing.
     static EXTERNAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// While [`Images::painted`] runs: each source asked for on this thread, and why it was left out.
+    static PAINTED: std::cell::RefCell<Option<Painted>> = const { std::cell::RefCell::new(None) };
 }
+
+/// The sources one frame asked for, with the reason each omitted one drew a placeholder.
+pub(crate) type Painted = HashMap<String, Option<&'static str>>;
 
 /// Numbers each background load, so one that finishes after its slot was forgotten (or
 /// loaded again) is dropped instead of bringing back what was there.
@@ -289,14 +294,36 @@ impl Images {
         }
     }
 
+    /// Runs `f` and returns what each image it asked for drew as, fixed when it was asked for.
+    /// A load that finishes later does not change what this frame recorded.
+    pub(crate) fn painted<R>(f: impl FnOnce() -> R) -> (R, Painted) {
+        let before = PAINTED.replace(Some(Painted::new()));
+        let out = f();
+        (out, PAINTED.replace(before).unwrap_or_default())
+    }
+
     /// The image `src` names and its natural size in px, starting a load when it is new.
     pub fn get(&self, src: &str) -> Option<(Pixels, (f32, f32))> {
-        self.fetch(src.trim(), MAX_SIDE)
+        self.observed(src.trim(), MAX_SIDE)
     }
 
     /// `src` scaled to fit `side` px a side, for a preview tile: small to hold and to draw.
     pub fn thumb(&self, src: &str, side: u32) -> Option<Pixels> {
-        self.fetch(src.trim(), side.clamp(1, MAX_SIDE)).map(|(px, _)| px)
+        self.observed(src.trim(), side.clamp(1, MAX_SIDE)).map(|(px, _)| px)
+    }
+
+    fn observed(&self, src: &str, side: u32) -> Option<(Pixels, (f32, f32))> {
+        let out = self.fetch(src, side);
+        if PAINTED.with_borrow(Option::is_some) {
+            let reason = out.is_none().then(|| self.skipped_at(src, side).unwrap_or("pending"));
+            PAINTED.with_borrow_mut(|painted| {
+                if let Some(painted) = painted {
+                    let slot = painted.entry(src.to_owned()).or_insert(reason);
+                    if reason.is_some() { *slot = reason; }
+                }
+            });
+        }
+        out
     }
 
     fn denied(&self, src: &str) -> Option<&'static str> {
@@ -398,10 +425,13 @@ impl Images {
 
     /// A source-free reason for an omitted image. Never initiate a read while inspecting a frame.
     pub(crate) fn skipped(&self, src: &str) -> Option<&'static str> {
-        let src = src.trim();
+        self.skipped_at(src.trim(), MAX_SIDE)
+    }
+
+    fn skipped_at(&self, src: &str, side: u32) -> Option<&'static str> {
         if let Some(reason) = self.denied(src) { return Some(reason); }
         let slots = self.slots.lock().ok()?;
-        match slots.get(&MAX_SIDE).and_then(|m| m.get(src)).map(|e| &e.slot) {
+        match slots.get(&side).and_then(|m| m.get(src)).map(|e| &e.slot) {
             Some(Slot::Failed(failure)) => Some(failure.reason),
             Some(Slot::Loading(_)) => Some("pending"),
             Some(Slot::Ready { .. }) => None,

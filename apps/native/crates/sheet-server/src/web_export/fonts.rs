@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use sheet_css::{Env, Source, StyledTree};
-use sheet_model::Document;
+use sheet_css::Source;
+use sheet_model::{Condition, Document};
 use sheet_render::fonts::{WEB_FACES, WEB_FONT_LICENSE, WebFace, for_text};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -27,7 +27,8 @@ fn supports(face: &WebFace, family: &str, weight: u16) -> bool {
 pub(super) fn requirements(doc: &Document, embed: bool) -> Vec<FontRequirement> {
     let page = doc.roots.first().filter(|id| doc.is_page_node(id)).cloned();
     let viewport = sheet_render::page_box(doc, &page);
-    let tree = StyledTree::build(doc, &doc.roots, Env { viewport });
+    // Lay out so `@container` rules apply where their containers match, as in a capture.
+    let (tree, _) = sheet_render::lay_out_roots(doc, &doc.roots, viewport, &Default::default());
     let mut requirements = BTreeMap::new();
     for node in &tree.nodes {
         let text = match &node.source {
@@ -62,10 +63,65 @@ pub(super) fn requirements(doc: &Document, embed: bool) -> Vec<FontRequirement> 
     requirements.into_values().collect()
 }
 
-pub(super) fn embed(page: &mut String, requirements: &[FontRequirement]) {
+/// A face that a retained `@media` or `@container` rule can select at another destination size.
+pub(super) struct Responsive {
+    family: String,
+    /// `None` when the rule leaves the weight to the matched element.
+    weight: Option<u16>,
+}
+
+fn weight(value: &str) -> Option<u16> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "normal" => Some(400),
+        "bold" => Some(700),
+        other => other.parse::<f32>().ok().filter(|w| (1. ..=1000.).contains(w)).map(|w| w.round() as u16),
+    }
+}
+
+/// Follow `var()` references through every definition, so a mode or query-scoped value counts.
+fn expand(doc: &Document, value: &str, depth: u8, out: &mut String) {
+    out.push_str(value);
+    out.push(',');
+    if depth == 0 { return; }
+    for name in value.split("var(").skip(1).filter_map(|rest| rest.split([',', ')']).next()).map(str::trim) {
+        for rule in doc.stylesheets.values().flat_map(|sheet| sheet.rules.values()) {
+            if let Some(defined) = rule.declarations.get(name) { expand(doc, defined, depth - 1, out); }
+        }
+    }
+}
+
+pub(super) fn responsive(doc: &Document, active: &[FontRequirement]) -> Vec<Responsive> {
+    let mut out = Vec::new();
+    for rule in doc.stylesheets.values().flat_map(|sheet| sheet.rules.values()) {
+        if !rule.conditions.iter().any(|c| matches!(c, Condition::Media { .. } | Condition::Container { .. })) { continue; }
+        if rule.declarations.get("font-style").is_some_and(|s| s.trim() != "normal") { continue; }
+        let declared = rule.declarations.get("font-weight").map(|w| weight(w));
+        let weight = declared.flatten();
+        let mut stack = String::new();
+        for name in ["font-family", "font"] {
+            if let Some(value) = rule.declarations.get(name) { expand(doc, value, 8, &mut stack); }
+        }
+        if stack.is_empty() {
+            if declared.is_none() { continue; }
+            out.extend(active.iter().filter(|f| f.style == "normal").map(|f| Responsive { family: f.family.clone(), weight }));
+            continue;
+        }
+        let stack = stack.to_ascii_lowercase();
+        out.extend(WEB_FACES.iter().filter(|face| stack.contains(&face.family.to_ascii_lowercase()))
+            .map(|face| Responsive { family: face.family.into(), weight }));
+    }
+    out
+}
+
+pub(super) fn embed(page: &mut String, requirements: &[FontRequirement], responsive: &[Responsive]) {
     let mut css = String::new();
     for face in WEB_FACES {
-        if !requirements.iter().any(|font| font.style == "normal" && families(&font.family).any(|family| supports(face, family, font.weight))) {
+        let active = requirements.iter().any(|font| font.style == "normal" && families(&font.family).any(|family| supports(face, family, font.weight)));
+        let reachable = responsive.iter().any(|font| families(&font.family).any(|family| match font.weight {
+            Some(weight) => supports(face, family, weight),
+            None => face.family.eq_ignore_ascii_case(family),
+        }));
+        if !active && !reachable {
             continue;
         }
         if css.is_empty() {

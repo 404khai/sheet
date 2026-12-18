@@ -105,12 +105,16 @@ fn in_frame(scene: &Scene, styled: usize, mut rect: [f32; 4]) -> bool {
     screen.is_none() && intersection(scene.region, rect).is_some()
 }
 
-fn skipped_images(scene: &Scene) -> Vec<SkippedImage> {
-    image_issues(&scene.styled, &scene.layout, &scene.images, |id, rect| in_frame(scene, id, rect))
+fn skipped_images(scene: &Scene, painted: &crate::images::Painted) -> Vec<SkippedImage> {
+    let reason = |src: &str| match painted.get(src.trim()) {
+        Some(reason) => *reason,
+        None => scene.images.skipped(src),
+    };
+    image_issues(&scene.styled, &scene.layout, reason, |id, rect| in_frame(scene, id, rect))
 }
 
 pub fn export_image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout, images: &crate::Images, root: Option<&str>) -> Vec<SkippedImage> {
-    image_issues(styled, layout, images, |id, _| {
+    image_issues(styled, layout, |src| images.skipped(src), |id, _| {
         for i in std::iter::successors(Some(id), |&i| styled.nodes[i].parent) {
             let node = &styled.nodes[i];
             if !node.style.visible || node.style.opacity <= 0.001 { return false; }
@@ -120,7 +124,7 @@ pub fn export_image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout
     })
 }
 
-fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout, images: &crate::Images, visible: impl Fn(usize, [f32; 4]) -> bool) -> Vec<SkippedImage> {
+fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout, reason_for: impl Fn(&str) -> Option<&'static str>, visible: impl Fn(usize, [f32; 4]) -> bool) -> Vec<SkippedImage> {
     let mut skipped = Vec::new();
     for b in layout.boxes.iter().filter(|b| !b.anonymous) {
         let node = &styled.nodes[b.styled];
@@ -134,7 +138,7 @@ fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout, i
             _ => None,
         });
         for src in image.into_iter().chain(backgrounds) {
-            if let Some(reason) = images.skipped(src)
+            if let Some(reason) = reason_for(src)
                 && visible(b.styled, b.rect)
             {
                 skipped.push(SkippedImage { node_id: id.to_owned(), reason });
@@ -178,5 +182,23 @@ mod tests {
         let reason = images.skipped("asset:waiting");
         done.wait();
         assert_eq!(reason, Some("pending"));
+    }
+
+    #[test]
+    fn a_frame_keeps_the_placeholder_reason_after_a_background_load_finishes() {
+        let done = Arc::new(std::sync::Barrier::new(2));
+        let gate = done.clone();
+        let images = crate::Images::new(Arc::new(move |_| { gate.wait(); None }), true);
+        let (drawn, painted) = crate::Images::painted(|| images.get("asset:late").is_some());
+        done.wait();
+        for _ in 0..200 {
+            if images.skipped("asset:late") != Some("pending") { break; }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!drawn);
+        assert_ne!(images.skipped("asset:late"), Some("pending"));
+        assert_eq!(painted.get("asset:late"), Some(&Some("pending")));
+        let (_, empty) = crate::Images::painted(|| ());
+        assert!(empty.is_empty());
     }
 }

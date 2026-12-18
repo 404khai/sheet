@@ -179,6 +179,36 @@ mod components {
     }
 
     #[test]
+    fn react_export_omits_a_hidden_layer_inside_a_nested_instance() {
+        let doc = with_button();
+        let doc = run(&doc, vec![Operation::ComponentDefine {
+            component: Component { id: "o".into(), name: "Outer".into(), template_root_ids: vec!["ot".into()], stylesheet_id: None, description: None, props: Vec::new(), program: None },
+            template: vec![el("ot", None, "section")],
+            stylesheet: None,
+        }]).document;
+        let doc = run(&doc, vec![Operation::InstanceCreate {
+            id: Some("outer".into()), root_id: Some("outer-root".into()), component_id: "o".into(),
+            parent_id: Some("f".into()), order: 1.0, props: Default::default(), slots: Default::default(),
+        }]).document;
+        let doc = run(&doc, vec![Operation::InstanceCreate {
+            id: Some("inner".into()), root_id: Some("inner-root".into()), component_id: "c".into(),
+            parent_id: Some("ot".into()), order: 1.0, props: Default::default(), slots: Default::default(),
+        }]).document;
+        let nested = doc.instances.values()
+            .find(|i| i.component_id == "c" && doc.parent_instance(i).is_some_and(|p| p.id == "outer"))
+            .expect("nested Button in the live Outer");
+        let label = nested.bindings.iter().find(|(_, t)| t.as_str() == "tt").map(|(l, _)| l.clone()).expect("bound label");
+        let jsx = |doc: &Document| doc.to_react(Some("f"), crate::code::Styling::Inline, crate::code::Lang::Jsx).unwrap();
+        let shown = jsx(&doc);
+        assert!(shown.contains("<Outer />"), "{shown}");
+        let hidden = run(&doc, vec![Operation::LayerSetState { id: label, state: LayerState { hidden: true, locked: false } }]).document;
+        let out = jsx(&hidden);
+        assert!(!out.contains("<Outer />"), "{out}");
+        let main = out.split("export default").nth(1).unwrap_or(&out);
+        assert!(!main.contains("Go") && !main.contains("<Button"), "{out}");
+    }
+
+    #[test]
     fn a_component_with_instances_cannot_be_deleted_and_undo_redefines_it() {
         let doc = with_button();
         let instance = |parent_id| Operation::InstanceCreate {
