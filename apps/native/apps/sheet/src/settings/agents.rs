@@ -70,14 +70,6 @@ pub(super) fn scan(url: Option<String>, probe: Option<SocketAddr>) -> Arc<Mutex<
 }
 
 impl App {
-    pub fn open_agents(&mut self) {
-        self.open_settings();
-        if let Some(settings) = self.settings.as_mut() {
-            settings.section = Section::Agents;
-            settings.clients = self.presence.connected_clients(sheet_db::now_ms());
-        }
-    }
-
     fn check_connection(&mut self) {
         if let Some(settings) = self.settings.as_mut() {
             settings.seen.0 = None;
@@ -188,22 +180,26 @@ mod tests {
     use sheet_server::presence::{Intent, Target};
 
     #[test]
-    fn page_and_agents_are_reachable_with_no_selection_and_no_inspector() {
+    fn page_controls_stay_separate_from_app_settings() {
         for size in [(640., 413.), (1280., 800.)] {
             let mut app = App::init_at(":memory:".into(), true);
             app.create();
             let mut rt = rune::Runtime::new(app, crate::view, size, rune::Env::default());
             rt.frame(0.);
             assert!(rt.find("right-island").is_none());
+            assert!(rt.find("titlebar/agents").is_none());
             rt.click("titlebar/page");
             rt.frame(0.016);
             assert!(rt.find("page/stage").is_some());
-            assert!(rt.find("page/appearance").is_some());
+            assert!(rt.find("page/appearance").is_none());
+            assert!(rt.find("page/agents").is_none());
             assert!(rt.find("variables/fold").is_some());
             rt.click("titlebar/page");
             rt.frame(0.016);
             assert!(rt.find("right-island").is_none());
-            rt.click("titlebar/agents");
+            rt.update(|app, _| app.open_settings());
+            rt.frame(0.016);
+            rt.click("settings/nav/Agents");
             rt.frame(0.016);
             assert_eq!(rt.state.settings.as_ref().expect("settings").section, Section::Agents);
             assert!(rt.state.editor().is_some_and(|ed| ed.selected.is_none()));
@@ -235,9 +231,10 @@ mod tests {
             assert!(text.contains("finishWork") && text.contains("Do not edit"));
             request = text;
         });
+        app.open_settings();
         let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
         rt.frame(0.);
-        rt.click("titlebar/agents");
+        rt.click("settings/nav/Agents");
         rt.click("settings/mcp/starter");
         let write = rt.take_copy_request().expect("clipboard request");
         assert_eq!(write.content().text(), request);

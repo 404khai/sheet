@@ -951,42 +951,63 @@ fn selection(t: &Theme, ed: &Editor, id: String) -> El {
 /// With nothing selected: the page and its stage colour.
 fn page(t: &Theme, ed: &Editor) -> El {
     let page_name = ed.doc.pages().into_iter().find(|p| p.id == ed.page).map(|p| p.name).unwrap_or_default();
-    let rgba = ed.stage_rgba();
-    let visible = rgba.is_none_or(|c| c.a > 0.001);
-    let swatch = rgba.map(|c| sheet_render::color(c.with_alpha(c.a.max(0.0)))).unwrap_or(t.canvas);
-    // One well as the reference draws it: swatch, hex, then the opacity in percent.
+    // A page with no authored colour starts from the current canvas tint.
+    let [r, g, b] = Hsv::from_color(t.canvas).to_srgb8();
+    let fallback = sheet_css::Rgba::rgb8(r, g, b);
+    let color = ed.stage_rgba().unwrap_or(fallback);
+    let visible = color.is_visible();
+    let picker = swatch(t, "page/stage-swatch".into(), Paint::from_rgba(color), "Pick page colour", PaintTarget::Stage(ed.page.clone()));
     let hex = text_input(&ed.stage_edit, ty::MONO_SM)
+        .single_line()
         .key("page/stage")
         .label("Page background color")
-        .grow(1.0)
-        .min_w(0.0)
+        .w_full()
         .color(t.ink)
         .placeholder("None", t.muted_fg)
         .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.stage_edit)))
         .on_submit(|s: &mut App, _| s.with_editor(|e, db| e.commit_stage(db)));
     let alpha = text_input(&ed.stage_alpha_edit, ty::MONO_SM)
+        .single_line()
         .key("page/stage-alpha")
         .label("Page background opacity")
-        .w(34.0)
+        .w(26.0).align(Align::End)
         .color(t.ink)
         .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.stage_alpha_edit)))
-        .on_submit(|s: &mut App, _| s.with_editor(|e, db| e.commit_stage_alpha(db)));
-    let well = row().w_full().h(32.0).pl(4.0).pr(10.0).gap(8.0).items_center().radius(8.0).fill(t.surface).border(1.0, t.line)
-        .child(el().size(22.0, 22.0).radius(5.0).fill(t.field).border(1.0, t.field_edge).child(el().w_full().h_full().radius(5.0).fill(swatch)))
-        .child(hex)
-        .child(alpha)
-        .child(label("%", ty::SM, t.muted_fg));
+        .on_submit(move |s: &mut App, _| s.with_editor(|e, db| e.commit_stage_alpha(db, fallback)));
+    let scrub = row().key("page/stage-alpha/scrub").h_full().px(8.0).items_center().cursor(Cursor::ResizeEw)
+        .label("Drag to change page opacity").help("Drag left or right to change opacity. Hold Shift for 10% steps.")
+        .child(label("Opacity", ty::XS, t.muted_fg))
+        .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
+            let step = if tx.mods().shift { 10.0 } else { 1.0 };
+            s.with_editor(|e, db| match d.phase {
+                rune::Phase::Down => d.data = (color.a * 100.0).round(),
+                rune::Phase::Move => {
+                    let pct = (d.data + d.dx.round() * step).clamp(0.0, 100.0);
+                    if pct == d.data {
+                        e.finish_stage_preview(db, true, "Page colour opacity");
+                    } else {
+                        e.preview_stage(color.with_alpha(pct / 100.0));
+                    }
+                }
+                rune::Phase::Up => e.finish_stage_preview(db, d.cancelled(), "Page colour opacity"),
+            });
+        });
+    let opacity = row().h(28.0).pr(8.0).items_center().radius(7.0).fill(t.field).border(1.0, t.field_edge)
+        .child(scrub).child(alpha).child(label("%", ty::SM, t.muted_fg).ml(2.0));
     let eye = el().key("page/stage-eye").size(28.0, 28.0).radius(6.0).center().hover(t.hover).focusable(true)
         .help(if visible { "Hide the page colour" } else { "Show the page colour" })
         .child(icon(if visible { "eye" } else { "eye-off" }, 16.0, t.ink))
         .on_press(|s: &mut App| s.with_editor(|e, db| e.toggle_stage_visible(db)));
-    col().w_full()
-        .child(section(t, "Page", true, None, Some(col().w_full().gap(8.0)
-            .child(row().w_full().items_center().gap(8.0).child(icon("file", 14.0, t.muted_fg)).child(label(page_name, ty::SM, t.ink).truncate()))
-            .child(row().w_full().gap(6.0).items_center().child(el().grow(1.0).min_w(0.0).child(well)).child(eye)))))
-        .child(row().w_full().px(12.).py(10.).gap(8.).items_center()
-            .child(ghost(t, "page/appearance", "App theme…").grow(1.).on_press(App::open_settings))
-            .child(ghost(t, "page/agents", "Agents…").grow(1.).on_press(App::open_agents)))
+    col().w_full().px(12.0).pt(8.0).gap(8.0)
+        .child(row().w_full().h(26.0).items_center().gap(6.0)
+            .child(icon("file", 14.0, t.muted_fg))
+            .child(label(page_name, ty::MEDIUM, t.ink).truncate().grow(1.0).min_w(0.0)))
+        .child(row().w_full().gap(6.0).items_center()
+            .child(picker)
+            .child(el().grow(1.0).min_w(0.0).child(field_input(t, hex, "page/stage")))
+            .child(opacity)
+            .child(eye))
+        .child(el().w_full().mt(6.0).h(1.0).fill(t.line.alpha(0.7)))
 }
 
 /// A small "+ name" chip that adds a component property.
@@ -1597,6 +1618,7 @@ fn effects(t: &Theme, ed: &Editor) -> El {
 
 #[derive(Clone)]
 enum PaintTarget {
+    Stage(sheet_model::PageId),
     Fill,
     TextRange,
     Border,
@@ -1622,6 +1644,10 @@ impl PaintPicker {
         let paint = Paint { hex: self.hsv.hex(), alpha: self.alpha };
         let Some(css) = paint.css() else { return };
         let (property, value) = match &self.target {
+            PaintTarget::Stage(page) => {
+                if e.page == *page && let Some(color) = paint.rgba() { e.preview_stage(color); }
+                return;
+            }
             PaintTarget::Fill => (e.fill_property(), Some(css)),
             PaintTarget::TextRange => {
                 if let Some(ct) = &mut e.canvas_text { ct.preview_color = paint.rgba(); }
@@ -1658,6 +1684,7 @@ pub fn close_paint_picker(s: &mut App, apply: bool) {
     s.with_editor(|e, db| {
         if e.design.id != picker.design || e.selected != picker.selection { return; }
         match picker.target {
+            PaintTarget::Stage(page) => e.finish_stage_preview(db, !apply || page != e.page, "Page colour"),
             PaintTarget::TextRange => {
                 if let Some(ct) = &mut e.canvas_text { ct.preview_color = None; }
                 let paint = Paint { hex: picker.hsv.hex(), alpha: picker.alpha };

@@ -66,6 +66,8 @@ pub enum Gesture {
     /// A control (a slider) restyling `id` live from `base`; release saves `styles` once.
     Styling { id: NodeId, base: Arc<Document>, operations: Vec<Operation> },
     Variable { name: String, base: Arc<Document>, value: String },
+    /// The page picker and opacity handle both preview without modifying the document.
+    Stage { color: sheet_css::Rgba },
 }
 
 /// A flow layer's landing place: its new parent and order, and the drop line (page points).
@@ -1634,15 +1636,34 @@ impl Editor {
         }
     }
 
-    /// Refills the page colour and opacity fields from the document.
+    /// Refills both fields from the same colour the canvas shows.
     pub fn sync_stage_fields(&mut self) {
-        self.stage_edit = TextEdit::new(self.stage_rgba().map(|c| c.with_alpha(1.0).to_hex().trim_start_matches('#').to_uppercase()).unwrap_or_else(|| self.doc.stage_color(&self.page).unwrap_or("").to_owned()));
-        self.stage_alpha_edit = TextEdit::new(self.stage_rgba().map(|c| format!("{}", (c.a * 100.0).round() as i32)).unwrap_or_else(|| "100".into()));
+        let paint = self.stage_rgba().map(crate::props::Paint::from_rgba);
+        self.stage_alpha_edit = TextEdit::new(paint.as_ref().map_or(100, |p| p.alpha).to_string());
+        self.stage_edit = TextEdit::new(paint.map(|p| p.hex).unwrap_or_else(|| self.doc.stage_color(&self.page).unwrap_or("").to_owned()));
     }
 
     /// This page's stage colour, resolved.
     pub fn stage_rgba(&self) -> Option<sheet_css::Rgba> {
+        if let Gesture::Stage { color } = self.gesture { return Some(color); }
         self.doc.stage_color(&self.page).and_then(sheet_css::color::parse_color).map(|c| c.resolve(sheet_css::Rgba::BLACK))
+    }
+
+    pub fn preview_stage(&mut self, color: sheet_css::Rgba) {
+        if matches!(self.gesture, Gesture::Idle | Gesture::Stage { .. }) {
+            self.gesture = Gesture::Stage { color };
+            self.sync_stage_fields();
+        }
+    }
+
+    pub fn finish_stage_preview(&mut self, db: &Db, cancelled: bool, label: &str) {
+        let Gesture::Stage { color } = self.gesture else { return };
+        self.gesture = Gesture::Idle;
+        if cancelled {
+            self.sync_stage_fields();
+        } else {
+            self.set_stage_rgba(db, color, label);
+        }
     }
 
     fn set_stage_rgba(&mut self, db: &Db, c: sheet_css::Rgba, label: &str) {
@@ -1654,17 +1675,14 @@ impl Editor {
     }
 
     /// Sets the page colour's opacity from its field (0–100 %).
-    pub fn commit_stage_alpha(&mut self, db: &Db) {
+    pub fn commit_stage_alpha(&mut self, db: &Db, fallback: sheet_css::Rgba) {
         let raw = self.stage_alpha_edit.text.trim().trim_end_matches('%').trim().to_owned();
         let Some(pct) = raw.parse::<f32>().ok().filter(|p| (0.0..=100.0).contains(p)) else {
             self.status = Some(format!("“{raw}” is not an opacity. Use a number from 0 to 100."));
             self.sync_stage_fields();
             return;
         };
-        let Some(c) = self.stage_rgba() else {
-            self.status = Some("Set a page colour first, then its opacity.".into());
-            return;
-        };
+        let c = self.stage_rgba().unwrap_or(fallback);
         self.set_stage_rgba(db, c.with_alpha(pct / 100.0), "Page colour opacity");
     }
 
@@ -1701,6 +1719,7 @@ impl Editor {
     fn reset_page(&mut self, page: PageId) {
         self.agent_motion.clear();
         self.agent_motion.land();
+        if matches!(self.gesture, Gesture::Stage { .. }) { self.gesture = Gesture::Idle; }
         if self.page != page {
             self.comment_ui.clear_draft();
             self.comment_draft = TextEdit::new("");
@@ -2211,7 +2230,10 @@ impl Editor {
         self.property_editor = None;
         self.inspection = Default::default();
         self.rendered_fonts.clear();
-        let Some(id) = self.selected.clone() else { return };
+        let Some(id) = self.selected.clone() else {
+            self.sync_stage_fields();
+            return;
+        };
         match self.doc.nodes.get(&id) {
             Some(Node::Element(_)) => {
                 // A text-only element edits its text in place, as the text layer does.

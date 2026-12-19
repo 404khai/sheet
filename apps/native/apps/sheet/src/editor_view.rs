@@ -35,17 +35,6 @@ const INDENT: f32 = 14.0;
 // Titlebar
 
 fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32, layers: bool, single_panel: bool) -> El {
-    let compact = single_panel || (ed.viewport[2] > 0. && ed.viewport[2] < 480.);
-    let agents = if ed.agents.is_empty() {
-        row().key("titlebar/agents").h(28.).px(7.).gap(5.).items_center().radius(7.).hover(t.hover)
-            .focusable(true).felt().label("Agents").help("Agent setup and connection")
-            .child(icon("bot", 15., t.muted_fg))
-            .children((!compact).then(|| label("Agents", ty::SM, t.ink)))
-            .on_press(App::open_agents)
-    } else {
-        crate::agent_motion::badges(t, ed, compact)
-            .role("button").focusable(true).help("Agent activity and setup").on_press(App::open_agents)
-    };
     // Flat chrome: plain icon buttons, flat tabs, and two 28pt actions on the right. Only
     // Commit, when there is something to commit, takes colour.
     let bar = row()
@@ -77,12 +66,9 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32, layers: bool, single_
         .child(el().w(12.0))
         .children((ed.selected.is_none() && ed.prototype.is_none()).then(|| {
             let shown = ed.page_inspector && ed.right_open && !(single_panel && layers);
-            let name = "Page & theme";
-            row().key("titlebar/page").h(28.).px(7.).items_center().gap(5.).radius(7.)
-                .fill(if shown { t.hover } else { Color::TRANSPARENT }).hover(t.hover)
-                .focusable(true).felt().label(name).help("Page colour, theme variables and appearance")
-                .child(icon("file", 15., if shown { t.ink } else { t.muted_fg }))
-                .children((!compact).then(|| label(name, ty::SM, t.ink)))
+            bar_icon(t, "titlebar/page", "file", shown, "Page colour and theme variables")
+                .label("Page and theme variables").checked(shown)
+                .fill(if shown { t.hover } else { Color::TRANSPARENT })
                 .on_press(move |s: &mut App| {
                     if shown {
                         if let Some(e) = s.editor_mut() { e.page_inspector = false; }
@@ -91,7 +77,10 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32, layers: bool, single_
                     }
                 })
         }))
-        .child(agents.mr(6.0))
+        .children((!ed.agents.is_empty()).then(|| {
+            let compact = single_panel || (ed.viewport[2] > 0. && ed.viewport[2] < 480.);
+            crate::agent_motion::badges(t, ed, compact).mr(6.0)
+        }))
         .children(ed.branch.as_ref().map(|branch| {
             ghost(t, "titlebar/main", "Return to Main").help(format!("Editing {}", branch.name))
                 .on_press(|s: &mut App| s.with_editor(|ed, db| ed.switch_branch(db, None)))
@@ -2137,9 +2126,6 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
                 return;
             }
             ed.select(hit.clone());
-            if hit.is_none() {
-                ed.agent_motion.focus_background(p);
-            }
             // The layers panel follows: unfold down to the layer and bring its row into view.
             if let Some(id) = hit.as_deref() { navigation::reveal_row(ed, id, tx); }
             ed.gesture = match hit.as_deref() {
@@ -2240,6 +2226,77 @@ fn drag_rect(a: [f32; 2], b: [f32; 2]) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn page_picker_previews_cancels_and_applies_one_edit() {
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        let mut rt = rune::Runtime::new(app, crate::view, (640., 413.), rune::Env::default());
+        rt.frame(0.);
+        rt.click("titlebar/page");
+        rt.frame(0.016);
+        let revision = rt.state.editor().expect("editor").revision();
+        for apply in [false, true] {
+            rt.click("page/stage-swatch");
+            rt.frame(0.032);
+            assert!(rt.find("paint-picker").is_some());
+            rt.click("square");
+            rt.frame(0.048);
+            let ed = rt.state.editor().expect("editor");
+            let preview = ed.stage_rgba().expect("colour preview");
+            assert_eq!(ed.stage_fill(rune::Color::BLACK), sheet_render::color(preview));
+            assert!(ed.doc.stage_color(&ed.page).is_none());
+            rt.click(if apply { "paint-picker/apply" } else { "paint-picker/cancel" });
+            rt.frame(0.064);
+            let ed = rt.state.editor().expect("editor");
+            assert!(ed.gesture.is_idle());
+            assert_eq!(ed.dirty, apply);
+            assert_eq!(ed.revision(), revision + i64::from(apply));
+            assert_eq!(ed.stage_rgba().map(|c| c.to_hex()), apply.then(|| preview.to_hex()));
+        }
+        rt.update(|app, _| app.with_editor(|ed, db| {
+            ed.undo(db);
+            assert!(ed.stage_edit.text.is_empty());
+            ed.redo(db);
+            assert!(!ed.stage_edit.text.is_empty());
+        }));
+    }
+
+    #[test]
+    fn page_opacity_scrubs_from_the_press_and_cancels_on_escape() {
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
+        rt.on_key = Some(crate::on_key);
+        rt.frame(0.);
+        rt.click("titlebar/page");
+        rt.frame(0.016);
+        let revision = rt.state.editor().expect("editor").revision();
+        for cancel in [true, false] {
+            let (x, y) = rt.find("page/stage-alpha/scrub").expect("Opacity label");
+            rt.pointer_down(x, y);
+            for (dx, expected) in [(-120., "0"), (5., "100"), (-35., "65")] {
+                rt.pointer_move(x + dx, y);
+                rt.frame(0.032);
+                let ed = rt.state.editor().expect("editor");
+                assert_eq!(ed.stage_alpha_edit.text, expected);
+                assert_eq!(ed.revision(), revision);
+            }
+            if cancel {
+                rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() });
+            }
+            rt.pointer_up(x - 35., y);
+            rt.frame(0.048);
+            let ed = rt.state.editor().expect("editor");
+            assert_eq!(ed.revision(), revision + i64::from(!cancel));
+            assert_eq!(ed.stage_alpha_edit.text, if cancel { "100" } else { "65" });
+            assert_eq!(ed.doc.stage_color(&ed.page).is_none(), cancel);
+        }
+        rt.click("canvas");
+        rt.frame(0.064);
+        assert!(rt.find("right-island").is_none());
+        assert!(rt.find("canvas/focus").is_none());
+    }
+
     #[test]
     fn icon_grid_reaches_the_last_result_and_inserts_it_after_scrolling() {
         let mut app = crate::App::init_at(":memory:".into(), true);

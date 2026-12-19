@@ -1153,6 +1153,20 @@ fn bounded_page_copies_clear_existing_device_bezels() {
 }
 
 #[test]
+fn page_color_and_opacity_count_as_version_changes() {
+    let stage = |doc: &Document, color: &str| doc.apply(&Transaction::new("Page colour", vec![
+        Operation::PageSetStage { page_id: None, color: Some(color.into()) },
+    ])).expect("set page colour").document;
+    let doc = sample();
+    let solid = stage(&doc, "#2248e8");
+    let faded = stage(&solid, "#2248e880");
+    for (before, after) in [(&doc, &solid), (&solid, &faded), (&faded, &doc)] {
+        assert!(before.differs(after));
+        assert_eq!(before.diff(after).changed, 1);
+    }
+}
+
+#[test]
 fn bounded_page_promotion_keeps_its_box_and_undo_restores_the_page() {
     use crate::frames::{PageSpec, page_node};
     let page = page_node(PageSpec { name: "Art", order: 1024.0, width: 800.0, height: 600.0, background: Some("#123456"), open: false });

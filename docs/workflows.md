@@ -14,7 +14,8 @@ This guide covers the design, prototyping, import, collaboration, and export wor
 - **Visibility and locks:** The eye hides a subtree from layout and visual exports without removing its authored content. The lock protects it against direct edits, including agent edits, without changing its appearance. Show or unlock it from Layers.
 - **Auto layout:** `Shift+A` previews wrapping compatible siblings. Fixed gaps and distributed space have separate controls. Change one padding edge without replacing bindings on the others. Use the link beside a field to inspect its source, bind a variable or detach it locally.
 - **Mixed values:** Shift-select siblings to replace a shared property in one undo step. Selection colors distinguish a variable from a literal with the same value. Select a word while editing text to style it without replacing the paragraph.
-- **Canvas controls:** **Page & theme** and **Agents** work without a selection. Design grids are local frame guides, not canvas content; they don't appear in exports. The Comments panel filters by page, author and text, and can jump to a thread's target.
+- With nothing selected, click the **page icon** in the titlebar to edit the page background and theme variables. Click the swatch to pick a color. Drag **Opacity** left or right, or type a percentage and press Return. App appearance and agent setup are in **Settings**.
+- Design grids are local frame guides and stay out of exports. The Comments panel filters by page, author and text, and can jump to a thread's target.
 
 Every layer in Sheet is a real web element styled with authored CSS — there is no opaque "code node" escape hatch.
 

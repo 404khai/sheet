@@ -325,7 +325,7 @@ impl App {
                 Ok(_) => {
                     self.onboarding = None;
                     self.settings = None;
-                    self.paint_picker = None;
+                    inspector::close_paint_picker(self, false);
                     self.open(id);
                     tabs::reveal_active(self, tx);
                     return;

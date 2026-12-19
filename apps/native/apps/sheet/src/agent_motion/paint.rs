@@ -106,16 +106,12 @@ impl AgentMotion {
         {
             let p = at.elapsed().as_secs_f32() / FOCUS;
             if p < 1. {
-                let mark = if matches!(target, Area::Point(_)) {
-                    ripple(accent, p, w, h)
-                } else {
-                    let inset = (1. - ease(p)) * 4.;
-                    el().absolute(-inset, -inset)
-                        .size(w + 2. * inset, h + 2. * inset)
-                        .radius(inset)
-                        .border(1., accent.alpha((1. - p) * 0.52))
-                        .fill(accent.alpha((1. - p) * 0.055))
-                };
+                let inset = (1. - ease(p)) * 4.;
+                let mark = el().absolute(-inset, -inset)
+                    .size(w + 2. * inset, h + 2. * inset)
+                    .radius(inset)
+                    .border(1., accent.alpha((1. - p) * 0.52))
+                    .fill(accent.alpha((1. - p) * 0.055));
                 layer =
                     layer.child(el().key("canvas/focus").absolute(x - px, y - py).inert().a11y_hidden().child(mark));
             }

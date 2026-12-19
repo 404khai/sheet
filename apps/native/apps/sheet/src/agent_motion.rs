@@ -474,7 +474,7 @@ impl Editor {
     }
 
     pub fn stage_fill(&self, fallback: Color) -> Color {
-        let color = stage_color(&self.doc, &self.page).unwrap_or(fallback);
+        let color = self.stage_rgba().map(sheet_render::color).unwrap_or(fallback);
         self.agent_motion
             .reveal
             .as_ref()
@@ -579,12 +579,6 @@ impl AgentMotion {
     pub fn focus_layer(&mut self, rect: [f32; 4]) {
         if !self.reduced.get() {
             self.focus = Some((Instant::now(), Area::Layer(rect)));
-        }
-    }
-
-    pub fn focus_background(&mut self, point: [f32; 2]) {
-        if !self.reduced.get() {
-            self.focus = Some((Instant::now(), Area::Point(point)));
         }
     }
 

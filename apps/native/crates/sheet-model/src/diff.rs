@@ -1,7 +1,6 @@
-//! What changed between two documents, counted for version checkpoints, as `web-diff.ts`
-//! counts it: nodes, stylesheets and rules, components and instances by id. Bound instance
-//! nodes are skipped: their content follows the template and the override journal, which are
-//! counted where they change.
+//! Version checkpoints count nodes, stylesheets and rules, components and instances by id,
+//! plus page colours. Bound instance nodes follow the template and the override journal,
+//! which are counted where they change.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -40,6 +39,7 @@ impl Document {
             || self.components != next.components
             || self.instances != next.instances
             || self.metadata.layer_states != next.metadata.layer_states
+            || self.metadata.stage_colors != next.metadata.stage_colors
             || self.stylesheets.iter().any(|(id, before)| next.stylesheets.get(id).is_none_or(|after| {
                 before.name != after.name || before.order != after.order || before.rules != after.rules
             }))
@@ -51,6 +51,7 @@ impl Document {
 
     pub fn diff(&self, next: &Document) -> Diff {
         let mut d = Diff::default();
+        d.changed += i64::from(self.metadata.stage_colors != next.metadata.stage_colors);
         let bound_before: HashSet<String> = self.bound_index().into_keys().collect();
         let bound_after: HashSet<String> = next.bound_index().into_keys().collect();
         for (id, after) in next.nodes.iter() {
