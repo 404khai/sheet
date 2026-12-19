@@ -20,6 +20,18 @@ The release workflow ([.github/workflows/release.yml](../.github/workflows/relea
 
 The Sheet `LICENSE`, `LICENSE-paper-shaders`, and `licenses/` directory are next to the binaries on Linux and Windows, and in `Sheet.app/Contents/Resources/` on macOS. Keep these [notices](./attributions.md) with the application.
 
+### Installing on macOS
+
+On Apple silicon, run this command to install the latest published build.
+
+```sh
+brew install --cask deepanshumishraa/tap/sheet
+```
+
+Sheet isn’t notarized by Apple. The [Homebrew cask](https://github.com/DeepanshuMishraa/homebrew-tap/blob/main/Casks/sheet.rb) verifies the DMG checksum and app signature, then removes quarantine from Sheet.app only. No separate Terminal command is needed.
+
+For a manual install, drag Sheet into Applications and open it once. If macOS can’t verify Sheet and you trust the download, choose [Open Anyway](https://support.apple.com/en-us/102445) in System Settings → Privacy & Security.
+
 ### Installing the Linux desktop entry
 
 On X11, Sheet loads `libxkbcommon-x11.so.0` at launch. On Debian and Ubuntu, run `sudo apt-get install libxkbcommon-x11-0` if it is missing. This is separate from `libxkbcommon-dev`. The desktop installer does not install system packages.
@@ -107,6 +119,7 @@ Pushing a stable `vX.Y.Z` tag triggers [.github/workflows/release.yml](../.githu
    - `latest.json` + `Sheet_aarch64.app.tar.gz`: Allows older `v1.2.0` Tauri installations to upgrade to the native app.
    - `Sheet-macos-arm64.dmg`: Standalone download.
 5. Once all three platforms succeed, one job creates the GitHub release with every artifact and generated release notes.
+6. For the latest release, **Update Homebrew cask** commits the version and DMG SHA-256 to `DeepanshuMishraa/homebrew-tap`. The `HOMEBREW_TAP_DEPLOY_KEY` Actions secret holds the private key for a write-enabled deploy key on that repository. If the tap update fails, rerun the failed job. The published release stays intact.
 
 Only tag pushes trigger the workflow; branch pushes and pull requests do not.
 

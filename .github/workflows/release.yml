@@ -4,6 +4,7 @@ name: Release
 #   1. verify  - the tag must equal the workspace version in apps/native/Cargo.toml and Cargo.lock
 #   2. build   - macOS arm64, Windows x64 and Linux x64 build and package in parallel
 #   3. publish - one job creates the GitHub release with every artifact at once
+#   4. homebrew - update the Sheet cask for the latest release
 # The release only appears once all three builds succeed, so the website and the updater
 # never see a partial release. Asset names are fixed; the website and updater link to them.
 
@@ -162,6 +163,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    outputs:
+      latest: ${{ steps.release.outputs.latest }}
+      dmg_sha256: ${{ steps.release.outputs.dmg_sha256 }}
     steps:
       - uses: actions/download-artifact@v7
         with:
@@ -169,6 +173,7 @@ jobs:
           merge-multiple: true
 
       - name: Create the release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -176,6 +181,8 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           ls -lh assets
+          digest=$(sha256sum assets/Sheet-macos-arm64.dmg)
+          echo "dmg_sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
           # Only the highest version becomes Latest; the website and the updater read it.
           latest=true
           current=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
@@ -194,4 +201,51 @@ jobs:
               echo "::error::$TAG is already published. Published releases are never modified; delete it or release a new version."
               exit 1 ;;
           esac
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
           echo "Published [$TAG](https://github.com/$GH_REPO/releases/tag/$TAG)" >> "$GITHUB_STEP_SUMMARY"
+
+  homebrew:
+    name: Update Homebrew cask
+    needs: [verify, publish]
+    if: github.repository == 'DeepanshuMishraa/sheet' && needs.publish.outputs.latest == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: DeepanshuMishraa/homebrew-tap
+          ref: main
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          fetch-depth: 0
+
+      - name: Bump Sheet to the published DMG
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          SHA256: ${{ needs.publish.outputs.dmg_sha256 }}
+        run: |
+          set -euo pipefail
+          cask=Casks/sheet.rb
+          current=$(sed -nE 's/^  version "([0-9.]+)"$/\1/p' "$cask")
+          semver='^[0-9]+\.[0-9]+\.[0-9]+$'
+          if [[ ! "$VERSION" =~ $semver || ! "$current" =~ $semver || ! "$SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Check the Sheet cask version and the published DMG checksum."
+            exit 1
+          fi
+          # An older release job may finish after a newer one.
+          if [[ "$(printf '%s\n' "$VERSION" "$current" | sort -V | tail -n1)" != "$VERSION" ]]; then
+            echo "Sheet $current is already newer than $VERSION."
+            exit 0
+          fi
+          # The native app requires Ventura. The last Tauri build supported Monterey.
+          sed -E -e "s/^  version \".*\"$/  version \"$VERSION\"/" \
+                 -e "s/^  sha256 \"[0-9a-f]{64}\"$/  sha256 \"$SHA256\"/" \
+                 -e 's/^  depends_on macos: :monterey$/  depends_on macos: :ventura/' \
+                 "$cask" > "$RUNNER_TEMP/sheet.rb"
+          grep -Fxq "  sha256 \"$SHA256\"" "$RUNNER_TEMP/sheet.rb"
+          mv "$RUNNER_TEMP/sheet.rb" "$cask"
+          git diff --quiet -- "$cask" && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(cask): bump Sheet to $VERSION" -- "$cask"
+          git pull --rebase origin main
+          git push origin HEAD:main
