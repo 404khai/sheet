@@ -149,7 +149,7 @@ impl Editor {
         if landed {
             self.agent_motion.glide = None;
         } else {
-            tx.wake_after(Duration::from_millis(16));
+            tx.wake_after(Duration::ZERO);
         }
         true
     }

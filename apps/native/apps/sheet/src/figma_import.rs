@@ -171,24 +171,27 @@ impl App {
             return;
         }
         let (sender, receiver) = mpsc::sync_channel(1);
-        let worker = std::thread::Builder::new()
-            .name("sheet-figma-import".into())
-            .spawn(move || match source {
-                Source::Clipboard(html) => {
-                    let _ = sender.send((None, sheet_figma::from_clipboard(&html)));
-                }
-                Source::Link(link, token) => {
-                    let _ = sender.send((None, sheet_figma::fetch(&link, &token)));
-                }
-                Source::Files(paths) => {
-                    for path in paths {
-                        let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
-                        if sender.send((name, sheet_figma::from_path(&path))).is_err() {
-                            break;
+        let worker = match source {
+            Source::Clipboard(html) => sheet_render::workers::spawn_background(move || {
+                let _ = sender.send((None, sheet_figma::from_clipboard(&html)));
+            }),
+            source => std::thread::Builder::new()
+                .name("sheet-figma-import".into())
+                .spawn(move || {
+                    sheet_render::workers::background_thread();
+                    if let Source::Link(link, token) = source {
+                        let _ = sender.send((None, sheet_figma::fetch(&link, &token)));
+                    } else if let Source::Files(paths) = source {
+                        for path in paths {
+                            let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
+                            let imported = sheet_render::workers::background(|| sheet_figma::from_path(&path));
+                            if sender.send((name, imported)).is_err() {
+                                break;
+                            }
                         }
                     }
-                }
-            });
+                }).map(|_| ()),
+        };
         match worker {
             Ok(_) => {
                 self.figma_import.job = Some(Job {

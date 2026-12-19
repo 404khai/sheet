@@ -39,6 +39,8 @@ mod props;
 mod settings;
 mod sharing;
 #[cfg(target_os = "macos")]
+mod store_watch;
+#[cfg(target_os = "macos")]
 mod updates;
 mod sound;
 mod lens;
@@ -86,9 +88,13 @@ pub struct App {
     /// Where agents reach Sheet, or why the server isn't running here.
     pub server: Result<std::net::SocketAddr, String>,
     last_home_poll: f64,
-    last_library_change: u64,
+    refresh_pending: bool,
+    agent_working: bool,
+    #[cfg(target_os = "macos")]
+    store_watch: Option<store_watch::StoreWatch>,
     last_db_stamp: Option<(u64, i64)>,
     external_edits: editor::ExternalEdits,
+    save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     last_press_haptic: Option<f64>,
     space_held: bool,
     pub screen: Screen,
@@ -205,9 +211,13 @@ impl App {
             presence,
             server,
             last_home_poll: 0.0,
-            last_library_change: 0,
+            refresh_pending: true,
+            agent_working: false,
+            #[cfg(target_os = "macos")]
+            store_watch: None,
             last_db_stamp: None,
             external_edits: Default::default(),
+            save_wake: None,
             last_press_haptic: None,
             space_held: false,
             screen: Screen::Home(home),
@@ -398,6 +408,9 @@ impl App {
         };
         match opened {
             Ok(mut ed) => {
+                if let Some(wake) = &self.save_wake {
+                    ed.on_save_finished(wake.clone());
+                }
                 ed.global_assets = self.prefs.global_assets;
                 ed.publish_focus(db);
                 if !self.tab_order.iter().any(|t| t == id) {
@@ -459,7 +472,7 @@ impl App {
         self.menu = None;
         let Some(at) = self.tab_order.iter().position(|t| t == id) else { return };
         self.tab_order.remove(at);
-        let closed = if self.editor().is_some_and(|e| e.design.id == id) {
+        let mut closed = if self.editor().is_some_and(|e| e.design.id == id) {
             let next = self.tab_order.get(at).or_else(|| self.tab_order.last()).cloned();
             let current = match next {
                 Some(n) => {
@@ -475,7 +488,8 @@ impl App {
         } else {
             self.background.iter().position(|e| e.design.id == id).map(|k| self.background.remove(k))
         };
-        if closed.is_some() && let Ok(db) = &self.db {
+        if let Some(ed) = &mut closed && let Ok(db) = &self.db {
+            ed.finish_saves(db);
             db.release_snapshots(id);
         }
         if self.tab_order.is_empty() && matches!(self.screen, Screen::Home(_)) {
@@ -593,9 +607,19 @@ impl App {
 /// Watches the store: an agent's write reloads the open design, and the file list follows
 /// new, renamed and removed designs.
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
-    // Timed fallbacks cover writes by standalone processes and missed wakes.
-    let every = if matches!(s.screen, Screen::Editor(_)) { 400 } else { 1000 };
-    tx.wake_after(std::time::Duration::from_millis(every));
+    use std::time::Duration;
+    #[cfg(target_os = "macos")]
+    let event = s.store_watch.as_ref().and_then(store_watch::StoreWatch::changed);
+    #[cfg(not(target_os = "macos"))]
+    let event: Option<bool> = None;
+    if event.is_none() && !s.headless && s.db.is_ok() {
+        let every = if matches!(s.screen, Screen::Editor(_)) { 400 } else { 1000 };
+        tx.wake_after(Duration::from_millis(every));
+    }
+    if event == Some(true) {
+        s.external_edits.invalidate();
+        s.refresh_pending = true;
+    }
     let now = sheet_db::now_ms();
     let presence = s.presence.clone();
     let mut changed = onboarding::poll(s, tx);
@@ -604,7 +628,6 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if let Some(updates) = &mut s.updates {
         changed |= updates.poll(tx, s.settings.as_ref().is_some_and(|st| st.section == settings::Section::Updates));
     }
-    let due_home = clock - s.last_home_poll > 2.0;
     // An update check and the agent status answer from threads: look often while one is
     // pending, and redraw only when an answer lands.
     if let Some(st) = s.settings.as_mut() {
@@ -615,19 +638,35 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     // The working mark flickers on every tab with an agent at work.
     let dithering = s.presence.any_matching(&s.tab_order, now, |a| agent_motion::dither::working(a, now));
+    changed |= std::mem::replace(&mut s.agent_working, dithering) != dithering;
+    let clients = s.settings.as_ref().is_some_and(|st| st.section == settings::Section::Agents);
+    let design = s.editor().map(|e| e.design.id.as_str());
+    if (clients || design.is_some()) && let Some(at) = presence.next_expiry(design, clients, now) {
+        tx.wake_after(Duration::from_millis((at - now) as u64));
+    }
     let dither_step = std::time::Duration::from_millis(agent_motion::dither::STEP_MS);
-    let App { db, screen, last_home_poll, last_library_change, last_db_stamp, external_edits, background, .. } = s;
+    let App { db, screen, last_home_poll, refresh_pending, last_db_stamp, external_edits, background, .. } = s;
     let Ok(db) = db else { return changed };
     for ed in background.iter_mut() {
+        changed |= ed.poll_saves(db);
         changed |= sharing::Sharing::poll(ed, db, tx);
     }
     if let Screen::Editor(ed) = screen {
+        changed |= ed.poll_saves(db);
         changed |= sharing::Sharing::poll(ed, db, tx);
     }
-    let pending_stamp = if due_home {
-        let stamp = (db.edit_generation(), db.data_version());
+    let generation = db.edit_generation();
+    *refresh_pending |= last_db_stamp.is_none_or(|stamp| stamp.0 != generation)
+        || (event.is_none() && clock - *last_home_poll >= 2.0);
+    let pending_stamp = if *refresh_pending && (last_db_stamp.is_none() || clock - *last_home_poll >= 0.1) {
+        *last_home_poll = clock;
+        *refresh_pending = false;
+        let stamp = (generation, db.data_version());
         (*last_db_stamp != Some(stamp)).then_some(stamp)
     } else {
+        if *refresh_pending {
+            tx.wake_at(*last_home_poll + 0.1);
+        }
         None
     };
     let mut refresh_ok = true;
@@ -646,7 +685,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             if !navigating {
                 changed |= e.observe_agents(&presence, now);
             }
-            changed |= external_edits.poll(e, db, clock);
+            changed |= external_edits.poll(e, db, clock, event.is_some(), tx);
             if !navigating && e.images_arrived() {
                 e.refresh_awaiting_previews(db);
                 changed = true;
@@ -665,63 +704,56 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             if let Some(play) = &e.playing {
                 tx.wake_after(play.next_wake(clock));
             }
-            e.publish_focus(db);
+            if !e.publish_focus(db) {
+                tx.wake_after(Duration::from_millis(100));
+            }
             // Agents resolve comments over MCP; pick that up when the database has moved.
-            if due_home {
-                *last_home_poll = clock;
-                if let Some(stamp) = pending_stamp {
-                    match e.refresh_name(db) {
-                        Some(did) => changed |= did,
-                        None => refresh_ok = false,
-                    }
-                    let previous = e.branches.clone();
-                    refresh_ok &= e.refresh_branches(db);
-                    changed |= previous != e.branches;
-                    let before = e.comments.clone();
-                    refresh_ok &= e.refresh_comments(db);
-                    changed |= before != e.comments;
-                    if refresh_ok {
-                        *last_db_stamp = Some(stamp);
-                    }
+            if pending_stamp.is_some() {
+                match e.refresh_name(db) {
+                    Some(did) => changed |= did,
+                    None => refresh_ok = false,
                 }
+                let previous = e.branches.clone();
+                refresh_ok &= e.refresh_branches(db);
+                changed |= previous != e.branches;
+                let before = e.comments.clone();
+                refresh_ok &= e.refresh_comments(db);
+                changed |= before != e.comments;
             }
             // A notice leaves on its own after six seconds.
             match (&e.status, &e.status_seen) {
                 (None, _) => e.status_seen = None,
                 (Some(m), Some((seen, at))) if m == seen => {
-                    if clock - at > 6.0 {
+                    if clock - at >= 6.0 {
                         e.status = None;
                         e.status_seen = None;
                         changed = true;
+                    } else {
+                        tx.wake_at(at + 6.0);
                     }
                 }
-                (Some(m), _) => e.status_seen = Some((m.clone(), clock)),
+                (Some(m), _) => {
+                    e.status_seen = Some((m.clone(), clock));
+                    tx.wake_at(clock + 6.0);
+                }
             }
         }
         Screen::Home(h) => {
-            let _ = db.try_clear_editor_focus();
+            if db.try_clear_editor_focus().is_err() {
+                tx.wake_after(Duration::from_millis(100));
+            }
             if dithering {
                 tx.wake_after(dither_step);
                 changed = true;
             }
-            // A local write wakes Rune. Coalesce a stream of edits without
-            // postponing library refresh indefinitely, even while agents type.
-            let generation = db.edit_generation();
-            let notified = generation != *last_library_change;
-            if notified && clock - *last_home_poll < 0.1 {
-                tx.wake_after(std::time::Duration::from_millis(100));
-            } else if due_home || notified {
-                *last_home_poll = clock;
-                *last_library_change = generation;
-                // Heads only: loading every document every two seconds read megabytes on the UI thread.
+            if pending_stamp.is_some() {
                 if let Ok(heads) = db.design_heads(h.listing()) {
                     if heads != h.designs {
                         h.replace_designs(db, heads);
                         changed = true;
                     }
-                    if refresh_ok && let Some(stamp) = pending_stamp {
-                        *last_db_stamp = Some(stamp);
-                    }
+                } else {
+                    refresh_ok = false;
                 }
             }
             // The archive undo notice expires on its own.
@@ -733,6 +765,18 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             // A completed thumbnail wakes Rune. Only headless and synchronous
             // fallbacks use the time budget here.
             changed |= h.build_previews(db, std::time::Duration::from_millis(8));
+            if h.needs_preview_step() {
+                tx.wake_after(Duration::ZERO);
+            }
+        }
+    }
+    if let Some(stamp) = pending_stamp {
+        if refresh_ok && stamp.1 != 0 {
+            *last_db_stamp = Some(stamp);
+        } else {
+            *refresh_pending = true;
+            external_edits.invalidate();
+            tx.wake_after(Duration::from_millis(400));
         }
     }
     s.publish_play();
@@ -1434,6 +1478,7 @@ fn main() {
     let options = rune::WindowOptions::default().transparent(cfg!(target_os = "macos") && prefs.vibrancy);
     let app = with_window_input(rune::App::new(spec))
         .window_options(options)
+        .unfocused_fps(30.0)
         .color_scheme(prefs.theme.scheme())
         .titlebar(rune::Titlebar::new(48.0).traffic_lights(18.0, 17.0))
         .window_backdrop(prefs.window_backdrop())
@@ -1452,7 +1497,6 @@ fn main() {
     let app = menu::install_file_menu(app);
     #[cfg(target_os = "macos")]
     let app = window_haptics::install(app);
-    // Rune coalesces wakeups. Poll still checks for edits from standalone MCP processes.
     let handle = app.handle();
     app.init_send(move || startup.open(), move |opened| {
         let mut state = App::from_startup(opened, rune::is_headless());
@@ -1460,6 +1504,13 @@ fn main() {
             #[cfg(target_os = "macos")]
             {
                 state.updates = updates::Updates::start(state.prefs.automatic_updates, handle.clone());
+                if let Ok(db) = &state.db && Db::editor_session_start().is_some() {
+                    let store = handle.clone();
+                    match store_watch::StoreWatch::start(db, move || store.wake()) {
+                        Ok(watch) => state.store_watch = Some(watch),
+                        Err(error) => eprintln!("Sheet could not watch the database ({error}); checking periodically instead."),
+                    }
+                }
             }
             let window = handle.clone();
             state.player.observe_window(move || window.is_visible() && window.is_minimized() != Some(true));
@@ -1467,6 +1518,8 @@ fn main() {
             state.presence.on_change(move || activity.wake());
             let layout = handle.clone();
             state.external_edits.on_ready(move || layout.wake());
+            let saves = handle.clone();
+            state.save_wake = Some(std::sync::Arc::new(move || saves.wake()));
             if let Screen::Home(home) = &mut state.screen {
                 let thumbnails = handle.clone();
                 home.on_previews_ready(move || thumbnails.wake());
@@ -1504,6 +1557,12 @@ fn save_cameras_on_quit(app: &mut App, _: &mut Tx) {
     }
     for ed in background.iter_mut() {
         ed.save_cameras(db);
+    }
+    if let Screen::Editor(ed) = screen {
+        ed.finish_saves(db);
+    }
+    for ed in background.iter_mut() {
+        ed.finish_saves(db);
     }
 }
 

@@ -4,6 +4,11 @@
 #![cfg(target_os = "macos")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod workers;
+pub use workers::*;
+mod watch;
+pub use watch::{FileWatch, process_start};
+
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2_app_kit::{

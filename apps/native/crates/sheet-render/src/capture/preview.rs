@@ -62,7 +62,7 @@ pub fn page_preview(doc: Arc<Document>, page: &sheet_model::PageId, images: &cra
     }).collect();
     let background = doc.stage_color(page).and_then(sheet_css::color::parse_color)
         .map(|c| crate::color(c.resolve(sheet_css::Rgba::BLACK))).unwrap_or(rune::Color::TRANSPARENT);
-    let scene = Scene { doc, styled, layout, screen: None, region, background, shaders: Default::default(), images: images.clone(), markup: vec![] };
+    let scene = Scene { doc, styled, layout, lists: Default::default(), screen: None, region, background, shaders: Default::default(), images: images.clone(), markup: vec![] };
     PagePreview { scene, layers }
 }
 
@@ -125,7 +125,7 @@ impl PagePreview {
     fn draw(&self, region: [f32; 4], scale: f32, format: ImageFormat) -> Result<Captured, CaptureError> {
         let s = &self.scene;
         let scene = Scene {
-            doc: s.doc.clone(), styled: s.styled.clone(), layout: s.layout.clone(),
+            doc: s.doc.clone(), styled: s.styled.clone(), layout: s.layout.clone(), lists: Default::default(),
             region, background: s.background, images: s.images.clone(),
             screen: None, shaders: Default::default(), markup: vec![],
         };
@@ -176,7 +176,7 @@ fn overview_scale(w: f32, h: f32) -> Result<f32, CaptureError> {
 
 /// Apply the root-local crop and output scale after layout, just before rasterization.
 pub fn preview(doc: Arc<Document>, opts: &CaptureOptions<'_>, request: PreviewOptions) -> Result<Preview, CaptureError> {
-    let mut scene = scene(doc, opts)?;
+    let mut scene = scene(doc, opts, request.region.is_none())?;
     let [left, top, w, h] = scene.region;
     let (region, scale) = request.fit(w, h, opts.pixel_ratio)?;
     scene.region = [left + region[0], top + region[1], region[2], region[3]];

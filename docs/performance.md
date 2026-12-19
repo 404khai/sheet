@@ -60,6 +60,45 @@ The first four cases run eight warmups and 100 measured iterations. For a quick 
 cargo test --locked --release -p sheet benchmarks::editing -- --ignored --exact --nocapture
 ```
 
+## Apple Silicon frame preparation and idle checks
+
+From `apps/native` on macOS, with an awake display and the test window visible:
+
+```sh
+SHEET_BENCH_SAMPLES=32 cargo test --locked -p sheet-render tests::frame_pipeline -- --ignored --exact --nocapture
+cargo test --locked -p sheet benchmarks::scale_10k -- --ignored --exact --nocapture
+cargo test --locked -p sheet-shaders tests::gallery_submissions -- --ignored --exact --nocapture
+cargo build --locked -p sheet --features rune/frame-profile
+python3 scripts/bench-macos.py target/debug/sheet --seconds 45
+```
+
+`frame_pipeline` measures 48 independently positioned frames (6,960 nodes, including mixed-script text). `prepare` includes cascade, layout, text measurement and display-list recording. `through_view` adds replay into Rune elements, **not** GPU completion or presentation. Set `SHEET_BENCH_BACKGROUND=1` to sample the background pool instead. Small pages, in-flow roots, sibling-dependent selectors and container queries use the whole-page path.
+
+`bench-macos.py` creates a temporary catalog and opens real windows. Leave the mouse and keyboard alone. It replays six seconds of pan/zoom in the editor, waits seven seconds after the last input, then measures the whole process (100% = one CPU core). It also checks Home. Any redraw, focus heartbeat or ≥0.5% CPU fails the idle check. Use `--scene editor` or `--scene home-light` to isolate a case. Interrupt wakeups are OS counters, not redraws. This test disables automatic update checks and uses no animated content.
+
+On macOS the app watches SQLite WAL changes, uses the editor process's start time to validate idle selections, and schedules one-shot deadlines for transient UI. If the watch or process identity is unavailable it falls back to polling. Camera, folded-layer and named-version saves can use the background pool; revision-checked document transactions still return synchronously.
+
+### M4 measurements
+
+MacBook Air, Apple M4 (4 performance + 6 efficiency cores), 16 GB, macOS 27.0, Xcode 27.2. These are optimized dev/test builds (workspace opt-level 1, dependencies 2), not release numbers.
+
+Medians of six alternating process pairs against `ed1c639a`, using the same workload with the old layout/paint calls on the baseline. The frame test discards four warmups and measures 32 iterations per process.
+
+| Work | Before | After |
+| --- | ---: | ---: |
+| 6,960 nodes through Rune view construction | 9.22 ms | 5.10 ms |
+| Same, median of per-run p95 | 10.22 ms | 6.21 ms |
+| 10,164 nodes, warm layout | 13.23 ms | 9.87 ms |
+| 10,164 nodes, paint-only recolor | 6.78 ms | 4.70 ms |
+| 10,164 nodes, pan frame | 2.23 ms | 2.24 ms |
+
+- **Allocations:** across eight identical frame iterations including warmup, process heap allocations fell from 2.36 million to 1.34 million (535 MB to 394 MB cumulative). The persistent pool trades less churn for more retained memory: heap at trace end rose from 2.2 MB to 7.4 MB, and reserved stack VM from 21 MB to 36 MB. Neither measure is peak RSS.
+- **Time Profiler:** 4,990 of 5,577 sampled `sheet-frame-*` stacks ran on performance cores and all 16,698 sampled `sheet-bg-*` stacks on efficiency cores during separate pipeline runs. QoS biases scheduling; it does not pin a thread to a core.
+- **Metal System Trace:** the 19-shader gallery went from 19 command buffers to 3 per pass (572 total over 26 paired passes, no buffer errors). Median gallery time including readback was 8.11 ms individually versus 2.77 ms batched across five runs. Different dimensions or reuse of the same program split a batch to avoid overwriting uniforms.
+- **Display:** animation requests follow Rune's display link rather than a fixed 16 ms delay. The six-second camera replay logged 360 Rune frames (median gap 16.667 ms, p95 16.711 ms). The physical panel supports 60 Hz only; 120 input events per second do not demonstrate 120 Hz presentation.
+- **Idle:** Home measured 0.014% over 35 seconds, with no frames or focus writes. The editor measured 0.0054% over 45 seconds with no frames or focus writes before the final CSS reuse change. The final editor runs received external input (2 and 140 events, 1 and 3 redraws respectively), so neither qualified as a static sample. Both stayed below 0.5% CPU.
+- **Power:** this Xcode's Power Profiler rejected macOS targets. Activity Monitor, process CPU time, wakeups and frame logs provide the idle checks instead.
+
 ## Native Play benchmarks
 
 On Apple M4, a native Play script with three linked frames, hover states, a form, and animation sampled 840 frames on a 120 Hz virtual clock at 1440 × 900 pt and 2× scale: during active Play, CPU p95 was **4.14 ms** and p99 was **6.11 ms** (74.1 frames per wall-clock second with GPU completion waits, exercising form typing and value restoration across navigation).

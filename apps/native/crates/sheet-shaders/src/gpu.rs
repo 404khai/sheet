@@ -7,23 +7,28 @@ use std::collections::HashMap;
 
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen};
 use rune::wgpu;
+use rune_staging::Readback;
 
 use crate::glsl::{self, Block};
 use crate::{Params, Shader, Uniform};
 
 /// Paper's default cap on a shader canvas: 1920×1080 at 2×.
 pub const MAX_PIXELS: f32 = 1920.0 * 1080.0 * 4.0;
+const RETAIN_PIXELS: u32 = 2_500_000;
+pub(crate) const MAX_BATCH: usize = 8;
 
 #[derive(Debug)]
 pub enum RenderError {
     /// The GLSL could not be rewritten or compiled; the box stays empty.
     Compile { shader: String, detail: String },
+    Readback,
 }
 
 impl std::fmt::Display for RenderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RenderError::Compile { shader, detail } => write!(f, "the {shader} shader could not be compiled ({detail}); its box draws empty, and the design is unchanged"),
+            RenderError::Readback => write!(f, "the GPU did not return a shader frame; retry the preview"),
         }
     }
 }
@@ -66,8 +71,66 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     programs: HashMap<String, CachedProgram>,
-    target: Option<Offscreen>,
+    target: Option<Target>,
     noise: Option<(wgpu::TextureView, wgpu::Sampler, f32)>,
+    #[cfg(test)]
+    pub(super) submissions: usize,
+}
+
+struct Target {
+    surface: Offscreen,
+    slots: Vec<Readback>,
+}
+
+impl Target {
+    fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sheet shader target"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: OFFSCREEN_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        Self { surface: Offscreen::from_texture(texture), slots: Vec::new() }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Draw<'a> {
+    shader: &'a Shader,
+    params: &'a Params,
+    pixels: (u32, u32),
+    scale: f32,
+    seconds: f32,
+}
+
+impl<'a> Draw<'a> {
+    pub fn new(shader: &'a Shader, params: &'a Params, size: (f32, f32), scale: f32, seconds: f32) -> Self {
+        let mut scale = if scale.is_finite() && scale > 0.0 { scale } else { 0.25 };
+        let (w, h) = (size.0.max(1.0), size.1.max(1.0));
+        if w * h * scale * scale > MAX_PIXELS {
+            scale = (MAX_PIXELS / (w * h)).sqrt();
+        }
+        let pixels = (((w * scale).round() as u32).clamp(1, 8192), ((h * scale).round() as u32).clamp(1, 8192));
+        Self { shader, params, pixels, scale, seconds }
+    }
+
+    fn batch_len(draws: &[Self]) -> usize {
+        let (w, h) = draws[0].pixels;
+        let pitch = rune_staging::padded_row_bytes(w, 4);
+        let limit = (RETAIN_PIXELS * 4 / pitch / h).clamp(1, MAX_BATCH as u32) as usize;
+        let mut n = 1;
+        while n < limit && n < draws.len()
+            && draws[n].pixels == (w, h)
+            && !draws[..n].iter().any(|d| d.shader.name == draws[n].shader.name)
+        {
+            n += 1;
+        }
+        n
+    }
 }
 
 /// A frame's pixels: straight-alpha sRGB RGBA, row by row.
@@ -84,6 +147,8 @@ impl Renderer {
         Renderer {
             #[cfg(test)]
             lifetime: Default::default(),
+            #[cfg(test)]
+            submissions: 0,
             device: gpu.device.clone(), queue: gpu.queue.clone(), programs: HashMap::new(), target: None, noise: None,
         }
     }
@@ -189,12 +254,65 @@ impl Renderer {
     /// Draws `shader` with `params` into a box of `size` CSS px at `scale` device pixels per px
     /// (lowered to stay within [`MAX_PIXELS`]), `seconds` into its animation.
     pub fn render(&mut self, shader: &Shader, params: &Params, size: (f32, f32), scale: f32, seconds: f32) -> Result<Frame, RenderError> {
-        let mut scale = if scale.is_finite() && scale > 0.0 { scale } else { 0.25 };
-        let (w, h) = (size.0.max(1.0), size.1.max(1.0));
-        if w * h * scale * scale > MAX_PIXELS {
-            scale = (MAX_PIXELS / (w * h)).sqrt();
+        self.submit(&[Draw::new(shader, params, size, scale, seconds)]).next().ok_or(RenderError::Readback)?
+    }
+
+    pub fn render_batch(&mut self, mut draws: &[Draw<'_>]) -> Vec<Result<Frame, RenderError>> {
+        let mut frames = Vec::with_capacity(draws.len());
+        while !draws.is_empty() {
+            let batch = self.submit(draws);
+            draws = &draws[batch.len()..];
+            frames.extend(batch);
         }
-        let (pw, ph) = (((w * scale).round() as u32).clamp(1, 8192), ((h * scale).round() as u32).clamp(1, 8192));
+        frames
+    }
+
+    pub(crate) fn submit(&mut self, draws: &[Draw<'_>]) -> impl ExactSizeIterator<Item = Result<Frame, RenderError>> {
+        let draws = &draws[..Draw::batch_len(draws)];
+        let (width, height) = draws[0].pixels;
+        let mut target = self.target.take().filter(|t| (t.surface.width, t.surface.height) == (width, height))
+            .unwrap_or_else(|| Target::new(&self.device, width, height));
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut frames = [const { Err(RenderError::Readback) }; MAX_BATCH];
+        for (i, &draw) in draws.iter().enumerate() {
+            frames[i] = self.encode(draw, &target.surface, &mut encoder).map(|()| {
+                while target.slots.len() <= i {
+                    target.slots.push(Readback::new(&self.device, "sheet shader readback", width, height, 4));
+                }
+                target.slots[i].copy_from(&mut encoder, target.surface.texture());
+                Frame { width, height, rgba: Vec::new() }
+            });
+        }
+        let mut reusable = true;
+        if frames.iter().any(Result::is_ok) {
+            self.queue.submit([encoder.finish()]);
+            #[cfg(test)]
+            { self.submissions += 1; }
+            for (i, result) in frames.iter().enumerate() {
+                if result.is_ok() {
+                    target.slots[i].buffer().slice(..).map_async(wgpu::MapMode::Read, |_| {});
+                }
+            }
+            reusable = wgpu::health::poll(&self.device, wgpu::PollType::wait_indefinitely()).is_ok();
+        }
+        for (i, result) in frames.iter_mut().enumerate() {
+            let Ok(frame) = result else { continue };
+            if let Some(mut rgba) = target.slots[i].try_take_mapped() {
+                unpremultiply(&mut rgba);
+                frame.rgba = rgba;
+            } else {
+                reusable = false;
+                *result = Err(RenderError::Readback);
+            }
+        }
+        if reusable && width * height <= RETAIN_PIXELS {
+            self.target = Some(target);
+        }
+        frames.into_iter().take(draws.len())
+    }
+
+    fn encode(&mut self, draw: Draw<'_>, target: &Offscreen, encoder: &mut wgpu::CommandEncoder) -> Result<(), RenderError> {
+        let Draw { shader, params, pixels: (pw, ph), scale, seconds } = draw;
         let program = match self.programs.get_mut(&shader.name) {
             Some(p) if std::ptr::eq(p.definition.as_ref(), shader) => &mut p.result,
             Some(p) if p.definition.fragment == shader.fragment && p.definition.noise == shader.noise => {
@@ -231,11 +349,6 @@ impl Renderer {
             self.queue.write_buffer(&program.buffer, 0, &bytes);
             program.inputs = Some(Inputs { params: params.clone(), size: (pw, ph), scale });
         }
-        // Keep a single target. Switching dimensions drops the old allocation
-        // before creating a new one, including during a sequence of resizes.
-        let target = self.target.take().filter(|t| (t.width, t.height) == (pw, ph))
-            .unwrap_or_else(|| Offscreen::new(&self.device, pw, ph));
-        let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("paper shader"),
@@ -254,15 +367,7 @@ impl Renderer {
             pass.set_bind_group(0, &program.bind, &[]);
             pass.draw(0..6, 0..1);
         }
-        target.copy(&mut encoder);
-        self.queue.submit([encoder.finish()]);
-        let mut rgba = target.read(&self.device);
-        // Don't hold oversized export targets (texture plus staging buffer).
-        if pw * ph <= 2_500_000 {
-            self.target = Some(target);
-        }
-        unpremultiply(&mut rgba);
-        Ok(Frame { width: pw, height: ph, rgba })
+        Ok(())
     }
 }
 

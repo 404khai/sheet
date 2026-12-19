@@ -8,7 +8,7 @@ use sheet_css::StyledTree;
 use sheet_db::{Db, DbError, DesignSummary, branches::Draft};
 use sheet_layout::Layout;
 use sheet_model::{Document, NodeId, PageId};
-use sheet_render::{Images, lay_out};
+use sheet_render::{DisplayLists, Images, lay_out_visible};
 
 use super::{Editor, changed_frames, say};
 
@@ -100,16 +100,18 @@ impl Editor {
 pub(super) struct PageLayout {
     pub(super) styled: StyledTree,
     pub(super) layout: Layout,
+    pub(super) lists: DisplayLists,
     pub(super) awaits: bool,
     pub(super) frames: Vec<NodeId>,
 }
 
 impl PageLayout {
-    pub(super) fn full(doc: &Document, page: &PageId, images: &Images) -> Self {
-        let ((styled, layout), awaits) = Images::awaiting(|| lay_out(doc, page, images));
+    pub(super) fn full(doc: &Document, page: &PageId, images: &Images, bounds: Option<[f32; 4]>) -> Self {
+        let ((styled, layout, lists), awaits) = Images::awaiting(|| lay_out_visible(doc, page, images, bounds));
         Self {
             styled,
             layout,
+            lists,
             awaits,
             frames: Vec::new(),
         }
@@ -117,7 +119,7 @@ impl PageLayout {
 
     pub(super) fn restyle(doc: &Document, page: &PageId, styled: &StyledTree, layout: &Layout) -> Option<Self> {
         let (styled, layout) = sheet_render::restyle_paint_only(doc, page, styled, layout)?;
-        Some(Self { styled, layout, awaits: false, frames: Vec::new() })
+        Some(Self { styled, layout, lists: Default::default(), awaits: false, frames: Vec::new() })
     }
 
     pub(super) fn splice(
@@ -144,6 +146,7 @@ impl PageLayout {
         Some(Self {
             styled,
             layout,
+            lists: Default::default(),
             awaits,
             frames,
         })
@@ -156,6 +159,7 @@ struct Request {
     design: String,
     branch: Option<String>,
     page: PageId,
+    bounds: Option<[f32; 4]>,
     images: Images,
     layout_awaits: bool,
     base: Option<Snapshot>,
@@ -174,6 +178,7 @@ impl Request {
             design: ed.design.id.clone(),
             branch: ed.branch.as_ref().map(|b| b.id.clone()),
             page: ed.page.clone(),
+            bounds: ed.padded_view(),
             images: ed.images.clone(),
             layout_awaits: ed.layout_awaits,
             base,
@@ -189,7 +194,7 @@ impl Request {
                 PageLayout::splice(&before, &next.doc, &page, &self.images, &styled, &layout)
                     .or_else(|| (!self.layout_awaits).then(|| PageLayout::restyle(&next.doc, &page, &styled, &layout)).flatten())
             })
-            .unwrap_or_else(|| PageLayout::full(&next.doc, &page, &self.images));
+            .unwrap_or_else(|| PageLayout::full(&next.doc, &page, &self.images, self.bounds));
         Ok((next, layout))
     }
 }
@@ -211,6 +216,7 @@ impl Worker {
         let (requests, jobs) = mpsc::channel();
         let (send, results) = mpsc::channel();
         std::thread::Builder::new().name("sheet-layout".into()).spawn(move || {
+            sheet_render::workers::interactive_thread();
             let db = match Db::open_worker(&path) {
                 Ok(db) => db,
                 Err(e) => {
@@ -259,7 +265,11 @@ impl ExternalEdits {
         self.last_poll = None;
     }
 
-    pub fn poll(&mut self, ed: &mut Editor, db: &Db, clock: f64) -> bool {
+    pub fn invalidate(&mut self) {
+        self.last_poll = None;
+    }
+
+    pub fn poll(&mut self, ed: &mut Editor, db: &Db, clock: f64, watching: bool, tx: &mut rune::Tx) -> bool {
         if !ed.gesture.is_idle() {
             return false;
         }
@@ -285,6 +295,12 @@ impl ExternalEdits {
                     };
                     let _ = worker.requests.send(Job::Release(retired));
                 }
+                Ok(Err(e)) if current && e.is_busy() => {
+                    self.pending = None;
+                    self.last_poll = None;
+                    tx.wake_after(std::time::Duration::from_millis(100));
+                    return false;
+                }
                 Ok(Err(e)) if current => {
                     ed.status = Some(say(&e));
                     changed = true;
@@ -304,7 +320,7 @@ impl ExternalEdits {
         let generation = db.edit_generation();
         if self
             .last_poll
-            .is_some_and(|(seen, at)| seen == generation && clock - at < 0.4)
+            .is_some_and(|(seen, at)| seen == generation && (watching || clock - at < 0.4))
         {
             return changed;
         }
@@ -315,6 +331,11 @@ impl ExternalEdits {
         };
         match revision {
             Ok(Some(rev)) if rev != ed.revision() => {}
+            Err(e) if e.is_busy() => {
+                self.last_poll = None;
+                tx.wake_after(std::time::Duration::from_millis(100));
+                return changed;
+            }
             Err(e) => {
                 ed.status = Some(say(&e));
                 return true;

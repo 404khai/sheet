@@ -3,6 +3,7 @@
 mod appearance;
 mod auto_layout;
 mod external;
+mod saves;
 mod media;
 mod navigation;
 mod selection_styles;
@@ -147,6 +148,7 @@ pub struct Editor {
     redo: Vec<Step>,
     pub pan: [f32; 2],
     page_cameras: std::collections::HashMap<PageId, ([f32; 2], f32)>,
+    saves: saves::Saves,
     pub zoom: f32,
     pub live_pan: Live<[f32; 2]>,
     pub live_zoom: Live<f32>,
@@ -192,6 +194,7 @@ pub struct Editor {
     /// frame into it only while it is still the layout shown (or the gesture's base), diffing
     /// against that document; a preview's layout never becomes a splice base.
     laid: Option<(Arc<Document>, Arc<Layout>)>,
+    display_lists: std::cell::Cell<sheet_render::DisplayLists>,
     /// A frame painted while an image it shows was loading: its arrival repaints the canvas.
     pub paint_awaits: std::cell::Cell<bool>,
     /// The page and component lists of the document they were read from; see [`Editor::lists`].
@@ -340,7 +343,7 @@ pub struct Editor {
     /// Only a scratch file created in this session is eligible for automatic archival.
     pub created_here: bool,
     /// The document the next commit counts from (the last commit, or where it began).
-    pub head: Option<Rc<Document>>,
+    pub head: Option<Arc<Document>>,
     /// Whether anything changed since `head`: Commit is enabled only then.
     pub dirty: bool,
 }
@@ -760,12 +763,13 @@ impl Editor {
         let page = None;
         // Read before laying out: an image finishing during layout still counts as news.
         let images_seen = images.generation();
-        let ((styled, layout), layout_awaits) = sheet_render::Images::awaiting(|| lay_out(&doc, &page, &images));
+        let ((styled, layout, lists), layout_awaits) = sheet_render::Images::awaiting(|| sheet_render::lay_out_recorded(&doc, &page, &images));
         let stage_edit = TextEdit::new(doc.stage_color(&page).unwrap_or(""));
         let layout = Arc::new(layout);
         let mut ed = Editor {
             design,
             laid: Some((doc.clone(), layout.clone())),
+            display_lists: std::cell::Cell::new(lists),
             doc,
             page,
             styled: Arc::new(styled),
@@ -779,6 +783,7 @@ impl Editor {
             redo: Vec::new(),
             pan: [0.0, 0.0],
             page_cameras: Default::default(),
+            saves: Default::default(),
             zoom: 1.0,
             live_pan: Live::new([0.0, 0.0]),
             live_zoom: Live::new(1.0),
@@ -1002,7 +1007,7 @@ impl Editor {
             Ok(v) => self.versions = v,
             Err(e) => self.status = Some(e.to_string()),
         }
-        self.head = db.head(&self.design.id, target.as_deref(), &self.doc).ok().map(Rc::new);
+        self.head = db.head(&self.design.id, target.as_deref(), &self.doc).ok().map(Arc::new);
         self.sync_dirty();
     }
 
@@ -1010,27 +1015,6 @@ impl Editor {
     /// changed, so Commit is never wrongly disabled.
     fn sync_dirty(&mut self) {
         self.dirty = self.head.as_ref().is_none_or(|h| h.differs(&self.doc));
-    }
-
-    /// Commits the current document to what is open (Main or the branch) under the typed
-    /// message, or "Commit N" when it is empty. Closes the commit dialog when it saves.
-    pub fn save_version(&mut self, db: &Db) {
-        self.refresh_versions(db);
-        let name = self.version_name.text.trim().to_owned();
-        let name = if name.is_empty() { format!("Version {}", self.versions.len() + 1) } else { name };
-        let target = self.branch.as_ref().map(|b| b.id.clone());
-        let notice = match db.commit(&self.design.id, target.as_deref(), &name, &self.doc, true) {
-            Ok(Some(v)) => {
-                self.status_seen = None;
-                self.version_name = TextEdit::new("");
-                self.committing = false;
-                format!("Saved \u{201c}{}\u{201d} as a version of {} (+{} \u{2212}{} ~{}).", v.message, self.target_name(), v.added, v.removed, v.changed)
-            }
-            Ok(None) => format!("Nothing changed on {} since its last saved version, so no version was saved.", self.target_name()),
-            Err(e) => e.to_string(),
-        };
-        self.refresh_versions(db);
-        self.status = Some(notice);
     }
 
     /// What is open, as people read it: "Main" or the branch's name.
@@ -1462,7 +1446,7 @@ impl Editor {
     }
 
     fn layout_document(&mut self) {
-        self.install_layout(external::PageLayout::full(&self.doc, &self.page, &self.images));
+        self.install_layout(external::PageLayout::full(&self.doc, &self.page, &self.images, self.padded_view()));
     }
 
     /// Lays out only the top-level frame that changed since the last committed layout, when
@@ -1498,7 +1482,20 @@ impl Editor {
         true
     }
 
+    pub(crate) fn take_display_lists(&self, paint: &sheet_render::Paint<'_>) -> sheet_render::DisplayLists {
+        let lists = self.display_lists.take();
+        if self.laid.as_ref().is_some_and(|(doc, layout)| {
+            std::ptr::eq(paint.layout, layout.as_ref()) && std::ptr::eq(paint.doc, doc.as_ref())
+                && std::ptr::eq(paint.styled, self.styled.as_ref())
+        }) {
+            lists
+        } else {
+            Default::default()
+        }
+    }
+
     fn install_layout(&mut self, page: external::PageLayout) {
+        self.display_lists.set(page.lists);
         self.styled = Arc::new(page.styled);
         self.layout = Arc::new(page.layout);
         self.laid = Some((self.doc.clone(), self.layout.clone()));
@@ -1582,9 +1579,7 @@ impl Editor {
         self.rows_gen += 1;
         let mut ids: Vec<String> = self.collapsed.iter().filter(|n| self.doc.nodes.contains_key(*n)).cloned().collect();
         ids.sort();
-        if let Err(e) = db.set_collapsed_layers(&self.design.id, &ids) {
-            self.status = Some(format!("The folded layers could not be remembered ({e}); they stay folded until the design closes."));
-        }
+        self.save_folded(db, ids);
     }
 
     /// Restores the layers folded shut when this design was last open.
@@ -1614,20 +1609,6 @@ impl Editor {
                 }
             }
             Err(e) => self.status = Some(format!("The saved camera could not be read ({e}); the canvas zooms to fit instead.")),
-        }
-    }
-
-    /// Writes every page's camera (the one on screen included), so the design reopens where
-    /// the person left it next launch.
-    pub fn save_cameras(&mut self, db: &Db) {
-        if let Some((page, pan, zoom)) = self.editing_camera() {
-            self.page_cameras.insert(page, (pan, zoom));
-        }
-        for (page, (pan, zoom)) in &self.page_cameras {
-            if let Err(e) = db.set_page_camera(&self.design.id, page.as_deref(), *pan, *zoom) {
-                self.status = Some(format!("The camera could not be remembered ({e}); the design opens zoomed to fit next time."));
-                return;
-            }
         }
     }
 
@@ -2061,6 +2042,7 @@ impl Editor {
     /// Parked tabs keep their editable state. The player belongs to the visible
     /// screen, which will produce fresh pixel handles when the tab is restored.
     pub fn park(&mut self) {
+        self.display_lists.take();
         self.agent_motion.clear();
         self.parked = true;
         self.shader_plan = None;
@@ -2078,15 +2060,13 @@ impl Editor {
 
     /// Writes the open design, branch, page and selection for agents' `getSelection`, when
     /// they changed since the last write. A failed write keeps the old one and tries again.
-    pub fn publish_focus(&mut self, db: &Db) {
+    pub fn publish_focus(&mut self, db: &Db) -> bool {
         if self.published_focus.as_ref().is_some_and(|old| {
             old.design_id == self.design.id && old.page_id == self.page
                 && old.draft_id.as_ref() == self.branch.as_ref().map(|b| &b.id)
                 && old.selection.iter().eq(self.selection())
         }) {
-            // Transient busy failures are retried by the next poll.
-            let _ = db.refresh_editor_focus();
-            return;
+            return db.refresh_editor_focus().is_ok();
         }
         let focus = sheet_db::EditorFocus {
             design_id: self.design.id.clone(),
@@ -2096,7 +2076,9 @@ impl Editor {
         };
         if db.try_set_editor_focus(&focus).is_ok() {
             self.published_focus = Some(focus);
+            return true;
         }
+        false
     }
 
     pub fn selection(&self) -> impl Iterator<Item = &NodeId> {
@@ -4378,7 +4360,14 @@ impl Editor {
     }
 
     pub fn refresh_name(&mut self, db: &Db) -> Option<bool> {
-        let name = db.design_name(&self.design.id).ok()?;
+        let name = match db.design_name(&self.design.id) {
+            Ok(name) => name,
+            Err(error) if error.is_busy() => return None,
+            Err(error) => {
+                self.status = Some(say(&error));
+                return Some(true);
+            }
+        };
         if self.design.name != name {
             self.update_name(name);
             return Some(true);

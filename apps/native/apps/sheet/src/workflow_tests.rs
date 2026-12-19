@@ -2,6 +2,122 @@
 use crate::{App, editor::Tool};
 
 #[test]
+fn quiet_home_and_editor_request_no_poll_or_redraw_after_a_notice_expires() {
+    let mut app = App::init_at(":memory:".into(), true);
+    let step = |app: &mut App, clock| {
+        let mut tx = rune::Tx { clock, ..Default::default() };
+        let changed = crate::poll(app, clock, &mut tx);
+        (changed, tx.wakes)
+    };
+    step(&mut app, 0.);
+    assert_eq!(step(&mut app, 0.2), (false, vec![]));
+    app.create();
+    let editor = app.editor_mut().expect("editor");
+    editor.status = Some("Saved".to_owned());
+    let (_, timers) = step(&mut app, 1.);
+    assert_eq!(timers, vec![std::time::Duration::from_secs(6)]);
+    assert_eq!(step(&mut app, 7.), (true, vec![]));
+    assert!(app.editor().expect("editor").status.is_none());
+    assert_eq!(step(&mut app, 35.), (false, vec![]));
+}
+
+#[test]
+fn background_view_saves_flush_the_latest_camera_before_reopen() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let mut app = App::init_at(dir.path().join("view.db"), true);
+    let (sent, ready) = std::sync::mpsc::channel();
+    app.save_wake = Some(std::sync::Arc::new(move || {
+        let thread = std::thread::current();
+        let _ = sent.send(thread.name().unwrap_or_default().to_string());
+    }));
+    app.create();
+    let id = app.editor().expect("editor").design.id.clone();
+    app.with_editor(|ed, db| {
+        ed.add_frame(db, 500., 400., "Panel");
+        let frame = ed.selected.clone().expect("frame");
+        ed.toggle_collapsed(db, &frame, false);
+        ed.fitted = true;
+        for x in 1..=24 {
+            ed.set_camera([x as f32, 7.], 1.5);
+            ed.save_cameras(db);
+        }
+    });
+    assert!(ready.recv_timeout(std::time::Duration::from_secs(5)).expect("worker").starts_with("sheet-bg-"));
+    app.close_tab(&id);
+    let db = app.db.as_ref().expect("db");
+    assert_eq!(db.page_cameras(&id).expect("camera"), vec![(None, [24., 7.], 1.5)]);
+    assert_eq!(db.collapsed_layers(&id).expect("folds").len(), 1);
+    app.open(&id);
+    assert!(app.editor().expect("reopened").has_saved_camera());
+}
+
+#[test]
+fn background_versions_keep_the_submitted_document_and_target() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let mut app = App::init_at(dir.path().join("versions.db"), true);
+    let (sent, ready) = std::sync::mpsc::channel();
+    app.save_wake = Some(std::sync::Arc::new(move || {
+        let _ = sent.send(std::thread::current().name().unwrap_or_default().to_owned());
+    }));
+    app.create();
+    app.with_editor(|ed, db| {
+        ed.add_frame(db, 500., 400., "First");
+        let first = ed.doc.clone();
+        ed.version_name.text = "Snapshot".into();
+        ed.save_version(db);
+        ed.version_name.text = "Second".into();
+        ed.add_frame(db, 320., 200., "Later");
+        assert!(ready.recv_timeout(std::time::Duration::from_secs(5)).expect("save").starts_with("sheet-bg-"));
+        assert!(ed.poll_saves(db));
+        assert!(ed.dirty);
+        assert_eq!(ed.version_name.text, "Second");
+        assert_eq!(ed.versions.len(), 1);
+        let version = &ed.versions[0];
+        assert_eq!(version.message, "Snapshot");
+        assert!(!db.version_document(&version.id).expect("snapshot").differs(&first));
+        ed.save_version(db);
+        ed.create_branch(db);
+        ed.finish_saves(db);
+        assert!(ed.branch.is_some());
+        assert!(ed.versions.is_empty());
+        assert_eq!(db.versions(&ed.design.id).expect("main").len(), 2);
+        ed.add_frame(db, 320., 200., "On branch");
+        ed.version_name.text = "x".repeat(201).into();
+        ed.save_version(db);
+        ed.finish_saves(db);
+        assert!(ed.status.as_ref().is_some_and(|s| s.contains("200")));
+        assert!(ed.versions.is_empty());
+        assert!(ed.dirty);
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_wal_change_wakes_a_quiet_window_and_survives_the_refresh_throttle() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let path = dir.path().join("watch.db");
+    let mut app = App::init_at(path.clone(), true);
+    let (sent, updates) = std::sync::mpsc::channel();
+    let db = app.db.as_ref().expect("db");
+    app.store_watch = Some(crate::store_watch::StoreWatch::start(db, move || { let _ = sent.send(()); }).expect("watch"));
+    let mut step = |at| {
+        let mut tx = rune::Tx { clock: at, ..Default::default() };
+        let changed = crate::poll(&mut app, at, &mut tx);
+        (changed, tx.wakes)
+    };
+    assert_eq!(step(0.), (false, vec![]));
+    let other = sheet_db::Db::open_worker(&path).expect("writer");
+    other.create("External file").expect("create");
+    updates.recv_timeout(std::time::Duration::from_secs(5)).expect("WAL notification");
+    let (changed, wakes) = step(0.025);
+    assert!(!changed && !wakes.is_empty());
+    assert!(step(0.11).0);
+    assert_eq!(step(0.25), (false, vec![]));
+    let crate::Screen::Home(home) = &app.screen else { panic!("not on Home") };
+    assert_eq!(home.designs.len(), 1);
+}
+
+#[test]
 fn play_follows_one_live_selection_and_exits_without_a_selection() {
     let mut app = App::init_at(":memory:".into(), true);
     app.create();

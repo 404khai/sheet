@@ -13,7 +13,7 @@ use sheet_layout::Layout;
 use sheet_model::Document;
 use sheet_model::{annotations::Markup, pages::PageId};
 
-use crate::paint::{BoxTransform, Paint, content_bounds};
+use crate::paint::{BoxTransform, DisplayLists, Paint, content_bounds};
 use crate::text_host::color;
 use crate::{lay_out_in, page_box, page_of};
 
@@ -91,6 +91,7 @@ pub(crate) struct Scene {
     pub(crate) doc: Arc<Document>,
     pub(crate) styled: StyledTree,
     pub(crate) layout: Layout,
+    lists: Mutex<DisplayLists>,
     /// Isolate one device screen or cover frame from the rest of the canvas.
     screen: Option<usize>,
     /// The region captured, in page CSS px.
@@ -145,6 +146,11 @@ fn thumbnail_frame(styled: &StyledTree, layout: &Layout, page: [f32; 4], size: (
 /// Page 1 fitted into a file tile. A matching cover runs to the edge. Other
 /// page shapes keep `pad` points around the artwork. Empty pages draw nothing.
 pub fn thumbnail(doc: Arc<Document>, styled: StyledTree, layout: Layout, size: (f32, f32), pad: f32, ratio: f32, images: &crate::Images) -> Result<Option<rune::Pixels>, CaptureError> {
+    thumbnail_prepared(doc, (styled, layout, DisplayLists::default()), size, pad, ratio, images)
+}
+
+pub fn thumbnail_prepared(doc: Arc<Document>, prepared: (StyledTree, Layout, DisplayLists), size: (f32, f32), pad: f32, ratio: f32, images: &crate::Images) -> Result<Option<rune::Pixels>, CaptureError> {
+    let (styled, layout, lists) = prepared;
     let Some(page) = content_bounds(&layout) else { return Ok(None) };
     let screen = thumbnail_frame(&styled, &layout, page, size);
     let b = screen.map_or(page, |i| layout.boxes[i].rect);
@@ -157,7 +163,7 @@ pub fn thumbnail(doc: Arc<Document>, styled: StyledTree, layout: Layout, size: (
     let stage = doc.stage_color(&None).and_then(parse_color).map(|c| color(c.resolve(sheet_css::Rgba::BLACK)));
     let gpu = gpu()?;
     let shaders = surface_stills(&gpu, &doc, &styled, &layout, (k * ratio).clamp(0.25, 2.0), screen, Some(region));
-    let scene = Scene { doc, styled, layout, screen, region, background: stage.unwrap_or(Color::TRANSPARENT), shaders, images: images.clone(), markup: Vec::new() };
+    let scene = Scene { doc, styled, layout, lists: Mutex::new(lists), screen, region, background: stage.unwrap_or(Color::TRANSPARENT), shaders, images: images.clone(), markup: Vec::new() };
     let (pw, ph) = ((w * ratio).ceil() as u32, (h * ratio).ceil() as u32);
     // The scene lays out at page size and the device scale shrinks it into the thumbnail.
     let mut rt = Runtime::new(scene, view, (region[2], region[3]), rune::Env::new(false, k * ratio));
@@ -184,7 +190,7 @@ fn straight_alpha(pixels: &mut [u8]) {
 
 fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layout, scale: f32, screen: Option<usize>, region: Option<[f32; 4]>) -> Frames {
     let mut out = Frames::default();
-    let mut shaders: Option<sheet_shaders::Renderer> = None;
+    let mut shaders = Vec::new();
     for b in layout.boxes.iter().filter(|b| !b.anonymous) {
         let node = &styled.nodes[b.styled];
         if !node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE) { continue; }
@@ -211,8 +217,16 @@ fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layou
         }
         let Some(id) = node.node_id() else { continue };
         let Some((shader, params)) = sheet_shaders::info(doc.nodes.get(id)) else { continue };
-        let renderer = shaders.get_or_insert_with(|| sheet_shaders::Renderer::new(gpu));
-        if let Ok(f) = renderer.render(shader, &params, (b.rect[2], b.rect[3]), scale, sheet_shaders::STILL_SECONDS) {
+        shaders.push((id, shader, params, (b.rect[2], b.rect[3])));
+    }
+    if shaders.is_empty() { return out; }
+    let mut renderer = sheet_shaders::Renderer::new(gpu);
+    let draws: Vec<_> = shaders.iter().map(|(_, shader, params, size)| {
+        sheet_shaders::gpu::Draw::new(shader, params, *size, scale, sheet_shaders::STILL_SECONDS)
+    }).collect();
+    let rendered = renderer.render_batch(&draws);
+    for ((id, ..), result) in shaders.into_iter().zip(rendered) {
+        if let Ok(f) = result {
             out.nodes.insert(id.to_owned(), rune::Pixels::from_rgba(f.width, f.height, f.rgba));
         }
     }
@@ -225,11 +239,12 @@ fn view(s: &Scene, cx: &mut Cx<Scene>) -> El {
 
 fn scene_element(s: &Scene, scale: f32) -> El {
     let paint = Paint { layout: &s.layout, styled: &s.styled, doc: &s.doc, media: &s.shaders, images: &s.images, skip: None, scale };
+    let mut lists = std::mem::take(&mut *s.lists.lock().unwrap_or_else(|e| e.into_inner()));
     let world = match s.screen {
-        Some(i) => el().child(paint.boxed(i, [0.0, 0.0], &|_| None).unwrap_or_else(el)),
+        Some(i) => el().child(lists.paint(&paint, i, [0.0, 0.0], &|_| None, &|_, _, _, e| e).unwrap_or_else(el)),
         None => {
             let [x, y, w, h] = s.region;
-            paint.world_in(None, &|_| None, Some([x, y, x + w, y + h]))
+            paint.world_in(None, &|_| None, Some([x, y, x + w, y + h]), &mut lists)
         }
     }.absolute(-s.region[0], -s.region[1]);
     let mut crop = el().size(s.region[2], s.region[3]).fill(s.background).clip_rounded(0.0).child(world);
@@ -266,7 +281,7 @@ fn retain_gpu(gpu: &Arc<Gpu>) {
 }
 
 /// The region and background a capture of `opts.root` shows, with the layout it comes from.
-pub(crate) fn scene(doc: Arc<Document>, opts: &CaptureOptions<'_>) -> Result<Scene, CaptureError> {
+pub(crate) fn scene(doc: Arc<Document>, opts: &CaptureOptions<'_>, record: bool) -> Result<Scene, CaptureError> {
     let page = match opts.root {
         Some(id) if !doc.nodes.contains_key(id) => return Err(CaptureError::MissingNode(id.to_owned())),
         Some(id) => page_of(&doc, id),
@@ -276,7 +291,8 @@ pub(crate) fn scene(doc: Arc<Document>, opts: &CaptureOptions<'_>) -> Result<Sce
         None => (opts.width, page_box(&doc, &None).1),
         Some(_) => page_box(&doc, &page),
     };
-    let (styled, layout) = lay_out_in(&doc, &page, size, opts.images);
+    let recording = if record && opts.root.is_none() { crate::Recording::Paint(None) } else { crate::Recording::Skip };
+    let (styled, layout, lists) = crate::prepare(&doc, &doc.visible_roots(&page), size, opts.images, recording);
     let screen = opts.root
         .filter(|id| doc.nodes.get(*id).and_then(sheet_model::frames::DeviceFrame::of).is_some())
         .and_then(|id| layout.by_node.get(id).copied());
@@ -299,12 +315,12 @@ pub(crate) fn scene(doc: Arc<Document>, opts: &CaptureOptions<'_>) -> Result<Sce
         None => content_bounds(&layout).unwrap_or([0.0, 0.0, size.0, size.1]),
     };
     let background = if screen.is_some() { Color::TRANSPARENT } else { stage.unwrap_or(Color::WHITE) };
-    Ok(Scene { doc, styled, layout, screen, region, background, shaders: Frames::default(), images: opts.images.clone(), markup: Vec::new() })
+    Ok(Scene { doc, styled, layout, lists: Mutex::new(lists), screen, region, background, shaders: Frames::default(), images: opts.images.clone(), markup: Vec::new() })
 }
 
 /// Renders `opts.root` (or Page 1) of `doc` to an encoded image.
 pub fn capture(doc: Arc<Document>, opts: &CaptureOptions<'_>) -> Result<Captured, CaptureError> {
-    draw(scene(doc, opts)?, opts.pixel_ratio.clamp(1.0, 3.0), opts.format)
+    draw(scene(doc, opts, true)?, opts.pixel_ratio.clamp(1.0, 3.0), opts.format)
 }
 
 /// Captures a frame from a browser preview document already scoped to that frame.
@@ -319,7 +335,7 @@ pub fn capture_play(doc: Arc<Document>, root: &str, viewport: (f32, f32), images
         .map(|c| color(c.resolve(sheet_css::Rgba::BLACK)))
         .unwrap_or(Color::WHITE);
     let scene = Scene {
-        doc, styled, layout, screen: Some(screen),
+        doc, styled, layout, lists: Default::default(), screen: Some(screen),
         region: [x, y, viewport.0, viewport.1], background,
         shaders: Frames::default(), images: images.clone(), markup: Vec::new(),
     };
@@ -351,7 +367,7 @@ pub fn capture_region(doc: Arc<Document>, page: &PageId, region: [f32; 4], marku
     }
     let (styled, layout) = lay_out_in(&doc, page, page_box(&doc, page), images);
     let background = doc.stage_color(page).and_then(parse_color).map(|c| color(c.resolve(sheet_css::Rgba::BLACK))).unwrap_or(Color::WHITE);
-    let scene = Scene { doc, styled, layout, region, background, screen: None, shaders: Frames::default(), images: images.clone(), markup: markup.to_vec() };
+    let scene = Scene { doc, styled, layout, lists: Default::default(), region, background, screen: None, shaders: Frames::default(), images: images.clone(), markup: markup.to_vec() };
     let ratio = (1400.0 / region[2].max(region[3])).min(1.0);
     draw(scene, ratio, ImageFormat::Png)
 }

@@ -27,6 +27,204 @@ fn no_images() -> &'static Images {
     I.get_or_init(Images::default)
 }
 
+fn multi_frame(extra_css: &str, extra: &str) -> Document {
+    let doc = Document::empty("multi", "Frames", 0.);
+    let mut html = format!("<style>main{{background:#fefefe;border-radius:9px;overflow:hidden}} \
+        p{{font:13px/18px Inter;margin:0}} strong{{color:#1234ab}} {extra_css}</style>");
+    for i in 0..12 {
+        html.push_str(&format!("<main style='position:absolute;left:{}px;top:{}px;width:180px;height:192px;z-index:{}'>\
+            <div style='position:absolute;top:0;left:2px;z-index:3;transform:rotate(3deg);background:linear-gradient(60deg,red,blue)'>\
+            <svg viewBox='0 0 20 20' width='20' height='20'><path d='M2 0L5 16L18 0Z'/></svg></div>\
+            <div style='opacity:0'><p>hidden</p></div><input placeholder='find'>\
+            <p style='text-shadow:1px 2px 2px red'>Frame {i}</p>", (i % 4) * 161, (i / 4) * 181, 12 - i));
+        for n in 0..8 {
+            html.push_str(&format!("<p>今日 <strong>layer {n}</strong> • café</p>"));
+        }
+        if i == 7 { html.push_str(extra); }
+        html.push_str("</main>");
+    }
+    let import = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    doc.apply(&sheet_model::Transaction::new("Frames", import.operations)).expect("insert").document
+}
+
+#[test]
+#[ignore = "native frame pipeline benchmark; see docs/performance.md"]
+fn frame_pipeline() {
+    use std::fmt::Write;
+    use std::time::Instant;
+
+    let mut doc = Document::empty("catalog", "Catalog", 0.);
+    for row in 0..6 {
+        let mut html = String::new();
+        if row == 0 {
+            html.push_str("<style>main{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;overflow:hidden}
+                article{padding:8px;border-radius:8px;background:linear-gradient(80deg,#fff,#e8eef8)}
+                h2{font-size:17px}p{font-size:13px}strong{color:#245ac3;padding:1px 2px}</style>");
+        }
+        for col in 0..8 {
+            write!(html, "<main style='position:absolute;left:{}px;top:{}px;width:790px;height:640px'>", col * 820, row * 670).expect("frame");
+            for i in 0..18 {
+                write!(html, "<article><h2>Project {row}-{col} · {i}</h2><p>Inventory <strong>{i} units</strong> remaining · आर्ट</p></article>").expect("card");
+            }
+            html.push_str("</main>");
+        }
+        let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("import");
+        doc = doc.apply(&sheet_model::Transaction::new("Catalog", plan.operations)).expect("insert").document;
+    }
+    let samples = std::env::var("SHEET_BENCH_SAMPLES").map_or(24, |v| v.parse::<usize>().expect("samples"));
+    assert!((1..=1000).contains(&samples));
+    if std::env::var_os("SHEET_BENCH_BACKGROUND").is_some() {
+        workers::background_thread();
+    }
+    let images = no_images();
+    let mut prepare = Vec::new();
+    let mut through_view = Vec::new();
+    for i in 0..samples + 4 {
+        let start = Instant::now();
+        let (styled, layout, mut lists) = lay_out_recorded(&doc, &None, images);
+        let prepared = start.elapsed().as_micros();
+        let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images, scale: 2., skip: None };
+        let view = paint.world_in(None, &|_| None, None, &mut lists);
+        std::hint::black_box(&view);
+        let elapsed = start.elapsed().as_micros();
+        assert_eq!(paint.roots().len(), 48);
+        if i >= 4 {
+            prepare.push(prepared);
+            through_view.push(elapsed);
+        }
+    }
+    println!("metric,median_us,p95_us,nodes");
+    for (metric, mut times) in [("prepare", prepare), ("through_view", through_view)] {
+        times.sort_unstable();
+        println!("{metric},{},{},{}", times[samples / 2], times[(samples * 95).div_ceil(100) - 1], doc.node_count());
+    }
+}
+
+#[test]
+fn recorded_frames_match_one_cascade_layout_and_paint_in_z_order() {
+    let doc = multi_frame("", "");
+    let roots = doc.visible_roots(&None);
+    let size = page_box(&doc, &None);
+    assert_eq!(roots.len(), 12);
+    assert!(doc.nodes.len() >= 400);
+    let (styled, layout, mut commands) = lay_out_recorded(&doc, &None, no_images());
+    if workers::frames(&roots, |_| ()).is_some() {
+        assert_eq!(commands.len(), roots.len());
+    }
+    let mut host = RuneHost { images: &|_| None };
+    let (reference, single) = style_and_lay_out(&doc, &roots, size, &mut host, Default::default());
+    assert_eq!(styled.by_id, reference.by_id);
+    assert_eq!(layout.by_node, single.by_node);
+    assert_eq!(styled.nodes.len(), reference.nodes.len());
+    assert_eq!(layout.boxes.len(), single.boxes.len());
+    for (a, b) in styled.nodes.iter().zip(&reference.nodes) {
+        assert_eq!((a.parent, &a.children, &a.style), (b.parent, &b.children, &b.style));
+    }
+    for (a, b) in layout.boxes.iter().zip(&single.boxes) {
+        assert_eq!((a.styled, a.rect, &a.children, &a.content), (b.styled, b.rect, &b.children, &b.content));
+        assert_eq!((a.hit_bounds, a.paint_bounds), (b.hit_bounds, b.paint_bounds));
+    }
+    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, scale: 1.75, skip: None, media: &NoMedia, images: no_images() };
+    assert_eq!(paint.roots()[0], layout.by_node[roots.last().expect("last")]);
+    for &root in paint.roots().iter() {
+        let sequence = std::cell::RefCell::new(Vec::new());
+        let wrap = |id: &str, rect, clips, content| {
+            sequence.borrow_mut().push((id.to_owned(), rect, clips));
+            content
+        };
+        let _ = paint.boxed_with(root, [2., 7.], &|_| None, &wrap);
+        let expected = sequence.take();
+        let _ = commands.paint(&paint, root, [2., 7.], &|_| None, &wrap);
+        assert!(!expected.is_empty());
+        assert_eq!(expected, sequence.take());
+    }
+    assert_eq!(commands.len(), 0);
+}
+
+#[test]
+fn recording_culls_only_paint_and_replays_after_the_view_moves() {
+    let doc = multi_frame("", "");
+    let bounds = [1., 1., 50., 50.];
+    let (styled, layout, mut lists) = lay_out_visible(&doc, &None, no_images(), Some(bounds));
+    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1. };
+    let roots = paint.roots();
+    assert_eq!(roots.len(), 12);
+    let visible = roots.iter().filter(|&&r| !paint.clipped_outside(r, bounds)).count();
+    assert!((1..roots.len()).contains(&visible));
+    if workers::frames(&doc.visible_roots(&None), |_| ()).is_some() {
+        assert_eq!(lists.len(), visible);
+    }
+    for &root in roots.iter() {
+        assert!(lists.paint(&paint, root, [0.; 2], &|_| None, &|_, _, _, e| e).is_some());
+    }
+    assert_eq!(lists.len(), 0);
+}
+
+#[test]
+fn coupled_frames_fall_back_and_captures_keep_the_same_pixels() {
+    let parallel = multi_frame("", "");
+    let serial = multi_frame("main + main.never {color:red}", "");
+    let (_, _, commands) = lay_out_recorded(&serial, &None, no_images());
+    assert_eq!(commands.len(), 0);
+    for css in [
+        "main {position:static !important}",
+        "main {top:auto !important;bottom:auto !important}",
+        "@container (width > 100px) {p {color:blue}}",
+    ] {
+        let (_, _, lists) = lay_out_recorded(&multi_frame(css, ""), &None, no_images());
+        assert_eq!(lists.len(), 0, "{css}");
+    }
+    let Some(whole) = capture_or_skip(parallel, &opts(None, 1.0)) else { return };
+    let reference = capture_or_skip(serial, &opts(None, 1.0)).expect("serial");
+    assert_eq!((whole.width, whole.height), (reference.width, reference.height));
+    assert!(whole.bytes == reference.bytes);
+}
+
+#[test]
+fn persistent_workers_preserve_image_observations_and_keep_decodes_in_the_background() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let doc = multi_frame("", "<img src='asset:missing'>");
+    let (sent, receive) = mpsc::channel();
+    let images = Images::new(Arc::new(move |_| {
+        let thread = std::thread::current();
+        let _ = sent.send(thread.name().unwrap_or_default().to_owned());
+        None
+    }), true);
+    let (wake, ready) = mpsc::channel();
+    images.on_ready(move || { let _ = wake.send(()); });
+    let (_, pending) = Images::awaiting(|| lay_out_recorded(&doc, &None, &images));
+    assert!(pending);
+    assert!(receive.recv_timeout(Duration::from_secs(5)).expect("worker").starts_with("sheet-bg-"));
+    ready.recv_timeout(Duration::from_secs(5)).expect("settled");
+    let (_, (waiting, failed, _)) = Images::observe(|| lay_out_recorded(&doc, &None, &images));
+    assert!(!waiting && failed);
+    let (_, observed) = Images::observe(|| lay_out_recorded(&multi_frame("", ""), &None, &images));
+    assert_eq!(observed, (false, false, false));
+}
+
+#[test]
+fn work_stealing_reuses_pool_threads_and_keeps_input_order() {
+    let roots: Vec<String> = (0..120).map(|i| i.to_string()).collect();
+    let work = |chunk: &[String]| {
+        let thread = std::thread::current();
+        (thread.id(), thread.name().unwrap_or_default().to_owned(), chunk.to_vec())
+    };
+    let Some(first) = workers::frames(&roots, work) else { return };
+    let second = workers::frames(&roots, work).expect("frame pool");
+    for run in [&first, &second] {
+        assert!(run.iter().all(|(_, name, _)| name.starts_with("sheet-frame-")));
+        assert!(run.iter().flat_map(|(_, _, ids)| ids.iter()).eq(&roots));
+    }
+    for (id, name, _) in first.iter().chain(&second) {
+        assert!(second.iter().filter(|(_, n, _)| n == name).all(|(thread, _, _)| thread == id));
+    }
+    let bg = workers::background(|| workers::frames(&roots, work));
+    if let Some(bg) = bg {
+        assert!(bg.iter().all(|(_, name, _)| name.starts_with("sheet-bg-")));
+    }
+}
+
 fn opts(root: Option<&str>, ratio: f32) -> CaptureOptions<'_> {
     CaptureOptions { root, width: 1440.0, pixel_ratio: ratio, format: ImageFormat::Png, images: no_images() }
 }

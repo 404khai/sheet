@@ -11,6 +11,7 @@ use rune::Pixels;
 use rune::render::Gpu;
 
 use crate::{Params, Renderer, Shader};
+use crate::gpu::Draw;
 
 const FRAME: Duration = Duration::from_millis(33);
 const RETRY: Duration = Duration::from_millis(250);
@@ -351,19 +352,17 @@ fn run(shared: Shared) {
         };
         let frame_start = Instant::now();
         let t = start.elapsed().as_secs_f32() + crate::STILL_SECONDS;
-        let mut moving = false;
-        for slot in &*jobs {
-            moving |= slot.animated;
-            if !slot.animated && slot.drawn.load(Ordering::Acquire) {
-                continue;
-            }
+        let moving = jobs.iter().any(|slot| slot.animated);
+        let mut active = jobs.iter().filter(|slot| slot.animated || !slot.drawn.load(Ordering::Acquire));
+        let draws: Vec<_> = active.clone().map(|slot| {
             let job = &slot.job;
-            let at = if slot.animated {
-                t
-            } else {
-                crate::STILL_SECONDS
-            };
-            let rendered = renderer.render(job.shader, &job.params, job.size, job.scale, at);
+            let at = if slot.animated { t } else { crate::STILL_SECONDS };
+            Draw::new(job.shader, &job.params, job.size, job.scale, at)
+        }).collect();
+        let mut offset = 0;
+        while offset < draws.len() {
+            let rendered = renderer.submit(&draws[offset..]);
+            offset += rendered.len();
             // A new plan can arrive during a draw. Don't spend the remainder
             // of this frame rendering a gallery the user already closed.
             let Ok(current) = lock.lock() else { return };
@@ -371,12 +370,14 @@ fn run(shared: Shared) {
                 break;
             }
             drop(current);
-            match rendered {
-                Ok(f) => {
-                    slot.pixels.set(f.width, f.height, f.rgba);
-                    slot.drawn.store(true, Ordering::Release);
+            for (result, slot) in rendered.zip(&mut active) {
+                match result {
+                    Ok(f) => {
+                        slot.pixels.set(f.width, f.height, f.rgba);
+                        slot.drawn.store(true, Ordering::Release);
+                    }
+                    Err(e) => eprintln!("[sheet] {e}"),
                 }
-                Err(e) => eprintln!("[sheet] {e}"),
             }
         }
         let Ok(current) = lock.lock() else { return };

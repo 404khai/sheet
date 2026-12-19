@@ -1833,6 +1833,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
         _ => None,
     };
     let paint = Paint { layout: &layout, styled: &styled, doc: &doc, media: &ed.shader_frames, images: &ed.images, skip: lifted, scale };
+    let mut lists = ed.take_display_lists(&paint);
     let live = |id: &str| -> Option<El> {
         let dragging = selected.as_deref() == Some(id);
         let reveal = ed.agent_motion.reveal(id);
@@ -1881,8 +1882,9 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
         let frame_gen = id.and_then(|id| ed.frame_gens.get(id)).copied().unwrap_or(0);
         let version = (&ed.design.id, ed.canvas_gen, frame_gen, live_gen, motion_gen, holds_selection, t.dark, lifting, scale.to_bits());
         let paint_awaits = &ed.paint_awaits;
+        let lists = &mut lists;
         world = world.child(memo(key.clone(), version, move || {
-            let (painted, awaits) = sheet_render::Images::awaiting(|| paint.boxed_with(r, [0.0, 0.0], live, wrap));
+            let (painted, awaits) = sheet_render::Images::awaiting(|| lists.paint(paint, r, [0.0, 0.0], live, wrap));
             if awaits {
                 paint_awaits.set(true);
             }

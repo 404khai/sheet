@@ -231,7 +231,7 @@ impl Sharing {
         let busy = matches!(sharing.phase, Phase::Discovering(_) | Phase::Preparing(_) | Phase::SettingUp(_) | Phase::Connecting(..));
         let animate = busy && sharing.open && !ed.agent_motion.reduced.get();
         if busy {
-            tx.wake_after(Duration::from_millis(if animate { 16 } else { 100 }));
+            tx.wake_after(if animate { Duration::ZERO } else { Duration::from_millis(100) });
             sharing.angle = if animate { (tx.clock() % 0.85 / 0.85) as f32 * std::f32::consts::TAU } else { 0. };
         }
         match sharing.advance(db, &ed.design.id, &ed.page) {

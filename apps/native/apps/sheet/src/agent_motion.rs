@@ -625,7 +625,7 @@ impl AgentMotion {
             }
         }
         if self.trace.is_some() || self.focus.is_some() || self.build.is_some() || self.arrived.is_some() {
-            tx.wake_after(Duration::from_millis(16));
+            tx.wake_after(Duration::ZERO);
         }
         true
     }

@@ -53,6 +53,7 @@ sheet-setup = { path = "crates/sheet-setup" }
 sheet-updates = { path = "crates/sheet-updates" }
 
 rune = { git = "https://github.com/anomalyco/rune", rev = "9442f6c11187a699213ac916d8ad6d8c14334227", features = ["native-file-dialog"] }
+rune-staging = { git = "https://github.com/anomalyco/rune", rev = "9442f6c11187a699213ac916d8ad6d8c14334227" }
 rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "9442f6c11187a699213ac916d8ad6d8c14334227", default-features = false, features = ["code-editor", "extra-widgets", "syntax"] }
 rune-fx = { git = "https://github.com/anomalyco/rune", rev = "9442f6c11187a699213ac916d8ad6d8c14334227" }
 rune-update = { git = "https://github.com/anomalyco/rune", rev = "9442f6c11187a699213ac916d8ad6d8c14334227" }
