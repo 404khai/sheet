@@ -343,7 +343,7 @@ impl<'a> Builder<'a> {
                         b.finish()
                     }
                     (None, Some(p)) => {
-                        let mut ps = s.clone();
+                        let mut ps = (**s).clone();
                         ps.color = s.color.with_alpha(s.color.a * 0.5);
                         b.push(&p, &ps, None);
                         b.finish()

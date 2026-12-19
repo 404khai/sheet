@@ -73,7 +73,7 @@ pub struct Styled {
     pub source: Source,
     pub parent: Option<usize>,
     pub children: Vec<usize>,
-    pub style: ComputedStyle,
+    pub style: Arc<ComputedStyle>,
     pub attributes: sheet_model::Props,
     /// The custom properties (without `--`) this node's winning declarations name in
     /// `var()`, sorted; empty for most nodes, so it costs no allocation.
@@ -758,6 +758,7 @@ impl StyledTree {
         let mut vars: Vec<Rc<HashMap<String, Rc<str>>>> = Vec::with_capacity(n);
         let mut container_properties: Vec<[Option<String>; 2]> = Vec::with_capacity(n);
         let mut by_id = HashMap::with_capacity(n.saturating_sub(1));
+        let mut shared = SharedStyles::default();
         let root_style = ComputedStyle::root();
         let mut candidates = Vec::new();
         let mut decls: Vec<((bool, u8, Specificity, usize), Cow<'_, str>, &str)> = Vec::with_capacity(32);
@@ -925,9 +926,30 @@ impl StyledTree {
             }
             vars.push(own_vars);
             container_properties.push(container_values);
+            let style = shared.share(style);
             nodes.push(Arc::new(Styled { source, parent, children: std::mem::take(&mut children_of[i]), style, attributes, uses, container }));
         }
         StyledTree { nodes, by_id: Arc::new(by_id), container_queries, sibling_selectors }
+    }
+}
+
+/// The last few distinct computed styles, so repeated cards, rows and their parts share one
+/// allocation: a 10k-node design repeats a few hundred styles many times over.
+#[derive(Default)]
+struct SharedStyles {
+    recent: [Option<Arc<ComputedStyle>>; 16],
+    next: usize,
+}
+
+impl SharedStyles {
+    fn share(&mut self, style: ComputedStyle) -> Arc<ComputedStyle> {
+        if let Some(hit) = self.recent.iter().flatten().find(|s| ***s == style) {
+            return hit.clone();
+        }
+        let style = Arc::new(style);
+        self.recent[self.next] = Some(style.clone());
+        self.next = (self.next + 1) % self.recent.len();
+        style
     }
 }
 

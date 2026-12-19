@@ -3536,7 +3536,7 @@ impl Editor {
             ..sheet_css::style::compute(&BTreeMap::new(), scope, scope.font_size, size)
         };
         let wrapper = &self.layout.boxes[*self.layout.by_node.get(page)?];
-        if wrapper.rect != [0., 0., size.0, size.1] || self.styled.nodes[wrapper.styled].style != plain {
+        if wrapper.rect != [0., 0., size.0, size.1] || *self.styled.nodes[wrapper.styled].style != plain {
             return None;
         }
         let (styled, layout) = sheet_render::lay_out_roots(&self.doc, roots, size, &self.images);
