@@ -4,7 +4,7 @@ export type Guest = { name: string; color: number }
 export type Rect = [number, number, number, number]
 const glyphs = ['hash', 'type', 'shapes', 'image', 'link', 'toggle-left', 'component', 'viewfinder'] as const
 type Glyph = typeof glyphs[number]
-type Page = { region: Rect; layers: [string, Rect, Glyph][]; version: string; image: HTMLImageElement }
+type Page = { region: Rect; layers: [string, Rect, Glyph][]; version: string; image: ImageBitmap }
 type Metadata = Omit<Page, 'image'> & { name: string; branch: string; pages: string[]; index: number; mime: 'image/png' | 'image/webp' }
 type Presence = { guests: Guest[]; you: string; version: string }
 type Session = Pick<Metadata, 'name' | 'branch' | 'pages'> & Pick<Presence, 'guests' | 'you'>
@@ -73,16 +73,12 @@ async function loadPage(path: string, signal: AbortSignal) {
   if (split < 0) throw new ViewerError('The page download was incomplete. Try opening the link again.')
   const data: unknown = JSON.parse(new TextDecoder().decode(bytes.subarray(0, split)))
   if (!snapshot(data)) throw new ViewerError('Sheet returned an incomplete page. Ask the owner to reopen the design.')
-  const src = URL.createObjectURL(new Blob([bytes.subarray(split + 1)], { type: data.mime }))
-  try {
-    const image = new Image()
-    image.src = src
-    await image.decode()
+  const image = await createImageBitmap(new Blob([bytes.subarray(split + 1)], { type: data.mime }))
+  if (signal.aborted) {
+    image.close()
     signal.throwIfAborted()
-    return { ...data, image }
-  } finally {
-    URL.revokeObjectURL(src)
   }
+  return { ...data, image }
 }
 
 export function useViewer() {
@@ -101,7 +97,7 @@ export function useViewer() {
     const controller = new AbortController()
     const { signal } = controller
     let timer: number
-    let current: Metadata | undefined
+    let current: (Metadata & { image: ImageBitmap }) | undefined
     let busy = false
     let failures = 0
     const fail = (message: string) => {
@@ -122,7 +118,9 @@ export function useViewer() {
         const page = await loadPage(path, AbortSignal.any([signal, AbortSignal.timeout(30000)]))
         clearTimeout(slow)
         clearTimeout(deadline)
+        const previous = current
         current = page
+        if (previous) window.setTimeout(() => previous.image.close(), 500)
         document.title = page.name + ' · Sheet'
         const { name, branch, pages, index } = page
         setView({ kind: 'ready', info: { name, branch, pages, guests, you }, index, page, status: 'connected' })
@@ -159,7 +157,7 @@ export function useViewer() {
       timer = window.setTimeout(poll, current ? 2500 : 1500)
     }
     void poll()
-    return () => { controller.abort(); clearTimeout(timer); clearTimeout(slow); clearTimeout(deadline) }
+    return () => { controller.abort(); clearTimeout(timer); clearTimeout(slow); clearTimeout(deadline); current?.image.close() }
   }, [choice])
   return { view, choose }
 }

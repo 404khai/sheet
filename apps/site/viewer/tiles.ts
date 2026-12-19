@@ -7,11 +7,11 @@ type FetchTile = (key: string, signal: AbortSignal) => Promise<ImageBitmap | und
 
 // One queue per page revision. Panning changes the queue without restarting
 // downloads that still cover the viewport.
-export function tileCache(fetchTile: FetchTile, redraw: () => void, failed: () => void) {
+export function tileCache(fetchTile: FetchTile, redraw: () => void, failed: () => void, concurrency = 2, maxCached = 96) {
   const images = new Map<string, Tile>()
   const active = new Map<string, AbortController>()
   let pending: Cell[] = []
-  let limit = 24
+  let limit = maxCached
 
   async function worker() {
     while (pending.length) {
@@ -61,7 +61,7 @@ export function tileCache(fetchTile: FetchTile, redraw: () => void, failed: () =
           }
         }
       }
-      limit = Math.max(24, wanted.size + 4)
+      limit = Math.max(maxCached, wanted.size + 8)
       pending.sort((a, b) => b.distance - a.distance)
     }
     for (const [key, controller] of active) {
@@ -70,8 +70,8 @@ export function tileCache(fetchTile: FetchTile, redraw: () => void, failed: () =
         active.delete(key)
       }
     }
-    // Leave a server worker free for presence and saves.
-    while (active.size < 2 && pending.length) void worker()
+    // Leave server workers free for presence and saves.
+    while (active.size < concurrency && pending.length) void worker()
   }
 
   function clear() {

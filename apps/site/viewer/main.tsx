@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { useViewer, type Guest, type Ready, type Rect } from './session'
-import { Artwork } from './artwork'
+import { Artwork, type ArtworkHandle } from './artwork'
 import { drag, wheelCamera, zoom, type Camera, type Point } from './camera'
 
 const icons = import.meta.glob<string>('../../native/apps/sheet/icons/glyphwork/solid/{sidebar,layers,file,eye,hash,type,shapes,image,toggle-left,component,minus,plus,viewfinder,hand,moon,sun,link,git-branch,alert-circle,users}.svg', {
@@ -23,26 +23,59 @@ function fit([x, y, w, h]: Rect, width: number, height: number): Camera {
   return { x: (width - w * z) / 2 - x * z, y: (height - h * z) / 2 - y * z, z }
 }
 
+function formatZoom(z: number) {
+  return (z < 0.01 ? (z * 100).toFixed(1) : Math.round(z * 100)) + '%'
+}
+
 function Canvas({ info, page, index, choose, status }: Ready & { choose: (index: number) => void }) {
   const [sidebar, showSidebar] = useState(() => innerWidth > 720)
   const [people, showPeople] = useState(false)
   const [dark, setDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches)
   const [selection, select] = useState<number>()
-  const [manual, setCamera] = useState<Camera>()
   const [size, resize] = useState([0, 0])
   const stage = useRef<HTMLDivElement>(null)
+  const artworkRef = useRef<ArtworkHandle>(null)
+  const percentRef = useRef<HTMLButtonElement>(null)
+  const boundsRef = useRef<DOMRect | null>(null)
+  const rafRef = useRef<number>(0)
+  const interactingRef = useRef(false)
+  const manualRef = useRef(false)
   const pointers = useRef(new Map<number, Point>())
   const width = size[0], height = size[1]
   const [, , w, h] = page.region
   const selected = selection === undefined ? undefined : page.layers[selection]?.[1]
-  const camera = manual ?? fit(selected ?? [0, 0, w, h], width, height)
-  const changeZoom = (factor: number) => setCamera(zoom(camera, factor, width / 2, height / 2))
+  const fitted = fit(selected ?? [0, 0, w, h], width, height)
+  const cameraRef = useRef(fitted)
+  if (!manualRef.current) cameraRef.current = fitted
+
+  const schedulePaint = (next: Camera, interacting: boolean) => {
+    manualRef.current = true
+    cameraRef.current = next
+    interactingRef.current = interacting
+    if (percentRef.current) percentRef.current.textContent = formatZoom(next.z)
+    if (rafRef.current) return
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = 0
+      artworkRef.current?.paint(cameraRef.current, interactingRef.current)
+    })
+  }
+
+  const changeZoom = (factor: number) => {
+    schedulePaint(zoom(cameraRef.current, factor, width / 2, height / 2), false)
+  }
   function focus(layer?: number) {
+    manualRef.current = false
+    const target = layer === undefined ? undefined : page.layers[layer]?.[1]
+    const next = fit(target ?? [0, 0, w, h], width, height)
+    cameraRef.current = next
+    if (percentRef.current) percentRef.current.textContent = formatZoom(next.z)
     select(layer)
-    setCamera(undefined)
+    artworkRef.current?.paint(next, false)
     if (innerWidth <= 720) showSidebar(false)
   }
-  const move = useEffectEvent((adjust: (current: Camera) => Camera) => setCamera(c => adjust(c ?? camera)))
+  const move = useEffectEvent((adjust: (current: Camera) => Camera) => {
+    schedulePaint(adjust(cameraRef.current), true)
+  })
   const key = useEffectEvent((event: KeyboardEvent) => {
     if (event.metaKey || event.ctrlKey || event.altKey) return
     if (event.key === '0' || event.key === 'Escape' || (event.shiftKey && event.code === 'Digit1')) focus()
@@ -52,19 +85,28 @@ function Canvas({ info, page, index, choose, status }: Ready & { choose: (index:
   useEffect(() => {
     const node = stage.current
     if (!node) return
-    const observer = new ResizeObserver(([entry]) => resize([entry.contentRect.width, entry.contentRect.height]))
+    const updateBounds = () => { boundsRef.current = node.getBoundingClientRect() }
+    const observer = new ResizeObserver(([entry]) => {
+      updateBounds()
+      resize([entry.contentRect.width, entry.contentRect.height])
+    })
     observer.observe(node)
-    return () => observer.disconnect()
+    window.addEventListener('resize', updateBounds)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', updateBounds)
+      if (rafRef.current) cancelAnimationFrame(rafRef.current)
+    }
   }, [])
   useEffect(() => {
     const node = stage.current
     if (!node) return
     let pinch: number | undefined
+    const getBounds = () => boundsRef.current ?? (boundsRef.current = node.getBoundingClientRect())
     const wheel = (event: WheelEvent) => {
       event.preventDefault()
       if (pinch !== undefined && (event.ctrlKey || event.metaKey)) return
-      const bounds = node.getBoundingClientRect()
-      move(c => wheelCamera(c, event, bounds))
+      move(c => wheelCamera(c, event, getBounds()))
     }
     // Safari sends a separate, cumulative gesture scale for trackpad pinch.
     const gesture = (event: Event) => {
@@ -74,7 +116,7 @@ function Canvas({ info, page, index, choose, status }: Ready & { choose: (index:
       pinch = event.scale
       if (event.type === 'gesturestart') return
       const factor = event.scale / previous
-      const bounds = node.getBoundingClientRect()
+      const bounds = getBounds()
       const x = 'clientX' in event && typeof event.clientX === 'number' ? event.clientX - bounds.left : bounds.width / 2
       const y = 'clientY' in event && typeof event.clientY === 'number' ? event.clientY - bounds.top : bounds.height / 2
       move(c => zoom(c, factor, x, y))
@@ -142,13 +184,12 @@ function Canvas({ info, page, index, choose, status }: Ready & { choose: (index:
       </>}
       <section>
         <div className="stage" ref={stage} aria-label="Design canvas"
-          data-compact={camera.z < 0.25}
           onDoubleClick={() => focus()}
           onContextMenu={e => e.preventDefault()}
           onPointerDown={e => {
             if (pointers.current.size >= 2) return
             e.currentTarget.setPointerCapture(e.pointerId)
-            const bounds = e.currentTarget.getBoundingClientRect()
+            const bounds = boundsRef.current ?? (boundsRef.current = e.currentTarget.getBoundingClientRect())
             pointers.current.set(e.pointerId, [e.clientX - bounds.left, e.clientY - bounds.top])
           }}
           onPointerUp={e => pointers.current.delete(e.pointerId)}
@@ -158,24 +199,13 @@ function Canvas({ info, page, index, choose, status }: Ready & { choose: (index:
             const previous = pointers.current.get(e.pointerId)
             if (!previous) return
             const other = Array.from(pointers.current).find(([id]) => id !== e.pointerId)?.[1]
-            const bounds = e.currentTarget.getBoundingClientRect()
+            const bounds = boundsRef.current ?? (boundsRef.current = e.currentTarget.getBoundingClientRect())
             const point: Point = [e.clientX - bounds.left, e.clientY - bounds.top]
             pointers.current.set(e.pointerId, point)
-            setCamera(c => drag(c ?? camera, previous, point, other))
+            schedulePaint(drag(cameraRef.current, previous, point, other), true)
           }}>
-          {page.layers.map(([name, [x, y, width]], i) => {
-            const pixels = width * camera.z
-            if (pixels < 42) return null
-            return <span className="caption" key={i} style={{
-              left: camera.x + x * camera.z + 4, top: Math.round(camera.y + y * camera.z), maxWidth: pixels - 8,
-            }}>{name}</span>
-          })}
-          <Artwork key={index + ':' + page.version} page={page} index={index} name={info.pages[index]}
-            camera={camera} width={width} height={height} status={status} />
-          {selected && <div className="outline" style={{
-            left: camera.x + selected[0] * camera.z, top: camera.y + selected[1] * camera.z,
-            width: selected[2] * camera.z, height: selected[3] * camera.z,
-          }} />}
+          <Artwork key={index + ':' + page.version} handle={artworkRef} page={page} index={index} name={info.pages[index]}
+            cameraRef={cameraRef} width={width} height={height} status={status} dark={dark} selected={selected} />
         </div>
         {status !== 'connected' && <div className="connection" role="status">
           <i className="spinner" aria-hidden="true" />{status === 'switching' ? 'Opening page…' : 'Reconnecting…'}
@@ -185,7 +215,7 @@ function Canvas({ info, page, index, choose, status }: Ready & { choose: (index:
           <button onClick={() => focus()} aria-label="Fit page" title="Fit page (0)"><Icon name="viewfinder" /></button>
           <span className="rule" />
           <button aria-label="Zoom out" title="Zoom out (−)" onClick={() => changeZoom(0.8)}><Icon name="minus" /></button>
-          <button className="percent" title="Actual size" onClick={() => changeZoom(1 / camera.z)}>{camera.z < 0.01 ? (camera.z * 100).toFixed(1) : Math.round(camera.z * 100)}%</button>
+          <button ref={percentRef} className="percent" title="Actual size" onClick={() => changeZoom(1 / cameraRef.current.z)}>{formatZoom(cameraRef.current.z)}</button>
           <button aria-label="Zoom in" title="Zoom in (+)" onClick={() => changeZoom(1.25)}><Icon name="plus" /></button>
         </div>
       </section>

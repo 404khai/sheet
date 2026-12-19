@@ -156,7 +156,7 @@ pub fn thumbnail(doc: Arc<Document>, styled: StyledTree, layout: Layout, size: (
     let region = [b[0] - ((w - b[2] * k) / 2.0) / k, b[1] - ((h - b[3] * k) / 2.0) / k, w / k, h / k];
     let stage = doc.stage_color(&None).and_then(parse_color).map(|c| color(c.resolve(sheet_css::Rgba::BLACK)));
     let gpu = gpu()?;
-    let shaders = surface_stills(&gpu, &doc, &styled, &layout, (k * ratio).clamp(0.25, 2.0), screen);
+    let shaders = surface_stills(&gpu, &doc, &styled, &layout, (k * ratio).clamp(0.25, 2.0), screen, Some(region));
     let scene = Scene { doc, styled, layout, screen, region, background: stage.unwrap_or(Color::TRANSPARENT), shaders, images: images.clone(), markup: Vec::new() };
     let (pw, ph) = ((w * ratio).ceil() as u32, (h * ratio).ceil() as u32);
     // The scene lays out at page size and the device scale shrinks it into the thumbnail.
@@ -182,12 +182,18 @@ fn straight_alpha(pixels: &mut [u8]) {
     }
 }
 
-fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layout, scale: f32, screen: Option<usize>) -> Frames {
+fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layout, scale: f32, screen: Option<usize>, region: Option<[f32; 4]>) -> Frames {
     let mut out = Frames::default();
     let mut shaders: Option<sheet_shaders::Renderer> = None;
     for b in layout.boxes.iter().filter(|b| !b.anonymous) {
         let node = &styled.nodes[b.styled];
         if !node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE) { continue; }
+        if let Some([rx, ry, rw, rh]) = region {
+            let [bx, by, bw, bh] = b.rect;
+            if bx + bw <= rx || bx >= rx + rw || by + bh <= ry || by >= ry + rh {
+                continue;
+            }
+        }
         // Only the isolated frame's shaders need a still at its larger scale.
         if let Some(root) = screen
             && !std::iter::successors(Some(b.styled), |&i| styled.nodes[i].parent)
@@ -318,7 +324,7 @@ pub fn capture_surface(doc: &Document, id: &str, viewport: (f32, f32), images: &
     let scale = (1_200.0 / laid.rect[2].max(laid.rect[3])).min(1.0);
     let single = Layout { boxes: vec![laid], by_node: Arc::default(), size: layout.size, page_size: layout.page_size };
     let device = gpu()?;
-    let pixels = surface_stills(&device, doc, &styled, &single, scale, None)
+    let pixels = surface_stills(&device, doc, &styled, &single, scale, None, None)
         .nodes.remove(id).ok_or_else(|| CaptureError::NotDrawn(id.into()))?;
     retain_gpu(&device);
     let (width, height) = pixels.size();
@@ -351,15 +357,16 @@ fn draw_observed<T>(mut scene: Scene, ratio: f32, format: ImageFormat, transpare
     }
     let (pw, ph) = (pw.max(1), ph.max(1));
     let gpu = gpu()?;
-    scene.shaders = surface_stills(&gpu, &scene.doc, &scene.styled, &scene.layout, ratio.max(2.0), scene.screen);
+    scene.shaders = surface_stills(&gpu, &scene.doc, &scene.styled, &scene.layout, ratio.max(2.0), scene.screen, Some(scene.region));
     let mut rt = Runtime::new(scene, view, (w, h), rune::Env::new(false, ratio));
     rt.set_transparent(transparent);
     // A large readback can be hundreds of MiB. Finish encoding it before
     // allocating another large one, even when many agents export at once.
     static LARGE: Mutex<()> = Mutex::new(());
     let _large = (pw * ph > 2_000_000).then(|| LARGE.lock().unwrap_or_else(|e| e.into_inner()));
+    let opaque_bg = rt.state.background.a >= 1.0;
     let (mut rgba, painted) = crate::Images::painted(|| draw_pixels(&gpu, pw, ph, &mut rt));
-    if transparent { straight_alpha(&mut rgba); }
+    if transparent && !opaque_bg { straight_alpha(&mut rgba); }
     let evidence = inspect(&rt.state, &painted);
     encode(&rgba, pw, ph, format).map(|bytes| (Captured { bytes, width: pw, height: ph, format }, evidence))
 }
@@ -433,9 +440,8 @@ pub(crate) fn encode(rgba: &[u8], w: u32, h: u32, format: ImageFormat) -> Result
     let mut out = Vec::new();
     let err = |e: image::ImageError| CaptureError::Encode(e.to_string());
     match format {
-        // A fixed Paeth predictor avoids trying every filter for every scanline
-        // of a live screenshot. It changes compression only, including for alpha.
-        ImageFormat::Png => return png_bytes(rgba, w, h, image::codecs::png::FilterType::Paeth),
+        // Sub filter is ~2x faster than Paeth per scanline on live tiles and screenshots.
+        ImageFormat::Png => return png_bytes(rgba, w, h, image::codecs::png::FilterType::Sub),
         ImageFormat::Webp => {
             // Large shared pages need a fast first encode, crisp type and lossless alpha.
             let mut config = webp::WebPConfig::new()

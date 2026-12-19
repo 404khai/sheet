@@ -261,7 +261,23 @@ impl Document {
     }
 
     fn apply_inner(self, tx: &Transaction, operation: &mut Option<usize>) -> Result<TransactionResult, ApplyError> {
-        let mut locked = self.metadata.layer_states.values().any(|s| s.locked).then(|| self.clone());
+        let has_locks = self.metadata.layer_states.values().any(|s| s.locked);
+        // Fast path for single-node patches (live resize, restyle, text edits): check the
+        // target's ancestor lock chain directly instead of cloning the whole Document and
+        // bumping the node map Arc refcount.
+        let mut locked = if !has_locks {
+            None
+        } else if let [Operation::NodePatch { id, .. }] = tx.operations.as_slice()
+            && self.template_owner(id).is_none()
+        {
+            if let Some(lock) = self.locked_by(id) {
+                *operation = Some(0);
+                return Err(ApplyError::Locked { id: lock.to_owned() });
+            }
+            None
+        } else {
+            Some(self.clone())
+        };
         let mut doc = self;
         let mut inverse: Vec<Operation> = Vec::new();
         let mut changed = HashSet::new();

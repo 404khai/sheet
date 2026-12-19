@@ -1543,7 +1543,7 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
         }
     }
     if ed.prototype.is_none() && !resizing { layer = crate::comments::overlay(t, ed, layer); }
-    if ed.tool == Tool::Select && ed.canvas_text.is_none() && ed.playing.is_none() {
+    if ed.tool == Tool::Select && ed.canvas_text.is_none() && ed.playing.is_none() && !resizing {
         let active = ed.component_drag.as_ref().and_then(|(_, p)| ed.slot_at(*p, &Default::default()));
         let active = active.as_ref().or(ed.slot_drop.as_ref()).or_else(|| match &ed.gesture {
             Gesture::Reordering { drop: Some(drop), .. } => drop.parent.as_ref(),
@@ -1942,6 +1942,9 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
             }
         })
         .on_layout(|s: &mut App, r| {
+            if r[2] > 0.0 && r[3] > 0.0 {
+                s.last_canvas_size = [r[2], r[3]];
+            }
             if let Some(e) = s.editor_mut() {
                 let resized = e.viewport[2..] != r[2..];
                 e.viewport = r;

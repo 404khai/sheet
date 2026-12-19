@@ -360,7 +360,7 @@ pub struct RuneHost<'a> {
     pub images: &'a dyn Fn(&str) -> Option<(f32, f32)>,
 }
 
-const MEASURE_CACHE_LEN: usize = 1024;
+const MEASURE_CACHE_LEN: usize = 8192;
 
 struct MeasureEntry {
     text: Box<str>,

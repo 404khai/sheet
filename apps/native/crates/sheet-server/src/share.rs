@@ -18,7 +18,7 @@ use tiny_http::{Method, Request, Response, Server};
 mod tests;
 
 const GUEST_TTL: Duration = Duration::from_secs(18);
-const WORKERS: usize = 3;
+const WORKERS: usize = 6;
 
 pub struct Target {
     pub design: String,
@@ -102,11 +102,18 @@ struct Design {
 #[derive(Default)]
 struct PageCache {
     version: String,
-    prepared: Option<(usize, sheet_render::capture::PagePreview)>,
-    responses: VecDeque<CachedPage>,
+    doc: Option<Arc<sheet_model::Document>>,
+    doc_name: String,
+    page_ids: Vec<sheet_model::PageId>,
+    page_names: Vec<String>,
+    default_index: usize,
+    prepared: VecDeque<(usize, Arc<sheet_render::capture::PagePreview>)>,
+    responses: HashMap<(usize, Artwork), Arc<[u8]>>,
+    order: VecDeque<(usize, Artwork)>,
+    total_bytes: usize,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Artwork {
     Overview,
     Tile { level: i8, column: u32, row: u32 },
@@ -116,12 +123,6 @@ impl Artwork {
     fn mime(self) -> &'static str {
         match self { Self::Tile { .. } => "image/png", _ => "application/octet-stream" }
     }
-}
-
-struct CachedPage {
-    index: usize,
-    artwork: Artwork,
-    bytes: Arc<[u8]>,
 }
 
 fn random_key() -> Result<String, String> {
@@ -289,32 +290,108 @@ impl Design {
     }
 
     fn page(&self, db: &Db, requested: Option<usize>, artwork: Artwork, expected: Option<&str>) -> Reply {
-        // Read after taking the render lock. A queued request cannot roll back
-        // the cache to an older revision or spin waiting for edits to stop.
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let t = &self.target;
-        let Ok((revision, doc)) = db.live_document(&t.design, t.branch.as_deref()) else { return error(410) };
-        let Ok(version) = self.version(db, revision) else { return error(503) };
-        let pages = doc.pages();
-        if matches!(artwork, Artwork::Tile { .. }) {
-            if expected != Some(version.as_str()) { return error(409); }
-            if requested.is_none_or(|i| i >= pages.len()) { return error(404); }
+        let Ok(Some(revision)) = db.live_design_revision(&t.design, t.branch.as_deref()) else { return error(410) };
+        let Ok(mut version) = self.version(db, revision) else { return error(503) };
+        if matches!(artwork, Artwork::Tile { .. }) && expected != Some(version.as_str()) {
+            return error(409);
         }
-        let index = requested.filter(|&i| i < pages.len()).unwrap_or_else(||
-            pages.iter().position(|p| p.id == t.page).unwrap_or(0));
-        if cache.version != version {
-            *cache = PageCache { version, ..Default::default() };
+
+        // Fast path: check cached responses and prepared layouts without reading the document JSON
+        // or holding the cache mutex across rendering.
+        let mut prepared_preview: Option<Arc<sheet_render::capture::PagePreview>> = None;
+        let mut doc_to_prepare: Option<(Arc<sheet_model::Document>, sheet_model::PageId)> = None;
+        let mut meta: Option<(String, Vec<String>, usize)> = None;
+        {
+            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.version == version && let Some(doc) = &cache.doc {
+                let page_count = cache.page_ids.len();
+                if matches!(artwork, Artwork::Tile { .. }) && requested.is_none_or(|i| i >= page_count) {
+                    return error(404);
+                }
+                let index = requested.filter(|&i| i < page_count).unwrap_or(cache.default_index);
+                if let Some(hit) = cache.responses.get(&(index, artwork)) {
+                    return reply(200, artwork.mime(), hit.clone());
+                }
+                meta = Some((cache.doc_name.clone(), cache.page_names.clone(), index));
+                if let Some((_, preview)) = cache.prepared.iter().find(|(i, _)| *i == index) {
+                    prepared_preview = Some(preview.clone());
+                } else if let Some(page_id) = cache.page_ids.get(index) {
+                    doc_to_prepare = Some((doc.clone(), page_id.clone()));
+                } else {
+                    return error(404);
+                }
+            }
         }
-        if let Some(hit) = cache.responses.iter().find(|p| p.index == index && p.artwork == artwork) {
-            return reply(200, artwork.mime(), hit.bytes.clone());
+
+        // Cache miss on document version: load the document once outside the lock.
+        if meta.is_none() {
+            if self.revoked.load(Ordering::Acquire) { return error(410); }
+            let Ok((doc_rev, doc)) = db.live_document(&t.design, t.branch.as_deref()) else { return error(410) };
+            let Ok(doc_version) = self.version(db, doc_rev) else { return error(503) };
+            version = doc_version;
+            if matches!(artwork, Artwork::Tile { .. }) && expected != Some(version.as_str()) {
+                return error(409);
+            }
+            let pages = doc.pages();
+            if matches!(artwork, Artwork::Tile { .. }) && requested.is_none_or(|i| i >= pages.len()) {
+                return error(404);
+            }
+            let default_index = pages.iter().position(|p| p.id == t.page).unwrap_or(0);
+            let index = requested.filter(|&i| i < pages.len()).unwrap_or(default_index);
+            let Some(page) = pages.get(index) else { return error(404) };
+            let page_ids: Vec<_> = pages.iter().map(|p| p.id.clone()).collect();
+            let page_names: Vec<_> = pages.iter().map(|p| p.name.clone()).collect();
+            let doc_name = doc.name.clone();
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.version != version || cache.doc.is_none() {
+                *cache = PageCache {
+                    version: version.clone(),
+                    doc: Some(doc.clone()),
+                    doc_name: doc_name.clone(),
+                    page_ids,
+                    page_names: page_names.clone(),
+                    default_index,
+                    ..Default::default()
+                };
+            } else if let Some(hit) = cache.responses.get(&(index, artwork)) {
+                return reply(200, artwork.mime(), hit.clone());
+            }
+            if let Some((_, preview)) = cache.prepared.iter().find(|(i, _)| *i == index) {
+                prepared_preview = Some(preview.clone());
+            } else {
+                doc_to_prepare = Some((doc, page.id.clone()));
+            }
+            meta = Some((doc_name, page_names, index));
         }
+
         if self.revoked.load(Ordering::Acquire) { return error(410); }
-        let Some(page) = pages.get(index) else { return error(404) };
-        if cache.prepared.as_ref().is_none_or(|(i, _)| *i != index) {
-            let images = self.remote.web_preview(crate::tools::design_images(db, &doc).asset_source());
-            cache.prepared = Some((index, sheet_render::capture::page_preview(doc.clone(), &page.id, &images)));
-        }
-        let Some((_, preview)) = &cache.prepared else { return error(503) };
+        let Some((doc_name, page_names, index)) = meta else { return error(503) };
+
+        let preview = match prepared_preview {
+            Some(p) => p,
+            None => {
+                let Some((doc, page_id)) = doc_to_prepare else { return error(503) };
+                let images = self.remote.web_preview(crate::tools::design_images(db, &doc).asset_source());
+                let built = Arc::new(sheet_render::capture::page_preview(doc, &page_id, &images));
+                let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                if cache.version == version {
+                    if let Some((_, existing)) = cache.prepared.iter().find(|(i, _)| *i == index) {
+                        existing.clone()
+                    } else {
+                        if cache.prepared.len() >= 4 {
+                            cache.prepared.pop_front();
+                        }
+                        cache.prepared.push_back((index, built.clone()));
+                        built
+                    }
+                } else {
+                    built
+                }
+            }
+        };
+
+        // Render tile or overview outside the cache lock so multiple workers run in parallel.
         let bytes: Arc<[u8]> = match artwork {
             Artwork::Tile { level, column, row } => match preview.tile(level, column, row) {
                 Ok(image) => image.bytes.into(),
@@ -325,8 +402,8 @@ impl Design {
                 let Ok(image) = preview.overview() else { return error(503) };
                 // One JSON line followed by the complete page image. Tiles reuse this layout.
                 let mut data = json!({
-                    "name": doc.name, "branch": t.branch_name, "version": cache.version,
-                    "pages": pages.iter().map(|p| &p.name).collect::<Vec<_>>(), "index": index,
+                    "name": doc_name, "branch": t.branch_name, "version": version,
+                    "pages": page_names, "index": index,
                     "region": preview.region(), "layers": preview.layers, "mime": image.format.mime(), "more": false,
                 }).to_string().into_bytes();
                 data.push(b'\n');
@@ -334,13 +411,24 @@ impl Design {
                 data.into()
             }
         };
-        let responses = &mut cache.responses;
-        while responses.len() >= 40 || (!responses.is_empty() && responses.iter().map(|c| c.bytes.len()).sum::<usize>() + bytes.len() > 32 * 1024 * 1024) {
-            // Panning through a page shouldn't evict its expensive first render.
-            let victim = responses.iter().position(|p| p.index != index || p.artwork != Artwork::Overview);
-            responses.remove(victim.unwrap_or(0));
+
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.version == version && !cache.responses.contains_key(&(index, artwork)) {
+            const MAX_RESPONSES: usize = 128;
+            const MAX_BYTES: usize = 64 * 1024 * 1024;
+            while cache.order.len() >= MAX_RESPONSES || (!cache.order.is_empty() && cache.total_bytes + bytes.len() > MAX_BYTES) {
+                // Panning through a page shouldn't evict its expensive first render.
+                let victim = cache.order.iter().position(|&(i, a)| i != index || a != Artwork::Overview).unwrap_or(0);
+                if let Some(evicted_key) = cache.order.remove(victim)
+                    && let Some(evicted) = cache.responses.remove(&evicted_key)
+                {
+                    cache.total_bytes = cache.total_bytes.saturating_sub(evicted.len());
+                }
+            }
+            cache.total_bytes += bytes.len();
+            cache.responses.insert((index, artwork), bytes.clone());
+            cache.order.push_back((index, artwork));
         }
-        responses.push_back(CachedPage { index, artwork, bytes: bytes.clone() });
         reply(200, artwork.mime(), bytes)
     }
 }
