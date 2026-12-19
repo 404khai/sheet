@@ -369,14 +369,25 @@ impl Images {
         }
         let mut slots = self.slots.lock().ok()?;
         let used = self.epoch.load(Ordering::Relaxed);
+        let mut deadline: Option<std::time::Instant> = None;
         loop {
             let entries = slots.entry(side).or_default();
             if let Some(e) = entries.get_mut(src) {
                 e.used = used;
                 match &e.slot {
                     Slot::Ready { pixels, size } => return Some((pixels.clone(), *size)),
-                    Slot::Loading(_) if !self.background => {
-                        slots = SYNC_DONE.wait(slots).ok()?;
+                    Slot::Loading(_) if !self.background && !(remote && self.remote_via.is_some()) => {
+                        let end = *deadline.get_or_insert_with(|| std::time::Instant::now() + Duration::from_secs(5));
+                        let Some(remaining) = end.checked_duration_since(std::time::Instant::now()) else {
+                            AWAITED.set(true);
+                            return None;
+                        };
+                        let (guard, timeout) = SYNC_DONE.wait_timeout(slots, remaining).ok()?;
+                        slots = guard;
+                        if timeout.timed_out() {
+                            AWAITED.set(true);
+                            return None;
+                        }
                         continue;
                     }
                     Slot::Loading(_) => {
@@ -454,7 +465,11 @@ impl Images {
             }
             SYNC_DONE.notify_all();
         }
-        if stored {
+        // Only signal shared background consumers when this synchronous view shares its
+        // slot map with them (inline_local); private preview/thumbnail caches must not
+        // bump the remote generation or invalidate share versions.
+        let shares_background_slots = self.remote_via.as_ref().is_some_and(|via| Arc::ptr_eq(&self.slots, &via.slots));
+        if stored && shares_background_slots {
             self.generation.fetch_add(1, Ordering::Relaxed);
             if let Some(wake) = self.wake.get() { wake(); }
         }
