@@ -9,6 +9,7 @@
 # crates/sheet-shaders Paper shaders: registry, params, GLSL compiled by naga, GPU frames
 # crates/sheet-render  laid-out boxes drawn as Rune elements; offscreen PNG/JPG captures
 # crates/sheet-appkit  the few unsafe AppKit calls (macOS), behind safe functions
+# crates/sheet-mcp-launcher  the `sheet-mcp` shipped beside the app: runs `sheet mcp`
 # apps/sheet           the Rune desktop app
 
 [workspace]
@@ -25,6 +26,7 @@ members = [
   "crates/sheet-render",
   "crates/sheet-shaders",
   "crates/sheet-server",
+  "crates/sheet-mcp-launcher",
   "crates/sheet-setup",
   "crates/sheet-updates",
   "apps/sheet",
@@ -50,29 +52,18 @@ sheet-server = { path = "crates/sheet-server" }
 sheet-setup = { path = "crates/sheet-setup" }
 sheet-updates = { path = "crates/sheet-updates" }
 
-rune = { git = "https://github.com/anomalyco/rune", rev = "8ea656151f38618c92757b7af6f4abb5cc0244a5", features = ["native-file-dialog"] }
-rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "8ea656151f38618c92757b7af6f4abb5cc0244a5", default-features = false, features = ["code-editor", "syntax"] }
-rune-fx = { git = "https://github.com/anomalyco/rune", rev = "8ea656151f38618c92757b7af6f4abb5cc0244a5" }
-rune-update = { git = "https://github.com/anomalyco/rune", rev = "8ea656151f38618c92757b7af6f4abb5cc0244a5" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "9442f6c11187a699213ac916d8ad6d8c14334227", features = ["native-file-dialog"] }
+rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "9442f6c11187a699213ac916d8ad6d8c14334227", default-features = false, features = ["code-editor", "extra-widgets", "syntax"] }
+rune-fx = { git = "https://github.com/anomalyco/rune", rev = "9442f6c11187a699213ac916d8ad6d8c14334227" }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "9442f6c11187a699213ac916d8ad6d8c14334227" }
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
 
-# Rune patches crates it builds on. Cargo does not inherit these from a dependency, so they
-# sit here at the same rev as `rune`.
 [patch.crates-io]
 # Grafta 0.7.1 pins the affected decoder. Use the fixed decoder for Figma imports.
 grafta-figfile = { path = "vendor/grafta-figfile" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "8ea656151f38618c92757b7af6f4abb5cc0244a5" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "8ea656151f38618c92757b7af6f4abb5cc0244a5" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "8ea656151f38618c92757b7af6f4abb5cc0244a5" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "8ea656151f38618c92757b7af6f4abb5cc0244a5" }
-
-# The lens keeps its backdrop's alpha, so liquid glass over the window's vibrancy stays clear
-# (see vendor/rune-fx/Cargo.toml).
-[patch."https://github.com/anomalyco/rune"]
-rune-fx = { path = "vendor/rune-fx" }
 
 [profile.dev]
 debug = "line-tables-only"
@@ -84,9 +75,47 @@ debug = false
 opt-level = 2
 
 [profile.release]
-# Thin LTO across crates (layout, CSS and painting call through several per frame), no
-# incremental artefacts, and no symbol tables in the shipped binary so it loads faster.
-codegen-units = 16
+# Single codegen unit with thin LTO eliminates cross-crate dead code and duplicate
+# monomorphizations, shrinking the shipped binaries and enabling cross-crate inlining
+# across sheet-model, sheet-css, sheet-layout, sheet-render, and rune without stalling CI.
+codegen-units = 1
 incremental = false
 lto = "thin"
-strip = "symbols"
+opt-level = 3
+# No unwind tables or landing pads: about 6 MiB off `sheet`. Image decodes stay bounded by
+# `IMAGE_LIMITS`, and a panic still prints its message before the process exits.
+panic = "abort"
+strip = true
+
+# Optimize cold importers, parsers, TLS/HTTP, and IPC dependencies for minimum binary size
+# while keeping hot canvas/layout/CSS/render/DB/MCP crates at opt-level = 3.
+[profile.release.package.sheet-mcp-launcher]
+opt-level = "z"
+[profile.release.package.sheet-figma]
+opt-level = "z"
+[profile.release.package.sheet-jsx]
+opt-level = "z"
+[profile.release.package.sheet-setup]
+opt-level = "z"
+[profile.release.package.sheet-icons]
+opt-level = "z"
+[profile.release.package.tree-sitter]
+opt-level = "z"
+[profile.release.package.tree-sitter-typescript]
+opt-level = "z"
+[profile.release.package.grafta-figfile]
+opt-level = "z"
+[profile.release.package.grafta-kiwi]
+opt-level = "z"
+[profile.release.package.grafta-model]
+opt-level = "z"
+[profile.release.package.grafta-schema]
+opt-level = "z"
+[profile.release.package.zip]
+opt-level = "z"
+[profile.release.package.rustls]
+opt-level = "z"
+[profile.release.package.ureq]
+opt-level = "z"
+[profile.release.package.naga]
+opt-level = "z"

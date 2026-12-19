@@ -2117,7 +2117,7 @@ fn matched_rule(t: &Theme, i: usize, rule: &sheet_css::rules::Matched) -> El {
     for (k, v) in &rule.declarations {
         card = card.child(
             row().w_full().gap(8.0)
-                .child(label(k.clone(), ty::MONO_XS, t.muted_fg).w(96.0).truncate())
+                .child(label(k.to_string(), ty::MONO_XS, t.muted_fg).w(96.0).truncate())
                 .child(label(v.clone(), ty::MONO_XS, t.ink).wrap_anywhere().grow(1.0).min_w(0.0)),
         );
     }

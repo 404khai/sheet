@@ -86,7 +86,7 @@ impl Editor {
         let element = self.doc.element(id)?;
         let s = self.target_style()?;
         if !(s.display.is_flex() || s.display.is_grid()) || !self.can_move(id) || self.in_instance.contains(id)
-            || !s.transforms.is_empty() || !s.visible || !self.additional_selection.is_empty()
+            || !s.transforms().is_empty() || !s.visible || !self.additional_selection.is_empty()
         {
             return None;
         }
@@ -130,7 +130,7 @@ impl Editor {
                 let child = &self.layout.boxes[i];
                 let style = &self.styled.nodes[child.styled].style;
                 (child.anonymous || (!matches!(style.position, Position::Absolute | Position::Fixed)
-                    && style.transforms.is_empty() && style.visible)).then_some(child.rect)
+                    && style.transforms().is_empty() && style.visible)).then_some(child.rect)
             }).collect();
             kids.sort_by(|a, b| a[axis].total_cmp(&b[axis]));
             let shared = |a: [f32; 4], c: [f32; 4]| {

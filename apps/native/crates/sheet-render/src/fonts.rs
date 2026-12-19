@@ -6,7 +6,9 @@
 
 use std::collections::HashMap;
 use std::sync::Once;
-use rune::text::parley::fontique::{Blob, Collection, CollectionOptions, FontStyle};
+use rune::text::fonts::blob::FontBlob;
+use rune::text::fonts::collection::FontCollection;
+use rune::text::fonts::locale::FontStyle;
 
 mod catalog;
 pub use catalog::{Family, bundled, family_info};
@@ -57,12 +59,13 @@ static FACES: &[&[u8]] = &[
     include_bytes!("../fonts/spline-sans-mono-latin.ttf"),
 ];
 
-/// Registers every bundled face with Rune's text system, once per process.
+/// Registers every bundled face with Rune's text system, once per process. The faces are read
+/// in place from the binary (no heap copy), so a family no design names is never paged in.
 pub fn register() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         for face in FACES {
-            rune::text::add_font(*face);
+            rune::text::add_static_font(face);
         }
     });
 }
@@ -82,21 +85,21 @@ struct Face {
     italic: bool,
 }
 
-fn metadata(data: &Blob<u8>, index: u32) -> Option<Face> {
+fn metadata(data: &FontBlob, index: u32) -> Option<Face> {
     thread_local! {
         static FACES: std::cell::RefCell<HashMap<(u64, u32), Face>> = Default::default();
     }
     FACES.with_borrow_mut(|cache| {
         let key = (data.id(), index);
         if let Some(face) = cache.get(&key) { return Some(face.clone()); }
-        let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: false });
+        let mut collection = FontCollection::new();
         for (family, fonts) in collection.register_fonts(data.clone(), None) {
             let Some(font) = fonts.iter().find(|f| f.index() == index) else { continue };
             let name = collection.family_name(family)?;
             let face = Face {
-                family: if name == CANVAS_INTER { "Inter" } else { name }.to_owned(),
+                family: if name.as_ref() == CANVAS_INTER { "Inter" } else { name.as_ref() }.to_owned(),
                 weight: font.weight().value(),
-                range: font.axes().iter().find(|a| a.tag.to_be_bytes() == *b"wght").map(|a| (a.min, a.max)),
+                range: font.axes().iter().find(|a| a.tag == *b"wght").map(|a| (a.min, a.max)),
                 italic: font.style() != FontStyle::Normal,
             };
             if cache.len() >= 128 { cache.clear(); }
@@ -142,10 +145,10 @@ fn resolve<'a>(texts: impl IntoIterator<Item = &'a str>, family: &str, weight: f
             for line in layout.lines() {
                 for run in line.runs() {
                     let font = run.font();
-                    let Some(face) = metadata(&font.data, font.index) else { continue };
+                    let Some(face) = metadata(&font.blob, font.index) else { continue };
                     let actual = match face.range {
                         Some((min, max)) => run.synthesis().variation_settings().iter()
-                            .find(|(tag, _)| tag.to_be_bytes() == *b"wght").map_or(face.weight, |(_, v)| v.clamp(min, max)),
+                            .find(|(tag, _)| *tag == *b"wght").map_or(face.weight, |(_, v)| v.clamp(min, max)),
                         None => face.weight,
                     };
                     let changed_family = crate::text_host::system_family(requested).is_none()

@@ -97,7 +97,7 @@ fn in_frame(scene: &Scene, styled: usize, mut rect: [f32; 4]) -> bool {
             let Some(clipped) = intersection(rect, bounds) else { return false };
             rect = clipped;
         }
-        if !s.transforms.is_empty() {
+        if !s.transforms().is_empty() {
             rect = BoxTransform::new(bounds, s).bounds(rect);
         }
         if screen == Some(i) { return intersection(scene.region, rect).is_some(); }
@@ -133,7 +133,7 @@ fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout, r
             Content::Image { src } => Some(src),
             _ => None,
         };
-        let backgrounds = node.style.background_images.iter().filter_map(|layer| match layer {
+        let backgrounds = node.style.background_images().iter().filter_map(|layer| match layer {
             Image::Url(src) => Some(src),
             _ => None,
         });

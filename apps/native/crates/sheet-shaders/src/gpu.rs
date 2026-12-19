@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen};
+use rune::wgpu;
 
 use crate::glsl::{self, Block};
 use crate::{Params, Shader, Uniform};

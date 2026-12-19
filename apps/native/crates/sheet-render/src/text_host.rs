@@ -1,10 +1,12 @@
 //! Layout's text and image questions, answered by Rune's shaper.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
 
-use rune::text::{Span, SpanBox, SpanBoxRun, SpanStyle, parley::Alignment};
+use rune::text::{Alignment, BrokenParagraph, Span, SpanBox, SpanBoxRun, SpanStyle};
 use rune::{Color, Family, TextStyle};
 use sheet_css::Rgba;
 use sheet_layout::{Host, TextRun};
@@ -50,8 +52,7 @@ pub(crate) fn system_family(name: &str) -> Option<Family> {
     }
 }
 
-/// A CSS `font-family` list → Rune's family: generic names to Rune's slots, the rest by name.
-pub fn family(css: &str) -> Family {
+fn resolve_family(css: &str) -> Family {
     let mut named = Vec::new();
     for part in sheet_css::tokens::split_top(css, ',') {
         let p = part.trim().trim_matches(['"', '\'']).trim();
@@ -70,6 +71,29 @@ pub fn family(css: &str) -> Family {
     if named.is_empty() { Family::Sans } else { Family::Named(intern(&named.join(", "))) }
 }
 
+/// A CSS `font-family` list → Rune's family: generic names to Rune's slots, the rest by name.
+pub fn family(css: &str) -> Family {
+    match css {
+        "" | "sans-serif" | "system-ui" | "-apple-system" | "ui-sans-serif" => return Family::Sans,
+        "monospace" | "ui-monospace" => return Family::SystemMono,
+        _ => {}
+    }
+    thread_local! {
+        static FAMILIES: RefCell<HashMap<String, Family>> = RefCell::new(HashMap::new());
+    }
+    FAMILIES.with_borrow_mut(|cache| {
+        if let Some(&fam) = cache.get(css) {
+            return fam;
+        }
+        let fam = resolve_family(css);
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(css.to_owned(), fam);
+        fam
+    })
+}
+
 pub fn style(run: &TextRun) -> TextStyle {
     let b = &run.base;
     let mut s = TextStyle::new(b.size.max(1.0), b.weight).family(family(&b.family)).lh(b.line_height.max(1.0)).tracking(b.letter_spacing);
@@ -82,6 +106,13 @@ pub fn style(run: &TextRun) -> TextStyle {
 pub fn spans(run: &TextRun) -> Vec<Span> {
     run.spans
         .iter()
+        .filter(|s| {
+            s.size.is_some()
+                || s.weight.is_some()
+                || s.color.is_some()
+                || s.italic
+                || s.underline.is_some()
+        })
         .map(|s| {
             let mut out = Span::new(s.start, s.end);
             out.size = s.size;
@@ -260,7 +291,7 @@ fn with_box_layout<T>(
     boxes: &[SpanBoxRun],
     width: Option<f32>,
     align: Alignment,
-    read: impl FnOnce(&rune::text::parley::Layout<rune::text::Ink>) -> T,
+    read: impl FnOnce(&BrokenParagraph) -> T,
 ) -> T {
     use rune::text::{self, TextInput};
     let styles = span_styles(run);
@@ -273,6 +304,7 @@ fn with_box_layout<T>(
         text_indent: 0.0, hanging_indent: text::HangingIndent::None, shape_key: None, wrap_anywhere: false,
         pretty: false, total_fit: false, redacted: false, masked_display: false, by_line: false, by_paragraph: false,
         dir: text::TextDir::Auto,
+        language: None,
     };
     with_system(|system| {
         read(&system.layout_for_spec(&spec, 1.0, width.map(fit_width), align))
@@ -285,7 +317,7 @@ fn visible_lines(run: &TextRun, count: usize) -> usize {
 }
 
 /// Hit tests and highlights use the same shaping and alignment as the canvas renderer.
-pub(crate) fn with_review_text<T>(run: &TextRun, width: f32, read: impl FnOnce(&rune::text::parley::Layout<rune::text::Ink>, usize) -> T) -> T {
+pub(crate) fn with_review_text<T>(run: &TextRun, width: f32, read: impl FnOnce(&BrokenParagraph, usize) -> T) -> T {
     let boxes: Vec<_> = span_boxes(run, false).into_iter().map(|(range, style)| SpanBoxRun {
         start: range.start as u32, end: range.end as u32, style,
     }).collect();
@@ -328,9 +360,83 @@ pub struct RuneHost<'a> {
     pub images: &'a dyn Fn(&str) -> Option<(f32, f32)>,
 }
 
+const MEASURE_CACHE_LEN: usize = 1024;
+
+struct MeasureEntry {
+    text: Box<str>,
+    family: Arc<str>,
+    size: u32,
+    weight: u32,
+    line_height: u32,
+    letter_spacing: u32,
+    italic: bool,
+    max_width: Option<u32>,
+    result: (f32, f32),
+}
+
+fn measure_slot(run: &TextRun, max_width: Option<u32>) -> usize {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    run.text.hash(&mut h);
+    run.base.family.hash(&mut h);
+    run.base.size.to_bits().hash(&mut h);
+    run.base.weight.to_bits().hash(&mut h);
+    run.base.line_height.to_bits().hash(&mut h);
+    run.base.letter_spacing.to_bits().hash(&mut h);
+    run.base.italic.hash(&mut h);
+    max_width.hash(&mut h);
+    (h.finish() as usize) & (MEASURE_CACHE_LEN - 1)
+}
+
 impl Host for RuneHost<'_> {
     fn measure_text(&mut self, run: &TextRun, max_width: Option<f32>) -> (f32, f32) {
         let max_width = max_width.filter(|_| run.wrap);
+        let metric_plain = run.boxes.is_empty()
+            && run.spans.iter().all(|s| s.size.is_none() && s.weight.is_none() && !s.italic && s.family.is_none() && s.letter_spacing.is_none());
+        if metric_plain {
+            let max_bits = max_width.map(f32::to_bits);
+            let slot = measure_slot(run, max_bits);
+            let size_bits = run.base.size.to_bits();
+            let weight_bits = run.base.weight.to_bits();
+            let lh_bits = run.base.line_height.to_bits();
+            let tracking_bits = run.base.letter_spacing.to_bits();
+            thread_local! {
+                static CACHE: RefCell<Vec<Option<MeasureEntry>>> = RefCell::new((0..MEASURE_CACHE_LEN).map(|_| None).collect());
+            }
+            let hit = CACHE.with_borrow(|cache| {
+                cache[slot].as_ref().and_then(|e| {
+                    (e.size == size_bits
+                        && e.weight == weight_bits
+                        && e.line_height == lh_bits
+                        && e.letter_spacing == tracking_bits
+                        && e.italic == run.base.italic
+                        && e.max_width == max_bits
+                        && &*e.text == run.text.as_str()
+                        && e.family == run.base.family)
+                        .then_some(e.result)
+                })
+            });
+            if let Some(res) = hit {
+                return res;
+            }
+            let style = style(run);
+            let (w, h) = rune::text::measure(&run.text, &[], style, max_width.map(fit_width));
+            let lines = (h / style.line_px()).round().max(1.0);
+            let result = (w, h.max(lines * run.base.line_height));
+            CACHE.with_borrow_mut(|cache| {
+                cache[slot] = Some(MeasureEntry {
+                    text: run.text.as_str().into(),
+                    family: run.base.family.clone(),
+                    size: size_bits,
+                    weight: weight_bits,
+                    line_height: lh_bits,
+                    letter_spacing: tracking_bits,
+                    italic: run.base.italic,
+                    max_width: max_bits,
+                    result,
+                });
+            });
+            return result;
+        }
         let style = style(run);
         let spans = spans(run);
         let (w, h) = if run.boxes.is_empty() {

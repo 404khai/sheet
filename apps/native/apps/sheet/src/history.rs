@@ -29,8 +29,8 @@ pub fn can_rebase(tx: &Transaction, before: &Document, after: &Document) -> bool
             Operation::NodePatch { id, patch: NodePatch::Element { tag, styles, attributes } } => {
                 let (Some(a), Some(b)) = (before.element(id), after.element(id)) else { return false };
                 (tag.is_none() || a.tag == b.tag)
-                    && styles.keys().all(|k| a.styles.get(k) == b.styles.get(k))
-                    && attributes.keys().all(|k| a.attributes.get(k) == b.attributes.get(k))
+                    && styles.keys().all(|k| a.styles.get(k.as_str()) == b.styles.get(k.as_str()))
+                    && attributes.keys().all(|k| a.attributes.get(k.as_str()) == b.attributes.get(k.as_str()))
             }
             Operation::NodeMove { id, .. } => {
                 let (Some(a), Some(b)) = (before.nodes.get(id), after.nodes.get(id)) else { return false };

@@ -73,7 +73,7 @@ impl Editor {
             if self.in_instance.contains(id) || self.doc.element(id).is_some_and(|e| e.namespace != Namespace::Html) {
                 return Err("Choose layers outside components and SVGs to wrap them.".into());
             }
-            if self.styled.by_id.get(id).is_some_and(|&i| !self.styled.nodes[i].style.transforms.is_empty()) {
+            if self.styled.by_id.get(id).is_some_and(|&i| !self.styled.nodes[i].style.transforms().is_empty()) {
                 return Err("The parent is transformed. Remove its transform or use Group instead.".into());
             }
             ancestor = self.doc.nodes.get(id).and_then(Node::parent_id);
@@ -89,7 +89,7 @@ impl Editor {
             };
             let b = &self.layout.boxes[i];
             let s = &self.styled.nodes[b.styled].style;
-            if !s.visible || !s.transforms.is_empty() || matches!(s.position, Position::Fixed | Position::Sticky) {
+            if !s.visible || !s.transforms().is_empty() || matches!(s.position, Position::Fixed | Position::Sticky) {
                 return Err("Show the layers and remove transforms, fixed or sticky positioning before wrapping.".into());
             }
             if !boxes.is_empty() && free != (s.position == Position::Absolute) {
@@ -171,10 +171,10 @@ impl Editor {
             return Err("Wrapping would move or resize layers. Check margins and sizing, or use Group to keep their positions.".into());
         }
         let wrapper = &styled.nodes[styled.by_id[&gid]].style;
-        if !wrapper.display.is_flex() || !wrapper.transforms.is_empty() || !wrapper.visible || wrapper.opacity != 1.0
-            || wrapper.background_color.a != 0.0 || !wrapper.background_images.is_empty()
-            || !wrapper.shadows.is_empty() || !wrapper.drop_shadows.is_empty()
-            || wrapper.filter_blur != 0.0 || wrapper.backdrop_blur != 0.0 || wrapper.brightness != 1.0
+        if !wrapper.display.is_flex() || !wrapper.transforms().is_empty() || !wrapper.visible || wrapper.opacity != 1.0
+            || wrapper.background_color.a != 0.0 || !wrapper.background_images().is_empty()
+            || !wrapper.shadows().is_empty() || !wrapper.drop_shadows().is_empty()
+            || wrapper.filter_blur() != 0.0 || wrapper.backdrop_blur() != 0.0 || wrapper.brightness() != 1.0
         {
             return Err("A CSS rule changes the new frame. Check styles on divs before wrapping.".into());
         }
@@ -182,10 +182,10 @@ impl Editor {
             let Some(&j) = styled.by_id.get(id) else { continue };
             let (old, new) = (&self.styled.nodes[i], &styled.nodes[j]);
             let changed = if free && next.nodes[id].parent_id() == Some(&gid) {
-                let mut expected = old.style.clone();
+                let mut expected = (*old.style).clone();
                 expected.position = Position::Relative;
                 expected.inset = Default::default();
-                expected != new.style
+                expected != *new.style
             } else {
                 old.style != new.style
             };

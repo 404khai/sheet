@@ -61,7 +61,7 @@ fn token_applies(doc: &Document, plan: &TextRangePlan) -> Result<bool, ToolError
                 None => {
                     let color = after.element(id).and_then(|e| e.styles.get("color")).cloned().unwrap_or_default();
                     let vars = after.variables().into_iter().map(|(name, value)| (format!("--{name}"), value.into())).collect();
-                    sheet_css::cascade::substitute(&color, &vars, 0)
+                    sheet_css::cascade::substitute(&color, &vars, 0).map(|v| v.into_owned())
                 }
             };
             if resolved.and_then(|v| sheet_css::color::parse_color(&v)).is_none() { return Ok(false); }

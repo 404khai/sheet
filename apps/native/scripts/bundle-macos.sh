@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Packs the release binaries into Sheet.app and a DMG.
 # Usage: native/scripts/bundle-macos.sh <version> [target-dir]
-# Expects `cargo build --release -p sheet -p sheet-server` to have run.
+# Expects `cargo build --release -p sheet -p sheet-mcp-launcher` to have run.
 set -euo pipefail
 
 version="${1:?usage: bundle-macos.sh <version> [target-dir]}"
@@ -13,7 +13,8 @@ app="$out/Sheet.app"
 rm -rf "$out"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$target/sheet" "$app/Contents/MacOS/Sheet"
-cp "$target/sheet-mcp" "$app/Contents/MacOS/sheet-mcp"
+# `sheet-mcp` runs `Sheet mcp`: one copy of the engine in the bundle.
+cp "$target/sheet-mcp-launcher" "$app/Contents/MacOS/sheet-mcp"
 cp "$here/apps/sheet/icons/icon.icns" "$app/Contents/Resources/icon.icns"
 bash "$here/scripts/package-licenses.sh" "$app/Contents/Resources"
 cat > "$app/Contents/Info.plist" <<PLIST

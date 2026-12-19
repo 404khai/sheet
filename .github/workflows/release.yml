@@ -94,7 +94,13 @@ jobs:
       - name: Build
         working-directory: apps/native
         run: |
-          cargo build --locked --release -p sheet -p sheet-server
+          # macOS and Linux ship `sheet-mcp` as a launcher for `sheet mcp`: one copy of the
+          # engine. Windows has no exec, so it keeps the standalone server.
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cargo build --locked --release -p sheet -p sheet-server
+          else
+            cargo build --locked --release -p sheet -p sheet-mcp-launcher
+          fi
           if [[ "$RUNNER_OS" == macOS ]]; then
             cargo build --locked --release -p sheet-updates --example package-macos
           fi
@@ -118,7 +124,8 @@ jobs:
               ;;
             Linux)
               mkdir -p dist/Sheet
-              cp apps/native/target/release/sheet apps/native/target/release/sheet-mcp dist/Sheet/
+              cp apps/native/target/release/sheet dist/Sheet/
+              cp apps/native/target/release/sheet-mcp-launcher dist/Sheet/sheet-mcp
               cp apps/native/apps/sheet/icons/icon.png dist/Sheet/sheet.png
               cp -R apps/native/apps/sheet/icons/linux dist/Sheet/icons
               install -m755 apps/native/scripts/install-linux-desktop.sh dist/Sheet/install-desktop.sh

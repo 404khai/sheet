@@ -288,14 +288,14 @@ pub struct Binding {
     pub template: NodeId,
 }
 
-fn merge_record(target: &mut BTreeMap<String, String>, patch: &BTreeMap<String, Option<String>>) {
+fn merge_record(target: &mut crate::Props, patch: &BTreeMap<String, Option<String>>) {
     for (k, v) in patch {
         match v {
             Some(v) => {
-                target.insert(k.clone(), v.clone());
+                target.insert(k.into(), v.clone());
             }
             None => {
-                target.remove(k);
+                target.remove(k.as_str());
             }
         }
     }
@@ -318,7 +318,7 @@ impl Document {
     }
 
     /// The null-parent ancestor of `id` (itself when it has no parent).
-    fn top_of<'a>(&'a self, id: &'a str) -> Option<&'a str> {
+    pub fn top_of<'a>(&'a self, id: &'a str) -> Option<&'a str> {
         let mut at = id;
         let mut steps = 0;
         while let Some(parent) = self.nodes.get(at)?.parent_id() {
@@ -700,16 +700,16 @@ pub(crate) fn live_from_template(template: &Node, live: &Node, effects: &[Effect
             for fx in effects {
                 match fx {
                     Effect::Attr(k, v) => {
-                        e.attributes.insert(k.clone(), v.clone());
+                        e.attributes.insert(k.into(), v.clone());
                     }
                     Effect::RemoveAttr(k) => {
-                        e.attributes.remove(k);
+                        e.attributes.remove(k.as_str());
                     }
                     Effect::Style(k, Some(v)) => {
-                        e.styles.insert(k.clone(), v.clone());
+                        e.styles.insert(k.into(), v.clone());
                     }
                     Effect::Style(k, None) => {
-                        e.styles.remove(k);
+                        e.styles.remove(k.as_str());
                     }
                     Effect::Text(_) | Effect::Hide => {}
                 }

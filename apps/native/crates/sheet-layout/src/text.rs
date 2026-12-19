@@ -1,5 +1,7 @@
 //! Inline content as one paragraph: text with styled byte ranges, ready for a shaper.
 
+use std::sync::Arc;
+
 use sheet_css::color::Rgba;
 use sheet_css::style::{ComputedStyle, TextAlign, TextTransform, WhiteSpace};
 
@@ -7,7 +9,7 @@ use sheet_css::style::{ComputedStyle, TextAlign, TextTransform, WhiteSpace};
 pub struct TextBase {
     pub size: f32,
     pub weight: f32,
-    pub family: String,
+    pub family: Arc<str>,
     pub line_height: f32,
     pub letter_spacing: f32,
     pub italic: bool,
@@ -252,7 +254,7 @@ impl RunBuilder {
             differs = true;
         }
         if s.font_family != b.font_family {
-            span.family = Some(s.font_family.clone());
+            span.family = Some(s.font_family.to_string());
             differs = true;
         }
         if s.letter_spacing != b.letter_spacing {

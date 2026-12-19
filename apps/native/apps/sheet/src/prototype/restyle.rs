@@ -2,33 +2,13 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use sheet_css::cascade::{LiveInput, LiveStyles};
-use sheet_css::{ComputedStyle, Source, StyledTree};
+use sheet_css::{Source, StyledTree};
 use sheet_layout::{Content, Layout};
 use sheet_model::{Document, NodeId};
 
 use super::{Editor, Prototype};
 
-fn paint_only(old: &ComputedStyle, new: &ComputedStyle) -> bool {
-    let mut paint = old.clone();
-    paint.opacity = new.opacity;
-    paint.color = new.color;
-    paint.background_color = new.background_color;
-    paint.background_images.clone_from(&new.background_images);
-    paint.background_size.clone_from(&new.background_size);
-    paint.shadows.clone_from(&new.shadows);
-    paint.drop_shadows.clone_from(&new.drop_shadows);
-    paint.transforms.clone_from(&new.transforms);
-    paint.transform_origin = new.transform_origin;
-    paint.radius = new.radius;
-    paint.filter_blur = new.filter_blur;
-    paint.backdrop_blur = new.backdrop_blur;
-    paint.brightness = new.brightness;
-    paint.border.top.color = new.border.top.color;
-    paint.border.bottom.color = new.border.bottom.color;
-    paint.border.left.color = new.border.left.color;
-    paint.border.right.color = new.border.right.color;
-    paint == *new
-}
+use sheet_render::paint_only;
 
 fn patch(
     styled: &mut Arc<StyledTree>,
@@ -36,6 +16,7 @@ fn patch(
     ids: &HashSet<NodeId>,
     fresh: &StyledTree,
 ) -> Option<()> {
+    let mut bounds_changed = false;
     for id in ids {
         let i = *styled.by_id.get(id)?;
         let old = &styled.nodes[i];
@@ -61,9 +42,15 @@ fn patch(
                 }
             }
         }
+        if old.style.effects != new.style.effects {
+            bounds_changed = true;
+        }
         let node = Arc::make_mut(&mut Arc::make_mut(styled).nodes[i]);
         node.style.clone_from(&new.style);
         node.uses.clone_from(&new.uses);
+    }
+    if bounds_changed {
+        Arc::make_mut(layout).recompute_bounds(styled);
     }
     Some(())
 }

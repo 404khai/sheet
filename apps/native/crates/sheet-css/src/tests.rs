@@ -128,7 +128,7 @@ fn cascade_vars_and_inheritance() {
     assert_eq!(card.background_color.to_hex(), "#38bdf8");
     assert_eq!(card.width, Length::Calc { px: -8.0, pct: 100.0 });
     assert_eq!(card.padding.left, Length::px(12.0));
-    assert_eq!(card.font_family, "\"JetBrains Mono\", monospace");
+    assert_eq!(&*card.font_family, "\"JetBrains Mono\", monospace");
 
     let title = &t.nodes[t.by_id["title"]].style;
     // The media rule does not apply at 1440 px, so the UA heading size wins.
@@ -238,4 +238,49 @@ fn inspection_does_not_credit_a_parent_rule_for_a_user_agent_default() {
     assert_eq!(inspected[&kids[0]].effective["font-weight"], "700");
     assert!(!inspected[&kids[0]].sources.contains_key("font-weight"));
     assert_eq!(inspected[&kids[1]].sources["font-weight"].declaration.node.as_ref(), Some(&root));
+}
+
+#[test]
+fn expand_into_matches_expand_for_shorthands_and_longhands() {
+    for (k, v) in [
+        ("width", "120px"),
+        ("margin", "8px 16px"),
+        ("padding", "4px 8px 12px"),
+        ("inset", "0"),
+        ("gap", "8px 12px"),
+        ("overflow", "hidden auto"),
+        ("border-radius", "6px 12px"),
+        ("border", "1px solid #000"),
+    ] {
+        let mut via_into = Vec::new();
+        crate::shorthand::expand_into(k, v, |lk, lv| via_into.push((lk.to_owned(), lv.to_owned())));
+        assert_eq!(via_into, crate::shorthand::expand(k, v), "mismatch for {k}: {v}");
+    }
+}
+
+#[test]
+fn transform_and_translate_compose_in_css_order() {
+    let mut d = Document::empty("d", "D", 0.0);
+    let import = d
+        .import_html(
+            r#"<style>.box { translate: 40px 0; scale: 2 1; }</style><div id="b" class="box" style="rotate: 90deg; transform: translateY(5px)"></div>"#,
+            sheet_model::html::Target::Append { parent: None },
+        )
+        .unwrap();
+    d = d.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let id = d.roots[0].as_str();
+    let tr = tree.nodes[tree.by_id[id]].style.transforms();
+    assert!(
+        matches!(
+            tr,
+            [
+                crate::paint::Transform::Translate(_, _),
+                crate::paint::Transform::Rotate(_),
+                crate::paint::Transform::Scale(_, _),
+                crate::paint::Transform::Translate(_, _),
+            ]
+        ),
+        "expected CSS Transforms Level 2 order (translate, rotate, scale, transform), got {tr:?}"
+    );
 }

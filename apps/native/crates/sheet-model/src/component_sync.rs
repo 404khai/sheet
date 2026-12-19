@@ -532,8 +532,8 @@ impl Document {
                     Override::Text { text } => matches!(result.document.nodes.get(id), Some(crate::Node::Text(t)) if t.text == *text),
                     Override::CustomProperties { properties } | Override::Attributes { properties, .. } => {
                         result.document.element(id).is_some_and(|e| {
-                            properties.iter().all(|(k, v)| e.styles.get(k) == v.as_ref())
-                            && !matches!(value, Override::Attributes { attributes, .. } if attributes.iter().any(|(k, v)| e.attributes.get(k) != v.as_ref()))
+                            properties.iter().all(|(k, v)| e.styles.get(k.as_str()) == v.as_ref())
+                            && !matches!(value, Override::Attributes { attributes, .. } if attributes.iter().any(|(k, v)| e.attributes.get(k.as_str()) != v.as_ref()))
                         })
                     }
                 };

@@ -999,8 +999,8 @@ fn local_css_import_marks_only_new_roots_and_undo_removes_the_rules() {
     assert_eq!(plan.roots.len(), 2);
     let key = imported.element(&plan.roots[0]).expect("first").attributes.keys().find(|k| k.starts_with("data-scope_")).expect("scope");
     assert!(imported.element(&plan.roots[1]).expect("second").attributes.contains_key(key));
-    assert!(imported.stylesheets.values().flat_map(|s| s.rules.values()).all(|r| r.selector.contains(key)));
-    assert!(imported.to_html().contains(key));
+    assert!(imported.stylesheets.values().flat_map(|s| s.rules.values()).all(|r| r.selector.contains(key.as_str())));
+    assert!(imported.to_html().contains(key.as_str()));
     assert!(!imported.apply(&result.inverse).expect("undo").document.differs(&doc));
     for css in ["<style>body{color:red}</style>", "<style>@keyframes blink{to{opacity:0}}</style><div></div>"] {
         assert!(doc.import_html_with_scope(css, target, CssScope::Local).is_err());

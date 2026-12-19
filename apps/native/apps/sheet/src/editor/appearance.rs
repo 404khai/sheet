@@ -46,7 +46,7 @@ impl Editor {
     }
 
     pub fn layered_fill(&self) -> bool {
-        !self.is_text() && (self.target_style().is_some_and(|s| !s.background_images.is_empty())
+        !self.is_text() && (self.target_style().is_some_and(|s| !s.background_images().is_empty())
             || self.inspection.declared.get("background-image").is_some_and(|v| {
                 let v = split_important(v).0;
                 !matches!(v.as_str(), "initial" | "unset" | "revert") && !v.split(',').all(|layer| layer.trim().eq_ignore_ascii_case("none"))
@@ -88,7 +88,7 @@ impl Editor {
             let Some(value) = value else { continue };
             local_value(&self.inspection, id, key, value)?;
         }
-        styles.retain(|key, v| element.styles.get(key) != v.as_ref());
+        styles.retain(|key, v| element.styles.get(key.as_str()) != v.as_ref());
         if styles.is_empty() { return Ok(None); }
         if let Some(instance) = bound_instance(doc, id) {
             if styles.len() == 1 && styles.values().next() == Some(&None) {

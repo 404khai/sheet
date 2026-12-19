@@ -69,8 +69,8 @@ fn token_match(doc: &Document, id: &str, style: Option<&Inspection>, property: O
         }
     }
     doc.element(id)?.styles.iter().find_map(|(name, raw)| {
-        (property.is_none_or(|p| p == name) && uses(raw))
-            .then(|| json!({"field":"token","property":name,"value":token,"authored":clip(raw, 100)}))
+        (property.is_none_or(|p| p == name.as_str()) && uses(raw))
+            .then(|| json!({"field":"token","property":name.as_str(),"value":token,"authored":clip(raw, 100)}))
     })
 }
 

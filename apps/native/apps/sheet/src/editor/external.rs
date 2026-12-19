@@ -10,7 +10,7 @@ use sheet_layout::Layout;
 use sheet_model::{Document, NodeId, PageId};
 use sheet_render::{Images, lay_out};
 
-use super::{Editor, changed_frame, say};
+use super::{Editor, changed_frames, say};
 
 enum Head {
     Main(DesignSummary),
@@ -101,7 +101,7 @@ pub(super) struct PageLayout {
     pub(super) styled: StyledTree,
     pub(super) layout: Layout,
     pub(super) awaits: bool,
-    pub(super) frame: Option<NodeId>,
+    pub(super) frames: Vec<NodeId>,
 }
 
 impl PageLayout {
@@ -111,8 +111,13 @@ impl PageLayout {
             styled,
             layout,
             awaits,
-            frame: None,
+            frames: Vec::new(),
         }
+    }
+
+    pub(super) fn restyle(doc: &Document, page: &PageId, styled: &StyledTree, layout: &Layout) -> Option<Self> {
+        let (styled, layout) = sheet_render::restyle_paint_only(doc, page, styled, layout)?;
+        Some(Self { styled, layout, awaits: false, frames: Vec::new() })
     }
 
     pub(super) fn splice(
@@ -123,16 +128,24 @@ impl PageLayout {
         styled: &StyledTree,
         layout: &Layout,
     ) -> Option<Self> {
-        let frame = changed_frame(before, doc, page, layout)?;
+        let frames = changed_frames(before, doc, page, layout)?;
         let (result, awaits) = Images::awaiting(|| {
-            sheet_render::relayout_root(doc, page, images, styled, layout, &frame)
+            let (first, rest) = frames.split_first()?;
+            let (styled, layout) = sheet_render::relayout_root(doc, page, images, styled, layout, first)?;
+            let (mut styled, mut layout) = (Arc::new(styled), Arc::new(layout));
+            for frame in rest {
+                if !sheet_render::relayout_root_mut(doc, page, images, &mut styled, &mut layout, frame) {
+                    return None;
+                }
+            }
+            Some((Arc::unwrap_or_clone(styled), Arc::unwrap_or_clone(layout)))
         });
         let (styled, layout) = result?;
         Some(Self {
             styled,
             layout,
             awaits,
-            frame: Some(frame),
+            frames,
         })
     }
 }
@@ -144,6 +157,7 @@ struct Request {
     branch: Option<String>,
     page: PageId,
     images: Images,
+    layout_awaits: bool,
     base: Option<Snapshot>,
 }
 
@@ -161,6 +175,7 @@ impl Request {
             branch: ed.branch.as_ref().map(|b| b.id.clone()),
             page: ed.page.clone(),
             images: ed.images.clone(),
+            layout_awaits: ed.layout_awaits,
             base,
         }
     }
@@ -172,6 +187,7 @@ impl Request {
             .base
             .and_then(|(before, styled, layout)| {
                 PageLayout::splice(&before, &next.doc, &page, &self.images, &styled, &layout)
+                    .or_else(|| (!self.layout_awaits).then(|| PageLayout::restyle(&next.doc, &page, &styled, &layout)).flatten())
             })
             .unwrap_or_else(|| PageLayout::full(&next.doc, &page, &self.images));
         Ok((next, layout))

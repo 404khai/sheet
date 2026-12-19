@@ -164,7 +164,7 @@ fn project(doc: &Document, root: Option<&str>, react: bool) -> Result<Document, 
                 for source in original.values().flat_map(|inspection| inspection.sources.values()) {
                     for var in &source.variables {
                         if var.node.as_ref().is_some_and(|node| !ids.contains(node)) {
-                            element.styles.entry(var.property.clone()).or_insert_with(|| var.value.clone());
+                            element.styles.entry(var.property.clone().into()).or_insert_with(|| var.value.clone());
                         }
                     }
                 }
@@ -175,7 +175,7 @@ fn project(doc: &Document, root: Option<&str>, react: bool) -> Result<Document, 
             {
                 for name in sheet_css::ComputedStyle::root().typography().keys() {
                     if let Some(value) = original.effective.get(name) && Some(value) != isolated.effective.get(name) {
-                        element.styles.insert(name.clone(), value.clone());
+                        element.styles.insert(name.clone().into(), value.clone());
                     }
                 }
             }

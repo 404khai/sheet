@@ -281,7 +281,7 @@ fn world(styled: &StyledTree, layout: &Layout, id: &str) -> Result<[f32; 2], Too
         let node = &styled.nodes[index];
         let s = &node.style;
         let &b = layout.by_node.get(id).ok_or("Make the layer and its parent visible before moving.")?;
-        if !s.transforms.is_empty() {
+        if !s.transforms().is_empty() {
             return Err(ToolError("Move between untransformed containers to preserve page position.".into()));
         }
         let Some(parent) = node.parent else { break };
@@ -301,7 +301,7 @@ fn world(styled: &StyledTree, layout: &Layout, id: &str) -> Result<[f32; 2], Too
     }
     let mut above = styled.nodes[index].parent;
     while let Some(at) = above {
-        if !styled.nodes[at].style.transforms.is_empty() {
+        if !styled.nodes[at].style.transforms().is_empty() {
             return Err(ToolError("Move between untransformed containers to preserve page position.".into()));
         }
         above = styled.nodes[at].parent;

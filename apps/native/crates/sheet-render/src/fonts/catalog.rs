@@ -1,6 +1,8 @@
-use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
-use rune::text::parley::fontique::{Blob, Collection, CollectionOptions, FontInfo, FontStyle};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
+use rune::text::fonts::blob::FontBlob;
+use rune::text::fonts::collection::{FaceInfo, FontCollection};
+use rune::text::fonts::locale::FontStyle;
 
 #[derive(Clone, Default)]
 pub struct Family {
@@ -12,7 +14,7 @@ pub struct Family {
 }
 
 impl Family {
-    fn add(&mut self, font: &FontInfo) {
+    fn add(&mut self, font: &FaceInfo) {
         let style = match font.style() {
             FontStyle::Normal => "normal",
             FontStyle::Italic => "italic",
@@ -25,7 +27,7 @@ impl Family {
             self.weights.sort_unstable();
         }
         for axis in font.axes() {
-            let tag = String::from_utf8_lossy(&axis.tag.to_be_bytes()).into_owned();
+            let tag = String::from_utf8_lossy(&axis.tag).into_owned();
             self.axes.insert(tag, [axis.min, axis.max]);
         }
     }
@@ -45,14 +47,14 @@ impl Family {
 pub fn bundled() -> &'static [Family] {
     static FAMILIES: OnceLock<Vec<Family>> = OnceLock::new();
     FAMILIES.get_or_init(|| {
-        let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: false });
+        let mut collection = FontCollection::new();
         let mut families = BTreeMap::new();
         for &data in super::FACES {
-            for (id, fonts) in collection.register_fonts(Blob::new(Arc::new(data)), None) {
+            for (id, fonts) in collection.register_fonts(FontBlob::from_static(data), None) {
                 let Some(name) = collection.family_name(id) else { continue };
-                if name == super::CANVAS_INTER { continue; }
-                let entry = families.entry(name.to_owned()).or_insert_with(|| Family {
-                    name: name.to_owned(), bundled: true, ..Family::default()
+                if name.as_ref() == super::CANVAS_INTER { continue; }
+                let entry = families.entry(name.to_string()).or_insert_with(|| Family {
+                    name: name.to_string(), bundled: true, ..Family::default()
                 });
                 for font in fonts.iter() { entry.add(font); }
             }
@@ -67,12 +69,26 @@ pub fn family_info(name: &str) -> Option<Family> {
     }
     if name.eq_ignore_ascii_case(super::CANVAS_INTER) { return None; }
     thread_local! {
-        static SYSTEM: std::cell::RefCell<Collection> = std::cell::RefCell::new(Collection::new(CollectionOptions::default()));
+        static SYSTEM: std::cell::RefCell<HashMap<String, Option<Family>>> = Default::default();
     }
-    SYSTEM.with_borrow_mut(|fonts| {
-        let family = fonts.family_by_name(name)?;
-        let mut result = Family { name: family.name().to_owned(), ..Family::default() };
-        for font in family.fonts() { result.add(font); }
-        Some(result)
+    let key = name.to_ascii_lowercase();
+    SYSTEM.with_borrow_mut(|cache| {
+        if let Some(found) = cache.get(&key) {
+            return found.clone();
+        }
+        let mut collection = FontCollection::new();
+        for path in rune::text::fonts::system_fonts::installed_family_files(name) {
+            if let Ok(bytes) = std::fs::read(&path) {
+                collection.register_fonts(FontBlob::from_vec(bytes), None);
+            }
+        }
+        let result = collection.family_id(name).and_then(|id| collection.family(id)).map(|family| {
+            let mut info = Family { name: family.name().to_owned(), ..Family::default() };
+            for font in family.fonts() { info.add(font); }
+            info
+        });
+        if cache.len() >= 128 { cache.clear(); }
+        cache.insert(key, result.clone());
+        result
     })
 }

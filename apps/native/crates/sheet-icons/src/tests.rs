@@ -1,3 +1,17 @@
+#[test]
+fn library_index_searches_and_decodes_on_demand() {
+    for lib in crate::Library::ALL {
+        assert!(crate::count(lib) > 1_000, "{} should have >1000 icons", lib.id());
+        let hits = crate::search("arrow", Some(lib), 10);
+        assert_eq!(hits.len(), 10);
+        let first = crate::icon(lib, &hits[0].name).expect("matched icon must decode");
+        assert_eq!(first.name, hits[0].name);
+        assert!(!first.shapes.is_empty(), "decoded icon must have shapes");
+        let built = crate::nodes(lib, &hits[0].name, &crate::Options::default()).expect("nodes must build");
+        assert_eq!(built.len(), first.shapes.len() + 1);
+    }
+}
+
 mod custom_svg {
     use crate::svg::{SvgError, custom_nodes, looks_like_svg, parse, preview};
     use crate::Options;

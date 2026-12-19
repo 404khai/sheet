@@ -32,7 +32,7 @@ struct Layer {
     y: f64,
     width: f64,
     height: f64,
-    styles: BTreeMap<String, String>,
+    styles: sheet_model::Props,
     text: Option<String>,
     raster: bool,
 }

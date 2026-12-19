@@ -387,6 +387,16 @@ impl Presence {
     pub fn in_design(&self, design: &str, now: i64) -> Vec<Arc<Activity>> {
         self.with(Some(now), |map| map.get(design).map(|room| room.badges.iter().filter(|a| now - a.at_ms < IDLE_MS).cloned().collect()).unwrap_or_default())
     }
+
+    /// Checks whether any active agent across `designs` satisfies `pred` under one lock
+    /// with zero heap allocations.
+    pub fn any_matching(&self, designs: &[String], now: i64, mut pred: impl FnMut(&Activity) -> bool) -> bool {
+        self.with(Some(now), |map| {
+            designs.iter().any(|id| {
+                map.get(id).is_some_and(|room| room.badges.iter().any(|a| now - a.at_ms < IDLE_MS && pred(a)))
+            })
+        })
+    }
 }
 
 #[cfg(test)]
@@ -422,4 +432,5 @@ mod tests {
         assert!(server.disconnect("one"));
         assert_eq!(*seen.lock().expect("log"), vec![1, 0]);
     }
+
 }

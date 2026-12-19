@@ -43,7 +43,7 @@ pub(super) fn section_view(t: &Theme, ed: &Editor) -> El {
     let toggle = inspect_button(t, "flex/toggle", "display", &format!("Inspect {}", title.to_lowercase()));
     let mut body = col().w_full().gap(6.0);
     if grid {
-        let flow = if style.grid_auto_flow_column { "Grid · column flow" } else { "Grid · row flow" };
+        let flow = if style.grid.as_ref().is_some_and(|g| g.auto_flow_column) { "Grid · column flow" } else { "Grid · row flow" };
         body = body.child(source_line(t, ed, "layout/source", "display", flow));
     } else {
         body = body.child(flex_controls(t, ed, style));

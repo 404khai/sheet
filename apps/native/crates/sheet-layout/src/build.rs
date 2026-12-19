@@ -1,11 +1,13 @@
 //! Styled tree → Taffy tree → laid-out boxes in page coordinates.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use sheet_css::cascade::{Source, StyledTree};
 use sheet_css::length::Length;
-use sheet_css::style::{ComputedStyle, Display, Position, TextAlign};
+use sheet_css::paint::Transform;
+use sheet_css::style::{ComputedStyle, Display, Overflow, Position, TextAlign};
 use taffy::prelude::*;
 use taffy::style::{AlignContent, AlignItems};
 
@@ -23,12 +25,12 @@ pub trait Host {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Box,
-    Text(TextRun),
+    Text(Box<TextRun>),
     /// An inline `<svg>`, drawn from its subtree by the painter.
     Svg,
     Image { src: String },
     /// A form control's value or placeholder.
-    Field(TextRun),
+    Field(Box<TextRun>),
 }
 
 #[derive(Clone, Debug)]
@@ -36,9 +38,19 @@ pub struct LaidBox {
     /// The styled node whose style paints this box (an anonymous box borrows its parent's).
     pub styled: usize,
     pub anonymous: bool,
+    /// True when this box or an unclipped descendant is an overflow-visible SVG leaf whose
+    /// geometry can extend outside its viewBox.
+    pub unclipped_svg: bool,
     pub content: Content,
     /// Border box `[x, y, w, h]` in page coordinates, with relative offsets applied.
     pub rect: [f32; 4],
+    /// Conservative subtree AABB `[min_x, min_y, max_x, max_y]` in parent-local coordinates
+    /// (after this box's own transform) for O(depth) hit-testing.
+    pub hit_bounds: [f32; 4],
+    /// Conservative subtree paint AABB `[min_x, min_y, max_x, max_y]` in parent-local
+    /// coordinates (including shadows, blur, unclipped children, device chrome, and this
+    /// box's transform) for universal viewport culling.
+    pub paint_bounds: [f32; 4],
     /// Dimensions inside the resolved padding, borders, and scrollbars.
     pub content_size: (f32, f32),
     pub children: Vec<usize>,
@@ -51,6 +63,8 @@ pub struct Layout {
     pub by_node: Arc<HashMap<String, usize>>,
     /// The page's laid-out size: at least the page box, grown to fit content.
     pub size: (f32, f32),
+    /// The page-box containing-block size passed into layout before content growth.
+    pub page_size: (f32, f32),
 }
 
 enum Ctx {
@@ -73,11 +87,11 @@ struct Builder<'a> {
     host: &'a mut dyn Host,
 }
 
-fn num_attr(attrs: &std::collections::BTreeMap<String, String>, k: &str) -> Option<f32> {
+fn num_attr(attrs: &sheet_model::Props, k: &str) -> Option<f32> {
     attrs.get(k).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok()).filter(|v| v.is_finite() && *v >= 0.0)
 }
 
-fn view_box(attrs: &std::collections::BTreeMap<String, String>) -> Option<(f32, f32)> {
+fn view_box(attrs: &sheet_model::Props) -> Option<(f32, f32)> {
     let vb = attrs.get("viewBox").or_else(|| attrs.get("viewbox"))?;
     let n: Vec<f32> = vb.split(|c: char| c == ',' || c.is_whitespace()).filter_map(|x| x.parse().ok()).collect();
     if n.len() == 4 && n[2] > 0.0 && n[3] > 0.0 { Some((n[2], n[3])) } else { None }
@@ -89,17 +103,27 @@ impl<'a> Builder<'a> {
     }
 
     /// Children with `display: contents` spliced in and `display: none` dropped.
-    fn flat_children(&self, i: usize) -> Vec<usize> {
-        let mut out = Vec::new();
-        for &c in &self.st.nodes[i].children {
+    fn flat_children(&self, i: usize) -> Cow<'a, [usize]> {
+        let raw = &self.st.nodes[i].children;
+        let needs_filter = raw.iter().any(|&c| {
+            matches!(
+                (&self.st.nodes[c].source, self.style(c).display),
+                (Source::Element { .. }, Display::None | Display::Contents)
+            )
+        });
+        if !needs_filter {
+            return Cow::Borrowed(raw.as_slice());
+        }
+        let mut out = Vec::with_capacity(raw.len());
+        for &c in raw {
             let s = self.style(c);
             match (&self.st.nodes[c].source, s.display) {
                 (Source::Element { .. }, Display::None) => {}
-                (Source::Element { .. }, Display::Contents) => out.extend(self.flat_children(c)),
+                (Source::Element { .. }, Display::Contents) => out.extend_from_slice(&self.flat_children(c)),
                 _ => out.push(c),
             }
         }
-        out
+        Cow::Owned(out)
     }
 
     fn is_text(&self, i: usize) -> bool {
@@ -144,7 +168,7 @@ impl<'a> Builder<'a> {
             Source::Element { .. } if self.tag(i) == "br" => b.line_break(),
             Source::Element { .. } => {
                 let start = b.open_box();
-                for c in self.flat_children(i) {
+                for &c in self.flat_children(i).iter() {
                     self.push_inline(b, c);
                 }
                 if let Some(boxed) = crate::text::InlineBox::from_style(self.style(i)) {
@@ -163,7 +187,7 @@ impl<'a> Builder<'a> {
         self.runs.push(run.clone());
         let style = Style { display: taffy::style::Display::Block, ..Style::default() };
         let id = self.taffy.new_leaf_with_context(style, Ctx::Text(idx)).ok()?;
-        self.meta.insert(id, Meta { styled: owner, anonymous: true, content: Content::Text(run) });
+        self.meta.insert(id, Meta { styled: owner, anonymous: true, content: Content::Text(Box::new(run)) });
         Some(id)
     }
 
@@ -239,7 +263,7 @@ impl<'a> Builder<'a> {
         let s = self.style(i);
         let mut out = Vec::new();
         if s.display.is_flex() || s.display.is_grid() {
-            for k in kids {
+            for &k in kids.iter() {
                 if self.is_text(k) {
                     let mut b = RunBuilder::new(s);
                     self.push_inline(&mut b, k);
@@ -253,7 +277,7 @@ impl<'a> Builder<'a> {
             return out;
         }
         let mut run = Vec::new();
-        for k in kids {
+        for &k in kids.iter() {
             if self.inline_level(k) {
                 run.push(k);
             } else if self.out_of_flow(k) {
@@ -318,7 +342,7 @@ impl<'a> Builder<'a> {
                         b.finish()
                     }
                     (None, Some(p)) => {
-                        let mut ps = s.clone();
+                        let mut ps = (**s).clone();
                         ps.color = s.color.with_alpha(s.color.a * 0.5);
                         b.push(&p, &ps, None);
                         b.finish()
@@ -331,7 +355,7 @@ impl<'a> Builder<'a> {
                 }
                 let idx = self.runs.len();
                 self.runs.push(run.clone());
-                (self.taffy.new_leaf_with_context(mapped.style, Ctx::Text(idx)).ok()?, Content::Field(run))
+                (self.taffy.new_leaf_with_context(mapped.style, Ctx::Text(idx)).ok()?, Content::Field(Box::new(run)))
             }
             "hr" => {
                 (self.taffy.new_leaf(mapped.style).ok()?, Content::Box)
@@ -361,7 +385,8 @@ fn relative_offset(s: &ComputedStyle) -> (f32, f32) {
 
 /// Lays out `styled` (built for one page) in a page box of `page` points.
 pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Layout {
-    let mut b = Builder { st: styled, taffy: TaffyTree::new(), runs: Vec::new(), meta: HashMap::new(), calcs: Vec::new(), host };
+    let cap = styled.nodes.len();
+    let mut b = Builder { st: styled, taffy: TaffyTree::with_capacity(cap), runs: Vec::new(), meta: HashMap::with_capacity(cap), calcs: Vec::new(), host };
     let kids = b.children(0);
     let root_style = Style {
         display: taffy::style::Display::Block,
@@ -370,7 +395,7 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
         ..Style::default()
     };
     let Ok(root) = b.taffy.new_with_children(root_style, &kids) else {
-        return Layout { boxes: Vec::new(), by_node: Arc::default(), size: page };
+        return Layout { boxes: Vec::new(), by_node: Arc::default(), size: page, page_size: page };
     };
     b.meta.insert(root, Meta { styled: 0, anonymous: false, content: Content::Box });
 
@@ -431,15 +456,215 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
         run_layout(&mut b.taffy);
     }
 
-    let mut out = Layout { boxes: Vec::new(), by_node: Arc::default(), size: page };
-    collect(&b.taffy, &mut b.meta, styled, root, (0.0, 0.0), &mut out);
-    if let Some(first) = out.boxes.first() {
-        out.size = (first.rect[2], first.rect[3]);
+    let mut boxes = Vec::with_capacity(cap);
+    let mut by_node = HashMap::with_capacity(cap);
+    collect(&b.taffy, &mut b.meta, styled, root, (0.0, 0.0), &mut boxes, &mut by_node);
+    let size = boxes.first().map_or(page, |first| (first.rect[2], first.rect[3]));
+    compute_bounds(&mut boxes, styled);
+    Layout {
+        boxes: boxes.into_iter().map(Arc::new).collect(),
+        by_node: Arc::new(by_node),
+        size,
+        page_size: page,
     }
-    out
 }
 
-fn collect(taffy: &TaffyTree<Ctx>, meta: &mut HashMap<NodeId, Meta>, st: &StyledTree, id: NodeId, origin: (f32, f32), out: &mut Layout) -> Option<usize> {
+fn union_aabb(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+fn transform_aabb(rect: [f32; 4], aabb: [f32; 4], transforms: &[Transform], origin: [f32; 2]) -> [f32; 4] {
+    let [rx, ry, rw, rh] = rect;
+    let mut m = [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0];
+    for t in transforms {
+        let n = match *t {
+            Transform::Translate(tx, ty) => [1.0, 0.0, 0.0, 1.0, tx.resolve(rw).unwrap_or(0.0), ty.resolve(rh).unwrap_or(0.0)],
+            Transform::Scale(sx, sy) => [sx, 0.0, 0.0, sy, 0.0, 0.0],
+            Transform::Rotate(r) => {
+                let (sin, cos) = r.sin_cos();
+                [cos, sin, -sin, cos, 0.0, 0.0]
+            }
+            Transform::Skew(ax, ay) => [1.0, ay.tan(), ax.tan(), 1.0, 0.0, 0.0],
+            Transform::Matrix(matrix) => matrix,
+        };
+        m = [
+            m[0] * n[0] + m[2] * n[1],
+            m[1] * n[0] + m[3] * n[1],
+            m[0] * n[2] + m[2] * n[3],
+            m[1] * n[2] + m[3] * n[3],
+            m[0] * n[4] + m[2] * n[5] + m[4],
+            m[1] * n[4] + m[3] * n[5] + m[5],
+        ];
+    }
+    if !m.iter().all(|v| v.is_finite()) {
+        return aabb;
+    }
+    let px = rx + rw * origin[0];
+    let py = ry + rh * origin[1];
+    let proj = |[x, y]: [f32; 2]| {
+        let (dx, dy) = (x - px, y - py);
+        [px + m[0] * dx + m[2] * dy + m[4], py + m[1] * dx + m[3] * dy + m[5]]
+    };
+    let [p0, p1, p2, p3] = [
+        proj([aabb[0], aabb[1]]),
+        proj([aabb[2], aabb[1]]),
+        proj([aabb[0], aabb[3]]),
+        proj([aabb[2], aabb[3]]),
+    ];
+    [
+        p0[0].min(p1[0]).min(p2[0]).min(p3[0]),
+        p0[1].min(p1[1]).min(p2[1]).min(p3[1]),
+        p0[0].max(p1[0]).max(p2[0]).max(p3[0]),
+        p0[1].max(p1[1]).max(p2[1]).max(p3[1]),
+    ]
+}
+
+fn box_bounds(
+    i: usize,
+    b: &LaidBox,
+    st: &StyledTree,
+    child_bounds: impl Fn(usize) -> ([f32; 4], [f32; 4], bool),
+) -> ([f32; 4], [f32; 4], bool) {
+    let [x, y, w, h] = b.rect;
+    let own = [x, y, x + w.max(0.0), y + h.max(0.0)];
+    let node = &st.nodes[b.styled];
+    let s = &node.style;
+    let clips = !b.anonymous
+        && (s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
+    let mut hit = own;
+    let mut paint = own;
+    let mut unclipped_svg = !b.anonymous && !clips && matches!(b.content, Content::Svg);
+    if !clips {
+        if let Content::Field(run) = &b.content {
+            let pl = s.padding.left.fixed().unwrap_or(0.0) + s.border.left.used_width();
+            let pt = s.padding.top.fixed().unwrap_or(0.0) + s.border.top.used_width();
+            let pr = s.padding.right.fixed().unwrap_or(0.0) + s.border.right.used_width();
+            let inner_w = (w - pl - pr).max(0.0);
+            let line = run.base.line_height;
+            let top = if run.wrap { pt } else { ((h - line) / 2.0).max(0.0) };
+            paint = union_aabb(paint, [x + pl, y + top, x + pl + inner_w, y + top + line]);
+        }
+        for &c in &b.children {
+            let (ch, cp, csvg) = child_bounds(c);
+            hit = union_aabb(hit, ch);
+            paint = union_aabb(paint, cp);
+            unclipped_svg |= csvg;
+        }
+    }
+    if !b.anonymous
+        && let Some(device) = node
+            .attributes
+            .get(sheet_model::frames::DEVICE_ATTRIBUTE)
+            .and_then(|id| sheet_model::frames::DeviceFrame::by_id(id))
+    {
+        let pad = (device.outset * device.scale(w.into(), h.into())) as f32 + 64.0;
+        paint = union_aabb(paint, [own[0] - pad, own[1] - pad, own[2] + pad, own[3] + pad]);
+    }
+    if let Some(fx) = s.effects.as_deref() {
+        if !b.anonymous {
+            for sh in &fx.shadows {
+                if !sh.inset {
+                    let outset = sh.blur.max(0.0) * 3.0 + sh.spread.max(0.0);
+                    paint = union_aabb(paint, [
+                        own[0] + sh.x - outset,
+                        own[1] + sh.y - outset,
+                        own[2] + sh.x + outset,
+                        own[3] + sh.y + outset,
+                    ]);
+                }
+            }
+            for sh in &fx.drop_shadows {
+                let outset = sh.blur.max(0.0) * 3.0;
+                paint = union_aabb(paint, [
+                    paint[0] + sh.x - outset,
+                    paint[1] + sh.y - outset,
+                    paint[2] + sh.x + outset,
+                    paint[3] + sh.y + outset,
+                ]);
+            }
+            let blur = fx.filter_blur.max(0.0) * 3.0;
+            if blur > 0.0 {
+                paint = [paint[0] - blur, paint[1] - blur, paint[2] + blur, paint[3] + blur];
+            }
+            if i != 0 && !fx.transforms.is_empty() {
+                hit = transform_aabb(b.rect, hit, &fx.transforms, fx.transform_origin);
+                paint = transform_aabb(b.rect, paint, &fx.transforms, fx.transform_origin);
+            }
+        } else {
+            for sh in &fx.text_shadows {
+                let outset = sh.blur.max(0.0) * 3.0;
+                paint = union_aabb(paint, [
+                    own[0] + sh.x - outset,
+                    own[1] + sh.y - outset,
+                    own[2] + sh.x + outset,
+                    own[3] + sh.y + outset,
+                ]);
+            }
+        }
+    }
+    (hit, paint, unclipped_svg)
+}
+
+fn compute_bounds(boxes: &mut [LaidBox], st: &StyledTree) {
+    // Preorder guarantees children have indices > parent.
+    for i in (0..boxes.len()).rev() {
+        let (hit, paint, unclipped_svg) = box_bounds(i, &boxes[i], st, |c| {
+            (boxes[c].hit_bounds, boxes[c].paint_bounds, boxes[c].unclipped_svg)
+        });
+        boxes[i].hit_bounds = hit;
+        boxes[i].paint_bounds = paint;
+        boxes[i].unclipped_svg = unclipped_svg;
+    }
+}
+
+impl Layout {
+    /// Recomputes every box's subtree bounds after styles that only paint (shadows, filters,
+    /// transforms) or scroll offsets changed; boxes whose bounds hold stay shared.
+    pub fn recompute_bounds(&mut self, st: &StyledTree) {
+        let n = self.boxes.len();
+        let mut fresh = vec![([0.0f32; 4], [0.0f32; 4], false); n];
+        for i in (0..n).rev() {
+            fresh[i] = box_bounds(i, &self.boxes[i], st, |c| fresh[c]);
+        }
+        for (b, (hit, paint, unclipped_svg)) in self.boxes.iter_mut().zip(fresh) {
+            if b.hit_bounds != hit || b.paint_bounds != paint || b.unclipped_svg != unclipped_svg {
+                let b = Arc::make_mut(b);
+                b.hit_bounds = hit;
+                b.paint_bounds = paint;
+                b.unclipped_svg = unclipped_svg;
+            }
+        }
+    }
+
+    /// Updates root box 0's conservative subtree bounds after a single top-level root is spliced.
+    pub fn recompute_root_bounds(&mut self) {
+        let Some(root) = self.boxes.first() else { return };
+        let [x, y, w, h] = root.rect;
+        let mut hit = [x, y, x + w.max(0.0), y + h.max(0.0)];
+        let mut paint = hit;
+        let mut unclipped_svg = false;
+        for &c in &root.children {
+            let child = &self.boxes[c];
+            hit = union_aabb(hit, child.hit_bounds);
+            paint = union_aabb(paint, child.paint_bounds);
+            unclipped_svg |= child.unclipped_svg;
+        }
+        let root_mut = Arc::make_mut(&mut self.boxes[0]);
+        root_mut.hit_bounds = hit;
+        root_mut.paint_bounds = paint;
+        root_mut.unclipped_svg = unclipped_svg;
+    }
+}
+
+fn collect(
+    taffy: &TaffyTree<Ctx>,
+    meta: &mut HashMap<NodeId, Meta>,
+    st: &StyledTree,
+    id: NodeId,
+    origin: (f32, f32),
+    boxes: &mut Vec<LaidBox>,
+    by_node: &mut HashMap<String, usize>,
+) -> Option<usize> {
     let m = meta.remove(&id)?;
     // Rounding both edges of a flex item can lose almost a pixel. Reflowing at that
     // width would wrap a label whose measured max-content width fitted on one line.
@@ -447,24 +672,26 @@ fn collect(taffy: &TaffyTree<Ctx>, meta: &mut HashMap<NodeId, Meta>, st: &Styled
     let (dx, dy) = if m.anonymous { (0.0, 0.0) } else { relative_offset(&st.nodes[m.styled].style) };
     let x = origin.0 + l.location.x + dx;
     let y = origin.1 + l.location.y + dy;
-    let index = out.boxes.len();
+    let index = boxes.len();
     if !m.anonymous
         && let Some(node) = st.nodes[m.styled].node_id()
     {
-        Arc::make_mut(&mut out.by_node).insert(node.to_owned(), index);
+        by_node.insert(node.to_owned(), index);
     }
     let content_size = (
         (l.size.width - l.padding.left - l.padding.right - l.border.left - l.border.right - l.scrollbar_size.width).max(0.0),
         (l.size.height - l.padding.top - l.padding.bottom - l.border.top - l.border.bottom - l.scrollbar_size.height).max(0.0),
     );
-    out.boxes.push(Arc::new(LaidBox { content_size, styled: m.styled, anonymous: m.anonymous, content: m.content, rect: [x, y, l.size.width, l.size.height], children: Vec::new() }));
+    let rect = [x, y, l.size.width, l.size.height];
+    let own = [x, y, x + l.size.width.max(0.0), y + l.size.height.max(0.0)];
+    boxes.push(LaidBox { content_size, styled: m.styled, anonymous: m.anonymous, unclipped_svg: false, content: m.content, rect, hit_bounds: own, paint_bounds: own, children: Vec::new() });
     let kids: Vec<NodeId> = taffy.children(id).unwrap_or_default();
     let mut child_indices = Vec::with_capacity(kids.len());
     for k in kids {
-        if let Some(c) = collect(taffy, meta, st, k, (x, y), out) {
+        if let Some(c) = collect(taffy, meta, st, k, (x, y), boxes, by_node) {
             child_indices.push(c);
         }
     }
-    Arc::make_mut(&mut out.boxes[index]).children = child_indices;
+    boxes[index].children = child_indices;
     Some(index)
 }

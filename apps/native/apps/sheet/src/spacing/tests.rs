@@ -192,7 +192,7 @@ fn alignment_spots_are_named_keyboard_reachable_and_checked() {
     rt.frame(0.);
     let revision = rt.state.editor().expect("editor").revision();
     let selected = |rt: &Runtime<App>| rt.accessibility_tree().nodes.into_iter()
-        .filter(|(_, n)| n.author_id().is_some_and(|k| k.starts_with("flex/spot/")) && n.toggled() == Some(rune::accesskit::Toggled::True))
+        .filter(|(_, n)| n.author_id().is_some_and(|k| k.starts_with("flex/spot/")) && n.toggled() == Some(rune::rune_a11y::Toggled::True))
         .filter_map(|(_, n)| n.label().map(str::to_owned)).collect::<Vec<_>>();
     assert!(selected(&rt).is_empty());
     for y in ["top", "middle", "bottom"] {

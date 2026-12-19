@@ -291,7 +291,7 @@ struct Source<'a> {
 struct Piece<'a> {
     source: Option<Source<'a>>,
     text: String,
-    styles: Styles,
+    styles: crate::Props,
     selected: bool,
 }
 
@@ -303,7 +303,7 @@ impl<'a> Source<'a> {
     fn split(self, cut: Option<&Range<usize>>, style: &Styles, out: &mut Vec<Piece<'a>>) {
         let original = self.wrapper.map(|e| e.styles.clone()).unwrap_or_default();
         let text = self.text.text.as_str();
-        let mut add = |part: &str, styles: Styles, selected: bool, retain: bool| {
+        let mut add = |part: &str, styles: crate::Props, selected: bool, retain: bool| {
             let source = retain.then_some(self);
             if let Some(prev) = out.last_mut()
                 && !styles.is_empty() && prev.styles == styles
@@ -318,7 +318,7 @@ impl<'a> Source<'a> {
         };
         let Some(cut) = cut else { return add(text, original, false, true) };
         let mut styled = original.clone();
-        styled.extend(style.clone());
+        styled.extend(style.iter().map(|(k, v)| (crate::Key::from(k.as_str()), v.clone())));
         if styled == original { return add(text, original, true, true); }
         if cut.start > 0 { add(&text[..cut.start], original.clone(), false, true); }
         add(&text[cut.clone()], styled, true, cut.start == 0 && cut.end == text.len());
@@ -350,7 +350,7 @@ impl TextRangePlan {
             if let Some(e) = piece.source.and_then(|s| s.wrapper) {
                 holder.clone_from(&e.id);
                 if e.styles != piece.styles {
-                    let styles = piece.styles.into_iter().filter(|(k, v)| e.styles.get(k) != Some(v)).map(|(k, v)| (k, Some(v))).collect();
+                    let styles = piece.styles.into_iter().filter(|(k, v)| e.styles.get(k) != Some(v)).map(|(k, v)| (k.to_string(), Some(v))).collect();
                     self.operations.push(Operation::NodePatch {
                         id: e.id.clone(), patch: NodePatch::Element { tag: None, attributes: BTreeMap::new(), styles },
                     });

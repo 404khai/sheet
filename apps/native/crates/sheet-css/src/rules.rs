@@ -5,7 +5,6 @@
 //! Matching walks the document directly rather than a styled tree, so asking about one element
 //! costs one pass over the rules.
 
-use std::collections::BTreeMap;
 
 use sheet_model::{Condition, Document, Index};
 
@@ -28,7 +27,7 @@ pub struct Matched {
     pub selector: String,
     /// `@media`, `@container` or `@supports` around it, as written.
     pub conditions: Vec<String>,
-    pub declarations: BTreeMap<String, String>,
+    pub declarations: sheet_model::Props,
     pub state: State,
 }
 

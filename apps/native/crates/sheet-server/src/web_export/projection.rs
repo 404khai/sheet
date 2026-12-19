@@ -159,7 +159,7 @@ pub(super) fn compact(doc: &mut Document, styling: Styling, react: bool) -> bool
     for sheet in doc.stylesheets.values_mut() {
         sheet.rules.retain(|_, rule| {
             if let Some(name) = keyframe(rule) { return needed.contains(name); }
-            rule.declarations.retain(|name, _| !name.starts_with("--") || needed.contains(name));
+            rule.declarations.retain(|name, _| !name.starts_with("--") || needed.contains(name.as_str()));
             !rule.declarations.is_empty()
         });
     }

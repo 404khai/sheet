@@ -167,7 +167,7 @@ impl Writer<'_> {
             if s.opacity < 0.999 {
                 let _ = write!(group, r#" opacity="{}""#, num(s.opacity));
             }
-            if !s.transforms.is_empty() {
+            if !s.transforms().is_empty() {
                 let t = BoxTransform::new(b.rect, s);
                 let [px, py] = t.pivot;
                 let [a, b, c, d, e, f] = t.matrix;
@@ -177,7 +177,7 @@ impl Writer<'_> {
                     num(px), num(py), num(a), num(b), num(c), num(d), num(e), num(f), num(-px), num(-py)
                 );
             }
-            if s.filter_blur > 0.0 || s.backdrop_blur > 0.0 || (s.brightness - 1.0).abs() > 0.001 {
+            if s.filter_blur() > 0.0 || s.backdrop_blur() > 0.0 || (s.brightness() - 1.0).abs() > 0.001 {
                 self.notes.push("Blur and brightness filters were left out (SVG viewers draw them differently).".into());
             }
         }
@@ -211,7 +211,7 @@ impl Writer<'_> {
     /// Shadows, background colour and images, and borders.
     fn decorate(&mut self, s: &ComputedStyle, rect: [f32; 4], radii: [f32; 4]) {
         let shape = rounded_path(rect, radii);
-        for sh in s.shadows.iter().filter(|sh| !sh.inset).rev() {
+        for sh in s.shadows().iter().filter(|sh| !sh.inset).rev() {
             let c = sh.color.resolve(s.color);
             if !c.is_visible() {
                 continue;
@@ -230,7 +230,7 @@ impl Writer<'_> {
         if s.background_color.is_visible() {
             let _ = write!(self.body, r#"<path d="{shape}" fill="{}"/>"#, paint(s.background_color));
         }
-        for img in s.background_images.iter().rev() {
+        for img in s.background_images().iter().rev() {
             match self.gradient(img, s, rect) {
                 Some(fill) => {
                     let _ = write!(self.body, r#"<path d="{shape}" fill="{fill}"/>"#);
@@ -386,7 +386,7 @@ impl Writer<'_> {
         let base = &run.base;
         let family = xml(&base.family);
         let mut shadow = String::new();
-        if let Some(sh) = s.text_shadows.first() {
+        if let Some(sh) = s.text_shadows().first() {
             let c = sh.color.resolve(base.color);
             let id = self.id("tshadow");
             let _ = write!(

@@ -130,7 +130,7 @@ impl Editor {
             fields.push(group);
         };
         let text = ids.iter().map(|id| self.text_paint(id, &styles[id])).collect::<Vec<_>>();
-        if ids.iter().all(|id| self.styled.by_id.get(id).is_some_and(|&n| self.styled.nodes[n].style.background_images.is_empty())) {
+        if ids.iter().all(|id| self.styled.by_id.get(id).is_some_and(|&n| self.styled.nodes[n].style.background_images().is_empty())) {
             field("Fill", text.iter().map(|k| k.unwrap_or("background-color")).collect());
         }
         field("Opacity", vec!["opacity"; ids.len()]);
@@ -158,7 +158,7 @@ impl Editor {
             let Some(&n) = self.styled.by_id.get(&id) else { continue };
             let computed = &self.styled.nodes[n].style;
             if !computed.visible || !self.rendered(&id) { continue; }
-            let background = computed.background_images.is_empty().then_some("background-color");
+            let background = computed.background_images().is_empty().then_some("background-color");
             for key in [background, self.text_paint(&id, &style)].into_iter().flatten() {
                 let color = if key == "background-color" { computed.background_color } else { computed.color };
                 if !color.is_visible() { continue; }

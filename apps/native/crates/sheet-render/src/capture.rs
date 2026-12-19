@@ -125,8 +125,8 @@ fn thumbnail_frame(styled: &StyledTree, layout: &Layout, page: [f32; 4], size: (
     let style = &styled.nodes[b.styled].style;
     let fit = |[_, _, w, h]: [f32; 4]| (size.0 / w).min(size.1 / h).min(1.0);
     if b.anonymous || b.children.is_empty() || !style.visible || style.opacity == 0.0
-        || style.position != sheet_css::style::Position::Absolute || !style.transforms.is_empty()
-        || (!style.background_color.is_visible() && style.background_images.is_empty())
+        || style.position != sheet_css::style::Position::Absolute || !style.transforms().is_empty()
+        || (!style.background_color.is_visible() && style.background_images().is_empty())
         || fit(b.rect) < 1.5 * fit(page)
     {
         return None;
@@ -264,7 +264,7 @@ pub(crate) fn scene(doc: Arc<Document>, opts: &CaptureOptions<'_>) -> Result<Sce
             .find(|b| !b.anonymous && styled.nodes[b.styled].node_id() == Some(id))
             .map(|b| {
                 let style = &styled.nodes[b.styled].style;
-                if style.transforms.is_empty() {
+                if style.transforms().is_empty() {
                     b.rect
                 } else {
                     BoxTransform::new(b.rect, style).bounds(b.rect)
@@ -310,7 +310,7 @@ pub fn capture_surface(doc: &Document, id: &str, viewport: (f32, f32), images: &
         .filter(|b| b.rect[2] > 0.0 && b.rect[3] > 0.0)
         .ok_or_else(|| CaptureError::NotDrawn(id.into()))?;
     let scale = (1_200.0 / laid.rect[2].max(laid.rect[3])).min(1.0);
-    let single = Layout { boxes: vec![laid], by_node: Arc::default(), size: layout.size };
+    let single = Layout { boxes: vec![laid], by_node: Arc::default(), size: layout.size, page_size: layout.page_size };
     let device = gpu()?;
     let pixels = surface_stills(&device, doc, &styled, &single, scale, None)
         .nodes.remove(id).ok_or_else(|| CaptureError::NotDrawn(id.into()))?;

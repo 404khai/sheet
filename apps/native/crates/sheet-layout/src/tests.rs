@@ -72,3 +72,38 @@ fn flex_column_with_text_and_calc() {
     // Grows into what is left: 300 - 40 (padding) - 40 - 20 - 2 gaps of 10.
     assert_eq!(c[3], 180.0);
 }
+
+#[test]
+fn subtree_hit_and_paint_bounds_track_overflow_shadows_and_transforms() {
+    let json = r##"{
+      "model":"web","schemaVersion":3,"id":"d","name":"Bounds",
+      "nodes":{
+        "visible":{"kind":"element","id":"visible","parentId":null,"order":1,"namespace":"html","tag":"div","attributes":{},
+          "styles":{"position":"absolute","left":"100px","top":"100px","width":"100px","height":"100px","box-shadow":"10px 20px 5px 4px #000"}},
+        "out":{"kind":"element","id":"out","parentId":"visible","order":1,"namespace":"html","tag":"div","attributes":{},
+          "styles":{"position":"absolute","left":"250px","top":"0px","width":"50px","height":"50px"}},
+        "clipped":{"kind":"element","id":"clipped","parentId":null,"order":2,"namespace":"html","tag":"div","attributes":{},
+          "styles":{"position":"absolute","left":"500px","top":"100px","width":"100px","height":"100px","overflow":"hidden"}},
+        "hidden_child":{"kind":"element","id":"hidden_child","parentId":"clipped","order":1,"namespace":"html","tag":"div","attributes":{},
+          "styles":{"position":"absolute","left":"300px","top":"0px","width":"50px","height":"50px"}},
+        "moved":{"kind":"element","id":"moved","parentId":null,"order":3,"namespace":"html","tag":"div","attributes":{},
+          "styles":{"position":"absolute","left":"0px","top":"0px","width":"40px","height":"40px","transform":"translate(200px, 300px)"}}
+      },
+      "roots":["visible","clipped","moved"],"stylesheets":{},"stylesheetOrder":[],"components":{},"instances":{},"metadata":{"createdAt":0,"updatedAt":0}
+    }"##;
+    let (_, l) = lay(json);
+    let vis = &l.boxes[l.by_node["visible"]];
+    // Overflow-visible child at x=100+250=350..400 expands hit_bounds beyond 200.
+    assert_eq!(vis.hit_bounds, [100.0, 100.0, 400.0, 200.0]);
+    // Shadow (+10,+20, blur 5*3=15, spread 4 => outset 19) expands paint_bounds past own rect.
+    assert!(vis.paint_bounds[0] <= 91.0 && vis.paint_bounds[3] >= 239.0 && vis.paint_bounds[2] >= 400.0);
+
+    let clip = &l.boxes[l.by_node["clipped"]];
+    // Overflow-hidden clamps hit_bounds and paint_bounds to the container's border box.
+    assert_eq!(clip.hit_bounds, [500.0, 100.0, 600.0, 200.0]);
+    assert_eq!(clip.paint_bounds, [500.0, 100.0, 600.0, 200.0]);
+
+    let moved = &l.boxes[l.by_node["moved"]];
+    assert_eq!(moved.hit_bounds, [200.0, 300.0, 240.0, 340.0]);
+    assert_eq!(moved.paint_bounds, [200.0, 300.0, 240.0, 340.0]);
+}

@@ -1,6 +1,5 @@
 //! Frames and pages as the editor and the agent tools both make them.
 
-use std::collections::BTreeMap;
 
 use crate::{Document, ElementNode, NAME_ATTRIBUTE, Namespace, Node, NodeId, PAGE_ATTRIBUTE};
 
@@ -29,9 +28,13 @@ const IPHONE_18_PRO_DEVICE: DeviceFrame = DeviceFrame {
 };
 
 impl DeviceFrame {
+    pub fn by_id(id: &str) -> Option<Self> {
+        (id == IPHONE_18_PRO_DEVICE.id).then_some(IPHONE_18_PRO_DEVICE)
+    }
+
     pub fn of(node: &Node) -> Option<Self> {
         match node {
-            Node::Element(e) if e.attributes.get(DEVICE_ATTRIBUTE).map(String::as_str) == Some(IPHONE_18_PRO_DEVICE.id) => Some(IPHONE_18_PRO_DEVICE),
+            Node::Element(e) => e.attributes.get(DEVICE_ATTRIBUTE).and_then(|id| Self::by_id(id)),
             _ => None,
         }
     }
@@ -211,9 +214,9 @@ pub fn frame_node(spec: FrameSpec<'_>) -> Node {
 }
 
 pub fn frame_node_with_device(spec: FrameSpec<'_>, device: Option<DeviceFrame>) -> Node {
-    let mut attributes = BTreeMap::new();
-    attributes.insert(NAME_ATTRIBUTE.to_owned(), spec.name.to_owned());
-    let mut styles = BTreeMap::new();
+    let mut attributes = crate::Props::new();
+    attributes.insert(NAME_ATTRIBUTE.into(), spec.name.to_owned());
+    let mut styles = crate::Props::new();
     for (k, v) in [
         ("position", "absolute".to_owned()),
         ("left", px(spec.left)),
@@ -223,10 +226,10 @@ pub fn frame_node_with_device(spec: FrameSpec<'_>, device: Option<DeviceFrame>) 
         ("background", "#ffffff".to_owned()),
         ("overflow", "hidden".to_owned()),
     ] {
-        styles.insert(k.to_owned(), v);
+        styles.insert(k.into(), v);
     }
     if let Some(device) = device {
-        attributes.insert(DEVICE_ATTRIBUTE.to_owned(), device.id.to_owned());
+        attributes.insert(DEVICE_ATTRIBUTE.into(), device.id.to_owned());
         styles.insert("container-type".into(), "inline-size".into());
     }
     Node::Element(ElementNode { id: crate::new_id("element"), parent_id: spec.parent, order: spec.order, namespace: Namespace::Html, tag: "div".into(), attributes, styles })
@@ -243,9 +246,9 @@ pub struct PageSpec<'a> {
 }
 
 pub fn page_node(spec: PageSpec<'_>) -> Node {
-    let mut attributes = BTreeMap::new();
-    attributes.insert(PAGE_ATTRIBUTE.to_owned(), spec.name.to_owned());
-    let mut styles = BTreeMap::new();
+    let mut attributes = crate::Props::new();
+    attributes.insert(PAGE_ATTRIBUTE.into(), spec.name.to_owned());
+    let mut styles = crate::Props::new();
     styles.insert("position".into(), "relative".into());
     styles.insert("width".into(), px(spec.width));
     styles.insert("height".into(), px(spec.height));

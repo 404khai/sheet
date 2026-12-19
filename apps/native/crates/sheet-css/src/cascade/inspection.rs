@@ -23,10 +23,10 @@ pub struct Declaration {
 }
 
 impl Declaration {
-    pub(super) fn new(doc: &Document, node: Option<&Node>, property: &str, value: &str, important: bool, inline: bool, rule: Option<&CompiledRule<'_>>) -> Self {
+    pub(super) fn new(doc: &Document, node: Option<&Node>, property: &str, value: &str, important: bool, inline: bool, rule: Option<&CompiledRule>) -> Self {
         let id = node.map(Node::id);
         let origin = if let Some(r) = rule {
-            Origin::Rule { sheet: r.sheet.to_owned(), rule: r.rule.id.clone(), selector: r.rule.selector.clone() }
+            Origin::Rule { sheet: r.sheet.clone(), rule: r.rule_id.clone(), selector: r.selector.clone() }
         } else if !inline {
             Origin::Attribute
         } else if let Some(id) = id && let Some((instance, template)) = doc.instances.values().find_map(|i| i.bindings.get(id).map(|t| (i, t))) {
