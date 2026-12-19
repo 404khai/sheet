@@ -30,6 +30,9 @@ pub type AssetSource = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 
 type Job = Box<dyn FnOnce(bool) + Send>;
 
+/// Wakes synchronous callers waiting on an in-flight decode for the same (side, src).
+static SYNC_DONE: Condvar = Condvar::new();
+
 /// Decodes waiting for a decoder, run newest first.
 #[derive(Default)]
 struct Decoders {
@@ -365,26 +368,34 @@ impl Images {
             EXTERNAL.set(true);
         }
         let mut slots = self.slots.lock().ok()?;
-        let entries = slots.entry(side).or_default();
         let used = self.epoch.load(Ordering::Relaxed);
-        if let Some(e) = entries.get_mut(src) {
-            e.used = used;
-            return match &e.slot {
-                Slot::Ready { pixels, size } => Some((pixels.clone(), *size)),
-                Slot::Loading(_) => {
-                    AWAITED.set(true);
-                    None
+        loop {
+            let entries = slots.entry(side).or_default();
+            if let Some(e) = entries.get_mut(src) {
+                e.used = used;
+                match &e.slot {
+                    Slot::Ready { pixels, size } => return Some((pixels.clone(), *size)),
+                    Slot::Loading(_) if !self.background => {
+                        slots = SYNC_DONE.wait(slots).ok()?;
+                        continue;
+                    }
+                    Slot::Loading(_) => {
+                        AWAITED.set(true);
+                        return None;
+                    }
+                    Slot::Failed(_) => {
+                        FAILED.set(true);
+                        return None;
+                    }
                 }
-                Slot::Failed(_) => {
-                    FAILED.set(true);
-                    None
-                }
-            };
+            }
+            break;
         }
         if remote && let Some(via) = &self.remote_via {
             drop(slots);
             return via.fetch(src, side);
         }
+        let entries = slots.entry(side).or_default();
         if self.background {
             // Reserve under the lookup lock so concurrent first reads queue one decode.
             let token = LOADS.fetch_add(1, Ordering::Relaxed);
@@ -413,14 +424,19 @@ impl Images {
                 if !pending(e) { return; }
                 e.slot = slot;
                 drop(slots);
+                SYNC_DONE.notify_all();
                 generation.fetch_add(1, Ordering::Relaxed);
                 if let Some(wake) = wake.get() { wake(); }
             }));
             AWAITED.set(true);
             return None;
         }
+        let token = LOADS.fetch_add(1, Ordering::Relaxed);
+        let key: Arc<str> = Arc::from(src);
+        entries.insert(key.clone(), Entry { slot: Slot::Loading(token), used });
         drop(slots);
-        let slot = load(src, &self.assets, side);
+        let slot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(src, &self.assets, side)))
+            .unwrap_or_else(|_| Slot::Failed(Failure { reason: "decoding", detail: format!("decoding {} stopped unexpectedly", short(src)) }));
         let out = match &slot {
             Slot::Ready { pixels, size } => Some((pixels.clone(), *size)),
             Slot::Failed(_) => {
@@ -430,7 +446,11 @@ impl Images {
             Slot::Loading(_) => None,
         };
         if let Ok(mut slots) = self.slots.lock() {
-            slots.entry(side).or_default().insert(Arc::from(src), Entry { slot, used });
+            let entries = slots.entry(side).or_default();
+            if matches!(entries.get(&key).map(|e| &e.slot), Some(Slot::Loading(t)) if *t == token) {
+                entries.insert(key, Entry { slot, used });
+            }
+            SYNC_DONE.notify_all();
         }
         out
     }

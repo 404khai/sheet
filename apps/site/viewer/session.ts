@@ -97,7 +97,7 @@ export function useViewer() {
     const controller = new AbortController()
     const { signal } = controller
     let timer: number
-    let current: (Metadata & { image: ImageBitmap }) | undefined
+    let current: Metadata | undefined
     let busy = false
     let failures = 0
     const fail = (message: string) => {
@@ -118,9 +118,7 @@ export function useViewer() {
         const page = await loadPage(path, AbortSignal.any([signal, AbortSignal.timeout(30000)]))
         clearTimeout(slow)
         clearTimeout(deadline)
-        const previous = current
         current = page
-        if (previous) window.setTimeout(() => previous.image.close(), 500)
         document.title = page.name + ' · Sheet'
         const { name, branch, pages, index } = page
         setView({ kind: 'ready', info: { name, branch, pages, guests, you }, index, page, status: 'connected' })
@@ -157,7 +155,7 @@ export function useViewer() {
       timer = window.setTimeout(poll, current ? 2500 : 1500)
     }
     void poll()
-    return () => { controller.abort(); clearTimeout(timer); clearTimeout(slow); clearTimeout(deadline); current?.image.close() }
+    return () => { controller.abort(); clearTimeout(timer); clearTimeout(slow); clearTimeout(deadline) }
   }, [choice])
   return { view, choose }
 }

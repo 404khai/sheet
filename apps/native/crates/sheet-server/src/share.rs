@@ -101,6 +101,7 @@ struct Design {
 
 #[derive(Default)]
 struct PageCache {
+    stamp: (i64, i64, u64),
     version: String,
     doc: Option<Arc<sheet_model::Document>>,
     doc_name: String,
@@ -272,8 +273,14 @@ impl State {
 }
 
 impl Design {
+    fn version_stamp(&self, db: &Db, revision: i64) -> Result<((i64, i64, u64), String), sheet_db::DbError> {
+        let assets = db.asset_stamp()?;
+        let remote = self.remote.generation();
+        Ok(((revision, assets, remote), format!("{revision}:{assets}:{remote}")))
+    }
+
     fn version(&self, db: &Db, revision: i64) -> Result<String, sheet_db::DbError> {
-        Ok(format!("{revision}:{}:{}", db.asset_stamp()?, self.remote.generation()))
+        self.version_stamp(db, revision).map(|(_, v)| v)
     }
 
     fn presence(&self, db: &Db, key: Option<&str>) -> Reply {
@@ -328,7 +335,7 @@ impl Design {
         if meta.is_none() {
             if self.revoked.load(Ordering::Acquire) { return error(410); }
             let Ok((doc_rev, doc)) = db.live_document(&t.design, t.branch.as_deref()) else { return error(410) };
-            let Ok(doc_version) = self.version(db, doc_rev) else { return error(503) };
+            let Ok((doc_stamp, doc_version)) = self.version_stamp(db, doc_rev) else { return error(503) };
             version = doc_version;
             if matches!(artwork, Artwork::Tile { .. }) && expected != Some(version.as_str()) {
                 return error(409);
@@ -344,8 +351,9 @@ impl Design {
             let page_names: Vec<_> = pages.iter().map(|p| p.name.clone()).collect();
             let doc_name = doc.name.clone();
             let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            if cache.version != version || cache.doc.is_none() {
+            if cache.doc.is_none() || doc_stamp > cache.stamp {
                 *cache = PageCache {
+                    stamp: doc_stamp,
                     version: version.clone(),
                     doc: Some(doc.clone()),
                     doc_name: doc_name.clone(),
@@ -354,12 +362,15 @@ impl Design {
                     default_index,
                     ..Default::default()
                 };
-            } else if let Some(hit) = cache.responses.get(&(index, artwork)) {
-                return reply(200, artwork.mime(), hit.clone());
+            } else if cache.version == version {
+                if let Some(hit) = cache.responses.get(&(index, artwork)) {
+                    return reply(200, artwork.mime(), hit.clone());
+                }
+                if let Some((_, preview)) = cache.prepared.iter().find(|(i, _)| *i == index) {
+                    prepared_preview = Some(preview.clone());
+                }
             }
-            if let Some((_, preview)) = cache.prepared.iter().find(|(i, _)| *i == index) {
-                prepared_preview = Some(preview.clone());
-            } else {
+            if prepared_preview.is_none() {
                 doc_to_prepare = Some((doc, page.id.clone()));
             }
             meta = Some((doc_name, page_names, index));

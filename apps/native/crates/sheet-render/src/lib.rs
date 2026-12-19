@@ -189,7 +189,10 @@ fn independent_part(st: &StyledTree) -> bool {
 /// are all free-placed (multi-frame canvases of thousands of layers). Falls back to one
 /// thread when any root is in normal flow or container queries / sibling selectors couple roots.
 fn lay_out_roots_parallel(doc: &Document, roots: &[String], size: (f32, f32), images: &Images) -> Option<(StyledTree, Layout)> {
-    if doc.nodes.len() < 400 || !independent_roots(doc, roots) {
+    if doc.nodes.len() < 400
+        || !independent_roots(doc, roots)
+        || sheet_css::cascade::Sheets::compile_cached(doc, size).uses_siblings()
+    {
         return None;
     }
     // Warm the shared node index once on the calling thread before the workers read it.
@@ -215,7 +218,10 @@ fn lay_out_roots_parallel(doc: &Document, roots: &[String], size: (f32, f32), im
 pub fn style_page(doc: &Document, roots: &[String], viewport: (f32, f32)) -> StyledTree {
     let env = Env { viewport };
     let single = || StyledTree::build_live(doc, roots, env, &Default::default(), Default::default());
-    if doc.nodes.len() < 400 || !independent_roots(doc, roots) {
+    if doc.nodes.len() < 400
+        || !independent_roots(doc, roots)
+        || sheet_css::cascade::Sheets::compile_cached(doc, viewport).uses_siblings()
+    {
         return single();
     }
     let _ = doc.index();

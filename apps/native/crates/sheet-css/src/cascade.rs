@@ -312,6 +312,10 @@ pub fn media_matches(query: &str, viewport: (f32, f32), dark: bool) -> bool {
 impl Sheets {
     /// Caches compiled stylesheets on this thread so repeated live resizes, hover
     /// previews, and single-frame splices skip reparsing unchanged CSS rules.
+    pub fn uses_siblings(&self) -> bool {
+        self.rules.iter().flat_map(|r| &r.selectors).any(Selector::uses_siblings)
+    }
+
     pub fn compile_cached(doc: &Document, viewport: (f32, f32)) -> Arc<Sheets> {
         if doc.stylesheets.is_empty() {
             static EMPTY: std::sync::OnceLock<Arc<Sheets>> = std::sync::OnceLock::new();

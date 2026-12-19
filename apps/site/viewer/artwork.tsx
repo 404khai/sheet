@@ -227,6 +227,10 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, d
     tiles.clear()
   }, [tiles])
 
+  useEffect(() => () => {
+    page.image.close()
+  }, [page.image])
+
   useEffect(() => {
     lastAreaKeyRef.current = ''
     syncTiles(cameraRef.current)

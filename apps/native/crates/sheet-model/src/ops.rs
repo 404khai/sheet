@@ -269,11 +269,8 @@ impl Document {
             None
         } else if let [Operation::NodePatch { id, .. }] = tx.operations.as_slice()
             && self.template_owner(id).is_none()
+            && self.locked_by(id).is_none()
         {
-            if let Some(lock) = self.locked_by(id) {
-                *operation = Some(0);
-                return Err(ApplyError::Locked { id: lock.to_owned() });
-            }
             None
         } else {
             Some(self.clone())

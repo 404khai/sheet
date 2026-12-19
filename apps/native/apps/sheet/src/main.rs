@@ -368,10 +368,16 @@ impl App {
             }
             None => db.current_design(id).map(|(summary, doc)| {
                 // Load folded layers first so Editor::open computes layer rows once.
-                let collapsed = db.collapsed_layers(&summary.id).map(|ids| ids.into_iter().collect()).unwrap_or_default();
+                let (collapsed, collapsed_err) = match db.collapsed_layers(&summary.id) {
+                    Ok(ids) => (ids.into_iter().collect(), None),
+                    Err(e) => (Default::default(), Some(format!("The folded layers could not be read ({e}); every layer starts open."))),
+                };
                 // Images only the closed screen used are dropped once the design is laid out.
                 let imgs = if self.headless { images.inline_local() } else { images.clone() };
                 let mut ed = images.sweep(|| Editor::open_with_collapsed(summary, doc, player.clone(), imgs, collapsed));
+                if let Some(msg) = collapsed_err {
+                    ed.status = Some(msg);
+                }
                 if !(ed.refresh_branches(db) & ed.refresh_comments(db)) {
                     *last_db_stamp = None;
                 }
@@ -379,8 +385,13 @@ impl App {
                 ed.load_cameras(db);
                 ed.load_frame_grids(db);
                 if self.last_canvas_size[0] > 0.0 && self.last_canvas_size[1] > 0.0 {
+                    let has_saved_camera = ed.has_saved_camera();
                     ed.viewport = [0.0, 0.0, self.last_canvas_size[0], self.last_canvas_size[1]];
                     ed.fit_or_restore();
+                    // Keep an inferred fit provisional until the first real canvas layout measures viewport.
+                    if !has_saved_camera {
+                        ed.fitted = false;
+                    }
                 }
                 Box::new(ed)
             }),

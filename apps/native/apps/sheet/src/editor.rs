@@ -1631,6 +1631,10 @@ impl Editor {
         }
     }
 
+    pub fn has_saved_camera(&self) -> bool {
+        self.page_cameras.contains_key(&self.page)
+    }
+
     /// The first camera for the page on screen: the one saved for it, else zoom to fit.
     pub fn fit_or_restore(&mut self) {
         match self.page_cameras.get(&self.page).copied() {

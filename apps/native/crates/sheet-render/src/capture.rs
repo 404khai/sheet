@@ -189,9 +189,14 @@ fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layou
         let node = &styled.nodes[b.styled];
         if !node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE) { continue; }
         if let Some([rx, ry, rw, rh]) = region {
-            let [bx, by, bw, bh] = b.rect;
-            if bx + bw <= rx || bx >= rx + rw || by + bh <= ry || by >= ry + rh {
-                continue;
+            let ancestor_transformed = std::iter::successors(node.parent, |&i| styled.nodes[i].parent)
+                .any(|i| !styled.nodes[i].style.transforms().is_empty());
+            if !ancestor_transformed {
+                // paint_bounds already includes this box's own transform.
+                let [x0, y0, x1, y1] = b.paint_bounds;
+                if x1 <= rx || x0 >= rx + rw || y1 <= ry || y0 >= ry + rh {
+                    continue;
+                }
             }
         }
         // Only the isolated frame's shaders need a still at its larger scale.
