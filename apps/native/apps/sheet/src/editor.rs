@@ -965,7 +965,7 @@ impl Editor {
         self.prefer_layers = false;
         self.confirm_restore = None;
         match tab {
-            RightTab::Comments => self.refresh_comments(db),
+            RightTab::Comments => { self.refresh_comments(db); }
             RightTab::History => {
                 self.refresh_versions(db);
                 self.refresh_branches(db);
@@ -1062,7 +1062,7 @@ impl Editor {
         }
     }
 
-    pub fn refresh_comments(&mut self, db: &Db) {
+    pub fn refresh_comments(&mut self, db: &Db) -> bool {
         match db.comments(&self.design.id) {
             Ok(c) => {
                 if c != self.comments {
@@ -1071,8 +1071,12 @@ impl Editor {
                 self.comments = c;
                 self.comment_ui.reconcile(&self.comments);
                 self.remember_comment_positions(db);
+                true
             }
-            Err(e) => self.status = Some(e.to_string()),
+            Err(e) => {
+                self.status = Some(e.to_string());
+                false
+            }
         }
     }
 
@@ -1379,9 +1383,15 @@ impl Editor {
         {
             return lists.clone();
         }
+        let template_roots: HashSet<&str> = self
+            .doc
+            .components
+            .values()
+            .flat_map(|c| c.template_root_ids.iter().map(String::as_str))
+            .collect();
         let mut component_uses: HashMap<String, usize> = HashMap::new();
         for inst in self.doc.instances.values() {
-            if self.doc.template_owner(&inst.root_id).is_none() {
+            if self.doc.top_of(&inst.root_id).is_none_or(|top| !template_roots.contains(top)) {
                 *component_uses.entry(inst.component_id.clone()).or_insert(0) += 1;
             }
         }
@@ -1819,7 +1829,10 @@ impl Editor {
             let Some(p) = unproject_hit_point(l, st, i, p) else { return };
             let [x, y, w, h] = b.rect;
             let inside = p[0] >= x && p[0] <= x + w && p[1] >= y && p[1] <= y + h;
-            if st.nodes[b.styled].style.overflow_x != sheet_css::style::Overflow::Visible && !inside {
+            let s = &st.nodes[b.styled].style;
+            let clips = s.overflow_x != sheet_css::style::Overflow::Visible
+                || s.overflow_y != sheet_css::style::Overflow::Visible;
+            if clips && !inside {
                 return;
             }
             if inside && !b.anonymous && i != 0 {
@@ -2654,10 +2667,16 @@ impl Editor {
         }
     }
 
-    pub fn refresh_branches(&mut self, db: &Db) {
+    pub fn refresh_branches(&mut self, db: &Db) -> bool {
         match db.drafts(&self.design.id) {
-            Ok(list) => self.branches = list.into_iter().filter(|d| matches!(d.status, Status::Active | Status::Proposed)).collect(),
-            Err(e) => self.status = Some(e.to_string()),
+            Ok(list) => {
+                self.branches = list.into_iter().filter(|d| matches!(d.status, Status::Active | Status::Proposed)).collect();
+                true
+            }
+            Err(e) => {
+                self.status = Some(e.to_string());
+                false
+            }
         }
     }
 
@@ -4299,14 +4318,13 @@ impl Editor {
         }
     }
 
-    pub fn refresh_name(&mut self, db: &Db) -> bool {
-        if let Ok(name) = db.design_name(&self.design.id)
-            && self.design.name != name
-        {
+    pub fn refresh_name(&mut self, db: &Db) -> Option<bool> {
+        let name = db.design_name(&self.design.id).ok()?;
+        if self.design.name != name {
             self.update_name(name);
-            return true;
+            return Some(true);
         }
-        false
+        Some(false)
     }
 
     fn update_name(&mut self, name: String) {

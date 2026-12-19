@@ -559,17 +559,10 @@ impl Paint<'_> {
     /// children, shadows, blurs, transforms, and device bezels) lie outside the bounds.
     pub fn clipped_outside(&self, i: usize, [left, top, right, bottom]: [f32; 4]) -> bool {
         let b = &self.layout.boxes[i];
-        let [mut x0, mut y0, mut x1, mut y1] = b.paint_bounds;
-        if !b.anonymous {
-            let node = &self.styled.nodes[b.styled];
-            if let Some(device) = node.node_id().and_then(|id| self.doc.nodes.get(id)).and_then(sheet_model::frames::DeviceFrame::of) {
-                let pad = (device.outset * device.scale(b.rect[2].into(), b.rect[3].into())) as f32 + 64.0;
-                x0 -= pad;
-                y0 -= pad;
-                x1 += pad;
-                y1 += pad;
-            }
+        if b.unclipped_svg {
+            return false;
         }
+        let [x0, y0, x1, y1] = b.paint_bounds;
         x1 < left || y1 < top || x0 > right || y0 > bottom
     }
 

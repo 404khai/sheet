@@ -318,7 +318,7 @@ impl Document {
     }
 
     /// The null-parent ancestor of `id` (itself when it has no parent).
-    fn top_of<'a>(&'a self, id: &'a str) -> Option<&'a str> {
+    pub fn top_of<'a>(&'a self, id: &'a str) -> Option<&'a str> {
         let mut at = id;
         let mut steps = 0;
         while let Some(parent) = self.nodes.get(at)?.parent_id() {

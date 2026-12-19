@@ -629,7 +629,7 @@ fn scale_10k() {
     println!("recolor_restyle_10k,{},nodes={}", median_us(recolor_fast_us), document.node_count());
     println!("save_10k,{},nodes={}", median_us(save_us), document.node_count());
     println!("icon_search,{},queries=10", median_us(icon_us));
-    println!("hit_10k_ns,{},hits={}/50", median_us(hit_ns), hit_count);
+    println!("hit_10k,{:.3},hits={}/50", median_us(hit_ns) as f64 / 1000.0, hit_count);
     println!("pan_frame_10k,{},culled_roots={}/{}", median_us(pan_frame_us), culled_roots, frames);
 }
 /// Continuous 4-corner resize drag on a 24-frame (2,904-node) canvas with a tall in-flow

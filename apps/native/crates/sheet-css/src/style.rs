@@ -629,6 +629,10 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
         b.color = current;
     }
     let color = |v: &str| parse_color(v).map(|c: ColorValue| c.resolve(current));
+    let mut prop_transform: Option<Vec<Transform>> = None;
+    let mut prop_translate: Option<Vec<Transform>> = None;
+    let mut prop_scale: Option<Vec<Transform>> = None;
+    let mut prop_rotate: Option<Vec<Transform>> = None;
 
     for (name, value) in declared {
         let v = value.trim();
@@ -831,27 +835,24 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                 }
             }
             "transform" => {
-                let tr = parse_transforms(v, &u);
-                if !tr.is_empty() || s.effects.is_some() {
-                    s.effects_mut().transforms = tr;
-                }
+                prop_transform = Some(parse_transforms(v, &u));
             }
             "translate" => {
                 let tr = parse_transforms(&format!("translate({})", split_ws(v).join(",")), &u);
                 if !tr.is_empty() {
-                    s.effects_mut().transforms.extend(tr);
+                    prop_translate = Some(tr);
                 }
             }
             "scale" => {
                 let tr = parse_transforms(&format!("scale({})", split_ws(v).join(",")), &u);
                 if !tr.is_empty() {
-                    s.effects_mut().transforms.extend(tr);
+                    prop_scale = Some(tr);
                 }
             }
             "rotate" => {
                 let tr = parse_transforms(&format!("rotate({v})"), &u);
                 if !tr.is_empty() {
-                    s.effects_mut().transforms.extend(tr);
+                    prop_rotate = Some(tr);
                 }
             }
             "transform-origin" => {
@@ -977,6 +978,21 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                 }
             }
             _ => {}
+        }
+    }
+    if prop_transform.is_some() || prop_translate.is_some() || prop_scale.is_some() || prop_rotate.is_some() {
+        let mut combined = prop_transform.unwrap_or_default();
+        if let Some(tr) = prop_translate {
+            combined.extend(tr);
+        }
+        if let Some(tr) = prop_scale {
+            combined.extend(tr);
+        }
+        if let Some(tr) = prop_rotate {
+            combined.extend(tr);
+        }
+        if !combined.is_empty() || s.effects.is_some() {
+            s.effects_mut().transforms = combined;
         }
     }
     // Absolute and floated boxes are blockified, as CSS does.

@@ -38,6 +38,9 @@ pub struct LaidBox {
     /// The styled node whose style paints this box (an anonymous box borrows its parent's).
     pub styled: usize,
     pub anonymous: bool,
+    /// True when this box or an unclipped descendant is an overflow-visible SVG leaf whose
+    /// geometry can extend outside its viewBox.
+    pub unclipped_svg: bool,
     pub content: Content,
     /// Border box `[x, y, w, h]` in page coordinates, with relative offsets applied.
     pub rect: [f32; 4],
@@ -45,18 +48,12 @@ pub struct LaidBox {
     /// (after this box's own transform) for O(depth) hit-testing.
     pub hit_bounds: [f32; 4],
     /// Conservative subtree paint AABB `[min_x, min_y, max_x, max_y]` in parent-local
-    /// coordinates (including shadows, blur, unclipped children, and this box's transform)
-    /// for universal viewport culling.
+    /// coordinates (including shadows, blur, unclipped children, device chrome, and this
+    /// box's transform) for universal viewport culling.
     pub paint_bounds: [f32; 4],
     /// Dimensions inside the resolved padding, borders, and scrollbars.
     pub content_size: (f32, f32),
     pub children: Vec<usize>,
-}
-
-impl LaidBox {
-    fn clone_shallow(&self) -> LaidBox {
-        LaidBox { styled: self.styled, anonymous: self.anonymous, content: Content::Box, rect: self.rect, hit_bounds: self.hit_bounds, paint_bounds: self.paint_bounds, content_size: self.content_size, children: Vec::new() }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -66,6 +63,8 @@ pub struct Layout {
     pub by_node: Arc<HashMap<String, usize>>,
     /// The page's laid-out size: at least the page box, grown to fit content.
     pub size: (f32, f32),
+    /// The page-box containing-block size passed into layout before content growth.
+    pub page_size: (f32, f32),
 }
 
 enum Ctx {
@@ -396,7 +395,7 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
         ..Style::default()
     };
     let Ok(root) = b.taffy.new_with_children(root_style, &kids) else {
-        return Layout { boxes: Vec::new(), by_node: Arc::default(), size: page };
+        return Layout { boxes: Vec::new(), by_node: Arc::default(), size: page, page_size: page };
     };
     b.meta.insert(root, Meta { styled: 0, anonymous: false, content: Content::Box });
 
@@ -466,6 +465,7 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
         boxes: boxes.into_iter().map(Arc::new).collect(),
         by_node: Arc::new(by_node),
         size,
+        page_size: page,
     }
 }
 
@@ -519,57 +519,52 @@ fn transform_aabb(rect: [f32; 4], aabb: [f32; 4], transforms: &[Transform], orig
     ]
 }
 
-fn compute_bounds(boxes: &mut [LaidBox], st: &StyledTree) {
-    // Preorder guarantees children have indices > parent.
-    for i in (0..boxes.len()).rev() {
-        let (rect, styled, anonymous) = (boxes[i].rect, boxes[i].styled, boxes[i].anonymous);
-        let [x, y, w, h] = rect;
-        let own = [x, y, x + w.max(0.0), y + h.max(0.0)];
-        let s = &st.nodes[styled].style;
-        let clips = !anonymous
-            && (s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
-        let mut hit = own;
-        let mut paint = own;
-        if !clips {
-            for idx in 0..boxes[i].children.len() {
-                let c = boxes[i].children[idx];
-                hit = union_aabb(hit, boxes[c].hit_bounds);
-                paint = union_aabb(paint, boxes[c].paint_bounds);
-            }
+fn box_bounds(
+    i: usize,
+    b: &LaidBox,
+    st: &StyledTree,
+    child_bounds: impl Fn(usize) -> ([f32; 4], [f32; 4], bool),
+) -> ([f32; 4], [f32; 4], bool) {
+    let [x, y, w, h] = b.rect;
+    let own = [x, y, x + w.max(0.0), y + h.max(0.0)];
+    let node = &st.nodes[b.styled];
+    let s = &node.style;
+    let clips = !b.anonymous
+        && (s.overflow_x != Overflow::Visible || s.overflow_y != Overflow::Visible);
+    let mut hit = own;
+    let mut paint = own;
+    let mut unclipped_svg = !b.anonymous && !clips && matches!(b.content, Content::Svg);
+    if !clips {
+        if let Content::Field(run) = &b.content {
+            let pl = s.padding.left.fixed().unwrap_or(0.0) + s.border.left.used_width();
+            let pt = s.padding.top.fixed().unwrap_or(0.0) + s.border.top.used_width();
+            let pr = s.padding.right.fixed().unwrap_or(0.0) + s.border.right.used_width();
+            let inner_w = (w - pl - pr).max(0.0);
+            let line = run.base.line_height;
+            let top = if run.wrap { pt } else { ((h - line) / 2.0).max(0.0) };
+            paint = union_aabb(paint, [x + pl, y + top, x + pl + inner_w, y + top + line]);
         }
-        if let Some(fx) = s.effects.as_deref() {
-            if !anonymous {
-                for sh in &fx.shadows {
-                    if !sh.inset {
-                        let outset = sh.blur.max(0.0) * 3.0 + sh.spread.max(0.0);
-                        paint = union_aabb(paint, [
-                            own[0] + sh.x - outset,
-                            own[1] + sh.y - outset,
-                            own[2] + sh.x + outset,
-                            own[3] + sh.y + outset,
-                        ]);
-                    }
-                }
-                for sh in &fx.drop_shadows {
-                    let outset = sh.blur.max(0.0) * 3.0;
-                    paint = union_aabb(paint, [
-                        paint[0] + sh.x - outset,
-                        paint[1] + sh.y - outset,
-                        paint[2] + sh.x + outset,
-                        paint[3] + sh.y + outset,
-                    ]);
-                }
-                let blur = fx.filter_blur.max(0.0) * 3.0;
-                if blur > 0.0 {
-                    paint = [paint[0] - blur, paint[1] - blur, paint[2] + blur, paint[3] + blur];
-                }
-                if !fx.transforms.is_empty() {
-                    hit = transform_aabb(rect, hit, &fx.transforms, fx.transform_origin);
-                    paint = transform_aabb(rect, paint, &fx.transforms, fx.transform_origin);
-                }
-            } else {
-                for sh in &fx.text_shadows {
-                    let outset = sh.blur.max(0.0) * 3.0;
+        for &c in &b.children {
+            let (ch, cp, csvg) = child_bounds(c);
+            hit = union_aabb(hit, ch);
+            paint = union_aabb(paint, cp);
+            unclipped_svg |= csvg;
+        }
+    }
+    if !b.anonymous
+        && let Some(device) = node
+            .attributes
+            .get(sheet_model::frames::DEVICE_ATTRIBUTE)
+            .and_then(|id| sheet_model::frames::DeviceFrame::by_id(id))
+    {
+        let pad = (device.outset * device.scale(w.into(), h.into())) as f32 + 64.0;
+        paint = union_aabb(paint, [own[0] - pad, own[1] - pad, own[2] + pad, own[3] + pad]);
+    }
+    if let Some(fx) = s.effects.as_deref() {
+        if !b.anonymous {
+            for sh in &fx.shadows {
+                if !sh.inset {
+                    let outset = sh.blur.max(0.0) * 3.0 + sh.spread.max(0.0);
                     paint = union_aabb(paint, [
                         own[0] + sh.x - outset,
                         own[1] + sh.y - outset,
@@ -578,23 +573,65 @@ fn compute_bounds(boxes: &mut [LaidBox], st: &StyledTree) {
                     ]);
                 }
             }
+            for sh in &fx.drop_shadows {
+                let outset = sh.blur.max(0.0) * 3.0;
+                paint = union_aabb(paint, [
+                    paint[0] + sh.x - outset,
+                    paint[1] + sh.y - outset,
+                    paint[2] + sh.x + outset,
+                    paint[3] + sh.y + outset,
+                ]);
+            }
+            let blur = fx.filter_blur.max(0.0) * 3.0;
+            if blur > 0.0 {
+                paint = [paint[0] - blur, paint[1] - blur, paint[2] + blur, paint[3] + blur];
+            }
+            if i != 0 && !fx.transforms.is_empty() {
+                hit = transform_aabb(b.rect, hit, &fx.transforms, fx.transform_origin);
+                paint = transform_aabb(b.rect, paint, &fx.transforms, fx.transform_origin);
+            }
+        } else {
+            for sh in &fx.text_shadows {
+                let outset = sh.blur.max(0.0) * 3.0;
+                paint = union_aabb(paint, [
+                    own[0] + sh.x - outset,
+                    own[1] + sh.y - outset,
+                    own[2] + sh.x + outset,
+                    own[3] + sh.y + outset,
+                ]);
+            }
         }
+    }
+    (hit, paint, unclipped_svg)
+}
+
+fn compute_bounds(boxes: &mut [LaidBox], st: &StyledTree) {
+    // Preorder guarantees children have indices > parent.
+    for i in (0..boxes.len()).rev() {
+        let (hit, paint, unclipped_svg) = box_bounds(i, &boxes[i], st, |c| {
+            (boxes[c].hit_bounds, boxes[c].paint_bounds, boxes[c].unclipped_svg)
+        });
         boxes[i].hit_bounds = hit;
         boxes[i].paint_bounds = paint;
+        boxes[i].unclipped_svg = unclipped_svg;
     }
 }
 
 impl Layout {
     /// Recomputes every box's subtree bounds after styles that only paint (shadows, filters,
-    /// transforms) changed; boxes whose bounds hold stay shared with earlier layouts.
+    /// transforms) or scroll offsets changed; boxes whose bounds hold stay shared.
     pub fn recompute_bounds(&mut self, st: &StyledTree) {
-        let mut plain: Vec<LaidBox> = self.boxes.iter().map(|b| LaidBox { content: Content::Box, children: b.children.clone(), ..(**b).clone_shallow() }).collect();
-        compute_bounds(&mut plain, st);
-        for (b, fresh) in self.boxes.iter_mut().zip(plain) {
-            if b.hit_bounds != fresh.hit_bounds || b.paint_bounds != fresh.paint_bounds {
+        let n = self.boxes.len();
+        let mut fresh = vec![([0.0f32; 4], [0.0f32; 4], false); n];
+        for i in (0..n).rev() {
+            fresh[i] = box_bounds(i, &self.boxes[i], st, |c| fresh[c]);
+        }
+        for (b, (hit, paint, unclipped_svg)) in self.boxes.iter_mut().zip(fresh) {
+            if b.hit_bounds != hit || b.paint_bounds != paint || b.unclipped_svg != unclipped_svg {
                 let b = Arc::make_mut(b);
-                b.hit_bounds = fresh.hit_bounds;
-                b.paint_bounds = fresh.paint_bounds;
+                b.hit_bounds = hit;
+                b.paint_bounds = paint;
+                b.unclipped_svg = unclipped_svg;
             }
         }
     }
@@ -605,14 +642,17 @@ impl Layout {
         let [x, y, w, h] = root.rect;
         let mut hit = [x, y, x + w.max(0.0), y + h.max(0.0)];
         let mut paint = hit;
+        let mut unclipped_svg = false;
         for &c in &root.children {
             let child = &self.boxes[c];
             hit = union_aabb(hit, child.hit_bounds);
             paint = union_aabb(paint, child.paint_bounds);
+            unclipped_svg |= child.unclipped_svg;
         }
         let root_mut = Arc::make_mut(&mut self.boxes[0]);
         root_mut.hit_bounds = hit;
         root_mut.paint_bounds = paint;
+        root_mut.unclipped_svg = unclipped_svg;
     }
 }
 
@@ -644,7 +684,7 @@ fn collect(
     );
     let rect = [x, y, l.size.width, l.size.height];
     let own = [x, y, x + l.size.width.max(0.0), y + l.size.height.max(0.0)];
-    boxes.push(LaidBox { content_size, styled: m.styled, anonymous: m.anonymous, content: m.content, rect, hit_bounds: own, paint_bounds: own, children: Vec::new() });
+    boxes.push(LaidBox { content_size, styled: m.styled, anonymous: m.anonymous, unclipped_svg: false, content: m.content, rect, hit_bounds: own, paint_bounds: own, children: Vec::new() });
     let kids: Vec<NodeId> = taffy.children(id).unwrap_or_default();
     let mut child_indices = Vec::with_capacity(kids.len());
     for k in kids {

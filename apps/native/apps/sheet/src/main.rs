@@ -356,6 +356,7 @@ impl App {
                 ed.reload(db);
                 // The player drew another screen meanwhile: hand it this one's plan again.
                 ed.sync_shaders();
+                ed.refresh_branches(db);
                 ed.refresh_comments(db);
                 Ok(ed)
             }
@@ -593,17 +594,19 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let dither_step = std::time::Duration::from_millis(agent_motion::dither::STEP_MS);
     let App { db, screen, last_home_poll, last_library_change, last_db_stamp, external_edits, background, .. } = s;
     let Ok(db) = db else { return changed };
-    let db_changed = if due_home {
+    let pending_stamp = if due_home {
         let stamp = (db.edit_generation(), db.data_version());
-        let moved = *last_db_stamp != Some(stamp);
-        *last_db_stamp = Some(stamp);
-        moved
+        (*last_db_stamp != Some(stamp)).then_some(stamp)
     } else {
-        false
+        None
     };
-    if due_home && db_changed {
+    let mut refresh_ok = true;
+    if pending_stamp.is_some() {
         for ed in background {
-            changed |= ed.refresh_name(db);
+            match ed.refresh_name(db) {
+                Some(did) => changed |= did,
+                None => refresh_ok = false,
+            }
         }
     }
     match screen {
@@ -636,14 +639,20 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             // Agents resolve comments over MCP; pick that up when the database has moved.
             if due_home {
                 *last_home_poll = clock;
-                if db_changed {
-                    changed |= e.refresh_name(db);
+                if let Some(stamp) = pending_stamp {
+                    match e.refresh_name(db) {
+                        Some(did) => changed |= did,
+                        None => refresh_ok = false,
+                    }
                     let previous = e.branches.clone();
-                    e.refresh_branches(db);
+                    refresh_ok &= e.refresh_branches(db);
                     changed |= previous != e.branches;
                     let before = e.comments.clone();
-                    e.refresh_comments(db);
+                    refresh_ok &= e.refresh_comments(db);
                     changed |= before != e.comments;
+                    if refresh_ok {
+                        *last_db_stamp = Some(stamp);
+                    }
                 }
             }
             // A notice leaves on its own after six seconds.
@@ -679,6 +688,9 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                     if heads != h.designs {
                         h.replace_designs(db, heads);
                         changed = true;
+                    }
+                    if refresh_ok && let Some(stamp) = pending_stamp {
+                        *last_db_stamp = Some(stamp);
                     }
                 }
             }

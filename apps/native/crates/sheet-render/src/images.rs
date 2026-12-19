@@ -208,6 +208,10 @@ impl Images {
         (out, AWAITED.replace(before))
     }
 
+    pub(crate) fn note_awaited() {
+        AWAITED.set(true);
+    }
+
     /// Runs `f` and says whether it asked for an image that failed to load (a fetch that timed
     /// out, a deleted asset): what `f` drew may change once that source is back.
     pub fn failing<R>(f: impl FnOnce() -> R) -> (R, bool) {

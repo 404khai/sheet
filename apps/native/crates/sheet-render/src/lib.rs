@@ -156,7 +156,7 @@ fn merge_parts(parts: Vec<(StyledTree, Option<Layout>)>, size: (f32, f32)) -> (S
     let styled = StyledTree { nodes: styled_nodes, by_id: Arc::new(styled_by_id), container_queries: false, sibling_selectors: false };
     let layout = with_layout.then(|| {
         Arc::make_mut(&mut lay_boxes[0]).children = root_box_children;
-        let mut layout = Layout { boxes: lay_boxes, by_node: Arc::new(lay_by_node), size };
+        let mut layout = Layout { boxes: lay_boxes, by_node: Arc::new(lay_by_node), size, page_size: size };
         layout.recompute_root_bounds();
         layout
     });
@@ -179,15 +179,22 @@ fn lay_out_roots_parallel(doc: &Document, roots: &[String], size: (f32, f32), im
     // Warm the shared node index once on the calling thread before the workers read it.
     let _ = doc.index();
     let parts = on_cores(roots, |chunk| {
-        let natural = |src: &str| images.get(src).map(|(_, s)| s);
-        let mut host = RuneHost { images: &natural };
-        style_and_lay_out(doc, chunk, size, &mut host, Default::default())
+        Images::awaiting(|| {
+            let natural = |src: &str| images.get(src).map(|(_, s)| s);
+            let mut host = RuneHost { images: &natural };
+            style_and_lay_out(doc, chunk, size, &mut host, Default::default())
+        })
     });
-    if parts.len() < 2 || !parts.iter().all(|(st, lay)| independent_part(st) && lay.size == size) {
+    if parts.len() < 2 || !parts.iter().all(|((st, lay), _)| independent_part(st) && lay.size == size) {
         return None;
     }
-    let (styled, layout) = merge_parts(parts.into_iter().map(|(st, l)| (st, Some(l))).collect(), size);
-    Some((styled, layout?))
+    let awaited = parts.iter().any(|(_, a)| *a);
+    let (styled, layout) = merge_parts(parts.into_iter().map(|((st, l), _)| (st, Some(l))).collect(), size);
+    let layout = layout?;
+    if awaited {
+        Images::note_awaited();
+    }
+    Some((styled, layout))
 }
 
 /// The cascade alone of a page, on every core when its frames are independent.
@@ -254,6 +261,11 @@ pub fn anchored_root(s: &sheet_css::ComputedStyle) -> bool {
         && (set(s.inset.top) || set(s.inset.bottom))
 }
 
+fn mixed_vertical_inset(s: &sheet_css::ComputedStyle) -> bool {
+    let mixed = |l: sheet_css::Length| matches!(l, sheet_css::Length::Calc { px, pct } if px != 0.0 && pct != 0.0);
+    mixed(s.inset.top) || mixed(s.inset.bottom)
+}
+
 /// Lays out again only the top-level box `root` and splices it into `styled`/`layout`, which
 /// lay out the same page of an earlier `doc`: a live resize redoes one frame, not the page.
 ///
@@ -291,12 +303,17 @@ pub fn relayout_root_mut(
     }
     let size = layout.size;
     let viewport = page_box(doc, page);
+    if size != viewport && mixed_vertical_inset(&styled.nodes[old_styled].style) {
+        return false;
+    }
     let natural = |src: &str| images.get(src).map(|(_, s)| s);
     let mut host = RuneHost { images: &natural };
     let (mut one_styled, mut one) = style_and_lay_out_in(doc, &[root.to_owned()], size, viewport, &mut host, Default::default());
     let Some(&new_box) = one.by_node.get(root) else { return false };
     let Some(&new_styled) = one_styled.by_id.get(root) else { return false };
-    if !anchored_root(&one_styled.nodes[new_styled].style) {
+    if !anchored_root(&one_styled.nodes[new_styled].style)
+        || (size != viewport && mixed_vertical_inset(&one_styled.nodes[new_styled].style))
+    {
         return false;
     }
     let same_span = |siblings: &[usize], start: usize, len: usize, fresh_len: usize| {
@@ -357,13 +374,19 @@ pub fn relayout_root_live(doc: &Document, _page: &PageId, images: &Images, style
     // Use the existing containing block size so an anchored absolute root still
     // splices cleanly even when in-flow siblings expanded the page height.
     let size = layout.size;
+    let page_size = page_box(doc, _page);
+    if size != page_size && mixed_vertical_inset(&styled.nodes[old_styled].style) {
+        return None;
+    }
     let natural = |src: &str| images.get(src).map(|(_, s)| s);
     let mut host = RuneHost { images: &natural };
     let (mut one_styled, mut one) = style_and_lay_out_in(doc, &[root.to_owned()], size, viewport, &mut host, state);
     let new_box = *one.by_node.get(root)?;
     let new_styled = *one_styled.by_id.get(root)?;
     // An edit can remove an inset or put the root back into normal flow.
-    if !anchored_root(&one_styled.nodes[new_styled].style) {
+    if !anchored_root(&one_styled.nodes[new_styled].style)
+        || (size != page_size && mixed_vertical_inset(&one_styled.nodes[new_styled].style))
+    {
         return None;
     }
 
@@ -442,7 +465,7 @@ pub fn relayout_root_live(doc: &Document, _page: &PageId, images: &Images, style
     Arc::make_mut(&mut st.by_id).extend(one_styled.by_id.iter().filter(|&(_, &i)| i != 0 && new_s[i] != usize::MAX).map(|(id, &i)| (id.clone(), new_s[i])));
 
     // Boxes likewise; the page box (0) stays the old one.
-    let mut lay = Layout { boxes: Vec::with_capacity(layout.boxes.len()), by_node: Arc::new(HashMap::with_capacity(layout.by_node.len())), size: layout.size };
+    let mut lay = Layout { boxes: Vec::with_capacity(layout.boxes.len()), by_node: Arc::new(HashMap::with_capacity(layout.by_node.len())), size: layout.size, page_size: layout.page_size };
     let (mut old_b, mut new_b) = (vec![usize::MAX; layout.boxes.len()], vec![usize::MAX; one.boxes.len()]);
     old_b[0] = 0;
     new_b[0] = 0;

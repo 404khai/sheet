@@ -28,9 +28,13 @@ const IPHONE_18_PRO_DEVICE: DeviceFrame = DeviceFrame {
 };
 
 impl DeviceFrame {
+    pub fn by_id(id: &str) -> Option<Self> {
+        (id == IPHONE_18_PRO_DEVICE.id).then_some(IPHONE_18_PRO_DEVICE)
+    }
+
     pub fn of(node: &Node) -> Option<Self> {
         match node {
-            Node::Element(e) if e.attributes.get(DEVICE_ATTRIBUTE).map(String::as_str) == Some(IPHONE_18_PRO_DEVICE.id) => Some(IPHONE_18_PRO_DEVICE),
+            Node::Element(e) => e.attributes.get(DEVICE_ATTRIBUTE).and_then(|id| Self::by_id(id)),
             _ => None,
         }
     }

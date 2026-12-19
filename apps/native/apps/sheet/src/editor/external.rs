@@ -157,6 +157,7 @@ struct Request {
     branch: Option<String>,
     page: PageId,
     images: Images,
+    layout_awaits: bool,
     base: Option<Snapshot>,
 }
 
@@ -174,6 +175,7 @@ impl Request {
             branch: ed.branch.as_ref().map(|b| b.id.clone()),
             page: ed.page.clone(),
             images: ed.images.clone(),
+            layout_awaits: ed.layout_awaits,
             base,
         }
     }
@@ -185,7 +187,7 @@ impl Request {
             .base
             .and_then(|(before, styled, layout)| {
                 PageLayout::splice(&before, &next.doc, &page, &self.images, &styled, &layout)
-                    .or_else(|| PageLayout::restyle(&next.doc, &page, &styled, &layout))
+                    .or_else(|| (!self.layout_awaits).then(|| PageLayout::restyle(&next.doc, &page, &styled, &layout)).flatten())
             })
             .unwrap_or_else(|| PageLayout::full(&next.doc, &page, &self.images));
         Ok((next, layout))

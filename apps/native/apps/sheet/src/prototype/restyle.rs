@@ -16,6 +16,7 @@ fn patch(
     ids: &HashSet<NodeId>,
     fresh: &StyledTree,
 ) -> Option<()> {
+    let mut bounds_changed = false;
     for id in ids {
         let i = *styled.by_id.get(id)?;
         let old = &styled.nodes[i];
@@ -41,9 +42,15 @@ fn patch(
                 }
             }
         }
+        if old.style.effects != new.style.effects {
+            bounds_changed = true;
+        }
         let node = Arc::make_mut(&mut Arc::make_mut(styled).nodes[i]);
         node.style.clone_from(&new.style);
         node.uses.clone_from(&new.uses);
+    }
+    if bounds_changed {
+        Arc::make_mut(layout).recompute_bounds(styled);
     }
     Some(())
 }

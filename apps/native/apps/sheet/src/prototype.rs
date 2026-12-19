@@ -466,13 +466,9 @@ impl Prototype {
                     );
                 }
             }
-            offset(
-                Arc::make_mut(&mut render.2),
-                &render.1,
-                &self.scroll,
-                0,
-                [0.0, 0.0],
-            );
+            let lay = Arc::make_mut(&mut render.2);
+            offset(lay, &render.1, &self.scroll, 0, [0.0, 0.0]);
+            lay.recompute_bounds(&render.1);
         }
         self.render = Some(render);
     }

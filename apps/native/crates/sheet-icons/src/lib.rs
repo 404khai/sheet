@@ -301,7 +301,14 @@ pub fn search(query: &str, library: Option<Library>, limit: usize) -> Vec<Match>
                 .map(move |e| Match { library: l, name: idx.name(e).to_owned() })
         })
         .collect();
-    let cmp = |a: &Match, b: &Match| a.name.len().cmp(&b.name.len()).then_with(|| a.name.cmp(&b.name));
+    let lib_rank = |l: Library| Library::ALL.iter().position(|&x| x == l).unwrap_or(usize::MAX);
+    let cmp = |a: &Match, b: &Match| {
+        a.name
+            .len()
+            .cmp(&b.name.len())
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| lib_rank(a.library).cmp(&lib_rank(b.library)))
+    };
     if limit == 0 {
         out.clear();
     } else if out.len() > limit {

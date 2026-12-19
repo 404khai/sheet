@@ -35,7 +35,7 @@ pub fn restyle_paint_only(doc: &Document, page: &PageId, styled: &StyledTree, la
         return None;
     }
     let size = page_box(doc, page);
-    if layout.boxes.first().is_none_or(|root| root.rect[2] != size.0 || root.rect[3] < size.1) {
+    if layout.page_size != size || layout.boxes.first().is_none_or(|root| root.rect[2] != size.0 || root.rect[3] < size.1) {
         return None;
     }
     let fresh = crate::style_page(doc, &doc.visible_roots(page), size);
@@ -58,9 +58,36 @@ pub fn restyle_paint_only(doc: &Document, page: &PageId, styled: &StyledTree, la
         if !paint_only(&old.style, &new.style) {
             return None;
         }
+        // Inline elements have no box of their own: their background, border colours and radii
+        // are baked into their enclosing paragraph's TextRun, so fall back to layout.
+        if let Source::Element { id, .. } = &new.source && !layout.by_node.contains_key(id.as_str()) {
+            return None;
+        }
         if old.style.color != new.style.color {
             recoloured.push(i);
         }
+    }
+    fn recolour_runs(next: &mut Layout, layout: &Layout, parent: usize, styled_idx: usize, id: &str, color: sheet_css::Rgba) -> Option<()> {
+        for &child in &layout.boxes[parent].children {
+            let cbox = &layout.boxes[child];
+            if !cbox.anonymous || cbox.styled != styled_idx {
+                continue;
+            }
+            match &cbox.content {
+                Content::Text(run) => {
+                    if !run.boxes.is_empty() || run.spans.iter().any(|span| span.node.as_deref() != Some(id)) {
+                        return None;
+                    }
+                    let entry = std::sync::Arc::make_mut(&mut next.boxes[child]);
+                    if let Content::Text(run) = &mut entry.content {
+                        run.base.color = color;
+                    }
+                }
+                Content::Box => recolour_runs(next, layout, child, styled_idx, id, color)?,
+                _ => {}
+            }
+        }
+        Some(())
     }
     let mut next = layout.clone();
     for i in recoloured {
@@ -73,24 +100,11 @@ pub fn restyle_paint_only(doc: &Document, page: &PageId, styled: &StyledTree, la
         }) else {
             continue;
         };
-        // An inline element has no box of its own; its colour sits in a span of its paragraph.
         let &b = layout.by_node.get(id.as_str())?;
         if matches!(layout.boxes[b].content, Content::Field(_)) {
             return None;
         }
-        for &child in &layout.boxes[b].children {
-            if !layout.boxes[child].anonymous || layout.boxes[child].styled != i {
-                continue;
-            }
-            let Content::Text(run) = &layout.boxes[child].content else { continue };
-            if !run.boxes.is_empty() || run.spans.iter().any(|span| span.node.as_deref() != Some(id.as_str())) {
-                return None;
-            }
-            let entry = std::sync::Arc::make_mut(&mut next.boxes[child]);
-            if let Content::Text(run) = &mut entry.content {
-                run.base.color = node.style.color;
-            }
-        }
+        recolour_runs(&mut next, layout, b, i, id.as_str(), node.style.color)?;
     }
     next.recompute_bounds(&fresh);
     Some((fresh, next))
