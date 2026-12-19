@@ -194,10 +194,9 @@ impl PageCache {
         while self.order.len() >= MAX_RESPONSES
             || (!self.order.is_empty() && self.total_bytes + bytes.len() > MAX_BYTES)
         {
-            // Evict tiles first, then full overviews, preserving fast overviews for instant switching.
             let victim = self.order.iter().position(|&(_, a)| matches!(a, Artwork::Tile { .. }))
-                .or_else(|| self.order.iter().position(|&(i, a)| a == Artwork::Overview && (i != index || artwork != Artwork::Overview)))
-                .or_else(|| self.order.iter().position(|&(i, a)| i != index || a != artwork))
+                .or_else(|| self.order.iter().position(|&(_, a)| a == Artwork::Overview))
+                .or_else(|| self.order.iter().position(|&(_, a)| a == Artwork::FastOverview))
                 .unwrap_or(0);
             if let Some(evicted_key) = self.order.remove(victim)
                 && let Some(evicted) = self.responses.remove(&evicted_key)
@@ -221,6 +220,7 @@ impl PageCache {
 enum Artwork {
     Overview,
     FastOverview,
+    Atlas,
     Tile { level: i8, column: u32, row: u32 },
 }
 
@@ -374,7 +374,7 @@ impl State {
                     let Ok(Some(revision)) = db.live_design_revision(&design.target.design, design.target.branch.as_deref()) else { continue };
                     let Ok(version) = design.version(db, revision) else { continue };
                     if design.ensure_doc(db, revision, &version).is_err() { continue; }
-                    let pages_to_warm: Vec<usize> = {
+                    let (pages_to_warm, atlas) = {
                         let mut cache = design.cache.lock().unwrap_or_else(|e| e.into_inner());
                         if cache.version != version || cache.warmed_version == version {
                             continue;
@@ -391,8 +391,11 @@ impl State {
                             }
                         }
                         order.retain(|&i| !cache.responses.contains_key(&(i, Artwork::FastOverview)));
-                        order
+                        (order, (count > 1).then_some(default_idx))
                     };
+                    if let Some(index) = atlas {
+                        let _ = design.render_cached(db, &version, index, Artwork::Atlas);
+                    }
                     if !pages_to_warm.is_empty() {
                         let mut queue = self.warm_queue.lock().unwrap_or_else(|e| e.into_inner());
                         for idx in pages_to_warm {
@@ -448,6 +451,7 @@ impl State {
             "session" => design.presence(self, db, header("X-Sheet-Guest")),
             "page" => design.page(self, db, None, Artwork::Overview, None),
             "fast" => design.page(self, db, None, Artwork::FastOverview, None),
+            "previews" => design.page(self, db, None, Artwork::Atlas, None),
             _ => {
                 let mut parts = action.split('/');
                 let kind = parts.next();
@@ -594,37 +598,46 @@ impl Design {
             let Some(_guard) = self.inflight.claim_or_wait(InflightKey::Render(version.to_owned(), index, artwork)) else {
                 continue;
             };
-            let (doc_name, page_names) = {
+            let (doc_name, page_names, atlas) = {
                 let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
                 if cache.version != version { return Err(409); }
                 if let Some(hit) = cache.responses.get(&(index, artwork)) {
                     return Ok(hit.clone());
                 }
-                (cache.doc_name.clone(), cache.page_names.clone())
+                let atlas = (artwork == Artwork::Atlas).then(|| (cache.doc.clone(), cache.page_ids.clone()));
+                (cache.doc_name.clone(), cache.page_names.clone(), atlas)
             };
-            let preview = self.get_or_prepare_preview(db, version, index)?;
-            let bytes: Arc<[u8]> = match artwork {
-                Artwork::Tile { level, column, row } => match preview.tile(level, column, row) {
+            let bytes: Arc<[u8]> = if let Artwork::Tile { level, column, row } = artwork {
+                match self.get_or_prepare_preview(db, version, index)?.tile(level, column, row) {
                     Ok(image) => image.bytes.into(),
                     Err(sheet_render::CaptureError::InvalidPreview(_)) => return Err(404),
                     Err(_) => return Err(503),
-                },
-                Artwork::Overview | Artwork::FastOverview => {
-                    let rendered = match artwork {
-                        Artwork::FastOverview => preview.fast_overview(),
-                        _ => preview.overview(),
-                    };
-                    let Ok(image) = rendered else { return Err(503) };
-                    // One JSON line followed by the complete page image. Tiles reuse this layout.
-                    let mut data = json!({
-                        "name": doc_name, "branch": self.target.branch_name, "version": version,
-                        "pages": page_names, "index": index,
-                        "region": preview.region(), "layers": preview.layers, "mime": image.format.mime(), "more": false,
-                    }).to_string().into_bytes();
-                    data.push(b'\n');
-                    data.extend_from_slice(&image.bytes);
-                    data.into()
                 }
+            } else {
+                let mut meta = json!({
+                    "name": doc_name, "branch": self.target.branch_name, "version": version,
+                    "pages": page_names, "index": index, "more": false,
+                });
+                let image = if let Some((Some(doc), ids)) = atlas {
+                    let images = self.remote.web_preview(crate::tools::design_images(db, &doc).asset_source());
+                    let (image, pages) = sheet_render::capture::page_atlas(doc, &ids, &images).map_err(|_| 503u16)?;
+                    meta["previews"] = pages.into_iter().map(|p| json!({
+                        "region": p.region, "layers": p.layers, "crop": p.crop,
+                    })).collect();
+                    image
+                } else {
+                    let preview = self.get_or_prepare_preview(db, version, index)?;
+                    meta["region"] = json!(preview.region());
+                    meta["layers"] = json!(preview.layers);
+                    let rendered = if artwork == Artwork::FastOverview { preview.fast_overview() } else { preview.overview() };
+                    rendered.map_err(|_| 503u16)?
+                };
+                meta["mime"] = json!(image.format.mime());
+                let mut data = meta.to_string().into_bytes();
+                data.reserve(1 + image.bytes.len());
+                data.push(b'\n');
+                data.extend_from_slice(&image.bytes);
+                data.into()
             };
             let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             if cache.version == version {
@@ -669,7 +682,7 @@ impl Design {
             }
         }
 
-        let index = {
+        let (index, artwork) = {
             let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             let page_count = cache.page_ids.len();
             if matches!(artwork, Artwork::Tile { .. }) && requested.is_none_or(|i| i >= page_count) {
@@ -677,7 +690,8 @@ impl Design {
             }
             let idx = requested.filter(|&i| i < page_count).unwrap_or(cache.default_index);
             if idx >= page_count { return error(404); }
-            idx
+            let artwork = if artwork == Artwork::Atlas && page_count == 1 { Artwork::FastOverview } else { artwork };
+            (idx, artwork)
         };
 
         match self.render_cached(db, &loaded_version, index, artwork) {

@@ -59,6 +59,10 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, d
     ? Math.min(density, 4, 8192 / Math.max(width, height), Math.sqrt(10_000_000 / (width * height)))
     : 1
   const [, , w, h] = page.region
+  const [sourceX, sourceY, sourceWidth, sourceHeight] = page.crop ?? [0, 0, page.image.width, page.image.height]
+  const needsTiles = (scale: number) => page.crop
+    ? scale > 1.5 || w * h * scale * scale > 1_800_000 || Math.max(w, h) * scale > 8192
+    : w * scale > sourceWidth || h * scale > sourceHeight
 
   const paintRef = useRef<(cam: Camera, interacting?: boolean) => void>(() => {})
 
@@ -108,7 +112,7 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, d
       tiles.show()
       return
     }
-    const needsDetail = w * cam.z * ratio > page.image.width || h * cam.z * ratio > page.image.height
+    const needsDetail = needsTiles(cam.z * ratio)
     const area = visibleTiles(cam, width, height, ratio, w, h)
     if (!needsDetail || area.left >= area.right || area.top >= area.bottom) {
       clearTimeout(tileTimerRef.current)
@@ -149,7 +153,7 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, d
     const px = Math.round(x * ratio), py = Math.round(y * ratio)
     const pw = Math.round(w * scale), ph = Math.round(h * scale)
     const { level, left, top, right, bottom } = visibleTiles(cam, width, height, ratio, w, h)
-    const needsDetail = w * scale > page.image.width || h * scale > page.image.height
+    const needsDetail = needsTiles(scale)
     const wantedCount = needsDetail && left < right && top < bottom ? (right - left) * (bottom - top) : 0
 
     type TileEntry = { level: number; column: number; row: number; image: ImageBitmap }
@@ -185,12 +189,11 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, d
       const clipL = Math.max(0, px), clipT = Math.max(0, py)
       const clipR = Math.min(cw, px + pw), clipB = Math.min(ch, py + ph)
       if (clipR > clipL && clipB > clipT) {
-        const img = page.image as CanvasImageSource & { width: number; height: number }
-        const sx = ((clipL - px) / pw) * img.width
-        const sy = ((clipT - py) / ph) * img.height
-        const sw = ((clipR - clipL) / pw) * img.width
-        const sh = ((clipB - clipT) / ph) * img.height
-        ctx.drawImage(img, sx, sy, sw, sh, clipL, clipT, clipR - clipL, clipB - clipT)
+        const sx = sourceX + ((clipL - px) / pw) * sourceWidth
+        const sy = sourceY + ((clipT - py) / ph) * sourceHeight
+        const sw = ((clipR - clipL) / pw) * sourceWidth
+        const sh = ((clipB - clipT) / ph) * sourceHeight
+        ctx.drawImage(page.image, sx, sy, sw, sh, clipL, clipT, clipR - clipL, clipB - clipT)
       }
     }
 

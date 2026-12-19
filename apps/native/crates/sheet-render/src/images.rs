@@ -145,6 +145,7 @@ pub struct Images {
     /// Moves at each [`Images::sweep`]; a slot not used since is dropped.
     epoch: Arc<AtomicU64>,
     background: bool,
+    decode_side: u32,
     sources: Sources,
     /// Where a remote image this store lacks is asked for instead of fetched inline: the
     /// shared store, which fetches it in the background. Set on [`Images::preview`] stores.
@@ -160,7 +161,7 @@ impl Default for Images {
 impl Images {
     /// `background`: load remote images on a thread instead of inline.
     pub fn new(assets: AssetSource, background: bool) -> Images {
-        Images { slots: Arc::default(), sync_done: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, sources: Sources::All, remote_via: None }
+        Images { slots: Arc::default(), sync_done: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, decode_side: MAX_SIDE, sources: Sources::All, remote_via: None }
     }
 
     /// Wake the UI when an asynchronous result is ready. Rune coalesces wakes.
@@ -325,7 +326,13 @@ impl Images {
 
     /// The image `src` names and its natural size in px, starting a load when it is new.
     pub fn get(&self, src: &str) -> Option<(Pixels, (f32, f32))> {
-        self.observed(src.trim(), MAX_SIDE)
+        let src = src.trim();
+        let side = if src.starts_with("https://") || src.starts_with("http://") { MAX_SIDE } else { self.decode_side };
+        self.observed(src, side)
+    }
+
+    pub(crate) fn at_most(&self, side: u32) -> Self {
+        Images { decode_side: side.clamp(1, MAX_SIDE), ..self.clone() }
     }
 
     /// `src` scaled to fit `side` px a side, for a preview tile: small to hold and to draw.

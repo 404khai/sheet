@@ -27,7 +27,7 @@ function formatZoom(z: number) {
   return (z < 0.01 ? (z * 100).toFixed(1) : Math.round(z * 100)) + '%'
 }
 
-function Canvas({ info, page, index, pendingIndex, choose, prefetch, status }: Ready & { choose: (index: number) => void; prefetch: (index: number) => void }) {
+function Canvas({ info, page, index, choose, prefetch, status }: Ready & { choose: (index: number) => void; prefetch: (index: number) => void }) {
   const [sidebar, showSidebar] = useState(() => innerWidth > 720)
   const [people, showPeople] = useState(false)
   const [dark, setDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches)
@@ -187,7 +187,7 @@ function Canvas({ info, page, index, pendingIndex, choose, prefetch, status }: R
             </div>)}</div>
           </> : <>
             <h2>Pages</h2>
-            <div className="list pages">{info.pages.map((name, i) => <button key={i} aria-current={(pendingIndex ?? index) === i}
+            <div className="list pages">{info.pages.map((name, i) => <button key={i} aria-current={index === i}
               onPointerEnter={() => prefetch(i)}
               onFocus={() => prefetch(i)}
               onPointerDown={() => prefetch(i)}

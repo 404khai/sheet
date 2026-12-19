@@ -1,10 +1,4 @@
-import { Deferred, Effect, Fiber, Semaphore } from 'effect'
-
-export type PageBitmap = {
-  readonly width: number
-  readonly height: number
-  close(): void
-}
+import { Deferred, Effect, Exit, Scope, Semaphore } from 'effect'
 
 export type PageRaw<M> = {
   meta: M
@@ -12,58 +6,54 @@ export type PageRaw<M> = {
 }
 
 export type PageReady<M> = M & {
-  image: PageBitmap
+  image: ImageBitmap
 }
 
 type Entry<M> = {
   meta: M
   blob: Blob
-  bitmap?: PageBitmap
+  bitmap?: ImageBitmap
   bitmapBytes: number
   lastUsed: number
 }
 
 export type PageCacheOptions<M, E = unknown> = {
   fetchPage: (index: number, signal: AbortSignal, highPriority: boolean) => Promise<PageRaw<M>>
-  decodeBlob: (blob: Blob) => Promise<PageBitmap>
+  decodeBlob: (blob: Blob) => Promise<ImageBitmap>
   bitmapBudgetBytes?: number
   prefetchConcurrency?: number
-  onVersion?: (meta: M) => boolean
+  previews?: { image: ImageBitmap; pages: M[] }
+  accept?: (meta: M, index: number) => boolean
   mapError?: (cause: unknown) => E
 }
 
-const DEFAULT_BITMAP_BUDGET = 384 * 1024 * 1024
-const DEFAULT_CONCURRENCY = 6
+const DEFAULT_BITMAP_BUDGET = 128 * 1024 * 1024
+const DEFAULT_CONCURRENCY = 2
 
 function defaultBudget(): number {
   const mem = typeof navigator !== 'undefined' && 'deviceMemory' in navigator
     ? Number((navigator as { deviceMemory?: number }).deviceMemory)
     : undefined
-  if (mem !== undefined && Number.isFinite(mem) && mem <= 4) return 192 * 1024 * 1024
+  if (mem !== undefined && Number.isFinite(mem) && mem <= 4) return 64 * 1024 * 1024
   return DEFAULT_BITMAP_BUDGET
 }
 
-// Effect-TS powered two-tier client cache for a single design version:
-// - Structured fiber set owns all prefetch & decode fibers; clear() interrupts everything cleanly.
-// - Deferred singleflight deduplicates concurrent fetches & decodes per page index.
-// - Semaphore bounds background prefetch concurrency while interactive clicks bypass it.
-// - Tier 1: decoded ImageBitmaps bounded by GPU byte budget for 0ms synchronous page switches.
-// - Tier 2: compressed WebP/PNG blobs + parsed metadata for every page in RAM.
 export function createPageCache<M, E = unknown>(options: PageCacheOptions<M, E>) {
   const {
     fetchPage,
     decodeBlob,
     bitmapBudgetBytes = defaultBudget(),
     prefetchConcurrency = DEFAULT_CONCURRENCY,
-    onVersion,
+    previews,
+    accept,
     mapError = (e: unknown) => e as E,
   } = options
 
   const prefetchSem = Semaphore.makeUnsafe(prefetchConcurrency)
-  const fibers = new Set<Fiber.Fiber<unknown, unknown>>()
+  const scope = Scope.makeUnsafe()
   const entries = new Map<number, Entry<M>>()
   const inflight = new Map<number, Deferred.Deferred<Entry<M> | undefined, E>>()
-  const decoding = new Map<number, Deferred.Deferred<PageBitmap | undefined, E>>()
+  const decoding = new Map<number, Deferred.Deferred<ImageBitmap | undefined, E>>()
   const queue: number[] = []
   const queued = new Set<number>()
   let activePrefetchFibers = 0
@@ -73,10 +63,7 @@ export function createPageCache<M, E = unknown>(options: PageCacheOptions<M, E>)
   let disposed = false
 
   function forkTracked<A, Err>(effect: Effect.Effect<A, Err>) {
-    const fiber = Effect.runFork(effect)
-    fibers.add(fiber)
-    fiber.addObserver(() => { fibers.delete(fiber) })
-    return fiber
+    return Effect.runSync(Effect.forkIn(effect, scope, { startImmediately: true }))
   }
 
   function evictBitmaps(protectedIndex: number) {
@@ -100,7 +87,7 @@ export function createPageCache<M, E = unknown>(options: PageCacheOptions<M, E>)
     }
   }
 
-  function attachBitmap(index: number, entry: Entry<M>, bitmap: PageBitmap) {
+  function attachBitmap(index: number, entry: Entry<M>, bitmap: ImageBitmap) {
     if (entry.bitmap) {
       entry.bitmap.close()
       totalBitmapBytes = Math.max(0, totalBitmapBytes - entry.bitmapBytes)
@@ -112,7 +99,7 @@ export function createPageCache<M, E = unknown>(options: PageCacheOptions<M, E>)
     evictBitmaps(index)
   }
 
-  function seed(index: number, meta: M, blob: Blob, bitmap: PageBitmap) {
+  function seed(index: number, meta: M, blob: Blob, bitmap: ImageBitmap) {
     if (disposed) {
       bitmap.close()
       return
@@ -134,7 +121,6 @@ export function createPageCache<M, E = unknown>(options: PageCacheOptions<M, E>)
     if (entry) entry.lastUsed = ++clock
   }
 
-  // O(1) synchronous fast path: zero async ticks, zero loader, instant 1-frame canvas paint.
   function getReady(index: number): PageReady<M> | undefined {
     const entry = entries.get(index)
     if (!entry?.bitmap) return undefined
@@ -143,7 +129,15 @@ export function createPageCache<M, E = unknown>(options: PageCacheOptions<M, E>)
     return { ...entry.meta, image: entry.bitmap }
   }
 
-  function decodeEntryEffect(index: number, entry: Entry<M>): Effect.Effect<PageBitmap | undefined, E> {
+  function select(index: number): PageReady<M> | undefined {
+    const ready = getReady(index)
+    if (ready) return ready
+    if (disposed || !previews || !previews.pages[index]) return
+    setActive(index)
+    return { ...previews.pages[index], image: previews.image }
+  }
+
+  function decodeEntryEffect(index: number, entry: Entry<M>): Effect.Effect<ImageBitmap | undefined, E> {
     if (entry.bitmap) {
       entry.lastUsed = ++clock
       return Effect.succeed(entry.bitmap)
@@ -151,7 +145,7 @@ export function createPageCache<M, E = unknown>(options: PageCacheOptions<M, E>)
     const existing = decoding.get(index)
     if (existing) return Deferred.await(existing)
 
-    const deferred = Deferred.makeUnsafe<PageBitmap | undefined, E>()
+    const deferred = Deferred.makeUnsafe<ImageBitmap | undefined, E>()
     decoding.set(index, deferred)
 
     const run = Effect.tryPromise({
@@ -198,7 +192,7 @@ export function createPageCache<M, E = unknown>(options: PageCacheOptions<M, E>)
     }).pipe(
       Effect.map(raw => {
         if (disposed) return undefined
-        if (onVersion && !onVersion(raw.meta)) return undefined
+        if (accept && !accept(raw.meta, index)) return undefined
         const prev = entries.get(index)
         if (prev) return prev
         const entry: Entry<M> = {
@@ -235,7 +229,6 @@ export function createPageCache<M, E = unknown>(options: PageCacheOptions<M, E>)
       if (!entry || disposed) return undefined
       const bitmap = yield* decodeEntryEffect(index, entry)
       if (!bitmap || disposed) return undefined
-      activeIndex = index
       entry.lastUsed = ++clock
       return { ...entry.meta, image: bitmap }
     })
@@ -256,7 +249,6 @@ export function createPageCache<M, E = unknown>(options: PageCacheOptions<M, E>)
         Effect.gen(function* () {
           const entry = yield* fetchEntryEffect(next, false)
           if (!entry || disposed) return
-          // Eagerly decode into Tier 1 while we have GPU budget headroom so switches are 0ms.
           if (totalBitmapBytes < bitmapBudgetBytes * 0.9) {
             yield* decodeEntryEffect(next, entry)
           }
@@ -289,7 +281,6 @@ export function createPageCache<M, E = unknown>(options: PageCacheOptions<M, E>)
     if (disposed || index < 0) return
     const cached = entries.get(index)
     if (cached) {
-      // Already in Tier 2: fork a background decode fiber on hover/focus so click is 0ms.
       if (!cached.bitmap) {
         forkTracked(Effect.ignore(decodeEntryEffect(index, cached)))
       }
@@ -307,10 +298,8 @@ export function createPageCache<M, E = unknown>(options: PageCacheOptions<M, E>)
     disposed = true
     queue.length = 0
     queued.clear()
-    for (const fiber of fibers) {
-      Effect.runFork(Fiber.interrupt(fiber))
-    }
-    fibers.clear()
+    Effect.runFork(Scope.close(scope, Exit.void))
+    previews?.image.close()
     for (const entry of entries.values()) {
       entry.bitmap?.close()
       entry.bitmap = undefined
@@ -323,6 +312,7 @@ export function createPageCache<M, E = unknown>(options: PageCacheOptions<M, E>)
 
   return {
     seed,
+    select,
     setActive,
     getReady,
     ensureReady,

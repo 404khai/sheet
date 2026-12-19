@@ -18,6 +18,58 @@ fn guest_names_are_unique_stable_bounded_and_expire() {
 }
 
 #[test]
+fn viewer_bootstrap_has_one_rendered_crop_per_page_and_follows_saves() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sheet.db");
+    let db = Db::open(&path).expect("db");
+    let design = db.create("Album").expect("design").id;
+    let tx = serde_json::from_value(json!({
+        "id":"album", "label":"Add artwork", "operations":[
+            {"type":"node.insert","node":{"id":"private-first","kind":"element","namespace":"html","tag":"div","parentId":null,
+                "order":1,"attributes":{"data-name":"Landscape"},"styles":{"width":"3600px","height":"1800px","background":"red"}}},
+            {"type":"node.insert","node":{"id":"private-page","kind":"element","namespace":"html","tag":"div","parentId":null,
+                "order":2,"attributes":{"data-sheet-page":"Second"},"styles":{"position":"relative"}}},
+            {"type":"node.insert","node":{"id":"private-card","kind":"element","namespace":"html","tag":"div","parentId":"private-page",
+                "order":1,"attributes":{"data-name":"Portrait"},"styles":{"width":"80px","height":"160px","background":"blue"}}}
+        ]
+    })).expect("transaction");
+    db.apply(&design, 0, &tx, "test").expect("apply");
+    let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
+    let link = viewer.share(Target {
+        design: design.clone(), branch: None, branch_name: "Main".into(), page: Some("private-page".into()),
+    }).expect("link");
+    let load = || {
+        let response = link.design.page(&viewer.state, &db, None, Artwork::Atlas, None);
+        assert_eq!(response.status_code().0, 200);
+        let bytes = response.into_reader().into_inner();
+        let split = bytes.iter().position(|&b| b == b'\n').expect("metadata");
+        assert!(!std::str::from_utf8(&bytes[..split]).expect("json").contains("private-"));
+        let meta: serde_json::Value = serde_json::from_slice(&bytes[..split]).expect("metadata");
+        let image = image::load_from_memory(&bytes[split + 1..]).expect("atlas").into_rgba8();
+        (meta, image)
+    };
+    let (meta, image) = load();
+    assert_eq!(meta["index"], 1);
+    assert_eq!(meta["pages"], json!(["Page 1", "Second"]));
+    assert_eq!(meta["previews"][0]["layers"][0][0], "Landscape");
+    assert_eq!(meta["previews"][1]["layers"][0][0], "Portrait");
+    for (i, channel) in [(0, 0), (1, 2)] {
+        let [x, y, w, h]: [u32; 4] = serde_json::from_value(meta["previews"][i]["crop"].clone()).expect("crop");
+        assert!(x + w <= image.width() && y + h <= image.height());
+        let pixel = image.get_pixel(x + w / 2, y + h / 2);
+        assert!(pixel[channel] > 240 && pixel[2 - channel] < 15 && pixel[3] == 255, "{pixel:?}");
+    }
+    let tx = sheet_model::Transaction::new("Remove second", vec![sheet_model::Operation::NodeDelete { id: "private-page".into() }]);
+    db.apply(&design, 1, &tx, "test").expect("delete page");
+    let (saved, _) = load();
+    assert_ne!(meta["version"], saved["version"]);
+    assert_eq!(saved["index"], 0);
+    assert_eq!(saved["pages"], json!(["Page 1"]));
+    assert!(saved.get("previews").is_none());
+    assert_eq!(saved["layers"][0][0], "Landscape");
+}
+
+#[test]
 fn viewer_is_pinned_to_one_live_branch_and_serves_only_rendered_content() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("sheet.db");

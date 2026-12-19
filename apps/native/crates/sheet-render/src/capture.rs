@@ -18,7 +18,7 @@ use crate::text_host::color;
 use crate::{lay_out_in, page_box, page_of};
 
 mod preview;
-pub use preview::{PagePreview, Preview, PreviewOptions, SkippedImage, export_image_issues, page_preview, preview};
+pub use preview::{AtlasPage, PagePreview, Preview, PreviewOptions, SkippedImage, export_image_issues, page_atlas, page_preview, preview};
 
 /// The largest side a capture may have, in device pixels: GPUs refuse bigger textures.
 pub const MAX_SIDE: u32 = 8_192;
@@ -220,7 +220,11 @@ fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layou
 }
 
 fn view(s: &Scene, cx: &mut Cx<Scene>) -> El {
-    let paint = Paint { layout: &s.layout, styled: &s.styled, doc: &s.doc, media: &s.shaders, images: &s.images, skip: None, scale: cx.env().scale };
+    scene_element(s, cx.env().scale)
+}
+
+fn scene_element(s: &Scene, scale: f32) -> El {
+    let paint = Paint { layout: &s.layout, styled: &s.styled, doc: &s.doc, media: &s.shaders, images: &s.images, skip: None, scale };
     let world = match s.screen {
         Some(i) => el().child(paint.boxed(i, [0.0, 0.0], &|_| None).unwrap_or_else(el)),
         None => {
@@ -408,7 +412,7 @@ impl Drop for DrawSlots {
     }
 }
 
-fn draw_pixels(gpu: &Arc<Gpu>, width: u32, height: u32, rt: &mut Runtime<Scene>) -> Vec<u8> {
+fn draw_pixels<S: 'static>(gpu: &Arc<Gpu>, width: u32, height: u32, rt: &mut Runtime<S>) -> Vec<u8> {
     // Resolve images and build the frame before reserving GPU capacity.
     rt.frame(0.0);
     let _draw = DrawSlots::acquire(width, height);
@@ -450,16 +454,7 @@ pub(crate) fn encode(rgba: &[u8], w: u32, h: u32, format: ImageFormat) -> Result
     match format {
         // Sub filter is ~2x faster than Paeth per scanline on live tiles and screenshots.
         ImageFormat::Png => return png_bytes(rgba, w, h, image::codecs::png::FilterType::Sub),
-        ImageFormat::Webp => {
-            // Large shared pages need a fast first encode, crisp type and lossless alpha.
-            let mut config = webp::WebPConfig::new()
-                .map_err(|_| CaptureError::Encode("Could not initialize WebP.".into()))?;
-            config.quality = 88.;
-            config.method = 0;
-            config.thread_level = 1;
-            return webp::Encoder::from_rgba(rgba, w, h).encode_advanced(&config)
-                .map(|bytes| bytes.to_vec()).map_err(|e| CaptureError::Encode(format!("WebP: {e:?}")));
-        }
+        ImageFormat::Webp => return webp_bytes(rgba, w, h, 88., 0),
         ImageFormat::Jpeg => {
             // JPG has no alpha: flatten over white, as a browser export does.
             let rgb: Vec<u8> = rgba
@@ -476,4 +471,14 @@ pub(crate) fn encode(rgba: &[u8], w: u32, h: u32, format: ImageFormat) -> Result
         }
     }
     Ok(out)
+}
+
+fn webp_bytes(rgba: &[u8], w: u32, h: u32, quality: f32, method: i32) -> Result<Vec<u8>, CaptureError> {
+    let mut config = webp::WebPConfig::new()
+        .map_err(|_| CaptureError::Encode("Could not initialize WebP.".into()))?;
+    config.quality = quality;
+    config.method = method;
+    config.thread_level = 1;
+    webp::Encoder::from_rgba(rgba, w, h).encode_advanced(&config)
+        .map(|bytes| bytes.to_vec()).map_err(|e| CaptureError::Encode(format!("WebP: {e:?}")))
 }

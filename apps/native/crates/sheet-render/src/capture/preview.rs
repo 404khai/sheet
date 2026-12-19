@@ -66,6 +66,59 @@ pub fn page_preview(doc: Arc<Document>, page: &sheet_model::PageId, images: &cra
     PagePreview { scene, layers }
 }
 
+pub struct AtlasPage {
+    pub region: [f32; 4],
+    pub crop: [u32; 4],
+    pub layers: Vec<(String, [f32; 4], &'static str)>,
+}
+
+struct AtlasCell {
+    scene: Scene,
+    scale: f32,
+    crop: [u32; 4],
+}
+
+fn atlas_view(cells: &Vec<AtlasCell>, _: &mut rune::Cx<Vec<AtlasCell>>) -> rune::El {
+    let mut atlas = rune::el();
+    for cell in cells {
+        let [x, y, w, h] = cell.crop;
+        let page = super::scene_element(&cell.scene, cell.scale)
+            .absolute(0., 0.).origin(0., 0.).scale(cell.scale);
+        atlas = atlas.child(rune::el().absolute(x as f32, y as f32).size(w as f32, h as f32).clip_rounded(0.).child(page));
+    }
+    atlas
+}
+
+pub fn page_atlas(doc: Arc<Document>, pages: &[sheet_model::PageId], images: &crate::Images) -> Result<(Captured, Vec<AtlasPage>), CaptureError> {
+    let count = pages.len() as u32;
+    if count == 0 || pages.len() > sheet_model::MAX_NODES + 1 {
+        return Err(CaptureError::InvalidPreview("Invalid shared page count."));
+    }
+    let cols = (count as f32).sqrt().ceil() as u32;
+    let side = (2304 / cols).min(896) & !1;
+    let (width, height) = (side * cols, side * count.div_ceil(cols));
+    let images = images.at_most(side);
+    let gpu = super::gpu()?;
+    let mut cells = Vec::with_capacity(pages.len());
+    let mut metadata = Vec::with_capacity(pages.len());
+    for (i, page) in pages.iter().enumerate() {
+        let PagePreview { mut scene, layers } = page_preview(doc.clone(), page, &images);
+        let [_, _, w, h] = scene.region;
+        let scale = ((side - 4) as f32 / w.max(h)).min(1.5);
+        let crop = [i as u32 % cols * side + 2, i as u32 / cols * side + 2,
+            (w * scale).ceil().max(1.) as u32, (h * scale).ceil().max(1.) as u32];
+        scene.shaders = super::surface_stills(&gpu, &doc, &scene.styled, &scene.layout, scale, None, Some(scene.region));
+        metadata.push(AtlasPage { region: scene.region, crop, layers });
+        cells.push(AtlasCell { scene, scale, crop });
+    }
+    let mut rt = rune::Runtime::new(cells, atlas_view, (width as f32, height as f32), rune::Env::new(false, 1.));
+    rt.set_transparent(true);
+    let mut rgba = super::draw_pixels(&gpu, width, height, &mut rt);
+    super::straight_alpha(&mut rgba);
+    let bytes = super::webp_bytes(&rgba, width, height, 72., 2)?;
+    Ok((Captured { bytes, width, height, format: ImageFormat::Webp }, metadata))
+}
+
 impl PagePreview {
     pub fn region(&self) -> [f32; 4] { self.scene.region }
 

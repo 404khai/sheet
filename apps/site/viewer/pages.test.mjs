@@ -13,6 +13,60 @@ function fakeBitmap(width = 100, height = 100) {
   }
 }
 
+test('first visits paint the selected crop while every detail request is stalled', () => {
+  const image = fakeBitmap(2048, 2048)
+  const pages = Array.from({ length: 64 }, (_, index) => ({
+    index, crop: [index % 8 * 256, Math.floor(index / 8) * 256, 256, 256],
+  }))
+  const requests = []
+  const cache = createPageCache({
+    previews: { image, pages },
+    fetchPage: (_, signal) => {
+      requests.push(signal)
+      return new Promise(() => {})
+    },
+    decodeBlob: assert.fail,
+  })
+  cache.prefetchAll(pages.length, 0)
+  for (const index of [63, 1, 42, 0, 23]) {
+    const page = cache.select(index)
+    assert.equal(page.image, image)
+    assert.equal(page.index, index)
+    assert.deepEqual(page.crop, pages[index].crop)
+  }
+  assert.equal(requests.length, 2)
+  cache.clear()
+  assert.ok(requests.every(signal => signal.aborted))
+  assert.ok(image.closed)
+  assert.equal(cache.select(0), undefined)
+})
+
+test('detail eviction and a newer save never remove or overwrite the current preview', async () => {
+  const image = fakeBitmap()
+  const pages = [0, 1, 2].map(index => ({ index, version: 'a' }))
+  const cache = createPageCache({
+    previews: { image, pages },
+    bitmapBudgetBytes: 400,
+    fetchPage: async index => ({
+      meta: { index, version: index === 2 ? 'b' : 'a' }, blob: new Blob(),
+    }),
+    decodeBlob: async () => fakeBitmap(10, 10),
+    accept: (page, index) => page.index === index && page.version === 'a',
+  })
+  cache.select(0)
+  const sharp = await cache.ensureReady(0)
+  assert.equal(cache.select(0).image, sharp.image)
+  cache.select(1)
+  await cache.ensureReady(1)
+  assert.ok(sharp.image.closed)
+  assert.equal(cache.select(0).image, image)
+  assert.equal(await cache.ensureReady(2), undefined)
+  assert.equal(cache.select(2).image, image)
+  assert.ok(!image.closed)
+  cache.clear()
+  assert.ok(image.closed)
+})
+
 test('cached pages switch synchronously with zero extra network calls', async () => {
   let fetches = 0
   let decodes = 0
