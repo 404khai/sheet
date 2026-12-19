@@ -29,12 +29,13 @@ const FACES: &[&[u8]] = &[
     include_bytes!("../fonts/spline-sans-mono-latin.ttf"),
 ];
 
-/// Registers every bundled face with Rune's text system, once per process.
+/// Registers every bundled face with Rune's text system, once per process. The faces are read
+/// in place from the binary (no heap copy), so a family no design names is never paged in.
 pub fn register() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         for face in FACES {
-            rune::text::add_font(*face);
+            rune::text::add_static_font(face);
         }
     });
 }

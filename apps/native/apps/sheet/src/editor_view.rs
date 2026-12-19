@@ -1804,7 +1804,10 @@ fn canvas(t: &Theme, ed: &Editor) -> El {
             if awaits {
                 paint_awaits.set(true);
             }
-            painted.unwrap_or_else(el).key(key)
+            let painted = painted.unwrap_or_else(el).key(key);
+            // Settled frames rasterize once and composite as a texture while the camera pans,
+            // zooms or another frame resizes; the frame being dragged draws live.
+            if live_gen == 0 && motion_gen == 0 { painted.cache() } else { painted }
         }));
     }
     ed.paint_bounds.set(if culled { view } else { None });

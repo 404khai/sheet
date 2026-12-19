@@ -2599,6 +2599,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sheet-mcp-launcher"
+version = "1.3.0"
+
+[[package]]
 name = "sheet-model"
 version = "1.3.0"
 dependencies = [

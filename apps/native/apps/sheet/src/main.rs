@@ -1292,6 +1292,12 @@ fn set_unbundled_app_icon() {
 }
 
 fn main() {
+    // `sheet mcp [--stdio]` is the standalone MCP server from this same binary, so a release
+    // ships one copy of the engine; nothing of the window starts.
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("mcp") {
+        std::process::exit(sheet_server::cli_main(args));
+    }
     #[cfg(target_os = "macos")]
     updates::init();
     onboarding::register_fonts();

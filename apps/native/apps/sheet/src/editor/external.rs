@@ -115,6 +115,11 @@ impl PageLayout {
         }
     }
 
+    pub(super) fn restyle(doc: &Document, page: &PageId, styled: &StyledTree, layout: &Layout) -> Option<Self> {
+        let (styled, layout) = sheet_render::restyle_paint_only(doc, page, styled, layout)?;
+        Some(Self { styled, layout, awaits: false, frame: None })
+    }
+
     pub(super) fn splice(
         before: &Document,
         doc: &Document,
@@ -172,6 +177,7 @@ impl Request {
             .base
             .and_then(|(before, styled, layout)| {
                 PageLayout::splice(&before, &next.doc, &page, &self.images, &styled, &layout)
+                    .or_else(|| PageLayout::restyle(&next.doc, &page, &styled, &layout))
             })
             .unwrap_or_else(|| PageLayout::full(&next.doc, &page, &self.images));
         Ok((next, layout))

@@ -8,6 +8,7 @@ pub mod capture;
 pub mod fonts;
 pub mod images;
 pub mod paint;
+pub mod restyle;
 pub mod text_host;
 
 use std::collections::HashMap;
@@ -21,6 +22,7 @@ pub use capture::{CaptureError, CaptureOptions, Captured, Frames, ImageFormat, c
 pub mod vector;
 pub use images::{AssetSource, Images, asset_ids_in};
 pub use paint::{Media, NoMedia, Paint, SvgPaintKind, content_bounds, icon_el, icon_el_in, shape_d, svg_paints};
+pub use restyle::{paint_only, restyle_paint_only};
 pub use text_host::{RuneHost, color};
 
 /// The styled tree and layout of everything drawn on `page`; images size from `images`.
@@ -45,77 +47,78 @@ pub fn lay_out_roots(doc: &Document, roots: &[String], size: (f32, f32), images:
     style_and_lay_out(doc, roots, size, &mut host, Default::default())
 }
 
-/// Parallelizes CSS cascade + Taffy layout across CPU cores when a page has many
-/// independent anchored top-level frames (e.g., 1,000–10,000+ layer multi-frame canvases).
-/// Falls back to single-threaded layout if any root is in normal flow or if container
-/// queries / sibling selectors can couple roots.
-fn lay_out_roots_parallel(doc: &Document, roots: &[String], size: (f32, f32), images: &Images) -> Option<(StyledTree, Layout)> {
-    if roots.len() < 8 || doc.nodes.len() < 4000 {
-        return None;
-    }
-    // Fast pre-check: all roots must appear to be free-positioned elements.
-    if !roots.iter().all(|id| {
-        doc.element(id).is_some_and(|e| {
-            e.styles.get("position").is_some_and(|p| {
-                let p = p.trim();
-                p.eq_ignore_ascii_case("absolute") || p.eq_ignore_ascii_case("fixed")
-            })
-        })
-    }) {
-        return None;
-    }
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(roots.len() / 2);
+/// Runs `work` over batches of `roots` on every core, each worker taking the next batch as it
+/// finishes one so a few heavy frames don't leave the other cores idle. Results come back in
+/// root order. One core, or too little work, runs inline.
+fn on_cores<T: Send>(roots: &[String], work: impl Fn(&[String]) -> T + Sync) -> Vec<T> {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
+    // Small batches balance the load; each costs one cascade setup, so not too small.
+    let batch = roots.len().div_ceil(cores * 4).max(2);
+    let batches: Vec<&[String]> = roots.chunks(batch).collect();
+    let workers = cores.min(batches.len());
     if workers < 2 {
-        return None;
+        return batches.into_iter().map(&work).collect();
     }
-    // Warm the shared node index once on the calling thread before spawning workers.
-    let _ = doc.index();
-    let chunk_size = roots.len().div_ceil(workers);
-    let chunks: Vec<&[String]> = roots.chunks(chunk_size).collect();
-    let results: Vec<(StyledTree, Layout)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = chunks
-            .into_iter()
-            .map(|chunk| {
-                scope.spawn(move || {
-                    let natural = |src: &str| images.get(src).map(|(_, s)| s);
-                    let mut host = RuneHost { images: &natural };
-                    style_and_lay_out(doc, chunk, size, &mut host, Default::default())
-                })
-            })
-            .collect();
-        handles.into_iter().map(|h| h.join().expect("layout worker")).collect()
-    });
-    // Verify independence: no container queries, no sibling selectors, all roots anchored, and page box unchanged.
-    for (st, lay) in &results {
-        if st.container_queries || st.sibling_selectors || lay.size != size {
-            return None;
-        }
-        for &top in &st.nodes[0].children {
-            if !anchored_root(&st.nodes[top].style) {
-                return None;
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
+        let run = || {
+            let mut mine = Vec::new();
+            loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(&chunk) = batches.get(i) else { break };
+                mine.push((i, work(chunk)));
+            }
+            mine
+        };
+        let helpers: Vec<_> = (1..workers).map(|_| scope.spawn(run)).collect();
+        // The calling thread works too instead of waiting.
+        let mut all = run();
+        for h in helpers {
+            match h.join() {
+                Ok(part) => all.extend(part),
+                Err(panic) => std::panic::resume_unwind(panic),
             }
         }
-    }
-    let total_styled: usize = 1 + results.iter().map(|(st, _)| st.nodes.len().saturating_sub(1)).sum::<usize>();
-    let total_boxes: usize = 1 + results.iter().map(|(_, lay)| lay.boxes.len().saturating_sub(1)).sum::<usize>();
+        all
+    });
+    done.sort_unstable_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, t)| t).collect()
+}
+
+/// Whether every root is free-placed in its own styles, so each can be styled and laid out
+/// alone: the precondition for splitting a page across cores.
+fn independent_roots(doc: &Document, roots: &[String]) -> bool {
+    roots.len() >= 4
+        && roots.iter().all(|id| {
+            doc.element(id).is_some_and(|e| {
+                e.styles.get("position").is_some_and(|p| {
+                    let p = p.trim();
+                    p.eq_ignore_ascii_case("absolute") || p.eq_ignore_ascii_case("fixed")
+                })
+            })
+        })
+}
+
+/// Concatenates styled trees (and their layouts) of disjoint root sets in order, renumbering
+/// indices as one page's tree.
+fn merge_parts(parts: Vec<(StyledTree, Option<Layout>)>, size: (f32, f32)) -> (StyledTree, Option<Layout>) {
+    let total_styled: usize = 1 + parts.iter().map(|(st, _)| st.nodes.len().saturating_sub(1)).sum::<usize>();
+    let total_boxes: usize = 1 + parts.iter().map(|(_, lay)| lay.as_ref().map_or(0, |l| l.boxes.len().saturating_sub(1))).sum::<usize>();
+    let with_layout = parts.first().is_some_and(|(_, l)| l.is_some());
     let mut styled_nodes = Vec::with_capacity(total_styled);
     let mut styled_by_id = HashMap::with_capacity(total_styled);
-    let mut root_styled_children = Vec::with_capacity(roots.len());
+    let mut root_styled_children = Vec::new();
     let mut lay_boxes = Vec::with_capacity(total_boxes);
     let mut lay_by_node = HashMap::with_capacity(total_boxes);
-    let mut root_box_children = Vec::with_capacity(roots.len());
-
-    styled_nodes.push(results[0].0.nodes[0].clone());
-    lay_boxes.push(results[0].1.boxes[0].clone());
-
-    for (mut st, mut lay) in results {
+    let mut root_box_children = Vec::new();
+    styled_nodes.push(parts[0].0.nodes[0].clone());
+    if let Some(l) = &parts[0].1 {
+        lay_boxes.push(l.boxes[0].clone());
+    }
+    for (mut st, lay) in parts {
         let s_off = styled_nodes.len() - 1;
-        let b_off = lay_boxes.len() - 1;
-        for &c in &st.nodes[0].children {
-            root_styled_children.push(c + s_off);
-        }
+        root_styled_children.extend(st.nodes[0].children.iter().map(|&c| c + s_off));
         for (idx, mut node) in st.nodes.drain(1..).enumerate() {
-            let new_idx = s_off + 1 + idx;
             if s_off != 0 {
                 let n = Arc::make_mut(&mut node);
                 if let Some(p) = n.parent.as_mut().filter(|p| **p != 0) {
@@ -126,45 +129,80 @@ fn lay_out_roots_parallel(doc: &Document, roots: &[String], size: (f32, f32), im
                 }
             }
             if let Some(id) = node.node_id() {
-                styled_by_id.insert(id.to_owned(), new_idx);
+                styled_by_id.insert(id.to_owned(), s_off + 1 + idx);
             }
             styled_nodes.push(node);
         }
-        for &c in &lay.boxes[0].children {
-            root_box_children.push(c + b_off);
-        }
+        let Some(mut lay) = lay else { continue };
+        let b_off = lay_boxes.len() - 1;
+        root_box_children.extend(lay.boxes[0].children.iter().map(|&c| c + b_off));
         for (idx, mut item) in lay.boxes.drain(1..).enumerate() {
-            let new_idx = b_off + 1 + idx;
-            let b = Arc::make_mut(&mut item);
-            if s_off != 0 {
+            if s_off != 0 || b_off != 0 {
+                let b = Arc::make_mut(&mut item);
                 b.styled += s_off;
-            }
-            if b_off != 0 {
                 for c in &mut b.children {
                     *c += b_off;
                 }
             }
-            if !b.anonymous
-                && let Some(id) = styled_nodes[b.styled].node_id()
+            if !item.anonymous
+                && let Some(id) = styled_nodes[item.styled].node_id()
             {
-                lay_by_node.insert(id.to_owned(), new_idx);
+                lay_by_node.insert(id.to_owned(), b_off + 1 + idx);
             }
             lay_boxes.push(item);
         }
     }
     Arc::make_mut(&mut styled_nodes[0]).children = root_styled_children;
-    Arc::make_mut(&mut lay_boxes[0]).children = root_box_children;
-    let mut layout = Layout { boxes: lay_boxes, by_node: Arc::new(lay_by_node), size };
-    layout.recompute_root_bounds();
-    Some((
-        StyledTree {
-            nodes: styled_nodes,
-            by_id: Arc::new(styled_by_id),
-            container_queries: false,
-            sibling_selectors: false,
-        },
-        layout,
-    ))
+    let styled = StyledTree { nodes: styled_nodes, by_id: Arc::new(styled_by_id), container_queries: false, sibling_selectors: false };
+    let layout = with_layout.then(|| {
+        Arc::make_mut(&mut lay_boxes[0]).children = root_box_children;
+        let mut layout = Layout { boxes: lay_boxes, by_node: Arc::new(lay_by_node), size };
+        layout.recompute_root_bounds();
+        layout
+    });
+    (styled, layout)
+}
+
+/// Whether a part styled alone is independent of the others: no container queries or
+/// sibling selectors, and every top-level box placed by its own insets.
+fn independent_part(st: &StyledTree) -> bool {
+    !st.container_queries && !st.sibling_selectors && st.nodes[0].children.iter().all(|&top| anchored_root(&st.nodes[top].style))
+}
+
+/// Parallelizes CSS cascade + Taffy layout across CPU cores when a page's top-level frames
+/// are all free-placed (multi-frame canvases of thousands of layers). Falls back to one
+/// thread when any root is in normal flow or container queries / sibling selectors couple roots.
+fn lay_out_roots_parallel(doc: &Document, roots: &[String], size: (f32, f32), images: &Images) -> Option<(StyledTree, Layout)> {
+    if doc.nodes.len() < 1500 || !independent_roots(doc, roots) {
+        return None;
+    }
+    // Warm the shared node index once on the calling thread before the workers read it.
+    let _ = doc.index();
+    let parts = on_cores(roots, |chunk| {
+        let natural = |src: &str| images.get(src).map(|(_, s)| s);
+        let mut host = RuneHost { images: &natural };
+        style_and_lay_out(doc, chunk, size, &mut host, Default::default())
+    });
+    if parts.len() < 2 || !parts.iter().all(|(st, lay)| independent_part(st) && lay.size == size) {
+        return None;
+    }
+    let (styled, layout) = merge_parts(parts.into_iter().map(|(st, l)| (st, Some(l))).collect(), size);
+    Some((styled, layout?))
+}
+
+/// The cascade alone of a page, on every core when its frames are independent.
+pub fn style_page(doc: &Document, roots: &[String], viewport: (f32, f32)) -> StyledTree {
+    let env = Env { viewport };
+    let single = || StyledTree::build_live(doc, roots, env, &Default::default(), Default::default());
+    if doc.nodes.len() < 1500 || !independent_roots(doc, roots) {
+        return single();
+    }
+    let _ = doc.index();
+    let parts = on_cores(roots, |chunk| StyledTree::build_live(doc, chunk, env, &Default::default(), Default::default()));
+    if parts.len() < 2 || !parts.iter().all(independent_part) {
+        return single();
+    }
+    merge_parts(parts.into_iter().map(|st| (st, None)).collect(), viewport).0
 }
 
 /// Resolve container queries against the same content boxes that layout produced.

@@ -1449,6 +1449,21 @@ impl Editor {
         true
     }
 
+    /// Keeps the committed boxes when the edit only changed how they paint (colours, opacity,
+    /// shadows, transforms), across any number of frames or through a stylesheet; true when it did.
+    fn restyle_in_place(&mut self) -> bool {
+        if self.playing.is_some() || self.motion_frame.is_some() || self.layout_awaits {
+            return false;
+        }
+        let (styled, layout) = self.live_base.clone().unwrap_or_else(|| (self.styled.clone(), self.layout.clone()));
+        if !self.laid.as_ref().is_some_and(|(_, base)| Arc::ptr_eq(&layout, base)) {
+            return false;
+        }
+        let Some(page) = external::PageLayout::restyle(&self.doc, &self.page, &styled, &layout) else { return false };
+        self.install_layout(page);
+        true
+    }
+
     fn install_layout(&mut self, page: external::PageLayout) {
         self.styled = Arc::new(page.styled);
         self.layout = Arc::new(page.layout);
@@ -2565,7 +2580,7 @@ impl Editor {
         self.doc = document;
         if self.page.as_ref().is_some_and(|id| !self.doc.is_page_node(id)) {
             self.set_play_page(None);
-        } else if !self.layout_changed_frame() {
+        } else if !self.layout_changed_frame() && !self.restyle_in_place() {
             self.relayout();
         }
     }

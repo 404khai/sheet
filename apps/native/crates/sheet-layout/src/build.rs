@@ -53,6 +53,12 @@ pub struct LaidBox {
     pub children: Vec<usize>,
 }
 
+impl LaidBox {
+    fn clone_shallow(&self) -> LaidBox {
+        LaidBox { styled: self.styled, anonymous: self.anonymous, content: Content::Box, rect: self.rect, hit_bounds: self.hit_bounds, paint_bounds: self.paint_bounds, content_size: self.content_size, children: Vec::new() }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Layout {
     pub boxes: Vec<Arc<LaidBox>>,
@@ -579,6 +585,20 @@ fn compute_bounds(boxes: &mut [LaidBox], st: &StyledTree) {
 }
 
 impl Layout {
+    /// Recomputes every box's subtree bounds after styles that only paint (shadows, filters,
+    /// transforms) changed; boxes whose bounds hold stay shared with earlier layouts.
+    pub fn recompute_bounds(&mut self, st: &StyledTree) {
+        let mut plain: Vec<LaidBox> = self.boxes.iter().map(|b| LaidBox { content: Content::Box, children: b.children.clone(), ..(**b).clone_shallow() }).collect();
+        compute_bounds(&mut plain, st);
+        for (b, fresh) in self.boxes.iter_mut().zip(plain) {
+            if b.hit_bounds != fresh.hit_bounds || b.paint_bounds != fresh.paint_bounds {
+                let b = Arc::make_mut(b);
+                b.hit_bounds = fresh.hit_bounds;
+                b.paint_bounds = fresh.paint_bounds;
+            }
+        }
+    }
+
     /// Updates root box 0's conservative subtree bounds after a single top-level root is spliced.
     pub fn recompute_root_bounds(&mut self) {
         let Some(root) = self.boxes.first() else { return };

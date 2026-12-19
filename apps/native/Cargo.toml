@@ -9,6 +9,7 @@
 # crates/sheet-shaders Paper shaders: registry, params, GLSL compiled by naga, GPU frames
 # crates/sheet-render  laid-out boxes drawn as Rune elements; offscreen PNG/JPG captures
 # crates/sheet-appkit  the few unsafe AppKit calls (macOS), behind safe functions
+# crates/sheet-mcp-launcher  the `sheet-mcp` shipped beside the app: runs `sheet mcp`
 # apps/sheet           the Rune desktop app
 
 [workspace]
@@ -25,6 +26,7 @@ members = [
   "crates/sheet-render",
   "crates/sheet-shaders",
   "crates/sheet-server",
+  "crates/sheet-mcp-launcher",
   "crates/sheet-setup",
   "crates/sheet-updates",
   "apps/sheet",
@@ -84,6 +86,8 @@ strip = true
 
 # Optimize cold importers, parsers, TLS/HTTP, and IPC dependencies for minimum binary size
 # while keeping hot canvas/layout/CSS/render/DB/MCP crates at opt-level = 3.
+[profile.release.package.sheet-mcp-launcher]
+opt-level = "z"
 [profile.release.package.sheet-figma]
 opt-level = "z"
 [profile.release.package.sheet-jsx]

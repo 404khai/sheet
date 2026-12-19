@@ -2,29 +2,13 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use sheet_css::cascade::{LiveInput, LiveStyles};
-use sheet_css::{ComputedStyle, Source, StyledTree};
+use sheet_css::{Source, StyledTree};
 use sheet_layout::{Content, Layout};
 use sheet_model::{Document, NodeId};
 
 use super::{Editor, Prototype};
 
-fn paint_only(old: &ComputedStyle, new: &ComputedStyle) -> bool {
-    let mut paint = old.clone();
-    paint.opacity = new.opacity;
-    paint.color = new.color;
-    paint.background_color = new.background_color;
-    paint.radius = new.radius;
-    let old_text_shadows = paint.text_shadows().to_vec();
-    paint.effects.clone_from(&new.effects);
-    if paint.text_shadows() != old_text_shadows.as_slice() {
-        paint.effects_mut().text_shadows = old_text_shadows;
-    }
-    paint.border.top.color = new.border.top.color;
-    paint.border.bottom.color = new.border.bottom.color;
-    paint.border.left.color = new.border.left.color;
-    paint.border.right.color = new.border.right.color;
-    paint == *new
-}
+use sheet_render::paint_only;
 
 fn patch(
     styled: &mut Arc<StyledTree>,
