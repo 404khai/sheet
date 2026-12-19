@@ -189,9 +189,12 @@ fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layou
         let node = &styled.nodes[b.styled];
         if !node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE) { continue; }
         if let Some([rx, ry, rw, rh]) = region {
-            let ancestor_transformed = std::iter::successors(node.parent, |&i| styled.nodes[i].parent)
-                .any(|i| !styled.nodes[i].style.transforms().is_empty());
-            if !ancestor_transformed {
+            let ancestor_expands_paint = std::iter::successors(node.parent, |&i| styled.nodes[i].parent)
+                .any(|i| {
+                    let s = &styled.nodes[i].style;
+                    !s.transforms().is_empty() || s.filter_blur() > 0.0 || !s.drop_shadows().is_empty()
+                });
+            if !ancestor_expands_paint {
                 // paint_bounds already includes this box's own transform.
                 let [x0, y0, x1, y1] = b.paint_bounds;
                 if x1 <= rx || x0 >= rx + rw || y1 <= ry || y0 >= ry + rh {

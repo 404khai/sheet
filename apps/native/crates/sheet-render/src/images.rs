@@ -445,12 +445,18 @@ impl Images {
             }
             Slot::Loading(_) => None,
         };
+        let mut stored = false;
         if let Ok(mut slots) = self.slots.lock() {
             let entries = slots.entry(side).or_default();
             if matches!(entries.get(&key).map(|e| &e.slot), Some(Slot::Loading(t)) if *t == token) {
                 entries.insert(key, Entry { slot, used });
+                stored = true;
             }
             SYNC_DONE.notify_all();
+        }
+        if stored {
+            self.generation.fetch_add(1, Ordering::Relaxed);
+            if let Some(wake) = self.wake.get() { wake(); }
         }
         out
     }
@@ -490,6 +496,7 @@ impl Images {
         if !slots.is_empty() {
             let retired = std::mem::take(&mut *slots);
             self.generation.fetch_add(1, Ordering::Relaxed);
+            SYNC_DONE.notify_all();
             drop(slots);
             drop(retired);
         }
@@ -499,10 +506,14 @@ impl Images {
     pub fn forget(&self, src: &str) {
         let src = src.trim();
         if let Ok(mut slots) = self.slots.lock() {
+            let mut removed = false;
             slots.retain(|_, entries| {
-                entries.remove(src);
+                removed |= entries.remove(src).is_some();
                 !entries.is_empty()
             });
+            if removed {
+                SYNC_DONE.notify_all();
+            }
         }
     }
 }
