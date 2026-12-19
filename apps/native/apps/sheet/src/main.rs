@@ -37,6 +37,7 @@ mod tabs;
 mod panels;
 mod props;
 mod settings;
+mod sharing;
 #[cfg(target_os = "macos")]
 mod updates;
 mod sound;
@@ -598,6 +599,12 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let dither_step = std::time::Duration::from_millis(agent_motion::dither::STEP_MS);
     let App { db, screen, last_home_poll, last_library_change, last_db_stamp, external_edits, background, .. } = s;
     let Ok(db) = db else { return changed };
+    for ed in background.iter_mut() {
+        changed |= sharing::Sharing::poll(ed, db, tx);
+    }
+    if let Screen::Editor(ed) = screen {
+        changed |= sharing::Sharing::poll(ed, db, tx);
+    }
     let pending_stamp = if due_home {
         let stamp = (db.edit_generation(), db.data_version());
         (*last_db_stamp != Some(stamp)).then_some(stamp)
@@ -831,6 +838,13 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if let Some(ed) = s.editor_mut() && ed.sharing.open {
+        if ev.key == Key::Escape {
+            ed.sharing.dismiss();
+            return true;
+        }
+        return false;
+    }
     if matches!(&s.screen, Screen::Home(h) if h.confirm_delete.is_some()) {
         return false;
     }
@@ -1450,6 +1464,8 @@ fn main() {
 
 /// Remembers where each open design's camera was, so the next launch reopens there.
 fn save_cameras_on_quit(app: &mut App, _: &mut Tx) {
+    if let Some(ed) = app.editor_mut() { ed.sharing = Default::default(); }
+    for ed in &mut app.background { ed.sharing = Default::default(); }
     // A quit nobody asked for is easier to trace with its
     // reason and what was on screen in the log.
     let playing = app.editor().is_some_and(|e| e.prototype.is_some());

@@ -169,6 +169,7 @@ pub struct Editor {
     pub status: Option<String>,
     /// Agents working in this design now, from the server's presence.
     pub agents: Vec<sheet_server::presence::Badge>,
+    pub sharing: crate::sharing::Sharing,
     pub agent_motion: crate::agent_motion::AgentMotion,
     /// The branch being edited, or `None` for Main.
     pub branch: Option<Draft>,
@@ -792,6 +793,7 @@ impl Editor {
             name_edit: None,
             status: None,
             agents: Vec::new(),
+            sharing: Default::default(),
             agent_motion: Default::default(),
             branch: None,
             branches: Vec::new(),

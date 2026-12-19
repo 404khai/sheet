@@ -86,6 +86,7 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32, layers: bool, single_
                 .on_press(|s: &mut App| s.with_editor(|ed, db| ed.switch_branch(db, None)))
         }))
         .children(play_button(t, ed))
+        .child(crate::sharing::button(t, ed, single_panel))
         .child(commit_button(t, ed).ml(2.0))
 }
 
@@ -1198,7 +1199,7 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     if ed.comment_picture_open() && let Some(picture) = crate::comments::pictures::preview(t, ed, cx.window_size()) {
         root = root.child(picture);
     }
-    vibrant(t, root)
+    vibrant(t, root.children(crate::sharing::dialog(t, ed)))
 }
 
 /// The Icons tab: search both libraries (or one), press an icon to insert it.
