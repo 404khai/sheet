@@ -30,9 +30,6 @@ pub type AssetSource = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 
 type Job = Box<dyn FnOnce(bool) + Send>;
 
-/// Wakes synchronous callers waiting on an in-flight decode for the same (side, src).
-static SYNC_DONE: Condvar = Condvar::new();
-
 /// Decodes waiting for a decoder, run newest first.
 #[derive(Default)]
 struct Decoders {
@@ -141,6 +138,7 @@ type Slots = HashMap<u32, HashMap<Arc<str>, Entry>>;
 #[derive(Clone)]
 pub struct Images {
     slots: Arc<Mutex<Slots>>,
+    sync_done: Arc<Condvar>,
     wake: Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>,
     assets: AssetSource,
     generation: Arc<AtomicU64>,
@@ -162,7 +160,7 @@ impl Default for Images {
 impl Images {
     /// `background`: load remote images on a thread instead of inline.
     pub fn new(assets: AssetSource, background: bool) -> Images {
-        Images { slots: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, sources: Sources::All, remote_via: None }
+        Images { slots: Arc::default(), sync_done: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, sources: Sources::All, remote_via: None }
     }
 
     /// Wake the UI when an asynchronous result is ready. Rune coalesces wakes.
@@ -382,7 +380,7 @@ impl Images {
                             AWAITED.set(true);
                             return None;
                         };
-                        let (guard, timeout) = SYNC_DONE.wait_timeout(slots, remaining).ok()?;
+                        let (guard, timeout) = self.sync_done.wait_timeout(slots, remaining).ok()?;
                         slots = guard;
                         if timeout.timed_out() {
                             AWAITED.set(true);
@@ -414,6 +412,7 @@ impl Images {
             entries.insert(key.clone(), Entry { slot: Slot::Loading(token), used });
             drop(slots);
             let store = Arc::downgrade(&self.slots);
+            let sync_done = self.sync_done.clone();
             let assets = Arc::downgrade(&self.assets);
             let generation = self.generation.clone();
             let wake = self.wake.clone();
@@ -435,7 +434,7 @@ impl Images {
                 if !pending(e) { return; }
                 e.slot = slot;
                 drop(slots);
-                SYNC_DONE.notify_all();
+                sync_done.notify_all();
                 generation.fetch_add(1, Ordering::Relaxed);
                 if let Some(wake) = wake.get() { wake(); }
             }));
@@ -463,7 +462,7 @@ impl Images {
                 entries.insert(key, Entry { slot, used });
                 stored = true;
             }
-            SYNC_DONE.notify_all();
+            self.sync_done.notify_all();
         }
         // Only signal shared background consumers when this synchronous view shares its
         // slot map with them (inline_local); private preview/thumbnail caches must not
@@ -511,7 +510,7 @@ impl Images {
         if !slots.is_empty() {
             let retired = std::mem::take(&mut *slots);
             self.generation.fetch_add(1, Ordering::Relaxed);
-            SYNC_DONE.notify_all();
+            self.sync_done.notify_all();
             drop(slots);
             drop(retired);
         }
@@ -527,7 +526,7 @@ impl Images {
                 !entries.is_empty()
             });
             if removed {
-                SYNC_DONE.notify_all();
+                self.sync_done.notify_all();
             }
         }
     }
