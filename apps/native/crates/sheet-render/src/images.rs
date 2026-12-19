@@ -138,6 +138,7 @@ type Slots = HashMap<u32, HashMap<Arc<str>, Entry>>;
 #[derive(Clone)]
 pub struct Images {
     slots: Arc<Mutex<Slots>>,
+    sync_done: Arc<Condvar>,
     wake: Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>,
     assets: AssetSource,
     generation: Arc<AtomicU64>,
@@ -159,7 +160,7 @@ impl Default for Images {
 impl Images {
     /// `background`: load remote images on a thread instead of inline.
     pub fn new(assets: AssetSource, background: bool) -> Images {
-        Images { slots: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, sources: Sources::All, remote_via: None }
+        Images { slots: Arc::default(), sync_done: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, sources: Sources::All, remote_via: None }
     }
 
     /// Wake the UI when an asynchronous result is ready. Rune coalesces wakes.
@@ -365,26 +366,45 @@ impl Images {
             EXTERNAL.set(true);
         }
         let mut slots = self.slots.lock().ok()?;
-        let entries = slots.entry(side).or_default();
         let used = self.epoch.load(Ordering::Relaxed);
-        if let Some(e) = entries.get_mut(src) {
-            e.used = used;
-            return match &e.slot {
-                Slot::Ready { pixels, size } => Some((pixels.clone(), *size)),
-                Slot::Loading(_) => {
-                    AWAITED.set(true);
-                    None
+        let mut deadline: Option<std::time::Instant> = None;
+        loop {
+            let entries = slots.entry(side).or_default();
+            if let Some(e) = entries.get_mut(src) {
+                e.used = used;
+                match &e.slot {
+                    Slot::Ready { pixels, size } => return Some((pixels.clone(), *size)),
+                    Slot::Loading(_) if !self.background && !(remote && self.remote_via.is_some()) => {
+                        let end = *deadline.get_or_insert_with(|| std::time::Instant::now() + Duration::from_secs(5));
+                        let Some(remaining) = end.checked_duration_since(std::time::Instant::now()) else {
+                            AWAITED.set(true);
+                            return None;
+                        };
+                        let (guard, timeout) = self.sync_done.wait_timeout(slots, remaining).ok()?;
+                        slots = guard;
+                        if timeout.timed_out() {
+                            AWAITED.set(true);
+                            return None;
+                        }
+                        continue;
+                    }
+                    Slot::Loading(_) => {
+                        AWAITED.set(true);
+                        return None;
+                    }
+                    Slot::Failed(_) => {
+                        FAILED.set(true);
+                        return None;
+                    }
                 }
-                Slot::Failed(_) => {
-                    FAILED.set(true);
-                    None
-                }
-            };
+            }
+            break;
         }
         if remote && let Some(via) = &self.remote_via {
             drop(slots);
             return via.fetch(src, side);
         }
+        let entries = slots.entry(side).or_default();
         if self.background {
             // Reserve under the lookup lock so concurrent first reads queue one decode.
             let token = LOADS.fetch_add(1, Ordering::Relaxed);
@@ -392,6 +412,7 @@ impl Images {
             entries.insert(key.clone(), Entry { slot: Slot::Loading(token), used });
             drop(slots);
             let store = Arc::downgrade(&self.slots);
+            let sync_done = self.sync_done.clone();
             let assets = Arc::downgrade(&self.assets);
             let generation = self.generation.clone();
             let wake = self.wake.clone();
@@ -413,14 +434,19 @@ impl Images {
                 if !pending(e) { return; }
                 e.slot = slot;
                 drop(slots);
+                sync_done.notify_all();
                 generation.fetch_add(1, Ordering::Relaxed);
                 if let Some(wake) = wake.get() { wake(); }
             }));
             AWAITED.set(true);
             return None;
         }
+        let token = LOADS.fetch_add(1, Ordering::Relaxed);
+        let key: Arc<str> = Arc::from(src);
+        entries.insert(key.clone(), Entry { slot: Slot::Loading(token), used });
         drop(slots);
-        let slot = load(src, &self.assets, side);
+        let slot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(src, &self.assets, side)))
+            .unwrap_or_else(|_| Slot::Failed(Failure { reason: "decoding", detail: format!("decoding {} stopped unexpectedly", short(src)) }));
         let out = match &slot {
             Slot::Ready { pixels, size } => Some((pixels.clone(), *size)),
             Slot::Failed(_) => {
@@ -429,8 +455,22 @@ impl Images {
             }
             Slot::Loading(_) => None,
         };
+        let mut stored = false;
         if let Ok(mut slots) = self.slots.lock() {
-            slots.entry(side).or_default().insert(Arc::from(src), Entry { slot, used });
+            let entries = slots.entry(side).or_default();
+            if matches!(entries.get(&key).map(|e| &e.slot), Some(Slot::Loading(t)) if *t == token) {
+                entries.insert(key, Entry { slot, used });
+                stored = true;
+            }
+            self.sync_done.notify_all();
+        }
+        // Only signal shared background consumers when this synchronous view shares its
+        // slot map with them (inline_local); private preview/thumbnail caches must not
+        // bump the remote generation or invalidate share versions.
+        let shares_background_slots = self.remote_via.as_ref().is_some_and(|via| Arc::ptr_eq(&self.slots, &via.slots));
+        if stored && shares_background_slots {
+            self.generation.fetch_add(1, Ordering::Relaxed);
+            if let Some(wake) = self.wake.get() { wake(); }
         }
         out
     }
@@ -470,6 +510,7 @@ impl Images {
         if !slots.is_empty() {
             let retired = std::mem::take(&mut *slots);
             self.generation.fetch_add(1, Ordering::Relaxed);
+            self.sync_done.notify_all();
             drop(slots);
             drop(retired);
         }
@@ -479,10 +520,14 @@ impl Images {
     pub fn forget(&self, src: &str) {
         let src = src.trim();
         if let Ok(mut slots) = self.slots.lock() {
+            let mut removed = false;
             slots.retain(|_, entries| {
-                entries.remove(src);
+                removed |= entries.remove(src).is_some();
                 !entries.is_empty()
             });
+            if removed {
+                self.sync_done.notify_all();
+            }
         }
     }
 }

@@ -123,6 +123,8 @@ pub struct App {
     pub figma_import: figma_import::ImportState,
     /// The theme the last view was built with, for rows a virtual list builds later.
     pub view_theme: std::cell::Cell<Theme>,
+    /// Last measured canvas viewport size so newly opened designs cull off-screen frames on frame 1.
+    pub last_canvas_size: [f32; 2],
     /// Designs open in tabs but not on screen. `tab_order` holds the strip's order.
     pub background: Vec<Box<Editor>>,
     /// The open tabs' design ids, in the order the strip shows them.
@@ -227,6 +229,7 @@ impl App {
             clipboard_html: String::new(),
             figma_import: figma_import::ImportState::default(),
             view_theme: std::cell::Cell::new(Theme::dark()),
+            last_canvas_size: [0.0, 0.0],
             background: Vec::new(),
             tab_order: Vec::new(),
             palette: None,
@@ -364,16 +367,32 @@ impl App {
                 Ok(ed)
             }
             None => db.current_design(id).map(|(summary, doc)| {
+                // Load folded layers first so Editor::open computes layer rows once.
+                let (collapsed, collapsed_err) = match db.collapsed_layers(&summary.id) {
+                    Ok(ids) => (ids.into_iter().collect(), None),
+                    Err(e) => (Default::default(), Some(format!("The folded layers could not be read ({e}); every layer starts open."))),
+                };
                 // Images only the closed screen used are dropped once the design is laid out.
                 let imgs = if self.headless { images.inline_local() } else { images.clone() };
-                let mut ed = images.sweep(|| Editor::open(summary, doc, player.clone(), imgs));
+                let mut ed = images.sweep(|| Editor::open_with_collapsed(summary, doc, player.clone(), imgs, collapsed));
+                if let Some(msg) = collapsed_err {
+                    ed.status = Some(msg);
+                }
                 if !(ed.refresh_branches(db) & ed.refresh_comments(db)) {
                     *last_db_stamp = None;
                 }
                 ed.refresh_versions(db);
-                ed.load_collapsed(db);
                 ed.load_cameras(db);
                 ed.load_frame_grids(db);
+                if self.last_canvas_size[0] > 0.0 && self.last_canvas_size[1] > 0.0 {
+                    let has_saved_camera = ed.has_saved_camera();
+                    ed.viewport = [0.0, 0.0, self.last_canvas_size[0], self.last_canvas_size[1]];
+                    ed.fit_or_restore();
+                    // Keep an inferred fit provisional until the first real canvas layout measures viewport.
+                    if !has_saved_camera {
+                        ed.fitted = false;
+                    }
+                }
                 Box::new(ed)
             }),
         };
@@ -562,7 +581,7 @@ impl App {
             rune::Phase::Move => {
                 if !e.preview_resize([d.dx / e.zoom, d.dy / e.zoom], shift) {
                     tx.live_only();
-                } else if e.live_root.is_some() && !e.rulers && let Some(token) = e.resize_region.mount_token() {
+                } else if !e.rulers && let Some(token) = e.resize_region.mount_token() {
                     tx.retained_only(token);
                 }
             }

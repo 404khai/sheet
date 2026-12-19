@@ -68,8 +68,8 @@ pub fn lay_out_roots(doc: &Document, roots: &[String], size: (f32, f32), images:
 /// root order. One core, or too little work, runs inline.
 fn on_cores<T: Send>(roots: &[String], work: impl Fn(&[String]) -> T + Sync) -> Vec<T> {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
-    // Small batches balance the load; each costs one cascade setup, so not too small.
-    let batch = roots.len().div_ceil(cores * 4).max(2);
+    // Small batches balance the load across cores even when a page has 2–3 heavy frames.
+    let batch = roots.len().div_ceil(cores * 4).max(1);
     let batches: Vec<&[String]> = roots.chunks(batch).collect();
     let workers = cores.min(batches.len());
     if workers < 2 {
@@ -104,7 +104,7 @@ fn on_cores<T: Send>(roots: &[String], work: impl Fn(&[String]) -> T + Sync) -> 
 /// Whether every root is free-placed in its own styles, so each can be styled and laid out
 /// alone: the precondition for splitting a page across cores.
 fn independent_roots(doc: &Document, roots: &[String]) -> bool {
-    roots.len() >= 4
+    roots.len() >= 2
         && roots.iter().all(|id| {
             doc.element(id).is_some_and(|e| {
                 e.styles.get("position").is_some_and(|p| {
@@ -189,7 +189,10 @@ fn independent_part(st: &StyledTree) -> bool {
 /// are all free-placed (multi-frame canvases of thousands of layers). Falls back to one
 /// thread when any root is in normal flow or container queries / sibling selectors couple roots.
 fn lay_out_roots_parallel(doc: &Document, roots: &[String], size: (f32, f32), images: &Images) -> Option<(StyledTree, Layout)> {
-    if doc.nodes.len() < 1500 || !independent_roots(doc, roots) {
+    if doc.nodes.len() < 400
+        || !independent_roots(doc, roots)
+        || sheet_css::cascade::Sheets::compile_cached(doc, size).uses_siblings()
+    {
         return None;
     }
     // Warm the shared node index once on the calling thread before the workers read it.
@@ -215,7 +218,10 @@ fn lay_out_roots_parallel(doc: &Document, roots: &[String], size: (f32, f32), im
 pub fn style_page(doc: &Document, roots: &[String], viewport: (f32, f32)) -> StyledTree {
     let env = Env { viewport };
     let single = || StyledTree::build_live(doc, roots, env, &Default::default(), Default::default());
-    if doc.nodes.len() < 1500 || !independent_roots(doc, roots) {
+    if doc.nodes.len() < 400
+        || !independent_roots(doc, roots)
+        || sheet_css::cascade::Sheets::compile_cached(doc, viewport).uses_siblings()
+    {
         return single();
     }
     let _ = doc.index();

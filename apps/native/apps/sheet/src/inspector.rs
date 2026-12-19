@@ -847,7 +847,8 @@ pub(crate) fn svg_icons(t: &Theme, ed: &Editor) -> El {
         tx.focus("svg/code", false);
     }));
     let query = ed.icon_query.text.trim().to_ascii_lowercase();
-    let mine: Vec<&crate::editor::UsedIcon> = ed.icons_used.iter().filter(|u| u.source == crate::editor::IconSource::Custom).collect();
+    let icons_used = ed.icons_used();
+    let mine: Vec<&crate::editor::UsedIcon> = icons_used.iter().filter(|u| u.source == crate::editor::IconSource::Custom).collect();
     let shown: Vec<&&crate::editor::UsedIcon> = mine.iter().filter(|u| query.is_empty() || u.name.to_ascii_lowercase().contains(&query)).collect();
     if shown.is_empty() {
         let note = if mine.is_empty() {

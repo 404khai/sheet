@@ -65,10 +65,11 @@ impl Sidebar {
             .group_fill(t.ink.alpha(0.36)).group_press().press(t.selection);
         el().key(key).w(GUTTER).h_full().py(6.0).center().hit().cursor(Cursor::ResizeEw)
             .label(label).hover_group_pointer().press_group().child(rule)
-            .on_drag(move |s: &mut App, d: &mut Drag, _tx: &mut Tx| {
+            .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
                 if d.phase == Phase::Down {
                     // The visible width is the drag origin. Escape restores the unclipped preference.
                     d.set_data_xy([width, *self.preference(&mut s.prefs)]);
+                    tx.live_only();
                     return;
                 }
                 let [from, saved] = d.data_xy();
@@ -78,7 +79,12 @@ impl Sidebar {
                 } else if d.phase == Phase::Up {
                     s.set_prefs(|p| *self.preference(p) = next);
                 } else {
-                    *self.preference(&mut s.prefs) = next;
+                    let pref = self.preference(&mut s.prefs);
+                    if *pref == next {
+                        tx.live_only();
+                    } else {
+                        *pref = next;
+                    }
                 }
             })
     }

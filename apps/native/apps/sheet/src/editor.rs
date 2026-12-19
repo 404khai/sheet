@@ -280,7 +280,7 @@ pub struct Editor {
     /// The name field for a new mode, open when `Some`.
     pub mode_edit: Option<TextEdit>,
     /// `icons_in_use`, rebuilt with `rows`.
-    pub icons_used: Rc<Vec<UsedIcon>>,
+    icons_used: std::cell::RefCell<Option<(u64, Rc<Vec<UsedIcon>>)>>,
     /// The "Create icon from SVG" dialog, while open.
     pub svg_draft: Option<SvgDraft>,
     /// A component being renamed in the Components panel: its id and the field.
@@ -752,6 +752,10 @@ pub(crate) fn fmt_px(v: f32) -> String {
 
 impl Editor {
     pub fn open(design: DesignSummary, doc: impl Into<Arc<Document>>, player: sheet_shaders::Player, images: sheet_render::Images) -> Editor {
+        Self::open_with_collapsed(design, doc, player, images, HashSet::new())
+    }
+
+    pub fn open_with_collapsed(design: DesignSummary, doc: impl Into<Arc<Document>>, player: sheet_shaders::Player, images: sheet_render::Images, collapsed: HashSet<NodeId>) -> Editor {
         let doc = doc.into();
         let page = None;
         // Read before laying out: an image finishing during layout still counts as news.
@@ -786,7 +790,7 @@ impl Editor {
             paint_bounds: std::cell::Cell::new(None),
             fitted: false,
             comment_reveal: None,
-            collapsed: HashSet::new(),
+            collapsed,
             fields: Vec::new(),
             new_prop: TextEdit::new(""),
             text_edit: None,
@@ -857,7 +861,7 @@ impl Editor {
             spacing_start: None,
             layout_preview: None,
             mode_edit: None,
-            icons_used: Rc::new(Vec::new()),
+            icons_used: std::cell::RefCell::new(None),
             svg_draft: None,
             component_edit: None,
             prop_edit: None,
@@ -1533,8 +1537,6 @@ impl Editor {
             self.additional_selection.clear();
         }
         if same_tree {
-            // A patch can still change SVG attributes or variable references.
-            self.icons_used = Rc::new(self.icons_in_use());
             self.sync_selection_vars();
         } else {
             self.refresh_rows();
@@ -1551,7 +1553,6 @@ impl Editor {
         self.rows = Rc::new(self.layer_rows());
         self.rows_gen += 1;
         self.variables = Rc::new(crate::variables::Variable::collect(&self.doc));
-        self.icons_used = Rc::new(self.icons_in_use());
         self.sync_selection_vars();
     }
 
@@ -1590,9 +1591,12 @@ impl Editor {
     pub fn load_collapsed(&mut self, db: &Db) {
         match db.collapsed_layers(&self.design.id) {
             Ok(ids) => {
-                self.collapsed = ids.into_iter().collect();
-                self.rows = Rc::new(self.layer_rows());
-                self.rows_gen += 1;
+                let next: HashSet<NodeId> = ids.into_iter().collect();
+                if next != self.collapsed {
+                    self.collapsed = next;
+                    self.rows = Rc::new(self.layer_rows());
+                    self.rows_gen += 1;
+                }
             }
             Err(e) => self.status = Some(format!("The folded layers could not be read ({e}); every layer starts open.")),
         }
@@ -1625,6 +1629,10 @@ impl Editor {
                 return;
             }
         }
+    }
+
+    pub fn has_saved_camera(&self) -> bool {
+        self.page_cameras.contains_key(&self.page)
     }
 
     /// The first camera for the page on screen: the one saved for it, else zoom to fit.
@@ -2006,6 +2014,18 @@ impl Editor {
             self.set_page(page);
         }
         self.select(Some(id.to_owned()));
+    }
+
+    /// Cached icons placed in this design, computed lazily when the Icons tab reads it.
+    pub fn icons_used(&self) -> Rc<Vec<UsedIcon>> {
+        if let Some((v, list)) = self.icons_used.borrow().as_ref()
+            && *v == self.version
+        {
+            return list.clone();
+        }
+        let list = Rc::new(self.icons_in_use());
+        *self.icons_used.borrow_mut() = Some((self.version, list.clone()));
+        list
     }
 
     /// The icons placed in this design (library ones and ones made from SVG), once each by

@@ -1,73 +1,245 @@
-import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState, type Ref } from 'react'
 import { tileSize, visibleTiles, type Camera } from './camera'
-import { loadTile, type Ready } from './session'
+import { loadTile, type Ready, type Rect } from './session'
 import { tileCache } from './tiles'
 
-type Props = Pick<Ready, 'page' | 'index' | 'status'> & { camera: Camera; width: number; height: number; name: string }
+export type ArtworkHandle = {
+  paint: (camera: Camera, interacting?: boolean) => void
+}
+
+type Props = Pick<Ready, 'page' | 'index' | 'status'> & {
+  cameraRef: { current: Camera }
+  width: number
+  height: number
+  name: string
+  dark: boolean
+  selected?: Rect
+  handle?: Ref<ArtworkHandle>
+}
+
+function truncateText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+  if (ctx.measureText(text).width <= maxWidth) return text
+  const ellipsis = '…'
+  const ellipsisWidth = ctx.measureText(ellipsis).width
+  if (ellipsisWidth >= maxWidth) return ''
+  let lo = 0, hi = text.length
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (ctx.measureText(text.slice(0, mid)).width + ellipsisWidth <= maxWidth) lo = mid
+    else hi = mid - 1
+  }
+  return text.slice(0, lo) + ellipsis
+}
 
 // Artwork is keyed by page and version so saved edits never reuse stale tiles.
-export function Artwork({ page, index, camera, width, height, name, status }: Props) {
+export function Artwork({ page, index, cameraRef, width, height, name, status, dark, selected, handle }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null)
-  const [generation, redraw] = useReducer(n => n + 1, 0)
+  const ctxRef = useRef<CanvasRenderingContext2D | null>(null)
+  const tileTimerRef = useRef<number | undefined>(undefined)
+  const settleTimerRef = useRef<number | undefined>(undefined)
+  const lastLevelRef = useRef<number | undefined>(undefined)
+  const lastAreaKeyRef = useRef('')
   const [retry, refresh] = useReducer(n => n + 1, 0)
   const [failed, setFailed] = useState(false)
-  const [tiles] = useState(() => tileCache(
-    (key, signal) => loadTile(index + '/' + key, page.version, signal),
-    redraw, () => setFailed(true),
-  ))
   const [density, setDensity] = useState(window.devicePixelRatio)
+
   useEffect(() => {
     const media = matchMedia('(resolution: ' + density + 'dppx)')
     const change = () => setDensity(window.devicePixelRatio)
     media.addEventListener('change', change)
     return () => media.removeEventListener('change', change)
   }, [density])
-  const ratio = Math.min(density, 4, 8192 / Math.max(width, height), Math.sqrt(10_000_000 / (width * height)))
-  const [, , w, h] = page.region
-  const { x, y, z } = camera
-  const { level, left, top, right, bottom } = visibleTiles(camera, width, height, ratio, w, h)
-  const needsDetail = width > 0 && height > 0 &&
-    (w * z * ratio > page.image.naturalWidth || h * z * ratio > page.image.naturalHeight)
 
-  useEffect(() => tiles.clear, [tiles])
-  useEffect(() => {
-    setFailed(false)
-    if (status !== 'connected' || !needsDetail || left >= right || top >= bottom) {
+  const ratio = width > 0 && height > 0
+    ? Math.min(density, 4, 8192 / Math.max(width, height), Math.sqrt(10_000_000 / (width * height)))
+    : 1
+  const [, , w, h] = page.region
+
+  const paintRef = useRef<(cam: Camera, interacting?: boolean) => void>(() => {})
+  const [tiles] = useState(() => tileCache(
+    (key, signal) => loadTile(index + '/' + key, page.version, signal),
+    () => paintRef.current(cameraRef.current, false),
+    () => setFailed(true),
+    4,
+    96,
+  ))
+
+  const syncTiles = (cam: Camera) => {
+    if (status !== 'connected' || width <= 0 || height <= 0) {
+      clearTimeout(tileTimerRef.current)
+      lastAreaKeyRef.current = ''
       tiles.show()
       return
     }
-    // Skip intermediate pinch levels. Keep the decoded page on screen
-    // while deep zooms refine silently in the background.
-    const timer = window.setTimeout(() => tiles.show({ level, left, top, right, bottom }), 75)
-    return () => clearTimeout(timer)
-  }, [tiles, needsDetail, level, left, top, right, bottom, retry, status])
+    const needsDetail = w * cam.z * ratio > page.image.width || h * cam.z * ratio > page.image.height
+    const area = visibleTiles(cam, width, height, ratio, w, h)
+    if (!needsDetail || area.left >= area.right || area.top >= area.bottom) {
+      clearTimeout(tileTimerRef.current)
+      lastAreaKeyRef.current = ''
+      tiles.show()
+      return
+    }
+    const areaKey = area.level + ':' + area.left + ':' + area.top + ':' + area.right + ':' + area.bottom
+    if (areaKey === lastAreaKeyRef.current) return
+    lastAreaKeyRef.current = areaKey
+    clearTimeout(tileTimerRef.current)
+    setFailed(false)
+    if (lastLevelRef.current === area.level) {
+      tiles.show(area)
+    } else {
+      // Skip intermediate pinch levels while keeping the decoded page on screen.
+      tileTimerRef.current = window.setTimeout(() => {
+        lastLevelRef.current = area.level
+        tiles.show(area)
+      }, 50)
+    }
+  }
 
-  useLayoutEffect(() => {
-    const ctx = canvas.current?.getContext('2d')
-    if (!ctx || !width || !height) return
+  const draw = (cam: Camera, interacting = false) => {
+    cameraRef.current = cam
+    const el = canvas.current
+    if (!el || !width || !height) return
+    const ctx = ctxRef.current ?? (ctxRef.current = el.getContext('2d', { alpha: false }))
+    if (!ctx) return
+
+    const cw = el.width, ch = el.height
+    const bg = dark ? '#1c1c1c' : '#efefed'
+    ctx.fillStyle = bg
+    ctx.fillRect(0, 0, cw, ch)
+
+    const { x, y, z } = cam
     const scale = z * ratio
     const px = Math.round(x * ratio), py = Math.round(y * ratio)
     const pw = Math.round(w * scale), ph = Math.round(h * scale)
-    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height)
-    ctx.imageSmoothingQuality = 'high'
-    const cached = Array.from(tiles.images.values())
-    const visible = cached.filter(tile => tile.level === level && tile.column >= left && tile.column < right && tile.row >= top && tile.row < bottom)
-    const complete = needsDetail && visible.length === (right - left) * (bottom - top)
-    if (!complete) ctx.drawImage(page.image, px, py, pw, ph)
-    if (!needsDetail || left >= right || top >= bottom) return
-    // Paint the closest resolution last. Round shared edges once in physical
-    // pixels and replace the preview under transparent artwork.
-    const draw = complete ? visible : cached.sort((a, b) => Math.abs(b.level - level) - Math.abs(a.level - level))
-    for (const tile of draw) {
-      const span = tileSize * scale / 2 ** (tile.level / 2)
-      const l = Math.round(tile.column * span), t = Math.round(tile.row * span)
-      const r = Math.min(pw, Math.round((tile.column + 1) * span))
-      const b = Math.min(ph, Math.round((tile.row + 1) * span))
-      if (px + l >= ctx.canvas.width || py + t >= ctx.canvas.height || px + r <= 0 || py + b <= 0) continue
-      if (!complete) ctx.clearRect(px + l, py + t, r - l, b - t)
-      ctx.drawImage(tile.image, px + l, py + t, r - l, b - t)
+    const { level, left, top, right, bottom } = visibleTiles(cam, width, height, ratio, w, h)
+    const needsDetail = w * scale > page.image.width || h * scale > page.image.height
+    const wantedCount = needsDetail && left < right && top < bottom ? (right - left) * (bottom - top) : 0
+
+    type TileEntry = { level: number; column: number; row: number; image: ImageBitmap }
+    const exactVisible: TileEntry[] = []
+    let fallbackVisible: TileEntry[] | undefined
+    if (needsDetail && wantedCount > 0 && tiles.images.size > 0) {
+      for (const tile of tiles.images.values()) {
+        if (tile.level === level && tile.column >= left && tile.column < right && tile.row >= top && tile.row < bottom) {
+          exactVisible.push(tile)
+        }
+      }
+      if (exactVisible.length < wantedCount) {
+        fallbackVisible = []
+        for (const tile of tiles.images.values()) {
+          const span = tileSize * scale / 2 ** (tile.level / 2)
+          const l = Math.round(tile.column * span), t = Math.round(tile.row * span)
+          const r = Math.min(pw, Math.round((tile.column + 1) * span))
+          const b = Math.min(ph, Math.round((tile.row + 1) * span))
+          if (px + l >= cw || py + t >= ch || px + r <= 0 || py + b <= 0) continue
+          fallbackVisible.push(tile)
+        }
+        if (fallbackVisible.length > 1) {
+          fallbackVisible.sort((a, b) => Math.abs(b.level - level) - Math.abs(a.level - level))
+        }
+      }
     }
-  }, [generation, tiles, page, width, height, x, y, z, ratio, level, needsDetail, w, h, left, right, top, bottom])
+
+    const complete = wantedCount > 0 && exactVisible.length === wantedCount
+    ctx.imageSmoothingEnabled = true
+    ctx.imageSmoothingQuality = interacting ? 'low' : 'high'
+
+    if (!complete && pw > 0 && ph > 0) {
+      const clipL = Math.max(0, px), clipT = Math.max(0, py)
+      const clipR = Math.min(cw, px + pw), clipB = Math.min(ch, py + ph)
+      if (clipR > clipL && clipB > clipT) {
+        const img = page.image
+        const sx = ((clipL - px) / pw) * img.width
+        const sy = ((clipT - py) / ph) * img.height
+        const sw = ((clipR - clipL) / pw) * img.width
+        const sh = ((clipB - clipT) / ph) * img.height
+        ctx.drawImage(img, sx, sy, sw, sh, clipL, clipT, clipR - clipL, clipB - clipT)
+      }
+    }
+
+    if (wantedCount > 0) {
+      const toDraw = complete ? exactVisible : (fallbackVisible ?? [])
+      for (let i = 0; i < toDraw.length; i++) {
+        const tile = toDraw[i]
+        const span = tileSize * scale / 2 ** (tile.level / 2)
+        const l = Math.round(tile.column * span), t = Math.round(tile.row * span)
+        const r = Math.min(pw, Math.round((tile.column + 1) * span))
+        const b = Math.min(ph, Math.round((tile.row + 1) * span))
+        if (px + l >= cw || py + t >= ch || px + r <= 0 || py + b <= 0) continue
+        if (!complete) {
+          ctx.fillStyle = bg
+          ctx.fillRect(px + l, py + t, r - l, b - t)
+        }
+        ctx.drawImage(tile.image, px + l, py + t, r - l, b - t)
+      }
+    }
+
+    // Draw layer captions directly on canvas: zero DOM layout thrashing during pan/zoom.
+    if (page.layers.length > 0) {
+      const compact = z < 0.25
+      const fontSize = (compact ? 9 : 11) * ratio
+      const offsetY = (compact ? 4 : 6) * ratio
+      ctx.font = '400 ' + fontSize + 'px Geist, "SF Pro Text", "Helvetica Neue", sans-serif'
+      ctx.fillStyle = dark ? '#a1a1a1' : '#5c5c59'
+      ctx.textBaseline = 'bottom'
+      const pad = 4 * ratio
+      for (let i = 0; i < page.layers.length; i++) {
+        const [label, [lx, ly, lw]] = page.layers[i]
+        const cssPixels = lw * z
+        if (cssPixels < 42) continue
+        const tx = px + lx * scale + pad
+        const ty = py + ly * scale - offsetY
+        const maxW = (cssPixels - 8) * ratio
+        if (tx + maxW < 0 || tx > cw || ty < 0 || ty - fontSize > ch) continue
+        const text = truncateText(ctx, label, maxW)
+        if (text) ctx.fillText(text, tx, ty)
+      }
+    }
+
+    if (selected) {
+      const ox = px + selected[0] * scale
+      const oy = py + selected[1] * scale
+      const ow = selected[2] * scale
+      const oh = selected[3] * scale
+      if (ox + ow >= -4 && ox <= cw + 4 && oy + oh >= -4 && oy <= ch + 4) {
+        ctx.strokeStyle = dark ? '#4d8dff' : '#2563eb'
+        ctx.lineWidth = 1.5 * ratio
+        ctx.strokeRect(ox, oy, ow, oh)
+      }
+    }
+
+    syncTiles(cam)
+    clearTimeout(settleTimerRef.current)
+    if (interacting) {
+      settleTimerRef.current = window.setTimeout(() => paintRef.current(cameraRef.current, false), 120)
+    }
+  }
+
+  paintRef.current = draw
+
+  useImperativeHandle(handle, () => ({
+    paint: (cam, interacting = false) => paintRef.current(cam, interacting),
+  }))
+
+  useEffect(() => () => {
+    clearTimeout(tileTimerRef.current)
+    clearTimeout(settleTimerRef.current)
+    tiles.clear()
+  }, [tiles])
+
+  useEffect(() => () => {
+    page.image.close()
+  }, [page.image])
+
+  useEffect(() => {
+    lastAreaKeyRef.current = ''
+    syncTiles(cameraRef.current)
+  }, [retry, status])
+
+  useLayoutEffect(() => {
+    draw(cameraRef.current, false)
+  }, [page, width, height, ratio, dark, selected])
+
   return <>
     <canvas className="art" ref={canvas} aria-label={name} width={Math.round(width * ratio)} height={Math.round(height * ratio)} />
     {failed && <button className="connection" onClick={refresh} onPointerDown={e => e.stopPropagation()}>Retry loading detail</button>}
