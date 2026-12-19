@@ -32,14 +32,14 @@ export type PageCacheOptions<M, E = unknown> = {
   mapError?: (cause: unknown) => E
 }
 
-const DEFAULT_BITMAP_BUDGET = 256 * 1024 * 1024
-const DEFAULT_CONCURRENCY = 3
+const DEFAULT_BITMAP_BUDGET = 384 * 1024 * 1024
+const DEFAULT_CONCURRENCY = 6
 
 function defaultBudget(): number {
   const mem = typeof navigator !== 'undefined' && 'deviceMemory' in navigator
     ? Number((navigator as { deviceMemory?: number }).deviceMemory)
     : undefined
-  if (mem !== undefined && Number.isFinite(mem) && mem <= 4) return 128 * 1024 * 1024
+  if (mem !== undefined && Number.isFinite(mem) && mem <= 4) return 192 * 1024 * 1024
   return DEFAULT_BITMAP_BUDGET
 }
 
@@ -257,7 +257,7 @@ export function createPageCache<M, E = unknown>(options: PageCacheOptions<M, E>)
           const entry = yield* fetchEntryEffect(next, false)
           if (!entry || disposed) return
           // Eagerly decode into Tier 1 while we have GPU budget headroom so switches are 0ms.
-          if (totalBitmapBytes < bitmapBudgetBytes * 0.85) {
+          if (totalBitmapBytes < bitmapBudgetBytes * 0.9) {
             yield* decodeEntryEffect(next, entry)
           }
         }).pipe(Effect.ignore),

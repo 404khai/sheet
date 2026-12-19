@@ -19,7 +19,7 @@ mod tests;
 
 const GUEST_TTL: Duration = Duration::from_secs(18);
 const WORKERS: usize = 8;
-const WARM_WORKERS: usize = 2;
+const WARM_WORKERS: usize = 3;
 const MAX_PREPARED: usize = 24;
 const MAX_RESPONSES: usize = 256;
 const MAX_BYTES: usize = 128 * 1024 * 1024;
@@ -194,21 +194,22 @@ impl PageCache {
         while self.order.len() >= MAX_RESPONSES
             || (!self.order.is_empty() && self.total_bytes + bytes.len() > MAX_BYTES)
         {
-            // Evict tiles before ever touching any page's pre-warmed overview.
-            let victim = self.order.iter().position(|&(_, a)| a != Artwork::Overview)
-                .or_else(|| self.order.iter().position(|&(i, a)| i != index || a != Artwork::Overview))
+            // Evict tiles first, then full overviews, preserving fast overviews for instant switching.
+            let victim = self.order.iter().position(|&(_, a)| matches!(a, Artwork::Tile { .. }))
+                .or_else(|| self.order.iter().position(|&(i, a)| a == Artwork::Overview && (i != index || artwork != Artwork::Overview)))
+                .or_else(|| self.order.iter().position(|&(i, a)| i != index || a != artwork))
                 .unwrap_or(0);
             if let Some(evicted_key) = self.order.remove(victim)
                 && let Some(evicted) = self.responses.remove(&evicted_key)
             {
                 self.total_bytes = self.total_bytes.saturating_sub(evicted.len());
-                if evicted_key.1 == Artwork::Overview {
+                if matches!(evicted_key.1, Artwork::Overview | Artwork::FastOverview) {
                     self.overview_bytes = self.overview_bytes.saturating_sub(evicted.len());
                 }
             }
         }
         self.total_bytes += bytes.len();
-        if artwork == Artwork::Overview {
+        if matches!(artwork, Artwork::Overview | Artwork::FastOverview) {
             self.overview_bytes += bytes.len();
         }
         self.responses.insert((index, artwork), bytes);
@@ -219,6 +220,7 @@ impl PageCache {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Artwork {
     Overview,
+    FastOverview,
     Tile { level: i8, column: u32, row: u32 },
 }
 
@@ -388,7 +390,7 @@ impl State {
                                 if dist <= default_idx { order.push(default_idx - dist); }
                             }
                         }
-                        order.retain(|&i| !cache.responses.contains_key(&(i, Artwork::Overview)));
+                        order.retain(|&i| !cache.responses.contains_key(&(i, Artwork::FastOverview)));
                         order
                     };
                     if !pages_to_warm.is_empty() {
@@ -406,11 +408,11 @@ impl State {
                         let cache = design.cache.lock().unwrap_or_else(|e| e.into_inner());
                         cache.version == version
                             && index < cache.page_ids.len()
-                            && !cache.responses.contains_key(&(index, Artwork::Overview))
+                            && !cache.responses.contains_key(&(index, Artwork::FastOverview))
                             && cache.overview_bytes < MAX_WARM_BYTES
                     };
                     if should_warm {
-                        let _ = design.render_cached(db, &version, index, Artwork::Overview);
+                        let _ = design.render_cached(db, &version, index, Artwork::FastOverview);
                     }
                 }
             }
@@ -445,12 +447,14 @@ impl State {
         let response = match action {
             "session" => design.presence(self, db, header("X-Sheet-Guest")),
             "page" => design.page(self, db, None, Artwork::Overview, None),
+            "fast" => design.page(self, db, None, Artwork::FastOverview, None),
             _ => {
                 let mut parts = action.split('/');
                 let kind = parts.next();
                 let Some(index) = parts.next().and_then(|s| s.parse().ok()) else { return error(404) };
                 let artwork = match kind {
                     Some("page" | "detail") => Artwork::Overview,
+                    Some("fast") => Artwork::FastOverview,
                     Some("tile") => {
                         let Some(level) = parts.next().and_then(|s| s.parse().ok()) else { return error(404) };
                         let Some(column) = parts.next().and_then(|s| s.parse().ok()) else { return error(404) };
@@ -605,8 +609,12 @@ impl Design {
                     Err(sheet_render::CaptureError::InvalidPreview(_)) => return Err(404),
                     Err(_) => return Err(503),
                 },
-                Artwork::Overview => {
-                    let Ok(image) = preview.overview() else { return Err(503) };
+                Artwork::Overview | Artwork::FastOverview => {
+                    let rendered = match artwork {
+                        Artwork::FastOverview => preview.fast_overview(),
+                        _ => preview.overview(),
+                    };
+                    let Ok(image) = rendered else { return Err(503) };
                     // One JSON line followed by the complete page image. Tiles reuse this layout.
                     let mut data = json!({
                         "name": doc_name, "branch": self.target.branch_name, "version": version,

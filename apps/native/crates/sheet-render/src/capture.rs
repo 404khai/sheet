@@ -383,7 +383,7 @@ fn draw_observed<T>(mut scene: Scene, ratio: f32, format: ImageFormat, transpare
 // independent small screenshots to keep the GPU busy during readback.
 struct DrawSlots(u32);
 
-const SLOTS: u32 = 3;
+const SLOTS: u32 = 4;
 static IN_USE: Mutex<u32> = Mutex::new(0);
 static FREED: Condvar = Condvar::new();
 
@@ -454,7 +454,7 @@ pub(crate) fn encode(rgba: &[u8], w: u32, h: u32, format: ImageFormat) -> Result
             // Large shared pages need a fast first encode, crisp type and lossless alpha.
             let mut config = webp::WebPConfig::new()
                 .map_err(|_| CaptureError::Encode("Could not initialize WebP.".into()))?;
-            config.quality = 94.;
+            config.quality = 88.;
             config.method = 0;
             config.thread_level = 1;
             return webp::Encoder::from_rgba(rgba, w, h).encode_advanced(&config)

@@ -88,6 +88,16 @@ impl PagePreview {
         self.draw(self.region(), scale, format)
     }
 
+    /// Lightweight whole-page preview capped at 1.8M pixels (~7 MB decoded RGBA,
+    /// ~50-150 KB WebP) so multi-page designs pre-warm and switch in milliseconds
+    /// while the viewer's tile pyramid streams native-density detail on demand.
+    pub fn fast_overview(&self) -> Result<Captured, CaptureError> {
+        let [_, _, w, h] = self.region();
+        let (_, scale) = PreviewOptions::new(1., Some(1_800_000), None)?.fit(w, h, 1.5)?;
+        let format = if w * h * scale * scale > 250_000. { ImageFormat::Webp } else { ImageFormat::Png };
+        self.draw(self.region(), scale, format)
+    }
+
     /// Half-octave zoom levels, matching the web viewer. Each request has
     /// a fixed pixel budget even at maximum zoom on a high-density screen.
     pub fn tile(&self, level: i8, column: u32, row: u32) -> Result<Captured, CaptureError> {

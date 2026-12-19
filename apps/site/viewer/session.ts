@@ -44,7 +44,7 @@ const guest = crypto.randomUUID().replaceAll('-', '')
 const validUrl = /^[\w-]{43}$/.test(token) && /^\/design\/[\w-]+$/.test(location.pathname)
 window.addEventListener('hashchange', () => location.reload())
 
-export type Ready = { kind: 'ready'; info: Session; index: number; page: Page; status: 'switching' | 'reconnecting' | 'connected' }
+export type Ready = { kind: 'ready'; info: Session; index: number; pendingIndex?: number; page: Page; status: 'reconnecting' | 'connected' }
 type View =
   | { kind: 'loading'; slow: boolean }
   | { kind: 'error'; message: string }
@@ -138,7 +138,7 @@ function loadPageRawEffect(path: string, highPriority = false): Effect.Effect<Pa
 // Start fetching the initial page in an Effect fiber immediately while React mounts.
 let initialFiber: Fiber.Fiber<PageRaw<Metadata>, SessionError> | undefined
 if (validUrl) {
-  initialFiber = Effect.runFork(loadPageRawEffect('/page', true))
+  initialFiber = Effect.runFork(loadPageRawEffect('/fast', true))
 }
 
 export function useViewer() {
@@ -187,7 +187,7 @@ export function useViewer() {
 
     const makeCache = (version: string) => createPageCache<Metadata, SessionError>({
       fetchPage: (index, signal, highPriority) => {
-        const fiber = Effect.runFork(loadPageRawEffect('/page/' + index, highPriority))
+        const fiber = Effect.runFork(loadPageRawEffect('/fast/' + index, highPriority))
         const onAbort = () => { Effect.runFork(Fiber.interrupt(fiber)) }
         signal.addEventListener('abort', onAbort, { once: true })
         return Effect.runPromise(Fiber.join(fiber)).finally(() => signal.removeEventListener('abort', onAbort))
@@ -212,7 +212,7 @@ export function useViewer() {
       activeIndex = page.index
       document.title = page.name + ' · Sheet'
       const { name, branch, pages, index } = page
-      setView({ kind: 'ready', info: { name, branch, pages, guests, you }, index, page, status })
+      setView({ kind: 'ready', info: { name, branch, pages, guests, you }, index, pendingIndex: undefined, page, status })
     }
 
     // Tracked slow-load hint and 30s initial deadline fibers.
@@ -285,35 +285,25 @@ export function useViewer() {
           return
         }
 
-        // Slow path: decode from Tier 2 RAM blob (~15ms) or join/prioritize fetch fiber.
-        // Only reveal the subtle switching pill if it genuinely takes >180ms.
-        const switchProgram: Effect.Effect<void, never> = Effect.gen(function* () {
-          const pillFiber = yield* Effect.forkChild(
-            Effect.sleep(Duration.millis(180)).pipe(
-              Effect.tap(() => Effect.sync(() => {
-                setView(v => v.kind === 'ready' ? { ...v, status: 'switching' } : v)
-              })),
-            ),
-          )
-          yield* cache.ensureReadyEffect(index).pipe(
-            Effect.tap((ready) => Effect.sync(() => {
-              if (closed) return
-              if (!ready) {
-                // A version rollover arrived while fetching this page; re-request on latest cache.
-                if (pageCache && pageCache !== cache) actionsRef.current.choose(index)
-                return
-              }
-              applyPage(ready, 'connected')
-              cache.prefetchAll(ready.pages.length, index)
-            })),
-            Effect.catch((error: SessionError) => Effect.sync(() => {
-              if (closed) return
-              if (error instanceof ViewerFatalError) fail(error.message)
-              else setView(v => v.kind === 'ready' ? { ...v, status: 'reconnecting' } : v)
-            })),
-            Effect.ensuring(Fiber.interrupt(pillFiber)),
-          )
-        }).pipe(
+        // Optimistically highlight the target page in the sidebar without any loader.
+        setView(v => v.kind === 'ready' ? { ...v, pendingIndex: index } : v)
+
+        const switchProgram: Effect.Effect<void, never> = cache.ensureReadyEffect(index).pipe(
+          Effect.tap((ready) => Effect.sync(() => {
+            if (closed) return
+            if (!ready) {
+              // A version rollover arrived while fetching this page; re-request on latest cache.
+              if (pageCache && pageCache !== cache) actionsRef.current.choose(index)
+              return
+            }
+            applyPage(ready, 'connected')
+            cache.prefetchAll(ready.pages.length, index)
+          })),
+          Effect.catch((error: SessionError) => Effect.sync(() => {
+            if (closed) return
+            if (error instanceof ViewerFatalError) fail(error.message)
+            else setView(v => v.kind === 'ready' ? { ...v, pendingIndex: undefined, status: 'reconnecting' } : v)
+          })),
           Effect.ensuring(Effect.sync(() => {
             activeSwitchFiber = undefined
           })),
@@ -329,7 +319,7 @@ export function useViewer() {
       let failures = 0
       while (!closed) {
         const tick: Effect.Effect<void, SessionError> = Effect.gen(function* () {
-          if (!currentVersion) yield* loadVersionEffect('/page', true)
+          if (!currentVersion) yield* loadVersionEffect('/fast', true)
           if (closed) return
           const response = yield* requestEffect('/session', 8000)
           const data: unknown = yield* Effect.tryPromise({
@@ -348,7 +338,7 @@ export function useViewer() {
           if (currentVersion && !refreshingVersion && currentVersion !== data.version) {
             refreshingVersion = true
             forkTracked(
-              loadVersionEffect('/page/' + activeIndex, false).pipe(
+              loadVersionEffect('/fast/' + activeIndex, false).pipe(
                 Effect.catch((error: SessionError) => Effect.sync(() => {
                   if (closed) return
                   if (error instanceof ViewerFatalError) fail(error.message)

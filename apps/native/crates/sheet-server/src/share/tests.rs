@@ -170,7 +170,7 @@ fn sharing_prewarms_all_pages_for_instant_page_switching() {
     loop {
         let count = {
             let cache = link.design.cache.lock().unwrap_or_else(|e| e.into_inner());
-            (0..3).filter(|&i| cache.responses.contains_key(&(i, Artwork::Overview))).count()
+            (0..3).filter(|&i| cache.responses.contains_key(&(i, Artwork::FastOverview))).count()
         };
         if count == 3 { break; }
         assert!(Instant::now() < deadline, "expected all 3 pages pre-warmed, got {count}");
@@ -183,7 +183,7 @@ fn sharing_prewarms_all_pages_for_instant_page_switching() {
     let token = url.strip_prefix(&format!("https://viewer.example{prefix}#")).expect("fragment");
     for i in 0..3 {
         let mut stream = TcpStream::connect(addr).expect("connect");
-        write!(stream, "GET {prefix}/page/{i} HTTP/1.1\r\nHost: viewer.example\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").expect("req");
+        write!(stream, "GET {prefix}/fast/{i} HTTP/1.1\r\nHost: viewer.example\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").expect("req");
         let mut raw = Vec::new();
         stream.read_to_end(&mut raw).expect("read");
         let split = raw.windows(4).position(|s| s == b"\r\n\r\n").expect("headers");
