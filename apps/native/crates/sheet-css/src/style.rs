@@ -981,14 +981,18 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
         }
     }
     if prop_transform.is_some() || prop_translate.is_some() || prop_scale.is_some() || prop_rotate.is_some() {
-        let mut combined = prop_transform.unwrap_or_default();
+        // CSS Transforms Level 2: translate, then rotate, then scale, then transform.
+        let mut combined = Vec::new();
         if let Some(tr) = prop_translate {
+            combined.extend(tr);
+        }
+        if let Some(tr) = prop_rotate {
             combined.extend(tr);
         }
         if let Some(tr) = prop_scale {
             combined.extend(tr);
         }
-        if let Some(tr) = prop_rotate {
+        if let Some(tr) = prop_transform {
             combined.extend(tr);
         }
         if !combined.is_empty() || s.effects.is_some() {

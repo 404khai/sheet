@@ -208,8 +208,18 @@ impl Images {
         (out, AWAITED.replace(before))
     }
 
-    pub(crate) fn note_awaited() {
-        AWAITED.set(true);
+    pub(crate) fn observe<R>(f: impl FnOnce() -> R) -> (R, (bool, bool, bool)) {
+        let a = AWAITED.replace(false);
+        let fa = FAILED.replace(false);
+        let e = EXTERNAL.replace(false);
+        let out = f();
+        (out, (AWAITED.replace(a), FAILED.replace(fa), EXTERNAL.replace(e)))
+    }
+
+    pub(crate) fn note_observations((awaited, failed, external): (bool, bool, bool)) {
+        if awaited { AWAITED.set(true); }
+        if failed { FAILED.set(true); }
+        if external { EXTERNAL.set(true); }
     }
 
     /// Runs `f` and says whether it asked for an image that failed to load (a fetch that timed

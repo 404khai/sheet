@@ -346,7 +346,7 @@ impl App {
             return;
         }
         self.with_editor(|e, db| e.save_cameras(db));
-        let App { db, background, images, player, .. } = self;
+        let App { db, background, images, player, last_db_stamp, .. } = self;
         let Ok(db) = db else { return };
         let opened = match background.iter().position(|e| e.design.id == id) {
             Some(k) => {
@@ -356,16 +356,18 @@ impl App {
                 ed.reload(db);
                 // The player drew another screen meanwhile: hand it this one's plan again.
                 ed.sync_shaders();
-                ed.refresh_branches(db);
-                ed.refresh_comments(db);
+                if !(ed.refresh_branches(db) & ed.refresh_comments(db)) {
+                    *last_db_stamp = None;
+                }
                 Ok(ed)
             }
             None => db.current_design(id).map(|(summary, doc)| {
                 // Images only the closed screen used are dropped once the design is laid out.
                 let imgs = if self.headless { images.inline_local() } else { images.clone() };
                 let mut ed = images.sweep(|| Editor::open(summary, doc, player.clone(), imgs));
-                ed.refresh_branches(db);
-                ed.refresh_comments(db);
+                if !(ed.refresh_branches(db) & ed.refresh_comments(db)) {
+                    *last_db_stamp = None;
+                }
                 ed.refresh_versions(db);
                 ed.load_collapsed(db);
                 ed.load_cameras(db);

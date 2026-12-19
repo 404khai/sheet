@@ -97,11 +97,11 @@ fn expand_into_matches_expand_for_shorthands_and_longhands() {
 }
 
 #[test]
-fn transform_and_translate_compose_independent_of_order() {
+fn transform_and_translate_compose_in_css_order() {
     let mut d = Document::empty("d", "D", 0.0);
     let import = d
         .import_html(
-            r#"<style>.box { translate: 40px 0; }</style><div id="b" class="box" style="transform: translateY(5px)"></div>"#,
+            r#"<style>.box { translate: 40px 0; scale: 2 1; }</style><div id="b" class="box" style="rotate: 90deg; transform: translateY(5px)"></div>"#,
             sheet_model::html::Target::Append { parent: None },
         )
         .unwrap();
@@ -109,5 +109,16 @@ fn transform_and_translate_compose_independent_of_order() {
     let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
     let id = d.roots[0].as_str();
     let tr = tree.nodes[tree.by_id[id]].style.transforms();
-    assert_eq!(tr.len(), 2, "both transform and translate must be retained: {tr:?}");
+    assert!(
+        matches!(
+            tr,
+            [
+                crate::paint::Transform::Translate(_, _),
+                crate::paint::Transform::Rotate(_),
+                crate::paint::Transform::Scale(_, _),
+                crate::paint::Transform::Translate(_, _),
+            ]
+        ),
+        "expected CSS Transforms Level 2 order (translate, rotate, scale, transform), got {tr:?}"
+    );
 }

@@ -179,7 +179,7 @@ fn lay_out_roots_parallel(doc: &Document, roots: &[String], size: (f32, f32), im
     // Warm the shared node index once on the calling thread before the workers read it.
     let _ = doc.index();
     let parts = on_cores(roots, |chunk| {
-        Images::awaiting(|| {
+        Images::observe(|| {
             let natural = |src: &str| images.get(src).map(|(_, s)| s);
             let mut host = RuneHost { images: &natural };
             style_and_lay_out(doc, chunk, size, &mut host, Default::default())
@@ -188,12 +188,10 @@ fn lay_out_roots_parallel(doc: &Document, roots: &[String], size: (f32, f32), im
     if parts.len() < 2 || !parts.iter().all(|((st, lay), _)| independent_part(st) && lay.size == size) {
         return None;
     }
-    let awaited = parts.iter().any(|(_, a)| *a);
+    let obs = parts.iter().fold((false, false, false), |(a, f, e), (_, (pa, pf, pe))| (a | pa, f | pf, e | pe));
     let (styled, layout) = merge_parts(parts.into_iter().map(|((st, l), _)| (st, Some(l))).collect(), size);
     let layout = layout?;
-    if awaited {
-        Images::note_awaited();
-    }
+    Images::note_observations(obs);
     Some((styled, layout))
 }
 
@@ -261,9 +259,9 @@ pub fn anchored_root(s: &sheet_css::ComputedStyle) -> bool {
         && (set(s.inset.top) || set(s.inset.bottom))
 }
 
-fn mixed_vertical_inset(s: &sheet_css::ComputedStyle) -> bool {
+fn mixed_vertical_calc(s: &sheet_css::ComputedStyle) -> bool {
     let mixed = |l: sheet_css::Length| matches!(l, sheet_css::Length::Calc { px, pct } if px != 0.0 && pct != 0.0);
-    mixed(s.inset.top) || mixed(s.inset.bottom)
+    mixed(s.inset.top) || mixed(s.inset.bottom) || mixed(s.height) || mixed(s.min_height) || mixed(s.max_height)
 }
 
 /// Lays out again only the top-level box `root` and splices it into `styled`/`layout`, which
@@ -303,7 +301,7 @@ pub fn relayout_root_mut(
     }
     let size = layout.size;
     let viewport = page_box(doc, page);
-    if size != viewport && mixed_vertical_inset(&styled.nodes[old_styled].style) {
+    if size != viewport && mixed_vertical_calc(&styled.nodes[old_styled].style) {
         return false;
     }
     let natural = |src: &str| images.get(src).map(|(_, s)| s);
@@ -312,7 +310,7 @@ pub fn relayout_root_mut(
     let Some(&new_box) = one.by_node.get(root) else { return false };
     let Some(&new_styled) = one_styled.by_id.get(root) else { return false };
     if !anchored_root(&one_styled.nodes[new_styled].style)
-        || (size != viewport && mixed_vertical_inset(&one_styled.nodes[new_styled].style))
+        || (size != viewport && mixed_vertical_calc(&one_styled.nodes[new_styled].style))
     {
         return false;
     }
@@ -375,7 +373,7 @@ pub fn relayout_root_live(doc: &Document, _page: &PageId, images: &Images, style
     // splices cleanly even when in-flow siblings expanded the page height.
     let size = layout.size;
     let page_size = page_box(doc, _page);
-    if size != page_size && mixed_vertical_inset(&styled.nodes[old_styled].style) {
+    if size != page_size && mixed_vertical_calc(&styled.nodes[old_styled].style) {
         return None;
     }
     let natural = |src: &str| images.get(src).map(|(_, s)| s);
@@ -385,7 +383,7 @@ pub fn relayout_root_live(doc: &Document, _page: &PageId, images: &Images, style
     let new_styled = *one_styled.by_id.get(root)?;
     // An edit can remove an inset or put the root back into normal flow.
     if !anchored_root(&one_styled.nodes[new_styled].style)
-        || (size != page_size && mixed_vertical_inset(&one_styled.nodes[new_styled].style))
+        || (size != page_size && mixed_vertical_calc(&one_styled.nodes[new_styled].style))
     {
         return None;
     }

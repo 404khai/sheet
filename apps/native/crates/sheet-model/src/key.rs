@@ -21,14 +21,22 @@ fn table() -> &'static Mutex<HashSet<Arc<str>>> {
 }
 
 impl Key {
-    /// The shared copy of `name`, allocating it the first time it is seen.
+    /// The shared copy of `name`, allocating it the first time it is seen. Bounded so
+    /// arbitrary or rejected imports cannot grow the process table without limit.
     pub fn new(name: &str) -> Key {
+        const MAX_INTERNED: usize = 4096;
+        const MAX_KEY_BYTES: usize = 128;
+        if name.len() > MAX_KEY_BYTES {
+            return Key(Arc::from(name));
+        }
         let Ok(mut set) = table().lock() else { return Key(Arc::from(name)) };
         if let Some(shared) = set.get(name) {
             return Key(shared.clone());
         }
         let shared: Arc<str> = Arc::from(name);
-        set.insert(shared.clone());
+        if set.len() < MAX_INTERNED {
+            set.insert(shared.clone());
+        }
         Key(shared)
     }
 
