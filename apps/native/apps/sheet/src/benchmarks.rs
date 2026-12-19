@@ -527,6 +527,20 @@ fn scale_10k() {
         splice_us.push(t0.elapsed().as_micros());
     }
 
+    // 3a. An edit across four frames: each spliced in turn versus a layout of the page.
+    let four: Vec<_> = document.visible_roots(&None).into_iter().take(4).collect();
+    let mut splice4_us = Vec::new();
+    for _ in 0..15 {
+        let t0 = Instant::now();
+        let (st, lay) = sheet_render::relayout_root(&document, &None, &images, &styled, &layout, &four[0]).expect("splice");
+        let (mut st, mut lay) = (std::sync::Arc::new(st), std::sync::Arc::new(lay));
+        for root in &four[1..] {
+            assert!(sheet_render::relayout_root_mut(&document, &None, &images, &mut st, &mut lay, root));
+        }
+        std::hint::black_box(&lay);
+        splice4_us.push(t0.elapsed().as_micros());
+    }
+
     // 3b. A design-token recolour (`--bg` in a stylesheet) repaints 2,016 cards in 84 frames:
     // full cascade + layout versus a cascade that keeps every box.
     let mut recoloured = (*document).clone();
@@ -610,6 +624,7 @@ fn scale_10k() {
     println!("cascade_10k,{},nodes={}", median_us(cascade_us), document.node_count());
     println!("layout_10k_warm,{},nodes={}", median_us(layout_us), document.node_count());
     println!("splice_10k,{},frames={}", median_us(splice_us), frames);
+    println!("splice4_10k,{},frames=4/{}", median_us(splice4_us), frames);
     println!("recolor_relayout_10k,{},nodes={}", median_us(recolor_full_us), document.node_count());
     println!("recolor_restyle_10k,{},nodes={}", median_us(recolor_fast_us), document.node_count());
     println!("save_10k,{},nodes={}", median_us(save_us), document.node_count());
