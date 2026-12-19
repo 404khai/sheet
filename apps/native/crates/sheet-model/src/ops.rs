@@ -56,6 +56,8 @@ pub enum Operation {
     PageSetName { name: Option<String> },
     #[serde(rename = "page.setStage", rename_all = "camelCase")]
     PageSetStage { page_id: Option<NodeId>, color: Option<String> },
+    #[serde(rename = "layer.setState")]
+    LayerSetState { id: NodeId, state: crate::LayerState },
     #[serde(rename = "node.insert")]
     NodeInsert { node: Node },
     #[serde(rename = "subtree.insert")]
@@ -170,6 +172,7 @@ pub enum ApplyError {
     MissingRule { stylesheet: String, id: String },
     RuleExists { stylesheet: String, id: String },
     MissingPage { id: NodeId },
+    Locked { id: NodeId },
     BoundToComponent { id: NodeId },
     TooManyNodes,
     Interaction { reason: String },
@@ -191,6 +194,7 @@ impl std::fmt::Display for ApplyError {
             MissingRule { stylesheet, id } => write!(f, "rule `{id}` is not in stylesheet `{stylesheet}`; {kept}"),
             RuleExists { stylesheet, id } => write!(f, "rule `{id}` already exists in `{stylesheet}`; {kept}"),
             MissingPage { id } => write!(f, "page `{id}` does not exist; {kept}"),
+            Locked { id } => write!(f, "layer `{id}` is locked; {kept}. Ask the designer to unlock it in Layers before editing it or its contents"),
             BoundToComponent { id } => write!(f, "node `{id}` belongs to a component instance; use instance.setOverride, or edit the component's template. {kept}"),
             Interaction { reason } | Component { reason } => write!(f, "{reason}; {kept}"),
             TooManyNodes => write!(f, "the document would pass {} nodes; {kept}", crate::MAX_NODES),
@@ -233,7 +237,7 @@ fn remove_subtree(doc: &mut Document, root: &str, inverse: &mut Vec<Operation>, 
         }
     }
     if linked || !snaps.is_empty() {
-        let previous = crate::clipboard::Layers { nodes: restore, instances: snaps };
+        let previous = crate::clipboard::Layers { nodes: restore, instances: snaps, ..Default::default() };
         inverse.push(Operation::SubtreeRestore { id: root.to_owned(), previous: Some(previous) });
     } else {
         inverse.extend(restore.into_iter().rev().map(|node| Operation::NodeInsert { node }));
@@ -248,6 +252,16 @@ impl Document {
 
     /// Consume a private working copy. An error drops the partial result as usual.
     pub fn apply_owned(self, tx: &Transaction) -> Result<TransactionResult, ApplyError> {
+        self.apply_indexed(tx).map_err(|(_, error)| error)
+    }
+
+    pub fn apply_indexed(self, tx: &Transaction) -> Result<TransactionResult, (Option<usize>, ApplyError)> {
+        let mut operation = None;
+        self.apply_inner(tx, &mut operation).map_err(|error| (operation, error))
+    }
+
+    fn apply_inner(self, tx: &Transaction, operation: &mut Option<usize>) -> Result<TransactionResult, ApplyError> {
+        let mut locked = self.metadata.layer_states.values().any(|s| s.locked).then(|| self.clone());
         let mut doc = self;
         let mut inverse: Vec<Operation> = Vec::new();
         let mut changed = HashSet::new();
@@ -259,8 +273,17 @@ impl Document {
             .filter_map(|op| if let Operation::InstanceRestore { instance } = op { Some(instance.bindings.keys().cloned()) } else { None })
             .flatten()
             .collect();
-        for op in &tx.operations {
+        for (index, op) in tx.operations.iter().enumerate() {
+            *operation = Some(index);
+            let start = inverse.len();
             match op {
+                Operation::LayerSetState { id, state } => {
+                    inverse.push(doc.set_layer_state(id, *state)?);
+                    if !state.locked && let Some(before) = &mut locked {
+                        before.metadata.layer_states.remove(id);
+                    }
+                    changed.insert(id.clone());
+                }
                 Operation::PageResize { width, height } => {
                     let prev = doc.metadata.page.replace(PageSize { width: *width, height: *height });
                     inverse.push(prev.map_or(Operation::PageReset, |p| Operation::PageResize { width: p.width, height: p.height }));
@@ -897,8 +920,20 @@ impl Document {
                     inverse.push(Operation::InstanceSetOverride { instance_id: instance_id.clone(), id: id.clone(), value: previous });
                 }
             }
+            // Undo replays the inverse backwards, so states of layers this operation
+            // removed are restored right after their nodes, before earlier operations.
+            if !doc.metadata.layer_states.is_empty() {
+                let mut removed = Vec::new();
+                doc.metadata.layer_states.retain(|id, state| {
+                    if doc.nodes.contains_key(id) { return true; }
+                    removed.push(Operation::LayerSetState { id: id.clone(), state: *state });
+                    false
+                });
+                inverse.splice(start..start, removed);
+            }
         }
 
+        *operation = None;
         if doc.nodes.len() > crate::MAX_NODES {
             return Err(ApplyError::TooManyNodes);
         }
@@ -908,6 +943,7 @@ impl Document {
         {
             doc.check_code_components().map_err(comp)?;
         }
+        if let Some(before) = locked { before.check_locks(&doc, &changed)?; }
         sync_roots(&mut doc);
         inverse.reverse();
         Ok(TransactionResult {

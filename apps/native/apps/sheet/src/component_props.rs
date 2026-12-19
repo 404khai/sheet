@@ -14,7 +14,7 @@ use crate::editor::Editor;
 /// A field open in the instance inspector.
 pub enum PropEdit {
     /// The value of a text or attribute prop of one instance.
-    Value { instance: String, prop: String, field: TextEdit },
+    Value { instance: String, prop: String, original: String, base: Base, field: TextEdit },
     /// A new variant prop, typed as `size: sm, md, lg`.
     NewVariant { component: String, field: TextEdit },
 }
@@ -32,6 +32,43 @@ pub struct Bound {
     pub instance: Instance,
     pub template: NodeId,
     pub component: Component,
+}
+
+/// The document revision and branch a pending edit was planned against.
+pub type Base = (i64, Option<String>);
+
+pub struct ResetPreview {
+    base: Base,
+    transaction: Transaction,
+    changes: Vec<sheet_model::ResetChange>,
+}
+
+pub fn reset_dialog(t: &crate::theme::Theme, preview: &ResetPreview) -> rune::El {
+    use crate::App;
+    use crate::theme::ty;
+    use crate::widgets::{ghost, label, modal, primary};
+    use rune::{ScrollSpec, col, el, row};
+
+    let dismiss = |s: &mut App| {
+        if let Some(e) = s.editor_mut() { e.reset_preview = None; }
+    };
+    let mut list = col().key("reset-preview/list").w_full().max_h(244.0).scroll(ScrollSpec::default());
+    for change in &preview.changes {
+        let title = format!("{} · {}", change.action, change.layer);
+        list = list.child(col().w_full().py(6.0).gap(3.0)
+            .child(label(title, ty::MEDIUM, t.ink).truncate().w_full())
+            .children((!change.detail.is_empty()).then(|| label(change.detail.clone(), ty::SM, t.muted_fg).wrap().w_full())));
+    }
+    let title = &preview.transaction.label;
+    let body = col().key("reset-preview/content").role("dialog").label(title.clone()).modal(true, dismiss)
+        .w(396.0).padding(18.0).gap(10.0)
+        .child(label(title.clone(), ty::TITLE, t.ink).w_full().truncate())
+        .child(label("Review these changes. The instance stays in place and keeps its source link.", ty::SM, t.muted_fg).wrap().w_full())
+        .child(list)
+        .child(row().w_full().items_center().gap(8.0).child(el().grow(1.0))
+            .child(ghost(t, "reset-preview/cancel", "Cancel").autofocus().on_press(dismiss))
+            .child(primary(t, "reset-preview/apply", "Reset").on_press(|s: &mut App| s.with_editor(|e, db| e.apply_reset(db)))));
+    modal(t, "reset-preview", body, dismiss)
 }
 
 /// The attribute that marks a component's root, so its stylesheet rules match its copies.
@@ -101,15 +138,41 @@ impl Editor {
         self.transact(db, Transaction::new(label, vec![Operation::InstanceSetProps { instance_id: instance.to_owned(), props: BTreeMap::from([(name.to_owned(), value)]) }]));
     }
 
-    pub fn reset_instance(&mut self, db: &Db, instance: &str, slot: Option<&str>) {
-        let (label, plan) = match slot {
-            Some(name) => (format!("Reset {name} slot"), self.doc.reset_slot(instance, name)),
-            None => ("Reset instance".into(), self.doc.reset_instance(instance)),
-        };
+    pub fn preview_reset(&mut self, instance: &str, slot: Option<&str>) {
+        self.reset_preview = None;
+        let plan = self.doc.plan_reset(instance, slot).and_then(|tx| {
+            let changes = self.doc.review_reset(&tx)?;
+            Ok(ResetPreview { base: self.edit_base(), transaction: tx, changes })
+        });
         match plan {
-            Ok(ops) if ops.is_empty() => {}
-            Ok(ops) => self.transact(db, Transaction::new(label, ops)),
+            Ok(preview) if preview.changes.is_empty() => self.status = Some("Already at the component defaults.".into()),
+            Ok(preview) => self.reset_preview = Some(preview),
             Err(error) => self.status = Some(error),
+        }
+    }
+
+    fn edit_base(&self) -> Base {
+        (self.revision(), self.branch.as_ref().map(|b| b.id.clone()))
+    }
+
+    pub fn apply_reset(&mut self, db: &Db) {
+        let Some(preview) = self.reset_preview.take() else { return };
+        if self.edit_base() != preview.base {
+            self.status = Some("The component changed. Check the reset again.".into());
+            return;
+        }
+        self.transact_reviewed(db, &preview.transaction);
+    }
+
+    #[cfg(test)]
+    pub fn reset_instance(&mut self, db: &Db, instance: &str, slot: Option<&str>) {
+        self.preview_reset(instance, slot);
+        self.apply_reset(db);
+    }
+
+    pub fn clear_text_override(&mut self, db: &Db, instance_id: String, id: NodeId) {
+        if self.doc.instances.get(&instance_id).is_some_and(|i| matches!(i.overrides.get(&id), Some(Override::Text { .. }))) {
+            self.transact_reviewed(db, &Transaction::new("Clear text override", vec![Operation::InstanceClearOverride { instance_id, id }]));
         }
     }
 
@@ -117,7 +180,10 @@ impl Editor {
         let Some(inst) = self.doc.instances.get(instance).cloned() else { return };
         let Some(component) = self.doc.components.get(&inst.component_id).cloned() else { return };
         let current = self.prop_value(&inst, &component, prop).display();
-        self.prop_edit = Some(PropEdit::Value { instance: instance.to_owned(), prop: prop.to_owned(), field: TextEdit::new(current) });
+        self.prop_edit = Some(PropEdit::Value {
+            instance: instance.to_owned(), prop: prop.to_owned(), field: TextEdit::new(current.clone()),
+            original: current, base: self.edit_base(),
+        });
     }
 
     pub fn start_new_variant(&mut self, component: &str) {
@@ -126,7 +192,12 @@ impl Editor {
 
     pub fn commit_prop_edit(&mut self, db: &Db) {
         match self.prop_edit.take() {
-            Some(PropEdit::Value { instance, prop, field }) => {
+            Some(PropEdit::Value { instance, prop, field, original, base }) => {
+                if field.text == original { return; }
+                if self.edit_base() != base {
+                    self.status = Some("The design changed. Check the current prop before editing it again.".into());
+                    return;
+                }
                 let kind = self.doc.instances.get(&instance).and_then(|i| self.doc.components.get(&i.component_id)?.prop(&prop)).map(|p| &p.kind);
                 let value = if matches!(kind, Some(PropKind::Number { .. })) {
                     let Ok(n) = field.text.trim().parse() else {
@@ -137,7 +208,7 @@ impl Editor {
                 } else {
                     PropValue::Text(field.text.clone())
                 };
-                self.set_prop(db, &instance, &prop, Some(value));
+                if value.display() != original { self.set_prop(db, &instance, &prop, Some(value)); }
             }
             Some(PropEdit::NewVariant { component, field }) => self.add_variant(db, &component, &field.text),
             None => {}

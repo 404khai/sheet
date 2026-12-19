@@ -39,6 +39,7 @@ impl Document {
             || self.stylesheets.len() != next.stylesheets.len()
             || self.components != next.components
             || self.instances != next.instances
+            || self.metadata.layer_states != next.metadata.layer_states
             || self.stylesheets.iter().any(|(id, before)| next.stylesheets.get(id).is_none_or(|after| {
                 before.name != after.name || before.order != after.order || before.rules != after.rules
             }))
@@ -55,6 +56,7 @@ impl Document {
         for (id, after) in next.nodes.iter() {
             match self.nodes.get(id) {
                 None => d.added += 1,
+                Some(_) if self.layer_state(id) != next.layer_state(id) => d.changed += 1,
                 Some(_) if bound_before.contains(id) && bound_after.contains(id) => {}
                 Some(before) if before != after => d.changed += 1,
                 Some(_) => {}

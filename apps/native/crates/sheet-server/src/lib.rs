@@ -61,10 +61,11 @@ pub fn cli_main(args: impl IntoIterator<Item = String>) -> i32 {
 }
 pub const DESIGN_URL_PREFIX: &str = "sheet://design/";
 const TOOLS_JSON: &str = include_str!("tools.json");
+static TOOLS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::from_str(TOOLS_JSON).unwrap_or(Value::Array(Vec::new())));
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const WORKERS: usize = 16;
 
-pub const INSTRUCTIONS: &str = "Several agents can work in Sheet at once; Sheet knows which one you are from your MCP session.\n\nWhen another agent is in your design, each tool result for it ends with a note naming the agent and the node ids it is touching. Never edit, move, delete, restyle or undo those nodes. If your task needs them or could conflict, stop and ask the user how to split the work. Expect stale revisions near other agents: re-read, rebase your edit, retry once.\n\nEvery design has theme tokens. When you create or restyle a design, first define its variables with setVariables (colors, spacing, radii, font families and weights), then style with var(--name) instead of raw values; the person edits them in the Variables panel. Read existing ones with listVariables and reuse them.\n\nWhen the request says this, here or the selected, call getSelection first to see what the person has open.\n\nFor an exact copy of a website, use captureWebsite with its URL to import real browser layers. Check the result with getWebScreenshot.\n\nBuild with writeHtml: HTML plus <style> becomes editable layers and rules in one step; write a screen one section per call. Reuse components (listComponents): write them as tags like <PricingCard plan=\"pro\">children</PricingCard>. Fix copy with setText; check structure with getTreeSummary and styles with getComputedStyles. exportCode turns a frame into React (tsx or jsx, inline styles or Tailwind).\n\nFor code components, importComponent compiles a named JSX/TSX function into editable layers without running it. Pass the repo-relative path to keep the link. getComponent reads props and source identity; linkComponentUsage targets one call site. For changes back to code, previewComponentSync, review the exact changes with the person, apply those edits in the repo and confirmComponentSync. Never overwrite a source file with exportCode.\n\nFor a mobile request, call createFrame with preset \"iPhone 18 Pro\" once per screen. It creates a 402 × 874 logical screen with a native editor preview. Omit left/top for automatic spacing and pass that screen's returned frameId as parentId for all of its layers. Use device.safeArea for controls (62px top, 34px bottom on the default screen), and rootId = frameId for a design-only screenshot or raster export.\n\nFor icons use insertIcon (library) or insertSvg (your own SVG markup).\n\nKeep reads small: getTreeSummary for structure, getWebDocument with rootId for one frame, getWebHTML for markup, exportDesign with path to save files.\n\nFor a requested comment review, use listComments or waitForComments, claimComment, and getCommentContext. Make fixes on a branch and call proposeFix with all the related comment IDs. The reviewer can apply the proposal in Sheet. If the thread has allowDirectFix set, you may edit Main and give resolveComment the transaction IDs.\n\nWhen the task in a design is done, call finishWork { designId } once.";
+pub const INSTRUCTIONS: &str = "Several agents can work in Sheet at once; Sheet knows which one you are from your MCP session.\n\nPresence notes describe activity, not locks. Coordinate before editing another agent's work. A crossing warning means committed edits overlapped on the same target within 30 seconds. Re-read those nodes before continuing.\n\nUse the target's expectedRevision for dependent writes. Retry only the identical request with its original transaction.id (applyWebTransaction) or idempotencyKey (writeHtml, setText, editLayer, styleTextRange). A duplicate reports the original commit and currentRevision. On stale, re-read, replan and retry once with a fresh key.\n\nEvery design has theme tokens. When you create or restyle a design, first define its variables with setVariables (colors, spacing, radii, font families and weights), then style with var(--name) instead of raw values; the person edits them in the Variables panel. Read existing ones with listVariables and reuse them.\n\nWhen the request says this, here or the selected, call getSelection first to see what the person has open.\n\nFor an exact copy of a website, use captureWebsite with its URL to import real browser layers. Check the result with getWebScreenshot.\n\nBuild with writeHtml: HTML plus <style> becomes editable layers and rules in one step; write a screen one section per call. Reuse components (listComponents): write them as tags like <PricingCard plan=\"pro\">children</PricingCard>. Fix copy with setText; check structure with getTreeSummary and styles with getComputedStyles. exportCode turns a frame into React (tsx or jsx, inline styles or Tailwind).\n\nFor code components, importComponent compiles a named JSX/TSX function into editable layers without running it. Pass the repo-relative path to keep the link. getComponent reads props and source identity; linkComponentUsage targets one call site. For changes back to code, previewComponentSync, review the exact changes with the person, apply those edits in the repo and confirmComponentSync. Never overwrite a source file with exportCode.\n\nFor mobile, choose the requested preset from listFramePresets. Call createFrame once per screen, omit left/top for automatic spacing, and use its returned dimensions and device.safeArea. Pass frameId as parentId for child layers and rootId for a design-only screenshot.\n\nFor icons use insertIcon (library) or insertSvg (your own SVG markup).\n\nKeep reads small: getTreeSummary with query and cursor, getWebDocument with nodeIds for exact records, getWebHTML for markup, exportDesign with path to save files.\n\nFor a requested comment review, use listComments or waitForComments, claimComment, and getCommentContext. Make fixes on a branch and call proposeFix with all the related comment IDs. The reviewer can apply the proposal in Sheet. If the thread has allowDirectFix set, you may edit Main and give resolveComment the transaction IDs.\n\nWhen the task in a design is done, call finishWork { designId } once.";
 
 #[derive(Debug)]
 pub enum ServeError {
@@ -100,6 +101,7 @@ struct Session {
     number: usize,
     agent: Arc<Agent>,
     participation: Participation,
+    last_seen: i64,
 }
 
 // A script can open a fresh HTTP session for each tool and never DELETE it.
@@ -128,7 +130,8 @@ impl Sessions {
     /// Reuse the lowest free number without scanning or formatting every
     /// active name while other requests are waiting on the session lock.
     fn add(&mut self, sid: &str, kind: AgentKind) -> Arc<Agent> {
-        self.sweep(sheet_db::now_ms());
+        let last_seen = sheet_db::now_ms();
+        self.sweep(last_seen);
         let labels = self.labels.entry(kind).or_default();
         let number = labels.free.pop_first().unwrap_or_else(|| {
             labels.last += 1;
@@ -137,7 +140,7 @@ impl Sessions {
         let name = if number == 1 { kind.label().to_owned() } else { format!("{} {number}", kind.label()) };
         let agent = Arc::new(Agent { session: sid.to_owned(), kind, name });
         let participation = if kind == AgentKind::Other { Participation::New } else { Participation::Established };
-        self.active.insert(sid.to_owned(), Session { number, agent: agent.clone(), participation });
+        self.active.insert(sid.to_owned(), Session { number, agent: agent.clone(), participation, last_seen });
         agent
     }
 
@@ -160,14 +163,15 @@ struct Shared {
     screenshots: screenshots::Screenshots,
     db_path: PathBuf,
     presence: Presence,
-    sessions: Mutex<Sessions>,
-    tools: Value,
+    sessions: Arc<Mutex<Sessions>>,
 }
 
 impl Shared {
     fn agent(&self, sid: &str) -> Option<Arc<Agent>> {
-        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        sessions.active.get(sid).map(|s| s.agent.clone())
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let session = sessions.active.get_mut(sid)?;
+        session.last_seen = sheet_db::now_ms();
+        Some(session.agent.clone())
     }
 
     fn disconnect(&self, sid: &str) -> bool {
@@ -175,12 +179,16 @@ impl Shared {
         if !sessions.remove(sid) {
             return false;
         }
-        self.presence.disconnect(sid);
+        self.presence.leave(sid);
+        drop(sessions);
+        self.presence.changed();
         true
     }
 
     fn new(db_path: PathBuf, presence: Presence) -> Shared {
-        Shared { db_path, presence, pages: Default::default(), screenshots: Default::default(), sessions: Mutex::default(), tools: serde_json::from_str(TOOLS_JSON).unwrap_or(Value::Array(Vec::new())) }
+        let sessions = Arc::default();
+        presence.watch_sessions(&sessions);
+        Shared { db_path, presence, pages: Default::default(), screenshots: Default::default(), sessions }
     }
 }
 
@@ -470,7 +478,7 @@ fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>) -> (u
                 {
                     s.participation = Participation::Established;
                 }
-                json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": shared.tools } })
+                json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": &*TOOLS } })
             }
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");

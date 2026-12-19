@@ -206,6 +206,129 @@ fn nested_container_queries_use_resolved_sizes_and_container_font_units() {
 }
 
 #[test]
+fn intrinsic_text_width_fits_in_layout_review_and_raster_at_both_scales() {
+    use sheet_layout::{Content, Host};
+    let doc = Document::empty("text", "Boundary", 0.);
+    let cases = [
+        ("IBM Plex Mono", "", "RADIO HALL", 1),
+        ("IBM Plex Mono", "width:84px", "FRI 18 DEC", 1),
+        ("IBM Plex Mono", "width:84.0001px", "RADIO HALL", 1),
+        ("IBM Plex Mono", "width:84.01px", "RADIO HALL", 1),
+        ("IBM Plex Mono", "width:84.5px", "RADIO HALL", 1),
+        ("IBM Plex Mono", "width:83px", "RADIO HALL", 2),
+        ("IBM Plex Mono", "width:83.75px", "FRI 18 DEC", 2),
+        ("IBM Plex Mono", "width:83.99px", "RADIO HALL", 2),
+        ("IBM Plex Mono", "width:83px;white-space:nowrap", "RADIO HALL", 1),
+        ("Geist Mono", "", "RADIO HALL", 1),
+        ("IBM Plex Mono", "width:84px", "RADIO <span style='font-weight:700'>HALL</span>", 1),
+        ("IBM Plex Mono", "width:88px", "RADIO <span style='padding:0 2px'>HALL</span>", 1),
+    ];
+    let rows = cases.iter().enumerate().map(|(i, (family, width, text, _))| {
+        format!("<div style='display:flex;align-items:center;position:absolute;left:0;top:{}px;width:160px'><div style='font:500 14px/20px {family};{width}'>{text}</div></div>", i * 48)
+    }).collect::<String>();
+    let html = format!("<div style='width:160px;height:{}px;color:black;background:white'>{rows}</div>", cases.len() * 48);
+    let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&sheet_model::Transaction::new("Boundary", plan.operations)).expect("apply").document;
+    let (_, layout) = lay_out(&doc, &None, no_images());
+    let mut host = RuneHost { images: &|_| None };
+    let runs: Vec<_> = layout.boxes.iter().filter_map(|b| match &b.content {
+        Content::Text(run) => Some((run, b.rect)), _ => None,
+    }).collect();
+    assert_eq!(runs.len(), cases.len());
+    for ((run, rect), (family, width, text, lines)) in runs.iter().zip(cases) {
+        let label = format!("{family}: {width} {text} {rect:?}");
+        assert_eq!(rect[3], (lines * 20) as f32, "{label}");
+        let (natural, height) = host.measure_text(run, None);
+        assert_eq!(host.measure_text(run, Some(natural)).1, height, "{label}");
+        assert_eq!(text_host::with_review_text(run, rect[2], |_, n| n), lines, "{label}");
+        let hits = text_host::review_text_hits(run, rect[2], [0., 5.], [rect[2], rect[3] - 5.]).expect("hits");
+        assert_eq!(hits, [0, run.text.len()], "{label}");
+        let boxes = text_host::review_text_boxes(run, rect[2], 0, run.text.len());
+        assert!(!boxes.is_empty() && boxes.iter().all(|b| b[0] + b[2] <= rect[2] + 0.0001), "{label}: {boxes:?}");
+        assert_eq!(boxes.iter().any(|b| b[1] >= 19.), lines == 2, "{label}: {boxes:?}");
+    }
+    for scale in [1., 2.] {
+        let Some(shot) = capture_or_skip(doc.clone(), &opts(Some(&plan.roots[0]), scale)) else { return };
+        let image = decode(&shot);
+        for (i, (_, width, text, lines)) in cases.iter().enumerate() {
+            for line in 0..2 {
+                let top = (i * 48 + line * 20) as u32 * scale as u32;
+                let ink = (top..top + 20 * scale as u32).any(|y| (0..image.width()).any(|x| image.get_pixel(x, y).0[0] < 150));
+                assert_eq!(ink, line < *lines, "paint {scale}x {width} {text} line {line}");
+            }
+        }
+    }
+}
+
+#[test]
+fn design_inter_stays_variable_with_rune_defaults_and_for_inline_spans() {
+    use rune::text::{FontConfig, TextSystem};
+    use sheet_layout::{Content, Host};
+    fonts::register();
+    for defaults in [true, false] {
+        let mut system = TextSystem::with_config(FontConfig::new().fonts(&[fonts::INTER]).bundled_fonts(defaults).system_fonts(false));
+        system.begin_frame();
+        let _ = system.layout_rich("Warm", &[], rune::TextStyle::new(14., 600.).family(rune::Family::Named("Inter")), 1., None);
+        let mut previous = 0.;
+        for weight in [400., 500., 600., 700., 800., 900.] {
+            let style = rune::TextStyle::new(84., weight).family(text_host::family("'iNtEr', sans-serif")).lh(96.).tracking(-5.46);
+            let sample = "Night Shift";
+            let layout = system.layout_rich(sample, &[], style, 1., None);
+            let run = layout.lines().next().expect("line").runs().next().expect("glyph run");
+            assert!(run.font().blob.as_ref() == fonts::INTER, "wrong font at {weight}");
+            assert_eq!(run.normalized_coords().iter().any(|&c| c != 0), weight != 400.);
+            assert!(layout.full_width() > previous, "{weight} had the same advance");
+            previous = layout.full_width();
+            let width = rune::text::text_width(previous);
+            for scale in [1., 2.] {
+                let constraint = text_host::paint_width(width, scale) * scale + 1. / 256.;
+                assert_eq!(system.layout_rich(sample, &[], style, scale, Some(constraint)).len(), 1, "weight {weight} at {scale}x");
+            }
+        }
+    }
+    let doc = Document::empty("d", "Mixed", 0.);
+    let plan = doc.import_html("<div style='font-family:Geist;font-size:24px'>A<span style='font-family:Inter;font-weight:750'>B</span><span style='font-family:Inter;font-weight:900'>C</span></div>", sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Mixed", plan.operations)).expect("apply").document;
+    let (_, layout) = lay_out(&doc, &None, no_images());
+    let run = layout.boxes.iter().find_map(|b| match &b.content { Content::Text(run) => Some(run), _ => None }).expect("run");
+    let mut host = RuneHost { images: &|_| None };
+    let (width, h) = host.measure_text(run, None);
+    assert_eq!(host.measure_text(run, Some(width)).1, h);
+    text_host::with_review_text(run, width, |layout, _| {
+        let line = layout.lines().next().expect("line");
+        let weights: Vec<_> = line.runs().filter(|r| r.font().blob.as_ref() == fonts::INTER)
+            .map(|r| r.normalized_coords().to_vec()).collect();
+        assert_eq!(weights.len(), 2);
+        assert_ne!(weights[0], weights[1]);
+    });
+}
+
+#[test]
+fn selected_static_faces_report_real_weights_including_substitutions() {
+    let doc = Document::empty("d", "Faces", 0.);
+    let cases = [("IBM Plex Mono", 400, 400), ("IBM Plex Mono", 500, 500), ("IBM Plex Mono", 700, 700),
+        ("Space Mono", 500, 400), ("Inter", 800, 800)];
+    let html = cases.iter().map(|(family, request, _)| format!("<div style='font-family:{family};font-weight:{request}'>RADIO HALL</div>")).collect::<String>();
+    let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Faces", plan.operations)).expect("apply").document;
+    let inspected = StyledTree::inspect(&doc, &None, Env { viewport: (640., 360.) }, &plan.roots.iter().cloned().collect(), &Default::default(), Default::default());
+    for (id, (family, request, rendered)) in plan.roots.iter().zip(cases) {
+        let fonts = fonts::for_element(&doc, id, &inspected[id]);
+        assert_eq!(fonts, [fonts::ResolvedFont { family: family.into(), weight: rendered as f32, substituted: request != rendered }]);
+    }
+}
+
+#[test]
+fn system_family_aliases_resolve_like_system_ui_without_a_substitution() {
+    let system = fonts::sample("system-ui", 400, false, "Hello");
+    assert!(!system.is_empty());
+    for alias in ["-apple-system", "BlinkMacSystemFont", "System-UI"] {
+        assert_eq!(fonts::sample(alias, 400, false, "Hello"), system, "{alias}");
+    }
+    assert!(fonts::sample("Not A Bundled Face", 400, false, "Hello").iter().all(|f| f.substituted));
+}
+
+#[test]
 fn flex_duration_and_default_button_label_match_browser_line_boxes() {
     fonts::register();
     let doc = Document::empty("d", "D", 0.0);

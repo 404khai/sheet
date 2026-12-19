@@ -51,12 +51,13 @@ For payloads that the advertised schema describes as generic objects, read
 | Tool | Required arguments | Optional arguments |
 |---|---|---|
 | `listDesigns` | — | — |
-| `getSelection` | — | `designId` |
-| `getTreeSummary` | `designId` | `draftId`, `rootId`, `depth` |
-| `getWebDocument` | `designId` | `draftId`, `rootId` |
+| `getSelection` | — | `designId`, `draftId`, `strict`, `compact`, `limit`, `maxBytes`, `cursor` |
+| `getTreeSummary` | `designId` | `draftId`, `rootId`, `depth`, `pageId`, `query`, `field`, `property`, `limit`, `maxBytes`, `cursor` |
+| `getWebDocument` | `designId` | `draftId`, `rootId`, `nodesOnly`, `nodeIds`, `ifChangedSince`, `limit`, `maxBytes`, `cursor` |
 | `getWebHTML` | `designId` | `draftId` |
 | `getWebCSS` | `designId` | `draftId` |
-| `getComputedStyles` | `designId`, `nodeIds` | `draftId` |
+| `getComputedStyles` | `designId`, `nodeIds` | `draftId`, `includeSources`, `partial` |
+| `checkFonts` | `families` | `weight`, `style`, `sample` |
 | `listAgents` | `designId` | — |
 | `getPlayState` | `designId` | — |
 
@@ -65,18 +66,34 @@ For payloads that the advertised schema describes as generic objects, read
 | Tool | Required arguments | Optional arguments |
 |---|---|---|
 | `applyWebTransaction` | `designId`, `expectedRevision`, `transaction` | `draftId`, `dryRun`, `verbose` |
-| `writeHtml` | `designId`, `html` | `draftId`, `parentId`, `pageId`, `replaceId`, `label` |
-| `setText` | `designId`, `nodeId`, `text` | `draftId` |
+| `writeHtml` | `designId`, `html` | `draftId`, `parentId`, `pageId`, `replaceId`, `label`, `expectedRevision`, `idempotencyKey`, `cssScope` |
+| `editLayer` | `designId`, `expectedRevision`, `nodeId`, `action` | `draftId`, `idempotencyKey`, `mapIds`, `targetId`, `position` |
+| `setText` | `designId`, `nodeId`, `text` | `draftId`, `expectedRevision`, `idempotencyKey` |
+| `styleTextRange` | `designId`, `nodeId`, `start`, `end`, `expectedRevision`, `idempotencyKey` | `draftId`, `color`, `fontWeight` |
 | `setInteractions` | `designId`, `nodeId`, `interactions` | `draftId`, `expectedRevision` |
 | `listVariables` | `designId` | `draftId` |
-| `setVariables` | `designId` | `modes`, `deleteModes`, `draftId`, `variables`, `rename` |
+| `setVariables` | `designId` | `modes`, `deleteModes`, `draftId`, `variables`, `rename`, `changedOnly` |
 | `listComponents` | `designId` | `draftId` |
-| `getComponent` | `designId`, `componentId` or `instanceId` | `draftId` |
+| `getComponent` | `designId` | `draftId`, `componentId`, `instanceId`, `includeCode` |
 | `importComponent` | `designId`, `symbol`, `code`, `expectedRevision` | `draftId`, `repository`, `path`, `componentId`, `baseRevision`, `css`, `dependencies`, `defaults`, `options`, `reviewedBaseline`, `confirmed` |
-| `linkComponentUsage` | `designId`, `instanceId`, `expectedRevision`, `path`, `owner`, `code` (or `unlink` and `confirmed`) | `draftId`, `tag`, `key`, `baseRevision` |
-| `previewComponentSync` | `designId`, `scope`, `code`, `instanceId` or `componentId` | `draftId`, `usageCode`, `variantName`, `variantValue`, `proposedDefinition`, `includeSlots` |
-| `confirmComponentSync` | Original `designId`, `scope`, `code`, `instanceId` or `componentId`, plus `previewId`, `expectedRevision`, `confirmed`, `appliedFiles` | Repeat the preview's `draftId`, `usageCode`, `variantName`, `variantValue`, `proposedDefinition`, `includeSlots` |
-| `resetInstance` | `designId`, `instanceId`, `expectedRevision`, `confirmed` | `draftId`, `slot` |
+| `linkComponentUsage` | `designId`, `instanceId`, `expectedRevision` | `draftId`, `path`, `owner`, `code`, `tag`, `key`, `baseRevision`, `unlink`, `confirmed` |
+| `previewComponentSync` | `designId`, `scope`, `code` | `draftId`, `instanceId`, `componentId`, `usageCode`, `variantName`, `variantValue`, `proposedDefinition`, `includeSlots` |
+| `confirmComponentSync` | `designId`, `scope`, `code`, `previewId`, `expectedRevision`, `confirmed`, `appliedFiles` | `draftId`, `instanceId`, `componentId`, `usageCode`, `variantName`, `variantValue`, `proposedDefinition`, `includeSlots` |
+| `resetInstance` | `designId`, `instanceId`, `expectedRevision` | `draftId`, `slot`, `dryRun`, `confirmed` |
+
+The table lists unconditional schema requirements. Choose the other inputs by intent:
+
+- `getComponent` needs `componentId` for a definition or `instanceId` for a placed use.
+  With `includeCode:false`, check `instance.textBindings` without the TSX. A
+  prop and its visible text may differ. Changing that prop clears its mapped
+  text overrides. To reveal the existing value without resetting the slot or
+  other props, use `instance.clearOverride` on that live `nodeId`.
+- `resetInstance` previews with `dryRun:true`. Show the changes and get
+  approval before passing `confirmed:true` at the same revision. Omit `slot`
+  only for a whole-instance reset.
+- `linkComponentUsage` needs `path`, `owner` and `code` to link, or `unlink:true` and `confirmed:true` to disconnect the use.
+- Preview `instance` with `instanceId` and the usage file as `code`. Preview `component` with `componentId` (or `instanceId` to promote its overrides) and the definition file. For `variant`, pass `instanceId`, a new `variantValue`, the definition file as `code` and `usageCode` if the usage is in another file. `variantName` defaults to `variant`.
+- After approval and applying the exact preview, repeat **all original preview inputs** with `previewId`, `expectedRevision`, `confirmed:true` and `appliedFiles` mapping each edited path to its complete updated contents.
 
 ## Designs, pages, versions, and branches
 
@@ -109,7 +126,7 @@ For payloads that the advertised schema describes as generic objects, read
 | `insertIcon` | `designId`, `library`, `name` | `draftId`, `parentId`, `pageId`, `color`, `size`, `strokeWidth` |
 | `insertSvg` | `designId`, `svg` | `draftId`, `name`, `parentId`, `pageId`, `size`, `color`, `left`, `top` |
 | `styleIcon` | `designId`, `nodeId` | `draftId`, `color`, `size`, `strokeWidth` |
-| `listShaders` | — | — |
+| `listShaders` | — | `compact`, `shader` |
 | `insertShader` | `designId`, `shader` | `draftId`, `parentId`, `pageId`, `width`, `height`, `left`, `top`, `params` |
 | `styleShader` | `designId`, `nodeId` | `draftId`, `width`, `height`, `params` |
 | `listAssets` | — | `designId` |
@@ -128,9 +145,9 @@ For payloads that the advertised schema describes as generic objects, read
 | `claimComment` | `designId` | `commentId`, `commentIds` |
 | `proposeFix` | `designId`, `draftId` | `commentId`, `commentIds` |
 | `resolveComment` | `designId`, `commentId` | `resolved`, `transactionIds` |
-| `getWebScreenshot` | `designId` | `draftId`, `rootId`, `width`, `pixelRatio` |
-| `exportDesign` | `designId`, `format` | `draftId`, `styling`, `path`, `rootId`, `width`, `pixelRatio` |
-| `exportCode` | `designId` | `draftId`, `rootId`, `format`, `language`, `path` |
+| `getWebScreenshot` | `designId` | `draftId`, `rootId`, `width`, `pixelRatio`, `previewScale`, `maxPixels`, `region` |
+| `exportDesign` | `designId`, `format` | `draftId`, `styling`, `path`, `rootId`, `width`, `pixelRatio`, `embedFonts`, `fullCss` |
+| `exportCode` | `designId` | `draftId`, `rootId`, `format`, `language`, `path`, `fullCss` |
 
 ## Read results before continuing
 
@@ -143,6 +160,17 @@ For payloads that the advertised schema describes as generic objects, read
 - `applyWebTransaction` returns `applied`, `revision`, and on success
   `changedNodeIds`. Read the full result when `applied` is false. A valid dry
   run, a stale revision, and a convenience tool no-op are distinct results.
+  On a dry run check both `valid` (document) and `fresh` (revision).
+- `writeHtml` takes **one** of `parentId`, `pageId`, `replaceId`, or none
+  for Page 1. It and `setText` accept an optional `expectedRevision` and
+  `idempotencyKey`. A duplicate returns the original receipt, including
+  `rootIds` for HTML, not a new change. Read `currentRevision` for the head.
+- `getComputedStyles` separates authored `inline`, winning `styles`, and
+  `effective` values including inherited type. Ask for `includeSources:true`
+  to identify the declaring node, rule, shorthand, priority and active tokens.
+  For direct text, `renderedFonts` reports selected families and weights.
+  A substitution is reported even without `includeSources`; don't assume
+  a CSS request means the corresponding font is available.
 - Writers can return revision fields directly or inside `result`. Use the
   returned revision for that target or refresh it with `getWebDocument`.
 - `listAssets` returns asset IDs, URLs, media types, names, and sizes. The

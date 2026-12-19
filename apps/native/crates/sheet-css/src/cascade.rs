@@ -59,6 +59,11 @@ impl DeclMap {
     }
 }
 
+mod inspection;
+mod supports;
+pub use inspection::{Declaration, Inspection, Origin, StyleSource};
+use inspection::Trace;
+
 /// What a styled box comes from.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
@@ -136,6 +141,9 @@ impl StyledTree {
 }
 
 struct CompiledRule {
+    sheet: String,
+    rule_id: String,
+    selector: String,
     selectors: Vec<Selector>,
     declarations: Vec<(String, String, bool)>,
     /// `@container` conditions; each must hold against the nearest container that answers it.
@@ -233,7 +241,7 @@ fn split_important_ref(v: &str) -> (&str, bool) {
     (t, false)
 }
 
-fn split_important(v: &str) -> (String, bool) {
+pub fn split_important(v: &str) -> (String, bool) {
     let (val, imp) = split_important_ref(v);
     (val.to_owned(), imp)
 }
@@ -254,10 +262,7 @@ fn container_holds(query: &ContainerQuery, nodes: &[Arc<Styled>], parent: &[Opti
     false
 }
 
-/// Sheet currently treats feature queries as supported when resolving stylesheet rules.
-pub fn supports_matches(_query: &str) -> bool {
-    true
-}
+pub use supports::{supports_declaration, supports_matches};
 
 /// `(min-width: 600px)` and friends against the page box.
 pub fn media_matches(query: &str, viewport: (f32, f32), dark: bool) -> bool {
@@ -373,7 +378,7 @@ impl Sheets {
                         (k.trim().to_ascii_lowercase_keep_custom(), v, imp)
                     })
                     .collect();
-                rules.push(CompiledRule { selectors, declarations, containers });
+                rules.push(CompiledRule { sheet: sheet.id.clone(), rule_id: rule.id.clone(), selector: rule.selector.clone(), selectors, declarations, containers });
             }
         }
         let index = RuleIndex::build(&rules);
@@ -395,6 +400,10 @@ impl KeepCustom for str {
 /// Replaces `var(--x, fallback)` with values from `vars`. `None` when a reference has no
 /// value and no fallback, which makes the declaration invalid at computed-value time.
 pub fn substitute<'a>(value: &'a str, vars: &HashMap<String, Rc<str>>, depth: u8) -> Option<Cow<'a, str>> {
+    substitute_traced(value, vars, depth, None)
+}
+
+fn substitute_traced<'a>(value: &'a str, vars: &HashMap<String, Rc<str>>, depth: u8, mut trace: Option<&mut Vec<String>>) -> Option<Cow<'a, str>> {
     if !value.contains("var(") {
         return Some(Cow::Borrowed(value));
     }
@@ -427,11 +436,14 @@ pub fn substitute<'a>(value: &'a str, vars: &HashMap<String, Rc<str>>, depth: u8
             Some(i) => (inner[..i].trim(), Some(inner[i + 1..].trim())),
             None => (inner.trim(), None),
         };
-        let resolved = match vars.get(name) {
-            Some(v) => substitute(v, vars, depth + 1),
-            None => None,
-        }
-        .or_else(|| fallback.and_then(|f| substitute(f, vars, depth + 1)))?;
+        let start = trace.as_ref().map_or(0, |t| t.len());
+        let resolved = vars.get(name).and_then(|v| {
+            if let Some(t) = trace.as_deref_mut() && !t.iter().any(|n| n == name) { t.push(name.to_owned()); }
+            substitute_traced(v, vars, depth + 1, trace.as_deref_mut())
+        }).or_else(|| {
+            if let Some(t) = trace.as_deref_mut() { t.truncate(start); }
+            substitute_traced(fallback?, vars, depth + 1, trace.as_deref_mut())
+        })?;
         out.push_str(&resolved);
         rest = &after[end + 1..];
     }
@@ -538,6 +550,19 @@ pub struct LiveStyles {
     pub inputs: LiveInputs,
 }
 
+struct Capture<'a> {
+    root: &'a str,
+    ids: &'a HashSet<NodeId>,
+    snapshots: &'a mut HashMap<NodeId, BTreeMap<String, String>>,
+    trace: Option<&'a mut Trace>,
+}
+
+impl<'a> Capture<'a> {
+    fn new(ids: &'a HashSet<NodeId>, snapshots: &'a mut HashMap<NodeId, BTreeMap<String, String>>) -> Self {
+        Self { root: "", ids, snapshots, trace: None }
+    }
+}
+
 impl StyledTree {
     pub fn build_live(doc: &Document, roots: &[NodeId], env: Env, sizes: &ContainerSizes, state: DynamicState<'_>) -> StyledTree {
         Self::build_inner(doc, roots, env, sizes, state, None, None)
@@ -546,13 +571,13 @@ impl StyledTree {
     pub fn live_styles(doc: &Document, roots: &[NodeId], env: Env, sizes: &ContainerSizes, state: DynamicState<'_>, ids: &HashSet<NodeId>) -> LiveStyles {
         let mut declarations = HashMap::new();
         let mut inputs = LiveInputs::new();
-        let tree = Self::build_inner(doc, roots, env, sizes, state, Some(("", ids, &mut declarations)), Some(&mut inputs));
+        let tree = Self::build_inner(doc, roots, env, sizes, state, Some(Capture::new(ids, &mut declarations)), Some(&mut inputs));
         LiveStyles { tree, declarations, inputs }
     }
 
     pub fn live_declarations(doc: &Document, roots: &[NodeId], env: Env, sizes: &ContainerSizes, state: DynamicState<'_>, ids: &HashSet<NodeId>) -> HashMap<NodeId, BTreeMap<String, String>> {
         let mut declarations = HashMap::new();
-        Self::build_inner(doc, roots, env, sizes, state, Some(("", ids, &mut declarations)), None);
+        Self::build_inner(doc, roots, env, sizes, state, Some(Capture::new(ids, &mut declarations)), None);
         declarations
     }
 
@@ -605,7 +630,7 @@ impl StyledTree {
     /// before units are resolved).
     pub fn matched_declarations(doc: &Document, page: &sheet_model::PageId, env: Env, ids: &HashSet<NodeId>, sizes: &ContainerSizes) -> HashMap<NodeId, BTreeMap<String, String>> {
         let mut declarations = HashMap::new();
-        Self::build_inner(doc, &doc.visible_roots(page), env, sizes, DynamicState::default(), Some(("", ids, &mut declarations)), None);
+        Self::build_inner(doc, &doc.visible_roots(page), env, sizes, DynamicState::default(), Some(Capture::new(ids, &mut declarations)), None);
         declarations
     }
 
@@ -616,8 +641,8 @@ impl StyledTree {
         let roots = doc.visible_roots(page);
         let mut rest = HashMap::new();
         let mut hovered = HashMap::new();
-        let rest_tree = Self::build_inner(doc, &roots, env, sizes, DynamicState::default(), Some(("", &ids, &mut rest)), None);
-        let hover_tree = Self::build_inner(doc, &roots, env, sizes, DynamicState { hovered: Some(id), ..DynamicState::default() }, Some(("", &ids, &mut hovered)), None);
+        let rest_tree = Self::build_inner(doc, &roots, env, sizes, DynamicState::default(), Some(Capture::new(&ids, &mut rest)), None);
+        let hover_tree = Self::build_inner(doc, &roots, env, sizes, DynamicState { hovered: Some(id), ..DynamicState::default() }, Some(Capture::new(&ids, &mut hovered)), None);
         let colors = |tree: &StyledTree, mut values: BTreeMap<String, String>| {
             if let Some(&i) = tree.by_id.get(id) {
                 let (value, important) = values.get("color").map_or_else(|| (String::new(), false), |v| split_important(v));
@@ -633,7 +658,8 @@ impl StyledTree {
 
     fn subtree_declarations(doc: &Document, page: &sheet_model::PageId, env: Env, root: &str, ids: &HashSet<NodeId>, sizes: &ContainerSizes) -> HashMap<NodeId, BTreeMap<String, String>> {
         let mut declarations = HashMap::new();
-        Self::build_inner(doc, &doc.visible_roots(page), env, sizes, DynamicState::default(), Some((root, ids, &mut declarations)), None);
+        let capture = Capture { root, ..Capture::new(ids, &mut declarations) };
+        Self::build_inner(doc, &doc.visible_roots(page), env, sizes, DynamicState::default(), Some(capture), None);
         declarations
     }
 
@@ -643,7 +669,7 @@ impl StyledTree {
         env: Env,
         sizes: &ContainerSizes,
         state: DynamicState<'_>,
-        mut capture: Option<(&str, &HashSet<NodeId>, &mut HashMap<NodeId, BTreeMap<String, String>>)>,
+        mut capture: Option<Capture<'_>>,
         mut inputs: Option<&mut LiveInputs>,
     ) -> StyledTree {
         let sheets = Sheets::compile_cached(doc, env.viewport);
@@ -655,10 +681,10 @@ impl StyledTree {
         // A declaration read needs the requested elements and their ancestors
         // (inheritance, variables, query containers and dynamic state). Preserve
         // sibling positions for combinators and :nth-child, and read :empty from
-        // the full index even where descendants are pruned.
-        let paths = capture.as_ref().filter(|(_, ids, _)| ids.len() < doc.nodes.len() / 2).map(|(_, ids, _)| {
+        // the full index (through the same child policy) even where descendants are pruned.
+        let paths = capture.as_ref().filter(|c| c.ids.len() < doc.nodes.len() / 2).map(|c| {
             let mut paths = HashSet::new();
-            for target in ids.iter().map(String::as_str).chain([state.hovered, state.active, state.focus].into_iter().flatten()) {
+            for target in c.ids.iter().map(String::as_str).chain([state.hovered, state.active, state.focus].into_iter().flatten()) {
                 let mut at = Some(target);
                 while let Some(id) = at {
                     if !paths.insert(id) { break; }
@@ -668,12 +694,14 @@ impl StyledTree {
             paths
         });
         let on_path = |id: &str| paths.as_ref().is_none_or(|path| path.contains(id));
+        let selector_child = |id: &str| !doc.layer_state(id).hidden && doc.nodes.contains_key(id);
 
         // Flatten: scope first, then depth-first in document order.
         let mut order: Vec<(Option<&Node>, Option<usize>)> = vec![(None, None)];
         let mut children_of: Vec<Vec<usize>> = vec![Vec::new()];
         let mut stack: Vec<(&str, usize)> = roots.iter().rev().map(|r| (r.as_str(), 0usize)).collect();
         while let Some((id, parent)) = stack.pop() {
+            if !selector_child(id) { continue; }
             let visit = on_path(id);
             if !visit && !uses_siblings { continue; }
             let Some(node) = doc.nodes.get(id) else { continue };
@@ -739,7 +767,8 @@ impl StyledTree {
         }
         for (i, kids) in children_of.iter().enumerate() {
             shape.has_children[i] = if paths.is_some() {
-                order[i].0.map_or(!roots.is_empty(), |node| !index.children(node.id()).is_empty())
+                let children = order[i].0.map_or(roots, |node| index.children(node.id()));
+                children.iter().any(|child| selector_child(child))
             } else {
                 !kids.is_empty()
             };
@@ -761,7 +790,7 @@ impl StyledTree {
         let mut shared = SharedStyles::default();
         let root_style = ComputedStyle::root();
         let mut candidates = Vec::new();
-        let mut decls: Vec<((bool, u8, Specificity, usize), Cow<'_, str>, &str)> = Vec::with_capacity(32);
+        let mut decls: Vec<((bool, u8, Specificity, usize), Cow<'_, str>, &str, Option<&CompiledRule>)> = Vec::with_capacity(32);
         let mut declared = DeclMap::default();
         let mut refs: Vec<&str> = Vec::new();
         let mut rem = 16.0;
@@ -781,7 +810,7 @@ impl StyledTree {
                     if let Some(Node::Element(e)) = node.filter(|_| svg) {
                         for &property in SVG_PAINT {
                             if let Some(value) = e.attributes.get(property) {
-                                decls.push(((false, 0, Specificity::default(), seq), Cow::Borrowed(property), value));
+                                decls.push(((false, 0, Specificity::default(), seq), Cow::Borrowed(property), value, None));
                                 seq += 1;
                             }
                         }
@@ -798,7 +827,7 @@ impl StyledTree {
                         let best = rule.selectors.iter().filter(|s| matches(s, el)).map(|s| s.specificity).max();
                         if let Some(spec) = best {
                             for (k, v, imp) in &rule.declarations {
-                                decls.push(((*imp, 0, spec, seq), Cow::Borrowed(k.as_str()), v.as_str()));
+                                decls.push(((*imp, 0, spec, seq), Cow::Borrowed(k.as_str()), v.as_str(), Some(rule)));
                                 seq += 1;
                             }
                         }
@@ -818,7 +847,7 @@ impl StyledTree {
                             } else {
                                 Cow::Owned(k.to_ascii_lowercase())
                             };
-                            decls.push(((imp, 1, Specificity::default(), seq), key, val));
+                            decls.push(((imp, 1, Specificity::default(), seq), key, val, None));
                             seq += 1;
                         }
                     }
@@ -829,7 +858,7 @@ impl StyledTree {
                     // Most descendants simply inherit the same variables.
                     let mut own_vars = parent_vars;
                     let mut uses_vars = false;
-                    for (_, k, v) in &decls {
+                    for (_, k, v, _) in &decls {
                         if k.starts_with("--") {
                             Rc::make_mut(&mut own_vars).insert(k.as_ref().to_owned(), Rc::from(*v));
                         } else {
@@ -839,7 +868,7 @@ impl StyledTree {
                     refs.clear();
                     if uses_vars {
                         let mut seen_vars: HashSet<&str> = HashSet::new();
-                        for (_, k, v) in decls.iter().rev() {
+                        for (_, k, v, _) in decls.iter().rev() {
                             if !k.starts_with("--") && seen_vars.insert(k.as_ref()) {
                                 var_refs(v, &mut refs);
                             }
@@ -851,16 +880,21 @@ impl StyledTree {
 
                     declared.clear();
                     let mut captured = match (node, capture.as_mut()) {
-                        (Some(Node::Element(e)), Some((_, ids, _))) if ids.contains(&e.id) => Some(BTreeMap::new()),
+                        (Some(Node::Element(e)), Some(c)) if c.ids.contains(&e.id) => Some(BTreeMap::new()),
                         _ => None,
                     };
-                    for ((important, ..), k, v) in &decls {
+                    let mut trace = capture.as_mut().and_then(|c| c.trace.as_deref_mut());
+                    for ((important, inline, ..), k, raw, rule) in &decls {
                         let k = k.as_ref();
+                        let source = || Declaration::new(doc, node, k, raw, *important, *inline == 1, *rule);
                         if k.starts_with("--") {
+                            if let Some(t) = &mut trace { t.insert(i, k, source(), Vec::new()); }
                             continue;
                         }
-                        let Some(v) = substitute(v, &own_vars, 0) else { continue };
+                        let mut bindings = Vec::new();
+                        let Some(v) = substitute_traced(raw, &own_vars, 0, trace.is_some().then_some(&mut bindings)) else { continue };
                         expand_into(k, &v, |lk, lv| {
+                            if let Some(t) = &mut trace { t.insert(i, lk, source(), bindings.clone()); }
                             if let Some(captured) = &mut captured {
                                 if matches!(lk, "animation" | "transition") {
                                     captured.retain(|key: &String, _| !key.strip_prefix(lk).is_some_and(|suffix| suffix.starts_with('-')));
@@ -888,12 +922,14 @@ impl StyledTree {
                     let container = node.and_then(|_| Container::from_slice(declared.slice()));
                     let (source, attributes) = match node {
                         Some(Node::Element(e)) => {
-                            ua_defaults(e, &declared, &mut style);
-                            if let (Some(mut values), Some((root, _, snapshots))) = (captured, capture.as_mut()) {
-                                if e.id == *root {
+                            let mut defaults = Vec::new();
+                            ua_defaults(e, &declared, &mut style, &mut defaults);
+                            if let Some(t) = capture.as_mut().and_then(|c| c.trace.as_deref_mut()) { t.user_agent(i, defaults); }
+                            if let (Some(mut values), Some(c)) = (captured, capture.as_mut()) {
+                                if e.id == c.root {
                                     capture_inherited_text(&style, &mut values);
                                 }
-                                snapshots.insert(e.id.clone(), values);
+                                c.snapshots.insert(e.id.clone(), values);
                             }
                             let mut attributes = e.attributes.clone();
                             if svg {
@@ -997,7 +1033,8 @@ fn capture_inherited_text(style: &ComputedStyle, values: &mut BTreeMap<String, S
 }
 
 /// The user-agent sheet, as far as designs lean on it: block tags, headings, buttons.
-fn ua_defaults(element: &sheet_model::ElementNode, declared: &DeclMap, s: &mut ComputedStyle) {
+/// `own` collects the inherited properties it sets, which the element then no longer inherits.
+fn ua_defaults(element: &sheet_model::ElementNode, declared: &DeclMap, s: &mut ComputedStyle, own: &mut Vec<&'static str>) {
     use crate::length::Length;
     use crate::style::Display;
     let set = |k: &str| declared.contains_key(k);
@@ -1035,12 +1072,14 @@ fn ua_defaults(element: &sheet_model::ElementNode, declared: &DeclMap, s: &mut C
         && !set("font-size")
     {
         s.font_size *= size;
+        own.push("font-size");
     }
     let font_size = s.font_size;
     let em = |f: f32| Length::px(f * font_size);
     if let Some((_, margin)) = heading {
         if !set("font-weight") {
             s.font_weight = 700.0;
+            own.push("font-weight");
         }
         if !set("margin-top") {
             s.margin.top = em(margin);
@@ -1062,20 +1101,39 @@ fn ua_defaults(element: &sheet_model::ElementNode, declared: &DeclMap, s: &mut C
             }
             if tag == "pre" && !set("font-family") {
                 s.font_family = crate::style::monospace_font_family();
+                own.push("font-family");
             }
         }
-        "strong" | "b" | "th" if !set("font-weight") => s.font_weight = 700.0,
-        "em" | "i" | "cite" if !set("font-style") => s.italic = true,
-        "small" if !set("font-size") => s.font_size *= 0.83,
-        "code" | "kbd" | "samp" if !set("font-family") => s.font_family = crate::style::monospace_font_family(),
-        "u" | "ins" if !set("text-decoration-line") => s.underline = true,
-        "s" | "del" | "strike" if !set("text-decoration-line") => s.line_through = true,
-        "a" if !set("text-decoration-line") => s.underline = true,
+        "strong" | "b" | "th" if !set("font-weight") => {
+            s.font_weight = 700.0;
+            own.push("font-weight");
+        }
+        "em" | "i" | "cite" if !set("font-style") => {
+            s.italic = true;
+            own.push("font-style");
+        }
+        "small" if !set("font-size") => {
+            s.font_size *= 0.83;
+            own.push("font-size");
+        }
+        "code" | "kbd" | "samp" if !set("font-family") => {
+            s.font_family = crate::style::monospace_font_family();
+            own.push("font-family");
+        }
+        "u" | "ins" | "a" if !set("text-decoration-line") => {
+            s.underline = true;
+            own.push("text-decoration-line");
+        }
+        "s" | "del" | "strike" if !set("text-decoration-line") => {
+            s.line_through = true;
+            own.push("text-decoration-line");
+        }
         _ => {}
     }
     if matches!(tag.as_str(), "button" | "input" | "select" | "textarea") {
         if !set("font-size") {
             s.font_size = 13.333;
+            own.push("font-size");
         }
         if tag == "button" {
             if !set("box-sizing") {
@@ -1083,6 +1141,7 @@ fn ua_defaults(element: &sheet_model::ElementNode, declared: &DeclMap, s: &mut C
             }
             if !set("text-align") {
                 s.text_align = crate::style::TextAlign::Center;
+                own.push("text-align");
             }
             if !set("align-content") && matches!(s.display, Display::Block | Display::InlineBlock) {
                 s.align_content = Some(crate::style::Align::Center);

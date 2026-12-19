@@ -597,6 +597,7 @@ fn scale_10k() {
             media: &ed.shader_frames,
             images: &ed.images,
             skip: None,
+            scale: 1.0,
         };
         paint.roots().iter().filter(|&&r| paint.clipped_outside(r, view)).count()
     }).unwrap_or(0);

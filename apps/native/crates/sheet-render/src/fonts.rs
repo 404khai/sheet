@@ -1,22 +1,51 @@
 //! The web fonts the TS app self-hosted (Archivo, DM Sans, Fira Code, Geist, Geist Mono, IBM Plex
 //! Sans and Mono, Inter, JetBrains Mono, Lora, Manrope, Outfit, Paper Mono, Playfair Display,
 //! Roboto Mono, Space Grotesk, Space Mono, Spline Sans Mono), so designs that name them draw in
-//! them here, in the editor and in captures alike. Each family ships its latin subset as TTF
-//! (converted from the woff2 files with fontTools). The latin-ext subsets are left out: they
-//! share the family name, and a face without basic Latin would shadow the one that has it.
-//! Characters past Latin-1 fall back to system fonts.
+//! them here, in the editor and in captures alike. Plex, Lora, Playfair Display and Space Mono
+//! use the full upstream TTF files. Other families may have only Latin coverage.
 
+use std::collections::HashMap;
 use std::sync::Once;
+use rune::text::fonts::blob::FontBlob;
+use rune::text::fonts::collection::FontCollection;
+use rune::text::fonts::locale::FontStyle;
 
-const FACES: &[&[u8]] = &[
+mod catalog;
+pub use catalog::{Family, bundled, family_info};
+
+pub(crate) const CANVAS_INTER: &str = "Sheet Canvas Sans";
+pub(crate) const INTER: &[u8] = include_bytes!("../fonts/sheet-canvas-sans.ttf");
+
+pub static WEB_FONT_LICENSE: &str = include_str!("../fonts/OFL.txt");
+
+pub struct WebFace {
+    pub family: &'static str,
+    pub weight: (u16, u16),
+    pub data: &'static [u8],
+}
+
+static WEB_INTER: WebFace = WebFace { family: "Inter", weight: (100, 900), data: include_bytes!("../fonts/inter-latin.ttf") };
+static PLEX_REGULAR: WebFace = WebFace { family: "IBM Plex Mono", weight: (400, 400), data: include_bytes!("../fonts/IBMPlexMono-Regular.ttf") };
+static PLEX_MEDIUM: WebFace = WebFace { family: "IBM Plex Mono", weight: (500, 500), data: include_bytes!("../fonts/IBMPlexMono-Medium.ttf") };
+static PLEX_BOLD: WebFace = WebFace { family: "IBM Plex Mono", weight: (700, 700), data: include_bytes!("../fonts/ibm-plex-mono-latin.ttf") };
+static SPACE_REGULAR: WebFace = WebFace { family: "Space Mono", weight: (400, 400), data: include_bytes!("../fonts/SpaceMono-Regular.ttf") };
+static SPACE_BOLD: WebFace = WebFace { family: "Space Mono", weight: (700, 700), data: include_bytes!("../fonts/space-mono-latin.ttf") };
+
+/// Only bundled faces covered by the copyright notices in `WEB_FONT_LICENSE`.
+pub static WEB_FACES: &[&WebFace] = &[&WEB_INTER, &PLEX_REGULAR, &PLEX_MEDIUM, &PLEX_BOLD, &SPACE_REGULAR, &SPACE_BOLD];
+
+static FACES: &[&[u8]] = &[
     include_bytes!("../fonts/archivo-latin.ttf"),
     include_bytes!("../fonts/dm-sans-latin.ttf"),
     include_bytes!("../fonts/fira-code-latin.ttf"),
     include_bytes!("../fonts/geist-mono-latin.ttf"),
     include_bytes!("../fonts/geist-latin.ttf"),
-    include_bytes!("../fonts/ibm-plex-mono-latin.ttf"),
+    PLEX_BOLD.data,
+    PLEX_REGULAR.data,
+    PLEX_MEDIUM.data,
     include_bytes!("../fonts/ibm-plex-sans-latin.ttf"),
-    include_bytes!("../fonts/inter-latin.ttf"),
+    WEB_INTER.data,
+    INTER,
     include_bytes!("../fonts/jetbrains-mono-latin.ttf"),
     include_bytes!("../fonts/lora-latin.ttf"),
     include_bytes!("../fonts/manrope-latin.ttf"),
@@ -25,7 +54,8 @@ const FACES: &[&[u8]] = &[
     include_bytes!("../fonts/playfair-display-latin.ttf"),
     include_bytes!("../fonts/roboto-mono-latin.ttf"),
     include_bytes!("../fonts/space-grotesk-latin.ttf"),
-    include_bytes!("../fonts/space-mono-latin.ttf"),
+    SPACE_BOLD.data,
+    SPACE_REGULAR.data,
     include_bytes!("../fonts/spline-sans-mono-latin.ttf"),
 ];
 
@@ -38,4 +68,99 @@ pub fn register() {
             rune::text::add_static_font(face);
         }
     });
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedFont {
+    pub family: String,
+    pub weight: f32,
+    pub substituted: bool,
+}
+
+#[derive(Clone)]
+struct Face {
+    family: String,
+    weight: f32,
+    range: Option<(f32, f32)>,
+    italic: bool,
+}
+
+fn metadata(data: &FontBlob, index: u32) -> Option<Face> {
+    thread_local! {
+        static FACES: std::cell::RefCell<HashMap<(u64, u32), Face>> = Default::default();
+    }
+    FACES.with_borrow_mut(|cache| {
+        let key = (data.id(), index);
+        if let Some(face) = cache.get(&key) { return Some(face.clone()); }
+        let mut collection = FontCollection::new();
+        for (family, fonts) in collection.register_fonts(data.clone(), None) {
+            let Some(font) = fonts.iter().find(|f| f.index() == index) else { continue };
+            let name = collection.family_name(family)?;
+            let face = Face {
+                family: if name.as_ref() == CANVAS_INTER { "Inter" } else { name.as_ref() }.to_owned(),
+                weight: font.weight().value(),
+                range: font.axes().iter().find(|a| a.tag == *b"wght").map(|a| (a.min, a.max)),
+                italic: font.style() != FontStyle::Normal,
+            };
+            if cache.len() >= 128 { cache.clear(); }
+            cache.insert(key, face.clone());
+            return Some(face);
+        }
+        None
+    })
+}
+
+pub fn for_element(doc: &sheet_model::Document, id: &str, inspection: &sheet_css::cascade::Inspection) -> Vec<ResolvedFont> {
+    if doc.hidden_by(id).is_some() { return Vec::new(); }
+    let Some(family) = inspection.effective.get("font-family") else { return Vec::new() };
+    let weight = inspection.effective.get("font-weight").and_then(|v| v.parse().ok()).unwrap_or(400.);
+    let size = inspection.effective.get("font-size").and_then(|v| v.strip_suffix("px")?.parse().ok()).unwrap_or(16.);
+    let italic = inspection.effective.get("font-style").is_some_and(|v| v == "italic");
+    let index = doc.index();
+    let texts = index.children(id).iter().filter_map(|child| match doc.nodes.get(child) {
+        Some(sheet_model::Node::Text(t)) if !doc.layer_state(child).hidden => Some(t.text.as_str()),
+        _ => None,
+    });
+    resolve(texts, family, weight, size, italic)
+}
+
+pub fn for_text(text: &str, style: &sheet_css::ComputedStyle) -> Vec<ResolvedFont> {
+    resolve([text], &style.font_family, style.font_weight, style.font_size, style.italic)
+}
+
+pub fn sample(family: &str, weight: u16, italic: bool, text: &str) -> Vec<ResolvedFont> {
+    register();
+    resolve([text], family, weight.into(), 16., italic)
+}
+
+fn resolve<'a>(texts: impl IntoIterator<Item = &'a str>, family: &str, weight: f32, size: f32, italic: bool) -> Vec<ResolvedFont> {
+    let requested = sheet_css::tokens::split_top(family, ',').into_iter().next().unwrap_or("").trim().trim_matches(['"', '\'']);
+    let mut style = rune::TextStyle::new(size, weight).family(crate::text_host::family(family));
+    if italic { style = style.italic(); }
+    let mut choices = Vec::new();
+    for text in texts {
+        if text.trim().is_empty() { continue; }
+        crate::text_host::with_system(|system| {
+            let layout = system.layout_rich(text, &[], style, 1.0, None);
+            for line in layout.lines() {
+                for run in line.runs() {
+                    let font = run.font();
+                    let Some(face) = metadata(&font.blob, font.index) else { continue };
+                    let actual = match face.range {
+                        Some((min, max)) => run.synthesis().variation_settings().iter()
+                            .find(|(tag, _)| *tag == *b"wght").map_or(face.weight, |(_, v)| v.clamp(min, max)),
+                        None => face.weight,
+                    };
+                    let changed_family = crate::text_host::system_family(requested).is_none()
+                        && !face.family.eq_ignore_ascii_case(requested);
+                    let font = ResolvedFont {
+                        family: face.family, weight: actual,
+                        substituted: changed_family || (weight - actual).abs() > 0.01 || italic != face.italic,
+                    };
+                    if !choices.contains(&font) { choices.push(font); }
+                }
+            }
+        });
+    }
+    choices
 }

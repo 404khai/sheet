@@ -145,9 +145,13 @@ impl Document {
         let (mut right, mut bottom) = (0.0_f64, 0.0_f64);
         for child in self.ordered_children(Some(page)) {
             let Some(e) = child.as_element() else { continue };
-            let px = |k: &str| pixels(e.styles.get(k)).unwrap_or(0.0);
-            right = right.max(px("left") + px("width"));
-            bottom = bottom.max(px("top") + px("height"));
+            let px = |k: &str| pixels(e.styles.get(k));
+            let device = DeviceFrame::of(child);
+            let width = px("width").or(device.map(|d| d.preset.width)).unwrap_or(0.0);
+            let height = px("height").or(device.map(|d| d.preset.height)).unwrap_or(0.0);
+            let outset = device.map_or(0.0, |d| d.outset * d.scale(width, height).max(0.0));
+            right = right.max(px("left").unwrap_or(0.0) + width + outset);
+            bottom = bottom.max(px("top").unwrap_or(0.0) + height + outset);
         }
         let gap = |edge: f64, free: f64| if edge > 0.0 && free >= edge + FRAME_GAP { edge + FRAME_GAP } else { edge };
         let x = left.unwrap_or_else(|| gap(right, w - width));

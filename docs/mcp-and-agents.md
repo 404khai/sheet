@@ -42,14 +42,14 @@ Connecting the MCP server and installing the design skill are separate steps. Cl
 
 If any managed guide file was modified locally, Sheet shows the changed paths and backs them up outside skill discovery before updating.
 
-## MCP tool catalog (61 tools)
+## MCP tool catalog (64 tools)
 
 The live server's `tools/list` response (backed by [apps/native/crates/sheet-server/src/tools.json](../apps/native/crates/sheet-server/src/tools.json)) provides the authoritative JSON Schema for every tool. See [skills/sheet-design-guide/references/mcp-tools.md](../skills/sheet-design-guide/references/mcp-tools.md) for argument tables and usage patterns.
 
 | Category | Tools |
 | --- | --- |
-| **Designs & orientation** | `listDesigns`, `createDesign`, `renameDesign`, `deleteDesign`, `getSelection`, `getTreeSummary`, `getWebDocument`, `getWebHTML`, `getWebCSS`, `getComputedStyles` |
-| **Pages, frames & editing** | `listPages`, `createPage`, `listFramePresets`, `createFrame`, `writeHtml`, `setText`, `applyWebTransaction`, `captureWebsite` |
+| **Designs & orientation** | `listDesigns`, `createDesign`, `renameDesign`, `deleteDesign`, `getSelection`, `getTreeSummary`, `getWebDocument`, `getWebHTML`, `getWebCSS`, `getComputedStyles`, `checkFonts` |
+| **Pages, frames & editing** | `listPages`, `createPage`, `listFramePresets`, `createFrame`, `writeHtml`, `editLayer`, `setText`, `styleTextRange`, `applyWebTransaction`, `captureWebsite` |
 | **Variables & prototypes** | `listVariables`, `setVariables`, `setInteractions`, `getPlayState` |
 | **Components & code sync** | `listComponents`, `getComponent`, `importComponent`, `linkComponentUsage`, `previewComponentSync`, `confirmComponentSync`, `resetInstance` |
 | **Icons, shaders & assets** | `searchIcons`, `insertIcon`, `insertSvg`, `styleIcon`, `listShaders`, `insertShader`, `styleShader`, `listAssets` |
@@ -57,11 +57,21 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 | **Comments & multi-agent** | `listComments`, `waitForComments`, `getCommentContext`, `createComment`, `replyToComment`, `editCommentMessage`, `reactToComment`, `claimComment`, `proposeFix`, `resolveComment`, `listAgents`, `finishWork` |
 | **Screenshots & exports** | `getWebScreenshot`, `exportDesign`, `exportCode` |
 
+### Working on an existing design
+
+- With `getSelection` use `strict:true` and the intended design and draft, plus `compact:true` for IDs without markup. Search with `getTreeSummary` and `query`, then use `getWebDocument` with `nodeIds` for exact records. Continue with the returned cursor and the same scope, filters and revision.
+- `editLayer` clones or moves a layer. Use `mapIds` to identify descendants of a copy. `styleTextRange` applies a color or weight to `[start,end)` in grapheme clusters, not bytes. Both require `expectedRevision`. For range edits `idempotencyKey` is also required.
+- `getComponent` with `instanceId` and `includeCode:false` shows prop values, visible text and local overrides. `resetInstance` with `dryRun:true` previews the reset without confirmation. Ask before committing it with `confirmed:true` at the reviewed revision.
+- Check a sample with `checkFonts`. `getWebScreenshot` supports `previewScale`, `maxPixels` and a root-local `region` without changing layout. Inspect `complete` and `skippedImages`. HTML can embed supported bundled faces with `embedFonts:true`; system fonts are never copied.
+- The designer controls lock and visibility in Layers. `lockedBy` identifies the lock that must be removed before editing a layer. `hiddenBy` identifies content omitted from rendering and visual exports, not from authored data.
+
 ### Concurrency and safety invariants
 
-- **Compare-and-swap revisions:** Mutations check `expectedRevision` and log transactions idempotently in `canvas_transaction`, so concurrent agents never silently overwrite each other.
+- **Revision guards:** `applyWebTransaction` requires `expectedRevision`. `writeHtml`, `setText` and `setInteractions` accept it; omit it only to edit the latest state. A stale guard rejects the edit. For a dry run, `valid` checks the current document and `fresh` checks the requested revision. Neither reserves it.
+- **Retries:** Use a new `transaction.id` for each transaction, or `idempotencyKey` for `writeHtml`, `editLayer`, `setText` or `styleTextRange`. A committed key can only replay the same intent on the same design and target. A duplicate reports `originalRevision`, `currentRevision` and the original result IDs. Unkeyed appends always create new layers. Check `tools/list` before sending guards to other tools.
+- **Targeting:** Supply at most one of `parentId`, `pageId` and `replaceId`. Element placement does not scope CSS: `writeHtml` defaults to global rules. Use `cssScope:"local"` to limit imported styles to the new roots and their descendants. `getComputedStyles` with `includeSources:true` shows where effective values came from.
 - **Destructive actions:** Destructive MCP calls (such as `deleteDesign`) require explicit confirmation (`confirmed: true`).
-- **Live presence:** Active MCP sessions appear as agent avatars and live cursors in Sheet; tool results inform each agent when another agent is editing the same design. Call `finishWork` when done.
+- **Live presence:** Avatars and cursors show activity, not locks. A crossing warning means two sessions edited the same nodes on Main or the same draft within 30 seconds. Reads, rejected edits, previews and retries don't renew that window. Call `finishWork` when done.
 
 ## Local HTTP endpoints
 

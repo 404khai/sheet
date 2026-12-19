@@ -1,5 +1,6 @@
 //! Canvas review gestures, anchored threads and the proposed-fix preview.
 
+mod filters;
 pub(crate) mod pictures;
 
 use pictures::Composer;
@@ -58,6 +59,7 @@ type Point = [f32; 2];
 pub struct ReviewUi {
     pub active: Option<String>,
     pub pending: Option<Anchor>,
+    filters: filters::Filters,
     hovered: Option<String>,
     pub reply: TextEdit,
     pictures: pictures::Pictures,
@@ -474,6 +476,9 @@ impl Editor {
             Ok(comment) => {
                 self.comment_draft = TextEdit::new("");
                 self.comment_ui.clear_draft();
+                if !self.comment_ui.filters.matches(self, &comment) {
+                    self.comment_ui.filters = Default::default();
+                }
                 self.comment_ui.focus(Some(comment.id));
                 self.show_resolved = false;
                 self.status = Some("Comment added".into());
@@ -487,19 +492,40 @@ impl Editor {
         let Some(comment) = self.comments.iter().find(|c| c.id == id).cloned() else {
             return;
         };
+        if !self.comment_ui.filters.matches(self, &comment) {
+            self.comment_ui.filters = Default::default();
+        }
         let page = page_at(self, &comment.anchor);
-        if self.page != page && page.as_ref().is_none_or(|id| self.doc.is_page_node(id)) {
+        let removed = matches!(comment.anchor, Anchor::Node { .. } | Anchor::Text { .. })
+            && !self.doc.nodes.contains_key(&comment.node_id);
+        if self.page != page && page.as_ref().is_none_or(|id| self.doc.is_page_node(id))
+            && (!removed || comment.anchor.position().is_some())
+        {
             self.set_page(page);
         }
-        if let Some([x, y]) = position(self, &comment.anchor) {
+        if let Some(mut center) = position(self, &comment.anchor) {
+            if let Anchor::Node { node_id, .. } = &comment.anchor
+                && let Some([x, y, w, h]) = self.displayed_rect(node_id)
+                && w * self.zoom + 48. <= self.viewport[2]
+                && h * self.zoom + 160. <= self.viewport[3]
+            {
+                center = [x + w * 0.5, y + h * 0.5];
+            }
+            self.agent_motion.pause_follow();
             self.set_camera(
                 [
-                    self.viewport[2] * 0.5 - self.zoom * x,
-                    self.viewport[3] * 0.5 - self.zoom * y,
+                    self.viewport[2] * 0.5 - self.zoom * center[0],
+                    self.viewport[3] * 0.5 - self.zoom * center[1],
                 ],
                 self.zoom,
             );
             self.fitted = true;
+            self.comment_reveal = Some(center);
+            if removed {
+                self.status = Some("Layer removed. Showing the last known position.".into());
+            }
+        } else {
+            self.status = Some("This comment’s target is no longer visible. You can still review the thread.".into());
         }
         self.comment_ui.focus(Some(id.to_owned()));
         self.comment_ui.clear_draft();
@@ -741,12 +767,16 @@ fn input(t: &Theme, ed: &Editor, key: &str) -> El {
 
 pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
     let z = ed.zoom;
-    if ed.right == RightTab::Comments
-        && ed.right_open
+    let reviewing = ed.right == RightTab::Comments && ed.right_open;
+    let visible = |c: &Comment| {
+        c.resolved_at.is_some() == (reviewing && ed.show_resolved)
+            && (!reviewing || ed.comment_ui.filters.matches(ed, c))
+    };
+    if reviewing
         && let Some(c) = ed
             .comments
             .iter()
-            .find(|c| ed.comment_ui.active.as_deref() == Some(&c.id) && c.resolved_at.is_none())
+            .find(|c| ed.comment_ui.active.as_deref() == Some(&c.id) && visible(c))
         && let Some([x, y]) = position(ed, &c.anchor)
     {
         let [x, y, w, h] = match &c.anchor {
@@ -790,7 +820,7 @@ pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
         .comments
         .iter()
         .enumerate()
-        .filter(|(_, c)| c.resolved_at.is_none())
+        .filter(|(_, c)| visible(c))
     {
         let Some([x, y]) = position(ed, &comment.anchor) else {
             continue;
@@ -878,7 +908,10 @@ pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
                         }
                     }
                 })
-                .on_press(move |s: &mut App| s.with_editor(|e, db| e.open_comment(db, &id))),
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    s.with_editor(|e, db| e.open_comment(db, &id));
+                    tx.scroll_into_view_in("comments", &format!("comment/{id}"));
+                }),
         );
     }
     let track = &ed.comment_ui.track;
@@ -981,17 +1014,24 @@ fn assign_menu(s: &mut App, anchor: &str, ids: Vec<String>) {
 }
 
 pub fn panel(t: &Theme, ed: &Editor) -> El {
-    let mut body = col().w_full().gap(8.0).px(12.0).py(10.0);
-    let resolved = ed.comments.iter().filter(|c| c.resolved_at.is_some()).count();
-    let open = ed.comments.len() - resolved;
-    body = body.child(segmented(t, "comments/status", vec![
+    let filters = &ed.comment_ui.filters;
+    let mut visible = Vec::new();
+    let (mut open, mut resolved) = (0, 0);
+    for (index, c) in ed.comments.iter().enumerate().rev().filter(|(_, c)| filters.matches(ed, c)) {
+        if c.resolved_at.is_some() { resolved += 1 } else { open += 1 }
+        if c.resolved_at.is_some() == ed.show_resolved {
+            visible.push((index + 1, c));
+        }
+    }
+    let mut header = col().w_full().gap(8.0).px(12.0).py(10.0);
+    header = header.child(segmented(t, "comments/status", vec![
         Seg { id: "open".into(), icon: None, label: format!("Open {open}"), help: None },
         Seg { id: "resolved".into(), icon: None, label: format!("Resolved {resolved}"), help: None },
     ], if ed.show_resolved { "resolved" } else { "open" }, |s, id, _| {
         if let Some(ed) = s.editor_mut() {
             ed.show_resolved = id == "resolved";
         }
-    }));
+    })).child(filters::controls(t, ed));
     if ed.tool == Tool::Comment {
         let mark = match ed.comment_ui.mark {
             Mark::Pin => "Pin / Region",
@@ -1000,7 +1040,7 @@ pub fn panel(t: &Theme, ed: &Editor) -> El {
             Mark::Highlight => "Highlight",
             Mark::Freehand => "Freehand",
         };
-        body = body.child(ghost(t, "comments/markup", format!("Markup · {mark}")).on_press(|s: &mut App| {
+        header = header.child(ghost(t, "comments/markup", format!("Markup · {mark}")).on_press(|s: &mut App| {
             use crate::menu::{Item, Menu};
             let current = s.editor().map(|ed| ed.comment_ui.mark);
             s.open_menu(Menu::new("comments/markup", |s, key, _| {
@@ -1021,36 +1061,29 @@ pub fn panel(t: &Theme, ed: &Editor) -> El {
             .item(Item::new("freehand", "Freehand").icon(&solid::PENCIL_LINE).checked(current == Some(Mark::Freehand))));
         }));
     }
-    let count = ed.comment_ui.marked.len();
-    if !ed.show_resolved && count > 0 {
-        body = body.child(ghost(t, "comments/assign", format!("Send {count} to agent")).on_press(|s: &mut App| {
-            if let Some(ed) = s.editor() {
-                assign_menu(s, "comments/assign", ed.comment_ui.marked.clone());
-            }
+    let selected: Vec<_> = visible.iter().filter(|(_, c)| ed.comment_ui.marked.contains(&c.id) && batch_eligible(c))
+        .map(|(_, c)| c.id.clone()).collect();
+    if !selected.is_empty() {
+        header = header.child(ghost(t, "comments/assign", format!("Send {} to agent", selected.len())).on_press(move |s: &mut App| {
+            assign_menu(s, "comments/assign", selected.clone());
         }));
     }
-    let mut any = false;
-    for (number, c) in ed.comments.iter().enumerate().rev() {
-        if c.resolved_at.is_some() != ed.show_resolved {
-            continue;
-        }
-        any = true;
-        body = body.child(thread(t, ed, c, number + 1));
-    }
-    if !any {
+    let mut body = col().w_full().gap(8.0).px(12.0).pb(10.0);
+    if visible.is_empty() {
+        let title = if filters.active() { "No matching comments" }
+            else if ed.show_resolved { "No resolved comments" } else { "No open comments" };
         body = body.child(
             col().w_full().py(24.0).gap(4.0).items_center()
-                .child(label(if ed.show_resolved { "No resolved comments" } else { "No comments yet" }, ty::SM, t.ink))
-                .children((!ed.show_resolved).then(|| label("Click any layer to leave a comment.", ty::XS, t.muted_fg))),
+                .child(label(title, ty::SM, t.ink))
+                .children((!filters.active() && !ed.show_resolved).then(|| label("Press C, then click to leave a comment.", ty::XS, t.muted_fg))),
         );
     }
-    col()
-        .key("comments")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .child(body)
+    for (number, c) in visible {
+        body = body.child(thread(t, ed, c, number));
+    }
+    col().w_full().grow(1.0).min_h(0.0).child(header)
+        .child(col().key("comments").w_full().grow(1.0).min_h(0.0)
+            .scroll(ScrollSpec::default()).child(body))
 }
 
 /// One comment: its layer, what was said and the replies, then Resolve. The open one also
@@ -1058,6 +1091,7 @@ pub fn panel(t: &Theme, ed: &Editor) -> El {
 fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
     let id = c.id.clone();
     let pick = id.clone();
+    let jump = id.clone();
     let focused = ed.comment_ui.active.as_deref() == Some(&id);
     let removed = matches!(c.anchor, Anchor::Node { .. } | Anchor::Text { .. })
         && !ed.doc.nodes.contains_key(&c.node_id);
@@ -1070,6 +1104,9 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
     };
     let badge = el().size(18.0, 18.0).radius(9.0).center().fill(tint(t, &c.status))
         .child(label(number.to_string(), ty::XS, t.accent_fg));
+    let page = filters::page_name(ed, &page_at(ed, &c.anchor));
+    let target = format!("{page} · {layer}");
+    let jump_label = format!("Jump to {target}");
     let mut card = col()
         .key(format!("comment/{id}"))
         .w_full()
@@ -1084,8 +1121,11 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
         .child(
             row().w_full().gap(8.0).items_center()
                 .child(badge)
-                .child(label(layer, ty::XS, t.muted_fg).truncate().grow(1.0).min_w(0.0))
-                .child(label(ago(c.created_at), ty::XS, t.muted_fg)),
+                .child(label(target.clone(), ty::XS, t.muted_fg).truncate().help_when_truncated(target).grow(1.0).min_w(0.0))
+                .child(label(ago(c.created_at), ty::XS, t.muted_fg))
+                .child(crate::widgets::icon_button(t, &format!("comment/jump/{id}"), "viewfinder", &jump_label)
+                    .label(jump_label)
+                    .on_press(move |s: &mut App| s.with_editor(|e, db| e.open_comment(db, &jump)))),
         );
     if !matches!(c.status, Status::Open) {
         card = card.child(label(state_text(&c.status), ty::XS, t.muted_fg).wrap().w_full());

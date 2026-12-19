@@ -36,6 +36,7 @@ fn declarations<K: std::fmt::Display>(map: &std::collections::BTreeMap<K, String
 
 impl Document {
     fn write_node(&self, index: &crate::Index, id: &str, out: &mut String, include_node_ids: bool, tailwind: bool, play_ids: bool) {
+        if !include_node_ids && self.layer_state(id).hidden { return; }
         match self.nodes.get(id) {
             Some(Node::Text(t)) => escape_text(&t.text, out),
             Some(Node::Element(e)) => {
@@ -119,6 +120,7 @@ impl Document {
 
     /// One subtree's DOM as code to paste elsewhere: no `data-sheet-node` ids.
     pub fn portable_node_html(&self, id: &str) -> String {
+        if self.hidden_by(id).is_some() { return String::new(); }
         let mut out = String::new();
         self.write_node(&self.index(), id, &mut out, false, false, self.has_interactions());
         out

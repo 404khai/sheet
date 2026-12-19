@@ -1,11 +1,11 @@
 //! Which agents are working in which design, for the editor's avatars and for each agent's
 //! note about the others.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// How long an agent's last touch claims its nodes against another agent.
+/// How long a committed edit is relevant to another agent.
 pub const CLAIM_MS: i64 = 30_000;
 /// An agent with no call for this long has left.
 pub const IDLE_MS: i64 = 5 * 60_000;
@@ -135,11 +135,77 @@ pub struct PlayState {
     pub focused_node_id: Option<String>,
 }
 
-type Activities = HashMap<String, Vec<Arc<Activity>>>;
+#[derive(Clone)]
+pub(crate) struct Commit {
+    pub draft: Option<String>,
+    pub revision: i64,
+    pub nodes: Vec<String>,
+}
+
+struct Edit {
+    session: String,
+    at_ms: i64,
+    commit: Commit,
+}
+
+#[derive(Default)]
+struct Room {
+    badges: Vec<Badge>,
+    edits: Vec<Edit>,
+    /// Calls that began and have not concluded, by session. A call's edits count as
+    /// claims only while it is here: finishWork and disconnect drop it.
+    running: HashMap<u64, String>,
+}
+
+impl Room {
+    fn expire(&mut self, now: i64) {
+        self.badges.retain(|a| now - a.at_ms < IDLE_MS);
+        self.edits.retain(|e| now - e.at_ms < CLAIM_MS);
+        let badges = &self.badges;
+        self.running.retain(|_, session| badges.iter().any(|a| a.agent.session == *session));
+    }
+
+    fn remove(&mut self, session: &str) {
+        self.badges.retain(|a| a.agent.session != session);
+        self.edits.retain(|e| e.session != session);
+        self.running.retain(|_, s| s != session);
+    }
+
+    /// Records a committed edit once, so a later writer sees it whatever order calls conclude in.
+    fn claim(&mut self, session: &str, now: i64, commit: &Commit) {
+        let known = self.edits.iter().any(|e| {
+            e.session == session && e.commit.draft == commit.draft && e.commit.revision == commit.revision
+        });
+        if !known {
+            self.edits.push(Edit { session: session.to_owned(), at_ms: now, commit: commit.clone() });
+        }
+    }
+
+    fn crossings(&self, session: &str, commit: &Commit) -> Vec<String> {
+        let mut hits = BTreeMap::<&str, Vec<&str>>::new();
+        let nodes: HashSet<_> = commit.nodes.iter().map(String::as_str).collect();
+        for edit in &self.edits {
+            if edit.session == session || edit.commit.draft != commit.draft || edit.commit.revision >= commit.revision {
+                continue;
+            }
+            let Some(other) = self.badges.iter().find(|a| a.agent.session == edit.session) else { continue };
+            for id in &edit.commit.nodes {
+                if nodes.contains(id.as_str()) {
+                    let ids = hits.entry(&other.agent.name).or_default();
+                    if ids.len() < 8 && !ids.contains(&id.as_str()) { ids.push(id); }
+                }
+            }
+        }
+        hits.into_iter().map(|(name, ids)| format!("{name} edited {}", ids.join(", "))).collect()
+    }
+}
+
+type Activities = HashMap<String, Room>;
 
 #[derive(Default)]
 struct Active {
     designs: Activities,
+    sessions: std::sync::Weak<Mutex<crate::Sessions>>,
     sweep_at: i64,
 }
 
@@ -149,14 +215,29 @@ pub struct Presence {
     inner: Arc<Mutex<Active>>,
     play: Arc<Mutex<Option<PlayState>>>,
     wake: Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>,
+    commits: Arc<Mutex<()>>,
 }
 
 impl Presence {
+    pub(super) fn watch_sessions(&self, sessions: &Arc<Mutex<crate::Sessions>>) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).sessions = Arc::downgrade(sessions);
+    }
+
+    pub fn connected_clients(&self, now: i64) -> HashSet<AgentKind> {
+        let registry = self.inner.lock().unwrap_or_else(|e| e.into_inner()).sessions.upgrade();
+        let Some(registry) = registry else { return HashSet::new() };
+        let sessions = registry.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.active.values()
+            .filter(|s| matches!(s.participation, crate::Participation::Established) && now.saturating_sub(s.last_seen) < IDLE_MS)
+            .map(|s| s.agent.kind)
+            .collect()
+    }
+
     pub fn on_change(&self, wake: impl Fn() + Send + Sync + 'static) {
         let _ = self.wake.set(Box::new(wake));
     }
 
-    fn changed(&self) {
+    pub(crate) fn changed(&self) {
         if let Some(wake) = self.wake.get() { wake(); }
     }
 
@@ -173,9 +254,9 @@ impl Presence {
         // Clients can disappear without a DELETE. Reclaim old claims even if
         // nobody opens that design again, without a cleanup thread or timer.
         if let Some(now) = now && now >= active.sweep_at {
-            active.designs.retain(|_, list| {
-                list.retain(|a| now - a.at_ms < IDLE_MS);
-                !list.is_empty()
+            active.designs.retain(|_, room| {
+                room.expire(now);
+                !room.badges.is_empty()
             });
             active.sweep_at = now.saturating_add(CLAIM_MS);
         }
@@ -184,66 +265,115 @@ impl Presence {
 
     /// Announce intent before any expensive layout, rendering or database work.
     pub fn begin(&self, design: &str, agent: &Agent, tool: &str, nodes: &[String], intent: Option<Intent>) -> u64 {
+        let call = self.enter(design, agent, tool, nodes, intent);
+        self.changed();
+        call
+    }
+
+    /// `begin` without notifying observers, for callers holding locks an observer may take.
+    pub(crate) fn enter(&self, design: &str, agent: &Agent, tool: &str, nodes: &[String], intent: Option<Intent>) -> u64 {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let call = NEXT.fetch_add(1, Ordering::Relaxed);
         let now = sheet_db::now_ms();
         self.with(Some(now), |map| {
-            let list = match map.get_mut(design) {
-                Some(list) => list,
+            let room = match map.get_mut(design) {
+                Some(room) => room,
                 None => map.entry(design.to_owned()).or_default(),
             };
-            list.retain(|a| now - a.at_ms < IDLE_MS);
+            room.expire(now);
+            let list = &mut room.badges;
             let slot = list.iter_mut().find(|a| a.agent.session == agent.session);
-            let node_ids = if nodes.is_empty() {
-                slot.as_deref().map(|a| a.node_ids.clone()).unwrap_or_default()
-            } else {
-                nodes.to_vec()
-            };
             let next = Arc::new(Activity {
-                agent: agent.clone(), tool: tool.to_owned(), node_ids, at_ms: now, call, phase: Phase::Running, intent,
+                agent: agent.clone(), tool: tool.to_owned(), node_ids: nodes.to_vec(), at_ms: now, call, phase: Phase::Running, intent,
             });
             if let Some(slot) = slot { *slot = next; } else { list.push(next); }
+            room.running.insert(call, agent.session.clone());
         });
-        self.changed();
         call
+    }
+
+    /// Held from a write's database commit until its claim is registered, so claims
+    /// appear in commit order before any later writer checks for overlaps.
+    pub(crate) fn committing(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.commits.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Registers a committed edit while its call is still running in the design.
+    pub(crate) fn claim(&self, design: &str, call: u64, commit: &Commit) {
+        if commit.nodes.is_empty() { return; }
+        let now = sheet_db::now_ms();
+        self.with(Some(now), |map| {
+            let Some(room) = map.get_mut(design) else { return };
+            if let Some(session) = room.running.get(&call).cloned() {
+                room.claim(&session, now, commit);
+            }
+        });
     }
 
     /// Calls can overlap. A late completion must never retire a newer action or
     /// bring back a disconnected session.
     pub fn complete(&self, design: &str, call: u64, success: bool) {
-        let changed = self.with(None, |map| {
-            let Some(a) = map.get_mut(design).and_then(|list| list.iter_mut().find(|a| a.call == call)) else {
-                return false;
+        self.conclude(design, Some(call), success, false, None);
+    }
+
+    pub(crate) fn conclude(&self, design: &str, call: Option<u64>, success: bool, inactive: bool, commit: Option<Commit>) -> Vec<String> {
+        let now = sheet_db::now_ms();
+        let commit = commit.filter(|c| success && !inactive && !c.nodes.is_empty());
+        let (changed, crossed) = self.with(Some(now), |map| {
+            let Some(room) = map.get_mut(design) else { return (false, Vec::new()) };
+            room.expire(now);
+            let Some(call) = call else {
+                return (false, commit.map_or_else(Vec::new, |c| room.crossings("", &c)));
             };
-            let a = Arc::make_mut(a);
-            a.phase = if success { Phase::Complete } else { Phase::Failed };
-            a.at_ms = sheet_db::now_ms();
-            true
+            let Some(session) = room.running.remove(&call) else { return (false, Vec::new()) };
+            // A newer call from the same session may own the badge; this call's
+            // committed edit still counts, but the badge stays the newer call's.
+            let badge = room.badges.iter_mut().find(|a| a.call == call && a.phase == Phase::Running).map(|a| {
+                let a = Arc::make_mut(a);
+                a.phase = if success { Phase::Complete } else { Phase::Failed };
+                a.at_ms = now;
+                if inactive || !success {
+                    a.node_ids.clear();
+                    a.intent = None;
+                }
+                if let Some(commit) = &commit { a.node_ids = commit.nodes.iter().take(8).cloned().collect(); }
+            });
+            let changed = badge.is_some();
+            let Some(commit) = commit else { return (changed, Vec::new()) };
+            room.claim(&session, now, &commit);
+            (changed, room.crossings(&session, &commit))
         });
         if changed { self.changed(); }
+        crossed
     }
 
     pub fn finish(&self, design: &str, session: &str) {
         self.with(None, |map| {
-            if let Some(list) = map.get_mut(design) {
-                list.retain(|a| a.agent.session != session);
-                if list.is_empty() { map.remove(design); }
+            if let Some(room) = map.get_mut(design) {
+                room.remove(session);
+                if room.badges.is_empty() { map.remove(design); }
             }
         });
         self.changed();
     }
 
+    #[cfg(test)]
     pub(crate) fn disconnect(&self, session: &str) {
-        self.with(None, |map| map.retain(|_, list| {
-            list.retain(|a| a.agent.session != session);
-            !list.is_empty()
-        }));
+        self.leave(session);
         self.changed();
+    }
+
+    /// `disconnect` without notifying observers.
+    pub(crate) fn leave(&self, session: &str) {
+        self.with(None, |map| map.retain(|_, room| {
+            room.remove(session);
+            !room.badges.is_empty()
+        }));
     }
 
     pub fn refresh_badges(&self, design: &str, now: i64, badges: &mut Vec<Badge>) -> bool {
         self.with(Some(now), |map| {
-            let active = map.get(design).into_iter().flatten().filter(|a| now - a.at_ms < IDLE_MS);
+            let active = map.get(design).into_iter().flat_map(|room| &room.badges).filter(|a| now - a.at_ms < IDLE_MS);
             if active.clone().map(Arc::as_ptr).eq(badges.iter().map(Arc::as_ptr)) {
                 return false;
             }
@@ -255,7 +385,7 @@ impl Presence {
 
     /// Agents present in `design` now.
     pub fn in_design(&self, design: &str, now: i64) -> Vec<Arc<Activity>> {
-        self.with(Some(now), |map| map.get(design).map(|l| l.iter().filter(|a| now - a.at_ms < IDLE_MS).cloned().collect()).unwrap_or_default())
+        self.with(Some(now), |map| map.get(design).map(|room| room.badges.iter().filter(|a| now - a.at_ms < IDLE_MS).cloned().collect()).unwrap_or_default())
     }
 
     /// Checks whether any active agent across `designs` satisfies `pred` under one lock
@@ -263,8 +393,44 @@ impl Presence {
     pub fn any_matching(&self, designs: &[String], now: i64, mut pred: impl FnMut(&Activity) -> bool) -> bool {
         self.with(Some(now), |map| {
             designs.iter().any(|id| {
-                map.get(id).is_some_and(|list| list.iter().any(|a| now - a.at_ms < IDLE_MS && pred(a)))
+                map.get(id).is_some_and(|room| room.badges.iter().any(|a| now - a.at_ms < IDLE_MS && pred(a)))
             })
         })
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connected_clients_are_distinct_from_design_activity() {
+        let presence = Presence::default();
+        let server = crate::Shared::new(Default::default(), presence.clone());
+        let agent = server.sessions.lock().expect("sessions").add("one", AgentKind::Codex);
+        let now = sheet_db::now_ms();
+        assert_eq!(presence.connected_clients(now), HashSet::from([AgentKind::Codex]));
+        assert!(presence.in_design("d", now).is_empty());
+        presence.begin("d", &agent, "getTreeSummary", &[], None);
+        presence.finish("d", "one");
+        assert!(presence.in_design("d", now).is_empty());
+        assert_eq!(presence.connected_clients(now), HashSet::from([AgentKind::Codex]));
+        assert!(presence.connected_clients(now + IDLE_MS).is_empty());
+        assert!(server.disconnect("one"));
+        assert!(presence.connected_clients(now).is_empty());
+    }
+
+    #[test]
+    fn observers_can_read_connected_clients_when_a_tool_starts_or_a_session_leaves() {
+        let presence = Presence::default();
+        let server = crate::Shared::new(Default::default(), presence.clone());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (observer, log) = (presence.clone(), seen.clone());
+        presence.on_change(move || log.lock().expect("log").push(observer.connected_clients(sheet_db::now_ms()).len()));
+        let agent = server.sessions.lock().expect("sessions").add("one", AgentKind::Codex);
+        assert!(server.begin_call(&agent, "d", "writeHtml", &[], None).is_some());
+        assert!(server.disconnect("one"));
+        assert_eq!(*seen.lock().expect("log"), vec![1, 0]);
+    }
+
 }

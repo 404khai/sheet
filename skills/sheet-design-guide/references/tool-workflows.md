@@ -23,8 +23,9 @@ is missing, stale or disagrees with the request, resolve with a scoped read or
 ask which layer. Never substitute the most recently updated design. An empty
 selection can still identify the right canvas for “add a screen here”.
 
-Read other agents' presence notes on every result. `listAgents` gives their
-node IDs. Stay off those subtrees and their shared dependencies. If an edit
+Read other agents' presence notes on every result. `listAgents` shows recent
+activity, not a lock. A crossing warning means two committed edits touched
+the same nodes on the same target within 30 seconds. If an edit
 could collide, ask how to divide work. On a reported overlap after a write,
 inspect what actually changed before doing anything else. Never undo someone
 else's work to recover your own.
@@ -50,7 +51,7 @@ else's work to recover your own.
 | Question | Smallest useful read |
 |---|---|
 | Where is it? | `getTreeSummary` with `depth: 3` or `4`. Without `rootId` it shows Page 1. For another page, pass its ID as `rootId`, then zoom into a frame or group. If `truncated` or `(+… children)`, narrow the root or increase depth. |
-| Why does it look this way? | `getComputedStyles` for **1–20 element IDs**. Compare `nodes[id].styles` (matched CSS), `inline` and `box`. Text takes its parent's styles. |
+| Why does it look this way? | `getComputedStyles` for **1–20 element IDs**. Compare `effective`, `styles` (matched CSS), `inline` and `box`. Use `includeSources:true` for bindings and rendered fonts. Text takes its parent's styles. |
 | Which rule or binding do I edit? | `getWebDocument {designId, rootId}` → `document.nodes`, `stylesheets`, `components`, `instances`. A subtree can omit ancestors and other users of the same rule. Inspect other frames before a global change. |
 | What is authored across the design? | `getWebCSS` for selectors and conditions, `getWebHTML` for serialized markup. These reads don't take `rootId`; avoid them on a large canvas unless needed. |
 
@@ -58,7 +59,11 @@ Use `setText` for one copy change. For mixed content, find the exact text
 node rather than removing its sibling icon or span. Use `writeHtml` to **add**,
 not update. It allocates new IDs. `replaceId` removes the old subtree and
 doesn't remove its stylesheet rules. Check interactions, bindings and comment
-anchors before a requested replacement.
+anchors before a requested replacement. Choose just one of `parentId`,
+`replaceId`, `pageId`, or omit them all for Page 1. Pass `expectedRevision`
+and a new `idempotencyKey` for each `writeHtml` or `setText` intent.
+Frame, page, icon, shader and variable creation have no caller retry key or
+revision guard. Don't rely on an unadvertised argument for protection.
 
 Use `applyWebTransaction` to preserve IDs, group related edits, require a
 revision check or keep a known transaction ID. `node.patch` merges inline
@@ -69,7 +74,7 @@ read its `templateRootId` from `listComponents` and scope a document read there.
 
 Use one labeled transaction per coherent change. `dryRun: true` checks against
 the **current stored document** without saving. It isn't a lock or a visual
-preview. Check `valid` and returned revision, then remove `dryRun` to commit.
+preview. Check `valid` and `fresh`, then remove `dryRun` to commit.
 Inspect success and warnings before continuing. Writes already save;
 `commitVersion` adds a named history checkpoint, not a branch or a merge.
 
@@ -200,8 +205,8 @@ not a save or a merge. Make it the last call once per design.
 | Signal | Next action |
 |---|---|
 | MCP `isError`, RPC error or failed connection | Read the message, verify the server and target. A transport failure doesn't establish whether a write landed. |
-| Timed-out append, capture, frame or design creation | Check `listDesigns`, `listPages` or the scoped tree for the intended result before retrying. These tools aren't idempotent. |
-| Transaction result lost | Retry only the identical request with its original transaction ID. `duplicate: true` means it already landed. Refresh the target revision before further edits. |
+| Timed-out unkeyed append, capture, frame or design creation | Check `listDesigns`, `listPages` or the scoped tree for the intended result before retrying. These requests aren't idempotent. |
+| Keyed write result lost | Retry only the identical request with its original transaction ID or `idempotencyKey`. `duplicate: true` means it already landed. Read `currentRevision` and check for intervening edits. |
 | `applied: false` | Distinguish dry-run success from a no-op and `reason: "stale"`. For stale, re-read affected nodes, replan, retry once with a fresh ID. If contention persists, coordinate. |
 | Blank frame or missing layer | Check design, draft, page, `parentId`, returned roots, import warnings, element box, visibility and clipping ancestors. Don't append a second copy to cover the first. |
 | Styling didn't change | Inspect `inline`, winning declarations, `var()` values, actual container width and selector matches. Patch the winning source rather than stacking overrides. |

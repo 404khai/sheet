@@ -17,6 +17,9 @@ use crate::paint::{BoxTransform, Paint, content_bounds};
 use crate::text_host::color;
 use crate::{lay_out_in, page_box, page_of};
 
+mod preview;
+pub use preview::{Preview, PreviewOptions, SkippedImage, export_image_issues, preview};
+
 /// The largest side a capture may have, in device pixels: GPUs refuse bigger textures.
 pub const MAX_SIDE: u32 = 8_192;
 
@@ -61,6 +64,7 @@ pub enum CaptureError {
     MissingNode(String),
     /// The node exists but lays out to nothing (hidden, or zero-sized).
     NotDrawn(String),
+    InvalidPreview(&'static str),
     TooLarge { width: u32, height: u32 },
     Gpu(String),
     Encode(String),
@@ -71,6 +75,7 @@ impl std::fmt::Display for CaptureError {
         match self {
             CaptureError::MissingNode(id) => write!(f, "Web node \"{id}\" does not exist. Read the tree with getWebDocument for current ids. Nothing was rendered."),
             CaptureError::NotDrawn(id) => write!(f, "Web node \"{id}\" is not drawn (hidden, display: none, or zero-sized), so there is nothing to capture. Nothing was rendered."),
+            CaptureError::InvalidPreview(message) => write!(f, "{message} Nothing was rendered."),
             CaptureError::TooLarge { width, height } => write!(f, "The image would be {width}×{height} pixels, over the {MAX_SIDE}px limit per side. Use a smaller width, pixelRatio, or a rootId. Nothing was rendered."),
             CaptureError::Gpu(e) => write!(f, "No GPU was available to render the capture ({e}). The design is untouched; retry, or read it with getWebDocument."),
             CaptureError::Encode(e) => write!(f, "The capture rendered but could not be encoded ({e}). The design is untouched."),
@@ -194,8 +199,8 @@ fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layou
     out
 }
 
-fn view(s: &Scene, _: &mut Cx<Scene>) -> El {
-    let paint = Paint { layout: &s.layout, styled: &s.styled, doc: &s.doc, media: &s.shaders, images: &s.images, skip: None };
+fn view(s: &Scene, cx: &mut Cx<Scene>) -> El {
+    let paint = Paint { layout: &s.layout, styled: &s.styled, doc: &s.doc, media: &s.shaders, images: &s.images, skip: None, scale: cx.env().scale };
     let world = match s.screen {
         Some(i) => el().child(paint.boxed(i, [0.0, 0.0], &|_| None).unwrap_or_else(el)),
         None => {
@@ -214,30 +219,26 @@ fn view(s: &Scene, _: &mut Cx<Scene>) -> El {
 // worker can exit and release the last reference without a permanent global GPU.
 fn gpu() -> Result<Arc<Gpu>, CaptureError> {
     static SHARED: Mutex<Weak<Gpu>> = Mutex::new(Weak::new());
-    thread_local! {
-        static LOCAL: RefCell<Option<Arc<Gpu>>> = const { RefCell::new(None) };
-    }
-    let acquire = |slot: &RefCell<Option<Arc<Gpu>>>| {
-        let mut slot = slot.borrow_mut();
-        if let Some(g) = slot.as_ref().filter(|g| !g.is_lost()) {
-            return Ok(g.clone());
-        }
+    let acquire = || {
         let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-        let gpu = match shared.upgrade().filter(|g| !g.is_lost()) {
-            Some(g) => g,
-            None => {
-                let g = Arc::new(Gpu::try_new(Gpu::instance(), None).map_err(CaptureError::Gpu)?);
-                *shared = Arc::downgrade(&g);
-                g
-            }
-        };
-        *slot = Some(gpu.clone());
+        if let Some(gpu) = shared.upgrade().filter(|g| !g.is_lost()) { return Ok(gpu); }
+        let gpu = Arc::new(Gpu::try_new(Gpu::instance(), None).map_err(CaptureError::Gpu)?);
+        *shared = Arc::downgrade(&gpu);
         Ok(gpu)
     };
     #[cfg(target_os = "macos")]
-    return objc2::rc::autoreleasepool(|_| LOCAL.with(acquire));
+    return objc2::rc::autoreleasepool(|_| acquire());
     #[cfg(not(target_os = "macos"))]
-    LOCAL.with(acquire)
+    acquire()
+}
+
+// Initialize this after readback. Queue teardown needs wgpu's thread-local lock
+// tracer, and thread locals are destroyed in reverse order of initialization.
+fn retain_gpu(gpu: &Arc<Gpu>) {
+    thread_local! {
+        static LOCAL: RefCell<Option<Arc<Gpu>>> = const { RefCell::new(None) };
+    }
+    LOCAL.with_borrow_mut(|slot| *slot = Some(gpu.clone()));
 }
 
 /// The region and background a capture of `opts.root` shows, with the layout it comes from.
@@ -313,6 +314,7 @@ pub fn capture_surface(doc: &Document, id: &str, viewport: (f32, f32), images: &
     let device = gpu()?;
     let pixels = surface_stills(&device, doc, &styled, &single, scale, None)
         .nodes.remove(id).ok_or_else(|| CaptureError::NotDrawn(id.into()))?;
+    retain_gpu(&device);
     let (width, height) = pixels.size();
     let format = ImageFormat::Png;
     encode(&pixels.rgba(), width, height, format).map(|bytes| Captured { bytes, width, height, format })
@@ -330,7 +332,12 @@ pub fn capture_region(doc: Arc<Document>, page: &PageId, region: [f32; 4], marku
     draw(scene, ratio, ImageFormat::Png)
 }
 
-fn draw(mut scene: Scene, ratio: f32, format: ImageFormat) -> Result<Captured, CaptureError> {
+fn draw(scene: Scene, ratio: f32, format: ImageFormat) -> Result<Captured, CaptureError> {
+    draw_observed(scene, ratio, format, |_, _| ()).map(|(image, ())| image)
+}
+
+/// `inspect` sees the scene and what each image drew as in the painted frame.
+fn draw_observed<T>(mut scene: Scene, ratio: f32, format: ImageFormat, inspect: impl FnOnce(&Scene, &crate::images::Painted) -> T) -> Result<(Captured, T), CaptureError> {
     let (w, h) = (scene.region[2], scene.region[3]);
     let (pw, ph) = ((w * ratio).ceil() as u32, (h * ratio).ceil() as u32);
     if pw > MAX_SIDE || ph > MAX_SIDE {
@@ -344,8 +351,9 @@ fn draw(mut scene: Scene, ratio: f32, format: ImageFormat) -> Result<Captured, C
     // allocating another large one, even when many agents export at once.
     static LARGE: Mutex<()> = Mutex::new(());
     let _large = (pw * ph > 2_000_000).then(|| LARGE.lock().unwrap_or_else(|e| e.into_inner()));
-    let rgba = draw_pixels(&gpu, pw, ph, &mut rt);
-    encode(&rgba, pw, ph, format).map(|bytes| Captured { bytes, width: pw, height: ph, format })
+    let (rgba, painted) = crate::Images::painted(|| draw_pixels(&gpu, pw, ph, &mut rt));
+    let evidence = inspect(&rt.state, &painted);
+    encode(&rgba, pw, ph, format).map(|bytes| (Captured { bytes, width: pw, height: ph, format }, evidence))
 }
 
 // Bound the combined targets, staging buffers and renderers while allowing
@@ -377,14 +385,16 @@ impl Drop for DrawSlots {
     }
 }
 
-fn draw_pixels(gpu: &Gpu, width: u32, height: u32, rt: &mut Runtime<Scene>) -> Vec<u8> {
+fn draw_pixels(gpu: &Arc<Gpu>, width: u32, height: u32, rt: &mut Runtime<Scene>) -> Vec<u8> {
     // Resolve images and build the frame before reserving GPU capacity.
     rt.frame(0.0);
     let _draw = DrawSlots::acquire(width, height);
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, width, height);
     renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, rt);
-    target.read(&gpu.device)
+    let rgba = target.read(&gpu.device);
+    retain_gpu(gpu);
+    rgba
 }
 
 /// A drawn thumbnail as PNG bytes, to keep between launches.

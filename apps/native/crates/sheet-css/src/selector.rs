@@ -26,7 +26,7 @@ pub enum Pseudo {
     FirstOfType,
     LastOfType,
     Empty,
-    NthChild { a: i32, b: i32, from_end: bool },
+    NthChild { a: i32, b: i32, from_end: bool, of: Option<Vec<Selector>> },
     Not(Vec<Selector>),
     Is(Vec<Selector>),
     Where(Vec<Selector>),
@@ -96,6 +96,13 @@ pub trait Element: Copy {
     fn focused(&self) -> bool { false }
     fn focus_visible(&self) -> bool { false }
     fn focus_within(&self) -> bool { false }
+    fn checked(&self) -> bool {
+        match self.tag() {
+            "input" => matches!(self.attr("type"), Some("checkbox" | "radio")) && self.attr("checked").is_some(),
+            "option" => self.attr("selected").is_some(),
+            _ => false,
+        }
+    }
 }
 
 pub fn parse_list(s: &str) -> Option<Vec<Selector>> {
@@ -210,6 +217,7 @@ fn compound_specificity(c: &Compound) -> Specificity {
         s = add(s, match p {
             Pseudo::Where(_) => Specificity::default(),
             Pseudo::Not(list) | Pseudo::Is(list) => list.iter().map(|x| x.specificity).max().unwrap_or_default(),
+            Pseudo::NthChild { of: Some(list), .. } => add(Specificity(0, 1, 0), list.iter().map(|x| x.specificity).max().unwrap_or_default()),
             _ => Specificity(0, 1, 0),
         });
     }
@@ -318,25 +326,33 @@ fn parse_attr(c: &mut Cursor<'_>) -> Option<(String, AttrOp)> {
     }))
 }
 
-fn parse_nth(arg: &str) -> Option<(i32, i32)> {
-    let s: String = arg.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
-    let s = s.split("of").next().unwrap_or("");
-    match s {
-        "odd" => return Some((2, 1)),
-        "even" => return Some((2, 0)),
-        _ => {}
-    }
-    if let Some(n) = s.find('n') {
-        let a = match &s[..n] {
-            "" | "+" => 1,
-            "-" => -1,
-            x => x.parse().ok()?,
-        };
-        let b = if s[n + 1..].is_empty() { 0 } else { s[n + 1..].parse().ok()? };
-        Some((a, b))
-    } else {
-        Some((0, s.parse().ok()?))
-    }
+fn parse_nth(arg: &str) -> Option<(i32, i32, Option<Vec<Selector>>)> {
+    let lower = arg.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let split = (1..lower.len().saturating_sub(2)).find(|&i| {
+        bytes[i..].starts_with(b"of") && bytes[i - 1].is_ascii_whitespace() && bytes[i + 2].is_ascii_whitespace()
+    });
+    let (anb, of) = match split {
+        Some(i) => (&lower[..i], Some(parse_list(&arg[i + 2..])?)),
+        None => (lower.as_str(), None),
+    };
+    let s: String = anb.chars().filter(|c| !c.is_whitespace()).collect();
+    let (a, b) = match s.as_str() {
+        "odd" => (2, 1),
+        "even" => (2, 0),
+        s => if let Some(n) = s.find('n') {
+            let a = match &s[..n] {
+                "" | "+" => 1,
+                "-" => -1,
+                x => x.parse().ok()?,
+            };
+            let b = if s[n + 1..].is_empty() { 0 } else { s[n + 1..].parse().ok()? };
+            (a, b)
+        } else {
+            (0, s.parse().ok()?)
+        },
+    };
+    Some((a, b, of))
 }
 
 fn parse_pseudo(name: &str, arg: Option<&str>) -> Option<Pseudo> {
@@ -349,12 +365,12 @@ fn parse_pseudo(name: &str, arg: Option<&str>) -> Option<Pseudo> {
         ("last-of-type", None) => Pseudo::LastOfType,
         ("empty", None) => Pseudo::Empty,
         ("nth-child", Some(a)) => {
-            let (a, b) = parse_nth(a)?;
-            Pseudo::NthChild { a, b, from_end: false }
+            let (a, b, of) = parse_nth(a)?;
+            Pseudo::NthChild { a, b, from_end: false, of }
         }
         ("nth-last-child", Some(a)) => {
-            let (a, b) = parse_nth(a)?;
-            Pseudo::NthChild { a, b, from_end: true }
+            let (a, b, of) = parse_nth(a)?;
+            Pseudo::NthChild { a, b, from_end: true, of }
         }
         ("not", Some(a)) => Pseudo::Not(parse_list(a)?),
         ("is" | "matches", Some(a)) => Pseudo::Is(parse_list(a)?),
@@ -387,14 +403,14 @@ fn nth_matches(a: i32, b: i32, pos: i32) -> bool {
     n % a == 0 && n / a >= 0
 }
 
-fn compound_matches<E: Element>(c: &Compound, e: E) -> bool {
+fn compound_matches<E: Element>(c: &Compound, e: E, budget: &mut usize) -> bool {
     if e.is_scope() {
         // Only `:root`-style compounds (and `*`) reach the scope.
         let scope_ok = c.pseudos.iter().any(|p| matches!(p, Pseudo::Scope)) || c.tag.as_deref() == Some("*");
         if !scope_ok || c.id.is_some() || !c.classes.is_empty() || !c.attrs.is_empty() {
             return false;
         }
-        return c.pseudos.iter().all(|p| pseudo_matches(p, e));
+        return c.pseudos.iter().all(|p| pseudo_matches(p, e, budget));
     }
     if let Some(tag) = &c.tag
         && tag != "*"
@@ -425,8 +441,10 @@ fn compound_matches<E: Element>(c: &Compound, e: E) -> bool {
             return false;
         }
     }
-    c.pseudos.iter().all(|p| pseudo_matches(p, e))
+    c.pseudos.iter().all(|p| pseudo_matches(p, e, budget))
 }
+
+const MAX_MATCH_STEPS: usize = 16_384;
 
 fn position<E: Element>(e: E, from_end: bool, same_type: bool) -> i32 {
     let mut n = 1;
@@ -440,7 +458,10 @@ fn position<E: Element>(e: E, from_end: bool, same_type: bool) -> i32 {
     n
 }
 
-fn pseudo_matches<E: Element>(p: &Pseudo, e: E) -> bool {
+fn pseudo_matches<E: Element>(p: &Pseudo, e: E, budget: &mut usize) -> bool {
+    if *budget == 0 {
+        return false;
+    }
     match p {
         Pseudo::Scope => e.is_scope(),
         Pseudo::FirstChild => e.prev_sibling().is_none(),
@@ -449,51 +470,72 @@ fn pseudo_matches<E: Element>(p: &Pseudo, e: E) -> bool {
         Pseudo::FirstOfType => position(e, false, true) == 1,
         Pseudo::LastOfType => position(e, true, true) == 1,
         Pseudo::Empty => !e.has_children(),
-        Pseudo::NthChild { a, b, from_end } => nth_matches(*a, *b, position(e, *from_end, false)),
-        Pseudo::Not(list) => !list.iter().any(|s| matches(s, e)),
-        Pseudo::Is(list) | Pseudo::Where(list) => list.is_empty() || list.iter().any(|s| matches(s, e)),
+        Pseudo::NthChild { a, b, from_end, of: None } => nth_matches(*a, *b, position(e, *from_end, false)),
+        Pseudo::NthChild { a, b, from_end, of: Some(list) } => {
+            if !list.iter().any(|sel| match_from(&sel.parts, 0, e, budget)) {
+                return false;
+            }
+            let mut n = 1;
+            let mut cur = if *from_end { e.next_sibling() } else { e.prev_sibling() };
+            while let Some(s) = cur {
+                if *budget == 0 {
+                    return false;
+                }
+                *budget -= 1;
+                if list.iter().any(|sel| match_from(&sel.parts, 0, s, budget)) {
+                    n += 1;
+                }
+                cur = if *from_end { s.next_sibling() } else { s.prev_sibling() };
+            }
+            nth_matches(*a, *b, n)
+        }
+        Pseudo::Not(list) => !list.iter().any(|s| match_from(&s.parts, 0, e, budget)),
+        Pseudo::Is(list) | Pseudo::Where(list) => list.is_empty() || list.iter().any(|s| match_from(&s.parts, 0, e, budget)),
         Pseudo::Hover => e.hovered(),
         Pseudo::Active => e.active(),
         Pseudo::Focus => e.focused(),
         Pseudo::FocusVisible => e.focus_visible(),
         Pseudo::FocusWithin => e.focus_within(),
-        Pseudo::Checked => match e.tag() {
-            "input" => matches!(e.attr("type"), Some("checkbox" | "radio")) && e.attr("checked").is_some(),
-            "option" => e.attr("selected").is_some(),
-            _ => false,
-        },
+        Pseudo::Checked => e.checked(),
         Pseudo::Never => false,
     }
 }
 
 pub fn matches<E: Element>(sel: &Selector, e: E) -> bool {
-    match_from(&sel.parts, 0, e)
+    let mut budget = MAX_MATCH_STEPS;
+    match_from(&sel.parts, 0, e, &mut budget)
 }
 
-fn match_from<E: Element>(parts: &[(Compound, Option<Combinator>)], i: usize, e: E) -> bool {
+fn match_from<E: Element>(parts: &[(Compound, Option<Combinator>)], i: usize, e: E, budget: &mut usize) -> bool {
+    if *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
     let (compound, comb) = &parts[i];
-    if !compound_matches(compound, e) {
+    if !compound_matches(compound, e, budget) {
         return false;
     }
     let Some(comb) = comb else { return i + 1 == parts.len() };
     let next = i + 1;
     match comb {
-        Combinator::Child => e.parent().is_some_and(|p| match_from(parts, next, p)),
+        Combinator::Child => e.parent().is_some_and(|p| match_from(parts, next, p, budget)),
         Combinator::Descendant => {
             let mut cur = e.parent();
             while let Some(p) = cur {
-                if match_from(parts, next, p) {
+                if *budget == 0 { return false; }
+                if match_from(parts, next, p, budget) {
                     return true;
                 }
                 cur = p.parent();
             }
             false
         }
-        Combinator::Adjacent => e.prev_sibling().is_some_and(|s| match_from(parts, next, s)),
+        Combinator::Adjacent => e.prev_sibling().is_some_and(|s| match_from(parts, next, s, budget)),
         Combinator::Sibling => {
             let mut cur = e.prev_sibling();
             while let Some(s) = cur {
-                if match_from(parts, next, s) {
+                if *budget == 0 { return false; }
+                if match_from(parts, next, s, budget) {
                     return true;
                 }
                 cur = s.prev_sibling();

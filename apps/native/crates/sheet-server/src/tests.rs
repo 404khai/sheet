@@ -307,6 +307,313 @@ fn call(addr: std::net::SocketAddr, sid: &str, name: &str, args: Value) -> (Valu
     (serde_json::from_str(&text).unwrap_or(Value::String(text)), is_error)
 }
 
+fn client(addr: std::net::SocketAddr, name: &str) -> String {
+    let sid = post(addr, None, &json!({"id":1, "method":"initialize", "params":{"clientInfo":{"name":name}}})).0;
+    post(addr, Some(&sid), &json!({"id":2, "method":"tools/list"}));
+    sid
+}
+
+#[test]
+fn crossings_require_committed_changes_on_the_same_target_not_cursor_ids() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("presence.db");
+    let db = sheet_db::Db::open(&path).expect("db");
+    let presence = crate::Presence::default();
+    let addr = crate::spawn("127.0.0.1:0", path, presence.clone()).expect("server");
+    let a = client(addr, "codex");
+    let b = client(addr, "claude");
+    let design = db.create("Two writers").expect("design").id;
+    let send = |sid: &str, name: &str, mut args: Value, error: bool, crossed: bool| {
+        args["designId"] = json!(design);
+        let (_, response) = post(addr, Some(sid), &json!({"id":3, "method":"tools/call", "params":{"name":name,"arguments":args}}));
+        let r = &response["result"];
+        assert_eq!(r["isError"], error, "{r}");
+        let note = r["content"][1]["text"].as_str().unwrap_or_default();
+        assert_eq!(note.contains("crossed another agent"), crossed, "{r}");
+        assert_eq!(note.contains("It was applied"), crossed, "{r}");
+        serde_json::from_str::<Value>(r["content"][0]["text"].as_str().expect("text")).unwrap_or(Value::Null)
+    };
+    let roots = send(&a, "writeHtml", json!({"html":"<div>First</div><div>Second</div>"}), false, false)["rootIds"].clone();
+    let draft = db.create_draft(&design, "One").expect("draft").id;
+    let other = db.create_draft(&design, "Two").expect("another draft").id;
+    send(&a, "finishWork", json!({}), false, false);
+    let text = send(&a, "setText", json!({"nodeId":roots[0],"text":"Main"}), false, false)["textNodeId"].clone();
+    send(&b, "setText", json!({"nodeId":roots[0],"draftId":draft,"text":"Branch"}), false, false);
+    send(&a, "setText", json!({"nodeId":roots[0],"draftId":other,"text":"Other"}), false, false);
+    send(&b, "setText", json!({"nodeId":roots[0],"text":971}), true, false);
+    send(&b, "setText", json!({"nodeId":text,"text":"Main"}), false, false);
+    let patch = |id: &Value, copy: &str| json!({"type":"node.patch","id":id,"patch":{"kind":"text","text":copy}});
+    let mut tx = json!({"expectedRevision":1,"transaction":{"id":"late","label":"Batch","operations":[patch(&text,"Late")]}});
+    assert_eq!(send(&b, "applyWebTransaction", tx.clone(), false, false)["reason"], "stale");
+    tx["dryRun"] = json!(true);
+    assert_eq!(send(&b, "applyWebTransaction", tx.clone(), false, false)["fresh"], false);
+    send(&a, "getWebDocument", json!({"rootId":roots[1]}), false, false);
+    let second = send(&b, "setText", json!({"nodeId":roots[1],"text":"Different"}), false, false);
+    assert_eq!(second["revision"], 3);
+    let mut batch: Vec<_> = (0..64).map(|i| patch(&second["textNodeId"], &format!("Item {i}"))).collect();
+    batch.push(patch(&text, "Last"));
+    tx["expectedRevision"] = json!(3);
+    tx["dryRun"] = json!(false);
+    tx["transaction"]["operations"] = json!(batch);
+    assert_eq!(send(&b, "applyWebTransaction", tx.clone(), false, true)["revision"], 4);
+    assert_eq!(send(&b, "applyWebTransaction", tx, false, false)["duplicate"], true);
+    assert_eq!(send(&a, "setText", json!({"nodeId":text,"text":"After retry"}), false, true)["revision"], 5);
+    send(&b, "finishWork", json!({}), false, false);
+    send(&a, "setText", json!({"nodeId":text,"text":"Alone"}), false, false);
+    assert_eq!(db.draft_revision(&design, &draft).expect("draft"), Some(1));
+    assert_eq!(db.draft_revision(&design, &other).expect("other"), Some(1));
+    disconnect(addr, &a);
+    disconnect(addr, &b);
+    assert!(presence.in_design(&design, sheet_db::now_ms()).is_empty());
+}
+
+#[test]
+fn reads_do_not_extend_claims_and_late_completions_do_not_resurrect_them() {
+    use crate::presence::{Agent, AgentKind, CLAIM_MS, Commit, Presence};
+    let p = Presence::default();
+    let a = Agent { session: "a".into(), kind: AgentKind::Codex, name: "A".into() };
+    let b = Agent { session: "b".into(), kind: AgentKind::Claude, name: "B".into() };
+    let start = |agent: &Agent| Some(p.begin("d", agent, "setText", &["x".into()], None));
+    let end = |call, revision| p.conclude("d", call, true, false, Some(Commit { draft: None, revision, nodes: vec!["x".into()] }));
+    assert!(end(start(&a), 1).is_empty());
+    p.complete("d", p.begin("d", &a, "listPages", &[], None), true);
+    assert!(p.in_design("d", sheet_db::now_ms() + CLAIM_MS + 1)[0].node_ids.is_empty());
+    assert!(end(start(&b), 2).is_empty());
+    let older = start(&a);
+    let newer = p.begin("d", &a, "listPages", &[], None);
+    assert_eq!(end(older, 3), vec!["B edited x".to_owned()]);
+    assert_eq!(p.in_design("d", sheet_db::now_ms())[0].call, newer);
+    assert_eq!(end(start(&b), 4), vec!["A edited x".to_owned()]);
+    let pending = start(&a);
+    p.finish("d", "a");
+    assert!(end(pending, 5).is_empty());
+    p.disconnect("b");
+    assert!(p.in_design("d", sheet_db::now_ms()).is_empty());
+    assert!(end(start(&a), 6).is_empty());
+}
+
+#[test]
+fn overlap_claims_follow_commit_order_when_calls_conclude_out_of_order() {
+    use crate::presence::{Agent, AgentKind, Commit, Presence};
+    let p = Presence::default();
+    let a = Agent { session: "a".into(), kind: AgentKind::Codex, name: "A".into() };
+    let b = Agent { session: "b".into(), kind: AgentKind::Claude, name: "B".into() };
+    let commit = |revision| Commit { draft: None, revision, nodes: vec!["x".into()] };
+    let first = p.begin("d", &a, "setText", &["x".into()], None);
+    p.claim("d", first, &commit(10));
+    let second = p.begin("d", &b, "setText", &["x".into()], None);
+    p.claim("d", second, &commit(11));
+    assert_eq!(p.conclude("d", Some(second), true, false, Some(commit(11))), vec!["A edited x".to_owned()]);
+    assert!(p.conclude("d", Some(first), true, false, Some(commit(10))).is_empty());
+    let late = p.begin("d", &a, "setText", &["x".into()], None);
+    p.finish("d", "a");
+    p.claim("d", late, &commit(12));
+    let third = p.begin("d", &b, "setText", &["x".into()], None);
+    assert!(p.conclude("d", Some(third), true, false, Some(commit(13))).is_empty());
+}
+
+#[test]
+fn keyed_no_op_replays_its_original_result_instead_of_overwriting_newer_text() {
+    let db = sheet_db::Db::in_memory().expect("database");
+    let design = db.create("Retry").expect("design").id;
+    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let ctx = crate::tools::Ctx { db: &db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let call = |name, args: Value| ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0));
+    let written = call("writeHtml", json!({"designId":design,"html":"<p>A</p>"}));
+    let node = &written["rootIds"][0];
+    let retry = json!({"designId":design,"nodeId":node,"text":"A","idempotencyKey":"same"});
+    let first = call("setText", retry.clone());
+    assert_eq!((first["applied"].clone(), first["revision"].clone()), (json!(false), json!(1)), "{first}");
+    assert_eq!(db.revision(&design).expect("revision"), Some(1));
+    call("setText", json!({"designId":design,"nodeId":node,"text":"B","expectedRevision":1}));
+    let replay = call("setText", retry);
+    assert_eq!(replay["applied"], false, "{replay}");
+    assert_eq!(replay["duplicate"], true);
+    assert_eq!(replay["reason"], "Nothing changed.");
+    assert_eq!(replay["currentRevision"], 2);
+    let doc = db.get(&design).expect("design").document;
+    let text = doc.index().children(node.as_str().expect("id"))[0].clone();
+    assert!(matches!(doc.nodes.get(&text), Some(sheet_model::Node::Text(t)) if t.text == "B"));
+}
+
+#[test]
+fn guarded_writes_replay_original_receipts_across_restarts_and_reject_changed_intents() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("guard.db");
+    let open = || {
+        let addr = crate::spawn("127.0.0.1:0", path.clone(), Default::default()).expect("server");
+        (addr, client(addr, "codex"))
+    };
+    let (addr, sid) = open();
+    let design = call(addr, &sid, "createDesign", json!({"name":"Guarded"})).0["id"].clone();
+    let insert = json!({"designId":design,"html":"<div>Original</div>","idempotencyKey":"add","expectedRevision":0});
+    let (first, err) = call(addr, &sid, "writeHtml", insert.clone());
+    assert!(!err && first["revision"] == 1, "{first}");
+    let title = &first["rootIds"][0];
+    let text = json!({"designId":design, "nodeId":title, "text":"Newer", "idempotencyKey":"copy", "expectedRevision":1});
+    let edited = call(addr, &sid, "setText", text.clone()).0;
+    assert_eq!(edited["revision"], 2);
+    let stale = call(addr, &sid, "setText", json!({"designId":design, "nodeId":title, "text":"Older","expectedRevision":1})).0;
+    assert_eq!(stale, json!({"applied":false,"reason":"stale","revision":2}));
+    for (tool, args) in [
+        ("setText", json!({"nodeId":title,"text":"Bad","expectedRevision":"2"})),
+        ("setText", json!({"nodeId":title,"text":"Bad","dryRun":true})),
+        ("setText", json!({"nodeId":title,"text":"Bad","draftId":""})),
+        ("writeHtml", json!({"html":"<i/>","parentId":title,"pageId":"missing"})),
+        ("writeHtml", json!({"html":"<i/>","parentId":title,"replaceId":title})),
+        ("writeHtml", json!({"html":"<i/>","parentId":false})),
+        ("writeHtml", json!({"html":"<i/>","idempotencyKey":" "})),
+        ("writeHtml", json!({"html":"<i/>","idempotencyKey":"add"})),
+        ("createFrame", json!({"expectedRevision":0})),
+        ("applyWebTransaction", json!({"dryRun":"true","expectedRevision":2,"transaction":{"id":"bad","label":"Bad","operations":[{"type":"page.setName","name":"Bad"}]}})),
+    ] {
+        let mut args = args;
+        args["designId"] = design.clone();
+        assert!(call(addr, &sid, tool, args.clone()).1, "{tool} {args}");
+    }
+    let doc = call(addr, &sid, "getWebDocument", json!({"designId":design})).0;
+    assert_eq!(doc["revision"], 2);
+    assert_eq!(doc["document"]["nodes"][edited["textNodeId"].as_str().expect("text")]["text"], "Newer");
+    let replace = json!({"designId":design,"replaceId":title,"html":"<div>Replacement</div>","idempotencyKey":"swap","expectedRevision":2});
+    let swap = call(addr, &sid, "writeHtml", replace.clone()).0;
+    assert_eq!(swap["revision"], 3);
+    disconnect(addr, &sid);
+    let (addr, sid) = open();
+    for (tool, args, original) in [("writeHtml", insert.clone(), &first), ("setText", text, &edited), ("writeHtml", replace, &swap)] {
+        let (retry, err) = call(addr, &sid, tool, args);
+        assert!(!err && retry["duplicate"] == true, "{retry}");
+        assert_eq!(retry["revision"], original["revision"]);
+        assert_eq!(retry["originalRevision"], original["revision"]);
+        assert_eq!(retry["currentRevision"], 3);
+        assert_eq!(retry["rootIds"], original["rootIds"]);
+        assert_eq!(retry["textNodeId"], original["textNodeId"]);
+        assert_eq!(retry["changedNodeIds"], json!([]));
+    }
+    let mut again = insert;
+    again["idempotencyKey"] = json!("another");
+    assert_eq!(call(addr, &sid, "writeHtml", again.clone()).0["reason"], "stale");
+    again["expectedRevision"] = json!(3);
+    let next = call(addr, &sid, "writeHtml", again).0;
+    assert_eq!(next["revision"], 4);
+    assert_ne!(next["rootIds"], first["rootIds"]);
+    disconnect(addr, &sid);
+}
+
+#[test]
+fn concurrent_retries_return_one_set_of_roots_per_target() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("race.db"), Default::default()).expect("server");
+    let sessions: Vec<_> = (0..6).map(|_| client(addr, "codex")).collect();
+    let design = call(addr, &sessions[0], "createDesign", json!({"name":"Retries"})).0["id"].clone();
+    let draft = call(addr, &sessions[0], "createBranch", json!({"designId":design,"name":"Branch"})).0["id"].clone();
+    let mut request = json!({"designId":design,"html":"<div>Once</div>","expectedRevision":0,"idempotencyKey":"same"});
+    let mut previous = Value::Null;
+    for on_draft in [false, true] {
+        if on_draft { request["draftId"] = draft.clone(); }
+        let go = std::sync::Barrier::new(sessions.len());
+        let replies = std::thread::scope(|scope| {
+            let handles: Vec<_> = sessions.iter().map(|sid| {
+                let (args, go) = (request.clone(), &go);
+                scope.spawn(move || {
+                    go.wait();
+                    call(addr, sid, "writeHtml", args)
+                })
+            }).collect();
+            handles.into_iter().map(|h| h.join().expect("reply")).collect::<Vec<_>>()
+        });
+        assert_eq!(replies.iter().filter(|(v, _)| v["duplicate"] != true).count(), 1, "{replies:?}");
+        let roots = &replies[0].0["rootIds"];
+        assert_ne!(roots, &previous);
+        assert!(replies.iter().all(|(v, err)| !err && v["rootIds"] == *roots && v["revision"] == 1));
+        previous = roots.clone();
+    }
+    for sid in sessions { disconnect(addr, &sid); }
+}
+
+#[test]
+fn dry_runs_check_freshness_without_claiming_ids_and_retries_compare_typed_bodies() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("keys.db"), Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    let design = call(addr, &sid, "createDesign", json!({"name":"Keys"})).0["id"].clone();
+    let frame = call(addr, &sid, "createFrame", json!({"designId":design})).0["frameId"].clone();
+    let draft = call(addr, &sid, "createBranch", json!({"designId":design,"name":"Compare"})).0["id"].clone();
+    for (target, rev) in [(json!({"designId":design}), 1), (json!({"designId":design,"draftId":draft}), 0)] {
+        let mut args = target.clone();
+        args["transaction"] = json!({"id":"tone","label":"Tone","operations":[
+            {"type":"node.patch","id":frame,"patch":{"kind":"element","styles":{"color":"#333333"}}},
+            {"type":"node.patch","id":frame,"patch":{"kind":"element","styles":{"display":"flex"}}}
+        ]});
+        args["dryRun"] = json!(true);
+        args["expectedRevision"] = json!(rev + 1);
+        let send = |args: &Value| call(addr, &sid, "applyWebTransaction", args.clone());
+        let preview = send(&args).0;
+        assert!(preview["valid"] == true && preview["fresh"] == false && preview["applied"] == false && preview["revision"] == rev, "{preview}");
+        args["dryRun"] = json!(false);
+        assert_eq!(send(&args).0["reason"], "stale");
+        args["expectedRevision"] = json!(rev);
+        let result = send(&args).0;
+        assert!(result["applied"] == true && result["duplicate"].is_null(), "{result}");
+        let mut same = args.clone();
+        same["transaction"]["operations"][0]["patch"]["attributes"] = json!({});
+        assert_eq!(send(&same).0["duplicate"], true);
+        let mut conflict = args.clone();
+        conflict["transaction"]["operations"][0]["patch"]["styles"]["color"] = json!("#123abc");
+        let (message, error) = send(&conflict);
+        assert!(error && message.as_str().is_some_and(|m| m.contains("Idempotency conflict")), "{message}");
+        args["transaction"]["operations"].as_array_mut().expect("ops").reverse();
+        assert!(send(&args).1);
+        let doc = call(addr, &sid, "getWebDocument", target).0;
+        assert_eq!(doc["revision"], rev + 1);
+        assert_eq!(doc["document"]["nodes"][frame.as_str().expect("frame")]["styles"]["color"], "#333333");
+    }
+    disconnect(addr, &sid);
+}
+
+#[test]
+fn computed_styles_and_exports_distinguish_local_global_and_inherited_type() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "read".into(), kind: crate::AgentKind::Codex, name: "Reader".into() };
+    let ctx = crate::tools::Ctx { db: &db, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &Default::default() };
+    let design = db.create("CSS").expect("design").id;
+    let tool = |name, mut args: Value| {
+        args["designId"] = json!(design);
+        ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0))
+    };
+    let a = tool("writeHtml", json!({"html":"<style>.kicker{color:#2248e8;display:flex;gap:20px}</style><div class='kicker'><div>Radio</div><div>Hall</div></div>"}));
+    let b = tool("writeHtml", json!({"cssScope":"local","html":"<style>:root{--ink:#d05020}.kicker, :is(b,em){color:var(--ink);display:grid}</style><div class='kicker'><b>Hall</b></div>"}));
+    let row = a["rootIds"][0].as_str().expect("row");
+    let other = b["rootIds"][0].as_str().expect("second");
+    let doc = db.get(&design).expect("read").document;
+    let nested = doc.index().children(other)[0].clone();
+    let computed = |id: &str| tool("getComputedStyles", json!({"nodeIds":[id],"includeSources":true}))["nodes"][id].clone();
+    let first = computed(row);
+    assert_eq!(first["effective"]["color"], "#2248e8");
+    assert_eq!(first["effective"]["column-gap"], "20px");
+    assert_eq!(first["sources"]["column-gap"]["property"], "gap");
+    assert_eq!(first["sources"]["display"]["selector"], ".kicker");
+    assert_eq!(computed(other)["effective"]["color"], "#d05020");
+    assert_eq!(computed(&nested)["effective"]["display"], "grid");
+    let outline = tool("getTreeSummary", json!({}));
+    assert!(outline["outline"].as_str().is_some_and(|s| s.contains("flex-row") && s.contains(" grid")), "{outline}");
+    tool("writeHtml", json!({"html":"<style>.kicker{color:#dd0000}</style><div class='kicker'>Global</div>"}));
+    assert_eq!(computed(row)["effective"]["color"], "#dd0000");
+    let family = tool("writeHtml", json!({"html":"<section style='font-family:Inter;font-size:20px;font-weight:700;color:#2248e8'><div>Radio</div></section>"}));
+    let parent = family["rootIds"][0].as_str().expect("parent");
+    let child = db.get(&design).expect("read").document.index().children(parent)[0].clone();
+    let inherited = computed(&child);
+    assert_eq!(inherited["inline"], json!({}));
+    assert_eq!(inherited["styles"], json!({}));
+    assert_eq!(inherited["effective"]["font-size"], "20px");
+    assert_eq!(inherited["effective"]["font-weight"], "700");
+    assert_eq!(inherited["sources"]["font-weight"]["nodeId"], parent);
+    assert_eq!(inherited["sources"]["font-weight"]["inherited"], true);
+    let out = tool("exportCode", json!({"rootId":child,"language":"jsx"}));
+    let code = out["code"].as_str().expect("code");
+    for value in ["fontSize", "20px", "fontWeight", "700", "#2248e8"] { assert!(code.contains(value), "{code}"); }
+    assert_eq!(computed(&child)["inline"], json!({}));
+}
+
 #[test]
 fn branch_conflict_needs_a_resolution_before_it_applies() {
     let dir = tempfile::tempdir().expect("branch database");

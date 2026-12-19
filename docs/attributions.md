@@ -17,11 +17,30 @@ Sheet itself is open source under the [MIT License](../LICENSE). Bundled third-p
 | --- | --- | --- |
 | **Paper Shaders** (19 GLSL shaders) | `apps/native/crates/sheet-shaders/data/` | [Apache License 2.0](../apps/native/crates/sheet-shaders/data/LICENSE-paper-shaders) |
 | **Stack Sans** (bundled desktop font) | `apps/native/apps/sheet/fonts/` | [SIL Open Font License 1.1](../apps/native/apps/sheet/fonts/OFL.txt) |
+| **Canvas fonts** (listed below) | `apps/native/crates/sheet-render/fonts/` | [Copyright notices and SIL Open Font License 1.1](../apps/native/crates/sheet-render/fonts/OFL.txt) |
 | **Website fonts & icons** (Allo, Geist, Devicon, LobeHub) | `apps/site/public/` | [allo-license.txt](../apps/site/public/fonts/allo-license.txt), [geist-license.txt](../apps/site/public/fonts/geist-license.txt), [LICENSE-Devicon](../apps/site/public/licenses/LICENSE-Devicon), [LICENSE-LobeHub](../apps/site/public/licenses/LICENSE-LobeHub) |
+
+The renderer bundles Archivo, DM Sans, Fira Code, Geist, Geist Mono,
+[IBM Plex Mono](https://github.com/google/fonts/tree/main/ofl/ibmplexmono),
+IBM Plex Sans, [Inter](https://github.com/rsms/inter), JetBrains Mono, Lora,
+Manrope, Outfit, Paper Mono, Playfair Display, Roboto Mono, Space Grotesk,
+[Space Mono](https://github.com/google/fonts/tree/main/ofl/spacemono) and Spline Sans Mono.
+Most `-latin.ttf` files are Latin subsets converted from WOFF2. The five
+legacy filenames for IBM Plex Mono Bold, IBM Plex Sans, Lora, Playfair
+Display and Space Mono Bold contain the full, unmodified TTFs from
+[Google Fonts](https://github.com/google/fonts/tree/main/ofl). This preserves
+the original files for the families with reserved font names.
+
+`sheet-canvas-sans.ttf` is the bundled `inter-latin.ttf` 4.001 with a private
+family name for design text, so Rune’s static interface fonts do not shadow
+the variable face. Only name records 1, 3, 4 and 6 and the checksum were
+changed (fontTools 4.69.1); glyphs, metrics and axes are identical. The Plex
+Mono Regular and Medium and Space Mono Regular files are unmodified upstream
+TTFs. Family names in saved and exported CSS are unchanged.
 
 ## Key open-source dependencies and vendored crates
 
-- **[Rune](https://github.com/anomalyco/rune)** — Native Rust UI framework and GPU renderer powering the desktop app (including patched `apps/native/vendor/rune-fx`).
+- **[Rune](https://github.com/anomalyco/rune)** — Native Rust UI framework and GPU renderer powering the desktop app (including patched `apps/native/vendor/rune-fx`). See the [MIT license](../apps/native/notices/LICENSE-rune) and the [BSD notice for `rune-text` path stroking](../apps/native/notices/LICENSE-rune-text).
 - **[Taffy](https://github.com/DioxusLabs/taffy)** — Flexbox, grid, and block layout engine.
 - **[grafta-figfile](../apps/native/vendor/grafta-figfile/LICENSE)** — Vendored patched `.fig` file decoder (`apps/native/vendor/grafta-figfile`).
 - **SQLite (`rusqlite`)**, **`wgpu`**, and **`naga`** — Local storage and cross-platform GPU rendering / shader translation.

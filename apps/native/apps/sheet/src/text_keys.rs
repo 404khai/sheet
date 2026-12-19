@@ -30,7 +30,9 @@ impl Editor {
         if !self.is_text() {
             return false;
         }
-        let Some(style) = self.text_style() else { return false };
+        if self.canvas_text.as_ref().is_some_and(|ct| ct.edit.is_composing()) { return false; }
+        let selection = self.canvas_text.as_ref().is_some_and(|ct| ct.has_selection());
+        let Some(style) = self.selected_run_style().or_else(|| self.text_style()) else { return false };
         let (name, value, label) = match command {
             TextCommand::Bold => ("font-weight", if style.font_weight >= 600.0 { "400".to_owned() } else { "700".to_owned() }, "Bold"),
             TextCommand::Italic => ("font-style", if style.italic { "normal".to_owned() } else { "italic".to_owned() }, "Italic"),
@@ -41,7 +43,13 @@ impl Editor {
                 ("font-size", format!("{next}px"), "Font size")
             }
         };
-        self.set_styles(db, std::collections::BTreeMap::from([(name.to_owned(), Some(value))]), label);
+        if selection && !matches!(command, TextCommand::Align(_)) {
+            self.format_selection(db, name, &value);
+        } else {
+            let previous = self.revision();
+            let committed = self.commit_styles(db, std::collections::BTreeMap::from([(name.to_owned(), Some(value))]), label);
+            self.text_command_saved(previous, committed);
+        }
         true
     }
 }

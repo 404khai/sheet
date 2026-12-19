@@ -98,6 +98,13 @@ impl<'a> Element for DocEl<'a> {
     fn focused(&self) -> bool { self.assume_interaction }
     fn focus_visible(&self) -> bool { self.assume_interaction }
     fn focus_within(&self) -> bool { self.assume_interaction }
+    fn checked(&self) -> bool {
+        match self.tag() {
+            "input" => matches!(self.attr("type"), Some("checkbox" | "radio")) && (self.assume_interaction || self.attr("checked").is_some()),
+            "option" => self.assume_interaction || self.attr("selected").is_some(),
+            _ => false,
+        }
+    }
     fn hovered(&self) -> bool {
         if self.assume_interaction { return true; }
         let Some(h) = self.hovered else { return false };
@@ -131,7 +138,8 @@ pub fn rules_for(doc: &Document, viewport: (f32, f32), id: &str) -> Vec<Matched>
         for rule in sheet.ordered_rules() {
             let applies = rule.conditions.iter().all(|c| match c {
                 Condition::Media { query } => media_matches(query, viewport, false),
-                Condition::Container { .. } | Condition::Supports { .. } => true,
+                Condition::Container { .. } => true,
+                Condition::Supports { query } => crate::cascade::supports_matches(query),
                 Condition::Keyframes { .. } => false,
             });
             if !applies {

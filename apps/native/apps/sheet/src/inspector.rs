@@ -13,14 +13,22 @@ use sheet_render::SvgPaintKind;
 
 use crate::widgets::Felt;
 use crate::App;
-use crate::editor::{Editor, Gesture, covered};
+use crate::editor::{Editor, Gesture};
 use crate::icons::{icon, solid};
 use crate::menu::{Item, Menu};
 use crate::motion::Motion;
 use crate::props::{Paint, ShadowLayer, dimension, replace_drop_shadow, shadow_parts};
 use crate::theme::{Theme, mo, ty};
 use crate::variables::Edit as VarEdit;
-use crate::widgets::{Seg, Slide, empty, field, field_input, ghost, icon_button, kbd, label, primary, segmented, slider, solid_sheet};
+use crate::widgets::{Seg, Slide, field, field_input, ghost, icon_button, kbd, label, primary, segmented, slider, solid_sheet};
+
+mod auto_layout;
+mod source;
+mod selection_styles;
+mod text_range;
+pub(crate) use source::property_editor;
+pub(crate) use text_range::{range_popup_open, text_range_bar};
+use source::{inspect_button, source_line};
 
 /// What sits before a field's value: a letter (X, W), an icon, or nothing.
 #[derive(Clone, Copy)]
@@ -48,6 +56,12 @@ fn quick_label(name: &str) -> String {
         "letter-spacing" => "Letter spacing",
         "gap" => "Gap",
         "padding" => "Padding",
+        "row-gap" => "Row gap",
+        "column-gap" => "Column gap",
+        "padding-top" => "Top padding",
+        "padding-right" => "Right padding",
+        "padding-bottom" => "Bottom padding",
+        "padding-left" => "Left padding",
         "box-shadow" | "text-shadow" | "filter" => "Shadow",
         other => return other.replace('-', " "),
     }
@@ -100,12 +114,26 @@ fn quick(t: &Theme, ed: &Editor, name: &'static str, prefix: Prefix, hint: &str)
     if name == "border-radius" && let Some(value) = ed.style(name).filter(|value| value.contains("var(")) {
         well = well.help(value.to_owned());
     }
-    well.child(el().grow(1.0).min_w(0.0).child(input))
+    well = well.child(el().grow(1.0).min_w(0.0).child(input));
+    if name != "gap" && ed.bindable(name) {
+        let anchor = format!("bind/{name}");
+        let bound = ed.inspection.sources.get(name).is_some_and(|s| !s.variables.is_empty()) || ed.style(name).is_some_and(|s| s.contains("var("));
+        let help = format!("Bind {} to a variable", quick_label(name));
+        well = well.hover_group_pointer().child(el().key(anchor.clone()).size(15.0, 22.0).center().focusable(true)
+            .label(help.clone()).help(help).group_opacity(if bound { 1.0 } else { 0.5 }, 1.0)
+            .child(icon("link", 12.0, if bound { t.component } else { t.muted_fg })).on_press(move |s: &mut App| {
+                if let Some(ed) = s.editor_mut() {
+                    ed.inspect_property(name, &anchor);
+                    if !bound { ed.show_bindings(); }
+                }
+            }));
+    }
+    well
 }
 
 /// A section: a title (muted when the section is empty, as an add-row), a control at the
 /// right, and its body.
-fn section(t: &Theme, title: &str, active: bool, trailing: Option<El>, body: Option<El>) -> El {
+pub(crate) fn section(t: &Theme, title: &str, active: bool, trailing: Option<El>, body: Option<El>) -> El {
     // Titles are small and firm; an empty section (an add-row) is muted and tight, so the
     // panel reads as a few strong groups rather than a stack of equal boxes. A hairline inset
     // from both edges separates groups.
@@ -230,7 +258,7 @@ fn export_section(t: &Theme, ed: &Editor, id: &str) -> El {
                 }
             });
         });
-    section(t, "Export", true, Some(add), Some(body.child(export)))
+    section(t, "Export", true, Some(add), Some(body.children(crate::panels::export_check(t, ed, Some(id), false)).child(export)))
 }
 
 fn write_layer_export(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
@@ -259,11 +287,17 @@ pub fn view(t: &Theme, ed: &Editor) -> El {
             .child(label("Shift-click a sibling to add or remove it.", ty::SM, t.muted_fg).wrap().w_full())
             .child(row().items_center().gap(8.0)
                 .child(primary(t, "selection/group", "Group").help("Group  ⌘G").on_press(|s: &mut App| s.with_editor(|ed, db| ed.group(db))))
-                .child(ghost(t, "selection/frame", "Frame selection").on_press(|s: &mut App| s.with_editor(|ed, db| ed.frame_selection(db)))));
-        return section(t, &title, true, None, Some(actions));
+                .child(ghost(t, "selection/frame", "Frame selection").on_press(|s: &mut App| s.with_editor(|ed, db| ed.frame_selection(db)))))
+            .child(crate::editor::wrap_button(t));
+        return col().w_full()
+            .child(section(t, &title, true, None, Some(actions)))
+            .child(selection_styles::common(t, ed))
+            .child(selection_styles::colors(t, ed));
     }
     match ed.selected.clone() {
-        Some(id) => col().key("selection-settings").w_full().child(selection(t, ed, id)).child(variables(t, ed)),
+        Some(id) => col().key("selection-settings").w_full().child(selection(t, ed, id))
+            .children((!ed.is_text() && !ed.is_svg()).then(|| selection_styles::colors(t, ed)))
+            .child(variables(t, ed)),
         None => col().key("page-settings").w_full().child(page(t, ed)).child(variables(t, ed)),
     }
 }
@@ -346,12 +380,10 @@ fn var_search(e: &mut Editor) -> Option<&mut rune::TextEdit> {
 fn font_variable_menu(name: &str, value: &str) -> Menu {
     let (name, value) = (name.to_owned(), value.to_owned());
     let current = value.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']).to_owned();
-    let families = rune::text::installed_families();
-    let mut m = Menu::new(format!("var/show/{name}").as_str(), move |s: &mut App, family: &str, _: &mut Tx| {
+    let m = Menu::new(format!("var/show/{name}").as_str(), move |s: &mut App, family: &str, _: &mut Tx| {
         let rest: Vec<&str> = value.split(',').skip(1).map(str::trim).filter(|f| !f.is_empty()).collect();
         let fallback = if rest.is_empty() {
-            let mono = rune::text::installed_families().iter().any(|f| f.name() == family && f.monospace());
-            vec![if mono { "monospace" } else { "sans-serif" }]
+            vec![family_fallback(family)]
         } else {
             rest
         };
@@ -359,13 +391,7 @@ fn font_variable_menu(name: &str, value: &str) -> Menu {
         let name = name.clone();
         s.with_editor(move |e, db| e.set_variable(db, &name, &css));
     });
-    if families.is_empty() {
-        m = m.item(Item::new("none", "No installed fonts were found").enabled(false));
-    }
-    for f in families {
-        m = m.item(Item::new(f.name(), f.name()).checked(f.name().eq_ignore_ascii_case(&current)));
-    }
-    m
+    font_choices(m, &current)
 }
 
 /// The weight stops for a font-weight variable.
@@ -506,7 +532,8 @@ fn variables(t: &Theme, ed: &Editor) -> El {
         None => Vec::new(),
     };
     let pool: &[crate::variables::Variable] = if mode.is_some() { &in_mode } else { pool };
-    let head = fold_head(t, "variables", "Variables", Some(pool.len()), open, |s: &mut App| {
+    let title = if ed.selected.is_some() { "Variables" } else { "Theme variables" };
+    let head = fold_head(t, "variables", title, Some(pool.len()), open, |s: &mut App| {
         if let Some(e) = s.editor_mut() {
             e.variables_open = !e.variables_open;
         }
@@ -870,13 +897,14 @@ fn selection(t: &Theme, ed: &Editor, id: String) -> El {
     } else {
         name
     };
-    let glyph_name = ed.doc.nodes.get(&id).map(|n| crate::editor_view::layer_glyph(n, 1)).unwrap_or("app-window");
-    let mut body = col().w_full().children((!ed.instance_roots.contains(&id)).then(||
+    let glyph_name = if text { "type" } else { ed.doc.nodes.get(&id).map(|n| crate::editor_view::layer_glyph(n, 1)).unwrap_or("app-window") };
+    let mut body = col().w_full().children(crate::editor_view::navigation::trail(t, ed, &id)).children((!ed.instance_roots.contains(&id)).then(||
         row().w_full().px(12.0).py(10.0).gap(8.0).items_center().border_sides([0.0, 0.0, 1.0, 0.0], t.line)
             .child(icon(glyph_name, 16.0, t.ink))
             .child(label(name, ty::MEDIUM, t.ink).truncate().grow(1.0).min_w(0.0))
-            .child(row().h(20.0).px(6.0).radius(6.0).items_center().fill(t.well).child(label(tag, ty::MONO_XS, t.muted_fg)))
+        .child(row().h(20.0).px(6.0).radius(6.0).items_center().fill(t.well).child(label(if text { "Text".into() } else { tag }, ty::MONO_XS, t.muted_fg)))
     ));
+    if let Some(actions) = crate::editor_view::navigation::restricted(t, ed, &id) { return body.child(actions); }
     if let Some(device) = ed.doc.nodes.get(&id).and_then(sheet_model::frames::DeviceFrame::of)
         && let Some(i) = ed.layout.by_node.get(&id)
     {
@@ -890,10 +918,17 @@ fn selection(t: &Theme, ed: &Editor, id: String) -> El {
     if let Some(c) = component(t, ed, &id) {
         body = body.child(c);
     }
-    body = body.child(layout(t, ed, &target, text, svg));
-    if !text && !svg {
-        body = body.child(auto_layout(t, ed)).child(radius(t, ed));
+    if let Some(selection) = text_range::selection(t, ed, &id) {
+        return body.child(selection);
     }
+    body = body.child(layout(t, ed, &target, text, svg));
+    if !svg && (!text || ed.target_style().is_some_and(|s| s.display.is_flex() || s.display.is_grid())) {
+        body = body.child(auto_layout::section_view(t, ed));
+    }
+    if let Some(grids) = crate::frame_grids::controls(t, ed, &id) {
+        body = body.child(grids);
+    }
+    if !text && !svg { body = body.child(radius(t, ed)); }
     body = body.child(blending(t, ed));
     if svg {
         let (fill, colors) = svg_fill(t, ed);
@@ -949,7 +984,9 @@ fn page(t: &Theme, ed: &Editor) -> El {
         .child(section(t, "Page", true, None, Some(col().w_full().gap(8.0)
             .child(row().w_full().items_center().gap(8.0).child(icon("file", 14.0, t.muted_fg)).child(label(page_name, ty::SM, t.ink).truncate()))
             .child(row().w_full().gap(6.0).items_center().child(el().grow(1.0).min_w(0.0).child(well)).child(eye)))))
-        .child(empty(t, "Nothing selected", &format!("Click a layer on the canvas or in the list. {} layers in this design.", ed.doc.node_count()), None))
+        .child(row().w_full().px(12.).py(10.).gap(8.).items_center()
+            .child(ghost(t, "page/appearance", "App theme…").grow(1.).on_press(App::open_settings))
+            .child(ghost(t, "page/agents", "Agents…").grow(1.).on_press(App::open_agents)))
 }
 
 /// A small "+ name" chip that adds a component property.
@@ -1080,6 +1117,7 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
     let b = ed.bound_selection()?;
     let (inst, c) = (&b.instance, &b.component);
     let at_root = ed.selected.as_deref() == Some(inst.root_id.as_str());
+    let overrides: Vec<_> = ed.doc.text_bindings(inst).filter(|b| b.overridden).collect();
     let mut list = col().w_full().gap(8.0).pt(4.0);
     for p in &c.props {
         let (iid, name) = (inst.id.clone(), p.name.clone());
@@ -1126,7 +1164,7 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
                 prop_options(t, &iid, &name, &chosen, options.iter().cloned().map(PropValue::Number).collect())
             }
             PropKind::Text { .. } | PropKind::Attribute { .. } | PropKind::String { .. } | PropKind::Number { .. } => match &ed.prop_edit {
-                Some(PropEdit::Value { instance, prop, field }) if *instance == inst.id && *prop == p.name => {
+                Some(PropEdit::Value { instance, prop, field, .. }) if *instance == inst.id && *prop == p.name => {
                     let key = format!("prop/{name}/value");
                     let save = |s: &mut App, _tx: &mut Tx| s.with_editor(|e, db| e.commit_prop_edit(db));
                     row().w_full().h(28.0).child(field_input(t, inline_input(t, field, &key, false, "", prop_field).on_submit(save).on_focus_lost(save), &key))
@@ -1186,17 +1224,42 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
                             s.paste_layers(tx);
                         }))
                     .child(icon_button(t, &format!("prop/{name}/reset"), "reset", "Restore this slot’s default layers")
-                        .on_press(move |s: &mut App| s.with_editor(|e, db| e.reset_instance(db, &iid, Some(&name)))))
+                        .on_press(move |s: &mut App| s.with_editor(|e, _| e.preview_reset(&iid, Some(&name)))))
             }
         };
-        list = list.child(col().key(format!("prop/{}/row", p.name)).w_full().gap(4.0).child(title).child(control));
+        let mut field = col().key(format!("prop/{}/row", p.name)).w_full().gap(4.0).child(title).child(control);
+        let mut count = 0;
+        for binding in overrides.iter().filter(|b| b.prop == p.name) {
+            count += 1;
+            let id = binding.node_id.to_owned();
+            let (jump, instance) = (id.clone(), inst.id.clone());
+            let visible = format!("Showing “{}”", binding.visible_text);
+            let source = format!("Overridden on {}", binding.layer);
+            field = field.child(row().w_full().items_center().gap(4.0)
+                .child(col().key(format!("override/{id}/reveal")).grow(1.0).min_w(0.0).gap(3.0).padding(6.0)
+                    .fill(t.component.alpha(0.06)).hover(t.component.alpha(0.12)).radius(7.0).focusable(true)
+                    .label(format!("{source} · {visible}")).help("Select the text layer with this override")
+                    .child(label(visible.clone(), ty::SM, t.ink).w_full().truncate().help(visible))
+                    .child(label(source, ty::XS, t.component).w_full().truncate())
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        if let Some(e) = s.editor_mut() { crate::editor_view::navigation::navigate(e, &jump, tx); }
+                    }))
+                .child(ghost(t, &format!("override/{id}/clear"), "Clear")
+                    .help("Clear only this text override and show the prop value")
+                    .on_press(move |s: &mut App| s.with_editor(|e, db| e.clear_text_override(db, instance.clone(), id.clone())))));
+        }
+        if count > 0 {
+            let message = if count == 1 { "this override".to_owned() } else { format!("these {count} overrides") };
+            field = field.child(label(format!("Changing {} clears {message}.", p.name), ty::XS, t.muted_fg).w_full().wrap());
+        }
+        list = list.child(field);
     }
     let iid = inst.id.clone();
     let shared = ed.editing_shared_props;
     list = list.child(row().key("instance/actions").w_full().items_center().gap(8.0)
         .children(at_root.then(|| ghost(t, "instance/reset", "Reset instance")
             .help("Restore props, slots and overrides without moving this instance")
-            .on_press(move |s: &mut App| s.with_editor(|e, db| e.reset_instance(db, &iid, None)))))
+            .on_press(move |s: &mut App| s.with_editor(|e, _| e.preview_reset(&iid, None)))))
         .child(row().key("instance/shared").h(26.0).px(6.0).radius(6.0).items_center().focusable(true).hover(t.hover)
             .child(label(if shared { "Done" } else { "Edit shared props" }, ty::XS, t.muted_fg))
             .on_press(move |s: &mut App| {
@@ -1258,6 +1321,9 @@ fn layout(t: &Theme, ed: &Editor, target: &str, text: bool, svg: bool) -> El {
     });
     let fit = if text { "Fit" } else { "Auto" };
     let mut fields = col().w_full().gap(6.0);
+    if let Some(summary) = auto_layout::placement(t, ed, target) {
+        fields = fields.child(summary);
+    }
     if free {
         fields = fields.child(row().w_full().gap(6.0)
             .child(quick(t, ed, "left", Prefix::Letter("X"), "0"))
@@ -1308,58 +1374,10 @@ fn constraint_picker(t: &Theme, axis: crate::constraints::Axis, pin: crate::cons
 }
 
 /// An on/off setting: its name, then a switch you can tap or drag (`widgets::switch`).
-fn checkbox(t: &Theme, key: &str, text: &str, on: bool, set: impl Fn(&mut App, bool) + 'static) -> El {
+pub(crate) fn checkbox(t: &Theme, key: &str, text: &str, on: bool, set: impl Fn(&mut App, bool) + 'static) -> El {
     row().w_full().h(26.0).gap(8.0).items_center()
         .child(label(text.to_owned(), ty::SM, t.ink).grow(1.0).min_w(0.0))
         .child(crate::widgets::switch(t, key, text, on, move |s, on, _| set(s, on)))
-}
-
-/// Flexbox as auto layout: direction, wrapping, the nine alignment spots, gap and padding.
-fn auto_layout(t: &Theme, ed: &Editor) -> El {
-    let flex = matches!(ed.style("display"), Some("flex") | Some("inline-flex"));
-    let add = styles(&[("display", "flex"), ("flex-direction", "column"), ("gap", "8px")]);
-    const REMOVE: &[&str] = &["display", "flex-direction", "flex-wrap", "gap", "justify-content", "align-items"];
-    let toggle = add_remove(t, "flex", flex, add, REMOVE, "Auto layout");
-    if !flex {
-        return section(t, "Auto layout", false, Some(toggle), None);
-    }
-    let column = ed.style("flex-direction").is_some_and(|d| d.starts_with("column"));
-    let wrap = ed.style("flex-wrap").is_some_and(|w| w.starts_with("wrap"));
-    let dir = |d: &'static str| move |s: &mut App| s.with_editor(|e, db| e.set_style(db, "flex-direction", Some(d.to_owned())));
-    let direction = row().gap(2.0).padding(2.0).radius(8.0).fill(t.well)
-        .child(glyph(t, "flex/col".into(), "arrow-down", column, "Vertical").on_press(dir("column")))
-        .child(glyph(t, "flex/row".into(), "arrow-right", !column, "Horizontal").on_press(dir("row")))
-        .child(glyph(t, "flex/wrap".into(), "corner-down-left", wrap, "Wrap").on_press(move |s: &mut App| {
-            s.with_editor(|e, db| e.set_style(db, "flex-wrap", if wrap { None } else { Some("wrap".into()) }));
-        }));
-    // Main axis is `justify-content`, cross axis `align-items`; the grid is drawn x by y.
-    let spot = |v: Option<&str>| match v.unwrap_or("flex-start") {
-        "center" => 1,
-        "flex-end" | "end" => 2,
-        _ => 0,
-    };
-    let (jx, ay) = (spot(ed.style("justify-content")), spot(ed.style("align-items")));
-    let (cur_x, cur_y) = if column { (ay, jx) } else { (jx, ay) };
-    let mut grid = col().size(78.0, 78.0).padding(4.0).radius(8.0).fill(t.field).border(1.0, t.field_edge);
-    const VALUES: [&str; 3] = ["flex-start", "center", "flex-end"];
-    for (y, vy) in VALUES.into_iter().enumerate() {
-        let mut r = row().w_full().grow(1.0);
-        for (x, vx) in VALUES.into_iter().enumerate() {
-            let on = x == cur_x && y == cur_y;
-            let (main, cross) = if column { (vy, vx) } else { (vx, vy) };
-            r = r.child(
-                el().key(format!("flex/spot/{x}{y}")).grow(1.0).h_full().radius(5.0).center().hover(t.hover).focusable(true)
-                    .child(if on { el().size(12.0, 3.0).radius(2.0).fill(t.selection) } else { el().size(3.0, 3.0).radius(2.0).fill(t.muted_fg.alpha(0.6)) })
-                    .on_press(move |s: &mut App| s.with_editor(|e, db| e.set_styles(db, styles(&[("justify-content", main), ("align-items", cross)]), "Align"))),
-            );
-        }
-        grid = grid.child(r);
-    }
-    let right = col().grow(1.0).min_w(0.0).gap(6.0)
-        .child(direction)
-        .child(quick(t, ed, "gap", Prefix::Letter("Gap"), "0"))
-        .child(quick(t, ed, "padding", Prefix::Letter("Pad"), "0"));
-    section(t, "Auto layout", true, Some(toggle), Some(row().w_full().gap(8.0).child(grid).child(right)))
 }
 
 fn radius(t: &Theme, ed: &Editor) -> El {
@@ -1374,15 +1392,15 @@ fn radius(t: &Theme, ed: &Editor) -> El {
     });
     section(t, "Radius", true, None, Some(row().w_full().gap(6.0).items_end()
         .child(el().grow(1.0).min_w(0.0).child(s))
-        .child(el().w(64.0).child(quick(t, ed, "border-radius", Prefix::Icon("corners"), "0")))))
+        .child(el().w(96.0).child(quick(t, ed, "border-radius", Prefix::Icon("corners"), "0")))))
 }
 
 fn blending(t: &Theme, ed: &Editor) -> El {
-    let opacity = ed.style("opacity").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(1.0).clamp(0.0, 1.0);
+    let opacity = ed.target_style().map_or(1.0, |s| s.opacity).clamp(0.0, 1.0);
     let s = slider(t, "opacity/slider", "Opacity", format!("{}%", (opacity * 100.0).round()), opacity, |s: &mut App, v, phase, _| {
         let pct = (v * 100.0).round();
         s.with_editor(|e, db| match phase {
-            Slide::Moving => e.preview_styles(BTreeMap::from([("opacity".to_owned(), (pct < 100.0).then(|| format!("{}", pct / 100.0)))])),
+            Slide::Moving => e.preview_styles(BTreeMap::from([("opacity".to_owned(), Some(format!("{}", pct / 100.0)))])),
             Slide::Done { cancelled } => e.end_style_preview(db, cancelled, "Opacity"),
         });
     });
@@ -1580,6 +1598,7 @@ fn effects(t: &Theme, ed: &Editor) -> El {
 #[derive(Clone)]
 enum PaintTarget {
     Fill,
+    TextRange,
     Border,
     Shadow(&'static str, ShadowLayer, String),
     Svg(SvgPaintKind, Option<sheet_css::Rgba>),
@@ -1604,6 +1623,10 @@ impl PaintPicker {
         let Some(css) = paint.css() else { return };
         let (property, value) = match &self.target {
             PaintTarget::Fill => (e.fill_property(), Some(css)),
+            PaintTarget::TextRange => {
+                if let Some(ct) = &mut e.canvas_text { ct.preview_color = paint.rgba(); }
+                return;
+            }
             PaintTarget::Border => ("border-color", Some(css)),
             PaintTarget::Shadow(property, shadow, raw) => {
                 let mut shadow = shadow.clone();
@@ -1635,6 +1658,11 @@ pub fn close_paint_picker(s: &mut App, apply: bool) {
     s.with_editor(|e, db| {
         if e.design.id != picker.design || e.selected != picker.selection { return; }
         match picker.target {
+            PaintTarget::TextRange => {
+                if let Some(ct) = &mut e.canvas_text { ct.preview_color = None; }
+                let paint = Paint { hex: picker.hsv.hex(), alpha: picker.alpha };
+                if apply && let Some(color) = paint.rgba() { e.format_selection(db, "color", &color.to_hex()); }
+            }
             PaintTarget::Variable(_) => e.finish_variable_preview(db, !apply),
             _ => e.end_style_preview(db, !apply, "Edit colour"),
         }
@@ -1651,7 +1679,7 @@ fn swatch(t: &Theme, key: String, paint: Paint, help: &str, target: PaintTarget)
             let hsv = Hsv::from_hex(&paint.hex).unwrap_or_default();
             s.paint_picker = Some(PaintPicker {
                 anchor: if matches!(target, PaintTarget::Svg(_, Some(_))) { "svg/colour-list".into() } else { key.clone() },
-                trigger: key.clone(),
+                trigger: if matches!(target, PaintTarget::TextRange) { "canvas-text".into() } else { key.clone() },
                 target: target.clone(),
                 design: e.design.id.clone(),
                 selection: e.selected.clone(),
@@ -1681,6 +1709,15 @@ pub fn paint_picker(t: &Theme, picker: &PaintPicker) -> El {
         .label("Colour picker")
         .child(color)
         .child(alpha)
+        .children(matches!(picker.target, PaintTarget::Fill).then(|| {
+            ghost(t, "paint-picker/bind", "Bind colour variable").label("Bind colour variable").on_press(|s: &mut App| {
+                close_paint_picker(s, false);
+                if let Some(ed) = s.editor_mut() {
+                    ed.inspect_property(ed.fill_property(), "fill/swatch");
+                    ed.show_bindings();
+                }
+            })
+        }))
         .child(row().w_full().gap(6.0)
             .child(el().grow(1.0))
             .child(ghost(t, "paint-picker/cancel", "Cancel").on_press(|s: &mut App| close_paint_picker(s, false)))
@@ -1700,16 +1737,25 @@ fn fill_fields(t: &Theme, ed: &Editor, paint: Paint, target: PaintTarget) -> El 
 }
 
 fn fill(t: &Theme, ed: &Editor, text: bool) -> El {
-    let prop = ed.fill_property();
-    let value = ed.style(prop);
-    let add = styles(&[(prop, if text { "#1c1c1c" } else { "#d9d9d9" })]);
-    let toggle = add_remove(t, "fill", value.is_some(), add, if text { &["color"] } else { &["background"] }, "Fill");
-    let body = value.map(|value| match ed.fill_paint() {
-        Some(paint) => fill_fields(t, ed, paint, PaintTarget::Fill),
-        None => row().w_full().h(28.0).px(8.0).radius(7.0).items_center().fill(t.field).border(1.0, t.field_edge)
-            .child(label(value.to_owned(), ty::MONO_XS, t.muted_fg).truncate()),
-    });
-    section(t, "Fill", value.is_some(), Some(toggle), body)
+    let prop = if ed.layered_fill() { "background-image" } else { ed.fill_property() };
+    let mut body = col().w_full().gap(5.0);
+    if ed.layered_fill() {
+        let image = ed.inspection.declared.get(prop).cloned().unwrap_or_default();
+        let name = if image.contains("gradient(") { "Gradient" } else { "Image or custom fill" };
+        body = body.child(label(name, ty::SM, t.ink).help(image));
+    } else if let Some(paint) = ed.fill_paint() {
+        body = body.child(fill_fields(t, ed, paint, PaintTarget::Fill));
+    } else {
+        let add = styles(&[(prop, if text { "#1c1c1c" } else { "#d9d9d9" })]);
+        return section(t, "Fill", false, Some(add_remove(t, "fill", false, add, &[], "Fill")), None);
+    }
+    body = body.child(source_line(t, ed, "fill/source", prop, ""));
+    let mut title = "Fill";
+    if text && let Some(runs) = text_range::runs(t, ed) {
+        title = "Base fill";
+        body = body.child(runs);
+    }
+    section(t, title, true, Some(inspect_button(t, "fill/toggle", prop, "Inspect fill")), Some(body))
 }
 
 fn svg_fill(t: &Theme, ed: &Editor) -> (El, Option<El>) {
@@ -1860,18 +1906,40 @@ const WEIGHTS: [(&str, &str); 9] = [
     ("900", "Black"),
 ];
 
-fn weight_name(w: Option<&str>) -> &'static str {
-    let w = match w.map(str::trim) {
-        Some("bold") => "700",
-        Some("normal") | None => "400",
-        Some(other) => other,
-    };
-    WEIGHTS.iter().find(|(k, _)| *k == w).map(|(_, n)| *n).unwrap_or("Regular")
+fn weight_name(w: &str) -> String {
+    WEIGHTS.iter().find(|(k, _)| *k == w).map_or_else(|| format!("Custom {w}"), |(_, n)| format!("{n} {w}"))
 }
 
 /// The first family a CSS `font-family` list names, without quotes.
 fn first_family(css: &str) -> &str {
     css.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']).trim()
+}
+
+fn family_fallback(family: &str) -> &'static str {
+    if family.ends_with(" Mono") || family == "Fira Code" || rune::text::installed_families().iter().any(|f| f.name() == family && f.monospace()) {
+        "monospace"
+    } else if matches!(family, "Lora" | "Playfair Display") {
+        "serif"
+    } else {
+        "sans-serif"
+    }
+}
+
+fn font_choices(mut menu: Menu, current: &str) -> Menu {
+    let bundled = sheet_render::fonts::bundled();
+    for f in bundled {
+        menu = menu.item(Item::new(&f.name, &f.name).checked(f.name.eq_ignore_ascii_case(current)).detail(f.weight_label()));
+    }
+    let mut first = true;
+    for f in rune::text::installed_families() {
+        if bundled.iter().any(|b| b.name.eq_ignore_ascii_case(f.name())) { continue; }
+        if first { menu = menu.separator(); first = false; }
+        let mut item = Item::new(f.name(), f.name()).checked(f.name().eq_ignore_ascii_case(current));
+        if let [min, .., max] = f.weights() { item = item.detail(format!("{min}–{max}")); }
+        if let [w] = f.weights() { item = item.detail(w.to_string()); }
+        menu = menu.item(item);
+    }
+    menu
 }
 
 /// The font: a menu of the fonts installed on this machine. The list is read once per process,
@@ -1881,32 +1949,30 @@ fn font_picker(t: &Theme, ed: &Editor) -> El {
     WARM.call_once(|| {
         let _ = std::thread::Builder::new().name("sheet-fonts".into()).spawn(|| rune::text::installed_families().len());
     });
-    let name = ed.style("font-family").map(first_family).filter(|n| !n.is_empty()).unwrap_or("Inter").to_owned();
+    let name = ed.effective("font-family").map(first_family).filter(|n| !n.is_empty()).unwrap_or("Default").to_owned();
     row().key("type/font").w_full().h(28.0).pl(8.0).pr(6.0).gap(6.0).radius(7.0).items_center().fill(t.field).border(1.0, t.field_edge)
         .hover(t.hover).focusable(true).motion(mo::HOVER).label("Font")
         .child(label(name.clone(), ty::SM, t.ink).grow(1.0).min_w(0.0).truncate())
         .child(icon("chevron-down", 12.0, t.muted_fg))
         .on_press(move |s: &mut App| {
-            let families = rune::text::installed_families();
-            let mut m = Menu::new("type/font", |s: &mut App, family, _: &mut Tx| {
-                let generic = if rune::text::installed_families().iter().any(|f| f.name() == family && f.monospace()) { "monospace" } else { "sans-serif" };
+            let m = Menu::new("type/font", |s: &mut App, family, _: &mut Tx| {
+                let generic = family_fallback(family);
                 let css = format!("\"{family}\", {generic}");
                 s.with_editor(|e, db| e.set_style(db, "font-family", Some(css)));
             });
-            if families.is_empty() {
-                m = m.item(Item::new("none", "No installed fonts were found").enabled(false));
-            }
-            for f in families {
-                m = m.item(Item::new(f.name(), f.name()).checked(f.name().eq_ignore_ascii_case(&name)));
-            }
-            s.open_menu(m);
+            s.open_menu(font_choices(m, &name));
         })
 }
 
 /// Type: the words, font, weight, size, line height, tracking, alignment and underline.
 fn type_section(t: &Theme, ed: &Editor) -> El {
     let mut c = col().w_full().gap(6.0);
-    if let Some(edit) = &ed.text_edit {
+    if let Some(id) = ed.selected.as_ref().filter(|id| ed.text_target(id).is_none()) {
+        let id = id.clone();
+        c = c.child(ghost(t, "type/edit-runs", "Edit formatted text").on_press(move |s: &mut App, tx: &mut Tx| {
+            if let Some(e) = s.editor_mut() && (e.canvas_text.is_some() || e.begin_canvas_text(&id)) { tx.focus("canvas-text", false); }
+        }));
+    } else if let Some(edit) = &ed.text_edit {
         c = c.child(field_input(
             t,
             text_input(edit, ty::SM)
@@ -1919,22 +1985,30 @@ fn type_section(t: &Theme, ed: &Editor) -> El {
             "prop/text",
         ));
     }
-    let current = ed.style("font-weight").map(str::to_owned);
+    let current = ed.effective("font-weight").unwrap_or("400").to_owned();
+    let family = ed.effective("font-family").and_then(|css| sheet_render::fonts::family_info(first_family(css)));
+    let availability = family.as_ref().map(|family| {
+        let mut details = vec![if family.bundled { "Bundled".to_owned() } else { "System".to_owned() }, family.styles.join(", ")];
+        if !family.axes.contains_key("wght") { details.push(family.weight_label()); }
+        details.extend(family.axes.iter().map(|(name, [min, max])| format!("{name} {min}–{max}")));
+        details.join(" · ")
+    });
     let weight = row().key("type/weight").grow(1.0).min_w(0.0).h(28.0).pl(8.0).pr(6.0).gap(6.0).radius(7.0).items_center().fill(t.field).border(1.0, t.field_edge)
         .hover(t.hover).focusable(true).motion(mo::HOVER).label("Weight")
-        .child(label(weight_name(current.as_deref()), ty::SM, t.ink).grow(1.0).truncate())
+        .child(label(weight_name(&current), ty::SM, t.ink).grow(1.0).truncate())
         .child(icon("chevron-down", 12.0, t.muted_fg))
         .on_press(move |s: &mut App| {
             let mut m = Menu::new("type/weight", |s: &mut App, w, _: &mut Tx| {
-                s.with_editor(|e, db| e.set_style(db, "font-weight", (w != "400").then(|| w.to_owned())));
+                s.with_editor(|e, db| e.set_style(db, "font-weight", Some(w.to_owned())));
             });
-            let now = current.as_deref().map(|w| if w == "bold" { "700" } else { w }).unwrap_or("400");
             for (k, n) in WEIGHTS {
-                m = m.item(Item::new(k, n).checked(now == k));
+                let substitute = family.as_ref().is_some_and(|f| k.parse().is_ok_and(|w| !f.has_weight(w)));
+                let detail = if substitute { format!("{k} · fallback") } else { k.to_owned() };
+                m = m.item(Item::new(k, n).detail(detail).checked(current == k));
             }
             s.open_menu(m);
         });
-    let align = ed.style("text-align").unwrap_or("left");
+    let align = ed.effective("text-align").unwrap_or("left");
     let aligns = segmented(
         t,
         "type/align",
@@ -1948,18 +2022,25 @@ fn type_section(t: &Theme, ed: &Editor) -> El {
             "right" | "end" => "right",
             _ => "left",
         },
-        |s: &mut App, id, _| s.with_editor(|e, db| e.set_style(db, "text-align", (id != "left").then(|| id.to_owned()))),
+        |s: &mut App, id, _| s.with_editor(|e, db| e.set_style(db, "text-align", Some(id.to_owned()))),
     );
-    let underlined = ed.style("text-decoration").or_else(|| ed.style("text-decoration-line")).is_some_and(|d| d.contains("underline"));
+    let underlined = ed.target_style().is_some_and(|s| s.underline);
+    let substitutions = ed.rendered_fonts.iter().filter(|f| f.substituted).map(|f| format!("{} {}", f.family, f.weight)).collect::<Vec<_>>();
     c = c
         .child(font_picker(t, ed))
+        .children(availability.map(|info| label(info.clone(), ty::XS, t.muted_fg).key("type/available").w_full().truncate().help(info)))
+        .child(source_line(t, ed, "type/family-source", "font-family", "Family"))
         .child(row().w_full().gap(6.0).child(weight).child(el().w(84.0).child(quick(t, ed, "font-size", Prefix::Letter("Sz"), "16"))))
+        .child(source_line(t, ed, "type/weight-source", "font-weight", "Weight"))
+        .children((!substitutions.is_empty()).then(|| {
+            label(format!("Rendered as {}", substitutions.join(", ")), ty::XS, t.muted_fg).key("type/substitution").w_full().wrap()
+        }))
         .child(row().w_full().gap(6.0)
             .child(quick(t, ed, "line-height", Prefix::Letter("Lh"), "Auto"))
             .child(quick(t, ed, "letter-spacing", Prefix::Letter("Ls"), "0")))
         .child(aligns)
         .child(checkbox(t, "type/underline", "Underline", underlined, move |s: &mut App, v: bool| {
-            s.with_editor(|e, db| e.set_styles(db, BTreeMap::from([("text-decoration".to_owned(), v.then(|| "underline".to_owned())), ("text-decoration-line".to_owned(), None)]), "Underline"));
+            s.with_editor(|e, db| e.set_style(db, "text-decoration-line", Some(if v { "underline" } else { "none" }.into())));
         }));
     section(t, "Text", true, None, Some(c))
 }
@@ -1973,14 +2054,13 @@ fn css(t: &Theme, ed: &Editor) -> El {
                 e.css_open = !e.css_open;
             }
         });
-    let show = |name: &str| !covered(name) || (ed.is_svg() && matches!(name, "background" | "color" | "box-shadow"));
-    let rest = ed.fields.iter().filter(|f| show(&f.name)).count() + ed.rules.len();
+    let rest = ed.fields.len() + ed.rules.len();
     let title = if rest > 0 { format!("CSS  {rest}") } else { "CSS".to_owned() };
     if !open {
         return section(t, &title, false, Some(toggle), None);
     }
     let mut all = col().w_full().gap(4.0);
-    for (k, f) in ed.fields.iter().enumerate().filter(|(_, f)| show(&f.name)) {
+    for (k, f) in ed.fields.iter().enumerate() {
         let name = f.name.clone();
         let target = ed.selected.clone();
         let save = move |s: &mut App, _: &mut Tx| s.with_editor(|e, db| {

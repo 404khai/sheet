@@ -252,6 +252,62 @@ fn same_design(actual: &sheet_model::Document, expected: &sheet_model::Document)
 }
 
 #[test]
+fn opening_a_prop_keeps_its_override_and_reviewing_a_reset_never_saves() {
+    use sheet_model::{Operation, Override, PropValue, Transaction};
+    let mut app = editor_with_card();
+    app.with_editor(|ed, db| {
+        let instance = ed.selected_instance().expect("card").0.clone();
+        let iid = instance.id.clone();
+        let text = ed.doc.text_bindings(&instance).next().expect("title").node_id.to_owned();
+        ed.set_prop(db, &iid, "title", Some(PropValue::Text("Live now".into())));
+        ed.transact(db, Transaction::new("Override", vec![Operation::InstanceSetOverride {
+            instance_id: iid.clone(), id: text.clone(), value: Override::Text { text: "Mic check".into() },
+        }]));
+        let before = ed.doc.clone();
+        let revision = ed.revision();
+        ed.start_prop_value(&iid, "title");
+        ed.commit_prop_edit(db);
+        ed.preview_reset(&iid, None);
+        assert!(ed.reset_preview.is_some());
+        assert_eq!(ed.revision(), revision);
+        assert_eq!(ed.doc, before);
+        ed.reset_preview = None;
+        ed.clear_text_override(db, iid.clone(), text);
+        assert_eq!(ed.revision(), revision + 1);
+        assert_eq!(ed.doc.text_bindings(&ed.doc.instances[&iid]).next().expect("title").visible_text, "Live now");
+        ed.undo(db);
+        same_design(&ed.doc, &before);
+        ed.preview_reset(&iid, None);
+        ed.set_prop(db, &iid, "title", Some(PropValue::Text("A newer title".into())));
+        let revision = ed.revision();
+        ed.apply_reset(db);
+        assert_eq!(ed.revision(), revision);
+        assert_eq!(ed.doc.instances[&iid].props["title"].display(), "A newer title");
+    });
+}
+
+#[test]
+fn a_layout_rebuild_keeps_pending_prop_edits_and_resets_valid() {
+    use sheet_model::PropValue;
+    let mut app = editor_with_card();
+    app.with_editor(|ed, db| {
+        let iid = ed.selected_instance().expect("card").0.id.clone();
+        ed.set_prop(db, &iid, "title", Some(PropValue::Text("Live now".into())));
+        let revision = ed.revision();
+        ed.preview_reset(&iid, None);
+        ed.version += 1;
+        ed.apply_reset(db);
+        assert_eq!(ed.revision(), revision + 1, "{:?}", ed.status);
+        ed.start_prop_value(&iid, "title");
+        ed.version += 1;
+        if let Some(edit) = &mut ed.prop_edit { *edit.field_mut() = rune::TextEdit::new("Encore"); }
+        ed.commit_prop_edit(db);
+        assert_eq!(ed.revision(), revision + 2, "{:?}", ed.status);
+        assert_eq!(ed.doc.instances[&iid].props["title"].display(), "Encore");
+    });
+}
+
+#[test]
 fn pasted_tsx_is_one_undoable_component_with_editable_typed_props() {
     use sheet_model::{PropValue, Transaction, component_sync::LinkUsage, jsx::Import};
     let mut app = App::init_at(":memory:".into(), true);

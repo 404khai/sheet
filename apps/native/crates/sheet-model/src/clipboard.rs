@@ -3,10 +3,17 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::components::{MAX_INSTANCES, MAX_NESTING};
 use crate::{ApplyError, Document, Instance, Node, NodeId, Operation, Override, interactions};
 
+mod placement;
+#[cfg(test)]
+mod tests;
+pub use placement::{CopyPlan, layer_style_operation};
+
 #[derive(Clone, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Layers {
     pub nodes: Vec<Node>,
     pub instances: Vec<Instance>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "layerStates")]
+    pub layer_states: BTreeMap<NodeId, crate::LayerState>,
 }
 
 impl Layers {
@@ -44,7 +51,9 @@ impl Layers {
         }).filter_map(|id| doc.nodes.get(&id).cloned()).collect();
         let ids: HashSet<_> = nodes.iter().map(Node::id).collect();
         let instances = doc.instances.values().filter(|i| ids.contains(i.root_id.as_str())).cloned().collect();
-        Self { nodes, instances }
+        let layer_states = doc.metadata.layer_states.iter().filter(|(id, _)| ids.contains(id.as_str()))
+            .map(|(id, state)| (id.clone(), *state)).collect();
+        Self { nodes, instances, layer_states }
     }
 
     pub fn standalone(doc: &Document, roots: &[NodeId], detach: Option<&str>) -> Result<Self, String> {
@@ -75,10 +84,13 @@ impl Layers {
     }
 
     pub fn fresh_copy(&self) -> Result<Self, String> {
-        let ids: HashMap<_, _> = self.nodes.iter().map(|node| {
+        self.remap(&self.fresh_ids())
+    }
+
+    fn fresh_ids(&self) -> HashMap<NodeId, NodeId> {
+        self.nodes.iter().map(|node| {
             (node.id().to_owned(), crate::new_id(if matches!(node, Node::Text(_)) { "text" } else { "element" }))
-        }).collect();
-        self.remap(&ids)
+        }).collect()
     }
 
     pub(crate) fn remap(&self, ids: &HashMap<NodeId, NodeId>) -> Result<Self, String> {
@@ -122,7 +134,8 @@ impl Layers {
             }
             node
         }).collect();
-        Ok(Self { nodes, instances })
+        let layer_states = self.layer_states.iter().filter_map(|(id, state)| Some((ids.get(id)?.clone(), *state))).collect();
+        Ok(Self { nodes, instances, layer_states })
     }
 }
 

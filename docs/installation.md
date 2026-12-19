@@ -18,7 +18,11 @@ The release workflow ([.github/workflows/release.yml](../.github/workflows/relea
 | **Windows** | x64 | `Sheet-windows-x64.zip` | Contains `Sheet.exe`, `sheet-mcp.exe`, and license files. |
 | **Linux** | x64 (built on Ubuntu 22.04) | `Sheet-linux-x64.tar.gz` | Contains `sheet`, `sheet-mcp`, icons, `install-desktop.sh`, and license files. |
 
+The Sheet `LICENSE`, `LICENSE-paper-shaders`, and `licenses/` directory are next to the binaries on Linux and Windows, and in `Sheet.app/Contents/Resources/` on macOS. Keep these [notices](./attributions.md) with the application.
+
 ### Installing the Linux desktop entry
+
+On X11, Sheet loads `libxkbcommon-x11.so.0` at launch. On Debian and Ubuntu, run `sudo apt-get install libxkbcommon-x11-0` if it is missing. This is separate from `libxkbcommon-dev`. The desktop installer does not install system packages.
 
 From an extracted native Linux release tarball (`Sheet-linux-x64.tar.gz`), run:
 
@@ -40,7 +44,7 @@ This installs the `design.sheet` desktop entry into `${XDG_DATA_HOME:-~/.local/s
    - **Linux (Ubuntu/Debian):**
      ```sh
      sudo apt-get update && sudo apt-get install -y \
-       libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
+       libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libx11-dev libxcursor-dev \
        libxrandr-dev libxi-dev libvulkan-dev libfontconfig1-dev \
        libdbus-1-dev build-essential
      ```

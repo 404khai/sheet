@@ -19,6 +19,83 @@ fn sample() -> Document {
 }
 
 #[test]
+fn layer_visibility_and_locks_survive_undo_and_never_modify_authored_styles() {
+    let doc = sample();
+    let state = |locked, hidden| Transaction::new("Layer", vec![Operation::LayerSetState {
+        id: "b".into(), state: LayerState { locked, hidden },
+    }]);
+    let lock = doc.apply(&state(true, false)).expect("lock");
+    let locked = &lock.document;
+    assert_eq!(locked.locked_by("t"), Some("b"));
+    assert_eq!(locked.nodes, doc.nodes);
+    assert_eq!(locked.portable_html(), doc.portable_html());
+    assert_eq!(locked.to_css(), doc.to_css());
+    assert_eq!(locked.diff(&doc).changed, 1);
+    assert!(locked.differs(&doc));
+    let edit = Transaction::new("Overwrite", vec![Operation::NodePatch { id: "t".into(), patch: NodePatch::Text { text: "Changed".into() } }]);
+    let delete = Transaction::new("Delete", vec![Operation::NodeDelete { id: "a".into() }]);
+    let insert = Transaction::new("Insert", vec![Operation::NodeInsert { node: Node::Text(TextNode { id: "n".into(), text: "Added".into(), parent_id: Some("b".into()), order: 2. }) }]);
+    for tx in [&edit, &delete, &insert] {
+        assert!(matches!(locked.apply(tx), Err(ApplyError::Locked { .. })));
+        let draft = doc.apply(tx).expect("branch edit").document;
+        assert!(locked.check_merge_locks(&draft).is_err());
+    }
+    assert_eq!(locked.apply(&lock.inverse).expect("unlock").document, doc);
+    let hide = doc.apply(&state(false, true)).expect("hide");
+    let hidden = &hide.document;
+    assert_eq!(hidden.hidden_by("t"), Some("b"));
+    assert_eq!(hidden.nodes, doc.nodes);
+    assert!(hidden.node_html("a").contains("hi"));
+    assert!(!hidden.portable_html().contains("hi"));
+    let jsx = |d: &Document| d.to_react(None, code::Styling::Inline, code::Lang::Jsx).expect("JSX");
+    assert!(jsx(&doc).contains("<span"));
+    assert!(!jsx(hidden).contains("<span"));
+    assert_eq!(Document::parse(&hidden.to_json()).expect("round trip"), *hidden);
+    let removed = hidden.apply(&delete).expect("delete hidden");
+    assert!(removed.document.metadata.layer_states.is_empty());
+    assert_eq!(removed.document.apply(&removed.inverse).expect("restore").document, *hidden);
+    assert_eq!(hidden.apply(&hide.inverse).expect("show").document, doc);
+    assert_eq!(merge::merge(&doc, &doc, hidden, &BTreeMap::new()).expect("merge").document, *hidden);
+    let hide_then_delete = Transaction::new("Hide and delete", vec![
+        Operation::LayerSetState { id: "b".into(), state: LayerState { locked: false, hidden: true } },
+        Operation::NodeDelete { id: "a".into() },
+    ]);
+    let gone = doc.apply(&hide_then_delete).expect("hide and delete");
+    assert!(gone.document.metadata.layer_states.is_empty());
+    let undone = gone.document.apply(&gone.inverse).expect("undo");
+    assert_eq!(undone.document, doc);
+    assert_eq!(undone.document.apply(&undone.inverse).expect("redo").document, gone.document);
+}
+
+#[test]
+fn layer_state_merges_treat_an_absent_map_as_empty() {
+    let set = |d: &Document, id: &str, hidden| d.apply(&Transaction::new("Layer", vec![Operation::LayerSetState {
+        id: id.into(), state: LayerState { locked: false, hidden },
+    }])).expect("layer").document;
+    let base = set(&sample(), "b", true);
+    let main = set(&base, "b", false);
+    assert!(!main.to_json().contains("layerStates"));
+    let branch = set(&base, "t", true);
+    let merged = merge::merge(&base, &main, &branch, &BTreeMap::new()).expect("merge");
+    assert!(merged.unresolved.is_empty(), "{:?}", merged.conflicts);
+    assert!(!merged.document.layer_state("b").hidden);
+    assert!(merged.document.layer_state("t").hidden);
+}
+
+#[test]
+fn a_board_copy_keeps_child_visibility_and_locks_in_one_reversible_edit() {
+    let state = LayerState { locked: true, hidden: true };
+    let doc = sample().apply(&Transaction::new("Hide", vec![Operation::LayerSetState { id: "b".into(), state }])).expect("hide").document;
+    let clip = clipboard::Layers::capture(&doc, &["a".into()]);
+    let copy = clip.plan_copy(&doc, None).expect("copy");
+    let next = doc.apply(&Transaction::new("Duplicate", copy.operations)).expect("duplicate");
+    assert_eq!(next.document.layer_state(&copy.mapping["b"]), state);
+    let undo = next.document.apply(&next.inverse).expect("undo");
+    assert_eq!(undo.document, doc);
+    assert_eq!(undo.document.apply(&undo.inverse).expect("redo").document, next.document);
+}
+
+#[test]
 fn rejects_a_missing_parent() {
     let json = r#"{"model":"web","schemaVersion":3,"id":"d","name":"D","nodes":{
       "x":{"kind":"text","id":"x","parentId":"nope","order":1,"text":""}},"roots":[]}"#;
@@ -123,6 +200,36 @@ mod components {
         let jsx = doc.to_react(None, crate::code::Styling::Inline, crate::code::Lang::Tsx).unwrap();
         assert!(jsx.contains("text: \"Buy\"") && jsx.contains("?.text ?? \"Start\"") && jsx.contains("<Button />"), "{jsx}");
         assert!(jsx.contains("export function Button("));
+    }
+
+    #[test]
+    fn react_export_omits_a_hidden_layer_inside_a_nested_instance() {
+        let doc = with_button();
+        let doc = run(&doc, vec![Operation::ComponentDefine {
+            component: Component { id: "o".into(), name: "Outer".into(), template_root_ids: vec!["ot".into()], stylesheet_id: None, description: None, props: Vec::new(), program: None },
+            template: vec![el("ot", None, "section")],
+            stylesheet: None,
+        }]).document;
+        let doc = run(&doc, vec![Operation::InstanceCreate {
+            id: Some("outer".into()), root_id: Some("outer-root".into()), component_id: "o".into(),
+            parent_id: Some("f".into()), order: 1.0, props: Default::default(), slots: Default::default(),
+        }]).document;
+        let doc = run(&doc, vec![Operation::InstanceCreate {
+            id: Some("inner".into()), root_id: Some("inner-root".into()), component_id: "c".into(),
+            parent_id: Some("ot".into()), order: 1.0, props: Default::default(), slots: Default::default(),
+        }]).document;
+        let nested = doc.instances.values()
+            .find(|i| i.component_id == "c" && doc.parent_instance(i).is_some_and(|p| p.id == "outer"))
+            .expect("nested Button in the live Outer");
+        let label = nested.bindings.iter().find(|(_, t)| t.as_str() == "tt").map(|(l, _)| l.clone()).expect("bound label");
+        let jsx = |doc: &Document| doc.to_react(Some("f"), crate::code::Styling::Inline, crate::code::Lang::Jsx).unwrap();
+        let shown = jsx(&doc);
+        assert!(shown.contains("<Outer />"), "{shown}");
+        let hidden = run(&doc, vec![Operation::LayerSetState { id: label, state: LayerState { hidden: true, locked: false } }]).document;
+        let out = jsx(&hidden);
+        assert!(!out.contains("<Outer />"), "{out}");
+        let main = out.split("export default").nth(1).unwrap_or(&out);
+        assert!(!main.contains("Go") && !main.contains("<Button"), "{out}");
     }
 
     #[test]
@@ -881,6 +988,49 @@ mod variables {
 }
 
 #[test]
+fn local_css_import_marks_only_new_roots_and_undo_removes_the_rules() {
+    use crate::html::{CssScope, Target};
+    let doc = Document::empty("d", "Scope", 0.);
+    let target = Target::Append { parent: None };
+    let html = "<style>:root{--paint:blue}.kicker, :is(p, b){color:var(--paint)}</style><div class='kicker'><b>One</b></div><p>Two</p>";
+    let plan = doc.import_html_with_scope(html, target, CssScope::Local).expect("local");
+    let result = doc.apply(&Transaction::new("Import", plan.operations)).expect("apply");
+    let imported = &result.document;
+    assert_eq!(plan.roots.len(), 2);
+    let key = imported.element(&plan.roots[0]).expect("first").attributes.keys().find(|k| k.starts_with("data-scope_")).expect("scope");
+    assert!(imported.element(&plan.roots[1]).expect("second").attributes.contains_key(key));
+    assert!(imported.stylesheets.values().flat_map(|s| s.rules.values()).all(|r| r.selector.contains(key.as_str())));
+    assert!(imported.to_html().contains(key.as_str()));
+    assert!(!imported.apply(&result.inverse).expect("undo").document.differs(&doc));
+    for css in ["<style>body{color:red}</style>", "<style>@keyframes blink{to{opacity:0}}</style><div></div>"] {
+        assert!(doc.import_html_with_scope(css, target, CssScope::Local).is_err());
+        assert!(doc.import_html(css, target).is_ok());
+    }
+}
+
+#[test]
+fn local_css_binds_root_references_inside_selectors_to_the_new_roots() {
+    use crate::html::{CssScope, Target};
+    let doc = Document::empty("d", "Scope", 0.);
+    let html = "<style>:root > p{color:red}:root + p{color:orange}:ROOT.dark, .note{color:blue}:not(:scope) b{color:green}.a\\:root{color:gray}</style><section class='dark'><p>Text</p></section>";
+    let plan = doc.import_html_with_scope(html, Target::Append { parent: None }, CssScope::Local).expect("local");
+    let imported = doc.apply(&Transaction::new("Import", plan.operations)).expect("apply").document;
+    let key = imported.element(&plan.roots[0]).expect("root").attributes.keys().find(|k| k.starts_with("data-scope_")).expect("scope").clone();
+    let mut selectors: Vec<String> = imported.stylesheets.values().flat_map(|s| s.rules.values()).map(|r| r.selector.clone()).collect();
+    selectors.sort();
+    let local = format!(":where([{key}], [{key}] *)");
+    let mut expected = vec![
+        format!("[{key}] > p{local}"),
+        format!("[{key}] + p{local}"),
+        format!("[{key}].dark{local}, .note{local}"),
+        format!(":not([{key}]) b{local}"),
+        format!(".a\\:root{local}"),
+    ];
+    expected.sort();
+    assert_eq!(selectors, expected);
+}
+
+#[test]
 fn markup_and_style_blocks_become_nodes_and_rules() {
     let html = r#"<!doctype html><html><head><title>x</title><style>
         /* cards */ .card { padding: 4px; color: var(--ink) }
@@ -984,6 +1134,22 @@ fn deleting_page_one_promotes_the_next_page_and_deleting_a_page_removes_its_laye
     let doc = doc.apply(&Transaction::new("Delete page", ops)).expect("delete art").document;
     assert!(!doc.nodes.contains_key(&art_id));
     assert_eq!(doc.plan_page_delete(&None), None, "the last page stays");
+}
+
+#[test]
+fn bounded_page_copies_clear_existing_device_bezels() {
+    use crate::frames::{FrameSpec, IPHONE_18_PRO, PageSpec, frame_node_with_device, page_node};
+    let page = page_node(PageSpec { name: "Phones", order: 1024.0, width: 900.0, height: 940.0, background: None, open: false });
+    let page_id = page.id().to_owned();
+    let phone = frame_node_with_device(FrameSpec { parent: Some(page_id.clone()), order: 1024.0, name: "Phone", width: 402.0, height: 874.0, left: 21.0, top: 21.0 }, IPHONE_18_PRO.device());
+    let phone_id = phone.id().to_owned();
+    let doc = Document::empty("p", "P", 1.0)
+        .apply(&Transaction::new("Setup", vec![Operation::NodeInsert { node: page }, Operation::NodeInsert { node: phone }]))
+        .expect("setup").document;
+    let plan = clipboard::Layers::capture(&doc, &[phone_id]).plan_copy(&doc, Some(page_id)).expect("copy fits beside the bezel");
+    let next = doc.apply(&Transaction::new("Duplicate", plan.operations)).expect("duplicate").document;
+    let copy = next.element(&plan.roots[0]).expect("copy");
+    assert_eq!(copy.styles["left"], "465px");
 }
 
 #[test]

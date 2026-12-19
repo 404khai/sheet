@@ -476,7 +476,7 @@ impl ComputedStyle {
     }
 }
 
-fn align(v: &str) -> Option<Option<Align>> {
+pub(crate) fn align(v: &str) -> Option<Option<Align>> {
     let v = v.trim().to_ascii_lowercase();
     let v = v.trim_start_matches("safe ").trim_start_matches("unsafe ");
     Some(Some(match v {
@@ -516,23 +516,44 @@ fn track(s: &str, u: &Units) -> Option<Track> {
     parse_length(s, u).map(Track::Fixed)
 }
 
-fn track_list(s: &str, u: &Units) -> Option<TrackList> {
+fn strip_line_names(s: &str) -> Cow<'_, str> {
+    if !s.contains('[') {
+        return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(open) = rest.find('[') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find(']') else {
+            out.push_str(&rest[open..]);
+            return Cow::Owned(out);
+        };
+        out.push(' ');
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+pub(crate) fn track_list(s: &str, u: &Units) -> Option<TrackList> {
     let l = s.trim().to_ascii_lowercase();
     if l == "none" {
         return Some(TrackList::None);
     }
+    let cleaned = strip_line_names(s);
     let mut out = Vec::new();
-    for part in split_ws(s) {
-        if part.starts_with('[') {
-            continue; // line names
-        }
+    for part in split_ws(&cleaned) {
         if let Some((name, body)) = crate::tokens::function(part)
             && name == "repeat"
         {
             let p = crate::tokens::split_top(body, ',');
             let count = p.first()?.trim().to_ascii_lowercase();
-            let inner = p.get(1)?;
-            let tracks: Vec<Track> = split_ws(inner).into_iter().filter(|x| !x.starts_with('[')).filter_map(|x| track(x, u)).collect();
+            let inner = strip_line_names(p.get(1)?);
+            let tracks: Vec<Track> = split_ws(&inner).into_iter().map(|x| track(x, u)).collect::<Option<_>>()?;
+            if tracks.is_empty() {
+                return None;
+            }
             match count.as_str() {
                 "auto-fill" | "auto-fit" => {
                     return Some(TrackList::AutoRepeat { fit: count == "auto-fit", track: tracks.into_iter().next()? });
@@ -569,7 +590,7 @@ fn weight(v: &str, parent: f32) -> Option<f32> {
     })
 }
 
-fn font_size(v: &str, parent: f32, rem: f32, u: &Units) -> Option<f32> {
+pub(crate) fn font_size(v: &str, parent: f32, rem: f32, u: &Units) -> Option<f32> {
     let l = v.trim().to_ascii_lowercase();
     Some(match l.as_str() {
         "xx-small" => 9.0,
@@ -587,6 +608,21 @@ fn font_size(v: &str, parent: f32, rem: f32, u: &Units) -> Option<f32> {
             let units = Units { em: parent, rem, ..*u };
             parse_length(v, &units)?.resolve(parent)?
         }
+    })
+}
+
+pub(crate) fn display(lower: &str) -> Option<Display> {
+    Some(match lower.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["none"] => Display::None,
+        ["block"] | ["flow-root"] | ["list-item"] | ["block", "flow"] | ["table"] | ["table-row"] | ["table-cell"] => Display::Block,
+        ["inline"] => Display::Inline,
+        ["inline-block"] | ["inline-table"] => Display::InlineBlock,
+        ["flex"] | ["block", "flex"] | ["-webkit-box"] | ["-webkit-flex"] => Display::Flex,
+        ["inline-flex"] | ["inline", "flex"] => Display::InlineFlex,
+        ["grid"] | ["block", "grid"] => Display::Grid,
+        ["inline-grid"] | ["inline", "grid"] => Display::InlineGrid,
+        ["contents"] => Display::Contents,
+        _ => return None,
     })
 }
 
@@ -650,27 +686,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             continue;
         }
         match name.as_str() {
-            "display" => {
-                s.display = match lower_str {
-                    "none" => Display::None,
-                    "block" | "flow-root" | "list-item" | "table" | "table-row" | "table-cell" => Display::Block,
-                    "inline" => Display::Inline,
-                    "inline-block" | "inline-table" => Display::InlineBlock,
-                    "flex" | "-webkit-box" | "-webkit-flex" => Display::Flex,
-                    "inline-flex" => Display::InlineFlex,
-                    "grid" => Display::Grid,
-                    "inline-grid" => Display::InlineGrid,
-                    "contents" => Display::Contents,
-                    _ => match lower_str.split_whitespace().collect::<Vec<_>>().as_slice() {
-                        ["block", "flow"] => Display::Block,
-                        ["block", "flex"] => Display::Flex,
-                        ["inline", "flex"] => Display::InlineFlex,
-                        ["block", "grid"] => Display::Grid,
-                        ["inline", "grid"] => Display::InlineGrid,
-                        _ => s.display,
-                    },
-                }
-            }
+            "display" => s.display = display(lower_str).unwrap_or(s.display),
             "position" => {
                 s.position = match lower.as_ref() {
                     "relative" => Position::Relative,

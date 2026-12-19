@@ -44,11 +44,15 @@ Here's a **section** inside an existing shell, assuming the variables exist:
 
 ```json
 {
-  "designId":"D","parentId":"S","label":"Add pickup details",
+  "designId":"D","expectedRevision":7,"idempotencyKey":"add-pickup-details-1",
+  "parentId":"S","label":"Add pickup details","cssScope":"local",
   "html":"<style>.pickup-note{display:flex;gap:var(--gap);justify-content:space-between;color:var(--ink)}</style><section class='pickup-note' data-name='Pickup'><strong>Collect at counter 4</strong><span>Ready at 12:40</span></section>"
 }
 ```
 
+- Pass the `revision` you last read as `expectedRevision` and a fresh
+  `idempotencyKey` per intended write; retrying with the same key after a lost
+  response replays the original result instead of inserting a second section.
 - Choose **one placement**: `parentId` appends inside an element, `pageId`
   appends directly to a named page, `replaceId` replaces a subtree. Without
   one, page-level elements become separate top-level objects on Page 1.
@@ -56,10 +60,12 @@ Here's a **section** inside an existing shell, assuming the variables exist:
   An HTML `id` or `data-name` is **not** a Sheet node ID. Get nested IDs via
   `getTreeSummary`. Keep a map of frame → content root → important controls.
 - Write one meaningful section at a time (5,000 imported nodes maximum per
-  call). New CSS is **appended** to the shared `Imported CSS` stylesheet,
-  including on replacement. Namespace classes such as `.orders-total` or
-  `.trip-summary`; avoid broad resets that restyle unrelated screens.
-  For later changes, find and patch the original rule.
+  call). `cssScope:"local"` restricts new selectors to the inserted elements
+  and their descendants; `:root` binds to the new roots. Wrap bare text in an
+  element. Keyframes require shared CSS. Existing rules still cascade in.
+  The default `cssScope:"global"` appends rules to `Imported CSS` across
+  the design, even with a parent or replacement target. Use it only for
+  intentional shared changes. For later edits, patch the original rule.
 - Use explicit CSS, not JSX, utility classes without definitions, external
   stylesheets, scripts, event handlers or remote font imports. Inspect
   warnings for dropped content or component props. For interactive behavior,

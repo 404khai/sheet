@@ -30,6 +30,95 @@ fn doc() -> Document {
 }
 
 #[test]
+fn feature_queries_only_apply_supported_values_and_remain_in_exports() {
+    use crate::cascade::supports_matches;
+    for yes in [
+        "(display:grid)", "(display:flex) and (gap: 1rem)", "(unknown:x) or (color: #2248e8)",
+        "not (not-a-css-prop:abc)", "((display: flex) and (font-weight:700)) or (unsupported:no)",
+        "(width: calc(100% - 12px))", "(--brand: blue)", "selector(.kicker:hover)",
+    ] {
+        assert!(supports_matches(yes), "{yes}");
+    }
+    for no in [
+        "(display: pretend)", "(display: grid) and (not-a-css-prop:abc)", "(unknown:1) or (width: potato)",
+        "not (color: rgb(10, 50, 80))", "((color:red) and (display:grid)", "(gap:bad)",
+        "selector(:unknown)", "not (width: 1px", "(opacity:1) and (color:red) or (color:blue)",
+    ] {
+        assert!(!supports_matches(no), "{no}");
+    }
+    let base = doc();
+    let html = "<style>.line{color:#006245}@supports (not-a-css-prop:abc){.line{color:#cc1111}}@supports (display:flex){.line{display:flex}}</style><div class='line'>Feature</div>";
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("plan");
+    let root = &plan.roots[0];
+    let d = base.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let env = Env { viewport: (640., 360.) };
+    let tree = StyledTree::build(&d, &d.roots, env);
+    assert_eq!(tree.nodes[tree.by_id[root]].style.color.to_hex(), "#006245");
+    assert_eq!(tree.nodes[tree.by_id[root]].style.display, Display::Flex);
+    assert!(!crate::rules::rules_for(&d, env.viewport, root).iter().any(|r| r.declarations.values().any(|v| v == "#cc1111")));
+    assert!(d.to_css().contains("@supports (not-a-css-prop:abc)"));
+}
+
+#[test]
+fn hidden_layers_leave_layout_but_locks_leave_it_intact() {
+    use sheet_model::{LayerState, Operation, Transaction};
+    let base = doc();
+    let build = |d: &Document| StyledTree::build(d, &d.roots, Env { viewport: (640., 360.) });
+    let change = |hidden| base.apply(&Transaction::new("Layer", vec![Operation::LayerSetState {
+        id: "title".into(), state: LayerState { locked: true, hidden },
+    }])).expect("apply").document;
+    let (before, locked) = (build(&base), build(&change(false)));
+    assert_eq!(before.by_id, locked.by_id);
+    assert_eq!(before.nodes.len(), locked.nodes.len());
+    for (a, b) in before.nodes.iter().zip(&locked.nodes) {
+        assert_eq!((&a.source, &a.style, &a.attributes, &a.children), (&b.source, &b.style, &b.attributes, &b.children));
+    }
+    let tree = build(&change(true));
+    assert!(!tree.by_id.contains_key("title") && !tree.by_id.contains_key("t") && tree.by_id.contains_key("btn"));
+}
+
+#[test]
+fn inspection_follows_actual_shorthands_importance_inheritance_and_mode_bindings() {
+    use crate::cascade::{DynamicState, Origin};
+    use sheet_model::{Transaction, html::Target};
+    let base = doc();
+    let html = r##"<style>
+        :root { --signal: #336699; --alias: var(--signal); --weight: 700; }
+        [data-theme="night"] { --signal: #2248e8 }
+        .kicker { display:flex; gap:8px 20px; background: var(--missing, var(--alias)) !important; font-weight:var(--weight); color:#2248e8 }
+        .kicker:hover { color:#d05020 }
+    </style><section data-theme="night"><div class="kicker" style="background-color:red"><span>Radio</span></div></section>"##;
+    let plan = base.import_html(html, Target::Append { parent: None }).expect("import");
+    let root = &plan.roots[0];
+    let d = base.apply(&Transaction::new("Import", plan.operations)).expect("apply").document;
+    let index = d.index();
+    let row = &index.children(root)[0];
+    let child = &index.children(row)[0];
+    let ids = [row.clone(), child.clone()].into();
+    let env = Env { viewport: (640., 360.) };
+    let inspect = |state| StyledTree::inspect(&d, &None, env, &ids, &Default::default(), state);
+    let rest = inspect(DynamicState::default());
+    let fill = &rest[row].sources["background-color"];
+    assert!(fill.declaration.important);
+    assert_eq!(fill.declaration.property, "background");
+    assert!(matches!(&fill.declaration.origin, Origin::Rule { selector, .. } if selector == ".kicker"));
+    assert_eq!(fill.variables.iter().map(|v| v.property.as_str()).collect::<Vec<_>>(), ["--alias", "--signal"]);
+    assert_eq!(fill.variables[1].node.as_ref(), Some(root));
+    assert_eq!(rest[row].effective["background-color"], "#2248e8");
+    assert_eq!(rest[row].effective["column-gap"], "20px");
+    assert_eq!(rest[row].effective["row-gap"], "8px");
+    assert_eq!(rest[row].sources["column-gap"].declaration.property, "gap");
+    assert_eq!(rest[child].effective["font-weight"], "700");
+    assert_eq!(rest[child].sources["font-weight"].declaration.node.as_ref(), Some(row));
+    assert!(rest[child].declared.is_empty());
+    assert!(!rest[child].sources.contains_key("background-color"));
+    let hover = inspect(DynamicState { hovered: Some(child), ..Default::default() });
+    assert_eq!(hover[child].effective["color"], "#d05020");
+    assert!(matches!(&hover[child].sources["color"].declaration.origin, Origin::Rule { selector, .. } if selector == ".kicker:hover"));
+    assert_eq!(rest[row].declared, StyledTree::matched_declarations(&d, &None, env, &ids, &Default::default())[row]);
+}
+
+#[test]
 fn cascade_vars_and_inheritance() {
     let d = doc();
     let t = StyledTree::build(&d, &d.roots, Env { viewport: (1440.0, 900.0) });
@@ -76,6 +165,83 @@ fn live_selectors_track_the_input_node_separately_from_the_styled_subject() {
     let live = StyledTree::live_styles(&d, &d.roots, env, &Default::default(), hover, &HashSet::from(["btn".into()]));
     assert_eq!(live.tree.nodes[live.tree.by_id["btn"]].style.color, Rgba::rgb8(0, 0, 255));
     assert_eq!(live.declarations["btn"]["color"], "blue !important");
+}
+
+#[test]
+fn feature_queries_validate_tracks_opacity_ratios_filters_and_nested_variables() {
+    use crate::cascade::{supports_declaration, supports_matches};
+    for yes in [
+        "(opacity: 50%)", "(aspect-ratio: 2 / 1)", "(aspect-ratio: auto 16/9)", "(aspect-ratio: 1.5)",
+        "(grid-template-columns: repeat(2, 1fr 20px))", "(grid-template-columns: repeat(2, [start end] 1fr))",
+        "(border: 1px solid red)", "(border-top: 2px dashed #000)", "(border-width: 1px 2px)",
+        "(padding: calc(4px + var(--spacing)))",
+        "selector(:nth-child(2))", "selector(:nth-child(2 of .item))",
+    ] {
+        assert!(supports_matches(yes), "{yes}");
+    }
+    for no in [
+        "(opacity: 50%%)", "(aspect-ratio: 2 / potato)", "(aspect-ratio: 1 / 2 / 3)", "(aspect-ratio: -1)",
+        "(aspect-ratio: auto2)", "(aspect-ratio: 2auto)",
+        "(border: potato)", "(border: -1px solid red)", "(border: 1px 2px solid)",
+        "(grid-template-columns: repeat(2, potato))", "(grid-template-columns: repeat(2, 1fr potato))",
+        "selector(:nth-child(2 of :unknown))",
+    ] {
+        assert!(!supports_matches(no), "{no}");
+    }
+    assert!(supports_declaration("padding-top", "calc(4px + var(--spacing))"));
+    assert!(!supports_declaration("padding-top", "calc(4px + novar(--spacing))"));
+}
+
+#[test]
+fn nth_child_of_counts_only_matching_siblings() {
+    let base = doc();
+    let html = "<style>.row > :nth-child(2 of .item){color:#123456}</style><div class='row'><p class='item'>A</p><p class='other'>B</p><p class='item'>C</p></div>";
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("plan");
+    let root = plan.roots[0].clone();
+    let d = base.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (640., 360.) });
+    let kids = d.index().children(&root).to_vec();
+    let colors: Vec<String> = kids.iter().map(|k| tree.nodes[tree.by_id[k]].style.color.to_hex()).collect();
+    assert_ne!(colors[1], "#123456");
+    assert_eq!(colors[2], "#123456");
+}
+
+#[test]
+fn empty_reads_the_same_children_in_full_and_partial_builds() {
+    use sheet_model::{LayerState, Operation, Transaction};
+    let mut base = doc();
+    let rule = base.stylesheets.get_mut("s").and_then(|s| s.rules.get_mut("r4")).expect("rule");
+    rule.selector = "h2:empty".into();
+    rule.conditions.clear();
+    rule.declarations.clear();
+    rule.declarations.insert("background-color".into(), "#123456".into());
+    let d = base.apply(&Transaction::new("Hide", vec![Operation::LayerSetState {
+        id: "t".into(), state: LayerState { locked: false, hidden: true },
+    }])).expect("apply").document;
+    let env = Env { viewport: (640., 360.) };
+    let tree = StyledTree::build(&d, &d.roots, env);
+    assert_eq!(tree.nodes[tree.by_id["title"]].style.background_color.to_hex(), "#123456");
+    let ids = ["title".to_owned()].into();
+    let inspected = StyledTree::inspect(&d, &None, env, &ids, &Default::default(), Default::default());
+    assert_eq!(inspected["title"].effective["background-color"], "#123456");
+    let matched = StyledTree::matched_declarations(&d, &None, env, &ids, &Default::default());
+    assert_eq!(matched["title"]["background-color"], "#123456");
+}
+
+#[test]
+fn inspection_does_not_credit_a_parent_rule_for_a_user_agent_default() {
+    use sheet_model::{Transaction, html::Target};
+    let base = doc();
+    let html = "<style>.lead{font-weight:700}</style><p class='lead'><strong>Bold</strong><span>Plain</span></p>";
+    let plan = base.import_html(html, Target::Append { parent: None }).expect("import");
+    let root = plan.roots[0].clone();
+    let d = base.apply(&Transaction::new("Import", plan.operations)).expect("apply").document;
+    let kids = d.index().children(&root).to_vec();
+    let ids = kids.iter().cloned().collect();
+    let inspected = StyledTree::inspect(&d, &None, Env { viewport: (640., 360.) }, &ids, &Default::default(), Default::default());
+    assert_eq!(inspected[&kids[0]].effective["font-weight"], "700");
+    assert!(!inspected[&kids[0]].sources.contains_key("font-weight"));
+    assert_eq!(inspected[&kids[1]].sources["font-weight"].declaration.node.as_ref(), Some(&root));
 }
 
 #[test]

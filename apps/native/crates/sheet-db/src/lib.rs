@@ -10,6 +10,7 @@ mod asset_files;
 mod snapshots;
 pub mod branches;
 pub mod comments;
+pub mod frame_grids;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,7 +32,7 @@ pub enum DbError {
     Document { design: String, source: sheet_model::ParseError },
     Conflict { design: String, expected: i64, actual: i64 },
     NotArchived { design: String },
-    Apply { design: String, source: sheet_model::ApplyError },
+    Apply { design: String, operation: Option<usize>, source: sheet_model::ApplyError },
     Branch { design: String, detail: String },
     /// Input refused before anything was written; the message says why.
     Invalid(String),
@@ -47,7 +48,11 @@ impl std::fmt::Display for DbError {
             DbError::Document { design, source } => write!(f, "design `{design}`: {source}"),
             DbError::Conflict { design, expected, actual } => write!(f, "design `{design}` changed elsewhere (revision {actual}, expected {expected}); your change was not saved. Reload and apply it again"),
             DbError::NotArchived { design } => write!(f, "design `{design}` is not archived; archive it before deleting it for good"),
-            DbError::Apply { design, source } => write!(f, "design `{design}`: {source}"),
+            DbError::Apply { design, operation, source } => {
+                write!(f, "design `{design}`: ")?;
+                if let Some(index) = operation { write!(f, "operation {} (operations[{index}]): ", index + 1)?; }
+                write!(f, "{source}")
+            }
             DbError::Branch { design, detail } => write!(f, "design `{design}`: {detail}. Nothing was changed"),
             DbError::Invalid(msg) => f.write_str(msg),
         }
@@ -112,6 +117,15 @@ pub enum Applied {
     Stale { revision: i64 },
     /// The same transaction id already landed; nothing was written again.
     Duplicate { revision: i64 },
+}
+
+pub struct Receipt<'a> {
+    pub fingerprint: &'a [u8; 32],
+    pub result: &'a serde_json::Value,
+}
+
+fn reused_key() -> DbError {
+    DbError::Invalid("Idempotency conflict: this key already committed a different request on this target. Nothing was changed. Re-read and use a fresh key for a new edit.".into())
 }
 
 /// A new asset with its ID allocated before the import writes its canvas transaction.
@@ -216,6 +230,13 @@ CREATE TABLE IF NOT EXISTS `design_version` (`id` text NOT NULL, `design_id` tex
 CREATE INDEX IF NOT EXISTS `design_version_design_idx` ON `design_version` (`user_id`,`design_id`,`draft_id`,`created_at`);
 CREATE TABLE IF NOT EXISTS `canvas_transaction` (`design_id` text NOT NULL, `user_id` text NOT NULL, `author_user_id` text, `target_key` text NOT NULL, `transaction_id` text NOT NULL, `base_revision` integer NOT NULL, `revision` integer NOT NULL, `transaction` text NOT NULL, `created_at` integer NOT NULL, PRIMARY KEY(`user_id`, `design_id`, `target_key`, `transaction_id`), FOREIGN KEY (`design_id`,`user_id`) REFERENCES `design`(`id`,`user_id`) ON UPDATE no action ON DELETE cascade);
 CREATE INDEX IF NOT EXISTS `canvas_transaction_target_revision_idx` ON `canvas_transaction` (`user_id`,`design_id`,`target_key`,`revision`);
+CREATE TABLE IF NOT EXISTS canvas_receipt (
+    user_id TEXT NOT NULL, design_id TEXT NOT NULL, target_key TEXT NOT NULL, transaction_id TEXT NOT NULL,
+    fingerprint BLOB NOT NULL, result TEXT NOT NULL,
+    PRIMARY KEY (user_id, design_id, target_key, transaction_id),
+    FOREIGN KEY (user_id, design_id, target_key, transaction_id)
+        REFERENCES canvas_transaction (user_id, design_id, target_key, transaction_id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS `asset` (`id` text PRIMARY KEY NOT NULL, `user_id` text NOT NULL, `name` text NOT NULL, `media_type` text NOT NULL, `size` integer NOT NULL, `storage_key` text, `data` text, `created_at` integer NOT NULL, FOREIGN KEY (`user_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade);
 -- The asset list orders by created_at. Layout and thumbnail validity require
 -- an exact change counter, including same-sized replacements by other processes.
@@ -229,6 +250,11 @@ CREATE TABLE IF NOT EXISTS `user_preferences` (`user_id` text PRIMARY KEY NOT NU
 CREATE TABLE IF NOT EXISTS `design_comment` (`id` text NOT NULL, `design_id` text NOT NULL, `user_id` text NOT NULL, `node_id` text NOT NULL, `node_label` text NOT NULL, `body` text NOT NULL, `author` text DEFAULT 'user' NOT NULL, `resolved_at` integer, `created_at` integer NOT NULL, `updated_at` integer NOT NULL, PRIMARY KEY(`id`, `user_id`), FOREIGN KEY (`design_id`,`user_id`) REFERENCES `design`(`id`,`user_id`) ON UPDATE no action ON DELETE cascade);
 CREATE TABLE IF NOT EXISTS `design_layer_state` (`design_id` text NOT NULL, `user_id` text NOT NULL, `collapsed` text NOT NULL, `updated_at` integer NOT NULL, PRIMARY KEY(`design_id`, `user_id`), FOREIGN KEY (`design_id`,`user_id`) REFERENCES `design`(`id`,`user_id`) ON UPDATE no action ON DELETE cascade);
 CREATE TABLE IF NOT EXISTS `design_view_state` (`design_id` text NOT NULL, `user_id` text NOT NULL, `page_key` text NOT NULL, `pan_x` real NOT NULL, `pan_y` real NOT NULL, `zoom` real NOT NULL, `updated_at` integer NOT NULL, PRIMARY KEY(`design_id`, `user_id`, `page_key`), FOREIGN KEY (`design_id`,`user_id`) REFERENCES `design`(`id`,`user_id`) ON UPDATE no action ON DELETE cascade);
+CREATE TABLE IF NOT EXISTS design_frame_grids (
+    design_id TEXT NOT NULL, user_id TEXT NOT NULL, frame_id TEXT NOT NULL, grids TEXT NOT NULL,
+    PRIMARY KEY (design_id, user_id, frame_id),
+    FOREIGN KEY (design_id, user_id) REFERENCES design(id, user_id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS `editor_focus` (`user_id` text PRIMARY KEY NOT NULL, `design_id` text NOT NULL, `draft_id` text, `page_id` text, `selection` text NOT NULL, `updated_at` integer NOT NULL);
 "#;
 
@@ -770,12 +796,77 @@ impl Db {
     /// Applies `tx` to the stored document if it is still at `expected`, logging it for
     /// idempotency: a retry with the same transaction id reports the revision it made.
     pub fn apply(&self, design: &str, expected: i64, tx: &sheet_model::Transaction, author: &str) -> Result<Applied, DbError> {
+        self.apply_canvas(design, None, expected, tx, author, None)
+    }
+
+    pub fn receipt(&self, design: &str, draft: Option<&str>, key: &str, fingerprint: &[u8; 32]) -> Result<Option<(i64, serde_json::Value)>, DbError> {
+        let target = draft.map_or_else(|| "main".to_owned(), |id| format!("draft:{id}"));
+        let logged = self.conn.query_row(
+            "SELECT t.revision, r.fingerprint, r.result FROM canvas_transaction t
+             LEFT JOIN canvas_receipt r USING (user_id, design_id, target_key, transaction_id)
+             WHERE t.user_id = ?1 AND t.design_id = ?2 AND t.target_key = ?3 AND t.transaction_id = ?4",
+            params![LOCAL_USER, design, target, key],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<Vec<u8>>>(1)?, r.get::<_, Option<String>>(2)?)),
+        ).optional().map_err(sql("read edit receipt"))?;
+        let Some((revision, previous, result)) = logged else { return Ok(None) };
+        if previous.as_deref() != Some(fingerprint.as_slice()) { return Err(reused_key()); }
+        let result = serde_json::from_str(&result.ok_or_else(reused_key)?).map_err(|_| DbError::Invalid("Unable to read the original receipt. Inspect the design before retrying.".into()))?;
+        Ok(Some((revision, result)))
+    }
+
+    pub fn apply_canvas(&self, design: &str, draft: Option<&str>, expected: i64, tx: &sheet_model::Transaction, author: &str, receipt: Option<Receipt<'_>>) -> Result<Applied, DbError> {
         let writer = self.shared.writer();
         let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin design edit"))?;
-        let applied = self.apply_main_locked(design, expected, tx, author)?;
+        if let Some(request) = &receipt
+            && let Some((revision, _)) = self.receipt(design, draft, &tx.id, request.fingerprint)?
+        {
+            return Ok(Applied::Duplicate { revision });
+        }
+        let applied = match draft {
+            Some(id) => self.apply_draft_locked(design, id, expected, tx, author),
+            None => self.apply_main_locked(design, expected, tx, author),
+        }?;
+        if let Some(Receipt { fingerprint, result }) = receipt && matches!(applied, Applied::Applied { .. }) {
+            let target = draft.map_or_else(|| "main".to_owned(), |id| format!("draft:{id}"));
+            write.execute(
+                "INSERT INTO canvas_receipt (user_id, design_id, target_key, transaction_id, fingerprint, result) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![LOCAL_USER, design, target, tx.id, fingerprint.as_slice(), result.to_string()],
+            ).map_err(sql("save edit receipt"))?;
+        }
         write.commit().map_err(sql("commit design edit"))?;
-        self.shared.publish(writer, design, None, &applied);
+        self.shared.publish(writer, design, draft, &applied);
         Ok(applied)
+    }
+
+    /// Reserves `tx.id` for a request that changed nothing at `expected`, so an identical
+    /// retry replays `receipt` instead of applying again. The revision does not advance.
+    /// Returns `None` once recorded, or the stale or duplicate outcome that won instead.
+    pub fn record_noop(&self, design: &str, draft: Option<&str>, expected: i64, key: &str, receipt: Receipt<'_>) -> Result<Option<Applied>, DbError> {
+        let _writer = self.shared.writer();
+        let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin no-op receipt"))?;
+        if let Some((revision, _)) = self.receipt(design, draft, key, receipt.fingerprint)? {
+            return Ok(Some(Applied::Duplicate { revision }));
+        }
+        let revision = match draft {
+            Some(id) => self.draft_revision(design, id)?,
+            None => self.revision(design)?,
+        }.ok_or_else(|| DbError::NotFound { design: design.into() })?;
+        if revision != expected {
+            return Ok(Some(Applied::Stale { revision }));
+        }
+        let target = draft.map_or_else(|| "main".to_owned(), |id| format!("draft:{id}"));
+        let tx = sheet_model::Transaction { id: key.to_owned(), ..sheet_model::Transaction::new("No change", Vec::new()) };
+        let inserted = write.execute(
+            "INSERT OR IGNORE INTO canvas_transaction (design_id, user_id, author_user_id, target_key, transaction_id, base_revision, revision, \"transaction\", created_at) VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?5, ?6, ?7)",
+            params![design, LOCAL_USER, target, key, revision, serde_json::to_string(&tx).map_err(|e| DbError::Invalid(e.to_string()))?, now_ms()],
+        ).map_err(sql("reserve no-op key"))?;
+        if inserted == 0 { return Err(reused_key()); }
+        write.execute(
+            "INSERT INTO canvas_receipt (user_id, design_id, target_key, transaction_id, fingerprint, result) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![LOCAL_USER, design, target, key, receipt.fingerprint.as_slice(), receipt.result.to_string()],
+        ).map_err(sql("save no-op receipt"))?;
+        write.commit().map_err(sql("commit no-op receipt"))?;
+        Ok(None)
     }
 
     /// Installs an import's assets and revisions together. A stale, failed, or duplicate
@@ -818,15 +909,23 @@ impl Db {
         ).optional()).map_err(sql("check for a recent agent edit"))
     }
 
+    fn duplicate_revision(&self, design: &str, target: &str, tx: &sheet_model::Transaction) -> Result<Option<i64>, DbError> {
+        let logged = self.conn.query_row(
+            "SELECT t.revision, t.\"transaction\", r.transaction_id IS NOT NULL FROM canvas_transaction t
+             LEFT JOIN canvas_receipt r USING (user_id, design_id, target_key, transaction_id)
+             WHERE t.user_id = ?1 AND t.design_id = ?2 AND t.target_key = ?3 AND t.transaction_id = ?4",
+            params![LOCAL_USER, design, target, tx.id],
+            |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)),
+        ).optional().map_err(sql("read transaction log"))?;
+        let Some((revision, body, generated)) = logged else { return Ok(None) };
+        if generated || serde_json::from_str::<sheet_model::Transaction>(&body).as_ref().ok() != Some(tx) {
+            return Err(reused_key());
+        }
+        Ok(Some(revision))
+    }
+
     fn apply_main_locked(&self, design: &str, expected: i64, tx: &sheet_model::Transaction, author: &str) -> Result<Applied, DbError> {
-        let logged: Option<i64> = self
-            .conn
-            .prepare_cached(
-                "SELECT revision FROM canvas_transaction WHERE user_id = ?1 AND design_id = ?2 AND target_key = 'main' AND transaction_id = ?3",
-            )
-            .and_then(|mut stmt| stmt.query_row(params![LOCAL_USER, design, tx.id], |r| r.get(0)).optional())
-            .map_err(sql("read transaction log"))?;
-        if let Some(revision) = logged {
+        if let Some(revision) = self.duplicate_revision(design, "main", tx)? {
             return Ok(Applied::Duplicate { revision });
         }
         let revision = self.revision(design)?.ok_or_else(|| DbError::NotFound { design: design.into() })?;
@@ -834,15 +933,16 @@ impl Db {
             return Ok(Applied::Stale { revision });
         }
         let working = Arc::unwrap_or_clone(self.current_design(design)?.1);
-        let result = working.apply_owned(tx).map_err(|source| DbError::Apply { design: design.into(), source })?;
+        let result = working.apply_indexed(tx).map_err(|(operation, source)| DbError::Apply { design: design.into(), operation, source })?;
         let mut doc = result.document;
         doc.metadata.updated_at = now_ms() as f64;
         let revision = self.save(design, &doc, expected)?;
+        let tx_json = serde_json::to_string(tx).map_err(|e| DbError::Invalid(e.to_string()))?;
         self.conn
             .prepare_cached(
-                "INSERT OR IGNORE INTO canvas_transaction (design_id, user_id, author_user_id, target_key, transaction_id, base_revision, revision, \"transaction\", created_at) VALUES (?1, ?2, ?3, 'main', ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO canvas_transaction (design_id, user_id, author_user_id, target_key, transaction_id, base_revision, revision, \"transaction\", created_at) VALUES (?1, ?2, ?3, 'main', ?4, ?5, ?6, ?7, ?8)",
             )
-            .and_then(|mut stmt| stmt.execute(params![design, LOCAL_USER, author, tx.id, expected, revision, serde_json::to_string(tx).unwrap_or_default(), now_ms()]))
+            .and_then(|mut stmt| stmt.execute(params![design, LOCAL_USER, author, tx.id, expected, revision, tx_json, now_ms()]))
             .map_err(sql("log transaction"))?;
         let mut changed: Vec<String> = result.changed.into_iter().collect();
         changed.sort();
@@ -1132,6 +1232,31 @@ mod tests {
         assert_eq!(reader.live_document(&id, draft).expect("proposed").0, revision);
         editor.transition_draft(&id, &branch, &[Status::Proposed], Status::Closed, None).expect("close");
         assert!(matches!(reader.live_document(&id, draft), Err(DbError::NotFound { .. })));
+    }
+
+    #[test]
+    fn receipts_roll_back_with_edits_and_cannot_be_replayed_as_raw_transactions() {
+        let db = Db::in_memory().expect("db");
+        let design = db.create("Receipts").expect("design").id;
+        let draft = db.create_draft(&design, "Draft").expect("draft").id;
+        let tx = sheet_model::Transaction::new("Rename", vec![sheet_model::Operation::PageSetName { name: Some("Saved".into()) }]);
+        let result = serde_json::json!({"rootIds":["root"]});
+        for target in [None, Some(draft.as_str())] {
+            let save = || db.apply_canvas(&design, target, 0, &tx, "agent", Some(Receipt { fingerprint: &[42; 32], result: &result }));
+            let retry = || db.receipt(&design, target, &tx.id, &[42; 32]).expect("read");
+            db.conn.execute_batch("CREATE TRIGGER fail_receipt BEFORE INSERT ON canvas_receipt BEGIN SELECT RAISE(ABORT, 'test'); END;").expect("trigger");
+            let generation = db.edit_generation();
+            assert!(save().is_err());
+            assert_eq!(generation, db.edit_generation());
+            assert_eq!(db.live_design_revision(&design, target).expect("revision"), Some(0));
+            assert_eq!(retry(), None);
+            db.conn.execute_batch("DROP TRIGGER fail_receipt;").expect("restore");
+            assert!(matches!(save(), Ok(Applied::Applied { revision: 1, .. })));
+            assert!(matches!(save(), Ok(Applied::Duplicate { revision: 1 })));
+            assert_eq!(retry(), Some((1, result.clone())));
+            assert!(db.receipt(&design, target, &tx.id, &[41; 32]).is_err());
+            assert!(db.apply_canvas(&design, target, 0, &tx, "agent", None).is_err());
+        }
     }
 
     #[test]

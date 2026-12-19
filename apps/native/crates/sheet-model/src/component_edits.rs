@@ -2,6 +2,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::{Component, Document, Node, Operation, Override, PropKind, PropValue, interactions, new_id, ops::NodePatch};
 
+mod review;
+pub use review::{ResetChange, TextBinding};
+
 impl Component {
     pub fn text_prop_for(&self, template: &str) -> Option<&str> {
         self.props.iter().find_map(|p| {

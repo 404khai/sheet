@@ -3,12 +3,16 @@
 
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use sheet_db::Db;
 use sheet_model::Document;
+use sheet_render::capture::{Preview, PreviewOptions, preview};
 use sheet_render::{CaptureOptions, Captured, ImageFormat, Images};
 
 use crate::tools::{ToolError, design_images, opt_str};
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, PartialEq)]
 pub(super) struct View {
@@ -34,29 +38,74 @@ impl View {
         }
     }
 
-    pub fn render(
-        &self,
-        db: &Db,
-        doc: Arc<Document>,
-        format: ImageFormat,
-    ) -> Result<Captured, ToolError> {
-        let images = design_images(db, &doc);
-        let opts = CaptureOptions {
+    fn options<'a>(&'a self, format: ImageFormat, images: &'a Images) -> CaptureOptions<'a> {
+        CaptureOptions {
             root: self.root.as_deref(),
             width: self.width,
             pixel_ratio: self.ratio,
             format,
-            images: &images,
-        };
-        Ok(sheet_render::capture(doc, &opts)?)
+            images,
+        }
+    }
+
+    pub fn render(&self, db: &Db, doc: Arc<Document>, format: ImageFormat) -> Result<Captured, ToolError> {
+        let images = design_images(db, &doc);
+        Ok(sheet_render::capture(doc, &self.options(format, &images))?)
     }
 }
 
-type Slot = Arc<OnceLock<Result<Arc<Captured>, String>>>;
+#[derive(Clone, PartialEq)]
+struct Request {
+    view: View,
+    preview: PreviewOptions,
+    revision: i64,
+    draft: Option<String>,
+}
+
+impl Request {
+    fn from_args(args: &Value, revision: i64) -> Result<Self, ToolError> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Region { x: f32, y: f32, width: f32, height: f32 }
+
+        let scale = match args.get("previewScale") {
+            None => 1.,
+            Some(v) => v.as_f64().ok_or("Pass previewScale as a number from 0.01 to 1.")? as f32,
+        };
+        let limit = args.get("maxPixels").map(|v| {
+            v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("Pass maxPixels as a positive integer.")
+        }).transpose()?;
+        let region = args.get("region").map(|v| {
+            v.as_object().and_then(|_| serde::Deserialize::deserialize(v).ok())
+                .map(|r: Region| [r.x, r.y, r.width, r.height])
+                .ok_or("Pass region as {x, y, width, height} in CSS pixels from the root's top left.")
+        }).transpose()?;
+        Ok(Self {
+            view: View::from_args(args),
+            preview: PreviewOptions::new(scale, limit, region)?,
+            revision,
+            draft: opt_str(args, "draftId").map(str::to_owned),
+        })
+    }
+}
+
+pub(super) fn metadata(shot: &Preview) -> Value {
+    let [x, y, width, height] = shot.region;
+    let skipped = shot.skipped_images.iter().map(|image| {
+        json!({ "nodeId": image.node_id, "reason": image.reason })
+    }).collect::<Vec<_>>();
+    json!({
+        "mimeType": "image/png", "width": shot.image.width, "height": shot.image.height,
+        "region": { "x": x, "y": y, "width": width, "height": height },
+        "scale": shot.scale, "complete": skipped.is_empty(), "skippedImages": skipped,
+    })
+}
+
+type Slot = Arc<OnceLock<Result<Arc<Preview>, String>>>;
 
 struct Shot {
     doc: Weak<Document>,
-    view: View,
+    request: Request,
     stamp: i64,
     slot: Slot,
 }
@@ -77,24 +126,27 @@ impl Screenshots {
         &self,
         db: &Db,
         doc: &Arc<Document>,
+        revision: i64,
         args: &Value,
-    ) -> Result<Arc<Captured>, ToolError> {
-        self.get_or_draw(db, doc, View::from_args(args), |view| {
-            view.render(db, doc.clone(), ImageFormat::Png)
+    ) -> Result<Arc<Preview>, ToolError> {
+        self.get_or_draw(db, doc, Request::from_args(args, revision)?, |request| {
+            let images = Images::web(design_images(db, doc).asset_source());
+            let opts = request.view.options(ImageFormat::Png, &images);
+            Ok(preview(doc.clone(), &opts, request.preview)?)
         })
     }
 
-    pub(super) fn get_or_draw(
+    fn get_or_draw(
         &self,
         db: &Db,
         doc: &Arc<Document>,
-        view: View,
-        draw: impl FnOnce(&View) -> Result<Captured, ToolError>,
-    ) -> Result<Arc<Captured>, ToolError> {
+        request: Request,
+        draw: impl FnOnce(&Request) -> Result<Preview, ToolError>,
+    ) -> Result<Arc<Preview>, ToolError> {
         const MAX_ITEMS: usize = 4;
         const MAX_BYTES_PER_ITEM: usize = 1024 * 1024;
         let Ok(stamp) = db.asset_stamp() else {
-            return draw(&view).map(Arc::new);
+            return draw(&request).map(Arc::new);
         };
         let key = Arc::downgrade(doc);
         let slot = {
@@ -103,7 +155,7 @@ impl Screenshots {
             // An initializer that unwound without waiters left only the directory's Arc.
             shots.pending.retain(|s| Arc::strong_count(&s.slot) > 1);
             let hit = shots.recent.iter().chain(&shots.pending)
-                .find(|s| s.stamp == stamp && s.doc.ptr_eq(&key) && s.view == view);
+                .find(|s| s.stamp == stamp && s.doc.ptr_eq(&key) && s.request == request);
             if let Some(hit) = hit {
                 hit.slot.clone()
             } else {
@@ -111,7 +163,7 @@ impl Screenshots {
                 shots.pending.push(Shot {
                     doc: key,
                     stamp,
-                    view: view.clone(),
+                    request: request.clone(),
                     slot: slot.clone(),
                 });
                 slot
@@ -122,13 +174,13 @@ impl Screenshots {
         let mut publish = None;
         let shot = slot.get_or_init(|| {
             let (((result, external), failed), awaiting) =
-                Images::awaiting(|| Images::failing(|| Images::external(|| draw(&view))));
+                Images::awaiting(|| Images::failing(|| Images::external(|| draw(&request))));
             let reusable = !external
                 && !failed
                 && !awaiting
                 && result
                     .as_ref()
-                    .is_ok_and(|s| s.bytes.capacity() <= MAX_BYTES_PER_ITEM)
+                    .is_ok_and(|s| s.skipped_images.is_empty() && s.image.bytes.capacity() <= MAX_BYTES_PER_ITEM)
                 && db.asset_stamp().ok() == Some(stamp);
             publish = Some(reusable);
             result.map(Arc::new).map_err(|e| e.0)

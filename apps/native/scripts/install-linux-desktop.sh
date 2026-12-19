@@ -37,3 +37,7 @@ Categories=Graphics;
 ENTRY
 
 printf 'Sheet was added to your app menu.\n'
+if [[ -n "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]] \
+  && ! PATH="$PATH:/usr/sbin:/sbin" ldconfig -p 2>/dev/null | grep -F 'libxkbcommon-x11.so.0 ' >/dev/null; then
+  printf 'X11 needs libxkbcommon-x11.so.0. On Debian or Ubuntu, install libxkbcommon-x11-0 before launching Sheet.\n' >&2
+fi

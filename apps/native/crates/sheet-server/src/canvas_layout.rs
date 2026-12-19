@@ -17,6 +17,7 @@ pub(super) struct Geometry {
     pub patched: bool,
     independent: HashSet<NodeId>,
     rects: HashMap<NodeId, [f32; 4]>,
+    pub flows: HashMap<NodeId, &'static str>,
     pub sizes: sheet_css::ContainerSizes,
 }
 
@@ -236,8 +237,10 @@ impl<'d> Boxes<'d> {
                         for id in doc.descendants(&doc.index(), &prev.root) {
                             g.rects.remove(&id);
                             g.sizes.remove(&id);
+                            g.flows.remove(&id);
                         }
                         g.sizes.remove(&prev.root);
+                        g.flows.remove(&prev.root);
                         g.sizes
                             .extend(sheet_render::container_sizes(&styled, &layout));
                         g
@@ -269,10 +272,26 @@ impl<'d> Boxes<'d> {
                             patched: false,
                             independent: free,
                             rects: HashMap::with_capacity(layout.by_node.len()),
+                            flows: HashMap::new(),
                             sizes: sheet_render::container_sizes(&styled, &layout),
                         }
                     }
                 };
+                for node in &styled.nodes {
+                    use sheet_css::style::FlexDirection;
+                    let Some(id) = node.node_id() else { continue };
+                    let flow = if node.style.display.is_grid() {
+                        " grid"
+                    } else if node.style.display.is_flex() {
+                        match node.style.flex_direction {
+                            FlexDirection::Row => " flex-row",
+                            FlexDirection::RowReverse => " flex-row-reverse",
+                            FlexDirection::Column => " flex-col",
+                            FlexDirection::ColumnReverse => " flex-col-reverse",
+                        }
+                    } else { continue };
+                    geometry.flows.insert(id.to_owned(), flow);
+                }
                 let ids = Arc::unwrap_or_clone(layout.by_node);
                 geometry.rects.extend(
                     ids.into_iter()

@@ -1,5 +1,6 @@
 //! The MCP tools: the same names, inputs and results as the TS server, over the same SQLite.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -11,7 +12,8 @@ use sheet_model::{Document, Node, Operation, Transaction};
 
 use sheet_render::ImageFormat;
 
-use crate::presence::{Activity, Agent, CLAIM_MS, FramePlacement, Intent, Phase, Presence, Target as CanvasTarget};
+use crate::canvas_tools::{check_selection_args, discovery, selection_guard};
+use crate::presence::{Activity, Agent, Commit, FramePlacement, Intent, Phase, Presence, Target as CanvasTarget};
 
 fn device_json(device: DeviceFrame, scale: f64) -> Value {
     let inset = |px: f32| (f64::from(px) * scale).round();
@@ -40,6 +42,39 @@ pub(crate) fn str_arg<'a>(args: &'a Value, k: &str) -> Result<&'a str, ToolError
 
 pub(crate) fn opt_str<'a>(args: &'a Value, k: &str) -> Option<&'a str> {
     args.get(k).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+fn check_write_args(name: &str, args: &Value) -> Result<(), ToolError> {
+    let Some(tool) = crate::TOOLS.as_array().and_then(|tools| tools.iter().find(|t| t["name"] == name)) else { return Ok(()) };
+    if tool["annotations"]["readOnlyHint"] == true { return Ok(()) }
+    let properties = &tool["inputSchema"]["properties"];
+    let mut destinations = 0;
+    for key in ["expectedRevision", "expectedMainRevision", "expectedDraftRevision", "dryRun", "idempotencyKey", "transactionId", "draftId", "replaceId", "parentId", "pageId"] {
+        let Some(value) = args.get(key) else { continue };
+        if properties.get(key).is_none() {
+            return Err(ToolError(format!("`{name}` does not support `{key}`. Check tools/list before retrying. Nothing was changed.")));
+        }
+        match key {
+            "expectedRevision" | "expectedMainRevision" | "expectedDraftRevision" => {
+                if value.as_i64().is_none_or(|v| v < 0) {
+                    return Err(ToolError(format!("Pass `{key}` as a non-negative integer. Nothing was changed.")));
+                }
+            }
+            "dryRun" if !value.is_boolean() => return Err(ToolError("Pass `dryRun` as true or false. Nothing was changed.".into())),
+            "dryRun" => {}
+            _ => {
+                let id = str_arg(args, key)?;
+                if id.trim().is_empty() || key == "idempotencyKey" && id.chars().count() > 256 {
+                    return Err(ToolError(format!("Pass a non-blank `{key}` (retry keys allow up to 256 characters). Nothing was changed.")));
+                }
+                if matches!(key, "replaceId" | "parentId" | "pageId") { destinations += 1; }
+            }
+        }
+    }
+    if destinations > 1 {
+        return Err(ToolError("Choose only one destination: `parentId`, `pageId` or `replaceId`. Nothing was inserted.".into()));
+    }
+    Ok(())
 }
 
 
@@ -161,23 +196,42 @@ fn modes_json(doc: &Document) -> Value {
     Value::Object(modes)
 }
 
+fn variable_delta(before: &Value, after: &Value) -> Value {
+    let (Some(old), Some(new)) = (before.as_object(), after.as_object()) else { return after.clone() };
+    let mut delta = serde_json::Map::new();
+    for (key, value) in new {
+        if old.get(key) != Some(value) {
+            delta.insert(key.clone(), variable_delta(&before[key], value));
+        }
+    }
+    for key in old.keys().filter(|k| !new.contains_key(*k)) {
+        delta.insert(key.clone(), Value::Null);
+    }
+    Value::Object(delta)
+}
+
 fn version_json(v: &VersionSummary) -> Value {
     json!({ "id": v.id, "message": v.message, "createdAt": iso(v.created_at), "added": v.added, "removed": v.removed, "changed": v.changed })
 }
 
 /// The document cut down to `root` and its descendants, so an agent editing one frame
 /// does not read every other frame. Stylesheets, components and instances stay whole.
-fn subtree(doc: &Document, root: &str) -> Result<Document, ToolError> {
+fn check_subtree_root(doc: &Document, root: &str) -> Result<(), ToolError> {
     if !doc.nodes.contains_key(root) {
         return Err(ToolError(format!("Node \"{root}\" is not in this design; omit rootId to read the whole document, or pass a pageId or frame id from it.")));
     }
+    Ok(())
+}
+
+fn subtree(doc: &Document, root: &str) -> Result<Document, ToolError> {
+    check_subtree_root(doc, root)?;
     let index = doc.index();
     let ids = std::iter::once(root.to_owned()).chain(doc.descendants(&index, root));
     Ok(doc.project(vec![root.to_owned()], ids))
 }
 
 /// Where `exportDesign` may write: an absolute path in a folder that already exists.
-fn export_path(raw: &str) -> Result<std::path::PathBuf, ToolError> {
+pub(super) fn export_path(raw: &str) -> Result<std::path::PathBuf, ToolError> {
     let path = std::path::PathBuf::from(raw);
     if !path.is_absolute() {
         return Err(ToolError(format!("`path` must be absolute, not \"{raw}\". Nothing was exported.")));
@@ -199,8 +253,13 @@ fn draft_json(d: &Draft) -> Value {
 
 fn describe(a: &Activity, now: i64) -> String {
     let nodes = if a.node_ids.is_empty() { String::new() } else { format!(" on {}", a.node_ids.iter().take(8).map(String::as_str).collect::<Vec<_>>().join(", ")) };
-    let state = if a.phase == Phase::Running { format!("{} now", a.tool) } else { format!("last active {}s ago ({})", (now - a.at_ms) / 1000, a.tool) };
-    format!("{}: {state}{nodes}", a.agent.name)
+    let state = match a.phase {
+        Phase::Running => format!("{} now", a.tool),
+        Phase::Complete => format!("{} {}s ago", a.tool, (now - a.at_ms) / 1000),
+        Phase::Failed => format!("{} failed {}s ago", a.tool, (now - a.at_ms) / 1000),
+    };
+    let target = a.intent.as_ref().map(|i| i.draft.as_ref().map_or_else(|| " on Main".to_owned(), |d| format!(" on draft {d}"))).unwrap_or_default();
+    format!("{}: {state}{target}{nodes}", a.agent.name)
 }
 
 pub struct Ctx<'a> {
@@ -211,33 +270,66 @@ pub struct Ctx<'a> {
     pub presence: &'a Presence,
 }
 
+pub(crate) struct Call<'a> {
+    ctx: &'a Ctx<'a>,
+    commit: OnceCell<Commit>,
+    id: Option<u64>,
+}
+
+impl<'a> std::ops::Deref for Call<'a> {
+    type Target = Ctx<'a>;
+    fn deref(&self) -> &Self::Target { self.ctx }
+}
+
 impl Ctx<'_> {
-    /// Applies `tx` to the target at `expected`.
-    fn apply_target(&self, design: &str, draft: Option<&str>, expected: i64, tx: &Transaction) -> Result<Applied, ToolError> {
-        let db = self.db;
-        let before = if tx.operations.iter().all(|op| matches!(op, Operation::NodePatch { .. })) {
-            db.snapshot_at(design, draft, expected)
-        } else {
-            None
-        };
-        let applied = match draft {
-            None => db.apply(design, expected, tx, &self.agent.name)?,
-            Some(id) => db.apply_draft_tx_as(design, id, expected, tx, &self.agent.name)?,
-        };
-        if let (Some(before), Applied::Applied { document, changed, .. }) = (before, &applied) {
-            self.pages.inherit_frame(&before, document, changed);
-        }
-        Ok(applied)
+    pub fn call(&self, name: &str, args: &Value) -> Out {
+        Call { ctx: self, commit: OnceCell::new(), id: None }.execute(name, args)
     }
 
-    /// Applies `ops` to the target as one transaction at `expected`, the revision the caller
-    /// read the document at (so a write never parses the document a second time up front).
-    pub(crate) fn apply_ops(&self, design: &str, draft: Option<&str>, expected: i64, label: &str, ops: Vec<Operation>) -> Result<(i64, Vec<String>), ToolError> {
-        match self.apply_target(design, draft, expected, &Transaction::new(label, ops))? {
-            Applied::Applied { revision, changed, .. } => Ok((revision, changed)),
-            Applied::Stale { revision } => Err(ToolError(format!("The design changed (now at revision {revision}) so nothing was applied. Read it again and retry."))),
-            Applied::Duplicate { revision } => Ok((revision, Vec::new())),
+    /// Applies `tx` to the target at `expected`.
+    pub(crate) fn apply_target(&self, design: &str, draft: Option<&str>, expected: i64, tx: &Transaction, receipt: Option<sheet_db::Receipt<'_>>) -> Result<(Applied, Option<Arc<Document>>), ToolError> {
+        let db = self.db;
+        let before = db.snapshot_at(design, draft, expected).or_else(|| {
+            load(db, design, draft).ok().filter(|(_, revision)| *revision == expected).map(|(doc, _)| doc)
+        });
+        let mut applied = db.apply_canvas(design, draft, expected, tx, &self.agent.name, receipt)?;
+        if let (Some(before), Applied::Applied { document, changed, .. }) = (before.as_ref(), &mut applied) {
+            changed.retain(|id| before.nodes.get(id) != document.nodes.get(id));
+            if tx.operations.iter().all(|op| matches!(op, Operation::NodePatch { .. })) {
+                self.pages.inherit_frame(before, document, changed);
+            }
         }
+        Ok((applied, before))
+    }
+
+
+    #[cfg(test)]
+    pub(crate) fn apply_ops(&self, design: &str, draft: Option<&str>, expected: i64, label: &str, ops: Vec<Operation>) -> Result<(i64, Vec<String>), ToolError> {
+        ops_outcome(self.apply_target(design, draft, expected, &Transaction::new(label, ops), None)?.0)
+    }
+
+    pub(crate) fn duplicate(&self, design: &str, draft: Option<&str>, revision: i64, mut result: Value) -> Out {
+        let current = match draft {
+            Some(id) => self.db.draft_revision(design, id)?,
+            None => self.db.revision(design)?,
+        };
+        result["duplicate"] = json!(true);
+        result["revision"] = json!(revision);
+        result["originalRevision"] = json!(revision);
+        result["currentRevision"] = json!(current);
+        if result["applied"] == false { return Ok(result); }
+        result["applied"] = json!(true);
+        result["changedNodeIds"] = json!([]);
+        if result.get("rootIds").is_some() { result["changedNodes"] = json!(0); }
+        Ok(result)
+    }
+}
+
+fn ops_outcome(applied: Applied) -> Result<(i64, Vec<String>), ToolError> {
+    match applied {
+        Applied::Applied { revision, changed, .. } => Ok((revision, changed)),
+        Applied::Stale { revision } => Err(ToolError(format!("The design changed (now at revision {revision}) so nothing was applied. Read it again and retry."))),
+        Applied::Duplicate { revision } => Ok((revision, Vec::new())),
     }
 }
 
@@ -250,8 +342,11 @@ impl crate::Shared {
         // and the actual read refer to the same editor, even across tab switches.
         let focus = if name == "getSelection" {
             match ctx.db.editor_focus() {
-                Ok(Some(focus)) => Some(focus),
-                Ok(None) => return (ctx.selection_at(args, None), None),
+                Ok(Some(focus)) => {
+                    if let Some(reply) = selection_guard(args, &focus.0) { return (reply, None); }
+                    Some(focus)
+                }
+                Ok(None) => return (check_selection_args(args).and_then(|_| ctx.selection_at(args, None)), None),
                 Err(e) => return (Err(e.into()), None),
             }
         } else { None };
@@ -271,18 +366,17 @@ impl crate::Shared {
             }),
             None => canvas_intent(name, args, &nodes),
         };
-        let call = self.begin_call(ctx.agent, design, name, &nodes, intent);
+        let id = self.begin_call(ctx.agent, design, name, &nodes, intent);
+        let call = Call { ctx, commit: OnceCell::new(), id };
         let result = if let Some(focus) = &focus {
             ctx.selection_at(args, Some(focus))
         } else {
-            ctx.call(name, args)
+            call.execute(name, args)
         };
-        if let Some(call) = call {
-            let success = result.as_ref().is_ok_and(|v| v["applied"] != false);
-            self.presence.complete(design, call, success);
-        }
-        // A one-off caller still needs the conflict warnings for other agents.
-        (result, self.company(ctx.agent, design, &nodes))
+        let success = result.as_ref().is_ok_and(|v| v["reason"] != "stale" && v["unresolved"].as_array().is_none_or(Vec::is_empty));
+        let inactive = result.as_ref().is_ok_and(|v| v["applied"] == false || v["duplicate"] == true);
+        let crossed = self.presence.conclude(design, id, success, inactive, call.commit.into_inner());
+        (result, self.company(ctx.agent, design, &crossed))
     }
 
     pub(super) fn begin_call(&self, agent: &Agent, design: &str, tool: &str, nodes: &[String], intent: Option<Intent>) -> Option<u64> {
@@ -301,26 +395,21 @@ impl crate::Shared {
             return None;
         }
         current.participation = crate::Participation::Established;
-        Some(self.presence.begin(design, agent, tool, nodes, intent))
+        let call = self.presence.enter(design, agent, tool, nodes, intent);
+        drop(sessions);
+        self.presence.changed();
+        Some(call)
     }
 
     /// The note appended to a design-scoped result while another agent is there.
-    pub(super) fn company(&self, agent: &Agent, design: &str, nodes: &[String]) -> Option<String> {
+    fn company(&self, agent: &Agent, design: &str, crossed: &[String]) -> Option<String> {
         let now = now_ms();
         let mut others = self.presence.in_design(design, now);
         others.retain(|other| other.agent.session != agent.session);
         if others.is_empty() {
             return None;
         }
-        let mut note = format!("Also working in this design: {}. Stay off their nodes.", others.iter().map(|a| describe(a, now)).collect::<Vec<_>>().join("; "));
-        let crossed: Vec<String> = others
-            .iter()
-            .filter(|a| now - a.at_ms < CLAIM_MS)
-            .filter_map(|a| {
-                let hit: Vec<&String> = a.node_ids.iter().filter(|n| nodes.contains(n)).collect();
-                (!hit.is_empty()).then(|| format!("{} touched {}", a.agent.name, hit.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")))
-            })
-            .collect();
+        let mut note = format!("Also working in this design: {}.", others.iter().map(|a| describe(a, now)).collect::<Vec<_>>().join("; "));
         if !crossed.is_empty() {
             note.push_str(&format!(
                 " This change crossed another agent's work: {}. It was applied. Re-read those nodes with getWebDocument, check you did not overwrite its work, and ask the user before editing them again.",
@@ -331,7 +420,29 @@ impl crate::Shared {
     }
 }
 
-impl Ctx<'_> {
+impl Call<'_> {
+    pub(crate) fn record(&self, design: &str, draft: Option<&str>, revision: i64, nodes: &[String]) {
+        let commit = Commit { draft: draft.map(str::to_owned), revision, nodes: nodes.to_vec() };
+        if let Some(id) = self.id { self.presence.claim(design, id, &commit); }
+        let _ = self.commit.set(commit);
+    }
+
+    /// Applies `tx` and registers the committed edit before another writer can commit.
+    pub(crate) fn apply_target(&self, design: &str, draft: Option<&str>, expected: i64, tx: &Transaction, receipt: Option<sheet_db::Receipt<'_>>) -> Result<(Applied, Option<Arc<Document>>), ToolError> {
+        let _order = self.presence.committing();
+        let applied = self.ctx.apply_target(design, draft, expected, tx, receipt)?;
+        if let Applied::Applied { revision, changed, .. } = &applied.0 {
+            self.record(design, draft, *revision, changed);
+        }
+        Ok(applied)
+    }
+
+    /// Applies `ops` to the target as one transaction at `expected`, the revision the caller
+    /// read the document at (so a write never parses the document a second time up front).
+    pub(crate) fn apply_ops(&self, design: &str, draft: Option<&str>, expected: i64, label: &str, ops: Vec<Operation>) -> Result<(i64, Vec<String>), ToolError> {
+        ops_outcome(self.apply_target(design, draft, expected, &Transaction::new(label, ops), None)?.0)
+    }
+
     fn insert_shader(&self, args: &Value) -> Out {
         let db = self.db;
         let design = str_arg(args, "designId")?;
@@ -435,6 +546,7 @@ impl Ctx<'_> {
         let db = self.db;
         let design = str_arg(args, "designId")?;
         let draft = opt_str(args, "draftId");
+        let changed_only = discovery::flag(args, "changedOnly")?;
         let bare = |k: &str| k.trim().trim_start_matches("--").to_owned();
         let values = |v: Option<&Value>| -> Result<BTreeMap<String, Option<String>>, ToolError> {
             let mut changes = BTreeMap::new();
@@ -495,15 +607,21 @@ impl Ctx<'_> {
             let next = plan.delete_mode_ops(mode)?;
             step(&mut plan, next)?;
         }
+        let mut variables = json!(plan.variables());
+        let mut modes = modes_json(&plan);
+        if changed_only {
+            variables = variable_delta(&json!(doc.variables()), &variables);
+            modes = variable_delta(&modes_json(&doc), &modes);
+        }
         if ops.is_empty() {
-            return Ok(json!({ "applied": false, "revision": read_at, "variables": doc.variables(), "modes": modes_json(&doc), "reason": "Nothing changed." }));
+            return Ok(json!({ "applied": false, "revision": read_at, "variables": variables, "modes": modes, "reason": "Nothing changed." }));
         }
         let (revision, _) = self.apply_ops(design, draft, read_at, "Set variables", ops)?;
-        let (after, _) = load(db, design, draft)?;
-        Ok(json!({ "applied": true, "revision": revision, "variables": after.variables(), "modes": modes_json(&after) }))
+        Ok(json!({ "applied": true, "revision": revision, "variables": variables, "modes": modes }))
     }
 
-    pub fn call(&self, name: &str, args: &Value) -> Out {
+    fn execute(&self, name: &str, args: &Value) -> Out {
+        check_write_args(name, args)?;
         let db = self.db;
         match name {
             "listDesigns" => {
@@ -521,7 +639,7 @@ impl Ctx<'_> {
             }
             "getWebDocument" => {
                 let id = str_arg(args, "designId")?;
-                let (name, document, revision) = match opt_str(args, "draftId") {
+                let (name, document, revision) = match discovery::optional_id(args, "draftId")? {
                     Some(draft) => {
                         let name = db.design_name(id)?;
                         let (d, doc) = db.current_draft(id, draft)?;
@@ -532,7 +650,27 @@ impl Ctx<'_> {
                         (s.name, doc, s.revision)
                     }
                 };
-                let document = match opt_str(args, "rootId") {
+                let root = discovery::optional_id(args, "rootId")?;
+                let nodes_only = discovery::flag(args, "nodesOnly")? || args.get("nodeIds").is_some();
+                if args.get("nodeIds").is_some() && (root.is_some() || args["nodesOnly"] == false || discovery::paging_requested(args)) {
+                    return Err(ToolError("For exact `nodeIds`, omit rootId, nodesOnly:false and paging options.".into()));
+                }
+                if !nodes_only && discovery::paging_requested(args) {
+                    return Err(ToolError("Pass `nodesOnly:true` and `rootId` for a paged inspection.".into()));
+                }
+                if let Some(previous) = args.get("ifChangedSince") {
+                    let previous = previous.as_i64().filter(|rev| *rev >= 0).ok_or("Pass a non-negative `ifChangedSince` revision.")?;
+                    if previous == revision && args.get("cursor").is_none() {
+                        if nodes_only {
+                            discovery::node_targets(&document, revision, args)?;
+                        } else if let Some(root) = root {
+                            check_subtree_root(&document, root)?;
+                        }
+                        return Ok(json!({"status":"unchanged","designId":id,"draftId":args["draftId"],"revision":revision}));
+                    }
+                }
+                if nodes_only { return discovery::read_nodes(&document, revision, args); }
+                let document = match root {
                     Some(root) => Arc::new(subtree(&document, root)?),
                     None => document,
                 };
@@ -578,14 +716,17 @@ impl Ctx<'_> {
                     Some(p) => Some(export_path(p)?),
                     None => None,
                 };
+                let options = crate::web_export::Options::from_args(args, format).map_err(ToolError)?;
                 let (document, revision) = load(db, design, opt_str(args, "draftId"))?;
                 let filename = format!("{}.{format}", slug(&document.name));
+                let mut meta = json!({ "filename": filename, "revision": revision });
                 let (mime, bytes, size) = match format {
                     "html" | "tsx" | "jsx" => {
                         let styling = if tailwind { sheet_model::code::Styling::Tailwind } else { sheet_model::code::Styling::Inline };
                         let lang = match format { "tsx" => Some(sheet_model::code::Lang::Tsx), "jsx" => Some(sheet_model::code::Lang::Jsx), _ => None };
-                        let code = crate::web_export::code(db, &document, opt_str(args, "rootId"), styling, lang).map_err(ToolError)?;
-                        (if lang.is_some() { "text/plain" } else { "text/html" }, code.into_bytes(), None)
+                        let export = crate::web_export::export(db, &document, opt_str(args, "rootId"), styling, lang, options).map_err(ToolError)?;
+                        export.annotate(&mut meta);
+                        (if lang.is_some() { "text/plain" } else { "text/html" }, export.code.into_bytes(), None)
                     }
                     "json" => ("application/json", serde_json::to_string_pretty(&*document)?.into_bytes(), None),
                     _ => {
@@ -594,13 +735,13 @@ impl Ctx<'_> {
                         (image.mime(), shot.bytes, Some((shot.width, shot.height)))
                     }
                 };
-                let mut meta = json!({ "filename": filename, "mimeType": mime, "bytes": bytes.len(), "revision": revision });
+                meta["mimeType"] = json!(mime);
+                meta["bytes"] = json!(bytes.len());
                 if let Some((w, h)) = size {
                     meta["width"] = json!(w);
                     meta["height"] = json!(h);
                 }
                 if let Some(path) = target {
-                    meta["bytes"] = json!(bytes.len());
                     std::fs::write(&path, &bytes).map_err(|e| ToolError(format!("Could not write the export to {} ({e}). The design is unchanged; pass a path in a folder you can write to.", path.display())))?;
                     meta["path"] = json!(path.display().to_string());
                     return Ok(meta);
@@ -690,7 +831,18 @@ impl Ctx<'_> {
                     }).collect::<Vec<_>>() }))
                     .collect(),
             )),
-            "captureWebsite" => crate::capture::capture(db, args),
+            "captureWebsite" => {
+                let result = crate::capture::capture(db, args)?;
+                let draft = opt_str(args, "draftId");
+                if let (Some(frame), Some(revision)) = (result["frameId"].as_str(), result["revision"].as_i64()) {
+                    let mut ids = vec![frame.to_owned()];
+                    if let Some(doc) = db.snapshot_at(str_arg(args, "designId")?, draft, revision) {
+                        ids.extend(doc.descendants(&doc.index(), frame));
+                    }
+                    self.record(str_arg(args, "designId")?, draft, revision, &ids);
+                }
+                Ok(result)
+            }
             "createFrame" => {
                 let design = str_arg(args, "designId")?;
                 let draft = opt_str(args, "draftId");
@@ -776,8 +928,15 @@ impl Ctx<'_> {
                 let design = str_arg(args, "designId")?;
                 let rev = |k: &str| args.get(k).and_then(Value::as_i64).ok_or_else(|| ToolError(format!("`{k}` is required: the revision compareBranch reported. Nothing was changed.")));
                 let choices: BTreeMap<String, String> = args.get("resolutions").and_then(|r| serde_json::from_value(r.clone()).ok()).unwrap_or_default();
+                let (before, _) = load(db, design, None)?;
+                let _order = self.presence.committing();
                 match db.apply_draft(design, str_arg(args, "draftId")?, rev("expectedMainRevision")?, rev("expectedDraftRevision")?, &resolutions(&choices))? {
-                    BranchApply::Applied { revision, version_id, .. } => Ok(json!({ "applied": true, "revision": revision, "versionId": version_id, "unresolved": [] })),
+                    BranchApply::Applied { revision, version_id, document } => {
+                        let mut nodes: Vec<_> = before.nodes.keys().filter(|id| before.nodes.get(id) != document.nodes.get(id)).cloned().collect();
+                        nodes.extend(document.nodes.keys().filter(|id| !before.nodes.contains_key(id)).cloned());
+                        self.record(design, None, revision, &nodes);
+                        Ok(json!({ "applied": true, "revision": revision, "versionId": version_id, "unresolved": [] }))
+                    }
                     BranchApply::Unresolved { unresolved, conflicts } => Ok(json!({ "applied": false, "unresolved": unresolved, "conflicts": conflicts })),
                 }
             }
@@ -786,14 +945,13 @@ impl Ctx<'_> {
                 let draft = opt_str(args, "draftId");
                 let (document, revision) = load(db, design, draft)?;
                 let root = opt_str(args, "rootId");
-                let shot = self.screenshots.png(db, &document, args)?;
-                let meta = with_open_info(design, json!({
-                    "mimeType": "image/png", "width": shot.width, "height": shot.height, "revision": revision,
-                    "target": { "designId": design, "draftId": draft, "rootId": root }, "skippedImages": [],
-                    "name": document.name,
-                }));
+                let shot = self.screenshots.png(db, &document, revision, args)?;
+                let mut meta = with_open_info(design, crate::screenshots::metadata(&shot));
+                meta["revision"] = json!(revision);
+                meta["target"] = json!({ "designId": design, "draftId": draft, "rootId": root });
+                meta["name"] = json!(document.name);
                 Ok(json!({ CONTENT_KEY: [
-                    { "type": "image", "data": crate::base64_encode(&shot.bytes), "mimeType": "image/png" },
+                    { "type": "image", "data": crate::base64_encode(&shot.image.bytes), "mimeType": "image/png" },
                     { "type": "text", "text": meta.to_string() },
                 ] }))
             }
@@ -830,9 +988,17 @@ impl Ctx<'_> {
                 let (revision, changed) = self.apply_ops(design, draft, read_at, "Style icon", vec![op])?;
                 Ok(json!({ "applied": true, "revision": revision, "changedNodeIds": changed }))
             }
-            "listShaders" => Ok(Value::Array(
-                sheet_shaders::all().iter().map(|s| json!({ "name": s.name, "label": s.label, "description": s.description, "params": s.param_specs_json() })).collect(),
-            )),
+            "listShaders" => {
+                let compact = discovery::flag(args, "compact")?;
+                let shaders = match discovery::optional_id(args, "shader")? {
+                    Some(name) => std::slice::from_ref(sheet_shaders::get(name).ok_or("Unknown shader. Use listShaders with compact:true to check the name.")?),
+                    None => sheet_shaders::all(),
+                };
+                Ok(Value::Array(shaders.iter().map(|s| {
+                    if compact { json!({"name":s.name,"label":s.label}) }
+                    else { json!({"name":s.name,"label":s.label,"description":s.description,"params":s.param_specs_json()}) }
+                }).collect()))
+            }
             "insertShader" => self.insert_shader(args),
             "styleShader" => {
                 let design = str_arg(args, "designId")?;
@@ -849,10 +1015,13 @@ impl Ctx<'_> {
                 Ok(json!({ "applied": true, "revision": revision, "changedNodeIds": changed }))
             }
             "writeHtml" => self.write_html(args),
+            "editLayer" => self.edit_layer(args),
             "getSelection" => self.get_selection(args),
             "getTreeSummary" => self.get_tree_summary(args),
             "getComputedStyles" => self.get_computed_styles(args),
+            "checkFonts" => crate::canvas_tools::check_fonts(args),
             "setText" => self.set_text(args),
+            "styleTextRange" => self.style_text_range(args),
             "listComponents" => self.list_components(args),
             "importComponent" | "getComponent" | "linkComponentUsage" | "previewComponentSync"
             | "confirmComponentSync" | "resetInstance" => self.component_tool(name, args),
@@ -866,6 +1035,9 @@ impl Ctx<'_> {
         let draft = opt_str(args, "draftId");
         let node = str_arg(args, "nodeId")?;
         let (doc, revision) = load(self.db, design, draft)?;
+        if args["expectedRevision"].as_i64().is_some_and(|expected| expected != revision) {
+            return Ok(json!({ "applied": false, "reason": "stale", "revision": revision }));
+        }
         let interactions: Vec<sheet_model::interactions::Interaction> = serde_json::from_value(
             args.get("interactions").cloned().unwrap_or(Value::Null),
         ).map_err(|error| ToolError(format!("Invalid interactions. {error}")))?;
@@ -877,9 +1049,13 @@ impl Ctx<'_> {
         }) {
             return Ok(json!({ "applied": false, "revision": revision, "interactions": interactions }));
         }
-        let expected = args.get("expectedRevision").and_then(Value::as_i64).unwrap_or(revision);
         let operation = Operation::InteractionSet { id: node.into(), interactions: interactions.clone() };
-        let (revision, changed) = self.apply_ops(design, draft, expected, "Set interactions", vec![operation])?;
+        let tx = Transaction::new("Set interactions", vec![operation]);
+        let (revision, changed) = match self.apply_target(design, draft, revision, &tx, None)?.0 {
+            Applied::Applied { revision, changed, .. } => (revision, changed),
+            Applied::Stale { revision } => return Ok(json!({ "applied": false, "reason": "stale", "revision": revision })),
+            Applied::Duplicate { revision } => (revision, Vec::new()),
+        };
         Ok(json!({ "applied": true, "revision": revision, "changedNodeIds": changed, "interactions": interactions }))
     }
 
@@ -892,8 +1068,14 @@ impl Ctx<'_> {
             .ok_or_else(|| ToolError("`expectedRevision` is required: the revision getWebDocument returned. Nothing was changed.".into()))?;
         let tx: Transaction = serde_json::from_value(args.get("transaction").cloned().unwrap_or(Value::Null))
             .map_err(|e| ToolError(format!("The transaction is not a valid WebTransaction ({e}); nothing was applied. Each operation needs a `type` such as node.insert, node.patch, node.move, node.delete, rule.insert or rule.patch.")))?;
+        if tx.id.trim().is_empty() {
+            return Err(ToolError("Use a non-blank transaction id. Nothing was applied.".into()));
+        }
         if tx.operations.is_empty() || tx.operations.len() > 2_000 {
             return Err(ToolError("A transaction carries 1 to 2000 operations; nothing was applied.".into()));
+        }
+        if tx.operations.iter().any(|op| matches!(op, Operation::LayerSetState { .. })) {
+            return Err(ToolError("Layer locks and visibility are controlled by the designer in Layers. Nothing was changed.".into()));
         }
         if tx.operations.iter().any(|op| matches!(op,
             Operation::InstanceRestore { .. } | Operation::ComponentSetProgram { .. } | Operation::InstanceSetSource { .. }
@@ -904,21 +1086,29 @@ impl Ctx<'_> {
         }
         if args.get("dryRun").and_then(Value::as_bool) == Some(true) {
             let (doc, revision) = load(self.db, design, draft)?;
-            let result = doc.apply(&tx)?;
+            let result = (*doc).clone().apply_indexed(&tx)
+                .map_err(|(operation, source)| sheet_db::DbError::Apply { design: design.into(), operation, source })?;
             let mut changed: Vec<String> = result.changed.into_iter().collect();
             changed.sort();
-            return Ok(json!({ "applied": false, "dryRun": true, "valid": true, "checked": "syntax and document", "revision": revision, "changedNodeIds": changed }));
+            let mut out = json!({ "applied": false, "dryRun": true, "valid": true, "checked": "syntax and document",
+                "expectedRevision": expected, "revision": revision, "fresh": expected == revision, "changedNodeIds": changed });
+            crate::component_tools::override_effects(&tx, &doc, &result.document, &mut out);
+            return Ok(out);
         }
-        match self.apply_target(design, draft, expected, &tx)? {
+        let (applied, before) = self.apply_target(design, draft, expected, &tx, None)?;
+        match applied {
             Applied::Applied { revision, changed, document, .. } => {
                 let mut out = json!({ "applied": true, "revision": revision, "changedNodeIds": changed });
+                if let Some(before) = before {
+                    crate::component_tools::override_effects(&tx, &before, &document, &mut out);
+                }
                 if args.get("verbose").and_then(Value::as_bool) == Some(true) {
                     out["document"] = serde_json::to_value::<&Document>(&document).unwrap_or(Value::Null);
                 }
                 Ok(out)
             }
             Applied::Stale { revision } => Ok(json!({ "applied": false, "reason": "stale", "revision": revision })),
-            Applied::Duplicate { revision } => Ok(json!({ "applied": true, "duplicate": true, "revision": revision, "changedNodeIds": [] })),
+            Applied::Duplicate { revision } => self.duplicate(design, draft, revision, json!({})),
         }
     }
 }
@@ -949,12 +1139,12 @@ fn canvas_intent(name: &str, args: &Value, nodes: &[String]) -> Option<Intent> {
                 if ids.is_empty() { CanvasTarget::Canvas } else { CanvasTarget::Layers(ids) }
             }
         }
-        "getComputedStyles" => CanvasTarget::Layers(args["nodeIds"].as_array()?.iter()
+        "getComputedStyles" | "getWebDocument" if args["nodeIds"].is_array() => CanvasTarget::Layers(args["nodeIds"].as_array()?.iter()
             .filter_map(Value::as_str).take(8).map(str::to_owned).collect()),
         "getTreeSummary" | "getWebDocument" | "getWebScreenshot" | "getWebHTML" | "getWebCSS" => {
             opt_str(args, "rootId").map_or(CanvasTarget::Canvas, |id| CanvasTarget::Layers(vec![id.into()]))
         }
-        "writeHtml" | "setText" | "insertIcon" | "insertSvg" | "insertShader" | "styleIcon" | "styleShader"
+        "writeHtml" | "editLayer" | "styleTextRange" | "setText" | "insertIcon" | "insertSvg" | "insertShader" | "styleIcon" | "styleShader"
         | "setVariables" | "setInteractions" | "captureWebsite" => {
             let mut ids = nodes.to_vec();
             if ids.is_empty() && let Some(parent) = opt_str(args, "parentId") { ids.push(parent.into()); }
@@ -965,10 +1155,10 @@ fn canvas_intent(name: &str, args: &Value, nodes: &[String]) -> Option<Intent> {
     Some(Intent { draft: opt_str(args, "draftId").map(str::to_owned), page, target })
 }
 
-/// Node ids a call names, for the presence cursor and clash notes.
+/// A small sample for the live cursor, never used as evidence of a write.
 pub fn touched_nodes(name: &str, args: &Value) -> Vec<String> {
     let mut out = Vec::new();
-    if name == "applyWebTransaction"
+    if name == "applyWebTransaction" && args["dryRun"] != true
         && let Some(ops) = args.pointer("/transaction/operations").and_then(Value::as_array)
     {
         for op in ops.iter().take(64) {

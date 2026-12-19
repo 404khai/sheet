@@ -439,8 +439,11 @@ impl Writer<'_> {
                         if sp.italic {
                             attrs.push_str(r#" font-style="italic""#);
                         }
-                        if sp.mono {
-                            attrs.push_str(r#" font-family="ui-monospace, SFMono-Regular, Menlo, monospace""#);
+                        if let Some(family) = &sp.family {
+                            let _ = write!(attrs, r#" font-family="{}""#, xml(family));
+                        }
+                        if let Some(spacing) = sp.letter_spacing {
+                            let _ = write!(attrs, r#" letter-spacing="{}""#, num(spacing));
                         }
                         if sp.underline.is_some() {
                             attrs.push_str(r#" text-decoration="underline""#);
