@@ -1,0 +1,142 @@
+use super::*;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+
+#[test]
+fn guest_names_are_unique_stable_bounded_and_expire() {
+    let mut room = Room::default();
+    let now = Instant::now();
+    let first = room.visit("0", now).expect("join");
+    for i in 1..64 {
+        let guest = room.visit(&i.to_string(), now).expect("join");
+        assert_ne!(guest.name, first.name);
+    }
+    assert_eq!(room.visit("65", now), None);
+    assert_eq!(room.visit("0", now + Duration::from_secs(4)), Some(first.clone()));
+    assert_eq!(room.active(now + GUEST_TTL), vec![first]);
+    assert!(room.active(now + GUEST_TTL * 2).is_empty());
+}
+
+#[test]
+fn viewer_is_pinned_to_one_live_branch_and_serves_only_rendered_content() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sheet.db");
+    let db = Db::open(&path).expect("db");
+    let design = db.create("Shared").expect("design").id;
+    let draft = db.create_draft(&design, "Review").expect("branch");
+    let target = Target { design: design.clone(), branch: Some(draft.id.clone()), branch_name: draft.name, page: None };
+    let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
+    let link = viewer.share(target).expect("link");
+    let addr = viewer.server.server_addr().to_ip().expect("loopback");
+    assert!(addr.ip().is_loopback());
+    let fetch = |method: &str, path: &str, host: &str, token: &str, version: &str| {
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        write!(stream, "{method} {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nX-Sheet-Version: {version}\r\nX-Sheet-Guest: 0123456789abcdef0123456789abcdef\r\nConnection: close\r\n\r\n").expect("request");
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).expect("read");
+        let split = raw.windows(4).position(|s| s == b"\r\n\r\n").expect("HTTP headers");
+        let head = std::str::from_utf8(&raw[..split]).expect("headers");
+        assert!(head.contains("no-store"));
+        let status: u16 = head.split_whitespace().nth(1).expect("status").parse().expect("number");
+        (status, raw.split_off(split + 4))
+    };
+    let request = |method: &str, path: &str, host: &str, token: &str| fetch(method, path, host, token, "");
+    let url = link.url();
+    let prefix = format!("/design/{design}");
+    let token = url.strip_prefix(&format!("https://viewer.example{prefix}#")).expect("fragment");
+    let get = |path: &str| request("GET", path, "viewer.example", token);
+    let check = "/.well-known/sheet-viewer";
+    assert_eq!(request("GET", check, "viewer.example", ""), (200, viewer.probe().as_bytes().to_vec()));
+    assert_eq!(request("GET", check, "elsewhere.example", "").0, 404);
+    assert_ne!(viewer.probe(), token);
+    assert!(link.guests().is_empty());
+    let root = get(&prefix);
+    assert_eq!(root.0, 200);
+    let html = String::from_utf8(root.1).expect("html");
+    assert!(!html.contains(token) && !html.contains("Shared</"));
+    assert_eq!(request("GET", &prefix, "elsewhere.example", token).0, 404);
+    for action in ["session", "page", "detail/0", "tile/0/4/0/0"] {
+        let path = format!("{prefix}/{action}");
+        assert_eq!(request("GET", &path, "viewer.example", "wrong").0, 403);
+        assert_eq!(request("POST", &path, "viewer.example", token).0, 404);
+    }
+    for route in ["/mcp", "/api/asset/1", "/api/handoff/foo", "/page/0/1", "/session?design=other"] {
+        assert_eq!(get(route).0, 404);
+        assert_eq!(get(&format!("{prefix}{route}")).0, 404);
+    }
+    let data = |route: &str| {
+        let (status, body) = get(&format!("{prefix}/{route}"));
+        assert_eq!(status, 200);
+        let (json, image) = if route == "session" { (body.as_slice(), None) } else {
+            let split = body.iter().position(|&b| b == b'\n').expect("metadata");
+            (&body[..split], Some(&body[split + 1..]))
+        };
+        let text = std::str::from_utf8(json).expect("metadata");
+        assert!(!text.contains(token) && !text.contains("sensitive"));
+        let data = serde_json::from_str::<serde_json::Value>(text).expect("json");
+        if let Some(bytes) = image {
+            assert_eq!(data["mime"], image::guess_format(bytes).expect("image format").to_mime_type());
+            let decoded = image::load_from_memory(bytes).expect("page image");
+            assert_eq!(decoded.width(), data["region"][2].as_f64().expect("width") as u32 * 2);
+            assert_eq!(decoded.height(), data["region"][3].as_f64().expect("height") as u32 * 2);
+            assert_eq!(data["more"], false);
+        }
+        data
+    };
+    let first = data("page");
+    assert_eq!(first["mime"], "image/webp");
+    assert_eq!(first["branch"], "Review");
+    assert!(link.guests().is_empty(), "a download alone is not a visit");
+    let session = data("session");
+    assert_eq!(first["version"], session["version"]);
+    assert_eq!(link.guests()[0].name, session["you"]);
+    let tx = serde_json::from_value(json!({
+        "id":"insert", "label":"Insert", "operations":[{"type":"node.insert","node":{
+            "id":"sensitive-id", "kind":"element", "namespace":"html", "tag":"div", "parentId":null,
+            "order":1, "attributes":{"data-name":"Card", "title":"sensitive"}, "styles":{"width":"80px","height":"60px","background":"blue"}
+        }}]
+    })).expect("transaction");
+    db.apply_draft_tx(&design, &draft.id, 0, &tx).expect("edit");
+    // The legacy detail route must also return the latest complete page.
+    let page = data("detail/0");
+    assert_eq!(page["mime"], "image/png");
+    assert_ne!(first["version"], page["version"]);
+    assert_eq!(page["version"], data("session")["version"]);
+    assert_eq!(page["layers"][0][0], "Card");
+    assert_eq!(page["layers"][0][2], "hash");
+    assert_eq!(page["more"], false);
+    let tile = |route: &str, version: &serde_json::Value| {
+        fetch("GET", &format!("{prefix}/tile/{route}"), "viewer.example", token, version.as_str().expect("version"))
+    };
+    assert_eq!(tile("0/4/0/0", &first["version"]).0, 409, "no mixed revisions");
+    let (status, bytes) = tile("0/4/0/0", &page["version"]);
+    assert_eq!(status, 200);
+    let rendered = image::load_from_memory(&bytes).expect("4x tile").into_rgba8();
+    assert_eq!(rendered.dimensions(), (320, 240));
+    assert_eq!(rendered.get_pixel(150, 100).0, [0, 0, 255, 255]);
+    let (_, edge) = tile("0/8/1/0", &page["version"]);
+    assert_eq!(image::load_from_memory(&edge).expect("16x edge").into_rgba8().dimensions(), (256, 960));
+    for bad in ["0/13/0/0", "0/-21/0/0", "0/8/2/0", "1/4/0/0", "0/4/0/0/1", "0/4/4294967295/1"] {
+        assert_eq!(tile(bad, &page["version"]).0, 404, "{bad}");
+    }
+    let other = db.create("Other").expect("second").id;
+    let new_link = || viewer.share(Target { design: other.clone(), branch: None, branch_name: "Main".into(), page: None }).expect("second link");
+    let second = new_link();
+    let other_path = format!("/design/{other}/session");
+    assert_eq!(get(&other_path).0, 403);
+    assert_eq!(request("GET", &format!("{prefix}/page"), "viewer.example", &second.token).0, 403);
+    assert!(second.guests().is_empty());
+    assert_eq!(request("GET", &other_path, "viewer.example", &second.token).0, 200);
+    let old = second.token.clone();
+    drop(second);
+    let replacement = new_link();
+    assert_ne!(replacement.token, old);
+    assert_eq!(request("GET", &other_path, "viewer.example", &old).0, 403);
+    assert_eq!(request("GET", &other_path, "viewer.example", &replacement.token).0, 200);
+    assert_eq!(data("session")["you"], session["you"]);
+    db.set_archived(&design, true).expect("archive");
+    assert_eq!(tile("0/4/0/0", &page["version"]).0, 410);
+    for action in ["session", "page", "detail/0"] {
+        assert_eq!(get(&format!("{prefix}/{action}")).0, 410);
+    }
+}

@@ -12,6 +12,7 @@ mod capture;
 pub mod handoff;
 pub mod play;
 pub mod presence;
+pub mod share;
 mod screenshots;
 pub mod tools;
 pub mod web_export;
