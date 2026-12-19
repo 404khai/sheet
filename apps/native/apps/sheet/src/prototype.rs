@@ -252,9 +252,9 @@ impl Prototype {
             };
             for (name, value) in attrs {
                 if let Some(value) = value {
-                    node.attributes.insert(name.clone(), value.clone());
+                    node.attributes.insert(name.into(), value.clone());
                 } else {
-                    node.attributes.remove(name);
+                    node.attributes.remove(name.as_str());
                 }
             }
         }
@@ -402,7 +402,7 @@ impl Prototype {
                     self.animating |= running;
                     changed |= !styles.is_empty();
                     node.styles
-                        .extend(styles.into_iter().filter_map(|(k, v)| v.map(|v| (k, v))));
+                        .extend(styles.into_iter().filter_map(|(k, v)| v.map(|v| (k.into(), v))));
                 }
                 if let Some(track) = self.transitions.get(id) {
                     let values = track.values_at(clock);
@@ -410,7 +410,7 @@ impl Prototype {
                     node.styles.extend(
                         values
                             .into_iter()
-                            .map(|(key, value)| (key, format!("{value} !important"))),
+                            .map(|(key, value)| (key.into(), format!("{value} !important"))),
                     );
                 }
             }

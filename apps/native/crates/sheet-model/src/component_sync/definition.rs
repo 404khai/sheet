@@ -1,9 +1,9 @@
 use super::*;
 use crate::{Node, code::{camel, js_string, jsx_attr}, jsx};
 
-fn changes(before: &BTreeMap<String, String>, after: &BTreeMap<String, String>) -> BTreeMap<String, Option<String>> {
+fn changes(before: &crate::Props, after: &crate::Props) -> BTreeMap<String, Option<String>> {
     before.keys().chain(after.keys()).filter(|k| before.get(*k) != after.get(*k))
-        .map(|k| (k.clone(), after.get(k).cloned())).collect()
+        .map(|k| (k.to_string(), after.get(k).cloned())).collect()
 }
 
 fn assign(old: Option<String>, value: Option<&str>, variant: Option<(&str, &str)>) -> String {
@@ -167,7 +167,7 @@ impl Document {
                             return Err(format!("`{key}` is computed. Change its input or supply a proposedDefinition preserving the expression."));
                         }
                         let previous = part.and_then(|p| p.attrs.get(&key)).map(sheet_jsx::Expr::optional_jsx)
-                            .or_else(|| before.attributes.get(&key).map(|s| js_string(s)));
+                            .or_else(|| before.attributes.get(key.as_str()).map(|s| js_string(s)));
                         let attr = jsx_attr(&key, before.namespace == crate::Namespace::Svg);
                         let expr = assign(previous, value.as_deref(), variant);
                         file.attribute(code, usage, &attr, (value.is_some() || variant.is_some()).then(|| format!("{{{expr}}}")));

@@ -103,7 +103,7 @@ impl Document {
     /// first when the design has none. Deleting removes every declaration of it.
     pub fn variable_ops(&self, changes: &BTreeMap<String, Option<String>>) -> Result<Vec<Operation>, VariableError> {
         let mut patches: BTreeMap<RuleAt, BTreeMap<String, Option<String>>> = BTreeMap::new();
-        let mut fresh: BTreeMap<String, String> = BTreeMap::new();
+        let mut fresh = crate::Props::new();
         let root = self.root_rule();
         for (name, value) in changes {
             if !valid_name(name) {
@@ -121,7 +121,7 @@ impl Document {
                             patches.entry(at).or_default().insert(key, Some(v));
                         }
                         None => {
-                            fresh.insert(key, v);
+                            fresh.insert(key.into(), v);
                         }
                     }
                 }
@@ -171,11 +171,11 @@ impl Document {
             let mut d: BTreeMap<String, Option<String>> = BTreeMap::new();
             for (k, v) in &rule.declarations {
                 let v2 = rename_references(v, from, to);
-                if *k == old_key {
+                if **k == *old_key {
                     d.insert(old_key.clone(), None);
                     d.insert(new_key.clone(), Some(v2.unwrap_or_else(|| v.clone())));
                 } else if let Some(v2) = v2 {
-                    d.insert(k.clone(), Some(v2));
+                    d.insert(k.to_string(), Some(v2));
                 }
             }
             if !d.is_empty() {
@@ -190,7 +190,7 @@ impl Document {
             if bound.contains(&e.id) {
                 continue;
             }
-            let styles: BTreeMap<String, Option<String>> = e.styles.iter().filter_map(|(k, v)| rename_references(v, from, to).map(|v| (k.clone(), Some(v)))).collect();
+            let styles: BTreeMap<String, Option<String>> = e.styles.iter().filter_map(|(k, v)| rename_references(v, from, to).map(|v| (k.to_string(), Some(v)))).collect();
             if !styles.is_empty() {
                 ops.push(Operation::NodePatch { id: e.id.clone(), patch: NodePatch::Element { tag: None, attributes: BTreeMap::new(), styles } });
             }
@@ -218,7 +218,7 @@ impl Document {
     }
 
     /// A `theme` stylesheet ordered before every other, holding one `:root` rule.
-    fn theme_sheet(&self, declarations: BTreeMap<String, String>) -> StyleSheet {
+    fn theme_sheet(&self, declarations: crate::Props) -> StyleSheet {
         let order = self.stylesheets.values().map(|s| s.order).fold(f64::INFINITY, f64::min);
         let order = if order.is_finite() { order - 1.0 } else { 0.0 };
         let rule = StyleRule { id: new_id("rule"), selector: ROOT_SELECTOR.into(), declarations, conditions: Vec::new(), order: 0.0 };
@@ -302,7 +302,7 @@ impl Document {
             return Ok(Vec::new());
         };
         let order = self.stylesheets.get(&sheet_id).map(|s| s.rules.values().map(|r| r.order).fold(0.0, f64::max) + 1.0).unwrap_or(0.0);
-        let declarations = declarations.into_iter().filter_map(|(k, v)| v.map(|v| (k, v))).collect();
+        let declarations = declarations.into_iter().filter_map(|(k, v)| v.map(|v| (crate::Key::from(k), v))).collect();
         let rule = StyleRule { id: new_id("rule"), selector: mode_selector(mode), declarations, conditions: Vec::new(), order };
         Ok(vec![Operation::RuleInsert { stylesheet_id: sheet_id, rule }])
     }

@@ -83,7 +83,7 @@ impl Library {
 }
 
 /// One shape of an icon: an svg tag and its attributes.
-pub type Shape = (String, BTreeMap<String, String>);
+pub type Shape = (String, sheet_model::Props);
 
 #[derive(Debug)]
 pub struct Icon {
@@ -349,7 +349,7 @@ fn num(v: f64) -> String {
 pub fn nodes(library: Library, name: &str, opts: &Options) -> Option<Vec<Node>> {
     let icon = icon(library, name)?;
     let size = opts.size.unwrap_or(24.0);
-    let mut attributes = BTreeMap::new();
+    let mut attributes = sheet_model::Props::new();
     for (k, v) in [
         ("viewBox", "0 0 24 24".to_owned()),
         ("fill", "none".to_owned()),
@@ -361,18 +361,18 @@ pub fn nodes(library: Library, name: &str, opts: &Options) -> Option<Vec<Node>> 
         ("data-icon-library", library.id().to_owned()),
         ("data-icon-name", icon.name.clone()),
     ] {
-        attributes.insert(k.to_owned(), v);
+        attributes.insert(k.into(), v);
     }
-    let mut styles = BTreeMap::new();
+    let mut styles = sheet_model::Props::new();
     if let Some((x, y)) = opts.at {
-        styles.insert("position".to_owned(), "absolute".to_owned());
-        styles.insert("left".to_owned(), format!("{}px", num(x)));
-        styles.insert("top".to_owned(), format!("{}px", num(y)));
+        styles.insert("position".into(), "absolute".to_owned());
+        styles.insert("left".into(), format!("{}px", num(x)));
+        styles.insert("top".into(), format!("{}px", num(y)));
     }
-    styles.insert("width".to_owned(), format!("{}px", num(size)));
-    styles.insert("height".to_owned(), format!("{}px", num(size)));
+    styles.insert("width".into(), format!("{}px", num(size)));
+    styles.insert("height".into(), format!("{}px", num(size)));
     if let Some(c) = &opts.color {
-        styles.insert("color".to_owned(), c.clone());
+        styles.insert("color".into(), c.clone());
     }
     let svg_id = sheet_model::new_id("element");
     let mut out = vec![Node::Element(ElementNode { id: svg_id.clone(), parent_id: opts.parent.clone(), order: opts.order, namespace: Namespace::Svg, tag: "svg".into(), attributes, styles })];
@@ -418,14 +418,14 @@ pub fn style_operation(id: &str, style: &Style) -> Option<Operation> {
     let mut styles = BTreeMap::new();
     let mut attributes = BTreeMap::new();
     if let Some(c) = &style.color {
-        styles.insert("color".to_owned(), Some(c.clone()));
+        styles.insert("color".into(), Some(c.clone()));
     }
     if let Some(s) = style.size {
-        styles.insert("width".to_owned(), Some(format!("{}px", num(s))));
-        styles.insert("height".to_owned(), Some(format!("{}px", num(s))));
+        styles.insert("width".into(), Some(format!("{}px", num(s))));
+        styles.insert("height".into(), Some(format!("{}px", num(s))));
     }
     if let Some(w) = style.stroke_width {
-        attributes.insert("stroke-width".to_owned(), Some(num(w)));
+        attributes.insert("stroke-width".into(), Some(num(w)));
     }
     if styles.is_empty() && attributes.is_empty() {
         return None;

@@ -1171,7 +1171,7 @@ mod tests {
         let used = db.create_asset(None, "used.png", "image/png", b"u").expect("used asset");
         let linked = db.create_asset(None, "linked.png", "image/png", b"u").expect("linked asset");
         let loose = db.create_asset(None, "loose.png", "image/png", b"l").expect("loose asset");
-        let save = |design: &DesignSummary, tag: &str, attributes: std::collections::BTreeMap<String, String>, styles| {
+        let save = |design: &DesignSummary, tag: &str, attributes: sheet_model::Props, styles| {
             let mut doc = db.get(&design.id).expect("record").document;
             let id = "layer".to_owned();
             doc.roots.push(id.clone());

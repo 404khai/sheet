@@ -82,7 +82,7 @@ impl Editor {
                 Some(Node::Text(t)) => PropValue::Text(t.text.clone()),
                 _ => PropValue::Text(String::new()),
             },
-            Some(PropKind::Attribute { target, attribute }) => PropValue::Text(self.doc.element(target).and_then(|e| e.attributes.get(attribute)).cloned().unwrap_or_default()),
+            Some(PropKind::Attribute { target, attribute }) => PropValue::Text(self.doc.element(target).and_then(|e| e.attributes.get(attribute.as_str())).cloned().unwrap_or_default()),
             Some(PropKind::String { default } | PropKind::Variant { default, .. }) => PropValue::Text(default.clone()),
             Some(PropKind::Number { default, .. }) => PropValue::Number(default.clone()),
             Some(PropKind::Boolean { default, .. }) => PropValue::Bool(*default),
@@ -272,18 +272,18 @@ impl Editor {
         let variant_selector = format!("{base_selector}[{}=\"{value}\"]", data_attribute(prop));
         let mut ops = Vec::new();
         // The template root: marked, and without inline values the rules now set.
-        let moved: BTreeMap<String, String> = look.keys().filter_map(|k| template_root.styles.get(k).map(|v| (k.clone(), v.clone()))).collect();
+        let moved: sheet_model::Props = look.keys().filter_map(|k| template_root.styles.get(k.as_str()).map(|v| (k.into(), v.clone()))).collect();
         let mut root_attrs = BTreeMap::new();
         if !template_root.attributes.contains_key(MARK) {
             root_attrs.insert(MARK.to_owned(), Some(mark.clone()));
         }
         if !root_attrs.is_empty() || !moved.is_empty() {
-            let styles = moved.keys().map(|k| (k.clone(), None)).collect();
+            let styles = moved.keys().map(|k| (k.to_string(), None)).collect();
             ops.push(Operation::NodePatch { id: template_root.id.clone(), patch: NodePatch::Element { tag: None, attributes: root_attrs, styles } });
         }
         let sheet = &self.doc.stylesheets[&sheet_id];
         let mut next_order = sheet.rules.values().map(|r| r.order).fold(0.0_f64, f64::max) + 1.0;
-        let mut upsert = |selector: &str, declarations: BTreeMap<String, String>, ops: &mut Vec<Operation>| {
+        let mut upsert = |selector: &str, declarations: sheet_model::Props, ops: &mut Vec<Operation>| {
             if declarations.is_empty() {
                 return;
             }
@@ -291,7 +291,7 @@ impl Editor {
                 Some(rule) => ops.push(Operation::RulePatch {
                     stylesheet_id: sheet_id.clone(),
                     id: rule.id.clone(),
-                    patch: RulePatch { declarations: Some(declarations.into_iter().map(|(k, v)| (k, Some(v))).collect()), ..Default::default() },
+                    patch: RulePatch { declarations: Some(declarations.into_iter().map(|(k, v)| (k.to_string(), Some(v))).collect()), ..Default::default() },
                 }),
                 None => {
                     let rule = StyleRule { id: sheet_model::new_id("rule"), selector: selector.to_owned(), declarations, conditions: Vec::new(), order: next_order };
@@ -301,7 +301,7 @@ impl Editor {
             }
         };
         upsert(&base_selector, moved, &mut ops);
-        upsert(&variant_selector, look.into_iter().filter_map(|(k, v)| v.map(|v| (k, v))).collect(), &mut ops);
+        upsert(&variant_selector, look.into_iter().filter_map(|(k, v)| v.map(|v| (k.into(), v))).collect(), &mut ops);
         // The instance keeps only its placement.
         let instance_id = b.instance.id.clone();
         ops.push(if keep.is_empty() && attributes.is_empty() {

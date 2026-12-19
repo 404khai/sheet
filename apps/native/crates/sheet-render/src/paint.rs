@@ -805,12 +805,12 @@ pub fn content_bounds_in(layout: &Layout, root: usize) -> Option<[f32; 4]> {
 }
 /// An icon drawn from its shapes in a 24-unit view box at `size` points, stroked (and filled
 /// where a shape asks) in `ink`, for the Icons panel's grid.
-pub fn icon_el(shapes: &[(String, std::collections::BTreeMap<String, String>)], size: f32, stroke: f32, ink: Color) -> El {
+pub fn icon_el(shapes: &[(String, sheet_model::Props)], size: f32, stroke: f32, ink: Color) -> El {
     icon_el_in(shapes, (24.0, 24.0), size, stroke, ink)
 }
 
 /// `icon_el` for shapes drawn in a `view_box` other than 24 × 24 (icons made from SVG).
-pub fn icon_el_in(shapes: &[(String, std::collections::BTreeMap<String, String>)], view_box: (f32, f32), size: f32, stroke: f32, ink: Color) -> El {
+pub fn icon_el_in(shapes: &[(String, sheet_model::Props)], view_box: (f32, f32), size: f32, stroke: f32, ink: Color) -> El {
     let mut shape = Shape::new().view_box(view_box.0.max(1.0), view_box.1.max(1.0));
     for (tag, attrs) in shapes {
         let Some(d) = shape_d(tag, &|k| attrs.get(k)) else { continue };

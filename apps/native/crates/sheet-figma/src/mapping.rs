@@ -30,7 +30,7 @@ pub struct ImportPlan {
     pub warnings: Vec<String>,
 }
 
-type Styles = BTreeMap<String, String>;
+type Styles = sheet_model::Props;
 
 struct Mapper<'a> {
     graph: &'a SceneGraph,
@@ -1165,7 +1165,7 @@ fn element(
     order: f64,
     namespace: Namespace,
     tag: &str,
-    attributes: BTreeMap<String, String>,
+    attributes: sheet_model::Props,
     styles: Styles,
 ) -> Node {
     Node::Element(ElementNode {
@@ -1274,7 +1274,7 @@ fn tokens(doc: &Document, graph: &SceneGraph) -> (HashMap<Guid, String>, Option<
             declarations
                 .entry(selector(mode))
                 .or_default()
-                .insert(format!("--{}", names[&id]), css);
+                .insert(format!("--{}", names[&id]).into(), css);
         }
     }
     if declarations.is_empty() {
@@ -1400,7 +1400,7 @@ fn record_changes(base: &Styles, live: &Styles) -> BTreeMap<String, Option<Strin
     base.keys()
         .chain(live.keys())
         .filter(|key| base.get(*key) != live.get(*key))
-        .map(|key| (key.clone(), live.get(key).cloned()))
+        .map(|key| (key.to_string(), live.get(key).cloned()))
         .collect()
 }
 

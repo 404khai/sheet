@@ -302,8 +302,8 @@ fn with_key(prefix: &str, key: &str) -> String {
 
 /// Tailwind classes for `styles`: utilities where one says exactly the same, else arbitrary
 /// values, so `var(--token)` stays a token.
-pub fn classes(styles: &BTreeMap<String, String>) -> String {
-    let mut rest: BTreeMap<String, String> = styles.iter().map(|(k, v)| (k.clone(), v.trim().to_owned())).collect();
+pub fn classes<K: AsRef<str>>(styles: &BTreeMap<K, String>) -> String {
+    let mut rest: BTreeMap<String, String> = styles.iter().map(|(k, v)| (k.as_ref().to_owned(), v.trim().to_owned())).collect();
     let mut out: Vec<String> = Vec::new();
     // Fixed utilities, the ones that say the most first.
     let mut fixed: Vec<&(&str, &[(&str, &str)])> = FIXED.iter().collect();

@@ -79,7 +79,7 @@ fn set(v: &str) -> Option<String> {
 }
 
 /// The pin `styles` express on `axis`.
-pub fn read(styles: &BTreeMap<String, String>, axis: Axis) -> Pin {
+pub fn read(styles: &sheet_model::Props, axis: Axis) -> Pin {
     let (start, end, size) = axis.keys();
     let has = |k: &str| styles.get(k).is_some_and(|v| !v.trim().is_empty() && v.trim() != "auto");
     let start_v = styles.get(start).map(|v| v.trim()).unwrap_or("");

@@ -3,9 +3,9 @@ use std::collections::{BTreeMap, HashSet};
 use super::{Import, Plan, compile, compiler::{Blueprint, Call}};
 use crate::{Component, Document, Instance, Node, Operation, Override, PropKind, Transaction, clipboard::Layers, ops::NodePatch};
 
-fn delta<T: Clone + PartialEq>(before: &BTreeMap<String, T>, after: &BTreeMap<String, T>) -> BTreeMap<String, Option<T>> {
+fn delta<K: Ord + std::fmt::Display, T: Clone + PartialEq>(before: &BTreeMap<K, T>, after: &BTreeMap<K, T>) -> BTreeMap<String, Option<T>> {
     before.keys().chain(after.keys()).filter(|k| before.get(*k) != after.get(*k))
-        .map(|k| (k.clone(), after.get(k).cloned())).collect()
+        .map(|k| (k.to_string(), after.get(k).cloned())).collect()
 }
 
 fn patch_node(before: &Node, after: &Node) -> Result<Option<NodePatch>, String> {

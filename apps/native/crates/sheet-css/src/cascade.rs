@@ -74,7 +74,7 @@ pub struct Styled {
     pub parent: Option<usize>,
     pub children: Vec<usize>,
     pub style: ComputedStyle,
-    pub attributes: BTreeMap<String, String>,
+    pub attributes: sheet_model::Props,
     /// The custom properties (without `--`) this node's winning declarations name in
     /// `var()`, sorted; empty for most nodes, so it costs no allocation.
     pub uses: Vec<Arc<str>>,
@@ -442,7 +442,7 @@ pub fn substitute<'a>(value: &'a str, vars: &HashMap<String, Rc<str>>, depth: u8
 /// The tree shape selectors walk before any style exists.
 struct Shape<'a> {
     tags: Vec<&'a str>,
-    attrs: Vec<Option<&'a BTreeMap<String, String>>>,
+    attrs: Vec<Option<&'a sheet_model::Props>>,
     parent: Vec<Option<usize>>,
     prev: Vec<Option<usize>>,
     next: Vec<Option<usize>>,
@@ -898,7 +898,7 @@ impl StyledTree {
                             if svg {
                                 for &property in SVG_PAINT {
                                     if let Some(value) = declared.remove(property) {
-                                        attributes.insert(property.to_owned(), value);
+                                        attributes.insert(property.into(), value);
                                     }
                                 }
                             }

@@ -82,6 +82,9 @@ codegen-units = 1
 incremental = false
 lto = "thin"
 opt-level = 3
+# No unwind tables or landing pads: about 6 MiB off `sheet`. Image decodes stay bounded by
+# `IMAGE_LIMITS`, and a panic still prints its message before the process exits.
+panic = "abort"
 strip = true
 
 # Optimize cold importers, parsers, TLS/HTTP, and IPC dependencies for minimum binary size

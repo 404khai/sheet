@@ -88,11 +88,11 @@ struct Builder<'a> {
     host: &'a mut dyn Host,
 }
 
-fn num_attr(attrs: &std::collections::BTreeMap<String, String>, k: &str) -> Option<f32> {
+fn num_attr(attrs: &sheet_model::Props, k: &str) -> Option<f32> {
     attrs.get(k).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok()).filter(|v| v.is_finite() && *v >= 0.0)
 }
 
-fn view_box(attrs: &std::collections::BTreeMap<String, String>) -> Option<(f32, f32)> {
+fn view_box(attrs: &sheet_model::Props) -> Option<(f32, f32)> {
     let vb = attrs.get("viewBox").or_else(|| attrs.get("viewbox"))?;
     let n: Vec<f32> = vb.split(|c: char| c == ',' || c.is_whitespace()).filter_map(|x| x.parse().ok()).collect();
     if n.len() == 4 && n[2] > 0.0 && n[3] > 0.0 { Some((n[2], n[3])) } else { None }
