@@ -38,6 +38,9 @@ tempfile = "3"
 # Rune's headless tooling (--snap, --script, --trace) in release builds, for profiling.
 tooling = ["rune/tooling"]
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 sheet-updates = { workspace = true }
 rune-update = { workspace = true }
