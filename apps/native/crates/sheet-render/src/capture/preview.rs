@@ -4,7 +4,7 @@ use sheet_css::{paint::Image, style::Overflow};
 use sheet_layout::Content;
 use sheet_model::Document;
 
-use super::{BoxTransform, CaptureError, CaptureOptions, Captured, MAX_SIDE, Scene, draw_observed, scene};
+use super::{BoxTransform, CaptureError, CaptureOptions, Captured, ImageFormat, MAX_SIDE, Scene, draw_observed, scene};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PreviewOptions {
@@ -27,13 +27,97 @@ pub struct Preview {
     pub skipped_images: Vec<SkippedImage>,
 }
 
+/// Reuse the page's layout and decoded assets across the overview and all
+/// viewport tiles. Camera changes never change the document's layout width.
+pub struct PagePreview {
+    scene: Scene,
+    pub layers: Vec<(String, [f32; 4], &'static str)>,
+}
+
+pub fn page_preview(doc: Arc<Document>, page: &sheet_model::PageId, images: &crate::Images) -> PagePreview {
+    let (styled, layout) = crate::lay_out(&doc, page, images);
+    let root = page.as_ref().and_then(|id| layout.by_node.get(id).copied()).unwrap_or(0);
+    let size = crate::page_box(&doc, page);
+    let region = if doc.is_bounded_page(page) {
+        crate::content_bounds(&layout)
+    } else {
+        crate::paint::content_bounds_in(&layout, root)
+    }.unwrap_or([0., 0., size.0, size.1]);
+    let [left, top, ..] = region;
+    let index = doc.index();
+    let slots = doc.live_slots();
+    let layers = layout.boxes.get(root).into_iter().flat_map(|b| b.children.iter()).filter_map(|&i| {
+        let b = &layout.boxes[i];
+        let node = &styled.nodes[b.styled];
+        if b.anonymous || !node.style.visible || node.style.opacity <= 0. { return None; }
+        let [x, y, width, height] = intersection(region, BoxTransform::new(b.rect, &node.style).bounds(b.rect))?;
+        let id = node.node_id()?;
+        let item = doc.nodes.get(id)?;
+        let glyph = if doc.instance_rooted_at(id).is_some() { "component" }
+            else if slots.contains(id) { "viewfinder" }
+            else if matches!(item, sheet_model::Node::Element(e) if e.tag == "div")
+                && matches!(index.children(id), [only] if matches!(doc.nodes.get(only), Some(sheet_model::Node::Text(_)))) { "type" }
+            else { crate::layer_glyph(item, 0) };
+        Some((doc.layer_name(id).chars().take(100).collect(), [x - left, y - top, width, height], glyph))
+    }).collect();
+    let background = doc.stage_color(page).and_then(sheet_css::color::parse_color)
+        .map(|c| crate::color(c.resolve(sheet_css::Rgba::BLACK))).unwrap_or(rune::Color::TRANSPARENT);
+    let scene = Scene { doc, styled, layout, screen: None, region, background, shaders: Default::default(), images: images.clone(), markup: vec![] };
+    PagePreview { scene, layers }
+}
+
+impl PagePreview {
+    pub fn region(&self) -> [f32; 4] { self.scene.region }
+
+    fn draw(&self, region: [f32; 4], scale: f32, format: ImageFormat) -> Result<Captured, CaptureError> {
+        let s = &self.scene;
+        let scene = Scene {
+            doc: s.doc.clone(), styled: s.styled.clone(), layout: s.layout.clone(),
+            region, background: s.background, images: s.images.clone(),
+            screen: None, shaders: Default::default(), markup: vec![],
+        };
+        draw_observed(scene, scale, format, true, |_, _| ()).map(|(image, ())| image)
+    }
+
+    /// Decode the whole page once at up to 2x. Bound the guest's decoded
+    /// image to 128 MB even for unbounded canvases.
+    pub fn overview(&self) -> Result<Captured, CaptureError> {
+        let [_, _, w, h] = self.region();
+        let scale = overview_scale(w, h)?;
+        let format = if w * h * scale * scale > 2_000_000. { ImageFormat::Webp } else { ImageFormat::Png };
+        self.draw(self.region(), scale, format)
+    }
+
+    /// Half-octave zoom levels, matching the web viewer. Each request has
+    /// a fixed pixel budget even at maximum zoom on a high-density screen.
+    pub fn tile(&self, level: i8, column: u32, row: u32) -> Result<Captured, CaptureError> {
+        const SIDE: f64 = 1024.;
+        let outside = CaptureError::InvalidPreview("Tile outside the shared page.");
+        if !(-20..=12).contains(&level) { return Err(outside); }
+        let [x, y, w, h] = self.region();
+        let scale = 2_f64.powf(f64::from(level) / 2.);
+        let left = f64::from(column) * SIDE / scale;
+        let top = f64::from(row) * SIDE / scale;
+        let width = (f64::from(w) - left).min(SIDE / scale);
+        let height = (f64::from(h) - top).min(SIDE / scale);
+        if width <= 0. || height <= 0. { return Err(outside); }
+        self.draw([x + left as f32, y + top as f32, width as f32, height as f32], scale as f32, ImageFormat::Png)
+    }
+}
+
+fn overview_scale(w: f32, h: f32) -> Result<f32, CaptureError> {
+    let (_, scale) = PreviewOptions::new(1., Some(32_000_000), None)?.fit(w, h, 2.)?;
+    // Keep pixel-aligned edges at actual size when there's little room to oversample.
+    Ok(if (1.0..1.25).contains(&scale) { 1. } else { scale })
+}
+
 /// Apply the root-local crop and output scale after layout, just before rasterization.
 pub fn preview(doc: Arc<Document>, opts: &CaptureOptions<'_>, request: PreviewOptions) -> Result<Preview, CaptureError> {
     let mut scene = scene(doc, opts)?;
     let [left, top, w, h] = scene.region;
     let (region, scale) = request.fit(w, h, opts.pixel_ratio)?;
     scene.region = [left + region[0], top + region[1], region[2], region[3]];
-    let (image, skipped_images) = draw_observed(scene, scale, opts.format, skipped_images)?;
+    let (image, skipped_images) = draw_observed(scene, scale, opts.format, false, skipped_images)?;
     Ok(Preview { image, scale, region, skipped_images })
 }
 
@@ -151,6 +235,17 @@ fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout, r
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_page_opens_at_design_resolution_within_texture_and_memory_limits() {
+        assert_eq!(overview_scale(1440., 900.).expect("desktop"), 2.);
+        assert_eq!(overview_scale(3918., 6875.).expect("large board"), 1.);
+        for (w, h) in [(90_000., 600.), (11_000., 10_000.)] {
+            let scale = overview_scale(w, h).expect("oversized canvas");
+            let (pw, ph) = ((w * scale).ceil() as u32, (h * scale).ceil() as u32);
+            assert!(pw <= MAX_SIDE && ph <= MAX_SIDE && pw * ph <= 32_000_000);
+        }
+    }
 
     #[test]
     fn scales_the_intersection_after_layout_and_respects_rounded_pixel_limits() {

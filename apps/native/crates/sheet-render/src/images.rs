@@ -177,6 +177,12 @@ impl Images {
         Images { sources: Sources::Web, ..Images::new(assets, false) }
     }
 
+    /// Resolve only this revision's assets inline. Remote images use the
+    /// shared background queue so a slow URL cannot hold up the first view.
+    pub fn web_preview(&self, assets: AssetSource) -> Images {
+        Images { assets, sources: Sources::Web, ..self.for_thumbnail() }
+    }
+
     pub fn asset_source(&self) -> AssetSource {
         self.assets.clone()
     }

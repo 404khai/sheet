@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use sheet_css::{Env, StyledTree};
 use sheet_layout::Layout;
-use sheet_model::{Document, PageId};
+use sheet_model::{Document, Node, PageId};
 
 pub use capture::{CaptureError, CaptureOptions, Captured, Frames, ImageFormat, capture, thumbnail};
 pub mod vector;
@@ -24,6 +24,22 @@ pub use images::{AssetSource, Images, asset_ids_in};
 pub use paint::{Media, NoMedia, Paint, SvgPaintKind, content_bounds, icon_el, icon_el_in, shape_d, svg_paints};
 pub use restyle::{paint_only, restyle_paint_only};
 pub use text_host::{RuneHost, color};
+
+/// The layer panel and the read-only browser viewer use the same Glyphwork masters.
+pub fn layer_glyph(node: &Node, depth: usize) -> &'static str {
+    match node {
+        Node::Text(_) => "type",
+        Node::Element(e) => match e.tag.as_str() {
+            "svg" | "path" | "rect" | "circle" => "shapes",
+            "img" => "image",
+            "a" => "link",
+            "span" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "label" | "strong" | "em" => "type",
+            "button" => "toggle",
+            _ if depth == 0 => "hash",
+            _ => "app-window",
+        },
+    }
+}
 
 /// The styled tree and layout of everything drawn on `page`; images size from `images`.
 pub fn lay_out(doc: &Document, page: &PageId, images: &Images) -> (StyledTree, Layout) {

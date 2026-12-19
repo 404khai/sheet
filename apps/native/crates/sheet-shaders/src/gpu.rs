@@ -79,6 +79,8 @@ pub struct Frame {
 
 impl Renderer {
     pub fn new(gpu: &Gpu) -> Renderer {
+        // Offscreen page captures can compile Paper shaders before a Rune window exists.
+        wgpu::register_wgsl_compiler();
         Renderer {
             #[cfg(test)]
             lifetime: Default::default(),

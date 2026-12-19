@@ -18,7 +18,7 @@ use crate::text_host::color;
 use crate::{lay_out_in, page_box, page_of};
 
 mod preview;
-pub use preview::{Preview, PreviewOptions, SkippedImage, export_image_issues, preview};
+pub use preview::{PagePreview, Preview, PreviewOptions, SkippedImage, export_image_issues, page_preview, preview};
 
 /// The largest side a capture may have, in device pixels: GPUs refuse bigger textures.
 pub const MAX_SIDE: u32 = 8_192;
@@ -27,6 +27,7 @@ pub const MAX_SIDE: u32 = 8_192;
 pub enum ImageFormat {
     Png,
     Jpeg,
+    Webp,
 }
 
 impl ImageFormat {
@@ -34,6 +35,7 @@ impl ImageFormat {
         match self {
             ImageFormat::Png => "image/png",
             ImageFormat::Jpeg => "image/jpeg",
+            ImageFormat::Webp => "image/webp",
         }
     }
 }
@@ -163,6 +165,11 @@ pub fn thumbnail(doc: Arc<Document>, styled: StyledTree, layout: Layout, size: (
     rt.set_transparent(true);
     let (pw, ph) = (pw.max(1), ph.max(1));
     let mut pixels = draw_pixels(&gpu, pw, ph, &mut rt);
+    straight_alpha(&mut pixels);
+    Ok(Some(rune::Pixels::from_rgba(pw, ph, pixels)))
+}
+
+fn straight_alpha(pixels: &mut [u8]) {
     // Rune blends into RGBA8 with premultiplied sRGB. Pixels and the saved PNG
     // expect straight alpha, including at the edges of text and soft shadows.
     for pixel in pixels.as_chunks_mut::<4>().0 {
@@ -173,7 +180,6 @@ pub fn thumbnail(doc: Arc<Document>, styled: StyledTree, layout: Layout, size: (
             }
         }
     }
-    Ok(Some(rune::Pixels::from_rgba(pw, ph, pixels)))
 }
 
 fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layout, scale: f32, screen: Option<usize>) -> Frames {
@@ -333,11 +339,11 @@ pub fn capture_region(doc: Arc<Document>, page: &PageId, region: [f32; 4], marku
 }
 
 fn draw(scene: Scene, ratio: f32, format: ImageFormat) -> Result<Captured, CaptureError> {
-    draw_observed(scene, ratio, format, |_, _| ()).map(|(image, ())| image)
+    draw_observed(scene, ratio, format, false, |_, _| ()).map(|(image, ())| image)
 }
 
 /// `inspect` sees the scene and what each image drew as in the painted frame.
-fn draw_observed<T>(mut scene: Scene, ratio: f32, format: ImageFormat, inspect: impl FnOnce(&Scene, &crate::images::Painted) -> T) -> Result<(Captured, T), CaptureError> {
+fn draw_observed<T>(mut scene: Scene, ratio: f32, format: ImageFormat, transparent: bool, inspect: impl FnOnce(&Scene, &crate::images::Painted) -> T) -> Result<(Captured, T), CaptureError> {
     let (w, h) = (scene.region[2], scene.region[3]);
     let (pw, ph) = ((w * ratio).ceil() as u32, (h * ratio).ceil() as u32);
     if pw > MAX_SIDE || ph > MAX_SIDE {
@@ -347,11 +353,13 @@ fn draw_observed<T>(mut scene: Scene, ratio: f32, format: ImageFormat, inspect: 
     let gpu = gpu()?;
     scene.shaders = surface_stills(&gpu, &scene.doc, &scene.styled, &scene.layout, ratio.max(2.0), scene.screen);
     let mut rt = Runtime::new(scene, view, (w, h), rune::Env::new(false, ratio));
+    rt.set_transparent(transparent);
     // A large readback can be hundreds of MiB. Finish encoding it before
     // allocating another large one, even when many agents export at once.
     static LARGE: Mutex<()> = Mutex::new(());
     let _large = (pw * ph > 2_000_000).then(|| LARGE.lock().unwrap_or_else(|e| e.into_inner()));
-    let (rgba, painted) = crate::Images::painted(|| draw_pixels(&gpu, pw, ph, &mut rt));
+    let (mut rgba, painted) = crate::Images::painted(|| draw_pixels(&gpu, pw, ph, &mut rt));
+    if transparent { straight_alpha(&mut rgba); }
     let evidence = inspect(&rt.state, &painted);
     encode(&rgba, pw, ph, format).map(|bytes| (Captured { bytes, width: pw, height: ph, format }, evidence))
 }
@@ -428,6 +436,16 @@ pub(crate) fn encode(rgba: &[u8], w: u32, h: u32, format: ImageFormat) -> Result
         // A fixed Paeth predictor avoids trying every filter for every scanline
         // of a live screenshot. It changes compression only, including for alpha.
         ImageFormat::Png => return png_bytes(rgba, w, h, image::codecs::png::FilterType::Paeth),
+        ImageFormat::Webp => {
+            // Large shared pages need a fast first encode, crisp type and lossless alpha.
+            let mut config = webp::WebPConfig::new()
+                .map_err(|_| CaptureError::Encode("Could not initialize WebP.".into()))?;
+            config.quality = 96.;
+            config.method = 1;
+            config.thread_level = 1;
+            return webp::Encoder::from_rgba(rgba, w, h).encode_advanced(&config)
+                .map(|bytes| bytes.to_vec()).map_err(|e| CaptureError::Encode(format!("WebP: {e:?}")));
+        }
         ImageFormat::Jpeg => {
             // JPG has no alpha: flatten over white, as a browser export does.
             let rgb: Vec<u8> = rgba

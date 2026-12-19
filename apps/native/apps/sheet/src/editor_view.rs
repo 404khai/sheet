@@ -188,20 +188,7 @@ fn drop_zone(frac: f32, can_nest: bool) -> DropZone {
     if frac < 0.25 { DropZone::Before } else if frac > 0.75 { DropZone::After } else { DropZone::Inside }
 }
 
-pub(crate) fn layer_glyph(node: &Node, depth: usize) -> &'static str {
-    match node {
-        Node::Text(_) => "type",
-        Node::Element(e) => match e.tag.as_str() {
-            "svg" | "path" | "rect" | "circle" => "shapes",
-            "img" => "image",
-            "a" => "link",
-            "span" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "label" | "strong" | "em" => "type",
-            "button" => "toggle",
-            _ if depth == 0 => "hash",
-            _ => "app-window",
-        },
-    }
-}
+pub(crate) use sheet_render::layer_glyph;
 
 /// A layer's mark. A frame sits on a small tile, so the page's top level reads at a glance;
 /// a plain container uses corner brackets.
