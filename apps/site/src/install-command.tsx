@@ -16,11 +16,8 @@ export function HomebrewInstall() {
 
   return (
     <div className="brew-install">
-      <div className="brew-row">
-        <span>or</span>
-        <InstallCommand text="brew install --cask deepanshumishraa/tap/sheet" label="Copy Homebrew command" />
-      </div>
-      <small>Apple silicon Macs · Removes quarantine from Sheet.app only</small>
+      <span className="brew-divider">or</span>
+      <InstallCommand text="brew install --cask deepanshumishraa/tap/sheet" label="Copy Homebrew command" />
     </div>
   )
 }

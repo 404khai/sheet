@@ -477,6 +477,58 @@ img, svg {
   gap: 12px;
 }
 
+.actions:has(+ .brew-install), .brew-install {
+  width: min(100%, 25.5rem);
+  margin-inline: auto;
+}
+
+.actions:has(+ .brew-install) .button {
+  flex: 1 1 auto;
+  padding-inline: 0;
+}
+
+.brew-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 9px auto;
+  font-size: .8125rem;
+  line-height: 1.25;
+  color: var(--secondary);
+}
+
+.brew-divider::before, .brew-divider::after {
+  content: '';
+  width: 36px;
+  height: 1px;
+  background: var(--line);
+}
+
+.brew-install .install-command {
+  padding: 2px 3px 2px 14px;
+  gap: 4px;
+  text-align: left;
+  background: var(--hero-surface);
+  backdrop-filter: blur(14px);
+}
+
+.brew-install .install-command code {
+  font-size: clamp(.75rem, 3vw, .8125rem);
+}
+
+.brew-install .install-command .copy-button {
+  width: 38px;
+  min-height: 38px;
+  background: transparent;
+  box-shadow: none;
+}
+
+.brew-install .install-command .copy-button:is(:hover, :focus-visible, :active) {
+  background: var(--well);
+  box-shadow: none;
+}
+
 .showcase figure {
   margin: clamp(44px, 6.1vh, 64px) auto 0;
   width: min(calc(100% - var(--gutter) * 2), 1140px);
@@ -687,30 +739,6 @@ html:has(dialog[open]) { overflow: hidden; }
 
 .download-inner:has(.mac-install) .install { min-height: 0; padding: 20px 0 16px; }
 .mac-install { text-align: left; font-size: .875rem; }
-.brew-install {
-  margin: 16px auto 0;
-  color: var(--hero-copy);
-  font-size: .875rem;
-}
-.brew-row {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-}
-.brew-install small {
-  display: block;
-  margin-top: 6px;
-  font-size: .78125rem;
-  text-wrap: balance;
-}
-.brew-row .install-command {
-  background: var(--hero-surface);
-  backdrop-filter: blur(14px);
-  color: var(--ink);
-  text-align: left;
-  padding-block: 4px;
-}
 .install-command {
   display: flex;
   align-items: center;
