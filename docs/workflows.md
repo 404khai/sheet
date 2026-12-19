@@ -111,6 +111,18 @@ Branches in Sheet are local drafts with the lifecycle `active → proposed → a
 
 Every edit saves as an undoable transaction (undo/redo via `⌘Z` / `⇧⌘Z`). Click **Commit** in the titlebar (or press `⌘S` / `Ctrl+S`) to save a named checkpoint on Main or on the active branch, and browse saved checkpoints in the **History** panel.
 
+## Share a view-only link
+
+1. Install [cloudflared](https://developers.cloudflare.com/tunnel/get-started/) and sign in with [Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/) using `cf auth login`. Sheet falls back to Wrangler if it cannot find a signed-in CF profile. Use `wrangler login` for that fallback. Your account needs an active domain, Zone Read, DNS Read and Write, and Tunnel Read and Write permissions.
+2. Open the design and branch, then select **Share**. Keep the default subdomain `sheet` or enter your own, such as `review`. Select the resulting address, such as `review.example.com`, and click **Set up & share**. Use one label of up to 63 letters, numbers or hyphens, starting and ending with a letter or number. Sheet creates a dedicated Cloudflare Tunnel and a proxied DNS record. If the address is taken, click **Edit address** and try another subdomain.
+3. Once Sheet verifies the address, click **Copy link**. Send the entire link, including the private share ID after `#`. Anyone with it can view all pages and saved changes on that branch. Switching branches keeps the link on its original branch.
+4. Next time, choose **Share → Start**. Sheet shows the saved address immediately and creates a fresh link when you start. Each design remembers its address. New designs use the last address you set up. While sharing is live, other designs can share the same connection. To pick another address, stop your active shares and select **Change**. The previous DNS record and tunnel stay in your account.
+5. Click **Sharing** to see guests, copy the link again, or **Stop sharing**. Closing a design tab revokes just that link. Quitting Sheet revokes all links. The DNS record and route stay in your account for next time. Guests may retain images they already received.
+
+The computer must stay online. Guests receive rendered images, page and top-level layer names, and guest presence. They can browse without a Sheet account. Drag or scroll with two fingers to pan in any direction. Pinch or hold Ctrl or ⌘ while scrolling to zoom around the pointer. Press **0** to fit the page. Sheet loads sharper detail for the visible area as you zoom. Random guest names identify browser sessions. Inactive guests disappear after about 18 seconds.
+
+Sheet routes the address to a read-only viewer on `127.0.0.1:44107`. Keep that port free for Sheet. It stops the connector it launched when the last share closes. Never point a public tunnel at the MCP server on port 4100.
+
 ## Exports and hand-off links
 
 All exports are **one-way** (they do not create a two-way synced file).

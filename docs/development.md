@@ -25,6 +25,16 @@ Keep workspace crates acyclic (`sheet-model` imports no database, rendering, or 
 | `apps/native/vendor/grafta-figfile` | Vendored patched Figma `.fig` decoder (pinned via `[patch.crates-io]`) |
 | `apps/native/vendor/rune-fx` | Vendored patched Rune GPU effects crate (pinned via `[patch."https://github.com/anomalyco/rune"]`) |
 
+### View-only sharing
+
+Shared tabs reuse a single loopback viewer and Cloudflare connection. Each tab owns one revocable credential scoped to a design and branch. The first response carries one line of JSON metadata followed by the whole page at up to 2× resolution, capped at 32 million pixels and 8,192 pixels per side. The metadata identifies the image as PNG or high-quality WebP for larger pages. Browsers decode it before showing the canvas and joining presence.
+
+When zoom and display density exceed that resolution, the viewer requests visible 1,024-pixel PNG tiles in the background. Panning reuses overlapping downloads and recently decoded tiles. Tile requests carry the page version. A save invalidates the old tiles and the next heartbeat refreshes the page. The desktop caches the last page layout and up to 32 MiB of responses per link.
+
+Opening Share reads the saved address from `sheet.sharing.json` beside the library. Start checks the tunnel, reads the route and requests a connector token in parallel. Only explicit setup can write to Cloudflare. Before issuing a link, Sheet requires an HTTPS response containing the current listener’s random probe value. For a new address it checks public DNS first to avoid caching a missing record locally. For saved addresses it falls back to public DNS if the system lookup fails.
+
+The React client in `apps/site/viewer` uses Vite and shares the site's build dependencies and the desktop app's Glyphwork solid SVGs. From `apps/site`, run `bun install --frozen-lockfile`, `bun run check`, `node --test viewer/*.test.mjs` and `bun run build:viewer` after client changes. Commit the regenerated `viewer.js.gz` alongside its sources. Cargo embeds that script, the HTML, CSS and Geist font, so native builds and installed apps need no JavaScript toolchain. The marketing site serves no design traffic.
+
 ### Rendering and compositor notes
 
 - `crates/sheet-render/src/paint.rs` translates every laid-out box into Rune elements with fills, per-side borders, border radii, shadows, linear/radial/conic gradients (tiled when `background-size` requests it), opacity layers, clipping, transforms, blur, inline SVG vector shapes, rich text with horizontally padded inline boxes (inline boxes use text line-height and omit top/bottom padding), and live shader frames.

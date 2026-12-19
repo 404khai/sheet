@@ -2,7 +2,7 @@
 
 Effective date: 30 July 2026
 
-Last updated: 29 October 2026
+Last updated: 19 December 2026
 
 This Privacy Policy explains what Sheet does with your data. Sheet is operated by Deepanshu Mishra ("we", "us", or "our"). It is a desktop app that runs on your machine, with a website at [https://sheet.dipxsy.app](https://sheet.dipxsy.app) and source code at [https://github.com/DeepanshuMishraa/sheet](https://github.com/DeepanshuMishraa/sheet).
 
@@ -17,7 +17,7 @@ This document is a draft for owner and counsel review. It is not legal advice.
 
 ## 2. The short version
 
-Sheet has no accounts, no cloud sync, and no hosted backend. Your designs stay on your computer. We do not receive them, and we do not sell or share personal data.
+Sheet has no accounts, no cloud sync, and no hosted backend. Your design files stay on your computer. If you turn on sharing, your computer sends rendered views through your own Cloudflare Tunnel. We do not receive your designs or sell personal data.
 
 ## 3. What stays on your machine
 
@@ -42,8 +42,9 @@ Handoff links package design data and token-scoped asset URLs. They work only wh
 
 We collect nothing from the app itself. The app has no analytics, no tracking, no crash reporting, and no accounts.
 
-Two things leave your machine:
+Data can leave your machine when you use these features.
 
+- **View-only sharing.** Sheet checks your local Cloudflare CLI or Wrangler login and lists available domains during setup. With your confirmation it creates a DNS record and a dedicated tunnel in your Cloudflare account. Sheet remembers the hostname, CLI, account ID and tunnel ID locally for each design ID. When setting up an address or if local DNS fails, Sheet can look up the public hostname through Cloudflare DNS over HTTPS. While sharing, Cloudflare relays requests and responses between guests and your computer, including the design ID, link credential, rendered pages, design, branch, page and top-level layer names, and guest presence. Anyone with the link can view and copy what they see. Sheet keeps link credentials, random guest identifiers and names in memory during the session. Stopping sharing revokes that link. The DNS record and tunnel remain in your account and guests keep any copies they saved.
 - **Update checks.** The app asks GitHub for the latest release metadata at `github.com/DeepanshuMishraa/sheet/releases`. GitHub sees your IP address and user agent as in any web request, under [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 - **Email you send us.** If you write to [hello@dipxsy.app](mailto:hello@dipxsy.app), we keep the message and your address to reply and handle your request.
 
@@ -54,7 +55,7 @@ The marketing website is a static site. It sets no cookies and runs no analytics
 | Provider | Why | Data involved |
 | --- | --- | --- |
 | GitHub | Hosts releases and the update manifest | IP address, user agent |
-| Cloudflare | Hosts the website | Standard request logs |
+| Cloudflare | Hosts the website and relays optional shares through your account | Standard request data and shared viewer traffic |
 | MCP clients you choose | Work on your designs | Design context you allow |
 
 We do not use payment processors, advertising networks, or data brokers.

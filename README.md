@@ -32,6 +32,7 @@ Sheet is a native desktop design app for macOS, Windows, and Linux built in Rust
 - **Import existing designs and websites.** Paste layers from Figma, drop a local `.fig` file, import a Figma Design URL with a personal access token, import HTML, or capture live websites into editable layers with the Chrome extension or the `captureWebsite` MCP tool.
 - **Use built-in icons, GPU shaders, and local assets.** Search 6,990 Hugeicons and 2,100 Lucide icons, drop in 19 live GPU Paper shaders, and manage per-design or shared image assets locally.
 - **Review with comments, drafts, and version history.** Pin comments, regions, markup, and image attachments to the canvas, assign threads to an agent, review proposals in isolated drafts (`active → proposed → applied | closed`) with conflict-by-conflict merge, and save named version commits.
+- **[Share a live, view-only link](docs/workflows.md#share-a-view-only-link).** Set up one address on your Cloudflare domain and share several designs from your desktop. See guests join under random names and revoke each link independently.
 - **Export one-way or share a local hand-off link.** Export PNG, JPG, SVG, PDF, HTML, React (`.tsx`/`.jsx`) with CSS or Tailwind, or whole-document JSON — or generate a signed, expiring local hand-off link for external tools.
 
 ## Install
