@@ -6,6 +6,7 @@ import { Handoff } from './handoff'
 import { ImportDesign, Review } from './workflow'
 import { Questions } from './faq'
 import { Icon, DownloadIcon } from './icons'
+import { HomebrewInstall } from './install-command'
 import { GitHubMark, PlatformMark, type Agent } from './marks'
 import { Prototype } from './prototype'
 import { Showcase } from './showcase'
@@ -172,6 +173,7 @@ function Closing({ onDownload }: { onDownload: () => void }) {
       <h2>Start with a blank Sheet.</h2>
       <p className="intro">Free and open source. No account needed.</p>
       <DownloadButton onClick={onDownload} />
+      <HomebrewInstall />
       <div id="platforms">
         <button onClick={onDownload} aria-haspopup="dialog">macOS, Windows &amp; Linux <Icon name="next" /></button>
       </div>

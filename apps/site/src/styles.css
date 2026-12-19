@@ -485,11 +485,11 @@ img, svg {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .hero h1, .hero p, .actions, .editor-shell {
+  .hero h1, .hero p, .actions, .hero .brew-install, .editor-shell {
     animation: appear 660ms var(--ease-out) both;
   }
   .hero p { animation-delay: 50ms; }
-  .actions { animation-delay: 95ms; }
+  .actions, .hero .brew-install { animation-delay: 95ms; }
   .editor-shell { animation-delay: 155ms; }
   .chapters + p span, .star-count {
     animation: appear 240ms var(--ease-out);
@@ -687,18 +687,29 @@ html:has(dialog[open]) { overflow: hidden; }
 
 .download-inner:has(.mac-install) .install { min-height: 0; padding: 20px 0 16px; }
 .mac-install { text-align: left; font-size: .875rem; }
-.install-divider {
+.brew-install {
+  margin: 16px auto 0;
+  color: var(--hero-copy);
+  font-size: .875rem;
+}
+.brew-row {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin: 18px 0 12px;
-  color: var(--secondary);
+  justify-content: center;
+  gap: 10px;
 }
-.install-divider::before, .install-divider::after {
-  content: '';
-  height: 1px;
-  background: var(--line);
-  flex: 1;
+.brew-install small {
+  display: block;
+  margin-top: 6px;
+  font-size: .78125rem;
+  text-wrap: balance;
+}
+.brew-row .install-command {
+  background: var(--hero-surface);
+  backdrop-filter: blur(14px);
+  color: var(--ink);
+  text-align: left;
+  padding-block: 4px;
 }
 .install-command {
   display: flex;
@@ -736,7 +747,6 @@ html:has(dialog[open]) { overflow: hidden; }
   font-size: .8125rem;
 }
 .install-command button:not(:is(:hover, :focus-visible, [data-response])) [aria-live] { clip-path: inset(50%); }
-.mac-install .brew-note { margin-top: 8px; text-align: center; font-size: .84375rem; }
 .mac-install details { margin-top: 10px; }
 .mac-install summary {
   display: flex;

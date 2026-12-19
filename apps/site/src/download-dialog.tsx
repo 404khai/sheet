@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { CopyButton } from './copy-button'
 import { getRelease, platforms, RELEASES, REPO, type Platform } from './download'
 import { DownloadIcon, Icon } from './icons'
+import { InstallCommand } from './install-command'
 import { PlatformMark } from './marks'
 
 function instructions(platform: Platform, file: string) {
@@ -16,15 +16,6 @@ function instructions(platform: Platform, file: string) {
   return file.endsWith('.AppImage')
     ? 'Make the AppImage executable in its file properties, then open it to launch Sheet.'
     : 'Extract the archive and run Sheet/sheet. Requires Vulkan and Wayland or X11.'
-}
-
-function Command({ text, label }: { text: string; label: string }) {
-  return (
-    <div className="install-command">
-      <code>{text}</code>
-      <CopyButton text={text} label={label} />
-    </div>
-  )
 }
 
 function MacInstall() {
@@ -42,11 +33,8 @@ function MacInstall() {
         <p>
           Or remove quarantine from Sheet in Terminal. Enter your Mac administrator password when prompted.
         </p>
-        <Command text="sudo xattr -d com.apple.quarantine /Applications/Sheet.app" label="Copy quarantine command" />
+        <InstallCommand text="sudo xattr -d com.apple.quarantine /Applications/Sheet.app" label="Copy quarantine command" />
       </details>
-      <div className="install-divider">or install with Homebrew</div>
-      <Command text="brew install --cask deepanshumishraa/tap/sheet" label="Copy Homebrew command" />
-      <p className="brew-note">This cask removes quarantine from Sheet only.</p>
     </div>
   )
 }

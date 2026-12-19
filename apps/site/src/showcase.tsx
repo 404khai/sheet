@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { motion, useReducedMotion, useSpring } from 'motion/react'
 import { Editor } from './editor'
 import { Icon, type IconName } from './icons'
+import { HomebrewInstall } from './install-command'
 import type { Agent } from './marks'
 import { Sticker } from './sticker'
 import './editor.css'
@@ -70,6 +71,7 @@ function Hero({ children }: { children: ReactNode }) {
         Sheet is an open-source canvas for designing interfaces. Ask your agent for a layout, then edit every layer by hand.
       </p>
       <div className="actions">{children}</div>
+      <HomebrewInstall />
     </div>
   )
 }
