@@ -1,0 +1,93 @@
+@font-face { font-family: Geist; src: url('/geist.ttf') format('truetype'); font-weight: 100 900; font-display: swap }
+* { box-sizing: border-box }
+html, body { overflow: hidden; overscroll-behavior: none }
+body { margin: 0; font: 400 12px/1.4 Geist, "SF Pro Text", "Helvetica Neue", sans-serif; letter-spacing: -.15px; color-scheme: light dark }
+main {
+  color-scheme: light;
+  --base: #f3f3f2; --canvas: #efefed; --ink: #171717; --muted: #5c5c59; --line: #1717171f;
+  --hover: #1717170c; --active: #17171714; --raised: #ffffffd9; --tools: #ffffffde; --focus: #2563eb;
+  display: flex; flex-direction: column; height: 100dvh; background: var(--base); color: var(--ink); user-select: none;
+}
+main.dark {
+  color-scheme: dark;
+  --base: #1c1c1c; --canvas: #1c1c1c; --ink: #e5e5e5; --muted: #a1a1a1; --line: #ffffff2b;
+  --hover: #ffffff0e; --active: #ffffff14; --raised: #ffffff20; --tools: #494949ed; --focus: #4d8dff;
+}
+button { border: none; color: inherit; cursor: pointer; background: none; font: inherit; letter-spacing: inherit; border-radius: 7px; padding: 0 7px; height: 28px }
+button:hover { background: var(--hover) }
+button:focus-visible { outline: 2px solid var(--focus, Highlight); outline-offset: -2px }
+button:active { scale: .97 }
+button, header, .branch, .readonly, .visitor, .tools, .hand, .switch { display: flex; gap: 6px; align-items: center; justify-content: center }
+i { display: block; width: 15px; height: 15px; flex: none; background-color: currentColor; mask: center/contain no-repeat }
+header { height: 48px; padding: 0 16px; gap: 5px; flex: none }
+.rule { height: 16px; width: 1px; background: var(--line); margin: 0 5px; flex: none }
+.spacer { flex: 1 }
+.tab, .list button span, .branch { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.tab, .switch [aria-pressed=true] { background: var(--raised); box-shadow: 0 0 0 .5px var(--line), 0 1px 3px #0002 }
+.tab { width: 180px; height: 28px; line-height: 28px; padding: 0 10px; border-radius: 7px }
+.branch, .readonly { color: var(--muted); margin: 0 6px; white-space: nowrap }
+.branch { max-width: 24vw; justify-content: start }
+.readonly i, .branch i, .list i { width: 13px; height: 13px }
+.avatar { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 50%; color: white; font-weight: 600; font-size: 10px; box-shadow: 0 0 0 1.5px var(--base) }
+.tone-0 { background: #2563bf } .tone-1 { background: #9a417c } .tone-2 { background: #117561 } .tone-3 { background: #af511e }
+.tone-4 { background: #734cc2 } .tone-5 { background: #a03c49 } .tone-6 { background: #367277 } .tone-7 { background: #69652e }
+.stack { gap: 0; padding-left: 10px }
+.stack .avatar { margin-left: -4px }
+.stack span:not(.avatar), small { margin-left: 6px; color: var(--muted); font-size: 11px }
+.workspace { display: flex; flex: 1; min-height: 0; padding: 0 10px 10px }
+aside { width: 266px; display: flex; flex-direction: column; padding: 2px 13px 0 8px; margin: 6px 0; border-right: 1px solid var(--line); background: var(--base) }
+.switch { padding: 3px; gap: 2px; background: var(--active); border-radius: 10px; box-shadow: inset 0 0 0 .5px var(--line) }
+.switch button { height: 26px; flex: 1; color: var(--muted); font-weight: 500 }
+.switch [aria-pressed=true] { color: var(--ink) }
+h2 { font-size: 11px; font-weight: 550; letter-spacing: 0; margin: 12px 4px 6px; color: var(--muted) }
+.list { overflow-y: auto; scrollbar-width: thin }
+.pages { max-height: 32%; flex: none }
+.list button, .visitor { justify-content: start; width: 100%; border-radius: 6px; margin-bottom: 1px; gap: 8px }
+.visitor { height: 34px; padding: 0 5px }
+.list button[aria-current=true] { background: var(--active) }
+.list p { color: var(--muted); margin: 8px 4px }
+hr { border: 0; border-top: 1px solid var(--hover); margin: 10px 4px 0 }
+section { flex: 1; position: relative; min-width: 0; overflow: hidden; background: var(--canvas); border-radius: 14px }
+.stage { position: absolute; inset: 0; cursor: grab; touch-action: none }
+.stage:active { cursor: grabbing }
+.art { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
+.caption { position: absolute; transform: translateY(-19px); color: var(--muted); font-size: 11px; pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.stage[data-compact=true] .caption { transform: translateY(-11px); font-size: 9px; line-height: 10px }
+.outline { position: absolute; outline: 1.5px solid var(--focus); pointer-events: none }
+.tools, .connection {
+  position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); padding: 5px; gap: 2px; border-radius: 24px;
+  background: var(--tools); box-shadow: inset 0 0 0 .5px var(--line), 0 2px 5px #0001, 0 8px 24px #0001; backdrop-filter: blur(16px);
+}
+.hand, .tools button { width: 32px; height: 32px; border-radius: 16px }
+.hand, .status button { background: var(--ink, CanvasText); color: var(--base, Canvas) }
+.tools .percent { width: 50px; font-variant-numeric: tabular-nums }
+.connection { top: 12px; bottom: auto; padding: 6px 12px; display: flex; align-items: center; gap: 7px }
+.list i[data-icon] { width: 12px; height: 12px; color: var(--muted) }
+.list i[data-icon=hash] { width: 16px; height: 16px; mask-size: 11px }
+.spinner { mask-image: url('/loader-ring.svg') }
+.status > i { width: 24px; height: 24px }
+.status { height: 100dvh; text-align: center; display: flex; flex-direction: column; align-items: center; justify-content: center; background: Canvas; color: CanvasText }
+.status h1 { font-weight: 600; font-size: 17px; letter-spacing: -.3px; margin: 12px 0 0 }
+.status p { margin: 6px 20px 16px; max-width: 310px; text-wrap: balance; opacity: .75 }
+.boot p { visibility: hidden; position: absolute; top: calc(50% + 18px); animation: boot-hint 0s 10s forwards }
+@keyframes boot-hint { to { visibility: visible } }
+.status button { padding: 0 14px; font-weight: 500 }
+.scrim { display: none }
+@media (max-width: 720px) {
+  header { padding: 0 8px; gap: 2px }
+  .workspace { padding: 0 4px 4px }
+  .branch, header .rule { display: none }
+  .readonly { margin: 0 2px; font-size: 11px }
+  .stack .avatar:not(:first-child) { display: none }
+  .scrim { display: block; position: fixed; inset: 48px 0 0; background: #0003; height: auto; z-index: 1 }
+  aside { position: absolute; z-index: 2; inset: 48px auto 0 0; padding: 8px 12px; margin: 0; max-width: 85vw }
+  .tools { bottom: max(12px, env(safe-area-inset-bottom)) }
+  .list button, .switch button, header button { min-height: 36px }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .spinner { animation: spin .85s linear infinite }
+  @keyframes spin { to { transform: rotate(1turn) } }
+  button { transition: background-color 120ms ease-out, scale 100ms ease-out }
+  .avatar { animation: join 180ms ease-out }
+  @keyframes join { from { opacity: 0; transform: translateY(3px) } }
+}
