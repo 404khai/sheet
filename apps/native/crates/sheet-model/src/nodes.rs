@@ -103,14 +103,14 @@ impl Nodes {
     pub(super) fn index(&self) -> Arc<Index> {
         self.index
             .get_or_init(|| {
-                let mut children: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+                let mut raw_children: HashMap<NodeId, Vec<(f64, NodeId)>> = HashMap::new();
                 let mut roots = Vec::new();
                 for node in self.values() {
                     if let Some(parent) = node.parent_id() {
-                        if let Some(list) = children.get_mut(parent) {
-                            list.push(node.id().to_owned());
+                        if let Some(list) = raw_children.get_mut(parent) {
+                            list.push((node.order(), node.id().to_owned()));
                         } else {
-                            children.insert(parent.to_owned(), vec![node.id().to_owned()]);
+                            raw_children.insert(parent.to_owned(), vec![(node.order(), node.id().to_owned())]);
                         }
                     } else {
                         roots.push((node.order(), node.id().to_owned()));
@@ -118,13 +118,12 @@ impl Nodes {
                 }
                 roots.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
                 let roots = roots.into_iter().map(|(_, id)| id).collect();
-                for list in children.values_mut() {
-                    list.sort_unstable_by(|a, b| {
-                        self[a]
-                            .order()
-                            .total_cmp(&self[b].order())
-                            .then_with(|| a.cmp(b))
-                    });
+                let mut children = HashMap::with_capacity(raw_children.len());
+                for (parent, mut list) in raw_children {
+                    if list.len() > 1 {
+                        list.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                    }
+                    children.insert(parent, list.into_iter().map(|(_, id)| id).collect());
                 }
                 Arc::new(Index { roots, children })
             })

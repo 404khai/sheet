@@ -261,7 +261,7 @@ impl Compiler<'_> {
                         check_attr(&name)?;
                         if let Expr::Literal(value) = expr {
                             if let Some(v) = attr_value(&name, value.clone())? {
-                                node.attributes.insert(name, v);
+                                node.attributes.insert(name.into(), v);
                             }
                         } else {
                             part.attrs.insert(name, expr.clone());
@@ -270,7 +270,7 @@ impl Compiler<'_> {
                     for (name, expr) in &e.styles {
                         if let Expr::Literal(value) = expr {
                             if let Some(v) = css_value(name, value.clone()) {
-                                node.styles.insert(name.clone(), v);
+                                node.styles.insert(name.into(), v);
                             }
                         } else {
                             part.styles.insert(name.clone(), expr.clone());

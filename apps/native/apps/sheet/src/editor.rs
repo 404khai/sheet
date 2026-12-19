@@ -123,17 +123,17 @@ pub fn resize_styles(handle: [i8; 2], start: [f32; 4], origin: Option<(f32, f32)
     let h = (h0 + dh).max(MIN_SIZE).round();
     let mut out = BTreeMap::new();
     if handle[0] != 0 {
-        out.insert("width".to_owned(), Some(fmt_px(w)));
+        out.insert("width".into(), Some(fmt_px(w)));
     }
     if handle[1] != 0 {
-        out.insert("height".to_owned(), Some(fmt_px(h)));
+        out.insert("height".into(), Some(fmt_px(h)));
     }
     if let Some((left, top)) = origin {
         if handle[0] == -1 {
-            out.insert("left".to_owned(), Some(fmt_px((left + w0 - w).round())));
+            out.insert("left".into(), Some(fmt_px((left + w0 - w).round())));
         }
         if handle[1] == -1 {
-            out.insert("top".to_owned(), Some(fmt_px((top + h0 - h).round())));
+            out.insert("top".into(), Some(fmt_px((top + h0 - h).round())));
         }
     }
     out
@@ -358,7 +358,7 @@ struct Drawn<'a> {
     namespace: sheet_model::Namespace,
     tag: &'a str,
     extra: &'a [(&'a str, String)],
-    attributes: BTreeMap<String, String>,
+    attributes: sheet_model::Props,
     children: Vec<Node>,
     label: &'a str,
 }
@@ -520,7 +520,7 @@ pub fn covered(css: &str) -> bool {
 }
 
 /// What a drag on empty canvas does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tool {
     Select,
     Hand,
@@ -608,6 +608,8 @@ pub fn slug(name: &str) -> String {
 pub struct Lists {
     pub pages: Vec<sheet_model::Page>,
     pub components: Vec<String>,
+    pub component_uses: HashMap<String, usize>,
+    pub duplicate_components: HashSet<String>,
 }
 
 /// An uploaded image in the Assets tab.
@@ -654,7 +656,7 @@ fn px(v: Option<&String>) -> Option<f32> {
 fn unproject_hit_point(layout: &Layout, styled: &StyledTree, index: usize, point: [f32; 2]) -> Option<[f32; 2]> {
     let b = &layout.boxes[index];
     let style = &styled.nodes[b.styled].style;
-    if index == 0 || b.anonymous || style.transforms.is_empty() {
+    if index == 0 || b.anonymous || style.transforms().is_empty() {
         Some(point)
     } else {
         sheet_render::paint::BoxTransform::new(b.rect, style).unproject(point)
@@ -676,7 +678,10 @@ fn next_frame_gen() -> u64 {
 /// The one top-level frame of `page` that differs between `old` and `new`, when nothing else
 /// does: a commit inside it lays out and repaints that frame alone. `None` when stylesheets,
 /// components, the page's roots or more than one frame changed, or a change is off this page.
-fn changed_frame(old: &Document, new: &Document, page: &PageId, layout: &Layout) -> Option<NodeId> {
+/// The top-level frames an edit touched, when each is placed by its own insets and so lays
+/// out alone; `None` when the edit reaches beyond frames (roots, rules, components) or
+/// touches more than half of them, where one parallel layout of the page wins.
+fn changed_frames(old: &Document, new: &Document, page: &PageId, layout: &Layout) -> Option<Vec<NodeId>> {
     // Of the metadata only the page size lays anything out; `updated_at` moves on every save.
     if old.roots != new.roots
         || old.stylesheet_order != new.stylesheet_order
@@ -698,17 +703,17 @@ fn changed_frame(old: &Document, new: &Document, page: &PageId, layout: &Layout)
             at = doc.nodes.get(at)?.parent_id()?;
         }
     };
-    let mut frame: Option<NodeId> = None;
+    let most = (tops.len() / 2).max(1);
+    let mut frames: Vec<NodeId> = Vec::new();
     let mut note = |top: Option<NodeId>| -> Option<()> {
         let top = top?;
-        match &frame {
-            Some(f) if *f != top => None,
-            Some(_) => Some(()),
-            None => {
-                frame = Some(top);
-                Some(())
+        if !frames.contains(&top) {
+            if frames.len() == most {
+                return None;
             }
+            frames.push(top);
         }
+        Some(())
     };
     for (id, node) in new.nodes.iter() {
         match old.nodes.get(id) {
@@ -727,8 +732,7 @@ fn changed_frame(old: &Document, new: &Document, page: &PageId, layout: &Layout)
     }
     // A frame without an inset on each axis takes its static position from the siblings
     // before it, which a layout of the frame alone doesn't have.
-    let frame = frame?;
-    (placed(old, &frame) && placed(new, &frame)).then_some(frame)
+    (!frames.is_empty() && frames.iter().all(|f| placed(old, f) && placed(new, f))).then_some(frames)
 }
 
 /// Whether `id` has an inset on both axes in its own styles, so it sits where they say
@@ -961,7 +965,7 @@ impl Editor {
         self.prefer_layers = false;
         self.confirm_restore = None;
         match tab {
-            RightTab::Comments => self.refresh_comments(db),
+            RightTab::Comments => { self.refresh_comments(db); }
             RightTab::History => {
                 self.refresh_versions(db);
                 self.refresh_branches(db);
@@ -1058,7 +1062,7 @@ impl Editor {
         }
     }
 
-    pub fn refresh_comments(&mut self, db: &Db) {
+    pub fn refresh_comments(&mut self, db: &Db) -> bool {
         match db.comments(&self.design.id) {
             Ok(c) => {
                 if c != self.comments {
@@ -1067,8 +1071,12 @@ impl Editor {
                 self.comments = c;
                 self.comment_ui.reconcile(&self.comments);
                 self.remember_comment_positions(db);
+                true
             }
-            Err(e) => self.status = Some(e.to_string()),
+            Err(e) => {
+                self.status = Some(e.to_string());
+                false
+            }
         }
     }
 
@@ -1342,10 +1350,10 @@ impl Editor {
     }
 
     fn asset_layer(&self, asset: &AssetItem, width: f32, height: f32, (parent, x, y): (PageId, f64, f64)) -> Node {
-        let attributes = BTreeMap::from([("src".to_owned(), asset.src()), ("alt".to_owned(), asset.name.clone())]);
-        let mut styles = BTreeMap::new();
+        let attributes = BTreeMap::from([("src".into(), asset.src()), ("alt".into(), asset.name.clone())]);
+        let mut styles = sheet_model::Props::new();
         for (k, v) in [("position", "absolute".to_owned()), ("left", fmt_px(x as f32)), ("top", fmt_px(y as f32)), ("width", fmt_px(width)), ("height", fmt_px(height)), ("object-fit", "cover".to_owned())] {
-            styles.insert(k.to_owned(), v);
+            styles.insert(k.into(), v);
         }
         if parent.as_ref().is_some_and(|id| self.slots.contains(id)) {
             styles.retain(|k, _| !matches!(k.as_str(), "position" | "left" | "top"));
@@ -1375,7 +1383,35 @@ impl Editor {
         {
             return lists.clone();
         }
-        let lists = Rc::new(Lists { pages: self.doc.pages(), components: self.doc.components.keys().cloned().collect() });
+        let template_roots: HashSet<&str> = self
+            .doc
+            .components
+            .values()
+            .flat_map(|c| c.template_root_ids.iter().map(String::as_str))
+            .collect();
+        let mut component_uses: HashMap<String, usize> = HashMap::new();
+        for inst in self.doc.instances.values() {
+            if self.doc.top_of(&inst.root_id).is_none_or(|top| !template_roots.contains(top)) {
+                *component_uses.entry(inst.component_id.clone()).or_insert(0) += 1;
+            }
+        }
+        let mut name_counts: HashMap<String, usize> = HashMap::with_capacity(self.doc.components.len());
+        for c in self.doc.components.values() {
+            *name_counts.entry(c.name.to_ascii_lowercase()).or_insert(0) += 1;
+        }
+        let duplicate_components: HashSet<String> = self
+            .doc
+            .components
+            .values()
+            .filter(|c| name_counts.get(&c.name.to_ascii_lowercase()).copied().unwrap_or(0) > 1)
+            .map(|c| c.id.clone())
+            .collect();
+        let lists = Rc::new(Lists {
+            pages: self.doc.pages(),
+            components: self.doc.components.keys().cloned().collect(),
+            component_uses,
+            duplicate_components,
+        });
         *cached = Some((Arc::downgrade(&self.doc), lists.clone()));
         lists
     }
@@ -1425,13 +1461,30 @@ impl Editor {
         true
     }
 
+    /// Keeps the committed boxes when the edit only changed how they paint (colours, opacity,
+    /// shadows, transforms), across any number of frames or through a stylesheet; true when it did.
+    fn restyle_in_place(&mut self) -> bool {
+        if self.playing.is_some() || self.motion_frame.is_some() || self.layout_awaits {
+            return false;
+        }
+        let (styled, layout) = self.live_base.clone().unwrap_or_else(|| (self.styled.clone(), self.layout.clone()));
+        if !self.laid.as_ref().is_some_and(|(_, base)| Arc::ptr_eq(&layout, base)) {
+            return false;
+        }
+        let Some(page) = external::PageLayout::restyle(&self.doc, &self.page, &styled, &layout) else { return false };
+        self.install_layout(page);
+        true
+    }
+
     fn install_layout(&mut self, page: external::PageLayout) {
         self.styled = Arc::new(page.styled);
         self.layout = Arc::new(page.layout);
         self.laid = Some((self.doc.clone(), self.layout.clone()));
-        let same_tree = if let Some(frame) = page.frame {
+        let same_tree = if !page.frames.is_empty() {
             self.layout_awaits |= page.awaits;
-            self.frame_gens.insert(frame, next_frame_gen());
+            for frame in page.frames {
+                self.frame_gens.insert(frame, next_frame_gen());
+            }
             // A splice verified the roots, components, instances and CSS.
             Arc::ptr_eq(&self.index, &self.doc.index())
         } else {
@@ -1715,7 +1768,7 @@ impl Editor {
         let mut at = styled.by_id.get(id).copied();
         while let Some(i) = at {
             let node = &styled.nodes[i];
-            if !node.style.transforms.is_empty()
+            if !node.style.transforms().is_empty()
                 && let Some(b) = node.node_id().and_then(|id| layout.by_node.get(id)).map(|&i| &layout.boxes[i])
                 && !b.anonymous
             {
@@ -1741,6 +1794,10 @@ impl Editor {
     pub(crate) fn hit_layout(styled: &StyledTree, layout: &Layout, root: usize, p: [f32; 2], preview: bool) -> Option<NodeId> {
         fn walk(l: &Layout, st: &StyledTree, i: usize, p: [f32; 2], preview: bool) -> Option<usize> {
             let b = &l.boxes[i];
+            let [bx0, by0, bx1, by1] = b.hit_bounds;
+            if p[0] < bx0 - 0.5 || p[0] > bx1 + 0.5 || p[1] < by0 - 0.5 || p[1] > by1 + 0.5 {
+                return None;
+            }
             let [x, y, w, h] = b.rect;
             let s = &st.nodes[b.styled].style;
             if preview && i != 0 && !b.anonymous && (!s.visible || s.opacity <= 0.001) {
@@ -1764,11 +1821,18 @@ impl Editor {
     /// Every layer drawn at page point `p`, deepest first.
     pub fn hits_at(&self, p: [f32; 2]) -> Vec<NodeId> {
         fn walk(l: &Layout, st: &StyledTree, i: usize, p: [f32; 2], out: &mut Vec<usize>) {
-            let Some(p) = unproject_hit_point(l, st, i, p) else { return };
             let b = &l.boxes[i];
+            let [bx0, by0, bx1, by1] = b.hit_bounds;
+            if p[0] < bx0 - 0.5 || p[0] > bx1 + 0.5 || p[1] < by0 - 0.5 || p[1] > by1 + 0.5 {
+                return;
+            }
+            let Some(p) = unproject_hit_point(l, st, i, p) else { return };
             let [x, y, w, h] = b.rect;
             let inside = p[0] >= x && p[0] <= x + w && p[1] >= y && p[1] <= y + h;
-            if st.nodes[b.styled].style.overflow_x != sheet_css::style::Overflow::Visible && !inside {
+            let s = &st.nodes[b.styled].style;
+            let clips = s.overflow_x != sheet_css::style::Overflow::Visible
+                || s.overflow_y != sheet_css::style::Overflow::Visible;
+            if clips && !inside {
                 return;
             }
             if inside && !b.anonymous && i != 0 {
@@ -2053,7 +2117,7 @@ impl Editor {
         if self.is_text() {
             Some(crate::props::Paint::from_rgba(computed.color))
         } else {
-            computed.background_images.is_empty().then(|| crate::props::Paint::from_rgba(computed.background_color))
+            computed.background_images().is_empty().then(|| crate::props::Paint::from_rgba(computed.background_color))
         }
     }
 
@@ -2167,13 +2231,13 @@ impl Editor {
             let original = value(k, kind);
             PropField { name: k.to_owned(), edit: TextEdit::new(original.clone()), original }
         }).collect();
-        self.fields = e.styles.iter().map(|(k, v)| PropField { name: k.clone(), edit: TextEdit::new(v.clone()), original: v.clone() }).collect();
+        self.fields = e.styles.iter().map(|(k, v)| PropField { name: k.to_string(), edit: TextEdit::new(v.clone()), original: v.clone() }).collect();
     }
 
     /// Writes `styles` on the inspector's target as one undo step.
     pub fn set_styles(&mut self, db: &Db, styles: BTreeMap<String, Option<String>>, label: &str) {
         let Some(id) = self.style_target() else { return };
-        let unchanged = self.doc.element(&id).is_some_and(|e| styles.iter().all(|(k, v)| e.styles.get(k) == v.as_ref()));
+        let unchanged = self.doc.element(&id).is_some_and(|e| styles.iter().all(|(k, v)| e.styles.get(k.as_str()) == v.as_ref()));
         if unchanged {
             return;
         }
@@ -2204,7 +2268,7 @@ impl Editor {
             _ => return,
         };
         let Some(element) = base.element(&id) else { return };
-        let styles: BTreeMap<_, _> = styles.into_iter().filter(|(k, v)| element.styles.get(k) != v.as_ref()).collect();
+        let styles: BTreeMap<_, _> = styles.into_iter().filter(|(k, v)| element.styles.get(k.as_str()) != v.as_ref()).collect();
         let operations = if styles.is_empty() {
             Vec::new()
         } else {
@@ -2302,7 +2366,7 @@ impl Editor {
     /// Removes motion `m`: its inline styles go, and when a rule still sets it, an inline
     /// `none` turns it off.
     pub fn clear_motion(&mut self, db: &Db, m: Motion) {
-        let from_rules = self.rules.iter().any(|r| r.state == sheet_css::rules::State::Rest && r.declarations.keys().any(|k| k == m.property() || m.longhands().contains(&k.as_str()) || m.extra_longhands().iter().any(|(key, _)| *key == k)));
+        let from_rules = self.rules.iter().any(|r| r.state == sheet_css::rules::State::Rest && r.declarations.keys().any(|k| k == m.property() || m.longhands().contains(&k.as_str()) || m.extra_longhands().iter().any(|(key, _)| *key == &**k)));
         let mut styles = self.inline_longhands_cleared(m);
         let important = self.motion_layer(m).is_some_and(|layer| layer.important);
         styles.insert(m.property().to_owned(), from_rules.then(|| if important { "none !important".into() } else { "none".into() }));
@@ -2413,7 +2477,7 @@ impl Editor {
             };
             let mut order = self.doc.stylesheets.get(&sheet_id).map_or(0.0, |s| s.rules.values().map(|r| r.order).fold(0.0_f64, f64::max)) + 1.0;
             for (selector, decls) in preset.frames {
-                let declarations = decls.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+                let declarations = decls.iter().map(|(k, v)| (sheet_model::Key::from(*k), (*v).to_owned())).collect();
                 let rule = sheet_model::StyleRule { id: sheet_model::new_id("rule"), selector: (*selector).to_owned(), declarations, conditions: vec![sheet_model::Condition::Keyframes { name: name.clone(), definition: None }], order };
                 order += 1.0;
                 ops.push(Operation::RuleInsert { stylesheet_id: sheet_id.clone(), rule });
@@ -2427,7 +2491,7 @@ impl Editor {
             }
         }
         let mut styles = self.inline_longhands_cleared(Motion::Animation);
-        styles.insert("animation".to_owned(), None);
+        styles.insert("animation".into(), None);
         styles.extend(Motion::Animation.declarations(&layer));
         let Some(op) = style_operation(&self.doc, &id, styles) else { return };
         ops.push(op);
@@ -2533,7 +2597,7 @@ impl Editor {
         self.doc = document;
         if self.page.as_ref().is_some_and(|id| !self.doc.is_page_node(id)) {
             self.set_play_page(None);
-        } else if !self.layout_changed_frame() {
+        } else if !self.layout_changed_frame() && !self.restyle_in_place() {
             self.relayout();
         }
     }
@@ -2603,10 +2667,16 @@ impl Editor {
         }
     }
 
-    pub fn refresh_branches(&mut self, db: &Db) {
+    pub fn refresh_branches(&mut self, db: &Db) -> bool {
         match db.drafts(&self.design.id) {
-            Ok(list) => self.branches = list.into_iter().filter(|d| matches!(d.status, Status::Active | Status::Proposed)).collect(),
-            Err(e) => self.status = Some(e.to_string()),
+            Ok(list) => {
+                self.branches = list.into_iter().filter(|d| matches!(d.status, Status::Active | Status::Proposed)).collect();
+                true
+            }
+            Err(e) => {
+                self.status = Some(e.to_string());
+                false
+            }
         }
     }
 
@@ -2817,7 +2887,7 @@ impl Editor {
         let mut properties = BTreeMap::new();
         root.styles.retain(|k, v| {
             if sheet_model::is_placement(k) {
-                properties.insert(k.clone(), Some(v.clone()));
+                properties.insert(k.to_string(), Some(v.clone()));
                 false
             } else {
                 true
@@ -2878,7 +2948,7 @@ impl Editor {
         let n = self.doc.components.len() + 1;
         let name = format!("Component {n}");
         let (root, text) = (sheet_model::new_id("element"), sheet_model::new_id("text"));
-        let styles: BTreeMap<String, String> = [
+        let styles: sheet_model::Props = [
             ("display", "inline-flex"),
             ("align-items", "center"),
             ("justify-content", "center"),
@@ -2891,10 +2961,10 @@ impl Editor {
             ("font-weight", "500"),
         ]
         .into_iter()
-        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .map(|(k, v)| (k.into(), v.to_owned()))
         .collect();
         let template = vec![
-            Node::Element(sheet_model::ElementNode { id: root.clone(), parent_id: None, order: 1.0, namespace: sheet_model::Namespace::Html, tag: "div".into(), attributes: BTreeMap::new(), styles }),
+            Node::Element(sheet_model::ElementNode { id: root.clone(), parent_id: None, order: 1.0, namespace: sheet_model::Namespace::Html, tag: "div".into(), attributes: Default::default(), styles }),
             Node::Text(sheet_model::TextNode { id: text, parent_id: Some(root.clone()), order: 1.0, text: "Button".into() }),
         ];
         if let Some(c) = self.define(db, name, root, template) {
@@ -3112,9 +3182,9 @@ impl Editor {
             BTreeMap::new()
         } else {
             BTreeMap::from([
-                ("position".to_owned(), Some("absolute".to_owned())),
-                ("left".to_owned(), Some(fmt_px(x))),
-                ("top".to_owned(), Some(fmt_px(y))),
+                ("position".into(), Some("absolute".to_owned())),
+                ("left".into(), Some(fmt_px(x))),
+                ("top".into(), Some(fmt_px(y))),
             ])
         };
         let instance_id = sheet_model::new_id("instance");
@@ -3351,14 +3421,14 @@ impl Editor {
         let [x, y, w, h] = self.layout.boxes[i].rect;
         // A box stretched by its former parent can otherwise collapse on the open canvas.
         let styles = BTreeMap::from([
-            ("position".to_owned(), Some("absolute".to_owned())),
-            ("left".to_owned(), Some(format!("{} !important", fmt_px((x + moved[0]).round())))),
-            ("top".to_owned(), Some(format!("{} !important", fmt_px((y + moved[1]).round())))),
-            ("right".to_owned(), Some("auto".to_owned())),
-            ("bottom".to_owned(), Some("auto".to_owned())),
-            ("box-sizing".to_owned(), Some("border-box".to_owned())),
-            ("width".to_owned(), Some(fmt_px(w))),
-            ("height".to_owned(), Some(fmt_px(h))),
+            ("position".into(), Some("absolute".to_owned())),
+            ("left".into(), Some(format!("{} !important", fmt_px((x + moved[0]).round())))),
+            ("top".into(), Some(format!("{} !important", fmt_px((y + moved[1]).round())))),
+            ("right".into(), Some("auto".to_owned())),
+            ("bottom".into(), Some("auto".to_owned())),
+            ("box-sizing".into(), Some("border-box".to_owned())),
+            ("width".into(), Some(fmt_px(w))),
+            ("height".into(), Some(fmt_px(h))),
         ]);
         let parent_id = self.page.clone();
         let order = self.doc.next_order(parent_id.as_deref());
@@ -3420,9 +3490,9 @@ impl Editor {
             cur = self.doc.nodes.get(&c).and_then(Node::parent_id).map(str::to_owned);
         }
         let mut styles = BTreeMap::new();
-        styles.insert("position".to_owned(), Some("absolute".to_owned()));
-        styles.insert("left".to_owned(), Some(fmt_px((x + moved[0] - origin[0]).round())));
-        styles.insert("top".to_owned(), Some(fmt_px((y + moved[1] - origin[1]).round())));
+        styles.insert("position".into(), Some("absolute".to_owned()));
+        styles.insert("left".into(), Some(fmt_px((x + moved[0] - origin[0]).round())));
+        styles.insert("top".into(), Some(fmt_px((y + moved[1] - origin[1]).round())));
         self.patch_styles(db, id, styles, "Place freely");
     }
 
@@ -3444,8 +3514,8 @@ impl Editor {
 
     pub fn commit_move(&mut self, db: &Db, id: &str, left: f32, top: f32) {
         let mut styles = BTreeMap::new();
-        styles.insert("left".to_owned(), Some(fmt_px(left)));
-        styles.insert("top".to_owned(), Some(fmt_px(top)));
+        styles.insert("left".into(), Some(fmt_px(left)));
+        styles.insert("top".into(), Some(fmt_px(top)));
         self.keep_constraints(id, &mut styles);
         self.patch_styles(db, id, styles, "Move");
     }
@@ -3485,7 +3555,7 @@ impl Editor {
             ..sheet_css::style::compute(&BTreeMap::new(), scope, scope.font_size, size)
         };
         let wrapper = &self.layout.boxes[*self.layout.by_node.get(page)?];
-        if wrapper.rect != [0., 0., size.0, size.1] || self.styled.nodes[wrapper.styled].style != plain {
+        if wrapper.rect != [0., 0., size.0, size.1] || *self.styled.nodes[wrapper.styled].style != plain {
             return None;
         }
         let (styled, layout) = sheet_render::lay_out_roots(&self.doc, roots, size, &self.images);
@@ -3510,7 +3580,7 @@ impl Editor {
         let mut next = resize_styles(*handle, *start, *origin, delta, keep_ratio);
         // The handles drag the border box; a content-box size would jump by the padding.
         if *content_box && !next.is_empty() {
-            next.insert("box-sizing".to_owned(), Some("border-box".to_owned()));
+            next.insert("box-sizing".into(), Some("border-box".to_owned()));
         }
         if *styles == next {
             return false;
@@ -3534,11 +3604,21 @@ impl Editor {
     fn lay_out_live(&mut self, id: &str) {
         let base = self.live_base.get_or_insert_with(|| (self.styled.clone(), self.layout.clone())).clone();
         let root = self.top_root(&base.1, id);
-        let partial = root.as_deref().and_then(|r| sheet_render::relayout_root(&self.doc, &self.page, &self.images, &base.0, &base.1, r));
-        match (root, partial) {
-            (Some(root), Some((styled, layout))) => {
+        let spliced = root.as_deref().is_some_and(|r| {
+            // If we already spliced this root on the previous drag move, mutate our uniquely-owned
+            // preview trees in place instead of cloning 10k-element Vec<Arc>s from base.
+            if self.live_root.as_deref() == Some(r) {
+                sheet_render::relayout_root_mut(&self.doc, &self.page, &self.images, &mut self.styled, &mut self.layout, r)
+            } else if let Some((styled, layout)) = sheet_render::relayout_root(&self.doc, &self.page, &self.images, &base.0, &base.1, r) {
                 self.styled = Arc::new(styled);
                 self.layout = Arc::new(layout);
+                true
+            } else {
+                false
+            }
+        });
+        match (root, spliced) {
+            (Some(root), true) => {
                 self.live_root = Some(root);
                 self.live_gen += 1;
             }
@@ -3636,7 +3716,7 @@ impl Editor {
                     self.status = Some(format!("Rotation takes a number of degrees, not \u{201c}{value}\u{201d}. The layer was not rotated."));
                     return;
                 };
-                ("transform".to_owned(), crate::props::with_rotation(self.style("transform"), deg))
+                ("transform".into(), crate::props::with_rotation(self.style("transform"), deg))
             }
             // Fully opaque writes nothing: opacity 1 is the default.
             FieldKind::Percent if value.is_empty() => (name.to_owned(), None),
@@ -3727,7 +3807,7 @@ impl Editor {
                 let paint = crate::props::Paint { hex, alpha: v as u8 };
                 (self.fill_property().to_owned(), paint.css())
             }
-            FieldKind::Rotation => ("transform".to_owned(), crate::props::with_rotation(self.style("transform"), v)),
+            FieldKind::Rotation => ("transform".into(), crate::props::with_rotation(self.style("transform"), v)),
             FieldKind::Percent => (name.clone(), (v < 100.0).then(|| format!("{}", v / 100.0))),
             FieldKind::Motion(m, i) => {
                 let styles = self.motion_styles(m, i, &text);
@@ -3983,9 +4063,9 @@ impl Editor {
             }
         }
         for (k, v) in extra {
-            styles.insert((*k).to_owned(), (*v).to_owned());
+            styles.insert((*k).into(), (*v).to_owned());
         }
-        let attributes = BTreeMap::from([(sheet_model::NAME_ATTRIBUTE.to_owned(), name.to_owned())]);
+        let attributes = BTreeMap::from([(sheet_model::NAME_ATTRIBUTE.into(), name.to_owned())]);
         let group = Node::Element(sheet_model::ElementNode { id: gid.clone(), parent_id, order: node.order(), namespace: sheet_model::Namespace::Html, tag: "div".into(), attributes, styles });
         ops.insert(0, Operation::NodeInsert { node: group });
         for (i, id) in ids.into_iter().enumerate() {
@@ -4028,8 +4108,8 @@ impl Editor {
                 && e.styles.get("position").map(String::as_str) == Some("absolute")
             {
                 let mut at = BTreeMap::new();
-                at.insert("left".to_owned(), Some(fmt_px(px(e.styles.get("left")).unwrap_or(0.0) + gl)));
-                at.insert("top".to_owned(), Some(fmt_px(px(e.styles.get("top")).unwrap_or(0.0) + gt)));
+                at.insert("left".into(), Some(fmt_px(px(e.styles.get("left")).unwrap_or(0.0) + gl)));
+                at.insert("top".into(), Some(fmt_px(px(e.styles.get("top")).unwrap_or(0.0) + gt)));
                 let Some(op) = style_operation(&self.doc, &e.id, at) else { return };
                 ops.push(op);
             }
@@ -4238,14 +4318,13 @@ impl Editor {
         }
     }
 
-    pub fn refresh_name(&mut self, db: &Db) -> bool {
-        if let Ok(name) = db.design_name(&self.design.id)
-            && self.design.name != name
-        {
+    pub fn refresh_name(&mut self, db: &Db) -> Option<bool> {
+        let name = db.design_name(&self.design.id).ok()?;
+        if self.design.name != name {
             self.update_name(name);
-            return true;
+            return Some(true);
         }
-        false
+        Some(false)
     }
 
     fn update_name(&mut self, name: String) {
@@ -4328,8 +4407,8 @@ impl Editor {
             });
             let [ox, oy] = origin.unwrap_or([0.0, 0.0]);
             let mut at = BTreeMap::new();
-            at.insert("left".to_owned(), Some(fmt_px((x - ox).round())));
-            at.insert("top".to_owned(), Some(fmt_px((y - oy).round())));
+            at.insert("left".into(), Some(fmt_px((x - ox).round())));
+            at.insert("top".into(), Some(fmt_px((y - oy).round())));
             let Some(op) = style_operation(&self.doc, id, at) else { return };
             ops.push(op);
         }
@@ -4481,18 +4560,18 @@ impl Editor {
             BTreeMap::new()
         } else {
             BTreeMap::from([
-                ("position".to_owned(), "absolute".to_owned()),
-                ("left".to_owned(), fmt_px((rect[0] - origin[0]).round())),
-                ("top".to_owned(), fmt_px((rect[1] - origin[1]).round())),
+                ("position".into(), "absolute".to_owned()),
+                ("left".into(), fmt_px((rect[0] - origin[0]).round())),
+                ("top".into(), fmt_px((rect[1] - origin[1]).round())),
             ])
         };
         if size {
             styles.insert("width".into(), fmt_px(rect[2].round().max(MIN_SIZE)));
             styles.insert("height".into(), fmt_px(rect[3].round().max(MIN_SIZE)));
         }
-        styles.extend(extra.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
+        styles.extend(extra.iter().map(|(k, v)| ((*k).into(), v.clone())));
         let mut attributes = attributes;
-        attributes.insert(sheet_model::NAME_ATTRIBUTE.to_owned(), name.to_owned());
+        attributes.insert(sheet_model::NAME_ATTRIBUTE.into(), name.to_owned());
         let node = Node::Element(sheet_model::ElementNode { id: id.clone(), parent_id: parent.clone(), order: self.doc.next_order(parent.as_deref()), namespace, tag: tag.into(), attributes, styles });
         let mut ops = vec![Operation::NodeInsert { node }];
         ops.extend(children.into_iter().map(|mut c| {
@@ -4602,7 +4681,7 @@ impl Editor {
         let [x, y, w, h] = crate::props::pen_bounds(&points);
         let (x, y, w, h) = (x - STROKE, y - STROKE, w + 2.0 * STROKE, h + 2.0 * STROKE);
         let d = crate::props::pen_d(&points, [x, y], closed);
-        let attributes = BTreeMap::from([("viewBox".to_owned(), format!("0 0 {} {}", w.round(), h.round())), ("fill".to_owned(), "none".to_owned())]);
+        let attributes = BTreeMap::from([("viewBox".into(), format!("0 0 {} {}", w.round(), h.round())), ("fill".into(), "none".to_owned())]);
         let path = Node::Element(sheet_model::ElementNode {
             id: sheet_model::new_id("element"),
             parent_id: None,
@@ -4610,12 +4689,12 @@ impl Editor {
             namespace: sheet_model::Namespace::Svg,
             tag: "path".into(),
             attributes: BTreeMap::from([
-                ("d".to_owned(), d),
-                ("fill".to_owned(), if closed { "#d9d9d9".to_owned() } else { "none".to_owned() }),
-                ("stroke".to_owned(), "#1c1c1c".to_owned()),
-                ("stroke-width".to_owned(), format!("{STROKE}")),
-                ("stroke-linecap".to_owned(), "round".to_owned()),
-                ("stroke-linejoin".to_owned(), "round".to_owned()),
+                ("d".into(), d),
+                ("fill".into(), if closed { "#d9d9d9".to_owned() } else { "none".to_owned() }),
+                ("stroke".into(), "#1c1c1c".to_owned()),
+                ("stroke-width".into(), format!("{STROKE}")),
+                ("stroke-linecap".into(), "round".to_owned()),
+                ("stroke-linejoin".into(), "round".to_owned()),
             ]),
             styles: BTreeMap::new(),
         });
@@ -4751,8 +4830,8 @@ mod tests {
         ed.add_frame(db, 400.0, 400.0, "Flow");
         let frame = ed.selected.clone().unwrap_or_default();
         let mut styles = BTreeMap::new();
-        styles.insert("display".to_owned(), Some("flex".to_owned()));
-        styles.insert("flex-direction".to_owned(), Some("column".to_owned()));
+        styles.insert("display".into(), Some("flex".to_owned()));
+        styles.insert("flex-direction".into(), Some("column".to_owned()));
         ed.patch_styles(db, &frame, styles, "Flow");
         let kid = |id: &str, order: f64| {
             Operation::NodeInsert {
@@ -4763,7 +4842,7 @@ mod tests {
                     namespace: sheet_model::Namespace::Html,
                     tag: "div".into(),
                     attributes: BTreeMap::new(),
-                    styles: [("height".to_owned(), "50px".to_owned()), ("width".to_owned(), "100px".to_owned())].into_iter().collect(),
+                    styles: [("height".into(), "50px".to_owned()), ("width".into(), "100px".to_owned())].into_iter().collect(),
                 }),
             }
         };
@@ -4995,6 +5074,34 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_across_several_placed_frames_lays_out_only_those_frames() {
+        let (db, mut ed) = editor();
+        let mut ids = Vec::new();
+        for (i, name) in ["A", "B", "C", "D", "E"].into_iter().enumerate() {
+            ed.add_frame(&db, 100.0 + i as f32 * 10.0, 80.0, name);
+            ids.push(ed.selected.clone().unwrap_or_default());
+        }
+        let before = ed.doc.clone();
+        let layout = ed.layout.clone();
+        let ops = [(&ids[1], "260px"), (&ids[3], "40px")].into_iter()
+            .filter_map(|(id, w)| style_operation(&ed.doc, id, BTreeMap::from([("width".into(), Some(w.to_owned()))])))
+            .collect();
+        ed.transact(&db, Transaction::new("Resize two", ops));
+        let mut touched = changed_frames(&before, &ed.doc, &ed.page, &layout).unwrap_or_default();
+        touched.sort();
+        let mut want = vec![ids[1].clone(), ids[3].clone()];
+        want.sort();
+        assert_eq!(touched, want);
+        assert_same_as_full_layout(&ed);
+        // Most of the frames at once: one layout of the page instead.
+        let ops = ids.iter().take(3).filter_map(|id| style_operation(&ed.doc, id, BTreeMap::from([("height".into(), Some("90px".to_owned()))]))).collect();
+        let (before, layout) = (ed.doc.clone(), ed.layout.clone());
+        ed.transact(&db, Transaction::new("Resize three", ops));
+        assert_eq!(changed_frames(&before, &ed.doc, &ed.page, &layout), None);
+        assert_same_as_full_layout(&ed);
+    }
+
+    #[test]
     fn a_commit_never_splices_into_a_preview_layout_or_an_unplaced_frame() {
         let (db, mut ed) = editor();
         ed.add_frame(&db, 200.0, 100.0, "A");
@@ -5003,16 +5110,16 @@ mod tests {
         let b = ed.selected.clone().unwrap_or_default();
         // A preview's layout left showing after its document was put back (a failed save).
         let base = ed.doc.clone();
-        let Some(op) = style_operation(&base, &a, BTreeMap::from([("width".to_owned(), Some("300px".to_owned()))])) else { panic!("a style op") };
+        let Some(op) = style_operation(&base, &a, BTreeMap::from([("width".into(), Some("300px".to_owned()))])) else { panic!("a style op") };
         let Ok(preview) = base.apply(&Transaction::new("Preview", vec![op])) else { panic!("preview") };
         ed.layout = Arc::new(lay_out(&preview.document, &ed.page, &ed.images).1);
         ed.doc = base;
-        ed.patch_styles(&db, &b, BTreeMap::from([("width".to_owned(), Some("130px".to_owned()))]), "Resize");
+        ed.patch_styles(&db, &b, BTreeMap::from([("width".into(), Some("130px".to_owned()))]), "Resize");
         assert_same_as_full_layout(&ed);
         // A frame with no insets sits after the flow before it, which it can't see alone.
-        ed.patch_styles(&db, &a, BTreeMap::from([("position".to_owned(), Some("relative".to_owned()))]), "Flow");
-        ed.patch_styles(&db, &b, BTreeMap::from([("left".to_owned(), None), ("top".to_owned(), None)]), "Unplace");
-        ed.patch_styles(&db, &b, BTreeMap::from([("background".to_owned(), Some("#ff0000".to_owned()))]), "Fill");
+        ed.patch_styles(&db, &a, BTreeMap::from([("position".into(), Some("relative".to_owned()))]), "Flow");
+        ed.patch_styles(&db, &b, BTreeMap::from([("left".into(), None), ("top".into(), None)]), "Unplace");
+        ed.patch_styles(&db, &b, BTreeMap::from([("background".into(), Some("#ff0000".to_owned()))]), "Fill");
         assert_same_as_full_layout(&ed);
     }
 }

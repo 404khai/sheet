@@ -24,9 +24,9 @@ const SKIPPED: &[&str] = &["title", "desc", "metadata"];
 #[derive(Clone, Debug, PartialEq)]
 pub struct SvgElement {
     pub tag: String,
-    pub attributes: BTreeMap<String, String>,
+    pub attributes: sheet_model::Props,
     /// From a `style="…"` attribute, as the document's element styles.
-    pub styles: BTreeMap<String, String>,
+    pub styles: sheet_model::Props,
     pub children: Vec<SvgElement>,
 }
 
@@ -136,10 +136,10 @@ fn keep_attribute(name: &str, value: &str) -> bool {
     !(value.contains("url(") && !value.split("url(").skip(1).all(|u| u.trim_start().trim_start_matches(['"', '\'']).starts_with('#')))
 }
 
-fn style_map(css: &str) -> BTreeMap<String, String> {
+fn style_map(css: &str) -> sheet_model::Props {
     css.split(';')
         .filter_map(|d| d.split_once(':'))
-        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+        .map(|(k, v)| (sheet_model::Key::from(k.trim().to_ascii_lowercase()), v.trim().to_owned()))
         .filter(|(k, v)| !k.is_empty() && !v.is_empty() && keep_attribute(k, v))
         .collect()
 }
@@ -219,8 +219,8 @@ impl<'a> Reader<'a> {
         if !skipped && !KEPT.contains(&local.as_str()) {
             return Err(SvgError::Unsupported { tag: local });
         }
-        let mut attributes = BTreeMap::new();
-        let mut styles = BTreeMap::new();
+        let mut attributes = sheet_model::Props::new();
+        let mut styles = sheet_model::Props::new();
         let closed = loop {
             self.skip_ws();
             let r = self.rest();
@@ -256,7 +256,7 @@ impl<'a> Reader<'a> {
             if name.eq_ignore_ascii_case("style") {
                 styles.extend(style_map(&value));
             } else if keep_attribute(&name, &value) {
-                attributes.insert(name, value);
+                attributes.insert(name.into(), value);
             }
         };
         let mut children = Vec::new();
@@ -378,14 +378,14 @@ fn push_children(children: &[SvgElement], parent: &NodeId, out: &mut Vec<Node>) 
 
 /// Parsed markup's shapes flattened for a preview, as `preview` does for a placed icon.
 pub fn markup_preview(root: &SvgElement) -> (Vec<Shape>, (f32, f32)) {
-    fn walk(e: &SvgElement, inherited: &BTreeMap<String, String>, out: &mut Vec<Shape>) {
+    fn walk(e: &SvgElement, inherited: &sheet_model::Props, out: &mut Vec<Shape>) {
         if matches!(e.tag.as_str(), "defs" | "clipPath" | "mask" | "linearGradient" | "radialGradient" | "symbol") {
             return;
         }
         let mut here = inherited.clone();
         for k in ["fill", "stroke", "stroke-width"] {
             if let Some(v) = e.styles.get(k).or_else(|| e.attributes.get(k)) {
-                here.insert(k.to_owned(), v.clone());
+                here.insert(k.into(), v.clone());
             }
         }
         if matches!(e.tag.as_str(), "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon") {
@@ -427,7 +427,7 @@ pub fn preview(doc: &Document, svg: &str) -> (Vec<Shape>, (f32, f32)) {
     (out, size)
 }
 
-fn collect(doc: &Document, index: &sheet_model::Index, id: &str, inherited: &BTreeMap<String, String>, out: &mut Vec<Shape>) {
+fn collect(doc: &Document, index: &sheet_model::Index, id: &str, inherited: &sheet_model::Props, out: &mut Vec<Shape>) {
     let Some(e) = doc.element(id) else { return };
     if matches!(e.tag.as_str(), "defs" | "clipPath" | "mask" | "linearGradient" | "radialGradient" | "symbol") {
         return;
@@ -435,7 +435,7 @@ fn collect(doc: &Document, index: &sheet_model::Index, id: &str, inherited: &BTr
     let mut here = inherited.clone();
     for k in ["fill", "stroke", "stroke-width"] {
         if let Some(v) = e.styles.get(k).or_else(|| e.attributes.get(k)) {
-            here.insert(k.to_owned(), v.clone());
+            here.insert(k.into(), v.clone());
         }
     }
     if matches!(e.tag.as_str(), "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon") {

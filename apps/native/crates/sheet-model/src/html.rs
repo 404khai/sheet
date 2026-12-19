@@ -259,8 +259,8 @@ pub fn decode(s: &str) -> String {
 }
 
 /// `a: b; c: d` into a declaration map; `;` inside parentheses or quotes stays in the value.
-pub fn parse_declarations(s: &str) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
+pub fn parse_declarations(s: &str) -> crate::Props {
+    let mut out = crate::Props::new();
     for decl in split_top(s, ';') {
         let Some((k, v)) = decl.split_once(':') else { continue };
         let k = k.trim();
@@ -269,7 +269,7 @@ pub fn parse_declarations(s: &str) -> BTreeMap<String, String> {
             continue;
         }
         let k = if k.starts_with("--") { k.to_owned() } else { k.to_ascii_lowercase() };
-        out.insert(k, v.to_owned());
+        out.insert(k.into(), v.to_owned());
     }
     out
 }
@@ -330,14 +330,14 @@ fn strip_comments(css: &str) -> String {
 }
 
 /// A stylesheet's rules: (selector, declarations, conditions), in source order.
-pub fn parse_css(css: &str, warnings: &mut Vec<String>) -> Vec<(String, BTreeMap<String, String>, Vec<Condition>)> {
+pub fn parse_css(css: &str, warnings: &mut Vec<String>) -> Vec<(String, crate::Props, Vec<Condition>)> {
     let css = strip_comments(css);
     let mut out = Vec::new();
     rules_in(&css, &[], &mut out, warnings);
     out
 }
 
-fn rules_in(s: &str, conditions: &[Condition], out: &mut Vec<(String, BTreeMap<String, String>, Vec<Condition>)>, warnings: &mut Vec<String>) {
+fn rules_in(s: &str, conditions: &[Condition], out: &mut Vec<(String, crate::Props, Vec<Condition>)>, warnings: &mut Vec<String>) {
     let mut i = 0;
     while i < s.len() {
         let rest = &s[i..];
@@ -501,9 +501,9 @@ impl Builder<'_> {
 
     /// Element attributes split into attributes and inline styles, dropping what Sheet does
     /// not keep (event handlers, its own node ids).
-    fn attributes(&mut self, attrs: &[(String, String)], svg: bool) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
-        let mut a = BTreeMap::new();
-        let mut styles = BTreeMap::new();
+    fn attributes(&mut self, attrs: &[(String, String)], svg: bool) -> (crate::Props, crate::Props) {
+        let mut a = crate::Props::new();
+        let mut styles = crate::Props::new();
         for (k, v) in attrs {
             let key = if svg { k.clone() } else { k.to_ascii_lowercase() };
             if key.eq_ignore_ascii_case("style") {
@@ -514,7 +514,7 @@ impl Builder<'_> {
             } else if key == "layer-name" {
                 a.entry(crate::NAME_ATTRIBUTE.into()).or_insert_with(|| v.clone());
             } else {
-                a.insert(key, v.clone());
+                a.insert(key.into(), v.clone());
             }
         }
         (a, styles)
@@ -656,14 +656,14 @@ impl Builder<'_> {
             slots: slot_nodes,
         });
         self.later.extend(nested_later);
-        self.placed.push((root.clone(), instance_id, placement));
+        self.placed.push((root.clone(), instance_id, placement.into_iter().map(|(k, v)| (k.to_string(), v)).collect()));
         Some(root)
     }
 }
 
 impl Document {
     /// Adds `rules` to the stylesheet called `name` (made last when missing), after its rules.
-    fn add_rules(&self, operations: &mut Vec<Operation>, name: &str, rules: Vec<(String, BTreeMap<String, String>, Vec<Condition>)>) {
+    fn add_rules(&self, operations: &mut Vec<Operation>, name: &str, rules: Vec<(String, crate::Props, Vec<Condition>)>) {
         if rules.is_empty() {
             return;
         }
@@ -743,7 +743,7 @@ impl Document {
         // places them. A replacement keeps the replaced node's place.
         let on_page = parent.as_deref().is_none_or(|p| self.is_page_node(p));
         let mut spot = self.free_frame_spot(parent.as_deref());
-        let replaced_place: Option<BTreeMap<String, String>> = replaced.as_ref().and_then(Node::as_element).map(|e| e.styles.iter().filter(|(k, _)| matches!(k.as_str(), "position" | "left" | "top")).map(|(k, v)| (k.clone(), v.clone())).collect());
+        let replaced_place: Option<crate::Props> = replaced.as_ref().and_then(Node::as_element).map(|e| e.styles.iter().filter(|(k, _)| matches!(k.as_str(), "position" | "left" | "top")).map(|(k, v)| (k.clone(), v.clone())).collect());
         for node in nodes.iter_mut() {
             let Node::Element(e) = node else { continue };
             if !roots.contains(&e.id) {
@@ -779,7 +779,7 @@ impl Document {
         for (root, instance_id, mut placement) in b.placed {
             if roots.contains(&root) && !placement.contains_key("position") {
                 if let Some(place) = replaced_place.as_ref().filter(|p| !p.is_empty()) {
-                    placement.extend(place.clone());
+                    placement.extend(place.iter().map(|(k, v)| (k.to_string(), v.clone())));
                 } else if on_page {
                     placement.insert("position".into(), "absolute".into());
                     placement.insert("left".into(), format!("{}px", spot.0));

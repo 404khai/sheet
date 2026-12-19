@@ -244,9 +244,9 @@ mod tests {
 
     fn base() -> Document {
         let mut d = Document::empty("d", "Doc", 0.0);
-        let mut styles = BTreeMap::new();
-        styles.insert("color".to_owned(), "red".to_owned());
-        d.nodes.insert("a".into(), Node::Element(ElementNode { id: "a".into(), parent_id: None, order: 1.0, namespace: Namespace::Html, tag: "div".into(), attributes: BTreeMap::new(), styles }));
+        let mut styles = crate::Props::new();
+        styles.insert("color".into(), "red".to_owned());
+        d.nodes.insert("a".into(), Node::Element(ElementNode { id: "a".into(), parent_id: None, order: 1.0, namespace: Namespace::Html, tag: "div".into(), attributes: Default::default(), styles }));
         d.roots = vec!["a".into()];
         d
     }

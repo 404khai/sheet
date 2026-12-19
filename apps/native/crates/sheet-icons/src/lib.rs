@@ -66,10 +66,24 @@ impl Library {
         };
         cell.get_or_init(|| Index::unpack(self.packed()))
     }
+
+    fn raw_json(self) -> &'static [u8] {
+        static HUGE_RAW: OnceLock<Box<[u8]>> = OnceLock::new();
+        static LUCIDE_RAW: OnceLock<Box<[u8]>> = OnceLock::new();
+        let cell = match self {
+            Library::Hugeicons => &HUGE_RAW,
+            Library::Lucide => &LUCIDE_RAW,
+        };
+        cell.get_or_init(|| {
+            miniz_oxide::inflate::decompress_to_vec_zlib(self.packed())
+                .map(Vec::into_boxed_slice)
+                .unwrap_or_default()
+        })
+    }
 }
 
 /// One shape of an icon: an svg tag and its attributes.
-pub type Shape = (String, BTreeMap<String, String>);
+pub type Shape = (String, sheet_model::Props);
 
 #[derive(Debug)]
 pub struct Icon {
@@ -77,10 +91,79 @@ pub struct Icon {
     pub shapes: Vec<Shape>,
 }
 
+#[derive(Clone, Copy)]
+struct Entry {
+    norm_start: u32,
+    norm_len: u16,
+    name_start: u32,
+    name_len: u16,
+    shapes_start: u32,
+    shapes_end: u32,
+}
+
 #[derive(Default)]
 struct Index {
-    /// Sorted by name; the key is the normalized name.
-    icons: Vec<(String, Icon)>,
+    norm_buf: Box<str>,
+    name_buf: Box<str>,
+    /// Sorted by normalized name.
+    entries: Box<[Entry]>,
+}
+
+fn skip_ws(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && b[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+/// Scans a JSON string starting at `b[i] == b'"'`, returning `(end_exclusive, has_escape)`.
+fn scan_json_str(b: &[u8], i: usize) -> Option<(usize, bool)> {
+    if b.get(i) != Some(&b'"') {
+        return None;
+    }
+    let mut j = i + 1;
+    let mut escaped = false;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => {
+                escaped = true;
+                j += 2;
+            }
+            b'"' => return Some((j + 1, escaped)),
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+/// Scans a balanced JSON array starting at `b[i] == b'['`, returning `end_exclusive`.
+fn scan_json_array(b: &[u8], i: usize) -> Option<usize> {
+    if b.get(i) != Some(&b'[') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut j = i;
+    while j < b.len() {
+        match b[j] {
+            b'"' => {
+                let (end, _) = scan_json_str(b, j)?;
+                j = end;
+            }
+            b'[' => {
+                depth += 1;
+                j += 1;
+            }
+            b']' => {
+                depth -= 1;
+                j += 1;
+                if depth == 0 {
+                    return Some(j);
+                }
+            }
+            _ => j += 1,
+        }
+    }
+    None
 }
 
 impl Index {
@@ -88,15 +171,107 @@ impl Index {
         // The data ships inside the binary; if it cannot be read the build is broken, and an
         // empty library (every search empty) is the honest result rather than a crash.
         let Ok(raw) = miniz_oxide::inflate::decompress_to_vec_zlib(bytes) else { return Index::default() };
-        let Ok(list) = serde_json::from_slice::<Vec<(String, Vec<Shape>)>>(&raw) else { return Index::default() };
-        let mut icons: Vec<(String, Icon)> = list.into_iter().map(|(name, shapes)| (normalize(&name), Icon { name, shapes })).collect();
-        icons.sort_by(|a, b| a.0.cmp(&b.0));
-        icons.dedup_by(|a, b| a.0 == b.0);
-        Index { icons }
+        let b = raw.as_slice();
+        let mut i = skip_ws(b, 0);
+        if b.get(i) != Some(&b'[') {
+            return Index::default();
+        }
+        i += 1;
+
+        let mut norm_buf = String::with_capacity(raw.len() / 24);
+        let mut name_buf = String::with_capacity(raw.len() / 20);
+        let mut entries: Vec<Entry> = Vec::with_capacity(1024);
+
+        loop {
+            i = skip_ws(b, i);
+            match b.get(i) {
+                Some(&b']') | None => break,
+                Some(&b',') => {
+                    i += 1;
+                    continue;
+                }
+                Some(&b'[') => i += 1,
+                _ => return Index::default(),
+            }
+            i = skip_ws(b, i);
+            let Some((str_end, escaped)) = scan_json_str(b, i) else { return Index::default() };
+            let name_owned: String;
+            let name: &str = if escaped {
+                let Ok(s) = serde_json::from_slice::<String>(&b[i..str_end]) else { return Index::default() };
+                name_owned = s;
+                &name_owned
+            } else {
+                let Ok(s) = std::str::from_utf8(&b[i + 1..str_end - 1]) else { return Index::default() };
+                s
+            };
+            i = skip_ws(b, str_end);
+            if b.get(i) != Some(&b',') {
+                return Index::default();
+            }
+            i = skip_ws(b, i + 1);
+            let shapes_start = i;
+            let Some(shapes_end) = scan_json_array(b, i) else { return Index::default() };
+            i = skip_ws(b, shapes_end);
+            if b.get(i) != Some(&b']') {
+                return Index::default();
+            }
+            i += 1;
+
+            let name_start = name_buf.len() as u32;
+            name_buf.push_str(name);
+            let name_len = (name_buf.len() as u32 - name_start) as u16;
+
+            let norm_start = norm_buf.len() as u32;
+            for c in name.chars().filter(char::is_ascii_alphanumeric) {
+                norm_buf.push(c.to_ascii_lowercase());
+            }
+            let norm_len = (norm_buf.len() as u32 - norm_start) as u16;
+
+            entries.push(Entry {
+                norm_start,
+                norm_len,
+                name_start,
+                name_len,
+                shapes_start: shapes_start as u32,
+                shapes_end: shapes_end as u32,
+            });
+        }
+
+        // Drop the inflated JSON buffer before returning so search-only workloads keep ~300 KiB
+        // instead of ~30 MiB of eagerly parsed shapes.
+        drop(raw);
+
+        entries.sort_unstable_by(|a, b| {
+            let ka = &norm_buf[a.norm_start as usize..a.norm_start as usize + a.norm_len as usize];
+            let kb = &norm_buf[b.norm_start as usize..b.norm_start as usize + b.norm_len as usize];
+            ka.cmp(kb)
+        });
+        entries.dedup_by(|a, b| {
+            let ka = &norm_buf[a.norm_start as usize..a.norm_start as usize + a.norm_len as usize];
+            let kb = &norm_buf[b.norm_start as usize..b.norm_start as usize + b.norm_len as usize];
+            ka == kb
+        });
+
+        Index {
+            norm_buf: norm_buf.into_boxed_str(),
+            name_buf: name_buf.into_boxed_str(),
+            entries: entries.into_boxed_slice(),
+        }
     }
 
-    fn get(&self, key: &str) -> Option<&Icon> {
-        self.icons.binary_search_by(|(k, _)| k.as_str().cmp(key)).ok().map(|i| &self.icons[i].1)
+    fn norm(&self, e: &Entry) -> &str {
+        &self.norm_buf[e.norm_start as usize..e.norm_start as usize + e.norm_len as usize]
+    }
+
+    fn name(&self, e: &Entry) -> &str {
+        &self.name_buf[e.name_start as usize..e.name_start as usize + e.name_len as usize]
+    }
+
+    fn get(&self, key: &str) -> Option<Entry> {
+        self.entries
+            .binary_search_by(|e| self.norm(e).cmp(key))
+            .ok()
+            .map(|i| self.entries[i])
     }
 }
 
@@ -118,19 +293,45 @@ pub fn search(query: &str, library: Option<Library>, limit: usize) -> Vec<Match>
     let libs: Vec<Library> = library.map(|l| vec![l]).unwrap_or_else(|| Library::ALL.to_vec());
     let mut out: Vec<Match> = libs
         .into_iter()
-        .flat_map(|l| l.index().icons.iter().filter(|(k, _)| k.contains(&needle)).map(move |(_, i)| Match { library: l, name: i.name.clone() }))
+        .flat_map(|l| {
+            let idx = l.index();
+            idx.entries
+                .iter()
+                .filter(|e| idx.norm(e).contains(&needle))
+                .map(move |e| Match { library: l, name: idx.name(e).to_owned() })
+        })
         .collect();
-    out.sort_by(|a, b| a.name.len().cmp(&b.name.len()).then_with(|| a.name.cmp(&b.name)));
-    out.truncate(limit);
+    let lib_rank = |l: Library| Library::ALL.iter().position(|&x| x == l).unwrap_or(usize::MAX);
+    let cmp = |a: &Match, b: &Match| {
+        a.name
+            .len()
+            .cmp(&b.name.len())
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| lib_rank(a.library).cmp(&lib_rank(b.library)))
+    };
+    if limit == 0 {
+        out.clear();
+    } else if out.len() > limit {
+        out.select_nth_unstable_by(limit - 1, cmp);
+        out.truncate(limit);
+        out.sort_unstable_by(cmp);
+    } else {
+        out.sort_unstable_by(cmp);
+    }
     out
 }
 
 pub fn count(library: Library) -> usize {
-    library.index().icons.len()
+    library.index().entries.len()
 }
 
-pub fn icon(library: Library, name: &str) -> Option<&'static Icon> {
-    library.index().get(&normalize(name))
+pub fn icon(library: Library, name: &str) -> Option<Icon> {
+    let idx = library.index();
+    let entry = idx.get(&normalize(name))?;
+    let raw = library.raw_json();
+    let slice = raw.get(entry.shapes_start as usize..entry.shapes_end as usize)?;
+    let shapes = serde_json::from_slice::<Vec<Shape>>(slice).ok()?;
+    Some(Icon { name: idx.name(&entry).to_owned(), shapes })
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -155,7 +356,7 @@ fn num(v: f64) -> String {
 pub fn nodes(library: Library, name: &str, opts: &Options) -> Option<Vec<Node>> {
     let icon = icon(library, name)?;
     let size = opts.size.unwrap_or(24.0);
-    let mut attributes = BTreeMap::new();
+    let mut attributes = sheet_model::Props::new();
     for (k, v) in [
         ("viewBox", "0 0 24 24".to_owned()),
         ("fill", "none".to_owned()),
@@ -167,18 +368,18 @@ pub fn nodes(library: Library, name: &str, opts: &Options) -> Option<Vec<Node>> 
         ("data-icon-library", library.id().to_owned()),
         ("data-icon-name", icon.name.clone()),
     ] {
-        attributes.insert(k.to_owned(), v);
+        attributes.insert(k.into(), v);
     }
-    let mut styles = BTreeMap::new();
+    let mut styles = sheet_model::Props::new();
     if let Some((x, y)) = opts.at {
-        styles.insert("position".to_owned(), "absolute".to_owned());
-        styles.insert("left".to_owned(), format!("{}px", num(x)));
-        styles.insert("top".to_owned(), format!("{}px", num(y)));
+        styles.insert("position".into(), "absolute".to_owned());
+        styles.insert("left".into(), format!("{}px", num(x)));
+        styles.insert("top".into(), format!("{}px", num(y)));
     }
-    styles.insert("width".to_owned(), format!("{}px", num(size)));
-    styles.insert("height".to_owned(), format!("{}px", num(size)));
+    styles.insert("width".into(), format!("{}px", num(size)));
+    styles.insert("height".into(), format!("{}px", num(size)));
     if let Some(c) = &opts.color {
-        styles.insert("color".to_owned(), c.clone());
+        styles.insert("color".into(), c.clone());
     }
     let svg_id = sheet_model::new_id("element");
     let mut out = vec![Node::Element(ElementNode { id: svg_id.clone(), parent_id: opts.parent.clone(), order: opts.order, namespace: Namespace::Svg, tag: "svg".into(), attributes, styles })];
@@ -224,14 +425,14 @@ pub fn style_operation(id: &str, style: &Style) -> Option<Operation> {
     let mut styles = BTreeMap::new();
     let mut attributes = BTreeMap::new();
     if let Some(c) = &style.color {
-        styles.insert("color".to_owned(), Some(c.clone()));
+        styles.insert("color".into(), Some(c.clone()));
     }
     if let Some(s) = style.size {
-        styles.insert("width".to_owned(), Some(format!("{}px", num(s))));
-        styles.insert("height".to_owned(), Some(format!("{}px", num(s))));
+        styles.insert("width".into(), Some(format!("{}px", num(s))));
+        styles.insert("height".into(), Some(format!("{}px", num(s))));
     }
     if let Some(w) = style.stroke_width {
-        attributes.insert("stroke-width".to_owned(), Some(num(w)));
+        attributes.insert("stroke-width".into(), Some(num(w)));
     }
     if styles.is_empty() && attributes.is_empty() {
         return None;

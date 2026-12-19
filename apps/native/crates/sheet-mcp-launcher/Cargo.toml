@@ -1,0 +1,10 @@
+[package]
+name = "sheet-mcp-launcher"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "The `sheet-mcp` shipped beside Sheet on macOS and Linux: runs `sheet mcp` from the app binary next to it."
+
+[[bin]]
+name = "sheet-mcp-launcher"
+path = "src/main.rs"

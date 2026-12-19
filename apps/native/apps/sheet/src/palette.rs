@@ -31,10 +31,19 @@ impl Palette {
     /// The rows for the query: designs whose name holds every typed word, then the actions
     /// whose names match (both when nothing is typed).
     pub fn hits(&self) -> Vec<Hit> {
-        let q = self.query.text.trim().to_lowercase();
+        let trimmed = self.query.text.trim();
+        if trimmed.is_empty() {
+            let mut out = Vec::with_capacity(self.designs.len().min(50) + 2);
+            for d in self.designs.iter().take(50) {
+                out.push(Hit::Design { id: d.id.clone(), name: d.name.clone(), updated_at: d.updated_at });
+            }
+            out.push(Hit::New);
+            out.push(Hit::Settings);
+            return out;
+        }
+        let q = trimmed.to_lowercase();
         let words: Vec<&str> = q.split_whitespace().collect();
         let matches = |name: &str| {
-            if words.is_empty() { return true; }
             let n = name.to_lowercase();
             words.iter().all(|w| n.contains(w))
         };
@@ -45,13 +54,13 @@ impl Palette {
             .take(50)
             .map(|d| Hit::Design { id: d.id.clone(), name: d.name.clone(), updated_at: d.updated_at })
             .collect();
-        if words.is_empty() || matches("new design") {
+        if matches("new design") {
             out.push(Hit::New);
         }
-        if words.is_empty() || matches("settings") {
+        if matches("settings") {
             out.push(Hit::Settings);
         }
-        if !words.is_empty() && (matches("show welcome") || matches("onboarding")) {
+        if matches("show welcome") || matches("onboarding") {
             out.push(Hit::Welcome);
         }
         out

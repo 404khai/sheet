@@ -18,6 +18,7 @@ pub mod export_presets;
 pub mod html;
 pub mod interactions;
 pub mod jsx;
+mod key;
 pub mod component_sync;
 pub mod merge;
 pub mod frames;
@@ -36,6 +37,7 @@ pub use component_edits::is_placement;
 pub use nodes::Nodes;
 pub use ops::{ApplyError, Operation, Transaction, TransactionResult};
 pub use pages::{Page, PageId};
+pub use key::{Key, Props};
 
 pub const SCHEMA_VERSION: u32 = 3;
 pub const MAX_NODES: usize = 25_000;
@@ -62,9 +64,9 @@ pub struct ElementNode {
     pub namespace: Namespace,
     pub tag: String,
     #[serde(default)]
-    pub attributes: BTreeMap<String, String>,
+    pub attributes: Props,
     #[serde(default)]
-    pub styles: BTreeMap<String, String>,
+    pub styles: Props,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -148,7 +150,7 @@ pub struct StyleRule {
     pub id: String,
     pub selector: String,
     #[serde(default)]
-    pub declarations: BTreeMap<String, String>,
+    pub declarations: Props,
     #[serde(default)]
     pub conditions: Vec<Condition>,
     pub order: f64,

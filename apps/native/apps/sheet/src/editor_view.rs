@@ -3,7 +3,7 @@
 //! panels sit on the window's vibrancy; the canvas card is solid.
 
 use rune::{Color, Cursor, Cx, Drag, El, GrowthSpec, MagnifyEvent, Phase, PointerButton, ScrollGlide, ScrollSpec, Tx, WheelEvent, col, el, memo, row, text_input};
-use rune::accesskit::Action;
+use rune::a11y::Action;
 use sheet_model::pages::DropZone;
 use sheet_model::{Node, NodeId};
 
@@ -691,7 +691,8 @@ fn components(t: &Theme, ed: &Editor, height: f32) -> El {
 
 /// Row `i` of the components list: the component, or its name field while it is renamed.
 fn component_row(t: &Theme, ed: &Editor, i: usize) -> El {
-    let Some(c) = ed.lists().components.get(i).and_then(|id| ed.doc.components.get(id)) else { return el() };
+    let lists = ed.lists();
+    let Some(c) = lists.components.get(i).and_then(|id| ed.doc.components.get(id)) else { return el() };
     if let Some((editing, edit)) = &ed.component_edit
         && *editing == c.id
     {
@@ -710,8 +711,8 @@ fn component_row(t: &Theme, ed: &Editor, i: usize) -> El {
         ));
     }
     let (id, menu_id, insert_id, drag_id) = (c.id.clone(), c.id.clone(), c.id.clone(), c.id.clone());
-    let uses = ed.component_uses(&c.id).count();
-    let duplicate = ed.doc.components.values().any(|other| other.id != c.id && other.name.eq_ignore_ascii_case(&c.name));
+    let uses = lists.component_uses.get(&c.id).copied().unwrap_or(0);
+    let duplicate = lists.duplicate_components.contains(&c.id);
     let generic = matches!(c.name.as_str(), "div" | "span" | "a" | "p" | "svg" | "nav" | "button");
     el().w_full().pb(1.0).child(
         row().key(format!("component/{}", c.id)).w_full().h(LAYER_ROW).px(6.0).gap(7.0).items_center().radius(6.0).hover(t.component.alpha(0.08)).focusable(true).felt().press_scale(mo::PRESS)
@@ -921,25 +922,38 @@ fn frame_menu() -> Menu {
 }
 
 fn toolbar(t: &Theme, ed: &Editor) -> El {
-    let pick = |kind: Tool| {
-        move |s: &mut App, _tx: &mut Tx| {
-            s.with_editor(|e, db| e.set_tool(db, kind));
-        }
-    };
-    crate::theme::glass(t, row().key("toolbar").h(48.0).px(6.0).gap(2.0).radius(24.0).continuous_corners().items_center(), 24.0, crate::lens::Glass::chrome(t.dark))
-        .child(tool(t, "tool/select", "pointer", ed.tool == Tool::Select).help("Select  V").on_press(pick(Tool::Select)))
-        .child(tool(t, "tool/hand", "hand", ed.tool == Tool::Hand).help("Hand  H").on_press(pick(Tool::Hand)))
-        .child(el().w(4.0))
-        .child(vdivider(t))
-        .child(el().w(4.0))
-        .child(tool(t, "tool/frame", "hash", false).help("Frame  F").on_press(|s: &mut App| s.open_frame_menu()))
-        .child(tool(t, "tool/rect", "square", ed.tool == Tool::Rect).help("Rectangle  R").on_press(pick(Tool::Rect)))
-        .child(tool(t, "tool/pen", "pen-tool", ed.tool == Tool::Pen).help("Pen  P").on_press(pick(Tool::Pen)))
-        .child(tool(t, "tool/text", "type", ed.tool == Tool::Text).help("Text  T").on_press(pick(Tool::Text)))
-        .child(el().w(4.0))
-        .child(vdivider(t))
-        .child(el().w(4.0))
-        .child(tool(t, "tool/comment", "comment", ed.tool == Tool::Comment).help("Comment  C").on_press(|s: &mut App| s.with_editor(|e, db| e.begin_comment_mode(db))))
+    let active = ed.tool;
+    let accent_key = (
+        t.accent.r.to_bits(),
+        t.accent.g.to_bits(),
+        t.accent.b.to_bits(),
+        t.accent.a.to_bits(),
+        t.accent_fg.r.to_bits(),
+        t.accent_fg.g.to_bits(),
+        t.accent_fg.b.to_bits(),
+        t.accent_fg.a.to_bits(),
+    );
+    memo("toolbar", (active, t.dark, t.vibrant_window(), accent_key), || {
+        let pick = |kind: Tool| {
+            move |s: &mut App, _tx: &mut Tx| {
+                s.with_editor(|e, db| e.set_tool(db, kind));
+            }
+        };
+        crate::theme::glass(t, row().key("toolbar").h(48.0).px(6.0).gap(2.0).radius(24.0).continuous_corners().items_center(), 24.0, crate::lens::Glass::chrome(t.dark))
+            .child(tool(t, "tool/select", "pointer", active == Tool::Select).help("Select  V").on_press(pick(Tool::Select)))
+            .child(tool(t, "tool/hand", "hand", active == Tool::Hand).help("Hand  H").on_press(pick(Tool::Hand)))
+            .child(el().w(4.0))
+            .child(vdivider(t))
+            .child(el().w(4.0))
+            .child(tool(t, "tool/frame", "hash", false).help("Frame  F").on_press(|s: &mut App| s.open_frame_menu()))
+            .child(tool(t, "tool/rect", "square", active == Tool::Rect).help("Rectangle  R").on_press(pick(Tool::Rect)))
+            .child(tool(t, "tool/pen", "pen-tool", active == Tool::Pen).help("Pen  P").on_press(pick(Tool::Pen)))
+            .child(tool(t, "tool/text", "type", active == Tool::Text).help("Text  T").on_press(pick(Tool::Text)))
+            .child(el().w(4.0))
+            .child(vdivider(t))
+            .child(el().w(4.0))
+            .child(tool(t, "tool/comment", "comment", active == Tool::Comment).help("Comment  C").on_press(|s: &mut App| s.with_editor(|e, db| e.begin_comment_mode(db))))
+    })
 }
 
 fn zoom_pill(t: &Theme, ed: &Editor) -> El {
@@ -1335,21 +1349,47 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
         ed.doc.nodes.get(id).and_then(sheet_model::frames::DeviceFrame::of)
             .map_or(0.0, |d| (d.outset * d.scale(w, h)) as f32)
     };
+    let resizing = matches!(ed.gesture, Gesture::Resizing { .. });
     // Each top-level frame's name above it, as the editor labels frames.
-    let index = ed.index.clone();
-    let frames: Vec<NodeId> = match &ed.page {
-        Some(p) => index.children(p).to_vec(),
-        None => ed.doc.visible_roots(&None),
+    // During an active corner resize drag, skip shaping unrelated frame titles so every
+    // pointer move stays strictly inside the sub-frame budget.
+    let frames: Vec<NodeId> = if resizing {
+        Vec::new()
+    } else {
+        let index = ed.index.clone();
+        match &ed.page {
+            Some(p) => index.children(p).to_vec(),
+            None => ed.doc.visible_roots(&None),
+        }
     };
     // Later roots paint above earlier ones. Reserve the selected title first.
+    // Skip frames whose title sits outside the padded viewport so large multi-frame
+    // canvases don't run O(F^2) label collision or shape off-screen titles.
+    let view = ed.padded_view();
     let mut titles = Vec::new();
+    let mut culled_title = false;
     let candidates: Vec<_> = frames.into_iter().rev().filter_map(|id| {
         if !matches!(ed.doc.nodes.get(&id), Some(Node::Element(_))) {
             return None;
         }
-        let [x, y, w, h] = rect_of(&id)?;
-        Some((id.clone(), x, y - 17.0 - device_outset(&id, w.into(), h.into()), w))
+        let raw = ed.displayed_rect(&id)?;
+        let zoom = ed.zoom.max(0.01);
+        let [x, y, w, h] = [raw[0] * ed.zoom, raw[1] * ed.zoom, raw[2] * ed.zoom, raw[3] * ed.zoom];
+        let outset = device_outset(&id, w.into(), h.into());
+        if let Some([vl, vt, vr, vb]) = view {
+            let title_top = raw[1] - (20.0 + outset) / zoom;
+            let title_bottom = raw[1] + 4.0 / zoom;
+            let title_right = raw[0] + raw[2].max(0.0).max(160.0 / zoom);
+            if title_right < vl || raw[0] > vr || title_top > vb || title_bottom < vt {
+                culled_title = true;
+                return None;
+            }
+        }
+        Some((id.clone(), x, y - 17.0 - outset, w))
     }).collect();
+    if culled_title && ed.paint_bounds.get().is_none() {
+        ed.paint_bounds.set(view);
+    }
     if let Some(sel) = &ed.selected
         && let Some([x, y, w, h]) = rect_of(sel)
     {
@@ -1436,7 +1476,7 @@ fn overlay(t: &Theme, ed: &Editor) -> El {
             );
         }
     }
-    if ed.prototype.is_none() { layer = crate::comments::overlay(t, ed, layer); }
+    if ed.prototype.is_none() && !resizing { layer = crate::comments::overlay(t, ed, layer); }
     if ed.tool == Tool::Select && ed.canvas_text.is_none() && ed.playing.is_none() {
         let active = ed.component_drag.as_ref().and_then(|(_, p)| ed.slot_at(*p, &Default::default()));
         let active = active.as_ref().or(ed.slot_drop.as_ref()).or_else(|| match &ed.gesture {
@@ -1783,7 +1823,10 @@ fn canvas(t: &Theme, ed: &Editor) -> El {
             if awaits {
                 paint_awaits.set(true);
             }
-            painted.unwrap_or_else(el).key(key)
+            let painted = painted.unwrap_or_else(el).key(key);
+            // Settled frames rasterize once and composite as a texture while the camera pans,
+            // zooms or another frame resizes; the frame being dragged draws live.
+            if live_gen == 0 && motion_gen == 0 { painted.cache() } else { painted }
         }));
     }
     ed.paint_bounds.set(if culled { view } else { None });

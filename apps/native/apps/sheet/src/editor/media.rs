@@ -20,7 +20,7 @@ impl Editor {
                 bounds = union(bounds, self.media_bounds(child));
             }
         }
-        if b.anonymous || style.transforms.is_empty() {
+        if b.anonymous || style.transforms().is_empty() {
             bounds
         } else {
             BoxTransform::new(b.rect, style).bounds(bounds)

@@ -432,3 +432,286 @@ fn editor_during_mcp() {
     }
     std::fs::write(trace, log).expect("write frame timings");
 }
+
+/// 10,000+ layer whole-app scale benchmark: cascade, layout, hit-testing, viewport culling,
+/// single-frame splice, document save, icon search, and 10k-layer canvas pan/frame.
+#[test]
+#[ignore = "10k-layer scale benchmark"]
+fn scale_10k() {
+    let dir = tempfile::tempdir().expect("benchmark database");
+    let path = dir.path().join("sheet.db");
+    let mut app = App::init_at(path, true);
+    let db = app.db.as_ref().expect("database");
+    let design = db.create("Scale10k").expect("create design");
+    let doc = db.get(&design.id).expect("read design").document;
+    // 84 free-positioned shadowed, overflow-visible frames * 121 nodes = 10,164 layers.
+    let frames = 84usize;
+    let mut cur_doc = doc;
+    let mut root = String::new();
+    let mut rev = 0i64;
+    for chunk in 0..3 {
+        let mut html = if chunk == 0 {
+            String::from(
+                "<style>:root{--bg:#efefef;--ink:#111}main{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;box-shadow:0 8px 24px rgba(0,0,0,0.12)}
+                 article{background:var(--bg);padding:8px 12px;border-radius:8px;margin:2px}h2{font-size:16px;color:var(--ink)}</style>",
+            )
+        } else {
+            String::new()
+        };
+        for frame in (chunk * 28)..((chunk + 1) * 28) {
+            let x = (frame % 12) * 1100;
+            let y = (frame / 12) * 900;
+            write!(
+                html,
+                "<main style='position:absolute;left:{x}px;top:{y}px;width:960px;height:800px'>"
+            )
+            .expect("frame");
+            for card in 0..24 {
+                write!(
+                    html,
+                    "<article><h2>Item {frame}-{card}</h2><p>In stock · {card} units</p></article>"
+                )
+                .expect("card");
+            }
+            html.push_str("</main>");
+        }
+        let plan = cur_doc.import_html(&html, Target::Append { parent: None }).expect("import");
+        if chunk == 0 {
+            root = plan.roots[0].clone();
+        }
+        let tx = Transaction::new("Scale10k", plan.operations);
+        let Applied::Applied { revision, document, .. } = db.apply(&design.id, rev, &tx, "fixture").expect("seed") else {
+            panic!("seed failed");
+        };
+        rev = revision;
+        cur_doc = (*document).clone();
+    }
+    let document = std::sync::Arc::new(cur_doc);
+    assert_eq!(document.node_count(), frames * 121);
+
+    let images = sheet_render::Images::new(std::sync::Arc::new(|_| None), false);
+    let roots = document.visible_roots(&None);
+
+    // Warm up caches once.
+    let (styled, layout) = sheet_render::lay_out(&document, &None, &images);
+
+    let median_us = |mut xs: Vec<u128>| {
+        xs.sort_unstable();
+        xs[xs.len() / 2]
+    };
+
+    // 1. CSS Cascade on 10,164 nodes
+    let mut cascade_us = Vec::new();
+    for _ in 0..7 {
+        let t0 = Instant::now();
+        let st = sheet_css::StyledTree::build(&document, &roots, sheet_css::Env { viewport: (1440.0, 900.0) });
+        std::hint::black_box(&st);
+        cascade_us.push(t0.elapsed().as_micros());
+    }
+
+    // 2. Full Layout + Text Measurement on 10,164 nodes (warm)
+    let mut layout_us = Vec::new();
+    for _ in 0..7 {
+        let t0 = Instant::now();
+        let res = sheet_render::lay_out(&document, &None, &images);
+        std::hint::black_box(&res);
+        layout_us.push(t0.elapsed().as_micros());
+    }
+
+    // 3. Single-frame splice relayout inside 10,164 nodes
+    let mut splice_us = Vec::new();
+    for _ in 0..15 {
+        let t0 = Instant::now();
+        let res = sheet_render::relayout_root(&document, &None, &images, &styled, &layout, &root).expect("splice");
+        std::hint::black_box(&res);
+        splice_us.push(t0.elapsed().as_micros());
+    }
+
+    // 3a. An edit across four frames: each spliced in turn versus a layout of the page.
+    let four: Vec<_> = document.visible_roots(&None).into_iter().take(4).collect();
+    let mut splice4_us = Vec::new();
+    for _ in 0..15 {
+        let t0 = Instant::now();
+        let (st, lay) = sheet_render::relayout_root(&document, &None, &images, &styled, &layout, &four[0]).expect("splice");
+        let (mut st, mut lay) = (std::sync::Arc::new(st), std::sync::Arc::new(lay));
+        for root in &four[1..] {
+            assert!(sheet_render::relayout_root_mut(&document, &None, &images, &mut st, &mut lay, root));
+        }
+        std::hint::black_box(&lay);
+        splice4_us.push(t0.elapsed().as_micros());
+    }
+
+    // 3b. A design-token recolour (`--bg` in a stylesheet) repaints 2,016 cards in 84 frames:
+    // full cascade + layout versus a cascade that keeps every box.
+    let mut recoloured = (*document).clone();
+    for sheet in recoloured.stylesheets.values_mut() {
+        for rule in sheet.rules.values_mut() {
+            if let Some(v) = rule.declarations.get_mut("--bg") {
+                *v = "#dde4ff".into();
+            }
+        }
+    }
+    let mut recolor_full_us = Vec::new();
+    let mut recolor_fast_us = Vec::new();
+    for _ in 0..7 {
+        let t0 = Instant::now();
+        std::hint::black_box(sheet_render::lay_out(&recoloured, &None, &images));
+        recolor_full_us.push(t0.elapsed().as_micros());
+        let t0 = Instant::now();
+        std::hint::black_box(sheet_render::restyle_paint_only(&recoloured, &None, &styled, &layout).expect("paint-only"));
+        recolor_fast_us.push(t0.elapsed().as_micros());
+    }
+
+    // 4. Document::to_json + Db::save on 10,164 nodes
+    let mut save_us = Vec::new();
+    for _ in 0..7 {
+        let t0 = Instant::now();
+        rev = db.save(&design.id, &document, rev).expect("save");
+        save_us.push(t0.elapsed().as_micros());
+    }
+
+    // 5. Icon search across Hugeicons + Lucide
+    let _ = sheet_icons::search("arrow", None, 40); // warm index
+    let mut icon_us = Vec::new();
+    for q in ["arrow", "home", "user", "star", "check", "edit", "play", "trash", "folder", "search"] {
+        let t0 = Instant::now();
+        let hits = sheet_icons::search(q, None, 60);
+        std::hint::black_box(&hits);
+        icon_us.push(t0.elapsed().as_micros());
+    }
+
+    // 6. Editor with 10,164 layers: hit-testing, viewport culling count, and pan frame
+    app.open(&design.id);
+    let mut rt = rune::Runtime::new(app, crate::view, (1440.0, 900.0), rune::Env::default());
+    rt.frame(1.0 / 60.0);
+    rt.update(|a, _| a.with_editor(|ed, _| { ed.fitted = true; ed.set_camera([0.0, 0.0], 1.0); }));
+    rt.frame(1.0 / 60.0);
+
+    let mut hit_ns = Vec::new();
+    let culled_roots = rt.state.editor().map(|ed| {
+        let view = ed.padded_view().expect("view");
+        let paint = sheet_render::Paint {
+            layout: &ed.layout,
+            styled: &ed.styled,
+            doc: &ed.doc,
+            media: &ed.shader_frames,
+            images: &ed.images,
+            skip: None,
+        };
+        paint.roots().iter().filter(|&&r| paint.clipped_outside(r, view)).count()
+    }).unwrap_or(0);
+
+    let mut hit_count = 0usize;
+    for k in 0..50 {
+        let px = 40.0 + (k % 10) as f32 * 80.0;
+        let py = 40.0 + (k / 10) as f32 * 120.0;
+        let t0 = Instant::now();
+        let hit = rt.state.editor().and_then(|ed| ed.hit([px, py]));
+        if hit.is_some() { hit_count += 1; }
+        std::hint::black_box(&hit);
+        hit_ns.push(t0.elapsed().as_nanos());
+    }
+
+    let mut pan_frame_us = Vec::new();
+    for k in 0..15 {
+        let t0 = Instant::now();
+        rt.update(|a, _| a.with_editor(|ed, _| ed.set_camera([-(k as f32) * 12.0, -10.0], 1.0)));
+        rt.frame(1.0 / 60.0);
+        pan_frame_us.push(t0.elapsed().as_micros());
+    }
+
+    println!("metric,median_us,extra");
+    println!("cascade_10k,{},nodes={}", median_us(cascade_us), document.node_count());
+    println!("layout_10k_warm,{},nodes={}", median_us(layout_us), document.node_count());
+    println!("splice_10k,{},frames={}", median_us(splice_us), frames);
+    println!("splice4_10k,{},frames=4/{}", median_us(splice4_us), frames);
+    println!("recolor_relayout_10k,{},nodes={}", median_us(recolor_full_us), document.node_count());
+    println!("recolor_restyle_10k,{},nodes={}", median_us(recolor_fast_us), document.node_count());
+    println!("save_10k,{},nodes={}", median_us(save_us), document.node_count());
+    println!("icon_search,{},queries=10", median_us(icon_us));
+    println!("hit_10k,{:.3},hits={}/50", median_us(hit_ns) as f64 / 1000.0, hit_count);
+    println!("pan_frame_10k,{},culled_roots={}/{}", median_us(pan_frame_us), culled_roots, frames);
+}
+/// Continuous 4-corner resize drag on a 24-frame (2,904-node) canvas with a tall in-flow
+/// sibling (matching real multi-section designs), measuring per-move preview + frame latency.
+#[test]
+#[ignore = "4-corner resize benchmark"]
+fn corner_resize() {
+    let dir = tempfile::tempdir().expect("benchmark database");
+    let mut app = App::init_at(dir.path().join("sheet.db"), true);
+    let db = app.db.as_ref().expect("database");
+    let design = db.create("ResizeBench").expect("create design");
+    let doc = db.get(&design.id).expect("read design").document;
+    let mut html = String::from(
+        "<style>main{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;box-shadow:0 8px 24px rgba(0,0,0,0.12)}
+         article{background:#efefef;padding:8px}h2{font-size:16px}</style>
+         <section style='width:1200px;height:1400px'>Tall flow section</section>",
+    );
+    for frame in 0..24 {
+        let x = (frame % 6) * 1040;
+        let y = (frame / 6) * 860;
+        write!(
+            html,
+            "<main style='position:absolute;left:{x}px;top:{y}px;width:960px;height:800px'>"
+        )
+        .expect("frame");
+        for card in 0..24 {
+            write!(
+                html,
+                "<article><h2>Item {frame}-{card}</h2><p>In stock · {card} units</p></article>"
+            )
+            .expect("card");
+        }
+        html.push_str("</main>");
+    }
+    let plan = doc.import_html(&html, Target::Append { parent: None }).expect("import");
+    let target = plan.roots[1].clone(); // first anchored frame beside tall in-flow section
+    let tx = Transaction::new("ResizeBench", plan.operations);
+    assert!(matches!(db.apply(&design.id, 0, &tx, "fixture"), Ok(Applied::Applied { .. })));
+
+    app.open(&design.id);
+    let mut rt = rune::Runtime::new(app, crate::view, (1440.0, 900.0), rune::Env::default());
+    rt.frame(1.0 / 60.0);
+    rt.update(|a, _| a.with_editor(|e, _| {
+        e.fitted = true;
+        e.set_camera([0.0, 0.0], 1.0);
+        e.select(Some(target.clone()));
+    }));
+    rt.frame(1.0 / 60.0);
+
+    // Grab bottom-right corner handle, then drag 40 frames continuously.
+    rt.update(|a, _| a.with_editor(|e, _| e.begin_resize([1, 1])));
+    rt.frame(1.0 / 60.0);
+
+    let mut action_us = Vec::new();
+    let mut frame_us = Vec::new();
+    for step in 1..=40 {
+        let d = (step as f32) * 3.0;
+        let t0 = Instant::now();
+        rt.update(|a, tx| {
+            a.with_editor(|e, _| {
+                if !e.preview_resize([d, d], false) {
+                    tx.live_only();
+                } else if e.live_root.is_some() && !e.rulers && let Some(token) = e.resize_region.mount_token() {
+                    tx.retained_only(token);
+                }
+            });
+        });
+        let a_us = t0.elapsed().as_micros();
+        rt.frame(1.0 / 60.0);
+        let f_us = t0.elapsed().as_micros();
+        if step > 4 {
+            action_us.push(a_us);
+            frame_us.push(f_us);
+        }
+    }
+    rt.update(|a, _| a.with_editor(|e, db| e.end_resize(db, false)));
+    rt.frame(1.0 / 60.0);
+
+    action_us.sort_unstable();
+    frame_us.sort_unstable();
+    println!("metric,median_us,p95_us");
+    println!("corner_resize_action,{},{}", action_us[action_us.len() / 2], action_us[(action_us.len() * 95) / 100]);
+    println!("corner_resize_frame,{},{}", frame_us[frame_us.len() / 2], frame_us[(frame_us.len() * 95) / 100]);
+}
+

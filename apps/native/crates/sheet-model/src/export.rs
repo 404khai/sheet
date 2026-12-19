@@ -30,7 +30,7 @@ const TAILWIND_CDN: &str = "https://cdn.tailwindcss.com/3.4.17";
 
 const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
 
-fn declarations(map: &std::collections::BTreeMap<String, String>) -> String {
+fn declarations<K: std::fmt::Display>(map: &std::collections::BTreeMap<K, String>) -> String {
     map.iter().map(|(k, v)| format!("{k}:{v}")).collect::<Vec<_>>().join(";")
 }
 

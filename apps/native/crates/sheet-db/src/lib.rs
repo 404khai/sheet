@@ -284,6 +284,8 @@ impl Db {
         // power loss drops the last commits.
         conn.pragma_update(None, "synchronous", "NORMAL").map_err(sql("set synchronous"))?;
         conn.pragma_update(None, "foreign_keys", "ON").map_err(sql("enable foreign keys"))?;
+        conn.pragma_update(None, "temp_store", "MEMORY").map_err(sql("set temp_store"))?;
+        conn.pragma_update(None, "cache_size", -2000).map_err(sql("set cache_size"))?;
         Ok(())
     }
 
@@ -349,9 +351,17 @@ impl Db {
         rows.collect::<Result<Vec<_>, _>>().map_err(sql("read design heads"))
     }
 
+    /// SQLite's per-connection data version: increments when any other connection commits.
+    pub fn data_version(&self) -> i64 {
+        self.conn
+            .prepare_cached("PRAGMA data_version")
+            .and_then(|mut stmt| stmt.query_row([], |r| r.get(0)))
+            .unwrap_or(0)
+    }
+
     /// Revisions across both listings, without loading canvas documents.
     pub fn design_revisions(&self) -> Result<std::collections::HashMap<String, i64>, DbError> {
-        let mut stmt = self.conn.prepare("SELECT id, revision FROM design WHERE user_id = ?1").map_err(sql("list design revisions"))?;
+        let mut stmt = self.conn.prepare_cached("SELECT id, revision FROM design WHERE user_id = ?1").map_err(sql("list design revisions"))?;
         let rows = stmt.query_map(params![LOCAL_USER], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql("list design revisions"))?;
         rows.collect::<Result<_, _>>().map_err(sql("read design revisions"))
     }
@@ -429,10 +439,10 @@ impl Db {
         let now = now_ms();
         let changed = self
             .conn
-            .execute(
+            .prepare_cached(
                 "UPDATE design SET canvas_document = ?1, canvas_version = 3, revision = revision + 1, updated_at = ?2 WHERE id = ?3 AND user_id = ?4 AND revision = ?5",
-                params![doc.to_json(), now, id, LOCAL_USER, expected],
             )
+            .and_then(|mut stmt| stmt.execute(params![doc.to_json(), now, id, LOCAL_USER, expected]))
             .map_err(sql("save design"))?;
         if changed == 1 {
             self.signal_if_committed();
@@ -440,8 +450,8 @@ impl Db {
         }
         let actual: Option<i64> = self
             .conn
-            .query_row("SELECT revision FROM design WHERE id = ?1 AND user_id = ?2", params![id, LOCAL_USER], |r| r.get(0))
-            .optional()
+            .prepare_cached("SELECT revision FROM design WHERE id = ?1 AND user_id = ?2")
+            .and_then(|mut stmt| stmt.query_row(params![id, LOCAL_USER], |r| r.get(0)).optional())
             .map_err(sql("read revision"))?;
         match actual {
             None => Err(DbError::NotFound { design: id.into() }),
@@ -799,23 +809,22 @@ impl Db {
     /// old activity when someone returns to a parked tab or wakes their machine.
     pub fn recent_agent_edit(&self, design: &str, draft: Option<&str>, revision: i64) -> Result<Option<String>, DbError> {
         let target = draft.map_or_else(|| "main".to_owned(), |id| format!("draft:{id}"));
-        self.conn.query_row(
+        self.conn.prepare_cached(
             "SELECT author_user_id FROM canvas_transaction
              WHERE user_id = ?1 AND design_id = ?2 AND target_key = ?3 AND revision = ?4
              AND author_user_id <> 'editor' AND created_at >= ?5 LIMIT 1",
+        ).and_then(|mut stmt| stmt.query_row(
             params![LOCAL_USER, design, target, revision, now_ms() - 2500], |row| row.get(0),
-        ).optional().map_err(sql("check for a recent agent edit"))
+        ).optional()).map_err(sql("check for a recent agent edit"))
     }
 
     fn apply_main_locked(&self, design: &str, expected: i64, tx: &sheet_model::Transaction, author: &str) -> Result<Applied, DbError> {
         let logged: Option<i64> = self
             .conn
-            .query_row(
+            .prepare_cached(
                 "SELECT revision FROM canvas_transaction WHERE user_id = ?1 AND design_id = ?2 AND target_key = 'main' AND transaction_id = ?3",
-                params![LOCAL_USER, design, tx.id],
-                |r| r.get(0),
             )
-            .optional()
+            .and_then(|mut stmt| stmt.query_row(params![LOCAL_USER, design, tx.id], |r| r.get(0)).optional())
             .map_err(sql("read transaction log"))?;
         if let Some(revision) = logged {
             return Ok(Applied::Duplicate { revision });
@@ -830,10 +839,10 @@ impl Db {
         doc.metadata.updated_at = now_ms() as f64;
         let revision = self.save(design, &doc, expected)?;
         self.conn
-            .execute(
+            .prepare_cached(
                 "INSERT OR IGNORE INTO canvas_transaction (design_id, user_id, author_user_id, target_key, transaction_id, base_revision, revision, \"transaction\", created_at) VALUES (?1, ?2, ?3, 'main', ?4, ?5, ?6, ?7, ?8)",
-                params![design, LOCAL_USER, author, tx.id, expected, revision, serde_json::to_string(tx).unwrap_or_default(), now_ms()],
             )
+            .and_then(|mut stmt| stmt.execute(params![design, LOCAL_USER, author, tx.id, expected, revision, serde_json::to_string(tx).unwrap_or_default(), now_ms()]))
             .map_err(sql("log transaction"))?;
         let mut changed: Vec<String> = result.changed.into_iter().collect();
         changed.sort();
@@ -1162,7 +1171,7 @@ mod tests {
         let used = db.create_asset(None, "used.png", "image/png", b"u").expect("used asset");
         let linked = db.create_asset(None, "linked.png", "image/png", b"u").expect("linked asset");
         let loose = db.create_asset(None, "loose.png", "image/png", b"l").expect("loose asset");
-        let save = |design: &DesignSummary, tag: &str, attributes: std::collections::BTreeMap<String, String>, styles| {
+        let save = |design: &DesignSummary, tag: &str, attributes: sheet_model::Props, styles| {
             let mut doc = db.get(&design.id).expect("record").document;
             let id = "layer".to_owned();
             doc.roots.push(id.clone());

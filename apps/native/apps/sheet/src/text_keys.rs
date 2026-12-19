@@ -21,7 +21,7 @@ pub enum TextCommand {
 impl Editor {
     fn text_style(&self) -> Option<&ComputedStyle> {
         let id = self.style_target()?;
-        self.styled.by_id.get(&id).map(|&i| &self.styled.nodes[i].style)
+        self.styled.by_id.get(&id).map(|&i| &*self.styled.nodes[i].style)
     }
 
     /// Runs `command` on the selected text. Returns false (and changes nothing) when the

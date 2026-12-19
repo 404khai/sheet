@@ -29,6 +29,36 @@ use tiny_http::{Header, Method, Request, Response, Server};
 pub use presence::{Activity, Agent, AgentKind, Presence};
 
 pub const DEFAULT_ADDR: &str = "127.0.0.1:4100";
+
+/// The standalone server's command line, shared by `sheet-mcp` and `sheet mcp`: `--stdio`
+/// speaks MCP on stdin and stdout, otherwise Streamable HTTP on `SHEET_MCP_ADDR` (default
+/// [`DEFAULT_ADDR`]). Returns only on failure, with the process exit code.
+pub fn cli_main(args: impl IntoIterator<Item = String>) -> i32 {
+    let path = sheet_db::default_path();
+    if args.into_iter().any(|a| a == "--stdio") {
+        eprintln!("[sheet-mcp] stdio ready, database {}", path.display());
+        return match serve_stdio(path, Presence::default(), std::io::stdin().lock(), std::io::stdout().lock()) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("[sheet-mcp] {e}");
+                1
+            }
+        };
+    }
+    let addr = std::env::var("SHEET_MCP_ADDR").unwrap_or_else(|_| DEFAULT_ADDR.into());
+    match spawn(&addr, path.clone(), Presence::default()) {
+        Ok(bound) => {
+            eprintln!("[sheet-mcp] MCP on http://{bound}/mcp, database {}", path.display());
+            loop {
+                std::thread::park();
+            }
+        }
+        Err(e) => {
+            eprintln!("[sheet-mcp] {e}");
+            1
+        }
+    }
+}
 pub const DESIGN_URL_PREFIX: &str = "sheet://design/";
 const TOOLS_JSON: &str = include_str!("tools.json");
 const MAX_BODY: usize = 8 * 1024 * 1024;
@@ -204,7 +234,7 @@ pub fn spawn(addr: &str, db_path: PathBuf, presence: Presence) -> Result<SocketA
             // Serial requests can reuse one connection, prepared statements and
             // SQLite page cache even when they land on different workers. Borrow
             // exclusively and never hold the pool lock across a request or open.
-            const MAX_IDLE: usize = 4;
+            const MAX_IDLE: usize = 8;
             for request in server.incoming_requests() {
                 let available = idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
                 let db = match available.map_or_else(|| Db::open_worker(&shared.db_path), Ok) {

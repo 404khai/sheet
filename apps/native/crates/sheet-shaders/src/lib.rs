@@ -309,18 +309,18 @@ fn px(v: f64) -> String {
 
 /// The `div` a shader draws into; its params live in one validated attribute.
 pub fn node(shader: &Shader, opts: &Options) -> Node {
-    let mut attributes = BTreeMap::new();
-    attributes.insert(NAME_ATTRIBUTE.to_owned(), shader.name.clone());
-    attributes.insert(PARAMS_ATTRIBUTE.to_owned(), shader.parse_params(&opts.params).to_json_string());
-    attributes.insert("aria-label".to_owned(), shader.label.clone());
-    let mut styles = BTreeMap::new();
+    let mut attributes = sheet_model::Props::new();
+    attributes.insert(NAME_ATTRIBUTE.into(), shader.name.clone());
+    attributes.insert(PARAMS_ATTRIBUTE.into(), shader.parse_params(&opts.params).to_json_string());
+    attributes.insert("aria-label".into(), shader.label.clone());
+    let mut styles = sheet_model::Props::new();
     if let Some((x, y)) = opts.at {
-        styles.insert("position".to_owned(), "absolute".to_owned());
-        styles.insert("left".to_owned(), px(x));
-        styles.insert("top".to_owned(), px(y));
+        styles.insert("position".into(), "absolute".to_owned());
+        styles.insert("left".into(), px(x));
+        styles.insert("top".into(), px(y));
     }
-    styles.insert("width".to_owned(), px(opts.width.unwrap_or(400.0)));
-    styles.insert("height".to_owned(), px(opts.height.unwrap_or(300.0)));
+    styles.insert("width".into(), px(opts.width.unwrap_or(400.0)));
+    styles.insert("height".into(), px(opts.height.unwrap_or(300.0)));
     Node::Element(ElementNode { id: sheet_model::new_id("element"), parent_id: opts.parent.clone(), order: opts.order, namespace: Namespace::Html, tag: "div".into(), attributes, styles })
 }
 
@@ -330,10 +330,10 @@ pub fn patch_operation(node: Option<&Node>, params: Option<&Value>, width: Optio
     let (shader, current) = info(node)?;
     let mut styles = BTreeMap::new();
     if let Some(w) = width {
-        styles.insert("width".to_owned(), Some(px(w)));
+        styles.insert("width".into(), Some(px(w)));
     }
     if let Some(h) = height {
-        styles.insert("height".to_owned(), Some(px(h)));
+        styles.insert("height".into(), Some(px(h)));
     }
     let mut attributes = BTreeMap::new();
     if let Some(change) = params {
@@ -343,7 +343,7 @@ pub fn patch_operation(node: Option<&Node>, params: Option<&Value>, width: Optio
                 m.insert(k.clone(), v.clone());
             }
         }
-        attributes.insert(PARAMS_ATTRIBUTE.to_owned(), Some(shader.parse_params(&merged).to_json_string()));
+        attributes.insert(PARAMS_ATTRIBUTE.into(), Some(shader.parse_params(&merged).to_json_string()));
     }
     if styles.is_empty() && attributes.is_empty() {
         return None;

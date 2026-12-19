@@ -70,7 +70,7 @@ Build optimized release binaries for both the desktop app and the standalone MCP
 
 ```sh
 cd apps/native
-cargo build --locked --release -p sheet -p sheet-server
+cargo build --locked --release -p sheet -p sheet-mcp-launcher -p sheet-server
 ```
 
 On macOS, package `Sheet.app` and a standalone DMG from the release build:

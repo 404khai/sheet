@@ -200,16 +200,16 @@ impl std::fmt::Display for ApplyError {
 
 impl std::error::Error for ApplyError {}
 
-fn merge(target: &mut BTreeMap<String, String>, patch: &BTreeMap<String, Option<String>>) -> BTreeMap<String, Option<String>> {
+fn merge(target: &mut crate::Props, patch: &BTreeMap<String, Option<String>>) -> BTreeMap<String, Option<String>> {
     let mut previous = BTreeMap::new();
     for (key, value) in patch {
-        previous.insert(key.clone(), target.get(key).cloned());
+        previous.insert(key.clone(), target.get(key.as_str()).cloned());
         match value {
             Some(v) => {
-                target.insert(key.clone(), v.clone());
+                target.insert(key.into(), v.clone());
             }
             None => {
-                target.remove(key);
+                target.remove(key.as_str());
             }
         }
     }

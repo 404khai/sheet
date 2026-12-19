@@ -32,7 +32,7 @@ impl BoxTransform {
     const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
     pub fn new(rect: [f32; 4], style: &ComputedStyle) -> Self {
-        Self::of(rect, &style.transforms, style.transform_origin)
+        Self::of(rect, style.transforms(), style.transform_origin())
     }
 
     pub(crate) fn of(rect: [f32; 4], transforms: &[Transform], origin: [f32; 2]) -> Self {
@@ -487,7 +487,7 @@ fn svg(p: &Paint<'_>, b: &LaidBox) -> El {
         shape
     };
     let mut svg = el().size(w, h);
-    for shadow in node.style.drop_shadows.iter().rev() {
+    for shadow in node.style.drop_shadows().iter().rev() {
         let ink = color(shadow.color.resolve(node.style.color));
         svg = svg.child(el().absolute(shadow.x, shadow.y).size(w, h).shape(paths(Some(ink))).layer_opacity(ink.a).blur(shadow.blur));
     }
@@ -555,21 +555,15 @@ pub fn in_paint_order<'a>(layout: &Layout, styled: &StyledTree, kids: &'a [usize
 }
 
 impl Paint<'_> {
-    /// Only a clipped, undecorated root has a known conservative paint bound.
-    /// A child of an overflow-visible box can be arbitrarily far outside it.
+    /// True when box `i` and its entire visual subtree (including overflow-visible
+    /// children, shadows, blurs, transforms, and device bezels) lie outside the bounds.
     pub fn clipped_outside(&self, i: usize, [left, top, right, bottom]: [f32; 4]) -> bool {
         let b = &self.layout.boxes[i];
-        let [x, y, w, h] = b.rect;
-        if !(x + w.max(0.0) < left || y + h.max(0.0) < top || x > right || y > bottom) {
+        if b.unclipped_svg {
             return false;
         }
-        let node = &self.styled.nodes[b.styled];
-        let s = &node.style;
-        !b.anonymous && !matches!(b.content, Content::Text(_))
-            && (s.overflow_x != sheet_css::style::Overflow::Visible || s.overflow_y != sheet_css::style::Overflow::Visible)
-            && s.transforms.is_empty() && s.shadows.is_empty() && s.drop_shadows.is_empty()
-            && s.filter_blur == 0.0 && s.backdrop_blur == 0.0
-            && node.node_id().and_then(|id| self.doc.nodes.get(id)).and_then(sheet_model::frames::DeviceFrame::of).is_none()
+        let [x0, y0, x1, y1] = b.paint_bounds;
+        x1 < left || y1 < top || x0 > right || y0 > bottom
     }
 
     pub fn boxed(&self, i: usize, parent: [f32; 2], live: &dyn Fn(&str) -> Option<El>) -> Option<El> {
@@ -592,7 +586,7 @@ impl Paint<'_> {
         let [x, y, w, h] = b.rect;
         // Layout has already resolved inline formatting. A plain paragraph needs one
         // Rune text element after its anonymous run has been positioned.
-        if b.anonymous && s.text_shadows.is_empty() && let Content::Text(run) = &b.content {
+        if b.anonymous && s.text_shadows().is_empty() && let Content::Text(run) = &b.content {
             return Some(text_el(run, w, h, None).absolute(x - parent[0], y - parent[1]));
         }
         let media = if b.anonymous { None } else { node.node_id().and_then(|id| self.media.frame(id)) };
@@ -603,9 +597,17 @@ impl Paint<'_> {
             && let Content::Text(run) = &child.content
             && let Some(id) = node.node_id()
             && media.is_none() && !clips && s.visible && s.opacity == 1.0
-            && !s.background_color.is_visible() && s.background_images.is_empty()
-            && s.transforms.is_empty() && s.shadows.is_empty() && s.drop_shadows.is_empty() && s.text_shadows.is_empty()
-            && s.brightness == 1.0 && s.filter_blur == 0.0 && s.backdrop_blur == 0.0
+            && !s.background_color.is_visible()
+            && s.effects.as_deref().is_none_or(|fx| {
+                fx.background_images.is_empty()
+                    && fx.transforms.is_empty()
+                    && fx.shadows.is_empty()
+                    && fx.drop_shadows.is_empty()
+                    && fx.text_shadows.is_empty()
+                    && fx.brightness == 1.0
+                    && fx.filter_blur == 0.0
+                    && fx.backdrop_blur == 0.0
+            })
             && [s.border.top, s.border.right, s.border.bottom, s.border.left].iter().all(|side| side.used_width() == 0.0)
             && self.doc.nodes.get(id).and_then(sheet_model::frames::DeviceFrame::of).is_none()
         {
@@ -625,7 +627,7 @@ impl Paint<'_> {
         }
         match &b.content {
             Content::Text(run) => {
-                for shadow in s.text_shadows.iter().rev() {
+                for shadow in s.text_shadows().iter().rev() {
                     let ink = color(shadow.color.resolve(run.base.color));
                     let text = text_el(run, w, h, Some(ink));
                     e = e.child(el().absolute(shadow.x, shadow.y).size(w, h).blur(shadow.blur).child(text));
@@ -656,27 +658,33 @@ impl Paint<'_> {
                         }
                     }
                 }
-                for sh in &s.shadows {
-                    e = e.box_shadow(Shadow { x: sh.x, y: sh.y, blur: sh.blur, spread: sh.spread, color: color(sh.color.resolve(s.color)), inset: sh.inset });
+                if let Some(fx) = s.effects.as_deref() {
+                    for sh in &fx.shadows {
+                        e = e.box_shadow(Shadow { x: sh.x, y: sh.y, blur: sh.blur, spread: sh.spread, color: color(sh.color.resolve(s.color)), inset: sh.inset });
+                    }
                 }
                 if s.opacity < 0.999 {
                     e = if b.children.is_empty() && !matches!(b.content, Content::Svg) { e.opacity(s.opacity) } else { e.layer_opacity(s.opacity) };
                 }
-                if s.filter_blur > 0.0 {
-                    e = e.blur(s.filter_blur);
-                }
-                if (s.brightness - 1.0).abs() > 0.001 {
-                    e = e.brightness(s.brightness);
-                }
-                if s.backdrop_blur > 0.0 {
-                    e = e.backdrop_blur(s.backdrop_blur);
+                if let Some(fx) = s.effects.as_deref() {
+                    if fx.filter_blur > 0.0 {
+                        e = e.blur(fx.filter_blur);
+                    }
+                    if (fx.brightness - 1.0).abs() > 0.001 {
+                        e = e.brightness(fx.brightness);
+                    }
+                    if fx.backdrop_blur > 0.0 {
+                        e = e.backdrop_blur(fx.backdrop_blur);
+                    }
                 }
                 if clips {
                     e = e.clip_corners(radii);
                 }
-                for (k, img) in s.background_images.iter().enumerate().rev() {
-                    if let Some(layer) = background_layer(img, s, w, h, s.background_size.get(k), self.images) {
-                        e = e.child(layer);
+                if let Some(fx) = s.effects.as_deref() {
+                    for (k, img) in fx.background_images.iter().enumerate().rev() {
+                        if let Some(layer) = background_layer(img, s, w, h, fx.background_size.get(k), self.images) {
+                            e = e.child(layer);
+                        }
                     }
                 }
             }
@@ -719,8 +727,8 @@ impl Paint<'_> {
             if let Some(id) = node.node_id() {
                 e = wrap(id, [x - parent[0], y - parent[1], w, h], clips, e);
             }
-            if !s.transforms.is_empty() {
-                e = BoxTransform::new(b.rect, s).apply(e, s.transform_origin);
+            if !s.transforms().is_empty() {
+                e = BoxTransform::new(b.rect, s).apply(e, s.transform_origin());
             }
             if let Some(wrapper) = node.node_id().and_then(live) {
                 // The box being dragged rides a live offset so a move redraws nothing else.
@@ -790,12 +798,12 @@ pub fn content_bounds_in(layout: &Layout, root: usize) -> Option<[f32; 4]> {
 }
 /// An icon drawn from its shapes in a 24-unit view box at `size` points, stroked (and filled
 /// where a shape asks) in `ink`, for the Icons panel's grid.
-pub fn icon_el(shapes: &[(String, std::collections::BTreeMap<String, String>)], size: f32, stroke: f32, ink: Color) -> El {
+pub fn icon_el(shapes: &[(String, sheet_model::Props)], size: f32, stroke: f32, ink: Color) -> El {
     icon_el_in(shapes, (24.0, 24.0), size, stroke, ink)
 }
 
 /// `icon_el` for shapes drawn in a `view_box` other than 24 × 24 (icons made from SVG).
-pub fn icon_el_in(shapes: &[(String, std::collections::BTreeMap<String, String>)], view_box: (f32, f32), size: f32, stroke: f32, ink: Color) -> El {
+pub fn icon_el_in(shapes: &[(String, sheet_model::Props)], view_box: (f32, f32), size: f32, stroke: f32, ink: Color) -> El {
     let mut shape = Shape::new().view_box(view_box.0.max(1.0), view_box.1.max(1.0));
     for (tag, attrs) in shapes {
         let Some(d) = shape_d(tag, &|k| attrs.get(k)) else { continue };

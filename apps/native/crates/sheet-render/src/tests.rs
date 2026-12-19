@@ -278,3 +278,77 @@ fn percent_decoding_keeps_multibyte_text_whole() {
     assert_eq!(crate::images::percent_decode("%"), "%".as_bytes());
     assert_eq!(crate::images::percent_decode("%E2%9C%93"), "✓".as_bytes());
 }
+
+#[test]
+fn paint_only_edits_restyle_without_moving_boxes() {
+    fonts::register();
+    let doc = Document::empty("d", "D", 0.0);
+    let html = r#"<div style="position:absolute;left:0;top:0;width:300px;--brand:#ff0000"><p style="margin:0;color:var(--brand)">Hello there</p><div style="width:40px;height:40px;background:#000"></div></div>
+        <div style="position:absolute;left:400px;top:0;width:300px"><p style="margin:0;color:#00ff00">Second frame</p></div>"#;
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
+    let doc = doc.apply(&sheet_model::Transaction::new("Fixture", import.operations)).unwrap().document;
+    let (styled, layout) = lay_out(&doc, &None, no_images());
+    let element = |d: &Document, parent: &str, nth: usize| d.index().children(parent)[nth].clone();
+    let (a, b) = (doc.roots[0].clone(), doc.roots[1].clone());
+    let (swatch, second) = (element(&doc, &a, 1), element(&doc, &b, 0));
+
+    // A token, a fill, a shadow and a transform in two frames: boxes stay, paint follows.
+    let mut next = doc.clone();
+    fn set(next: &mut Document, id: &str, k: &str, v: &str) {
+        let Some(sheet_model::Node::Element(e)) = next.nodes.get_mut(id) else { panic!("element {id}") };
+        e.styles.insert(k.into(), v.into());
+    }
+    let set_all = |next: &mut Document| {
+    set(next, &a, "--brand", "#0000ff");
+    set(next, &swatch, "background", "#123456");
+    set(next, &swatch, "box-shadow", "0 0 30px #000");
+    set(next, &swatch, "transform", "rotate(45deg)");
+    set(next, &second, "color", "#ff00ff");
+    };
+    set_all(&mut next);
+    let (fast_styled, fast) = restyle_paint_only(&next, &None, &styled, &layout).expect("paint-only edit restyles in place");
+    let (full_styled, full) = lay_out(&next, &None, no_images());
+    assert_eq!(fast.boxes.len(), full.boxes.len());
+    for (x, y) in fast.boxes.iter().zip(&full.boxes) {
+        assert_eq!((x.rect, x.hit_bounds, x.paint_bounds, x.styled), (y.rect, y.hit_bounds, y.paint_bounds, y.styled));
+        assert_eq!(x.content, y.content);
+    }
+    for (x, y) in fast_styled.nodes.iter().zip(&full_styled.nodes) {
+        assert_eq!(x.style, y.style);
+    }
+
+    // A size change moves boxes: lay the page out.
+    set(&mut next, &swatch, "width", "80px");
+    assert!(restyle_paint_only(&next, &None, &styled, &layout).is_none());
+
+    // A page-size shrink changes the containing block: lay the page out.
+    let mut shrunk = doc.clone();
+    let base_page = page_box(&doc, &None);
+    shrunk.metadata.page = Some(sheet_model::PageSize { width: base_page.0 as f64, height: (base_page.1 - 200.0).max(100.0) as f64 });
+    assert!(restyle_paint_only(&shrunk, &None, &styled, &layout).is_none());
+
+    // An anonymous wrapper around text + inline-block gets recoloured, and inline decoration
+    // changes fall back to full layout.
+    let mixed = Document::empty("m", "M", 0.0);
+    let imp = mixed
+        .import_html(
+            r#"<div style="position:absolute;left:0;top:0;width:300px"><p style="margin:0;color:#111111">Hello <span style="display:inline-block">World</span> <em style="padding:2px;background:#eeeeee">Tag</em></p></div>"#,
+            sheet_model::html::Target::Append { parent: None },
+        )
+        .unwrap();
+    let mixed = mixed.apply(&sheet_model::Transaction::new("M", imp.operations)).unwrap().document;
+    let (m_styled, m_layout) = lay_out(&mixed, &None, no_images());
+    let p_id = mixed.index().children(&mixed.roots[0])[0].clone();
+    let em_id = mixed.index().children(&p_id).iter().find(|id| mixed.element(id).is_some_and(|e| e.tag == "em")).unwrap().clone();
+    let mut recolored_p = mixed.clone();
+    set(&mut recolored_p, &p_id, "color", "#0000ff");
+    let (_, full_p) = lay_out(&recolored_p, &None, no_images());
+    if let Some((_, fast_p)) = restyle_paint_only(&recolored_p, &None, &m_styled, &m_layout) {
+        for (x, y) in fast_p.boxes.iter().zip(&full_p.boxes) {
+            assert_eq!(x.content, y.content);
+        }
+    }
+    let mut recolored_em = mixed.clone();
+    set(&mut recolored_em, &em_id, "background", "#ff0000");
+    assert!(restyle_paint_only(&recolored_em, &None, &m_styled, &m_layout).is_none());
+}

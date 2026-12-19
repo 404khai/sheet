@@ -122,11 +122,11 @@ pub(crate) fn jsx_attr(name: &str, svg: bool) -> String {
     }
 }
 
-pub(crate) fn style_object(styles: &BTreeMap<String, String>) -> String {
+pub(crate) fn style_object<K: AsRef<str>>(styles: &BTreeMap<K, String>) -> String {
     let pairs: Vec<String> = styles
         .iter()
         .map(|(k, v)| {
-            let key = camel(k);
+            let key = camel(k.as_ref());
             let key = if key.chars().all(|c| c.is_ascii_alphanumeric()) { key } else { js_string(&key) };
             format!("{key}: {}", js_string(v))
         })
@@ -194,7 +194,7 @@ impl<'d> Writer<'d> {
             }
         }
         for (k, v) in &e.attributes {
-            if k == "class" || k == crate::NAME_ATTRIBUTE || k == crate::PAGE_ATTRIBUTE || k.starts_with("data-sheet") || extra.iter().any(|(x, _)| x == k) {
+            if k == "class" || k == crate::NAME_ATTRIBUTE || k == crate::PAGE_ATTRIBUTE || k.starts_with("data-sheet") || extra.iter().any(|(x, _)| *x == **k) {
                 continue;
             }
             // Real Tailwind brings its own base styles.
@@ -460,7 +460,7 @@ impl<'d> Writer<'d> {
                     styles.extend(part.styles.iter().map(|(k, v)| format!("{}: {}", js_string(&camel(k)), v.optional_jsx())));
                 }
                 if self.styling == Styling::Inline || overrides.is_some() {
-                    styles.extend(e.styles.iter().filter(|(k, _)| part.is_none_or(|p| !p.styles.contains_key(*k)))
+                    styles.extend(e.styles.iter().filter(|(k, _)| part.is_none_or(|p| !p.styles.contains_key(k.as_str())))
                         .map(|(k, v)| format!("{}: {}", js_string(&camel(k)), js_string(v))));
                     e.styles.clear();
                 }
@@ -524,7 +524,7 @@ impl<'d> Writer<'d> {
                     _ => None,
                 }),
                 PropKind::Attribute { target, attribute } => (
-                    "string".to_owned(), self.doc.element(target).and_then(|e| e.attributes.get(attribute)).map(|s| js_string(s)),
+                    "string".to_owned(), self.doc.element(target).and_then(|e| e.attributes.get(attribute.as_str())).map(|s| js_string(s)),
                 ),
                 PropKind::String { default } => ("string".to_owned(), Some(js_string(default))),
                 PropKind::Number { default, options } => (

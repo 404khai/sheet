@@ -21,11 +21,12 @@ const ACTION: TextStyle = TextStyle::new(15.0, 500.0).family(TEXT).tracking(-0.1
 
 /// Registers the bundled Stack Sans faces. Call once, before the first frame.
 pub fn register_fonts() {
-    for (name, bytes) in [
-        ("Stack Sans Text", &include_bytes!("../fonts/StackSansText.ttf")[..]),
-        ("Stack Sans Headline", &include_bytes!("../fonts/StackSansHeadline.ttf")[..]),
-    ] {
-        if rune::text::add_font(bytes).is_empty() {
+    let faces: [(&str, &'static [u8]); 2] = [
+        ("Stack Sans Text", include_bytes!("../fonts/StackSansText.ttf")),
+        ("Stack Sans Headline", include_bytes!("../fonts/StackSansHeadline.ttf")),
+    ];
+    for (name, bytes) in faces {
+        if rune::text::add_static_font(bytes).is_empty() {
             eprintln!("Could not load the bundled {name} font; the welcome falls back to Geist.");
         }
     }

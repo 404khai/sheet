@@ -85,6 +85,7 @@ pub struct App {
     pub server: Result<std::net::SocketAddr, String>,
     last_home_poll: f64,
     last_library_change: u64,
+    last_db_stamp: Option<(u64, i64)>,
     external_edits: editor::ExternalEdits,
     last_press_haptic: Option<f64>,
     space_held: bool,
@@ -201,6 +202,7 @@ impl App {
             server,
             last_home_poll: 0.0,
             last_library_change: 0,
+            last_db_stamp: None,
             external_edits: Default::default(),
             last_press_haptic: None,
             space_held: false,
@@ -344,7 +346,7 @@ impl App {
             return;
         }
         self.with_editor(|e, db| e.save_cameras(db));
-        let App { db, background, images, player, .. } = self;
+        let App { db, background, images, player, last_db_stamp, .. } = self;
         let Ok(db) = db else { return };
         let opened = match background.iter().position(|e| e.design.id == id) {
             Some(k) => {
@@ -354,15 +356,18 @@ impl App {
                 ed.reload(db);
                 // The player drew another screen meanwhile: hand it this one's plan again.
                 ed.sync_shaders();
-                ed.refresh_comments(db);
+                if !(ed.refresh_branches(db) & ed.refresh_comments(db)) {
+                    *last_db_stamp = None;
+                }
                 Ok(ed)
             }
             None => db.current_design(id).map(|(summary, doc)| {
                 // Images only the closed screen used are dropped once the design is laid out.
                 let imgs = if self.headless { images.inline_local() } else { images.clone() };
                 let mut ed = images.sweep(|| Editor::open(summary, doc, player.clone(), imgs));
-                ed.refresh_branches(db);
-                ed.refresh_comments(db);
+                if !(ed.refresh_branches(db) & ed.refresh_comments(db)) {
+                    *last_db_stamp = None;
+                }
                 ed.refresh_versions(db);
                 ed.load_collapsed(db);
                 ed.load_cameras(db);
@@ -587,15 +592,23 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         changed |= st.arrived();
     }
     // The working mark flickers on every tab with an agent at work.
-    let dithering = s.tab_order.iter().any(|id| {
-        s.presence.in_design(id, now).iter().any(|a| agent_motion::dither::working(a, now))
-    });
+    let dithering = s.presence.any_matching(&s.tab_order, now, |a| agent_motion::dither::working(a, now));
     let dither_step = std::time::Duration::from_millis(agent_motion::dither::STEP_MS);
-    let App { db, screen, last_home_poll, last_library_change, external_edits, background, .. } = s;
+    let App { db, screen, last_home_poll, last_library_change, last_db_stamp, external_edits, background, .. } = s;
     let Ok(db) = db else { return changed };
-    if due_home {
+    let pending_stamp = if due_home {
+        let stamp = (db.edit_generation(), db.data_version());
+        (*last_db_stamp != Some(stamp)).then_some(stamp)
+    } else {
+        None
+    };
+    let mut refresh_ok = true;
+    if pending_stamp.is_some() {
         for ed in background {
-            changed |= ed.refresh_name(db);
+            match ed.refresh_name(db) {
+                Some(did) => changed |= did,
+                None => refresh_ok = false,
+            }
         }
     }
     match screen {
@@ -625,16 +638,24 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                 tx.wake_after(play.next_wake(clock));
             }
             e.publish_focus(db);
-            // Agents resolve comments over MCP; pick that up every couple of seconds.
+            // Agents resolve comments over MCP; pick that up when the database has moved.
             if due_home {
                 *last_home_poll = clock;
-                changed |= e.refresh_name(db);
-                let previous = e.branches.clone();
-                e.refresh_branches(db);
-                changed |= previous != e.branches;
-                let before = e.comments.clone();
-                e.refresh_comments(db);
-                changed |= before != e.comments;
+                if let Some(stamp) = pending_stamp {
+                    match e.refresh_name(db) {
+                        Some(did) => changed |= did,
+                        None => refresh_ok = false,
+                    }
+                    let previous = e.branches.clone();
+                    refresh_ok &= e.refresh_branches(db);
+                    changed |= previous != e.branches;
+                    let before = e.comments.clone();
+                    refresh_ok &= e.refresh_comments(db);
+                    changed |= before != e.comments;
+                    if refresh_ok {
+                        *last_db_stamp = Some(stamp);
+                    }
+                }
             }
             // A notice leaves on its own after six seconds.
             match (&e.status, &e.status_seen) {
@@ -669,6 +690,9 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                     if heads != h.designs {
                         h.replace_designs(db, heads);
                         changed = true;
+                    }
+                    if refresh_ok && let Some(stamp) = pending_stamp {
+                        *last_db_stamp = Some(stamp);
                     }
                 }
             }
@@ -1282,6 +1306,12 @@ fn set_unbundled_app_icon() {
 }
 
 fn main() {
+    // `sheet mcp [--stdio]` is the standalone MCP server from this same binary, so a release
+    // ships one copy of the engine; nothing of the window starts.
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("mcp") {
+        std::process::exit(sheet_server::cli_main(args));
+    }
     #[cfg(target_os = "macos")]
     updates::init();
     onboarding::register_fonts();
