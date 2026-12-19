@@ -17,9 +17,9 @@ use crate::widgets::{Notice, Seg, card, inset_rule, empty, field_input, ghost, i
 use sheet_render::Paint;
 
 pub(crate) mod navigation;
+mod sidebars;
+use sidebars::Sidebar;
 
-const LEFT: f32 = 260.0;
-const RIGHT: f32 = 288.0;
 const BAR: f32 = 48.0;
 const LAYER_ROW: f32 = 28.0;
 /// Room before a top-level layer's chevron.
@@ -831,7 +831,7 @@ fn component_menu(id: &str, at: crate::menu::Anchor) -> Menu {
     .item(Item::new("delete", "Delete component").icon(&solid::TRASH).destructive())
 }
 
-fn left_panel(t: &Theme, ed: &Editor, components_h: f32) -> El {
+fn left_panel(t: &Theme, ed: &Editor, width: f32, components_h: f32) -> El {
     let segs = vec![
         Seg { id: "layers".into(), icon: Some("layers"), label: String::new(), help: Some("Layers".into()) },
         Seg { id: "assets".into(), icon: Some("images"), label: String::new(), help: Some("Assets".into()) },
@@ -860,11 +860,11 @@ fn left_panel(t: &Theme, ed: &Editor, components_h: f32) -> El {
     });
     let body = match ed.left {
         LeftTab::Layers => col().w_full().grow(1.0).min_h(0.0).child(layers(t, ed)).child(components(t, ed, components_h)),
-        LeftTab::Assets => assets(t, ed),
+        LeftTab::Assets => assets(t, ed, width),
         LeftTab::Icons => icons(t, ed),
         LeftTab::Shaders => shaders(t, ed),
     };
-    col().w(LEFT).h_full().min_h(0.0).child(col().w_full().px(8.0).pt(8.0).pb(6.0).child(tabs)).child(body)
+    col().w(width).h_full().min_h(0.0).child(col().w_full().px(8.0).pt(8.0).pb(6.0).child(tabs)).child(body)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -874,7 +874,7 @@ fn right_has_content(ed: &Editor) -> bool {
     ed.right != RightTab::Design || ed.selected.is_some() || ed.page_inspector
 }
 
-fn right_panel(t: &Theme, ed: &Editor) -> El {
+fn right_panel(t: &Theme, ed: &Editor, width: f32) -> El {
     let content = match ed.right {
         RightTab::Design => col().key("inspector").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(crate::inspector::view(t, ed)),
         RightTab::Comments => crate::comments::panel(t, ed),
@@ -883,9 +883,9 @@ fn right_panel(t: &Theme, ed: &Editor) -> El {
     };
     // The tabs sit in the titlebar strip, level with its buttons; the panel starts below it,
     // level with the layers.
-    col().key("right-island").w(RIGHT + GUTTER).h_full().pr(GUTTER).pb(GUTTER)
+    col().key("right-island").w(width + GUTTER).h_full().pr(GUTTER).pb(GUTTER)
         .child(row().w_full().h(BAR).items_center().child(right_tabs(t, ed)))
-        .child(crate::theme::island(t, col().w(RIGHT).h_full().min_h(0.0).pt(6.0).child(content)).grow(1.0).min_h(0.0))
+        .child(crate::theme::island(t, col().w_full().h_full().min_h(0.0).pt(6.0).child(content)).grow(1.0).min_h(0.0))
 }
 
 fn right_tabs(t: &Theme, ed: &Editor) -> El {
@@ -1126,16 +1126,11 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     s.view_theme.set(*t);
     let leading = cx.chrome_insets().leading;
     let playing = ed.prototype.is_some();
-    let width = cx.window_width();
-    let inspector = ed.right_open && !playing && right_has_content(ed);
-    // Reserve the toolbar's 306 pt width plus a gutter on either side. At large
-    // interface scales a minimum-size window has room for only one side panel.
-    let single_panel = inspector && width < LEFT + RIGHT + 4.0 * GUTTER + 480.0;
-    let layers = ed.left_open && !playing && (!single_panel || ed.prefer_layers);
-    let inspector = inspector && !(single_panel && layers);
-    let available = width - 2.0 * GUTTER - if layers { LEFT + GUTTER } else { 0.0 }
-        - if inspector { RIGHT + GUTTER } else { 0.0 };
-    let stack_zoom = available < 306.0 + 2.0 * (120.0 + 16.0 + GUTTER);
+    let layout = sidebars::Layout::new(
+        cx.window_width(), &s.prefs, ed.left_open && !playing,
+        ed.right_open && !playing && right_has_content(ed), ed.prefer_layers,
+    );
+    let stack_zoom = layout.canvas < 306.0 + 2.0 * (120.0 + 16.0 + GUTTER);
     let surface = el().key("canvas-surface").w_full().h_full();
     let surface = if matches!(ed.gesture, Gesture::Resizing { .. }) {
         surface.retained(&ed.resize_region, |s: &App, cx| {
@@ -1169,18 +1164,25 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
         center = center.child(crate::prototype::play_bar(t, ed));
     }
     center = card(t, center).key("canvas-island");
-    // Three islands float on the window's vibrancy with one 10-point gutter between and
-    // around them: the layers, the canvas and the inspector, clear over the vibrancy,
-    // which runs the window's full height. A closed panel gives its room to the canvas.
-    let mut panels = row().w_full().grow(1.0).min_h(0.0).px(GUTTER).pb(GUTTER).gap(GUTTER);
-    if layers {
-        panels = panels.child(crate::theme::island(t, left_panel(t, ed, s.prefs.components_h)).key("left-island"));
+    // The dividers occupy the original gutters below the titlebar.
+    let mut panels = row().w_full().grow(1.0).min_h(0.0).pl(GUTTER).pb(GUTTER);
+    if let Some(width) = layout.layers {
+        panels = panels
+            .child(crate::theme::island(t, left_panel(t, ed, width, s.prefs.components_h)).key("left-island"))
+            .child(Sidebar::Layers.divider(t, width, layout.canvas));
     }
     panels = panels.child(center);
-    let main = col().key("editor-main").grow(1.0).min_w(0.0).h_full().child(titlebar(t, s, ed, leading, layers, single_panel)).child(panels.key("editor-panels"));
+    if let Some(width) = layout.inspector {
+        panels = panels.child(Sidebar::Inspector.divider(t, width, layout.canvas));
+    } else {
+        panels = panels.pr(GUTTER);
+    }
+    let main = col().key("editor-main").grow(1.0).min_w(0.0).h_full()
+        .child(titlebar(t, s, ed, leading, layout.layers.is_some(), layout.single_panel))
+        .child(panels.key("editor-panels"));
     let mut root = row().w_full().h_full().child(main);
-    if inspector {
-        root = root.child(right_panel(t, ed));
+    if let Some(width) = layout.inspector {
+        root = root.child(right_panel(t, ed, width));
     }
     if let Some(preview) = &ed.layout_preview {
         root = root.child(crate::editor::preview_dialog(t, preview));
@@ -1280,7 +1282,7 @@ fn icons(t: &Theme, ed: &Editor) -> El {
 }
 
 /// The Assets tab: upload files or insert a file already in the library.
-fn assets(t: &Theme, ed: &Editor) -> El {
+fn assets(t: &Theme, ed: &Editor, width: f32) -> El {
     let upload = primary(t, "assets/upload", "Upload assets").on_press(|_: &mut App, tx: &mut rune::Tx| {
         let options = rune::FileDialogOptions { title: "Upload assets".into(), ..Default::default() }.filter("Images", &["png", "jpg", "jpeg", "gif", "webp"]);
         tx.open_files(options, |s: &mut App, result, _| match result {
@@ -1303,33 +1305,32 @@ fn assets(t: &Theme, ed: &Editor) -> El {
             ed.assets.iter().for_each(|a| a.id.hash(&mut h));
             h.finish()
         };
+        let columns = ((width - 24.0 + 8.0) / (crate::editor::GALLERY_TILE.0 + 8.0)).floor().max(1.0) as usize;
         col().key("asset-rows").w_full().px(12.0).growth(GrowthSpec::default())
             .virtual_rows(
-                ed.assets.len().div_ceil(ASSET_COLUMNS),
+                ed.assets.len().div_ceil(columns),
                 ASSET_ROW,
-                |s: &App, i| std::borrow::Cow::Owned(format!("asset-row/{}", s.editor().and_then(|e| e.assets.get(i * ASSET_COLUMNS)).map_or("none", |a| a.id.as_str()))),
-                |s: &App, i| match s.editor() {
-                    Some(e) => asset_row(&s.view_theme.get(), e, i),
+                move |s: &App, i| std::borrow::Cow::Owned(format!("asset-row/{}", s.editor().and_then(|e| e.assets.get(i * columns)).map_or("none", |a| a.id.as_str()))),
+                move |s: &App, i| match s.editor() {
+                    Some(e) => asset_row(&s.view_theme.get(), e, i, columns),
                     None => el(),
                 },
             )
-            .virtual_rows_version((&ed.design.id, ids))
+            .virtual_rows_version((&ed.design.id, ids, columns))
     };
     col().w_full().grow(1.0).min_h(0.0)
         .child(col().w_full().px(12.0).py(10.0).child(upload))
         .child(col().key("assets").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(grid))
 }
 
-/// Asset tiles a row of the Assets tab holds.
-const ASSET_COLUMNS: usize = 2;
 /// A tile, the name under it and the gap to the next row.
 const ASSET_ROW: f32 = crate::editor::GALLERY_TILE.1 + 4.0 + 16.0 + 8.0;
 
 /// Row `i` of the Assets tab. Tiles show a preview decoded at twice their size, not the image.
-fn asset_row(t: &Theme, ed: &Editor, i: usize) -> El {
+fn asset_row(t: &Theme, ed: &Editor, i: usize, columns: usize) -> El {
     let (w, h) = crate::editor::GALLERY_TILE;
     let mut cells = row().w_full().h(ASSET_ROW).gap(8.0).pb(8.0);
-    for a in ed.assets.iter().skip(i * ASSET_COLUMNS).take(ASSET_COLUMNS) {
+    for a in ed.assets.iter().skip(i * columns).take(columns) {
         let mut tile = el().size(w, h).radius(8.0).clip_rounded(8.0).fill(t.well);
         if let Some(px) = ed.images.thumb(&a.src(), (w.max(h) * 2.0) as u32) {
             tile = tile.child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fit));

@@ -110,6 +110,9 @@ pub struct Prefs {
     pub global_assets: bool,
     /// The editor's Components panel height, as last dragged.
     pub components_h: f32,
+    /// Preferred sidebar widths. A narrow window can show them smaller without saving over them.
+    pub layers_w: f32,
+    pub inspector_w: f32,
     /// Whether the welcome overlay has been seen (or skipped), so it shows once.
     pub onboarded: bool,
     /// The interface size, as a page zoom: 1 is 100%, within [`UI_SCALE`].
@@ -151,10 +154,16 @@ impl Prefs {
 
 /// The Components panel's height before anyone drags it.
 pub const COMPONENTS_H: f32 = 160.0;
+pub const LAYERS_W: f32 = 260.0;
+pub const INSPECTOR_W: f32 = 288.0;
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { theme: ThemeChoice::System, accent: Accent::Mono, automatic_updates: true, vibrancy: true, liquid_glass: true, global_assets: false, components_h: COMPONENTS_H, onboarded: false, ui_scale: 1.0 }
+        Prefs {
+            theme: ThemeChoice::System, accent: Accent::Mono, automatic_updates: true, vibrancy: true,
+            liquid_glass: true, global_assets: false, components_h: COMPONENTS_H, layers_w: LAYERS_W,
+            inspector_w: INSPECTOR_W, onboarded: false, ui_scale: 1.0,
+        }
     }
 }
 
@@ -166,6 +175,9 @@ impl Prefs {
     pub fn load_at(path: &std::path::Path) -> Prefs {
         let Ok(text) = std::fs::read_to_string(path) else { return Prefs::default() };
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let dimension = |key: &str, default| {
+            v[key].as_f64().map(|x| x as f32).filter(|x| x.is_finite() && *x > 0.0).unwrap_or(default)
+        };
         Prefs {
             theme: match v["theme"].as_str() {
                 Some("light") => ThemeChoice::Light,
@@ -177,7 +189,9 @@ impl Prefs {
             vibrancy: v["vibrancy"].as_bool().unwrap_or(true),
             liquid_glass: v["liquidGlass"].as_bool().unwrap_or(true),
             global_assets: v["globalAssets"].as_bool().unwrap_or(false),
-            components_h: v["componentsHeight"].as_f64().map(|x| x as f32).filter(|x| x.is_finite() && *x > 0.0).unwrap_or(COMPONENTS_H),
+            components_h: dimension("componentsHeight", COMPONENTS_H),
+            layers_w: dimension("layersWidth", LAYERS_W),
+            inspector_w: dimension("inspectorWidth", INSPECTOR_W),
             onboarded: v["onboarded"].as_bool().unwrap_or(false),
             ui_scale: v["uiScale"].as_f64().map_or(1.0, |k| ui_scale(k as f32)),
         }
@@ -190,7 +204,12 @@ impl Prefs {
             ThemeChoice::Light => "light",
             ThemeChoice::Dark => "dark",
         };
-        let text = serde_json::to_string_pretty(&json!({ "theme": theme, "accent": self.accent.id(), "automaticUpdates": self.automatic_updates, "vibrancy": self.vibrancy, "liquidGlass": self.liquid_glass, "globalAssets": self.global_assets, "componentsHeight": self.components_h.round(), "onboarded": self.onboarded, "uiScale": self.ui_scale })).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string_pretty(&json!({
+            "theme": theme, "accent": self.accent.id(), "automaticUpdates": self.automatic_updates,
+            "vibrancy": self.vibrancy, "liquidGlass": self.liquid_glass, "globalAssets": self.global_assets,
+            "componentsHeight": self.components_h.round(), "layersWidth": self.layers_w.round(),
+            "inspectorWidth": self.inspector_w.round(), "onboarded": self.onboarded, "uiScale": self.ui_scale,
+        })).map_err(|e| e.to_string())?;
         sheet_setup::write_atomic(path, &format!("{text}\n")).map_err(|e| format!("Settings could not be saved ({e}); they apply until Sheet quits."))
     }
 }
