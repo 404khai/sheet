@@ -516,23 +516,41 @@ fn track(s: &str, u: &Units) -> Option<Track> {
     parse_length(s, u).map(Track::Fixed)
 }
 
+fn strip_line_names(s: &str) -> Cow<'_, str> {
+    if !s.contains('[') {
+        return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(open) = rest.find('[') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find(']') else {
+            out.push_str(&rest[open..]);
+            return Cow::Owned(out);
+        };
+        out.push(' ');
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
 pub(crate) fn track_list(s: &str, u: &Units) -> Option<TrackList> {
     let l = s.trim().to_ascii_lowercase();
     if l == "none" {
         return Some(TrackList::None);
     }
+    let cleaned = strip_line_names(s);
     let mut out = Vec::new();
-    for part in split_ws(s) {
-        if part.starts_with('[') {
-            continue; // line names
-        }
+    for part in split_ws(&cleaned) {
         if let Some((name, body)) = crate::tokens::function(part)
             && name == "repeat"
         {
             let p = crate::tokens::split_top(body, ',');
             let count = p.first()?.trim().to_ascii_lowercase();
-            let inner = p.get(1)?;
-            let tracks: Vec<Track> = split_ws(inner).into_iter().filter(|x| !x.starts_with('[')).map(|x| track(x, u)).collect::<Option<_>>()?;
+            let inner = strip_line_names(p.get(1)?);
+            let tracks: Vec<Track> = split_ws(&inner).into_iter().map(|x| track(x, u)).collect::<Option<_>>()?;
             if tracks.is_empty() {
                 return None;
             }

@@ -172,13 +172,17 @@ fn feature_queries_validate_tracks_opacity_ratios_filters_and_nested_variables()
     use crate::cascade::{supports_declaration, supports_matches};
     for yes in [
         "(opacity: 50%)", "(aspect-ratio: 2 / 1)", "(aspect-ratio: auto 16/9)", "(aspect-ratio: 1.5)",
-        "(grid-template-columns: repeat(2, 1fr 20px))", "(padding: calc(4px + var(--spacing)))",
+        "(grid-template-columns: repeat(2, 1fr 20px))", "(grid-template-columns: repeat(2, [start end] 1fr))",
+        "(border: 1px solid red)", "(border-top: 2px dashed #000)", "(border-width: 1px 2px)",
+        "(padding: calc(4px + var(--spacing)))",
         "selector(:nth-child(2))", "selector(:nth-child(2 of .item))",
     ] {
         assert!(supports_matches(yes), "{yes}");
     }
     for no in [
         "(opacity: 50%%)", "(aspect-ratio: 2 / potato)", "(aspect-ratio: 1 / 2 / 3)", "(aspect-ratio: -1)",
+        "(aspect-ratio: auto2)", "(aspect-ratio: 2auto)",
+        "(border: potato)", "(border: -1px solid red)", "(border: 1px 2px solid)",
         "(grid-template-columns: repeat(2, potato))", "(grid-template-columns: repeat(2, 1fr potato))",
         "selector(:nth-child(2 of :unknown))",
     ] {

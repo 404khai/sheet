@@ -98,6 +98,13 @@ impl<'a> Element for DocEl<'a> {
     fn focused(&self) -> bool { self.assume_interaction }
     fn focus_visible(&self) -> bool { self.assume_interaction }
     fn focus_within(&self) -> bool { self.assume_interaction }
+    fn checked(&self) -> bool {
+        match self.tag() {
+            "input" => matches!(self.attr("type"), Some("checkbox" | "radio")) && (self.assume_interaction || self.attr("checked").is_some()),
+            "option" => self.assume_interaction || self.attr("selected").is_some(),
+            _ => false,
+        }
+    }
     fn hovered(&self) -> bool {
         if self.assume_interaction { return true; }
         let Some(h) = self.hovered else { return false };

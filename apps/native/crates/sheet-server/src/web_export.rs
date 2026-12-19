@@ -192,10 +192,11 @@ fn inline_code(db: &Db, mut out: Document, root: Option<&str>, styling: Styling,
         for sheet in stylesheets.values_mut() {
             for rule in sheet.rules.values_mut() {
                 if scoped && !reachable(rule) {
-                    rule.declarations.retain(|_, value| assets::css_urls(value).next().is_none());
-                }
-                for value in rule.declarations.values_mut() {
-                    inline.css(value)?;
+                    rule.declarations.retain(|_, value| inline.css(value).is_ok());
+                } else {
+                    for value in rule.declarations.values_mut() {
+                        inline.css(value)?;
+                    }
                 }
             }
             sheet.rules.retain(|_, rule| !rule.declarations.is_empty());

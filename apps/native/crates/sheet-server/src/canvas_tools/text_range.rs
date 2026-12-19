@@ -52,9 +52,18 @@ fn token_applies(doc: &Document, plan: &TextRangePlan) -> Result<bool, ToolError
     for id in &plan.run_ids {
         pages.entry(sheet_render::page_of(&after, id)).or_default().insert(id.clone());
     }
+    let has_container_queries = after.stylesheets.values()
+        .flat_map(|s| s.rules.values())
+        .any(|r| r.conditions.iter().any(|c| matches!(c, sheet_model::Condition::Container { .. })));
     for (page, ids) in pages {
         let env = sheet_css::Env { viewport: sheet_render::page_box(&after, &page) };
-        let styles = sheet_css::StyledTree::inspect(&after, &page, env, &ids, &Default::default(), Default::default());
+        let containers = if has_container_queries {
+            let (styled, layout) = sheet_render::lay_out(&after, &page, &sheet_render::Images::default());
+            styled.container_sizes(|id| layout.by_node.get(id).map(|&b| layout.boxes[b].content_size))
+        } else {
+            Default::default()
+        };
+        let styles = sheet_css::StyledTree::inspect(&after, &page, env, &ids, &containers, Default::default());
         for id in &ids {
             let resolved = match styles.get(id) {
                 Some(style) => style.declared.get("color").cloned(),
@@ -64,7 +73,9 @@ fn token_applies(doc: &Document, plan: &TextRangePlan) -> Result<bool, ToolError
                     sheet_css::cascade::substitute(&color, &vars, 0).map(|v| v.into_owned())
                 }
             };
-            if resolved.and_then(|v| sheet_css::color::parse_color(&v)).is_none() { return Ok(false); }
+            if resolved.and_then(|v| sheet_css::color::parse_color(&sheet_css::cascade::split_important(&v).0)).is_none() {
+                return Ok(false);
+            }
         }
     }
     Ok(true)

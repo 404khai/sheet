@@ -209,18 +209,61 @@ pub fn merge(base: &Document, main: &Document, branch: &Document, resolutions: &
 
     let mut doc_value = l.clone();
     // Merge authored page settings, leaving timestamps and migration records on Main.
-    for field in ["page", "pageOneName", "stageColors", "layerStates"] {
+    for field in ["page", "pageOneName", "stageColors"] {
         let path = format!("metadata.{field}");
-        // An empty layer-state map is omitted when saved; merge it as `{}` so independent
-        // per-layer changes merge instead of conflicting on the whole map.
-        let empty = Value::Object(Map::new());
-        let [bv, lv, rv] = [&b, &l, &r].map(|doc| doc["metadata"].get(field).or((field == "layerStates").then_some(&empty)));
-        let value = merge_value(bv, lv, rv, Scope::Document, &main.id, &path, &mut cx)
-            .filter(|v| field != "layerStates" || v.as_object().is_none_or(|m| !m.is_empty()));
+        let [bv, lv, rv] = [&b, &l, &r].map(|doc| doc["metadata"].get(field));
+        let value = merge_value(bv, lv, rv, Scope::Document, &main.id, &path, &mut cx);
         if let Some(fields) = doc_value["metadata"].as_object_mut() {
             match value {
                 Some(v) => { fields.insert(field.to_owned(), v); }
                 None => { fields.remove(field); }
+            }
+        }
+    }
+    // Missing layer-state entries and omitted false flags represent LayerState::default().
+    // Normalize every mentioned layer across all three versions before merging so independent
+    // lock/hide changes combine instead of conflicting on the whole entry, then prune defaults.
+    {
+        let mut ids = std::collections::BTreeSet::new();
+        for doc in [&b, &l, &r] {
+            if let Some(map) = doc["metadata"].get("layerStates").and_then(Value::as_object) {
+                ids.extend(map.keys().cloned());
+            }
+        }
+        let normalize = |doc: &Value| {
+            let map = doc["metadata"].get("layerStates").and_then(Value::as_object);
+            let mut out = Map::new();
+            for id in &ids {
+                let entry = map.and_then(|m| m.get(id)).and_then(Value::as_object);
+                let locked = entry.and_then(|e| e.get("locked")).and_then(Value::as_bool).unwrap_or(false);
+                let hidden = entry.and_then(|e| e.get("hidden")).and_then(Value::as_bool).unwrap_or(false);
+                let mut norm = Map::new();
+                norm.insert("locked".into(), Value::Bool(locked));
+                norm.insert("hidden".into(), Value::Bool(hidden));
+                out.insert(id.clone(), Value::Object(norm));
+            }
+            Value::Object(out)
+        };
+        let [bv, lv, rv] = [&b, &l, &r].map(normalize);
+        let merged = merge_value(Some(&bv), Some(&lv), Some(&rv), Scope::Document, &main.id, "metadata.layerStates", &mut cx);
+        if let Some(fields) = doc_value["metadata"].as_object_mut() {
+            let mut pruned = Map::new();
+            if let Some(Value::Object(map)) = merged {
+                for (id, entry) in map {
+                    let locked = entry.get("locked").and_then(Value::as_bool).unwrap_or(false);
+                    let hidden = entry.get("hidden").and_then(Value::as_bool).unwrap_or(false);
+                    if locked || hidden {
+                        let mut out = Map::new();
+                        if locked { out.insert("locked".into(), Value::Bool(true)); }
+                        if hidden { out.insert("hidden".into(), Value::Bool(true)); }
+                        pruned.insert(id, Value::Object(out));
+                    }
+                }
+            }
+            if pruned.is_empty() {
+                fields.remove("layerStates");
+            } else {
+                fields.insert("layerStates".into(), Value::Object(pruned));
             }
         }
     }
@@ -265,6 +308,36 @@ mod tests {
             Ok(r) => r.document,
             Err(e) => panic!("{e}"),
         }
+    }
+
+    #[test]
+    fn layer_state_flags_merge_when_one_side_clears_to_default() {
+        let node = Node::Element(ElementNode {
+            id: "a".into(), parent_id: None, order: 0.0, namespace: Namespace::Html,
+            tag: "div".into(), attributes: Default::default(), styles: Default::default(),
+        });
+        let base = Document::empty("d", "D", 0.0)
+            .apply(&Transaction::new("Add", vec![
+                Operation::NodeInsert { node },
+                Operation::LayerSetState { id: "a".into(), state: crate::LayerState { locked: false, hidden: true } },
+            ]))
+            .unwrap()
+            .document;
+        let main = base
+            .apply(&Transaction::new("Show", vec![
+                Operation::LayerSetState { id: "a".into(), state: crate::LayerState { locked: false, hidden: false } },
+            ]))
+            .unwrap()
+            .document;
+        let branch = base
+            .apply(&Transaction::new("Lock", vec![
+                Operation::LayerSetState { id: "a".into(), state: crate::LayerState { locked: true, hidden: true } },
+            ]))
+            .unwrap()
+            .document;
+        let merged = merge(&base, &main, &branch, &Default::default()).unwrap();
+        assert!(merged.unresolved.is_empty());
+        assert_eq!(merged.document.layer_state("a"), crate::LayerState { locked: true, hidden: false });
     }
 
     #[test]

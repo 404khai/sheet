@@ -211,6 +211,7 @@ impl Editor {
         if ct.edit.text != ct.original || ct.edit.is_composing() || ct.revision + 1 != self.revision() { return; }
         let Some(ct) = self.canvas_text.take() else { return };
         if self.begin_canvas_text(&ct.owner) && let Some(next) = &mut self.canvas_text {
+            next.edit.focused = ct.edit.focused;
             next.edit.set_selection(ct.edit.anchor, ct.edit.focus);
             next.formatted = ct.formatted;
         }

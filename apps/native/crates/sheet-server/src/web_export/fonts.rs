@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
 use sheet_css::Source;
@@ -78,37 +78,125 @@ fn weight(value: &str) -> Option<u16> {
     }
 }
 
-/// Follow `var()` references through every definition, so a mode or query-scoped value counts.
-fn expand(doc: &Document, value: &str, depth: u8, out: &mut String) {
-    out.push_str(value);
-    out.push(',');
-    if depth == 0 { return; }
-    for name in value.split("var(").skip(1).filter_map(|rest| rest.split([',', ')']).next()).map(str::trim) {
-        for rule in doc.stylesheets.values().flat_map(|sheet| sheet.rules.values()) {
-            if let Some(defined) = rule.declarations.get(name) { expand(doc, defined, depth - 1, out); }
+/// Follow `var()` references through every definition once, returning whether any conditional
+/// (`@media` or `@container`) variable definition was reached.
+fn expand<'a>(
+    defs: &HashMap<&'a str, Vec<(&'a str, bool)>>,
+    value: &'a str,
+    out: &mut String,
+) -> bool {
+    let mut visited = HashSet::<&'a str>::new();
+    let mut pending = vec![value];
+    let mut touched_conditional = false;
+    while let Some(current) = pending.pop() {
+        out.push_str(current);
+        out.push(',');
+        for name in current.split("var(").skip(1).filter_map(|rest| rest.split([',', ')']).next()).map(str::trim) {
+            if !visited.insert(name) { continue; }
+            if let Some(values) = defs.get(name) {
+                for &(defined, conditional) in values {
+                    touched_conditional |= conditional;
+                    pending.push(defined);
+                }
+            }
         }
     }
+    touched_conditional
 }
 
 pub(super) fn responsive(doc: &Document, active: &[FontRequirement]) -> Vec<Responsive> {
-    let mut out = Vec::new();
+    let is_conditional = |rule: &sheet_model::StyleRule| {
+        rule.conditions.iter().any(|c| matches!(c, Condition::Media { .. } | Condition::Container { .. }))
+    };
+    let mut defs: HashMap<&str, Vec<(&str, bool)>> = HashMap::new();
     for rule in doc.stylesheets.values().flat_map(|sheet| sheet.rules.values()) {
-        if !rule.conditions.iter().any(|c| matches!(c, Condition::Media { .. } | Condition::Container { .. })) { continue; }
+        let cond = is_conditional(rule);
+        for (name, value) in &rule.declarations {
+            if name.starts_with("--") {
+                let entry = defs.entry(name.as_str()).or_default();
+                if let Some(existing) = entry.iter_mut().find(|(v, _)| *v == value.as_str()) {
+                    existing.1 |= cond;
+                } else {
+                    entry.push((value.as_str(), cond));
+                }
+            }
+        }
+    }
+    for node in doc.nodes.values() {
+        if let sheet_model::Node::Element(el) = node {
+            for (name, value) in &el.styles {
+                if name.starts_with("--") {
+                    let entry = defs.entry(name.as_str()).or_default();
+                    if !entry.iter().any(|(v, _)| *v == value.as_str()) {
+                        entry.push((value.as_str(), false));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut responsive_families: Vec<String> = Vec::new();
+    let mut weight_only: Vec<Option<u16>> = Vec::new();
+
+    for rule in doc.stylesheets.values().flat_map(|sheet| sheet.rules.values()) {
         if rule.declarations.get("font-style").is_some_and(|s| s.trim() != "normal") { continue; }
+        let cond = is_conditional(rule);
         let declared = rule.declarations.get("font-weight").map(|w| weight(w));
-        let weight = declared.flatten();
+        let w = declared.flatten();
         let mut stack = String::new();
+        let mut touched_conditional = false;
         for name in ["font-family", "font"] {
-            if let Some(value) = rule.declarations.get(name) { expand(doc, value, 8, &mut stack); }
+            if let Some(value) = rule.declarations.get(name) {
+                touched_conditional |= expand(&defs, value, &mut stack);
+            }
         }
         if stack.is_empty() {
-            if declared.is_none() { continue; }
-            out.extend(active.iter().filter(|f| f.style == "normal").map(|f| Responsive { family: f.family.clone(), weight }));
+            if cond && declared.is_some() {
+                weight_only.push(w);
+            }
+            continue;
+        }
+        if !cond && !touched_conditional {
             continue;
         }
         let stack = stack.to_ascii_lowercase();
-        out.extend(WEB_FACES.iter().filter(|face| stack.contains(&face.family.to_ascii_lowercase()))
-            .map(|face| Responsive { family: face.family.into(), weight }));
+        for face in WEB_FACES.iter().filter(|face| stack.contains(&face.family.to_ascii_lowercase())) {
+            if !responsive_families.iter().any(|f| f.eq_ignore_ascii_case(face.family)) {
+                responsive_families.push(face.family.into());
+            }
+            out.push(Responsive { family: face.family.into(), weight: w });
+        }
+    }
+
+    for node in doc.nodes.values() {
+        let sheet_model::Node::Element(el) = node else { continue };
+        if el.styles.get("font-style").is_some_and(|s| s.trim() != "normal") { continue; }
+        let mut stack = String::new();
+        let mut touched_conditional = false;
+        for name in ["font-family", "font"] {
+            if let Some(value) = el.styles.get(name) {
+                touched_conditional |= expand(&defs, value, &mut stack);
+            }
+        }
+        if !touched_conditional { continue; }
+        let w = el.styles.get("font-weight").and_then(|w| weight(w));
+        let stack = stack.to_ascii_lowercase();
+        for face in WEB_FACES.iter().filter(|face| stack.contains(&face.family.to_ascii_lowercase())) {
+            if !responsive_families.iter().any(|f| f.eq_ignore_ascii_case(face.family)) {
+                responsive_families.push(face.family.into());
+            }
+            out.push(Responsive { family: face.family.into(), weight: w });
+        }
+    }
+
+    for w in weight_only {
+        for f in active.iter().filter(|f| f.style == "normal") {
+            out.push(Responsive { family: f.family.clone(), weight: w });
+        }
+        for family in &responsive_families {
+            out.push(Responsive { family: family.clone(), weight: w });
+        }
     }
     out
 }

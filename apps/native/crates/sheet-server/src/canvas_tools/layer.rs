@@ -198,15 +198,26 @@ fn rebase(
     for key in ["inset", "right", "bottom"] {
         styles.insert(key.into(), None);
     }
-    let &b = layout.by_node.get(id).ok_or("Make the layer and its parent visible before moving.")?;
-    let laid = &layout.boxes[b];
-    let sizes = [
-        ("width", &style.width, [&style.inset.left, &style.inset.right], if style.box_sizing_border { laid.rect[2] } else { laid.content_size.0 }),
-        ("height", &style.height, [&style.inset.top, &style.inset.bottom], if style.box_sizing_border { laid.rect[3] } else { laid.content_size.1 }),
+    let freeze = [
+        ("width", &style.width, [&style.inset.left, &style.inset.right], false),
+        ("height", &style.height, [&style.inset.top, &style.inset.bottom], true),
     ];
-    for (key, size, insets, used) in sizes {
-        if matches!(size, Length::Auto) && insets.iter().all(|inset| !matches!(inset, Length::Auto)) {
-            styles.insert(key.into(), Some(px(used.into())));
+    if freeze.iter().any(|(_, size, insets, _)| matches!(size, Length::Auto) && insets.iter().all(|inset| !matches!(inset, Length::Auto))) {
+        if let Some(&b) = layout.by_node.get(id) {
+            let laid = &layout.boxes[b];
+            for (key, size, insets, vertical) in freeze {
+                if matches!(size, Length::Auto) && insets.iter().all(|inset| !matches!(inset, Length::Auto)) {
+                    let used = match (style.box_sizing_border, vertical) {
+                        (true, false) => laid.rect[2],
+                        (true, true) => laid.rect[3],
+                        (false, false) => laid.content_size.0,
+                        (false, true) => laid.content_size.1,
+                    };
+                    styles.insert(key.into(), Some(px(used.into())));
+                }
+            }
+        } else if style.display != Display::None {
+            return Err(ToolError("Make the layer and its parent visible before moving.".into()));
         }
     }
     let expected = if flow {
@@ -264,7 +275,8 @@ fn rendered(styled: &StyledTree, layout: &Layout, id: &str) -> Result<(), ToolEr
         let node = &styled.nodes[index];
         if index != start
             && (node.style.display == Display::None
-                || matches!(node.tag(), Some("img" | "svg" | "input" | "textarea" | "select" | "canvas" | "video" | "iframe" | "hr")))
+                || (node.style.display != Display::Contents
+                    && matches!(node.tag(), Some("img" | "svg" | "input" | "textarea" | "select" | "canvas" | "video" | "iframe" | "hr"))))
         {
             return Err(hidden());
         }

@@ -122,6 +122,32 @@ impl Editor {
              y + 4.0 + (cy - y - 4.0 - th / 2.0).clamp(0.0, ih - th), tw, th]
         };
         let z = self.zoom;
+        const CELL: f32 = 32.0;
+        let mut grid: std::collections::HashMap<(i32, i32), Vec<usize>> = std::collections::HashMap::new();
+        let cells = |r: [f32; 4]| {
+            let x0 = (r[0] / CELL).floor() as i32;
+            let x1 = ((r[0] + r[2]) / CELL).floor() as i32;
+            let y0 = (r[1] / CELL).floor() as i32;
+            let y1 = ((r[1] + r[3]) / CELL).floor() as i32;
+            (x0..=x1, y0..=y1)
+        };
+        let mut try_push = |handle: Handle| {
+            let (xs, ys) = cells(handle.hit);
+            for cx in xs.clone() {
+                for cy in ys.clone() {
+                    if grid.get(&(cx, cy)).is_some_and(|ids| ids.iter().any(|&i| overlaps(out[i].hit, handle.hit))) {
+                        return;
+                    }
+                }
+            }
+            let idx = out.len();
+            out.push(handle);
+            for cx in xs {
+                for cy in ys.clone() {
+                    grid.entry((cx, cy)).or_default().push(idx);
+                }
+            }
+        };
         if s.display.is_flex() && !distributed(s.justify_content) {
             let row = v.property == "column-gap";
             let axis = usize::from(!row);
@@ -132,20 +158,53 @@ impl Editor {
                 (child.anonymous || (!matches!(style.position, Position::Absolute | Position::Fixed)
                     && style.transforms().is_empty() && style.visible)).then_some(child.rect)
             }).collect();
-            kids.sort_by(|a, b| a[axis].total_cmp(&b[axis]));
+            kids.sort_by(|a, b| a[cross].total_cmp(&b[cross]).then_with(|| a[axis].total_cmp(&b[axis])));
+            let mut lines: Vec<&mut [[f32; 4]]> = Vec::new();
+            let mut start = 0;
+            let mut line_end = f32::NEG_INFINITY;
+            let mut cuts = Vec::new();
+            for (idx, rect) in kids.iter().enumerate() {
+                if idx > start && rect[cross] >= line_end {
+                    cuts.push(idx);
+                    start = idx;
+                    line_end = rect[cross] + rect[cross + 2];
+                } else {
+                    line_end = line_end.max(rect[cross] + rect[cross + 2]);
+                }
+            }
+            let mut rest = kids.as_mut_slice();
+            let mut prev_cut = 0;
+            for cut in cuts {
+                let (line, tail) = rest.split_at_mut(cut - prev_cut);
+                lines.push(line);
+                rest = tail;
+                prev_cut = cut;
+            }
+            if !rest.is_empty() { lines.push(rest); }
             let shared = |a: [f32; 4], c: [f32; 4]| {
                 (a[cross].max(c[cross]), (a[cross] + a[cross + 2]).min(c[cross] + c[cross + 2]))
             };
-            for (k, &a) in kids.iter().enumerate() {
-                let Some(&c) = kids[k + 1..].iter().find(|&&c| { let (lo, hi) = shared(a, c); hi > lo }) else { continue };
-                let end = a[axis] + a[axis + 2];
-                let (lo, hi) = shared(a, c);
-                if (c[axis] - end - v.gap).abs() > 0.1 { continue; }
-                let main = (end + c[axis]) * z / 2.0;
-                let mid = (lo + hi) * z / 2.0;
-                let rect = if row { hit(main, mid, true) } else { hit(mid, main, false) };
-                if !out.iter().any(|other| overlaps(other.hit, rect)) {
-                    out.push(Handle { key: 4 + k, kind: Spacing::Gap, hit: rect, along_x: row, value: v.gap });
+            let mut key_seq = 0usize;
+            for line in lines {
+                line.sort_by(|a, b| a[axis].total_cmp(&b[axis]));
+                for (k, &a) in line.iter().enumerate() {
+                    let end = a[axis] + a[axis + 2];
+                    let mut next = None;
+                    for &c in &line[k + 1..] {
+                        if c[axis] - end > v.gap + 0.1 { break; }
+                        let (lo, hi) = shared(a, c);
+                        if hi > lo {
+                            next = Some((c, lo, hi));
+                            break;
+                        }
+                    }
+                    let Some((c, lo, hi)) = next else { key_seq += 1; continue };
+                    if (c[axis] - end - v.gap).abs() > 0.1 { key_seq += 1; continue; }
+                    let main = (end + c[axis]) * z / 2.0;
+                    let mid = (lo + hi) * z / 2.0;
+                    let rect = if row { hit(main, mid, true) } else { hit(mid, main, false) };
+                    try_push(Handle { key: 4 + key_seq, kind: Spacing::Gap, hit: rect, along_x: row, value: v.gap });
+                    key_seq += 1;
                 }
             }
         }
@@ -160,9 +219,7 @@ impl Editor {
             let along_x = side % 2 == 1;
             if (along_x && iw < 24.0) || (!along_x && ih < 24.0) { continue; }
             let rect = hit(cx, cy, along_x);
-            if !out.iter().any(|other| overlaps(other.hit, rect)) {
-                out.push(Handle { key: side, kind: Spacing::Pad(side), hit: rect, along_x, value: v.pads[side] });
-            }
+            try_push(Handle { key: side, kind: Spacing::Pad(side), hit: rect, along_x, value: v.pads[side] });
         }
         out
     }

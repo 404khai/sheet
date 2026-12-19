@@ -1012,7 +1012,7 @@ fn local_css_import_marks_only_new_roots_and_undo_removes_the_rules() {
 fn local_css_binds_root_references_inside_selectors_to_the_new_roots() {
     use crate::html::{CssScope, Target};
     let doc = Document::empty("d", "Scope", 0.);
-    let html = "<style>:root > p{color:red}:ROOT.dark, .note{color:blue}:not(:scope) b{color:green}.a\\:root{color:gray}</style><section class='dark'><p>Text</p></section>";
+    let html = "<style>:root > p{color:red}:root + p{color:orange}:ROOT.dark, .note{color:blue}:not(:scope) b{color:green}.a\\:root{color:gray}</style><section class='dark'><p>Text</p></section>";
     let plan = doc.import_html_with_scope(html, Target::Append { parent: None }, CssScope::Local).expect("local");
     let imported = doc.apply(&Transaction::new("Import", plan.operations)).expect("apply").document;
     let key = imported.element(&plan.roots[0]).expect("root").attributes.keys().find(|k| k.starts_with("data-scope_")).expect("scope").clone();
@@ -1020,8 +1020,9 @@ fn local_css_binds_root_references_inside_selectors_to_the_new_roots() {
     selectors.sort();
     let local = format!(":where([{key}], [{key}] *)");
     let mut expected = vec![
-        format!("[{key}] > p"),
-        format!("[{key}].dark, .note{local}"),
+        format!("[{key}] > p{local}"),
+        format!("[{key}] + p{local}"),
+        format!("[{key}].dark{local}, .note{local}"),
         format!(":not([{key}]) b{local}"),
         format!(".a\\:root{local}"),
     ];

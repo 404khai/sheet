@@ -102,7 +102,9 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "opacity" => numeric(v.strip_suffix('%').unwrap_or(v)).is_some(),
         "z-index" | "order" => v.parse::<i32>().is_ok() || name == "z-index" && v == "auto",
         "aspect-ratio" => v == "auto" || {
-            let ratio = v.strip_prefix("auto").or_else(|| v.strip_suffix("auto")).unwrap_or(v);
+            let ratio = v.strip_prefix("auto").filter(|r| r.starts_with(char::is_whitespace))
+                .or_else(|| v.strip_suffix("auto").filter(|r| r.ends_with(char::is_whitespace)))
+                .unwrap_or(v);
             let part = |x: &str| numeric(x.trim()).is_some_and(|n| n >= 0.);
             match tokens::split_top(ratio, '/').as_slice() {
                 [a] => part(a),
@@ -123,10 +125,32 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "text-overflow" => matches!(v, "clip" | "ellipsis"),
         "line-clamp" | "-webkit-line-clamp" => v.parse::<u32>().is_ok_and(|n| n > 0),
         "container-type" => matches!(v, "normal" | "size" | "inline-size"),
-        "gap" | "padding" | "margin" | "inset" | "overflow" | "flex" | "flex-flow" | "border-radius" => {
+        "gap" | "padding" | "margin" | "inset" | "overflow" | "flex" | "flex-flow" | "border-radius"
+        | "border-width" | "border-style" | "border-color" => {
             let expanded = crate::shorthand::expand(&name, v);
             !expanded.is_empty() && expanded.iter().all(|(k, v)| k != &name && supports_declaration(k, v))
         }
+        "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
+            let parts = tokens::split_ws(v);
+            let (mut w, mut s, mut c) = (false, false, false);
+            !parts.is_empty() && parts.into_iter().all(|t| {
+                if !s && matches!(t, "none" | "hidden" | "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset") {
+                    s = true; true
+                } else if !w && (matches!(t, "thin" | "medium" | "thick") || (!t.starts_with('-') && size(t))) {
+                    w = true; true
+                } else if !c && parse_color(t).is_some() {
+                    c = true; true
+                } else {
+                    false
+                }
+            })
+        }
+        "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" =>
+            matches!(v, "thin" | "medium" | "thick") || (!v.starts_with('-') && size(v)),
+        "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style" =>
+            matches!(v, "none" | "hidden" | "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset"),
+        "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" =>
+            parse_color(v).is_some(),
         "border-top-left-radius" | "border-top-right-radius" | "border-bottom-left-radius" | "border-bottom-right-radius" =>
             tokens::split_ws(v).into_iter().all(size),
         _ => return false,

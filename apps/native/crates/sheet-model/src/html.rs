@@ -808,10 +808,14 @@ impl Document {
                     let part = part.trim();
                     match part {
                         "html" | "body" => format!(":where([{marker}])"),
-                        _ => match bind_root(part, &marker) {
-                            (bound, true) => bound,
-                            (bound, false) => format!("{bound}:where([{marker}], [{marker}] *)"),
-                        },
+                        _ => {
+                            let (bound, _) = bind_root(part, &marker);
+                            if bound == format!("[{marker}]") || bound == format!(":where([{marker}])") {
+                                bound
+                            } else {
+                                format!("{bound}:where([{marker}], [{marker}] *)")
+                            }
+                        }
                     }
                 }).collect::<Vec<_>>();
                 *selector = parts.join(", ");

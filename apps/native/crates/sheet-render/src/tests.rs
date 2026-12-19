@@ -276,7 +276,7 @@ fn design_inter_stays_variable_with_rune_defaults_and_for_inline_spans() {
             let layout = system.layout_rich(sample, &[], style, 1., None);
             let run = layout.lines().next().expect("line").runs().next().expect("glyph run");
             assert!(run.font().blob.as_ref() == fonts::INTER, "wrong font at {weight}");
-            assert_eq!(!run.normalized_coords().is_empty(), weight != 400.);
+            assert_eq!(run.normalized_coords().iter().any(|&c| c != 0), weight != 400.);
             assert!(layout.full_width() > previous, "{weight} had the same advance");
             previous = layout.full_width();
             let width = rune::text::text_width(previous);
