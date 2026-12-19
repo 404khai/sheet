@@ -11,6 +11,7 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
+    "effect": "^4.2.1",
     "motion": "^14.7.1",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"

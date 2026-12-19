@@ -140,3 +140,59 @@ fn viewer_is_pinned_to_one_live_branch_and_serves_only_rendered_content() {
         assert_eq!(get(&format!("{prefix}/{action}")).0, 410);
     }
 }
+
+#[test]
+fn sharing_prewarms_all_pages_for_instant_page_switching() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sheet.db");
+    let db = Db::open(&path).expect("db");
+    let design = db.create("MultiPage").expect("design").id;
+    let tx = serde_json::from_value(json!({
+        "id": "add-pages", "label": "Add pages",
+        "operations": [
+            { "type": "node.insert", "node": {
+                "id": "page-2", "kind": "element", "namespace": "html", "tag": "div", "parentId": null,
+                "order": 1, "attributes": { "data-sheet-page": "Page 2" }, "styles": {}
+            }},
+            { "type": "node.insert", "node": {
+                "id": "page-3", "kind": "element", "namespace": "html", "tag": "div", "parentId": null,
+                "order": 2, "attributes": { "data-sheet-page": "Page 3" }, "styles": {}
+            }}
+        ]
+    })).expect("tx");
+    db.apply(&design, 0, &tx, "test").expect("apply");
+
+    let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
+    let link = viewer.share(Target { design: design.clone(), branch: None, branch_name: "Main".into(), page: None }).expect("link");
+
+    // Wait up to 10s for background pre-warmer to populate all 3 page overviews in RAM.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let count = {
+            let cache = link.design.cache.lock().unwrap_or_else(|e| e.into_inner());
+            (0..3).filter(|&i| cache.responses.contains_key(&(i, Artwork::Overview))).count()
+        };
+        if count == 3 { break; }
+        assert!(Instant::now() < deadline, "expected all 3 pages pre-warmed, got {count}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    let addr = viewer.server.server_addr().to_ip().expect("loopback");
+    let url = link.url();
+    let prefix = format!("/design/{design}");
+    let token = url.strip_prefix(&format!("https://viewer.example{prefix}#")).expect("fragment");
+    for i in 0..3 {
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        write!(stream, "GET {prefix}/page/{i} HTTP/1.1\r\nHost: viewer.example\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").expect("req");
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).expect("read");
+        let split = raw.windows(4).position(|s| s == b"\r\n\r\n").expect("headers");
+        let head = std::str::from_utf8(&raw[..split]).expect("head");
+        assert!(head.contains("200"), "page {i} status: {head}");
+        let body = &raw[split + 4..];
+        let nl = body.iter().position(|&b| b == b'\n').expect("json line");
+        let meta: serde_json::Value = serde_json::from_slice(&body[..nl]).expect("meta");
+        assert_eq!(meta["index"], i);
+        assert_eq!(meta["pages"].as_array().expect("pages").len(), 3);
+    }
+}

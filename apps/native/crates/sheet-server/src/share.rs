@@ -1,12 +1,12 @@
 //! One dedicated, read-only loopback listener for the owner's hostname.
 //! Each tab owns a revocable link. Neither a design ID nor another tab's
 //! credential grants access to a design.
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -18,7 +18,12 @@ use tiny_http::{Method, Request, Response, Server};
 mod tests;
 
 const GUEST_TTL: Duration = Duration::from_secs(18);
-const WORKERS: usize = 6;
+const WORKERS: usize = 8;
+const WARM_WORKERS: usize = 2;
+const MAX_PREPARED: usize = 24;
+const MAX_RESPONSES: usize = 256;
+const MAX_BYTES: usize = 128 * 1024 * 1024;
+const MAX_WARM_BYTES: usize = 96 * 1024 * 1024;
 
 pub struct Target {
     pub design: String,
@@ -78,10 +83,17 @@ pub struct Viewer {
     server: Arc<Server>,
 }
 
+enum WarmJob {
+    Discover(Weak<Design>),
+    Page(Weak<Design>, String, usize),
+}
+
 struct State {
     host: String,
     probe: String,
     links: Mutex<HashMap<String, Arc<Design>>>,
+    warm_queue: Mutex<VecDeque<WarmJob>>,
+    warm_ready: Condvar,
     stopped: AtomicBool,
 }
 
@@ -91,10 +103,49 @@ pub struct Link {
     design: Arc<Design>,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum InflightKey {
+    Doc(i64),
+    Preview(String, usize),
+    Render(String, usize, Artwork),
+}
+
+#[derive(Default)]
+struct Inflight {
+    active: Mutex<HashSet<InflightKey>>,
+    done: Condvar,
+}
+
+struct InflightGuard<'a> {
+    inflight: &'a Inflight,
+    key: InflightKey,
+}
+
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        self.inflight.active.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+        self.inflight.done.notify_all();
+    }
+}
+
+impl Inflight {
+    /// Wait if another worker is already computing `key`, or claim it with an RAII guard.
+    fn claim_or_wait(&self, key: InflightKey) -> Option<InflightGuard<'_>> {
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        if active.contains(&key) {
+            let _active = self.done.wait_while(active, |set| set.contains(&key)).unwrap_or_else(|e| e.into_inner());
+            return None;
+        }
+        active.insert(key.clone());
+        Some(InflightGuard { inflight: self, key })
+    }
+}
+
 struct Design {
     target: Target,
     room: Mutex<Room>,
     cache: Mutex<PageCache>,
+    inflight: Inflight,
     remote: sheet_render::Images,
     revoked: AtomicBool,
 }
@@ -103,6 +154,7 @@ struct Design {
 struct PageCache {
     stamp: (i64, i64, u64),
     version: String,
+    warmed_version: String,
     doc: Option<Arc<sheet_model::Document>>,
     doc_name: String,
     page_ids: Vec<sheet_model::PageId>,
@@ -112,6 +164,56 @@ struct PageCache {
     responses: HashMap<(usize, Artwork), Arc<[u8]>>,
     order: VecDeque<(usize, Artwork)>,
     total_bytes: usize,
+    overview_bytes: usize,
+}
+
+impl PageCache {
+    fn touch_prepared(&mut self, index: usize) -> Option<Arc<sheet_render::capture::PagePreview>> {
+        let pos = self.prepared.iter().position(|(i, _)| *i == index)?;
+        let entry = self.prepared.remove(pos)?;
+        let preview = entry.1.clone();
+        self.prepared.push_back(entry);
+        Some(preview)
+    }
+
+    fn insert_prepared(&mut self, index: usize, preview: Arc<sheet_render::capture::PagePreview>) -> Arc<sheet_render::capture::PagePreview> {
+        if let Some(existing) = self.touch_prepared(index) {
+            return existing;
+        }
+        if self.prepared.len() >= MAX_PREPARED {
+            self.prepared.pop_front();
+        }
+        self.prepared.push_back((index, preview.clone()));
+        preview
+    }
+
+    fn insert_response(&mut self, index: usize, artwork: Artwork, bytes: Arc<[u8]>) {
+        if self.responses.contains_key(&(index, artwork)) {
+            return;
+        }
+        while self.order.len() >= MAX_RESPONSES
+            || (!self.order.is_empty() && self.total_bytes + bytes.len() > MAX_BYTES)
+        {
+            // Evict tiles before ever touching any page's pre-warmed overview.
+            let victim = self.order.iter().position(|&(_, a)| a != Artwork::Overview)
+                .or_else(|| self.order.iter().position(|&(i, a)| i != index || a != Artwork::Overview))
+                .unwrap_or(0);
+            if let Some(evicted_key) = self.order.remove(victim)
+                && let Some(evicted) = self.responses.remove(&evicted_key)
+            {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.len());
+                if evicted_key.1 == Artwork::Overview {
+                    self.overview_bytes = self.overview_bytes.saturating_sub(evicted.len());
+                }
+            }
+        }
+        self.total_bytes += bytes.len();
+        if artwork == Artwork::Overview {
+            self.overview_bytes += bytes.len();
+        }
+        self.responses.insert((index, artwork), bytes);
+        self.order.push_back((index, artwork));
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -137,7 +239,12 @@ impl Viewer {
         let server = Arc::new(Server::http((Ipv4Addr::LOCALHOST, port))
             .map_err(|_| format!("Sharing port {port} is busy. Close the other copy of Sheet or free this port and retry."))?);
         let state = Arc::new(State {
-            host, probe: random_key()?, links: Mutex::default(), stopped: AtomicBool::new(false),
+            host,
+            probe: random_key()?,
+            links: Mutex::default(),
+            warm_queue: Mutex::default(),
+            warm_ready: Condvar::new(),
+            stopped: AtomicBool::new(false),
         });
         let viewer = Self { state, server };
         for _ in 0..WORKERS {
@@ -154,6 +261,13 @@ impl Viewer {
                 }
             }).map_err(|_| "Could not start the viewer. Close unused tabs and try again.")?;
         }
+        for _ in 0..WARM_WORKERS {
+            let db = Db::open_worker(path).map_err(|_| "Could not open the design library. Reopen this file and try again.")?;
+            let state = viewer.state.clone();
+            std::thread::Builder::new().name("sheet-viewer-warm".into()).spawn(move || {
+                state.warm_loop(&db);
+            }).map_err(|_| "Could not start the viewer prewarmer. Close unused tabs and try again.")?;
+        }
         Ok(viewer)
     }
 
@@ -164,10 +278,16 @@ impl Viewer {
         if !valid_id(&target.design) { return Err("This design has an invalid ID. Duplicate it and share the copy.".into()); }
         let token = random_key()?;
         let design = Arc::new(Design {
-            target, room: Mutex::default(), cache: Mutex::default(), revoked: AtomicBool::new(false),
+            target,
+            room: Mutex::default(),
+            cache: Mutex::default(),
+            inflight: Inflight::default(),
+            revoked: AtomicBool::new(false),
             remote: sheet_render::Images::new(Arc::new(|_| None), true),
         });
         self.state.links.lock().unwrap_or_else(|e| e.into_inner()).insert(token.clone(), design.clone());
+        // Pre-warm all pages immediately so first load and page switches hit RAM.
+        self.state.enqueue_discover(&design);
         Ok(Link { state: self.state.clone(), token, design })
     }
 }
@@ -193,6 +313,7 @@ impl Drop for Link {
 impl Drop for Viewer {
     fn drop(&mut self) {
         self.state.stopped.store(true, Ordering::Release);
+        self.state.warm_ready.notify_all();
         for _ in 0..WORKERS { self.server.unblock(); }
     }
 }
@@ -222,6 +343,80 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl State {
+    fn enqueue_discover(&self, design: &Arc<Design>) {
+        if self.stopped.load(Ordering::Acquire) || design.revoked.load(Ordering::Acquire) {
+            return;
+        }
+        let mut queue = self.warm_queue.lock().unwrap_or_else(|e| e.into_inner());
+        queue.push_back(WarmJob::Discover(Arc::downgrade(design)));
+        self.warm_ready.notify_one();
+    }
+
+    fn warm_loop(&self, db: &Db) {
+        loop {
+            let job = {
+                let mut queue = self.warm_queue.lock().unwrap_or_else(|e| e.into_inner());
+                while queue.is_empty() && !self.stopped.load(Ordering::Acquire) {
+                    queue = self.warm_ready.wait(queue).unwrap_or_else(|e| e.into_inner());
+                }
+                if self.stopped.load(Ordering::Acquire) {
+                    return;
+                }
+                queue.pop_front()
+            };
+            let Some(job) = job else { continue };
+            match job {
+                WarmJob::Discover(weak) => {
+                    let Some(design) = weak.upgrade() else { continue };
+                    if design.revoked.load(Ordering::Acquire) { continue; }
+                    let Ok(Some(revision)) = db.live_design_revision(&design.target.design, design.target.branch.as_deref()) else { continue };
+                    let Ok(version) = design.version(db, revision) else { continue };
+                    if design.ensure_doc(db, revision, &version).is_err() { continue; }
+                    let pages_to_warm: Vec<usize> = {
+                        let mut cache = design.cache.lock().unwrap_or_else(|e| e.into_inner());
+                        if cache.version != version || cache.warmed_version == version {
+                            continue;
+                        }
+                        cache.warmed_version = version.clone();
+                        let count = cache.page_ids.len();
+                        let default_idx = cache.default_index.min(count.saturating_sub(1));
+                        let mut order = Vec::with_capacity(count);
+                        if count > 0 {
+                            order.push(default_idx);
+                            for dist in 1..count {
+                                if default_idx + dist < count { order.push(default_idx + dist); }
+                                if dist <= default_idx { order.push(default_idx - dist); }
+                            }
+                        }
+                        order.retain(|&i| !cache.responses.contains_key(&(i, Artwork::Overview)));
+                        order
+                    };
+                    if !pages_to_warm.is_empty() {
+                        let mut queue = self.warm_queue.lock().unwrap_or_else(|e| e.into_inner());
+                        for idx in pages_to_warm {
+                            queue.push_back(WarmJob::Page(Arc::downgrade(&design), version.clone(), idx));
+                        }
+                        self.warm_ready.notify_all();
+                    }
+                }
+                WarmJob::Page(weak, version, index) => {
+                    let Some(design) = weak.upgrade() else { continue };
+                    if self.stopped.load(Ordering::Acquire) || design.revoked.load(Ordering::Acquire) { continue; }
+                    let should_warm = {
+                        let cache = design.cache.lock().unwrap_or_else(|e| e.into_inner());
+                        cache.version == version
+                            && index < cache.page_ids.len()
+                            && !cache.responses.contains_key(&(index, Artwork::Overview))
+                            && cache.overview_bytes < MAX_WARM_BYTES
+                    };
+                    if should_warm {
+                        let _ = design.render_cached(db, &version, index, Artwork::Overview);
+                    }
+                }
+            }
+        }
+    }
+
     fn handle(&self, db: &Db, req: &Request) -> Reply {
         let header = |key: &'static str| req.headers().iter().find(|h| h.field.equiv(key)).map(|h| h.value.as_str());
         if req.method() != &Method::Get || !header("Host").is_some_and(|h| h.eq_ignore_ascii_case(&self.host)) {
@@ -248,8 +443,8 @@ impl State {
         let design = self.links.lock().unwrap_or_else(|e| e.into_inner()).get(token).cloned();
         let Some(design) = design.filter(|d| d.target.design == id) else { return error(403) };
         let response = match action {
-            "session" => design.presence(db, header("X-Sheet-Guest")),
-            "page" => design.page(db, None, Artwork::Overview, None),
+            "session" => design.presence(self, db, header("X-Sheet-Guest")),
+            "page" => design.page(self, db, None, Artwork::Overview, None),
             _ => {
                 let mut parts = action.split('/');
                 let kind = parts.next();
@@ -265,7 +460,7 @@ impl State {
                     _ => return error(404),
                 };
                 if parts.next().is_some() { return error(404); }
-                design.page(db, Some(index), artwork, header("X-Sheet-Version"))
+                design.page(self, db, Some(index), artwork, header("X-Sheet-Version"))
             }
         };
         if design.revoked.load(Ordering::Acquire) { error(410) } else { response }
@@ -283,11 +478,18 @@ impl Design {
         self.version_stamp(db, revision).map(|(_, v)| v)
     }
 
-    fn presence(&self, db: &Db, key: Option<&str>) -> Reply {
+    fn presence(self: &Arc<Self>, state: &State, db: &Db, key: Option<&str>) -> Reply {
         let Some(key) = key.filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())) else { return error(400) };
         let t = &self.target;
         let Ok(Some(revision)) = db.live_design_revision(&t.design, t.branch.as_deref()) else { return error(410) };
         let Ok(version) = self.version(db, revision) else { return error(503) };
+        let needs_warm = {
+            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.version != version
+        };
+        if needs_warm {
+            state.enqueue_discover(self);
+        }
         let now = Instant::now();
         let mut room = self.room.lock().unwrap_or_else(|e| e.into_inner());
         let Some(guest) = room.visit(key, now) else { return error(429) };
@@ -296,22 +498,147 @@ impl Design {
         reply(200, "application/json", json!({"version":version, "guests":guests, "you":guest.name}).to_string().into_bytes())
     }
 
-    fn page(&self, db: &Db, requested: Option<usize>, artwork: Artwork, expected: Option<&str>) -> Reply {
+    fn ensure_doc(&self, db: &Db, revision: i64, expected_version: &str) -> Result<String, u16> {
+        loop {
+            {
+                let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                if cache.version == expected_version && cache.doc.is_some() {
+                    return Ok(cache.version.clone());
+                }
+            }
+            if self.revoked.load(Ordering::Acquire) { return Err(410); }
+            let Some(_guard) = self.inflight.claim_or_wait(InflightKey::Doc(revision)) else {
+                continue;
+            };
+            {
+                let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                if cache.version == expected_version && cache.doc.is_some() {
+                    return Ok(cache.version.clone());
+                }
+            }
+            let t = &self.target;
+            let Ok((doc_rev, doc)) = db.live_document(&t.design, t.branch.as_deref()) else { return Err(410) };
+            let Ok((doc_stamp, doc_version)) = self.version_stamp(db, doc_rev) else { return Err(503) };
+            let pages = doc.pages();
+            let default_index = pages.iter().position(|p| p.id == t.page).unwrap_or(0);
+            let page_ids: Vec<_> = pages.iter().map(|p| p.id.clone()).collect();
+            let page_names: Vec<_> = pages.iter().map(|p| p.name.clone()).collect();
+            let doc_name = doc.name.clone();
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.doc.is_none() || doc_stamp > cache.stamp {
+                *cache = PageCache {
+                    stamp: doc_stamp,
+                    version: doc_version.clone(),
+                    warmed_version: String::new(),
+                    doc: Some(doc),
+                    doc_name,
+                    page_ids,
+                    page_names,
+                    default_index,
+                    ..Default::default()
+                };
+            }
+            return Ok(cache.version.clone());
+        }
+    }
+
+    fn get_or_prepare_preview(&self, db: &Db, version: &str, index: usize) -> Result<Arc<sheet_render::capture::PagePreview>, u16> {
+        loop {
+            let doc_and_page = {
+                let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                if cache.version != version { return Err(409); }
+                if let Some(hit) = cache.touch_prepared(index) {
+                    return Ok(hit);
+                }
+                let Some(doc) = cache.doc.clone() else { return Err(503) };
+                let Some(page_id) = cache.page_ids.get(index).cloned() else { return Err(404) };
+                (doc, page_id)
+            };
+            if self.revoked.load(Ordering::Acquire) { return Err(410); }
+            let Some(_guard) = self.inflight.claim_or_wait(InflightKey::Preview(version.to_owned(), index)) else {
+                continue;
+            };
+            {
+                let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                if cache.version != version { return Err(409); }
+                if let Some(hit) = cache.touch_prepared(index) {
+                    return Ok(hit);
+                }
+            }
+            let (doc, page_id) = doc_and_page;
+            let images = self.remote.web_preview(crate::tools::design_images(db, &doc).asset_source());
+            let built = Arc::new(sheet_render::capture::page_preview(doc, &page_id, &images));
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.version == version {
+                return Ok(cache.insert_prepared(index, built));
+            }
+            return Ok(built);
+        }
+    }
+
+    fn render_cached(&self, db: &Db, version: &str, index: usize, artwork: Artwork) -> Result<Arc<[u8]>, u16> {
+        loop {
+            {
+                let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                if cache.version == version
+                    && let Some(hit) = cache.responses.get(&(index, artwork))
+                {
+                    return Ok(hit.clone());
+                }
+            }
+            if self.revoked.load(Ordering::Acquire) { return Err(410); }
+            let Some(_guard) = self.inflight.claim_or_wait(InflightKey::Render(version.to_owned(), index, artwork)) else {
+                continue;
+            };
+            let (doc_name, page_names) = {
+                let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                if cache.version != version { return Err(409); }
+                if let Some(hit) = cache.responses.get(&(index, artwork)) {
+                    return Ok(hit.clone());
+                }
+                (cache.doc_name.clone(), cache.page_names.clone())
+            };
+            let preview = self.get_or_prepare_preview(db, version, index)?;
+            let bytes: Arc<[u8]> = match artwork {
+                Artwork::Tile { level, column, row } => match preview.tile(level, column, row) {
+                    Ok(image) => image.bytes.into(),
+                    Err(sheet_render::CaptureError::InvalidPreview(_)) => return Err(404),
+                    Err(_) => return Err(503),
+                },
+                Artwork::Overview => {
+                    let Ok(image) = preview.overview() else { return Err(503) };
+                    // One JSON line followed by the complete page image. Tiles reuse this layout.
+                    let mut data = json!({
+                        "name": doc_name, "branch": self.target.branch_name, "version": version,
+                        "pages": page_names, "index": index,
+                        "region": preview.region(), "layers": preview.layers, "mime": image.format.mime(), "more": false,
+                    }).to_string().into_bytes();
+                    data.push(b'\n');
+                    data.extend_from_slice(&image.bytes);
+                    data.into()
+                }
+            };
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.version == version {
+                cache.insert_response(index, artwork, bytes.clone());
+            }
+            return Ok(bytes);
+        }
+    }
+
+    fn page(self: &Arc<Self>, state: &State, db: &Db, requested: Option<usize>, artwork: Artwork, expected: Option<&str>) -> Reply {
         let t = &self.target;
         let Ok(Some(revision)) = db.live_design_revision(&t.design, t.branch.as_deref()) else { return error(410) };
-        let Ok(mut version) = self.version(db, revision) else { return error(503) };
+        let Ok(version) = self.version(db, revision) else { return error(503) };
         if matches!(artwork, Artwork::Tile { .. }) && expected != Some(version.as_str()) {
             return error(409);
         }
 
-        // Fast path: check cached responses and prepared layouts without reading the document JSON
-        // or holding the cache mutex across rendering.
-        let mut prepared_preview: Option<Arc<sheet_render::capture::PagePreview>> = None;
-        let mut doc_to_prepare: Option<(Arc<sheet_model::Document>, sheet_model::PageId)> = None;
-        let mut meta: Option<(String, Vec<String>, usize)> = None;
+        // Fast path: cache hit on current version.
+        let mut loaded_version = version.clone();
         {
             let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            if cache.version == version && let Some(doc) = &cache.doc {
+            if cache.version == version && cache.doc.is_some() {
                 let page_count = cache.page_ids.len();
                 if matches!(artwork, Artwork::Tile { .. }) && requested.is_none_or(|i| i >= page_count) {
                     return error(404);
@@ -320,126 +647,34 @@ impl Design {
                 if let Some(hit) = cache.responses.get(&(index, artwork)) {
                     return reply(200, artwork.mime(), hit.clone());
                 }
-                meta = Some((cache.doc_name.clone(), cache.page_names.clone(), index));
-                if let Some((_, preview)) = cache.prepared.iter().find(|(i, _)| *i == index) {
-                    prepared_preview = Some(preview.clone());
-                } else if let Some(page_id) = cache.page_ids.get(index) {
-                    doc_to_prepare = Some((doc.clone(), page_id.clone()));
-                } else {
-                    return error(404);
+            } else {
+                drop(cache);
+                match self.ensure_doc(db, revision, &version) {
+                    Ok(v) => loaded_version = v,
+                    Err(code) => return error(code),
                 }
+                if matches!(artwork, Artwork::Tile { .. }) && expected != Some(loaded_version.as_str()) {
+                    return error(409);
+                }
+                // Trigger background warming for all pages of this newly loaded version.
+                state.enqueue_discover(self);
             }
         }
 
-        // Cache miss on document version: load the document once outside the lock.
-        if meta.is_none() {
-            if self.revoked.load(Ordering::Acquire) { return error(410); }
-            let Ok((doc_rev, doc)) = db.live_document(&t.design, t.branch.as_deref()) else { return error(410) };
-            let Ok((doc_stamp, doc_version)) = self.version_stamp(db, doc_rev) else { return error(503) };
-            version = doc_version;
-            if matches!(artwork, Artwork::Tile { .. }) && expected != Some(version.as_str()) {
-                return error(409);
-            }
-            let pages = doc.pages();
-            if matches!(artwork, Artwork::Tile { .. }) && requested.is_none_or(|i| i >= pages.len()) {
+        let index = {
+            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let page_count = cache.page_ids.len();
+            if matches!(artwork, Artwork::Tile { .. }) && requested.is_none_or(|i| i >= page_count) {
                 return error(404);
             }
-            let default_index = pages.iter().position(|p| p.id == t.page).unwrap_or(0);
-            let index = requested.filter(|&i| i < pages.len()).unwrap_or(default_index);
-            let Some(page) = pages.get(index) else { return error(404) };
-            let page_ids: Vec<_> = pages.iter().map(|p| p.id.clone()).collect();
-            let page_names: Vec<_> = pages.iter().map(|p| p.name.clone()).collect();
-            let doc_name = doc.name.clone();
-            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            if cache.doc.is_none() || doc_stamp > cache.stamp {
-                *cache = PageCache {
-                    stamp: doc_stamp,
-                    version: version.clone(),
-                    doc: Some(doc.clone()),
-                    doc_name: doc_name.clone(),
-                    page_ids,
-                    page_names: page_names.clone(),
-                    default_index,
-                    ..Default::default()
-                };
-            } else if cache.version == version {
-                if let Some(hit) = cache.responses.get(&(index, artwork)) {
-                    return reply(200, artwork.mime(), hit.clone());
-                }
-                if let Some((_, preview)) = cache.prepared.iter().find(|(i, _)| *i == index) {
-                    prepared_preview = Some(preview.clone());
-                }
-            }
-            if prepared_preview.is_none() {
-                doc_to_prepare = Some((doc, page.id.clone()));
-            }
-            meta = Some((doc_name, page_names, index));
-        }
-
-        if self.revoked.load(Ordering::Acquire) { return error(410); }
-        let Some((doc_name, page_names, index)) = meta else { return error(503) };
-
-        let preview = match prepared_preview {
-            Some(p) => p,
-            None => {
-                let Some((doc, page_id)) = doc_to_prepare else { return error(503) };
-                let images = self.remote.web_preview(crate::tools::design_images(db, &doc).asset_source());
-                let built = Arc::new(sheet_render::capture::page_preview(doc, &page_id, &images));
-                let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-                if cache.version == version {
-                    if let Some((_, existing)) = cache.prepared.iter().find(|(i, _)| *i == index) {
-                        existing.clone()
-                    } else {
-                        if cache.prepared.len() >= 4 {
-                            cache.prepared.pop_front();
-                        }
-                        cache.prepared.push_back((index, built.clone()));
-                        built
-                    }
-                } else {
-                    built
-                }
-            }
+            let idx = requested.filter(|&i| i < page_count).unwrap_or(cache.default_index);
+            if idx >= page_count { return error(404); }
+            idx
         };
 
-        // Render tile or overview outside the cache lock so multiple workers run in parallel.
-        let bytes: Arc<[u8]> = match artwork {
-            Artwork::Tile { level, column, row } => match preview.tile(level, column, row) {
-                Ok(image) => image.bytes.into(),
-                Err(sheet_render::CaptureError::InvalidPreview(_)) => return error(404),
-                Err(_) => return error(503),
-            },
-            Artwork::Overview => {
-                let Ok(image) = preview.overview() else { return error(503) };
-                // One JSON line followed by the complete page image. Tiles reuse this layout.
-                let mut data = json!({
-                    "name": doc_name, "branch": t.branch_name, "version": version,
-                    "pages": page_names, "index": index,
-                    "region": preview.region(), "layers": preview.layers, "mime": image.format.mime(), "more": false,
-                }).to_string().into_bytes();
-                data.push(b'\n');
-                data.extend_from_slice(&image.bytes);
-                data.into()
-            }
-        };
-
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.version == version && !cache.responses.contains_key(&(index, artwork)) {
-            const MAX_RESPONSES: usize = 128;
-            const MAX_BYTES: usize = 64 * 1024 * 1024;
-            while cache.order.len() >= MAX_RESPONSES || (!cache.order.is_empty() && cache.total_bytes + bytes.len() > MAX_BYTES) {
-                // Panning through a page shouldn't evict its expensive first render.
-                let victim = cache.order.iter().position(|&(i, a)| i != index || a != Artwork::Overview).unwrap_or(0);
-                if let Some(evicted_key) = cache.order.remove(victim)
-                    && let Some(evicted) = cache.responses.remove(&evicted_key)
-                {
-                    cache.total_bytes = cache.total_bytes.saturating_sub(evicted.len());
-                }
-            }
-            cache.total_bytes += bytes.len();
-            cache.responses.insert((index, artwork), bytes.clone());
-            cache.order.push_back((index, artwork));
+        match self.render_cached(db, &loaded_version, index, artwork) {
+            Ok(bytes) => reply(200, artwork.mime(), bytes),
+            Err(code) => error(code),
         }
-        reply(200, artwork.mime(), bytes)
     }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { useViewer, type Guest, type Ready, type Rect } from './session'
 import { Artwork, type ArtworkHandle } from './artwork'
@@ -27,7 +27,7 @@ function formatZoom(z: number) {
   return (z < 0.01 ? (z * 100).toFixed(1) : Math.round(z * 100)) + '%'
 }
 
-function Canvas({ info, page, index, choose, status }: Ready & { choose: (index: number) => void }) {
+function Canvas({ info, page, index, choose, prefetch, status }: Ready & { choose: (index: number) => void; prefetch: (index: number) => void }) {
   const [sidebar, showSidebar] = useState(() => innerWidth > 720)
   const [people, showPeople] = useState(false)
   const [dark, setDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches)
@@ -47,6 +47,12 @@ function Canvas({ info, page, index, choose, status }: Ready & { choose: (index:
   const fitted = fit(selected ?? [0, 0, w, h], width, height)
   const cameraRef = useRef(fitted)
   if (!manualRef.current) cameraRef.current = fitted
+
+  useLayoutEffect(() => {
+    if (!manualRef.current && percentRef.current) {
+      percentRef.current.textContent = formatZoom(fitted.z)
+    }
+  }, [index, fitted.z])
 
   const schedulePaint = (next: Camera, interacting: boolean) => {
     manualRef.current = true
@@ -72,6 +78,16 @@ function Canvas({ info, page, index, choose, status }: Ready & { choose: (index:
     select(layer)
     artworkRef.current?.paint(next, false)
     if (innerWidth <= 720) showSidebar(false)
+  }
+  function switchPage(nextIndex: number) {
+    if (nextIndex === index) {
+      focus()
+      return
+    }
+    manualRef.current = false
+    select(undefined)
+    if (innerWidth <= 720) showSidebar(false)
+    choose(nextIndex)
   }
   const move = useEffectEvent((adjust: (current: Camera) => Camera) => {
     schedulePaint(adjust(cameraRef.current), true)
@@ -172,7 +188,10 @@ function Canvas({ info, page, index, choose, status }: Ready & { choose: (index:
           </> : <>
             <h2>Pages</h2>
             <div className="list pages">{info.pages.map((name, i) => <button key={i} aria-current={index === i}
-              onClick={() => { focus(); choose(i) }}><Icon name="file" /><span>{name}</span></button>)}</div>
+              onPointerEnter={() => prefetch(i)}
+              onFocus={() => prefetch(i)}
+              onPointerDown={() => prefetch(i)}
+              onClick={() => switchPage(i)}><Icon name="file" /><span>{name}</span></button>)}</div>
             <hr />
             <h2>Layers</h2>
             <div className="list">{page.layers.map(([name, , glyph], i) => <button key={i} aria-current={selection === i}
@@ -204,7 +223,7 @@ function Canvas({ info, page, index, choose, status }: Ready & { choose: (index:
             pointers.current.set(e.pointerId, point)
             schedulePaint(drag(cameraRef.current, previous, point, other), true)
           }}>
-          <Artwork key={index + ':' + page.version} handle={artworkRef} page={page} index={index} name={info.pages[index]}
+          <Artwork key={page.version} handle={artworkRef} page={page} index={index} name={info.pages[index]}
             cameraRef={cameraRef} width={width} height={height} status={status} dark={dark} selected={selected} />
         </div>
         {status !== 'connected' && <div className="connection" role="status">
@@ -224,8 +243,8 @@ function Canvas({ info, page, index, choose, status }: Ready & { choose: (index:
 }
 
 function Viewer() {
-  const { view, choose } = useViewer()
-  if (view.kind === 'ready') return <Canvas {...view} choose={choose} />
+  const { view, choose, prefetch } = useViewer()
+  if (view.kind === 'ready') return <Canvas {...view} choose={choose} prefetch={prefetch} />
   return <div className="status" role="status">
     {view.kind === 'loading' ? <>
       <i className="spinner" aria-hidden="true" />

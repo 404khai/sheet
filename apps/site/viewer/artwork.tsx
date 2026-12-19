@@ -17,6 +17,8 @@ type Props = Pick<Ready, 'page' | 'index' | 'status'> & {
   handle?: Ref<ArtworkHandle>
 }
 
+const MAX_TILE_PAGES = 6
+
 function truncateText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
   if (ctx.measureText(text).width <= maxWidth) return text
   const ellipsis = '…'
@@ -31,7 +33,8 @@ function truncateText(ctx: CanvasRenderingContext2D, text: string, maxWidth: num
   return text.slice(0, lo) + ellipsis
 }
 
-// Artwork is keyed by page and version so saved edits never reuse stale tiles.
+// Artwork is keyed by version only so page switches reuse the live canvas and
+// preserve per-page tile caches without remounting or reallocating backing stores.
 export function Artwork({ page, index, cameraRef, width, height, name, status, dark, selected, handle }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null)
@@ -39,6 +42,8 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, d
   const settleTimerRef = useRef<number | undefined>(undefined)
   const lastLevelRef = useRef<number | undefined>(undefined)
   const lastAreaKeyRef = useRef('')
+  const prevIndexRef = useRef(index)
+  const tileCachesRef = useRef(new Map<number, ReturnType<typeof tileCache>>())
   const [retry, refresh] = useReducer(n => n + 1, 0)
   const [failed, setFailed] = useState(false)
   const [density, setDensity] = useState(window.devicePixelRatio)
@@ -56,13 +61,45 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, d
   const [, , w, h] = page.region
 
   const paintRef = useRef<(cam: Camera, interacting?: boolean) => void>(() => {})
-  const [tiles] = useState(() => tileCache(
-    (key, signal) => loadTile(index + '/' + key, page.version, signal),
-    () => paintRef.current(cameraRef.current, false),
-    () => setFailed(true),
-    4,
-    96,
-  ))
+
+  const getTiles = (pageIndex: number) => {
+    const map = tileCachesRef.current
+    const hit = map.get(pageIndex)
+    if (hit) {
+      map.delete(pageIndex)
+      map.set(pageIndex, hit)
+      return hit
+    }
+    const created = tileCache(
+      (key, signal) => loadTile(pageIndex + '/' + key, page.version, signal),
+      () => {
+        if (prevIndexRef.current === pageIndex) paintRef.current(cameraRef.current, false)
+      },
+      () => {
+        if (prevIndexRef.current === pageIndex) setFailed(true)
+      },
+      4,
+      64,
+    )
+    map.set(pageIndex, created)
+    while (map.size > MAX_TILE_PAGES) {
+      const oldest = map.entries().next()
+      if (oldest.done) break
+      oldest.value[1].clear()
+      map.delete(oldest.value[0])
+    }
+    return created
+  }
+
+  if (prevIndexRef.current !== index) {
+    tileCachesRef.current.get(prevIndexRef.current)?.show()
+    prevIndexRef.current = index
+    clearTimeout(tileTimerRef.current)
+    lastAreaKeyRef.current = ''
+    lastLevelRef.current = undefined
+  }
+
+  const tiles = getTiles(index)
 
   const syncTiles = (cam: Camera) => {
     if (status !== 'connected' || width <= 0 || height <= 0) {
@@ -79,7 +116,7 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, d
       tiles.show()
       return
     }
-    const areaKey = area.level + ':' + area.left + ':' + area.top + ':' + area.right + ':' + area.bottom
+    const areaKey = index + ':' + area.level + ':' + area.left + ':' + area.top + ':' + area.right + ':' + area.bottom
     if (areaKey === lastAreaKeyRef.current) return
     lastAreaKeyRef.current = areaKey
     clearTimeout(tileTimerRef.current)
@@ -148,7 +185,7 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, d
       const clipL = Math.max(0, px), clipT = Math.max(0, py)
       const clipR = Math.min(cw, px + pw), clipB = Math.min(ch, py + ph)
       if (clipR > clipL && clipB > clipT) {
-        const img = page.image
+        const img = page.image as CanvasImageSource & { width: number; height: number }
         const sx = ((clipL - px) / pw) * img.width
         const sy = ((clipT - py) / ph) * img.height
         const sw = ((clipR - clipL) / pw) * img.width
@@ -224,21 +261,19 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, d
   useEffect(() => () => {
     clearTimeout(tileTimerRef.current)
     clearTimeout(settleTimerRef.current)
-    tiles.clear()
-  }, [tiles])
-
-  useEffect(() => () => {
-    page.image.close()
-  }, [page.image])
+    for (const cache of tileCachesRef.current.values()) cache.clear()
+    tileCachesRef.current.clear()
+  }, [])
 
   useEffect(() => {
+    setFailed(false)
     lastAreaKeyRef.current = ''
     syncTiles(cameraRef.current)
-  }, [retry, status])
+  }, [retry, status, index])
 
   useLayoutEffect(() => {
     draw(cameraRef.current, false)
-  }, [page, width, height, ratio, dark, selected])
+  }, [page, index, width, height, ratio, dark, selected])
 
   return <>
     <canvas className="art" ref={canvas} aria-label={name} width={Math.round(width * ratio)} height={Math.round(height * ratio)} />

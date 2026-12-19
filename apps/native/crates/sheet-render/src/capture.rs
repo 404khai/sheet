@@ -368,10 +368,10 @@ fn draw_observed<T>(mut scene: Scene, ratio: f32, format: ImageFormat, transpare
     scene.shaders = surface_stills(&gpu, &scene.doc, &scene.styled, &scene.layout, ratio.max(2.0), scene.screen, Some(scene.region));
     let mut rt = Runtime::new(scene, view, (w, h), rune::Env::new(false, ratio));
     rt.set_transparent(transparent);
-    // A large readback can be hundreds of MiB. Finish encoding it before
-    // allocating another large one, even when many agents export at once.
+    // Huge readbacks (48+ MiB RGBA) serialize end-to-end; normal pages overlap
+    // GPU rendering (bounded by DrawSlots) with CPU encoding across workers.
     static LARGE: Mutex<()> = Mutex::new(());
-    let _large = (pw * ph > 2_000_000).then(|| LARGE.lock().unwrap_or_else(|e| e.into_inner()));
+    let _large = (pw * ph > 12_000_000).then(|| LARGE.lock().unwrap_or_else(|e| e.into_inner()));
     let opaque_bg = rt.state.background.a >= 1.0;
     let (mut rgba, painted) = crate::Images::painted(|| draw_pixels(&gpu, pw, ph, &mut rt));
     if transparent && !opaque_bg { straight_alpha(&mut rgba); }
@@ -454,8 +454,8 @@ pub(crate) fn encode(rgba: &[u8], w: u32, h: u32, format: ImageFormat) -> Result
             // Large shared pages need a fast first encode, crisp type and lossless alpha.
             let mut config = webp::WebPConfig::new()
                 .map_err(|_| CaptureError::Encode("Could not initialize WebP.".into()))?;
-            config.quality = 96.;
-            config.method = 1;
+            config.quality = 94.;
+            config.method = 0;
             config.thread_level = 1;
             return webp::Encoder::from_rgba(rgba, w, h).encode_advanced(&config)
                 .map(|bytes| bytes.to_vec()).map_err(|e| CaptureError::Encode(format!("WebP: {e:?}")));
