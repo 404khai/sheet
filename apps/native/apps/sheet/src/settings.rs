@@ -621,23 +621,25 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn window_tint_follows_system_appearance_above_the_material() {
+    fn home_tint_stops_inside_the_frosted_rim_in_both_appearances() {
         let app = App::init_at(":memory:".into(), true);
         assert_eq!(app.prefs.theme, ThemeChoice::System);
         let mut rt = rune::Runtime::new(app, crate::view, (1100.0, 760.0), rune::Env::default());
-        let sidebar = Color::srgba_u8(28, 28, 28, 255);
         for dark in [false, true, false] {
             rt.set_system_dark(dark);
             rt.frame(0.016);
             rt.settle_all();
             rt.frame(0.5);
-            assert_eq!(rt.state.view_theme.get().dark, dark);
-            assert_eq!(rt.system_materials().iter().any(|m| m.material == rune::SystemMaterial::Sidebar), dark);
-            let fills: Vec<_> = rt.elements().into_iter()
-                .filter(|e| e.rect == [0.0, 0.0, 1100.0, 760.0] && e.fill.a > 0.0)
-                .map(|e| e.fill).collect();
-            let expected = if dark { vec![sidebar.alpha(0.7), sidebar.alpha(0.6)] } else { vec![Color::WHITE.alpha(0.72)] };
-            assert_eq!(fills, expected);
+            let theme = rt.state.view_theme.get();
+            assert_eq!(theme.dark, dark);
+            let [rim] = rt.system_materials() else { panic!("expected one window material") };
+            assert_eq!(rim.material, rune::SystemMaterial::Sidebar);
+            assert_eq!(rim.params.get_macos_material(), (!dark).then_some(rune::MacVisualEffectMaterial::FullScreenUi));
+            assert_eq!(rt.presented("window/rim"), Some(([0., 0., 1100., 760.], 1.)));
+            let home = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("home/surface")).expect("home");
+            assert_eq!(home.fill, theme.vibrancy_tint);
+            assert_eq!(home.rect, [8., 8., 1084., 744.]);
+            assert_eq!(home.radius, crate::window_material::RADIUS);
         }
     }
 

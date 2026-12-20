@@ -1,47 +1,59 @@
-//! The light window's material (macOS). Rune offers only the sidebar, popover and glass
-//! materials; in light the sidebar goes pale grey and glass is clear. Light wears AppKit's
-//! full-screen UI material instead, as one `NSVisualEffectView` behind the window's
-//! transparent content view, so Rune's view (and its own material views) draw over it.
-//! Dark keeps Rune's sidebar material and hides this one.
+//! One window-sized material stays in place across Home, the editor and their overlays.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use rune::{El, MaterialParams, SystemMaterial, el};
+use crate::theme::Theme;
 
-/// Whether the screen on show wants the light material, set as the view is built.
-static LIGHT: AtomicBool = AtomicBool::new(false);
+pub(crate) const GUTTER: f32 = if cfg!(target_os = "macos") { 8. } else { 10. };
+pub(crate) const HEADER: f32 = if cfg!(target_os = "macos") { 42. } else { 52. };
+#[cfg(target_os = "macos")]
+pub(crate) const RADIUS: f32 = 14.;
 
-/// The native view is visible only in light mode with vibrancy enabled.
-pub(crate) fn want_light(light: bool) {
-    LIGHT.store(light, Ordering::Relaxed);
+pub(crate) fn window(t: &Theme, content: El) -> El {
+    let screen = el().w_full().h_full();
+    // Keep the content at the same depth when the user toggles vibrancy.
+    let screen = if t.vibrant_window() {
+        // Fading a native view mixes sharp desktop detail back into the blur.
+        // Keep it at full strength and tint only the inset surfaces above it.
+        let material = if t.dark { MaterialParams::new() }
+            else { MaterialParams::new().macos_material(rune::MacVisualEffectMaterial::FullScreenUi) };
+        let rim = el().key("window/rim").absolute(0., 0.).w_full().h_full().inert()
+            .fill(t.background.alpha(0.7)).system_material_with(SystemMaterial::Sidebar, material);
+        screen.child(rim)
+    } else {
+        screen.fill(t.background)
+    };
+    let screen = screen.child(content);
+    #[cfg(target_os = "macos")]
+    let screen = screen.child(el().key("window/drag").absolute(0., 0.).w_full().h(GUTTER + 4.).window_drag());
+    screen
 }
 
-/// The installed light material, kept in step with the window from the one frame-drawn hook
-/// (`window_haptics::install`; Rune keeps a single `on_frame_drawn`).
+/// Clip the contents separately so the soft shadow can extend into the rim.
 #[cfg(target_os = "macos")]
-#[derive(Default)]
-pub(crate) struct Material {
-    /// The installed view and the window number it lives in, so a new window gets its own.
-    installed: Option<(isize, objc2::rc::Retained<objc2_app_kit::NSVisualEffectView>)>,
+pub(crate) fn raised(t: &Theme, pane: El, content: El) -> El {
+    pane.radius(RADIUS).continuous_corners().shadow_outside()
+        .box_shadow(rune::Shadow { x: 0., y: 3., blur: 12., spread: -2., color: t.shadow, inset: false })
+        .child(content.w_full().h_full().radius(RADIUS).continuous_corners().clip_rounded(RADIUS))
 }
 
+// The traffic lights stay in the same place when switching screens. AppKit
+// takes physical window points while the rest of the header scales with the UI.
 #[cfg(target_os = "macos")]
-impl Material {
-    /// Install the material when first requested and hide it when no longer needed.
-    pub(crate) fn sync(&mut self, window: &objc2_app_kit::NSWindow, number: isize) {
-        let light = LIGHT.load(Ordering::Relaxed);
-        if let Some((n, view)) = self.installed.as_ref() {
-            if *n == number {
-                if view.isHidden() == light {
-                    view.setHidden(!light);
-                }
-                return;
-            }
-            view.removeFromSuperview();
-            self.installed = None;
-        }
-        if !light {
-            return;
-        }
-        self.installed = sheet_appkit::material_behind_content(window, objc2_app_kit::NSVisualEffectMaterial::FullScreenUI)
-            .map(|view| (number, view));
-    }
+pub(crate) const LIGHT_CENTER_X: f32 = GUTTER + 23.;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn titlebar(scale: f32, center_y: f32) -> rune::Titlebar {
+    let light = rune::Chrome::TRAFFIC_LIGHT;
+    let x = (LIGHT_CENTER_X * scale - light / 2.).round();
+    let y = (center_y * scale - light / 2.).round();
+    rune::Titlebar::new(2. * y + light).traffic_lights(x, y)
+}
+
+/// Reserve the lights' width immediately, even on the first frame after
+/// leaving the editor, when the previous frame's chrome insets can be zero.
+#[cfg(target_os = "macos")]
+pub(crate) fn page_header(cx: &mut rune::Cx<crate::App>, scale: f32) -> f32 {
+    cx.set_titlebar(titlebar(scale, GUTTER + HEADER / 2.));
+    if cx.is_full_screen() { return 0.; }
+    LIGHT_CENTER_X - GUTTER + (2. * rune::Chrome::TRAFFIC_PITCH + rune::Chrome::TRAFFIC_LIGHT / 2.) / scale
 }

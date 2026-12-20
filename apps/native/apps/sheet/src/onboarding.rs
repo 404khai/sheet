@@ -240,6 +240,8 @@ fn heading(t: &Theme, title: &str, caption: &str, small: bool, width: f32) -> El
     )
 }
 
+const NAV_HEIGHT: f32 = if cfg!(target_os = "macos") { crate::window_material::HEADER } else { 50. };
+
 fn navigation(t: &Theme, page: Page, leading: f32) -> El {
     let button = |key: &str, title: &str| {
         row()
@@ -258,7 +260,7 @@ fn navigation(t: &Theme, page: Page, leading: f32) -> El {
             .press_scale(mo::PRESS)
             .motion(mo::HOVER)
     };
-    let mut bar = row().w_full().h(50.).items_center().pl(leading.max(4.) + 10.).pr(14.).window_drag();
+    let mut bar = row().w_full().h(NAV_HEIGHT).items_center().pl(leading.max(4.) + 10.).pr(14.).window_drag();
     if let Some(back) = page.back() {
         bar = bar.child(
             button("welcome/back", "Back")
@@ -504,14 +506,22 @@ fn agents(s: &App, o: &Onboarding, t: &Theme, compact: bool) -> El {
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
-    let root = el().key("welcome/root").absolute(0., 0.).w_full().h_full().animated_changes();
+    let inset = if cfg!(target_os = "macos") { crate::window_material::GUTTER } else { 0. };
+    let root = el().key("welcome/root").absolute(0., 0.).w_full().h_full().padding(inset).animated_changes();
     let Some(o) = &s.onboarding else { return root };
     if o.leaving.is_some() {
         return root.window_drag();
     }
     let t = s.theme(cx);
-    let (width, height) = cx.window_size();
-    let mut stage = col()
+    let (width, height) = (cx.window_width() - 2. * inset, cx.window_height() - 2. * inset);
+    #[cfg(target_os = "macos")]
+    let leading = crate::window_material::page_header(cx, s.prefs.ui_scale);
+    #[cfg(not(target_os = "macos"))]
+    let leading = cx.chrome_insets().leading;
+    let stage = col();
+    #[cfg(target_os = "macos")]
+    let stage = stage.radius(crate::window_material::RADIUS).continuous_corners().clip_rounded(crate::window_material::RADIUS);
+    let mut stage = stage
         .key("welcome/stage")
         .w_full()
         .h_full()
@@ -535,7 +545,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .items_center()
         .key(format!("welcome/page/{:?}", o.page))
         .w_full()
-        .min_h((height - 50.).max(0.))
+        .min_h((height - NAV_HEIGHT).max(0.))
         .py(if tight { 6. } else { 22. })
         .justify_center()
         .gap(if tight {
@@ -587,7 +597,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         0.1,
     ));
     stage = o.scene.surround(stage, &t, o.page, (width, height), cx.is_reduced_motion());
-    stage = stage.child(navigation(&t, o.page, cx.chrome_insets().leading)).child(
+    stage = stage.child(navigation(&t, o.page, leading)).child(
         col()
             .key(format!("welcome/scroll/{:?}", o.page))
             .w_full()

@@ -8,12 +8,13 @@ use sheet_model::pages::DropZone;
 use sheet_model::{Node, NodeId};
 
 use crate::widgets::Felt;
+use crate::window_material::GUTTER;
 use crate::App;
 use crate::editor::{Editor, Gesture, IconFilter, LeftTab, RightTab, Tool};
 use crate::icons::{icon, solid};
 use crate::menu::{Item, Menu};
 use crate::theme::{Theme, mo, ty};
-use crate::widgets::{Notice, Seg, card, inset_rule, empty, field_input, ghost, icon_button, label, modal, primary, section, segmented, toast, tool, vdivider, vibrant};
+use crate::widgets::{Notice, Seg, card, inset_rule, empty, field_input, ghost, icon_button, label, modal, primary, section, segmented, toast, tool, vdivider};
 use sheet_render::Paint;
 
 pub(crate) mod navigation;
@@ -26,8 +27,6 @@ const LAYER_ROW: f32 = 28.0;
 const ROW_PAD: f32 = 8.0;
 /// The Components panel's shortest height: its header and a row.
 const COMPONENTS_MIN: f32 = 72.0;
-/// The space between the editor's islands and around them.
-const GUTTER: f32 = 10.0;
 /// How far each level of the layers tree steps in.
 const INDENT: f32 = 14.0;
 
@@ -1199,7 +1198,7 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     if ed.comment_picture_open() && let Some(picture) = crate::comments::pictures::preview(t, ed, cx.window_size()) {
         root = root.child(picture);
     }
-    vibrant(t, root.children(crate::sharing::dialog(t, ed)))
+    root.children(crate::sharing::dialog(t, ed))
 }
 
 /// The Icons tab: search both libraries (or one), press an icon to insert it.
@@ -1366,7 +1365,7 @@ fn layer_background(t: &Theme, ed: &Editor, id: &str) -> Color {
         }
         at = node.parent;
     }
-    ed.stage_fill(t.surface)
+    ed.stage_fill(if cfg!(target_os = "macos") { t.canvas } else { t.surface })
 }
 
 /// Selection and hover outlines, drawn in screen space over the canvas.
@@ -1825,7 +1824,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
     let selected = if ed.prototype.is_some() { None } else { ed.selected.clone() };
     let drag_live = ed.drag_live.clone();
     // A page's stage colour is the colour behind its frames: the whole canvas, not a box.
-    let stage = ed.stage_fill(t.pane(t.canvas));
+    let stage = ed.stage_fill(t.canvas);
     // Each top-level frame is its own memo: a live resize lays out and repaints one frame,
     // and selecting rebuilds only the frames the selection leaves or enters.
     let lifted = match &ed.gesture {

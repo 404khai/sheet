@@ -414,23 +414,6 @@ fn segments(t: &Theme, key: &str, segs: Vec<Seg>, chosen: &str, commit_on_releas
     bar
 }
 
-/// A screen over the window's full vibrancy (macOS); solid elsewhere. Only the window wears
-/// the material: panes on it are clear (`Theme::pane`) and chrome is glass (`chrome_glass`).
-pub fn vibrant(t: &Theme, e: El) -> El {
-    // Keep the same parent when switching materials so the screen keeps its scroll and focus.
-    let screen = el().w_full().h_full();
-    crate::window_material::want_light(t.vibrant_window() && !t.dark);
-    if !t.vibrant_window() {
-        return screen.fill(t.background).child(e);
-    }
-    let screen = if t.dark {
-        screen.fill(t.vibrancy_tint.alpha(0.7)).system_material(rune::SystemMaterial::Sidebar)
-    } else {
-        screen
-    };
-    screen.child(e.fill(t.vibrancy_tint))
-}
-
 /// The light/dark switch beside Settings: shows where a press goes.
 pub fn theme_toggle(t: &Theme, key: &str) -> El {
     let dark = t.dark;

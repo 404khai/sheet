@@ -814,6 +814,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
         Screen::Home(h) => home::view(s, h, cx),
         Screen::Editor(e) => editor_view::view(s, e, cx),
     };
+    let screen = window_material::window(&s.view_theme.get(), screen);
     // The same root either way: wrapping the screen only while Settings is open moved every
     // element under a new parent, so the whole screen faded out and back in behind the dialog.
     // `instant_changes`: layout, text, mounts and screen switches land at once instead of on

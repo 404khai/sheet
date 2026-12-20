@@ -15,7 +15,8 @@ use crate::App;
 use crate::icons::solid;
 use crate::menu::{Anchor, Item, Menu};
 use crate::theme::{Theme, mo, ty};
-use crate::widgets::{Felt, card, chrome_glass, icon_button, kbd, label, theme_toggle, vibrant};
+use crate::widgets::{Felt, chrome_glass, icon_button, kbd, label, theme_toggle};
+use crate::window_material::{GUTTER, HEADER};
 
 /// A file's thumbnail, drawn once into an image: one element per tile instead of the
 /// design's thousands, so the file list commits, lays out and scrolls cheaply.
@@ -67,7 +68,6 @@ const CAPTION_H: f32 = 56.0;
 /// The grid's widest measure and its side margin inside the card.
 const MAX_W: f32 = 1240.0;
 const PAD_X: f32 = 48.0;
-const GUTTER: f32 = 10.0;
 /// Space between tiles, and the narrowest a column gets.
 const GAP: f32 = 24.0;
 const MIN_COL: f32 = 220.0;
@@ -554,6 +554,9 @@ fn summary(designs: &[DesignHead]) -> String {
 pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     let t = &s.theme(cx);
     s.view_theme.set(*t);
+    #[cfg(target_os = "macos")]
+    let leading = crate::window_material::page_header(cx, s.prefs.ui_scale);
+    #[cfg(not(target_os = "macos"))]
     let leading = cx.chrome_insets().leading;
     let window_w = cx.window_width();
 
@@ -568,7 +571,7 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     let tools = chrome_glass(t, row().h(32.0).px(2.0).gap(0.0).radius(10.0).continuous_corners().items_center(), 10.0)
         .child(theme_toggle(t, "theme"))
         .child(icon_button(t, "settings", "settings", "Settings  ⌘,").on_press(|s: &mut App| s.open_settings()));
-    let bar = row().w_full().h(52.0).pl(leading.max(12.0) + 14.0).pr(12.0).items_center().gap(10.0).window_drag();
+    let bar = row().w_full().h(HEADER).pl(leading.max(12.0) + 14.0).pr(12.0).items_center().gap(10.0).window_drag();
     #[cfg(not(target_os = "macos"))]
     let bar = bar.child(crate::menu::file_button(t));
     let bar = bar
@@ -627,15 +630,25 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
         let undo = crate::widgets::ghost(t, "home/undo", "Undo").on_press(|s: &mut App| s.undo_delete());
         crate::widgets::toast_with(t, "home/archived", &format!("Archived \u{201c}{}\u{201d}", p.name), crate::widgets::Notice::Info, Some(undo), |s: &mut App| s.dismiss_delete())
     });
-    let content = card(t, col().grow(1.0).min_w(0.0).h_full().min_h(0.0))
+    let content = col().grow(1.0).min_w(0.0).min_h(0.0);
+    #[cfg(not(target_os = "macos"))]
+    let content = crate::widgets::card(t, content.h_full());
+    let content = content
         .child(col().key("home/scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(main))
         .child(col().pin(Some(0.0), None, Some(0.0), Some(20.0)).px(16.0).items_center().child(notice.unwrap_or_else(el)));
+    #[cfg(target_os = "macos")]
+    let root = {
+        let tint = if t.vibrant_window() { t.vibrancy_tint } else { t.card };
+        let pane = el().key("home/surface").w_full().h_full().fill(tint);
+        let page = crate::window_material::raised(t, pane, col().child(bar).child(content));
+        col().w_full().h_full().padding(GUTTER).child(page)
+    };
+    #[cfg(not(target_os = "macos"))]
     let root = col().w_full().h_full().child(bar).child(row().w_full().grow(1.0).min_h(0.0).px(GUTTER).pb(GUTTER).child(content));
-    let root = match &home.confirm_delete {
+    match &home.confirm_delete {
         Some(c) => root.child(crate::widgets::modal(t, "home/confirm-delete", delete_dialog(t, &c.name), |s: &mut App| s.with_home(|h, _| h.confirm_delete = None))),
         None => root,
-    };
-    vibrant(t, root)
+    }
 }
 
 /// Past this many designs the grid builds only the rows in view. Below it every tile is

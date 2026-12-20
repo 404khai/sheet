@@ -97,7 +97,7 @@ impl AgentMotion {
                         .size(vw, vh)
                         .inert()
                         .a11y_hidden()
-                        .fill(ed.stage_fill(t.pane(t.canvas)).alpha(1. - ease(p))),
+                        .fill(ed.stage_fill(t.canvas).alpha(1. - ease(p))),
                 );
             }
         }
