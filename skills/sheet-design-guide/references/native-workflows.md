@@ -82,5 +82,6 @@ opens the crops and the reply field remains available. **Apply fix** merges
 the branch and resolves its linked threads. **Discard** closes the proposal.
 Use **Return to Main** to leave a draft after reviewing a conflict.
 
-Archiving a design removes it from the active list. Restore it from Home's
-**Archived** view after the immediate Undo notice expires.
+In Home’s grid or list, choose **Delete forever…** from the design menu.
+Check the name before confirming. Deletion permanently removes the design,
+its versions, drafts and comments. There is no Undo.

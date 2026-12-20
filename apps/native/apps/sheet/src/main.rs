@@ -356,7 +356,7 @@ impl App {
             let Ok(db) = &self.db else { return };
             match db.current_design(id) {
                 Ok((summary, _)) if summary.archived_at.is_some() =>
-                    format!("“{}” is archived. Restore it from Archived to open it.", summary.name),
+                    format!("“{}” is archived. Choose another design from Home.", summary.name),
                 Err(sheet_db::DbError::NotFound { .. }) =>
                     "This design is missing from the local library. Check the link or open it on the Mac where it was created.".to_owned(),
                 Err(error) => format!("Could not open this design ({error}). Your current tab is unchanged."),
@@ -492,8 +492,8 @@ impl App {
         }
     }
 
-    /// Closes design `id`'s tab, freeing its document, layout and history. A design made here
-    /// and never edited can be restored from Archived. Closing the tab shows the next one, or the files.
+    /// Closes design `id`'s tab, freeing its document, layout and history.
+    /// Closing the tab shows the next one, or the files.
     pub fn close_tab(&mut self, id: &str) {
         self.menu = None;
         let Some(at) = self.tab_order.iter().position(|t| t == id) else { return };
@@ -527,11 +527,13 @@ impl App {
         if let (Some(ed), Ok(db)) = (closed, &self.db)
             && ed.created_here
             && ed.design.revision == 0
+            // A confirmed delete owns its entire transaction, including for a blank tab.
+            && !matches!(&self.screen, Screen::Home(h) if h.confirm_delete.as_ref().is_some_and(|c| c.id == id))
         {
             match db.archive_untouched(id) {
                 Ok(true) => self.with_home(|h, db| h.refresh(db)),
                 Ok(false) => {}
-                Err(e) => failures.push(format!("Could not archive the blank design ({e}). It remains in your files.")),
+                Err(e) => failures.push(format!("Could not hide the blank design ({e}). It remains in your files.")),
             }
         }
         if !failures.is_empty() {
@@ -576,37 +578,6 @@ impl App {
                 }
             }
         }
-    }
-
-    /// Archives design `id`: off the file list at once, undoable for a few seconds and from
-    /// the Archived view after (`home.rs`). Its tab closes first.
-    pub fn archive_design(&mut self, id: &str) {
-        if self.tab_order.iter().any(|t| t == id) {
-            self.close_tab(id);
-        }
-        self.with_home(|h, db| {
-            let result = h.archive(db, id);
-            h.refresh(db);
-            if let Err(e) = result {
-                h.error = Some(format!("This design could not be archived: {e}. It is still in your designs; try again."));
-            }
-        });
-    }
-
-    /// Brings back the design archived last, while its undo notice shows.
-    pub fn undo_delete(&mut self) {
-        self.with_home(|h, db| {
-            let result = h.undo_delete(db);
-            h.refresh(db);
-            if let Err(e) = result {
-                h.error = Some(format!("The archived design could not be brought back: {e}. It is in Archived until the notice closes; press Undo again."));
-            }
-        });
-    }
-
-    /// Closes the undo notice.
-    pub fn dismiss_delete(&mut self) {
-        self.with_home(|h, _| h.pending_delete = None);
     }
 
     fn home_action(&mut self, f: impl FnOnce(&Db) -> Result<(), sheet_db::DbError>) {
@@ -792,7 +763,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                 changed = true;
             }
             if pending_stamp.is_some() {
-                if let Ok(heads) = db.design_heads(h.listing()) {
+                if let Ok(heads) = db.design_heads(sheet_db::Listing::Active) {
                     if heads != h.designs {
                         h.replace_designs(db, heads);
                         changed = true;
@@ -800,12 +771,6 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                 } else {
                     refresh_ok = false;
                 }
-            }
-            // The archive undo notice expires on its own.
-            if let Some(p) = &h.pending_delete {
-                let left = home::UNDO_WINDOW.saturating_sub(p.since.elapsed());
-                tx.wake_after(left.max(std::time::Duration::from_millis(16)));
-                changed |= h.expire_undo(std::time::Instant::now());
             }
             // A completed thumbnail wakes Rune. Only headless and synchronous
             // fallbacks use the time budget here.
@@ -1074,11 +1039,6 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command(c) if c.eq_ignore_ascii_case(&'n') && !ev.mods.shift && !ev.mods.alt && s.settings.is_none() && !in_field => {
             s.create();
             tabs::reveal_active(s, tx);
-            return true;
-        }
-        // ⌘Z on the file list takes back the last delete while its notice shows.
-        Key::Command(c) if c.eq_ignore_ascii_case(&'z') && !ev.mods.shift && matches!(&s.screen, Screen::Home(h) if h.pending_delete.is_some()) => {
-            s.undo_delete();
             return true;
         }
         // ⌘W closes the design tab on screen.
@@ -1444,16 +1404,6 @@ fn scene_welcome_ready(s: &mut App) {
     s.onboarding = Some(onboarding::Onboarding::new(&s.server).at(onboarding::Page::Agents));
 }
 
-/// The file list's Undo notice up and the second tile lifted as if under the pointer. The
-/// notice is only shown: nothing in the database is deleted.
-fn scene_home_undo(s: &mut App) {
-    s.theme_choice = ThemeChoice::Light;
-    if let Screen::Home(h) = &mut s.screen {
-        h.pending_delete = h.designs.first().map(|d| home::PendingDelete { id: d.id.clone(), name: d.name.clone(), since: std::time::Instant::now() });
-        h.hovered = h.designs.get(1).map(|d| format!("tile/{}", d.id));
-    }
-}
-
 fn scene_palette_dark(s: &mut App) {
     scene_palette(s);
     s.theme_choice = ThemeChoice::Dark;
@@ -1495,7 +1445,7 @@ fn main() {
     sheet_render::fonts::register();
 
     let spec = AppSpec::<App> {
-        scenes: &[("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("home-undo", scene_home_undo), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
+        scenes: &[("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
         min_size: Some((960.0, 620.0)),
         on_key: Some(on_key),
         poll: Some(poll),

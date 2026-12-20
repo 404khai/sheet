@@ -19,6 +19,11 @@ const MEDIUM: TextStyle = TextStyle::new(13.0, 500.0).family(TEXT).tracking(-0.1
 const BODY: TextStyle = TextStyle::new(16.0, 400.0).family(TEXT).tracking(-0.16);
 const ACTION: TextStyle = TextStyle::new(15.0, 500.0).family(TEXT).tracking(-0.12);
 
+/// The welcome prints, at rest, before the library has its own covers.
+pub fn library_art(t: &Theme, scale: f32) -> El {
+    art::collection(t, Print::Forma, scale).inert().a11y_hidden()
+}
+
 /// Registers the bundled Stack Sans faces. Call once, before the first frame.
 pub fn register_fonts() {
     let faces: [(&str, &'static [u8]); 2] = [

@@ -4,7 +4,8 @@ This guide covers the design, prototyping, import, collaboration, and export wor
 
 ## Design browser and workspaces
 
-- **Home grid:** Search designs (`⌘K` / `Ctrl+K`), create a blank design, duplicate, archive, restore from **Archived**, or permanently delete an archived design (hard delete always asks for confirmation and archives first).
+- On **Home**, create a design, import from Figma, or search with `⌘K` / `Ctrl+K`. Switch between grid and list views and sort by name or last edit.
+- Choose **Delete forever…** from a design’s menu to review its name. Confirming permanently deletes the design, its versions, drafts and comments. You can’t undo this.
 - **Design tabs:** Open multiple designs as tabs; close a tab with `⌘W` (`Ctrl+W`).
 - **Pages:** Each design starts with **Page 1** (whose name and stage color live in document metadata). Added pages open as infinite canvases; bounded pages can also be created via MCP. Use the page menu to rename, set stage color, or delete a page (deleting Page 1 promotes the next page; the last page cannot be deleted). Sheet remembers camera pan and zoom per page.
 

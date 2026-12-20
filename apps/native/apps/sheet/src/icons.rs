@@ -4,6 +4,10 @@ use rune::{Color, El, Icon};
 
 static SHARE: Icon = Icon::svg("sheet/share", r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14.5V2.2m-4.2 4.2L12 2.2l4.2 4.2M7 9.7H6a2.5 2.5 0 0 0-2.5 2.5v7A2.5 2.5 0 0 0 6 21.7h12a2.5 2.5 0 0 0 2.5-2.5v-7A2.5 2.5 0 0 0 18 9.7h-1"/></svg>"#);
 
+// Optical pair for the library's two views.
+static GRID: Icon = Icon::svg("sheet/grid", r#"<svg viewBox="0 0 16 16" fill="currentColor"><rect x="1" y="1" width="6" height="6" rx="1.5"/><rect x="9" y="1" width="6" height="6" rx="1.5"/><rect x="1" y="9" width="6" height="6" rx="1.5"/><rect x="9" y="9" width="6" height="6" rx="1.5"/></svg>"#);
+static LIST: Icon = Icon::svg("sheet/list", r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 3h1m4 0h7M2 8h1m4 0h7M2 13h1m4 0h7"/></svg>"#);
+
 /// A white keyline keeps the pointer distinct over artwork in the same accent.
 pub fn cursor_mark(size: f32, color: Color) -> El {
     static POINTER: Icon = Icon::svg("sheet-pointer", include_str!("onboarding/cursor.svg"));
@@ -36,6 +40,8 @@ macro_rules! solid_icons {
         pub fn icon(name: &'static str, size: f32, ink: Color) -> El {
             let glyph = match name {
                 "share" => &SHARE,
+                "grid" => &GRID,
+                "list" => &LIST,
                 $($name $(| $alias)* => &solid::$id,)*
                 _ => return rune::el().size(size, size),
             };
