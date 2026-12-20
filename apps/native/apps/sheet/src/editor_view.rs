@@ -520,9 +520,14 @@ fn pages(t: &Theme, ed: &Editor) -> El {
         )
         // The working mark on a page row changes with each dither step.
         .virtual_rows_version((&ed.design.id, ed.design.revision, ed.agent_motion.present().then(|| crate::agent_motion::dither::frame(ed.agent_motion.reduced.get()))));
-    col().w_full().px(8.0).pb(6.0)
+    let section_box = col().w_full().px(8.0).pb(6.0);
+    let viewport = col().key("pages").w_full().max_h((LAYER_ROW + 1.0) * 4.0 - 1.0);
+    // On short Mac windows, scroll pages before taking away the final layer row.
+    #[cfg(target_os = "macos")]
+    let (section_box, viewport) = (section_box.shrink(), viewport.shrink().min_h(LAYER_ROW + 1.0));
+    section_box
         .child(section(t, "Pages", Some(icon_button(t, "page/new", "plus", "Add a page").on_press(|s: &mut App| s.with_editor(|e, db| e.add_page(db))))).px(4.0))
-        .child(col().key("pages").w_full().max_h((LAYER_ROW + 1.0) * 4.0 - 1.0).scroll(ScrollSpec::default()).child(list))
+        .child(viewport.scroll(ScrollSpec::default()).child(list))
 }
 
 /// Row `i` of the pages list: the page, or its name field while it is renamed.
@@ -635,11 +640,13 @@ fn layers(t: &Theme, ed: &Editor) -> El {
             )
             .child(el().w_full().h(2.0).radius(1.0).fill(if top_level { t.selection } else { Color::TRANSPARENT }))
     };
-    col().w_full().grow(1.0).min_h(0.0)
+    // Reserve one page, a search field and a layer above the resizable Components pane.
+    let (min_height, min_tree) = if cfg!(target_os = "macos") { (140., LAYER_ROW + 2.) } else { (0., 0.) };
+    col().w_full().grow(1.0).min_h(min_height)
         .child(pages(t, ed))
         .child(inset_rule(t))
         .child(navigation::find_bar(t, ed))
-        .child(col().key("layers").w_full().grow(1.0).min_h(0.0).px(8.0).scroll(ScrollSpec::default()).child(tree))
+        .child(col().key("layers").w_full().grow(1.0).min_h(min_tree).px(8.0).scroll(ScrollSpec::default()).child(tree))
 }
 
 /// Components under the layers: make one from the selection, insert an instance.

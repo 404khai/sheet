@@ -645,4 +645,28 @@ mod tests {
             assert!(rt.find("left-island").is_some());
         }
     }
+
+    #[test]
+    fn long_page_lists_leave_a_layer_visible_at_maximum_interface_size() {
+        let mut rt = editor((960., 620.));
+        rt.update(|s, _| {
+            s.prefs.ui_scale = 1.5;
+            s.with_editor(|e, db| {
+                for _ in 0..5 { e.add_page(db); }
+                e.add_frame(db, 200., 100., "Desktop");
+                e.select(None);
+            });
+        });
+        rt.frame(0.016);
+        crate::workflow_tests::show_layers(&mut rt);
+        rt.click("layers/find");
+        rt.frame(0.016);
+        let controls = rt.elements();
+        let rect = |key: &str| controls.iter().find(|el| el.key.as_deref() == Some(key)).expect("control").rect;
+        for (above, below) in [("pages", "layer-search/well"), ("layer-search/well", "layers"), ("layers", "components/resize")] {
+            let [_, y, _, height] = rect(above);
+            assert!(height >= super::super::LAYER_ROW, "{above} height {height}");
+            assert!(y + height <= rect(below)[1] + 1., "{above} overlaps {below}");
+        }
+    }
 }

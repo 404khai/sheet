@@ -104,7 +104,7 @@ pub(crate) fn find_next(ed: &mut Editor, previous: bool, tx: &mut Tx) {
 pub(super) fn find_bar(t: &Theme, ed: &Editor) -> El {
     let Some(query) = &ed.layer_find else {
         let find = icon_button(t, "layers/find", "search", "Find layers  ⌘F").label("Find layers").on_press(open_find);
-        return section(t, "Layers", Some(find)).px(12.0).pt(4.0);
+        return section(t, "Layers", Some(find)).key("layers/title").px(12.0).pt(4.0);
     };
     let results = ed.find_layers();
     let position = results.iter().position(|id| ed.selected.as_ref() == Some(id)).map(|n| format!("{}/", n + 1)).unwrap_or_default();
@@ -115,7 +115,7 @@ pub(super) fn find_bar(t: &Theme, ed: &Editor) -> El {
         .on_submit(|s: &mut App, tx: &mut Tx| {
             if let Some(ed) = s.editor_mut() { find_next(ed, tx.mods().shift, tx); }
         }), "layer-search");
-    row().w_full().px(10.0).py(5.0).items_center().gap(4.0)
+    row().key("layers/search").w_full().px(10.0).py(5.0).items_center().gap(4.0)
         .child(el().grow(1.0).min_w(0.0).child(input))
         .child(label(count, ty::MONO_XS, t.muted_fg))
         .child(icon_button(t, "layers/next", "arrow-down", "Next match  ↵").label("Next match").on_press(|s: &mut App, tx: &mut Tx| {
