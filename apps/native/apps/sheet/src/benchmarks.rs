@@ -831,7 +831,7 @@ fn zoomed_out_500_frames() {
 
     // 6. Zoomed-out sidebar toggle (Comments/Inspector open)
     let t0 = Instant::now();
-    rt.click("panel/comments");
+    rt.click("panel/right");
     rt.frame(1.0 / 60.0);
     let inspector_open_first_us = t0.elapsed().as_micros();
     let mut inspector_anim_us = Vec::new();
@@ -868,4 +868,3 @@ fn zoomed_out_500_frames() {
     println!("inspector_anim_med_us={}", med(inspector_anim_us));
     println!("pan_in_med_us={}", med(pan_in_us));
 }
-

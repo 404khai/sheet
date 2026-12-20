@@ -1026,14 +1026,16 @@ pub fn panel(t: &Theme, ed: &Editor) -> El {
         }
     }
     let mut header = col().w_full().gap(8.0).px(12.0).py(10.0);
-    header = header.child(segmented(t, "comments/status", vec![
-        Seg { id: "open".into(), icon: None, label: format!("Open {open}"), help: None },
-        Seg { id: "resolved".into(), icon: None, label: format!("Resolved {resolved}"), help: None },
-    ], if ed.show_resolved { "resolved" } else { "open" }, |s, id, _| {
-        if let Some(ed) = s.editor_mut() {
-            ed.show_resolved = id == "resolved";
-        }
-    })).child(filters::controls(t, ed));
+    if !ed.comments.is_empty() || filters.active() {
+        header = header.child(segmented(t, "comments/status", vec![
+            Seg { id: "open".into(), icon: None, label: format!("Open {open}"), help: None },
+            Seg { id: "resolved".into(), icon: None, label: format!("Resolved {resolved}"), help: None },
+        ], if ed.show_resolved { "resolved" } else { "open" }, |s, id, _| {
+            if let Some(ed) = s.editor_mut() {
+                ed.show_resolved = id == "resolved";
+            }
+        })).child(filters::controls(t, ed));
+    }
     if ed.tool == Tool::Comment {
         let mark = match ed.comment_ui.mark {
             Mark::Pin => "Pin / Region",
@@ -1073,18 +1075,20 @@ pub fn panel(t: &Theme, ed: &Editor) -> El {
     let mut body = col().w_full().gap(8.0).px(12.0).pb(10.0);
     if visible.is_empty() {
         let title = if filters.active() { "No matching comments" }
+            else if ed.comments.is_empty() { "No comments yet" }
             else if ed.show_resolved { "No resolved comments" } else { "No open comments" };
+        let hint = if ed.tool == Tool::Comment { "Click or drag on the canvas to comment." } else { "Press C, then click to leave a comment." };
         body = body.child(
             col().w_full().py(24.0).gap(4.0).items_center()
                 .child(label(title, ty::SM, t.ink))
-                .children((!filters.active() && !ed.show_resolved).then(|| label("Press C, then click to leave a comment.", ty::XS, t.muted_fg))),
+                .children((!filters.active() && (!ed.show_resolved || ed.comments.is_empty())).then(|| label(hint, ty::XS, t.muted_fg))),
         );
     }
     for (number, c) in visible {
         body = body.child(thread(t, ed, c, number));
     }
     col().w_full().grow(1.0).min_h(0.0).child(header)
-        .child(col().key("comments").w_full().grow(1.0).min_h(0.0)
+        .child(col().key("comments").w_full().shrink().min_h(0.0)
             .scroll(ScrollSpec::default()).child(body))
 }
 

@@ -13,7 +13,9 @@ use crate::editor::{Editor, Gesture, IconFilter, LeftTab, RightTab, Tool};
 use crate::icons::{icon, solid};
 use crate::menu::{Item, Menu};
 use crate::theme::{Theme, mo, ty};
-use crate::widgets::{Notice, Seg, inset_rule, empty, field_input, ghost, icon_button, label, modal, primary, section, segmented, toast, tool, vdivider};
+use crate::widgets::{Notice, field_input, ghost, icon_button, label, modal, primary, toast, tool, vdivider};
+#[cfg(not(target_os = "macos"))]
+use crate::widgets::{Seg, segmented};
 use sheet_render::Paint;
 
 pub(crate) mod navigation;
@@ -89,7 +91,6 @@ fn page_button(t: &Theme, ed: &Editor, obscured: bool) -> Option<El> {
     let shown = ed.page_inspector && ed.right_open && !obscured;
     Some(bar_icon(t, "titlebar/page", "file", shown, "Page colour and theme variables")
         .label("Page and theme variables").checked(shown)
-        .fill(if shown { t.hover } else { Color::TRANSPARENT })
         .on_press(move |s: &mut App| {
             if shown {
                 if let Some(e) = s.editor_mut() { e.page_inspector = false; }
@@ -210,22 +211,6 @@ fn drop_zone(frac: f32, can_nest: bool) -> DropZone {
 
 pub(crate) use sheet_render::layer_glyph;
 
-/// A layer's mark. A frame sits on a small tile, so the page's top level reads at a glance;
-/// a plain container uses corner brackets.
-fn layer_mark(t: &Theme, glyph: &'static str, c: Color, tile: Option<Color>) -> El {
-    let mark = match glyph {
-        // Corner brackets, as a frame tool draws them: a hollow square read as a checkbox.
-        "app-window" => icon("viewfinder", 12.0, c),
-        "hash" => icon("hash", 11.0, c),
-        g => icon(g, 12.0, c),
-    };
-    let base = el().size(16.0, 16.0).center().child(mark);
-    match tile {
-        Some(fill) => base.radius(4.5).continuous_corners().fill(fill).box_shadow(rune::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.5, color: t.edge, inset: false }),
-        None => base,
-    }
-}
-
 /// The words a layer's own text children say, on one line and cut to 40 characters, or `None`
 /// when it holds no text.
 fn spoken_text(ed: &Editor, kids: &[NodeId]) -> Option<String> {
@@ -286,8 +271,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
     let Some((id, depth)) = ed.rows.get(row_at).cloned() else { return el() };
     let Some(node) = ed.doc.nodes.get(&id) else { return el() };
     let kids = ed.index.children(&id);
-    let element_kids = kids.iter().filter(|k| matches!(ed.doc.nodes.get(*k), Some(Node::Element(_)))).count();
-    let has_kids = !kids.is_empty() && (ed.in_instance.contains(&id) || element_kids != 0 || kids.len() > 1);
+    let has_kids = ed.layer_has_children(&id);
     let open = !ed.collapsed.contains(&id);
     let hovered = ed.hovered.as_ref() == Some(&id);
     // The selected layer and everything inside it read as one group: a solid head and a faint
@@ -328,9 +312,9 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
     let generic = !instance_root && !slot && matches!(node, Node::Element(e) if e.tag == name);
     // An unnamed layer that holds text is called by its text ("Try Daymark", not "span"); its
     // text node is folded into the row, so this is the only place the words show.
-    let spoken = if generic && element_kids == 0 { spoken_text(ed, kids) } else { None };
-    let tag = (generic && glyph != "type").then(|| name.clone());
-    let name = match (tag.as_deref(), spoken) {
+    let spoken = if generic && !kids.iter().any(|k| ed.doc.element(k).is_some()) { spoken_text(ed, kids) } else { None };
+    let tag = (generic && glyph != "type").then_some(name.as_str());
+    let name = match (tag, spoken) {
         (Some("a"), Some(words)) => format!("Link: {words}"),
         (_, Some(words)) => words,
         (Some("a"), None) => "Link".into(),
@@ -342,8 +326,8 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
         (Some("div"), None) => "Container".into(),
         _ => name,
     };
-    let strong = if t.dark { 0.22 } else { 0.12 };
-    let faint = if t.dark { 0.07 } else { 0.045 };
+    let strong = if t.dark { 0.19 } else { 0.11 };
+    let faint = if t.dark { 0.045 } else { 0.035 };
     let r = 7.0;
     let (fill, corners) = match (drop, here) {
         (Some(DropZone::Inside), _) => (t.selection.alpha(0.18), [r; 4]),
@@ -353,37 +337,23 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
         (_, Band::Out) => (Color::TRANSPARENT, [r; 4]),
     };
     let head = here == Band::Head;
-    let ink = if head && bound { t.ink } else { tint.unwrap_or(if head || frame { t.ink } else { t.ink.alpha(0.86) }) };
-    // Marks inside a frame stay quiet; the names carry the tree.
-    let mark_ink = tint.unwrap_or(if head { group_tint } else if frame { t.ink.alpha(0.7) } else { t.muted_fg.alpha(0.55) });
-    let tile = frame.then(|| if head { group_tint.alpha(0.16) } else { t.ink.alpha(if t.dark { 0.08 } else { 0.05 }) });
-    let text = if generic {
-        label(name.clone(), ty::SM, if head { t.ink } else { t.muted_fg.alpha(0.85) })
+    let ink = if head || hovered { t.ink } else if generic && glyph == "app-window" { t.muted_fg }
+        else { t.ink.alpha(if frame { 0.94 } else { 0.82 }) };
+    let text = label(name.clone(), rune::TextStyle { weight: if head { 540. } else if frame { 480. } else { 400. }, ..ty::SM },
+        if head && bound { t.ink } else { tint.unwrap_or(ink) });
+    let mark_ink = tint.unwrap_or(if head { group_tint } else if frame { t.muted_fg } else { t.muted_fg.alpha(0.78) });
+    let mark = el().size(16., 20.).center().child(if has_kids && hovered {
+        icon(if open { "chevron-down" } else { "chevron-right" }, 12., t.ink)
     } else {
-        label(name.clone(), rune::TextStyle { weight: if frame || head { 520.0 } else { 430.0 }, ..ty::SM }, ink)
-    };
-    // A folded layer says how much it holds.
-    let count = (has_kids && !open).then(|| label(kids.len().to_string(), ty::MONO_XS, t.muted_fg.alpha(0.6)));
-    // The mark doubles as the fold toggle: pointing at a parent turns its mark into a chevron,
-    // so a tree at rest is only marks and names, with no column of arrows beside it.
-    let mark = if has_kids && hovered {
-        let chevron = el().size(12.0, 12.0).center().rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
-            .child(icon("chevron-right", 10.0, if head { group_tint } else { t.ink.alpha(0.75) }));
-        let slot = el().size(16.0, 16.0).center().child(chevron);
-        match tile {
-            Some(fill) => slot.radius(4.5).continuous_corners().fill(fill),
-            None => slot,
-        }
-    } else {
-        layer_mark(t, glyph, mark_ink, tile)
-    };
+        icon(if glyph == "app-window" { "viewfinder" } else { glyph }, if frame { 14. } else { 12. }, mark_ink)
+    });
     let mark = if has_kids {
         let fold_id = id.clone();
         let action = if open { "Collapse" } else { "Expand" };
         mark.hit()
             .key(format!("layer-toggle/{id}"))
             .role("button")
-            .label(format!("{action} {name}"))
+            .label(format!("{action} {name}")).help(if open { "Collapse layer" } else { "Expand layer · ⌥ click to expand all" })
             .expanded(open)
             .on_press(move |s: &mut App, tx: &mut Tx| s.with_editor(|e, db| e.toggle_collapsed(db, &fold_id, tx.mods().alt)))
     } else {
@@ -392,7 +362,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
     // One guide only: under the selected layer's mark, down through what it holds.
     let guide = match here {
         Band::Inside { up } => {
-            let x = ROW_PAD + (depth - up) as f32 * INDENT + 7.5;
+            let x = ROW_PAD + (depth - up).min(7) as f32 * INDENT + 7.5;
             Some(el().absolute(x, 0.0).size(1.0, LAYER_ROW).fill(group_tint.alpha(0.45)))
         }
         _ => None,
@@ -401,7 +371,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
         .felt()
         .key(format!("layer/{id}"))
         .role("treeitem")
-        .label(name)
+        .label(name.clone())
         .level(depth as u32 + 1)
         .row_index(row_at + 1)
         .a11y_selected(head);
@@ -410,8 +380,10 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
         item.help("Select to paste here, or drop layers into this slot")
     } else if bound {
         item.help("Linked layer · edits override this instance only")
+    } else if let Node::Element(e) = node && generic && e.tag != name {
+        item.help(format!("{name} · <{}>", e.tag))
     } else {
-        item
+        item.help(name)
     };
     item
         .w_full()
@@ -498,16 +470,53 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
         .child(text.truncate().grow(1.0).min_w(0.0).opacity(if ed.doc.hidden_by(&id).is_some() { 0.5 } else { 1.0 }))
         .children(slot.then(|| label(if kids.is_empty() { "Drop here" } else { "Slot" }, ty::XS, t.component)
             .px(5.0).h(17.0).radius(5.0).fill(t.component.alpha(0.1))))
-        .children(tag.map(|tag| label(tag, ty::MONO_XS, t.muted_fg.alpha(0.6))))
-        .children(count)
-        .child(navigation::layer_controls(t, ed, &id, head))
+        .children(navigation::layer_controls(t, ed, &id, hovered || head))
 }
 
-fn pages(t: &Theme, ed: &Editor) -> El {
+fn pages(t: &Theme, ed: &Editor, page_control: Option<El>) -> El {
+    let lists = ed.lists();
+    let expanded = ed.pages_expanded || ed.page_edit.is_some();
+    let current = lists.pages.iter().find(|p| p.id == ed.page);
+    let name = current.map_or("Page", |p| p.name.as_str());
+    let title = if expanded { "Pages" } else { name };
+    let switch = row().key("pages/toggle").h(28.).min_w(0.).shrink().px(6.).gap(5.).radius(8.)
+        .items_center().hover(t.hover).focusable(true).felt().expanded(expanded)
+        .label(format!("Pages · {name}")).help(if expanded { "Hide pages" } else { "Switch or add a page" })
+        .children((!expanded && ed.agent_on_page(&ed.page, sheet_db::now_ms())).then(|| {
+            crate::agent_motion::dither::dots("pages/active", 10., crate::agent_motion::dither::frame(ed.agent_motion.reduced.get()))
+        }))
+        .child(label(title.to_owned(), ty::MEDIUM, t.ink).min_w(0.).truncate())
+        .child(icon(if expanded { "chevron-down" } else { "chevron-right" }, 10., t.muted_fg))
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            s.with_editor(|e, db| {
+                e.rename_page(db);
+                e.pages_expanded = !expanded;
+                if !expanded && let Some(at) = e.lists().pages.iter().position(|p| p.id == e.page) {
+                    tx.scroll_to_instant("pages/list", 0., at.saturating_sub(1) as f32 * (LAYER_ROW + 1.));
+                }
+            });
+        });
+    let mut header = row().w_full().h(36.).px(8.).items_center()
+        .children(page_control).child(switch).child(el().grow(1.));
+    if expanded {
+        header = header.child(bar_icon(t, "page/new", "plus", false, "Add a page")
+            .on_press(|s: &mut App, tx: &mut Tx| {
+                s.with_editor(|e, db| e.add_page(db));
+                tx.scroll_to_bottom_instant("pages/list");
+            }));
+    } else {
+        header = header.children(navigation::fold_button(t, ed));
+    }
+    if ed.layer_find.is_none() {
+        header = header.child(bar_icon(t, "layers/find", "search", false, "Find layers  ⌘F")
+            .label("Find layers").on_press(navigation::open_find));
+    }
+    let section_box = col().key("pages").w_full().min_h(36.).shrink().child(header);
+    if !expanded { return section_box; }
     // Only the rows in view are built: a file of a thousand pages lists as fast as one of five.
     let list = col().key("page-rows").w_full().growth(GrowthSpec::default())
         .virtual_rows(
-            ed.lists().pages.len(),
+            lists.pages.len(),
             LAYER_ROW + 1.0,
             |s: &App, i| {
                 let id = s.editor().and_then(|e| e.lists().pages.get(i).and_then(|p| p.id.clone()));
@@ -520,14 +529,9 @@ fn pages(t: &Theme, ed: &Editor) -> El {
         )
         // The working mark on a page row changes with each dither step.
         .virtual_rows_version((&ed.design.id, ed.design.revision, ed.agent_motion.present().then(|| crate::agent_motion::dither::frame(ed.agent_motion.reduced.get()))));
-    let section_box = col().w_full().px(8.0).pb(6.0);
-    let viewport = col().key("pages").w_full().max_h((LAYER_ROW + 1.0) * 4.0 - 1.0);
-    // On short Mac windows, scroll pages before taking away the final layer row.
-    #[cfg(target_os = "macos")]
-    let (section_box, viewport) = (section_box.shrink(), viewport.shrink().min_h(LAYER_ROW + 1.0));
-    section_box
-        .child(section(t, "Pages", Some(icon_button(t, "page/new", "plus", "Add a page").on_press(|s: &mut App| s.with_editor(|e, db| e.add_page(db))))).px(4.0))
-        .child(viewport.scroll(ScrollSpec::default()).child(list))
+    section_box.min_h(36. + LAYER_ROW + 1.)
+        .child(col().key("pages/list").w_full().px(8.).max_h((LAYER_ROW + 1.) * 4.)
+            .shrink().min_h(LAYER_ROW + 1.).scroll(ScrollSpec::default()).child(list))
 }
 
 /// Row `i` of the pages list: the page, or its name field while it is renamed.
@@ -562,7 +566,8 @@ fn page_row(t: &Theme, ed: &Editor, i: usize) -> El {
     let menu_page = page.id.clone();
     let name = page.name.clone();
     el().key(row_key).w_full().pb(1.0).child(
-            row().felt().key(key).w_full().h(LAYER_ROW).px(6.0).gap(7.0).items_center().radius(6.0)
+            row().felt().key(key).w_full().h(LAYER_ROW).px(8.).gap(8.).items_center().radius(8.)
+                .focusable(true).label(page.name.clone()).a11y_selected(on)
                 .fill(if on { t.field } else { Color::TRANSPARENT })
                 .hover(t.hover)
                 .help("Double-click to rename. Right-click for more.")
@@ -581,13 +586,14 @@ fn page_row(t: &Theme, ed: &Editor, i: usize) -> El {
                     s.with_editor(|e, db| e.rename_page(db));
                     s.open_menu(page_menu(&menu_page, deletable, p.into()));
                 })
-                .child(el().size(14.0, 14.0).center().child(if ed.agent_on_page(&page.id, sheet_db::now_ms()) {
+                .child(el().size(16.0, 16.0).center().child(if ed.agent_on_page(&page.id, sheet_db::now_ms()) {
                     // An agent is working on this page.
                     crate::agent_motion::dither::dots(&mark_key, 10.0, crate::agent_motion::dither::frame(ed.agent_motion.reduced.get()))
                 } else {
                     icon("file", 12.0, if on { t.ink } else { t.muted_fg.alpha(0.7) })
                 }))
-                .child(label(page.name.clone(), ty::SM, if on { t.ink } else { t.muted_fg }).truncate().grow(1.0).min_w(0.0)),
+                .child(label(page.name.clone(), ty::SM, if on { t.ink } else { t.muted_fg }).truncate().grow(1.0).min_w(0.0))
+                .children(on.then(|| icon("check", 13., t.muted_fg))),
     )
 }
 
@@ -609,9 +615,12 @@ fn page_menu(page: &sheet_model::PageId, deletable: bool, at: crate::menu::Ancho
     .item(Item::new("delete", "Delete page").icon(&solid::TRASH).enabled(deletable).destructive())
 }
 
-fn layers(t: &Theme, ed: &Editor) -> El {
+fn layers(t: &Theme, ed: &Editor, page_control: Option<El>) -> El {
     let tree = if ed.rows.is_empty() {
-        empty(t, "This page is empty", "Press F for frame sizes. Draw freely or use Auto layout for in-flow layers.", Some(primary(t, "empty/frame", "Add Desktop frame").help("Desktop · 1440 × 900").on_press(|s: &mut App| s.with_editor(|e, db| e.add_frame(db, 1440.0, 900.0, "Desktop")))))
+        row().key("empty/frame").w_full().h(32.).px(8.).gap(8.).items_center().radius(8.).hover(t.hover)
+            .focusable(true).felt().label("Add Desktop frame").help("Desktop · 1440 × 900 · Press F for more sizes")
+            .child(icon("plus", 15., t.muted_fg)).child(label("Add Desktop frame", ty::SM, t.muted_fg))
+            .on_press(|s: &mut App| s.with_editor(|e, db| e.add_frame(db, 1440., 900., "Desktop")))
     } else {
         let top_level = matches!(ed.layer_drop, Some(None));
         col().w_full()
@@ -623,8 +632,8 @@ fn layers(t: &Theme, ed: &Editor) -> El {
                         if action != Action::Click || !ed.doc.nodes.contains_key(id) {
                             return false;
                         }
-                    ed.select(Some(id.to_owned()));
-                    ed.reveal_selection_now();
+                        ed.select(Some(id.to_owned()));
+                        ed.reveal_selection_now();
                         true
                     })
                     .virtual_rows(
@@ -641,48 +650,19 @@ fn layers(t: &Theme, ed: &Editor) -> El {
             .child(el().w_full().h(2.0).radius(1.0).fill(if top_level { t.selection } else { Color::TRANSPARENT }))
     };
     // Reserve one page, a search field and a layer above the resizable Components pane.
-    let (min_height, min_tree) = if cfg!(target_os = "macos") { (140., LAYER_ROW + 2.) } else { (0., 0.) };
-    col().w_full().grow(1.0).min_h(min_height)
-        .child(pages(t, ed))
-        .child(inset_rule(t))
-        .child(navigation::find_bar(t, ed))
-        .child(col().key("layers").w_full().grow(1.0).min_h(min_tree).px(8.0).scroll(ScrollSpec::default()).child(tree))
+    col().w_full().grow(1.0).min_h(144.)
+        .child(pages(t, ed, page_control))
+        .children(navigation::find_bar(t, ed))
+        .child(crate::widgets::inset_rule(t))
+        .child(col().key("layers").w_full().grow(1.0).min_h(LAYER_ROW + 2.).px(8.0).scroll(ScrollSpec::default()).child(tree))
 }
 
 /// Components under the layers: make one from the selection, insert an instance.
 fn components(t: &Theme, ed: &Editor, height: f32) -> El {
-    let mut list = col().w_full().px(8.0).pb(8.0);
-    if ed.doc.components.is_empty() {
-        let cap = |k: &str| el().px(5.0).h(18.0).radius(4.0).center().fill(t.field).border(1.0, t.field_edge).child(label(k.to_owned(), ty::MONO_XS, t.muted_fg));
-        let mac = cfg!(target_os = "macos");
-        let keys = if mac { ["⌘", "⌥", "K"] } else { ["Ctrl", "Alt", "K"] };
-        list = list.child(
-            col().w_full().py(16.0).gap(10.0).items_center()
-                .child(icon("component", 18.0, t.muted_fg))
-                .child(row().gap(4.0).items_center()
-                    .child(label("Select layers and press", ty::XS, t.muted_fg))
-                    .child(cap(keys[0])).child(cap(keys[1])).child(cap(keys[2])))
-                .child(label("to make a component", ty::XS, t.muted_fg)),
-        );
-    } else {
-        // Only the rows in view are built, each counting its own uses: a library of a
-        // thousand components costs what the ten on screen do.
-        list = list.child(
-            col().key("component-rows").w_full().growth(GrowthSpec::default())
-                .virtual_rows(
-                    ed.lists().components.len(),
-                    LAYER_ROW + 1.0,
-                    |s: &App, i| std::borrow::Cow::Owned(format!("component-row/{}", s.editor().and_then(|e| e.lists().components.get(i).cloned()).as_deref().unwrap_or("none"))),
-                    |s: &App, i| match s.editor() {
-                        Some(e) => component_row(&s.view_theme.get(), e, i),
-                        None => el(),
-                    },
-                )
-                .virtual_rows_version((&ed.design.id, ed.design.revision)),
-        );
-    }
+    let empty = ed.doc.components.is_empty();
+    let open = !empty && !ed.components_collapsed;
     let selected = ed.can_define_component();
-    let add = icon_button(t, "component/new", "plus", "New component").on_press(move |s: &mut App| {
+    let add = bar_icon(t, "component/new", "plus", false, "New component").on_press(move |s: &mut App| {
         let m = Menu::new("component/new", |s: &mut App, picked, tx| match picked {
             "blank" => s.with_editor(|e, db| e.new_component(db)),
             "selection" => s.with_editor(|e, db| e.define_component(db)),
@@ -692,16 +672,29 @@ fn components(t: &Theme, ed: &Editor, height: f32) -> El {
             _ => {}
         })
         .item(Item::new("blank", "New component").icon(&solid::COMPONENT))
-        .item(Item::new("selection", "From selection").icon(&solid::LAYERS).enabled(selected))
+        .item(Item::new("selection", "From selection").icon(&solid::LAYERS).keys("mod+alt+k").enabled(selected))
         .item(Item::new("paste", "Paste JSX or TSX").icon(&solid::CODE_XML));
         s.open_menu(m);
     });
-    // The rule above is the grip: drag it to give the components or the layers more room.
+    let title = row().h(28.).items_center().gap(8.).px(8.).radius(8.)
+        .child(icon(if empty { "component" } else if open { "chevron-down" } else { "chevron-right" }, 14., t.muted_fg))
+        .child(label("Components", ty::SM, if open { t.ink } else { t.muted_fg }));
+    let title = if empty { title } else {
+        title.key("components/toggle").hover(t.hover).focusable(true).felt().expanded(open)
+            .label("Components").help(if open { "Collapse components" } else { "Show components" })
+            .on_press(move |s: &mut App| {
+                if let Some(e) = s.editor_mut() { e.components_collapsed = open; }
+            })
+    };
+    let header = row().w_full().px(8.).h(34.).items_center()
+        .child(title).child(el().grow(1.)).child(add);
     let held = ed.components_resize.is_some();
-    // Use foreground contrast here. The opaque panel seam disappears over macOS vibrancy.
-    let rule = if t.vibrant_window() { t.ink.alpha(if t.dark { 0.24 } else { 0.19 }) } else { t.line };
-    let grip = el().key("components/resize").w_full().h(9.0).px(10.0).center().hit().cursor(Cursor::ResizeNs).label("Resize components")
-        .child(el().key("components/divider").w_full().h(1.0).fill(if held { t.accent } else { rule }))
+    let grip = el().key("components/resize").w_full().h(9.).px(12.).center()
+        .child(el().key("components/divider").w_full().h(1.).fill(if held { t.selection } else { t.edge })
+            .group_fill(t.muted_fg.alpha(0.45)));
+    let panel = col().key("components/panel").w_full();
+    if !open { return panel.child(grip).child(header); }
+    let grip = grip.hit().cursor(Cursor::ResizeNs).label("Resize components").hover_group_pointer()
         .on_drag(|s: &mut App, d: &mut Drag, _tx: &mut Tx| {
             let now = s.prefs.components_h;
             let Some(e) = s.editor_mut() else { return };
@@ -722,14 +715,19 @@ fn components(t: &Theme, ed: &Editor, height: f32) -> El {
                 }
             }
         });
-    // A floor so a long layers list never squeezes the components down to their header.
-    col().key("components/panel").w_full().h(height).shrink().min_h(COMPONENTS_MIN).child(grip)
-        .child(section(t, "Components", Some(add)).px(12.0).pt(4.0))
-        .children((!ed.doc.components.is_empty()).then(|| {
-            let target = insert_destination(ed);
-            label(format!("Insert into {target}"), ty::XS, t.muted_fg).w_full().px(12.0).pb(5.0).truncate().help(target)
-        }))
-        .child(col().key("components").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list))
+    let list = col().key("component-rows").w_full().growth(GrowthSpec::default())
+        .virtual_rows(
+            ed.lists().components.len(),
+            LAYER_ROW + 1.0,
+            |s: &App, i| std::borrow::Cow::Owned(format!("component-row/{}", s.editor().and_then(|e| e.lists().components.get(i).cloned()).as_deref().unwrap_or("none"))),
+            |s: &App, i| match s.editor() {
+                Some(e) => component_row(&s.view_theme.get(), e, i),
+                None => el(),
+            },
+        )
+        .virtual_rows_version((&ed.design.id, ed.design.revision));
+    panel.h(height).shrink().min_h(COMPONENTS_MIN).child(grip).child(header)
+        .child(col().key("components").w_full().grow(1.).min_h(0.).px(8.).scroll(ScrollSpec::default()).child(list))
 }
 
 fn insert_destination(ed: &Editor) -> String {
@@ -847,52 +845,45 @@ fn component_menu(id: &str, at: crate::menu::Anchor) -> Menu {
     .item(Item::new("delete", "Delete component").icon(&solid::TRASH).destructive())
 }
 
-fn left_panel(t: &Theme, ed: &Editor, width: f32, components_h: f32) -> El {
-    let segs = vec![
-        Seg { id: "layers".into(), icon: Some("layers"), label: String::new(), help: Some("Layers".into()) },
-        Seg { id: "assets".into(), icon: Some("images"), label: String::new(), help: Some("Assets".into()) },
-        Seg { id: "icons".into(), icon: Some("shapes"), label: String::new(), help: Some("Icons".into()) },
-        Seg { id: "shaders".into(), icon: Some("sparkles"), label: String::new(), help: Some("Shaders".into()) },
-    ];
-    let chosen = match ed.left {
-        LeftTab::Layers => "layers",
-        LeftTab::Assets => "assets",
-        LeftTab::Icons => "icons",
-        LeftTab::Shaders => "shaders",
+fn left_panel(t: &Theme, ed: &Editor, width: f32, components_h: f32, page_control: Option<El>) -> El {
+    let mut tabs = sidebars::tabs("left-tabs", "Navigator").w_full().px(10.);
+    for (tab, key, glyph, name) in [
+        (LeftTab::Layers, "left-tabs/layers", "layers", "Layers"),
+        (LeftTab::Assets, "left-tabs/assets", "images", "Assets"),
+        (LeftTab::Icons, "left-tabs/icons", "shapes", "Icons"),
+        (LeftTab::Shaders, "left-tabs/shaders", "sparkles", "Shaders"),
+    ] {
+        tabs = tabs.child(sidebars::tab(t, "left-tabs/pill", key, glyph, name, ed.left == tab)
+            .on_press(move |s: &mut App| s.with_editor(|e, db| {
+                if e.left == tab { return; }
+                if tab == LeftTab::Assets { e.refresh_assets(db); }
+                e.set_left(tab);
+            })));
+    }
+    let (key, body) = match ed.left {
+        LeftTab::Layers => ("navigator/layers", col().child(layers(t, ed, page_control)).child(components(t, ed, components_h))),
+        LeftTab::Assets => ("navigator/assets", assets(t, ed, width)),
+        LeftTab::Icons => ("navigator/icons", icons(t, ed)),
+        LeftTab::Shaders => ("navigator/shaders", shaders(t, ed)),
     };
-    let tabs = segmented(t, "left-tabs", segs, chosen, |s: &mut App, id, _| {
-        let tab = match id {
-            "assets" => LeftTab::Assets,
-            "icons" => LeftTab::Icons,
-            "shaders" => LeftTab::Shaders,
-            _ => LeftTab::Layers,
-        };
-        s.with_editor(|e, db| {
-            if tab == LeftTab::Assets {
-                e.refresh_assets(db);
-            }
-            e.set_left(tab);
-        });
-    });
-    let body = match ed.left {
-        LeftTab::Layers => col().w_full().grow(1.0).min_h(0.0).child(layers(t, ed)).child(components(t, ed, components_h)),
-        LeftTab::Assets => assets(t, ed, width),
-        LeftTab::Icons => icons(t, ed),
-        LeftTab::Shaders => shaders(t, ed),
-    };
-    col().w(width).h_full().min_h(0.0).child(col().w_full().px(8.0).pt(8.0).pb(6.0).child(tabs)).child(body)
+    col().w(width).h_full().min_h(0.).child(tabs.mt(8.).mb(8.)).child(sidebars::tab_content(key, body).grow(1.))
 }
 
 // ---------------------------------------------------------------------------------------------
 // Right: the inspector (`inspector.rs`), comments, history and export
 
-fn right_panel(t: &Theme, ed: &Editor, width: f32) -> El {
-    let content = match ed.right {
-        RightTab::Design => col().key("inspector").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(crate::inspector::view(t, ed)),
-        RightTab::Comments => crate::comments::panel(t, ed),
-        RightTab::History => crate::panels::history(t, ed),
-        RightTab::Export => crate::panels::export(t, ed),
+fn right_content(t: &Theme, ed: &Editor) -> El {
+    let (key, body) = match ed.right {
+        RightTab::Design => ("panel/design", col().key("inspector").scroll(ScrollSpec::default()).scroll_edge_fade(10.).child(crate::inspector::view(t, ed))),
+        RightTab::Comments => ("panel/threads", crate::comments::panel(t, ed)),
+        RightTab::History => ("panel/history", crate::panels::history(t, ed)),
+        RightTab::Export => ("panel/export", crate::panels::export(t, ed)),
     };
+    sidebars::tab_content(key, body)
+}
+
+fn right_panel(t: &Theme, ed: &Editor, width: f32) -> El {
+    let content = right_content(t, ed).grow(1.);
     #[cfg(target_os = "macos")]
     return macos::inspector(t, ed, width, content);
 
@@ -996,7 +987,7 @@ fn toolbar(t: &Theme, ed: &Editor) -> El {
         };
         let bar = row().key("toolbar").h(48.0).px(6.0).gap(2.0).radius(24.0).continuous_corners().items_center();
         #[cfg(target_os = "macos")]
-        let bar = macos::control(t, bar, 24.).frame_motion(macos::SLIDE);
+        let bar = crate::theme::control(t, bar, 24.).frame_motion(macos::SLIDE);
         #[cfg(not(target_os = "macos"))]
         let bar = crate::theme::glass(t, bar, 24.0, crate::lens::Glass::chrome(t.dark));
         bar
@@ -1023,7 +1014,7 @@ fn zoom_pill(t: &Theme, ed: &Editor) -> El {
     };
     let pill = row().key("zoom").items_center();
     #[cfg(target_os = "macos")]
-    let pill = macos::control(t, pill.h(macos::CONTROL).px(4.0), 10.0);
+    let pill = crate::theme::control(t, pill.h(macos::CONTROL).px(4.0), 10.0);
     #[cfg(not(target_os = "macos"))]
     let pill = crate::theme::glass(t, pill.h(40.0).px(6.0).radius(20.0).continuous_corners(), 20.0, crate::lens::Glass::chrome(t.dark));
     pill
@@ -1161,10 +1152,7 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     ed.agent_motion.reduced.set(cx.is_reduced_motion());
     s.view_theme.set(*t);
     let playing = ed.prototype.is_some();
-    let layout = sidebars::Layout::new(
-        cx.window_width(), &s.prefs, ed.left_open && !playing,
-        ed.inspector_open() && !playing, ed.prefer_layers,
-    );
+    let layout = sidebars::Layout::new(cx.window_width(), &s.prefs, ed);
     let stack_zoom = !cfg!(target_os = "macos") && layout.canvas < 306.0 + 2.0 * (120.0 + 16.0 + GUTTER);
     let surface = el().key("canvas-surface").w_full().h_full();
     #[cfg(target_os = "macos")]
@@ -1212,6 +1200,7 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     let mut root = macos::workspace(t, s, ed, cx, &layout, center);
     #[cfg(not(target_os = "macos"))]
     let mut root = workspace(t, s, ed, cx.chrome_insets().leading, &layout, center);
+    if cx.is_reduced_motion() { root = root.instant_entrances(); }
     if let Some(preview) = &ed.layout_preview {
         root = root.child(crate::editor::preview_dialog(t, preview));
     }
@@ -1248,7 +1237,7 @@ fn workspace(t: &Theme, s: &App, ed: &Editor, leading: f32, layout: &sidebars::L
     let mut panels = row().w_full().grow(1.0).min_h(0.0).pl(GUTTER).pb(GUTTER);
     if let Some(width) = layout.layers {
         panels = panels
-            .child(crate::theme::island(t, left_panel(t, ed, width, s.prefs.components_h)).key("left-island"))
+            .child(crate::theme::island(t, left_panel(t, ed, width, s.prefs.components_h, None)).key("left-island"))
             .child(Sidebar::Layers.divider(t, width, layout.canvas));
     }
     panels = panels.child(center);
@@ -2108,7 +2097,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
                 // Re-fitting here would move the artwork under the pointer.
                 #[cfg(target_os = "macos")]
                 let inspector_changed = {
-                    let open = e.inspector_open();
+                    let open = e.inspector_open() && e.docked_inspector();
                     std::mem::replace(&mut e.viewport_had_inspector, open) != open
                 };
                 #[cfg(not(target_os = "macos"))]

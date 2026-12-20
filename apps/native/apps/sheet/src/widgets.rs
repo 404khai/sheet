@@ -184,15 +184,6 @@ pub fn field_input(t: &Theme, input: El, key: &str) -> El {
     row().key(format!("{key}/well")).h(28.0).w_full().px(8.0).radius(6.0).items_center().fill(t.field).border(1.0, t.field_edge).child(input)
 }
 
-/// A section's title, with an optional control at its right.
-pub fn section(t: &Theme, title: &str, trailing: Option<El>) -> El {
-    let mut r = row().w_full().h(28.0).items_center().child(label(title, ty::LABEL, t.muted_fg).grow(1.0));
-    if let Some(e) = trailing {
-        r = r.child(e);
-    }
-    r
-}
-
 /// A key as a keycap.
 pub fn kbd(t: &Theme, keys: &str) -> El {
     row().h(18.0).px(5.0).radius(5.0).items_center().fill(t.field).border(1.0, t.field_edge).child(label(keys, ty::MONO_XS, t.muted_fg))
@@ -684,21 +675,10 @@ pub fn slider_track(t: &Theme, key: &str, name: &str, value: f32, steps: i32, ch
 
 /// A hairline inset from the panel's edges, between groups inside a panel.
 pub fn inset_rule(t: &Theme) -> El {
-    el().w_full().px(12.0).py(4.0).child(el().w_full().h(1.0).fill(t.line.alpha(0.7)))
+    el().w_full().px(12.0).py(5.0).child(el().w_full().h(1.0).fill(t.edge))
 }
 
 /// A vertical rule between toolbar groups.
 pub fn vdivider(t: &Theme) -> El {
     el().w(1.0).h(20.0).fill(t.line)
-}
-
-/// An empty state: a title, a hint, and an optional action.
-pub fn empty(t: &Theme, title: &str, hint: &str, action: Option<El>) -> El {
-    let mut c = col().w_full().items_center().gap(6.0).py(40.0).px(16.0)
-        .child(label(title, ty::MEDIUM, t.ink))
-        .child(label(hint, ty::SM, t.muted_fg).wrap().align(rune::Align::Center).max_w(320.0));
-    if let Some(a) = action {
-        c = c.child(el().h(8.0)).child(a);
-    }
-    c
 }

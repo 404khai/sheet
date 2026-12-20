@@ -2,13 +2,13 @@
 //! same material and fade into the rim around the canvas corners.
 
 use std::f32::consts::FRAC_PI_2;
-use rune::{Color, Cx, El, Pixels, Shadow, Tx, col, el, row};
+use rune::{Color, Cx, El, Pixels, Tx, col, el, row};
 
-use super::{GUTTER, RULER, Sidebar, sidebars::{Layout, MIN_CANVAS}};
+use super::{GUTTER, RULER, Sidebar, sidebars::{self, Layout, MIN_CANVAS}};
 use crate::App;
 use crate::editor::{Editor, LeftTab, RightTab};
-use crate::theme::{Theme, mo, ty};
-use crate::widgets::{Felt, icon_button, label};
+use crate::theme::{Theme, control, mo};
+use crate::widgets::Felt;
 use crate::window_material::{self, HEADER};
 
 pub(super) const CONTROL: f32 = 34.;
@@ -58,14 +58,6 @@ pub(super) fn dots(t: &Theme, ed: &Editor) -> Option<El> {
         .inert().a11y_hidden()))
 }
 
-/// Tinted floating controls stay legible even over contrasting artwork.
-pub(super) fn control(t: &Theme, e: El, radius: f32) -> El {
-    let e = e.radius(radius).continuous_corners()
-        .border(1., t.edge)
-        .box_shadow(Shadow { x: 0., y: 2., blur: 6., spread: -1., color: t.shadow, inset: false });
-    if t.vibrancy { e.fill(t.float.alpha(0.95)) } else { e.fill(t.float) }
-}
-
 // Keep the whole sheet at its final width while the canvas edge uncovers it.
 // Individual fields, scroll positions and dividers never spring into place.
 fn panel(t: &Theme, side: Sidebar, width: f32, body: El) -> El {
@@ -87,7 +79,7 @@ fn panel(t: &Theme, side: Sidebar, width: f32, body: El) -> El {
         };
         let tint = t.vibrancy_tint;
         let fade = FADE / (width + 2. * GUTTER + FADE);
-        let underlay = el().pin(left, edge, right, edge).inert().linear_gradient(angle, [
+        let underlay = el().key("panel/tint").pin(left, edge, right, edge).inert().linear_gradient(angle, [
             (0., tint), (1. - fade, tint), (1. - fade * 0.75, tint.alpha(tint.a * 0.85)),
             (1. - fade * 0.25, tint.alpha(tint.a * 0.15)), (1., tint.alpha(0.)),
         ]);
@@ -102,35 +94,22 @@ fn close_inspector(s: &mut App) {
     if let Some(ed) = s.editor_mut() { ed.close_inspector(); }
 }
 
-fn comments_button(t: &Theme, ed: &Editor, visible: bool) -> El {
-    let (name, unanswered) = super::comments_label(ed);
-    let help = if visible { "Hide comments" } else { "Show comments" };
-    let stroke = if visible { t.accent_fg } else { t.ink };
-    let bubble = rune::Shape::new().view_box(20., 20.).stroke_svg(
-        "M4.1 14.6A7.45 7.45 0 1 1 7.1 16.9L2.6 17.6Z", 1.6, rune::LineCap::Round, stroke,
-    );
-    let button = el().key("panel/comments").size(CONTROL, CONTROL).center()
-        .label(name).help(help).checked(visible).focusable(true).felt()
-        .press_scale(mo::PRESS).motion(mo::HOVER).hover_brightness(1.16);
-    let button = if visible {
-        button.radius(10.).continuous_corners().fill(t.accent)
-    } else {
-        control(t, button, 10.)
-    };
-    button.child(el().size(19., 19.).shape(bubble))
-        .children((unanswered && !visible).then(|| el().absolute(23., 4.).size(6., 6.).radius(3.).fill(t.selection)))
+fn inspector_button(t: &Theme, ed: &Editor, open: bool) -> El {
+    let waiting = !open && super::comments_label(ed).1;
+    let help = if open { "Hide inspector" } else if waiting { "Show inspector · Comments need a reply" } else { "Show inspector" };
+    let key = if open { "panel/close" } else { "panel/right" };
+    let button = el().key(key).size(CONTROL, CONTROL).center().label(help).help(help)
+        .checked(open).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
+        .child(rune::icon(&crate::icons::solid::SIDEBAR, 18.).scale_xy(-1., 1.).color(if open { t.selection } else { t.ink }))
+        .children(waiting.then(|| el().absolute(24., 4.).size(6., 6.).radius(3.).fill(t.selection)))
         .on_press(move |s: &mut App| {
-            if visible {
-                close_inspector(s);
-            } else {
-                super::open_right(s, RightTab::Comments);
-            }
-        })
+            if open { close_inspector(s); } else { super::open_right(s, RightTab::Design); }
+        });
+    control(t, button, 10.).hover_brightness(1.12)
 }
 
 pub(super) fn canvas_controls(t: &Theme, ed: &Editor, layout: &Layout, center: El) -> El {
     let top = (HEADER - CONTROL) * 0.5 + if ed.rulers { RULER } else { 0. };
-    let comments = layout.inspector.is_some() && ed.right == RightTab::Comments;
     let play = super::play_button(t, ed).map(|button| control(t, el().h(CONTROL).px(3.).center(), 10.).child(button));
     let narrow = layout.canvas < 720.;
     let stack = play.is_some() && layout.layers.is_none() && layout.canvas < 420.;
@@ -144,11 +123,13 @@ pub(super) fn canvas_controls(t: &Theme, ed: &Editor, layout: &Layout, center: E
     }
     let tools = tools
         .child(super::zoom_pill(t, ed))
-        .child(comments_button(t, ed, comments));
+        .children(layout.inspector.is_none().then(|| inspector_button(t, ed, layout.floating.is_some())));
     let follow_y = if stack { top + 2. * (CONTROL + GAP) } else if narrow { top + CONTROL + GAP } else { top + 2. };
+    let follow_right = if narrow { layout.floating.map_or(0., |width| width + INSET + GAP) } else { 0. };
     center.child(tools)
+        .children(layout.floating.map(|width| inspector_card(t, ed, width, layout.canvas, top + CONTROL + GAP)))
         .children((!ed.agents.is_empty()).then(|| {
-            row().key("follow-bar").pin(Some(0.), Some(follow_y), Some(0.), None)
+            row().key("follow-bar").pin(Some(0.), Some(follow_y), Some(follow_right), None)
                 .gap(6.).items_center().justify_center()
                 .child(crate::agent_motion::badges(t, ed, true))
                 .child(crate::agent_motion::follow_pill(t, ed))
@@ -163,44 +144,61 @@ pub(super) fn dock(dock: El, layout: &Layout) -> El {
     dock.pl(GAP + inset.max(0.)).pr(GAP + (-inset).max(0.))
 }
 
-pub(super) fn inspector(t: &Theme, ed: &Editor, width: f32, content: El) -> El {
-    let tabs = [
-        (RightTab::Design, "design", "Design", "sliders"),
-        (RightTab::Comments, "comments", "Comments", "comment"),
-        (RightTab::History, "history", "History", "history"),
-        (RightTab::Export, "export", "Export", "arrow-up-right"),
-    ];
-    let mut buttons = row().key("right-tabs").items_center().gap(2.);
-    let mut title = "";
-    for (tab, key, name, glyph) in tabs {
+fn inspector_tabs(t: &Theme, ed: &Editor) -> El {
+    let mut buttons = sidebars::tabs("right-tabs", "Inspector");
+    for (tab, key, name, glyph) in [
+        (RightTab::Design, "right-tabs/design", "Design", "sliders"),
+        (RightTab::Comments, "right-tabs/comments", "Comments", "comment"),
+        (RightTab::History, "right-tabs/history", "History", "history"),
+        (RightTab::Export, "right-tabs/export", "Export", "arrow-up-right"),
+    ] {
         let on = ed.right == tab;
-        if on { title = name; }
-        let help = if tab == RightTab::Comments { super::comments_label(ed).0 } else { name.to_owned() };
-        buttons = buttons.child(super::bar_icon(t, &format!("right-tabs/{key}"), glyph, on, &help)
-            .radius(9.).fill(if on { t.ink.alpha(0.10) } else { Color::TRANSPARENT })
-            .a11y_selected(on).on_press(move |s: &mut App| {
-                if !on { super::open_right(s, tab); }
-            }));
+        let mut button = sidebars::tab(t, "right-tabs/pill", key, glyph, name, on);
+        if tab == RightTab::Comments && !on {
+            let (title, waiting) = super::comments_label(ed);
+            button = button.label(title.clone()).help(title)
+                .children(waiting.then(|| el().pin(None, Some(3.), Some(4.), None).size(5., 5.).radius(2.5).fill(t.selection)));
+        }
+        buttons = buttons.child(button.on_press(move |s: &mut App| {
+            if !on { super::open_right(s, tab); }
+        }));
     }
-    let header = row().w_full().h(HEADER).pl(12.).pr(6.).items_center().gap(8.).window_drag()
-        .child(label(title, ty::MEDIUM, t.ink).grow(1.).min_w(0.).truncate())
-        .child(buttons)
-        .child(icon_button(t, "panel/close", "close", "Close panel").label("Close panel").on_press(close_inspector));
+    buttons
+}
+
+fn inspector_card(t: &Theme, ed: &Editor, width: f32, canvas: f32, top: f32) -> El {
+    let card = col().key("right-island").w_full().shrink().min_h(0.).pt(9.).pb(5.).hit().clip_rounded(17.)
+        .animated_changes().motion(rune::Spring::NONE).frame_motion(sidebars::SWITCH)
+        .transition(rune::Transition::offset(0., -5.).combined(rune::Transition::opacity()))
+        .transition_motion(sidebars::SWITCH, mo::FADE_OUT).enter_in_instant()
+        .child(inspector_tabs(t, ed).w_full().px(10.))
+        .child(super::right_content(t, ed))
+        .child(Sidebar::Inspector.divider(t, width, canvas - width).absolute(0., 0.));
+    col().key("inspector-card").pin(None, Some(top), Some(INSET), Some(76.)).w(width)
+        .child(control(t, card, 17.).fill(t.float.mix(t.canvas, 0.42)))
+}
+
+pub(super) fn inspector(t: &Theme, ed: &Editor, width: f32, content: El) -> El {
+    let header = row().w_full().h(HEADER).pl(10.).pr(INSET).items_center().gap(GAP).window_drag()
+        .child(inspector_tabs(t, ed).grow(1.).min_w(0.))
+        .child(inspector_button(t, ed, true));
     panel(t, Sidebar::Inspector, width, col().child(header).child(content))
 }
 
-fn layers(t: &Theme, s: &App, ed: &Editor, width: f32, single: bool) -> El {
+fn layers(t: &Theme, s: &App, ed: &Editor, width: f32, layout: &Layout) -> El {
     // Leave the leading part of the header to the native window controls.
     let header = row().w_full().h(HEADER).pr(8.).gap(4.).items_center().window_drag()
-        .child(el().grow(1.)).children(super::page_button(t, ed, single))
+        .child(el().grow(1.))
         .child(super::home_button(t));
     let footer = row().w_full().px(6.).py(8.).items_center()
         .child(crate::sharing::button(t, ed, true))
         .children(super::branch_button(t, ed))
         .child(el().grow(1.)).child(super::commit_button(t, ed));
+    let page = super::page_button(t, ed, layout.floating.is_none())
+        .unwrap_or_else(|| el().size(28., 28.).center().child(crate::icons::icon("file", 14., t.muted_fg)));
     let body = col()
         .child(header)
-        .child(el().w_full().min_h(0.).grow(1.).child(super::left_panel(t, ed, width, s.prefs.components_h)))
+        .child(el().w_full().min_h(0.).grow(1.).child(super::left_panel(t, ed, width, s.prefs.components_h, Some(page))))
         .child(footer);
     panel(t, Sidebar::Layers, width, body)
 }
@@ -260,7 +258,7 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     if !fullscreen {
         let lights = el().key("editor/lights").absolute(origin, top).size(width, PILL).window_drag().a11y_hidden()
             .animated_changes().transition(rune::Transition::opacity()).transition_motion(mo::FADE_IN, mo::FADE_OUT);
-        corner = corner.child(if open { lights } else { control(t, lights, PILL / 2.) });
+        corner = corner.child(control(t, lights, PILL / 2.));
     }
     if playing { return corner; }
     let help = if open { "Hide layers" } else { "Show layers" };
@@ -268,8 +266,8 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
         .checked(open).label(help).help(help).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
         .animated_changes().transition(rune::Transition::opacity()).transition_motion(mo::FADE_IN, mo::FADE_OUT)
         .on_press(move |s: &mut App, tx: &mut Tx| toggle_layers(s, tx, open));
-    let button = if open { button.hover(t.hover) } else { control(t, button, PILL / 2.).hover_brightness(1.16) };
-    let sidebar = rune::icon(&crate::icons::solid::SIDEBAR, 18.).color(t.ink.alpha(0.84));
+    let button = control(t, button, PILL / 2.).hover_brightness(1.12);
+    let sidebar = rune::icon(&crate::icons::solid::SIDEBAR, 18.).color(if open { t.selection } else { t.ink.alpha(0.84) });
     corner.child(button.child(sidebar))
         .children(picking.then(|| {
             let pill = row().absolute(tab_x, tab_y).h(PILL).items_center()
@@ -287,7 +285,7 @@ pub(super) fn workspace(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layou
     let center = window_material::raised(t, pane, center.frame_motion(SLIDE));
     let mut panels = row().key("editor-panels").w_full().h_full().padding(GUTTER);
     if let Some(width) = layout.layers {
-        panels = panels.child(layers(t, s, ed, width, layout.single_panel))
+        panels = panels.child(layers(t, s, ed, width, layout))
             .child(Sidebar::Layers.divider(t, width, layout.canvas));
     }
     panels = panels.child(center);
@@ -361,8 +359,8 @@ mod tests {
         }
         assert_eq!(rt.chrome_insets().leading, 0.);
         let (zoom, top) = rt.find("zoom").expect("zoom");
-        let (comments, y) = rt.find("panel/comments").expect("comments");
-        assert!(zoom > 1000. && zoom < comments && top == y && top < 60.);
+        let (inspector, y) = rt.find("panel/right").expect("inspector");
+        assert!(zoom > 1000. && zoom < inspector && top == y && top < 60.);
         let (x, y) = rt.find("toolbar").expect("toolbar");
         assert!((x - 600.).abs() <= 1. && y > 720.);
         // Hovering over the tab picker's resting position reveals the whole control strip,
@@ -452,7 +450,11 @@ mod tests {
         let rim = ([0., 0., 1200., 800.], 1.);
         assert_eq!(rt.presented("window/rim"), Some(rim));
         crate::workflow_tests::show_layers(&mut rt);
-        rt.click("panel/comments");
+        rt.click("panel/right");
+        rt.frame(0.25);
+        assert!(rt.find("page-settings").is_some());
+        assert_eq!(rt.presented("window/rim"), Some(rim));
+        rt.click("right-tabs/comments");
         rt.frame(0.04);
         assert_eq!(rt.presented("window/rim"), Some(rim));
         rt.frame(0.25);
@@ -546,7 +548,10 @@ mod tests {
             (ed.pan, ed.zoom)
         };
         let original = camera(&rt);
-        rt.click("panel/comments");
+        rt.click("panel/right");
+        rt.frame(0.25);
+        assert_eq!(camera(&rt), original);
+        rt.click("right-tabs/comments");
         rt.frame(0.25);
         assert_eq!(camera(&rt), original);
         rt.click("panel/close");
@@ -561,7 +566,10 @@ mod tests {
         rt.frame(0.016);
         let manual = camera(&rt);
         assert!(manual.1 > original.1);
-        rt.click("panel/comments");
+        rt.click("panel/right");
+        rt.frame(0.25);
+        assert_eq!(camera(&rt), manual);
+        rt.click("right-tabs/comments");
         rt.frame(0.016);
         assert_eq!(camera(&rt), manual);
     }
@@ -627,11 +635,18 @@ mod tests {
     fn comments_and_selection_share_the_right_panel_at_both_window_sizes() {
         for size in [(640., 413.), (1440., 900.)] {
             let mut rt = editor(size);
-            rt.click("panel/comments");
+            let viewport = rt.state.editor().expect("editor").viewport;
+            rt.click("panel/right");
+            rt.frame(0.25);
+            assert_eq!(rt.state.editor().expect("editor").viewport, viewport);
+            assert!(rt.find("page-settings").is_some() && rt.find("comments").is_none());
+            let ([x, y, w, h], _) = rt.presented("right-island").expect("page inspector");
+            assert!(x > size.0 / 2. && x + w < size.0 && y > CONTROL && y + h < size.1 - 64.);
+            rt.click("right-tabs/comments");
             rt.frame(0.016);
             assert!(rt.find("comments").is_some());
             assert_eq!(rt.state.editor().expect("editor").tool, Tool::Select);
-            rt.click("panel/comments");
+            rt.click("panel/close");
             rt.frame(0.016);
             assert!(rt.find("right-island").is_none());
             rt.update(|s, _| s.with_editor(|e, db| {
@@ -649,6 +664,11 @@ mod tests {
                 rt.frame(0.016);
                 assert!(rt.find("right-island").is_none());
                 assert!(rt.state.editor().expect("editor").selected.is_some());
+                rt.click("panel/right");
+                rt.frame(0.25);
+                assert!(rt.find("selection-settings").is_some() && rt.find("page-settings").is_none());
+                rt.click("panel/close");
+                rt.frame(0.25);
             }
             crate::workflow_tests::show_layers(&mut rt);
             let layers = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("layers")).expect("layers");
@@ -661,6 +681,42 @@ mod tests {
             rt.frame(0.016);
             assert_eq!(rt.state.editor().expect("editor").tool, Tool::Select);
             assert!(rt.find("left-island").is_some());
+        }
+    }
+
+    #[test]
+    fn page_controls_follow_the_visible_inspector_and_tabs_respect_reduced_motion() {
+        for size in [(640., 413.), (1440., 900.)] {
+            let mut rt = editor(size);
+            rt.set_system_reduced_motion(true);
+            rt.click("panel/right");
+            rt.frame(0.016);
+            assert!(rt.find("page-settings").is_some());
+            crate::workflow_tests::show_layers(&mut rt);
+            let wide = size.0 > 1000.;
+            assert_eq!(rt.find("page-settings").is_some(), wide);
+            rt.click("titlebar/page");
+            rt.frame(0.016);
+            assert_eq!(rt.find("page-settings").is_some(), !wide);
+            if wide {
+                rt.click("titlebar/page");
+                rt.frame(0.016);
+            }
+            let (original, _) = rt.presented("right-tabs").expect("inspector tabs");
+            for tab in ["comments", "history", "export", "design"] {
+                let key = format!("right-tabs/{tab}");
+                rt.click(&key);
+                rt.frame(0.016);
+                let (tabs, _) = rt.presented("right-tabs").expect("inspector tabs");
+                assert_eq!(tabs, original);
+                let (pill, opacity) = rt.presented("right-tabs/pill").expect("selected tab");
+                let (button, _) = rt.presented(&key).expect("tab");
+                assert_eq!(pill, button);
+                assert_eq!(opacity, 1.);
+                if tab == "comments" {
+                    assert!(rt.presented("comments").expect("comments body").0[3] > 60.);
+                }
+            }
         }
     }
 

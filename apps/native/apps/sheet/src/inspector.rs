@@ -302,25 +302,6 @@ pub fn view(t: &Theme, ed: &Editor) -> El {
     }
 }
 
-/// A foldable panel header as the reference draws it: chevron, title, count, then actions.
-fn fold_head(t: &Theme, key: &str, title: &str, count: Option<usize>, open: bool, toggle: impl Fn(&mut App) + 'static, actions: Vec<El>) -> El {
-    let mut head = row().w_full().h(28.0).gap(4.0).items_center()
-        .child(
-            row().key(format!("{key}/fold")).grow(1.0).min_w(0.0).h_full().gap(6.0).items_center().radius(6.0).focusable(true)
-                .child(icon(if open { "chevron-down" } else { "chevron-right" }, 11.0, t.muted_fg))
-                .child(label(title.to_owned(), TextStyle { size: 12.0, weight: 600.0, ..ty::MEDIUM }, t.ink))
-                .child(match count {
-                    Some(n) => label(n.to_string(), ty::MONO_XS, t.muted_fg).px(5.0).h(16.0).radius(5.0).fill(t.field),
-                    None => el(),
-                })
-                .on_press(toggle),
-        );
-    for a in actions {
-        head = head.child(a);
-    }
-    head
-}
-
 /// A one-line field for the panels' inline edits, focused when it appears.
 fn inline_field(t: &Theme, key: &str, edit: &rune::TextEdit, mono: bool, placeholder: &str, access: fn(&mut Editor) -> Option<&mut rune::TextEdit>, submit: impl Fn(&mut App, &mut Tx) + 'static) -> El {
     field_input(t, inline_input(t, edit, key, mono, placeholder, access).on_submit(submit), key)
@@ -503,14 +484,14 @@ fn variable_modes(t: &Theme, ed: &Editor) -> El {
 /// `var()` follows), right-click for more; search filters, + adds one.
 fn variables(t: &Theme, ed: &Editor) -> El {
     let open = ed.variables_open;
-    let search = icon_button(t, "var/search-toggle", "search", "Search variables").on_press(|s: &mut App, tx: &mut Tx| {
+    let search = glyph(t, "var/search-toggle".into(), "search", ed.var_search.is_some(), "Search variables").on_press(|s: &mut App, tx: &mut Tx| {
         if let Some(e) = s.editor_mut() {
             e.variables_open = true;
             e.var_search = if e.var_search.is_some() { None } else { Some(rune::TextEdit::new("")) };
         }
         tx.focus("var/search", false);
     });
-    let add = icon_button(t, "var/add", "plus", "Add a variable").on_press(|s: &mut App, tx: &mut Tx| {
+    let add = glyph(t, "var/add".into(), "plus", false, "Add a variable").on_press(|s: &mut App, tx: &mut Tx| {
         if let Some(e) = s.editor_mut() {
             e.variables_open = true;
             e.var_edit = Some(VarEdit::New { name: rune::TextEdit::new(""), value: rune::TextEdit::new("") });
@@ -533,13 +514,17 @@ fn variables(t: &Theme, ed: &Editor) -> El {
     };
     let pool: &[crate::variables::Variable] = if mode.is_some() { &in_mode } else { pool };
     let title = if ed.selected.is_some() { "Variables" } else { "Theme variables" };
-    let head = fold_head(t, "variables", title, Some(pool.len()), open, |s: &mut App| {
-        if let Some(e) = s.editor_mut() {
-            e.variables_open = !e.variables_open;
-        }
-    }, vec![search, add]);
-    let rule = el().h(1.0).pin(Some(12.0), None, Some(12.0), Some(0.0)).fill(t.line.alpha(0.7));
-    let mut c = col().w_full().px(12.0).pt(6.0).pb(if open { 12.0 } else { 6.0 }).gap(2.0).child(rule).child(head);
+    let fold = row().key("variables/fold").h(28.).grow(1.).min_w(0.).gap(7.).items_center()
+        .label(title).expanded(open).focusable(true).felt().hover_group_pointer()
+        .child(icon(if open { "chevron-down" } else { "chevron-right" }, 11., t.muted_fg).group_color(t.ink))
+        .child(label(title, TextStyle { weight: 500., ..ty::SM }, t.ink))
+        .children((!pool.is_empty()).then(|| label(pool.len().to_string(), ty::XS, t.muted_fg)))
+        .on_press(|s: &mut App| {
+            if let Some(e) = s.editor_mut() { e.variables_open = !e.variables_open; }
+        });
+    let head = row().w_full().items_center().gap(3.).child(fold)
+        .children((!ed.variables.is_empty() || ed.var_search.is_some()).then_some(search)).child(add);
+    let mut c = col().w_full().px(14.).pt(6.).pb(if open { 14. } else { 7. }).gap(3.).child(head);
     if !open {
         return c;
     }
@@ -583,9 +568,9 @@ fn variables(t: &Theme, ed: &Editor) -> El {
     }
     let query = ed.var_search.as_ref().map(|q| q.text.clone()).unwrap_or_default();
     let shown: Vec<&crate::variables::Variable> = pool.iter().filter(|v| v.matches(&query)).collect();
-    if shown.is_empty() {
+    if shown.is_empty() && ed.var_edit.is_none() {
         let note = if ed.variables.is_empty() {
-            "No variables yet. Press + to add a colour, size or font the whole design can share."
+            "Add a colour, size or font to reuse across this design."
         } else if !query.trim().is_empty() {
             "No variable matches the search."
         } else {
@@ -951,20 +936,23 @@ fn selection(t: &Theme, ed: &Editor, id: String) -> El {
 
 /// With nothing selected: the page and its stage colour.
 fn page(t: &Theme, ed: &Editor) -> El {
-    let page_name = ed.doc.pages().into_iter().find(|p| p.id == ed.page).map(|p| p.name).unwrap_or_default();
+    let page_name = ed.lists().pages.iter().find(|p| p.id == ed.page).map(|p| p.name.clone()).unwrap_or_default();
     // A page with no authored colour starts from the current canvas tint.
     let [r, g, b] = Hsv::from_color(t.canvas).to_srgb8();
     let fallback = sheet_css::Rgba::rgb8(r, g, b);
-    let color = ed.stage_rgba().unwrap_or(fallback);
+    let stage = ed.stage_rgba();
+    let color = stage.unwrap_or(fallback);
     let visible = color.is_visible();
-    let picker = swatch(t, "page/stage-swatch".into(), Paint::from_rgba(color), "Pick page colour", PaintTarget::Stage(ed.page.clone()));
+    let picker = swatch(t, "page/stage-swatch".into(), Paint::from_rgba(color), "Pick page colour", PaintTarget::Stage(ed.page.clone()))
+        .size(20., 20.).radius(6.).clip_rounded(6.);
     let hex = text_input(&ed.stage_edit, ty::MONO_SM)
         .single_line()
         .key("page/stage")
         .label("Page background color")
         .w_full()
         .color(t.ink)
-        .placeholder("None", t.muted_fg)
+        .placeholder("Default", t.muted_fg)
+        .help("Enter a CSS colour or clear to use the default canvas")
         .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.stage_edit)))
         .on_submit(|s: &mut App, _| s.with_editor(|e, db| e.commit_stage(db)));
     let alpha = text_input(&ed.stage_alpha_edit, ty::MONO_SM)
@@ -975,9 +963,9 @@ fn page(t: &Theme, ed: &Editor) -> El {
         .color(t.ink)
         .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.stage_alpha_edit)))
         .on_submit(move |s: &mut App, _| s.with_editor(|e, db| e.commit_stage_alpha(db, fallback)));
-    let scrub = row().key("page/stage-alpha/scrub").h_full().px(8.0).items_center().cursor(Cursor::ResizeEw)
+    let scrub = row().key("page/stage-alpha/scrub").w_full().h(18.).items_center().cursor(Cursor::ResizeEw)
         .label("Drag to change page opacity").help("Drag left or right to change opacity. Hold Shift for 10% steps.")
-        .child(label("Opacity", ty::XS, t.muted_fg))
+        .child(label("Opacity", ty::LABEL, t.muted_fg))
         .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
             let step = if tx.mods().shift { 10.0 } else { 1.0 };
             s.with_editor(|e, db| match d.phase {
@@ -993,22 +981,25 @@ fn page(t: &Theme, ed: &Editor) -> El {
                 rune::Phase::Up => e.finish_stage_preview(db, d.cancelled(), "Page colour opacity"),
             });
         });
-    let opacity = row().h(28.0).pr(8.0).items_center().radius(7.0).fill(t.field).border(1.0, t.field_edge)
-        .child(scrub).child(alpha).child(label("%", ty::SM, t.muted_fg).ml(2.0));
-    let eye = el().key("page/stage-eye").size(28.0, 28.0).radius(6.0).center().hover(t.hover).focusable(true)
-        .help(if visible { "Hide the page colour" } else { "Show the page colour" })
-        .child(icon(if visible { "eye" } else { "eye-off" }, 16.0, t.ink))
-        .on_press(|s: &mut App| s.with_editor(|e, db| e.toggle_stage_visible(db)));
-    col().w_full().px(12.0).pt(8.0).gap(8.0)
-        .child(row().w_full().h(26.0).items_center().gap(6.0)
-            .child(icon("file", 14.0, t.muted_fg))
-            .child(label(page_name, ty::MEDIUM, t.ink).truncate().grow(1.0).min_w(0.0)))
-        .child(row().w_full().gap(6.0).items_center()
-            .child(picker)
-            .child(el().grow(1.0).min_w(0.0).child(field_input(t, hex, "page/stage")))
-            .child(opacity)
-            .child(eye))
-        .child(el().w_full().mt(6.0).h(1.0).fill(t.line.alpha(0.7)))
+    let well = || row().w_full().h(32.).radius(9.).continuous_corners().items_center().fill(t.field);
+    let background = well().key("page/stage/well").pl(6.).pr(8.).gap(8.)
+        .child(picker).child(el().min_w(0.).grow(1.).child(hex));
+    let opacity = well().justify_center().gap(3.).child(alpha).child(label("%", ty::SM, t.muted_fg));
+    let visibility = stage.map(|_| {
+        let (icon, help) = if visible { ("eye", "Hide page colour") } else { ("eye-off", "Show page colour") };
+        glyph(t, "page/stage-eye".into(), icon, false, help).help(help)
+            .on_press(|s: &mut App| s.with_editor(|e, db| e.toggle_stage_visible(db)))
+    });
+    col().w_full().px(14.).pt(12.).gap(10.)
+        .child(row().w_full().h(26.).items_center().gap(7.)
+            .child(icon("file", 14., t.muted_fg))
+            .child(label(page_name, ty::MEDIUM, t.ink).truncate().grow(1.).min_w(0.))
+            .children(visibility))
+        .child(row().w_full().gap(8.)
+            .child(col().grow(1.).min_w(0.).gap(5.)
+                .child(row().h(18.).items_center().child(label("Background", ty::LABEL, t.muted_fg))).child(background))
+            .child(col().w(68.).gap(5.).child(scrub).child(opacity)))
+        .child(el().w_full().mt(5.).h(1.).fill(t.edge))
 }
 
 /// A small "+ name" chip that adds a component property.
@@ -1405,28 +1396,29 @@ pub(crate) fn checkbox(t: &Theme, key: &str, text: &str, on: bool, set: impl Fn(
 fn radius(t: &Theme, ed: &Editor) -> El {
     let current: f32 = ed.computed("border-radius").and_then(|v| v.parse().ok()).unwrap_or(0.0);
     let max = ed.style_target().and_then(|id| ed.layout.by_node.get(&id).map(|&i| ed.layout.boxes[i].rect)).map(|r| (r[2].min(r[3]) / 2.0).round()).unwrap_or(100.0).max(1.0);
-    let s = slider(t, "radius/slider", "Radius", format!("{}", current.round()), current / max, move |s: &mut App, v, phase, _| {
+    let s = crate::widgets::slider_track(t, "radius/slider", "Radius", current / max, 20, move |s: &mut App, v, phase, _| {
         let r = (v * max).round();
         s.with_editor(|e, db| match phase {
             Slide::Moving => e.preview_styles(BTreeMap::from([("border-radius".to_owned(), Some(format!("{r}px")))])),
             Slide::Done { cancelled } => e.end_style_preview(db, cancelled, "Radius"),
         });
     });
-    section(t, "Radius", true, None, Some(row().w_full().gap(6.0).items_end()
+    section(t, "Radius", true, None, Some(row().w_full().gap(6.0).items_center()
         .child(el().grow(1.0).min_w(0.0).child(s))
         .child(el().w(96.0).child(quick(t, ed, "border-radius", Prefix::Icon("corners"), "0")))))
 }
 
 fn blending(t: &Theme, ed: &Editor) -> El {
     let opacity = ed.target_style().map_or(1.0, |s| s.opacity).clamp(0.0, 1.0);
-    let s = slider(t, "opacity/slider", "Opacity", format!("{}%", (opacity * 100.0).round()), opacity, |s: &mut App, v, phase, _| {
+    let readout = label(format!("{}%", (opacity * 100.0).round()), ty::MONO_SM, t.muted_fg);
+    let s = crate::widgets::slider_track(t, "opacity/slider", "Opacity", opacity, 20, |s: &mut App, v, phase, _| {
         let pct = (v * 100.0).round();
         s.with_editor(|e, db| match phase {
             Slide::Moving => e.preview_styles(BTreeMap::from([("opacity".to_owned(), Some(format!("{}", pct / 100.0)))])),
             Slide::Done { cancelled } => e.end_style_preview(db, cancelled, "Opacity"),
         });
     });
-    section(t, "Opacity", true, None, Some(s))
+    section(t, "Opacity", true, Some(readout), Some(s))
 }
 
 /// A field with a small caption above it.

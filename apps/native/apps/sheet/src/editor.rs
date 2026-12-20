@@ -194,6 +194,8 @@ pub struct Editor {
     pub branches: Vec<Draft>,
     /// What the left panel shows.
     pub left: LeftTab,
+    pub pages_expanded: bool,
+    pub components_collapsed: bool,
     pub icon_query: TextEdit,
     /// What the Icons tab shows: every library, one, or the design's own SVG icons.
     pub icon_filter: IconFilter,
@@ -846,6 +848,8 @@ impl Editor {
             branch: None,
             branches: Vec::new(),
             left: LeftTab::Layers,
+            pages_expanded: false,
+            components_collapsed: false,
             icon_query: TextEdit::new(""),
             icon_filter: IconFilter::All,
             player,
@@ -1025,6 +1029,11 @@ impl Editor {
 
     pub fn inspector_open(&self) -> bool {
         self.right_open && (self.right != RightTab::Design || self.selected.is_some() || self.page_inspector)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn docked_inspector(&self) -> bool {
+        self.selected.is_some() || (self.right == RightTab::Comments && (self.tool == Tool::Comment || self.comment_ui.active.is_some()))
     }
 
     #[cfg(target_os = "macos")]
