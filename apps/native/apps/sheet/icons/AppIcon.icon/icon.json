@@ -2,14 +2,14 @@
   "fill-specializations": [
     {
       "value": {
-        "linear-gradient": ["srgb:0.0,0.18,0.98,1.0", "srgb:0.0,0.13,0.88,1.0"],
+        "linear-gradient": ["srgb:0.07,0.17,0.36,1.0", "srgb:0.03,0.07,0.16,1.0"],
         "orientation": { "start": { "x": 0.5, "y": 0 }, "stop": { "x": 0.5, "y": 1 } }
       }
     },
     {
       "appearance": "dark",
       "value": {
-        "linear-gradient": ["srgb:0.0,0.18,0.98,1.0", "srgb:0.0,0.13,0.88,1.0"],
+        "linear-gradient": ["srgb:0.07,0.17,0.36,1.0", "srgb:0.03,0.07,0.16,1.0"],
         "orientation": { "start": { "x": 0.5, "y": 0 }, "stop": { "x": 0.5, "y": 1 } }
       }
     }
@@ -17,7 +17,7 @@
   "groups": [
     {
       "layers": [
-        { "name": "Paper Fold", "image-name": "PaperFold.png", "glass": false }
+        { "name": "Field Kit", "image-name": "FieldKit.png", "glass": false }
       ]
     }
   ],
