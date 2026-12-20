@@ -397,8 +397,8 @@ impl App {
             }
             None => db.current_design(id).map(|(summary, doc)| {
                 // Load folded layers first so Editor::open computes layer rows once.
-                let (collapsed, collapsed_err) = match db.collapsed_layers(&summary.id) {
-                    Ok(ids) => (ids.into_iter().collect(), None),
+                let (collapsed, collapsed_err) = match Editor::read_folds(db, &summary.id, &doc) {
+                    Ok(ids) => (ids, None),
                     Err(e) => (Default::default(), Some(format!("The folded layers could not be read ({e}); every layer starts open."))),
                 };
                 // Images only the closed screen used are dropped once the design is laid out.

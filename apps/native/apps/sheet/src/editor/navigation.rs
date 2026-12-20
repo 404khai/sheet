@@ -1,7 +1,47 @@
-use super::{Editor, Gesture, Node, NodeId, Operation, Transaction};
+use super::{Document, Editor, Gesture, HashSet, Node, NodeId, Operation, Transaction};
 use sheet_db::Db;
 
 impl Editor {
+    pub fn layer_has_children(&self, id: &str) -> bool {
+        match self.index.children(id) {
+            [] => false,
+            [only] => self.in_instance.contains(id) || self.doc.element(only).is_some(),
+            _ => true,
+        }
+    }
+
+    pub fn read_folds(db: &Db, design: &str, doc: &Document) -> Result<HashSet<NodeId>, sheet_db::DbError> {
+        if let Some(ids) = db.saved_collapsed_layers(design)? {
+            return Ok(ids.into_iter().collect());
+        }
+        const OVERVIEW: usize = 12;
+        let index = doc.index();
+        let mut folded = HashSet::new();
+        let pages = doc.roots.iter().filter(|id| doc.is_page_node(id)).map(|id| index.children(id));
+        for roots in std::iter::once(doc.roots.as_slice()).chain(pages) {
+            let groups = roots.iter().filter(|id| !doc.is_page_node(id) && match index.children(id) {
+                [] => false,
+                [only] => doc.element(only).is_some(),
+                _ => true,
+            });
+            if groups.clone().nth(OVERVIEW - 1).is_some() {
+                folded.extend(groups.cloned());
+            }
+        }
+        Ok(folded)
+    }
+
+    pub fn fold_page_layers(&mut self, db: &Db, collapse: bool) {
+        if collapse {
+            self.collapsed.extend(self.rows.windows(2)
+                .filter(|pair| pair[0].1 == 0 && pair[1].1 > 0)
+                .map(|pair| pair[0].0.clone()));
+        } else {
+            self.collapsed.retain(|id| sheet_render::page_of(&self.doc, id) != self.page);
+        }
+        self.save_layer_folds(db);
+    }
+
     pub fn selection_area(&self) -> Option<[f32; 4]> {
         self.selection().filter_map(|id| {
             self.displayed_rect(id).or_else(|| {

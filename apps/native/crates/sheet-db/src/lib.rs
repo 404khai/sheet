@@ -673,13 +673,17 @@ impl Db {
 
     /// The layers folded shut in the editor's layers panel for `design`; empty when none were saved.
     pub fn collapsed_layers(&self, design: &str) -> Result<Vec<String>, DbError> {
+        Ok(self.saved_collapsed_layers(design)?.unwrap_or_default())
+    }
+
+    pub fn saved_collapsed_layers(&self, design: &str) -> Result<Option<Vec<String>>, DbError> {
         let json: Option<String> = self
             .conn
             .query_row("SELECT collapsed FROM design_layer_state WHERE design_id = ?1 AND user_id = ?2", params![design, LOCAL_USER], |r| r.get(0))
             .optional()
             .map_err(sql("read collapsed layers"))?;
         // A row that no longer parses is treated as nothing folded; the next save rewrites it.
-        Ok(json.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default())
+        Ok(json.map(|j| serde_json::from_str(&j).unwrap_or_default()))
     }
 
     /// Remembers which layers are folded shut for `design`, replacing what was saved before.

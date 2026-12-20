@@ -275,6 +275,7 @@ pub struct Editor {
     /// document, page or folding changes rather than on every frame.
     pub index: Arc<sheet_model::Index>,
     pub rows: Rc<Vec<(NodeId, usize)>>,
+    pub layer_tree: LayerTree,
     /// Nodes that belong to a component instance (roots and bound clones), drawn in the
     /// component colour in the layers panel and on the canvas. Rebuilt with `rows`.
     pub in_instance: Rc<HashSet<NodeId>>,
@@ -566,6 +567,13 @@ pub enum LeftTab {
     Assets,
     Icons,
     Shaders,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LayerTree {
+    Flat,
+    Folded,
+    Expanded,
 }
 
 /// The right panel's tabs.
@@ -884,6 +892,7 @@ impl Editor {
             rows_gen: 0,
             index: Arc::default(),
             rows: Rc::new(Vec::new()),
+            layer_tree: LayerTree::Flat,
             in_instance: Rc::new(Default::default()),
             instance_roots: Rc::new(Default::default()),
             slots: Rc::new(Default::default()),
@@ -1602,8 +1611,7 @@ impl Editor {
         self.instance_roots = Rc::new(self.doc.instances.values().map(|i| i.root_id.clone()).collect());
         self.in_instance = Rc::new(self.doc.instances.values().flat_map(|i| std::iter::once(i.root_id.clone()).chain(i.bindings.keys().cloned())).collect());
         self.slots = Rc::new(self.doc.live_slots());
-        self.rows = Rc::new(self.layer_rows());
-        self.rows_gen += 1;
+        self.rebuild_layer_rows();
         self.variables = Rc::new(crate::variables::Variable::collect(&self.doc));
         self.sync_selection_vars();
     }
@@ -1625,13 +1633,14 @@ impl Editor {
                 descendants.extend_from_slice(self.index.children(&child));
             }
         } else {
-            self.collapsed.extend(self.index.children(id).iter().filter(|child| {
-                self.index.children(child).iter().any(|id| self.doc.element(id).is_some())
-                    || self.index.children(child).len() > 1
-            }).cloned());
+            let folds: Vec<_> = self.index.children(id).iter().filter(|child| self.layer_has_children(child)).cloned().collect();
+            self.collapsed.extend(folds);
         }
-        self.rows = Rc::new(self.layer_rows());
-        self.rows_gen += 1;
+        self.save_layer_folds(db);
+    }
+
+    fn save_layer_folds(&mut self, db: &Db) {
+        self.rebuild_layer_rows();
         let mut ids: Vec<String> = self.collapsed.iter().filter(|n| self.doc.nodes.contains_key(*n)).cloned().collect();
         ids.sort();
         self.save_folded(db, ids);
@@ -1639,13 +1648,11 @@ impl Editor {
 
     /// Restores the layers folded shut when this design was last open.
     pub fn load_collapsed(&mut self, db: &Db) {
-        match db.collapsed_layers(&self.design.id) {
-            Ok(ids) => {
-                let next: HashSet<NodeId> = ids.into_iter().collect();
+        match Self::read_folds(db, &self.design.id, &self.doc) {
+            Ok(next) => {
                 if next != self.collapsed {
                     self.collapsed = next;
-                    self.rows = Rc::new(self.layer_rows());
-                    self.rows_gen += 1;
+                    self.rebuild_layer_rows();
                 }
             }
             Err(e) => self.status = Some(format!("The folded layers could not be read ({e}); every layer starts open.")),
@@ -2099,8 +2106,7 @@ impl Editor {
             cur = self.doc.nodes.get(&c).and_then(Node::parent_id).map(str::to_owned);
         }
         if opened {
-            self.rows = Rc::new(self.layer_rows());
-            self.rows_gen += 1;
+            self.rebuild_layer_rows();
         }
         self.rows.iter().position(|(r, _)| r == id)
     }
@@ -4531,8 +4537,8 @@ impl Editor {
     }
 
     /// The layers panel's rows top to bottom, with their depth, as `layer_row` draws them.
-    pub fn layer_rows(&self) -> Vec<(NodeId, usize)> {
-        fn walk(ed: &Editor, index: &sheet_model::Index, id: &NodeId, depth: usize, collapse: bool, out: &mut Vec<(NodeId, usize)>) {
+    fn rebuild_layer_rows(&mut self) {
+        fn walk(ed: &Editor, id: &NodeId, depth: usize, out: &mut Vec<(NodeId, usize)>) {
             if ed.doc.element(id).and_then(|e| e.styles.get("display")).is_some_and(|d| d == "none")
                 && let Some(inst) = bound_instance(&ed.doc, id)
                 && let Some(program) = ed.doc.components.get(&inst.component_id).and_then(|c| c.program.as_ref())
@@ -4541,30 +4547,32 @@ impl Editor {
                 return;
             }
             out.push((id.clone(), depth));
-            let kids = index.children(id);
-            // A text node that is an element's only child is its label.
-            if let [only] = kids && !ed.in_instance.contains(id) && !matches!(ed.doc.nodes.get(only), Some(Node::Element(_))) {
+            if ed.collapsed.contains(id) || !ed.layer_has_children(id) {
                 return;
             }
-            if collapse && ed.collapsed.contains(id) {
-                return;
-            }
-            for k in kids {
-                walk(ed, index, k, depth + 1, collapse, out);
+            for k in ed.index.children(id) {
+                walk(ed, k, depth + 1, out);
             }
         }
-        let index = self.index.clone();
         let mut out = Vec::new();
         for root in self.doc.visible_roots(&self.page) {
             if self.page.as_deref() == Some(root.as_str()) {
-                for k in index.children(&root) {
-                    walk(self, &index, k, 0, true, &mut out);
+                for k in self.index.children(&root) {
+                    walk(self, k, 0, &mut out);
                 }
             } else {
-                walk(self, &index, &root, 0, true, &mut out);
+                walk(self, &root, 0, &mut out);
             }
         }
-        out
+        self.layer_tree = if out.iter().any(|(_, depth)| *depth > 0) {
+            LayerTree::Expanded
+        } else if out.iter().any(|(id, _)| self.collapsed.contains(id) && self.layer_has_children(id)) {
+            LayerTree::Folded
+        } else {
+            LayerTree::Flat
+        };
+        self.rows = Rc::new(out);
+        self.rows_gen += 1;
     }
 
     /// Moves layer `id` where a drop on the layers panel puts it, keeping a free-positioned
@@ -5123,6 +5131,41 @@ mod tests {
         ed.undo(&db);
         assert_eq!(ed.doc.roots, [frame]);
         assert!(ed.doc.components.is_empty() && ed.doc.instances.is_empty());
+    }
+
+    #[test]
+    fn overview_folds_only_large_pages_and_respects_explicit_expand_all() {
+        let (db, mut ed) = editor();
+        let group = "<section><div><span>Title</span></div></section>";
+        assert!(ed.paste_html(&db, &group.repeat(12)));
+        ed.add_page(&db);
+        let second = ed.page.clone();
+        assert!(ed.paste_html(&db, group));
+        ed.select(None);
+        let revision = ed.revision();
+        ed.load_collapsed(&db);
+        assert_eq!(ed.rows.len(), 3);
+        assert_eq!(ed.collapsed.len(), 12);
+        ed.fold_page_layers(&db, true);
+        assert_eq!(ed.rows.len(), 1);
+        ed.set_page(None);
+        assert_eq!(ed.rows.len(), 12);
+        ed.fold_page_layers(&db, false);
+        assert_eq!(ed.rows.len(), 36);
+        ed.set_page(second);
+        assert_eq!(ed.rows.len(), 1);
+        ed.fold_page_layers(&db, false);
+        assert_eq!(ed.rows.len(), 3);
+        assert!(ed.finish_saves(&db).is_none());
+        assert_eq!(db.saved_collapsed_layers(&ed.design.id).expect("folds"), Some(vec![]));
+        ed.load_collapsed(&db);
+        ed.set_page(None);
+        assert_eq!(ed.rows.len(), 36);
+        assert_eq!(ed.revision(), revision);
+        ed.undo(&db);
+        assert_eq!(ed.doc.pages().len(), 2);
+        ed.set_page(ed.doc.pages()[1].id.clone());
+        assert!(ed.rows.is_empty());
     }
 
     #[test]
