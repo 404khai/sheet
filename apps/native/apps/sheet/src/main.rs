@@ -488,8 +488,11 @@ impl App {
         } else {
             self.background.iter().position(|e| e.design.id == id).map(|k| self.background.remove(k))
         };
+        let mut failures = Vec::new();
         if let Some(ed) = &mut closed && let Ok(db) = &self.db {
-            ed.finish_saves(db);
+            if let Some(error) = ed.finish_saves(db) {
+                failures.push(format!("{}: {error}", ed.design.name));
+            }
             db.release_snapshots(id);
         }
         if self.tab_order.is_empty() && matches!(self.screen, Screen::Home(_)) {
@@ -502,12 +505,16 @@ impl App {
             match db.archive_untouched(id) {
                 Ok(true) => self.with_home(|h, db| h.refresh(db)),
                 Ok(false) => {}
-                Err(e) => {
-                    let message = format!("Could not archive the blank design ({e}). It remains in your files.");
-                    match &mut self.screen {
-                        Screen::Home(h) => h.error = Some(message),
-                        Screen::Editor(e) => e.status = Some(message),
-                    }
+                Err(e) => failures.push(format!("Could not archive the blank design ({e}). It remains in your files.")),
+            }
+        }
+        if !failures.is_empty() {
+            let message = failures.join(" ");
+            match &mut self.screen {
+                Screen::Home(h) => h.error = Some(message),
+                Screen::Editor(e) => {
+                    e.status = Some(message);
+                    e.status_seen = None;
                 }
             }
         }
@@ -672,10 +679,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let mut refresh_ok = true;
     if pending_stamp.is_some() {
         for ed in background {
-            match ed.refresh_name(db) {
-                Some(did) => changed |= did,
-                None => refresh_ok = false,
-            }
+            refresh_ok &= ed.refresh_name(db, &mut changed);
         }
     }
     match screen {
@@ -709,10 +713,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             }
             // Agents resolve comments over MCP; pick that up when the database has moved.
             if pending_stamp.is_some() {
-                match e.refresh_name(db) {
-                    Some(did) => changed |= did,
-                    None => refresh_ok = false,
-                }
+                refresh_ok &= e.refresh_name(db, &mut changed);
                 let previous = e.branches.clone();
                 refresh_ok &= e.refresh_branches(db);
                 changed |= previous != e.branches;

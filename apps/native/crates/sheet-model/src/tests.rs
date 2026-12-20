@@ -19,6 +19,17 @@ fn sample() -> Document {
 }
 
 #[test]
+fn node_storage_identity_changes_even_for_nonstructural_edits() {
+    let doc = sample();
+    assert!(doc.nodes.shares_storage(&doc.clone().nodes));
+    let edit = Transaction::new("Text", vec![Operation::NodePatch {
+        id: "t".into(), patch: NodePatch::Text { text: "after".into() },
+    }]);
+    let changed = doc.apply(&edit).expect("patch").document;
+    assert!(!doc.nodes.shares_storage(&changed.nodes));
+}
+
+#[test]
 fn layer_visibility_and_locks_survive_undo_and_never_modify_authored_styles() {
     let doc = sample();
     let state = |locked, hidden| Transaction::new("Layer", vec![Operation::LayerSetState {

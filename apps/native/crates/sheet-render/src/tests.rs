@@ -142,6 +142,39 @@ fn recorded_frames_match_one_cascade_layout_and_paint_in_z_order() {
 }
 
 #[test]
+fn recorded_paint_follows_descendant_changes_with_unchanged_synthetic_roots() {
+    let doc = doc();
+    let (mut styled, mut layout) = lay_out(&doc, &None, no_images());
+    let root = layout.by_node["f"];
+    let child = layout.by_node["b"];
+    let record = |styled: &StyledTree, layout: &Layout| {
+        let mut lists = DisplayLists::record(&doc, styled, layout, &[root], None);
+        lists.bind(&doc, styled, layout);
+        lists
+    };
+    let draw = |styled: &StyledTree, layout: &Layout, mut lists: DisplayLists| {
+        let paint = Paint { doc: &doc, styled, layout, scale: 1., media: &NoMedia, images: no_images(), skip: None };
+        let direct = paint.boxed_with(root, [0.; 2], &|_| None, &|_, _, _, e| e).expect("direct");
+        let replay = lists.paint(&paint, root, [0.; 2], &|_| None, &|_, _, _, e| e).expect("replay");
+        assert_eq!(replay.children[0].vis.fill, direct.children[0].vis.fill);
+        assert_eq!(replay.children[0].vis.radius, direct.children[0].vis.radius);
+        (replay.children[0].vis.fill, replay.children[0].vis.radius)
+    };
+    let original = draw(&styled, &layout, record(&styled, &layout));
+    let before_style = record(&styled, &layout);
+    let node = Arc::make_mut(&mut styled.nodes[styled.by_id["b"]]);
+    let style = Arc::make_mut(&mut node.style);
+    style.background_color = sheet_css::Rgba::rgb8(0, 255, 0);
+    style.radius = [sheet_css::length::Length::px(12.); 4];
+    let green = draw(&styled, &layout, before_style);
+    assert_ne!(original.0, green.0);
+    assert_eq!(green.1, 12.);
+    let before_box = record(&styled, &layout);
+    Arc::make_mut(&mut layout.boxes[child]).rect[2] = 10.;
+    assert_eq!(draw(&styled, &layout, before_box), (green.0, 5.));
+}
+
+#[test]
 fn recording_culls_only_paint_and_replays_after_the_view_moves() {
     let doc = multi_frame("", "");
     let bounds = [1., 1., 50., 50.];

@@ -29,6 +29,29 @@ fn opening_an_existing_share_shows_start_without_cloudflare_discovery() {
 }
 
 #[test]
+fn a_live_link_schedules_checks_even_when_parked_and_stops_after_revocation() {
+    let dir = tempfile::tempdir().expect("data");
+    let path = dir.path().join("live.db");
+    let mut app = App::init_at(path.clone(), true);
+    app.create();
+    let viewer = Viewer::start(&path, "example.org".into(), 0).expect("viewer");
+    app.with_editor(|ed, db| {
+        let connection = Arc::new(Connection { connector: None, viewer });
+        ed.sharing.phase = ed.sharing.issue(connection, db, &ed.design.id, &ed.page).expect("share");
+    });
+    let checks = |app: &mut App, clock| {
+        let mut tx = rune::Tx { clock, ..Default::default() };
+        crate::poll(app, clock, &mut tx);
+        tx.wakes.contains(&Duration::from_millis(500))
+    };
+    assert!(checks(&mut app, 0.));
+    app.close_editor();
+    assert!(checks(&mut app, 1.));
+    app.background[0].sharing = Sharing::default();
+    assert!(!checks(&mut app, 2.));
+}
+
+#[test]
 fn dismiss_keeps_a_live_link_and_stop_revokes_it_without_changing_the_design() {
     let dir = tempfile::tempdir().expect("data");
     let path = dir.path().join("sheet.db");

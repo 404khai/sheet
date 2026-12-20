@@ -35,22 +35,16 @@ struct Version {
     document: Arc<Document>,
 }
 
-struct History {
-    saved: Option<VersionSummary>,
-    versions: Vec<VersionSummary>,
-}
-
 impl Version {
-    fn write(&self, db: &Db) -> Result<History, DbError> {
+    fn write(&self, db: &Db) -> Result<Option<VersionSummary>, DbError> {
         let draft = self.draft.as_deref();
-        let mut versions = db.commits(&self.design, draft)?;
         let name = self.message.trim();
-        let name = if name.is_empty() { format!("Version {}", versions.len() + 1) } else { name.to_owned() };
-        let saved = db.commit(&self.design, draft, &name, &self.document, true)?;
-        if let Some(version) = &saved {
-            versions.insert(0, version.clone());
-        }
-        Ok(History { saved, versions })
+        let default;
+        let name = if name.is_empty() {
+            default = format!("Version {}", db.commits(&self.design, draft)?.len() + 1);
+            &default
+        } else { name };
+        db.commit(&self.design, draft, name, &self.document, true)
     }
 }
 
@@ -61,6 +55,10 @@ struct ViewState {
 }
 
 impl ViewState {
+    fn is_empty(&self) -> bool {
+        self.cameras.is_none() && self.folded.is_none()
+    }
+
     fn write(&self, db: &Db, id: &str) -> Result<(), DbError> {
         if let Some(ids) = &self.folded {
             db.set_collapsed_layers(id, ids)?;
@@ -76,7 +74,9 @@ impl ViewState {
 pub(super) struct Saves {
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
     writing: Option<Completion<()>>,
-    version: Option<(Arc<Version>, Completion<History>)>,
+    version: Option<(Arc<Version>, Completion<Option<VersionSummary>>)>,
+    version_error: Option<String>,
+    view_error: Option<String>,
     next: ViewState,
 }
 
@@ -119,32 +119,37 @@ impl Editor {
             self.status = Some("Saving version…".into());
             self.committing = false;
         } else {
-            self.version_result(&version, version.write(db));
+            self.version_result(db, &version, version.write(db));
         }
     }
 
-    fn version_result(&mut self, version: &Version, result: Result<History, DbError>) {
+    fn version_result(&mut self, db: &Db, version: &Version, result: Result<Option<VersionSummary>, DbError>) {
         self.status_seen = None;
         let target = &version.target;
         self.status = Some(match result {
-            Ok(History { saved, versions }) => {
-                if self.branch.as_ref().map(|b| &b.id) == version.draft.as_ref() {
-                    self.versions = versions;
-                    self.head = Some(version.document.clone());
-                    self.sync_dirty();
+            Ok(saved) => {
+                self.saves.version_error = None;
+                let mut message = match &saved {
+                    Some(v) => format!("Saved \u{201c}{}\u{201d} as a version of {target} (+{} \u{2212}{} ~{}).", v.message, v.added, v.removed, v.changed),
+                    None => format!("Nothing changed on {target} since its last saved version, so no version was saved."),
+                };
+                if self.design.id == version.design && self.branch.as_ref().map(|b| &b.id) == version.draft.as_ref() {
+                    let snapshot = saved.as_ref().map(|v| (v.id.as_str(), &version.document));
+                    if let Err(error) = self.load_versions(db, snapshot) {
+                        message.push_str(&format!(" Could not refresh version history: {error}"));
+                    }
                     if saved.is_some() && self.version_name.text == version.message {
                         self.version_name = TextEdit::new("");
                         self.committing = false;
                     }
                 }
-                match saved {
-                    Some(v) => format!("Saved \u{201c}{}\u{201d} as a version of {target} (+{} \u{2212}{} ~{}).", v.message, v.added, v.removed, v.changed),
-                    None => format!("Nothing changed on {target} since its last saved version, so no version was saved."),
-                }
+                message
             }
             Err(e) => {
-                eprintln!("Sheet could not save a version of {target}: {e}");
-                e.to_string()
+                let message = format!("Could not save a version of {target}: {e}");
+                eprintln!("Sheet: {message}");
+                self.saves.version_error = Some(message.clone());
+                message
             }
         });
     }
@@ -164,12 +169,12 @@ impl Editor {
         }
     }
 
-    fn take_completed_saves(&mut self, wait: bool) -> bool {
+    fn take_completed_saves(&mut self, db: &Db, wait: bool) -> bool {
         let mut changed = false;
         if let Some((version, done)) = &self.saves.version && let Some(result) = completed(done, wait) {
             let version = version.clone();
             self.saves.version = None;
-            self.version_result(&version, result);
+            self.version_result(db, &version, result);
             changed = true;
         }
         if let Some(writing) = &self.saves.writing && let Some(result) = completed(writing, wait) {
@@ -180,8 +185,8 @@ impl Editor {
     }
 
     pub fn poll_saves(&mut self, db: &Db) -> bool {
-        let changed = self.take_completed_saves(false);
-        if self.saves.writing.is_some() || (self.saves.next.cameras.is_none() && self.saves.next.folded.is_none()) {
+        let changed = self.take_completed_saves(db, false);
+        if self.saves.writing.is_some() || self.saves.next.is_empty() {
             return changed;
         }
         let next = Arc::new(std::mem::take(&mut self.saves.next));
@@ -194,19 +199,27 @@ impl Editor {
         changed | self.save_result(next.write(db, &self.design.id))
     }
 
-    pub fn finish_saves(&mut self, db: &Db) {
-        self.take_completed_saves(true);
+    pub fn finish_saves(&mut self, db: &Db) -> Option<String> {
+        self.take_completed_saves(db, true);
         let next = std::mem::take(&mut self.saves.next);
-        self.save_result(next.write(db, &self.design.id));
+        if !next.is_empty() {
+            self.save_result(next.write(db, &self.design.id));
+        }
+        match (self.saves.version_error.take(), self.saves.view_error.take()) {
+            (Some(version), Some(view)) => Some(format!("{version} {view}")),
+            (version, view) => version.or(view),
+        }
     }
 
     fn save_result(&mut self, result: Result<(), DbError>) -> bool {
         if let Err(error) = result {
             let message = format!("The camera or folded layers could not be remembered ({error}). The design itself is unchanged.");
             eprintln!("Sheet: {message}");
+            self.saves.view_error = Some(message.clone());
             self.status = Some(message);
             return true;
         }
+        self.saves.view_error = None;
         false
     }
 }

@@ -52,6 +52,75 @@ fn background_view_saves_flush_the_latest_camera_before_reopen() {
 }
 
 #[test]
+fn version_completion_reads_history_after_other_writers() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let path = dir.path().join("history.db");
+    let mut app = App::init_at(path.clone(), true);
+    let other = sheet_db::Db::open_worker(&path).expect("second writer");
+    let (sent, ready) = std::sync::mpsc::channel();
+    app.save_wake = Some(std::sync::Arc::new(move || { let _ = sent.send(()); }));
+    app.create();
+    app.with_editor(|ed, db| {
+        let empty = ed.doc.clone();
+        ed.add_frame(db, 320., 200., "First");
+        ed.version_name.text = "From editor".into();
+        ed.save_version(db);
+        ready.recv_timeout(std::time::Duration::from_secs(5)).expect("save");
+        other.commit_version(&ed.design.id, "From MCP", &empty, false).expect("other commit");
+        assert!(ed.poll_saves(db));
+        assert_eq!(ed.versions.iter().map(|v| v.message.as_str()).collect::<Vec<_>>(), ["From MCP", "From editor"]);
+        assert!(!ed.head.as_ref().expect("head").differs(&empty));
+        assert!(ed.dirty);
+    });
+}
+
+#[test]
+fn closing_a_tab_reports_failed_version_saves_on_the_remaining_screen() {
+    for other_tab in [false, true] {
+        let dir = tempfile::tempdir().expect("catalog");
+        let mut app = App::init_at(dir.path().join("close.db"), true);
+        app.save_wake = Some(std::sync::Arc::new(|| {}));
+        if other_tab { app.create_named("Remaining"); }
+        app.create_named("Checkpoint");
+        let id = app.editor().expect("editor").design.id.clone();
+        app.with_editor(|ed, db| {
+            ed.add_frame(db, 320., 200., "First");
+            ed.version_name.text = "x".repeat(201);
+            ed.save_version(db);
+        });
+        app.close_tab(&id);
+        let notice = match &app.screen {
+            crate::Screen::Home(home) => home.error.as_ref(),
+            crate::Screen::Editor(ed) => ed.status.as_ref(),
+        }.expect("failed save notice");
+        assert!(notice.contains("Checkpoint") && notice.contains("version") && notice.contains("200"), "{notice}");
+        assert!(app.db.as_ref().expect("db").versions(&id).expect("versions").is_empty());
+    }
+}
+
+#[test]
+fn a_failed_parked_tab_name_read_redraws_without_acknowledging_the_refresh() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let file = dir.path().join("uninitialized.db");
+    std::fs::File::create(&file).expect("empty file");
+    let uninitialized = sheet_db::Db::open_worker(&file).expect("connection without schema");
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create_named("First");
+    app.close_editor();
+    let parked = &mut app.background[0];
+    let db = app.db.as_ref().expect("db");
+    db.rename(&parked.design.id, "Renamed").expect("rename");
+    let mut changed = false;
+    assert!(!parked.refresh_name(&uninitialized, &mut changed));
+    assert!(changed && parked.status.is_some());
+    assert_eq!(parked.design.name, "First");
+    changed = false;
+    assert!(parked.refresh_name(db, &mut changed));
+    assert!(changed);
+    assert_eq!(parked.design.name, "Renamed");
+}
+
+#[test]
 fn background_versions_keep_the_submitted_document_and_target() {
     let dir = tempfile::tempdir().expect("catalog");
     let mut app = App::init_at(dir.path().join("versions.db"), true);

@@ -62,7 +62,7 @@ pub fn page_preview(doc: Arc<Document>, page: &sheet_model::PageId, images: &cra
     }).collect();
     let background = doc.stage_color(page).and_then(sheet_css::color::parse_color)
         .map(|c| crate::color(c.resolve(sheet_css::Rgba::BLACK))).unwrap_or(rune::Color::TRANSPARENT);
-    let scene = Scene { doc, styled, layout, lists: Default::default(), screen: None, region, background, shaders: Default::default(), images: images.clone(), markup: vec![] };
+    let scene = Scene { doc, styled, layout, lists: Default::default(), record_page: false, screen: None, region, background, shaders: Default::default(), images: images.clone(), markup: vec![] };
     PagePreview { scene, layers }
 }
 
@@ -125,7 +125,7 @@ impl PagePreview {
     fn draw(&self, region: [f32; 4], scale: f32, format: ImageFormat) -> Result<Captured, CaptureError> {
         let s = &self.scene;
         let scene = Scene {
-            doc: s.doc.clone(), styled: s.styled.clone(), layout: s.layout.clone(), lists: Default::default(),
+            doc: s.doc.clone(), styled: s.styled.clone(), layout: s.layout.clone(), lists: Default::default(), record_page: false,
             region, background: s.background, images: s.images.clone(),
             screen: None, shaders: Default::default(), markup: vec![],
         };
@@ -298,6 +298,29 @@ fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout, r
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_page_recording_waits_for_the_final_pixel_budget() {
+        let doc = Document::empty("wide", "Wide", 0.);
+        let mut html = String::new();
+        for left in [0, 9000] {
+            html.push_str(&format!("<main style='position:absolute;left:{left}px;top:0;width:100px;height:100px'>{}</main>", "<p>text</p>".repeat(100)));
+        }
+        let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("frames");
+        let doc = Arc::new(doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("insert").document);
+        let opts = CaptureOptions { root: None, width: 1440., pixel_ratio: 1., format: ImageFormat::Png, images: &crate::Images::default() };
+        let mut page = scene(doc, &opts, true).expect("layout");
+        assert_eq!(page.region[2], 9100.);
+        assert!(page.record_page);
+        assert_eq!(page.lists.get_mut().expect("lists").len(), 0);
+        assert!(matches!(page.prepare_output(1.), Err(CaptureError::TooLarge { width: 9100, .. })));
+        assert_eq!(page.lists.get_mut().expect("lists").len(), 0);
+        let (_, scale) = PreviewOptions::new(0.5, None, None).expect("request").fit(9100., 100., 1.).expect("fit");
+        assert_eq!(page.prepare_output(scale).expect("preview"), (4550, 50));
+        if crate::workers::frames(&page.layout.boxes[0].children, |_| ()).is_some() {
+            assert_eq!(page.lists.get_mut().expect("lists").len(), 2);
+        }
+    }
 
     #[test]
     fn shared_page_opens_at_design_resolution_within_texture_and_memory_limits() {

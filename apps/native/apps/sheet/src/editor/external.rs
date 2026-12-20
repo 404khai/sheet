@@ -249,6 +249,7 @@ struct Pending {
 #[derive(Default)]
 pub(crate) struct ExternalEdits {
     last_poll: Option<(u64, f64)>,
+    retry_at: Option<f64>,
     worker: Option<Worker>,
     pending: Option<Pending>,
     wake: Option<Wake>,
@@ -262,17 +263,38 @@ impl ExternalEdits {
     pub fn park(&mut self) {
         self.worker = None;
         self.pending = None;
-        self.last_poll = None;
+        self.invalidate();
     }
 
     pub fn invalidate(&mut self) {
         self.last_poll = None;
+        self.retry_at = None;
+    }
+
+    fn retry(&mut self, ed: &mut Editor, error: DbError, clock: f64, tx: &mut rune::Tx) -> bool {
+        self.last_poll = None;
+        let busy = error.is_busy();
+        let due = clock + if busy { 0.1 } else { 0.4 };
+        self.retry_at = Some(due);
+        tx.wake_at(due);
+        if busy {
+            return false;
+        }
+        let message = say(&error);
+        let changed = ed.status.as_ref() != Some(&message);
+        ed.status = Some(message);
+        changed
     }
 
     pub fn poll(&mut self, ed: &mut Editor, db: &Db, clock: f64, watching: bool, tx: &mut rune::Tx) -> bool {
         if !ed.gesture.is_idle() {
             return false;
         }
+        if let Some(due) = self.retry_at && clock < due {
+            tx.wake_at(due);
+            return false;
+        }
+        self.retry_at = None;
         let mut changed = false;
         if let (Some(worker), Some(pending)) = (&self.worker, &self.pending) {
             // Camera and selection changes are fine. A tab, page, branch, local commit,
@@ -295,15 +317,9 @@ impl ExternalEdits {
                     };
                     let _ = worker.requests.send(Job::Release(retired));
                 }
-                Ok(Err(e)) if current && e.is_busy() => {
-                    self.pending = None;
-                    self.last_poll = None;
-                    tx.wake_after(std::time::Duration::from_millis(100));
-                    return false;
-                }
                 Ok(Err(e)) if current => {
-                    ed.status = Some(say(&e));
-                    changed = true;
+                    self.pending = None;
+                    return self.retry(ed, e, clock, tx);
                 }
                 Ok(Err(_)) => self.last_poll = None,
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -331,15 +347,7 @@ impl ExternalEdits {
         };
         match revision {
             Ok(Some(rev)) if rev != ed.revision() => {}
-            Err(e) if e.is_busy() => {
-                self.last_poll = None;
-                tx.wake_after(std::time::Duration::from_millis(100));
-                return changed;
-            }
-            Err(e) => {
-                ed.status = Some(say(&e));
-                return true;
-            }
+            Err(e) => return self.retry(ed, e, clock, tx) || changed,
             _ => return changed,
         }
         let Some(path) = db.file() else {
@@ -367,5 +375,52 @@ impl ExternalEdits {
             self.worker = None;
             ed.reload_external(db) || changed
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn watched_revision_and_worker_failures_retry_without_another_edit() {
+        let dir = tempfile::tempdir().expect("catalog");
+        let path = dir.path().join("retry.db");
+        std::fs::File::create(&path).expect("file");
+        let db = Db::open_worker(&path).expect("connection without schema");
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        let ed = app.editor_mut().expect("editor");
+        let mut edits = ExternalEdits::default();
+        let mut tx = rune::Tx::default();
+        assert!(edits.poll(ed, &db, 0., true, &mut tx));
+        assert!(ed.status.is_some());
+        assert_eq!(tx.wakes, [Duration::from_millis(400)]);
+        let generation = db.edit_generation();
+        let _initialized = Db::open(&path).expect("install schema");
+        assert_eq!(db.edit_generation(), generation);
+        let mut tx = rune::Tx { clock: 0.5, ..Default::default() };
+        assert!(!edits.poll(ed, &db, 0.5, true, &mut tx));
+        assert_eq!(edits.last_poll, Some((generation, 0.5)));
+        assert!(tx.wakes.is_empty());
+
+        let (requests, _jobs) = mpsc::channel();
+        let (send, results) = mpsc::channel();
+        edits.worker = Some(Worker { requests, results });
+        edits.pending = Some(Pending {
+            doc: Arc::downgrade(&ed.doc), layout: Arc::downgrade(&ed.layout), images: ed.images.generation(),
+        });
+        send.send(Err(DbError::Invalid("Worker read failed".into()))).expect("worker error");
+        assert!(edits.poll(ed, &db, 0.5, true, &mut tx));
+        assert_eq!(ed.status.as_deref(), Some("Worker read failed"));
+        assert_eq!(tx.wakes, [Duration::from_millis(400)]);
+        assert!(edits.pending.is_none());
+        let mut tx = rune::Tx { clock: 1., ..Default::default() };
+        assert!(!edits.poll(ed, &db, 1., true, &mut tx));
+        assert_eq!(edits.last_poll, Some((generation, 1.)));
+        assert!(!edits.poll(ed, &db, 20., true, &mut tx));
+        assert_eq!(edits.last_poll, Some((generation, 1.)));
+        assert!(tx.wakes.is_empty());
     }
 }

@@ -808,22 +808,6 @@ impl Db {
         *START.get_or_init(|| sheet_appkit::process_start(std::process::id() as i32))
     }
 
-    fn live_session(&self, stamp: i64) -> Result<bool, DbError> {
-        #[cfg(target_os = "macos")]
-        {
-            let owner: Option<(i32, i64)> = self.conn.query_row(
-                "SELECT pid, started FROM editor_session WHERE user_id = ?1 AND stamp = ?2",
-                params![LOCAL_USER, stamp], |row| Ok((row.get(0)?, row.get(1)?)),
-            ).optional().map_err(sql("read the editor session"))?;
-            Ok(owner.is_some_and(|(pid, started)| sheet_appkit::process_start(pid) == Some(started)))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = stamp;
-            Ok(false)
-        }
-    }
-
     fn try_focus_write(&self, write: impl FnOnce() -> Result<(), DbError>) -> Result<(), DbError> {
         self.conn.busy_timeout(std::time::Duration::ZERO).map_err(sql("set focus timeout"))?;
         let result = write();
@@ -833,23 +817,33 @@ impl Db {
 
     /// Ignore abandoned sessions and targets that are no longer openable.
     pub fn editor_focus(&self) -> Result<Option<(EditorFocus, i64)>, DbError> {
-        let row: Option<(String, Option<String>, Option<String>, String, i64)> = self
-            .conn
-            .query_row("SELECT f.design_id, f.draft_id, f.page_id, f.selection, f.updated_at
+        self.conn
+            .query_row("SELECT f.design_id, f.draft_id, f.page_id, f.selection, f.updated_at, s.pid, s.started
                 FROM editor_focus f JOIN design d ON d.id = f.design_id AND d.user_id = f.user_id
+                LEFT JOIN editor_session s ON s.user_id = f.user_id AND s.stamp = f.updated_at
                 WHERE f.user_id = ?1 AND d.archived_at IS NULL
                 AND (f.draft_id IS NULL OR EXISTS (SELECT 1 FROM design_draft b
                     WHERE b.user_id = f.user_id AND b.design_id = f.design_id AND b.id = f.draft_id
                     AND b.status IN ('active', 'proposed')))",
-                params![LOCAL_USER], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+                params![LOCAL_USER], |r| {
+                    let at: i64 = r.get(4)?;
+                    if at < now_ms() - 30_000 {
+                        #[cfg(target_os = "macos")]
+                        let live = r.get::<_, Option<i32>>(5)?.zip(r.get::<_, Option<i64>>(6)?)
+                            .is_some_and(|(pid, started)| sheet_appkit::process_start(pid) == Some(started));
+                        #[cfg(not(target_os = "macos"))]
+                        let live = false;
+                        if !live { return Ok(None); }
+                    }
+                    let focus = EditorFocus {
+                        design_id: r.get(0)?, draft_id: r.get(1)?, page_id: r.get(2)?,
+                        selection: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+                    };
+                    Ok(Some((focus, at)))
+                })
             .optional()
-            .map_err(sql("read the editor selection"))?;
-        if let Some((_, _, _, _, at)) = &row
-            && *at < now_ms() - 30_000 && !self.live_session(*at)?
-        {
-            return Ok(None);
-        }
-        Ok(row.map(|(design_id, draft_id, page_id, sel, at)| (EditorFocus { design_id, draft_id, page_id, selection: serde_json::from_str(&sel).unwrap_or_default() }, at)))
+            .map(Option::flatten)
+            .map_err(sql("read the editor selection"))
     }
 
     pub fn version_document(&self, version: &str) -> Result<Document, DbError> {
@@ -1227,6 +1221,20 @@ mod tests {
         let cameras = [(None, ([1., 2.], 2.)), (Some("second".to_owned()), ([0., 1.], f32::NAN))].into();
         assert!(db.set_page_cameras(&id, &cameras).is_err());
         assert_eq!(db.page_cameras(&id).expect("read"), vec![(None, [9., 2.], 1.5)]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn focus_only_uses_the_session_for_its_own_stamp() {
+        let db = Db::in_memory().expect("db");
+        let focus = EditorFocus { design_id: db.create("Canvas").expect("design").id, ..Default::default() };
+        db.set_editor_focus(&focus).expect("publish");
+        let old = now_ms() - 60_000;
+        db.conn.execute("UPDATE editor_focus SET updated_at = ?1", [old]).expect("different stamp");
+        assert_eq!(db.editor_focus().expect("stale"), None);
+        db.conn.execute("DELETE FROM editor_session", []).expect("remove session");
+        db.conn.execute("UPDATE editor_focus SET updated_at = ?1", [now_ms()]).expect("fresh focus");
+        assert_eq!(db.editor_focus().expect("read").map(|(f, _)| f), Some(focus));
     }
 
     #[cfg(target_os = "macos")]

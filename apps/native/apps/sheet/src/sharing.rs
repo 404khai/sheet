@@ -236,6 +236,9 @@ impl Sharing {
         }
         match sharing.advance(db, &ed.design.id, &ed.page) {
             Ok(changed) => {
+                if sharing.live() {
+                    tx.wake_after(Duration::from_millis(500));
+                }
                 if changed && sharing.open && matches!(sharing.phase, Phase::Choose(Choices::Domains(..), _)) {
                     tx.focus("share/subdomain", false);
                 }

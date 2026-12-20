@@ -24,6 +24,10 @@ impl PartialEq for Nodes {
 }
 
 impl Nodes {
+    pub fn shares_storage(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.entries, &other.entries)
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }

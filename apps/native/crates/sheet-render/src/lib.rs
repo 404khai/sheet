@@ -161,8 +161,10 @@ fn independent_part(st: &StyledTree) -> bool {
     !st.container_queries && !st.sibling_selectors && st.nodes[0].children.iter().all(|&top| anchored_root(&st.nodes[top].style))
 }
 
+const PARALLEL_NODES: usize = 400;
+
 fn independent_sheets(doc: &Document, roots: &[String], viewport: (f32, f32)) -> Option<Arc<sheet_css::cascade::Sheets>> {
-    if doc.nodes.len() < 400 || !independent_roots(doc, roots) {
+    if doc.nodes.len() < PARALLEL_NODES || !independent_roots(doc, roots) {
         return None;
     }
     let sheets = sheet_css::cascade::Sheets::compile_cached(doc, viewport);
@@ -198,7 +200,7 @@ fn lay_out_roots_parallel(
         }
         let lists = match record {
             Recording::Skip => DisplayLists::default(),
-            Recording::Paint(bounds) => DisplayLists::record(doc, &styled, &layout, bounds),
+            Recording::Paint(bounds) => DisplayLists::record(doc, &styled, &layout, &layout.boxes[0].children, bounds),
         };
         Some((styled, layout, lists, observed))
     })?;
@@ -217,7 +219,7 @@ fn lay_out_roots_parallel(
     }
     let (styled, layout) = merge_parts(trees, size);
     let layout = layout?;
-    lists.bind(&styled, &layout);
+    lists.bind(doc, &styled, &layout);
     Images::note_observations(observations);
     Some((styled, layout, lists))
 }

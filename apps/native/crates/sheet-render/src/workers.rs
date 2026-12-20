@@ -83,9 +83,9 @@ pub fn spawn_background(work: impl FnOnce() + Send + 'static) -> io::Result<()> 
     Ok(())
 }
 
-pub(crate) fn frames<T: Send>(
-    roots: &[String],
-    work: impl Fn(&[String]) -> T + Sync,
+pub(crate) fn frames<R: Sync, T: Send>(
+    roots: &[R],
+    work: impl Fn(&[R]) -> T + Sync,
 ) -> Option<Vec<T>> {
     let pool = LANE.get().pool().ok()?;
     let width = pool.current_num_threads();

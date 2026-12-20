@@ -1002,13 +1002,23 @@ impl Editor {
     /// The commits of what is open (Main's, or the open branch's) and what the next commit
     /// counts from, so Commit knows whether anything changed.
     pub fn refresh_versions(&mut self, db: &Db) {
-        let target = self.branch.as_ref().map(|b| b.id.clone());
-        match db.commits(&self.design.id, target.as_deref()) {
-            Ok(v) => self.versions = v,
-            Err(e) => self.status = Some(e.to_string()),
+        if let Err(error) = self.load_versions(db, None) {
+            self.status = Some(error.to_string());
         }
-        self.head = db.head(&self.design.id, target.as_deref(), &self.doc).ok().map(Arc::new);
+    }
+
+    fn load_versions(&mut self, db: &Db, saved: Option<(&str, &Arc<Document>)>) -> Result<(), sheet_db::DbError> {
+        let target = self.branch.as_ref().map(|b| b.id.as_str());
+        let head = db.commits(&self.design.id, target).and_then(|versions| {
+            self.versions = versions;
+            if let Some((id, snapshot)) = saved && self.versions.first().is_some_and(|v| v.id == id) {
+                return Ok(snapshot.clone());
+            }
+            db.head(&self.design.id, target, &self.doc).map(Arc::new)
+        });
+        self.head = head.as_ref().ok().cloned();
         self.sync_dirty();
+        head.map(drop)
     }
 
     /// Whether the document differs from the last commit. Unknown (no head read) counts as
@@ -4359,20 +4369,22 @@ impl Editor {
         }
     }
 
-    pub fn refresh_name(&mut self, db: &Db) -> Option<bool> {
+    pub fn refresh_name(&mut self, db: &Db, changed: &mut bool) -> bool {
         let name = match db.design_name(&self.design.id) {
             Ok(name) => name,
-            Err(error) if error.is_busy() => return None,
+            Err(error) if error.is_busy() => return false,
             Err(error) => {
-                self.status = Some(say(&error));
-                return Some(true);
+                let message = say(&error);
+                *changed |= self.status.as_ref() != Some(&message);
+                self.status = Some(message);
+                return matches!(error, sheet_db::DbError::NotFound { .. });
             }
         };
         if self.design.name != name {
             self.update_name(name);
-            return Some(true);
+            *changed = true;
         }
-        Some(false)
+        true
     }
 
     fn update_name(&mut self, name: String) {

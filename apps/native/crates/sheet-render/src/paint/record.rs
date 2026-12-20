@@ -6,23 +6,41 @@ use rune::text::{Span, SpanBox, SpanStyle};
 
 #[derive(Default)]
 pub struct DisplayLists {
-    frames: HashMap<usize, Vec<Command>>,
-    layout: Weak<LaidBox>,
-    styled: Weak<sheet_css::Styled>,
+    frames: HashMap<usize, Recorded>,
+    source: Option<sheet_model::Nodes>,
+}
+
+#[derive(Default)]
+struct Recorded {
+    commands: Vec<Command>,
+    boxes: Box<[Weak<LaidBox>]>,
+    nodes: Box<[Weak<sheet_css::Styled>]>,
+}
+
+impl Recorded {
+    fn matches(&self, paint: &Paint<'_>, root: usize) -> bool {
+        fn unchanged<T>(saved: &[Weak<T>], current: &[Arc<T>], start: usize) -> bool {
+            current.get(start..start + saved.len()).is_some_and(|items| {
+                saved.iter().zip(items).all(|(old, new)| old.as_ptr() == Arc::as_ptr(new))
+            })
+        }
+        unchanged(&self.boxes, &paint.layout.boxes, root)
+            && unchanged(&self.nodes, &paint.styled.nodes, paint.layout.boxes[root].styled)
+    }
 }
 
 impl DisplayLists {
-    pub(crate) fn record(doc: &Document, styled: &StyledTree, layout: &Layout, bounds: Option<[f32; 4]>) -> Self {
+    pub(crate) fn record(doc: &Document, styled: &StyledTree, layout: &Layout, roots: &[usize], bounds: Option<[f32; 4]>) -> Self {
         let mut lists = Self::default();
-        let roots = &layout.boxes[0].children;
-        for (i, &root) in roots.iter().enumerate() {
+        let all = &layout.boxes[0].children;
+        for &root in roots {
             if bounds.is_some_and(|view| outside(&layout.boxes[root], view)) {
                 continue;
             }
-            let end = roots.get(i + 1).copied().unwrap_or(layout.boxes.len());
+            let end = all.get(all.partition_point(|&i| i <= root)).copied().unwrap_or(layout.boxes.len());
             let mut commands = Vec::with_capacity(end - root);
             record(doc, styled, layout, root, root, &mut commands);
-            lists.frames.insert(root, commands);
+            lists.frames.insert(root, Recorded { commands, ..Default::default() });
         }
         lists
     }
@@ -31,10 +49,20 @@ impl DisplayLists {
         self.frames.extend(lists.frames.into_iter().map(|(i, frame)| (i + offset, frame)));
     }
 
-    pub(crate) fn bind(&mut self, styled: &StyledTree, layout: &Layout) {
-        if !self.frames.is_empty() {
-            self.layout = Arc::downgrade(&layout.boxes[0]);
-            self.styled = Arc::downgrade(&styled.nodes[0]);
+    pub(crate) fn bind(&mut self, doc: &Document, styled: &StyledTree, layout: &Layout) {
+        if self.frames.is_empty() { return; }
+        self.source = Some(doc.nodes.clone());
+        let roots = &layout.boxes[0].children;
+        for (i, &root) in roots.iter().enumerate() {
+            let Some(frame) = self.frames.get_mut(&root) else { continue };
+            let end = roots.get(i + 1).copied().unwrap_or(layout.boxes.len());
+            frame.boxes = layout.boxes[root..end].iter().map(Arc::downgrade).collect();
+            let first = layout.boxes[root].styled;
+            let mut last = first;
+            while let Some(&child) = styled.nodes[last].children.last() {
+                last = child;
+            }
+            frame.nodes = styled.nodes[first..=last].iter().map(Arc::downgrade).collect();
         }
     }
 
@@ -42,14 +70,14 @@ impl DisplayLists {
         &mut self, paint: &Paint<'_>, root: usize, parent: [f32; 2], live: &dyn Fn(&str) -> Option<El>,
         wrap: &impl Fn(&str, [f32; 4], bool, El) -> El,
     ) -> Option<El> {
-        let Some(commands) = self.frames.remove(&root).filter(|_| {
+        let Some(recorded) = self.frames.remove(&root).filter(|frame| {
             paint.skip.is_none()
-                && paint.layout.boxes.first().is_some_and(|b| self.layout.as_ptr() == Arc::as_ptr(b))
-                && paint.styled.nodes.first().is_some_and(|n| self.styled.as_ptr() == Arc::as_ptr(n))
+                && self.source.as_ref().is_some_and(|nodes| nodes.shares_storage(&paint.doc.nodes))
+                && frame.matches(paint, root)
         }) else {
             return paint.boxed_with(root, parent, live, wrap);
         };
-        let mut frame = Frame { root, commands: commands.into_iter() };
+        let mut frame = Frame { root, commands: recorded.commands.into_iter() };
         let result = paint.draw(root, parent, live, wrap, Some(&mut frame));
         debug_assert!(frame.commands.len() == 0);
         result
