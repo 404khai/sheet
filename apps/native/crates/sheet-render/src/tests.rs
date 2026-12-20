@@ -706,3 +706,36 @@ fn paint_only_edits_restyle_without_moving_boxes() {
     set(&mut recolored_em, &em_id, "background", "#ff0000");
     assert!(restyle_paint_only(&recolored_em, &None, &m_styled, &m_layout).is_none());
 }
+
+#[test]
+fn lod_paint_prunes_subpixel_text_and_keeps_frame_structure() {
+    let html = r#"<main style="position:absolute;left:0;top:0;width:400px;height:320px;background:#ffffff;padding:12px">
+        <article style="width:180px;height:90px;background:#f1f5f9">
+            <h2 style="font-size:14px;margin:0">Card heading</h2>
+            <p style="font-size:11px;margin:2px 0">Body copy</p>
+            <span style="display:block;width:6px;height:6px;background:#ef4444"></span>
+        </article>
+        <h1 style="font-size:48px;margin:0">Hero</h1>
+    </main>"#;
+    let doc = Document::empty("lod", "LOD", 0.0);
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
+    let doc = doc.apply(&sheet_model::Transaction::new("seed", plan.operations)).unwrap().document;
+    let (styled, layout) = lay_out(&doc, &None, no_images());
+    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1.0 };
+    let root = paint.roots()[0];
+
+    let full = paint.boxed_with(root, [0.0, 0.0], &|_| None, &|_, _, _, e| e).expect("full");
+    let mut rt_full = rune::Runtime::new(full, |el, _| el.clone(), (400.0, 320.0), rune::Env::default());
+    rt_full.frame(0.0);
+    let full_els = rt_full.elements();
+
+    let coarse = paint.boxed_lod(root, [0.0, 0.0], 0.12, &|_| None, &|_, _, _, e| e).expect("lod");
+    let mut rt_lod = rune::Runtime::new(coarse, |el, _| el.clone(), (400.0, 320.0), rune::Env::default());
+    rt_lod.frame(0.0);
+    let lod_els = rt_lod.elements();
+
+    assert!(lod_els.len() < full_els.len(), "LOD should emit fewer elements ({} vs {})", lod_els.len(), full_els.len());
+    assert!(lod_els.iter().any(|e| e.text.as_deref() == Some("Hero")), "large 48px display text stays visible at 0.12 LOD");
+    assert!(!lod_els.iter().any(|e| e.text.as_deref() == Some("Card heading")), "sub-pixel 14px text is pruned at 0.12 LOD");
+    assert!(!lod_els.iter().any(|e| e.text.as_deref() == Some("Body copy")), "sub-pixel 11px text is pruned at 0.12 LOD");
+}

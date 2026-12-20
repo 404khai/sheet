@@ -717,3 +717,155 @@ fn corner_resize() {
     println!("corner_resize_frame,{},{}", frame_us[frame_us.len() / 2], frame_us[(frame_us.len() * 95) / 100]);
 }
 
+#[test]
+#[ignore = "500-frame zoomed-out macOS responsiveness benchmark"]
+fn zoomed_out_500_frames() {
+    let dir = tempfile::tempdir().expect("benchmark database");
+    let mut app = App::init_at(dir.path().join("sheet.db"), true);
+    let db = app.db.as_ref().expect("database");
+    let design = db.create("500 Frames").expect("create design");
+    let frames = 500usize;
+    let mut rev = 0i64;
+    let mut document = std::sync::Arc::new(db.get(&design.id).expect("read design").document);
+    for batch in 0..5 {
+        let mut html = String::new();
+        if batch == 0 {
+            html.push_str(
+                "<style>main{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;padding:12px;background:#fff;border-radius:12px}
+                 article{background:#f1f5f9;padding:8px;border-radius:6px}h2{font-size:14px;margin:0}p{font-size:11px;margin:2px 0}</style>",
+            );
+        }
+        for frame in (batch * 100)..((batch + 1) * 100) {
+            let x = (frame % 25) * 440;
+            let y = (frame / 25) * 360;
+            write!(
+                html,
+                "<main style='position:absolute;left:{x}px;top:{y}px;width:400px;height:320px'>"
+            ).expect("frame");
+            for card in 0..6 {
+                write!(
+                    html,
+                    "<article><h2>Card {frame}-{card}</h2><p>Metric {card}</p></article>"
+                ).expect("card");
+            }
+            html.push_str("</main>");
+        }
+        let plan = document.import_html(&html, Target::Append { parent: None }).expect("import");
+        let tx = Transaction::new("500 Frames", plan.operations);
+        let Applied::Applied { document: next, revision, .. } = db.apply(&design.id, rev, &tx, "fixture").expect("seed") else {
+            panic!("not saved");
+        };
+        document = next;
+        rev = revision;
+    }
+    let nodes = document.node_count();
+
+    let t0 = Instant::now();
+    app.open(&design.id);
+    let open_us = t0.elapsed().as_micros();
+
+    let mut rt = rune::Runtime::new(app, crate::view, (1440.0, 900.0), rune::Env::default());
+    rt.headless_chrome(rune::Chrome::DEFAULT, Some(rune::Titlebar::new(48.)), false);
+    let t0 = Instant::now();
+    rt.frame(0.0);
+    let first_frame_us = t0.elapsed().as_micros();
+    let t0 = Instant::now();
+    rt.frame(1.0 / 60.0);
+    let second_frame_us = t0.elapsed().as_micros();
+
+    // Ensure zoomed out (fit all 500 frames)
+    rt.update(|a, _| a.with_editor(|e, _| e.fit()));
+    rt.frame(1.0 / 60.0);
+    let fit_zoom = rt.state.editor().unwrap().zoom;
+
+    // 1. Zoomed-out pan (via wheel event)
+    let mut pan_out_us = Vec::new();
+    for k in 0..20 {
+        let t0 = Instant::now();
+        rt.wheel(720.0, 450.0, if k % 2 == 0 { 12.0 } else { -12.0 });
+        rt.frame(1.0 / 60.0);
+        pan_out_us.push(t0.elapsed().as_micros());
+    }
+
+    // 2. Zoomed-out magnify (pinch zoom)
+    let mut zoom_out_us = Vec::new();
+    for k in 0..20 {
+        let t0 = Instant::now();
+        rt.update(|a, _| a.with_editor(|e, _| e.zoom_about([720.0, 450.0], if k % 2 == 0 { 1.02 } else { 0.98 })));
+        rt.frame(1.0 / 60.0);
+        zoom_out_us.push(t0.elapsed().as_micros());
+    }
+
+    // 3. Zoomed-out pointer move across canvas
+    let mut hover_canvas_us = Vec::new();
+    for k in 0..20 {
+        let t0 = Instant::now();
+        rt.pointer_move(200.0 + (k as f32) * 35.0, 200.0 + (k as f32) * 20.0);
+        rt.frame(1.0 / 60.0);
+        hover_canvas_us.push(t0.elapsed().as_micros());
+    }
+
+    // 4. Zoomed-out top-left corner hover (traffic lights reveal)
+    let t0 = Instant::now();
+    rt.pointer_move(34.0, 26.0);
+    rt.frame(1.0 / 60.0);
+    let corner_hover_first_us = t0.elapsed().as_micros();
+    let mut corner_anim_us = Vec::new();
+    for _ in 0..15 {
+        let t0 = Instant::now();
+        rt.frame(1.0 / 60.0);
+        corner_anim_us.push(t0.elapsed().as_micros());
+    }
+
+    // 5. Zoomed-out sidebar toggle (Layers open)
+    let t0 = Instant::now();
+    rt.click("panel/left");
+    rt.frame(1.0 / 60.0);
+    let layers_open_first_us = t0.elapsed().as_micros();
+    let mut layers_anim_us = Vec::new();
+    for _ in 0..15 {
+        let t0 = Instant::now();
+        rt.frame(1.0 / 60.0);
+        layers_anim_us.push(t0.elapsed().as_micros());
+    }
+
+    // 6. Zoomed-out sidebar toggle (Comments/Inspector open)
+    let t0 = Instant::now();
+    rt.click("panel/comments");
+    rt.frame(1.0 / 60.0);
+    let inspector_open_first_us = t0.elapsed().as_micros();
+    let mut inspector_anim_us = Vec::new();
+    for _ in 0..15 {
+        let t0 = Instant::now();
+        rt.frame(1.0 / 60.0);
+        inspector_anim_us.push(t0.elapsed().as_micros());
+    }
+
+    // 7. Zoomed-in (zoom = 1.0) pan for comparison
+    rt.update(|a, _| a.with_editor(|e, _| e.set_camera([0.0, 0.0], 1.0)));
+    rt.frame(1.0 / 60.0);
+    let mut pan_in_us = Vec::new();
+    for k in 0..20 {
+        let t0 = Instant::now();
+        rt.wheel(720.0, 450.0, if k % 2 == 0 { 12.0 } else { -12.0 });
+        rt.frame(1.0 / 60.0);
+        pan_in_us.push(t0.elapsed().as_micros());
+    }
+
+    let med = |mut v: Vec<u128>| { v.sort_unstable(); v[v.len() / 2] };
+    println!("nodes={nodes} frames={frames} fit_zoom={fit_zoom:.4}");
+    println!("open_us={open_us}");
+    println!("first_frame_us={first_frame_us}");
+    println!("second_frame_us={second_frame_us}");
+    println!("pan_out_med_us={}", med(pan_out_us));
+    println!("zoom_out_med_us={}", med(zoom_out_us));
+    println!("hover_canvas_med_us={}", med(hover_canvas_us));
+    println!("corner_hover_first_us={corner_hover_first_us}");
+    println!("corner_anim_med_us={}", med(corner_anim_us));
+    println!("layers_open_first_us={layers_open_first_us}");
+    println!("layers_anim_med_us={}", med(layers_anim_us));
+    println!("inspector_open_first_us={inspector_open_first_us}");
+    println!("inspector_anim_med_us={}", med(inspector_anim_us));
+    println!("pan_in_med_us={}", med(pan_in_us));
+}
+

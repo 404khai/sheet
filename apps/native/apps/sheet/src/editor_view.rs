@@ -1457,89 +1457,117 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     // Each top-level frame's name above it, as the editor labels frames.
     // During an active corner resize drag, skip shaping unrelated frame titles so every
     // pointer move stays strictly inside the sub-frame budget.
-    let frames: Vec<NodeId> = if resizing {
-        Vec::new()
-    } else {
-        let index = ed.index.clone();
-        match &ed.page {
-            Some(p) => index.children(p).to_vec(),
-            None => ed.doc.visible_roots(&None),
-        }
-    };
-    // Later roots paint above earlier ones. Reserve the selected title first.
-    // Skip frames whose title sits outside the padded viewport so large multi-frame
-    // canvases don't run O(F^2) label collision or shape off-screen titles.
     let view = ed.padded_view();
-    let mut titles = Vec::new();
-    let mut culled_title = false;
-    let candidates: Vec<_> = frames.into_iter().rev().filter_map(|id| {
-        if !matches!(ed.doc.nodes.get(&id), Some(Node::Element(_))) {
-            return None;
+    let busy = ed.agent_frames(sheet_db::now_ms());
+    let dither_frame = (!busy.is_empty()).then(|| crate::agent_motion::dither::frame(ed.agent_motion.reduced.get()));
+    let view_key = view.map(|v| v.map(|c| (c * 0.25).round() as i32));
+    let labels_version = (
+        &ed.design.id,
+        ed.version,
+        ed.zoom.to_bits(),
+        &ed.selected,
+        ed.tool == Tool::Select,
+        resizing,
+        t.dark,
+        view_key,
+        dither_frame,
+        busy.len(),
+    );
+    let paint_bounds = &ed.paint_bounds;
+    layer = layer.child(memo("overlay/frame-labels", labels_version, move || {
+        let mut group = el().key("overlay/frame-labels").absolute(0.0, 0.0).w_full().h_full();
+        if resizing {
+            return group;
         }
-        let raw = ed.displayed_rect(&id)?;
+        let frames: Vec<NodeId> = match &ed.page {
+            Some(p) => ed.index.children(p).to_vec(),
+            None => ed.doc.visible_roots(&None),
+        };
+        let mut culled_title = false;
         let zoom = ed.zoom.max(0.01);
-        let [x, y, w, h] = [raw[0] * ed.zoom, raw[1] * ed.zoom, raw[2] * ed.zoom, raw[3] * ed.zoom];
-        let outset = device_outset(&id, w.into(), h.into());
-        if let Some([vl, vt, vr, vb]) = view {
-            let title_top = raw[1] - (20.0 + outset) / zoom;
-            let title_bottom = raw[1] + 4.0 / zoom;
-            let title_right = raw[0] + raw[2].max(0.0).max(160.0 / zoom);
-            if title_right < vl || raw[0] > vr || title_top > vb || title_bottom < vt {
-                culled_title = true;
+        let mut candidates: Vec<(NodeId, f32, f32, f32)> = frames.into_iter().rev().filter_map(|id| {
+            if !matches!(ed.doc.nodes.get(&id), Some(Node::Element(_))) {
                 return None;
             }
-        }
-        Some((id.clone(), x, y - 17.0 - outset, w))
-    }).collect();
-    if culled_title && ed.paint_bounds.get().is_none() {
-        ed.paint_bounds.set(view);
-    }
-    if let Some(sel) = &ed.selected
-        && let Some([x, y, w, h]) = rect_of(sel)
-    {
-        titles.push([x, y - 17.0 - device_outset(sel, w.into(), h.into()), w.max(80.0)]);
-    }
-    for (id, x, y, w) in candidates.iter().cloned() {
-        if ed.selected.as_ref() == Some(&id) {
-            continue;
-        }
-        let width = titles.iter().filter(|[_, top, _]| (y - top).abs() < 17.0)
-            .fold(w.max(160.0), |available, &[left, _, used]| {
-                if left <= x && x < left + used { 0.0 }
-                else if left > x { available.min(left - x - 4.0) }
-                else { available }
-            });
-        let width = candidates.iter().filter(|(_, left, top, _)| *left > x && (y - top).abs() < 17.0)
-            .fold(width, |available, (_, left, _, _)| available.min(left - x - 4.0));
-        if width < 24.0 {
-            continue;
-        }
-        let name = layer_title(ed, &id);
-        let measured = rune::text::measure(&name, &[], ty::XS, None).0;
-        titles.push([x, y, width.min(measured)]);
-        let title = label(name.clone(), ty::XS, t.muted_fg)
-            .truncate().max_w(width).absolute(x, y).key(format!("frame-label/{id}"));
-        layer = layer.child(if ed.tool == Tool::Select {
-            title.hit().label(name).on_press(move |s: &mut App, tx: &mut Tx| {
-                if let Some(e) = s.editor_mut() {
-                    e.select_pointer(id.clone(), tx.mods().shift);
+            let raw = ed.displayed_rect(&id)?;
+            let [x, y, w, h] = [raw[0] * ed.zoom, raw[1] * ed.zoom, raw[2] * ed.zoom, raw[3] * ed.zoom];
+            // Skip labels on deeply zoomed-out tiny frames where titles would overlap neighbours.
+            if w < 44.0 || h < 20.0 {
+                return None;
+            }
+            let outset = device_outset(&id, w.into(), h.into());
+            if let Some([vl, vt, vr, vb]) = view {
+                let title_top = raw[1] - (20.0 + outset) / zoom;
+                let title_bottom = raw[1] + 4.0 / zoom;
+                let title_right = raw[0] + raw[2].max(0.0).max(160.0 / zoom);
+                if title_right < vl || raw[0] > vr || title_top > vb || title_bottom < vt {
+                    culled_title = true;
+                    return None;
                 }
-            })
-        } else {
-            title
-        });
-    }
-    // A frame an agent is working in carries the working mark at its top right.
-    let busy = ed.agent_frames(sheet_db::now_ms());
-    if !busy.is_empty() {
-        let frame = crate::agent_motion::dither::frame(ed.agent_motion.reduced.get());
-        for (id, x, y, w) in candidates.iter().filter(|(id, ..)| busy.contains(id)) {
-            layer = layer.child(
-                crate::agent_motion::dither::dots(&format!("frame/{id}"), 9.0, frame)
-                    .absolute(x + (w - 10.0).max(0.0), y + 3.0),
-            );
+            }
+            Some((id, x, y - 17.0 - outset, w))
+        }).collect();
+        if culled_title && paint_bounds.get().is_none() {
+            paint_bounds.set(view);
         }
-    }
+        if !busy.is_empty() && let Some(frame) = dither_frame {
+            for (id, x, y, w) in candidates.iter().filter(|(id, ..)| busy.contains(id)) {
+                group = group.child(
+                    crate::agent_motion::dither::dots(&format!("frame/{id}"), 9.0, frame)
+                        .absolute(x + (w - 10.0).max(0.0), y + 3.0),
+                );
+            }
+        }
+        // Sort by x ascending so each candidate only checks nearby labels in the same 17pt band.
+        candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut titles: Vec<[f32; 3]> = Vec::with_capacity(candidates.len().min(64) + 1);
+        if let Some(sel) = &ed.selected
+            && let Some([x, y, w, h]) = rect_of(sel)
+        {
+            titles.push([x, y - 17.0 - device_outset(sel, w.into(), h.into()), w.max(80.0)]);
+        }
+        for (idx, (id, x, y, w)) in candidates.iter().enumerate() {
+            if ed.selected.as_ref() == Some(id) {
+                continue;
+            }
+            let mut width = titles.iter().filter(|[_, top, _]| (y - top).abs() < 17.0)
+                .fold(w.max(160.0), |available, &[left, _, used]| {
+                    if left <= *x && *x < left + used { 0.0 }
+                    else if left > *x { available.min(left - *x - 4.0) }
+                    else { available }
+                });
+            if width >= 24.0 {
+                // Candidates are sorted by x; stop scanning once left >= x + width + 4.
+                for (_, left, top, _) in &candidates[idx + 1..] {
+                    if *left >= *x + width + 4.0 {
+                        break;
+                    }
+                    if (*left > *x) && (y - *top).abs() < 17.0 {
+                        width = width.min(*left - *x - 4.0);
+                    }
+                }
+            }
+            if width < 24.0 {
+                continue;
+            }
+            let name = layer_title(ed, id);
+            let measured = rune::text::measure(&name, &[], ty::XS, None).0;
+            titles.push([*x, *y, width.min(measured)]);
+            let id = id.clone();
+            let title = label(name.clone(), ty::XS, t.muted_fg)
+                .truncate().max_w(width).absolute(*x, *y).key(format!("frame-label/{id}"));
+            group = group.child(if ed.tool == Tool::Select {
+                title.hit().label(name).on_press(move |s: &mut App, tx: &mut Tx| {
+                    if let Some(e) = s.editor_mut() {
+                        e.select_pointer(id.clone(), tx.mods().shift);
+                    }
+                })
+            } else {
+                title
+            });
+        }
+        group
+    }));
     // The in-place text field, over the text's own box, at its size and zoom.
     if let Some(ct) = &ed.canvas_text
         && let Some(&owner) = ed.styled.by_id.get(&ct.owner)
@@ -1883,6 +1911,39 @@ pub fn ruler_label(v: f32) -> String {
     if (k - k.round()).abs() < 0.05 { format!("{:.0}k", k) } else { format!("{:.1}k", k) }
 }
 
+/// Whether a zoom step can be served purely by `live_pan` / `live_zoom` without rebuilding
+/// the view tree (no screen-space selection/hover outline, same LOD tier, same zoom %,
+/// same dot pitch, and all newly visible frames already mounted).
+fn can_live_zoom(ed: &Editor, prev_zoom: f32) -> bool {
+    if ed.selected.is_some() || ed.hovered.is_some() || ed.rulers
+        || (ed.pixel_grid && (ed.zoom >= PIXEL_GRID_ZOOM || prev_zoom >= PIXEL_GRID_ZOOM))
+        || ed.prototype.is_some() || !ed.pan_is_covered()
+    {
+        return false;
+    }
+    let same_pct = (prev_zoom * 100.0).round() as i32 == (ed.zoom * 100.0).round() as i32;
+    let same_lod = canvas_lod(prev_zoom, 999).map(f32::to_bits) == canvas_lod(ed.zoom, 999).map(f32::to_bits);
+    #[cfg(target_os = "macos")]
+    let same_dots = prev_zoom.log2().round() == ed.zoom.log2().round();
+    #[cfg(not(target_os = "macos"))]
+    let same_dots = true;
+    same_pct && same_lod && same_dots
+}
+
+/// Quantize camera zoom into coarse LOD tiers so `memo` keys only invalidate when
+/// crossing a detail threshold, never on every continuous pinch/wheel tick.
+fn canvas_lod(zoom: f32, visible_roots: usize) -> Option<f32> {
+    if zoom >= 0.45 || visible_roots <= 8 {
+        None
+    } else if zoom >= 0.22 {
+        Some(0.25)
+    } else if zoom >= 0.11 {
+        Some(0.12)
+    } else {
+        Some(0.06)
+    }
+}
+
 fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
     ed.frame_grids.sync_tiles(ed, scale);
     let (doc, styled, layout) = ed.prototype.as_ref().and_then(|play| play.render.clone())
@@ -1891,81 +1952,116 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
     let drag_live = ed.drag_live.clone();
     // A page's stage colour is the colour behind its frames: the whole canvas, not a box.
     let stage = ed.stage_fill(t.canvas);
-    // Each top-level frame is its own memo: a live resize lays out and repaints one frame,
-    // and selecting rebuilds only the frames the selection leaves or enters.
     let lifted = match &ed.gesture {
         Gesture::Moving { id, .. } | Gesture::Reordering { id, .. } if ed.nested_instance(id) => Some(id.as_str()),
         _ => None,
     };
     let paint = Paint { layout: &layout, styled: &styled, doc: &doc, media: &ed.shader_frames, images: &ed.images, skip: lifted, scale };
-    let mut lists = ed.take_display_lists(&paint);
-    let live = |id: &str| -> Option<El> {
-        let dragging = selected.as_deref() == Some(id);
-        let reveal = ed.agent_motion.reveal(id);
-        if !dragging && reveal.is_none() { return None; }
-        let mut wrapper = el().absolute(0., 0.);
-        if dragging { wrapper = wrapper.live_offset(&drag_live); }
-        if let Some(alpha) = reveal { wrapper = wrapper.live_opacity(alpha); }
-        Some(wrapper)
-    };
-    let wrap = |id: &str, rect, clips, content| {
-        let content = ed.frame_grids.paint(ed, id, rect, content);
-        match doc.nodes.get(id).and_then(sheet_model::frames::DeviceFrame::of) {
-            Some(device) => crate::device_preview::wrap(device, rect, clips, content, (selected.as_deref() == Some(id)).then_some(t.selection)),
-            None => content,
-        }
-    };
     let selected_root = selected.as_deref().and_then(|s| ed.top_root(&layout, s));
     let lifted_root = lifted.and_then(|id| ed.top_root(&layout, id));
     let playing = ed.prototype.as_ref().map(|play| ed.top_root(&layout, &play.current));
     // Keep selected and lifted subtrees mounted throughout live drags. Prototype and
     // animation previews have their own transforms and may move without another view.
     let view = if playing.is_none() && ed.motion_frame.is_none() { ed.padded_view() } else { None };
+    let roots = paint.roots();
     let mut culled = false;
-    let mut world = el().size(layout.size.0, layout.size.1);
-    for (n, &r) in paint.roots().iter().enumerate() {
+    let mut visible: Vec<(usize, usize)> = Vec::with_capacity(roots.len());
+    let mut visible_hash: u64 = 0xcbf29ce484222325;
+    for (n, &r) in roots.iter().enumerate() {
         let id = styled.nodes[layout.boxes[r].styled].node_id();
         if playing.as_ref().is_some_and(|root| root.as_deref() != id) {
             continue;
         }
         let holds_selection = id.is_some() && id == selected_root.as_deref();
-        let lifting = if id.is_some() && id == lifted_root.as_deref() { lifted } else { None };
-        if !holds_selection && lifting.is_none() && view.is_some_and(|bounds| paint.clipped_outside(r, bounds)) {
+        let lifting = id.is_some() && id == lifted_root.as_deref();
+        if !holds_selection && !lifting && view.is_some_and(|bounds| paint.clipped_outside(r, bounds)) {
             culled = true;
             continue;
         }
-        let live_gen = if id.is_some() && id == ed.live_root.as_deref() { ed.live_gen } else { 0 };
-        let motion_gen = if id.is_some() && id == ed.motion_root.as_deref() { ed.motion_gen } else { 0 };
-        let holds_selection = if holds_selection { selected.as_deref() } else { None };
-        let key = match id {
-            Some(id) => format!("root/{id}"),
-            None => format!("root/{n}"),
-        };
-        let (paint, live, wrap) = (&paint, &live, &wrap);
-        // Duplicated designs share node IDs, and Rune keeps these memos across tabs. A commit
-        // inside one frame bumps that frame's generation only, so the rest keep their memo.
-        let frame_gen = id.and_then(|id| ed.frame_gens.get(id)).copied().unwrap_or(0);
-        let version = (&ed.design.id, ed.canvas_gen, frame_gen, live_gen, motion_gen, holds_selection, t.dark, lifting, scale.to_bits());
-        let paint_awaits = &ed.paint_awaits;
-        let lists = &mut lists;
-        world = world.child(memo(key.clone(), version, move || {
-            let (painted, awaits) = sheet_render::Images::awaiting(|| lists.paint(paint, r, [0.0, 0.0], live, wrap));
-            if awaits {
-                paint_awaits.set(true);
-            }
-            let painted = painted.unwrap_or_else(el).key(key);
-            // Settled frames rasterize once and composite as a texture while the camera pans,
-            // zooms or another frame resizes; the frame being dragged draws live.
-            if live_gen == 0 && motion_gen == 0 { painted.cache() } else { painted }
-        }));
+        visible.push((n, r));
+        visible_hash = (visible_hash ^ (r as u64)).wrapping_mul(0x100000001b3);
     }
     ed.paint_bounds.set(if culled { view } else { None });
-    if let Some(i) = lifted.and_then(|id| layout.by_node.get(id))
-        && let Some(preview) = (Paint { skip: None, ..paint }).boxed_with(*i, [0.0, 0.0], &|_| None, &wrap)
-    {
-        world = world.child(el().key("instance-drag-preview").absolute(0.0, 0.0).live_offset(&drag_live).child(preview));
-    }
-    let world = el().key("camera").absolute(0.0, 0.0).live_offset(&ed.live_pan).live_scale(&ed.live_zoom).origin(0.0, 0.0).child(world);
+    let effective_zoom = if !ed.fitted && ed.viewport[2] <= 0.0 && visible.len() > 24 {
+        let bounds = sheet_render::content_bounds(&layout).unwrap_or([0.0, 0.0, layout.size.0, layout.size.1]);
+        ((1280.0 / bounds[2].max(1.0)).min(760.0 / bounds[3].max(1.0))).clamp(0.02, 1.0)
+    } else {
+        ed.zoom
+    };
+    let lod = if playing.is_some() || ed.motion_frame.is_some() {
+        None
+    } else {
+        canvas_lod(effective_zoom, visible.len())
+    };
+    // Only cache frames into offscreen textures when the visible set fits inside Rune's
+    // layer cache budget; caching hundreds of zoomed-out frames thrashes GPU memory.
+    let allow_cache = lod.is_none() && visible.len() <= 24;
+    let frame_gens_sum = ed.frame_gens.values().copied().fold(0u64, u64::wrapping_add);
+    let world_version = (
+        (&ed.design.id, ed.canvas_gen, ed.version, frame_gens_sum),
+        (ed.live_root.as_deref(), ed.live_gen, ed.motion_root.as_deref(), ed.motion_gen),
+        (selected.as_deref(), lifted, playing.as_ref().and_then(|p| p.as_deref())),
+        (lod.map(f32::to_bits), allow_cache, visible_hash, visible.len(), t.dark, scale.to_bits(), ed.agent_motion.has_reveal()),
+    );
+    let world = memo("canvas/world", world_version, || {
+        let mut lists = ed.take_display_lists(&paint);
+        let live = |id: &str| -> Option<El> {
+            let dragging = selected.as_deref() == Some(id);
+            let reveal = ed.agent_motion.reveal(id);
+            if !dragging && reveal.is_none() { return None; }
+            let mut wrapper = el().absolute(0., 0.);
+            if dragging { wrapper = wrapper.live_offset(&drag_live); }
+            if let Some(alpha) = reveal { wrapper = wrapper.live_opacity(alpha); }
+            Some(wrapper)
+        };
+        let wrap = |id: &str, rect, clips, content| {
+            let content = ed.frame_grids.paint(ed, id, rect, content);
+            match doc.nodes.get(id).and_then(sheet_model::frames::DeviceFrame::of) {
+                Some(device) => crate::device_preview::wrap(device, rect, clips, content, (selected.as_deref() == Some(id)).then_some(t.selection)),
+                None => content,
+            }
+        };
+        let mut world = el().key("canvas/world").size(layout.size.0, layout.size.1);
+        for &(n, r) in &visible {
+            let id = styled.nodes[layout.boxes[r].styled].node_id();
+            let holds_selection = id.is_some() && id == selected_root.as_deref();
+            let lifting = if id.is_some() && id == lifted_root.as_deref() { lifted } else { None };
+            let live_gen = if id.is_some() && id == ed.live_root.as_deref() { ed.live_gen } else { 0 };
+            let motion_gen = if id.is_some() && id == ed.motion_root.as_deref() { ed.motion_gen } else { 0 };
+            let holds_selection = if holds_selection { selected.as_deref() } else { None };
+            let key = match id {
+                Some(id) => format!("root/{id}"),
+                None => format!("root/{n}"),
+            };
+            let (paint, live, wrap) = (&paint, &live, &wrap);
+            // Duplicated designs share node IDs, and Rune keeps these memos across tabs. A commit
+            // inside one frame bumps that frame's generation only, so the rest keep their memo.
+            let frame_gen = id.and_then(|id| ed.frame_gens.get(id)).copied().unwrap_or(0);
+            let version = (&ed.design.id, ed.canvas_gen, frame_gen, live_gen, motion_gen, holds_selection, t.dark, lifting, scale.to_bits(), lod.map(f32::to_bits), allow_cache);
+            let paint_awaits = &ed.paint_awaits;
+            let lists = &mut lists;
+            world = world.child(memo(key.clone(), version, move || {
+                let (painted, awaits) = sheet_render::Images::awaiting(|| match lod {
+                    Some(lod) => paint.boxed_lod(r, [0.0, 0.0], lod, live, wrap),
+                    None => lists.paint(paint, r, [0.0, 0.0], live, wrap),
+                });
+                if awaits {
+                    paint_awaits.set(true);
+                }
+                let painted = painted.unwrap_or_else(el).key(key);
+                // Settled frames rasterize once and composite as a texture while the camera pans,
+                // zooms or another frame resizes; the frame being dragged draws live.
+                if allow_cache && live_gen == 0 && motion_gen == 0 { painted.cache() } else { painted }
+            }));
+        }
+        if let Some(i) = lifted.and_then(|id| layout.by_node.get(id))
+            && let Some(preview) = (Paint { skip: None, ..paint }).boxed_with(*i, [0.0, 0.0], &|_| None, &wrap)
+        {
+            world = world.child(el().key("instance-drag-preview").absolute(0.0, 0.0).live_offset(&drag_live).child(preview));
+        }
+        world
+    });
+    let world = el().key("camera").absolute(0.0, 0.0).size(layout.size.0, layout.size.1).live_offset(&ed.live_pan).live_scale(&ed.live_zoom).origin(0.0, 0.0).child(world);
 
     // Nothing on the canvas springs: the outlines, handles and labels are rebuilt at each
     // zoom step and must land with the content, not glide after it.
@@ -2048,8 +2144,12 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
         .on_wheel(|s: &mut App, e: WheelEvent, tx: &mut Tx| {
             let Some(ed) = s.editor_mut() else { return false };
             if e.mods.cmd || e.mods.ctrl {
-                ed.agent_motion.camera_input(tx);
+                let redraw = ed.agent_motion.camera_input(tx);
+                let prev_zoom = ed.zoom;
                 ed.zoom_about([e.x, e.y], crate::editor::wheel_zoom_factor(&e));
+                if !redraw && can_live_zoom(ed, prev_zoom) {
+                    tx.live_only();
+                }
             } else if ed.prototype.is_some() {
                 if !ed.prototype_wheel(ed.to_page([e.x, e.y]), [-e.dx / ed.zoom, -e.dy / ed.zoom], tx.clock()) {
                     tx.live_only();
@@ -2083,8 +2183,12 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
         })
         .on_magnify(|s: &mut App, e: MagnifyEvent, tx| {
             let Some(ed) = s.editor_mut() else { return false };
-            ed.agent_motion.camera_input(tx);
+            let redraw = ed.agent_motion.camera_input(tx);
+            let prev_zoom = ed.zoom;
             ed.zoom_about([e.x, e.y], 1.0 + e.delta);
+            if !redraw && can_live_zoom(ed, prev_zoom) {
+                tx.live_only();
+            }
             true
         })
         .on_hover_change(|s: &mut App, inside, tx| {

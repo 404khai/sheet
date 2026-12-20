@@ -582,6 +582,10 @@ impl AgentMotion {
         }
     }
 
+    pub fn has_reveal(&self) -> bool {
+        self.reveal.is_some()
+    }
+
     pub fn reveal(&self, id: &str) -> Option<&Live<f32>> {
         self.reveal.as_ref().filter(|r| r.roots.iter().any(|root| root == id)).map(|r| &r.alpha)
     }

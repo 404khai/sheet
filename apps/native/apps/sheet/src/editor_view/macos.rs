@@ -63,7 +63,7 @@ pub(super) fn control(t: &Theme, e: El, radius: f32) -> El {
     let e = e.radius(radius).continuous_corners()
         .border(1., t.edge)
         .box_shadow(Shadow { x: 0., y: 2., blur: 6., spread: -1., color: t.shadow, inset: false });
-    if t.vibrancy { e.fill(t.float.alpha(0.91)).backdrop_blur(20.) } else { e.fill(t.float) }
+    if t.vibrancy { e.fill(t.float.alpha(0.95)) } else { e.fill(t.float) }
 }
 
 // Keep the whole sheet at its final width while the canvas edge uncovers it.

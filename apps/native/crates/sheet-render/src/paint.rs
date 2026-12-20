@@ -587,6 +587,170 @@ impl Paint<'_> {
         self.draw(i, parent, live, wrap, None)
     }
 
+    /// Zoomed-out level-of-detail paint: prunes sub-pixel boxes, illegible text runs, and
+    /// offscreen-layer effects while keeping the frame's visual structure faithful at `lod`.
+    pub fn boxed_lod(
+        &self, i: usize, parent: [f32; 2], lod: f32, live: &dyn Fn(&str) -> Option<El>,
+        wrap: &impl Fn(&str, [f32; 4], bool, El) -> El,
+    ) -> Option<El> {
+        self.draw_lod(i, parent, lod, 0, live, wrap)
+    }
+
+    fn draw_lod(
+        &self, i: usize, parent: [f32; 2], lod: f32, depth: usize, live: &dyn Fn(&str) -> Option<El>,
+        wrap: &impl Fn(&str, [f32; 4], bool, El) -> El,
+    ) -> Option<El> {
+        let b = &self.layout.boxes[i];
+        let node = &self.styled.nodes[b.styled];
+        let id = node.node_id().filter(|_| !b.anonymous);
+        if self.skip.is_some() && id == self.skip {
+            return None;
+        }
+        let s = &node.style;
+        if !b.anonymous && (!s.visible || s.opacity <= 0.001) {
+            return None;
+        }
+        let [x, y, w, h] = b.rect;
+        let sw = w * lod;
+        let sh = h * lod;
+        if depth > 0 && sw < 2.0 && sh < 2.0 {
+            return None;
+        }
+        let rect = [x - parent[0], y - parent[1], w, h];
+        if let Content::Text(run) = &b.content {
+            if run.base.size * lod < 3.5 {
+                return None;
+            }
+            let op = Op::new(self.doc, self.styled, self.layout, i);
+            let Op::Text(text, _) = op else { return None };
+            let text = text_el(text, run, w, h, self.scale);
+            return Some(match id {
+                Some(id) if !b.anonymous => text.key(id.to_owned()).absolute(rect[0], rect[1]),
+                _ => text.absolute(rect[0], rect[1]),
+            });
+        }
+        if matches!(b.content, Content::Svg) && depth > 0 && (sw < 3.0 || sh < 3.0) {
+            return None;
+        }
+        // Collapse single-text-child label wrappers early without building Op::Group,
+        // and keep large legible headings even when their line box is shorter than 10pt.
+        let mut legible_text_wrapper = false;
+        if let [only] = b.children.as_slice()
+            && !b.anonymous && matches!(b.content, Content::Box)
+            && let child = &self.layout.boxes[*only]
+            && child.anonymous && child.styled == b.styled
+            && let Content::Text(run) = &child.content
+        {
+            if run.base.size * lod >= 3.5 {
+                legible_text_wrapper = true;
+            } else if !s.background_color.is_visible()
+                && s.border.top.used_width() == 0.0 && s.border.right.used_width() == 0.0
+                && s.border.bottom.used_width() == 0.0 && s.border.left.used_width() == 0.0
+            {
+                return None;
+            }
+        }
+        let recurse = depth == 0
+            || legible_text_wrapper
+            || (sw >= 10.0 && sh >= 10.0 && (depth < 2 || lod > 0.15 || (sw >= 18.0 && sh >= 18.0)));
+        let media = id.and_then(|id| self.media.frame(id));
+        let fill = (!b.anonymous && s.background_color.is_visible()).then(|| color(s.background_color));
+        let sides = [s.border.top, s.border.right, s.border.bottom, s.border.left];
+        let widths = sides.map(|side| side.used_width());
+        let border = (!b.anonymous).then(|| {
+            sides.iter().find(|side| side.used_width() > 0.0 && side.color.is_visible()).map(|side| (widths, color(side.color)))
+        }).flatten();
+        let has_image = matches!(b.content, Content::Image { .. });
+        let has_svg = matches!(b.content, Content::Svg);
+        let has_bg_layers = !b.anonymous && s.effects.as_deref().is_some_and(|fx| !fx.background_images.is_empty());
+        let has_visual = fill.is_some() || border.is_some() || media.is_some() || has_image || has_svg || has_bg_layers;
+        if depth > 0 && !recurse && !has_visual {
+            return None;
+        }
+        let mut children = Vec::new();
+        if recurse && !b.children.is_empty() {
+            for &c in in_paint_order(self.layout, self.styled, &b.children).iter() {
+                if let Some(child) = self.draw_lod(c, [x, y], lod, depth + 1, live, wrap) {
+                    children.push(child);
+                }
+            }
+        }
+        if depth > 0 && !has_visual && children.is_empty() {
+            return None;
+        }
+        let mut e = el().absolute(rect[0], rect[1]).size(w.max(0.0), h.max(0.0));
+        if let Some(id) = id {
+            e = e.key(id.to_owned());
+        }
+        let radii = corners(s, w, h);
+        let clips = s.overflow_x != sheet_css::style::Overflow::Visible
+            || s.overflow_y != sheet_css::style::Overflow::Visible;
+        if !b.anonymous {
+            if radii.iter().any(|r| *r > 0.0) {
+                e = e.corners(radii);
+            }
+            if let Some(ink) = fill {
+                e = e.fill(ink);
+            }
+            if let Some((widths, ink)) = border {
+                e = e.border_sides(widths, ink);
+            }
+            if s.opacity < 0.999 {
+                e = if children.is_empty() && !has_svg { e.opacity(s.opacity) } else { e.layer_opacity(s.opacity) };
+            }
+            if depth == 0 && lod > 0.15 && let Some(fx) = s.effects.as_deref() {
+                for sh in &fx.shadows {
+                    e = e.box_shadow(Shadow {
+                        x: sh.x, y: sh.y, blur: sh.blur, spread: sh.spread,
+                        color: color(sh.color.resolve(s.color)), inset: sh.inset,
+                    });
+                }
+            }
+            if clips && !children.is_empty() {
+                e = e.clip_corners(radii);
+            }
+            if has_bg_layers && let Some(fx) = s.effects.as_deref() {
+                for (k, img) in fx.background_images.iter().enumerate().rev() {
+                    if let Some(layer) = background_layer(img, s, w, h, fx.background_size.get(k), k)
+                        && let Some(layer_el) = draw_layer(layer, s, w, h, radii, self.images)
+                    {
+                        e = e.child(layer_el);
+                    }
+                }
+            }
+        }
+        if let Some(px) = media {
+            e = e.child(media_layer(px, w, h, radii));
+        }
+        if has_svg {
+            let Leaf::Svg(shape, _) = svg(self.styled, b) else { unreachable!() };
+            e = e.child(el().absolute(0.0, 0.0).size(w, h).shape(shape));
+        } else if let Content::Image { src } = &b.content {
+            let frame = el().absolute(0.0, 0.0).size(w, h).clip_corners(radii);
+            e = e.child(match self.images.get(src) {
+                Some((px, natural)) => {
+                    let [ix, iy, dw, dh] = fitted(s.object_fit, natural, w, h);
+                    frame.child(el().absolute(ix, iy).size(dw, dh).pixels(&px))
+                }
+                None => frame.fill(Color::BLACK.alpha(0.06)),
+            });
+        }
+        for child in children {
+            e = e.child(child);
+        }
+        if let Some(id) = id {
+            e = wrap(id, rect, clips, e);
+        }
+        if !b.anonymous && !s.transforms().is_empty() {
+            let transform = BoxTransform::new(b.rect, s);
+            e = transform.apply(e, s.transform_origin());
+        }
+        if let Some(wrapper) = id.and_then(live) {
+            e = wrapper.child(e);
+        }
+        Some(e)
+    }
+
     fn draw(
         &self, i: usize, parent: [f32; 2], live: &dyn Fn(&str) -> Option<El>,
         wrap: &impl Fn(&str, [f32; 4], bool, El) -> El, mut frame: Option<&mut Frame>,

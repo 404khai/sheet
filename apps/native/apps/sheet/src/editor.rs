@@ -768,7 +768,15 @@ impl Editor {
         let page = None;
         // Read before laying out: an image finishing during layout still counts as news.
         let images_seen = images.generation();
-        let ((styled, layout, lists), layout_awaits) = sheet_render::Images::awaiting(|| sheet_render::lay_out_recorded(&doc, &page, &images));
+        let record_lists = doc.visible_roots(&page).len() <= 32;
+        let ((styled, layout, lists), layout_awaits) = sheet_render::Images::awaiting(|| {
+            if record_lists {
+                sheet_render::lay_out_recorded(&doc, &page, &images)
+            } else {
+                let (styled, layout) = sheet_render::lay_out(&doc, &page, &images);
+                (styled, layout, sheet_render::DisplayLists::default())
+            }
+        });
         let stage_edit = TextEdit::new(doc.stage_color(&page).unwrap_or(""));
         let layout = Arc::new(layout);
         let mut ed = Editor {
