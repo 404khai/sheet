@@ -102,7 +102,7 @@ pub struct Prefs {
     pub theme: ThemeChoice,
     pub accent: Accent,
     pub automatic_updates: bool,
-    /// Allow translucent window materials, panels and controls.
+    /// Windows and Linux window effects. Mac follows Reduce Transparency.
     pub vibrancy: bool,
     /// Retained separately so turning vibrancy off preserves the glass preference.
     pub liquid_glass: bool,
@@ -641,8 +641,31 @@ mod tests {
             assert_eq!(home.rect, [8., 8., 1084., 744.]);
             assert_eq!(home.radius, crate::window_material::RADIUS);
         }
+        rt.set_system_reduced_transparency(true);
+        rt.frame(0.25);
+        assert!(rt.system_materials().is_empty());
+        assert_eq!(rt.presented("home/surface"), Some(([8., 8., 1084., 744.], 1.)));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_window_follows_reduce_transparency_even_with_a_saved_vibrancy_opt_out() {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.prefs.vibrancy = false;
+        app.open_settings();
+        let mut rt = rune::Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
+        rt.frame(0.);
+        for reduced in [false, true, false] {
+            rt.set_system_reduced_transparency(reduced);
+            rt.frame(0.25);
+            assert!(rt.find("settings/global-assets").is_some());
+            assert!(rt.find("settings/vibrancy").is_none());
+            assert_eq!(rt.state.view_theme.get().vibrancy, !reduced);
+            assert_eq!(rt.system_materials().is_empty(), reduced);
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn changing_vibrancy_preserves_other_saved_preferences() {
         let dir = tempfile::tempdir().expect("settings folder");

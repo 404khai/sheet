@@ -138,30 +138,29 @@ fn interface_size(t: &Theme, app: &App) -> El {
         .child(reset)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn set_vibrancy(app: &mut App, on: bool, tx: &mut Tx) {
     app.set_prefs(|p| p.vibrancy = on);
-    if cfg!(target_os = "macos") {
-        tx.set_window_transparent(on);
-    } else {
-        tx.set_window_backdrop(app.prefs.window_backdrop());
-        // Clearing a backdrop leaves the window transparent until explicitly disabled.
-        if !on {
-            tx.set_window_transparent(false);
-        }
+    tx.set_window_backdrop(app.prefs.window_backdrop());
+    // Clearing a backdrop leaves the window transparent until explicitly disabled.
+    if !on {
+        tx.set_window_transparent(false);
     }
 }
 
 pub(super) fn general(t: &Theme, app: &App, width: f32) -> El {
     let prefs = &app.prefs;
-    let vibrancy = switch(t, "settings/vibrancy", "Vibrancy", prefs.vibrancy, set_vibrancy);
     let shared = switch(t, "settings/global-assets", "Shared assets", prefs.global_assets, |s, on, _| s.set_prefs(|p| p.global_assets = on));
     let mut body = col().w_full()
         .child(theme_choices(t, prefs, "settings/theme", width).mb(16.0))
         .child(setting(t, "Accent color", "", accents(t, prefs.accent)))
         .child(rule(t))
-        .child(setting(t, "Interface size", "", interface_size(t, app)))
-        .child(rule(t))
-        .child(setting(t, "Vibrancy", "Let the desktop show through panels and toolbars.", vibrancy));
+        .child(setting(t, "Interface size", "", interface_size(t, app)));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let vibrancy = switch(t, "settings/vibrancy", "Vibrancy", prefs.vibrancy, set_vibrancy);
+        body = body.child(rule(t)).child(setting(t, "Vibrancy", "Let the desktop show through panels and toolbars.", vibrancy));
+    }
     if LIQUID_GLASS_SETTING {
         let glass = switch(t, "settings/liquid-glass", "Liquid Glass", prefs.liquid_glass, |s, on, _| s.set_prefs(|p| p.liquid_glass = on));
         body = body.child(rule(t)).child(setting(t, "Liquid Glass", "Use glass for tabs, toolbars and controls.", glass));

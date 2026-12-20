@@ -267,7 +267,8 @@ impl App {
             ThemeChoice::Light => Theme::light(),
             ThemeChoice::Dark => Theme::dark(),
         };
-        base.with_accent(self.prefs.accent).with_materials(self.prefs.vibrancy, self.prefs.glass())
+        let vibrancy = if cfg!(target_os = "macos") { !cx.system_reduced_transparency() } else { self.prefs.vibrancy };
+        base.with_accent(self.prefs.accent).with_materials(vibrancy, self.prefs.glass())
     }
 
     pub fn open_settings(&mut self) {
@@ -1499,7 +1500,7 @@ fn main() {
     // materials only in a transparent window.
     let startup = Startup::new(sheet_db::default_path());
     let prefs = startup.prefs;
-    let options = rune::WindowOptions::default().transparent(cfg!(target_os = "macos") && prefs.vibrancy);
+    let options = rune::WindowOptions::default().transparent(cfg!(target_os = "macos"));
     let app = with_window_input(rune::App::new(spec))
         .window_options(options)
         .unfocused_fps(30.0)
