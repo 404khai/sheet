@@ -70,7 +70,7 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32, layers: bool, single_
         }))
         .children(branch_button(t, ed))
         .children(play_button(t, ed))
-        .child(crate::sharing::button(t, ed, single_panel))
+        .child(crate::sharing::button(t, ed))
         .child(commit_button(t, ed).ml(2.0))
 }
 
@@ -1199,6 +1199,20 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     } else {
         center = center.child(crate::prototype::play_bar(t, ed));
     }
+    // Keep the same bottom-right anchor when the live toast expands. Leave the
+    // toolbar usable where a full sharing panel doesn't fit alongside it.
+    #[cfg(target_os = "macos")]
+    let (right, bottom) = {
+        let right = layout.floating.map_or(14., |width| width + 28.);
+        let room = (layout.canvas - 306. - layout.inspector.unwrap_or_default() + layout.layers.unwrap_or_default()) * 0.5;
+        (right, if room >= right + 380. && !playing { 16. } else { 76. })
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (right, bottom) = (14., if stack_zoom { 118. } else { 76. });
+    let height = cx.window_height() - GUTTER * 2. - bottom - 16.;
+    #[cfg(not(target_os = "macos"))]
+    let height = height - BAR;
+    center = center.children(crate::sharing::panel(t, ed, layout.canvas - right - 14., height, right, bottom));
     #[cfg(target_os = "macos")]
     let mut root = macos::workspace(t, s, ed, cx, &layout, center);
     #[cfg(not(target_os = "macos"))]
@@ -1231,7 +1245,7 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     if ed.comment_picture_open() && let Some(picture) = crate::comments::pictures::preview(t, ed, cx.window_size()) {
         root = root.child(picture);
     }
-    root.children(crate::sharing::dialog(t, ed, cx.window_height()))
+    root
 }
 
 #[cfg(not(target_os = "macos"))]

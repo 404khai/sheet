@@ -53,6 +53,70 @@ fn a_live_link_schedules_checks_even_when_parked_and_stops_after_revocation() {
 }
 
 #[test]
+fn starting_collapses_in_place_and_leaves_the_canvas_interactive() {
+    let dir = tempfile::tempdir().expect("data");
+    let path = dir.path().join("sheet.db");
+    let mut app = App::init_at(path.clone(), true);
+    app.create();
+    let viewer = Viewer::start(&path, "example.org".into(), 0).expect("viewer");
+    let connection = Arc::new(Connection { connector: None, viewer });
+    let (ready, job) = mpsc::sync_channel(1);
+    app.editor_mut().expect("editor").sharing.phase = Phase::Connecting(connection, job);
+    let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    assert!(rt.find("share/loading").is_some());
+    assert!(rt.find("share/backdrop").is_none());
+    rt.click("tool/rect");
+    assert_eq!(rt.state.editor().expect("editor").tool, crate::editor::Tool::Rect);
+    ready.send(Ok(())).expect("connected");
+    let advance = |app: &mut App, tx: &mut rune::Tx| {
+        app.with_editor(|ed, db| {
+            Sharing::poll(ed, db, tx, crate::theme::Accent::Mono, true);
+        });
+    };
+    rt.update(advance);
+    rt.settle_all();
+    rt.frame(0.1);
+    assert!(rt.find("share/copy").is_some());
+    let Phase::Live(session) = &mut rt.state.editor_mut().expect("editor").sharing.phase else { panic!("live") };
+    assert!(matches!(session.panel, LivePanel::Started(_)));
+    session.panel = LivePanel::Started(Instant::now() - Duration::from_secs(3));
+    rt.update(advance);
+    rt.settle_all();
+    rt.frame(0.2);
+    assert!(rt.find("share/details").is_none());
+    assert!(rt.find("share/copy").is_none());
+    assert!(rt.find("share/no-viewers").is_some());
+    let anchor = rt.find("share/toggle").expect("expand");
+    assert!(anchor.0 > 900. && anchor.1 > 480.);
+    let Phase::Live(session) = &mut rt.state.editor_mut().expect("editor").sharing.phase else { panic!("live") };
+    session.guests = ["Quiet Finch", "Nimble Fox", "Merry Panda", "Sunny Owl"].into_iter()
+        .enumerate().map(|(color, name)| Guest { color, name: name.into() }).collect();
+    rt.settle_all();
+    rt.frame(0.25);
+    assert!(rt.find("share/guest/Quiet Finch").is_some());
+    assert!(rt.find("share/guest/Merry Panda").is_some());
+    assert!(rt.find("share/guest/Sunny Owl").is_none());
+    assert!(rt.find("share/more").is_some());
+    assert!(rt.find("share/copy").is_none());
+    assert_eq!(rt.find("share/toggle").expect("expand"), anchor);
+    rt.click("share/toggle");
+    rt.settle_all();
+    rt.frame(0.3);
+    assert!(rt.find("share/stop").is_some());
+    assert!(rt.find("share/copy").is_some());
+    assert!(rt.find("viewer/Sunny Owl").is_some());
+    assert_eq!(rt.find("share/toggle").expect("collapse"), anchor);
+    rt.key(rune::KeyEvent { key: rune::Key::Text("v".into()), mods: Default::default() });
+    rt.frame(0.016);
+    assert_eq!(rt.state.editor().expect("editor").tool, crate::editor::Tool::Select);
+    rt.click("tool/hand");
+    assert_eq!(rt.state.editor().expect("editor").tool, crate::editor::Tool::Hand);
+    assert!(rt.state.editor().expect("editor").sharing.live());
+}
+
+#[test]
 fn dismiss_keeps_a_live_link_and_stop_revokes_it_without_changing_the_design() {
     let dir = tempfile::tempdir().expect("data");
     let path = dir.path().join("sheet.db");
@@ -67,21 +131,21 @@ fn dismiss_keeps_a_live_link_and_stop_revokes_it_without_changing_the_design() {
     let connection = Arc::new(Connection { connector: None, viewer });
     let weak = Arc::downgrade(&connection);
     ed.sharing = Sharing {
-        open: true, title: ed.target_name(),
+        title: ed.target_name(),
         phase: Phase::Live(Box::new(Session {
             connection, link,
             guests: vec![Guest { name: "Sunny Fox".into(), color: 0 }],
-            copy: None, checked: Instant::now(),
+            panel: LivePanel::Expanded, copy: None, presence_checked: Instant::now(), checked: Instant::now(),
         })),
         ..Sharing::default()
     };
     let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
     rt.frame(0.);
     assert!(rt.find("share/copy").is_some());
-    rt.click("share/done");
+    rt.click("share/toggle");
     let share = &rt.state.editor().expect("editor").sharing;
-    assert!(!share.open);
     let Phase::Live(session) = &share.phase else { panic!("dismiss stopped sharing") };
+    assert!(session.panel == LivePanel::Compact);
     assert_eq!(session.link.url(), url);
     rt.update(|s, _| s.create());
     let second = rt.state.editor().expect("second").design.id.clone();
@@ -103,7 +167,7 @@ fn dismiss_keeps_a_live_link_and_stop_revokes_it_without_changing_the_design() {
     rt.frame(1.);
     rt.click("share/stop");
     let share = &rt.state.editor().expect("editor").sharing;
-    assert!(!share.open && !share.live());
+    assert!(!share.live());
     assert!(weak.upgrade().is_none());
     assert_eq!(rt.state.db.as_ref().expect("db").revision(&design).expect("revision"), Some(0));
 }

@@ -669,11 +669,11 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let Ok(db) = db else { return changed };
     for ed in background.iter_mut() {
         changed |= ed.poll_saves(db);
-        changed |= sharing::Sharing::poll(ed, db, tx, accent);
+        changed |= sharing::Sharing::poll(ed, db, tx, accent, false);
     }
     if let Screen::Editor(ed) = screen {
         changed |= ed.poll_saves(db);
-        changed |= sharing::Sharing::poll(ed, db, tx, accent);
+        changed |= sharing::Sharing::poll(ed, db, tx, accent, true);
     }
     let generation = db.edit_generation();
     *refresh_pending |= last_db_stamp.is_none_or(|stamp| stamp.0 != generation)
@@ -912,13 +912,6 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if let Some(ed) = s.editor_mut() && ed.sharing.open {
-        if ev.key == Key::Escape {
-            ed.sharing.dismiss();
-            return true;
-        }
-        return false;
-    }
     if matches!(&s.screen, Screen::Home(h) if h.confirm_delete.is_some()) {
         return false;
     }
@@ -979,7 +972,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let in_field = tx.focused().is_some_and(|k| k.starts_with("prop/") || k.starts_with("page/") || (k.starts_with("component/") && k.ends_with("/name")) || k.starts_with("var/") || k.starts_with("svg/") || k.starts_with("comment-") || matches!(k, "search" | "design-name" | "canvas-text" | "icon-search" | "comment-draft" | "version-name"));
-    let in_field = in_field || tx.focused() == Some("layer-search");
+    let in_field = in_field || matches!(tx.focused(), Some("layer-search" | "share/subdomain"));
     if s.menu.is_some() {
         if ev.key == Key::Escape {
             s.menu = None;
@@ -1000,6 +993,13 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.palette = None;
         }
         return ev.key == Key::Escape;
+    }
+    if ev.key == Key::Escape && s.settings.is_none() && let Some(ed) = s.editor_mut()
+        && (tx.focused().is_some_and(|key| key.starts_with("share/"))
+            || (!in_field && ed.gesture.is_idle() && ed.selected.is_none() && ed.prototype.is_none()))
+        && ed.sharing.dismiss()
+    {
+        return true;
     }
     if s.settings.is_none() && s.editor().is_some_and(|e| e.prototype.is_some()) {
         if ev.key != Key::Escape && tx.focused().is_some_and(|key| key.starts_with("prototype/")) {

@@ -1,11 +1,12 @@
+use std::time::Instant;
 use rune::{Anim, Color, El, ScrollSpec, TextEdit, TextStyle, Transition, Tx, col, el, row, text_input};
 use sheet_server::share::Guest;
 
-use super::{Choices, Phase, Session, Sharing};
+use super::{Choices, LivePanel, Phase, Session, Sharing};
 use crate::editor::Editor;
 use crate::icons::icon;
-use crate::theme::{Theme, control, mo, rim, ty};
-use crate::widgets::{Felt, ghost, icon_button, label, modal, primary, primary_icon};
+use crate::theme::{Theme, control, elevation, mo, rim, ty};
+use crate::widgets::{Felt, ghost, icon_button, label, primary, primary_icon};
 use crate::App;
 
 fn avatar(guest: &Guest) -> El {
@@ -16,29 +17,45 @@ fn avatar(guest: &Guest) -> El {
         .child(label(initials, ty::LABEL, Color::WHITE))
 }
 
-pub fn button(t: &Theme, ed: &Editor, compact: bool) -> El {
-    let live = ed.sharing.live();
-    let mut badges = row().items_center().gap(5.);
-    if let Phase::Live(session) = &ed.sharing.phase {
-        let limit = if compact { 1 } else { 3 };
-        for guest in session.guests.iter().take(limit) {
-            badges = badges.child(avatar(guest).key(format!("share/badge/{}", guest.name)));
-        }
-        if session.guests.len() > limit {
-            badges = badges.child(label(format!("+{}", session.guests.len() - limit), ty::XS, t.muted_fg).key("share/more"));
-        }
+fn audience(t: &Theme, guests: &[Guest]) -> (f32, El) {
+    if guests.is_empty() {
+        return (72., label("No viewers", ty::SM, t.muted_fg).key("share/no-viewers"));
     }
+    let shown = guests.len().min(3);
+    let width = 26. + (shown - 1) as f32 * 19.;
+    let mut stack = el().key("share/avatars").size(width, 26.)
+        .label(format!("{} viewing now", guests.len()));
+    for (i, guest) in guests.iter().take(shown).enumerate() {
+        stack = stack.child(el().key(format!("share/guest/{}", guest.name))
+            .pin(Some(i as f32 * 19.), Some(0.), None, None).size(26., 26.)
+            .radius(13.).fill(if t.dark { Color::BLACK } else { t.background })
+            .center().label(guest.name.clone()).child(avatar(guest)));
+    }
+    let extra = guests.len() - shown;
+    if extra == 0 {
+        return (width, stack);
+    }
+    (width + 28., row().items_center().gap(4.).child(stack)
+        .child(label(format!("+{extra}"), ty::SM, t.muted_fg).key("share/more")))
+}
+
+pub fn button(t: &Theme, ed: &Editor) -> El {
+    let live = ed.sharing.live();
     let title = if live { "Live" } else { "Share" };
     let help = if live { "Manage live link" } else { "Share a view-only link" };
-    badges.child(control(t, row().key("share/open").h(28.).px(10.).gap(6.).items_center(), 9.)
+    control(t, row().key("share/open").h(28.).px(10.).gap(6.).items_center(), 9.)
         .label(help).help(help).hover_brightness(if t.dark { 1.14 } else { 0.97 })
         .focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
         .child(if live { live_dot(t) } else { icon("share", 15., t.ink) })
         .child(label(title, TextStyle { weight: 500., ..ty::SM }, t.ink))
         .on_press(|s: &mut App| {
-            if let Some(ed) = s.editor_mut() && ed.sharing.live() { ed.sharing.open = true; }
-            else { Sharing::begin(s, true); }
-        }))
+            let Some(ed) = s.editor_mut() else { return };
+            match &mut ed.sharing.phase {
+                Phase::Live(session) => session.panel = LivePanel::Expanded,
+                Phase::Idle => Sharing::begin(s, true),
+                _ => { ed.sharing.dismiss(); }
+            }
+        })
 }
 
 fn live_dot(t: &Theme) -> El {
@@ -57,7 +74,8 @@ fn copy(app: &mut App, tx: &mut Tx) {
     tx.copy_then(url.clone(), move |s: &mut App, result, _| {
         if let Some(ed) = s.editor_mut() && let Phase::Live(session) = &mut ed.sharing.phase
             && session.link.url() == url {
-            session.copy = Some(result.map_err(|_| ()));
+            if result.is_err() { session.panel = LivePanel::Expanded; }
+            session.copy = Some((Instant::now(), result.map_err(|_| ())));
         }
     });
 }
@@ -69,34 +87,53 @@ fn actions(t: &Theme, submit: El) -> El {
 }
 
 fn access(t: &Theme) -> El {
-    label("Anyone with the link can view all pages and saved changes on this branch while this tab is open.", ty::SM, t.muted_fg)
-        .key("share/access").w_full().wrap()
+    row().key("share/access").w_full().gap(9.)
+        .child(icon("eye", 15., t.muted_fg))
+        .child(label("Anyone with the link can view every page and live edit on this branch. Closing the tab ends sharing.", ty::SM, t.muted_fg)
+            .grow(1.).min_w(0.).wrap())
 }
 
 fn address(t: &Theme, host: &str, live: bool) -> El {
     let text = if live { format!("{host}/design/…") } else { host.to_owned() };
-    row().grow(1.).min_w(0.).h(34.).radius(10.).continuous_corners().fill(t.field).items_center().px(10.).gap(8.)
+    row().grow(1.).min_w(0.).h(34.).radius(10.).continuous_corners().fill(t.field).border(1., t.field_edge).items_center().px(10.).gap(8.)
         .child(icon(if live { "link" } else { "globe" }, 15., t.muted_fg))
         .child(label(text, ty::SM, t.ink).help(host.to_owned()).truncate().grow(1.).min_w(0.))
 }
 
-fn live(t: &Theme, session: &Session, compact: bool) -> El {
-    let copied = session.copy == Some(Ok(()));
+fn title(t: &Theme, ed: &Editor, heading: &str) -> El {
+    let share = &ed.sharing;
+    let branch = if share.branch.is_none() { "Main" } else { &share.title };
+    let mark = if share.live() { "link" } else { "share" };
+    row().key("share/title").w_full().gap(10.).items_center()
+        .child(el().size(34., 34.).radius(11.).continuous_corners().center()
+            .fill(t.selection.alpha(if t.dark { 0.18 } else { 0.09 }))
+            .child(icon(mark, 17., t.selection)))
+        .child(col().grow(1.).min_w(0.).gap(3.)
+            .child(label(heading.to_owned(), TextStyle { size: 15., ..ty::TITLE }, t.ink).truncate())
+            .child(row().w_full().items_center().gap(5.)
+                .child(label(ed.design.name.clone(), ty::SM, t.muted_fg).help(ed.design.name.clone()).shrink().min_w(0.).truncate())
+                .child(icon("branch", 12., t.muted_fg))
+                .child(label(branch.to_owned(), ty::SM, t.muted_fg).help(branch.to_owned()).max_w(96.).truncate())))
+        .children((!share.live()).then(|| icon_button(t, "share/close", "close", "Close").on_press(dismiss)))
+}
+
+fn details(t: &Theme, ed: &Editor, session: &Session, compact: bool) -> El {
+    let copied = matches!(session.copy, Some((_, Ok(()))));
     let copy_button = primary_icon(t, "share/copy", if copied { "check" } else { "copy" }, if copied { "Copied" } else { "Copy link" })
-        .w(104.).on_press(copy);
-    let mut panel = col().w_full().shrink().min_h(0.).gap(12.)
+        .w(100.).on_press(copy);
+    let mut panel = col().key("share/details").w_full().shrink().min_h(0.).px(14.).pt(14.).pb(11.).gap(12.)
+        .child(title(t, ed, "View-only link"))
         .child(row().w_full().gap(8.).items_center()
             .child(address(t, session.connection.viewer.host(), true)).child(copy_button))
-        .children((session.copy == Some(Err(()))).then(|| {
+        .children(matches!(session.copy, Some((_, Err(())))).then(|| {
             label("Couldn’t copy the link. Check clipboard access and try again.", ty::SM, t.destructive)
                 .key("share/copy-error").w_full().wrap()
-        }))
-        .child(access(t));
+        }));
     if session.guests.is_empty() {
         panel = panel.child(row().key("share/no-viewers").h(22.).items_center().gap(7.)
             .child(icon("users", 15., t.muted_fg)).child(label("No viewers yet", ty::SM, t.muted_fg)));
     } else {
-        let mut list = col().key("share/guests").w_full().max_h(if compact { 96. } else { 128. }).min_h(32.)
+        let mut list = col().key("share/guests").w_full().max_h(if compact { 64. } else { 128. }).min_h(32.)
             .shrink().scroll(ScrollSpec::default()).scroll_edge_fade(6.);
         for guest in &session.guests {
             list = list.child(row().key(format!("viewer/{}", guest.name)).w_full().h(32.).items_center().gap(9.)
@@ -105,7 +142,11 @@ fn live(t: &Theme, session: &Session, compact: bool) -> El {
         panel = panel.child(col().key("share/viewers").w_full().shrink().min_h(50.).gap(4.)
             .child(label(format!("Viewing now · {}", session.guests.len()), ty::LABEL, t.muted_fg)).child(list));
     }
-    let stop = row().key("share/stop").h(28.).px(9.).radius(9.).items_center().gap(6.).focusable(true).felt()
+    panel
+}
+
+fn stop(t: &Theme) -> El {
+    row().key("share/stop").h(28.).px(9.).radius(9.).items_center().gap(6.).focusable(true).felt()
         .fill(t.destructive.alpha(0.07)).hover(t.destructive.alpha(0.13)).label("Stop sharing")
         .press_scale(mo::PRESS).motion(mo::HOVER)
         .child(icon("stop", 12., t.destructive)).child(label("Stop sharing", ty::SM, t.destructive))
@@ -114,9 +155,48 @@ fn live(t: &Theme, session: &Session, compact: bool) -> El {
                 ed.sharing = Sharing::default();
                 ed.status = Some("Sharing stopped. The link is no longer active.".into());
             }
+        })
+}
+
+/// The disclosure stays under the pointer as details unfold above the status row.
+fn live(t: &Theme, ed: &Editor, session: &Session, compact: bool) -> (f32, El) {
+    let expanded = session.panel == LivePanel::Expanded;
+    let (width, message, action) = match session.panel {
+        LivePanel::Started(_) => {
+            let (mark, text) = if matches!(session.copy, Some((_, Ok(())))) { ("check", "Copied") } else { ("copy", "Copy link") };
+            (278., "Sharing started", primary_icon(t, "share/copy", mark, text).h(28.).on_press(copy))
+        }
+        LivePanel::Compact => {
+            let (width, stack) = audience(t, &session.guests);
+            (116. + width, "Live", stack)
+        }
+        LivePanel::Expanded => (334., "Sharing live", stop(t)),
+    };
+    let hint = if expanded { "Collapse sharing controls" } else { "Expand sharing controls" };
+    let disclosure = el().key("share/toggle").pin(None, None, Some(7.), Some(8.))
+        .size(28., 28.).center().radius(9.).focusable(true)
+        .expanded(expanded).label(hint).help(hint).felt().hover(t.hover).press_scale(mo::PRESS).motion(mo::HOVER)
+        .child(icon("chevron-down", 15., t.ink).key("share/chevron")
+            .rotate(if expanded { 0. } else { std::f32::consts::PI }).motion(mo::HOVER))
+        .on_press(|s: &mut App| {
+            if let Some(ed) = s.editor_mut() && let Phase::Live(session) = &mut ed.sharing.phase {
+                if session.panel == LivePanel::Expanded {
+                    ed.sharing.dismiss();
+                } else {
+                    session.panel = LivePanel::Expanded;
+                }
+            }
         });
-    panel.child(row().w_full().items_center().justify_between()
-        .child(stop).child(ghost(t, "share/done", "Done").help("Keep sharing and close").on_press(dismiss)))
+    let footer = row().key("share/status").w_full().h(44.).pl(13.).pr(41.).items_center().gap(6.)
+        .child(live_dot(t))
+        .child(label(message, ty::MEDIUM, t.ink))
+        .child(el().grow(1.)).child(action).child(el().w(1.).h(14.).fill(t.line)).child(disclosure);
+    let body = col().key("share/live").w_full().shrink().min_h(0.)
+        .children(expanded.then(|| details(t, ed, session, compact)
+            .animated_changes().transition(Transition::opacity()).transition_motion(mo::ENTER, mo::FADE_OUT)))
+        .children(expanded.then(|| el().w_full().h(1.).fill(t.line)))
+        .child(footer);
+    (width, body)
 }
 
 fn change(t: &Theme, title: &'static str) -> El {
@@ -188,7 +268,7 @@ fn choose(t: &Theme, choices: &Choices, selected: Option<usize>, subdomain: &Tex
                 let rows = if !compact { 4 } else if error.is_some() { 2 } else { 3 };
                 panel = panel.child(options(t, sites.iter().map(|site| site.name.clone()), selected, "link", rows));
             }
-            panel = panel.child(label("Sheet creates a DNS record and a Cloudflare Tunnel. Both stay in your account after sharing stops.", ty::SM, t.muted_fg)
+            panel = panel.child(label("Sheet creates a DNS record and tunnel in Cloudflare. Both remain after sharing stops.", ty::SM, t.muted_fg)
                     .key("share/dns").wrap().w_full())
                 .child(access(t));
             ("Set up & share", zone.is_some() && error.is_none())
@@ -226,47 +306,63 @@ fn progress(t: &Theme, share: &Sharing, message: &'static str) -> El {
         .child(ghost(t, "share/cancel", cancel).on_press(dismiss))
 }
 
-pub fn dialog(t: &Theme, ed: &Editor, height: f32) -> Option<El> {
+fn setup(t: &Theme, ed: &Editor, compact: bool) -> Option<El> {
     let share = &ed.sharing;
-    if !share.open { return None; }
-    let compact = height < 500.;
-    let (step, body) = match &share.phase {
-        Phase::Idle => return None,
-        Phase::Discovering(_) => ("discover", progress(t, share, "Checking Cloudflare access…")),
+    let (step, heading, body) = match &share.phase {
+        Phase::Idle | Phase::Live(_) => return None,
+        Phase::Discovering(_) => ("discover", "Share design", progress(t, share, "Checking Cloudflare access…")),
         Phase::Choose(choices, index) => {
             let step = if matches!(choices, Choices::Accounts(_)) { "accounts" } else { "domains" };
-            (step, choose(t, choices, *index, &share.subdomain, compact))
+            (step, "Set up sharing", choose(t, choices, *index, &share.subdomain, compact))
         }
-        Phase::Saved(saved) => ("saved", confirm(t, &saved.host, true)),
-        Phase::Reuse(connection) => ("reuse", confirm(t, connection.viewer.host(), false)),
-        Phase::Preparing(_) => ("prepare", progress(t, share, "Preparing your link…")),
-        Phase::SettingUp(_) => ("setup", progress(t, share, "Setting up your sharing address…")),
-        Phase::Connecting(..) => ("connect", progress(t, share, "Verifying the connection…")),
-        Phase::Live(session) => ("live", live(t, session, compact)),
-        Phase::Failed(reason) => ("failed", failed(t, reason)),
+        Phase::Saved(saved) => ("saved", "Share design", confirm(t, &saved.host, true)),
+        Phase::Reuse(connection) => ("reuse", "Share design", confirm(t, connection.viewer.host(), false)),
+        Phase::Preparing(_) => ("prepare", "Starting sharing", progress(t, share, "Preparing your link…")),
+        Phase::SettingUp(_) => ("setup", "Setting up sharing", progress(t, share, "Creating the Cloudflare tunnel…")),
+        Phase::Connecting(..) => ("connect", "Starting sharing", progress(t, share, "Verifying the connection…")),
+        Phase::Failed(reason) => ("failed", "Sharing unavailable", failed(t, reason)),
     };
-    let title = if share.live() { "Sharing live" } else { "Share design" };
-    let branch = if share.branch.is_none() { "Main" } else { &share.title };
-    let badge = row().px(8.).h(22.).gap(5.).items_center().radius(11.).fill(t.field)
-        .child(icon("eye", 13., t.muted_fg)).child(label("View only", ty::LABEL, t.muted_fg));
-    let header = col().w_full().gap(6.)
-        .child(row().w_full().items_center().gap(8.)
-            .child(if share.live() { live_dot(t) } else { icon("share", 17., t.ink) })
-            .child(label(title, TextStyle { size: 15., ..ty::TITLE }, t.ink))
-            .child(el().grow(1.))
-            .child(badge)
-            .child(icon_button(t, "share/close", "close", "Close").on_press(dismiss)))
-        .child(row().w_full().items_center().gap(5.)
-            .child(label(ed.design.name.clone(), ty::SM, t.muted_fg).help(ed.design.name.clone()).grow(1.).min_w(0.).truncate())
-            .child(icon("branch", 13., t.muted_fg))
-            .child(label(branch.to_owned(), ty::SM, t.muted_fg).help(share.title.clone()).max_w(140.).truncate()));
-    let panel = col().w(416.).max_h(height - 32.).px(18.).py(if compact { 13. } else { 18. })
-        .gap(if compact { 12. } else { 16. }).role("dialog").label(title).modal(true, dismiss)
-        .child(header)
+    Some(col().key("share/setup").w_full().shrink().min_h(0.).px(14.).py(if compact { 10. } else { 14. }).gap(if compact { 9. } else { 13. })
+        .child(title(t, ed, heading))
         .child(col().key(format!("share/step/{step}")).w_full().shrink().min_h(0.)
+            .scroll(ScrollSpec::default()).scroll_edge_fade(5.)
             .animated_changes().motion(rune::Spring::NONE)
             .transition(Transition::offset(0., 3.).combined(Transition::opacity()))
             .transition_motion(mo::FADE_IN, Anim::INSTANT)
-            .child(body.instant_changes()));
-    Some(modal(t, "share", rim(t, panel.radius(16.).continuous_corners()), dismiss))
+            .child(body.instant_changes())))
+}
+
+/// Only this surface receives events. The rest of the editor stays interactive
+/// throughout setup, connection and the live session.
+pub fn panel(t: &Theme, ed: &Editor, available: f32, height: f32, right: f32, bottom: f32) -> Option<El> {
+    let compact = height < 410.;
+    let (width, body) = match &ed.sharing.phase {
+        Phase::Live(session) => live(t, ed, session, compact),
+        _ => (364., setup(t, ed, compact)?),
+    };
+    let [highlight, contact, ambient] = elevation(t);
+    let shell = col().key("share/panel").pin(None, None, Some(right), Some(bottom))
+        .w(width.min(available)).max_h(height).min_h(0.).hit().role("group").label("Share design")
+        .radius(16.).continuous_corners().shadow_outside()
+        .box_shadow(contact).box_shadow(ambient).box_shadow(highlight)
+        .box_shadow(rune::Shadow { x: 0., y: 16., blur: 42., spread: -12.,
+            color: Color::BLACK.alpha(if t.dark { 0.46 } else { 0.13 }), inset: false });
+    let shell = if t.dark {
+        shell.fill(Color::BLACK)
+    } else {
+        let top = t.background.mix(Color::WHITE, 0.74);
+        if t.vibrancy {
+            shell.gradient(top.alpha(0.96), t.background.alpha(0.89)).backdrop_blur(32.)
+        } else {
+            shell.gradient(top, t.background)
+        }
+    };
+    let shell = rim(t, shell).child(col().w_full().shrink().min_h(0.).clip_rounded(16.).child(body));
+    Some(if ed.agent_motion.reduced.get() {
+        shell.instant_changes().instant_entrances()
+    } else {
+        shell.animated_changes().motion(rune::Spring::NONE).frame_motion(mo::ENTER)
+            .transition(Transition::offset(0., 8.).combined(Transition::opacity()))
+            .transition_motion(mo::ENTER, mo::EXIT)
+    })
 }

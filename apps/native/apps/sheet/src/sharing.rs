@@ -5,7 +5,7 @@ mod view;
 #[cfg(test)]
 mod tests;
 
-pub use view::{button, dialog};
+pub use view::{button, panel};
 use cloudflare::{Choices, Connector, Prepared, Saved, Site};
 use sheet_server::share::{Guest, Link, Target, Viewer};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -59,18 +59,26 @@ impl Connection {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum LivePanel {
+    Started(Instant),
+    Compact,
+    Expanded,
+}
+
 struct Session {
     link: Link,
     connection: Arc<Connection>,
     guests: Vec<Guest>,
-    copy: Option<Result<(), ()>>,
+    panel: LivePanel,
+    copy: Option<(Instant, Result<(), ()>)>,
+    presence_checked: Instant,
     checked: Instant,
 }
 
 #[derive(Default)]
 pub struct Sharing {
     phase: Phase,
-    pub open: bool,
     branch: Option<String>,
     title: String,
     angle: f32,
@@ -81,13 +89,17 @@ pub struct Sharing {
 impl Sharing {
     pub fn live(&self) -> bool { matches!(self.phase, Phase::Live(_)) }
 
-    pub fn dismiss(&mut self) {
-        if let Phase::Live(session) = &mut self.phase {
-            session.copy = None;
-            self.open = false;
-        } else {
-            *self = Self::default();
+    pub fn dismiss(&mut self) -> bool {
+        match &mut self.phase {
+            Phase::Idle => return false,
+            Phase::Live(session) => {
+                if session.panel == LivePanel::Compact { return false; }
+                session.panel = LivePanel::Compact;
+                session.copy = None;
+            }
+            _ => *self = Self::default(),
         }
+        true
     }
 
     fn begin(app: &mut App, use_saved: bool) {
@@ -107,7 +119,6 @@ impl Sharing {
             let mut subdomain = rune::TextEdit::new(prefix);
             subdomain.set_selection(0, subdomain.text.len());
             ed.sharing = Self {
-                open: true,
                 branch: ed.branch.as_ref().map(|b| b.id.clone()),
                 title: ed.target_name(),
                 angle: 0.,
@@ -163,7 +174,11 @@ impl Sharing {
         }
         let target = Target { design: id.into(), branch: self.branch.clone(), branch_name: self.title.clone(), page: page.clone() };
         let link = connection.viewer.share(target)?;
-        Ok(Phase::Live(Box::new(Session { link, connection, guests: vec![], copy: None, checked: Instant::now() })))
+        let now = Instant::now();
+        Ok(Phase::Live(Box::new(Session {
+            link, connection, guests: vec![], panel: LivePanel::Started(now), copy: None,
+            presence_checked: now, checked: now,
+        })))
     }
 
     fn advance(&mut self, db: &sheet_db::Db, id: &str, page: &sheet_model::PageId, accent: crate::theme::Accent) -> Result<bool, String> {
@@ -195,7 +210,15 @@ impl Sharing {
                 self.phase = self.issue(c, db, id, page)?;
             }
             Phase::Live(session) => {
-                session.connection.viewer.set_accent(accent.id());
+                let mut changed = false;
+                // Canvas input can run this at display rate. Read presence only on its heartbeat.
+                if session.presence_checked.elapsed() >= Duration::from_millis(500) {
+                    session.connection.viewer.set_accent(accent.id());
+                    let guests = session.link.guests();
+                    changed = session.guests != guests;
+                    session.guests = guests;
+                    session.presence_checked = Instant::now();
+                }
                 if session.checked.elapsed() > Duration::from_secs(2) {
                     session.connection.check()?;
                     if !matches!(db.live_design_revision(id, self.branch.as_deref()), Ok(Some(_))) {
@@ -203,9 +226,14 @@ impl Sharing {
                     }
                     session.checked = Instant::now();
                 }
-                let guests = session.link.guests();
-                let changed = session.guests != guests;
-                session.guests = guests;
+                if matches!(session.panel, LivePanel::Started(at) if at.elapsed() >= Duration::from_secs(2)) {
+                    session.panel = LivePanel::Compact;
+                    changed = true;
+                }
+                if matches!(session.copy, Some((at, Ok(()))) if at.elapsed() >= Duration::from_secs(2)) {
+                    session.copy = None;
+                    changed = true;
+                }
                 return Ok(changed);
             }
             _ => return Ok(false),
@@ -227,10 +255,10 @@ impl Sharing {
         }
     }
 
-    pub fn poll(ed: &mut Editor, db: &sheet_db::Db, tx: &mut rune::Tx, accent: crate::theme::Accent) -> bool {
+    pub fn poll(ed: &mut Editor, db: &sheet_db::Db, tx: &mut rune::Tx, accent: crate::theme::Accent, visible: bool) -> bool {
         let sharing = &mut ed.sharing;
         let busy = matches!(sharing.phase, Phase::Discovering(_) | Phase::Preparing(_) | Phase::SettingUp(_) | Phase::Connecting(..));
-        let animate = busy && sharing.open && !ed.agent_motion.reduced.get();
+        let animate = busy && visible && !ed.agent_motion.reduced.get();
         if busy {
             tx.wake_after(if animate { Duration::ZERO } else { Duration::from_millis(100) });
             sharing.angle = if animate { (tx.clock() % 0.85 / 0.85) as f32 * std::f32::consts::TAU } else { 0. };
@@ -240,13 +268,15 @@ impl Sharing {
                 if sharing.live() {
                     tx.wake_after(Duration::from_millis(500));
                 }
-                if changed && sharing.open && matches!(sharing.phase, Phase::Choose(Choices::Domains(..), _)) {
-                    tx.focus("share/subdomain", false);
+                if changed && visible && let Phase::Choose(Choices::Domains(..), selected) = &sharing.phase {
+                    if tx.focused().is_none_or(|key| key.starts_with("share/")) {
+                        tx.focus("share/subdomain", false);
+                    }
+                    if let Some(i) = selected { tx.scroll_to_instant("share/options", 0., *i as f32 * 36.); }
                 }
                 changed || animate
             }
             Err(message) => {
-                if !sharing.open { ed.status = Some(message.clone()); }
                 sharing.phase = Phase::Failed(message);
                 true
             }
