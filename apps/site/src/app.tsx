@@ -18,7 +18,7 @@ const platform = detectPlatform()
 function Brand() {
   return (
     <a className="brand" href="#main" aria-label="Sheet home">
-      <img src="/sheet.png" width="36" height="36" alt="" />
+      <img src="/sheet.png?v=kit" width="36" height="36" alt="" />
       Sheet
     </a>
   )
@@ -169,7 +169,7 @@ function Closing({ onDownload }: { onDownload: () => void }) {
     <section className="closing" id="download">
       <img className="closing-art" loading="lazy" src="/art/murmur-type.webp" alt="" />
       <PaperPlane />
-      <img className="closing-logo" src="/sheet.png" width="80" height="80" alt="" />
+      <img className="closing-logo" src="/sheet.png?v=kit" width="80" height="80" alt="" />
       <h2>Start with a blank Sheet.</h2>
       <p className="intro">Free and open source. No account needed.</p>
       <DownloadButton onClick={onDownload} />

@@ -66,7 +66,7 @@ export function DownloadDialog({ initial, onClose }: { initial: Platform; onClos
         <button className="icon-button close-dialog" aria-label="Close" onClick={() => ref.current?.close()}>
           <Icon name="close" />
         </button>
-        <img src="/sheet.png" alt="" width="62" height="62" />
+        <img src="/sheet.png?v=kit" alt="" width="62" height="62" />
         <h2 id="download-title">Download Sheet</h2>
         <p>Free and open source. No account required.</p>
         <div className="platforms" role="group" aria-label="Operating system">
