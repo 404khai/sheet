@@ -99,6 +99,8 @@ pub struct App {
     save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     last_press_haptic: Option<f64>,
     space_held: bool,
+    #[cfg(target_os = "macos")]
+    editor_corner_hovered: bool,
     pub screen: Screen,
     /// The file browser while a design is open, kept with its laid-out thumbnails so going
     /// back is instant and only changed files lay out again.
@@ -233,6 +235,8 @@ impl App {
             save_wake: None,
             last_press_haptic: None,
             space_held: false,
+            #[cfg(target_os = "macos")]
+            editor_corner_hovered: false,
             screen: Screen::Home(home),
             parked_home: None,
             thumbs,
@@ -451,6 +455,8 @@ impl App {
 
     /// Goes to the file browser; the open design stays in its tab.
     pub fn close_editor(&mut self) {
+        #[cfg(target_os = "macos")]
+        { self.editor_corner_hovered = false; }
         self.menu = None;
         self.external_edits.park();
         self.with_editor(|e, db| e.save_cameras(db));
@@ -612,7 +618,15 @@ impl App {
 
     pub fn canvas_drag(&mut self, d: &mut Drag, tx: &mut Tx) {
         let space_held = self.space_held;
-        self.with_editor(|e, db| editor_view::canvas_drag(e, db, d, tx, space_held));
+        self.with_editor(|e, db| {
+            #[cfg(target_os = "macos")]
+            let inspector = e.inspector_open();
+            editor_view::canvas_drag(e, db, d, tx, space_held);
+            // Rune normally snaps pointer-drag commits. Only animate the change
+            // that opens or dismisses the inspector, never a drag's live preview.
+            #[cfg(target_os = "macos")]
+            if inspector != e.inspector_open() { tx.animated(); }
+        });
     }
 
     /// A selection handle: the box follows live; release saves one transaction.
@@ -1092,7 +1106,8 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.key == Key::Escape
         && let Some(e) = s.editor_mut()
-        && (e.tool == editor::Tool::Comment || e.comment_ui.pending.is_some())
+        && (e.tool == editor::Tool::Comment || (e.comment_ui.pending.is_some()
+            && (!cfg!(target_os = "macos") || (e.right_open && e.right == editor::RightTab::Comments))))
     {
         e.comment_ui.clear_draft();
         e.comment_draft = rune::TextEdit::new("");
@@ -1294,7 +1309,10 @@ fn scene_inspector(s: &mut App) {
 /// on a copy (`SHEET_DATA_DIR`).
 fn scene_component(s: &mut App) {
     scene_inspector(s);
-    s.with_editor(|e, db| e.define_component(db));
+    s.with_editor(|e, db| {
+        e.left_open = true;
+        e.define_component(db);
+    });
 }
 
 /// The left Icons tab on its SVG filter (one SVG icon made), and nothing
@@ -1307,10 +1325,13 @@ fn scene_panels(s: &mut App) {
     });
     if let Some(e) = s.editor_mut() {
         e.select(None);
+        e.left_open = true;
         e.left = editor::LeftTab::Icons;
         e.icon_filter = editor::IconFilter::Svg;
         e.right = editor::RightTab::Design;
         e.right_open = true;
+        #[cfg(target_os = "macos")]
+        { e.page_inspector = true; }
         e.variables_open = false;
     }
 }
@@ -1333,6 +1354,7 @@ fn scene_svg_dark(s: &mut App) {
 fn scene_layers(s: &mut App) {
     scene_editor(s);
     if let Some(e) = s.editor_mut() {
+        e.left_open = true;
         e.collapsed.clear();
         e.refresh_rows();
         let pick = e.rows.iter().find(|(id, depth)| *depth == 2 && e.index.children(id).len() > 1).map(|(id, _)| id.clone());

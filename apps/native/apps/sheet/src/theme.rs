@@ -264,19 +264,9 @@ pub fn gloss(t: &Theme, base: Color, e: rune::El) -> rune::El {
         .box_shadow(rune::Shadow { x: 0.0, y: 2.0, blur: 6.0, spread: -1.0, color: base.mix(Color::BLACK, 0.3).alpha(0.45), inset: false })
 }
 
-/// A pane on the window's vibrancy (macOS): fully clear, with no border or shadow, so the
-/// home card, the canvas and the side panels read as one surface split only by spacing.
-/// (Rune fills box shadows under the whole box, so on a clear pane they read as a haze.)
-pub fn clear_pane(e: rune::El) -> rune::El {
-    e.radius(18.0).continuous_corners().clip_rounded(18.0)
-}
-
-/// A panel on the window as an island: clear over the window's vibrancy on macOS (see
-/// `clear_pane`), the surface colour elsewhere. The glass is for the chrome on top.
+/// The raised side panels on platforms without the macOS window material.
+#[cfg(not(target_os = "macos"))]
 pub fn island(t: &Theme, e: rune::El) -> rune::El {
-    if t.vibrant_window() {
-        return clear_pane(e);
-    }
     let [_, contact, _] = elevation(t);
     let e = e.radius(18.0).continuous_corners().clip_rounded(18.0)
         .box_shadow(rune::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 1.0, color: if t.dark { Color::WHITE.alpha(0.07) } else { Color::BLACK.alpha(0.06) }, inset: false })

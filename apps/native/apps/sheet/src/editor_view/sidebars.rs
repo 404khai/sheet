@@ -10,7 +10,7 @@ use crate::theme::Theme;
 const MIN_LAYERS: f32 = 240.0; // Two asset tiles, their gap and the panel padding.
 const MIN_INSPECTOR: f32 = 272.0;
 const MAX_WIDTH: f32 = 480.0;
-const MIN_CANVAS: f32 = 306.0 + 2.0 * 8.0; // Toolbar and its padding.
+pub(super) const MIN_CANVAS: f32 = 306.0 + 2.0 * 8.0; // Toolbar and its padding.
 
 pub(super) struct Layout {
     pub layers: Option<f32>,
@@ -60,9 +60,12 @@ impl Sidebar {
             Self::Inspector => ("inspector/resize", "Resize inspector", MIN_INSPECTOR, -1.0),
         };
         let max = (width + canvas - MIN_CANVAS).floor().clamp(min, MAX_WIDTH);
-        // Keep the whole gutter interactive, with just a hairline over the window material.
-        let rule = el().w(1.0).h_full().fill(t.ink.alpha(if t.dark { 0.17 } else { 0.12 }))
-            .group_fill(t.ink.alpha(0.36)).group_press().press(t.selection);
+        // The Mac canvas already has a rim. Reveal its resize grip on hover.
+        let rule = if cfg!(target_os = "macos") {
+            el().size(3., 42.).radius(1.5)
+        } else {
+            el().w(1.0).h_full().fill(t.ink.alpha(if t.dark { 0.17 } else { 0.12 }))
+        }.group_fill(t.ink.alpha(0.36)).group_press().press(t.selection);
         el().key(key).w(GUTTER).h_full().py(6.0).center().hit().cursor(Cursor::ResizeEw)
             .label(label).hover_group_pointer().press_group().child(rule)
             .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {

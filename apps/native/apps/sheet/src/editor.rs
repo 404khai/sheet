@@ -879,7 +879,7 @@ impl Editor {
             status_seen: None,
             pen: Vec::new(),
             pen_hover: None,
-            left_open: true,
+            left_open: !cfg!(target_os = "macos"),
             right_open: true,
             page_inspector: false,
             prefer_layers: false,
@@ -944,7 +944,7 @@ impl Editor {
             view.is_none_or(|[x0, y0, x1, y1]| x + w >= x0 && x <= x1 && y + h >= y0 && y <= y1)
         };
         let boxes = &self.shader_boxes.1;
-        let gallery = self.left == LeftTab::Shaders;
+        let gallery = self.left == LeftTab::Shaders && (!cfg!(target_os = "macos") || self.left_open);
         let moving: f32 = boxes.iter().filter(|(_, rect, ..)| on_screen(*rect))
             .map(|(_, [_, _, w, h], ..)| w * h * zoom_scale * zoom_scale).sum();
         let active_scale = if moving > MOVING_BUDGET {
@@ -981,6 +981,20 @@ impl Editor {
     pub fn set_left(&mut self, tab: LeftTab) {
         self.left = tab;
         self.sync_shaders();
+    }
+
+    pub fn inspector_open(&self) -> bool {
+        self.right_open && (self.right != RightTab::Design || self.selected.is_some() || self.page_inspector)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn close_inspector(&mut self) {
+        if self.tool == Tool::Comment { self.tool = Tool::Select; }
+        self.right = RightTab::Design;
+        self.right_open = false;
+        self.page_inspector = false;
+        self.confirm_restore = None;
+        self.prefer_layers = false;
     }
 
     pub fn set_right(&mut self, db: &Db, tab: RightTab) {
@@ -2109,18 +2123,34 @@ impl Editor {
             let mut rest = std::mem::take(&mut self.additional_selection).into_iter();
             self.select(rest.next());
             self.additional_selection.extend(rest);
-        } else if let Some(i) = self.additional_selection.iter().position(|n| *n == id) {
-            self.additional_selection.remove(i);
         } else {
-            self.additional_selection.push(id);
+            #[cfg(target_os = "macos")]
+            self.focus_selection();
+            if let Some(i) = self.additional_selection.iter().position(|n| *n == id) {
+                self.additional_selection.remove(i);
+            } else {
+                self.additional_selection.push(id);
+            }
         }
         self.refresh_common_styles();
         self.rows_gen += 1;
     }
 
-    pub fn select(&mut self, id: Option<NodeId>) {
+    fn focus_selection(&mut self) {
         self.prefer_layers = false;
         self.page_inspector = false;
+        // The Mac inspector is contextual. Re-clicking the same layer also brings
+        // its properties back after the sheet was dismissed.
+        #[cfg(target_os = "macos")]
+        if self.tool != Tool::Comment {
+            self.right = RightTab::Design;
+            self.right_open = true;
+            self.confirm_restore = None;
+        }
+    }
+
+    pub fn select(&mut self, id: Option<NodeId>) {
+        self.focus_selection();
         if !self.additional_selection.is_empty() {
             self.common_styles.clear();
             self.selection_colors = None;
@@ -4131,12 +4161,17 @@ impl Editor {
         }
     }
 
-    /// View > Hide UI: closes both side panels, or opens both when either is closed.
+    /// On Mac a single contextual panel also counts as visible UI.
     pub fn toggle_ui(&mut self) {
-        let show = !(self.left_open && self.right_open);
+        let show = if cfg!(target_os = "macos") { !(self.left_open || self.inspector_open()) } else { !(self.left_open && self.right_open) };
         self.left_open = show;
         self.right_open = show;
-        self.prefer_layers = false;
+        self.prefer_layers = cfg!(target_os = "macos") && show;
+        #[cfg(target_os = "macos")]
+        {
+            if !show && self.tool == Tool::Comment { self.tool = Tool::Select; }
+            self.sync_shaders();
+        }
     }
 
     /// Moves a group's children into its place and removes the group.

@@ -1,6 +1,17 @@
 //! Exercise the same laid-out controls and pointer targets as the native editor.
 use crate::{App, editor::Tool};
 
+/// Reach the file and layer controls through the same Mac corner as the user.
+pub(crate) fn show_layers(rt: &mut rune::Runtime<App>) {
+    if cfg!(target_os = "macos") && rt.find("left-island").is_none() {
+        rt.pointer_move(30., 30.);
+        rt.frame(0.016);
+        rt.click("panel/left");
+        rt.frame(0.016);
+    }
+    assert!(rt.find("left-island").is_some());
+}
+
 #[test]
 fn quiet_home_and_editor_request_no_poll_or_redraw_after_a_notice_expires() {
     let mut app = App::init_at(":memory:".into(), true);
@@ -380,7 +391,7 @@ fn play_follows_one_live_selection_and_exits_without_a_selection() {
     assert_eq!(styled.nodes[styled.by_id[&ids[0]]].style.opacity, 0.4);
     rt.update(|s, _| s.editor_mut().expect("editor").select(None));
     rt.frame(0.016);
-    rt.click("titlebar/play");
+    rt.click(if cfg!(target_os = "macos") { "prototype/stop" } else { "titlebar/play" });
     let ed = rt.state.editor().expect("editor");
     assert!(ed.prototype.is_none());
     assert_eq!(ed.selected.as_ref(), Some(&ids[0]));
@@ -1152,6 +1163,7 @@ fn component_library_inserts_by_button_or_drag_and_the_slot_accepts_a_real_paste
     let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
     rt.use_clipboard(&board);
     rt.frame(0.);
+    show_layers(&mut rt);
     rt.settle_all();
     rt.frame(0.016);
     assert!(rt.find("prop/add/variant").is_none());
@@ -1387,6 +1399,7 @@ fn shift_click_nudges_and_groups_siblings_without_changing_their_order() {
     let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
     rt.on_key = Some(crate::on_key);
     rt.frame(0.0);
+    show_layers(&mut rt);
     let shift = Mods { shift: true, ..Mods::default() };
     let cmd = Mods { cmd: true, ..Mods::default() };
     rt.click(&format!("layer/{}", ids[1]));

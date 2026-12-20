@@ -22,6 +22,7 @@ fn opening_an_existing_share_shows_start_without_cloudflare_discovery() {
     assert!(rt.find("share/confirm").is_some());
     rt.click("share/cancel");
     rt.frame(0.2);
+    crate::workflow_tests::show_layers(&mut rt);
     rt.click("share/open");
     rt.frame(0.4);
     assert!(rt.find("share/confirm").is_some());
@@ -82,9 +83,10 @@ fn dismiss_keeps_a_live_link_and_stop_revokes_it_without_changing_the_design() {
     assert!(!share.open);
     let Phase::Live(session) = &share.phase else { panic!("dismiss stopped sharing") };
     assert_eq!(session.link.url(), url);
-    rt.state.create();
+    rt.update(|s, _| s.create());
     let second = rt.state.editor().expect("second").design.id.clone();
     rt.frame(0.5);
+    crate::workflow_tests::show_layers(&mut rt);
     rt.click("share/open");
     rt.frame(0.6);
     assert!(rt.find("share/confirm").is_some());
@@ -92,10 +94,11 @@ fn dismiss_keeps_a_live_link_and_stop_revokes_it_without_changing_the_design() {
     let Phase::Live(other) = &rt.state.editor().expect("second").sharing.phase else { panic!("missing second share") };
     assert!(other.link.url().starts_with(&format!("https://example.org/design/{second}#")));
     assert_eq!(weak.strong_count(), 2);
-    rt.state.close_tab(&second);
+    rt.update(|s, _| s.close_tab(&second));
     assert_eq!(weak.strong_count(), 1);
-    rt.state.open(&design);
+    rt.update(|s, _| s.open(&design));
     rt.frame(0.8);
+    crate::workflow_tests::show_layers(&mut rt);
     rt.click("share/open");
     rt.frame(1.);
     rt.click("share/stop");

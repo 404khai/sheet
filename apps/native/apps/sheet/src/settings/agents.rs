@@ -188,13 +188,14 @@ mod tests {
             rt.frame(0.);
             assert!(rt.find("right-island").is_none());
             assert!(rt.find("titlebar/agents").is_none());
+            crate::workflow_tests::show_layers(&mut rt);
             rt.click("titlebar/page");
             rt.frame(0.016);
             assert!(rt.find("page/stage").is_some());
             assert!(rt.find("page/appearance").is_none());
             assert!(rt.find("page/agents").is_none());
             assert!(rt.find("variables/fold").is_some());
-            rt.click("titlebar/page");
+            rt.click(if cfg!(target_os = "macos") && size.0 == 640. { "panel/close" } else { "titlebar/page" });
             rt.frame(0.016);
             assert!(rt.find("right-island").is_none());
             rt.update(|app, _| app.open_settings());

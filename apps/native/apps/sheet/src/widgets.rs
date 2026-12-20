@@ -423,12 +423,9 @@ pub fn theme_toggle(t: &Theme, key: &str) -> El {
     })
 }
 
-/// The card content sits in: rounded, edged, a soft shadow; clear over the window's vibrancy
-/// on macOS (see `theme::clear_pane`).
+/// The raised content card on platforms without a native window rim.
+#[cfg(not(target_os = "macos"))]
 pub fn card(t: &Theme, e: El) -> El {
-    if t.vibrant_window() {
-        return crate::theme::clear_pane(e);
-    }
     e.fill(t.card)
         .radius(18.0)
         .continuous_corners()

@@ -333,6 +333,7 @@ fn editor_latency() {
         });
         step("assets", &|a| {
             a.with_editor(|e, db| {
+                e.left_open = true;
                 e.refresh_assets(db);
                 e.set_left(LeftTab::Assets);
             })

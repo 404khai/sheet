@@ -1310,8 +1310,7 @@ impl App {
     }
 }
 
-/// Play's only chrome, over the canvas: Exit at the top left and, centred, the kinds of
-/// screen this page has a frame for, as one small glass capsule.
+/// Play controls over the canvas, with the available screen sizes in a centred capsule.
 pub(crate) fn play_bar(t: &crate::theme::Theme, ed: &Editor) -> rune::El {
     use crate::theme::{mo, ty};
     use crate::widgets::{Felt, chrome_glass, icon_button, label};
@@ -1333,8 +1332,13 @@ pub(crate) fn play_bar(t: &crate::theme::Theme, ed: &Editor) -> rune::El {
                     ed.stop_prototype();
                 }
             }),
-    ))
-    .pin(Some(16.0), Some(16.0), None, None);
+    ));
+    // Leave the top left clear for the native window controls on Mac.
+    let exit = if cfg!(target_os = "macos") {
+        exit.pin(None, Some(16.), Some(56.), None)
+    } else {
+        exit.pin(Some(16.), Some(16.), None, None)
+    };
     let devices = ed.play_devices();
     let current = ed.screen_device(&play.current);
     let frame = play.current.clone();

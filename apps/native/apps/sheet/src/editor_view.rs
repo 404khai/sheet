@@ -1,6 +1,5 @@
-//! The editor. One window: a titlebar with the file and its branch, the layers on the left, the
-//! canvas in a raised card with a floating toolbar, and the inspector on the right. The side
-//! panels sit on the window's vibrancy; the canvas card is solid.
+//! The editor. The canvas, tools and panels share one document. On macOS the
+//! canvas fills the window until the user reveals a sidebar.
 
 use rune::{Color, Cursor, Cx, Drag, El, GrowthSpec, MagnifyEvent, Phase, PointerButton, ScrollGlide, ScrollSpec, Tx, WheelEvent, col, el, memo, row, text_input};
 use rune::a11y::Action;
@@ -14,13 +13,16 @@ use crate::editor::{Editor, Gesture, IconFilter, LeftTab, RightTab, Tool};
 use crate::icons::{icon, solid};
 use crate::menu::{Item, Menu};
 use crate::theme::{Theme, mo, ty};
-use crate::widgets::{Notice, Seg, card, inset_rule, empty, field_input, ghost, icon_button, label, modal, primary, section, segmented, toast, tool, vdivider};
+use crate::widgets::{Notice, Seg, inset_rule, empty, field_input, ghost, icon_button, label, modal, primary, section, segmented, toast, tool, vdivider};
 use sheet_render::Paint;
 
 pub(crate) mod navigation;
+#[cfg(target_os = "macos")]
+mod macos;
 mod sidebars;
 use sidebars::Sidebar;
 
+#[cfg(not(target_os = "macos"))]
 const BAR: f32 = 48.0;
 const LAYER_ROW: f32 = 28.0;
 /// Room before a top-level layer's chevron.
@@ -33,6 +35,7 @@ const INDENT: f32 = 14.0;
 // ---------------------------------------------------------------------------------------------
 // Titlebar
 
+#[cfg(not(target_os = "macos"))]
 fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32, layers: bool, single_panel: bool) -> El {
     // Flat chrome: plain icon buttons, flat tabs, and two 28pt actions on the right. Only
     // Commit, when there is something to commit, takes colour.
@@ -45,9 +48,7 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32, layers: bool, single_
         .gap(4.0)
         .items_center()
         .window_drag();
-    #[cfg(not(target_os = "macos"))]
-    let bar = bar.child(crate::menu::file_button(t));
-    bar
+    bar.child(crate::menu::file_button(t))
         .child(bar_icon(t, "panel/left", "sidebar", layers, if layers { "Hide layers" } else { "Show layers" }).on_press(move |s: &mut App| {
             if let Some(e) = s.editor_mut() {
                 e.prefer_layers = single_panel && !layers;
@@ -56,37 +57,56 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32, layers: bool, single_
                 }
             }
         }))
-        .child(bar_icon(t, "titlebar/home", "home", false, "All files").on_press(|s: &mut App| s.go_home()))
+        .child(home_button(t))
         .child(el().w(1.0).h(16.0).mx(6.0).fill(t.line))
-        .child(crate::tabs::strip(t, s, Some(bar_icon(t, "titlebar/new", "plus", false, "New design").on_press(|s: &mut App, tx: &mut Tx| {
-            s.create();
-            crate::tabs::reveal_active(s, tx);
-        }))))
+        .child(crate::tabs::strip(t, s, Some(new_button(t))))
         .child(el().w(12.0))
-        .children((ed.selected.is_none() && ed.prototype.is_none()).then(|| {
-            let shown = ed.page_inspector && ed.right_open && !(single_panel && layers);
-            bar_icon(t, "titlebar/page", "file", shown, "Page colour and theme variables")
-                .label("Page and theme variables").checked(shown)
-                .fill(if shown { t.hover } else { Color::TRANSPARENT })
-                .on_press(move |s: &mut App| {
-                    if shown {
-                        if let Some(e) = s.editor_mut() { e.page_inspector = false; }
-                    } else {
-                        open_right(s, RightTab::Design);
-                    }
-                })
-        }))
+        .children(page_button(t, ed, single_panel && layers))
         .children((!ed.agents.is_empty()).then(|| {
             let compact = single_panel || (ed.viewport[2] > 0. && ed.viewport[2] < 480.);
             crate::agent_motion::badges(t, ed, compact).mr(6.0)
         }))
-        .children(ed.branch.as_ref().map(|branch| {
-            ghost(t, "titlebar/main", "Return to Main").help(format!("Editing {}", branch.name))
-                .on_press(|s: &mut App| s.with_editor(|ed, db| ed.switch_branch(db, None)))
-        }))
+        .children(branch_button(t, ed))
         .children(play_button(t, ed))
         .child(crate::sharing::button(t, ed, single_panel))
         .child(commit_button(t, ed).ml(2.0))
+}
+
+fn home_button(t: &Theme) -> El {
+    bar_icon(t, "titlebar/home", "home", false, "All files").on_press(|s: &mut App| s.go_home())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn new_button(t: &Theme) -> El {
+    bar_icon(t, "titlebar/new", "plus", false, "New design").on_press(|s: &mut App, tx: &mut Tx| {
+        s.create();
+        crate::tabs::reveal_active(s, tx);
+    })
+}
+
+fn page_button(t: &Theme, ed: &Editor, obscured: bool) -> Option<El> {
+    if ed.selected.is_some() || ed.prototype.is_some() { return None; }
+    let shown = ed.page_inspector && ed.right_open && !obscured;
+    Some(bar_icon(t, "titlebar/page", "file", shown, "Page colour and theme variables")
+        .label("Page and theme variables").checked(shown)
+        .fill(if shown { t.hover } else { Color::TRANSPARENT })
+        .on_press(move |s: &mut App| {
+            if shown {
+                if let Some(e) = s.editor_mut() { e.page_inspector = false; }
+            } else {
+                open_right(s, RightTab::Design);
+            }
+        }))
+}
+
+fn branch_button(t: &Theme, ed: &Editor) -> Option<El> {
+    ed.branch.as_ref().map(|branch| {
+        #[cfg(target_os = "macos")]
+        let button = bar_icon(t, "titlebar/main", "branch", true, &format!("Editing {} · Return to Main", branch.name));
+        #[cfg(not(target_os = "macos"))]
+        let button = ghost(t, "titlebar/main", "Return to Main").help(format!("Editing {}", branch.name));
+        button.on_press(|s: &mut App| s.with_editor(|ed, db| ed.switch_branch(db, None)))
+    })
 }
 
 /// A 28pt titlebar icon: muted at rest, ink on hover or while `on`.
@@ -94,7 +114,7 @@ fn bar_icon(t: &Theme, key: &str, glyph: &'static str, on: bool, help: &str) -> 
     el().key(key.to_owned()).size(28.0, 28.0).radius(7.0).continuous_corners().center()
         .hover(t.hover).press(t.hover).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
         .hover_group_pointer()
-        .help(help.to_owned())
+        .label(help.to_owned()).help(help.to_owned())
         .child(icon(glyph, 15.0, if on { t.ink } else { t.muted_fg }).group_color(t.ink))
 }
 
@@ -428,6 +448,8 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
             match d.phase {
                 Phase::Down => {
                     if let Some(e) = s.editor_mut() {
+                        #[cfg(target_os = "macos")]
+                        if !e.inspector_open() { tx.animated(); }
                         e.select_pointer(id, d.press_mods().shift);
                         e.reveal_selection_now();
                     }
@@ -857,10 +879,6 @@ fn left_panel(t: &Theme, ed: &Editor, width: f32, components_h: f32) -> El {
 // ---------------------------------------------------------------------------------------------
 // Right: the inspector (`inspector.rs`), comments, history and export
 
-fn right_has_content(ed: &Editor) -> bool {
-    ed.right != RightTab::Design || ed.selected.is_some() || ed.page_inspector
-}
-
 fn right_panel(t: &Theme, ed: &Editor, width: f32) -> El {
     let content = match ed.right {
         RightTab::Design => col().key("inspector").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(crate::inspector::view(t, ed)),
@@ -868,18 +886,27 @@ fn right_panel(t: &Theme, ed: &Editor, width: f32) -> El {
         RightTab::History => crate::panels::history(t, ed),
         RightTab::Export => crate::panels::export(t, ed),
     };
-    // The tabs sit in the titlebar strip, level with its buttons; the panel starts below it,
-    // level with the layers.
+    #[cfg(target_os = "macos")]
+    return macos::inspector(t, ed, width, content);
+
+    // The tabs sit in the titlebar strip, level with its buttons.
+    #[cfg(not(target_os = "macos"))]
     col().key("right-island").w(width + GUTTER).h_full().pr(GUTTER).pb(GUTTER)
         .child(row().w_full().h(BAR).items_center().child(right_tabs(t, ed)))
         .child(crate::theme::island(t, col().w_full().h_full().min_h(0.0).pt(6.0).child(content)).grow(1.0).min_h(0.0))
 }
 
-fn right_tabs(t: &Theme, ed: &Editor) -> El {
+fn comments_label(ed: &Editor) -> (String, bool) {
     let open = ed.comments.iter().filter(|c| c.resolved_at.is_none()).count();
     let unanswered = ed.comments.iter().any(|c| c.author != "user" && c.resolved_at.is_none()
         && c.messages.last().is_some_and(|m| m.author != "user"));
     let comments_label = if unanswered { format!("Comments {open} ·") } else if open > 0 { format!("Comments {open}") } else { "Comments".into() };
+    (comments_label, unanswered)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn right_tabs(t: &Theme, ed: &Editor) -> El {
+    let (comments_label, unanswered) = comments_label(ed);
     let segs = vec![
         Seg { id: "design".into(), icon: None, label: "Design".into(), help: None },
         Seg { id: "comments".into(), icon: None, label: comments_label, help: unanswered.then_some("Agent feedback is waiting for your reply.".into()) },
@@ -903,10 +930,10 @@ fn right_tabs(t: &Theme, ed: &Editor) -> El {
     })
 }
 
-/// Shows the right panel on `tab`. Comments is comment mode: click a layer to comment on it.
+/// On Mac, the header browses threads. C or the toolbar explicitly activates the pin tool.
 fn open_right(s: &mut App, tab: RightTab) {
     s.with_editor(|e, db| match tab {
-        RightTab::Comments => e.begin_comment_mode(db),
+        RightTab::Comments if !cfg!(target_os = "macos") => e.begin_comment_mode(db),
         _ => {
             if e.tool == crate::editor::Tool::Comment {
                 e.set_tool(db, crate::editor::Tool::Select);
@@ -960,7 +987,12 @@ fn toolbar(t: &Theme, ed: &Editor) -> El {
                 s.with_editor(|e, db| e.set_tool(db, kind));
             }
         };
-        crate::theme::glass(t, row().key("toolbar").h(48.0).px(6.0).gap(2.0).radius(24.0).continuous_corners().items_center(), 24.0, crate::lens::Glass::chrome(t.dark))
+        let bar = row().key("toolbar").h(48.0).px(6.0).gap(2.0).radius(24.0).continuous_corners().items_center();
+        #[cfg(target_os = "macos")]
+        let bar = macos::control(t, bar, 24.).frame_motion(macos::SLIDE);
+        #[cfg(not(target_os = "macos"))]
+        let bar = crate::theme::glass(t, bar, 24.0, crate::lens::Glass::chrome(t.dark));
+        bar
             .child(tool(t, "tool/select", "pointer", active == Tool::Select).help("Select  V").on_press(pick(Tool::Select)))
             .child(tool(t, "tool/hand", "hand", active == Tool::Hand).help("Hand  H").on_press(pick(Tool::Hand)))
             .child(el().w(4.0))
@@ -979,8 +1011,16 @@ fn toolbar(t: &Theme, ed: &Editor) -> El {
 
 fn zoom_pill(t: &Theme, ed: &Editor) -> El {
     let pct = format!("{}%", (ed.zoom * 100.0).round() as i32);
-    crate::theme::glass(t, row().key("zoom").h(40.0).px(6.0).gap(0.0).radius(20.0).continuous_corners().items_center(), 20.0, crate::lens::Glass::chrome(t.dark))
-        .child(icon_button(t, "zoom/out", "minus", "Zoom out  ⌘-").on_press(|s: &mut App| {
+    let stepper = |key, glyph, help| {
+        if cfg!(target_os = "macos") { bar_icon(t, key, glyph, false, help) } else { icon_button(t, key, glyph, help) }
+    };
+    let pill = row().key("zoom").items_center();
+    #[cfg(target_os = "macos")]
+    let pill = macos::control(t, pill.h(macos::CONTROL).px(4.0), 10.0);
+    #[cfg(not(target_os = "macos"))]
+    let pill = crate::theme::glass(t, pill.h(40.0).px(6.0).radius(20.0).continuous_corners(), 20.0, crate::lens::Glass::chrome(t.dark));
+    pill
+        .child(stepper("zoom/out", "minus", "Zoom out  ⌘-").on_press(|s: &mut App| {
             if let Some(e) = s.editor_mut() {
                 let c = [e.viewport[2] / 2.0, e.viewport[3] / 2.0];
                 e.zoom_about(c, 1.0 / crate::editor::ZOOM_STEP);
@@ -989,7 +1029,7 @@ fn zoom_pill(t: &Theme, ed: &Editor) -> El {
         .child(
             row().key("zoom/menu").h(28.0).w(52.0).radius(6.0).center().hover(t.hover).focusable(true).felt().motion(mo::HOVER)
                 .label("Zoom")
-                .child(label(pct, ty::MONO_SM, t.ink))
+                .child(label(pct, if cfg!(target_os = "macos") { ty::MEDIUM } else { ty::MONO_SM }, t.ink))
         .on_press(|s: &mut App| {
             let percent = s.editor().map(|e| (e.zoom * 100.0).round() as i32);
             let selection = s.editor().is_some_and(|e| e.selection_area().is_some());
@@ -1014,7 +1054,7 @@ fn zoom_pill(t: &Theme, ed: &Editor) -> El {
                     s.open_menu(menu);
                 }),
         )
-        .child(icon_button(t, "zoom/in", "plus", "Zoom in  ⌘+").on_press(|s: &mut App| {
+        .child(stepper("zoom/in", "plus", "Zoom in  ⌘+").on_press(|s: &mut App| {
             if let Some(e) = s.editor_mut() {
                 let c = [e.viewport[2] / 2.0, e.viewport[3] / 2.0];
                 e.zoom_about(c, crate::editor::ZOOM_STEP);
@@ -1109,16 +1149,19 @@ impl App {
 
 pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     let t = &s.theme(cx);
+    #[cfg(target_os = "macos")]
+    let t = &macos::editor_theme(*t);
     ed.agent_motion.reduced.set(cx.is_reduced_motion());
     s.view_theme.set(*t);
-    let leading = cx.chrome_insets().leading;
     let playing = ed.prototype.is_some();
     let layout = sidebars::Layout::new(
         cx.window_width(), &s.prefs, ed.left_open && !playing,
-        ed.right_open && !playing && right_has_content(ed), ed.prefer_layers,
+        ed.inspector_open() && !playing, ed.prefer_layers,
     );
-    let stack_zoom = layout.canvas < 306.0 + 2.0 * (120.0 + 16.0 + GUTTER);
+    let stack_zoom = !cfg!(target_os = "macos") && layout.canvas < 306.0 + 2.0 * (120.0 + 16.0 + GUTTER);
     let surface = el().key("canvas-surface").w_full().h_full();
+    #[cfg(target_os = "macos")]
+    let surface = surface.frame_motion(macos::SLIDE);
     let surface = if matches!(ed.gesture, Gesture::Resizing { .. }) {
         surface.retained(&ed.resize_region, |s: &App, cx| {
             s.editor().map_or_else(el, |e| canvas(&s.view_theme.get(), e, cx.env().scale))
@@ -1128,12 +1171,13 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     };
     let mut center = el().key("canvas-card").grow(1.0).h_full().min_w(0.0).child(surface);
     if !playing {
+        let dock = col().pin(Some(0.0), None, Some(0.0), Some(16.0)).px(8.0).items_center().gap(10.0);
+        #[cfg(target_os = "macos")]
+        let dock = macos::dock(dock, &layout);
         center = center
         .child(guides(t, ed))
         .children(crate::inspector::text_range_bar(t, ed))
-        .child(row().key("follow-bar").pin(Some(0.0), Some(12.0), Some(0.0), None).justify_center()
-            .child(crate::agent_motion::follow_pill(t, ed)))
-        .child(col().pin(Some(0.0), None, Some(0.0), Some(16.0)).px(8.0).items_center().gap(10.0)
+        .child(dock
             .child(match &ed.status {
                 Some(msg) => toast(t, "status", msg, Notice::of(msg), |s: &mut App| {
                     if let Some(e) = s.editor_mut() {
@@ -1144,33 +1188,23 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
             })
             .children(stack_zoom.then(|| row().w_full().pr(8.0).justify_end().child(zoom_pill(t, ed))))
             .child(toolbar(t, ed)));
-        if !stack_zoom {
-            center = center.child(zoom_pill(t, ed).pin(None, None, Some(16.0), Some(20.0)));
+        #[cfg(target_os = "macos")]
+        { center = macos::canvas_controls(t, ed, &layout, center); }
+        #[cfg(not(target_os = "macos"))]
+        {
+            center = center.child(row().key("follow-bar").pin(Some(0.0), Some(12.0), Some(0.0), None).justify_center()
+                .child(crate::agent_motion::follow_pill(t, ed)));
+            if !stack_zoom {
+                center = center.child(zoom_pill(t, ed).pin(None, None, Some(16.0), Some(20.0)));
+            }
         }
     } else {
         center = center.child(crate::prototype::play_bar(t, ed));
     }
-    center = card(t, center).key("canvas-island");
-    // The dividers occupy the original gutters below the titlebar.
-    let mut panels = row().w_full().grow(1.0).min_h(0.0).pl(GUTTER).pb(GUTTER);
-    if let Some(width) = layout.layers {
-        panels = panels
-            .child(crate::theme::island(t, left_panel(t, ed, width, s.prefs.components_h)).key("left-island"))
-            .child(Sidebar::Layers.divider(t, width, layout.canvas));
-    }
-    panels = panels.child(center);
-    if let Some(width) = layout.inspector {
-        panels = panels.child(Sidebar::Inspector.divider(t, width, layout.canvas));
-    } else {
-        panels = panels.pr(GUTTER);
-    }
-    let main = col().key("editor-main").grow(1.0).min_w(0.0).h_full()
-        .child(titlebar(t, s, ed, leading, layout.layers.is_some(), layout.single_panel))
-        .child(panels.key("editor-panels"));
-    let mut root = row().w_full().h_full().child(main);
-    if let Some(width) = layout.inspector {
-        root = root.child(right_panel(t, ed, width));
-    }
+    #[cfg(target_os = "macos")]
+    let mut root = macos::workspace(t, s, ed, cx, &layout, center);
+    #[cfg(not(target_os = "macos"))]
+    let mut root = workspace(t, s, ed, cx.chrome_insets().leading, &layout, center);
     if let Some(preview) = &ed.layout_preview {
         root = root.child(crate::editor::preview_dialog(t, preview));
     }
@@ -1199,6 +1233,31 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
         root = root.child(picture);
     }
     root.children(crate::sharing::dialog(t, ed))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn workspace(t: &Theme, s: &App, ed: &Editor, leading: f32, layout: &sidebars::Layout, center: El) -> El {
+    let center = crate::widgets::card(t, center).key("canvas-island");
+    let mut panels = row().w_full().grow(1.0).min_h(0.0).pl(GUTTER).pb(GUTTER);
+    if let Some(width) = layout.layers {
+        panels = panels
+            .child(crate::theme::island(t, left_panel(t, ed, width, s.prefs.components_h)).key("left-island"))
+            .child(Sidebar::Layers.divider(t, width, layout.canvas));
+    }
+    panels = panels.child(center);
+    if let Some(width) = layout.inspector {
+        panels = panels.child(Sidebar::Inspector.divider(t, width, layout.canvas));
+    } else {
+        panels = panels.pr(GUTTER);
+    }
+    let main = col().key("editor-main").grow(1.0).min_w(0.0).h_full()
+        .child(titlebar(t, s, ed, leading, layout.layers.is_some(), layout.single_panel))
+        .child(panels.key("editor-panels"));
+    let mut root = row().w_full().h_full().child(main);
+    if let Some(width) = layout.inspector {
+        root = root.child(right_panel(t, ed, width));
+    }
+    root
 }
 
 /// The Icons tab: search both libraries (or one), press an icon to insert it.
@@ -1903,7 +1962,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
 
     // Nothing on the canvas springs: the outlines, handles and labels are rebuilt at each
     // zoom step and must land with the content, not glide after it.
-    el()
+    let surface = el()
         .key("canvas")
         .motion(rune::Spring::NONE)
         .cursor(match ed.tool {
@@ -2041,8 +2100,12 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
             }
         })
         .pointer_buttons([PointerButton::Primary, PointerButton::Middle])
-        .on_drag(|s: &mut App, d: &mut Drag, tx: &mut Tx| s.canvas_drag(d, tx))
-        .child(world)
+        .on_drag(|s: &mut App, d: &mut Drag, tx: &mut Tx| s.canvas_drag(d, tx));
+    #[cfg(target_os = "macos")]
+    let surface = surface.frame_motion(macos::SLIDE);
+    #[cfg(target_os = "macos")]
+    let world = world.instant_changes();
+    surface.child(world)
         .child(overlay(t, ed, scale))
 }
 
@@ -2120,7 +2183,9 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
             }
             ed.select(hit.clone());
             // The layers panel follows: unfold down to the layer and bring its row into view.
-            if let Some(id) = hit.as_deref() { navigation::reveal_row(ed, id, tx); }
+            if (!cfg!(target_os = "macos") || ed.left_open) && let Some(id) = hit.as_deref() {
+                navigation::reveal_row(ed, id, tx);
+            }
             ed.gesture = match hit.as_deref() {
                 Some(id) => match ed.movable(id) {
                     Some((left, top)) => Gesture::Moving { id: id.to_owned(), left, top, moved: [0.0, 0.0] },
@@ -2225,6 +2290,7 @@ mod tests {
         app.create();
         let mut rt = rune::Runtime::new(app, crate::view, (640., 413.), rune::Env::default());
         rt.frame(0.);
+        crate::workflow_tests::show_layers(&mut rt);
         rt.click("titlebar/page");
         rt.frame(0.016);
         let revision = rt.state.editor().expect("editor").revision();
@@ -2261,6 +2327,7 @@ mod tests {
         let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
         rt.on_key = Some(crate::on_key);
         rt.frame(0.);
+        crate::workflow_tests::show_layers(&mut rt);
         rt.click("titlebar/page");
         rt.frame(0.016);
         let revision = rt.state.editor().expect("editor").revision();
@@ -2295,9 +2362,10 @@ mod tests {
         let mut app = crate::App::init_at(":memory:".into(), true);
         let id = app.db.as_ref().unwrap().create("Icons").unwrap().id;
         app.open(&id);
-        app.editor_mut().unwrap().set_left(crate::editor::LeftTab::Icons);
         let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
         rt.frame(0.);
+        crate::workflow_tests::show_layers(&mut rt);
+        rt.click("left-tabs/icons");
         rt.frame(0.016);
         let results = sheet_icons::search("", None, usize::MAX);
         let key = |m: &sheet_icons::Match| format!("icon/{}/{}", m.library.id(), m.name);
@@ -2341,6 +2409,7 @@ mod tests {
             eprintln!("{label}\t{:.1} ms", t.elapsed().as_secs_f64() * 1e3);
         };
         let tab = |tab: crate::editor::LeftTab| move |app: &mut crate::App| app.with_editor(|e, db| {
+            e.left_open = true;
             if tab == crate::editor::LeftTab::Assets {
                 e.refresh_assets(db);
             }

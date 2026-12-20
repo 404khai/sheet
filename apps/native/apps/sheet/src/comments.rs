@@ -825,7 +825,7 @@ pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
         let Some([x, y]) = position(ed, &comment.anchor) else {
             continue;
         };
-        let open = ed.comment_ui.active.as_deref() == Some(&comment.id);
+        let open = (!cfg!(target_os = "macos") || reviewing) && ed.comment_ui.active.as_deref() == Some(&comment.id);
         let id = comment.id.clone();
         let ink = tint(t, &comment.status);
         if open || ed.comment_ui.hovered.as_deref() == Some(&id) {
@@ -914,6 +914,8 @@ pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
                 }),
         );
     }
+    // Closing the Mac sheet puts the draft away without losing text or attachments.
+    if cfg!(target_os = "macos") && !reviewing { return layer; }
     let track = &ed.comment_ui.track;
     let drawing = if ed.comment_ui.mark == Mark::Pin {
         match track.as_slice() {

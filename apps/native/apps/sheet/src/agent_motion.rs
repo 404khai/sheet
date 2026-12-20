@@ -897,6 +897,7 @@ mod tests {
         app.with_editor(|ed, db| ed.add_rect(db, [20., 30., 100., 80.]));
         let mut rt = rune::Runtime::new(app, crate::view, (1200., 800.), rune::Env::default());
         rt.frame(0.);
+        crate::workflow_tests::show_layers(&mut rt);
         rt.frame(0.016);
         assert!(rt.find("components/divider").is_some());
         rt.update(|app, tx| {
