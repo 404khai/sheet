@@ -1927,6 +1927,14 @@ fn canvas_lod(zoom: f32, visible_roots: usize) -> Option<f32> {
     }
 }
 
+/// Rune checks a cold cache against the root's own rectangle. On an open page
+/// that box can be offscreen while a child thousands of points away is in view.
+fn paint_fits_box(b: &sheet_layout::LaidBox) -> bool {
+    let [x, y, w, h] = b.rect;
+    let [left, top, right, bottom] = b.paint_bounds;
+    !b.unclipped_svg && left >= x && top >= y && right <= x + w && bottom <= y + h
+}
+
 fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
     ed.frame_grids.sync_tiles(ed, scale);
     let (doc, styled, layout) = ed.prototype.as_ref().and_then(|play| play.render.clone())
@@ -2034,7 +2042,11 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
                 let painted = painted.unwrap_or_else(el).key(key);
                 // Settled frames rasterize once and composite as a texture while the camera pans,
                 // zooms or another frame resizes; the frame being dragged draws live.
-                if allow_cache && live_gen == 0 && motion_gen == 0 { painted.cache() } else { painted }
+                if allow_cache && live_gen == 0 && motion_gen == 0 && paint_fits_box(&paint.layout.boxes[r]) {
+                    painted.cache()
+                } else {
+                    painted
+                }
             }));
         }
         if let Some(i) = lifted.and_then(|id| layout.by_node.get(id))
@@ -2395,6 +2407,33 @@ fn drag_rect(a: [f32; 2], b: [f32; 2]) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn open_page_keeps_distant_artwork_visible_across_zoom_levels() {
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        app.with_editor(|ed, db| {
+            ed.add_page(db);
+            ed.add_rect(db, [5120., 5120., 100., 100.]);
+            ed.set_style(db, "background", Some("#ff00ff".into()));
+            ed.select(None);
+            ed.fitted = true;
+        });
+        let mut rt = rune::Runtime::new(app, crate::view, (1180., 800.), rune::Env::default());
+        // The page origin is offscreen throughout. Check paint, since hit targets
+        // and layer outlines can still work when a cached page disappears.
+        for (i, zoom) in [3.36, 0.70, 0.19].into_iter().enumerate() {
+            rt.update(|app, _| {
+                let ed = app.editor_mut().expect("editor");
+                ed.set_camera([320. - 5170. * zoom, 240. - 5170. * zoom], zoom);
+            });
+            rt.frame(i as f64);
+            assert!(rt.instances().iter().any(|p| {
+                let [r, g, b, a] = p.fill;
+                r > 0.99 && g < 0.01 && b > 0.99 && a > 0.99
+            }), "missing artwork at {zoom}×");
+        }
+    }
+
     #[test]
     fn page_picker_previews_cancels_and_applies_one_edit() {
         let mut app = crate::App::init_at(":memory:".into(), true);
