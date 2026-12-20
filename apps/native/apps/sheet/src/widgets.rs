@@ -102,7 +102,13 @@ impl Felt for El {
                 let now = tx.clock();
                 if app.last_press_haptic != Some(now) {
                     app.last_press_haptic = Some(now);
-                    tick(tx);
+                    if cfg!(target_os = "macos") && !app.headless {
+                        // window_haptics plays this tick after drawing the press. Initialising
+                        // the trackpad synchronously here can cost a full animation frame.
+                        tx.request_urgent_frame();
+                    } else {
+                        tx.haptic(rune::Haptic::Selection);
+                    }
                 }
             }
         })
@@ -130,7 +136,7 @@ fn haptic(tx: &mut Tx, h: rune::Haptic) {
     #[cfg(all(target_os = "macos", not(test)))]
     {
         use objc2_app_kit::NSHapticFeedbackPattern;
-        let _ = tx;
+        if rune::is_headless() { return tx.haptic(h); }
         let pattern = match h {
             rune::Haptic::Selection => NSHapticFeedbackPattern::LevelChange,
             rune::Haptic::Impact(rune::ImpactStrength::Light | rune::ImpactStrength::Soft) => NSHapticFeedbackPattern::Alignment,

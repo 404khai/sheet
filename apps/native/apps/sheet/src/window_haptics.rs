@@ -45,11 +45,12 @@ pub(crate) fn install(app: rune::App<crate::App>) -> rune::App<crate::App> {
     let mut feedback = ResizeFeedback::default();
     // Rune keeps one frame-drawn hook, so the light window material rides on this one.
     let mut material = crate::window_material::Material::default();
+    let mut last_press = None;
     app.on_window(move |handle| {
         created_window.get_or_init(|| handle.clone());
     })
     // Rune draws synchronously during AppKit's window resize, including on the CPU renderer.
-    .on_frame_drawn(move |_| {
+    .on_frame_drawn(move |rt| {
         let Some(number) = window.get().and_then(rune::WindowHandle::window_number) else {
             return;
         };
@@ -63,11 +64,17 @@ pub(crate) fn install(app: rune::App<crate::App>) -> rune::App<crate::App> {
         };
         material.sync(&window, number as isize);
         let size = window.frame().size;
-        if feedback.should_tick(
+        let resized = feedback.should_tick(
             (size.width, size.height),
             window.inLiveResize(),
             Instant::now(),
-        ) {
+        );
+        // Each input frame has one timestamp, even for overlapping controls.
+        // Discard stale presses if the window stopped drawing in the meantime.
+        let pressed = rt.state.last_press_haptic.is_some_and(|at| {
+            last_press.replace(at) != Some(at) && rt.clock() - at < 0.1
+        });
+        if resized || pressed {
             crate::widgets::play(NSHapticFeedbackPattern::LevelChange);
         }
     })
