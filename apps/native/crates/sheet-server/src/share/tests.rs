@@ -142,6 +142,10 @@ fn viewer_is_pinned_to_one_live_branch_and_serves_only_rendered_content() {
     let session = data("session");
     assert_eq!(first["version"], session["version"]);
     assert_eq!(link.guests()[0].name, session["you"]);
+    assert_eq!(session["accent"], "mono");
+    viewer.set_accent("teal");
+    viewer.set_accent("Not an accent");
+    assert_eq!(data("session")["accent"], "teal", "guests follow the owner's accent");
     let tx = serde_json::from_value(json!({
         "id":"insert", "label":"Insert", "operations":[{"type":"node.insert","node":{
             "id":"sensitive-id", "kind":"element", "namespace":"html", "tag":"div", "parentId":null,

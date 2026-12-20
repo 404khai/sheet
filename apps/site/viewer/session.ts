@@ -1,18 +1,19 @@
 import { Data, Effect, Fiber } from 'effect'
 import { useEffect, useState } from 'react'
 import { createPageCache, type PageReady } from './pages'
+import { isAccent, type Accent } from './theme'
 
 export type Guest = { name: string; color: number }
 export type Rect = [number, number, number, number]
 const glyphs = ['hash', 'type', 'shapes', 'image', 'link', 'toggle-left', 'component', 'viewfinder'] as const
 type Geometry = { region: Rect; layers: [string, Rect, typeof glyphs[number]][] }
 type Page = Geometry & { version: string; index: number; crop?: Rect }
-type Session = { name: string; branch: string; pages: string[]; guests: Guest[]; you: string }
+type Session = { name: string; branch: string; pages: string[]; guests: Guest[]; you: string; accent: Accent }
 type Header = Pick<Session, 'name' | 'branch' | 'pages'> & {
   index: number; version: string; mime: 'image/png' | 'image/webp'
 }
 type Snapshot = Header & (Geometry | { previews: (Geometry & { crop: Rect })[] })
-type Presence = Pick<Session, 'guests' | 'you'> & { version: string }
+type Presence = Pick<Session, 'guests' | 'you'> & { version: string; accent?: unknown }
 type Cache = ReturnType<typeof createPageCache<Page, SessionError>>
 export type Ready = { kind: 'ready'; info: Session; index: number; page: PageReady<Page>; status: 'reconnecting' | 'connected' }
 type View =
@@ -54,6 +55,14 @@ function snapshot(value: unknown): value is Snapshot {
     && (value.previews === undefined ? geometry(value) : Array.isArray(value.previews)
       && value.previews.length === value.pages.length && value.previews.every((p: unknown) =>
         record(p) && rect(p.crop) && p.crop.every(Number.isSafeInteger) && geometry(p)))
+}
+
+// The owner's accent arrives with the first heartbeat; reuse the last one meanwhile.
+function rememberedAccent(): Accent {
+  try {
+    const stored = localStorage.getItem('sheet-accent')
+    return isAccent(stored) ? stored : 'mono'
+  } catch { return 'mono' }
 }
 
 const token = location.hash.slice(1)
@@ -188,7 +197,8 @@ export function useViewer() {
         const { name, branch, pages } = book
         const guests = v.kind === 'ready' ? v.info.guests : []
         const you = v.kind === 'ready' ? v.info.you : ''
-        return { kind: 'ready', info: { name, branch, pages, guests, you }, index: active, page, cache: book.cache, status: 'connected' }
+        const accent = v.kind === 'ready' ? v.info.accent : rememberedAccent()
+        return { kind: 'ready', info: { name, branch, pages, guests, you, accent }, index: active, page, cache: book.cache, status: 'connected' }
       })
       yield* Fiber.interrupt(slow)
       yield* Fiber.interrupt(deadline)
@@ -198,7 +208,9 @@ export function useViewer() {
       const data: unknown = yield* request('/session', response => response.json(), 'high')
       if (!presence(data)) return yield* Effect.fail(new ViewerFatalError({ message: 'Sheet returned an unreadable guest list. Reload the page to reconnect.' }))
       const { guests, you } = data
-      setView(v => v.kind === 'ready' ? { ...v, info: { ...v.info, guests, you }, status: 'connected' } : v)
+      const accent = isAccent(data.accent) ? data.accent : 'mono'
+      try { localStorage.setItem('sheet-accent', accent) } catch {}
+      setView(v => v.kind === 'ready' ? { ...v, info: { ...v.info, guests, you, accent }, status: 'connected' } : v)
       if (!refreshing && version !== data.version) {
         refreshing = true
         run(refresh.pipe(Effect.catch(reconnect), Effect.ensuring(Effect.sync(() => { refreshing = false }))))

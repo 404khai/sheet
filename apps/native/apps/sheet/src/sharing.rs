@@ -166,7 +166,7 @@ impl Sharing {
         Ok(Phase::Live(Box::new(Session { link, connection, guests: vec![], copy: None, checked: Instant::now() })))
     }
 
-    fn advance(&mut self, db: &sheet_db::Db, id: &str, page: &sheet_model::PageId) -> Result<bool, String> {
+    fn advance(&mut self, db: &sheet_db::Db, id: &str, page: &sheet_model::PageId, accent: crate::theme::Accent) -> Result<bool, String> {
         match &mut self.phase {
             Phase::Discovering(job) => {
                 let Some(choices) = result(job)? else { return Ok(false) };
@@ -195,6 +195,7 @@ impl Sharing {
                 self.phase = self.issue(c, db, id, page)?;
             }
             Phase::Live(session) => {
+                session.connection.viewer.set_accent(accent.id());
                 if session.checked.elapsed() > Duration::from_secs(2) {
                     session.connection.check()?;
                     if !matches!(db.live_design_revision(id, self.branch.as_deref()), Ok(Some(_))) {
@@ -226,7 +227,7 @@ impl Sharing {
         }
     }
 
-    pub fn poll(ed: &mut Editor, db: &sheet_db::Db, tx: &mut rune::Tx) -> bool {
+    pub fn poll(ed: &mut Editor, db: &sheet_db::Db, tx: &mut rune::Tx, accent: crate::theme::Accent) -> bool {
         let sharing = &mut ed.sharing;
         let busy = matches!(sharing.phase, Phase::Discovering(_) | Phase::Preparing(_) | Phase::SettingUp(_) | Phase::Connecting(..));
         let animate = busy && sharing.open && !ed.agent_motion.reduced.get();
@@ -234,7 +235,7 @@ impl Sharing {
             tx.wake_after(if animate { Duration::ZERO } else { Duration::from_millis(100) });
             sharing.angle = if animate { (tx.clock() % 0.85 / 0.85) as f32 * std::f32::consts::TAU } else { 0. };
         }
-        match sharing.advance(db, &ed.design.id, &ed.page) {
+        match sharing.advance(db, &ed.design.id, &ed.page, accent) {
             Ok(changed) => {
                 if sharing.live() {
                     tx.wake_after(Duration::from_millis(500));

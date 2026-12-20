@@ -95,6 +95,7 @@ struct State {
     warm_queue: Mutex<VecDeque<WarmJob>>,
     warm_ready: Condvar,
     stopped: AtomicBool,
+    accent: Mutex<String>,
 }
 
 pub struct Link {
@@ -247,6 +248,7 @@ impl Viewer {
             warm_queue: Mutex::default(),
             warm_ready: Condvar::new(),
             stopped: AtomicBool::new(false),
+            accent: Mutex::new("mono".into()),
         });
         let viewer = Self { state, server };
         for _ in 0..WORKERS {
@@ -275,6 +277,13 @@ impl Viewer {
 
     pub fn host(&self) -> &str { &self.state.host }
     pub fn probe(&self) -> &str { &self.state.probe }
+
+    /// The owner's accent id ("blue", "mono", …). Guests pick it up on their next heartbeat.
+    pub fn set_accent(&self, accent: &str) {
+        if accent.is_empty() || accent.len() > 16 || !accent.bytes().all(|b| b.is_ascii_lowercase()) { return; }
+        let mut current = self.state.accent.lock().unwrap_or_else(|e| e.into_inner());
+        if *current != accent { accent.clone_into(&mut current); }
+    }
 
     pub fn share(&self, target: Target) -> Result<Link, String> {
         if !valid_id(&target.design) { return Err("This design has an invalid ID. Duplicate it and share the copy.".into()); }
@@ -503,7 +512,8 @@ impl Design {
         let Some(guest) = room.visit(key, now) else { return error(429) };
         let guests = room.active(now);
         drop(room);
-        reply(200, "application/json", json!({"version":version, "guests":guests, "you":guest.name}).to_string().into_bytes())
+        let accent = state.accent.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        reply(200, "application/json", json!({"version":version, "guests":guests, "you":guest.name, "accent":accent}).to_string().into_bytes())
     }
 
     fn ensure_doc(&self, db: &Db, revision: i64, expected_version: &str) -> Result<String, u16> {

@@ -2,6 +2,7 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useReducer, useRef, us
 import { tileSize, visibleTiles, type Camera } from './camera'
 import { loadTile, type Ready, type Rect } from './session'
 import { tileCache } from './tiles'
+import type { Palette } from './theme'
 
 export type ArtworkHandle = {
   paint: (camera: Camera, interacting?: boolean) => void
@@ -12,7 +13,7 @@ type Props = Pick<Ready, 'page' | 'index' | 'status'> & {
   width: number
   height: number
   name: string
-  dark: boolean
+  colors: Palette
   selected?: Rect
   handle?: Ref<ArtworkHandle>
 }
@@ -33,9 +34,23 @@ function truncateText(ctx: CanvasRenderingContext2D, text: string, maxWidth: num
   return text.slice(0, lo) + ellipsis
 }
 
+// The editor's dot grid: 24 points apart at each power-of-two zoom, travelling with the pan.
+function drawDots(ctx: CanvasRenderingContext2D, { x, y, z }: Camera, cw: number, ch: number, ratio: number, color: string) {
+  const pitch = 24 * z / 2 ** Math.round(Math.log2(z)) * ratio
+  const size = Math.min(ratio, 2) * 1.25
+  const ox = ((x * ratio) % pitch + pitch) % pitch - size / 2
+  const oy = ((y * ratio) % pitch + pitch) % pitch - size / 2
+  ctx.fillStyle = color
+  ctx.beginPath()
+  for (let dy = oy; dy < ch; dy += pitch) {
+    for (let dx = ox; dx < cw; dx += pitch) ctx.rect(dx, dy, size, size)
+  }
+  ctx.fill()
+}
+
 // Artwork is keyed by version only so page switches reuse the live canvas and
 // preserve per-page tile caches without remounting or reallocating backing stores.
-export function Artwork({ page, index, cameraRef, width, height, name, status, dark, selected, handle }: Props) {
+export function Artwork({ page, index, cameraRef, width, height, name, status, colors, selected, handle }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null)
   const tileTimerRef = useRef<number | undefined>(undefined)
@@ -144,11 +159,12 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, d
     if (!ctx) return
 
     const cw = el.width, ch = el.height
-    const bg = dark ? '#1c1c1c' : '#efefed'
+    const bg = colors.canvas
     ctx.fillStyle = bg
     ctx.fillRect(0, 0, cw, ch)
 
     const { x, y, z } = cam
+    drawDots(ctx, cam, cw, ch, ratio, colors.dot)
     const scale = z * ratio
     const px = Math.round(x * ratio), py = Math.round(y * ratio)
     const pw = Math.round(w * scale), ph = Math.round(h * scale)
@@ -220,7 +236,7 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, d
       const fontSize = (compact ? 9 : 11) * ratio
       const offsetY = (compact ? 4 : 6) * ratio
       ctx.font = '400 ' + fontSize + 'px Geist, "SF Pro Text", "Helvetica Neue", sans-serif'
-      ctx.fillStyle = dark ? '#a1a1a1' : '#5c5c59'
+      ctx.fillStyle = colors.muted
       ctx.textBaseline = 'bottom'
       const pad = 4 * ratio
       for (let i = 0; i < page.layers.length; i++) {
@@ -242,7 +258,7 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, d
       const ow = selected[2] * scale
       const oh = selected[3] * scale
       if (ox + ow >= -4 && ox <= cw + 4 && oy + oh >= -4 && oy <= ch + 4) {
-        ctx.strokeStyle = dark ? '#4d8dff' : '#2563eb'
+        ctx.strokeStyle = colors.selection
         ctx.lineWidth = 1.5 * ratio
         ctx.strokeRect(ox, oy, ow, oh)
       }
@@ -276,7 +292,7 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, d
 
   useLayoutEffect(() => {
     draw(cameraRef.current, false)
-  }, [page, index, width, height, ratio, dark, selected])
+  }, [page, index, width, height, ratio, colors, selected])
 
   return <>
     <canvas className="art" ref={canvas} aria-label={name} width={Math.round(width * ratio)} height={Math.round(height * ratio)} />

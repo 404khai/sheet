@@ -1,10 +1,11 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { useViewer, type Guest, type Ready, type Rect } from './session'
 import { Artwork, type ArtworkHandle } from './artwork'
 import { drag, wheelCamera, zoom, type Camera, type Point } from './camera'
+import { cssVariables, palette } from './theme'
 
-const icons = import.meta.glob<string>('../../native/apps/sheet/icons/glyphwork/solid/{sidebar,layers,file,eye,hash,type,shapes,image,toggle-left,component,minus,plus,viewfinder,hand,moon,sun,link,git-branch,alert-circle,users}.svg', {
+const icons = import.meta.glob<string>('../../native/apps/sheet/icons/glyphwork/solid/{sidebar,layers,file,eye,hash,type,shapes,image,toggle-left,component,minus,plus,viewfinder,hand,moon,sun,link,git-branch,alert-circle,users,check,chevron-down,chevron-right}.svg', {
   eager: true, query: '?inline', import: 'default',
 })
 
@@ -31,6 +32,8 @@ function Canvas({ info, page, index, choose, prefetch, status }: Ready & { choos
   const [sidebar, showSidebar] = useState(() => innerWidth > 720)
   const [people, showPeople] = useState(false)
   const [dark, setDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches)
+  const [pagesOpen, showPages] = useState(() => info.pages.length > 1)
+  const colors = useMemo(() => palette(dark, info.accent), [dark, info.accent])
   const [selection, select] = useState<number>()
   const [size, resize] = useState([0, 0])
   const stage = useRef<HTMLDivElement>(null)
@@ -157,89 +160,107 @@ function Canvas({ info, page, index, choose, prefetch, status }: Ready & { choos
     else { showSidebar(true); showPeople(true) }
   }
   const guests = info.guests
-  return <main className={dark ? 'dark' : 'light'}>
-    <header>
-      <button title="Toggle sidebar" aria-label="Toggle sidebar" aria-expanded={sidebar} onClick={() => showSidebar(!sidebar)}><Icon name="sidebar" /></button>
-      <span className="rule" />
-      <div className="tab" title={info.name}>{info.name}</div>
-      <span className="branch"><Icon name="git-branch" />{info.branch}</span>
-      <div className="spacer" />
-      <button className="stack" title="Show guests" aria-label={'Show ' + guests.length + ' guests'} onClick={togglePeople}>
-        {!guests.length && <Icon name="users" />}
-        {guests.slice(0, 3).map(g => <Avatar key={g.name} guest={g} />)}
-        {guests.length > 3 && <span>+{guests.length - 3}</span>}
-      </button>
-      <span className="readonly" title="Anyone with the link can view"><Icon name="eye" />View only</span>
-      <button aria-label="Switch theme" title="Switch theme" onClick={() => setDark(!dark)}><Icon name={dark ? 'sun' : 'moon'} /></button>
-    </header>
-    <div className="workspace">
-      {sidebar && <>
-        <button className="scrim" aria-label="Close sidebar" onClick={() => showSidebar(false)} />
-        <aside>
-          <div className="switch">
-            <button aria-pressed={!people} onClick={() => showPeople(false)}><Icon name="layers" />Layers</button>
-            <button aria-pressed={people} onClick={() => showPeople(true)}><Icon name="users" />Guests · {guests.length}</button>
-          </div>
-          {people ? <>
-            <h2>Viewing now</h2>
-            <div className="list">{guests.map(g => <div className="visitor" key={g.name}>
-              <Avatar guest={g} />{g.name}{g.name === info.you && <small>You</small>}
-            </div>)}</div>
-          </> : <>
-            <h2>Pages</h2>
-            <div className="list pages">{info.pages.map((name, i) => <button key={i} aria-current={index === i}
-              onPointerEnter={() => prefetch(i)}
-              onFocus={() => prefetch(i)}
-              onPointerDown={() => prefetch(i)}
-              onClick={() => switchPage(i)}><Icon name="file" /><span>{name}</span></button>)}</div>
-            <hr />
-            <h2>Layers</h2>
-            <div className="list">{page.layers.map(([name, , glyph], i) => <button key={i} aria-current={selection === i}
-              onClick={() => focus(i)}><Icon name={glyph} /><span>{name}</span></button>)}
-              {!page.layers.length && <p>This page has no visible layers.</p>}
-            </div>
-          </>}
-        </aside>
-      </>}
-      <section>
-        <div className="stage" ref={stage} aria-label="Design canvas"
-          onDoubleClick={() => focus()}
-          onContextMenu={e => e.preventDefault()}
-          onPointerDown={e => {
-            if (pointers.current.size >= 2) return
-            e.currentTarget.setPointerCapture(e.pointerId)
-            const bounds = boundsRef.current ?? (boundsRef.current = e.currentTarget.getBoundingClientRect())
-            pointers.current.set(e.pointerId, [e.clientX - bounds.left, e.clientY - bounds.top])
-          }}
-          onPointerUp={e => pointers.current.delete(e.pointerId)}
-          onPointerCancel={e => pointers.current.delete(e.pointerId)}
-          onLostPointerCapture={e => pointers.current.delete(e.pointerId)}
-          onPointerMove={e => {
-            const previous = pointers.current.get(e.pointerId)
-            if (!previous) return
-            const other = Array.from(pointers.current).find(([id]) => id !== e.pointerId)?.[1]
-            const bounds = boundsRef.current ?? (boundsRef.current = e.currentTarget.getBoundingClientRect())
-            const point: Point = [e.clientX - bounds.left, e.clientY - bounds.top]
-            pointers.current.set(e.pointerId, point)
-            schedulePaint(drag(cameraRef.current, previous, point, other), true)
-          }}>
-          <Artwork key={page.version} handle={artworkRef} page={page} index={index} name={info.pages[index]}
-            cameraRef={cameraRef} width={width} height={height} status={status} dark={dark} selected={selected} />
+  const pageName = info.pages[index] ?? 'Page'
+  const toggle = <button className="control round toggle" aria-label={sidebar ? 'Hide layers' : 'Show layers'} title={sidebar ? 'Hide layers' : 'Show layers'}
+    aria-expanded={sidebar} data-on={sidebar} onClick={() => showSidebar(!sidebar)}><Icon name="sidebar" /></button>
+  return <main className={dark ? 'dark' : 'light'} style={cssVariables(colors)}>
+    {sidebar && <>
+      <button className="scrim" aria-label="Close sidebar" onClick={() => showSidebar(false)} />
+      <aside>
+        <div className="head">
+          {toggle}
+          <div className="title" title={info.name}>{info.name}</div>
         </div>
-        {status === 'reconnecting' && <div className="connection" role="status">
-          <i className="spinner" aria-hidden="true" />Reconnecting…
+        <div className="tabs" role="tablist" aria-label="Navigator">
+          <Tab name="Layers" glyph="layers" active={!people} onClick={() => showPeople(false)} />
+          <Tab name={'Guests · ' + guests.length} glyph="users" active={people} onClick={() => showPeople(true)} />
+        </div>
+        {people ? <div className="pane" key="guests">
+          <h2>Viewing now</h2>
+          <div className="list">{guests.map(g => <div className="row visitor" key={g.name}>
+            <Avatar guest={g} /><span>{g.name}</span>{g.name === info.you && <small>You</small>}
+          </div>)}</div>
+        </div> : <div className="pane" key="layers">
+          <div className="pages-head">
+            <button className="switch" aria-expanded={pagesOpen} title={pagesOpen ? 'Hide pages' : 'Switch page'}
+              onClick={() => showPages(!pagesOpen)}>
+              <span>{pagesOpen ? 'Pages' : pageName}</span><Icon name={pagesOpen ? 'chevron-down' : 'chevron-right'} />
+            </button>
+          </div>
+          {pagesOpen && <div className="list pages">{info.pages.map((name, i) => <button className="row" key={i} aria-current={index === i}
+            onPointerEnter={() => prefetch(i)}
+            onFocus={() => prefetch(i)}
+            onPointerDown={() => prefetch(i)}
+            onClick={() => switchPage(i)}><Icon name="file" /><span>{name}</span>{index === i && <Icon name="check" />}</button>)}</div>}
+          <hr />
+          <div className="list layers">{page.layers.map(([name, , glyph], i) => <button className="row" key={i} data-glyph={glyph}
+            aria-current={selection === i} onClick={() => focus(i)}><Icon name={glyph} /><span>{name}</span></button>)}
+            {!page.layers.length && <p>This page has no visible layers.</p>}
+          </div>
         </div>}
-        <div className="tools">
-          <span title="Drag or scroll to pan. Pinch or Ctrl/⌘ + scroll to zoom." className="hand"><Icon name="hand" /></span>
-          <button onClick={() => focus()} aria-label="Fit page" title="Fit page (0)"><Icon name="viewfinder" /></button>
-          <span className="rule" />
+        <footer>
+          <span className="branch" title={'Branch · ' + info.branch}><Icon name="git-branch" /><span>{info.branch}</span></span>
+          <span className="readonly control" title="Anyone with the link can view"><Icon name="eye" />View only</span>
+        </footer>
+      </aside>
+    </>}
+    <section>
+      <div className="stage" ref={stage} aria-label="Design canvas"
+        onDoubleClick={() => focus()}
+        onContextMenu={e => e.preventDefault()}
+        onPointerDown={e => {
+          if (pointers.current.size >= 2) return
+          e.currentTarget.setPointerCapture(e.pointerId)
+          const bounds = boundsRef.current ?? (boundsRef.current = e.currentTarget.getBoundingClientRect())
+          pointers.current.set(e.pointerId, [e.clientX - bounds.left, e.clientY - bounds.top])
+        }}
+        onPointerUp={e => pointers.current.delete(e.pointerId)}
+        onPointerCancel={e => pointers.current.delete(e.pointerId)}
+        onLostPointerCapture={e => pointers.current.delete(e.pointerId)}
+        onPointerMove={e => {
+          const previous = pointers.current.get(e.pointerId)
+          if (!previous) return
+          const other = Array.from(pointers.current).find(([id]) => id !== e.pointerId)?.[1]
+          const bounds = boundsRef.current ?? (boundsRef.current = e.currentTarget.getBoundingClientRect())
+          const point: Point = [e.clientX - bounds.left, e.clientY - bounds.top]
+          pointers.current.set(e.pointerId, point)
+          schedulePaint(drag(cameraRef.current, previous, point, other), true)
+        }}>
+        <Artwork key={page.version} handle={artworkRef} page={page} index={index} name={pageName}
+          cameraRef={cameraRef} width={width} height={height} status={status} colors={colors} selected={selected} />
+      </div>
+      {!sidebar && <div className="corner">
+        {toggle}
+        <div className="control name" title={info.name}><span>{info.name}</span><small>{pageName}</small></div>
+      </div>}
+      <div className="controls">
+        <button className="control guests" title="Show guests" aria-label={'Show ' + guests.length + ' guests'} onClick={togglePeople}>
+          {!guests.length && <Icon name="users" />}
+          {guests.slice(0, 3).map(g => <Avatar key={g.name} guest={g} />)}
+          {guests.length > 3 && <span>+{guests.length - 3}</span>}
+        </button>
+        <div className="control zoom">
           <button aria-label="Zoom out" title="Zoom out (−)" onClick={() => changeZoom(0.8)}><Icon name="minus" /></button>
           <button ref={percentRef} className="percent" title="Actual size" onClick={() => changeZoom(1 / cameraRef.current.z)}>{formatZoom(cameraRef.current.z)}</button>
           <button aria-label="Zoom in" title="Zoom in (+)" onClick={() => changeZoom(1.25)}><Icon name="plus" /></button>
         </div>
-      </section>
-    </div>
+        <button className="control square" aria-label="Switch theme" title="Switch theme" onClick={() => setDark(!dark)}><Icon name={dark ? 'sun' : 'moon'} /></button>
+      </div>
+      {status === 'reconnecting' && <div className="control connection" role="status">
+        <i className="spinner" aria-hidden="true" />Reconnecting…
+      </div>}
+      <div className="control toolbar">
+        <span className="tool active" title="Drag or scroll to pan. Pinch or Ctrl/⌘ + scroll to zoom."><Icon name="hand" /></span>
+        <span className="rule" />
+        <button className="tool" onClick={() => focus()} aria-label="Fit page" title="Fit page (0)"><Icon name="viewfinder" /></button>
+      </div>
+    </section>
   </main>
+}
+
+function Tab({ name, glyph, active, onClick }: { name: string; glyph: string; active: boolean; onClick: () => void }) {
+  return <button role="tab" aria-selected={active} className={active ? 'tab control' : 'tab'} title={active ? undefined : name}
+    aria-label={name} onClick={onClick}><Icon name={glyph} />{active && <span>{name}</span>}</button>
 }
 
 function Viewer() {

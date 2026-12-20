@@ -693,15 +693,16 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_millis((at - now) as u64));
     }
     let dither_step = std::time::Duration::from_millis(agent_motion::dither::STEP_MS);
-    let App { db, screen, last_home_poll, refresh_pending, last_db_stamp, external_edits, background, .. } = s;
+    let App { db, screen, last_home_poll, refresh_pending, last_db_stamp, external_edits, background, prefs, .. } = s;
+    let accent = prefs.accent;
     let Ok(db) = db else { return changed };
     for ed in background.iter_mut() {
         changed |= ed.poll_saves(db);
-        changed |= sharing::Sharing::poll(ed, db, tx);
+        changed |= sharing::Sharing::poll(ed, db, tx, accent);
     }
     if let Screen::Editor(ed) = screen {
         changed |= ed.poll_saves(db);
-        changed |= sharing::Sharing::poll(ed, db, tx);
+        changed |= sharing::Sharing::poll(ed, db, tx, accent);
     }
     let generation = db.edit_generation();
     *refresh_pending |= last_db_stamp.is_none_or(|stamp| stamp.0 != generation)
