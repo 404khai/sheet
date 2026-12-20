@@ -11,6 +11,7 @@ pub struct Theme {
     pub dot: Color,
     pub ink: Color,
     pub accent: Color,
+    pub accent_fill: Color,
     pub accent_fg: Color,
     pub background: Color,
     pub surface: Color,
@@ -24,6 +25,7 @@ pub struct Theme {
     pub edge: Color,
     pub input: Color,
     pub destructive: Color,
+    pub destructive_fill: Color,
     pub selection: Color,
     /// Components and their instances: layer rows, canvas outlines, the component panel.
     pub component: Color,
@@ -57,6 +59,7 @@ impl Theme {
             dot: hex("#d9d9d5"),
             ink: hex("#171717"),
             accent: hex("#171717"),
+            accent_fill: hex("#171717"),
             accent_fg: hex("#ffffff"),
             background: hex("#f3f3f2"),
             surface: hex("#ffffff"),
@@ -72,6 +75,7 @@ impl Theme {
             edge: hex("#171717").alpha(0.08),
             input: hex("#dcdcd9"),
             destructive: hex("#dc2626"),
+            destructive_fill: hex("#e01f28"),
             selection: hex("#2563eb"),
             component: hex("#a33ee0"),
             vibrancy: true,
@@ -93,6 +97,7 @@ impl Theme {
             dot: hex("#262626"),
             ink: hex("#e5e5e5"),
             accent: hex("#e5e5e5"),
+            accent_fill: hex("#e5e5e5"),
             accent_fg: hex("#1c1c1c"),
             background: hex("#1c1c1c"),
             surface: hex("#212121"),
@@ -106,6 +111,7 @@ impl Theme {
             edge: Color::WHITE.alpha(0.08),
             input: hex("#363636"),
             destructive: hex("#f87171"),
+            destructive_fill: hex("#e01f28"),
             selection: hex("#4d8dff"),
             component: hex("#c77dff"),
             vibrancy: true,
@@ -128,6 +134,7 @@ impl Theme {
     pub fn with_accent(mut self, accent: Accent) -> Theme {
         let (light, dark, dark_ink) = accent.colors();
         self.accent = hex(if self.dark { dark } else { light });
+        self.accent_fill = accent.swatch(self.dark);
         self.accent_fg = if self.dark { hex(dark_ink) } else { Color::WHITE };
         if accent != Accent::Mono {
             self.selection = self.accent;
@@ -252,16 +259,34 @@ pub fn frosted(t: &Theme, e: rune::El) -> rune::El {
         .box_shadow(ambient)
 }
 
-/// A glossy, shiny slab in `base`: a lit gradient, a bright specular line along the top, a
-/// darker lip along the bottom, a crisp darker edge and a soft drop in its own hue. Primary
-/// actions and active tools wear it.
+pub fn rim(t: &Theme, e: rune::El) -> rune::El {
+    let edge = if t.dark {
+        [Color::WHITE.alpha(0.16), Color::WHITE.alpha(0.075), Color::WHITE.alpha(0.045)]
+    } else {
+        [Color::WHITE, Color::BLACK.alpha(0.055), Color::BLACK.alpha(0.11)]
+    };
+    e.border_linear_gradient(1., std::f32::consts::PI, [(0., edge[0]), (0.45, edge[1]), (1., edge[2])])
+}
+
+pub fn control(t: &Theme, e: rune::El, radius: f32) -> rune::El {
+    let face = if t.vibrancy { t.float.alpha(0.96) } else { t.float };
+    rim(t, e.radius(radius).continuous_corners().fill(face))
+        .box_shadow(rune::Shadow { x: 0., y: 0., blur: 0., spread: 0.75, color: if t.dark { Color::WHITE.alpha(0.022) } else { Color::BLACK.alpha(0.045) }, inset: false })
+        .box_shadow(rune::Shadow { x: 0., y: 2., blur: 6., spread: -1., color: t.shadow, inset: false })
+}
+
 pub fn gloss(t: &Theme, base: Color, e: rune::El) -> rune::El {
     e.fill(base)
-        .gradient(base.mix(Color::WHITE, 0.24), base.mix(Color::BLACK, 0.06))
-        .box_shadow(rune::Shadow { x: 0.0, y: 1.0, blur: 0.0, spread: 0.0, color: Color::WHITE.alpha(0.42), inset: true })
-        .box_shadow(rune::Shadow { x: 0.0, y: -1.0, blur: 0.0, spread: 0.0, color: Color::BLACK.alpha(0.14), inset: true })
-        .box_shadow(rune::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.5, color: base.mix(Color::BLACK, 0.35).alpha(if t.dark { 0.9 } else { 0.7 }), inset: false })
-        .box_shadow(rune::Shadow { x: 0.0, y: 2.0, blur: 6.0, spread: -1.0, color: base.mix(Color::BLACK, 0.3).alpha(0.45), inset: false })
+        .linear_gradient(std::f32::consts::PI, [
+            (0., base.mix(Color::WHITE, 0.10)), (0.18, base.mix(Color::WHITE, 0.012)),
+            (0.44, base), (1., base.mix(Color::BLACK, 0.18)),
+        ])
+        .border_linear_gradient(1., std::f32::consts::PI, [
+            (0., Color::WHITE.alpha(0.52)), (0.24, Color::WHITE.alpha(0.18)),
+            (0.64, Color::WHITE.alpha(0.045)), (1., Color::BLACK.alpha(0.19)),
+        ])
+        .box_shadow(rune::Shadow { x: 0., y: 1., blur: 2., spread: 0., color: Color::BLACK.alpha(if t.dark { 0.32 } else { 0.12 }), inset: false })
+        .box_shadow(rune::Shadow { x: 0., y: 2., blur: 6., spread: -1., color: base.alpha(0.32), inset: false })
 }
 
 /// The raised side panels on platforms without the macOS window material.
@@ -323,8 +348,15 @@ impl Accent {
 
     /// The swatch shown in Settings.
     pub fn swatch(self, dark: bool) -> Color {
-        let (l, d, _) = self.colors();
-        hex(if dark { d } else { l })
+        Color::srgb(match self {
+            Accent::Mono => if dark { 0xe5e5e5 } else { 0x171717 },
+            Accent::Orange => 0xce4604,
+            Accent::Blue => 0x0b5fff,
+            Accent::Violet => 0x7638ee,
+            Accent::Green => 0x008349,
+            Accent::Pink => 0xd31570,
+            Accent::Teal => 0x007f75,
+        })
     }
 }
 

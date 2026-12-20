@@ -738,8 +738,7 @@ fn delete_dialog(t: &Theme, name: &str) -> El {
         .child(row().w_full().gap(6.0).pt(6.0)
             .child(el().grow(1.0))
             .child(crate::widgets::ghost(t, "home/confirm-delete/cancel", "Cancel").on_press(|s: &mut App| s.with_home(|h, _| h.confirm_delete = None)))
-            .child(crate::theme::gloss(t, t.destructive, row().key("home/confirm-delete/ok").h(28.0).px(12.0).radius(9.0).continuous_corners().items_center())
-                .focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER).hover_brightness(1.07)
+            .child(crate::widgets::filled_shell(t, t.destructive_fill, row().key("home/confirm-delete/ok").h(28.0).px(12.0).radius(9.0).continuous_corners().items_center())
                 .child(label("Delete forever", ty::MEDIUM, Color::WHITE))
                 .on_press(|s: &mut App| s.confirm_delete())))
 }

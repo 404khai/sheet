@@ -28,16 +28,14 @@ pub fn ghost(t: &Theme, key: &str, s: impl rune::IntoTextStr) -> El {
 /// is `e`'s corner radius); otherwise light at the top, a specular rim, a hairline and a soft
 /// drop.
 pub fn chip_shell(t: &Theme, e: El, radius: f32) -> El {
-    let e = e.hover_brightness(if t.dark { 1.15 } else { 0.98 }).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER);
+    let e = crate::theme::rim(t, e).hover_brightness(if t.dark { 1.15 } else { 0.98 }).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER);
     if t.lens() {
         return e.child(crate::lens::glass_layer(crate::lens::Glass::clear(t.dark), radius));
     }
     // Light: translucent white, so the window's material shows through as it does around it.
-    let (top, bottom) = if t.dark { (Color::WHITE.alpha(0.13), Color::WHITE.alpha(0.06)) } else { (Color::WHITE.alpha(0.55), Color::WHITE.alpha(0.34)) };
+    let (top, bottom) = if t.dark { (Color::WHITE.alpha(0.10), Color::WHITE.alpha(0.065)) } else { (Color::WHITE.alpha(0.55), Color::WHITE.alpha(0.34)) };
     e.fill(bottom)
         .gradient(top, bottom)
-        .box_shadow(rune::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.5, color: if t.dark { Color::WHITE.alpha(0.1) } else { Color::BLACK.alpha(0.1) }, inset: false })
-        .box_shadow(rune::Shadow { x: 0.0, y: 1.0, blur: 0.0, spread: 0.0, color: Color::WHITE.alpha(if t.dark { 0.14 } else { 0.7 }), inset: true })
         .box_shadow(rune::Shadow { x: 0.0, y: 1.0, blur: 2.0, spread: 0.0, color: Color::BLACK.alpha(if t.dark { 0.35 } else { 0.08 }), inset: false })
 }
 
@@ -55,8 +53,12 @@ pub fn primary_icon(t: &Theme, key: &str, glyph: &'static str, s: impl rune::Int
 
 /// The glossy accent slab every primary action shares (see `theme::gloss`).
 pub fn accent_shell(t: &Theme, e: El) -> El {
-    crate::theme::gloss(t, t.accent, e)
-        .hover_brightness(1.07)
+    filled_shell(t, t.accent_fill, e)
+}
+
+pub fn filled_shell(t: &Theme, color: Color, e: El) -> El {
+    crate::theme::gloss(t, color, e)
+        .hover_brightness(1.04)
         .press_brightness(0.94)
         .focusable(true)
         .felt().press_scale(mo::PRESS)
@@ -168,7 +170,7 @@ pub fn icon_button(t: &Theme, key: &str, name: &'static str, help: &str) -> El {
 /// A tool in the floating toolbar; `on` marks the active one.
 pub fn tool(t: &Theme, key: &str, name: &'static str, on: bool) -> El {
     let e = el().key(key.to_owned()).size(36.0, 36.0).radius(18.0).center().focusable(true).felt().press_scale(0.9).motion(mo::HOVER).help_above();
-    let e = if on { crate::theme::gloss(t, t.accent, e).hover_brightness(1.06) } else { e.hover(t.hover) };
+    let e = if on { crate::theme::gloss(t, t.accent_fill, e).hover_brightness(1.04) } else { e.hover(t.hover) };
     e.child(icon(name, 18.0, if on { t.accent_fg } else { t.ink }))
 }
 
@@ -248,7 +250,7 @@ pub fn switch(t: &Theme, key: &str, name: &str, on: bool, set: impl Fn(&mut App,
     // On: the accent, a shade deeper at the top and lighter at the bottom.
     let track = row().key(key.to_owned()).size(W, H).radius(R).continuous_corners().items_center();
     let track = if on {
-        track.fill(t.accent).gradient(t.accent.mix(Color::BLACK, 0.12), t.accent.mix(Color::WHITE, 0.16))
+        track.fill(t.accent_fill).gradient(t.accent_fill.mix(Color::BLACK, 0.18), t.accent_fill)
     } else {
         track.fill(if t.dark { Color::WHITE.alpha(0.14) } else { Color::BLACK.alpha(0.1) })
     };

@@ -979,10 +979,10 @@ fn frame_menu() -> Menu {
 fn toolbar(t: &Theme, ed: &Editor) -> El {
     let active = ed.tool;
     let accent_key = (
-        t.accent.r.to_bits(),
-        t.accent.g.to_bits(),
-        t.accent.b.to_bits(),
-        t.accent.a.to_bits(),
+        t.accent_fill.r.to_bits(),
+        t.accent_fill.g.to_bits(),
+        t.accent_fill.b.to_bits(),
+        t.accent_fill.a.to_bits(),
         t.accent_fg.r.to_bits(),
         t.accent_fg.g.to_bits(),
         t.accent_fg.b.to_bits(),
