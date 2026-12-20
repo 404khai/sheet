@@ -44,14 +44,19 @@ fn miniature(t: Theme, width: f32, offset: f32) -> El {
         .children([81.0, 91.0, 101.0, 111.0].map(|x| rect(x, 77.0, 4.0, 4.0, 1.5, if x == 81.0 { t.selection } else { muted })))
 }
 
-fn theme_choices(t: &Theme, prefs: &Prefs, key: &str, width: f32) -> El {
-    let w = ((width - 24.0) / 3.0 - 8.0).floor();
+fn check(t: &Theme, size: f32) -> El {
+    el().size(size, size).radius(size / 2.0).center().fill(t.accent_fill).a11y_hidden()
+        .child(icon("check", size * 0.72, t.accent_fg))
+}
+
+fn theme_choices(t: &Theme, prefs: &Prefs, width: f32) -> El {
+    let w = if width <= 560.0 { 60.0 } else { 80.0 };
     let h = w * 0.55;
-    let mut choices = row().role("radiogroup").label("Appearance").w(width).justify_between();
+    let mut choices = row().role("radiogroup").label("Appearance").focus_group().w_full().gap(10.0);
     for (choice, name) in [(ThemeChoice::System, "System"), (ThemeChoice::Light, "Light"), (ThemeChoice::Dark, "Dark")] {
         let selected = prefs.theme == choice;
         let scene = |dark, offset| miniature(Theme::of(dark).with_accent(prefs.accent), w, offset);
-        let frame = el().size(w, h).clip_rounded(9.0).radius(9.0).continuous_corners().a11y_hidden();
+        let frame = el().size(w, h).clip_rounded(7.0).radius(7.0).continuous_corners().a11y_hidden();
         let preview = match choice {
             ThemeChoice::Light => frame.child(scene(false, 0.0)),
             ThemeChoice::Dark => frame.child(scene(true, 0.0)),
@@ -59,56 +64,68 @@ fn theme_choices(t: &Theme, prefs: &Prefs, key: &str, width: f32) -> El {
                 .child(scene(false, 0.0))
                 .child(el().absolute(w / 2.0, 0.0).size(w / 2.0, h).clip_rounded(0.0).child(scene(true, -w / 2.0))),
         };
-        let ring = el().size(w + 8.0, h + 8.0).center().radius(13.0).continuous_corners()
-            .border(2.0, if selected { t.accent } else { Color::TRANSPARENT })
-            .child(preview.child(el().absolute(0.0, 0.0).size(w, h).radius(9.0).continuous_corners().border(0.75, t.edge)));
-        let caption = row().h(22.0).gap(5.0).items_center()
-            .child(label(name, ty::SM, if selected { t.ink } else { t.muted_fg }).group_color(t.ink))
-            .children(selected.then(|| icon("check", 12.0, t.ink)));
-        choices = choices.child(
-            col().key(format!("{key}/{name}")).role("radio").label(name).checked(selected)
-                .items_center().gap(4.0).hover_group_pointer().focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
-                .child(if selected { ring } else { ring.hover(t.hover) }).child(caption)
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    if s.prefs.theme != choice {
-                        s.set_prefs(|p| p.theme = choice);
-                        tx.set_color_scheme(choice.scheme());
-                    }
-                }),
-        );
+        let option = row().key(format!("settings/theme/{name}")).role("radio").label(name)
+            .checked(selected).focus_selected(selected).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
+            .w(0.0).grow(1.0).min_w(0.0).h(h + 16.0).pl(8.0).pr(12.0).gap(10.0).items_center()
+            .radius(13.0).continuous_corners().hover_group_pointer()
+            .child(preview.child(el().absolute(0.0, 0.0).size(w, h).radius(7.0).continuous_corners().border(0.75, t.edge)))
+            .child(label(name, ty::MEDIUM, t.ink).grow(1.0));
+        let option = if selected {
+            option.fill(t.accent.alpha(0.045)).border(1.5, t.accent).child(check(t, 16.0))
+        } else {
+            option.border(1.0, t.edge).hover(t.hover).hover_border(t.ink.alpha(0.18))
+        };
+        choices = choices.child(option.on_press(move |s: &mut App, tx: &mut Tx| {
+            if s.prefs.theme != choice {
+                s.set_prefs(|p| p.theme = choice);
+                tx.set_color_scheme(choice.scheme());
+            }
+        }));
     }
     choices
 }
 
 fn accents(t: &Theme, current: Accent) -> El {
-    row().gap(4.0).role("radiogroup").label("Accent color").children(Accent::ALL.map(|a| {
+    row().gap(6.0).role("radiogroup").label("Accent color").focus_group().children(Accent::ALL.map(|a| {
         let fill = a.swatch(t.dark);
         let selected = current == a;
-        el().key(format!("settings/accent/{}", a.id())).size(26.0, 26.0).center().radius(13.0)
-            .role("radio").label(a.id()).checked(selected).focusable(true).felt().help(a.id())
-            .press_scale(0.9).hover_brightness(1.08).motion(mo::HOVER)
-            .border(1.5, if selected { fill } else { Color::TRANSPARENT })
-            .child(el().size(18.0, 18.0).radius(9.0).fill(fill))
-            .on_press(move |s: &mut App| s.set_prefs(|p| p.accent = a))
+        el().key(format!("settings/accent/{}", a.id())).size(30.0, 30.0).center().radius(15.0)
+            .role("radio").label(a.id()).checked(selected).focus_selected(selected).focusable(true).felt().help(a.id())
+            .press_scale(0.9).hover_scale(1.08).motion(mo::HOVER)
+            .border(1.5, if selected { t.accent } else { Color::TRANSPARENT })
+            .child(if selected { check(t, 22.0) } else { el().size(22.0, 22.0).radius(11.0).fill(fill) })
+            .on_press(move |s: &mut App| {
+                if s.prefs.accent != a { s.set_prefs(|p| p.accent = a); }
+            })
     }))
 }
 
 fn app_icons(t: &Theme, current: AppIcon, width: f32) -> El {
-    let count = AppIcon::ALL.len() as f32;
-    let gap = if width < 420.0 { 4.0 } else { 8.0 };
-    let size = ((width - 112.0 - (count - 1.0) * gap) / count).floor().clamp(44.0, 66.0);
-    let choices = row().role("radiogroup").label("App icon").focus_group().gap(gap)
+    let size = if width <= 560.0 { 76.0 } else { 92.0 };
+    let choices = row().role("radiogroup").label("App icon").focus_group().w_full().h_full().padding(6.0).gap(4.0)
         .children(AppIcon::ALL.map(|choice| {
             let selected = current == choice;
-            el().key(format!("settings/app-icon/{}", choice.id())).role("radio")
-                .label(choice.name()).help(choice.name()).checked(selected).focus_selected(selected)
-                .focusable(true).felt().hover_group_pointer().press_scale(mo::PRESS).motion(mo::HOVER)
-                .size(size, size).center().radius(size * 0.26).continuous_corners().hover(t.hover)
-                .border(2.0, if selected { t.accent } else { Color::TRANSPARENT })
-                .child(choice.view(size))
+            let mut tile = col().key(format!("settings/app-icon/{}", choice.id())).role("radio")
+                .label(choice.name()).checked(selected).focus_selected(selected).focusable(true)
+                .w(0.0).grow(1.0).min_w(0.0).h_full().center().radius(12.0).continuous_corners()
+                .felt().hover_group_pointer().press_scale(mo::PRESS).motion(mo::HOVER);
+            if choice == AppIcon::default() {
+                tile = tile.help("Default app icon");
+            }
+            let mut art = choice.view(size).group_scale(1.07).group_motion(mo::LIFT, mo::HOVER);
+            if selected {
+                tile = tile.child(crate::theme::control(t, el().absolute(0.0, 0.0).w_full().h_full().inert(), 12.0));
+                art = art.child(el().pin(None, None, Some(3.0), Some(3.0)).size(22.0, 22.0)
+                    .radius(11.0).fill(t.float).center().child(check(t, 18.0)));
+            } else {
+                tile = tile.hover(t.hover);
+            }
+            tile.child(art)
+                .child(label(choice.name(), rune::TextStyle { weight: if selected { 600.0 } else { 450.0 }, ..ty::SM },
+                    if selected { t.ink } else { t.muted_fg }).group_color(t.ink).a11y_hidden())
                 .on_press(move |app: &mut App| app.choose_app_icon(choice))
         }));
-    setting(t, "App icon", current.name(), choices)
+    super::icon_canvas(t, size + 44.0).child(choices)
 }
 
 /// Preview the value while dragging. Rescale and persist only once the pointer is released.
@@ -131,7 +148,7 @@ fn interface_size(t: &Theme, app: &App) -> El {
             }
         }
     })
-        .w(132.0).role("slider")
+        .w(176.0).role("slider")
         .range_value(f64::from((k * 100.0).round()), f64::from(lo * 100.0), f64::from(hi * 100.0)).range_step(5.0)
         .on_step(|s: &mut App, by, _| s.set_prefs(|p| p.ui_scale = ui_scale(p.ui_scale + by as f32 * 0.05)))
         .on_set_value(|s: &mut App, v, _| s.set_prefs(|p| p.ui_scale = ui_scale(v as f32 / 100.0)))
@@ -152,7 +169,7 @@ fn interface_size(t: &Theme, app: &App) -> El {
         reset.focusable(true).felt().hover(t.hover).press_scale(mo::PRESS).motion(mo::HOVER)
             .on_press(|s: &mut App| s.set_prefs(|p| p.ui_scale = 1.0))
     };
-    row().gap(6.0).items_center().child(slider)
+    row().gap(8.0).items_center().child(slider)
         .child(label(format!("{}%", (k * 100.0).round()), ty::MONO_SM, t.ink).w(38.0).align(rune::Align::Center))
         .child(reset)
 }
@@ -171,10 +188,11 @@ pub(super) fn general(t: &Theme, app: &App, width: f32) -> El {
     let prefs = &app.prefs;
     let shared = switch(t, "settings/global-assets", "Shared assets", prefs.global_assets, |s, on, _| s.set_prefs(|p| p.global_assets = on));
     let mut body = col().w_full()
-        .child(theme_choices(t, prefs, "settings/theme", width).mb(16.0))
-        .child(setting(t, "Accent color", "", accents(t, prefs.accent)))
-        .child(rule(t))
+        .child(super::heading(t, "App icon").pb(10.0))
         .child(app_icons(t, prefs.app_icon, width))
+        .child(super::heading(t, "Appearance").pt(20.0).pb(10.0))
+        .child(theme_choices(t, prefs, width).mb(4.0))
+        .child(setting(t, "Accent color", "", accents(t, prefs.accent)))
         .child(rule(t))
         .child(setting(t, "Interface size", "", interface_size(t, app)));
     #[cfg(not(target_os = "macos"))]

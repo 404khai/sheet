@@ -12,6 +12,23 @@ pub fn label(s: impl rune::IntoTextStr, style: TextStyle, c: Color) -> El {
     text(s).font(style).color(c)
 }
 
+/// Reuse a single 2× dot tile across the blank canvases in Home and Settings.
+pub fn blank_canvas(t: &Theme) -> El {
+    static DOT: std::sync::OnceLock<rune::Pixels> = std::sync::OnceLock::new();
+    let dot = DOT.get_or_init(|| {
+        let mut rgba = vec![0; 24 * 24 * 4];
+        for y in 11..=12 {
+            for x in 11..=12 {
+                rgba[(y * 24 + x) * 4 + 3] = 255;
+            }
+        }
+        rune::Pixels::from_rgba(24, 24, rgba)
+    });
+    let paper = if t.dark { t.well } else { t.surface_2 };
+    el().w_full().h_full().center().fill(if t.vibrant_window() { paper.alpha(0.32) } else { paper })
+        .pixels_tile(dot, [12.0, 12.0]).pixels_tint(t.ink.alpha(0.17))
+}
+
 fn pressable(t: &Theme, e: El) -> El {
     e.hover(t.hover).press(t.hover).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
 }
@@ -450,7 +467,7 @@ pub fn modal(t: &Theme, key: &str, panel: El, dismiss: impl Fn(&mut App) + 'stat
     dimmed(t, key, sheet.child(panel), dismiss)
 }
 
-/// Settings keeps the window material behind its sidebar and a quieter reading pane.
+/// Settings keeps the window material behind its tab bar and inset reading pane.
 pub fn settings_modal(t: &Theme, panel: El) -> El {
     let dismiss = |s: &mut App| s.settings = None;
     let sheet = col().key("settings/dialog").role("dialog").label("Settings").modal(true, dismiss)

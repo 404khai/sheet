@@ -103,33 +103,44 @@ pub(super) fn client(t: &Theme, app: &App, settings: &Settings, agent: Agent) ->
 }
 
 pub(super) fn diagnostics(t: &Theme, app: &App, settings: &Settings, report: Option<Report>) -> El {
-    if app.server.is_err() {
-        return rune::el();
-    }
+    let url = match &app.server {
+        Ok(addr) => format!("http://{addr}/mcp"),
+        Err(error) => {
+            return col().w_full().gap(6.0).pb(16.0)
+                .child(row().items_center().gap(7.0)
+                    .child(crate::icons::icon("alert-circle", 16.0, t.destructive))
+                    .child(super::heading(t, "Local MCP server offline")))
+                .child(label(format!("Sheet couldn’t start its server ({error}). You can still connect agents with sheet-mcp."),
+                    ty::SM, t.muted_fg).wrap().w_full());
+        }
+    };
     let (text, colour) = match report.map(|r| r.check) {
-        None => ("Checking…", t.muted_fg),
-        Some(Check::Ready) => ("MCP responded", t.success),
+        None => ("Checking connection…", t.muted_fg),
+        Some(Check::Ready) => ("The local MCP server responded.", t.success),
         Some(Check::Failed) => ("MCP did not respond. Try again.", t.destructive),
         Some(Check::NotLocal) => ("Only loopback addresses can be checked.", t.destructive),
         Some(Check::Unavailable) => ("Could not start the check. Try again.", t.destructive),
-        Some(Check::Idle) => ("Connection", t.ink),
+        Some(Check::Idle) => {
+            let hint = if app.editor().is_some_and(|ed| writing(ed, AgentKind::Other)) {
+                "Another MCP client is writing to this design."
+            } else if settings.clients.contains(&AgentKind::Other) {
+                "Another MCP client connected in the last five minutes."
+            } else if settings.clients.is_empty() {
+                "No recent sessions. Restart your agent after setup and ask it to use Sheet."
+            } else {
+                "Connected agents have used this server in the last five minutes."
+            };
+            (hint, t.muted_fg)
+        }
     };
-    let hint = if app.editor().is_some_and(|ed| writing(ed, AgentKind::Other)) {
-        "Another MCP client is writing to this design."
-    } else if settings.clients.contains(&AgentKind::Other) {
-        "Another MCP client connected in the last five minutes."
-    } else if settings.clients.is_empty() {
-        "No recent sessions. Restart your agent after setup and ask it to use Sheet."
-    } else {
-        "Connected means a session contacted this server in the last five minutes."
-    };
-    col().w_full().py(12.).gap(5.)
-        .child(row().w_full().gap(8.).items_center()
-            .child(label(text, ty::MEDIUM, colour).wrap().grow(1.).min_w(0.))
+    col().w_full().gap(8.0).pb(16.0)
+        .child(row().w_full().gap(12.0).items_center()
+            .child(super::heading(t, "Local MCP server"))
+            .child(super::copy_field(t, "settings/mcp/copy", "Copy server address", &url, url.clone()))
             .child(secondary(t, "settings/mcp/check", "Check connection")
                 .help("Ping the local server and reread configuration files. Nothing is changed.")
                 .disabled(report.is_none()).on_press(App::check_connection)))
-        .child(label(hint, ty::SM, t.muted_fg).wrap().w_full())
+        .child(label(text, ty::SM, colour).role("status").wrap().w_full())
 }
 
 fn board(ed: &Editor) -> Option<String> {
@@ -169,8 +180,7 @@ pub(super) fn starter(t: &Theme, ed: &Editor) -> El {
                 }
             });
         });
-    col().w_full().child(super::rule(t))
-        .child(super::setting(t, "Starter task", &hint, copy))
+    col().w_full().child(super::setting(t, "Starter task", &hint, copy))
         .child(super::rule(t))
 }
 
@@ -178,6 +188,39 @@ pub(super) fn starter(t: &Theme, ed: &Editor) -> El {
 mod tests {
     use super::*;
     use sheet_server::presence::{Intent, Target};
+
+    #[test]
+    fn copying_the_server_address_reports_failure_only_on_the_agents_tab() {
+        sheet_render::fonts::register();
+        let mut app = App::init_at(":memory:".into(), true);
+        app.open_settings();
+        app.server = Ok(SocketAddr::from(([127, 0, 0, 1], 49377)));
+        let settings = app.settings.as_mut().expect("settings");
+        settings.section = Section::Agents;
+        settings.clients.insert(AgentKind::Codex);
+        let mut configured = [Configuration::Missing; Agent::ALL.len()];
+        configured[0] = Configuration::NeedsUpdate;
+        configured[1] = Configuration::Current;
+        settings.agent_check = Arc::new(Mutex::new(Some(Report { configured, check: Check::Idle })));
+        let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::new(false, 1.0));
+        rt.frame(0.);
+        assert!(rt.find("settings/agent/claude-code").is_some());
+        assert!(rt.find("settings/agent/codex").is_none());
+        for switch_tab in [false, true] {
+            rt.click("settings/mcp/copy");
+            let write = rt.take_copy_request().expect("copy server address");
+            assert_eq!(write.content().text(), "http://127.0.0.1:49377/mcp");
+            if switch_tab { rt.click("settings/nav/About"); }
+            assert!(rt.complete_copy(write.id().expect("acknowledgement"), Err(rune::CopyError::Superseded)));
+            rt.frame(0.016);
+            let messages = &rt.state.settings.as_ref().expect("settings").messages;
+            if switch_tab {
+                assert!(messages.is_empty());
+            } else {
+                assert!(messages.iter().any(|line| line.contains("Couldn’t copy")));
+            }
+        }
+    }
 
     #[test]
     fn page_controls_stay_separate_from_app_settings() {
