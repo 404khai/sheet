@@ -53,21 +53,20 @@ For a small edit, match the surrounding design and skip the redesign process.
 
 ## Build the first complete frame
 
-1. Read `listVariables`, `listComponents`, and `listAssets {designId}` when
-   imagery matters. Reuse what exists. For a new theme, `setVariables` first:
-   `{"designId":"D","variables":{"ink":"#172523","paper":"#FAF8F1","edge":"24px"}}`.
-   Add the type, weights, spacing, radius and color roles you actually use.
-   Reference `var(--ink)` etc. Don't change a shared token for a local variant.
-2. `createFrame` once per screen. Pass `pageId` for a named page; omit on
-   Page 1. Omit `left`/`top` for automatic placement. Use the requested size,
-   or `{"designId":"D","name":"Departures","preset":"iPhone 18 Pro"}` for
-   mobile by default (402 × 874; respect `device.safeArea`). Frames clip.
-3. `writeHtml` with `parentId` = the returned **frameId**. Use `cssScope:"local"`
-   for section styles; the default is document-wide. Start with a named
-   shell and the important content. Add sections to the shell's **returned
-   `rootIds[0]`**, not beside it. Use `data-name`, semantic tags, flex/grid,
-   scoped class names and `<style>`. Reuse the exact component tag and props
-   from `listComponents`. Check `warnings` and revision after each call.
+1. On a known blank desktop canvas use one `writeHtml` with `preview:"final"`,
+   `expectedRevision` and a fresh `idempotencyKey`. Include shared CSS and
+   `:root` theme variables in `<style>`, then one sized, named top-level
+   element with the complete composition. This creates a frame, editable
+   variables and layers together. Use `var(--ink)` and other roles you need.
+2. In existing work reuse `listVariables`, `listComponents` and relevant
+   `listAssets`. Use `setVariables` for token changes and `cssScope:"local"`
+   for section styles. For mobile use `createFrame` once per screen with
+   the requested preset (default iPhone 18 Pro), respect `device.safeArea`
+   and pass its **frameId** as `parentId`. Omit `left`/`top` for auto placement.
+3. Use `data-name`, semantic tags, flex/grid and shared classes. Use
+   `<sheet-icon name='search'/>` for editable library icons. Use
+   `data-sheet-repeat` for repeated marks. Append sections inside the
+   returned shell ID. Check warnings and revision after each call.
 4. Inspect this composition before multiplying it across screens. Use
    [worked examples](references/worked-examples.md) for complete calls and
    [web authoring](references/web-authoring.md) for responsive CSS, components,
@@ -105,7 +104,8 @@ IDs from HTML. Respect locks: ask the designer to unlock the layer in Layers.
 
 ## Look, correct, verify
 
-1. `getWebScreenshot {designId, rootId: frameId}`. Check the target and
+1. Inspect the PNG returned by `writeHtml` or request
+   `getWebScreenshot {designId, rootId: frameId}`. Check the target and
    revision. Inspect `skippedImages` before trusting the output. Use
    `checkFonts` for specific weights and samples. Look at the whole composition, then inspect details at reading
    size. What wins attention? What wraps, clips, floats, or looks generic?
@@ -118,7 +118,8 @@ IDs from HTML. Respect locks: ask the designer to unlock the layer in Layers.
    and say what remains unjudged.
 3. On a draft, `compareBranch` before proposing or applying. For claimed
    feedback use `proposeFix` with the entire batch. Apply only when authorized.
-   After the last call for each design, `finishWork {designId}` once. Give the
+   Call `finishWork {designId}` once unless the last call returned a complete
+   `preview:"final"` for that design. Give the
    design name and `openUrl` if returned (otherwise ID), branch, frame, revision,
    what changed and what you actually checked. For Figma import, page controls
    or desktop-only actions see [native workflows](references/native-workflows.md).

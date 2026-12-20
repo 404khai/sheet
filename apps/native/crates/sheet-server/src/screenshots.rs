@@ -9,7 +9,7 @@ use sheet_model::Document;
 use sheet_render::capture::{Preview, PreviewOptions, preview};
 use sheet_render::{CaptureOptions, Captured, ImageFormat, Images};
 
-use crate::tools::{ToolError, design_images, opt_str};
+use crate::tools::{CONTENT_KEY, ToolError, design_images, load, opt_str, str_arg};
 
 #[cfg(test)]
 mod tests;
@@ -122,6 +122,48 @@ struct Directory {
 pub(super) struct Screenshots(Mutex<Directory>);
 
 impl Screenshots {
+    /// A preview failure after a commit must never tell an agent to repeat the write.
+    /// Keep the normal receipt first, including for clients that only read text.
+    pub fn attach_frame(&self, db: &Db, args: &Value, result: &mut Value) {
+        match self.written_frame(db, args, result) {
+            Ok((root, shot)) => {
+                result["preview"] = metadata(&shot);
+                result["preview"]["rootId"] = json!(root);
+                result[CONTENT_KEY] = json!([
+                    { "type": "text", "text": result.to_string() },
+                    { "type": "image", "mimeType": "image/png", "data": crate::base64_encode(&shot.image.bytes) },
+                ]);
+            }
+            Err(error) => {
+                result["preview"] = json!({
+                    "complete": false,
+                    "error": format!("Edit saved. Preview unavailable ({}). Check the current frame with getWebScreenshot.", error.0),
+                });
+            }
+        }
+    }
+
+    fn written_frame(&self, db: &Db, args: &Value, result: &Value) -> Result<(String, Arc<Preview>), ToolError> {
+        let design = str_arg(args, "designId")?;
+        let draft = opt_str(args, "draftId");
+        let (doc, revision) = load(db, design, draft)?;
+        if result["revision"] != revision {
+            return Err(ToolError(format!("the design is now at revision {revision}")));
+        }
+        let first = result["rootIds"][0].as_str().ok_or("no frame in this edit")?;
+        let mut root = first;
+        while let Some(parent) = doc.nodes.get(root).and_then(|node| node.parent_id()) {
+            if doc.is_page_node(parent) { break; }
+            root = parent;
+        }
+        // A keyed edit originally sent without a preview can span several frames.
+        if root == first && result["rootIds"].as_array().is_some_and(|ids| ids.len() > 1) {
+            return Err(ToolError("the original edit spans multiple frames".into()));
+        }
+        let request = json!({ "rootId":root, "draftId":draft, "maxPixels":1_600_000 });
+        Ok((root.to_owned(), self.png(db, &doc, revision, &request)?))
+    }
+
     pub fn png(
         &self,
         db: &Db,

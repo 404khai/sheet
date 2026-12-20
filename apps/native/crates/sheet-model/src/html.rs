@@ -47,6 +47,14 @@ pub struct Import {
     pub rule_count: usize,
 }
 
+/// The host supplies bundled shapes so the model has no icon library dependency.
+pub struct InlineIcon {
+    pub attributes: crate::Props,
+    pub shapes: Vec<(String, crate::Props)>,
+}
+
+pub type IconResolver = fn(library: &str, name: &str) -> Option<InlineIcon>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Raw {
     El { tag: String, attrs: Vec<(String, String)>, children: Vec<Raw> },
@@ -56,26 +64,106 @@ pub(crate) enum Raw {
 const VOID: [&str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
 const DROPPED: [&str; 6] = ["script", "noscript", "template", "iframe", "object", "title"];
 
+fn expand_icon(attrs: &mut Vec<(String, String)>, children: &mut Vec<Raw>, resolve: IconResolver, remaining: &mut usize) -> Result<(), String> {
+    if !children.iter().all(|c| matches!(c, Raw::Text(t) if t.trim().is_empty())) {
+        return Err("Use an empty <sheet-icon name='search'/>. Place labels beside it. Nothing was imported.".into());
+    }
+    let mut take = |key: &str| attrs.iter().position(|(k, _)| k == key).map(|i| attrs.remove(i).1);
+    let name = take("name").filter(|s| !s.trim().is_empty() && s.len() <= 128)
+        .ok_or("Give sheet-icon a bundled name from searchIcons. Nothing was imported.")?;
+    let library = take("library").unwrap_or_else(|| "lucide".into());
+    let size = take("size").unwrap_or_else(|| "24".into());
+    if !size.parse::<f32>().is_ok_and(|n| n > 0. && n <= 2048.) {
+        return Err("Use an icon size in pixels above 0 and up to 2048. Nothing was imported.".into());
+    }
+    let Some(mut icon) = resolve(&library, &name) else {
+        return Err(format!("Unknown sheet-icon `{name}`. Check library and name with searchIcons. Nothing was imported."));
+    };
+    *remaining = remaining.checked_sub(1 + icon.shapes.len()).ok_or("Too many icons. Split the import into sections.")?;
+    icon.attributes.insert("width".into(), size.clone());
+    icon.attributes.insert("height".into(), size);
+    for (key, value) in attrs.drain(..) {
+        if !matches!(key.as_str(), "viewBox" | "data-icon-library" | "data-icon-name") {
+            icon.attributes.insert(key.into(), value);
+        }
+    }
+    *attrs = icon.attributes.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+    *children = icon.shapes.into_iter().map(|(tag, attributes)| Raw::El {
+        tag, attrs: attributes.into_iter().map(|(k, v)| (k.to_string(), v)).collect(), children: Vec::new(),
+    }).collect();
+    Ok(())
+}
+
+/// Expand shorthand before assigning IDs, sibling order and component slots.
+/// Only small, empty leaves can be repeated. No nested expansion or shared IDs.
+fn push_raw(out: &mut Vec<Raw>, mut raw: Raw, remaining: &mut usize, icons: Option<IconResolver>) -> Result<(), String> {
+    let Raw::El { tag, attrs, children } = &mut raw else {
+        out.push(raw);
+        return Ok(());
+    };
+    if tag == "sheet-icon" && let Some(resolve) = icons {
+        expand_icon(attrs, children, resolve, remaining)?;
+        *tag = "svg".into();
+    }
+    let Some(at) = attrs.iter().position(|(k, _)| k.eq_ignore_ascii_case("data-sheet-repeat")) else {
+        out.push(raw);
+        return Ok(());
+    };
+    let (_, spec) = attrs.remove(at);
+    if !children.iter().all(|c| matches!(c, Raw::Text(t) if t.trim().is_empty()))
+        || !matches!(tag.as_str(), "div" | "i" | "span" | "b")
+        || attrs.len() > 3
+        || attrs.iter().enumerate().any(|(i, (k, _))| attrs[..i].iter().any(|(prev, _)| prev == k))
+        || attrs.iter().any(|(k, _)| !matches!(k.as_str(), "class" | "style" | "data-name"))
+        || attrs.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>() > 1024
+    {
+        return Err("Use data-sheet-repeat on an empty div, i, span or b with a short class, style or data-name. Nothing was imported.".into());
+    }
+    children.clear();
+    let invalid = "Use data-sheet-repeat with a positive count or a list of sizes like `height:8 24 12` in px or %. Nothing was imported.";
+    let limit = "Too many repeated layers. Split the markup into smaller sections. Nothing was imported.";
+    let Some((property, sizes)) = spec.split_once(':') else {
+        let count = spec.trim().parse::<usize>().ok().filter(|&n| n > 0).ok_or(invalid)?;
+        *remaining = remaining.checked_sub(count).ok_or(limit)?;
+        out.extend(std::iter::repeat_n(raw, count));
+        return Ok(());
+    };
+    let property = property.trim();
+    if !matches!(property, "width" | "height") || sizes.trim().is_empty() { return Err(invalid.into()); }
+    let base = attrs.iter().position(|(k, _)| k == "style")
+        .map(|i| format!("{};", attrs.remove(i).1)).unwrap_or_default();
+    for value in sizes.split_ascii_whitespace() {
+        *remaining = remaining.checked_sub(1).ok_or(limit)?;
+        let unit = if value.ends_with('%') { "%" } else { "px" };
+        let number = value.strip_suffix(unit).unwrap_or(value);
+        let size = number.parse::<f32>().ok().filter(|n| n.is_finite() && *n >= 0.).ok_or(invalid)?;
+        let mut copy = attrs.clone();
+        copy.push(("style".into(), format!("{base}{property}:{size}{unit}")));
+        out.push(Raw::El { tag: tag.clone(), attrs: copy, children: Vec::new() });
+    }
+    Ok(())
+}
+
 /// Markup parsed into raw elements, plus the CSS of its `<style>` blocks.
-fn parse(html: &str, warnings: &mut Vec<String>) -> (Vec<Raw>, String) {
+fn parse(html: &str, warnings: &mut Vec<String>, icons: Option<IconResolver>) -> Result<(Vec<Raw>, String), String> {
     let lower = html.to_ascii_lowercase();
     let b = html.as_bytes();
     let mut css = String::new();
     // Open elements: (tag, attrs, children). The bottom one collects the top level.
     let mut stack: Vec<(String, Vec<(String, String)>, Vec<Raw>)> = vec![(String::new(), Vec::new(), Vec::new())];
     let mut i = 0;
-    let push = |stack: &mut Vec<(String, Vec<(String, String)>, Vec<Raw>)>, raw: Raw| {
-        if let Some(top) = stack.last_mut() {
-            top.2.push(raw);
-        }
+    let mut remaining = MAX_IMPORT_NODES;
+    let mut push = |stack: &mut Vec<(String, Vec<(String, String)>, Vec<Raw>)>, raw: Raw| {
+        let top = stack.last_mut().ok_or("Missing import root.")?;
+        push_raw(&mut top.2, raw, &mut remaining, icons)
     };
     while i < b.len() {
         let Some(lt) = html[i..].find('<').map(|o| i + o) else {
-            push(&mut stack, Raw::Text(html[i..].to_owned()));
+            push(&mut stack, Raw::Text(html[i..].to_owned()))?;
             break;
         };
         if lt > i {
-            push(&mut stack, Raw::Text(html[i..lt].to_owned()));
+            push(&mut stack, Raw::Text(html[i..lt].to_owned()))?;
         }
         i = lt;
         let rest = &html[i..];
@@ -96,7 +184,7 @@ fn parse(html: &str, warnings: &mut Vec<String>) -> (Vec<Raw>, String) {
             {
                 while stack.len() > at {
                     if let Some((tag, attrs, children)) = stack.pop() {
-                        push(&mut stack, Raw::El { tag, attrs, children });
+                        push(&mut stack, Raw::El { tag, attrs, children })?;
                     }
                 }
             }
@@ -105,7 +193,7 @@ fn parse(html: &str, warnings: &mut Vec<String>) -> (Vec<Raw>, String) {
         // A start tag: a name, attributes, then `>` or `/>`.
         let name_len = rest[1..].find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | ':' | '_' | '.'))).unwrap_or(rest.len() - 1);
         if name_len == 0 {
-            push(&mut stack, Raw::Text("<".into()));
+            push(&mut stack, Raw::Text("<".into()))?;
             i += 1;
             continue;
         }
@@ -179,18 +267,18 @@ fn parse(html: &str, warnings: &mut Vec<String>) -> (Vec<Raw>, String) {
             continue;
         }
         if self_closing || VOID.contains(&low.as_str()) {
-            push(&mut stack, Raw::El { tag, attrs, children: Vec::new() });
+            push(&mut stack, Raw::El { tag, attrs, children: Vec::new() })?;
         } else {
             stack.push((tag, attrs, Vec::new()));
         }
     }
     while stack.len() > 1 {
         if let Some((tag, attrs, children)) = stack.pop() {
-            push(&mut stack, Raw::El { tag, attrs, children });
+            push(&mut stack, Raw::El { tag, attrs, children })?;
         }
     }
     let top = stack.pop().map(|s| s.2).unwrap_or_default();
-    (unwrap_document(top), css)
+    Ok((unwrap_document(top), css))
 }
 
 /// `<html>`, `<head>` and `<body>` fold into their content; head content other than styles
@@ -745,8 +833,12 @@ impl Document {
     }
 
     pub fn import_html_with_scope(&self, html: &str, target: Target<'_>, scope: CssScope) -> Result<Import, String> {
+        self.import_html_with_icons(html, target, scope, None)
+    }
+
+    pub fn import_html_with_icons(&self, html: &str, target: Target<'_>, scope: CssScope, icons: Option<IconResolver>) -> Result<Import, String> {
         let mut warnings = Vec::new();
-        let (raws, css) = parse(html, &mut warnings);
+        let (raws, css) = parse(html, &mut warnings, icons)?;
         self.import_raw(&raws, &css, target, scope, warnings)
     }
 

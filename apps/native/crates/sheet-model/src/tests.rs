@@ -999,6 +999,48 @@ mod variables {
 }
 
 #[test]
+fn repeated_html_leaves_become_ordered_independently_editable_nodes() {
+    use crate::html::Target;
+    let blank = Document::empty("d", "Chart", 0.);
+    let target = Target::Append { parent: None };
+    let import = |body: &str| {
+        let plan = blank.import_html(body, target).expect("parse");
+        assert!(plan.warnings.is_empty());
+        blank.apply(&Transaction::new("Import", plan.operations)).expect("import")
+    };
+    let repeated = import("<main><i class='bar' data-sheet-repeat='height:8 12.5 5'/><b data-sheet-repeat='2'/><p>End</p></main>");
+    let expanded = import("<main><i class='bar' style='height:8px'/><i class='bar' style='height:12.5px'/><i class='bar' style='height:5px'/><b/><b/><p>End</p></main>");
+    let doc = &repeated.document;
+    assert_eq!(doc.portable_html(), expanded.document.portable_html());
+    let tree = doc.index();
+    let children = tree.children(&doc.roots[0]);
+    assert_eq!(children.len(), 6);
+    assert_eq!(doc.element(&children[1]).expect("second bar").styles["height"], "12.5px");
+    assert_ne!(children[3], children[4]);
+    assert!(!doc.apply(&repeated.inverse).expect("undo").document.differs(&blank));
+    let widths = import("<div><span style='color:blue;width:1px' data-sheet-repeat='width:25% 10px' /></div>");
+    let full = import("<div><span style='color:blue;width:25%'/><span style='color:blue;width:10px'/></div>");
+    assert_eq!(widths.document.portable_html(), full.document.portable_html());
+}
+
+#[test]
+fn repeated_html_never_duplicates_identity_children_or_unbounded_input() {
+    let blank = Document::empty("d", "Marks", 0.);
+    let target = crate::html::Target::Append { parent: None };
+    for invalid in [
+        "<i data-sheet-repeat='0'/>", "<span data-sheet-repeat='height:'/>",
+        "<b data-sheet-repeat='width:-1'/>", "<i data-sheet-repeat='height:NaN 3'/>",
+        "<div data-sheet-repeat='height:1e80'/>", "<div data-sheet-repeat='width:20vw'/>",
+        "<div data-sheet-repeat='left:1 2'/>", "<div data-sheet-repeat='2' id='clash'/>",
+        "<i data-sheet-repeat='2' data-sheet-repeat='3'/>", "<i data-sheet-repeat='2'>Label</i>",
+        "<b data-sheet-repeat='2'><span data-sheet-repeat='2'/></b>",
+        "<div data-sheet-repeat='9999999999'/>", "<i data-sheet-repeat='3000'/><b data-sheet-repeat='2001'/>",
+    ] {
+        assert!(blank.import_html(invalid, target).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn local_css_import_marks_only_new_roots_and_undo_removes_the_rules() {
     use crate::html::{CssScope, Target};
     let doc = Document::empty("d", "Scope", 0.);

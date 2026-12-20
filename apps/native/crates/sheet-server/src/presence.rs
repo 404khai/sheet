@@ -362,6 +362,21 @@ impl Presence {
         crossed
     }
 
+    /// A final preview may finish after a new call took the same session's badge.
+    /// Retire only this call, and never interrupt an overlapping edit.
+    pub(crate) fn finish_if_current(&self, design: &str, call: u64) {
+        let removed = self.with(None, |map| {
+            let Some(room) = map.get_mut(design) else { return false };
+            let Some(badge) = room.badges.iter().find(|a| a.call == call) else { return false };
+            if room.running.values().any(|s| *s == badge.agent.session) { return false; }
+            let session = badge.agent.session.clone();
+            room.remove(&session);
+            if room.badges.is_empty() { map.remove(design); }
+            true
+        });
+        if removed { self.changed(); }
+    }
+
     pub fn finish(&self, design: &str, session: &str) {
         self.with(None, |map| {
             if let Some(room) = map.get_mut(design) {

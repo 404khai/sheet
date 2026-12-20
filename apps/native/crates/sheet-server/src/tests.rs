@@ -387,6 +387,24 @@ fn crossings_require_committed_changes_on_the_same_target_not_cursor_ids() {
 }
 
 #[test]
+fn final_preview_leaves_overlapping_work_visible() {
+    use crate::presence::{Agent, AgentKind, Presence};
+    let p = Presence::default();
+    let agent = Agent { session: "a".into(), kind: AgentKind::Codex, name: "A".into() };
+    let begin = || p.begin("d", &agent, "writeHtml", &[], None);
+    let first = begin();
+    let second = begin();
+    p.complete("d", first, true);
+    p.finish_if_current("d", first);
+    assert_eq!(p.in_design("d", sheet_db::now_ms())[0].call, second);
+    let third = begin();
+    p.complete("d", third, true);
+    p.finish_if_current("d", third);
+    p.complete("d", second, true);
+    assert_eq!(p.in_design("d", sheet_db::now_ms())[0].call, third);
+}
+
+#[test]
 fn reads_do_not_extend_claims_and_late_completions_do_not_resurrect_them() {
     use crate::presence::{Agent, AgentKind, CLAIM_MS, Commit, Presence};
     let p = Presence::default();
@@ -713,6 +731,109 @@ fn screenshots_and_image_exports_render_the_design() {
 
     let (missing, err) = call(addr, &sid, "getWebScreenshot", json!({ "designId": design, "rootId": "nope" }));
     assert!(err, "{missing}");
+}
+
+#[test]
+fn write_html_resolves_bundled_icons_and_rejects_invalid_requests_atomically() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let design = db.create("Toolbar").expect("design").id;
+    let write = |html, preview| ctx.call("writeHtml", &json!({"designId":design,"html":html,"preview":preview,"expectedRevision":0}));
+    for (html, preview) in [
+        ("<div/>", "invalid"), ("<div/><div/>", "final"), ("<style>p{color:blue}</style>", "frame"),
+        ("<div><sheet-icon name='missing-icon-xyz'/></div>", "final"),
+        ("<div><sheet-icon name='search'>lost</sheet-icon></div>", "frame"),
+        ("<div><sheet-icon name='search' size='-1'/></div>", "frame"),
+    ] {
+        assert!(write(html, preview).is_err(), "{html}");
+        assert_eq!(db.revision(&design).expect("unchanged"), Some(0));
+    }
+    let result = write("<div style='width:100px;height:60px'><sheet-icon name='search' size='18' class='mark' stroke-width='1.5'/></div>", "final")
+        .unwrap_or_else(|e| panic!("{}", e.0));
+    assert_eq!(result["preview"]["complete"], true);
+    let doc = db.get(&design).expect("read").document;
+    let tree = doc.index();
+    let id = &tree.children(&doc.roots[0])[0];
+    let icon = doc.element(id).expect("icon");
+    assert_eq!(icon.tag, "svg");
+    assert_eq!(icon.attributes["width"], "18");
+    assert_eq!(icon.attributes["stroke-width"], "1.5");
+    assert_eq!(icon.attributes["class"], "mark");
+    assert_eq!(sheet_icons::info(doc.nodes.get(id)), Some((sheet_icons::Library::Lucide, "Search".into())));
+    assert!(!tree.children(id).is_empty());
+    assert_eq!(result["nodes"], doc.nodes.len());
+    assert!(!doc.portable_html().contains("sheet-icon"));
+    assert!(ctx.call("styleIcon", &json!({"designId":design,"nodeId":id,"color":"#123456"})).is_ok());
+}
+
+#[test]
+fn write_html_previews_the_committed_frame_and_finishes_only_on_request() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let presence = crate::Presence::default();
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), presence.clone()).expect("server");
+    let sid = client(addr, "codex");
+    let design = call(addr, &sid, "createDesign", json!({"name":"Preview"})).0["id"].as_str().expect("design").to_owned();
+    let send = |name: &str, args: Value| post(addr, Some(&sid), &json!({
+        "id":2, "method":"tools/call", "params":{"name":name,"arguments":args},
+    })).1["result"].clone();
+    let write = json!({
+        "designId":design, "expectedRevision":0, "idempotencyKey":"first", "preview":"frame",
+        "html":"<style>:root{--ink:#123456}main{background:var(--ink)}</style><main style='width:320px;height:200px'><section>Label</section></main>",
+    });
+    let result = send("writeHtml", write.clone());
+    let read = |r: &Value| serde_json::from_str::<Value>(r["content"][0]["text"].as_str().expect("receipt")).expect("JSON");
+    let receipt = read(&result);
+    assert_eq!(receipt["applied"], true);
+    assert_eq!(receipt["revision"], 1);
+    let root = &receipt["rootIds"][0];
+    assert_eq!(&receipt["preview"]["rootId"], root);
+    assert_eq!(receipt["preview"]["complete"], true);
+    assert_eq!(receipt["preview"]["width"], 320);
+    assert_eq!(receipt["preview"]["height"], 200);
+    assert_eq!(call(addr, &sid, "listVariables", json!({"designId":design})).0["variables"]["ink"], "#123456");
+    let shot = send("getWebScreenshot", json!({"designId":design,"rootId":root}));
+    assert_eq!(result["content"][1]["type"], "image");
+    assert_eq!(result["content"][1], shot["content"][0]);
+    let retry = send("writeHtml", write.clone());
+    assert_eq!(read(&retry)["duplicate"], true);
+    assert_eq!(retry["content"][1], result["content"][1]);
+    assert_eq!(presence.in_design(&design, sheet_db::now_ms()).len(), 1);
+
+    let finish = send("writeHtml", json!({
+        "designId":design, "parentId":root, "expectedRevision":1,
+        "html":"<p>One</p><p>Two</p>", "preview":"final",
+    }));
+    assert_eq!(&read(&finish)["preview"]["rootId"], root);
+    assert_eq!(read(&finish)["revision"], 2);
+    assert!(presence.in_design(&design, sheet_db::now_ms()).is_empty());
+    let late = send("writeHtml", write);
+    let duplicate = read(&late);
+    assert_eq!(duplicate["duplicate"], true);
+    assert_eq!(duplicate["currentRevision"], 2);
+    assert_eq!(duplicate["preview"]["complete"], false);
+    assert_eq!(late["content"].as_array().expect("no unrelated image").len(), 1);
+    let stale = read(&send("writeHtml", json!({
+        "designId":design, "expectedRevision":1, "html":"<div/>", "preview":"final",
+    })));
+    assert_eq!(stale["reason"], "stale");
+    assert!(stale.get("preview").is_none());
+    let incomplete = read(&send("writeHtml", json!({
+        "designId":design, "parentId":root, "expectedRevision":2, "preview":"final",
+        "html":"<img src='file:///PRIVATE' style='width:32px;height:32px'/>",
+    })));
+    assert_eq!(incomplete["applied"], true);
+    assert_eq!(incomplete["preview"]["complete"], false);
+    assert!(!incomplete.to_string().contains("PRIVATE"));
+    assert_eq!(presence.in_design(&design, sheet_db::now_ms()).len(), 1);
+
+    let mut multi = json!({"designId":design, "html":"<div/><div/>", "idempotencyKey":"pair"});
+    assert_eq!(read(&send("writeHtml", multi.clone()))["revision"], 4);
+    multi["preview"] = json!("final");
+    let retry = read(&send("writeHtml", multi));
+    assert_eq!(retry["duplicate"], true);
+    assert_eq!(retry["preview"]["complete"], false);
+    assert_eq!(retry["revision"], 4);
 }
 
 #[test]

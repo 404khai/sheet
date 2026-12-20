@@ -40,6 +40,27 @@ classes or conditions. They can also mask a later responsive rule.
 ## Write HTML into a design
 
 `writeHtml` imports plain HTML and optional `<style>` in one undoable step.
+For a new desktop frame, include the entire design in one sized element.
+The global `:root` rule supplies editable variables. A complete final preview
+returns the frame PNG for inspection and ends your presence.
+
+```json
+{
+  "designId":"D","expectedRevision":0,"idempotencyKey":"activity-1","preview":"final",
+  "html":"<style>:root{--ink:#172523;--paper:#faf8f1}.activity{display:flex;align-items:center;gap:8px;padding:24px;color:var(--ink);background:var(--paper)}.tick{width:6px;background:currentColor}</style><main class='activity' data-name='Activity' style='width:400px;height:140px;box-sizing:border-box'><sheet-icon name='activity' size='20'/>Activity<i class='tick' data-sheet-repeat='height:8 24 12 32'/></main>"
+}
+```
+
+- `<sheet-icon name='search' size='18'/>` expands into the same editable SVG
+  as inserting a bundled icon. Defaults are Lucide and 24 px. For Hugeicons
+  use `library='hugeicons'`. Check unfamiliar names with `searchIcons`.
+- Turn an empty `i`, `b`, `div` or `span` into independent sibling layers with
+  `data-sheet-repeat='6'` or `data-sheet-repeat='width:10% 30% 60%'`.
+  Only `class`, `style` and `data-name` may accompany it (1 KiB combined).
+  Use space-separated nonnegative widths or heights in px (default) or %.
+  The generated size overrides that inline dimension. Each layer counts
+  toward the 5,000-node import limit. Export contains ordinary elements.
+
 Here's a **section** inside an existing shell, assuming the variables exist:
 
 ```json
@@ -59,8 +80,8 @@ Here's a **section** inside an existing shell, assuming the variables exist:
 - The response includes `rootIds`, `revision`, `nodes`, `rules` and `warnings`.
   An HTML `id` or `data-name` is **not** a Sheet node ID. Get nested IDs via
   `getTreeSummary`. Keep a map of frame → content root → important controls.
-- Write one meaningful section at a time (5,000 imported nodes maximum per
-  call). `cssScope:"local"` restricts new selectors to the inserted elements
+- Split large imports at section boundaries.
+  `cssScope:"local"` restricts new selectors to the inserted elements
   and their descendants; `:root` binds to the new roots. Wrap bare text in an
   element. Keyframes require shared CSS. Existing rules still cascade in.
   The default `cssScope:"global"` appends rules to `Imported CSS` across
@@ -91,8 +112,8 @@ Name layers you will want to find again with `data-name` (`"Nav"`, `"Hero"`,
 
 ## Set up the system first
 
-`listVariables` returns `variables` and `modes`. Reuse them first. For new
-roles use `setVariables`, not a duplicate `theme` stylesheet:
+`listVariables` returns `variables` and `modes`. Reuse them first. To extend
+an existing theme use `setVariables`.
 
 ```json
 {

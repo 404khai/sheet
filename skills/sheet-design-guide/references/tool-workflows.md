@@ -34,10 +34,10 @@ else's work to recover your own.
 
 1. Confirm the required tools are callable. `createDesign` starts empty on
    Page 1. Don't create a second design when the request is for another screen.
-2. For original work, use `setVariables` for a small coherent set of roles.
-   `createFrame` once per screen, then `writeHtml` for one section at a time.
-   When adding to a design, read existing variables, components and relevant
-   asset choices first. See [authoring](web-authoring.md).
+2. On a blank desktop canvas, send one [complete frame](web-authoring.md#write-html-into-a-design)
+   with `writeHtml`, shared `:root` variables and `preview:"final"`. For mobile
+   use `createFrame` first. When adding to an existing design, read its variables,
+   components and relevant assets first.
 3. For a requested website copy, use `captureWebsite {designId, url}` instead
    of an empty frame. It loads a signed-out Chrome profile. Choose `width`
    and `height` for the viewport, `fullPage` for loaded content up to 16 MP,
@@ -159,6 +159,12 @@ scopes the document used for context where supported.
 
 ## Validate the visual result
 
+Use the PNG after the `writeHtml` receipt when available. `preview:"frame"`
+keeps your presence. `preview:"final"` ends it after a complete capture.
+Check `preview.rootId`, `preview.complete`, `preview.skippedImages` and the
+image. If the edit succeeded but the preview failed, inspect the current
+revision with `getWebScreenshot`. Repeating an unkeyed write adds more layers.
+
 `getWebScreenshot` returns a native PNG and metadata including `target`,
 `revision`, `width` and `height`. Check them against the intended edit.
 Capture the first complete composition, relevant refinements and final state.
@@ -197,8 +203,8 @@ can bridge the gap. Otherwise:
 Use the [format guide](assets-and-exports.md#pick-an-export) and test the
 actual artifact. Test interactive paths in [Play](prototypes.md#try-the-result).
 Return `openUrl` only when provided. Otherwise use the design ID and `openHint`;
-don't fabricate editor links. `finishWork {designId}` ends your presence,
-not a save or a merge. Make it the last call once per design.
+don't fabricate editor links. End presence with `finishWork {designId}`
+unless the last call already returned a complete final preview.
 
 ## Failure guide
 

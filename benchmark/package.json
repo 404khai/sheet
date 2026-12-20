@@ -1,0 +1,14 @@
+{
+  "name": "sheet-signal-benchmark",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "plan": "node scripts/protocol.mjs",
+    "test": "node --test test/*.test.mjs",
+    "record": "node scripts/record.mjs",
+    "review": "node scripts/review.mjs",
+    "summary": "node scripts/summary.mjs"
+  }
+}

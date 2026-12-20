@@ -59,6 +59,19 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 | **Comments & multi-agent** | `listComments`, `waitForComments`, `getCommentContext`, `createComment`, `replyToComment`, `editCommentMessage`, `reactToComment`, `claimComment`, `proposeFix`, `resolveComment`, `listAgents`, `finishWork` |
 | **Screenshots & exports** | `getWebScreenshot`, `exportDesign`, `exportCode` |
 
+### Building a frame
+
+For a blank desktop canvas send one `writeHtml` with a global `<style>` block,
+`:root` variables and a single sized top-level element. Use
+[`<sheet-icon>` and `data-sheet-repeat`](../skills/sheet-design-guide/references/web-authoring.md#write-html-into-a-design)
+for bundled SVGs and repeated editable layers. They expand inside the same undoable transaction.
+
+Add `preview:"frame"` to receive the enclosing frame PNG after the text receipt.
+`preview:"final"` also ends presence after a complete capture. Both require one
+frame and cap output at 1.6 MP without changing layout. Inspect the image,
+`preview.complete` and `preview.skippedImages`. If a saved edit reports
+`preview.error`, request a screenshot of the current revision. The edit is intact.
+
 ### Working on an existing design
 
 - With `getSelection` use `strict:true` and the intended design and draft, plus `compact:true` for IDs without markup. Search with `getTreeSummary` and `query`, then use `getWebDocument` with `nodeIds` for exact records. Continue with the returned cursor and the same scope, filters and revision.
@@ -73,7 +86,7 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 - **Retries:** Use a new `transaction.id` for each transaction, or `idempotencyKey` for `writeHtml`, `editLayer`, `setText` or `styleTextRange`. A committed key can only replay the same intent on the same design and target. A duplicate reports `originalRevision`, `currentRevision` and the original result IDs. Unkeyed appends always create new layers. Check `tools/list` before sending guards to other tools.
 - **Targeting:** Supply at most one of `parentId`, `pageId` and `replaceId`. Element placement does not scope CSS: `writeHtml` defaults to global rules. Use `cssScope:"local"` to limit imported styles to the new roots and their descendants. `getComputedStyles` with `includeSources:true` shows where effective values came from.
 - Destructive MCP calls require explicit confirmation (`confirmed: true`). `deleteDesign` permanently removes the design, its versions, drafts and comments. Ask the user before calling it. The action can’t be undone.
-- **Live presence:** Avatars and cursors show activity, not locks. A crossing warning means two sessions edited the same nodes on Main or the same draft within 30 seconds. Reads, rejected edits, previews and retries don't renew that window. Call `finishWork` when done.
+- **Live presence:** Avatars and cursors show activity, not locks. A crossing warning means two sessions edited the same nodes on Main or the same draft within 30 seconds. Reads, rejected edits, previews and retries don't renew that window. Call `finishWork` unless the last call already returned a complete final preview.
 
 ## Local HTTP endpoints
 

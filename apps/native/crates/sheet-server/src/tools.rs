@@ -376,6 +376,12 @@ impl crate::Shared {
         let success = result.as_ref().is_ok_and(|v| v["reason"] != "stale" && v["unresolved"].as_array().is_none_or(Vec::is_empty));
         let inactive = result.as_ref().is_ok_and(|v| v["applied"] == false || v["duplicate"] == true);
         let crossed = self.presence.conclude(design, id, success, inactive, call.commit.into_inner());
+        if name == "writeHtml" && args["preview"] == "final"
+            && result.as_ref().is_ok_and(|v| v["preview"]["complete"] == true)
+            && let Some(id) = id
+        {
+            self.presence.finish_if_current(design, id);
+        }
         (result, self.company(ctx.agent, design, &crossed))
     }
 

@@ -66,7 +66,7 @@ For payloads that the advertised schema describes as generic objects, read
 | Tool | Required arguments | Optional arguments |
 |---|---|---|
 | `applyWebTransaction` | `designId`, `expectedRevision`, `transaction` | `draftId`, `dryRun`, `verbose` |
-| `writeHtml` | `designId`, `html` | `draftId`, `parentId`, `pageId`, `replaceId`, `label`, `expectedRevision`, `idempotencyKey`, `cssScope` |
+| `writeHtml` | `designId`, `html` | `draftId`, `parentId`, `pageId`, `replaceId`, `label`, `expectedRevision`, `idempotencyKey`, `cssScope`, `preview` |
 | `editLayer` | `designId`, `expectedRevision`, `nodeId`, `action` | `draftId`, `idempotencyKey`, `mapIds`, `targetId`, `position` |
 | `setText` | `designId`, `nodeId`, `text` | `draftId`, `expectedRevision`, `idempotencyKey` |
 | `styleTextRange` | `designId`, `nodeId`, `start`, `end`, `expectedRevision`, `idempotencyKey` | `draftId`, `color`, `fontWeight` |
@@ -165,6 +165,9 @@ The table lists unconditional schema requirements. Choose the other inputs by in
   for Page 1. It and `setText` accept an optional `expectedRevision` and
   `idempotencyKey`. A duplicate returns the original receipt, including
   `rootIds` for HTML, not a new change. Read `currentRevision` for the head.
+  Use `preview:"frame"` for the enclosing frame PNG after the receipt.
+  `preview:"final"` also ends presence when `preview.complete` is true.
+  Inspect the image. If rendering failed after saving, retry the screenshot only.
 - `getComputedStyles` separates authored `inline`, winning `styles`, and
   `effective` values including inherited type. Ask for `includeSources:true`
   to identify the declaring node, rule, shorthand, priority and active tokens.
@@ -208,6 +211,7 @@ For an authorized client implementing MCP directly against Sheet:
    than dumping bytes into context. Read trailing collaboration notes too.
    On an expired session, initialize again and recheck target, claims and
    prior writes. Never replay a whole batch blindly.
-5. Send `finishWork` for each design when done. For HTTP, close the session
+5. Send `finishWork` unless a complete final preview ended work on that design.
+   For HTTP, close the session
    with `DELETE /mcp` and its session header. For stdio, use the same RPC
    messages one per line in a single process, without HTTP headers.

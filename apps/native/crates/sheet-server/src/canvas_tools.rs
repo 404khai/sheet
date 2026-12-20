@@ -192,6 +192,11 @@ impl Call<'_> {
 
     pub fn write_html(&self, args: &Value) -> Out {
         let html = str_arg(args, "html")?;
+        let preview = match args.get("preview") {
+            None => false,
+            Some(v) if v == "frame" || v == "final" => true,
+            _ => return Err(ToolError("Choose preview `frame` or `final`, or omit it. Nothing was imported.".into())),
+        };
         let replace = opt_str(args, "replaceId");
         let parent = opt_str(args, "parentId");
         let page = opt_str(args, "pageId");
@@ -205,7 +210,9 @@ impl Call<'_> {
             Some(v) if v == "global" => CssScope::Global,
             _ => return Err(ToolError("Choose cssScope `local` or `global`. Nothing was imported.".into())),
         };
-        self.edit(args, ("writeHtml", html, replace, parent, page, label, scope == CssScope::Local), |doc| {
+        // Rendering is a response option. Keep it out of both the edit fingerprint
+        // and the stored receipt, so retrying a committed write never stores a PNG.
+        let mut result = self.edit(args, ("writeHtml", html, replace, parent, page, label, scope == CssScope::Local), |doc| {
             if let Some(page) = page && !doc.is_page_node(page) {
                 return Err(ToolError(format!("`{page}` is not a page of this design; call listPages for page ids. Nothing was written.")));
             }
@@ -213,7 +220,14 @@ impl Call<'_> {
                 Some(id) => Target::Replace { id },
                 None => Target::Append { parent: parent.or(page) },
             };
-            let plan = doc.import_html_with_scope(html, target, scope).map_err(ToolError)?;
+            let plan = doc.import_html_with_icons(html, target, scope, Some(sheet_icons::inline_icon)).map_err(ToolError)?;
+            if preview {
+                let container = parent.or_else(|| replace.and_then(|id| doc.nodes.get(id)?.parent_id()));
+                let inside_frame = container.is_some_and(|id| !doc.is_page_node(id));
+                if plan.roots.is_empty() || (!inside_frame && plan.roots.len() > 1) {
+                    return Err(ToolError("Preview needs one frame. Wrap the content in a frame or omit preview and use getWebScreenshot. Nothing was imported.".into()));
+                }
+            }
             let mut result = json!({
                 "rootIds": plan.roots, "nodes": plan.node_count, "rules": plan.rule_count, "warnings": plan.warnings,
             });
@@ -232,7 +246,11 @@ impl Call<'_> {
                 result["instances"] = Value::Array(instances);
             }
             Ok((Transaction::new(label, plan.operations), result))
-        })
+        })?;
+        if preview && result["applied"] == true {
+            self.screenshots.attach_frame(self.db, args, &mut result);
+        }
+        Ok(result)
     }
 
     pub fn set_text(&self, args: &Value) -> Out {

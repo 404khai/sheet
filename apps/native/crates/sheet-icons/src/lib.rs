@@ -352,16 +352,21 @@ fn num(v: f64) -> String {
     if r.fract() == 0.0 { format!("{}", r as i64) } else { format!("{r}") }
 }
 
-/// The svg node followed by one child per shape, in `node.insert` order.
-pub fn nodes(library: Library, name: &str, opts: &Options) -> Option<Vec<Node>> {
+/// Resolve an inline icon to the same editable SVG as the editor's icon picker.
+pub fn inline_icon(library: &str, name: &str) -> Option<sheet_model::html::InlineIcon> {
+    let library = Library::parse(library)?;
     let icon = icon(library, name)?;
-    let size = opts.size.unwrap_or(24.0);
+    let attributes = svg_attributes(library, &icon, library.default_stroke());
+    Some(sheet_model::html::InlineIcon { attributes, shapes: icon.shapes })
+}
+
+fn svg_attributes(library: Library, icon: &Icon, stroke: f64) -> sheet_model::Props {
     let mut attributes = sheet_model::Props::new();
     for (k, v) in [
         ("viewBox", "0 0 24 24".to_owned()),
         ("fill", "none".to_owned()),
         ("stroke", "currentColor".to_owned()),
-        ("stroke-width", num(opts.stroke_width.unwrap_or(library.default_stroke()))),
+        ("stroke-width", num(stroke)),
         ("stroke-linecap", "round".to_owned()),
         ("stroke-linejoin", "round".to_owned()),
         ("aria-label", icon.name.clone()),
@@ -370,6 +375,14 @@ pub fn nodes(library: Library, name: &str, opts: &Options) -> Option<Vec<Node>> 
     ] {
         attributes.insert(k.into(), v);
     }
+    attributes
+}
+
+/// The svg node followed by one child per shape, in `node.insert` order.
+pub fn nodes(library: Library, name: &str, opts: &Options) -> Option<Vec<Node>> {
+    let icon = icon(library, name)?;
+    let size = opts.size.unwrap_or(24.0);
+    let attributes = svg_attributes(library, &icon, opts.stroke_width.unwrap_or(library.default_stroke()));
     let mut styles = sheet_model::Props::new();
     if let Some((x, y)) = opts.at {
         styles.insert("position".into(), "absolute".to_owned());
