@@ -1461,17 +1461,11 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     let busy = ed.agent_frames(sheet_db::now_ms());
     let dither_frame = (!busy.is_empty()).then(|| crate::agent_motion::dither::frame(ed.agent_motion.reduced.get()));
     let view_key = view.map(|v| v.map(|c| (c * 0.25).round() as i32));
+    let labels_frame_gens = ed.frame_gens.values().copied().fold(0u64, u64::wrapping_add);
     let labels_version = (
-        &ed.design.id,
-        ed.version,
-        ed.zoom.to_bits(),
-        &ed.selected,
-        ed.tool == Tool::Select,
-        resizing,
-        t.dark,
-        view_key,
-        dither_frame,
-        busy.len(),
+        (&ed.design.id, &ed.page, ed.canvas_gen, labels_frame_gens),
+        (ed.zoom.to_bits(), &ed.selected, ed.tool == Tool::Select, resizing),
+        (t.dark, view_key, dither_frame, busy.len()),
     );
     let paint_bounds = &ed.paint_bounds;
     layer = layer.child(memo("overlay/frame-labels", labels_version, move || {
@@ -1484,7 +1478,7 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
             None => ed.doc.visible_roots(&None),
         };
         let mut culled_title = false;
-        let zoom = ed.zoom.max(0.01);
+        let zoom = ed.zoom.max(0.001);
         let mut candidates: Vec<(NodeId, f32, f32, f32)> = frames.into_iter().rev().filter_map(|id| {
             if !matches!(ed.doc.nodes.get(&id), Some(Node::Element(_))) {
                 return None;
@@ -1843,8 +1837,8 @@ const RULER_SIDE: f32 = 34.0;
 
 /// The page pixels between ruler ticks: the first step at least 50 points apart on screen.
 pub fn ruler_step(zoom: f32) -> f32 {
-    [1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0]
-        .into_iter().find(|s| s * zoom >= 50.0).unwrap_or(10000.0)
+    [1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 25000.0, 50000.0]
+        .into_iter().find(|s| s * zoom >= 50.0).unwrap_or(50000.0)
 }
 
 /// The pixel grid and the rulers, drawn over the canvas and under the toolbar.
@@ -1984,7 +1978,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
     ed.paint_bounds.set(if culled { view } else { None });
     let effective_zoom = if !ed.fitted && ed.viewport[2] <= 0.0 && visible.len() > 24 {
         let bounds = sheet_render::content_bounds(&layout).unwrap_or([0.0, 0.0, layout.size.0, layout.size.1]);
-        ((1280.0 / bounds[2].max(1.0)).min(760.0 / bounds[3].max(1.0))).clamp(0.02, 1.0)
+        ((1280.0 / bounds[2].max(1.0)).min(760.0 / bounds[3].max(1.0))).clamp(crate::editor::MIN_ZOOM, 1.0)
     } else {
         ed.zoom
     };
@@ -1998,7 +1992,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
     let allow_cache = lod.is_none() && visible.len() <= 24;
     let frame_gens_sum = ed.frame_gens.values().copied().fold(0u64, u64::wrapping_add);
     let world_version = (
-        (&ed.design.id, ed.canvas_gen, ed.version, frame_gens_sum),
+        (&ed.design.id, &ed.page, ed.canvas_gen, frame_gens_sum),
         (ed.live_root.as_deref(), ed.live_gen, ed.motion_root.as_deref(), ed.motion_gen),
         (selected.as_deref(), lifted, playing.as_ref().and_then(|p| p.as_deref())),
         (lod.map(f32::to_bits), allow_cache, visible_hash, visible.len(), t.dark, scale.to_bits(), ed.agent_motion.has_reveal()),

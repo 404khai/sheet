@@ -107,7 +107,15 @@ pub(super) struct PageLayout {
 
 impl PageLayout {
     pub(super) fn full(doc: &Document, page: &PageId, images: &Images, bounds: Option<[f32; 4]>) -> Self {
-        let ((styled, layout, lists), awaits) = Images::awaiting(|| lay_out_visible(doc, page, images, bounds));
+        let record_lists = doc.visible_roots(page).len() <= 32;
+        let ((styled, layout, lists), awaits) = Images::awaiting(|| {
+            if record_lists {
+                lay_out_visible(doc, page, images, bounds)
+            } else {
+                let (styled, layout) = sheet_render::lay_out(doc, page, images);
+                (styled, layout, DisplayLists::default())
+            }
+        });
         Self {
             styled,
             layout,

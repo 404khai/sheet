@@ -131,6 +131,16 @@ pub struct PropField {
     original: String,
 }
 
+/// Cached layout + memo epoch for a page of the current document.
+struct CachedPageLayout {
+    doc: std::sync::Weak<Document>,
+    images_gen: u64,
+    styled: Arc<StyledTree>,
+    layout: Arc<Layout>,
+    canvas_gen: u64,
+    frame_gens: HashMap<NodeId, u64>,
+}
+
 pub struct Editor {
     pub design: DesignSummary,
     pub doc: Arc<Document>,
@@ -199,6 +209,8 @@ pub struct Editor {
     /// frame into it only while it is still the layout shown (or the gesture's base), diffing
     /// against that document; a preview's layout never becomes a splice base.
     laid: Option<(Arc<Document>, Arc<Layout>)>,
+    /// Recently visited pages' layouts for the current document so switching pages is instant.
+    page_layouts: Vec<(PageId, CachedPageLayout)>,
     display_lists: std::cell::Cell<sheet_render::DisplayLists>,
     /// A frame painted while an image it shows was loading: its arrival repaints the canvas.
     pub paint_awaits: std::cell::Cell<bool>,
@@ -644,7 +656,8 @@ impl AssetItem {
     }
 }
 
-pub const MIN_ZOOM: f32 = 0.05;
+/// 0.2% displays as 0% in the zoom pill while keeping page-coordinate division finite.
+pub const MIN_ZOOM: f32 = 0.002;
 pub const MAX_ZOOM: f32 = 16.0;
 /// One zoom step: the toolbar's zoom in / out and one notch of a ⌘ mouse wheel.
 pub const ZOOM_STEP: f32 = 1.25;
@@ -782,6 +795,7 @@ impl Editor {
         let mut ed = Editor {
             design,
             laid: Some((doc.clone(), layout.clone())),
+            page_layouts: Vec::new(),
             display_lists: std::cell::Cell::new(lists),
             doc,
             page,
@@ -1728,6 +1742,49 @@ impl Editor {
         self.set_stage_rgba(db, c.with_alpha(if shown { 0.0 } else { 1.0 }), if shown { "Hide page colour" } else { "Show page colour" });
     }
 
+    fn cache_current_page_layout(&mut self) {
+        if self.layout_awaits || self.playing.is_some() || self.motion_frame.is_some() {
+            return;
+        }
+        if !self.laid.as_ref().is_some_and(|(d, l)| Arc::ptr_eq(d, &self.doc) && Arc::ptr_eq(l, &self.layout)) {
+            return;
+        }
+        self.page_layouts.retain(|(p, c)| p != &self.page && c.doc.as_ptr() == Arc::as_ptr(&self.doc));
+        if self.page_layouts.len() >= 16 {
+            self.page_layouts.remove(0);
+        }
+        self.page_layouts.push((
+            self.page.clone(),
+            CachedPageLayout {
+                doc: Arc::downgrade(&self.doc),
+                images_gen: self.images_seen,
+                styled: self.styled.clone(),
+                layout: self.layout.clone(),
+                canvas_gen: self.canvas_gen,
+                frame_gens: self.frame_gens.clone(),
+            },
+        ));
+    }
+
+    fn restore_cached_page_layout(&mut self, page: &PageId) -> bool {
+        let Some(pos) = self.page_layouts.iter().position(|(p, c)| {
+            p == page && c.doc.as_ptr() == Arc::as_ptr(&self.doc) && c.images_gen == self.images_seen
+        }) else {
+            return false;
+        };
+        let (_, cached) = self.page_layouts.remove(pos);
+        self.display_lists.take();
+        self.styled = cached.styled;
+        self.layout = cached.layout;
+        self.laid = Some((self.doc.clone(), self.layout.clone()));
+        self.layout_awaits = false;
+        self.paint_awaits.set(false);
+        self.canvas_gen = cached.canvas_gen;
+        self.frame_gens = cached.frame_gens;
+        self.laid_out(false);
+        true
+    }
+
     pub fn set_page(&mut self, page: PageId) {
         self.stop_prototype();
         if self.page == page {
@@ -1736,16 +1793,23 @@ impl Editor {
         if self.fitted {
             self.page_cameras.insert(self.page.clone(), (self.pan, self.zoom));
         }
-        self.set_play_page(page);
+        self.cache_current_page_layout();
+        self.reset_page(page);
         if let Some(&(pan, zoom)) = self.page_cameras.get(&self.page) {
             self.set_camera(pan, zoom);
             self.fitted = true;
         }
+        if !self.restore_cached_page_layout(&self.page.clone()) {
+            self.relayout();
+        }
     }
 
     pub(crate) fn set_play_page(&mut self, page: PageId) {
+        self.cache_current_page_layout();
         self.reset_page(page);
-        self.relayout();
+        if !self.restore_cached_page_layout(&self.page.clone()) {
+            self.relayout();
+        }
     }
 
     fn reset_page(&mut self, page: PageId) {
@@ -2100,6 +2164,7 @@ impl Editor {
     /// screen, which will produce fresh pixel handles when the tab is restored.
     pub fn park(&mut self) {
         self.display_lists.take();
+        self.page_layouts.clear();
         self.agent_motion.clear();
         self.parked = true;
         self.shader_plan = None;
@@ -5554,5 +5619,37 @@ mod tests {
         ed.patch_styles(&db, &b, BTreeMap::from([("left".into(), None), ("top".into(), None)]), "Unplace");
         ed.patch_styles(&db, &b, BTreeMap::from([("background".into(), Some("#ff0000".to_owned()))]), "Fill");
         assert_same_as_full_layout(&ed);
+    }
+
+    #[test]
+    fn page_switching_reuses_cached_layouts_and_zoom_reaches_zero_percent() {
+        let (db, mut ed) = editor();
+        ed.add_frame(&db, 400.0, 300.0, "Home");
+        ed.add_page(&db);
+        let page2 = ed.page.clone();
+        ed.add_frame(&db, 600.0, 400.0, "Second");
+        let page2_layout = ed.layout.clone();
+        let page2_gen = ed.canvas_gen;
+
+        ed.set_page(None);
+        let page1_layout = ed.layout.clone();
+        let page1_gen = ed.canvas_gen;
+        ed.set_page(page2.clone());
+        assert!(Arc::ptr_eq(&ed.layout, &page2_layout), "page 2 should reuse its cached layout");
+        assert_eq!(ed.canvas_gen, page2_gen, "page 2 should keep its canvas_gen for memo hits");
+        ed.set_page(None);
+        assert!(Arc::ptr_eq(&ed.layout, &page1_layout), "page 1 should reuse its cached layout");
+        assert_eq!(ed.canvas_gen, page1_gen);
+
+        ed.add_frame(&db, 200.0, 200.0, "Edited");
+        ed.set_page(page2);
+        assert!(!Arc::ptr_eq(&ed.layout, &page2_layout), "document edits invalidate cached page layouts");
+
+        ed.set_camera([0.0, 0.0], 0.0);
+        assert_eq!(ed.zoom, MIN_ZOOM);
+        assert_eq!((ed.zoom * 100.0).round() as i32, 0);
+        let p = ed.to_page([100.0, 100.0]);
+        assert!(p[0].is_finite() && p[1].is_finite());
+        assert!(crate::editor_view::ruler_step(ed.zoom) * ed.zoom >= 50.0);
     }
 }
