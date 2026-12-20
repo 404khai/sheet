@@ -271,7 +271,8 @@ impl App {
             ThemeChoice::Light => Theme::light(),
             ThemeChoice::Dark => Theme::dark(),
         };
-        let vibrancy = if cfg!(target_os = "macos") { !cx.system_reduced_transparency() } else { self.prefs.vibrancy };
+        // No blur on CPU painting or software GPUs (BlurPolicy::Auto): panels go opaque there.
+        let vibrancy = cx.blur_allowed() && if cfg!(target_os = "macos") { !cx.system_reduced_transparency() } else { self.prefs.vibrancy };
         base.with_accent(self.prefs.accent).with_materials(vibrancy, self.prefs.glass())
     }
 
@@ -1522,7 +1523,7 @@ fn main() {
     // materials only in a transparent window.
     let startup = Startup::new(sheet_db::default_path());
     let prefs = startup.prefs;
-    let options = rune::WindowOptions::default().transparent(cfg!(target_os = "macos"));
+    let options = rune::WindowOptions::default().transparent(cfg!(target_os = "macos")).blur_policy(rune::BlurPolicy::Auto);
     let app = with_window_input(rune::App::new(spec))
         .window_options(options)
         .unfocused_fps(30.0)

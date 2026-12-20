@@ -52,11 +52,11 @@ sheet-server = { path = "crates/sheet-server" }
 sheet-setup = { path = "crates/sheet-setup" }
 sheet-updates = { path = "crates/sheet-updates" }
 
-rune = { git = "https://github.com/anomalyco/rune", rev = "9442f6c11187a699213ac916d8ad6d8c14334227", features = ["native-file-dialog"] }
-rune-staging = { git = "https://github.com/anomalyco/rune", rev = "9442f6c11187a699213ac916d8ad6d8c14334227" }
-rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "9442f6c11187a699213ac916d8ad6d8c14334227", default-features = false, features = ["code-editor", "extra-widgets", "syntax"] }
-rune-fx = { git = "https://github.com/anomalyco/rune", rev = "9442f6c11187a699213ac916d8ad6d8c14334227" }
-rune-update = { git = "https://github.com/anomalyco/rune", rev = "9442f6c11187a699213ac916d8ad6d8c14334227" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd", features = ["native-file-dialog"] }
+rune-staging = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd" }
+rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd", default-features = false, features = ["code-editor", "extra-widgets", "syntax"] }
+rune-fx = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd" }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd" }
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
