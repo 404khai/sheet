@@ -2,6 +2,8 @@
 
 use rune::{Color, El, Icon};
 
+static SHARE: Icon = Icon::svg("sheet/share", r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14.5V2.2m-4.2 4.2L12 2.2l4.2 4.2M7 9.7H6a2.5 2.5 0 0 0-2.5 2.5v7A2.5 2.5 0 0 0 6 21.7h12a2.5 2.5 0 0 0 2.5-2.5v-7A2.5 2.5 0 0 0 18 9.7h-1"/></svg>"#);
+
 /// A white keyline keeps the pointer distinct over artwork in the same accent.
 pub fn cursor_mark(size: f32, color: Color) -> El {
     static POINTER: Icon = Icon::svg("sheet-pointer", include_str!("onboarding/cursor.svg"));
@@ -33,6 +35,7 @@ macro_rules! solid_icons {
 
         pub fn icon(name: &'static str, size: f32, ink: Color) -> El {
             let glyph = match name {
+                "share" => &SHARE,
                 $($name $(| $alias)* => &solid::$id,)*
                 _ => return rune::el().size(size, size),
             };
@@ -118,7 +121,7 @@ solid_icons! {
     RULER => "ruler",
     SEND_BACK => "send-back",
     SHAPES => "shapes",
-    SHARE => "share-nodes" | "share",
+    SHARE_NODES => "share-nodes",
     SIDEBAR => "sidebar",
     SIDEBAR_BOTH => "sidebar-both",
     SLIDERS_HORIZONTAL => "sliders-horizontal" | "sliders",

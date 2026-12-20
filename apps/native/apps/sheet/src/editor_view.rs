@@ -1228,7 +1228,7 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     if ed.comment_picture_open() && let Some(picture) = crate::comments::pictures::preview(t, ed, cx.window_size()) {
         root = root.child(picture);
     }
-    root.children(crate::sharing::dialog(t, ed))
+    root.children(crate::sharing::dialog(t, ed, cx.window_height()))
 }
 
 #[cfg(not(target_os = "macos"))]
