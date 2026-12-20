@@ -560,14 +560,9 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     let leading = cx.chrome_insets().leading;
     let window_w = cx.window_width();
 
-    // Search opens the ⌘K palette: a glass field leading the bar, the open tabs right after it.
-    const SEARCH_W: f32 = 300.0;
-    let search = chrome_glass(t, row().key("search").w(SEARCH_W).min_w(160.0).shrink().h(30.0).pl(10.0).pr(6.0).radius(10.0).continuous_corners().items_center().gap(8.0), 10.0)
-        .hover(t.hover).focusable(true).felt().motion(mo::HOVER).label("Search designs")
-        .child(crate::icons::icon("search", 14.0, t.muted_fg))
-        .child(label("Search designs", ty::SM, t.muted_fg).grow(1.0))
-        .child(kbd(t, "⌘K"))
-        .on_press(|s: &mut App, tx: &mut rune::Tx| s.open_palette(tx));
+    // Search opens the ⌘K palette: a matching glass icon button beside the theme and settings group.
+    let search = chrome_glass(t, row().h(32.0).px(2.0).radius(10.0).continuous_corners().items_center(), 10.0)
+        .child(icon_button(t, "search", "search", "Search designs  ⌘K").on_press(|s: &mut App, tx: &mut rune::Tx| s.open_palette(tx)));
     let tools = chrome_glass(t, row().h(32.0).px(2.0).gap(0.0).radius(10.0).continuous_corners().items_center(), 10.0)
         .child(theme_toggle(t, "theme"))
         .child(icon_button(t, "settings", "settings", "Settings  ⌘,").on_press(|s: &mut App| s.open_settings()));
@@ -575,9 +570,8 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     #[cfg(not(target_os = "macos"))]
     let bar = bar.child(crate::menu::file_button(t));
     let bar = bar
-        .child(search)
         .child(row().grow(1.0).min_w(0.0).items_center().child(crate::tabs::strip(t, s, None)))
-        .child(tools);
+        .child(row().gap(6.0).items_center().child(search).child(tools));
 
     // As many columns as fit; they share the width, so the grid's edges line up with the header.
     let content_w = (window_w - 2.0 * GUTTER).min(MAX_W) - 2.0 * PAD_X;
