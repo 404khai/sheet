@@ -144,7 +144,7 @@ Generate a local **hand-off link** from the Export panel to give an external too
 
 Open Settings with `⌘,` (`Ctrl+,` on Windows/Linux):
 
-- **General:** Appearance (System, Light, Dark), Accent color (Mono default), Interface size (80%–150% in 5% steps), Vibrancy toggle (translucent macOS per-view materials, Windows Mica, Linux Blur), and Shared assets toggle.
+- **General:** Appearance (System, Light, Dark), Accent color (Mono default), App icon, Interface size (80%–150% in 5% steps), Vibrancy toggle (translucent macOS per-view materials, Windows Mica, Linux Blur), and Shared assets toggle. Pick an icon thumbnail to change the running app and remember it on this device. Choose **Field Kit** to restore the default. The installed app and pinned shortcuts keep their original artwork.
 - **Agents:** Live local MCP server status and address, one-click configuration/repair for all 7 supported agents, and **Install skill**.
 - **Shortcuts:** In-app shortcut reference.
 - **About:** Version, update checks (plus Automatic updates toggle on bundled Apple Silicon macOS builds), and local SQLite database path with copy button.

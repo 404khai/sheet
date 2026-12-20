@@ -575,7 +575,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             ))
             .child(enter(appearance(s, &t), 0.08)),
         Page::Agents => body
-            .children((!tight).then(|| enter(art::connect(), 0.)))
+            .children((!tight).then(|| enter(art::connect(s.prefs.app_icon), 0.)))
             .child(enter(
                 heading(
                     &t,

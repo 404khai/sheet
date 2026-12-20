@@ -11,7 +11,8 @@ use rune::{Color, El, ScrollSpec, col, el, row};
 use serde_json::{Value, json};
 use sheet_setup::Configuration;
 
-use crate::icons::{agent_logo_color, app_icon, color, icon};
+use crate::app_icon::AppIcon;
+use crate::icons::{agent_logo_color, color, icon};
 use crate::theme::{Accent, Theme, mo, ty};
 use crate::widgets::{Felt, icon_button, kbd, label, primary, secondary, settings_modal};
 use crate::{App, ThemeChoice};
@@ -101,6 +102,7 @@ impl Settings {
 pub struct Prefs {
     pub theme: ThemeChoice,
     pub accent: Accent,
+    pub app_icon: AppIcon,
     pub automatic_updates: bool,
     /// Windows and Linux window effects. Mac follows Reduce Transparency.
     pub vibrancy: bool,
@@ -160,7 +162,7 @@ pub const INSPECTOR_W: f32 = 288.0;
 impl Default for Prefs {
     fn default() -> Self {
         Prefs {
-            theme: ThemeChoice::System, accent: Accent::Mono, automatic_updates: true, vibrancy: true,
+            theme: ThemeChoice::System, accent: Accent::Mono, app_icon: AppIcon::default(), automatic_updates: true, vibrancy: true,
             liquid_glass: true, global_assets: false, components_h: COMPONENTS_H, layers_w: LAYERS_W,
             inspector_w: INSPECTOR_W, onboarded: false, ui_scale: 1.0,
         }
@@ -185,6 +187,7 @@ impl Prefs {
                 _ => ThemeChoice::System,
             },
             accent: v["accent"].as_str().and_then(Accent::parse).unwrap_or_default(),
+            app_icon: v["appIcon"].as_str().and_then(AppIcon::parse).unwrap_or_default(),
             automatic_updates: v["automaticUpdates"].as_bool().unwrap_or(true),
             vibrancy: v["vibrancy"].as_bool().unwrap_or(true),
             liquid_glass: v["liquidGlass"].as_bool().unwrap_or(true),
@@ -205,7 +208,7 @@ impl Prefs {
             ThemeChoice::Dark => "dark",
         };
         let text = serde_json::to_string_pretty(&json!({
-            "theme": theme, "accent": self.accent.id(), "automaticUpdates": self.automatic_updates,
+            "theme": theme, "accent": self.accent.id(), "appIcon": self.app_icon.id(), "automaticUpdates": self.automatic_updates,
             "vibrancy": self.vibrancy, "liquidGlass": self.liquid_glass, "globalAssets": self.global_assets,
             "componentsHeight": self.components_h.round(), "layersWidth": self.layers_w.round(),
             "inspectorWidth": self.inspector_w.round(), "onboarded": self.onboarded, "uiScale": self.ui_scale,
@@ -511,7 +514,7 @@ fn about(t: &Theme, app: &App) -> El {
     let path = sheet_db::default_path();
     let display = path.strip_prefix(home()).map(|tail| PathBuf::from("~").join(tail)).unwrap_or_else(|_| path.clone());
     let identity = col().w_full().h(if cfg!(target_os = "macos") { 194.0 } else { 230.0 }).center()
-        .child(app_icon(104.0))
+        .child(app.prefs.app_icon.view(104.0))
         .child(label("Sheet", ty::HEADING, t.ink))
         .child(label(concat!("Version ", env!("CARGO_PKG_VERSION")), ty::SM, t.muted_fg).mt(4.0));
     let data = col().grow(1.0).min_w(0.0).gap(4.0)
@@ -535,7 +538,7 @@ impl Section {
     }
 }
 
-fn sidebar(t: &Theme, current: Section, width: f32) -> El {
+fn sidebar(t: &Theme, current: Section, width: f32, app_icon: AppIcon) -> El {
     let nav = col().w(width).h_full().px(12.0).pb(19.0)
         .child(row().h(73.0).items_center().pl(10.0).child(label("Settings", ty::TITLE, t.ink)));
     let mut tabs = col().w_full().gap(3.0).role("tablist").label("Settings sections");
@@ -568,7 +571,7 @@ fn sidebar(t: &Theme, current: Section, width: f32) -> El {
             }));
     }
     let footer = row().items_center().gap(7.0).pl(8.0)
-        .child(app_icon(30.0))
+        .child(app_icon.view(30.0))
         .child(label("Sheet", ty::SM, t.ink))
         .child(label(env!("CARGO_PKG_VERSION"), ty::SM, t.muted_fg));
     nav.child(tabs).child(el().grow(1.0)).child(footer)
@@ -609,7 +612,7 @@ pub fn view(t: &Theme, app: &App, s: &Settings, window: (f32, f32)) -> El {
             .child(col().key("settings/messages").w_full().max_h(height * 0.27).scroll(ScrollSpec::default()).child(notes)));
     }
     let panel = row().w(width).h(height).instant_changes()
-        .child(sidebar(t, s.section, nav_w))
+        .child(sidebar(t, s.section, nav_w, app.prefs.app_icon))
         .child(pane)
         .child(el().absolute(nav_w, 0.0).w(1.0).h_full().fill(t.edge));
     settings_modal(t, panel)
@@ -618,6 +621,45 @@ pub fn view(t: &Theme, app: &App, s: &Settings, window: (f32, f32)) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_icon_picker_preserves_other_preferences_and_restores_the_default() {
+        let dir = tempfile::tempdir().expect("settings folder");
+        let path = dir.path().join("settings.json");
+        let db = dir.path().join("sheet.db");
+        std::fs::write(&path, r#"{"appIcon":"unknown"}"#).expect("unrecognized icon");
+        assert_eq!(Prefs::load_at(&path).app_icon, AppIcon::FieldKit);
+        std::fs::write(&path, r#"{"theme":"light","accent":"blue","uiScale":1.5}"#).expect("older settings");
+        let mut app = App::init_at(db.clone(), true);
+        let original = app.prefs;
+        assert_eq!(original.app_icon, AppIcon::FieldKit);
+        app.open_settings();
+        let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
+        rt.frame(0.);
+        for choice in AppIcon::ALL {
+            rt.click(&format!("settings/app-icon/{}", choice.id()));
+            let saved = crate::Startup::new(db.clone()).prefs;
+            assert_eq!(saved, Prefs { app_icon: choice, ..original });
+            assert_eq!(rt.state.prefs, saved);
+            let icons: Vec<_> = rt.elements().into_iter()
+                .filter(|e| e.key.as_deref().is_some_and(|key| key.starts_with("settings/app-icon/")))
+                .collect();
+            assert_eq!(icons.len(), 5);
+            for (tile, icon) in icons.iter().zip(AppIcon::ALL) {
+                assert_eq!(tile.role, "radio");
+                assert_eq!(tile.accessible_name.as_deref(), Some(icon.name()));
+                assert_eq!(tile.item_selected, icon == choice);
+            }
+        }
+        rt.update(|_, tx| tx.focus("settings/app-icon/field-kit", true));
+        rt.frame(0.016);
+        for choice in AppIcon::ALL {
+            rt.key(rune::KeyEvent { key: rune::Key::Right, mods: Default::default() });
+            rt.frame(0.016);
+            assert_eq!(rt.state.prefs.app_icon, choice);
+        }
+        assert_eq!(Prefs::load_at(&path), original);
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

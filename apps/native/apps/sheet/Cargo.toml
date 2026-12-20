@@ -42,6 +42,12 @@ tooling = ["rune/tooling"]
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }
 
+[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
+rune-host = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+rune-window = { workspace = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 sheet-updates = { workspace = true }
 rune-update = { workspace = true }

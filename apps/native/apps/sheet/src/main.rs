@@ -10,6 +10,7 @@ mod benchmarks;
 #[cfg(test)]
 mod workflow_tests;
 mod agent_motion;
+mod app_icon;
 mod code_clipboard;
 mod figma_import;
 mod component_props;
@@ -119,6 +120,8 @@ pub struct App {
     /// Decoded images (assets, data URLs, remote), shared by the browser and the editor.
     pub images: sheet_render::Images,
     pub prefs: settings::Prefs,
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    window: Option<rune::WindowHandle>,
     /// Where `prefs` saves: beside the database, or nowhere for an in-memory one (tests).
     pub prefs_file: Option<std::path::PathBuf>,
     /// The Settings sheet, while it is open.
@@ -248,6 +251,8 @@ impl App {
             player,
             images,
             prefs,
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            window: None,
             prefs_file,
             settings: None,
             #[cfg(target_os = "macos")]
@@ -1474,21 +1479,6 @@ fn scene_toast_dark(s: &mut App) {
     s.theme_choice = ThemeChoice::Dark;
 }
 
-#[cfg(target_os = "macos")]
-fn set_unbundled_app_icon() {
-    let bundled = std::env::current_exe().is_ok_and(|exe| {
-        exe.ancestors().nth(2).is_some_and(|contents| {
-            contents.ends_with("Contents") && contents.join("Info.plist").is_file()
-        })
-    });
-    // A .app provides its icon to macOS. Cargo runs the bare executable.
-    if !bundled
-        && let Err(error) = rune::set_app_icon(include_bytes!("../icons/icon.icns").to_vec())
-    {
-        eprintln!("Could not load the Sheet app icon: {error}");
-    }
-}
-
 fn main() {
     // `sheet mcp [--stdio]` is the standalone MCP server from this same binary, so a release
     // ships one copy of the engine; nothing of the window starts.
@@ -1502,14 +1492,6 @@ fn main() {
     // Geist and Geist Mono (the interface's type, `theme::ty`) ship with the renderer; load
     // them before the first screen, not with the first design, or Home draws in the fallback.
     sheet_render::fonts::register();
-    #[cfg(target_os = "macos")]
-    set_unbundled_app_icon();
-    #[cfg(target_os = "windows")]
-    rune::set_app_icon_resource(1); // Resource ID in icons/sheet.rc.
-    #[cfg(target_os = "linux")]
-    if let Err(error) = rune::set_app_icon(include_bytes!("../icons/linux/256.png").to_vec()) {
-        eprintln!("Could not load the Sheet app icon: {error}");
-    }
 
     let spec = AppSpec::<App> {
         scenes: &[("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("home-undo", scene_home_undo), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
@@ -1523,6 +1505,9 @@ fn main() {
     // materials only in a transparent window.
     let startup = Startup::new(sheet_db::default_path());
     let prefs = startup.prefs;
+    if !rune::is_headless() && let Err(error) = prefs.app_icon.apply() {
+        eprintln!("Could not load the {} app icon: {error}", prefs.app_icon.name());
+    }
     let options = rune::WindowOptions::default().transparent(cfg!(target_os = "macos")).blur_policy(rune::BlurPolicy::Auto);
     let app = with_window_input(rune::App::new(spec))
         .window_options(options)
@@ -1546,6 +1531,17 @@ fn main() {
     let app = menu::install_file_menu(app);
     #[cfg(target_os = "macos")]
     let app = window_haptics::install(app);
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    let app = {
+        let handle = app.handle();
+        app.on_window(move |window| {
+            let window = window.clone();
+            handle.update_if(move |state, _| {
+                state.window = Some(window);
+                false
+            });
+        })
+    };
     let handle = app.handle();
     app.init_send(move || startup.open(), move |opened| {
         let mut state = App::from_startup(opened, rune::is_headless());

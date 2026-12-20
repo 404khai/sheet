@@ -6,7 +6,8 @@ use rune::{Color, El, Icon, Pixels, Shadow, Spring, TextStyle, Transition, el, r
 pub(super) use surround::Scene;
 
 use super::{HEAD, MEDIUM, Print};
-use crate::icons::{app_icon, cursor_mark, icon};
+use crate::app_icon::AppIcon;
+use crate::icons::{cursor_mark, icon};
 use crate::theme::{Theme, mo, ty};
 use crate::widgets::{Felt, label};
 
@@ -218,8 +219,8 @@ pub(super) fn workspace(t: &Theme, active: Print, k: f32) -> El {
     scaled(el().a11y_hidden().child(preview.child(tools).absolute(105., 19.)), k, 660., 290.)
 }
 
-pub(super) fn connect() -> El {
-    el().size(250., 88.).a11y_hidden().child(app_icon(96.).absolute(77., -5.)).children(
+pub(super) fn connect(app_icon: AppIcon) -> El {
+    el().size(250., 88.).a11y_hidden().child(app_icon.view(96.).absolute(77., -5.)).children(
         [(-1., "#8149e6"), (1., "#1769f5")].map(|(side, tint)| {
             let x = if side < 0. { 38. } else { 185. };
             cursor_mark(26., ink(tint))

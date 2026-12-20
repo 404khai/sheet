@@ -3,6 +3,7 @@
 use rune::{Color, El, Key, KeyEvent, Shadow, Tx, col, el, row};
 
 use super::{LIQUID_GLASS_SETTING, Prefs, UI_SCALE, chrome_extension, rule, setting, ui_scale};
+use crate::app_icon::AppIcon;
 use crate::icons::icon;
 use crate::theme::{Accent, Theme, mo, ty};
 use crate::widgets::{Felt, Slide, label, slider_track, switch};
@@ -92,6 +93,24 @@ fn accents(t: &Theme, current: Accent) -> El {
     }))
 }
 
+fn app_icons(t: &Theme, current: AppIcon, width: f32) -> El {
+    let count = AppIcon::ALL.len() as f32;
+    let gap = if width < 420.0 { 4.0 } else { 8.0 };
+    let size = ((width - 112.0 - (count - 1.0) * gap) / count).floor().clamp(44.0, 66.0);
+    let choices = row().role("radiogroup").label("App icon").focus_group().gap(gap)
+        .children(AppIcon::ALL.map(|choice| {
+            let selected = current == choice;
+            el().key(format!("settings/app-icon/{}", choice.id())).role("radio")
+                .label(choice.name()).help(choice.name()).checked(selected).focus_selected(selected)
+                .focusable(true).felt().hover_group_pointer().press_scale(mo::PRESS).motion(mo::HOVER)
+                .size(size, size).center().radius(size * 0.26).continuous_corners().hover(t.hover)
+                .border(2.0, if selected { t.accent } else { Color::TRANSPARENT })
+                .child(choice.view(size))
+                .on_press(move |app: &mut App| app.choose_app_icon(choice))
+        }));
+    setting(t, "App icon", current.name(), choices)
+}
+
 /// Preview the value while dragging. Rescale and persist only once the pointer is released.
 fn interface_size(t: &Theme, app: &App) -> El {
     let (lo, hi) = UI_SCALE;
@@ -154,6 +173,8 @@ pub(super) fn general(t: &Theme, app: &App, width: f32) -> El {
     let mut body = col().w_full()
         .child(theme_choices(t, prefs, "settings/theme", width).mb(16.0))
         .child(setting(t, "Accent color", "", accents(t, prefs.accent)))
+        .child(rule(t))
+        .child(app_icons(t, prefs.app_icon, width))
         .child(rule(t))
         .child(setting(t, "Interface size", "", interface_size(t, app)));
     #[cfg(not(target_os = "macos"))]

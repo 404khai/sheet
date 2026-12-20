@@ -150,27 +150,6 @@ glyphwork!(color,
     INFO_CIRCLE => "info-circle",
 );
 
-thread_local! {
-    /// The app icon (`icons/icon.png`), decoded once and scaled for onboarding and Settings.
-    static APP_ICON: Option<rune::Pixels> = image::load_from_memory(include_bytes!("../icons/icon.png"))
-        .map(|img| {
-            let rgba = img.thumbnail(512, 512).into_rgba8();
-            rune::Pixels::from_rgba(rgba.width(), rgba.height(), rgba.into_raw())
-        })
-        .inspect_err(|e| eprintln!("Could not decode the bundled app icon ({e}); the icon will be blank."))
-        .ok();
-}
-
-/// Sheet's app icon, `size` points square. The artwork keeps the macOS icon grid's margin:
-/// the tile itself fills about 80% of the image.
-pub fn app_icon(size: f32) -> El {
-    let e = rune::el().size(size, size);
-    APP_ICON.with(|px| match px {
-        Some(px) => e.pixels_fit(px, rune::SurfaceFit::Fit),
-        None => e,
-    })
-}
-
 /// Figma's mark in its own colours.
 pub fn figma_logo(size: f32) -> El {
     static FIGMA: Icon = Icon::svg("figma", include_str!("../icons/figma.svg"));
