@@ -2568,6 +2568,7 @@ dependencies = [
  "rune-fx",
  "rune-kit-core",
  "rune-update",
+ "rusqlite",
  "rustix",
  "serde_json",
  "sheet-appkit",

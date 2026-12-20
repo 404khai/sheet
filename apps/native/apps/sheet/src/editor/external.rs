@@ -271,12 +271,15 @@ impl ExternalEdits {
         self.retry_at = None;
     }
 
-    fn retry(&mut self, ed: &mut Editor, error: DbError, clock: f64, tx: &mut rune::Tx) -> bool {
+    fn retry_at(&mut self, due: f64, tx: &mut rune::Tx) {
         self.last_poll = None;
-        let busy = error.is_busy();
-        let due = clock + if busy { 0.1 } else { 0.4 };
         self.retry_at = Some(due);
         tx.wake_at(due);
+    }
+
+    fn retry(&mut self, ed: &mut Editor, error: DbError, clock: f64, tx: &mut rune::Tx) -> bool {
+        let busy = error.is_busy();
+        self.retry_at(clock + if busy { 0.1 } else { 0.4 }, tx);
         if busy {
             return false;
         }
@@ -284,6 +287,15 @@ impl ExternalEdits {
         let changed = ed.status.as_ref() != Some(&message);
         ed.status = Some(message);
         changed
+    }
+
+    fn reload(&mut self, ed: &mut Editor, db: &Db, clock: f64, tx: &mut rune::Tx) -> bool {
+        let previous = ed.status.clone();
+        if ed.reload_external(db) {
+            return true;
+        }
+        self.retry_at(clock + 0.4, tx);
+        ed.status != previous
     }
 
     pub fn poll(&mut self, ed: &mut Editor, db: &Db, clock: f64, watching: bool, tx: &mut rune::Tx) -> bool {
@@ -324,7 +336,7 @@ impl ExternalEdits {
                 Ok(Err(_)) => self.last_poll = None,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.park();
-                    return ed.reload_external(db);
+                    return self.reload(ed, db, clock, tx);
                 }
                 Err(mpsc::TryRecvError::Empty) => return false,
             }
@@ -351,7 +363,7 @@ impl ExternalEdits {
             _ => return changed,
         }
         let Some(path) = db.file() else {
-            return ed.reload_external(db) || changed;
+            return self.reload(ed, db, clock, tx) || changed;
         };
         if self.worker.is_none() {
             match Worker::start(path.into(), self.wake.clone()) {
@@ -373,7 +385,7 @@ impl ExternalEdits {
             changed
         } else {
             self.worker = None;
-            ed.reload_external(db) || changed
+            self.reload(ed, db, clock, tx) || changed
         }
     }
 }
@@ -382,6 +394,37 @@ impl ExternalEdits {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_failed_synchronous_fallback_retries_without_another_wal_event() {
+        let dir = tempfile::tempdir().expect("catalog");
+        let path = dir.path().join("fallback.db");
+        let mut app = crate::App::init_at(path.clone(), true);
+        app.create();
+        let writer = rusqlite::Connection::open(path).expect("writer");
+        app.with_editor(|ed, db| {
+            let generation = db.edit_generation();
+            let (requests, jobs) = mpsc::channel();
+            drop(jobs);
+            let (_send, results) = mpsc::channel();
+            let mut edits = ExternalEdits { worker: Some(Worker { requests, results }), ..Default::default() };
+            writer.execute("UPDATE design SET revision = 1, canvas_document = 'broken'", []).expect("bad snapshot");
+            let mut tx = rune::Tx::default();
+            assert!(edits.poll(ed, db, 0., true, &mut tx));
+            assert!(edits.last_poll.is_none() && ed.status.is_some());
+            assert_eq!(tx.wakes, [Duration::from_millis(400)]);
+            writer.execute("UPDATE design SET canvas_document = ?1", [ed.doc.to_json()]).expect("repair");
+            assert_eq!(db.edit_generation(), generation);
+            let (send, ready) = mpsc::channel();
+            edits.on_ready(move || { let _ = send.send(()); });
+            let mut tx = rune::Tx { clock: 0.4, ..Default::default() };
+            assert!(!edits.poll(ed, db, 0.4, true, &mut tx));
+            ready.recv_timeout(Duration::from_secs(5)).expect("retried worker");
+            assert!(edits.poll(ed, db, 0.5, true, &mut tx));
+            assert_eq!(ed.revision(), 1);
+            assert!(tx.wakes.is_empty());
+        });
+    }
 
     #[test]
     fn watched_revision_and_worker_failures_retry_without_another_edit() {

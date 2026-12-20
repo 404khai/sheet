@@ -17,6 +17,8 @@ Sheet runs a loopback [Model Context Protocol (MCP)](https://modelcontextprotoco
   ```
   In packaged releases, invoke the bundled `sheet-mcp` binary directly (`sheet-mcp --stdio`).
 
+After updating Sheet, restart standalone MCP servers with the matching build. Older servers treat a selection as closed after 30 seconds without a timestamp update. On macOS, Sheet keeps the timestamp fresh for Sheet processes that already had the same database open at launch. An older server started **after** the editor won’t get this compatibility behavior.
+
 ## Connecting supported agents
 
 Open **Settings → Agents** in Sheet to inspect, connect, or repair configurations for all seven supported clients. Sheet writes each config file atomically (write temp file beside target, preserve permissions, rename) and refuses to overwrite unreadable configs or symlinks.

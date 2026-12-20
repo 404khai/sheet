@@ -92,6 +92,8 @@ pub struct App {
     agent_working: bool,
     #[cfg(target_os = "macos")]
     store_watch: Option<store_watch::StoreWatch>,
+    #[cfg(target_os = "macos")]
+    existing_readers: store_watch::ExistingReaders,
     last_db_stamp: Option<(u64, i64)>,
     external_edits: editor::ExternalEdits,
     save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
@@ -153,18 +155,27 @@ struct Startup {
     path: std::path::PathBuf,
     prefs_file: Option<std::path::PathBuf>,
     prefs: settings::Prefs,
+    #[cfg(target_os = "macos")]
+    existing_readers: store_watch::ExistingReaders,
 }
 
 impl Startup {
     fn new(path: std::path::PathBuf) -> Self {
         let prefs_file = (path.as_os_str() != ":memory:").then(|| path.with_file_name("settings.json"));
         let prefs = prefs_file.as_deref().map(settings::Prefs::load_at).unwrap_or_default();
-        Self { path, prefs_file, prefs }
+        Self {
+            path, prefs_file, prefs,
+            #[cfg(target_os = "macos")]
+            existing_readers: Default::default(),
+        }
     }
 
     fn open(self) -> (Self, Result<Db, String>) {
-        let db = Db::open(&self.path).map_err(|e| e.to_string());
-        (self, db)
+        let startup = self;
+        #[cfg(target_os = "macos")]
+        let startup = Self { existing_readers: store_watch::ExistingReaders::detect(&startup.path), ..startup };
+        let db = Db::open(&startup.path).map_err(|e| e.to_string());
+        (startup, db)
     }
 }
 
@@ -175,7 +186,7 @@ impl App {
     }
 
     fn from_startup((startup, db): (Startup, Result<Db, String>), headless: bool) -> App {
-        let Startup { path, prefs_file, prefs } = startup;
+        let Startup { path, prefs_file, prefs, .. } = startup;
         let images = sheet_render::Images::new(asset_source(path.clone()), true);
         let player = sheet_shaders::Player::spawn();
         // One folder per database file, so a copy (`SHEET_DATA_DIR`, a test db) beside the
@@ -215,6 +226,8 @@ impl App {
             agent_working: false,
             #[cfg(target_os = "macos")]
             store_watch: None,
+            #[cfg(target_os = "macos")]
+            existing_readers: startup.existing_readers,
             last_db_stamp: None,
             external_edits: Default::default(),
             save_wake: None,
@@ -509,13 +522,20 @@ impl App {
             }
         }
         if !failures.is_empty() {
-            let message = failures.join(" ");
-            match &mut self.screen {
-                Screen::Home(h) => h.error = Some(message),
-                Screen::Editor(e) => {
-                    e.status = Some(message);
-                    e.status_seen = None;
-                }
+            self.show_save_error(failures.join(" "));
+        }
+    }
+
+    fn show_save_error(&mut self, message: String) {
+        if let Some(settings) = &mut self.settings {
+            settings.messages = vec![message];
+            return;
+        }
+        match &mut self.screen {
+            Screen::Home(h) => h.error = Some(message),
+            Screen::Editor(e) => {
+                e.status = Some(message);
+                e.status_seen = None;
             }
         }
     }
@@ -711,6 +731,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             if !e.publish_focus(db) {
                 tx.wake_after(Duration::from_millis(100));
             }
+            #[cfg(target_os = "macos")]
+            s.existing_readers.poll(db, clock, tx);
             // Agents resolve comments over MCP; pick that up when the database has moved.
             if pending_stamp.is_some() {
                 refresh_ok &= e.refresh_name(db, &mut changed);
@@ -1483,6 +1505,7 @@ fn main() {
         .color_scheme(prefs.theme.scheme())
         .titlebar(rune::Titlebar::new(48.0).traffic_lights(18.0, 17.0))
         .window_backdrop(prefs.window_backdrop())
+        .on_quit_request(check_versions_on_quit)
         .on_quit(save_cameras_on_quit)
         // The window's vibrancy and the titlebar capsules.
         .max_native_materials(12);
@@ -1533,6 +1556,26 @@ fn main() {
         state.images.on_ready(move || handle.wake());
         state
     }).run();
+}
+
+fn check_versions_on_quit(app: &mut App, tx: &mut Tx) -> rune::QuitResponse {
+    let App { db: Ok(db), screen, background, .. } = app else { return rune::QuitResponse::Quit };
+    let active = match screen {
+        Screen::Editor(ed) => Some(ed),
+        Screen::Home(_) => None,
+    };
+    let mut failures = Vec::new();
+    for ed in active.into_iter().chain(background) {
+        if let Some(error) = ed.finish_version(db) {
+            failures.push(format!("{}: {error}", ed.design.name));
+        }
+    }
+    if failures.is_empty() {
+        return rune::QuitResponse::Quit;
+    }
+    app.show_save_error(format!("{} Retry the save or quit again without the failed version.", failures.join(" ")));
+    tx.cancel_quit();
+    rune::QuitResponse::Defer
 }
 
 /// Remembers where each open design's camera was, so the next launch reopens there.

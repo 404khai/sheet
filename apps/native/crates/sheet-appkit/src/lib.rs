@@ -7,7 +7,7 @@
 mod workers;
 pub use workers::*;
 mod watch;
-pub use watch::{FileWatch, process_start};
+pub use watch::{FileWatch, existing_sheet_readers, process_start};
 
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;

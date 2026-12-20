@@ -66,11 +66,44 @@ impl FileWatch {
     }
 }
 
-pub fn process_start(pid: i32) -> Option<i64> {
+fn process_info(pid: i32) -> Option<libc::proc_bsdinfo> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = size_of::<libc::proc_bsdinfo>() as i32;
     let read = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
     if read != size { return None; }
-    let info = unsafe { info.assume_init() };
-    Some((info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec) as i64)
+    Some(unsafe { info.assume_init() })
+}
+
+fn started(info: &libc::proc_bsdinfo) -> i64 {
+    (info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec) as i64
+}
+
+pub fn process_start(pid: i32) -> Option<i64> {
+    process_info(pid).as_ref().map(started)
+}
+
+pub fn existing_sheet_readers(path: &Path) -> io::Result<Vec<(i32, i64)>> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    unsafe extern "C" {
+        fn proc_listpidspath(kind: u32, uid: u32, path: *const libc::c_char, flags: u32,
+            buffer: *mut libc::c_void, size: i32) -> i32;
+    }
+    const PROC_UID_ONLY: u32 = 4;
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    let mut pids = [0i32; 64];
+    let bytes = unsafe {
+        proc_listpidspath(PROC_UID_ONLY, libc::getuid(), path.as_ptr(), 0,
+            pids.as_mut_ptr().cast(), size_of_val(&pids) as i32)
+    };
+    if bytes < 0 { return Err(io::Error::last_os_error()); }
+    Ok(pids.into_iter().take(bytes as usize / size_of::<i32>()).filter_map(|pid| {
+        if pid == std::process::id() as i32 { return None; }
+        let info = process_info(pid)?;
+        let name = info.pbi_comm.map(|c| c as u8);
+        let name = name.split(|&c| c == 0).next()?;
+        (name.eq_ignore_ascii_case(b"sheet") || name.eq_ignore_ascii_case(b"sheet-mcp"))
+            .then(|| (pid, started(&info)))
+    }).collect())
 }

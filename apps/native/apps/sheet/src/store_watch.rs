@@ -1,5 +1,6 @@
 use std::io;
 use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
@@ -10,6 +11,41 @@ const QUIET: u8 = 0;
 const CHANGED: u8 = 1;
 const FAILED: u8 = 2;
 
+fn wal_path(path: &Path) -> PathBuf {
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    wal.into()
+}
+
+#[derive(Default)]
+pub(crate) struct ExistingReaders {
+    processes: Vec<(i32, i64)>,
+    next_check: f64,
+}
+
+impl ExistingReaders {
+    pub fn detect(path: &Path) -> Self {
+        if !wal_path(path).is_file() || Db::editor_session_start().is_none() {
+            return Self::default();
+        }
+        let processes = sheet_appkit::existing_sheet_readers(path).unwrap_or_else(|error| {
+            eprintln!("Sheet could not check for existing MCP readers ({error}). Restart older servers after updating.");
+            Vec::new()
+        });
+        Self { processes, next_check: 0. }
+    }
+
+    pub fn poll(&mut self, db: &Db, clock: f64, tx: &mut rune::Tx) {
+        if self.processes.is_empty() { return; }
+        if clock >= self.next_check {
+            self.processes.retain(|&(pid, started)| sheet_appkit::process_start(pid) == Some(started));
+            if self.processes.is_empty() { return; }
+            self.next_check = clock + if db.renew_editor_focus().is_ok() { 10. } else { 0.1 };
+        }
+        tx.wake_at(self.next_check);
+    }
+}
+
 pub(crate) struct StoreWatch {
     _cancel: UnixStream,
     state: Arc<AtomicU8>,
@@ -18,29 +54,36 @@ pub(crate) struct StoreWatch {
 impl StoreWatch {
     pub fn start(db: &Db, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
         let path = db.database_path().ok_or_else(|| io::Error::other("No database file."))?.to_owned();
-        let mut wal = path.as_os_str().to_owned();
-        wal.push("-wal");
-        let (mut watch, cancel) = sheet_appkit::FileWatch::new(wal.as_ref())?;
+        let (mut watch, cancel) = sheet_appkit::FileWatch::new(&wal_path(&path))?;
         let state = Arc::new(AtomicU8::new(CHANGED));
         let signal = state.clone();
         std::thread::Builder::new().name("sheet-store-watch".into()).spawn(move || {
             sheet_render::workers::background_thread();
+            let notify = || {
+                if signal.swap(CHANGED, Ordering::AcqRel) == QUIET {
+                    wake();
+                }
+            };
             let mut run = || -> io::Result<()> {
-                let mut reader = Db::open_worker(&path).map_err(io::Error::other)?;
+                let reader = Db::open_worker(&path).map_err(io::Error::other)?;
                 while watch.wait()? {
                     std::thread::sleep(Duration::from_millis(16));
-                    while let Err(error) = reader.wait_for_writer() {
+                    let mut observed = None;
+                    while let Err(error) = reader.try_writer_barrier() {
                         if !error.is_busy() {
                             return Err(io::Error::other(error));
                         }
                         if Arc::strong_count(&signal) == 1 {
                             return Ok(());
                         }
+                        let version = reader.data_version();
+                        if observed != Some(version) {
+                            observed = Some(version);
+                            notify();
+                        }
                         std::thread::sleep(Duration::from_millis(100));
                     }
-                    if signal.swap(CHANGED, Ordering::AcqRel) == QUIET {
-                        wake();
-                    }
+                    notify();
                 }
                 Ok(())
             };
@@ -60,4 +103,21 @@ impl StoreWatch {
             _ => None,
         }
     }
+}
+
+#[test]
+fn the_compatibility_wake_stops_when_the_reader_identity_changes() {
+    let db = Db::in_memory().expect("db");
+    let design_id = db.create("Canvas").expect("design").id;
+    db.set_editor_focus(&sheet_db::EditorFocus { design_id, ..Default::default() }).expect("focus");
+    let pid = std::process::id() as i32;
+    let started = sheet_appkit::process_start(pid).expect("process");
+    let mut readers = ExistingReaders { processes: vec![(pid, started)], next_check: 0. };
+    let mut tx = rune::Tx::default();
+    readers.poll(&db, 0., &mut tx);
+    assert_eq!(tx.wakes, [Duration::from_secs(10)]);
+    readers.processes[0].1 -= 1;
+    let mut tx = rune::Tx { clock: 10., ..Default::default() };
+    readers.poll(&db, 10., &mut tx);
+    assert!(tx.wakes.is_empty() && readers.processes.is_empty());
 }

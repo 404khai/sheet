@@ -2810,6 +2810,11 @@ impl Editor {
         if r.comparison.unresolved.iter().any(|id| !r.picks.contains_key(id)) {
             return;
         }
+        if let Some(error) = self.finish_version(db) {
+            self.status = Some(format!("{error} Resolve the save error or apply the draft again without that version."));
+            self.status_seen = None;
+            return;
+        }
         let Some(r) = self.review.take() else { return };
         let c = r.comparison;
         let id = &c.draft.id;

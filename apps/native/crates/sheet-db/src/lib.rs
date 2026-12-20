@@ -402,10 +402,12 @@ impl Db {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn wait_for_writer(&mut self) -> Result<(), DbError> {
-        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(sql("wait for the current database write"))?;
-        tx.rollback().map_err(sql("release the database writer"))
+    pub fn try_writer_barrier(&self) -> Result<(), DbError> {
+        self.try_write(|| {
+            let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(sql("check for an unfinished database write"))?;
+            tx.rollback().map_err(sql("release the database writer"))
+        })
     }
 
     /// Revisions across both listings, without loading canvas documents.
@@ -773,30 +775,43 @@ impl Db {
     /// including one by a standalone MCP process. The next poll retries with
     /// the latest selection. This connection is exclusively owned by the UI.
     pub fn try_set_editor_focus(&self, focus: &EditorFocus) -> Result<(), DbError> {
-        self.try_focus_write(|| self.set_editor_focus(focus))
+        self.try_write(|| self.set_editor_focus(focus))
     }
 
     pub fn try_clear_editor_focus(&self) -> Result<(), DbError> {
         if self.focus_stamp.get().is_none() {
             return Ok(());
         }
-        self.try_focus_write(|| self.clear_editor_focus())
+        self.try_write(|| self.clear_editor_focus())
     }
 
     /// Renew a live editor without reclaiming focus from a different window.
     pub fn refresh_editor_focus(&self) -> Result<(), DbError> {
         #[cfg(target_os = "macos")]
         if Self::editor_session_start().is_some() { return Ok(()); }
+        self.renew_editor_focus()
+    }
+
+    pub fn renew_editor_focus(&self) -> Result<(), DbError> {
         let Some(stamp) = self.focus_stamp.get() else { return Ok(()) };
         let now = now_ms();
         if now - stamp < 10_000 {
             return Ok(());
         }
-        self.try_focus_write(|| {
-            let updated = self.conn.execute(
+        self.try_write(|| {
+            let tx = self.conn.unchecked_transaction().map_err(sql("begin renewing the editor selection"))?;
+            let updated = tx.execute(
                 "UPDATE editor_focus SET updated_at = ?3 WHERE user_id = ?1 AND updated_at = ?2",
                 params![LOCAL_USER, stamp, now],
             ).map_err(sql("renew the editor selection"))?;
+            #[cfg(target_os = "macos")]
+            if updated > 0 && Self::editor_session_start().is_some() {
+                tx.execute(
+                    "UPDATE editor_session SET stamp = ?3 WHERE user_id = ?1 AND stamp = ?2",
+                    params![LOCAL_USER, stamp, now],
+                ).map_err(sql("renew the editor session"))?;
+            }
+            tx.commit().map_err(sql("finish renewing the editor selection"))?;
             self.focus_stamp.set((updated > 0).then_some(now));
             Ok(())
         })
@@ -808,8 +823,8 @@ impl Db {
         *START.get_or_init(|| sheet_appkit::process_start(std::process::id() as i32))
     }
 
-    fn try_focus_write(&self, write: impl FnOnce() -> Result<(), DbError>) -> Result<(), DbError> {
-        self.conn.busy_timeout(std::time::Duration::ZERO).map_err(sql("set focus timeout"))?;
+    fn try_write(&self, write: impl FnOnce() -> Result<(), DbError>) -> Result<(), DbError> {
+        self.conn.busy_timeout(std::time::Duration::ZERO).map_err(sql("disable the database busy timeout"))?;
         let result = write();
         self.conn.busy_timeout(BUSY_TIMEOUT).map_err(sql("restore busy timeout"))?;
         result
@@ -1235,6 +1250,34 @@ mod tests {
         db.conn.execute("DELETE FROM editor_session", []).expect("remove session");
         db.conn.execute("UPDATE editor_focus SET updated_at = ?1", [now_ms()]).expect("fresh focus");
         assert_eq!(db.editor_focus().expect("read").map(|(f, _)| f), Some(focus));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn legacy_focus_renewal_keeps_the_session_stamp_and_respects_a_new_owner() {
+        let dir = tempfile::tempdir().expect("catalog");
+        let path = dir.path().join("renew.db");
+        let db = Db::open(&path).expect("db");
+        let other = Db::open_worker(&path).expect("other window");
+        let focus = EditorFocus { design_id: db.create("Canvas").expect("design").id, ..Default::default() };
+        db.set_editor_focus(&focus).expect("publish");
+        let old = now_ms() - 60_000;
+        db.conn.execute("UPDATE editor_focus SET updated_at = ?1", [old]).expect("age focus");
+        db.conn.execute("UPDATE editor_session SET stamp = ?1", [old]).expect("age session");
+        db.focus_stamp.set(Some(old));
+        db.refresh_editor_focus().expect("normal idle");
+        assert_eq!(db.focus_stamp.get(), Some(old));
+        db.renew_editor_focus().expect("legacy renewal");
+        let stamp: i64 = other.conn.query_row("SELECT updated_at FROM editor_focus f JOIN editor_session s
+            ON s.user_id = f.user_id AND s.stamp = f.updated_at WHERE updated_at >= ?1",
+            [now_ms() - 30_000], |r| r.get(0)).expect("both readers can use the same focus");
+        assert_eq!(db.focus_stamp.get(), Some(stamp));
+        let newer = EditorFocus { selection: vec!["new".into()], ..focus };
+        other.set_editor_focus(&newer).expect("new owner");
+        db.focus_stamp.set(Some(old));
+        db.renew_editor_focus().expect("outdated renewal");
+        assert!(db.focus_stamp.get().is_none());
+        assert_eq!(other.editor_focus().expect("read").expect("focus").0, newer);
     }
 
     #[cfg(target_os = "macos")]

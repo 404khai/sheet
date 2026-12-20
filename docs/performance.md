@@ -76,7 +76,7 @@ python3 scripts/bench-macos.py target/debug/sheet --seconds 45
 
 `bench-macos.py` creates a temporary catalog and opens real windows. Leave the mouse and keyboard alone. It replays six seconds of pan/zoom in the editor, waits seven seconds after the last input, then measures the whole process (100% = one CPU core). It also checks Home. Any redraw, focus heartbeat or ≥0.5% CPU fails the idle check. Use `--scene editor` or `--scene home-light` to isolate a case. Interrupt wakeups are OS counters, not redraws. This test disables automatic update checks and uses no animated content.
 
-On macOS the app watches SQLite WAL changes, uses the editor process's start time to validate idle selections, and schedules one-shot deadlines for transient UI. If the watch or process identity is unavailable it falls back to polling. Camera, folded-layer and named-version saves can use the background pool; revision-checked document transactions still return synchronously.
+On macOS the app watches SQLite WAL changes, uses the editor process's start time to validate idle selections, and schedules one-shot deadlines for transient UI. If the watch or process identity is unavailable it falls back to polling. For a zero-heartbeat measurement, start the editor before any standalone MCP servers: Sheet renews focus every 10 seconds while another Sheet process that already had the same catalog open at launch is still running, because that process may use the old 30-second expiry. Camera, folded-layer and named-version saves can use the background pool; revision-checked document transactions still return synchronously.
 
 ### M4 measurements
 

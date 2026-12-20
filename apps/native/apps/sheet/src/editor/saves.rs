@@ -7,24 +7,25 @@ use sheet_model::{Document, NodeId, PageId};
 use super::{Editor, TextEdit};
 
 type Completion<T> = mpsc::Receiver<Result<T, DbError>>;
+type Pending<S, T> = Option<(Arc<S>, Completion<T>)>;
 
 fn worker_stopped() -> DbError {
     DbError::Invalid("The save worker stopped. Check the saved state and retry.".into())
 }
 
-fn completed<T>(job: &Completion<T>, wait: bool) -> Option<Result<T, DbError>> {
-    if wait {
-        if let Ok(result) = job.recv() {
-            return Some(result);
-        }
+fn completed<S, T>(pending: &mut Pending<S, T>, wait: bool) -> Option<(Arc<S>, Result<T, DbError>)> {
+    let (_, job) = pending.as_ref()?;
+    let result = if wait {
+        job.recv().ok()
     } else {
         match job.try_recv() {
-            Ok(result) => return Some(result),
+            Ok(result) => Some(result),
             Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => {}
+            Err(mpsc::TryRecvError::Disconnected) => None,
         }
-    }
-    Some(Err(worker_stopped()))
+    };
+    let (state, _) = pending.take()?;
+    Some((state, result.unwrap_or_else(|| Err(worker_stopped()))))
 }
 
 struct Version {
@@ -48,10 +49,15 @@ impl Version {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ViewState {
     cameras: Option<HashMap<PageId, ([f32; 2], f32)>>,
     folded: Option<Vec<NodeId>>,
+}
+
+struct ViewErrors {
+    folded: Option<DbError>,
+    cameras: Option<DbError>,
 }
 
 impl ViewState {
@@ -59,28 +65,32 @@ impl ViewState {
         self.cameras.is_none() && self.folded.is_none()
     }
 
-    fn write(&self, db: &Db, id: &str) -> Result<(), DbError> {
-        if let Some(ids) = &self.folded {
-            db.set_collapsed_layers(id, ids)?;
+    fn write(&self, db: &Db, id: &str) -> ViewErrors {
+        ViewErrors {
+            folded: self.folded.as_ref().and_then(|ids| db.set_collapsed_layers(id, ids).err()),
+            cameras: self.cameras.as_ref().and_then(|cameras| db.set_page_cameras(id, cameras).err()),
         }
-        if let Some(cameras) = &self.cameras {
-            db.set_page_cameras(id, cameras)?;
-        }
-        Ok(())
     }
 }
 
 #[derive(Default)]
 pub(super) struct Saves {
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
-    writing: Option<Completion<()>>,
-    version: Option<(Arc<Version>, Completion<Option<VersionSummary>>)>,
+    writing: Pending<ViewState, ViewErrors>,
+    version: Pending<Version, Option<VersionSummary>>,
     version_error: Option<String>,
-    view_error: Option<String>,
+    retry: ViewState,
     next: ViewState,
 }
 
 impl Saves {
+    fn take_view(&mut self) -> ViewState {
+        ViewState {
+            folded: self.next.folded.take().or(self.retry.folded.take()),
+            cameras: self.next.cameras.take().or(self.retry.cameras.take()),
+        }
+    }
+
     fn start<T: Send + 'static>(&self, db: &Db, work: impl FnOnce(&Db) -> Result<T, DbError> + Send + 'static) -> Option<Completion<T>> {
         let wake = self.wake.clone()?;
         let path = db.database_path()?.to_owned();
@@ -169,57 +179,69 @@ impl Editor {
         }
     }
 
-    fn take_completed_saves(&mut self, db: &Db, wait: bool) -> bool {
-        let mut changed = false;
-        if let Some((version, done)) = &self.saves.version && let Some(result) = completed(done, wait) {
-            let version = version.clone();
-            self.saves.version = None;
-            self.version_result(db, &version, result);
-            changed = true;
-        }
-        if let Some(writing) = &self.saves.writing && let Some(result) = completed(writing, wait) {
-            self.saves.writing = None;
-            changed |= self.save_result(result);
-        }
-        changed
+    fn take_version(&mut self, db: &Db, wait: bool) -> bool {
+        let Some((version, result)) = completed(&mut self.saves.version, wait) else { return false };
+        self.version_result(db, &version, result);
+        true
+    }
+
+    pub fn finish_version(&mut self, db: &Db) -> Option<String> {
+        self.take_version(db, true);
+        self.saves.version_error.take()
+    }
+
+    fn take_view_result(&mut self, wait: bool) -> bool {
+        let Some((state, result)) = completed(&mut self.saves.writing, wait) else { return false };
+        self.save_result(&state, result).is_some()
     }
 
     pub fn poll_saves(&mut self, db: &Db) -> bool {
-        let changed = self.take_completed_saves(db, false);
+        let changed = self.take_version(db, false) | self.take_view_result(false);
         if self.saves.writing.is_some() || self.saves.next.is_empty() {
             return changed;
         }
-        let next = Arc::new(std::mem::take(&mut self.saves.next));
+        let next = Arc::new(self.saves.take_view());
         let id = self.design.id.clone();
         let state = next.clone();
-        self.saves.writing = self.saves.start(db, move |db| state.write(db, &id));
-        if self.saves.writing.is_some() {
+        if let Some(done) = self.saves.start(db, move |db| Ok(state.write(db, &id))) {
+            self.saves.writing = Some((next, done));
             return changed;
         }
-        changed | self.save_result(next.write(db, &self.design.id))
+        changed | self.save_result(&next, Ok(next.write(db, &self.design.id))).is_some()
     }
 
     pub fn finish_saves(&mut self, db: &Db) -> Option<String> {
-        self.take_completed_saves(db, true);
-        let next = std::mem::take(&mut self.saves.next);
-        if !next.is_empty() {
-            self.save_result(next.write(db, &self.design.id));
-        }
-        match (self.saves.version_error.take(), self.saves.view_error.take()) {
+        let version = self.finish_version(db);
+        self.take_view_result(true);
+        let next = self.saves.take_view();
+        let view = self.save_result(&next, Ok(next.write(db, &self.design.id)));
+        match (version, view) {
             (Some(version), Some(view)) => Some(format!("{version} {view}")),
             (version, view) => version.or(view),
         }
     }
 
-    fn save_result(&mut self, result: Result<(), DbError>) -> bool {
-        if let Err(error) = result {
-            let message = format!("The camera or folded layers could not be remembered ({error}). The design itself is unchanged.");
-            eprintln!("Sheet: {message}");
-            self.saves.view_error = Some(message.clone());
-            self.status = Some(message);
-            return true;
-        }
-        self.saves.view_error = None;
-        false
+    fn save_result(&mut self, state: &ViewState, result: Result<ViewErrors, DbError>) -> Option<String> {
+        let error = match result {
+            Ok(ViewErrors { folded, cameras }) => {
+                if folded.is_some() { self.saves.retry.folded.clone_from(&state.folded); }
+                if cameras.is_some() { self.saves.retry.cameras.clone_from(&state.cameras); }
+                folded.or(cameras)?
+            }
+            Err(error) => {
+                self.saves.retry.clone_from(state);
+                error
+            }
+        };
+        let field = match (&self.saves.retry.folded, &self.saves.retry.cameras) {
+            (Some(_), Some(_)) => "camera and folded layers",
+            (Some(_), None) => "folded layers",
+            _ => "camera",
+        };
+        let message = format!("The {field} could not be remembered ({error}). The design itself is unchanged.");
+        eprintln!("Sheet: {message}");
+        self.status = Some(message.clone());
+        self.status_seen = None;
+        Some(message)
     }
 }

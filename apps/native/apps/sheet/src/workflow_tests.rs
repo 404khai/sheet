@@ -52,6 +52,69 @@ fn background_view_saves_flush_the_latest_camera_before_reopen() {
 }
 
 #[test]
+fn closing_retries_failed_folds_without_losing_a_newer_camera() {
+    for recovered in [true, false] {
+        let dir = tempfile::tempdir().expect("catalog");
+        let path = dir.path().join("folds.db");
+        let mut app = App::init_at(path.clone(), true);
+        let (sent, ready) = std::sync::mpsc::channel();
+        app.save_wake = Some(std::sync::Arc::new(move || { let _ = sent.send(()); }));
+        app.create_named("Panel");
+        let id = app.editor().expect("editor").design.id.clone();
+        let writer = rusqlite::Connection::open(path).expect("writer");
+        writer.execute_batch("CREATE TRIGGER fail_folds BEFORE INSERT ON design_layer_state
+            BEGIN SELECT RAISE(FAIL, 'folds unavailable'); END;").expect("fail fold saves");
+        app.with_editor(|ed, db| {
+            ed.add_frame(db, 320., 200., "Frame");
+            ed.fitted = true;
+            ed.set_camera([25., 9.], 1.5);
+            ed.toggle_collapsed(db, &ed.selected.clone().expect("frame"), false);
+            ready.recv_timeout(std::time::Duration::from_secs(5)).expect("fold worker");
+            assert!(ed.poll_saves(db));
+            assert!(!ed.poll_saves(db));
+            assert!(db.collapsed_layers(&id).expect("not saved").is_empty());
+        });
+        let frame = app.editor().expect("editor").selected.clone().expect("frame");
+        if recovered {
+            writer.execute_batch("DROP TRIGGER fail_folds").expect("restore fold saves");
+        }
+        app.close_tab(&id);
+        let db = app.db.as_ref().expect("db");
+        assert_eq!(db.page_cameras(&id).expect("camera"), [(None, [25., 9.], 1.5)]);
+        let crate::Screen::Home(home) = &app.screen else { panic!("not on Home") };
+        if recovered {
+            assert_eq!(db.collapsed_layers(&id).expect("retried"), [frame]);
+            assert!(home.error.is_none(), "{:?}", home.error);
+        } else {
+            assert!(home.error.as_ref().is_some_and(|s| s.contains("Panel") && s.contains("folds unavailable")));
+        }
+    }
+}
+
+#[test]
+fn a_newer_fold_request_supersedes_a_failed_background_write() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let path = dir.path().join("folds.db");
+    let mut app = App::init_at(path.clone(), true);
+    let (sent, ready) = std::sync::mpsc::channel();
+    app.save_wake = Some(std::sync::Arc::new(move || { let _ = sent.send(()); }));
+    app.create();
+    let writer = rusqlite::Connection::open(path).expect("writer");
+    app.with_editor(|ed, db| {
+        ed.add_frame(db, 320., 200., "Frame");
+        let frame = ed.selected.clone().expect("frame");
+        writer.execute_batch("CREATE TRIGGER fail_folds BEFORE INSERT ON design_layer_state
+            BEGIN SELECT RAISE(FAIL, 'folds unavailable'); END;").expect("fail fold saves");
+        ed.toggle_collapsed(db, &frame, false);
+        ready.recv_timeout(std::time::Duration::from_secs(5)).expect("fold worker");
+        writer.execute_batch("DROP TRIGGER fail_folds").expect("restore fold saves");
+        ed.toggle_collapsed(db, &frame, false);
+        assert!(ed.finish_saves(db).is_none());
+        assert!(db.collapsed_layers(&ed.design.id).expect("folds").is_empty());
+    });
+}
+
+#[test]
 fn version_completion_reads_history_after_other_writers() {
     let dir = tempfile::tempdir().expect("catalog");
     let path = dir.path().join("history.db");
@@ -96,6 +159,67 @@ fn closing_a_tab_reports_failed_version_saves_on_the_remaining_screen() {
         assert!(notice.contains("Checkpoint") && notice.contains("version") && notice.contains("200"), "{notice}");
         assert!(app.db.as_ref().expect("db").versions(&id).expect("versions").is_empty());
     }
+}
+
+#[test]
+fn quitting_reports_failed_versions_before_teardown_and_keeps_the_name_for_retry() {
+    for parked in [false, true] {
+        let dir = tempfile::tempdir().expect("catalog");
+        let mut app = App::init_at(dir.path().join("quit.db"), true);
+        app.save_wake = Some(std::sync::Arc::new(|| {}));
+        app.create_named("Checkpoint");
+        let id = app.editor().expect("editor").design.id.clone();
+        app.with_editor(|ed, db| {
+            ed.add_frame(db, 320., 200., "Frame");
+            ed.version_name.text = "x".repeat(201);
+            ed.save_version(db);
+        });
+        if parked { app.close_editor(); }
+        let size = (1200., 800.);
+        let mut rt = rune::AppSpec::without_init("Sheet", size, crate::view).with_state(app)
+            .on_quit_request(crate::check_versions_on_quit)
+            .on_quit(crate::save_cameras_on_quit)
+            .headless_runtime(size, rune::Env::default());
+        assert_eq!(rt.request_quit(rune::QuitReason::User), rune::QuitResponse::Defer);
+        assert!(!rt.quitted() && !rt.window_closed());
+        let notice = match &rt.state.screen {
+            crate::Screen::Home(home) => home.error.as_deref(),
+            crate::Screen::Editor(ed) => ed.status.as_deref(),
+        }.expect("quit warning");
+        assert!(notice.contains("Checkpoint") && notice.contains("200"), "{notice}");
+        rt.state.open(&id);
+        rt.state.with_editor(|ed, db| {
+            assert_eq!(ed.version_name.text, "x".repeat(201));
+            ed.version_name.text = "Recovered".into();
+            ed.save_version(db);
+        });
+        assert_eq!(rt.request_quit(rune::QuitReason::User), rune::QuitResponse::Quit);
+        assert!(rt.quitted() && rt.window_closed());
+        assert_eq!(rt.state.db.as_ref().expect("db").versions(&id).expect("history")[0].message, "Recovered");
+    }
+}
+
+#[test]
+fn applying_a_draft_cannot_overtake_a_submitted_main_version() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let mut app = App::init_at(dir.path().join("apply.db"), true);
+    app.save_wake = Some(std::sync::Arc::new(|| {}));
+    app.create();
+    app.with_editor(|ed, db| {
+        ed.add_frame(db, 320., 200., "First");
+        let draft = db.create_draft(&ed.design.id, "Second").expect("draft");
+        ed.switch_branch(db, Some(&draft.id));
+        ed.add_frame(db, 640., 400., "Second");
+        ed.switch_branch(db, None);
+        ed.review_branch(db, &draft.id, None);
+        ed.version_name.text = "Checkpoint".into();
+        ed.save_version(db);
+        ed.apply_branch(db);
+        assert!(ed.version_name.text.is_empty());
+        assert_eq!(ed.versions.iter().map(|v| v.message.as_str()).collect::<Vec<_>>(),
+            ["Applied branch: Second", "Before applying: Second", "Checkpoint"]);
+        assert!(!ed.dirty && !ed.head.as_ref().expect("head").differs(&ed.doc));
+    });
 }
 
 #[test]
@@ -158,6 +282,30 @@ fn background_versions_keep_the_submitted_document_and_target() {
         assert!(ed.versions.is_empty());
         assert!(ed.dirty);
     });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_open_writer_does_not_hide_a_previous_commit_from_the_wal_watcher() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let path = dir.path().join("busy.db");
+    let mut app = App::init_at(path.clone(), true);
+    let writer = rusqlite::Connection::open(&path).expect("writer");
+    let (sent, updates) = std::sync::mpsc::channel();
+    let db = app.db.as_ref().expect("db");
+    app.store_watch = Some(crate::store_watch::StoreWatch::start(db, move || { let _ = sent.send(()); }).expect("watch"));
+    let mut step = |at| crate::poll(&mut app, at, &mut rune::Tx { clock: at, ..Default::default() });
+    assert!(!step(0.));
+    writer.execute_batch("INSERT INTO design (id, user_id, name, shapes, pages, created_at, updated_at)
+        SELECT 'external', id, 'First', '[]', '[]', 1, 1 FROM user;
+        BEGIN IMMEDIATE; UPDATE design SET name = 'Second';").expect("hold a separate write");
+    updates.recv_timeout(std::time::Duration::from_secs(2)).expect("notification before writer releases");
+    assert!(step(0.2));
+    writer.execute_batch("COMMIT").expect("finish second write");
+    updates.recv_timeout(std::time::Duration::from_secs(2)).expect("post-commit notification");
+    assert!(step(0.4));
+    let crate::Screen::Home(home) = &app.screen else { panic!("not on Home") };
+    assert_eq!(home.designs[0].name, "Second");
 }
 
 #[cfg(target_os = "macos")]
