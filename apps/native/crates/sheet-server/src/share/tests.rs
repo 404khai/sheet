@@ -103,6 +103,11 @@ fn viewer_bootstrap_has_one_rendered_crop_per_page_and_follows_saves() {
     assert_eq!(meta["pages"], json!(["Page 1", "Second"]));
     assert_eq!(meta["previews"][0]["layers"][0][0], "Landscape");
     assert_eq!(meta["previews"][1]["layers"][0][0], "Portrait");
+    let primary = link.design.page(&viewer.state, &db, None, Artwork::FastOverview, None);
+    let data = primary.into_reader().into_inner();
+    let split = data.iter().position(|&b| b == b'\n').expect("page metadata");
+    let sharp = image::load_from_memory(&data[split + 1..]).expect("first image");
+    assert_eq!((sharp.width(), sharp.height()), (160, 320), "open the chosen page at 2×");
     for (i, channel) in [(0, 0), (1, 2)] {
         let [x, y, w, h]: [u32; 4] = serde_json::from_value(meta["previews"][i]["crop"].clone()).expect("crop");
         assert!(x + w <= image.width() && y + h <= image.height());
