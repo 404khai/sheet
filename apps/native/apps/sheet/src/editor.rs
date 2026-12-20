@@ -1692,6 +1692,7 @@ impl Editor {
         match self.page_cameras.get(&self.page).copied() {
             Some((pan, zoom)) => {
                 self.set_camera(pan, zoom);
+                self.limit_restored_zoom();
                 self.fitted = true;
             }
             None => self.fit(),
@@ -1818,6 +1819,9 @@ impl Editor {
         if !self.restore_cached_page_layout(&self.page.clone()) {
             self.relayout();
         }
+        if self.fitted {
+            self.limit_restored_zoom();
+        }
     }
 
     pub(crate) fn set_play_page(&mut self, page: PageId) {
@@ -1888,10 +1892,55 @@ impl Editor {
         })
     }
 
+    /// Stop when the frame fills both dimensions of the canvas, always allowing
+    /// actual size. Use the nearest frame in a gutter, and paint order for overlaps.
+    pub(crate) fn zoom_limit_at(&self, point: [f32; 2]) -> f32 {
+        let [_, _, vw, vh] = self.viewport;
+        if vw <= 0. || vh <= 0. { return MAX_ZOOM; }
+        let page = self.page.as_ref().and_then(|id| self.layout.by_node.get(id)).copied().unwrap_or(0);
+        let Some(root) = self.layout.boxes.get(page) else { return MAX_ZOOM };
+        let point = unproject_hit_point(&self.layout, &self.styled, page, point).unwrap_or(point);
+        let mut nearest = f32::INFINITY;
+        let mut limit = MAX_ZOOM;
+        for &i in sheet_render::paint::in_paint_order(&self.layout, &self.styled, &root.children).iter().rev() {
+            let b = &self.layout.boxes[i];
+            let [x, y, w, h] = b.rect;
+            let style = &self.styled.nodes[b.styled].style;
+            if b.anonymous || !style.visible || style.opacity <= 0.001 || w <= 0. || h <= 0. { continue; }
+            let Some([px, py]) = unproject_hit_point(&self.layout, &self.styled, i, point) else { continue };
+            let dx = (x - px).max(px - x - w).max(0.);
+            let dy = (y - py).max(py - y - h).max(0.);
+            let distance = dx * dx + dy * dy;
+            if distance < nearest {
+                nearest = distance;
+                limit = (vw / w).max(vh / h).clamp(1., MAX_ZOOM);
+                if distance == 0. { break; }
+            }
+        }
+        limit
+    }
+
+    /// A camera saved in a larger window can exceed the current frame's limit.
+    fn limit_restored_zoom(&mut self) {
+        if self.zoom <= 1. { return; }
+        let center = [self.viewport[2] * 0.5, self.viewport[3] * 0.5];
+        let point = self.to_page(center);
+        let limit = self.zoom_limit_at(point);
+        if self.zoom > limit {
+            self.set_camera([center[0] - point[0] * limit, center[1] - point[1] * limit], limit);
+        }
+    }
+
     /// Zooms by `factor` keeping canvas point `about` still.
     pub fn zoom_about(&mut self, about: [f32; 2], factor: f32) {
+        if !factor.is_finite() { return; }
         let before = self.to_page(about);
-        let zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        let mut zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        if zoom > self.zoom && zoom > 1. {
+            // Panning onto a larger frame must never turn a zoom-in into a zoom-out.
+            zoom = zoom.min(self.zoom_limit_at(before).max(self.zoom));
+        }
+        if zoom == self.zoom { return; }
         self.set_camera([about[0] - before[0] * zoom, about[1] - before[1] * zoom], zoom);
     }
 
@@ -3358,12 +3407,13 @@ impl Editor {
         self.doc.instances.values().filter(move |i| i.component_id == component && self.doc.template_owner(&i.root_id).is_none())
     }
 
-    /// Centres the selection on the canvas, zoomed to fit it (never past 100%).
+    /// Centres the selection without exceeding its frame's zoom limit.
     pub fn zoom_to_selection(&mut self) {
         let Some([x, y, w, h]) = self.selection_area() else { return };
         let [_, _, vw, vh] = self.viewport;
         if vw <= 0.0 || vh <= 0.0 { return; }
-        let zoom = ((vw - 96.0) / w.max(1.0)).min((vh - 152.0) / h.max(1.0)).clamp(MIN_ZOOM, 4.0);
+        let limit = self.zoom_limit_at([x + w * 0.5, y + h * 0.5]).min(4.);
+        let zoom = ((vw - 96.0) / w.max(1.0)).min((vh - 152.0) / h.max(1.0)).clamp(MIN_ZOOM, limit);
         self.set_camera([(vw - w * zoom) * 0.5 - x * zoom, (vh - h * zoom) * 0.5 - y * zoom], zoom);
         self.fitted = true;
     }
@@ -5671,6 +5721,31 @@ mod tests {
         ed.patch_styles(&db, &b, BTreeMap::from([("left".into(), None), ("top".into(), None)]), "Unplace");
         ed.patch_styles(&db, &b, BTreeMap::from([("background".into(), Some("#ff0000".to_owned()))]), "Fill");
         assert_same_as_full_layout(&ed);
+    }
+
+    #[test]
+    fn zoom_stops_at_the_frame_under_the_pointer_and_keeps_the_anchor() {
+        let (db, mut ed) = editor();
+        ed.viewport = [276., 8., 1000., 900.];
+        ed.add_page(&db);
+        ed.add_rect(&db, [5120., 5120., 440., 384.]);
+        ed.add_rect(&db, [5220., 5220., 20., 20.]); // A small child is not a separate frame.
+        ed.add_rect(&db, [5600., 5120., 200., 200.]);
+        ed.add_rect(&db, [6000., 5120., 1440., 1200.]);
+        ed.select(None);
+
+        for (x, limit) in [(5230., 900. / 384.), (5570., 900. / 384.), (5700., 5.), (6100., 1.)] {
+            let anchor = [153., 276.];
+            ed.set_camera([anchor[0] - x, anchor[1] - 5230.], 1.);
+            ed.zoom_about(anchor, 32.);
+            assert_eq!(ed.zoom, limit);
+            assert_eq!(ed.to_page(anchor), [x, 5230.]);
+            let pan = ed.pan;
+            ed.zoom_about(anchor, ZOOM_STEP);
+            assert_eq!((ed.zoom, ed.pan), (limit, pan));
+            ed.zoom_about(anchor, 0.5);
+            assert_eq!(ed.zoom, limit / 2.);
+        }
     }
 
     #[test]

@@ -1028,16 +1028,19 @@ fn zoom_pill(t: &Theme, ed: &Editor) -> El {
             row().key("zoom/menu").h(28.0).w(52.0).radius(6.0).center().hover(t.hover).focusable(true).felt().motion(mo::HOVER)
                 .label("Zoom")
                 .child(label(pct, if cfg!(target_os = "macos") { ty::MEDIUM } else { ty::MONO_SM }, t.ink))
-        .on_press(|s: &mut App| {
-            let percent = s.editor().map(|e| (e.zoom * 100.0).round() as i32);
-            let selection = s.editor().is_some_and(|e| e.selection_area().is_some());
-            let menu = Menu::new("zoom/menu", |s: &mut App, picked, tx| {
-                let Some(e) = s.editor_mut() else { return };
-                e.agent_motion.camera_input(tx);
-                if picked == "fit" {
-                    e.fit();
-                } else if picked == "selection" {
-                    e.zoom_to_selection();
+                .on_press(|s: &mut App| {
+                    let Some(ed) = s.editor() else { return };
+                    let percent = (ed.zoom * 100.0).round() as i32;
+                    let selection = ed.selection_area().is_some();
+                    let center = [ed.viewport[2] * 0.5, ed.viewport[3] * 0.5];
+                    let limit = ed.zoom_limit_at(ed.to_page(center));
+                    let menu = Menu::new("zoom/menu", |s: &mut App, picked, tx| {
+                        let Some(e) = s.editor_mut() else { return };
+                        e.agent_motion.camera_input(tx);
+                        if picked == "fit" {
+                            e.fit();
+                        } else if picked == "selection" {
+                            e.zoom_to_selection();
                         } else if let Ok(z) = picked.parse::<f32>() {
                             let c = [e.viewport[2] / 2.0, e.viewport[3] / 2.0];
                             e.zoom_about(c, z / e.zoom);
@@ -1046,9 +1049,9 @@ fn zoom_pill(t: &Theme, ed: &Editor) -> El {
                     .item(Item::new("fit", "Zoom to fit").keys("mod+0"))
                     .item(Item::new("selection", "Zoom to selection").keys("shift+2").enabled(selection))
                     .separator()
-                    .item(Item::new("0.5", "50%").checked(percent == Some(50)))
-                    .item(Item::new("1", "100%").checked(percent == Some(100)))
-                    .item(Item::new("2", "200%").checked(percent == Some(200)));
+                    .item(Item::new("0.5", "50%").checked(percent == 50))
+                    .item(Item::new("1", "100%").checked(percent == 100))
+                    .item(Item::new("2", "200%").checked(percent == 200).enabled(limit >= 2. || ed.zoom > 2.));
                     s.open_menu(menu);
                 }),
         )
@@ -1898,6 +1901,7 @@ pub fn ruler_label(v: f32) -> String {
 /// the view tree (no screen-space selection/hover outline, same LOD tier, same zoom %,
 /// same dot pitch, and all newly visible frames already mounted).
 fn can_live_zoom(ed: &Editor, prev_zoom: f32) -> bool {
+    if ed.zoom == prev_zoom { return true; }
     if ed.selected.is_some() || ed.hovered.is_some() || ed.rulers
         || (ed.pixel_grid && (ed.zoom >= PIXEL_GRID_ZOOM || prev_zoom >= PIXEL_GRID_ZOOM))
         || ed.prototype.is_some() || !ed.pan_is_covered()
