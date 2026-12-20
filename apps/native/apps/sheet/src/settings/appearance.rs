@@ -195,6 +195,13 @@ pub(super) fn general(t: &Theme, app: &App, width: f32) -> El {
         .child(setting(t, "Accent color", "", accents(t, prefs.accent)))
         .child(rule(t))
         .child(setting(t, "Interface size", "", interface_size(t, app)));
+    #[cfg(target_os = "macos")]
+    {
+        let title = "Always show editor title bar";
+        let toggle = switch(t, "settings/title-bar", title, prefs.always_show_title_bar,
+            |s, on, _| s.set_prefs(|p| p.always_show_title_bar = on));
+        body = body.child(rule(t)).child(setting(t, title, "Keep window controls, Layers and the file switcher visible.", toggle));
+    }
     #[cfg(not(target_os = "macos"))]
     {
         let vibrancy = switch(t, "settings/vibrancy", "Vibrancy", prefs.vibrancy, set_vibrancy);

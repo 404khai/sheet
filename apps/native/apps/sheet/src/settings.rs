@@ -108,6 +108,8 @@ pub struct Prefs {
     pub vibrancy: bool,
     /// Retained separately so turning vibrancy off preserves the glass preference.
     pub liquid_glass: bool,
+    /// Keep the macOS title bar visible when the pointer leaves the editor's corner.
+    pub always_show_title_bar: bool,
     /// Every design's uploads show in each design's Assets tab; off keeps them per design.
     pub global_assets: bool,
     /// The editor's Components panel height, as last dragged.
@@ -163,7 +165,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Prefs {
             theme: ThemeChoice::System, accent: Accent::Mono, app_icon: AppIcon::default(), automatic_updates: true, vibrancy: true,
-            liquid_glass: true, global_assets: false, components_h: COMPONENTS_H, layers_w: LAYERS_W,
+            liquid_glass: true, always_show_title_bar: true, global_assets: false, components_h: COMPONENTS_H, layers_w: LAYERS_W,
             inspector_w: INSPECTOR_W, onboarded: false, ui_scale: 1.0,
         }
     }
@@ -191,6 +193,7 @@ impl Prefs {
             automatic_updates: v["automaticUpdates"].as_bool().unwrap_or(true),
             vibrancy: v["vibrancy"].as_bool().unwrap_or(true),
             liquid_glass: v["liquidGlass"].as_bool().unwrap_or(true),
+            always_show_title_bar: v["alwaysShowTitleBar"].as_bool().unwrap_or(true),
             global_assets: v["globalAssets"].as_bool().unwrap_or(false),
             components_h: dimension("componentsHeight", COMPONENTS_H),
             layers_w: dimension("layersWidth", LAYERS_W),
@@ -210,6 +213,7 @@ impl Prefs {
         let text = serde_json::to_string_pretty(&json!({
             "theme": theme, "accent": self.accent.id(), "appIcon": self.app_icon.id(), "automaticUpdates": self.automatic_updates,
             "vibrancy": self.vibrancy, "liquidGlass": self.liquid_glass, "globalAssets": self.global_assets,
+            "alwaysShowTitleBar": self.always_show_title_bar,
             "componentsHeight": self.components_h.round(), "layersWidth": self.layers_w.round(),
             "inspectorWidth": self.inspector_w.round(), "onboarded": self.onboarded, "uiScale": self.ui_scale,
         })).map_err(|e| e.to_string())?;

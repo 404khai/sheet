@@ -146,7 +146,8 @@ Generate a local **hand-off link** from the Export panel to give an external too
 
 Open Settings with `⌘,` (`Ctrl+,` on Windows/Linux):
 
-- **General:** Appearance (System, Light, Dark), Accent color (Mono default), App icon, Interface size (80%–150% in 5% steps), Vibrancy toggle (translucent macOS per-view materials, Windows Mica, Linux Blur), and Shared assets toggle. Pick an icon thumbnail to change the running app and remember it on this device. Choose **Field Kit** to restore the default. The installed app and pinned shortcuts keep their original artwork.
+- **General** includes appearance, accent color, app icon, interface size (80%–150% in 5% steps), and shared assets. Pick an icon thumbnail to change the running app and remember it on this device. Choose **Field Kit** to restore the default. The installed app and pinned shortcuts keep their original artwork.
+- On macOS, **Always show editor title bar** is on by default. Turn it off to reveal the window controls and file switcher by moving the pointer to the top-left corner. Transparency follows the macOS Reduce Transparency setting. Windows and Linux offer a **Vibrancy** switch.
 - **Agents:** Live local MCP server status and address, one-click configuration/repair for all 7 supported agents, and **Install skill**.
 - **Shortcuts:** In-app shortcut reference.
 - **About:** Version, update checks (plus Automatic updates toggle on bundled Apple Silicon macOS builds), and local SQLite database path with copy button.

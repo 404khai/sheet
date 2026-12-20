@@ -225,7 +225,7 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     let fullscreen = cx.is_full_screen();
     let top = GUTTER + (HEADER - PILL) * 0.5;
     let top = if open { top } else { top.max(cx.full_screen_top_inset() + GAP) };
-    let picking = s.editor_corner_hovered || crate::tabs::picking(s) || ed.name_edit.is_some();
+    let picking = s.prefs.always_show_title_bar || s.editor_corner_hovered || crate::tabs::picking(s) || ed.name_edit.is_some();
     let show = open || picking || playing;
     let width = PILL + 2. * rune::Chrome::TRAFFIC_PITCH / scale;
     cx.set_titlebar(window_material::titlebar(scale, top + PILL / 2.).controls(show || fullscreen));
@@ -349,8 +349,38 @@ mod tests {
     }
 
     #[test]
+    fn editor_title_bar_starts_visible_and_remembers_hover_mode() {
+        let dir = tempfile::tempdir().expect("settings folder");
+        let prefs = dir.path().join("settings.json");
+        std::fs::write(&prefs, r#"{"theme":"dark"}"#).expect("existing preferences");
+        let mut app = App::init_at(dir.path().join("sheet.db"), true);
+        app.create();
+        assert!(app.prefs.always_show_title_bar);
+        let mut rt = rune::Runtime::new(app, crate::view, (1200., 900.), rune::Env::default());
+        rt.frame(0.);
+        rt.pointer_move(600., 400.);
+        rt.frame(0.016);
+        for key in ["editor/lights", "panel/left", "tabs/picker"] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        rt.update(|s, _| s.open_settings());
+        rt.frame(0.016);
+        rt.click("settings/title-bar");
+        rt.click("settings/close");
+        rt.frame(0.25);
+        assert!(!crate::settings::Prefs::load_at(&prefs).always_show_title_bar);
+        assert!(rt.find("tabs/picker").is_none());
+        assert!(rt.find("zoom").is_some());
+        rt.pointer_move(140., 30.);
+        rt.frame(0.016);
+        assert!(rt.find("tabs/picker").is_some());
+    }
+
+    #[test]
     fn corner_reveals_native_controls_and_docks_layers_without_a_title_row() {
         let mut rt = editor((1200., 800.));
+        rt.update(|s, _| s.prefs.always_show_title_bar = false);
+        rt.frame(0.25);
         let view = |rt: &rune::Runtime<App>| rt.state.editor().expect("editor").viewport;
         let initial = view(&rt);
         assert_eq!(initial, [GUTTER, GUTTER, 1200. - GUTTER * 2., 800. - GUTTER * 2.]);
