@@ -1,6 +1,6 @@
-//! The titlebar's tab strip: one tab per open design, scrolling sideways when they outgrow the
-//! bar. The tab on screen is raised; the others wait behind it with their history, camera and
-//! selection. Double-click the raised tab to rename its design; ⌘W closes it. ⌃⇥ and ⌃⇧⇥ (or
+//! One tab per open design, in a picker in the Mac editor and a strip elsewhere.
+//! Tabs wait behind the current design with their history, camera and selection.
+//! ⌘W closes the current tab. ⌃⇥ and ⌃⇧⇥ (or
 //! ⌘⇧] and ⌘⇧[) step through the tabs, and ⌘1 to ⌘9 jump to one. The titlebar's Home button
 //! goes back to the files.
 
@@ -86,15 +86,76 @@ fn el_name_field(t: &Theme, edit: &rune::TextEdit) -> El {
     ).h(24.0))
 }
 
+fn tab_name<'a>(app: &'a App, id: &str) -> Option<&'a str> {
+    app.editor().into_iter().chain(app.background.iter().map(|ed| ed.as_ref()))
+        .find(|ed| ed.design.id == id).map(|ed| ed.design.name.as_str())
+}
+
+#[cfg(target_os = "macos")]
+const PICKER: &str = "tabs/picker";
+
+#[cfg(target_os = "macos")]
+pub fn picking(app: &App) -> bool {
+    matches!(app.menu.as_ref().map(|m| &m.anchor), Some(crate::menu::Anchor::Key(key)) if key == PICKER)
+}
+
+#[cfg(target_os = "macos")]
+fn open_picker(app: &mut App) {
+    use crate::icons::solid;
+    use crate::menu::{Item, Menu};
+
+    let Some(active) = app.editor() else { return };
+    let mut menu = Menu::new(PICKER, |s, id, tx| match id {
+        "new" => s.create(),
+        "rename" => {
+            if let Some(ed) = s.editor_mut() {
+                ed.name_edit = Some(rune::TextEdit::new(ed.design.name.clone()));
+                tx.focus("design-name", true);
+            }
+        }
+        "close" => {
+            if let Some(id) = s.editor().map(|ed| ed.design.id.clone()) { s.close_tab(&id); }
+        }
+        _ => {
+            if let Some(tab) = id.strip_prefix("switch/") { s.open(tab); }
+        }
+    }).item(Item::new("new", "New Tab").icon(&solid::PLUS).keys("mod+n"));
+    if app.tab_order.len() > 1 {
+        menu = menu.separator();
+        for (n, id) in app.tab_order.iter().enumerate() {
+            let Some(name) = tab_name(app, id) else { continue };
+            let mut item = Item::new(format!("switch/{id}"), name).highlighted(id == &active.design.id);
+            if n < 8 { item = item.detail(format!("⌘{}", n + 1)); }
+            menu = menu.item(item);
+        }
+    }
+    app.open_menu(menu.separator()
+        .item(Item::new("rename", "Rename Design…").icon(&solid::PENCIL))
+        .item(Item::new("close", "Close Tab").icon(&solid::X).keys("mod+w")));
+}
+
+#[cfg(target_os = "macos")]
+pub fn picker(t: &Theme, ed: &crate::editor::Editor, pill: El, max_width: f32) -> El {
+    if let Some(edit) = &ed.name_edit {
+        return pill.px(6.).child(el_name_field(t, edit));
+    }
+    let name = &ed.design.name;
+    pill.key(PICKER).max_w(max_width).pl(12.).pr(10.).gap(7.)
+        .label(format!("{name}, switch tabs")).help("Switch tabs or open a new tab")
+        .focusable(true).felt().hover_brightness(1.12).press_scale(mo::PRESS)
+        .child(label(name.clone(), ty::MEDIUM, t.ink).shrink().min_w(0.).truncate())
+        .child(icon("chevron-down", 12., t.muted_fg))
+        .on_press(open_picker)
+}
+
 /// The open designs in strip order, in a row that scrolls sideways once they outgrow the bar.
 /// `new`, when given, closes the row right after the last tab.
 pub fn strip(t: &Theme, app: &App, new: Option<El>) -> El {
     let mut strip = row().key("tabs").gap(2.0).py(2.0).items_center().animated_changes();
     for id in &app.tab_order {
-        let active = app.editor().filter(|e| &e.design.id == id);
-        let name = active.or_else(|| app.background.iter().map(|b| b.as_ref()).find(|e| &e.design.id == id)).map(|e| e.design.name.clone());
-        let Some(name) = name else { continue };
-        strip = strip.child(design_tab(t, app, id, &name, active.is_some())
+        let active = app.editor().is_some_and(|e| &e.design.id == id);
+        let Some(name) = tab_name(app, id) else { continue };
+        strip = strip.child(design_tab(t, app, id, name, active)
             .transition(rune::Transition::scale(0.94).combined(rune::Transition::opacity()))
             .transition_motion(mo::ENTER, mo::EXIT));
     }
@@ -120,6 +181,7 @@ fn step_from(len: usize, at: Option<usize>, step: isize) -> Option<usize> {
 
 /// Scrolls the strip to the tab on screen, once the next frame has built it.
 pub fn reveal_active(app: &App, tx: &mut rune::Tx) {
+    if cfg!(target_os = "macos") { return; }
     if let Some(e) = app.editor() {
         tx.scroll_into_view_in("tabs/scroll", format!("tab/{}", e.design.id));
     }

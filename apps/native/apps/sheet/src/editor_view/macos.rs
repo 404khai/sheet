@@ -197,13 +197,25 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     let fullscreen = cx.is_full_screen();
     let top = GUTTER + (HEADER - PILL) * 0.5;
     let top = if open { top } else { top.max(cx.full_screen_top_inset() + GAP) };
-    let show = open || s.editor_corner_hovered || playing;
+    let picking = s.editor_corner_hovered || crate::tabs::picking(s) || ed.name_edit.is_some();
+    let show = open || picking || playing;
     let width = PILL + 2. * rune::Chrome::TRAFFIC_PITCH / scale;
     cx.set_titlebar(window_material::titlebar(scale, top + PILL / 2.).controls(show || fullscreen));
 
+    // The tab picker follows the corner onto the canvas when Layers is open.
+    // Wrap beneath the traffic lights if the zoom controls would crowd it.
     let button_x = if fullscreen { origin } else { origin + width + GAP };
+    let canvas_x = GUTTER + layout.layers.map_or(0., |w| w + GUTTER);
+    let leading = if open { canvas_x + GAP } else { button_x + PILL + GAP };
+    let available = canvas_x + layout.canvas - leading - 182. - if ed.play_frame().is_some() { 82. } else { 0. };
+    let wrap = available < 156.;
+    let tab_x = if wrap { canvas_x + GAP } else { leading };
+    let tab_y = if wrap { top + PILL + GAP + 4. } else { top };
+    let tab_width = if wrap { 176. } else { available.min(220.) };
+    let (hot_w, hot_h) = if picking && !playing { (tab_x + tab_width, tab_y + PILL) }
+        else { (button_x + PILL, top + PILL) };
     let mut corner = el().key("editor/corner").absolute(0., 0.)
-        .size(button_x + PILL + GAP, top + PILL + 12.)
+        .size(hot_w + GAP, hot_h + 12.)
         .on_hover_change(|s: &mut App, inside, _| s.editor_corner_hovered = inside);
     if !show { return corner; }
     if !fullscreen {
@@ -220,6 +232,13 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     let button = if open { button.hover(t.hover) } else { control(t, button, PILL / 2.).hover_brightness(1.16) };
     let sidebar = rune::icon(&crate::icons::solid::SIDEBAR, 18.).color(t.ink.alpha(0.84));
     corner.child(button.child(sidebar))
+        .children(picking.then(|| {
+            let pill = row().absolute(tab_x, tab_y).h(PILL).items_center()
+                .animated_changes().frame_motion(SLIDE)
+                .transition(rune::Transition::offset(0., -4.).combined(rune::Transition::opacity()))
+                .transition_motion(mo::ENTER, mo::FADE_OUT).enter_in_instant();
+            crate::tabs::picker(t, ed, control(t, pill, PILL / 2.), tab_width)
+        }))
 }
 
 pub(super) fn workspace(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &Layout, center: El) -> El {
@@ -295,7 +314,7 @@ mod tests {
         let view = |rt: &rune::Runtime<App>| rt.state.editor().expect("editor").viewport;
         let initial = view(&rt);
         assert_eq!(initial, [GUTTER, GUTTER, 1200. - GUTTER * 2., 800. - GUTTER * 2.]);
-        for key in ["panel/left", "left-island", "right-island", "commit/open"] {
+        for key in ["panel/left", "left-island", "right-island", "tabs/picker", "commit/open"] {
             assert!(rt.find(key).is_none(), "{key}");
         }
         assert_eq!(rt.chrome_insets().leading, 0.);
@@ -309,6 +328,7 @@ mod tests {
         assert!(rt.chrome_insets().leading > 0.);
         let (x, y) = rt.find("panel/left").expect("sidebar");
         assert!(y < 31.);
+        assert!(rt.find("tabs/picker").is_some_and(|(tab, _)| tab > x));
         rt.pointer_move(x, y);
         rt.frame(0.016);
         assert_eq!(view(&rt), initial);
@@ -316,6 +336,7 @@ mod tests {
         rt.pointer_move(620., 440.);
         rt.frame(0.016);
         assert!(rt.find("layers").is_some() && rt.find("tabs").is_none());
+        assert!(rt.find("tabs/picker").is_none());
         assert!(view(&rt)[0] > 240. && view(&rt)[1] == GUTTER);
         rt.click("panel/left");
         rt.pointer_move(620., 440.);
@@ -326,6 +347,52 @@ mod tests {
         rt.pointer_move(470., 28.);
         assert_eq!(rt.take_titlebar_action(), Some(rune::TitlebarAction::Drag));
         rt.pointer_up(470., 28.);
+    }
+
+    #[test]
+    fn tab_menu_stays_anchored_and_switches_without_opening_layers() {
+        let mut rt = editor((1200., 800.));
+        let original = rt.state.editor().expect("editor").design.id.clone();
+        let open = |rt: &mut rune::Runtime<App>| {
+            rt.pointer_move(34., 30.);
+            rt.frame(0.016);
+            rt.click("tabs/picker");
+            rt.frame(0.016);
+            rt.pointer_move(500., 240.);
+            rt.frame(0.25);
+            assert!(rt.find("tabs/picker").is_some() && rt.find("menu/panel").is_some());
+            assert!(rt.find("left-island").is_none());
+        };
+        open(&mut rt);
+        rt.click("menu/item/0/new");
+        rt.frame(0.25);
+        assert_eq!(rt.state.tab_order.len(), 2);
+        assert_ne!(rt.state.editor().expect("new").design.id, original);
+        let check_rows = |rt: &rune::Runtime<App>| {
+            let elements = rt.elements();
+            for (index, id) in rt.state.tab_order.iter().enumerate() {
+                let key = format!("menu/item/{}/switch/{id}", index + 2);
+                let row = elements.iter().find(|e| e.key.as_deref() == Some(&key)).expect("tab row");
+                assert_eq!(row.role, "menuitemradio");
+                assert_eq!(row.fill.a > 0., id == &rt.state.editor().expect("active").design.id);
+            }
+            let column = |shortcut: &str| {
+                let [x, _, width, _] = elements.iter().find(|e| e.text.as_deref() == Some(shortcut))
+                    .expect("tab shortcut").rect;
+                (x, width)
+            };
+            assert_eq!(column("⌘1"), column("⌘2"));
+        };
+        open(&mut rt);
+        check_rows(&rt);
+        rt.click(&format!("menu/item/2/switch/{original}"));
+        rt.frame(0.25);
+        assert_eq!(rt.state.editor().expect("switched").design.id, original);
+        open(&mut rt);
+        check_rows(&rt);
+        rt.click("menu/item/5/rename");
+        rt.frame(0.016);
+        assert_eq!(rt.presented_focus_key(), Some("design-name"));
     }
 
     #[test]

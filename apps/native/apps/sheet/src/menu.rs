@@ -38,6 +38,8 @@ pub enum Tone {
     #[default]
     Plain,
     Choice(bool),
+    #[cfg(target_os = "macos")]
+    Highlight(bool),
     Destructive,
 }
 
@@ -85,6 +87,12 @@ impl Item {
     }
     pub fn checked(mut self, on: bool) -> Item {
         self.tone = Tone::Choice(on);
+        self
+    }
+    /// Keep the trailing shortcut column aligned across all choices.
+    #[cfg(target_os = "macos")]
+    pub fn highlighted(mut self, on: bool) -> Item {
+        self.tone = Tone::Highlight(on);
         self
     }
     pub fn destructive(mut self) -> Item {
@@ -383,6 +391,11 @@ fn item_row(t: &Theme, item: &Item, n: usize, pick: Pick) -> El {
         .px(ROW_PAD).gap(9.0).radius(RADIUS - INSET).continuous_corners().items_center();
     r = match item.tone {
         Tone::Choice(on) => r.role("menuitemradio").checked(on),
+        #[cfg(target_os = "macos")]
+        Tone::Highlight(on) => {
+            let row = r.role("menuitemradio").checked(on);
+            if on { row.fill(t.selection.alpha(if t.dark { 0.23 } else { 0.13 })) } else { row }
+        }
         _ => r.role("menuitem"),
     };
     if let Some(mark) = item.mark {
@@ -396,7 +409,12 @@ fn item_row(t: &Theme, item: &Item, n: usize, pick: Pick) -> El {
     r = r.child(label(item.label.clone(), style, ink)
         .truncate().help_when_truncated(item.label.clone()).grow(1.0).min_w(0.0));
     r = if let Some(detail) = &item.detail {
-        r.label(format!("{}, {detail}", item.label)).child(label(detail.clone(), ty::SM, t.ink.alpha(0.64)))
+        let style = match item.tone {
+            #[cfg(target_os = "macos")]
+            Tone::Highlight(_) => ty::SM.features("'tnum' 1"),
+            _ => ty::SM,
+        };
+        r.label(format!("{}, {detail}", item.label)).child(label(detail.clone(), style, t.ink.alpha(0.64)))
     } else {
         r.label(item.label.clone())
     };
