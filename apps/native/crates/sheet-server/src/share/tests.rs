@@ -18,6 +18,56 @@ fn guest_names_are_unique_stable_bounded_and_expire() {
 }
 
 #[test]
+fn waiting_guests_leave_render_workers_free_and_wake_on_the_shared_commit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sheet.db");
+    let db = Db::open(&path).expect("db");
+    let design = db.create("Shared").expect("design").id;
+    let other = db.create("Private").expect("design").id;
+    let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
+    let link = viewer.share(Target {
+        design: design.clone(), branch: None, branch_name: "Main".into(), page: None,
+    }).expect("link");
+    let address = viewer.server.server_addr().to_ip().expect("loopback");
+    let request = |route: &str, version: &str, guest: usize| {
+        let mut stream = TcpStream::connect(address).expect("connect");
+        stream.set_read_timeout(Some(Duration::from_secs(2))).expect("timeout");
+        write!(stream, "GET /design/{design}/{route} HTTP/1.1\r\nHost: viewer.example\r\nAuthorization: Bearer {}\r\nX-Sheet-Guest: {guest:032x}\r\nX-Sheet-Version: {version}\r\nConnection: close\r\n\r\n", link.token).expect("request");
+        stream
+    };
+    let read = |mut stream: TcpStream| {
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).expect("timely reply");
+        let split = bytes.windows(4).position(|s| s == b"\r\n\r\n").expect("headers");
+        let (head, body) = bytes.split_at(split + 4);
+        assert!(head.starts_with(b"HTTP/1.1 200"));
+        let meta = body.split(|&b| b == b'\n').next().expect("metadata");
+        serde_json::from_slice::<serde_json::Value>(meta).expect("valid metadata")
+    };
+    let initial = read(request("session", "", 1));
+    let version = initial["version"].as_str().expect("version");
+    let waiting: Vec<_> = (1..=WORKERS + 1).map(|i| request("session", version, i)).collect();
+    let edit = sheet_model::Transaction::new("Agent", vec![sheet_model::Operation::PageSetName { name: Some("Live".into()) }]);
+    db.apply(&other, 0, &edit, "agent").expect("unrelated commit");
+    assert_eq!(read(request("fast/0", "", 1))["version"], version);
+    waiting[0].set_read_timeout(Some(Duration::from_millis(100))).expect("short timeout");
+    assert!(waiting[0].peek(&mut [0]).is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)));
+    waiting[0].set_read_timeout(Some(Duration::from_secs(2))).expect("timeout");
+    Db::open_worker(&path).expect("agent connection").apply(&design, 0, &edit, "agent").expect("commit");
+    let updated = read(request("fast/0", "", 1));
+    assert_ne!(updated["version"], version);
+    assert_eq!(updated["pages"][0], "Live");
+    for stream in waiting {
+        assert_eq!(read(stream)["version"], updated["version"]);
+    }
+    let mut pending = request("session", updated["version"].as_str().expect("new version"), 1);
+    drop(link);
+    let mut revoked = Vec::new();
+    pending.read_to_end(&mut revoked).expect("revocation response");
+    assert!(revoked.starts_with(b"HTTP/1.1 403") || revoked.starts_with(b"HTTP/1.1 410"));
+}
+
+#[test]
 fn viewer_bootstrap_has_one_rendered_crop_per_page_and_follows_saves() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("sheet.db");

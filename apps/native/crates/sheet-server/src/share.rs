@@ -16,6 +16,7 @@ use tiny_http::{Method, Request, Response, Server};
 
 #[cfg(test)]
 mod tests;
+mod updates;
 
 const GUEST_TTL: Duration = Duration::from_secs(18);
 const WORKERS: usize = 8;
@@ -251,17 +252,16 @@ impl Viewer {
             accent: Mutex::new("mono".into()),
         });
         let viewer = Self { state, server };
+        let updates = updates::start(viewer.state.clone(), path)?;
         for _ in 0..WORKERS {
             let db = Db::open_worker(path).map_err(|_| "Could not open the design library. Reopen this file and try again.")?;
             let state = viewer.state.clone();
             let server = viewer.server.clone();
+            let updates = updates.clone();
             std::thread::Builder::new().name("sheet-viewer".into()).spawn(move || {
                 while !state.stopped.load(Ordering::Acquire) {
                     let Ok(req) = server.recv() else { break };
-                    let response = state.handle(&db, &req);
-                    if !state.stopped.load(Ordering::Acquire) {
-                        let _ = req.respond(response);
-                    }
+                    state.dispatch(&db, req, &updates);
                 }
             }).map_err(|_| "Could not start the viewer. Close unused tabs and try again.")?;
         }
@@ -353,7 +353,24 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
+fn header<'a>(req: &'a Request, key: &'static str) -> Option<&'a str> {
+    req.headers().iter().find(|h| h.field.equiv(key)).map(|h| h.value.as_str())
+}
+
+fn valid_guest(key: &str) -> bool {
+    key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 impl State {
+    fn accepts(&self, req: &Request) -> bool {
+        req.method() == &Method::Get && header(req, "Host").is_some_and(|h| h.eq_ignore_ascii_case(&self.host))
+    }
+
+    fn authorized(&self, req: &Request, id: &str) -> Option<Arc<Design>> {
+        let token = header(req, "Authorization")?.strip_prefix("Bearer ")?;
+        self.links.lock().unwrap_or_else(|e| e.into_inner()).get(token).filter(|d| d.target.design == id).cloned()
+    }
+
     fn enqueue_discover(&self, design: &Arc<Design>) {
         if self.stopped.load(Ordering::Acquire) || design.revoked.load(Ordering::Acquire) {
             return;
@@ -383,7 +400,7 @@ impl State {
                     let Ok(Some(revision)) = db.live_design_revision(&design.target.design, design.target.branch.as_deref()) else { continue };
                     let Ok(version) = design.version(db, revision) else { continue };
                     if design.ensure_doc(db, revision, &version).is_err() { continue; }
-                    let (pages_to_warm, atlas) = {
+                    let pages_to_warm = {
                         let mut cache = design.cache.lock().unwrap_or_else(|e| e.into_inner());
                         if cache.version != version || cache.warmed_version == version {
                             continue;
@@ -400,11 +417,8 @@ impl State {
                             }
                         }
                         order.retain(|&i| !cache.responses.contains_key(&(i, Artwork::FastOverview)));
-                        (order, (count > 1).then_some(default_idx))
+                        order
                     };
-                    if let Some(index) = atlas {
-                        let _ = design.render_cached(db, &version, index, Artwork::Atlas);
-                    }
                     if !pages_to_warm.is_empty() {
                         let mut queue = self.warm_queue.lock().unwrap_or_else(|e| e.into_inner());
                         for idx in pages_to_warm {
@@ -432,8 +446,7 @@ impl State {
     }
 
     fn handle(&self, db: &Db, req: &Request) -> Reply {
-        let header = |key: &'static str| req.headers().iter().find(|h| h.field.equiv(key)).map(|h| h.value.as_str());
-        if req.method() != &Method::Get || !header("Host").is_some_and(|h| h.eq_ignore_ascii_case(&self.host)) {
+        if !self.accepts(req) {
             return error(404);
         }
         match req.url() {
@@ -453,11 +466,9 @@ impl State {
             return reply(200, "text/html; charset=utf-8", &include_bytes!("../../../../site/viewer/index.html")[..]);
         }
         let Some((id, action)) = path.split_once('/') else { return error(404) };
-        let Some(token) = header("Authorization").and_then(|v| v.strip_prefix("Bearer ")) else { return error(403) };
-        let design = self.links.lock().unwrap_or_else(|e| e.into_inner()).get(token).cloned();
-        let Some(design) = design.filter(|d| d.target.design == id) else { return error(403) };
+        let Some(design) = self.authorized(req, id) else { return error(403) };
         let response = match action {
-            "session" => design.presence(self, db, header("X-Sheet-Guest")),
+            "session" => design.presence(self, db, header(req, "X-Sheet-Guest")),
             "page" => design.page(self, db, None, Artwork::Overview, None),
             "fast" => design.page(self, db, None, Artwork::FastOverview, None),
             "previews" => design.page(self, db, None, Artwork::Atlas, None),
@@ -477,7 +488,7 @@ impl State {
                     _ => return error(404),
                 };
                 if parts.next().is_some() { return error(404); }
-                design.page(self, db, Some(index), artwork, header("X-Sheet-Version"))
+                design.page(self, db, Some(index), artwork, header(req, "X-Sheet-Version"))
             }
         };
         if design.revoked.load(Ordering::Acquire) { error(410) } else { response }
@@ -496,17 +507,10 @@ impl Design {
     }
 
     fn presence(self: &Arc<Self>, state: &State, db: &Db, key: Option<&str>) -> Reply {
-        let Some(key) = key.filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())) else { return error(400) };
+        let Some(key) = key.filter(|s| valid_guest(s)) else { return error(400) };
         let t = &self.target;
         let Ok(Some(revision)) = db.live_design_revision(&t.design, t.branch.as_deref()) else { return error(410) };
         let Ok(version) = self.version(db, revision) else { return error(503) };
-        let needs_warm = {
-            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            cache.version != version
-        };
-        if needs_warm {
-            state.enqueue_discover(self);
-        }
         let now = Instant::now();
         let mut room = self.room.lock().unwrap_or_else(|e| e.into_inner());
         let Some(guest) = room.visit(key, now) else { return error(429) };
@@ -687,8 +691,9 @@ impl Design {
                 if matches!(artwork, Artwork::Tile { .. }) && expected != Some(loaded_version.as_str()) {
                     return error(409);
                 }
-                // Trigger background warming for all pages of this newly loaded version.
-                state.enqueue_discover(self);
+                // A new visitor needs the atlas. A live edit only needs the
+                // requested page, even when agents are saving many revisions.
+                if artwork == Artwork::Atlas { state.enqueue_discover(self); }
             }
         }
 
