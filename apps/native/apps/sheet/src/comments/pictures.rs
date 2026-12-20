@@ -146,12 +146,9 @@ impl Draft {
         // A dismissed composer drops its receiver. A late result can never
         // attach to the next comment, even if it has the same anchor.
         let (send, receive) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("sheet-comment-pictures".into())
-            .spawn(move || {
-                let _ = send.send(load(source));
-            })
-            .map_err(|e| format!("Could not start loading pictures ({e}). Try attaching them again."))?;
+        sheet_render::workers::spawn_background(move || {
+            let _ = send.send(load(source));
+        }).map_err(|e| format!("Could not start loading pictures ({e}). Try attaching them again."))?;
         self.loading = Some(receive);
         tx.wake_after(Duration::from_millis(16));
         Ok(())

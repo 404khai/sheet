@@ -3,6 +3,73 @@ use serde_json::json;
 
 use super::*;
 
+#[test]
+fn grouped_readbacks_preserve_pixel_order_and_distinct_uniforms() {
+    let gpu = match Gpu::try_new(Gpu::instance(), None) {
+        Ok(gpu) => gpu,
+        Err(_) if std::env::var("RUNE_ALLOW_NO_GPU").is_ok() => return,
+        Err(e) => panic!("{e}"),
+    };
+    let mut renderer = Renderer::new(&gpu);
+    let shaders = all();
+    let params: Vec<_> = shaders.iter().map(Shader::defaults).collect();
+    let mut draws: Vec<_> = shaders.iter().zip(&params).enumerate().map(|(i, (shader, params))| {
+        gpu::Draw::new(shader, params, (103., 79.), 1.5, 0.7 * i as f32)
+    }).collect();
+    let expected: Vec<_> = shaders.iter().zip(&params).enumerate().map(|(i, (shader, params))| {
+        renderer.render(shader, params, (103., 79.), 1.5, 0.7 * i as f32).expect("individual frame")
+    }).collect();
+    let before = renderer.submissions;
+    let grouped = renderer.render_batch(&draws);
+    assert_eq!(renderer.submissions - before, draws.len().div_ceil(gpu::MAX_BATCH));
+    for ((expected, actual), shader) in expected.iter().zip(grouped).zip(shaders) {
+        let actual = actual.expect("grouped frame");
+        assert_eq!((actual.width, actual.height), (expected.width, expected.height));
+        assert!(actual.rgba == expected.rgba, "different pixels for {}", shader.name);
+    }
+    draws.truncate(2);
+    draws.push(gpu::Draw::new(&shaders[0], &params[0], (103., 79.), 1.5, 7.25));
+    draws.push(gpu::Draw::new(&shaders[1], &params[1], (64., 32.), 1., 2.));
+    let repeat = renderer.render(&shaders[0], &params[0], (103., 79.), 1.5, 7.25).expect("second time");
+    let before = renderer.submissions;
+    let grouped = renderer.render_batch(&draws);
+    assert_eq!(renderer.submissions - before, 3);
+    assert!(grouped[0].as_ref().expect("first time").rgba == expected[0].rgba);
+    assert!(grouped[2].as_ref().expect("second time").rgba == repeat.rgba);
+    assert_eq!(grouped[3].as_ref().expect("resized").rgba.len(), 64 * 32 * 4);
+    assert!(renderer.render_batch(&[]).is_empty());
+}
+
+#[test]
+#[ignore]
+fn gallery_submissions() {
+    let gpu = Gpu::try_new(Gpu::instance(), None).expect("GPU");
+    let mut renderer = Renderer::new(&gpu);
+    let params: Vec<_> = all().iter().map(Shader::defaults).collect();
+    let mut times = [Vec::new(), Vec::new()];
+    for i in 0..26 {
+        let seconds = i as f32 / 30.;
+        let draws: Vec<_> = all().iter().zip(&params).map(|(shader, params)| {
+            gpu::Draw::new(shader, params, (104., 78.), 2., seconds)
+        }).collect();
+        for mode in [i % 2, 1 - i % 2] {
+            let before = renderer.submissions;
+            let start = std::time::Instant::now();
+            for group in draws.chunks(if mode == 0 { 1 } else { draws.len() }) {
+                assert!(renderer.render_batch(group).iter().all(Result::is_ok));
+            }
+            if i >= 2 {
+                times[mode].push((start.elapsed().as_micros(), renderer.submissions - before));
+            }
+        }
+    }
+    for (name, mut samples) in ["single", "grouped"].into_iter().zip(times) {
+        samples.sort_unstable();
+        let (median, count) = samples[samples.len() / 2];
+        eprintln!("{name}: {count} submissions, {median} µs/gallery, {} shaders", all().len());
+    }
+}
+
 /// Every shader compiles and draws something that is not empty, on a real GPU.
 #[test]
 fn every_shader_draws() {

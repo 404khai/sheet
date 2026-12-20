@@ -8,7 +8,7 @@ use sheet_css::StyledTree;
 use sheet_db::{Db, DbError, DesignSummary, branches::Draft};
 use sheet_layout::Layout;
 use sheet_model::{Document, NodeId, PageId};
-use sheet_render::{Images, lay_out};
+use sheet_render::{DisplayLists, Images, lay_out_visible};
 
 use super::{Editor, changed_frames, say};
 
@@ -100,16 +100,18 @@ impl Editor {
 pub(super) struct PageLayout {
     pub(super) styled: StyledTree,
     pub(super) layout: Layout,
+    pub(super) lists: DisplayLists,
     pub(super) awaits: bool,
     pub(super) frames: Vec<NodeId>,
 }
 
 impl PageLayout {
-    pub(super) fn full(doc: &Document, page: &PageId, images: &Images) -> Self {
-        let ((styled, layout), awaits) = Images::awaiting(|| lay_out(doc, page, images));
+    pub(super) fn full(doc: &Document, page: &PageId, images: &Images, bounds: Option<[f32; 4]>) -> Self {
+        let ((styled, layout, lists), awaits) = Images::awaiting(|| lay_out_visible(doc, page, images, bounds));
         Self {
             styled,
             layout,
+            lists,
             awaits,
             frames: Vec::new(),
         }
@@ -117,7 +119,7 @@ impl PageLayout {
 
     pub(super) fn restyle(doc: &Document, page: &PageId, styled: &StyledTree, layout: &Layout) -> Option<Self> {
         let (styled, layout) = sheet_render::restyle_paint_only(doc, page, styled, layout)?;
-        Some(Self { styled, layout, awaits: false, frames: Vec::new() })
+        Some(Self { styled, layout, lists: Default::default(), awaits: false, frames: Vec::new() })
     }
 
     pub(super) fn splice(
@@ -144,6 +146,7 @@ impl PageLayout {
         Some(Self {
             styled,
             layout,
+            lists: Default::default(),
             awaits,
             frames,
         })
@@ -156,6 +159,7 @@ struct Request {
     design: String,
     branch: Option<String>,
     page: PageId,
+    bounds: Option<[f32; 4]>,
     images: Images,
     layout_awaits: bool,
     base: Option<Snapshot>,
@@ -174,6 +178,7 @@ impl Request {
             design: ed.design.id.clone(),
             branch: ed.branch.as_ref().map(|b| b.id.clone()),
             page: ed.page.clone(),
+            bounds: ed.padded_view(),
             images: ed.images.clone(),
             layout_awaits: ed.layout_awaits,
             base,
@@ -189,7 +194,7 @@ impl Request {
                 PageLayout::splice(&before, &next.doc, &page, &self.images, &styled, &layout)
                     .or_else(|| (!self.layout_awaits).then(|| PageLayout::restyle(&next.doc, &page, &styled, &layout)).flatten())
             })
-            .unwrap_or_else(|| PageLayout::full(&next.doc, &page, &self.images));
+            .unwrap_or_else(|| PageLayout::full(&next.doc, &page, &self.images, self.bounds));
         Ok((next, layout))
     }
 }
@@ -211,6 +216,7 @@ impl Worker {
         let (requests, jobs) = mpsc::channel();
         let (send, results) = mpsc::channel();
         std::thread::Builder::new().name("sheet-layout".into()).spawn(move || {
+            sheet_render::workers::interactive_thread();
             let db = match Db::open_worker(&path) {
                 Ok(db) => db,
                 Err(e) => {
@@ -243,6 +249,7 @@ struct Pending {
 #[derive(Default)]
 pub(crate) struct ExternalEdits {
     last_poll: Option<(u64, f64)>,
+    retry_at: Option<f64>,
     worker: Option<Worker>,
     pending: Option<Pending>,
     wake: Option<Wake>,
@@ -256,13 +263,50 @@ impl ExternalEdits {
     pub fn park(&mut self) {
         self.worker = None;
         self.pending = None;
-        self.last_poll = None;
+        self.invalidate();
     }
 
-    pub fn poll(&mut self, ed: &mut Editor, db: &Db, clock: f64) -> bool {
+    pub fn invalidate(&mut self) {
+        self.last_poll = None;
+        self.retry_at = None;
+    }
+
+    fn retry_at(&mut self, due: f64, tx: &mut rune::Tx) {
+        self.last_poll = None;
+        self.retry_at = Some(due);
+        tx.wake_at(due);
+    }
+
+    fn retry(&mut self, ed: &mut Editor, error: DbError, clock: f64, tx: &mut rune::Tx) -> bool {
+        let busy = error.is_busy();
+        self.retry_at(clock + if busy { 0.1 } else { 0.4 }, tx);
+        if busy {
+            return false;
+        }
+        let message = say(&error);
+        let changed = ed.status.as_ref() != Some(&message);
+        ed.status = Some(message);
+        changed
+    }
+
+    fn reload(&mut self, ed: &mut Editor, db: &Db, clock: f64, tx: &mut rune::Tx) -> bool {
+        let previous = ed.status.clone();
+        if ed.reload_external(db) {
+            return true;
+        }
+        self.retry_at(clock + 0.4, tx);
+        ed.status != previous
+    }
+
+    pub fn poll(&mut self, ed: &mut Editor, db: &Db, clock: f64, watching: bool, tx: &mut rune::Tx) -> bool {
         if !ed.gesture.is_idle() {
             return false;
         }
+        if let Some(due) = self.retry_at && clock < due {
+            tx.wake_at(due);
+            return false;
+        }
+        self.retry_at = None;
         let mut changed = false;
         if let (Some(worker), Some(pending)) = (&self.worker, &self.pending) {
             // Camera and selection changes are fine. A tab, page, branch, local commit,
@@ -286,13 +330,13 @@ impl ExternalEdits {
                     let _ = worker.requests.send(Job::Release(retired));
                 }
                 Ok(Err(e)) if current => {
-                    ed.status = Some(say(&e));
-                    changed = true;
+                    self.pending = None;
+                    return self.retry(ed, e, clock, tx);
                 }
                 Ok(Err(_)) => self.last_poll = None,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.park();
-                    return ed.reload_external(db);
+                    return self.reload(ed, db, clock, tx);
                 }
                 Err(mpsc::TryRecvError::Empty) => return false,
             }
@@ -304,7 +348,7 @@ impl ExternalEdits {
         let generation = db.edit_generation();
         if self
             .last_poll
-            .is_some_and(|(seen, at)| seen == generation && clock - at < 0.4)
+            .is_some_and(|(seen, at)| seen == generation && (watching || clock - at < 0.4))
         {
             return changed;
         }
@@ -315,14 +359,11 @@ impl ExternalEdits {
         };
         match revision {
             Ok(Some(rev)) if rev != ed.revision() => {}
-            Err(e) => {
-                ed.status = Some(say(&e));
-                return true;
-            }
+            Err(e) => return self.retry(ed, e, clock, tx) || changed,
             _ => return changed,
         }
         let Some(path) = db.file() else {
-            return ed.reload_external(db) || changed;
+            return self.reload(ed, db, clock, tx) || changed;
         };
         if self.worker.is_none() {
             match Worker::start(path.into(), self.wake.clone()) {
@@ -344,7 +385,85 @@ impl ExternalEdits {
             changed
         } else {
             self.worker = None;
-            ed.reload_external(db) || changed
+            self.reload(ed, db, clock, tx) || changed
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_failed_synchronous_fallback_retries_without_another_wal_event() {
+        let dir = tempfile::tempdir().expect("catalog");
+        let path = dir.path().join("fallback.db");
+        let mut app = crate::App::init_at(path.clone(), true);
+        app.create();
+        let writer = rusqlite::Connection::open(path).expect("writer");
+        app.with_editor(|ed, db| {
+            let generation = db.edit_generation();
+            let (requests, jobs) = mpsc::channel();
+            drop(jobs);
+            let (_send, results) = mpsc::channel();
+            let mut edits = ExternalEdits { worker: Some(Worker { requests, results }), ..Default::default() };
+            writer.execute("UPDATE design SET revision = 1, canvas_document = 'broken'", []).expect("bad snapshot");
+            let mut tx = rune::Tx::default();
+            assert!(edits.poll(ed, db, 0., true, &mut tx));
+            assert!(edits.last_poll.is_none() && ed.status.is_some());
+            assert_eq!(tx.wakes, [Duration::from_millis(400)]);
+            writer.execute("UPDATE design SET canvas_document = ?1", [ed.doc.to_json()]).expect("repair");
+            assert_eq!(db.edit_generation(), generation);
+            let (send, ready) = mpsc::channel();
+            edits.on_ready(move || { let _ = send.send(()); });
+            let mut tx = rune::Tx { clock: 0.4, ..Default::default() };
+            assert!(!edits.poll(ed, db, 0.4, true, &mut tx));
+            ready.recv_timeout(Duration::from_secs(5)).expect("retried worker");
+            assert!(edits.poll(ed, db, 0.5, true, &mut tx));
+            assert_eq!(ed.revision(), 1);
+            assert!(tx.wakes.is_empty());
+        });
+    }
+
+    #[test]
+    fn watched_revision_and_worker_failures_retry_without_another_edit() {
+        let dir = tempfile::tempdir().expect("catalog");
+        let path = dir.path().join("retry.db");
+        std::fs::File::create(&path).expect("file");
+        let db = Db::open_worker(&path).expect("connection without schema");
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        let ed = app.editor_mut().expect("editor");
+        let mut edits = ExternalEdits::default();
+        let mut tx = rune::Tx::default();
+        assert!(edits.poll(ed, &db, 0., true, &mut tx));
+        assert!(ed.status.is_some());
+        assert_eq!(tx.wakes, [Duration::from_millis(400)]);
+        let generation = db.edit_generation();
+        let _initialized = Db::open(&path).expect("install schema");
+        assert_eq!(db.edit_generation(), generation);
+        let mut tx = rune::Tx { clock: 0.5, ..Default::default() };
+        assert!(!edits.poll(ed, &db, 0.5, true, &mut tx));
+        assert_eq!(edits.last_poll, Some((generation, 0.5)));
+        assert!(tx.wakes.is_empty());
+
+        let (requests, _jobs) = mpsc::channel();
+        let (send, results) = mpsc::channel();
+        edits.worker = Some(Worker { requests, results });
+        edits.pending = Some(Pending {
+            doc: Arc::downgrade(&ed.doc), layout: Arc::downgrade(&ed.layout), images: ed.images.generation(),
+        });
+        send.send(Err(DbError::Invalid("Worker read failed".into()))).expect("worker error");
+        assert!(edits.poll(ed, &db, 0.5, true, &mut tx));
+        assert_eq!(ed.status.as_deref(), Some("Worker read failed"));
+        assert_eq!(tx.wakes, [Duration::from_millis(400)]);
+        assert!(edits.pending.is_none());
+        let mut tx = rune::Tx { clock: 1., ..Default::default() };
+        assert!(!edits.poll(ed, &db, 1., true, &mut tx));
+        assert_eq!(edits.last_poll, Some((generation, 1.)));
+        assert!(!edits.poll(ed, &db, 20., true, &mut tx));
+        assert_eq!(edits.last_poll, Some((generation, 1.)));
+        assert!(tx.wakes.is_empty());
     }
 }

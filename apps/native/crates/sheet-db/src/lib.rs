@@ -61,6 +61,18 @@ impl std::fmt::Display for DbError {
 
 impl std::error::Error for DbError {}
 
+impl DbError {
+    pub fn is_busy(&self) -> bool {
+        match self {
+            Self::Sql { source, .. } | Self::Open { source, .. } => matches!(
+                source.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            ),
+            _ => false,
+        }
+    }
+}
+
 fn sql(op: &'static str) -> impl FnOnce(rusqlite::Error) -> DbError {
     move |source| DbError::Sql { op, source }
 }
@@ -256,6 +268,10 @@ CREATE TABLE IF NOT EXISTS design_frame_grids (
     FOREIGN KEY (design_id, user_id) REFERENCES design(id, user_id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS `editor_focus` (`user_id` text PRIMARY KEY NOT NULL, `design_id` text NOT NULL, `draft_id` text, `page_id` text, `selection` text NOT NULL, `updated_at` integer NOT NULL);
+CREATE TABLE IF NOT EXISTS editor_session (
+    user_id TEXT PRIMARY KEY NOT NULL REFERENCES editor_focus(user_id) ON DELETE CASCADE,
+    stamp INTEGER NOT NULL, pid INTEGER NOT NULL, started INTEGER NOT NULL
+);
 "#;
 
 /// Where the desktop app keeps its file: `SHEET_DATA_DIR`, else the OS app-data folder.
@@ -383,6 +399,15 @@ impl Db {
             .prepare_cached("PRAGMA data_version")
             .and_then(|mut stmt| stmt.query_row([], |r| r.get(0)))
             .unwrap_or(0)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn try_writer_barrier(&self) -> Result<(), DbError> {
+        self.try_write(|| {
+            let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(sql("check for an unfinished database write"))?;
+            tx.rollback().map_err(sql("release the database writer"))
+        })
     }
 
     /// Revisions across both listings, without loading canvas documents.
@@ -691,6 +716,14 @@ impl Db {
         Ok(out)
     }
 
+    pub fn set_page_cameras(&self, design: &str, cameras: &std::collections::HashMap<Option<String>, ([f32; 2], f32)>) -> Result<(), DbError> {
+        let tx = self.conn.unchecked_transaction().map_err(sql("begin saving page cameras"))?;
+        for (page, (pan, zoom)) in cameras {
+            self.set_page_camera(design, page.as_deref(), *pan, *zoom)?;
+        }
+        tx.commit().map_err(sql("save page cameras"))
+    }
+
     /// Remembers the camera on one page of `design`, replacing the one saved before.
     pub fn set_page_camera(&self, design: &str, page: Option<&str>, pan: [f32; 2], zoom: f32) -> Result<(), DbError> {
         if !(zoom.is_finite() && zoom > 0.0 && pan[0].is_finite() && pan[1].is_finite()) {
@@ -709,7 +742,8 @@ impl Db {
     /// the selected node ids. One row; the latest editor to write wins.
     pub fn set_editor_focus(&self, focus: &EditorFocus) -> Result<(), DbError> {
         let json = serde_json::to_string(&focus.selection).map_err(|e| DbError::Invalid(format!("The selection could not be encoded ({e}); agents keep the previous one.")))?;
-        let stamp = self.conn.query_row(
+        let tx = self.conn.unchecked_transaction().map_err(sql("begin publishing the editor selection"))?;
+        let stamp = tx.query_row(
             "INSERT INTO editor_focus (user_id, design_id, draft_id, page_id, selection, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(user_id) DO UPDATE SET
              design_id = excluded.design_id, draft_id = excluded.draft_id, page_id = excluded.page_id,
@@ -717,6 +751,14 @@ impl Db {
              RETURNING updated_at",
             params![LOCAL_USER, focus.design_id, focus.draft_id, focus.page_id, json, now_ms()], |r| r.get(0),
         ).map_err(sql("save the editor selection"))?;
+        #[cfg(target_os = "macos")]
+        if let Some(started) = Self::editor_session_start() {
+            tx.execute(
+                "INSERT OR REPLACE INTO editor_session (user_id, stamp, pid, started) VALUES (?1, ?2, ?3, ?4)",
+                params![LOCAL_USER, stamp, std::process::id(), started],
+            ).map_err(sql("save the editor session"))?;
+        }
+        tx.commit().map_err(sql("publish the editor selection"))?;
         self.focus_stamp.set(Some(stamp));
         Ok(())
     }
@@ -733,35 +775,56 @@ impl Db {
     /// including one by a standalone MCP process. The next poll retries with
     /// the latest selection. This connection is exclusively owned by the UI.
     pub fn try_set_editor_focus(&self, focus: &EditorFocus) -> Result<(), DbError> {
-        self.try_focus_write(|| self.set_editor_focus(focus))
+        self.try_write(|| self.set_editor_focus(focus))
     }
 
     pub fn try_clear_editor_focus(&self) -> Result<(), DbError> {
         if self.focus_stamp.get().is_none() {
             return Ok(());
         }
-        self.try_focus_write(|| self.clear_editor_focus())
+        self.try_write(|| self.clear_editor_focus())
     }
 
     /// Renew a live editor without reclaiming focus from a different window.
     pub fn refresh_editor_focus(&self) -> Result<(), DbError> {
+        #[cfg(target_os = "macos")]
+        if Self::editor_session_start().is_some() { return Ok(()); }
+        self.renew_editor_focus()
+    }
+
+    pub fn renew_editor_focus(&self) -> Result<(), DbError> {
         let Some(stamp) = self.focus_stamp.get() else { return Ok(()) };
         let now = now_ms();
         if now - stamp < 10_000 {
             return Ok(());
         }
-        self.try_focus_write(|| {
-            let updated = self.conn.execute(
+        self.try_write(|| {
+            let tx = self.conn.unchecked_transaction().map_err(sql("begin renewing the editor selection"))?;
+            let updated = tx.execute(
                 "UPDATE editor_focus SET updated_at = ?3 WHERE user_id = ?1 AND updated_at = ?2",
                 params![LOCAL_USER, stamp, now],
             ).map_err(sql("renew the editor selection"))?;
+            #[cfg(target_os = "macos")]
+            if updated > 0 && Self::editor_session_start().is_some() {
+                tx.execute(
+                    "UPDATE editor_session SET stamp = ?3 WHERE user_id = ?1 AND stamp = ?2",
+                    params![LOCAL_USER, stamp, now],
+                ).map_err(sql("renew the editor session"))?;
+            }
+            tx.commit().map_err(sql("finish renewing the editor selection"))?;
             self.focus_stamp.set((updated > 0).then_some(now));
             Ok(())
         })
     }
 
-    fn try_focus_write(&self, write: impl FnOnce() -> Result<(), DbError>) -> Result<(), DbError> {
-        self.conn.busy_timeout(std::time::Duration::ZERO).map_err(sql("set focus timeout"))?;
+    #[cfg(target_os = "macos")]
+    pub fn editor_session_start() -> Option<i64> {
+        static START: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
+        *START.get_or_init(|| sheet_appkit::process_start(std::process::id() as i32))
+    }
+
+    fn try_write(&self, write: impl FnOnce() -> Result<(), DbError>) -> Result<(), DbError> {
+        self.conn.busy_timeout(std::time::Duration::ZERO).map_err(sql("disable the database busy timeout"))?;
         let result = write();
         self.conn.busy_timeout(BUSY_TIMEOUT).map_err(sql("restore busy timeout"))?;
         result
@@ -769,18 +832,33 @@ impl Db {
 
     /// Ignore abandoned sessions and targets that are no longer openable.
     pub fn editor_focus(&self) -> Result<Option<(EditorFocus, i64)>, DbError> {
-        let row: Option<(String, Option<String>, Option<String>, String, i64)> = self
-            .conn
-            .query_row("SELECT f.design_id, f.draft_id, f.page_id, f.selection, f.updated_at
+        self.conn
+            .query_row("SELECT f.design_id, f.draft_id, f.page_id, f.selection, f.updated_at, s.pid, s.started
                 FROM editor_focus f JOIN design d ON d.id = f.design_id AND d.user_id = f.user_id
-                WHERE f.user_id = ?1 AND f.updated_at >= ?2 AND d.archived_at IS NULL
+                LEFT JOIN editor_session s ON s.user_id = f.user_id AND s.stamp = f.updated_at
+                WHERE f.user_id = ?1 AND d.archived_at IS NULL
                 AND (f.draft_id IS NULL OR EXISTS (SELECT 1 FROM design_draft b
                     WHERE b.user_id = f.user_id AND b.design_id = f.design_id AND b.id = f.draft_id
                     AND b.status IN ('active', 'proposed')))",
-                params![LOCAL_USER, now_ms() - 30_000], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+                params![LOCAL_USER], |r| {
+                    let at: i64 = r.get(4)?;
+                    if at < now_ms() - 30_000 {
+                        #[cfg(target_os = "macos")]
+                        let live = r.get::<_, Option<i32>>(5)?.zip(r.get::<_, Option<i64>>(6)?)
+                            .is_some_and(|(pid, started)| sheet_appkit::process_start(pid) == Some(started));
+                        #[cfg(not(target_os = "macos"))]
+                        let live = false;
+                        if !live { return Ok(None); }
+                    }
+                    let focus = EditorFocus {
+                        design_id: r.get(0)?, draft_id: r.get(1)?, page_id: r.get(2)?,
+                        selection: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+                    };
+                    Ok(Some((focus, at)))
+                })
             .optional()
-            .map_err(sql("read the editor selection"))?;
-        Ok(row.map(|(design_id, draft_id, page_id, sel, at)| (EditorFocus { design_id, draft_id, page_id, selection: serde_json::from_str(&sel).unwrap_or_default() }, at)))
+            .map(Option::flatten)
+            .map_err(sql("read the editor selection"))
     }
 
     pub fn version_document(&self, version: &str) -> Result<Document, DbError> {
@@ -1149,6 +1227,75 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_camera_batch_keeps_the_previous_view() {
+        let db = Db::in_memory().expect("db");
+        let id = db.create("Canvas").expect("design").id;
+        db.set_page_camera(&id, None, [9., 2.], 1.5).expect("initial camera");
+        let cameras = [(None, ([1., 2.], 2.)), (Some("second".to_owned()), ([0., 1.], f32::NAN))].into();
+        assert!(db.set_page_cameras(&id, &cameras).is_err());
+        assert_eq!(db.page_cameras(&id).expect("read"), vec![(None, [9., 2.], 1.5)]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn focus_only_uses_the_session_for_its_own_stamp() {
+        let db = Db::in_memory().expect("db");
+        let focus = EditorFocus { design_id: db.create("Canvas").expect("design").id, ..Default::default() };
+        db.set_editor_focus(&focus).expect("publish");
+        let old = now_ms() - 60_000;
+        db.conn.execute("UPDATE editor_focus SET updated_at = ?1", [old]).expect("different stamp");
+        assert_eq!(db.editor_focus().expect("stale"), None);
+        db.conn.execute("DELETE FROM editor_session", []).expect("remove session");
+        db.conn.execute("UPDATE editor_focus SET updated_at = ?1", [now_ms()]).expect("fresh focus");
+        assert_eq!(db.editor_focus().expect("read").map(|(f, _)| f), Some(focus));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn legacy_focus_renewal_keeps_the_session_stamp_and_respects_a_new_owner() {
+        let dir = tempfile::tempdir().expect("catalog");
+        let path = dir.path().join("renew.db");
+        let db = Db::open(&path).expect("db");
+        let other = Db::open_worker(&path).expect("other window");
+        let focus = EditorFocus { design_id: db.create("Canvas").expect("design").id, ..Default::default() };
+        db.set_editor_focus(&focus).expect("publish");
+        let old = now_ms() - 60_000;
+        db.conn.execute("UPDATE editor_focus SET updated_at = ?1", [old]).expect("age focus");
+        db.conn.execute("UPDATE editor_session SET stamp = ?1", [old]).expect("age session");
+        db.focus_stamp.set(Some(old));
+        db.refresh_editor_focus().expect("normal idle");
+        assert_eq!(db.focus_stamp.get(), Some(old));
+        db.renew_editor_focus().expect("legacy renewal");
+        let stamp: i64 = other.conn.query_row("SELECT updated_at FROM editor_focus f JOIN editor_session s
+            ON s.user_id = f.user_id AND s.stamp = f.updated_at WHERE updated_at >= ?1",
+            [now_ms() - 30_000], |r| r.get(0)).expect("both readers can use the same focus");
+        assert_eq!(db.focus_stamp.get(), Some(stamp));
+        let newer = EditorFocus { selection: vec!["new".into()], ..focus };
+        other.set_editor_focus(&newer).expect("new owner");
+        db.focus_stamp.set(Some(old));
+        db.renew_editor_focus().expect("outdated renewal");
+        assert!(db.focus_stamp.get().is_none());
+        assert_eq!(other.editor_focus().expect("read").expect("focus").0, newer);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_the_same_live_session_can_keep_an_idle_selection() {
+        let dir = tempfile::tempdir().expect("catalog");
+        let path = dir.path().join("idle.db");
+        let db = Db::open(&path).expect("db");
+        let reader = Db::open_worker(&path).expect("second connection");
+        let focus = EditorFocus { design_id: db.create("Canvas").expect("design").id, ..Default::default() };
+        db.set_editor_focus(&focus).expect("publish");
+        let old = now_ms() - 120_000;
+        db.conn.execute("UPDATE editor_focus SET updated_at = ?1", [old]).expect("age");
+        db.conn.execute("UPDATE editor_session SET stamp = ?1", [old]).expect("age lease");
+        assert_eq!(reader.editor_focus().expect("read"), Some((focus, old)));
+        db.conn.execute("UPDATE editor_session SET started = started - 1", []).expect("reuse pid");
+        assert_eq!(reader.editor_focus().expect("stale"), None);
+    }
 
     #[test]
     fn a_stale_editor_cannot_clear_newer_focus_or_claim_an_archived_design() {

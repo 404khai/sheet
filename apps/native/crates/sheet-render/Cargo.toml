@@ -10,10 +10,12 @@ sheet-css = { workspace = true }
 sheet-layout = { workspace = true }
 sheet-shaders = { workspace = true }
 rune = { workspace = true }
+rayon = "1.12"
 sheet-db = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 webp = { version = "0.3.1", default-features = false }
 ureq = "2.12"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+sheet-appkit = { workspace = true }
 objc2 = "0.6"

@@ -34,7 +34,7 @@ pub struct VectorExport {
 /// `opts.root` (or Page 1) as an SVG. `opts.format` and `opts.pixel_ratio` only affect the
 /// images embedded in it.
 pub fn svg(doc: Arc<Document>, opts: &CaptureOptions<'_>) -> Result<VectorExport, CaptureError> {
-    let scene = scene(doc, opts)?;
+    let scene = scene(doc, opts, false)?;
     let [rx, ry, w, h] = scene.region;
     if w <= 0.0 || h <= 0.0 {
         return Err(CaptureError::NotDrawn(opts.root.unwrap_or("Page 1").to_owned()));

@@ -76,11 +76,10 @@ impl Job {
                     if rec.summary.revision != revision {
                         return None;
                     }
-                    let (styled, layout) = sheet_render::lay_out(&rec.document, &None, images);
-                    match sheet_render::thumbnail(
+                    let prepared = sheet_render::lay_out_recorded(&rec.document, &None, images);
+                    match sheet_render::capture::thumbnail_prepared(
                         Arc::new(rec.document),
-                        styled,
-                        layout,
+                        prepared,
                         THUMB,
                         THUMB_PAD,
                         2.0,
@@ -130,6 +129,7 @@ impl Batch {
         std::thread::Builder::new()
             .name("sheet-thumbnails".into())
             .spawn(move || {
+                sheet_render::workers::background_thread();
                 match Db::open_worker(&path) {
                     Ok(db) => {
                         let batch = images.thumbnail_batch();
@@ -158,6 +158,10 @@ impl Batch {
 impl Home {
     pub fn on_previews_ready(&mut self, wake: impl Fn() + Send + Sync + 'static) {
         self.loader.wake = Some(Arc::new(wake));
+    }
+
+    pub fn needs_preview_step(&self) -> bool {
+        self.loader.wake.is_none() && self.previews_pending()
     }
 
     pub(super) fn viewport_changed(&mut self) {

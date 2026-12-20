@@ -10,6 +10,7 @@ sheet-css = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rune = { workspace = true }
+rune-staging = { workspace = true }
 # naga turns Paper's GLSL into WGSL; GPU types come from rune::wgpu (rune-gpu).
 naga = { version = "27", features = ["glsl-in", "wgsl-out"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

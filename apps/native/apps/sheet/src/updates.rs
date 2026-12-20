@@ -188,7 +188,7 @@ impl App {
         }
         let Some(updates) = &mut self.updates else { return };
         match updates.service.snapshot().state {
-            View::Installed(_) => tx.relaunch(),
+            View::Installed(_) => tx.request_relaunch_with_reason(QuitReason::Update),
             View::Ready(_) if updates.pending.is_none() => {
                 updates.install_failed = false;
                 updates.pending = Some(updates.service.install());

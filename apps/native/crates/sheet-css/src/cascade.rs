@@ -310,12 +310,16 @@ pub fn media_matches(query: &str, viewport: (f32, f32), dark: bool) -> bool {
 }
 
 impl Sheets {
-    /// Caches compiled stylesheets on this thread so repeated live resizes, hover
-    /// previews, and single-frame splices skip reparsing unchanged CSS rules.
     pub fn uses_siblings(&self) -> bool {
         self.rules.iter().flat_map(|r| &r.selectors).any(Selector::uses_siblings)
     }
 
+    pub fn uses_containers(&self) -> bool {
+        self.rules.iter().any(|r| !r.containers.is_empty())
+    }
+
+    /// Caches compiled stylesheets on this thread so repeated live resizes, hover
+    /// previews, and single-frame splices skip reparsing unchanged CSS rules.
     pub fn compile_cached(doc: &Document, viewport: (f32, f32)) -> Arc<Sheets> {
         if doc.stylesheets.is_empty() {
             static EMPTY: std::sync::OnceLock<Arc<Sheets>> = std::sync::OnceLock::new();
@@ -673,13 +677,30 @@ impl StyledTree {
         env: Env,
         sizes: &ContainerSizes,
         state: DynamicState<'_>,
+        capture: Option<Capture<'_>>,
+        inputs: Option<&mut LiveInputs>,
+    ) -> StyledTree {
+        let sheets = Sheets::compile_cached(doc, env.viewport);
+        Self::cascade(doc, roots, env, &sheets, sizes, state, capture, inputs)
+    }
+
+    pub fn build_with_sheets(doc: &Document, roots: &[NodeId], env: Env, sheets: &Sheets) -> StyledTree {
+        Self::cascade(doc, roots, env, sheets, &Default::default(), Default::default(), None, None)
+    }
+
+    fn cascade(
+        doc: &Document,
+        roots: &[NodeId],
+        env: Env,
+        sheets: &Sheets,
+        sizes: &ContainerSizes,
+        state: DynamicState<'_>,
         mut capture: Option<Capture<'_>>,
         mut inputs: Option<&mut LiveInputs>,
     ) -> StyledTree {
-        let sheets = Sheets::compile_cached(doc, env.viewport);
-        let container_queries = sheets.rules.iter().any(|r| !r.containers.is_empty());
+        let container_queries = sheets.uses_containers();
         let index = doc.index();
-        let uses_siblings = sheets.rules.iter().flat_map(|r| &r.selectors).any(Selector::uses_siblings);
+        let uses_siblings = sheets.uses_siblings();
         let sibling_selectors = roots.len() > 1 && uses_siblings;
 
         // A declaration read needs the requested elements and their ancestors
@@ -792,6 +813,7 @@ impl StyledTree {
         let mut container_properties: Vec<[Option<String>; 2]> = Vec::with_capacity(n);
         let mut by_id = HashMap::with_capacity(n.saturating_sub(1));
         let mut shared = SharedStyles::default();
+        let mut repeated = RepeatedElements::default();
         let root_style = ComputedStyle::root();
         let mut candidates = Vec::new();
         let mut decls: Vec<((bool, u8, Specificity, usize), Cow<'_, str>, &str, Option<&CompiledRule>)> = Vec::with_capacity(32);
@@ -804,21 +826,10 @@ impl StyledTree {
             let parent_vars = parent.map(|p| vars[p].clone()).unwrap_or_default();
             let mut container_values = [None, None];
             let (source, attributes, style, own_vars, uses, container) = match node {
-                None | Some(Node::Element(_)) => {
+                None | Some(Node::Element(_)) => 'element: {
                     let el = El { shape: &shape, i };
-                    // (important, origin, specificity, order) → later wins.
-                    decls.clear();
-                    let mut seq = 0usize;
                     let svg = matches!(node, Some(Node::Element(e)) if e.namespace == sheet_model::Namespace::Svg);
-                    const SVG_PAINT: &[&str] = &["fill", "stroke", "color", "fill-opacity", "stroke-opacity", "stroke-width", "stroke-linecap", "opacity"];
-                    if let Some(Node::Element(e)) = node.filter(|_| svg) {
-                        for &property in SVG_PAINT {
-                            if let Some(value) = e.attributes.get(property) {
-                                decls.push(((false, 0, Specificity::default(), seq), Cow::Borrowed(property), value, None));
-                                seq += 1;
-                            }
-                        }
-                    }
+                    repeated.rules.clear();
                     sheets.index.candidates(el, sheets.rules.len(), &mut candidates);
                     for &r in &candidates {
                         let rule = &sheets.rules[r];
@@ -830,10 +841,7 @@ impl StyledTree {
                         }
                         let best = rule.selectors.iter().filter(|s| matches(s, el)).map(|s| s.specificity).max();
                         if let Some(spec) = best {
-                            for (k, v, imp) in &rule.declarations {
-                                decls.push(((*imp, 0, spec, seq), Cow::Borrowed(k.as_str()), v.as_str(), Some(rule)));
-                                seq += 1;
-                            }
+                            repeated.rules.push((r, spec));
                         }
                     }
                     if let (Some(inputs), Some(reads)) = (inputs.as_deref_mut(), &shape.observed) {
@@ -841,6 +849,38 @@ impl StyledTree {
                         for (source, input) in reads.borrow_mut().drain(..) {
                             let source = order[source].0.map_or("", Node::id);
                             inputs.entry(source.to_owned()).or_default().entry(input).or_default().insert(subject.to_owned());
+                        }
+                    }
+                    if !svg && capture.is_none()
+                        && let (Some(Node::Element(e)), Some(p)) = (node, parent)
+                        && let Some(hit) = repeated.find_or_insert(i, e, p, |q| {
+                            p == q || (Arc::ptr_eq(&nodes[p].style, &nodes[q].style)
+                                && Rc::ptr_eq(&vars[p], &vars[q])
+                                && container_properties[p] == container_properties[q])
+                        })
+                    {
+                        let prev = &nodes[hit];
+                        container_values = container_properties[hit].clone();
+                        let source = Source::Element { id: e.id.clone(), tag: e.tag.to_ascii_lowercase(), svg };
+                        break 'element (source, e.attributes.clone(), prev.style.clone(), vars[hit].clone(), prev.uses.clone(), prev.container.clone());
+                    }
+                    // (important, origin, specificity, order) → later wins.
+                    decls.clear();
+                    let mut seq = 0usize;
+                    const SVG_PAINT: &[&str] = &["fill", "stroke", "color", "fill-opacity", "stroke-opacity", "stroke-width", "stroke-linecap", "opacity"];
+                    if let Some(Node::Element(e)) = node.filter(|_| svg) {
+                        for &property in SVG_PAINT {
+                            if let Some(value) = e.attributes.get(property) {
+                                decls.push(((false, 0, Specificity::default(), seq), Cow::Borrowed(property), value, None));
+                                seq += 1;
+                            }
+                        }
+                    }
+                    for &(r, spec) in &repeated.rules {
+                        let rule = &sheets.rules[r];
+                        for (k, v, imp) in &rule.declarations {
+                            decls.push(((*imp, 0, spec, seq), Cow::Borrowed(k.as_str()), v.as_str(), Some(rule)));
+                            seq += 1;
                         }
                     }
                     if let Some(Node::Element(e)) = node {
@@ -950,12 +990,12 @@ impl StyledTree {
                             (Source::Scope, BTreeMap::new())
                         }
                     };
-                    (source, attributes, style, own_vars, uses, container)
+                    (source, attributes, shared.share(style), own_vars, uses, container)
                 }
                 Some(Node::Text(t)) => {
                     let mut style = parent_style.inherit();
                     style.display = crate::style::Display::Inline;
-                    (Source::Text { id: t.id.clone(), text: t.text.clone() }, BTreeMap::new(), style, parent_vars, Vec::new(), None)
+                    (Source::Text { id: t.id.clone(), text: t.text.clone() }, BTreeMap::new(), shared.share(style), parent_vars, Vec::new(), None)
                 }
             };
             if let Some(id) = match &source {
@@ -966,10 +1006,49 @@ impl StyledTree {
             }
             vars.push(own_vars);
             container_properties.push(container_values);
-            let style = shared.share(style);
             nodes.push(Arc::new(Styled { source, parent, children: std::mem::take(&mut children_of[i]), style, attributes, uses, container }));
         }
         StyledTree { nodes, by_id: Arc::new(by_id), container_queries, sibling_selectors }
+    }
+}
+
+#[derive(Default)]
+struct RepeatedElements<'a> {
+    rules: Vec<(usize, Specificity)>,
+    recent: Vec<MatchedElement<'a>>,
+    next: usize,
+}
+
+struct MatchedElement<'a> {
+    index: usize,
+    element: &'a sheet_model::ElementNode,
+    parent: usize,
+    rules: Vec<(usize, Specificity)>,
+}
+
+impl<'a> RepeatedElements<'a> {
+    fn find_or_insert(&mut self, index: usize, element: &'a sheet_model::ElementNode, parent: usize, same_parent: impl Fn(usize) -> bool) -> Option<usize> {
+        if self.rules.len() > 16 {
+            return None;
+        }
+        for prev in &self.recent {
+            if prev.element.tag == element.tag && prev.rules == self.rules && same_parent(prev.parent)
+                && prev.element.attributes == element.attributes && prev.element.styles == element.styles
+            {
+                return Some(prev.index);
+            }
+        }
+        if self.recent.len() < 16 {
+            self.recent.push(MatchedElement { index, element, parent, rules: self.rules.clone() });
+        } else {
+            let slot = &mut self.recent[self.next];
+            slot.index = index;
+            slot.element = element;
+            slot.parent = parent;
+            slot.rules.clone_from(&self.rules);
+            self.next = (self.next + 1) % self.recent.len();
+        }
+        None
     }
 }
 

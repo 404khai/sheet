@@ -13,6 +13,10 @@ use sheet_model::Document;
 
 use crate::text_host::{color, span_boxes, spans, style};
 
+mod record;
+pub use record::DisplayLists;
+use record::{Frame, Layer, Leaf, Op, Text};
+
 /// The transform the canvas painter applies to a laid-out box and its subtree: the CSS
 /// `transform` list composed into one 2×3 matrix about `transform-origin`.
 pub struct BoxTransform {
@@ -193,8 +197,7 @@ fn stops(list: &[Stop], current: sheet_css::Rgba, line: f32) -> Vec<(f32, Color)
     gradient_stops(list, current, line).into_iter().map(|(at, rgba)| (at, color(rgba))).collect()
 }
 
-fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, size: Option<&String>, images: &crate::Images) -> Option<El> {
-    let base = el().absolute(0.0, 0.0).size(w, h).corners(corners(s, w, h));
+fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, size: Option<&String>, index: usize) -> Option<Layer> {
     // A layer tiled by `background-size` (grid paper, dots) repeats its first tile.
     let tile = size.and_then(|sz| {
         let parts: Vec<f32> = sz.split_whitespace().filter_map(|p| p.trim_end_matches("px").parse().ok()).collect();
@@ -214,18 +217,11 @@ fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, size: Option
                     if st.is_empty() {
                         return None;
                     }
-                    let mut layer = base.clip_corners(corners(s, w, h));
-                    let (cols, rows) = ((w / tw).ceil() as i32, (h / th).ceil() as i32);
-                    for r in 0..rows {
-                        for c in 0..cols {
-                            layer = layer.child(el().absolute(c as f32 * tw, r as f32 * th).size(tw, th).linear_gradient(*angle, &st));
-                        }
-                    }
-                    Some(layer)
+                    Some(Layer::Linear(*angle, st, Some((tw, th))))
                 }
                 _ => {
                     let st = stops(st, s.color, line(w, h));
-                    if st.is_empty() { None } else { Some(base.linear_gradient(*angle, st)) }
+                    (!st.is_empty()).then_some(Layer::Linear(*angle, st, None))
                 }
             }
         }
@@ -244,15 +240,38 @@ fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, size: Option
             if st.is_empty() {
                 return None;
             }
-            Some(base.radial_gradient(*center, r, st))
+            Some(Layer::Radial(*center, r, st))
         }
         Image::Conic { from, center, stops: st } => {
             let st = stops(st, s.color, 0.0);
-            if st.is_empty() { None } else { Some(base.conic_gradient(*center, *from, st)) }
+            (!st.is_empty()).then_some(Layer::Conic(*center, *from, st))
         }
-        Image::Url(src) => {
+        Image::Url(_) => Some(Layer::Image(index, tile)),
+    }
+}
+
+fn draw_layer(layer: Layer, s: &ComputedStyle, w: f32, h: f32, radii: [f32; 4], images: &crate::Images) -> Option<El> {
+    let base = el().absolute(0.0, 0.0).size(w, h).corners(radii);
+    match layer {
+        Layer::Linear(angle, st, None) => Some(base.linear_gradient(angle, st)),
+        Layer::Linear(angle, st, Some((tw, th))) => {
+            let mut layer = base.clip_corners(radii);
+            let (cols, rows) = ((w / tw).ceil() as i32, (h / th).ceil() as i32);
+            for r in 0..rows {
+                for c in 0..cols {
+                    layer = layer.child(el().absolute(c as f32 * tw, r as f32 * th).size(tw, th).linear_gradient(angle, &st));
+                }
+            }
+            Some(layer)
+        }
+        Layer::Radial(center, r, st) => Some(base.radial_gradient(center, r, st)),
+        Layer::Conic(center, from, st) => Some(base.conic_gradient(center, from, st)),
+        Layer::Image(index, tile) => {
+            let fx = s.effects.as_deref()?;
+            let Image::Url(src) = fx.background_images.get(index)? else { return None };
+            let size = fx.background_size.get(index);
             let (px, natural) = images.get(src)?;
-            let layer = base.clip_corners(corners(s, w, h));
+            let layer = base.clip_corners(radii);
             Some(match size.map(|z| z.trim()) {
                 Some("cover") => layer.child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill)),
                 Some("contain") => layer.child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fit)),
@@ -459,8 +478,8 @@ pub fn svg_paints(styled: &StyledTree, id: &str) -> Vec<(String, SvgPaintKind, O
     paints
 }
 
-fn svg(p: &Paint<'_>, b: &LaidBox) -> El {
-    let node = &p.styled.nodes[b.styled];
+fn svg(styled: &StyledTree, b: &LaidBox) -> Leaf {
+    let node = &styled.nodes[b.styled];
     let (w, h) = (b.rect[2], b.rect[3]);
     let vb: Vec<f32> = node
         .attributes
@@ -469,7 +488,7 @@ fn svg(p: &Paint<'_>, b: &LaidBox) -> El {
         .unwrap_or_default();
     let (vw, vh) = if vb.len() == 4 && vb[2] > 0.0 && vb[3] > 0.0 { (vb[2], vb[3]) } else { (w.max(1.0), h.max(1.0)) };
     let mut geometry = Vec::new();
-    svg_paths(p.styled, b.styled, &mut |path| geometry.push(path));
+    svg_paths(styled, b.styled, &mut |path| geometry.push(path));
     let paths = |ink: Option<Color>| {
         let mut shape = Shape::new().view_box(vw, vh);
         for path in &geometry {
@@ -487,31 +506,17 @@ fn svg(p: &Paint<'_>, b: &LaidBox) -> El {
         }
         shape
     };
-    let mut svg = el().size(w, h);
-    for shadow in node.style.drop_shadows().iter().rev() {
+    let shadows = node.style.drop_shadows().iter().rev().map(|shadow| {
         let ink = color(shadow.color.resolve(node.style.color));
-        svg = svg.child(el().absolute(shadow.x, shadow.y).size(w, h).shape(paths(Some(ink))).layer_opacity(ink.a).blur(shadow.blur));
-    }
-    svg.child(el().absolute(0.0, 0.0).size(w, h).shape(paths(None)))
+        (shadow.x, shadow.y, ink.a, shadow.blur, paths(Some(ink)))
+    }).collect();
+    Leaf::Svg(paths(None), shadows)
 }
 
-fn text_el(run: &TextRun, w: f32, h: f32, scale: f32, tint: Option<Color>) -> El {
-    let mut sp = spans(run);
-    if run.underline {
-        let mut s = rune::text::Span::new(0, run.text.len());
-        s.underline = Some(color(run.base.color));
-        sp.push(s);
-    }
-    if let Some(tint) = tint {
-        for span in &mut sp {
-            span.color = span.color.map(|color| tint.alpha(tint.a * color.a));
-            span.underline = span.underline.map(|color| tint.alpha(tint.a * color.a));
-        }
-    }
-    let ink = tint.map_or_else(|| color(run.base.color), |tint| tint.alpha(tint.a * run.base.color.a));
+fn text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
     let width = if run.wrap { crate::text_host::paint_width(w, scale) } else { w };
-    let mut t = rich(run.text.clone(), sp).font(style(run)).color(ink).w(width).h(h)
-        .span_styles(crate::text_host::span_styles(run)).span_boxes(span_boxes(run, tint.is_none()));
+    let mut t = rich(run.text.clone(), text.spans).font(text.font).color(text.ink).w(width).h(h)
+        .span_styles(text.styles).span_boxes(text.boxes);
     t = match run.align {
         TextAlign::Center => t.align(Align::Center),
         TextAlign::End => t.align(Align::End),
@@ -523,15 +528,12 @@ fn text_el(run: &TextRun, w: f32, h: f32, scale: f32, tint: Option<Color>) -> El
     } else if let Some(n) = run.line_clamp {
         t = t.max_lines(n as usize);
     }
-    if tint.is_none() {
-        let rings = crate::text_host::nested_borders(run, w);
-        if !rings.is_empty() {
-            let mut text = el().size(w, h).child(t.absolute(0.0, 0.0));
-            for ([x, y, w, h], radius, ink, stroke) in rings {
-                text = text.child(el().absolute(x, y).size(w, h).corners(radius).border(stroke, ink));
-            }
-            return text;
+    if !text.rings.is_empty() {
+        let mut painted = el().size(w, h).child(t.absolute(0.0, 0.0));
+        for ([x, y, w, h], radius, ink, stroke) in text.rings {
+            painted = painted.child(el().absolute(x, y).size(w, h).corners(radius).border(stroke, ink));
         }
+        return painted;
     }
     t
 }
@@ -557,16 +559,20 @@ pub fn in_paint_order<'a>(layout: &Layout, styled: &StyledTree, kids: &'a [usize
     Cow::Owned(sorted)
 }
 
+fn media_layer(px: rune::Pixels, w: f32, h: f32, radii: [f32; 4]) -> El {
+    el().absolute(0.0, 0.0).size(w, h).clip_corners(radii).child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill))
+}
+
+fn outside(b: &LaidBox, [left, top, right, bottom]: [f32; 4]) -> bool {
+    let [x0, y0, x1, y1] = b.paint_bounds;
+    !b.unclipped_svg && (x1 < left || y1 < top || x0 > right || y0 > bottom)
+}
+
 impl Paint<'_> {
     /// True when box `i` and its entire visual subtree (including overflow-visible
     /// children, shadows, blurs, transforms, and device bezels) lie outside the bounds.
-    pub fn clipped_outside(&self, i: usize, [left, top, right, bottom]: [f32; 4]) -> bool {
-        let b = &self.layout.boxes[i];
-        if b.unclipped_svg {
-            return false;
-        }
-        let [x0, y0, x1, y1] = b.paint_bounds;
-        x1 < left || y1 < top || x0 > right || y0 > bottom
+    pub fn clipped_outside(&self, i: usize, bounds: [f32; 4]) -> bool {
+        outside(&self.layout.boxes[i], bounds)
     }
 
     pub fn boxed(&self, i: usize, parent: [f32; 2], live: &dyn Fn(&str) -> Option<El>) -> Option<El> {
@@ -578,165 +584,160 @@ impl Paint<'_> {
         &self, i: usize, parent: [f32; 2], live: &dyn Fn(&str) -> Option<El>,
         wrap: &impl Fn(&str, [f32; 4], bool, El) -> El,
     ) -> Option<El> {
+        self.draw(i, parent, live, wrap, None)
+    }
+
+    fn draw(
+        &self, i: usize, parent: [f32; 2], live: &dyn Fn(&str) -> Option<El>,
+        wrap: &impl Fn(&str, [f32; 4], bool, El) -> El, mut frame: Option<&mut Frame>,
+    ) -> Option<El> {
         let b = &self.layout.boxes[i];
         let node = &self.styled.nodes[b.styled];
-        if !b.anonymous && self.skip.is_some_and(|id| node.node_id() == Some(id)) {
+        let id = node.node_id().filter(|_| !b.anonymous);
+        if self.skip.is_some() && id == self.skip {
             return None;
         }
         let s = &node.style;
-        let clips = s.overflow_x != sheet_css::style::Overflow::Visible
-            || s.overflow_y != sheet_css::style::Overflow::Visible;
         let [x, y, w, h] = b.rect;
-        // Layout has already resolved inline formatting. A plain paragraph needs one
-        // Rune text element after its anonymous run has been positioned.
-        if b.anonymous && s.text_shadows().is_empty() && let Content::Text(run) = &b.content {
-            return Some(text_el(run, w, h, self.scale, None).absolute(x - parent[0], y - parent[1]));
-        }
-        let media = if b.anonymous { None } else { node.node_id().and_then(|id| self.media.frame(id)) };
-        if let [only] = b.children.as_slice()
-            && !b.anonymous && matches!(b.content, Content::Box)
-            && let child = &self.layout.boxes[*only]
-            && child.anonymous && child.styled == b.styled
-            && let Content::Text(run) = &child.content
-            && let Some(id) = node.node_id()
-            && media.is_none() && !clips && s.visible && s.opacity == 1.0
-            && !s.background_color.is_visible()
-            && s.effects.as_deref().is_none_or(|fx| {
-                fx.background_images.is_empty()
-                    && fx.transforms.is_empty()
-                    && fx.shadows.is_empty()
-                    && fx.drop_shadows.is_empty()
-                    && fx.text_shadows.is_empty()
-                    && fx.brightness == 1.0
-                    && fx.filter_blur == 0.0
-                    && fx.backdrop_blur == 0.0
-            })
-            && [s.border.top, s.border.right, s.border.bottom, s.border.left].iter().all(|side| side.used_width() == 0.0)
-            && self.doc.nodes.get(id).and_then(sheet_model::frames::DeviceFrame::of).is_none()
-        {
-            let [tx, ty, tw, th] = child.rect;
-            let text = text_el(run, tw, th, self.scale, None).key(id.to_owned()).absolute(tx - parent[0], ty - parent[1]);
-            let text = wrap(id, [x - parent[0], y - parent[1], w, h], false, text);
-            return Some(match live(id) {
-                Some(wrapper) => wrapper.child(text),
-                None => text,
-            });
-        }
-        let mut e = el().absolute(x - parent[0], y - parent[1]).size(w.max(0.0), h.max(0.0));
-        if !b.anonymous
-            && let Some(id) = node.node_id()
-        {
-            e = e.key(id.to_owned());
-        }
-        match &b.content {
-            Content::Text(run) => {
-                for shadow in s.text_shadows().iter().rev() {
-                    let ink = color(shadow.color.resolve(run.base.color));
-                    let text = text_el(run, w, h, self.scale, Some(ink));
-                    e = e.child(el().absolute(shadow.x, shadow.y).size(w, h).blur(shadow.blur).child(text));
-                }
-                return Some(e.child(text_el(run, w, h, self.scale, None).absolute(0.0, 0.0)));
+        let rect = [x - parent[0], y - parent[1], w, h];
+        let op = match frame.as_deref_mut() {
+            Some(frame) => frame.next(i)?,
+            None => Op::new(self.doc, self.styled, self.layout, i),
+        };
+        let media = id.and_then(|id| self.media.frame(id));
+        let base = || {
+            let e = el().absolute(rect[0], rect[1]).size(w.max(0.0), h.max(0.0));
+            match id {
+                Some(id) => e.key(id.to_owned()),
+                None => e,
             }
-            _ if b.anonymous => {}
-            _ => {
-                if !s.visible || s.opacity <= 0.001 {
-                    return None;
+        };
+        let group = match op {
+            Op::Hidden => return None,
+            Op::Text(text, shadows) => {
+                let Content::Text(run) = &b.content else { return None };
+                let text = text_el(text, run, w, h, self.scale);
+                if b.anonymous && shadows.is_empty() {
+                    return Some(text.absolute(rect[0], rect[1]));
                 }
-                let radii = corners(s, w, h);
-                if radii.iter().any(|r| *r > 0.0) {
-                    e = e.corners(radii);
+                let mut e = base();
+                for (x, y, blur, shadow) in shadows {
+                    let shadow = text_el(shadow, run, w, h, self.scale);
+                    e = e.child(el().absolute(x, y).size(w, h).blur(blur).child(shadow));
                 }
-                if s.background_color.is_visible() {
-                    e = e.fill(color(s.background_color));
+                return Some(e.child(text.absolute(0.0, 0.0)));
+            }
+            Op::Label(text) => {
+                let id = id?;
+                let child = &self.layout.boxes[b.children[0]];
+                let Content::Text(run) = &child.content else { return None };
+                let [tx, ty, tw, th] = child.rect;
+                let text = text_el(text, run, tw, th, self.scale);
+                let text = if let Some(px) = media {
+                    let radii = corners(s, w, h);
+                    let e = if radii.iter().any(|r| *r > 0.0) { base().corners(radii) } else { base() };
+                    e.child(media_layer(px, w, h, radii)).child(text.absolute(tx - x, ty - y))
+                } else {
+                    text.key(id.to_owned()).absolute(tx - parent[0], ty - parent[1])
+                };
+                let text = wrap(id, rect, false, text);
+                return Some(match live(id) {
+                    Some(wrapper) => wrapper.child(text),
+                    None => text,
+                });
+            }
+            Op::Group(group) => group,
+        };
+        let mut e = base();
+        let radii = group.radii;
+        if !b.anonymous {
+            if radii.iter().any(|r| *r > 0.0) {
+                e = e.corners(radii);
+            }
+            if let Some(ink) = group.fill {
+                e = e.fill(ink);
+            }
+            if let Some((widths, ink, dash)) = group.border {
+                e = e.border_sides(widths, ink);
+                if let Some(d) = dash {
+                    e = e.border_dash(d, d);
                 }
-                let widths = [s.border.top.used_width(), s.border.right.used_width(), s.border.bottom.used_width(), s.border.left.used_width()];
-                if widths.iter().any(|w| *w > 0.0) {
-                    let sides = [s.border.top, s.border.right, s.border.bottom, s.border.left];
-                    let shown = sides.iter().find(|b| b.used_width() > 0.0 && b.color.is_visible());
-                    if let Some(side) = shown {
-                        e = e.border_sides(widths, color(side.color));
-                        if matches!(side.style, BorderStyle::Dashed | BorderStyle::Dotted) {
-                            let d = side.width.max(1.0);
-                            e = if side.style == BorderStyle::Dotted { e.border_dash(d, d) } else { e.border_dash(d * 3.0, d * 3.0) };
-                        }
-                    }
+            }
+            for shadow in group.shadows {
+                e = e.box_shadow(shadow);
+            }
+            if s.opacity < 0.999 {
+                e = if b.children.is_empty() && !matches!(b.content, Content::Svg) { e.opacity(s.opacity) } else { e.layer_opacity(s.opacity) };
+            }
+            if let Some(fx) = s.effects.as_deref() {
+                if fx.filter_blur > 0.0 {
+                    e = e.blur(fx.filter_blur);
                 }
-                if let Some(fx) = s.effects.as_deref() {
-                    for sh in &fx.shadows {
-                        e = e.box_shadow(Shadow { x: sh.x, y: sh.y, blur: sh.blur, spread: sh.spread, color: color(sh.color.resolve(s.color)), inset: sh.inset });
-                    }
+                if (fx.brightness - 1.0).abs() > 0.001 {
+                    e = e.brightness(fx.brightness);
                 }
-                if s.opacity < 0.999 {
-                    e = if b.children.is_empty() && !matches!(b.content, Content::Svg) { e.opacity(s.opacity) } else { e.layer_opacity(s.opacity) };
+                if fx.backdrop_blur > 0.0 {
+                    e = e.backdrop_blur(fx.backdrop_blur);
                 }
-                if let Some(fx) = s.effects.as_deref() {
-                    if fx.filter_blur > 0.0 {
-                        e = e.blur(fx.filter_blur);
-                    }
-                    if (fx.brightness - 1.0).abs() > 0.001 {
-                        e = e.brightness(fx.brightness);
-                    }
-                    if fx.backdrop_blur > 0.0 {
-                        e = e.backdrop_blur(fx.backdrop_blur);
-                    }
-                }
-                if clips {
-                    e = e.clip_corners(radii);
-                }
-                if let Some(fx) = s.effects.as_deref() {
-                    for (k, img) in fx.background_images.iter().enumerate().rev() {
-                        if let Some(layer) = background_layer(img, s, w, h, fx.background_size.get(k), self.images) {
-                            e = e.child(layer);
-                        }
-                    }
+            }
+            if group.clips {
+                e = e.clip_corners(radii);
+            }
+            for layer in group.layers {
+                if let Some(layer) = draw_layer(layer, s, w, h, radii, self.images) {
+                    e = e.child(layer);
                 }
             }
         }
         if let Some(px) = media {
-            e = e.child(el().absolute(0.0, 0.0).size(w, h).clip_corners(corners(s, w, h)).child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill)));
+            e = e.child(media_layer(px, w, h, radii));
         }
-        match &b.content {
-            Content::Svg => {
-                e = e.child(svg(self, b).absolute(0.0, 0.0));
-            }
-            Content::Image { src } => {
-                let frame = el().absolute(0.0, 0.0).size(w, h).clip_corners(corners(s, w, h));
-                e = e.child(match self.images.get(src) {
-                    Some((px, natural)) => {
-                        let [x, y, dw, dh] = fitted(s.object_fit, natural, w, h);
-                        frame.child(el().absolute(x, y).size(dw, dh).pixels(&px))
+        if let Some(leaf) = group.leaf {
+            match *leaf {
+                Leaf::Svg(shape, shadows) => {
+                    let mut svg = el().size(w, h);
+                    for (x, y, alpha, blur, path) in shadows {
+                        svg = svg.child(el().absolute(x, y).size(w, h).shape(path).layer_opacity(alpha).blur(blur));
                     }
-                    // Loading, or broken: a quiet box the image's size, as a browser leaves.
-                    None => frame.fill(Color::BLACK.alpha(0.06)),
-                });
+                    e = e.child(svg.child(el().absolute(0.0, 0.0).size(w, h).shape(shape)).absolute(0.0, 0.0));
+                }
+                Leaf::Field([left, top, inner, line], text) => {
+                    let Content::Field(run) = &b.content else { return None };
+                    e = e.child(text_el(text, run, inner, line, self.scale).absolute(left, top));
+                }
             }
-            Content::Field(run) => {
-                let pl = s.padding.left.fixed().unwrap_or(0.0) + s.border.left.used_width();
-                let pt = s.padding.top.fixed().unwrap_or(0.0) + s.border.top.used_width();
-                let pr = s.padding.right.fixed().unwrap_or(0.0) + s.border.right.used_width();
-                let inner_w = (w - pl - pr).max(0.0);
-                let line = run.base.line_height;
-                let top = if run.wrap { pt } else { ((h - line) / 2.0).max(0.0) };
-                e = e.child(text_el(run, inner_w, line, self.scale, None).absolute(pl, top));
-            }
-            _ => {}
+        } else if let Content::Image { src } = &b.content {
+            let frame = el().absolute(0.0, 0.0).size(w, h).clip_corners(radii);
+            e = e.child(match self.images.get(src) {
+                Some((px, natural)) => {
+                    let [x, y, dw, dh] = fitted(s.object_fit, natural, w, h);
+                    frame.child(el().absolute(x, y).size(dw, dh).pixels(&px))
+                }
+                // Loading, or broken: a quiet box the image's size, as a browser leaves.
+                None => frame.fill(Color::BLACK.alpha(0.06)),
+            });
         }
-        for &c in in_paint_order(self.layout, self.styled, &b.children).iter() {
-            if let Some(child) = self.boxed_with(c, [x, y], live, wrap) {
-                e = e.child(child);
+        if let Some(frame) = frame {
+            for _ in &b.children {
+                if let Some(child) = self.draw(frame.next_index()?, [x, y], live, wrap, Some(frame)) {
+                    e = e.child(child);
+                }
+            }
+        } else {
+            for &c in in_paint_order(self.layout, self.styled, &b.children).iter() {
+                if let Some(child) = self.boxed_with(c, [x, y], live, wrap) {
+                    e = e.child(child);
+                }
             }
         }
-        if !b.anonymous {
-            if let Some(id) = node.node_id() {
-                e = wrap(id, [x - parent[0], y - parent[1], w, h], clips, e);
-            }
-            if !s.transforms().is_empty() {
-                e = BoxTransform::new(b.rect, s).apply(e, s.transform_origin());
-            }
-            if let Some(wrapper) = node.node_id().and_then(live) {
-                // The box being dragged rides a live offset so a move redraws nothing else.
-                e = wrapper.child(e);
-            }
+        if let Some(id) = id {
+            e = wrap(id, rect, group.clips, e);
+        }
+        if !b.anonymous && let Some(transform) = group.transform {
+            e = transform.apply(e, s.transform_origin());
+        }
+        if let Some(wrapper) = id.and_then(live) {
+            e = wrapper.child(e);
         }
         Some(e)
     }
@@ -749,12 +750,12 @@ impl Paint<'_> {
 
     /// The whole page as one element of the page's laid-out size.
     pub fn world(&self, background: Option<Color>, live: &dyn Fn(&str) -> Option<El>) -> El {
-        self.world_in(background, live, None)
+        self.world_in(background, live, None, &mut DisplayLists::default())
     }
 
     /// An export sees the same paint order, including any overlapping frames.
     /// Skip only clipped roots which cannot contribute to the crop.
-    pub(crate) fn world_in(&self, background: Option<Color>, live: &dyn Fn(&str) -> Option<El>, bounds: Option<[f32; 4]>) -> El {
+    pub(crate) fn world_in(&self, background: Option<Color>, live: &dyn Fn(&str) -> Option<El>, bounds: Option<[f32; 4]>, lists: &mut DisplayLists) -> El {
         let Some(root) = self.layout.boxes.first() else { return el() };
         let mut world = el().size(self.layout.size.0, self.layout.size.1);
         if let Some(bg) = background {
@@ -764,7 +765,7 @@ impl Paint<'_> {
             if bounds.is_some_and(|area| self.clipped_outside(c, area)) {
                 continue;
             }
-            if let Some(child) = self.boxed(c, [0.0, 0.0], live) {
+            if let Some(child) = lists.paint(self, c, [0.0, 0.0], live, &|_, _, _, content| content) {
                 world = world.child(child);
             }
         }

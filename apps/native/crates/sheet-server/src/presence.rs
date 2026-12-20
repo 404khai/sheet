@@ -233,6 +233,21 @@ impl Presence {
             .collect()
     }
 
+    pub fn next_expiry(&self, design: Option<&str>, clients: bool, now: i64) -> Option<i64> {
+        let active = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let badges = design.and_then(|id| active.designs.get(id)).into_iter()
+            .flat_map(|room| &room.badges).map(|a| a.at_ms.saturating_add(IDLE_MS))
+            .filter(|&at| at > now).min();
+        let sessions = clients.then(|| active.sessions.upgrade()).flatten();
+        drop(active);
+        let Some(sessions) = sessions else { return badges };
+        let sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.active.values()
+            .filter(|s| matches!(s.participation, crate::Participation::Established))
+            .map(|s| s.last_seen.saturating_add(IDLE_MS))
+            .filter(|&at| at > now).chain(badges).min()
+    }
+
     pub fn on_change(&self, wake: impl Fn() + Send + Sync + 'static) {
         let _ = self.wake.set(Box::new(wake));
     }
@@ -402,6 +417,21 @@ impl Presence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_deadlines_exist_only_for_visible_badges_or_clients() {
+        let presence = Presence::default();
+        let server = crate::Shared::new(Default::default(), presence.clone());
+        let agent = server.sessions.lock().expect("sessions").add("one", AgentKind::Codex);
+        let now = sheet_db::now_ms();
+        assert!(presence.next_expiry(None, false, now).is_none());
+        assert!(presence.next_expiry(None, true, now).is_some());
+        presence.begin("doc", &agent, "getSelection", &[], None);
+        let deadline = presence.next_expiry(Some("doc"), false, now).expect("badge");
+        assert!(deadline >= now + IDLE_MS);
+        assert!(presence.next_expiry(Some("other"), false, now).is_none());
+        assert!(presence.next_expiry(Some("doc"), true, deadline).is_none());
+    }
 
     #[test]
     fn connected_clients_are_distinct_from_design_activity() {

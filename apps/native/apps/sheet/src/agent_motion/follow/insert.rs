@@ -23,7 +23,6 @@ impl Editor {
         let size = [vw, vh];
         if vw < 1. || vh < 1. {
             self.agent_motion.insert = Some(insert);
-            tx.wake_after(Duration::from_millis(16));
             return false;
         }
         let fit = ((vw - 2. * MARGIN) / w.max(1.)).min((vh - 2. * MARGIN) / h.max(1.)).clamp(MIN_ZOOM, MAX_ZOOM);
@@ -40,7 +39,7 @@ impl Editor {
         self.set_camera(pan, zoom);
         if !landed {
             self.agent_motion.insert = Some(insert);
-            tx.wake_after(Duration::from_millis(16));
+            tx.wake_after(Duration::ZERO);
         }
         true
     }

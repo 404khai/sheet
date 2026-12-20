@@ -2,6 +2,339 @@
 use crate::{App, editor::Tool};
 
 #[test]
+fn quiet_home_and_editor_request_no_poll_or_redraw_after_a_notice_expires() {
+    let mut app = App::init_at(":memory:".into(), true);
+    let step = |app: &mut App, clock| {
+        let mut tx = rune::Tx { clock, ..Default::default() };
+        let changed = crate::poll(app, clock, &mut tx);
+        (changed, tx.wakes)
+    };
+    step(&mut app, 0.);
+    assert_eq!(step(&mut app, 0.2), (false, vec![]));
+    app.create();
+    let editor = app.editor_mut().expect("editor");
+    editor.status = Some("Saved".to_owned());
+    let (_, timers) = step(&mut app, 1.);
+    assert_eq!(timers, vec![std::time::Duration::from_secs(6)]);
+    assert_eq!(step(&mut app, 7.), (true, vec![]));
+    assert!(app.editor().expect("editor").status.is_none());
+    assert_eq!(step(&mut app, 35.), (false, vec![]));
+}
+
+#[test]
+fn background_view_saves_flush_the_latest_camera_before_reopen() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let mut app = App::init_at(dir.path().join("view.db"), true);
+    let (sent, ready) = std::sync::mpsc::channel();
+    app.save_wake = Some(std::sync::Arc::new(move || {
+        let thread = std::thread::current();
+        let _ = sent.send(thread.name().unwrap_or_default().to_string());
+    }));
+    app.create();
+    let id = app.editor().expect("editor").design.id.clone();
+    app.with_editor(|ed, db| {
+        ed.add_frame(db, 500., 400., "Panel");
+        let frame = ed.selected.clone().expect("frame");
+        ed.toggle_collapsed(db, &frame, false);
+        ed.fitted = true;
+        for x in 1..=24 {
+            ed.set_camera([x as f32, 7.], 1.5);
+            ed.save_cameras(db);
+        }
+    });
+    assert!(ready.recv_timeout(std::time::Duration::from_secs(5)).expect("worker").starts_with("sheet-bg-"));
+    app.close_tab(&id);
+    let db = app.db.as_ref().expect("db");
+    assert_eq!(db.page_cameras(&id).expect("camera"), vec![(None, [24., 7.], 1.5)]);
+    assert_eq!(db.collapsed_layers(&id).expect("folds").len(), 1);
+    app.open(&id);
+    assert!(app.editor().expect("reopened").has_saved_camera());
+}
+
+#[test]
+fn closing_retries_failed_folds_without_losing_a_newer_camera() {
+    for recovered in [true, false] {
+        let dir = tempfile::tempdir().expect("catalog");
+        let path = dir.path().join("folds.db");
+        let mut app = App::init_at(path.clone(), true);
+        let (sent, ready) = std::sync::mpsc::channel();
+        app.save_wake = Some(std::sync::Arc::new(move || { let _ = sent.send(()); }));
+        app.create_named("Panel");
+        let id = app.editor().expect("editor").design.id.clone();
+        let writer = rusqlite::Connection::open(path).expect("writer");
+        writer.execute_batch("CREATE TRIGGER fail_folds BEFORE INSERT ON design_layer_state
+            BEGIN SELECT RAISE(FAIL, 'folds unavailable'); END;").expect("fail fold saves");
+        app.with_editor(|ed, db| {
+            ed.add_frame(db, 320., 200., "Frame");
+            ed.fitted = true;
+            ed.set_camera([25., 9.], 1.5);
+            ed.toggle_collapsed(db, &ed.selected.clone().expect("frame"), false);
+            ready.recv_timeout(std::time::Duration::from_secs(5)).expect("fold worker");
+            assert!(ed.poll_saves(db));
+            assert!(!ed.poll_saves(db));
+            assert!(db.collapsed_layers(&id).expect("not saved").is_empty());
+        });
+        let frame = app.editor().expect("editor").selected.clone().expect("frame");
+        if recovered {
+            writer.execute_batch("DROP TRIGGER fail_folds").expect("restore fold saves");
+        }
+        app.close_tab(&id);
+        let db = app.db.as_ref().expect("db");
+        assert_eq!(db.page_cameras(&id).expect("camera"), [(None, [25., 9.], 1.5)]);
+        let crate::Screen::Home(home) = &app.screen else { panic!("not on Home") };
+        if recovered {
+            assert_eq!(db.collapsed_layers(&id).expect("retried"), [frame]);
+            assert!(home.error.is_none(), "{:?}", home.error);
+        } else {
+            assert!(home.error.as_ref().is_some_and(|s| s.contains("Panel") && s.contains("folds unavailable")));
+        }
+    }
+}
+
+#[test]
+fn a_newer_fold_request_supersedes_a_failed_background_write() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let path = dir.path().join("folds.db");
+    let mut app = App::init_at(path.clone(), true);
+    let (sent, ready) = std::sync::mpsc::channel();
+    app.save_wake = Some(std::sync::Arc::new(move || { let _ = sent.send(()); }));
+    app.create();
+    let writer = rusqlite::Connection::open(path).expect("writer");
+    app.with_editor(|ed, db| {
+        ed.add_frame(db, 320., 200., "Frame");
+        let frame = ed.selected.clone().expect("frame");
+        writer.execute_batch("CREATE TRIGGER fail_folds BEFORE INSERT ON design_layer_state
+            BEGIN SELECT RAISE(FAIL, 'folds unavailable'); END;").expect("fail fold saves");
+        ed.toggle_collapsed(db, &frame, false);
+        ready.recv_timeout(std::time::Duration::from_secs(5)).expect("fold worker");
+        writer.execute_batch("DROP TRIGGER fail_folds").expect("restore fold saves");
+        ed.toggle_collapsed(db, &frame, false);
+        assert!(ed.finish_saves(db).is_none());
+        assert!(db.collapsed_layers(&ed.design.id).expect("folds").is_empty());
+    });
+}
+
+#[test]
+fn version_completion_reads_history_after_other_writers() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let path = dir.path().join("history.db");
+    let mut app = App::init_at(path.clone(), true);
+    let other = sheet_db::Db::open_worker(&path).expect("second writer");
+    let (sent, ready) = std::sync::mpsc::channel();
+    app.save_wake = Some(std::sync::Arc::new(move || { let _ = sent.send(()); }));
+    app.create();
+    app.with_editor(|ed, db| {
+        let empty = ed.doc.clone();
+        ed.add_frame(db, 320., 200., "First");
+        ed.version_name.text = "From editor".into();
+        ed.save_version(db);
+        ready.recv_timeout(std::time::Duration::from_secs(5)).expect("save");
+        other.commit_version(&ed.design.id, "From MCP", &empty, false).expect("other commit");
+        assert!(ed.poll_saves(db));
+        assert_eq!(ed.versions.iter().map(|v| v.message.as_str()).collect::<Vec<_>>(), ["From MCP", "From editor"]);
+        assert!(!ed.head.as_ref().expect("head").differs(&empty));
+        assert!(ed.dirty);
+    });
+}
+
+#[test]
+fn closing_a_tab_reports_failed_version_saves_on_the_remaining_screen() {
+    for other_tab in [false, true] {
+        let dir = tempfile::tempdir().expect("catalog");
+        let mut app = App::init_at(dir.path().join("close.db"), true);
+        app.save_wake = Some(std::sync::Arc::new(|| {}));
+        if other_tab { app.create_named("Remaining"); }
+        app.create_named("Checkpoint");
+        let id = app.editor().expect("editor").design.id.clone();
+        app.with_editor(|ed, db| {
+            ed.add_frame(db, 320., 200., "First");
+            ed.version_name.text = "x".repeat(201);
+            ed.save_version(db);
+        });
+        app.close_tab(&id);
+        let notice = match &app.screen {
+            crate::Screen::Home(home) => home.error.as_ref(),
+            crate::Screen::Editor(ed) => ed.status.as_ref(),
+        }.expect("failed save notice");
+        assert!(notice.contains("Checkpoint") && notice.contains("version") && notice.contains("200"), "{notice}");
+        assert!(app.db.as_ref().expect("db").versions(&id).expect("versions").is_empty());
+    }
+}
+
+#[test]
+fn quitting_reports_failed_versions_before_teardown_and_keeps_the_name_for_retry() {
+    for parked in [false, true] {
+        let dir = tempfile::tempdir().expect("catalog");
+        let mut app = App::init_at(dir.path().join("quit.db"), true);
+        app.save_wake = Some(std::sync::Arc::new(|| {}));
+        app.create_named("Checkpoint");
+        let id = app.editor().expect("editor").design.id.clone();
+        app.with_editor(|ed, db| {
+            ed.add_frame(db, 320., 200., "Frame");
+            ed.version_name.text = "x".repeat(201);
+            ed.save_version(db);
+        });
+        if parked { app.close_editor(); }
+        let size = (1200., 800.);
+        let mut rt = rune::AppSpec::without_init("Sheet", size, crate::view).with_state(app)
+            .on_quit_request(crate::check_versions_on_quit)
+            .on_quit(crate::save_cameras_on_quit)
+            .headless_runtime(size, rune::Env::default());
+        assert_eq!(rt.request_quit(rune::QuitReason::User), rune::QuitResponse::Defer);
+        assert!(!rt.quitted() && !rt.window_closed());
+        let notice = match &rt.state.screen {
+            crate::Screen::Home(home) => home.error.as_deref(),
+            crate::Screen::Editor(ed) => ed.status.as_deref(),
+        }.expect("quit warning");
+        assert!(notice.contains("Checkpoint") && notice.contains("200"), "{notice}");
+        rt.state.open(&id);
+        rt.state.with_editor(|ed, db| {
+            assert_eq!(ed.version_name.text, "x".repeat(201));
+            ed.version_name.text = "Recovered".into();
+            ed.save_version(db);
+        });
+        assert_eq!(rt.request_quit(rune::QuitReason::User), rune::QuitResponse::Quit);
+        assert!(rt.quitted() && rt.window_closed());
+        assert_eq!(rt.state.db.as_ref().expect("db").versions(&id).expect("history")[0].message, "Recovered");
+    }
+}
+
+#[test]
+fn applying_a_draft_cannot_overtake_a_submitted_main_version() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let mut app = App::init_at(dir.path().join("apply.db"), true);
+    app.save_wake = Some(std::sync::Arc::new(|| {}));
+    app.create();
+    app.with_editor(|ed, db| {
+        ed.add_frame(db, 320., 200., "First");
+        let draft = db.create_draft(&ed.design.id, "Second").expect("draft");
+        ed.switch_branch(db, Some(&draft.id));
+        ed.add_frame(db, 640., 400., "Second");
+        ed.switch_branch(db, None);
+        ed.review_branch(db, &draft.id, None);
+        ed.version_name.text = "Checkpoint".into();
+        ed.save_version(db);
+        ed.apply_branch(db);
+        assert!(ed.version_name.text.is_empty());
+        assert_eq!(ed.versions.iter().map(|v| v.message.as_str()).collect::<Vec<_>>(),
+            ["Applied branch: Second", "Before applying: Second", "Checkpoint"]);
+        assert!(!ed.dirty && !ed.head.as_ref().expect("head").differs(&ed.doc));
+    });
+}
+
+#[test]
+fn a_failed_parked_tab_name_read_redraws_without_acknowledging_the_refresh() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let file = dir.path().join("uninitialized.db");
+    std::fs::File::create(&file).expect("empty file");
+    let uninitialized = sheet_db::Db::open_worker(&file).expect("connection without schema");
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create_named("First");
+    app.close_editor();
+    let parked = &mut app.background[0];
+    let db = app.db.as_ref().expect("db");
+    db.rename(&parked.design.id, "Renamed").expect("rename");
+    let mut changed = false;
+    assert!(!parked.refresh_name(&uninitialized, &mut changed));
+    assert!(changed && parked.status.is_some());
+    assert_eq!(parked.design.name, "First");
+    changed = false;
+    assert!(parked.refresh_name(db, &mut changed));
+    assert!(changed);
+    assert_eq!(parked.design.name, "Renamed");
+}
+
+#[test]
+fn background_versions_keep_the_submitted_document_and_target() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let mut app = App::init_at(dir.path().join("versions.db"), true);
+    let (sent, ready) = std::sync::mpsc::channel();
+    app.save_wake = Some(std::sync::Arc::new(move || {
+        let _ = sent.send(std::thread::current().name().unwrap_or_default().to_owned());
+    }));
+    app.create();
+    app.with_editor(|ed, db| {
+        ed.add_frame(db, 500., 400., "First");
+        let first = ed.doc.clone();
+        ed.version_name.text = "Snapshot".into();
+        ed.save_version(db);
+        ed.version_name.text = "Second".into();
+        ed.add_frame(db, 320., 200., "Later");
+        assert!(ready.recv_timeout(std::time::Duration::from_secs(5)).expect("save").starts_with("sheet-bg-"));
+        assert!(ed.poll_saves(db));
+        assert!(ed.dirty);
+        assert_eq!(ed.version_name.text, "Second");
+        assert_eq!(ed.versions.len(), 1);
+        let version = &ed.versions[0];
+        assert_eq!(version.message, "Snapshot");
+        assert!(!db.version_document(&version.id).expect("snapshot").differs(&first));
+        ed.save_version(db);
+        ed.create_branch(db);
+        ed.finish_saves(db);
+        assert!(ed.branch.is_some());
+        assert!(ed.versions.is_empty());
+        assert_eq!(db.versions(&ed.design.id).expect("main").len(), 2);
+        ed.add_frame(db, 320., 200., "On branch");
+        ed.version_name.text = "x".repeat(201).into();
+        ed.save_version(db);
+        ed.finish_saves(db);
+        assert!(ed.status.as_ref().is_some_and(|s| s.contains("200")));
+        assert!(ed.versions.is_empty());
+        assert!(ed.dirty);
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_open_writer_does_not_hide_a_previous_commit_from_the_wal_watcher() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let path = dir.path().join("busy.db");
+    let mut app = App::init_at(path.clone(), true);
+    let writer = rusqlite::Connection::open(&path).expect("writer");
+    let (sent, updates) = std::sync::mpsc::channel();
+    let db = app.db.as_ref().expect("db");
+    app.store_watch = Some(crate::store_watch::StoreWatch::start(db, move || { let _ = sent.send(()); }).expect("watch"));
+    let mut step = |at| crate::poll(&mut app, at, &mut rune::Tx { clock: at, ..Default::default() });
+    assert!(!step(0.));
+    writer.execute_batch("INSERT INTO design (id, user_id, name, shapes, pages, created_at, updated_at)
+        SELECT 'external', id, 'First', '[]', '[]', 1, 1 FROM user;
+        BEGIN IMMEDIATE; UPDATE design SET name = 'Second';").expect("hold a separate write");
+    updates.recv_timeout(std::time::Duration::from_secs(2)).expect("notification before writer releases");
+    assert!(step(0.2));
+    writer.execute_batch("COMMIT").expect("finish second write");
+    updates.recv_timeout(std::time::Duration::from_secs(2)).expect("post-commit notification");
+    assert!(step(0.4));
+    let crate::Screen::Home(home) = &app.screen else { panic!("not on Home") };
+    assert_eq!(home.designs[0].name, "Second");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_wal_change_wakes_a_quiet_window_and_survives_the_refresh_throttle() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let path = dir.path().join("watch.db");
+    let mut app = App::init_at(path.clone(), true);
+    let (sent, updates) = std::sync::mpsc::channel();
+    let db = app.db.as_ref().expect("db");
+    app.store_watch = Some(crate::store_watch::StoreWatch::start(db, move || { let _ = sent.send(()); }).expect("watch"));
+    let mut step = |at| {
+        let mut tx = rune::Tx { clock: at, ..Default::default() };
+        let changed = crate::poll(&mut app, at, &mut tx);
+        (changed, tx.wakes)
+    };
+    assert_eq!(step(0.), (false, vec![]));
+    let other = sheet_db::Db::open_worker(&path).expect("writer");
+    other.create("External file").expect("create");
+    updates.recv_timeout(std::time::Duration::from_secs(5)).expect("WAL notification");
+    let (changed, wakes) = step(0.025);
+    assert!(!changed && !wakes.is_empty());
+    assert!(step(0.11).0);
+    assert_eq!(step(0.25), (false, vec![]));
+    let crate::Screen::Home(home) = &app.screen else { panic!("not on Home") };
+    assert_eq!(home.designs.len(), 1);
+}
+
+#[test]
 fn play_follows_one_live_selection_and_exits_without_a_selection() {
     let mut app = App::init_at(":memory:".into(), true);
     app.create();

@@ -30,6 +30,44 @@ fn doc() -> Document {
 }
 
 #[test]
+fn repeated_cards_match_the_uncached_inspection_cascade() {
+    use crate::cascade::DynamicState;
+    let html = "<style>
+        :root{--ink:#203040}
+        article{container-type:inline-size}
+        p,p:first-child{color:var(--ink);padding:1em}
+        article p{color:#777}
+        p:hover{padding:2em}
+        span{container-name:inherit;container-type:inherit}
+        @container (min-width: 400px){strong{font-size:21px}}
+        </style>
+        <article><p>A</p><p>B</p><p>C</p><p>D</p><p hidden>E</p><p style='color:red'>F</p>
+            <input type='hidden'><input><strong>G</strong></article>
+        <article style='--ink:blue'><p>H</p><strong>I</strong></article>
+        <article style='font-size:12px'><p>J</p><p>K</p></article>
+        <article style='container-name:first'><span></span><span></span></article>
+        <article style='container-name:second'><span></span></article>
+        <svg><path fill='blue'/><path fill='red'/></svg>";
+    let base = Document::empty("d", "Cards", 0.);
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("plan");
+    let d = base.apply(&sheet_model::Transaction::new("Cards", plan.operations)).expect("apply").document;
+    let env = Env { viewport: (900., 600.) };
+    let ids = d.nodes.keys().cloned().collect();
+    let sizes = std::collections::HashMap::from([(d.roots[0].clone(), (480., 200.)), (d.roots[1].clone(), (320., 200.))]);
+    let children = d.index().children(&d.roots[0]).to_vec();
+    for hovered in [None, Some(children[2].as_str())] {
+        let state = DynamicState { hovered, ..Default::default() };
+        let tree = StyledTree::build_live(&d, &d.roots, env, &sizes, state);
+        let reference = StyledTree::live_styles(&d, &d.roots, env, &sizes, state, &ids).tree;
+        assert_eq!(tree.by_id, reference.by_id);
+        for (a, b) in tree.nodes.iter().zip(&reference.nodes) {
+            assert_eq!((&a.source, &a.parent, &a.children, &a.attributes), (&b.source, &b.parent, &b.children, &b.attributes));
+            assert_eq!((&a.style, &a.uses, &a.container), (&b.style, &b.uses, &b.container), "{:?}", a.source);
+        }
+    }
+}
+
+#[test]
 fn feature_queries_only_apply_supported_values_and_remain_in_exports() {
     use crate::cascade::supports_matches;
     for yes in [

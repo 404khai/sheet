@@ -33,57 +33,76 @@ type Job = Box<dyn FnOnce(bool) + Send>;
 /// Decodes waiting for a decoder, run newest first.
 #[derive(Default)]
 struct Decoders {
-    jobs: Mutex<Vec<Job>>,
+    queue: Mutex<DecodeQueue>,
     ready: Condvar,
-    threads: AtomicU64,
+}
+
+#[derive(Default)]
+struct DecodeQueue {
+    jobs: Vec<Job>,
+    active: usize,
 }
 
 impl Decoders {
-    fn shared(remote: bool) -> &'static Decoders {
+    fn queue(remote: bool, job: Job) {
         // Network waits cannot starve local assets, and a page full of URLs
         // cannot create a new OS thread for every image.
         static LOCAL: OnceLock<Decoders> = OnceLock::new();
         static REMOTE: OnceLock<Decoders> = OnceLock::new();
-        let pool = if remote { &REMOTE } else { &LOCAL };
-        pool.get_or_init(Decoders::default)
+        let (pool, width) = if remote {
+            (&REMOTE, std::thread::available_parallelism().map_or(2, usize::from))
+        } else {
+            (&LOCAL, crate::workers::background_width())
+        };
+        pool.get_or_init(Decoders::default).run(job, remote, width.saturating_sub(1).clamp(1, 4));
     }
 
     /// A job passed false must settle without fetching or decoding on the caller.
-    fn run(&'static self, job: Job) {
-        let Ok(mut jobs) = self.jobs.lock() else { return job(false) };
-        jobs.push(job);
-        drop(jobs);
-        let most = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1).clamp(1, 4)) as u64;
-        let started = self.threads.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < most).then_some(n + 1)).is_ok();
-        if started && std::thread::Builder::new().name("sheet-image".into()).spawn(move || self.work()).is_err() {
-            let left = self.threads.fetch_sub(1, Ordering::Relaxed) - 1;
-            if left == 0 {
-                let queued = self.jobs.lock().map(|mut jobs| std::mem::take(&mut *jobs)).unwrap_or_default();
-                queued.into_iter().rev().for_each(|job| job(false));
-                return;
+    fn run(&'static self, job: Job, remote: bool, limit: usize) {
+        let Ok(mut queue) = self.queue.lock() else { return job(false) };
+        queue.jobs.push(job);
+        if queue.active < limit {
+            queue.active += 1;
+            let started = if remote {
+                std::thread::Builder::new().name("sheet-image".into()).spawn(move || {
+                    crate::workers::background_thread();
+                    self.work(true);
+                }).map(|_| ())
+            } else {
+                crate::workers::spawn_background(move || self.work(false))
+            };
+            if started.is_err() {
+                queue.active -= 1;
+                if queue.active == 0 {
+                    let jobs = std::mem::take(&mut queue.jobs);
+                    drop(queue);
+                    jobs.into_iter().rev().for_each(|job| job(false));
+                    return;
+                }
             }
         }
-        self.ready.notify_one();
+        drop(queue);
+        if remote { self.ready.notify_one(); }
     }
 
-    fn work(&self) {
+    fn work(&self, remote: bool) {
         loop {
-            let Ok(mut jobs) = self.jobs.lock() else { break };
+            let Ok(mut queue) = self.queue.lock() else { return };
             let job = loop {
-                if let Some(job) = jobs.pop() {
-                    drop(jobs);
-                    break Some(job);
+                if let Some(job) = queue.jobs.pop() {
+                    break job;
                 }
-                jobs = match self.ready.wait(jobs) {
-                    Ok(jobs) => jobs,
-                    Err(_) => break None,
-                };
+                if !remote {
+                    queue.active -= 1;
+                    return;
+                }
+                let Ok(next) = self.ready.wait(queue) else { return };
+                queue = next;
             };
-            let Some(job) = job else { break };
+            drop(queue);
             // Jobs settle their own slot even when decoding panics; this keeps the decoder.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(true)));
         }
-        self.threads.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -331,6 +350,19 @@ impl Images {
         self.observed(src, side)
     }
 
+    pub(crate) fn fetches_inline(&self, src: &str) -> bool {
+        let src = src.trim();
+        if self.background || matches!(self.sources, Sources::Embedded) || !(src.starts_with("https://") || src.starts_with("http://")) {
+            return false;
+        }
+        if let Some(via) = &self.remote_via {
+            return via.fetches_inline(src);
+        }
+        !self.slots.lock().is_ok_and(|slots| {
+            slots.get(&MAX_SIDE).and_then(|entries| entries.get(src)).is_some_and(|e| !matches!(e.slot, Slot::Loading(_)))
+        })
+    }
+
     pub(crate) fn at_most(&self, side: u32) -> Self {
         Images { decode_side: side.clamp(1, MAX_SIDE), ..self.clone() }
     }
@@ -423,7 +455,7 @@ impl Images {
             let assets = Arc::downgrade(&self.assets);
             let generation = self.generation.clone();
             let wake = self.wake.clone();
-            Decoders::shared(remote).run(Box::new(move |started| {
+            Decoders::queue(remote, Box::new(move |started| {
                 let (Some(store), Some(assets)) = (store.upgrade(), assets.upgrade()) else { return };
                 let pending = |e: &Entry| matches!(e.slot, Slot::Loading(t) if t == token);
                 if !store.lock().is_ok_and(|slots| slots.get(&side).and_then(|m| m.get(&key)).is_some_and(pending)) {
