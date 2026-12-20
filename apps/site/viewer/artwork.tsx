@@ -1,5 +1,5 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useReducer, useRef, useState, type Ref } from 'react'
-import { tileSize, visibleTiles, type Camera } from './camera'
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState, type Ref } from 'react'
+import { needsDetail as exceedsResolution, tileSize, visibleTiles, type Camera } from './camera'
 import { loadTile, type Ready, type Rect } from './session'
 import { tileCache } from './tiles'
 import type { Palette } from './theme'
@@ -48,8 +48,7 @@ function drawDots(ctx: CanvasRenderingContext2D, { x, y, z }: Camera, cw: number
   ctx.fill()
 }
 
-// Artwork is keyed by version only so page switches reuse the live canvas and
-// preserve per-page tile caches without remounting or reallocating backing stores.
+// Keep the canvas backing store through edits. Only the tiles belong to a revision.
 export function Artwork({ page, index, cameraRef, width, height, name, status, colors, selected, handle }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null)
@@ -58,7 +57,7 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, c
   const lastLevelRef = useRef<number | undefined>(undefined)
   const lastAreaKeyRef = useRef('')
   const prevIndexRef = useRef(index)
-  const tileCachesRef = useRef(new Map<number, ReturnType<typeof tileCache>>())
+  const tileCaches = useMemo(() => new Map<number, ReturnType<typeof tileCache>>(), [page.version])
   const [retry, refresh] = useReducer(n => n + 1, 0)
   const [failed, setFailed] = useState(false)
   const [density, setDensity] = useState(window.devicePixelRatio)
@@ -74,15 +73,13 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, c
     ? Math.min(density, 4, 8192 / Math.max(width, height), Math.sqrt(10_000_000 / (width * height)))
     : 1
   const [, , w, h] = page.region
-  const [sourceX, sourceY, sourceWidth, sourceHeight] = page.crop ?? [0, 0, page.image.width, page.image.height]
-  const needsTiles = (scale: number) => page.crop
-    ? scale > 1.5 || w * h * scale * scale > 1_800_000 || Math.max(w, h) * scale > 8192
-    : w * scale > sourceWidth || h * scale > sourceHeight
+  const { width: sourceWidth, height: sourceHeight } = page.image
+  const needsTiles = (scale: number) => exceedsResolution(w, h, scale, sourceWidth, sourceHeight)
 
   const paintRef = useRef<(cam: Camera, interacting?: boolean) => void>(() => {})
 
   const getTiles = (pageIndex: number) => {
-    const map = tileCachesRef.current
+    const map = tileCaches
     const hit = map.get(pageIndex)
     if (hit) {
       map.delete(pageIndex)
@@ -111,7 +108,7 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, c
   }
 
   if (prevIndexRef.current !== index) {
-    tileCachesRef.current.get(prevIndexRef.current)?.show()
+    tileCaches.get(prevIndexRef.current)?.show()
     prevIndexRef.current = index
     clearTimeout(tileTimerRef.current)
     lastAreaKeyRef.current = ''
@@ -120,7 +117,7 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, c
 
   const tiles = getTiles(index)
 
-  const syncTiles = (cam: Camera) => {
+  const syncTiles = (cam: Camera, interacting = false) => {
     if (status !== 'connected' || width <= 0 || height <= 0) {
       clearTimeout(tileTimerRef.current)
       lastAreaKeyRef.current = ''
@@ -136,18 +133,21 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, c
       return
     }
     const areaKey = index + ':' + area.level + ':' + area.left + ':' + area.top + ':' + area.right + ':' + area.bottom
-    if (areaKey === lastAreaKeyRef.current) return
+    if (areaKey === lastAreaKeyRef.current && (interacting || tileTimerRef.current === undefined)) return
     lastAreaKeyRef.current = areaKey
     clearTimeout(tileTimerRef.current)
     setFailed(false)
-    if (lastLevelRef.current === area.level) {
+    if (!interacting || lastLevelRef.current === area.level) {
+      tileTimerRef.current = undefined
+      lastLevelRef.current = area.level
       tiles.show(area)
     } else {
       // Skip intermediate pinch levels while keeping the decoded page on screen.
       tileTimerRef.current = window.setTimeout(() => {
+        tileTimerRef.current = undefined
         lastLevelRef.current = area.level
         tiles.show(area)
-      }, 50)
+      }, 40)
     }
   }
 
@@ -205,8 +205,8 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, c
       const clipL = Math.max(0, px), clipT = Math.max(0, py)
       const clipR = Math.min(cw, px + pw), clipB = Math.min(ch, py + ph)
       if (clipR > clipL && clipB > clipT) {
-        const sx = sourceX + ((clipL - px) / pw) * sourceWidth
-        const sy = sourceY + ((clipT - py) / ph) * sourceHeight
+        const sx = ((clipL - px) / pw) * sourceWidth
+        const sy = ((clipT - py) / ph) * sourceHeight
         const sw = ((clipR - clipL) / pw) * sourceWidth
         const sh = ((clipB - clipT) / ph) * sourceHeight
         ctx.drawImage(page.image, sx, sy, sw, sh, clipL, clipT, clipR - clipL, clipB - clipT)
@@ -264,7 +264,7 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, c
       }
     }
 
-    syncTiles(cam)
+    syncTiles(cam, interacting)
     clearTimeout(settleTimerRef.current)
     if (interacting) {
       settleTimerRef.current = window.setTimeout(() => paintRef.current(cameraRef.current, false), 120)
@@ -277,18 +277,20 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, c
     paint: (cam, interacting = false) => paintRef.current(cam, interacting),
   }))
 
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     clearTimeout(tileTimerRef.current)
     clearTimeout(settleTimerRef.current)
-    for (const cache of tileCachesRef.current.values()) cache.clear()
-    tileCachesRef.current.clear()
-  }, [])
+    lastAreaKeyRef.current = ''
+    lastLevelRef.current = undefined
+    for (const cache of tileCaches.values()) cache.clear()
+    tileCaches.clear()
+  }, [tileCaches])
 
   useEffect(() => {
     setFailed(false)
     lastAreaKeyRef.current = ''
     syncTiles(cameraRef.current)
-  }, [retry, status, index])
+  }, [retry, status, index, page.version])
 
   useLayoutEffect(() => {
     draw(cameraRef.current, false)

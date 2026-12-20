@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState }
 import { createRoot } from 'react-dom/client'
 import { useViewer, type Guest, type Ready, type Rect } from './session'
 import { Artwork, type ArtworkHandle } from './artwork'
-import { drag, wheelCamera, zoom, type Camera, type Point } from './camera'
+import { drag, rebase, wheelCamera, zoom, type Camera, type Point, type Viewport } from './camera'
 import { cssVariables, palette } from './theme'
 
 const icons = import.meta.glob<string>('../../native/apps/sheet/icons/glyphwork/solid/{sidebar,layers,file,eye,hash,type,shapes,image,toggle-left,component,minus,plus,viewfinder,hand,moon,sun,link,git-branch,alert-circle,users,check,chevron-down,chevron-right}.svg', {
@@ -45,11 +45,16 @@ function Canvas({ info, page, index, choose, prefetch, status }: Ready & { choos
   const manualRef = useRef(false)
   const pointers = useRef(new Map<number, Point>())
   const width = size[0], height = size[1]
+  const viewport = { width, height, layers: page.layers }
   const [, , w, h] = page.region
   const selected = selection === undefined ? undefined : page.layers[selection]?.[1]
   const fitted = fit(selected ?? [0, 0, w, h], width, height)
   const cameraRef = useRef(fitted)
+  const previous = useRef({ index, region: page.region })
+  if (previous.current.index !== index) manualRef.current = false
   if (!manualRef.current) cameraRef.current = fitted
+  else if (previous.current.region !== page.region) cameraRef.current = rebase(cameraRef.current, previous.current.region, page.region)
+  previous.current = { index, region: page.region }
 
   useLayoutEffect(() => {
     if (!manualRef.current && percentRef.current) {
@@ -58,6 +63,7 @@ function Canvas({ info, page, index, choose, prefetch, status }: Ready & { choos
   }, [index, fitted.z])
 
   const schedulePaint = (next: Camera, interacting: boolean) => {
+    if (next === cameraRef.current) return
     manualRef.current = true
     cameraRef.current = next
     interactingRef.current = interacting
@@ -70,7 +76,7 @@ function Canvas({ info, page, index, choose, prefetch, status }: Ready & { choos
   }
 
   const changeZoom = (factor: number) => {
-    schedulePaint(zoom(cameraRef.current, factor, width / 2, height / 2), false)
+    schedulePaint(zoom(cameraRef.current, factor, width / 2, height / 2, viewport), false)
   }
   function focus(layer?: number) {
     manualRef.current = false
@@ -83,17 +89,16 @@ function Canvas({ info, page, index, choose, prefetch, status }: Ready & { choos
     if (innerWidth <= 720) showSidebar(false)
   }
   function switchPage(nextIndex: number) {
+    choose(nextIndex)
     if (nextIndex === index) {
       focus()
       return
     }
-    manualRef.current = false
     select(undefined)
     if (innerWidth <= 720) showSidebar(false)
-    choose(nextIndex)
   }
-  const move = useEffectEvent((adjust: (current: Camera) => Camera) => {
-    schedulePaint(adjust(cameraRef.current), true)
+  const move = useEffectEvent((adjust: (current: Camera, viewport: Viewport) => Camera) => {
+    schedulePaint(adjust(cameraRef.current, viewport), true)
   })
   const key = useEffectEvent((event: KeyboardEvent) => {
     if (event.metaKey || event.ctrlKey || event.altKey) return
@@ -125,7 +130,7 @@ function Canvas({ info, page, index, choose, prefetch, status }: Ready & { choos
     const wheel = (event: WheelEvent) => {
       event.preventDefault()
       if (pinch !== undefined && (event.ctrlKey || event.metaKey)) return
-      move(c => wheelCamera(c, event, getBounds()))
+      move((c, v) => wheelCamera(c, event, getBounds(), v))
     }
     // Safari sends a separate, cumulative gesture scale for trackpad pinch.
     const gesture = (event: Event) => {
@@ -138,7 +143,7 @@ function Canvas({ info, page, index, choose, prefetch, status }: Ready & { choos
       const bounds = getBounds()
       const x = 'clientX' in event && typeof event.clientX === 'number' ? event.clientX - bounds.left : bounds.width / 2
       const y = 'clientY' in event && typeof event.clientY === 'number' ? event.clientY - bounds.top : bounds.height / 2
-      move(c => zoom(c, factor, x, y))
+      move((c, v) => zoom(c, factor, x, y, v))
     }
     const end = () => { pinch = undefined }
     node.addEventListener('wheel', wheel, { passive: false })
@@ -224,9 +229,9 @@ function Canvas({ info, page, index, choose, prefetch, status }: Ready & { choos
           const bounds = boundsRef.current ?? (boundsRef.current = e.currentTarget.getBoundingClientRect())
           const point: Point = [e.clientX - bounds.left, e.clientY - bounds.top]
           pointers.current.set(e.pointerId, point)
-          schedulePaint(drag(cameraRef.current, previous, point, other), true)
+          schedulePaint(drag(cameraRef.current, previous, point, other, viewport), true)
         }}>
-        <Artwork key={page.version} handle={artworkRef} page={page} index={index} name={pageName}
+        <Artwork handle={artworkRef} page={page} index={index} name={pageName}
           cameraRef={cameraRef} width={width} height={height} status={status} colors={colors} selected={selected} />
       </div>
       {!sidebar && <div className="corner">

@@ -27,9 +27,9 @@ Keep workspace crates acyclic (`sheet-model` imports no database, rendering, or 
 
 ### View-only sharing
 
-Shared tabs reuse a single loopback viewer and Cloudflare connection. Each tab owns one revocable credential scoped to a design and branch. The first response carries one line of JSON metadata followed by the whole page at up to 2× resolution, capped at 32 million pixels and 8,192 pixels per side. The metadata identifies the image as PNG or high-quality WebP for larger pages. Browsers decode it before showing the canvas and joining presence.
+Shared tabs reuse a single loopback viewer and Cloudflare connection. Each tab owns one revocable credential scoped to a design and branch. The viewer opens the selected page first via `/fast`. The response carries one line of JSON metadata followed by a PNG or WebP image at up to 2× resolution, capped at 4,194,304 pixels and 8,192 pixels per side.
 
-When zoom and display density exceed that resolution, the viewer requests visible 1,024-pixel PNG tiles in the background. Panning reuses overlapping downloads and recently decoded tiles. Tile requests carry the page version. A save invalidates the old tiles and the next heartbeat refreshes the page. The desktop caches the last page layout and up to 32 MiB of responses per link.
+When zoom and display density exceed the decoded resolution, the viewer requests visible 1,024-pixel PNG tiles. Panning reuses overlapping downloads and recently decoded tiles. The desktop caches up to 24 prepared layouts and 128 MiB of responses per link. A single worker handles versioned `/session` waits across guests, waking on database commits and rechecking external changes every 250 ms. The viewer coalesces saves, decodes the current page before swapping it in, and retires the previous revision's tiles.
 
 Opening Share reads the saved address from `sheet.sharing.json` beside the library. Start checks the tunnel, reads the route and requests a connector token in parallel. Only explicit setup can write to Cloudflare. Before issuing a link, Sheet requires an HTTPS response containing the current listener’s random probe value. For a new address it checks public DNS first to avoid caching a missing record locally. For saved addresses it falls back to public DNS if the system lookup fails.
 
