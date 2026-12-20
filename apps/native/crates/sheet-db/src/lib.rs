@@ -556,6 +556,18 @@ impl Db {
         Ok(changed > 0)
     }
 
+    /// Called only after explicit confirmation. Keep the store's archive guard
+    /// inside the same transaction so a failed delete leaves the design visible.
+    pub fn delete_confirmed(&self, id: &str) -> Result<(), DbError> {
+        let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql("start design deletion"))?;
+        self.set_archived(id, true)?;
+        self.delete(id)?;
+        write.commit().map_err(sql("commit design deletion"))?;
+        self.signal_if_committed();
+        Ok(())
+    }
+
     /// The only hard delete, and only for an archived design.
     pub fn delete(&self, id: &str) -> Result<(), DbError> {
         let archived: Option<Option<i64>> = self
@@ -1231,6 +1243,31 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmed_deletion_commits_once_or_leaves_the_active_design_intact() {
+        let db = Db::in_memory().expect("db");
+        let id = db.create("Canvas").expect("design").id;
+        let doc = db.get(&id).expect("design").document;
+        db.save_version(&id, "First draft", &doc).expect("version");
+        db.create_draft(&id, "Candidate").expect("draft");
+        let generation = db.edit_generation();
+        db.conn.execute_batch("CREATE TRIGGER refuse_delete BEFORE DELETE ON design
+            BEGIN SELECT RAISE(ABORT, 'refused'); END;").expect("block deletion");
+        assert!(db.delete_confirmed(&id).is_err());
+        assert!(db.get(&id).expect("kept design").summary.archived_at.is_none());
+        assert_eq!(db.edit_generation(), generation);
+        assert_eq!(db.versions(&id).expect("kept versions").len(), 1);
+        assert_eq!(db.drafts(&id).expect("kept drafts").len(), 1);
+
+        db.conn.execute_batch("DROP TRIGGER refuse_delete").expect("allow deletion");
+        db.delete_confirmed(&id).expect("delete");
+        assert!(matches!(db.get(&id), Err(DbError::NotFound { .. })));
+        assert!(db.design_heads(Listing::Archived).expect("archives").is_empty());
+        assert_eq!(db.edit_generation(), generation + 1);
+        assert!(db.versions(&id).expect("versions").is_empty());
+        assert!(db.drafts(&id).expect("drafts").is_empty());
+    }
 
     #[test]
     fn a_failed_camera_batch_keeps_the_previous_view() {

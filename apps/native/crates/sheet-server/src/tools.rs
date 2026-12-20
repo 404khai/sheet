@@ -771,11 +771,11 @@ impl Call<'_> {
             }
             "deleteDesign" => {
                 if args.get("confirmed").and_then(Value::as_bool) != Some(true) {
-                    return Err(ToolError("Archiving a design needs confirmed: true, after the user agreed. Nothing was changed.".into()));
+                    return Err(ToolError("Deleting a design is permanent. Ask the user first, then pass confirmed: true. Nothing was changed.".into()));
                 }
                 let id = str_arg(args, "designId")?;
-                db.set_archived(id, true)?;
-                Ok(json!({ "id": id, "archived": true, "note": "The design is archived: it leaves every list, and the owner can restore it or delete it for good from the Archived tab." }))
+                db.delete_confirmed(id)?;
+                Ok(json!({ "id": id, "deleted": true }))
             }
             "listVersions" => {
                 let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 50) as usize;

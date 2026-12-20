@@ -25,7 +25,7 @@
 
   {"name":"renameDesign","description":"Rename a design.","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"name":{"type":"string"}},"required":["designId","name"]}},
 
-  {"name":"deleteDesign","description":"Archive a design once the user agreed. The owner can restore it or delete it for good from Archived.","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"confirmed":{"type":"boolean","const":true}},"required":["designId","confirmed"]},"annotations":{"destructiveHint":true}},
+  {"name":"deleteDesign","description":"Permanently delete a design, including its pages, versions, drafts and comments. This cannot be undone. Ask the user for explicit confirmation first.","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"confirmed":{"type":"boolean","const":true}},"required":["designId","confirmed"]},"annotations":{"destructiveHint":true}},
 
   {"name":"listVersions","description":"Saved versions (commits) of Main or a branch, newest first.","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"draftId":{"type":"string","description":"Branch id; omit for Main"},"limit":{"type":"integer","minimum":1,"maximum":50,"default":20}},"required":["designId"]},"annotations":{"readOnlyHint":true}},
 

@@ -30,8 +30,9 @@ Keep `designId`, `draftId` (omit for Main), `pageId`, `frameId` and latest
 **target** revision separate. Carry the draft on every call that accepts it,
 including reads, screenshots and exports. Presence is activity, not a lock.
 Don't edit another agent's work, even through shared rules or templates; ask how
-to split overlapping work. Destructive edits need authorization; `deleteDesign`
-(archive) and `closeBranch` also need `confirmed: true`.
+to split overlapping work. Destructive edits need authorization. `deleteDesign`
+permanently deletes a design and its history. Ask the user first. Both
+`deleteDesign` and `closeBranch` require `confirmed: true`.
 
 ## Make a design decision before writing
 

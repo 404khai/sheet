@@ -314,6 +314,25 @@ fn client(addr: std::net::SocketAddr, name: &str) -> String {
 }
 
 #[test]
+fn delete_design_requires_confirmation_and_permanently_removes_the_file() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).expect("db");
+    let id = db.create("Board").expect("design").id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    for args in [json!({"designId":id}), json!({"designId":id, "confirmed":false})] {
+        let (_, error) = call(addr, &sid, "deleteDesign", args);
+        assert!(error);
+        assert!(db.get(&id).expect("unconfirmed design").summary.archived_at.is_none());
+    }
+    let (result, error) = call(addr, &sid, "deleteDesign", json!({"designId":id, "confirmed":true}));
+    assert!(!error, "{result}");
+    assert_eq!(result["deleted"], true);
+    assert!(matches!(db.get(&id), Err(sheet_db::DbError::NotFound { .. })));
+}
+
+#[test]
 fn crossings_require_committed_changes_on_the_same_target_not_cursor_ids() {
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("presence.db");
