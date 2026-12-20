@@ -242,8 +242,17 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     let tab_x = if wrap { canvas_x + GAP } else { leading };
     let tab_y = if wrap { top + PILL + GAP + 4. } else { top };
     let tab_width = if wrap { 176. } else { available.min(220.) };
-    let (hot_w, hot_h) = if picking && !playing { (tab_x + tab_width, tab_y + PILL) }
-        else { (button_x + PILL, top + PILL) };
+    // Cover the entire top-left control strip (traffic lights, sidebar button, and tab picker)
+    // so hovering any control's resting position reveals the strip without reaching deep into
+    // the canvas. When narrow windows wrap the tab picker onto a second row, keep the resting
+    // hot zone on the top row and expand downward only while already revealed.
+    let (hot_w, hot_h) = if playing {
+        (origin + width, top + PILL)
+    } else if wrap && !picking {
+        ((button_x + PILL).max(tab_x + tab_width), top + PILL)
+    } else {
+        (tab_x + tab_width, tab_y + PILL)
+    };
     let mut corner = el().key("editor/corner").absolute(0., 0.)
         .size(hot_w + GAP, hot_h + 12.)
         .on_hover_change(|s: &mut App, inside, _| s.editor_corner_hovered = inside);
@@ -356,6 +365,15 @@ mod tests {
         assert!(zoom > 1000. && zoom < comments && top == y && top < 60.);
         let (x, y) = rt.find("toolbar").expect("toolbar");
         assert!((x - 600.).abs() <= 1. && y > 720.);
+        // Hovering over the tab picker's resting position reveals the whole control strip,
+        // while hovering just below the header strip leaves it hidden.
+        rt.pointer_move(240., 76.);
+        rt.frame(0.016);
+        assert!(rt.find("tabs/picker").is_none() && rt.find("panel/left").is_none());
+        rt.pointer_move(240., 30.);
+        rt.frame(0.016);
+        assert!(rt.chrome_insets().leading > 0.);
+        assert!(rt.find("panel/left").is_some() && rt.find("tabs/picker").is_some());
         rt.pointer_move(44., 36.);
         rt.frame(0.016);
         assert!(rt.chrome_insets().leading > 0.);
