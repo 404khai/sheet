@@ -151,6 +151,9 @@ pub struct Editor {
     saves: saves::Saves,
     pub zoom: f32,
     pub live_pan: Live<[f32; 2]>,
+    /// A single tile of overscan covers even unbounded live-only pans.
+    #[cfg(target_os = "macos")]
+    pub dot_offset: Live<[f32; 2]>,
     pub live_zoom: Live<f32>,
     pub gesture: Gesture,
     /// The dragged box's offset in page points, and the same in screen points for its outline.
@@ -786,6 +789,8 @@ impl Editor {
             saves: Default::default(),
             zoom: 1.0,
             live_pan: Live::new([0.0, 0.0]),
+            #[cfg(target_os = "macos")]
+            dot_offset: Live::new([0.0, 0.0]),
             live_zoom: Live::new(1.0),
             gesture: Gesture::Idle,
             drag_live: Live::new([0.0, 0.0]),
@@ -1745,11 +1750,22 @@ impl Editor {
         self.fitted = false;
     }
 
+    /// Subdivide at powers of two so dots stay on the page grid at every zoom.
+    #[cfg(target_os = "macos")]
+    pub fn dot_pitch(&self) -> f32 {
+        24.0 * self.zoom / self.zoom.log2().round().exp2()
+    }
+
     pub fn set_camera(&mut self, pan: [f32; 2], zoom: f32) {
         self.agent_motion.cancel_insert();
         self.pan = pan;
         self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         self.live_pan.set(self.pan);
+        #[cfg(target_os = "macos")]
+        {
+            let pitch = self.dot_pitch();
+            self.dot_offset.set(pan.map(|v| v.rem_euclid(pitch)));
+        }
         self.live_zoom.set(self.zoom);
         // Shaders follow the camera: sharper when zoomed in, still once off screen.
         self.sync_shaders();

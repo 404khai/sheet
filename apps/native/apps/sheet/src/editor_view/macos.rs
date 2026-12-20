@@ -2,7 +2,7 @@
 //! same material and fade into the rim around the canvas corners.
 
 use std::f32::consts::FRAC_PI_2;
-use rune::{Color, Cx, El, Shadow, Tx, col, el, row};
+use rune::{Color, Cx, El, Pixels, Shadow, Tx, col, el, row};
 
 use super::{GUTTER, RULER, Sidebar, sidebars::{Layout, MIN_CANVAS}};
 use crate::App;
@@ -23,9 +23,39 @@ pub(super) fn editor_theme(t: Theme) -> Theme {
         background,
         vibrancy_tint: background.alpha(if t.dark { 0.46 } else { 1. - 0.08 }),
         canvas: Color::srgb(if t.dark { 0x161618 } else { 0xf8f8f9 }),
+        dot: Color::srgb(if t.dark { 0x333337 } else { 0xd4d4d8 }),
         float: Color::srgb(if t.dark { 0x29292d } else { 0xffffff }),
         ..t
     }
+}
+
+thread_local! {
+    // A two-point dot at 2×. The renderer repeats this mask in one draw.
+    static DOT: Pixels = {
+        let mut rgba = vec![0; 48 * 48 * 4];
+        for y in 22..26 {
+            for x in 22..26 {
+                let distance = (x as f32 - 23.5).hypot(y as f32 - 23.5);
+                let at = (y * 48 + x) * 4;
+                rgba[at..at + 3].fill(255);
+                rgba[at + 3] = (255. * (2.5 - distance).clamp(0., 1.)) as u8;
+            }
+        }
+        Pixels::from_rgba(48, 48, rgba)
+    };
+}
+
+pub(super) fn dots(t: &Theme, ed: &Editor) -> Option<El> {
+    if ed.prototype.is_some() || ed.stage_rgba().is_some() || (ed.pixel_grid && ed.zoom >= super::PIXEL_GRID_ZOOM) {
+        return None;
+    }
+    // The first dot is centred one pitch before the origin, so the live
+    // offset can travel a whole pitch in either axis without exposing an edge.
+    let pitch = ed.dot_pitch();
+    let start = Some(-1.5 * pitch);
+    Some(DOT.with(|dot| el().key("canvas/dots").pin(start, start, Some(0.), Some(0.))
+        .pixels_tile(dot, [pitch; 2]).pixels_tint(t.dot).live_offset(&ed.dot_offset)
+        .inert().a11y_hidden()))
 }
 
 /// Tinted floating controls stay legible even over contrasting artwork.
@@ -295,7 +325,9 @@ mod tests {
             assert_eq!(t.dark, dark);
             assert_eq!(canvas(&rt), t.canvas);
             assert_eq!(canvas(&rt).r < 0.5, dark);
+            assert_eq!(t.dot.r > t.canvas.r, dark);
             assert_eq!(t.float.r < 0.5, dark);
+            assert!(rt.find("canvas/dots").is_some());
         }
         rt.update(|s, _| s.with_editor(|e, db| {
             e.transact(db, sheet_model::Transaction::new("Paint", vec![
@@ -303,6 +335,7 @@ mod tests {
             ]));
         }));
         rt.frame(0.016);
+        assert!(rt.find("canvas/dots").is_none());
         rt.update(|s, _| s.theme_choice = ThemeChoice::Dark);
         rt.frame(0.016);
         assert_eq!(canvas(&rt), Color::srgb(0x0284c7));

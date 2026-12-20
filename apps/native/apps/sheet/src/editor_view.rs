@@ -2102,7 +2102,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
         .pointer_buttons([PointerButton::Primary, PointerButton::Middle])
         .on_drag(|s: &mut App, d: &mut Drag, tx: &mut Tx| s.canvas_drag(d, tx));
     #[cfg(target_os = "macos")]
-    let surface = surface.frame_motion(macos::SLIDE);
+    let surface = surface.frame_motion(macos::SLIDE).children(macos::dots(t, ed));
     #[cfg(target_os = "macos")]
     let world = world.instant_changes();
     surface.child(world)
