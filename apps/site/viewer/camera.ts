@@ -10,6 +10,32 @@ export function rebase(camera: Camera, before: Rect, after: Rect): Camera {
   return pan(camera, (after[0] - before[0]) * camera.z, (after[1] - before[1]) * camera.z)
 }
 
+// Only allocate and repaint the part of the viewport with moving artwork.
+// On very dense boards, prioritize the largest visible effects.
+export function shaderWindow({ x, y, z }: Camera, width: number, height: number, surfaces: Rect[]) {
+  const visible = []
+  for (let slot = 0; slot < surfaces.length; slot++) {
+    const [l, t, w, h] = surfaces[slot]
+    const left = Math.max(0, x + l * z), top = Math.max(0, y + t * z)
+    const right = Math.min(width, x + (l + w) * z), bottom = Math.min(height, y + (t + h) * z)
+    if (right - left < 2 || bottom - top < 2) continue
+    visible.push({ slot, left, top, right, bottom, area: (right - left) * (bottom - top) })
+  }
+  if (!visible.length) return
+  if (visible.length > 24) {
+    visible.sort((a, b) => b.area - a.area)
+    visible.length = 24
+    visible.sort((a, b) => a.slot - b.slot)
+  }
+  const left = Math.floor(Math.min(...visible.map(r => r.left)))
+  const top = Math.floor(Math.min(...visible.map(r => r.top)))
+  return {
+    left, top, width: Math.ceil(Math.max(...visible.map(r => r.right))) - left,
+    height: Math.ceil(Math.max(...visible.map(r => r.bottom))) - top,
+    camera: { x: x - left, y: y - top, z }, slots: visible.map(r => r.slot),
+  }
+}
+
 // Match the editor: use the frame under the pointer, or the closest one
 // when pinching in a gutter. A large frame still allows actual size.
 function zoomLimit({ width, height, layers }: Viewport, px: number, py: number) {

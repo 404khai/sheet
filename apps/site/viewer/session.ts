@@ -6,7 +6,7 @@ import { isAccent, type Accent } from './theme.ts'
 export type Guest = { name: string; color: number }
 export type Rect = [number, number, number, number]
 const glyphs = ['hash', 'type', 'shapes', 'image', 'link', 'toggle-left', 'component', 'viewfinder'] as const
-type Geometry = { region: Rect; layers: [string, Rect, typeof glyphs[number]][] }
+type Geometry = { region: Rect; layers: [string, Rect, typeof glyphs[number]][]; motion?: Rect[] }
 type Page = Geometry & { version: string; index: number }
 type Session = { name: string; branch: string; pages: string[]; guests: Guest[]; you: string; accent: Accent }
 type Snapshot = Page & Pick<Session, 'name' | 'branch' | 'pages'> & { mime: 'image/png' | 'image/webp' }
@@ -40,7 +40,7 @@ function rect(value: unknown): value is Rect {
 }
 
 function geometry(value: unknown): value is Geometry {
-  return record(value) && rect(value.region)
+  return record(value) && rect(value.region) && (value.motion === undefined || (Array.isArray(value.motion) && value.motion.every(rect)))
     && Array.isArray(value.layers) && value.layers.every((l: unknown) =>
     Array.isArray(l) && typeof l[0] === 'string' && rect(l[1]) && glyphs.some(name => name === l[2]))
 }
@@ -86,8 +86,8 @@ function request<A>(path: string, read: (res: Response, signal: AbortSignal) => 
   }).pipe(Effect.timeout(path === '/session' ? 8000 : 30000), Effect.mapError(asError))
 }
 
-async function decode(blob: Blob, signal: AbortSignal) {
-  const image = await createImageBitmap(blob)
+async function decode(blob: Blob, signal: AbortSignal, options?: ImageBitmapOptions) {
+  const image = await createImageBitmap(blob, options)
   if (signal.aborted) {
     image.close()
     signal.throwIfAborted()
@@ -110,11 +110,39 @@ async function packet(response: Response) {
   return { meta, pixels: bytes.subarray(split + 1) }
 }
 
+type Pair = [number, number]
+type ShaderInputs = {
+  program: string; speed: number; size: Pair; corners: [Pair, Pair, Pair]
+  uniforms: Record<string, number | number[]>
+}
+
+function shaderInputs(value: unknown): value is ShaderInputs {
+  const pair = (v: unknown): v is Pair => Array.isArray(v) && v.length === 2 && v.every(Number.isFinite)
+  return record(value) && typeof value.program === 'string' && Number.isFinite(value.speed)
+    && pair(value.size) && value.size.every(n => n > 0)
+    && Array.isArray(value.corners) && value.corners.length === 3 && value.corners.every(pair)
+    && record(value.uniforms) && Object.entries(value.uniforms).every(([key, v]) =>
+      /^u_\w+$/.test(key) && (Number.isFinite(v) || (Array.isArray(v) && v.length <= 40
+        && (v.length === 2 || (v.length > 0 && v.length % 4 === 0)) && v.every(Number.isFinite))))
+}
+
+export function loadShader(page: number, slot: number, version: string, signal: AbortSignal) {
+  return Effect.runPromise(request('/shader/' + page + '/' + slot, async (response, inner) => {
+    if (response.status === 409) return
+    const { meta, pixels } = await packet(response)
+    if (meta === null) return
+    if (!shaderInputs(meta)) throw incomplete()
+    const mask = pixels.length ? await decode(new Blob([pixels], { type: 'image/png' }), inner,
+      { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }) : undefined
+    return { ...meta, mask }
+  }, 'auto', version), { signal })
+}
+
 async function readSnapshot(response: Response) {
   const { meta, pixels } = await packet(response)
   if (!snapshot(meta)) throw incomplete()
-  const { name, branch, pages, version, region, layers, index } = meta
-  return { name, branch, pages, meta: { version, region, layers, index }, blob: new Blob([pixels], { type: meta.mime }) }
+  const { name, branch, pages, version, region, layers, motion, index } = meta
+  return { name, branch, pages, meta: { version, region, layers, motion, index }, blob: new Blob([pixels], { type: meta.mime }) }
 }
 
 // Let the first visible page paint without waiting for a whole-document atlas.

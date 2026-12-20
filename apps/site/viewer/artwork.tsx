@@ -1,6 +1,7 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState, type Ref } from 'react'
 import { needsDetail as exceedsResolution, tileSize, visibleTiles, type Camera } from './camera'
 import { loadTile, type Ready, type Rect } from './session'
+import { shaderPlayer } from './shaders'
 import { tileCache } from './tiles'
 import type { Palette } from './theme'
 
@@ -51,6 +52,9 @@ function drawDots(ctx: CanvasRenderingContext2D, { x, y, z }: Camera, cw: number
 // Keep the canvas backing store through edits. Only the tiles belong to a revision.
 export function Artwork({ page, index, cameraRef, width, height, name, status, colors, selected, handle }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null)
+  const motionCanvas = useRef<HTMLCanvasElement>(null)
+  const player = useRef<ReturnType<typeof shaderPlayer>>(undefined)
+  const moving = Boolean(page.motion?.length)
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null)
   const tileTimerRef = useRef<number | undefined>(undefined)
   const settleTimerRef = useRef<number | undefined>(undefined)
@@ -61,6 +65,12 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, c
   const [retry, refresh] = useReducer(n => n + 1, 0)
   const [failed, setFailed] = useState(false)
   const [density, setDensity] = useState(window.devicePixelRatio)
+
+  useLayoutEffect(() => {
+    if (!motionCanvas.current) return
+    player.current = shaderPlayer(motionCanvas.current)
+    return () => { player.current?.dispose(); player.current = undefined }
+  }, [moving])
 
   useEffect(() => {
     const media = matchMedia('(resolution: ' + density + 'dppx)')
@@ -264,6 +274,7 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, c
       }
     }
 
+    player.current?.show({ page, camera: cam, width, height, ratio })
     syncTiles(cam, interacting)
     clearTimeout(settleTimerRef.current)
     if (interacting) {
@@ -298,6 +309,7 @@ export function Artwork({ page, index, cameraRef, width, height, name, status, c
 
   return <>
     <canvas className="art" ref={canvas} aria-label={name} width={Math.round(width * ratio)} height={Math.round(height * ratio)} />
+    {moving && <canvas className="art" ref={motionCanvas} aria-hidden="true" />}
     {failed && <button className="connection" onClick={refresh} onPointerDown={e => e.stopPropagation()}>Retry loading detail</button>}
   </>
 }

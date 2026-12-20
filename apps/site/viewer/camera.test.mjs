@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { drag, needsDetail, rebase, tileSize, visibleTiles, wheelCamera, zoom } from './camera.ts'
+import { drag, needsDetail, rebase, shaderWindow, tileSize, visibleTiles, wheelCamera, zoom } from './camera.ts'
 
 const bounds = { left: 200, top: 50, height: 600 }
 const initial = { x: 50, y: -20, z: 2 }
@@ -25,6 +25,19 @@ test('detail is based on the decoded pixels at the current display density', () 
   assert.equal(needsDetail(440, 384, 1, 320, 280), true)
   assert.equal(needsDetail(8000, 300, 0.5, 4000, 149), true)
   assert.equal(needsDetail(440, 384, 2.5, 880, 768), true)
+})
+
+test('motion clips to the viewport, skips offscreen effects and bounds dense boards', () => {
+  const surfaces = [[10, 0, 160, 86], [600, 0, 100, 100]]
+  assert.deepEqual(shaderWindow(initial, 900, 600, surfaces), {
+    left: 70, top: 0, width: 320, height: 152, camera: { x: -20, y: -20, z: 2 }, slots: [0],
+  })
+  assert.equal(shaderWindow(initial, 40, 40, surfaces), undefined)
+  const many = Array.from({ length: 40 }, (_, i) => [0, 10, i + 1, 50])
+  const window = shaderWindow(initial, 900, 600, many)
+  assert.equal(window.slots.length, 24)
+  assert.equal(window.slots.at(-1), 39)
+  assert.equal(window.width, 80)
 })
 
 test('pinch and command-scroll keep the point under the cursor fixed', () => {
