@@ -2007,6 +2007,18 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
             }
             if let Some(e) = s.editor_mut() {
                 let resized = e.viewport[2..] != r[2..];
+                // The inspector exposes a narrower slice of the same drawing.
+                // Re-fitting here would move the artwork under the pointer.
+                #[cfg(target_os = "macos")]
+                let inspector_changed = {
+                    let open = e.inspector_open();
+                    std::mem::replace(&mut e.viewport_had_inspector, open) != open
+                };
+                #[cfg(not(target_os = "macos"))]
+                let inspector_changed = false;
+                let keep_fit = cfg!(target_os = "macos") && resized && !inspector_changed && e.fitted
+                    && e.prototype.is_none() && matches!(e.gesture, Gesture::Idle)
+                    && e.fit_camera() == Some((e.pan, e.zoom));
                 e.viewport = r;
                 let comment = e.comment_reveal.take();
                 if e.prototype.is_some() && resized {
@@ -2015,7 +2027,12 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
                     e.fit_or_restore();
                 } else if resized && let Some([x, y]) = comment {
                     e.set_camera([r[2] * 0.5 - e.zoom * x, r[3] * 0.5 - e.zoom * y], e.zoom);
-                } else if resized {
+                } else if keep_fit {
+                    e.fit();
+                } else if resized && inspector_changed && e.inspector_open() {
+                    #[cfg(target_os = "macos")]
+                    e.uncover_selection();
+                } else if resized && !inspector_changed {
                     e.reveal_selection();
                 }
                 e.sync_shaders();

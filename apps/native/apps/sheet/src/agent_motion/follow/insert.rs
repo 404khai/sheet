@@ -2,38 +2,82 @@ use super::{Duration, Editor, Glide, MARGIN, MAX_ZOOM, MIN_ZOOM, Tx};
 
 pub(crate) struct InsertReveal {
     id: String,
-    rect: [f32; 4],
+    target: Target,
     flight: Option<(f64, [f32; 2], Glide)>,
+}
+
+enum Target {
+    Artwork([f32; 4]),
+    #[cfg(target_os = "macos")]
+    BesideInspector,
 }
 
 impl Editor {
     pub(crate) fn reveal_insert(&mut self, rect: [f32; 4]) {
         let Some(id) = self.selected.clone() else { return };
         self.agent_motion.pause_follow();
-        self.agent_motion.insert = Some(InsertReveal { id, rect, flight: None });
+        self.agent_motion.insert = Some(InsertReveal { id, target: Target::Artwork(rect), flight: None });
         self.fitted = true;
     }
 
+    /// If the inspector would cover the entire selection, slide just enough of
+    /// it back into view. Never recenter or zoom a partially visible drawing.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn uncover_selection(&mut self) {
+        if self.agent_motion.moving_camera() || self.right != crate::editor::RightTab::Design { return; }
+        let Some([x, ..]) = self.selection_area() else { return };
+        if x * self.zoom + self.pan[0] < self.viewport[2] { return; }
+        let Some(id) = self.selected.clone() else { return };
+        self.agent_motion.insert = Some(InsertReveal { id, target: Target::BesideInspector, flight: None });
+    }
+
     pub(super) fn step_insert(&mut self, mut insert: InsertReveal, tx: &mut Tx) -> bool {
-        if self.prototype.is_some() || !self.gesture.is_idle() || self.selected.as_ref() != Some(&insert.id) {
+        if self.prototype.is_some() || self.selected.as_ref() != Some(&insert.id) {
             return false;
         }
-        let [x, y, w, h] = insert.rect;
+        if !self.gesture.is_idle() {
+            // A press selects on mouse-down. Wait for release, yielding to an actual drag.
+            #[cfg(target_os = "macos")]
+            if matches!(insert.target, Target::BesideInspector) && insert.flight.is_none() {
+                use crate::editor::Gesture;
+                let held = match self.gesture {
+                    Gesture::Moving { moved, .. } | Gesture::Reordering { moved, .. } => moved == [0., 0.],
+                    Gesture::Inert => true,
+                    _ => false,
+                };
+                if held { self.agent_motion.insert = Some(insert); }
+            }
+            return false;
+        }
         let [_, _, vw, vh] = self.viewport;
         let size = [vw, vh];
         if vw < 1. || vh < 1. {
             self.agent_motion.insert = Some(insert);
             return false;
         }
-        let fit = ((vw - 2. * MARGIN) / w.max(1.)).min((vh - 2. * MARGIN) / h.max(1.)).clamp(MIN_ZOOM, MAX_ZOOM);
-        if insert.flight.is_some_and(|(_, previous, _)| previous != size) {
-            insert.flight = None;
-        }
-        let (started, _, glide) = *insert.flight.get_or_insert_with(|| {
+        #[cfg(target_os = "macos")]
+        if matches!(insert.target, Target::BesideInspector) && !self.inspector_open() { return false; }
+        if insert.flight.is_none_or(|(_, previous, _)| previous != size) {
             let from = (self.to_page([vw * 0.5, vh * 0.5]), self.zoom);
-            let to = ([x + w * 0.5, y + h * 0.5], self.zoom.max(1.).min(fit));
-            (tx.clock(), size, Glide::new(from, to, size))
-        });
+            let glide = match insert.target {
+                Target::Artwork([x, y, w, h]) => {
+                    let fit = ((vw - 2. * MARGIN) / w.max(1.)).min((vh - 2. * MARGIN) / h.max(1.)).clamp(MIN_ZOOM, MAX_ZOOM);
+                    let to = ([x + w * 0.5, y + h * 0.5], self.zoom.max(1.).min(fit));
+                    Glide::new(from, to, size)
+                }
+                #[cfg(target_os = "macos")]
+                Target::BesideInspector => {
+                    let Some([x, _, w, _]) = self.selection_area() else { return false };
+                    let left = x * self.zoom + self.pan[0];
+                    if left < vw { return false; }
+                    let dx = left + (w * self.zoom).min(vw * 0.5) + 20. - vw;
+                    let to = ([from.0[0] + dx / self.zoom, from.0[1]], self.zoom);
+                    Glide { length: 0.2, lift: 0., ..Glide::new(from, to, size) }
+                }
+            };
+            insert.flight = Some((tx.clock(), size, glide));
+        }
+        let Some((started, _, glide)) = insert.flight else { return false };
         let age = if self.agent_motion.reduced.get() { glide.length } else { (tx.clock() - started) as f32 };
         let (pan, zoom, landed) = glide.at(age, size);
         self.set_camera(pan, zoom);

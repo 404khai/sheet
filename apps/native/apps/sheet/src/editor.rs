@@ -161,6 +161,8 @@ pub struct Editor {
     pub drag_screen: Live<[f32; 2]>,
     pub resize_region: rune::RetainedRegion,
     pub viewport: [f32; 4],
+    #[cfg(target_os = "macos")]
+    pub viewport_had_inspector: bool,
     /// Page-space edges covered by the retained canvas, or None if it includes every root.
     pub paint_bounds: std::cell::Cell<Option<[f32; 4]>>,
     pub fitted: bool,
@@ -797,6 +799,8 @@ impl Editor {
             drag_screen: Live::new([0.0, 0.0]),
             resize_region: rune::RetainedRegion::new(),
             viewport: [0.0, 0.0, 0.0, 0.0],
+            #[cfg(target_os = "macos")]
+            viewport_had_inspector: false,
             paint_bounds: std::cell::Cell::new(None),
             fitted: false,
             comment_reveal: None,
@@ -1803,11 +1807,11 @@ impl Editor {
         self.set_camera([about[0] - before[0] * zoom, about[1] - before[1] * zoom], zoom);
     }
 
-    /// Fits the page's content (or the page box) into the canvas.
-    pub fn fit(&mut self) {
+    /// The camera that fits the page's content (or the page box) into the canvas.
+    pub fn fit_camera(&self) -> Option<([f32; 2], f32)> {
         let [_, _, vw, vh] = self.viewport;
         if vw <= 0.0 || vh <= 0.0 {
-            return;
+            return None;
         }
         let open_page_content = self.page.as_ref()
             .filter(|_| !self.doc.is_bounded_page(&self.page))
@@ -1818,6 +1822,11 @@ impl Editor {
         let margin = 64.0;
         let zoom = ((vw - margin * 2.0) / bounds[2].max(1.0)).min((vh - margin * 2.0) / bounds[3].max(1.0)).clamp(MIN_ZOOM, 1.0);
         let pan = [(vw - bounds[2] * zoom) / 2.0 - bounds[0] * zoom, (vh - bounds[3] * zoom) / 2.0 - bounds[1] * zoom];
+        Some((pan, zoom))
+    }
+
+    pub fn fit(&mut self) {
+        let Some((pan, zoom)) = self.fit_camera() else { return };
         self.set_camera(pan, zoom);
         self.fitted = true;
     }

@@ -515,6 +515,97 @@ mod tests {
     }
 
     #[test]
+    fn only_layers_refits_an_overview_and_both_preserve_manual_zoom() {
+        let mut rt = editor((1200., 800.));
+        rt.update(|s, _| s.with_editor(|e, db| {
+            e.add_frame(db, 1800., 720., "Desktop");
+            e.select(None);
+            e.fit();
+        }));
+        rt.frame(0.016);
+        let camera = |rt: &rune::Runtime<App>| {
+            let ed = rt.state.editor().expect("editor");
+            (ed.pan, ed.zoom)
+        };
+        let original = camera(&rt);
+        rt.click("panel/comments");
+        rt.frame(0.25);
+        assert_eq!(camera(&rt), original);
+        rt.click("panel/close");
+        rt.frame(0.25);
+        assert_eq!(camera(&rt), original);
+        crate::workflow_tests::show_layers(&mut rt);
+        assert!(camera(&rt).1 < original.1);
+        rt.click("panel/left");
+        rt.frame(0.016);
+        assert_eq!(camera(&rt), original);
+        rt.click("zoom/in");
+        rt.frame(0.016);
+        let manual = camera(&rt);
+        assert!(manual.1 > original.1);
+        rt.click("panel/comments");
+        rt.frame(0.016);
+        assert_eq!(camera(&rt), manual);
+    }
+
+    #[test]
+    fn selection_animates_the_canvas_edge_without_moving_the_drawing_or_tools() {
+        let mut rt = editor((1200., 800.));
+        rt.update(|s, _| s.with_editor(|e, db| {
+            e.add_rect(db, [80., 80., 100., 100.]);
+            e.select(None);
+            e.set_camera([0., 0.], 1.);
+        }));
+        rt.frame(0.25);
+        let width = |rt: &rune::Runtime<App>| rt.presented("canvas-island").expect("canvas edge").0[2];
+        let full = width(&rt);
+        rt.pointer_down(124., 124.);
+        rt.frame(0.016);
+        assert!((rt.find("toolbar").expect("toolbar on press").0 - 600.).abs() < 1.);
+        rt.pointer_up(124., 124.);
+        rt.frame(0.04);
+        let mid = width(&rt);
+        assert!((rt.find("toolbar").expect("toolbar mid-animation").0 - 600.).abs() < 1.);
+        rt.frame(0.25);
+        let open = width(&rt);
+        assert!(open < mid && mid < full, "open {open}, mid {mid}, full {full}");
+        assert_eq!(rt.state.editor().expect("editor").pan, [0., 0.]);
+        assert!((rt.find("toolbar").expect("toolbar").0 - 600.).abs() < 1.);
+        rt.click("panel/close");
+        rt.frame(0.016);
+        rt.frame(0.04);
+        assert!(width(&rt) > open && width(&rt) < full);
+        assert!((rt.find("toolbar").expect("toolbar during dismissal").0 - 600.).abs() < 1.);
+        rt.frame(0.25);
+        assert_eq!(width(&rt), full);
+    }
+
+    #[test]
+    fn inspector_only_brings_a_fully_hidden_selection_into_view_after_release() {
+        let mut rt = editor((1200., 800.));
+        rt.poll = Some(crate::poll);
+        rt.update(|s, _| s.with_editor(|e, db| {
+            e.add_rect(db, [1020., 80., 100., 100.]);
+            e.select(None);
+            e.set_camera([0., 0.], 1.);
+        }));
+        rt.frame(0.25);
+        rt.pointer_down(1060., 124.);
+        rt.frame(0.016);
+        rt.frame(0.04);
+        assert_eq!(rt.state.editor().expect("held").pan, [0., 0.]);
+        rt.pointer_up(1060., 124.);
+        rt.frame(0.016);
+        rt.frame(0.1);
+        let mid = rt.state.editor().expect("moving").pan[0];
+        rt.frame(0.25);
+        let ed = rt.state.editor().expect("released");
+        assert!(ed.pan[0] < mid && mid < 0., "pan {:?}, mid {mid}", ed.pan);
+        assert!((1120. + ed.pan[0] - (ed.viewport[2] - 20.)).abs() < 1.);
+        assert_eq!((ed.zoom, ed.pan[1]), (1., 0.));
+    }
+
+    #[test]
     fn comments_and_selection_share_the_right_panel_at_both_window_sizes() {
         for size in [(640., 413.), (1440., 900.)] {
             let mut rt = editor(size);
