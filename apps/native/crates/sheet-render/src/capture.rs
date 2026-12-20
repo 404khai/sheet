@@ -18,7 +18,7 @@ use crate::text_host::color;
 use crate::{lay_out_in, page_box, page_of};
 
 mod preview;
-pub use preview::{AtlasPage, PagePreview, Preview, PreviewOptions, SkippedImage, export_image_issues, page_atlas, page_preview, preview};
+pub use preview::{AtlasPage, PagePreview, Preview, PreviewOptions, ShaderSurface, SkippedImage, export_image_issues, page_atlas, page_preview, preview};
 
 /// The largest side a capture may have, in device pixels: GPUs refuse bigger textures.
 pub const MAX_SIDE: u32 = 8_192;
@@ -404,7 +404,9 @@ fn draw_observed<T>(mut scene: Scene, ratio: f32, format: ImageFormat, transpare
     let (pw, ph) = scene.prepare_output(ratio)?;
     let (w, h) = (scene.region[2], scene.region[3]);
     let gpu = gpu()?;
-    scene.shaders = surface_stills(&gpu, &scene.doc, &scene.styled, &scene.layout, ratio.max(2.0), scene.screen, Some(scene.region));
+    if scene.shaders.is_empty() {
+        scene.shaders = surface_stills(&gpu, &scene.doc, &scene.styled, &scene.layout, ratio.max(2.0), scene.screen, Some(scene.region));
+    }
     let mut rt = Runtime::new(scene, view, (w, h), rune::Env::new(false, ratio));
     rt.set_transparent(transparent);
     // Huge readbacks (48+ MiB RGBA) serialize end-to-end; normal pages overlap

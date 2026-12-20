@@ -125,6 +125,52 @@ fn viewer_bootstrap_has_one_rendered_crop_per_page_and_follows_saves() {
 }
 
 #[test]
+fn animated_shader_respects_occlusion_and_exposes_only_versioned_render_inputs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sheet.db");
+    let db = Db::open(&path).expect("db");
+    let design = db.create("Animation").expect("design").id;
+    let node = |id: &str, order: usize, left: usize, width: usize, attributes: serde_json::Value| json!({
+        "type":"node.insert", "node": { "id":id, "kind":"element", "namespace":"html", "tag":"div",
+            "parentId":null, "order":order, "attributes":attributes, "styles":{
+                "position":"absolute", "left":format!("{left}px"), "top":"0px", "width":format!("{width}px"),
+                "height":"60px", "background":"blue"
+            }
+        }
+    });
+    let tx = serde_json::from_value(json!({
+        "id":"motion", "label":"Add shader", "operations":[
+            node("private-moving", 1, 0, 100, json!({"data-shader":"simplex-noise",
+                "data-shader-params":r##"{"speed":0.6,"unused":"private-attr","colors":["#ff0000","#0000ff"]}"##})),
+            node("private-still", 2, 110, 100, json!({"data-shader":"mesh-gradient", "data-shader-params": r#"{"speed":0}"#})),
+            node("private-cover", 3, 50, 50, json!({"title":"private-overlay"}))
+        ]
+    })).expect("transaction");
+    db.apply(&design, 0, &tx, "test").expect("apply");
+    let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
+    let link = viewer.share(Target { design, branch: None, branch_name: "Main".into(), page: None }).expect("link");
+    let request = |art, version: Option<&str>| link.design.page(&viewer.state, &db, Some(0), art, version);
+    let image = request(Artwork::FastOverview, None).into_reader().into_inner();
+    let split = image.iter().position(|&b| b == b'\n').expect("header");
+    let meta: serde_json::Value = serde_json::from_slice(&image[..split]).expect("metadata");
+    assert_eq!(meta["motion"], json!([[0., 0., 100., 60.]]));
+    let version = meta["version"].as_str();
+    assert_eq!(request(Artwork::Shader(0), Some("old")).status_code().0, 409);
+    assert_eq!(request(Artwork::Shader(1), version).status_code().0, 404);
+    let data = request(Artwork::Shader(0), version).into_reader().into_inner();
+    let split = data.iter().position(|&b| b == b'\n').expect("shader header");
+    let header = std::str::from_utf8(&data[..split]).expect("utf8");
+    assert!(!header.contains("private-") && !header.contains("#ff0000") && !header.contains("void main"));
+    let inputs: serde_json::Value = serde_json::from_str(header).expect("uniforms");
+    assert_eq!(inputs["program"], "simplex-noise");
+    assert_eq!(inputs["speed"], 0.6);
+    assert_eq!(inputs["uniforms"]["u_colorsCount"], 2.);
+    let mask = image::load_from_memory(&data[split + 1..]).expect("coverage mask").into_rgba8();
+    assert_eq!(mask.get_pixel(30, 50).0, [0, 0, 0, 255], "shader animates");
+    assert_eq!(mask.get_pixel(155, 50).0, [0, 0, 0, 0], "the foreground remains intact");
+}
+
+#[test]
 fn viewer_is_pinned_to_one_live_branch_and_serves_only_rendered_content() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("sheet.db");
@@ -162,7 +208,7 @@ fn viewer_is_pinned_to_one_live_branch_and_serves_only_rendered_content() {
     let html = String::from_utf8(root.1).expect("html");
     assert!(!html.contains(token) && !html.contains("Shared</"));
     assert_eq!(request("GET", &prefix, "elsewhere.example", token).0, 404);
-    for action in ["session", "page", "detail/0", "tile/0/4/0/0"] {
+    for action in ["session", "page", "detail/0", "tile/0/4/0/0", "shader/0/0"] {
         let path = format!("{prefix}/{action}");
         assert_eq!(request("GET", &path, "viewer.example", "wrong").0, 403);
         assert_eq!(request("POST", &path, "viewer.example", token).0, 404);
@@ -220,6 +266,8 @@ fn viewer_is_pinned_to_one_live_branch_and_serves_only_rendered_content() {
         fetch("GET", &format!("{prefix}/tile/{route}"), "viewer.example", token, version.as_str().expect("version"))
     };
     assert_eq!(tile("0/4/0/0", &first["version"]).0, 409, "no mixed revisions");
+    assert_eq!(get(&format!("{prefix}/shader/0/0")).0, 409);
+    assert_eq!(fetch("GET", &format!("{prefix}/shader/0/0"), "viewer.example", token, page["version"].as_str().expect("version")).0, 404);
     let (status, bytes) = tile("0/4/0/0", &page["version"]);
     assert_eq!(status, 200);
     let rendered = image::load_from_memory(&bytes).expect("4x tile").into_rgba8();

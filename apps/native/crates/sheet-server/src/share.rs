@@ -17,6 +17,7 @@ use tiny_http::{Method, Request, Response, Server};
 #[cfg(test)]
 mod tests;
 mod updates;
+mod shader;
 
 const GUEST_TTL: Duration = Duration::from_secs(18);
 const WORKERS: usize = 8;
@@ -196,7 +197,7 @@ impl PageCache {
         while self.order.len() >= MAX_RESPONSES
             || (!self.order.is_empty() && self.total_bytes + bytes.len() > MAX_BYTES)
         {
-            let victim = self.order.iter().position(|&(_, a)| matches!(a, Artwork::Tile { .. }))
+            let victim = self.order.iter().position(|&(_, a)| a.versioned())
                 .or_else(|| self.order.iter().position(|&(_, a)| a == Artwork::Overview))
                 .or_else(|| self.order.iter().position(|&(_, a)| a == Artwork::FastOverview))
                 .unwrap_or(0);
@@ -223,10 +224,15 @@ enum Artwork {
     Overview,
     FastOverview,
     Atlas,
+    Shader(usize),
     Tile { level: i8, column: u32, row: u32 },
 }
 
 impl Artwork {
+    fn versioned(self) -> bool {
+        matches!(self, Self::Tile { .. } | Self::Shader(_))
+    }
+
     fn mime(self) -> &'static str {
         match self { Self::Tile { .. } => "image/png", _ => "application/octet-stream" }
     }
@@ -479,6 +485,10 @@ impl State {
                 let artwork = match kind {
                     Some("page" | "detail") => Artwork::Overview,
                     Some("fast") => Artwork::FastOverview,
+                    Some("shader") => {
+                        let Some(slot) = parts.next().and_then(|s| s.parse().ok()) else { return error(404) };
+                        Artwork::Shader(slot)
+                    }
                     Some("tile") => {
                         let Some(level) = parts.next().and_then(|s| s.parse().ok()) else { return error(404) };
                         let Some(column) = parts.next().and_then(|s| s.parse().ok()) else { return error(404) };
@@ -621,7 +631,10 @@ impl Design {
                 let atlas = (artwork == Artwork::Atlas).then(|| (cache.doc.clone(), cache.page_ids.clone()));
                 (cache.doc_name.clone(), cache.page_names.clone(), atlas)
             };
-            let bytes: Arc<[u8]> = if let Artwork::Tile { level, column, row } = artwork {
+            let bytes: Arc<[u8]> = if let Artwork::Shader(slot) = artwork {
+                let preview = self.get_or_prepare_preview(db, version, index)?;
+                shader::response(&preview, slot)?
+            } else if let Artwork::Tile { level, column, row } = artwork {
                 match self.get_or_prepare_preview(db, version, index)?.tile(level, column, row) {
                     Ok(image) => image.bytes.into(),
                     Err(sheet_render::CaptureError::InvalidPreview(_)) => return Err(404),
@@ -643,6 +656,9 @@ impl Design {
                     let preview = self.get_or_prepare_preview(db, version, index)?;
                     meta["region"] = json!(preview.region());
                     meta["layers"] = json!(preview.layers);
+                    if !preview.surfaces.is_empty() {
+                        meta["motion"] = preview.surfaces.iter().map(|surface| json!(surface.bounds)).collect();
+                    }
                     let rendered = if artwork == Artwork::FastOverview { preview.fast_overview() } else { preview.overview() };
                     rendered.map_err(|_| 503u16)?
                 };
@@ -665,7 +681,7 @@ impl Design {
         let t = &self.target;
         let Ok(Some(revision)) = db.live_design_revision(&t.design, t.branch.as_deref()) else { return error(410) };
         let Ok(version) = self.version(db, revision) else { return error(503) };
-        if matches!(artwork, Artwork::Tile { .. }) && expected != Some(version.as_str()) {
+        if artwork.versioned() && expected != Some(version.as_str()) {
             return error(409);
         }
 
@@ -675,7 +691,7 @@ impl Design {
             let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             if cache.version == version && cache.doc.is_some() {
                 let page_count = cache.page_ids.len();
-                if matches!(artwork, Artwork::Tile { .. }) && requested.is_none_or(|i| i >= page_count) {
+                if artwork.versioned() && requested.is_none_or(|i| i >= page_count) {
                     return error(404);
                 }
                 let index = requested.filter(|&i| i < page_count).unwrap_or(cache.default_index);
@@ -688,7 +704,7 @@ impl Design {
                     Ok(v) => loaded_version = v,
                     Err(code) => return error(code),
                 }
-                if matches!(artwork, Artwork::Tile { .. }) && expected != Some(loaded_version.as_str()) {
+                if artwork.versioned() && expected != Some(loaded_version.as_str()) {
                     return error(409);
                 }
                 // A new visitor needs the atlas. A live edit only needs the
@@ -700,7 +716,7 @@ impl Design {
         let (index, artwork) = {
             let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             let page_count = cache.page_ids.len();
-            if matches!(artwork, Artwork::Tile { .. }) && requested.is_none_or(|i| i >= page_count) {
+            if artwork.versioned() && requested.is_none_or(|i| i >= page_count) {
                 return error(404);
             }
             let idx = requested.filter(|&i| i < page_count).unwrap_or(cache.default_index);

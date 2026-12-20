@@ -24,7 +24,7 @@ pub enum JobKey {
 }
 
 /// Keep both lookups allocation-free while painting.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Frames {
     pub nodes: HashMap<String, Pixels>,
     pub gallery: HashMap<&'static str, Pixels>,

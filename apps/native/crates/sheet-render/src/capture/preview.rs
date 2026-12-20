@@ -1,10 +1,13 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use sheet_css::{paint::Image, style::Overflow};
 use sheet_layout::Content;
 use sheet_model::Document;
 
 use super::{BoxTransform, CaptureError, CaptureOptions, Captured, ImageFormat, MAX_SIDE, Scene, draw_observed, scene};
+
+mod motion;
+pub use motion::ShaderSurface;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PreviewOptions {
@@ -32,6 +35,9 @@ pub struct Preview {
 pub struct PagePreview {
     scene: Scene,
     pub layers: Vec<(String, [f32; 4], &'static str)>,
+    pub surfaces: Vec<ShaderSurface>,
+    shader_pixels: f32,
+    stills: OnceLock<super::Frames>,
 }
 
 pub fn page_preview(doc: Arc<Document>, page: &sheet_model::PageId, images: &crate::Images) -> PagePreview {
@@ -63,7 +69,8 @@ pub fn page_preview(doc: Arc<Document>, page: &sheet_model::PageId, images: &cra
     let background = doc.stage_color(page).and_then(sheet_css::color::parse_color)
         .map(|c| crate::color(c.resolve(sheet_css::Rgba::BLACK))).unwrap_or(rune::Color::TRANSPARENT);
     let scene = Scene { doc, styled, layout, lists: Default::default(), record_page: false, screen: None, region, background, shaders: Default::default(), images: images.clone(), markup: vec![] };
-    PagePreview { scene, layers }
+    let (surfaces, shader_pixels) = motion::surfaces(&scene);
+    PagePreview { scene, layers, surfaces, shader_pixels, stills: OnceLock::new() }
 }
 
 pub struct AtlasPage {
@@ -102,7 +109,7 @@ pub fn page_atlas(doc: Arc<Document>, pages: &[sheet_model::PageId], images: &cr
     let mut cells = Vec::with_capacity(pages.len());
     let mut metadata = Vec::with_capacity(pages.len());
     for (i, page) in pages.iter().enumerate() {
-        let PagePreview { mut scene, layers } = page_preview(doc.clone(), page, &images);
+        let PagePreview { mut scene, layers, .. } = page_preview(doc.clone(), page, &images);
         let [_, _, w, h] = scene.region;
         let scale = ((side - 4) as f32 / w.max(h)).min(1.5);
         let crop = [i as u32 % cols * side + 2, i as u32 / cols * side + 2,
@@ -122,14 +129,28 @@ pub fn page_atlas(doc: Arc<Document>, pages: &[sheet_model::PageId], images: &cr
 impl PagePreview {
     pub fn region(&self) -> [f32; 4] { self.scene.region }
 
-    fn draw(&self, region: [f32; 4], scale: f32, format: ImageFormat) -> Result<Captured, CaptureError> {
+    fn crop(&self, region: [f32; 4]) -> Result<Scene, CaptureError> {
         let s = &self.scene;
-        let scene = Scene {
+        // Share the stills across concurrent tile requests. Match the editor's
+        // shader budget so zooming never recompiles a shader per tile.
+        let shaders = if self.shader_pixels > 0. {
+            let gpu = super::gpu()?;
+            self.stills.get_or_init(|| {
+                let scale = (2_500_000. / self.shader_pixels).sqrt().min(2.);
+                super::surface_stills(&gpu, &s.doc, &s.styled, &s.layout, scale, None, Some(s.region))
+            }).clone()
+        } else {
+            super::Frames::default()
+        };
+        Ok(Scene {
             doc: s.doc.clone(), styled: s.styled.clone(), layout: s.layout.clone(), lists: Default::default(), record_page: false,
             region, background: s.background, images: s.images.clone(),
-            screen: None, shaders: Default::default(), markup: vec![],
-        };
-        draw_observed(scene, scale, format, true, |_, _| ()).map(|(image, ())| image)
+            screen: None, shaders, markup: vec![],
+        })
+    }
+
+    fn draw(&self, region: [f32; 4], scale: f32, format: ImageFormat) -> Result<Captured, CaptureError> {
+        draw_observed(self.crop(region)?, scale, format, true, |_, _| ()).map(|(image, ())| image)
     }
 
     /// Decode the whole page once at up to 2x. Bound the guest's decoded
