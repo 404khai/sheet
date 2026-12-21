@@ -94,18 +94,26 @@ fn close_inspector(s: &mut App) {
     if let Some(ed) = s.editor_mut() { ed.close_inspector(); }
 }
 
+fn sidebar_button(t: &Theme, side: Sidebar, open: bool, help: &str) -> El {
+    let icon = rune::icon(&crate::icons::solid::SIDEBAR, 18.).color(if open { t.selection } else { t.ink });
+    let (key, icon) = match side {
+        Sidebar::Layers => ("panel/left", icon),
+        Sidebar::Inspector => (if open { "panel/close" } else { "panel/right" }, icon.scale_xy(-1., 1.)),
+    };
+    let button = el().key(key).size(CONTROL, CONTROL).center().label(help).help(help)
+        .checked(open).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
+        .child(icon);
+    control(t, button, 10.).hover_brightness(1.12)
+}
+
 fn inspector_button(t: &Theme, ed: &Editor, open: bool) -> El {
     let waiting = !open && super::comments_label(ed).1;
     let help = if open { "Hide inspector" } else if waiting { "Show inspector · Comments need a reply" } else { "Show inspector" };
-    let key = if open { "panel/close" } else { "panel/right" };
-    let button = el().key(key).size(CONTROL, CONTROL).center().label(help).help(help)
-        .checked(open).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
-        .child(rune::icon(&crate::icons::solid::SIDEBAR, 18.).scale_xy(-1., 1.).color(if open { t.selection } else { t.ink }))
+    sidebar_button(t, Sidebar::Inspector, open, help)
         .children(waiting.then(|| el().absolute(24., 4.).size(6., 6.).radius(3.).fill(t.selection)))
         .on_press(move |s: &mut App| {
             if open { close_inspector(s); } else { super::open_right(s, RightTab::Design); }
-        });
-    control(t, button, 10.).hover_brightness(1.12)
+        })
 }
 
 pub(super) fn canvas_controls(t: &Theme, ed: &Editor, layout: &Layout, center: El) -> El {
@@ -228,8 +236,9 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     // The tab picker follows the corner onto the canvas when Layers is open.
     // Wrap beneath the traffic lights if the zoom controls would crowd it.
     let button_x = if fullscreen { origin } else { origin + width + GAP };
+    let button_y = top + (PILL - CONTROL) * 0.5;
     let canvas_x = GUTTER + layout.layers.map_or(0., |w| w + GUTTER);
-    let leading = if open { canvas_x + GAP } else { button_x + PILL + GAP };
+    let leading = if open { canvas_x + GAP } else { button_x + CONTROL + GAP };
     let agents = crate::agent_motion::badges_width(ed);
     let available = canvas_x + layout.canvas - leading - 182. - if ed.play_frame().is_some() { 82. } else { 0. }
         - if agents > 0. { agents + GAP } else { 0. };
@@ -244,9 +253,9 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     let (hot_w, hot_h) = if playing {
         (origin + width, top + PILL)
     } else if wrap && !picking {
-        ((button_x + PILL).max(tab_x + tab_width), top + PILL)
+        ((button_x + CONTROL).max(tab_x + tab_width), button_y + CONTROL)
     } else {
-        (tab_x + tab_width, tab_y + PILL)
+        (tab_x + tab_width, (tab_y + PILL).max(button_y + CONTROL))
     };
     let mut corner = el().key("editor/corner").absolute(0., 0.)
         .size(hot_w + GAP, hot_h + 12.)
@@ -270,13 +279,10 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     }
     if playing { return corner; }
     let help = if open { "Hide layers" } else { "Show layers" };
-    let button = el().key("panel/left").absolute(button_x, top).size(PILL, PILL).radius(PILL / 2.).center()
-        .checked(open).label(help).help(help).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
+    let button = sidebar_button(t, Sidebar::Layers, open, help).absolute(button_x, button_y)
         .animated_changes().transition(rune::Transition::opacity()).transition_motion(mo::FADE_IN, mo::FADE_OUT)
         .on_press(move |s: &mut App, tx: &mut Tx| toggle_layers(s, tx, open));
-    let button = control(t, button, PILL / 2.).hover_brightness(1.12);
-    let sidebar = rune::icon(&crate::icons::solid::SIDEBAR, 18.).color(if open { t.selection } else { t.ink.alpha(0.84) });
-    corner.child(button.child(sidebar))
+    corner.child(button)
         .children(picking.then(|| {
             let pill = row().absolute(tab_x, tab_y).h(PILL).items_center()
                 .animated_changes().frame_motion(SLIDE)
@@ -458,6 +464,12 @@ mod tests {
         assert!(rt.chrome_insets().leading > 0.);
         let (x, y) = rt.find("panel/left").expect("sidebar");
         assert!(y < 31.);
+        let controls = rt.elements();
+        let button = |key: &str| controls.iter().find(|el| el.key.as_deref() == Some(key)).expect("sidebar toggle");
+        let (left, right) = (button("panel/left"), button("panel/right"));
+        assert_eq!(left.radius, right.radius);
+        assert!(left.radius < left.rect[2] / 2.);
+        assert_eq!(left.rect[1..], right.rect[1..]);
         assert!(rt.find("tabs/picker").is_some_and(|(tab, _)| tab > x));
         rt.pointer_move(x, y);
         rt.frame(0.016);
