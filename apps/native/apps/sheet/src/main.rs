@@ -392,7 +392,8 @@ impl App {
                 let mut ed = background.remove(k);
                 ed.reactivated();
                 // It missed agents' writes and its shaders while it was behind.
-                ed.reload(db);
+                ed.observe_agents(&self.presence, sheet_db::now_ms());
+                ed.reload_external(db);
                 // The player drew another screen meanwhile: hand it this one's plan again.
                 ed.sync_shaders();
                 if !(ed.refresh_branches(db) & ed.refresh_comments(db)) {
@@ -1155,6 +1156,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         (Key::Command('0'), _) => {
             if let Some(e) = s.editor_mut() {
+                e.agent_motion.pause_follow();
                 e.fit();
             }
             true

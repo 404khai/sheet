@@ -7,7 +7,7 @@ use sheet_server::{Activity, presence::Phase};
 
 /// A finished call keeps the mark on this long, so it holds steady across the
 /// gaps between an agent's tool calls.
-const LINGER_MS: i64 = 2500;
+pub(super) const LINGER_MS: i64 = 2500;
 /// How long one dither pattern stays on screen.
 pub(crate) const STEP_MS: u64 = 110;
 const PALETTE: [&str; 6] = ["#2ec5f0", "#4d6bfa", "#8b5cf6", "#d946ef", "#f97316", "#facc15"];

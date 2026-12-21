@@ -1,14 +1,11 @@
 use rune::{El, Transition, el, row};
-use sheet_server::{
-    Activity,
-    presence::{Phase, Target},
-};
+use sheet_server::{Activity, presence::Target};
 
 use crate::{
     editor::Editor,
     icons::presence_mark,
     theme::{Theme, mo, ty},
-    widgets::label,
+    widgets::{Felt, label},
 };
 
 pub(super) fn action(a: &Activity) -> &'static str {
@@ -34,58 +31,54 @@ pub(super) fn action(a: &Activity) -> &'static str {
     }
 }
 
-/// Keep the cluster compact and keep the controls to its right still as calls start and finish.
-pub(crate) fn badges(t: &Theme, ed: &Editor, compact: bool) -> El {
-    if ed.agents.is_empty() {
-        return el();
-    }
-    let mut group = row()
-        .key("presence")
-        .h(28.)
-        .items_center()
-        .gap(6.)
-        .px(8.)
-        .radius(14.)
-        .fill(t.ink.alpha(if t.dark { 0.073 } else { 0.045 }))
-        .border(1., t.ink.alpha(0.08))
-        .label("Agents in this design")
-        .role("group")
-        .transition(Transition::scale(0.96).combined(Transition::opacity()))
-        .transition_motion(mo::ENTER, mo::EXIT);
-    let limit = if compact { 2 } else { 3 };
-    for a in ed.agents.iter().take(limit) {
-        let moving = ed.agent_motion.active_call(a.call);
-        let busy = a.phase == Phase::Running || moving;
-        let status = if busy { action(a) } else { "In this design" };
-        let name = &a.agent.name;
-        let mut agent = row()
-            .key(format!("presence/{}", a.agent.session))
-            .items_center()
-            .gap(5.)
-            .label(format!("{name}, {status}"))
-            .help(format!("{name} · {status}"))
-            .child(el().size(19., 20.).center().child(presence_mark(a.agent.kind, 18., t.ink)));
-        if !compact && ed.agents.len() == 1 {
-            agent = agent.child(label(name.clone(), ty::MEDIUM, t.ink));
-        }
-        group = group.child(agent);
-    }
-    if ed.agents.len() > limit {
-        group = group.child(
-            label(format!("+{}", ed.agents.len() - limit), ty::XS, t.muted_fg)
-                .help(ed.agents.iter().skip(limit).map(|a| a.agent.name.as_str()).collect::<Vec<_>>().join(", ")),
-        );
-    }
-    let working = ed.agents.iter().any(|a| a.phase == Phase::Running || ed.agent_motion.active_call(a.call));
-    let mut signal = row().key("presence/status").size(12., 16.).items_center().justify_center().gap(2.);
-    if working {
-        let phase = ed.agent_motion.pulse();
-        for i in 0..3 {
-            let h = 4. + 7. * (phase - i as f32 * 0.9).sin().powi(2);
-            signal = signal.child(el().size(2., h).radius(1.).fill(t.selection));
-        }
+/// The tray grows to the left so zoom stays put. Overflow remains reachable
+/// without covering the title or moving the other canvas controls.
+pub(crate) fn width(ed: &Editor) -> f32 {
+    let count = ed.participants().count();
+    if count == 0 { 0. } else { 4. + 30. * count.min(5) as f32 }
+}
+
+pub(crate) fn badges(t: &Theme, ed: &Editor, available: f32) -> Option<El> {
+    let width = width(ed);
+    if width == 0. { return None; }
+    let group = row().key("presence").h(34.).px(3.).gap(2.).items_center()
+        .label("Follow an agent").role("group").animated_changes();
+    let mut group = if cfg!(target_os = "macos") {
+        crate::theme::control(t, group, 10.)
     } else {
-        signal = signal.child(el().size(6., 6.).radius(3.).fill(t.success));
+        crate::theme::glass(t, group.radius(17.).continuous_corners(), 17., crate::lens::Glass::chrome(t.dark))
+    };
+    for agent in ed.participants() {
+        let name = &agent.name;
+        let following = ed.agent_motion.following() && ed.agent_motion.leader.as_ref() == Some(agent);
+        let key = if agent.session.is_empty() { name } else { &agent.session };
+        let status = if following { format!("Following {name} · Click to unfollow") } else { format!("Follow {name}") };
+        let mut button = el().key(format!("presence/{key}")).size(28., 28.).radius(8.).continuous_corners()
+            .center().role("switch").focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
+            .checked(following).label(status.clone()).help(status)
+            .transition(Transition::scale(0.94).combined(Transition::opacity()))
+            .transition_motion(mo::ENTER, mo::EXIT)
+            .child(presence_mark(agent.kind, 18., t.ink));
+        if following {
+            let ink = if t.selection.luminance() > 0.179 { rune::Color::BLACK } else { rune::Color::WHITE };
+            button = button.fill(t.selection.alpha(0.12)).hover(t.selection.alpha(0.19))
+                .border(1., t.selection.alpha(0.6))
+                .child(el().key("follow/check").absolute(17., 17.).size(12., 12.).radius(6.).center()
+                    .fill(t.selection).border(1., t.float).inert().a11y_hidden()
+                    .child(rune::icon(&crate::icons::solid::CHECK, 8.).color(ink)));
+        } else {
+            button = button.hover(t.hover);
+        }
+        if let Some((_, suffix)) = name.rsplit_once(' ') && suffix.parse::<usize>().is_ok() {
+            button = button.child(label(suffix.to_owned(), ty::XS, t.ink)
+                .absolute(0., 0.).px(2.).radius(4.).fill(t.float).inert().a11y_hidden());
+        }
+        let selected = agent.clone();
+        group = group.child(button.on_press(move |s: &mut crate::App| {
+            if let Some(ed) = s.editor_mut() {
+                ed.toggle_follow(&selected);
+            }
+        }));
     }
-    group.child(signal)
+    Some(group.w(width.min(available.max(34.))).scroll_x().scroll_x_wheel(true))
 }

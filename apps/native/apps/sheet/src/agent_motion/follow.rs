@@ -1,24 +1,19 @@
 //! Following an agent. The camera flies to each place an agent writes, pulling
 //! back for a long jump, the way you would watch over someone's shoulder. Any pan
-//! or zoom of your own pauses it, and the pill at the top of the canvas resumes it.
+//! or zoom of your own pauses it. Pick an agent beside zoom to follow again.
 
 use std::time::{Duration, Instant};
 
 mod insert;
 pub(super) use insert::InsertReveal;
 
-use rune::{El, Tx, row};
+use rune::Tx;
+use sheet_server::Agent;
 
-use super::{AgentMotion, Area, dither};
-use crate::{
-    App,
-    editor::{Editor, MAX_ZOOM, MIN_ZOOM},
-    icons::{icon, presence_mark},
-    theme::{Theme, mo, ty},
-    widgets::{Felt, label},
-};
+use super::{AgentMotion, Area, writes};
+use crate::editor::{Editor, MAX_ZOOM, MIN_ZOOM};
 
-/// Room kept around a followed frame, and under the pill at the top.
+/// Leave space for the zoom controls and tool dock.
 const MARGIN: f32 = 72.;
 const TOP: f32 = 60.;
 /// A target this much of the canvas across is legible where it is.
@@ -28,7 +23,7 @@ const LEGIBLE: f32 = 0.3;
 pub(super) enum Follow {
     #[default]
     On,
-    /// You moved the camera, or pressed the pill's ×.
+    /// You moved the camera, or clicked the followed agent.
     Paused,
 }
 
@@ -49,17 +44,31 @@ fn ease(t: f32) -> f32 {
 }
 
 impl Glide {
-    pub(super) fn new(from: ([f32; 2], f32), to: ([f32; 2], f32), viewport: [f32; 2]) -> Self {
+    fn distance(from: ([f32; 2], f32), to: ([f32; 2], f32), viewport: [f32; 2]) -> f32 {
         let ([a, b], z0) = from;
         let ([c, d], z1) = to;
-        // The distance in screens at the nearer of the two zooms.
-        let screens = (c - a).hypot(d - b) * z0.min(z1) / viewport[0].max(viewport[1]).max(1.);
+        ((c - a).abs() / viewport[0].max(1.)).max((d - b).abs() / viewport[1].max(1.)) * z0.min(z1)
+    }
+
+    pub(super) fn new(from: ([f32; 2], f32), to: ([f32; 2], f32), viewport: [f32; 2]) -> Self {
+        let screens = Self::distance(from, to, viewport);
         Self {
             start: Instant::now(),
             from,
             to,
             lift: ((screens - 0.6) * 0.6).clamp(0., 0.9),
             length: 0.55 + 0.3 * (screens / 3.).min(1.),
+        }
+    }
+
+    fn follow(from: ([f32; 2], f32), to: ([f32; 2], f32), viewport: [f32; 2]) -> Self {
+        let screens = Self::distance(from, to, viewport);
+        Self {
+            start: Instant::now(),
+            from,
+            to,
+            lift: ((screens - 0.65) * 0.7).clamp(0., 12.),
+            length: 0.34 + 0.32 * (screens / 4.).min(1.),
         }
     }
 
@@ -77,24 +86,70 @@ impl Glide {
 
 impl AgentMotion {
     pub fn following(&self) -> bool {
-        self.follow == Follow::On && !self.reduced.get()
+        self.follow == Follow::On
     }
 
     pub(crate) fn pause_follow(&mut self) {
-        if self.present {
+        if self.present() {
             self.follow = Follow::Paused;
         }
         self.glide = None;
     }
-
-    fn resume_follow(&mut self) {
-        self.follow = Follow::On;
-        // Fly to where the agent is now, not only to its next write.
-        self.followed = None;
-    }
 }
 
 impl Editor {
+    pub(super) fn toggle_follow(&mut self, agent: &Agent) {
+        if self.agent_motion.following() && self.agent_motion.leader.as_ref() == Some(agent) {
+            self.agent_motion.pause_follow();
+            return;
+        }
+        if !self.participants().any(|a| a == agent) {
+            return;
+        }
+        self.agent_motion.clear();
+        self.agent_motion.choose(Some(agent.clone()));
+        self.agent_motion.follow = Follow::On;
+        self.agent_motion.resume_at = None;
+        let live = self.agents.iter().find(|a| &a.agent == agent).cloned();
+        self.agent_motion.observed = live.as_ref().map(|a| (a.call, a.phase));
+        // A fast call may already be inspecting the result. Return to the saved
+        // artwork, unless the agent has since started writing somewhere else.
+        if let Some(edit) = self.agent_motion.recent.iter().find(|edit| &edit.agent == agent)
+            && live.as_ref().is_none_or(|a| !writes(a) || edit.call == Some(a.call))
+        {
+            let layer = edit.layer.clone();
+            if let Some(page) = edit.page.clone() {
+                self.go_to_agent_page(page);
+            }
+            if let Some(rect) = layer.as_deref().and_then(|id| self.agent_box(id)) {
+                self.glide_to(rect);
+            }
+        } else if let Some(a) = live {
+            self.trace_activity(&a);
+        }
+    }
+
+    pub(super) fn glide_to(&mut self, rect: [f32; 4]) {
+        if !self.can_follow() { return; }
+        let Some(to) = self.camera_for(rect) else {
+            self.agent_motion.glide = None;
+            return;
+        };
+        if self.agent_motion.glide.is_some_and(|flight| flight.to == to) {
+            return;
+        }
+        let [_, _, vw, vh] = self.viewport;
+        let from = (self.to_page([vw * 0.5, vh * 0.5]), self.zoom);
+        let glide = Glide::follow(from, to, [vw, vh]);
+        if self.agent_motion.reduced.get() {
+            let (pan, zoom, _) = glide.at(glide.length, [vw, vh]);
+            self.set_camera(pan, zoom);
+            self.fitted = true;
+        } else {
+            self.agent_motion.glide = Some(glide);
+        }
+    }
+
     /// Where the camera would go to show page rect `rect`, or `None` when it is
     /// already in view at a legible size.
     pub(super) fn camera_for(&self, [x, y, w, h]: [f32; 4]) -> Option<([f32; 2], f32)> {
@@ -106,7 +161,7 @@ impl Editor {
         let z = self.zoom;
         let [sx, sy] = [x * z + self.pan[0], y * z + self.pan[1]];
         let (sw, sh) = (w * z, h * z);
-        let visible = sx >= 0. && sy >= 0. && sx + sw <= vw && sy + sh <= vh;
+        let visible = sx >= 0. && sy >= TOP - 1. && sx + sw <= vw && sy + sh <= vh - MARGIN + 1.;
         let legible = sw >= vw * LEGIBLE || sh >= vh * LEGIBLE;
         if visible && (legible || z >= fit * 0.98) {
             return None;
@@ -120,10 +175,13 @@ impl Editor {
     /// Starts a flight to the newest place a followed agent writes, and moves the
     /// camera along one in flight.
     pub fn step_follow(&mut self, tx: &mut Tx) -> bool {
+        if std::mem::take(&mut self.agent_motion.scroll_to_page) && self.pages_expanded {
+            tx.scroll_into_view(format!("page-row/{}", self.page.as_deref().unwrap_or("main")));
+        }
         if let Some(insert) = self.agent_motion.insert.take() {
             return self.step_insert(insert, tx);
         }
-        if !self.agent_motion.following() || self.prototype.is_some() || !self.gesture.is_idle() {
+        if !self.can_follow() {
             self.agent_motion.glide = None;
             return false;
         }
@@ -131,19 +189,26 @@ impl Editor {
             Some(&area @ Area::Layer(rect)) => Some((t.call, area, rect)),
             _ => None,
         });
-        if let Some((call, area, rect)) = target
+        if self.viewport[2] > 0. && self.viewport[3] > 0.
+            && let Some((call, area, rect)) = target
             && self.agent_motion.followed != Some((call, area))
         {
             self.agent_motion.followed = Some((call, area));
-            if let Some(to) = self.camera_for(rect) {
-                let [_, _, vw, vh] = self.viewport;
-                let from = (self.to_page([vw * 0.5, vh * 0.5]), self.zoom);
-                self.agent_motion.glide = Some(Glide::new(from, to, [vw, vh]));
-            }
+            self.glide_to(rect);
         }
         let Some(glide) = self.agent_motion.glide else { return false };
+        // Do not spend the reveal while the new layers are still off screen.
+        // At 80% of this ease-in-out flight the camera is nearly at rest.
+        if let Some(reveal) = &mut self.agent_motion.reveal {
+            let arrival = glide.start + Duration::from_secs_f32(glide.length * 0.8);
+            reveal.started = reveal.started.max(arrival);
+            if let Some(trace) = &mut self.agent_motion.trace && matches!(trace.phase, super::Beat::Applied) {
+                trace.start = trace.start.max(arrival);
+            }
+        }
         let [_, _, vw, vh] = self.viewport;
-        let (pan, zoom, landed) = glide.at(glide.start.elapsed().as_secs_f32(), [vw, vh]);
+        let age = if self.agent_motion.reduced.get() { glide.length } else { glide.start.elapsed().as_secs_f32() };
+        let (pan, zoom, landed) = glide.at(age, [vw, vh]);
         self.set_camera(pan, zoom);
         self.fitted = true;
         if landed {
@@ -155,58 +220,6 @@ impl Editor {
     }
 }
 
-/// The pill at the top of the canvas while an agent works here: who you are
-/// following, with × to stop, or a button to follow again.
-pub(crate) fn pill(t: &Theme, ed: &Editor) -> El {
-    let now = sheet_db::now_ms();
-    let branch = ed.branch.as_ref().map(|b| b.id.as_str());
-    let agent = ed
-        .agents
-        .iter()
-        .filter(|a| dither::working(a, now))
-        .filter(|a| a.intent.as_ref().is_none_or(|i| i.draft.as_deref() == branch))
-        .max_by_key(|a| a.call);
-    let Some(agent) = agent.filter(|_| ed.prototype.is_none() && !ed.agent_motion.reduced.get()) else {
-        return rune::el();
-    };
-    let name = agent.agent.name.clone();
-    let following = ed.agent_motion.following();
-    let shell = crate::theme::glass(
-        t,
-        row().key("follow").h(30.).pl(6.).pr(if following { 4. } else { 10. }).gap(6.).radius(15.).continuous_corners().items_center(),
-        15.,
-        crate::lens::Glass::chrome(t.dark),
-    )
-    .transition(rune::Transition::scale(0.94).combined(rune::Transition::opacity()))
-    .transition_motion(mo::ENTER, mo::EXIT)
-    .child(rune::el().size(18., 18.).center().child(presence_mark(agent.agent.kind, 16., t.ink)));
-    if following {
-        shell
-            .label(format!("Following {name}"))
-            .child(label(format!("Following {name}"), ty::XS, t.muted_fg))
-            .child(
-                row().key("follow/stop").size(20., 20.).radius(10.).center().hover(t.hover).focusable(true).felt()
-                    .label("Stop following").help("Stop following. Moving the canvas also stops it.")
-                    .child(icon("close", 9., t.muted_fg))
-                    .on_press(|s: &mut App| {
-                        if let Some(e) = s.editor_mut() {
-                            e.agent_motion.pause_follow();
-                        }
-                    }),
-            )
-    } else {
-        shell
-            .hover(t.hover).focusable(true).felt().press_scale(mo::PRESS)
-            .label(format!("Follow {name}")).help(format!("Move the canvas with {name} as it works"))
-            .child(label(format!("Follow {name}"), ty::XS, t.ink))
-            .on_press(|s: &mut App| {
-                if let Some(e) = s.editor_mut() {
-                    e.agent_motion.resume_follow();
-                }
-            })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,7 +227,7 @@ mod tests {
     #[test]
     fn a_long_flight_pulls_back_and_lands_exactly() {
         let viewport = [1200., 800.];
-        let glide = Glide::new(([0., 0.], 1.), ([6000., 0.], 0.8), viewport);
+        let glide = Glide::follow(([0., 0.], 1.), ([6000., 0.], 0.8), viewport);
         assert!(glide.lift > 0.5, "a jump of several screens pulls back");
         let (_, mid, _) = glide.at(glide.length * 0.5, viewport);
         assert!(mid < 0.8 * 0.75, "zoom at mid-flight {mid}");
@@ -222,7 +235,7 @@ mod tests {
         assert!(landed);
         assert!((zoom - 0.8).abs() < 1e-4);
         assert!((pan[0] - (600. - 6000. * 0.8)).abs() < 0.01 && (pan[1] - 400.).abs() < 0.01);
-        let hop = Glide::new(([0., 0.], 1.), ([200., 0.], 1.), viewport);
+        let hop = Glide::follow(([0., 0.], 1.), ([200., 0.], 1.), viewport);
         assert_eq!(hop.lift, 0., "a short hop never zooms out");
     }
 

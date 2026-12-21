@@ -1934,6 +1934,7 @@ impl Editor {
     /// Zooms by `factor` keeping canvas point `about` still.
     pub fn zoom_about(&mut self, about: [f32; 2], factor: f32) {
         if !factor.is_finite() { return; }
+        self.agent_motion.pause_follow();
         let before = self.to_page(about);
         let mut zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
         if zoom > self.zoom && zoom > 1. {
@@ -2230,6 +2231,7 @@ impl Editor {
         self.display_lists.take();
         self.page_layouts.clear();
         self.agent_motion.clear();
+        self.agent_motion.land();
         self.parked = true;
         self.shader_plan = None;
         if !self.shader_frames.is_empty() {
@@ -2930,6 +2932,10 @@ impl Editor {
         match loaded {
             Ok((branch, doc)) => {
                 self.review = None;
+                let reduced = self.agent_motion.reduced.get();
+                self.agent_motion = Default::default();
+                self.agent_motion.reduced.set(reduced);
+                self.agents.clear();
                 self.branch = branch;
                 self.doc = doc;
                 self.undo.clear();
@@ -3410,6 +3416,7 @@ impl Editor {
     /// Centres the selection without exceeding its frame's zoom limit.
     pub fn zoom_to_selection(&mut self) {
         let Some([x, y, w, h]) = self.selection_area() else { return };
+        self.agent_motion.pause_follow();
         let [_, _, vw, vh] = self.viewport;
         if vw <= 0.0 || vh <= 0.0 { return; }
         let limit = self.zoom_limit_at([x + w * 0.5, y + h * 0.5]).min(4.);

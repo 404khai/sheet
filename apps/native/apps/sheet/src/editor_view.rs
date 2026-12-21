@@ -64,10 +64,6 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32, layers: bool, single_
         .child(crate::tabs::strip(t, s, Some(new_button(t))))
         .child(el().w(12.0))
         .children(page_button(t, ed, single_panel && layers))
-        .children((!ed.agents.is_empty()).then(|| {
-            let compact = single_panel || (ed.viewport[2] > 0. && ed.viewport[2] < 480.);
-            crate::agent_motion::badges(t, ed, compact).mr(6.0)
-        }))
         .children(branch_button(t, ed))
         .children(play_button(t, ed))
         .child(crate::sharing::button(t, ed))
@@ -574,6 +570,7 @@ fn page_row(t: &Theme, ed: &Editor, i: usize) -> El {
                 .on_press(move |s: &mut App| {
                     s.with_editor(|e, db| {
                         e.rename_page(db);
+                        e.agent_motion.pause_follow();
                         e.set_page(id.clone());
                     });
                 })
@@ -1156,7 +1153,10 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     s.view_theme.set(*t);
     let playing = ed.prototype.is_some();
     let layout = sidebars::Layout::new(cx.window_width(), &s.prefs, ed);
-    let stack_zoom = !cfg!(target_os = "macos") && layout.canvas < 306.0 + 2.0 * (120.0 + 16.0 + GUTTER);
+    let agents = crate::agent_motion::badges_width(ed);
+    let stack_zoom = !cfg!(target_os = "macos") && layout.canvas < 306.0 + 2.0 * (120.0 + 16.0 + GUTTER + agents);
+    let zoom_controls = || row().gap(8.).items_center()
+        .children(crate::agent_motion::badges(t, ed, layout.canvas - 150.)).child(zoom_pill(t, ed));
     let surface = el().key("canvas-surface").w_full().h_full();
     #[cfg(target_os = "macos")]
     let surface = surface.frame_motion(macos::SLIDE);
@@ -1184,16 +1184,14 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
                 }),
                 None => el(),
             })
-            .children(stack_zoom.then(|| row().w_full().pr(8.0).justify_end().child(zoom_pill(t, ed))))
+            .children(stack_zoom.then(|| row().w_full().pr(8.0).justify_end().child(zoom_controls())))
             .child(toolbar(t, ed)));
         #[cfg(target_os = "macos")]
         { center = macos::canvas_controls(t, ed, &layout, center); }
         #[cfg(not(target_os = "macos"))]
         {
-            center = center.child(row().key("follow-bar").pin(Some(0.0), Some(12.0), Some(0.0), None).justify_center()
-                .child(crate::agent_motion::follow_pill(t, ed)));
             if !stack_zoom {
-                center = center.child(zoom_pill(t, ed).pin(None, None, Some(16.0), Some(20.0)));
+                center = center.child(zoom_controls().pin(None, None, Some(16.0), Some(20.0)));
             }
         }
     } else {

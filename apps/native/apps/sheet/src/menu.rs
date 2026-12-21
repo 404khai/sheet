@@ -191,7 +191,10 @@ pub fn install_file_menu(app: rune::App<App>) -> rune::App<App> {
             s.with_editor(|e, db| e.set_right(db, crate::editor::RightTab::Export));
         })))
         .menu_item(rune::MenuItem::new("Zoom to Fit", |s: &mut App, _| {
-            if let Some(e) = s.editor_mut() { e.fit(); }
+            if let Some(e) = s.editor_mut() {
+                e.agent_motion.pause_follow();
+                e.fit();
+            }
         }).id("view/fit").menu("View"))
         .menu_item(rune::MenuItem::new("Zoom to Selection", |s: &mut App, _| {
             if let Some(e) = s.editor_mut() { e.zoom_to_selection(); }

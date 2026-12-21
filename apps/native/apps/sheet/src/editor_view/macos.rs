@@ -111,8 +111,10 @@ fn inspector_button(t: &Theme, ed: &Editor, open: bool) -> El {
 pub(super) fn canvas_controls(t: &Theme, ed: &Editor, layout: &Layout, center: El) -> El {
     let top = (HEADER - CONTROL) * 0.5 + if ed.rulers { RULER } else { 0. };
     let play = super::play_button(t, ed).map(|button| control(t, el().h(CONTROL).px(3.).center(), 10.).child(button));
-    let narrow = layout.canvas < 720.;
-    let stack = play.is_some() && layout.layers.is_none() && layout.canvas < 420.;
+    let agents = crate::agent_motion::badges_width(ed);
+    let stack = play.is_some() && layout.canvas < (if layout.layers.is_none() { 420. } else { 280. }) + agents;
+    let available = layout.canvas - 190. - if play.is_some() && !stack { 82. } else { 0. }
+        - if layout.layers.is_none() { 120. } else { 0. };
     let mut tools = row().key("canvas/controls").pin(None, Some(top), Some(INSET), None).frame_motion(SLIDE)
         .gap(GAP).items_center();
     let mut center = center;
@@ -122,18 +124,11 @@ pub(super) fn canvas_controls(t: &Theme, ed: &Editor, layout: &Layout, center: E
         tools = tools.children(play);
     }
     let tools = tools
+        .children(crate::agent_motion::badges(t, ed, available))
         .child(super::zoom_pill(t, ed))
         .children(layout.inspector.is_none().then(|| inspector_button(t, ed, layout.floating.is_some())));
-    let follow_y = if stack { top + 2. * (CONTROL + GAP) } else if narrow { top + CONTROL + GAP } else { top + 2. };
-    let follow_right = if narrow { layout.floating.map_or(0., |width| width + INSET + GAP) } else { 0. };
     center.child(tools)
         .children(layout.floating.map(|width| inspector_card(t, ed, width, layout.canvas, top + CONTROL + GAP)))
-        .children((!ed.agents.is_empty()).then(|| {
-            row().key("follow-bar").pin(Some(0.), Some(follow_y), Some(follow_right), None)
-                .gap(6.).items_center().justify_center()
-                .child(crate::agent_motion::badges(t, ed, true))
-                .child(crate::agent_motion::follow_pill(t, ed))
-        }))
 }
 
 /// Keep the tool strip centred on the window until a sidebar would cover it.
@@ -235,7 +230,9 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     let button_x = if fullscreen { origin } else { origin + width + GAP };
     let canvas_x = GUTTER + layout.layers.map_or(0., |w| w + GUTTER);
     let leading = if open { canvas_x + GAP } else { button_x + PILL + GAP };
-    let available = canvas_x + layout.canvas - leading - 182. - if ed.play_frame().is_some() { 82. } else { 0. };
+    let agents = crate::agent_motion::badges_width(ed);
+    let available = canvas_x + layout.canvas - leading - 182. - if ed.play_frame().is_some() { 82. } else { 0. }
+        - if agents > 0. { agents + GAP } else { 0. };
     let wrap = available < 156.;
     let tab_x = if wrap { canvas_x + GAP } else { leading };
     let tab_y = if wrap { top + PILL + GAP + 4. } else { top };
