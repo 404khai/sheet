@@ -803,6 +803,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
 fn view(s: &App, cx: &mut Cx<App>) -> El {
     // Settings › Interface size, as a page zoom over the whole window.
     cx.zoom(s.prefs.ui_scale);
+    #[cfg(not(target_os = "macos"))]
+    cx.titlebar_height(window_material::HEADER * s.prefs.ui_scale);
     cx.help_look(theme::help_look(&s.theme(cx)));
     let screen = match &s.screen {
         Screen::Home(h) => home::view(s, h, cx),
@@ -1452,12 +1454,15 @@ fn main() {
     // them before the first screen, not with the first design, or Home draws in the fallback.
     sheet_render::fonts::register();
 
+    // On small desktops a 1440 × 900 window can put the caption buttons offscreen.
+    let maximize = cfg!(any(target_os = "linux", target_os = "windows")) && !rune::is_headless();
+    let size = if maximize { (1120., 660.) } else { (1440., 900.) };
     let spec = AppSpec::<App> {
         scenes: &[("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
         min_size: Some((960.0, 620.0)),
         on_key: Some(on_key),
         poll: Some(poll),
-        ..AppSpec::without_init("Sheet", (1440.0, 900.0), view)
+        ..AppSpec::without_init("Sheet", size, view)
     };
     // The view draws the titlebar (traffic lights over it on macOS); panels sit on the
     // window's vibrancy there, Mica on Windows 11, compositor blur on Wayland. macOS draws its
@@ -1468,11 +1473,17 @@ fn main() {
         eprintln!("Could not load the {} app icon: {error}", prefs.app_icon.name());
     }
     let options = rune::WindowOptions::default().transparent(cfg!(target_os = "macos")).blur_policy(rune::BlurPolicy::Auto);
+    let titlebar = rune::Titlebar::new(48.);
+    #[cfg(target_os = "macos")]
+    let titlebar = titlebar.traffic_lights(18., 17.);
+    #[cfg(target_os = "linux")]
+    let titlebar = titlebar.own_frame(true);
     let app = with_window_input(rune::App::new(spec))
         .window_options(options)
+        .maximized(maximize)
         .unfocused_fps(30.0)
         .color_scheme(prefs.theme.scheme())
-        .titlebar(rune::Titlebar::new(48.0).traffic_lights(18.0, 17.0))
+        .titlebar(titlebar)
         .window_backdrop(prefs.window_backdrop())
         .on_quit_request(check_versions_on_quit)
         .on_quit(save_cameras_on_quit)

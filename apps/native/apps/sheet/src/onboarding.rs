@@ -245,9 +245,9 @@ fn heading(t: &Theme, title: &str, caption: &str, small: bool, width: f32) -> El
     )
 }
 
-const NAV_HEIGHT: f32 = if cfg!(target_os = "macos") { crate::window_material::HEADER } else { 50. };
+const NAV_HEIGHT: f32 = crate::window_material::HEADER;
 
-fn navigation(t: &Theme, page: Page, leading: f32) -> El {
+fn navigation(t: &Theme, page: Page, leading: f32, trailing: f32) -> El {
     let button = |key: &str, title: &str| {
         row()
             .key(key.to_owned())
@@ -265,7 +265,7 @@ fn navigation(t: &Theme, page: Page, leading: f32) -> El {
             .press_scale(mo::PRESS)
             .motion(mo::HOVER)
     };
-    let mut bar = row().w_full().h(NAV_HEIGHT).items_center().pl(leading.max(4.) + 10.).pr(14.).window_drag();
+    let mut bar = row().w_full().h(NAV_HEIGHT).items_center().pl(leading.max(4.) + 10.).pr(trailing + 14.).window_drag();
     if let Some(back) = page.back() {
         bar = bar.child(
             button("welcome/back", "Back")
@@ -602,7 +602,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         0.1,
     ));
     stage = o.scene.surround(stage, &t, o.page, (width, height), cx.is_reduced_motion());
-    stage = stage.child(navigation(&t, o.page, leading)).child(
+    stage = stage.child(navigation(&t, o.page, leading, cx.chrome_insets().trailing)).child(
         col()
             .key(format!("welcome/scroll/{:?}", o.page))
             .w_full()

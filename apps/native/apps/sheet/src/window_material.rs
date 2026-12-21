@@ -4,7 +4,7 @@ use rune::{El, MaterialParams, SystemMaterial, el};
 use crate::theme::Theme;
 
 pub(crate) const GUTTER: f32 = if cfg!(target_os = "macos") { 8. } else { 10. };
-pub(crate) const HEADER: f32 = if cfg!(target_os = "macos") { 42. } else { 52. };
+pub(crate) const HEADER: f32 = if cfg!(target_os = "macos") { 42. } else { 48. };
 #[cfg(target_os = "macos")]
 pub(crate) const RADIUS: f32 = 14.;
 

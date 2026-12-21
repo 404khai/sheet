@@ -445,7 +445,11 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     let tools = chrome_glass(t, row().h(32.0).px(2.0).gap(0.0).radius(10.0).continuous_corners().items_center(), 10.0)
         .child(theme_toggle(t, "theme"))
         .child(icon_button(t, "settings", "settings", "Settings  ⌘,").on_press(|s: &mut App| s.open_settings()));
-    let bar = row().w_full().h(HEADER).pl(leading.max(12.0) + 14.0).pr(12.0).items_center().gap(10.0).window_drag();
+    let bar = row().w_full().h(HEADER).items_center().gap(10.0).window_drag();
+    #[cfg(not(target_os = "macos"))]
+    let bar = bar.pl(leading + 12.).pr(cx.chrome_insets().trailing + 12.);
+    #[cfg(target_os = "macos")]
+    let bar = bar.pl(leading.max(12.) + 14.).pr(12.);
     #[cfg(not(target_os = "macos"))]
     let bar = bar.child(crate::menu::file_button(t));
     let bar = bar

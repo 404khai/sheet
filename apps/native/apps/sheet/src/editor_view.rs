@@ -25,7 +25,7 @@ mod sidebars;
 use sidebars::Sidebar;
 
 #[cfg(not(target_os = "macos"))]
-const BAR: f32 = 48.0;
+const BAR: f32 = crate::window_material::HEADER;
 const LAYER_ROW: f32 = 28.0;
 /// Room before a top-level layer's chevron.
 const ROW_PAD: f32 = 8.0;
@@ -38,15 +38,14 @@ const INDENT: f32 = 14.0;
 // Titlebar
 
 #[cfg(not(target_os = "macos"))]
-fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32, layers: bool, single_panel: bool) -> El {
+fn titlebar(t: &Theme, s: &App, ed: &Editor, chrome: rune::ChromeInsets, layers: bool, single_panel: bool) -> El {
     // Flat chrome: plain icon buttons, flat tabs, and two 28pt actions on the right. Only
     // Commit, when there is something to commit, takes colour.
     let bar = row()
         .w_full()
         .h(BAR)
-        // Clear of the traffic lights by the same room Finder leaves before its first button.
-        .pl(leading.max(12.0) + 12.0)
-        .pr(10.0)
+        .pl(chrome.leading + 12.)
+        .pr(chrome.trailing + 12.)
         .gap(4.0)
         .items_center()
         .window_drag();
@@ -886,11 +885,12 @@ fn right_panel(t: &Theme, ed: &Editor, width: f32) -> El {
     #[cfg(target_os = "macos")]
     return macos::inspector(t, ed, width, content);
 
-    // The tabs sit in the titlebar strip, level with its buttons.
+    // Window controls can occupy either end of the header. Keep the tabs
+    // inside the inspector, level with the Layers tabs.
     #[cfg(not(target_os = "macos"))]
-    col().key("right-island").w(width + GUTTER).h_full().pr(GUTTER).pb(GUTTER)
-        .child(row().w_full().h(BAR).items_center().child(right_tabs(t, ed)))
-        .child(crate::theme::island(t, col().w_full().h_full().min_h(0.0).pt(6.0).child(content)).grow(1.0).min_h(0.0))
+    crate::theme::island(t, col().key("right-island").w(width).h_full().min_h(0.)
+        .child(row().w_full().px(8.).py(8.).child(right_tabs(t, ed)))
+        .child(content))
 }
 
 fn comments_label(ed: &Editor) -> (String, bool) {
@@ -1216,7 +1216,7 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     #[cfg(target_os = "macos")]
     let mut root = macos::workspace(t, s, ed, cx, &layout, center);
     #[cfg(not(target_os = "macos"))]
-    let mut root = workspace(t, s, ed, cx.chrome_insets().leading, &layout, center);
+    let mut root = workspace(t, s, ed, cx.chrome_insets(), &layout, center);
     if cx.is_reduced_motion() { root = root.instant_entrances(); }
     if let Some(preview) = &ed.layout_preview {
         root = root.child(crate::editor::preview_dialog(t, preview));
@@ -1249,9 +1249,9 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn workspace(t: &Theme, s: &App, ed: &Editor, leading: f32, layout: &sidebars::Layout, center: El) -> El {
+fn workspace(t: &Theme, s: &App, ed: &Editor, chrome: rune::ChromeInsets, layout: &sidebars::Layout, center: El) -> El {
     let center = crate::widgets::card(t, center).key("canvas-island");
-    let mut panels = row().w_full().grow(1.0).min_h(0.0).pl(GUTTER).pb(GUTTER);
+    let mut panels = row().w_full().grow(1.0).min_h(0.0).px(GUTTER).pb(GUTTER);
     if let Some(width) = layout.layers {
         panels = panels
             .child(crate::theme::island(t, left_panel(t, ed, width, s.prefs.components_h, None)).key("left-island"))
@@ -1259,18 +1259,12 @@ fn workspace(t: &Theme, s: &App, ed: &Editor, leading: f32, layout: &sidebars::L
     }
     panels = panels.child(center);
     if let Some(width) = layout.inspector {
-        panels = panels.child(Sidebar::Inspector.divider(t, width, layout.canvas));
-    } else {
-        panels = panels.pr(GUTTER);
+        panels = panels.child(Sidebar::Inspector.divider(t, width, layout.canvas))
+            .child(right_panel(t, ed, width));
     }
-    let main = col().key("editor-main").grow(1.0).min_w(0.0).h_full()
-        .child(titlebar(t, s, ed, leading, layout.layers.is_some(), layout.single_panel))
-        .child(panels.key("editor-panels"));
-    let mut root = row().w_full().h_full().child(main);
-    if let Some(width) = layout.inspector {
-        root = root.child(right_panel(t, ed, width));
-    }
-    root
+    col().key("editor-main").w_full().h_full()
+        .child(titlebar(t, s, ed, chrome, layout.layers.is_some(), layout.single_panel))
+        .child(panels.key("editor-panels"))
 }
 
 /// The Icons tab: search both libraries (or one), press an icon to insert it.

@@ -1581,6 +1581,27 @@ fn arrows_edit_text_without_nudging_the_layer() {
     assert_eq!(ed.canvas_text.as_ref().expect("editing").edit.text, "Members onl!y");
 }
 
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn window_buttons_leave_room_for_home_and_editor_actions() {
+    for (leading, trailing) in [(110., 0.), (0., 138.)] {
+        let mut rt = rune::Runtime::new(editor_with_text(), crate::view, (960., 620.), rune::Env::default());
+        rt.set_chrome_insets(rune::ChromeInsets::new(leading, trailing, 48.));
+        let check = |rt: &mut rune::Runtime<App>, actions: [&str; 3]| {
+            rt.frame(0.016);
+            rt.settle_all();
+            let elements = rt.elements();
+            for key in actions {
+                let [x, y, w, _] = elements.iter().find(|e| e.key.as_deref() == Some(key)).expect(key).rect;
+                assert!(y >= 48. || (x >= leading && x + w <= 960. - trailing), "{key} overlaps a window button");
+            }
+        };
+        check(&mut rt, ["file/menu", "commit/open", "right-tabs/export"]);
+        rt.click("titlebar/home");
+        check(&mut rt, ["file/menu", "search", "settings"]);
+    }
+}
+
 #[test]
 fn canvas_toolbar_and_zoom_have_independent_targets_with_an_inspector() {
     // Logical sizes include 1440 × 900 and the minimum 960 × 620 at 150% scale.
