@@ -252,6 +252,21 @@ impl Bindings {
             && physical(key.physical_key(), rune::Mods { alt: false, ..mods })
                 .is_some_and(|plain| self.owner(&plain) == Some(Command::Zoom))
     }
+
+    /// Warns when ⌘Z / Ctrl+Z no longer undoes, so customizing shortcuts cannot silently break Undo.
+    pub fn undo_chord_warning(&self) -> Option<&'static str> {
+        static UNDO_CHORD: LazyLock<Shortcut> =
+            LazyLock::new(|| "mod+z".parse().expect("valid built-in shortcut"));
+        match self.owner(&UNDO_CHORD) {
+            Some(Command::Undo) => None,
+            Some(_) => Some(
+                "⌘Z / Ctrl+Z is assigned to another action. Restore Undo’s default if you still want one-key undo.",
+            ),
+            None => Some(
+                "Undo is no longer bound to ⌘Z / Ctrl+Z. Restore Undo’s default so you can undo edits.",
+            ),
+        }
+    }
 }
 
 pub fn display(key: &Shortcut) -> String {

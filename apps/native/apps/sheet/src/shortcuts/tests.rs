@@ -129,6 +129,27 @@ fn shift_0_defaults_to_actual_size() {
 }
 
 #[test]
+fn undoing_mod_z_rebinding_clears_the_undo_chord_warning() {
+    let defaults = Bindings::default();
+    assert!(defaults.undo_chord_warning().is_none());
+
+    let mut rebound = defaults.clone();
+    rebound.assign(Command::Undo, vec!["mod+shift+u".parse().expect("alt undo")]);
+    let away = rebound.undo_chord_warning().expect("Undo left mod+z");
+    assert!(away.contains("no longer bound"), "{away}");
+
+    let mut stolen = defaults.clone();
+    stolen.assign(Command::Hand, vec!["mod+z".parse().expect("mod+z")]);
+    let other = stolen.undo_chord_warning().expect("mod+z on Hand");
+    assert!(other.contains("another action"), "{other}");
+    assert!(stolen.keys(Command::Undo).is_empty());
+
+    stolen.assign(Command::Undo, Command::Undo.default_keys().to_vec());
+    assert!(stolen.undo_chord_warning().is_none());
+    assert_eq!(stolen.owner(&"mod+z".parse().expect("mod+z")), Some(Command::Undo));
+}
+
+#[test]
 fn hold_z_is_zoom_while_mod_z_stays_undo() {
     let defaults = Bindings::default();
     assert_eq!(defaults.keys(Command::Zoom), &["z".parse().expect("z")]);
