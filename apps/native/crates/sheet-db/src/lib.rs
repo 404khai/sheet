@@ -81,6 +81,14 @@ pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
+/// A recently saved write. When several revisions arrive together, the
+/// transaction's target distinguishes their authors' locations.
+pub struct AgentEdit {
+    pub author: String,
+    pub at_ms: i64,
+    pub layer: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DesignSummary {
     pub id: String,
@@ -993,14 +1001,29 @@ impl Db {
     /// Read from the transaction log so standalone MCP writers work too. Don't replay
     /// old activity when someone returns to a parked tab or wakes their machine.
     pub fn recent_agent_edit(&self, design: &str, draft: Option<&str>, revision: i64) -> Result<Option<String>, DbError> {
+        Ok(self.recent_agent_edits(design, draft, revision.saturating_sub(1), revision)?.pop().map(|edit| edit.author))
+    }
+
+    pub fn recent_agent_edits(&self, design: &str, draft: Option<&str>, after: i64, through: i64) -> Result<Vec<AgentEdit>, DbError> {
         let target = draft.map_or_else(|| "main".to_owned(), |id| format!("draft:{id}"));
+        // Keep ordinary single-revision polling index-based. Only inspect the
+        // operations when a layout or a parked tab skipped over another write.
         self.conn.prepare_cached(
-            "SELECT author_user_id FROM canvas_transaction
-             WHERE user_id = ?1 AND design_id = ?2 AND target_key = ?3 AND revision = ?4
-             AND author_user_id <> 'editor' AND created_at >= ?5 LIMIT 1",
-        ).and_then(|mut stmt| stmt.query_row(
-            params![LOCAL_USER, design, target, revision, now_ms() - 2500], |row| row.get(0),
-        ).optional()).map_err(sql("check for a recent agent edit"))
+            "SELECT author_user_id, created_at, CASE WHEN ?5 > ?4 + 1 THEN (
+                 SELECT coalesce(json_extract(op.value, '$.node.id'), json_extract(op.value, '$.nodes[0].id'),
+                                 json_extract(op.value, '$.id'), json_extract(op.value, '$.pageId'))
+                 FROM json_each(t.\"transaction\", '$.operations') AS op
+                 WHERE json_extract(op.value, '$.type') IN ('node.insert', 'subtree.insert', 'node.patch',
+                       'node.move', 'layer.setState', 'interaction.set', 'page.setStage')
+                 LIMIT 1
+             ) END
+             FROM canvas_transaction t
+             WHERE user_id = ?1 AND design_id = ?2 AND target_key = ?3 AND revision > ?4 AND revision <= ?5
+             AND author_user_id <> 'editor' AND created_at >= ?6 ORDER BY revision",
+        ).and_then(|mut stmt| stmt.query_map(
+            params![LOCAL_USER, design, target, after, through, now_ms() - 2500],
+            |row| Ok(AgentEdit { author: row.get(0)?, at_ms: row.get(1)?, layer: row.get(2)? }),
+        )?.collect()).map_err(sql("check for recent agent edits"))
     }
 
     fn duplicate_revision(&self, design: &str, target: &str, tx: &sheet_model::Transaction) -> Result<Option<i64>, DbError> {
