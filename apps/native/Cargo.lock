@@ -2694,6 +2694,7 @@ dependencies = [
  "objc2",
  "rayon",
  "rune",
+ "rune-host",
  "sheet-appkit",
  "sheet-css",
  "sheet-db",
