@@ -142,7 +142,7 @@ impl Editor {
         };
         roots
             .into_iter()
-            .filter(|id| self.doc.element(id).is_some() && !self.doc.is_page_node(id))
+            .filter(|id| self.doc.element(id).is_some() && !self.doc.is_page_node(id) && self.doc.hidden_by(id).is_none())
             .collect()
     }
 
