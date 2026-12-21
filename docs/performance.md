@@ -1,4 +1,56 @@
-# Native Latency & Resource Benchmarks
+# Performance & Benchmarks
+
+Sheet tracks two benchmark suites:
+
+1. **Agent design benchmarks** (`benchmark/`) — end-to-end wall-clock time, token usage, tool reliability, and visual craft when an AI agent builds editable native designs over MCP.
+2. **Native Rune latency & resource benchmarks** (`apps/native/scripts/`) — frame preparation, Play, GPU shaders, idle CPU, and concurrent MCP throughput.
+
+## Agent design benchmarks
+
+The Signal benchmark in [benchmark/](../benchmark/README.md) runs Claude Code in an isolated temporary directory with built-in tools disabled and a single stdio connection to `sheet-mcp` against a fresh `SHEET_DATA_DIR`.
+
+### Environment
+
+| Parameter | Value |
+| --- | --- |
+| **Hardware** | MacBook Air, Apple M4 (4P + 6E cores), 16 GB RAM |
+| **OS** | macOS 27.0 (Build 26A428, arm64) |
+| **Node.js** | v26.13.1 |
+| **Rust / Cargo** | rustc 1.98.1 (workspace toolchain pinned in `apps/native/rust-toolchain.toml`) |
+| **Claude Code CLI** | 2.1.353 |
+| **Model & effort** | `claude-opus-5-5`, `medium` effort |
+| **Transport & scope** | `sheet-mcp --stdio`, `--tools ""`, `--allowedTools mcp__sheet`, `--disable-slash-commands`, fresh SQLite catalog |
+| **Measured commits** | Baseline `bd8cece9` → balanced build `aa79c2c1` → taste-refined `320929a5` |
+
+Elapsed time starts immediately before launching Claude and ends when the final `Done` result arrives (excluding setup and review). Total tokens sum `input_tokens + output_tokens + cache_creation_input_tokens + cache_read_input_tokens` from the final result event once.
+
+### Measured results (21 December 2026)
+
+| Scenario | Commit | Wall time | Total tokens | Output tokens | Tool calls | Tool errors |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **Signal** (1200×800 desktop music player, official brief) | `bd8cece9` (baseline) | 122.4s | 563,491 | 10,799 | 18 | 5 *(excluded)* |
+| **Signal** (1200×800, 1-pass solo) | `aa79c2c1` | **62.0s** | **78,316** | 5,704 | 2 | 0 |
+| **Signal** (1200×800, with 1 polish pass, solo) | `320929a5` | **62.9s** | **110,767** | 6,529 | 3 | 0 |
+| **Ledger** (iPhone 18 Pro mobile finance screen, solo) | `bd8cece9` (baseline) | 65.4s | 197,345 | 5,108 | 7 | 0 |
+| **Ledger** (iPhone 18 Pro, solo) | `320929a5` | **40.4s** | **96,578** | 3,643 | 3 | 0 |
+| **Meridian** (1440×900 editorial landing page) | `bd8cece9` (baseline) | 119.4s | 428,116 | 10,389 | 15 | 0 |
+| **Meridian** (1440×900) | `aa79c2c1` | — *(parallel run)* | **134,151** | 7,030 | 3 | 0 |
+
+### Reproduce the Signal benchmark
+
+```sh
+(cd apps/native && cargo build --locked -p sheet -p sheet-server)
+cd benchmark
+npm test                 # offline verification (no model calls)
+npm run plan             # print the exact brief and model settings
+npm run record -- sheet  # run one live measured attempt (interactive confirmation)
+npm run review -- <ID>   # inspect and record checklist review
+npm run summary          # compute series medians
+```
+
+---
+
+## Native latency & resource benchmarks
 
 The [12 December 2026 comparison](../apps/native/benchmarks/2026-12-12/README.md) covers 20 workloads, including concurrent MCP edits, input replay, Play, memory after disconnect, and the tradeoffs measured against the previous performance pass.
 

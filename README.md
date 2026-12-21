@@ -22,8 +22,6 @@
 
 Sheet is a native desktop design app for macOS, Windows, and Linux built in Rust on [Rune](https://github.com/anomalyco/rune) — no webview, no Node runtime, no accounts, and no cloud backend. Designs are real web elements styled with authored CSS, stored locally in SQLite alongside a loopback [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server so humans and coding agents work on the same document through typed, undoable transactions.
 
-> **Release vs. `main`:** The latest published binary release ([v1.2.0](https://github.com/DeepanshuMishraa/sheet/releases/tag/v1.2.0)) is from the earlier Tauri/TypeScript architecture. The native Rust + Rune desktop app and features added since `v1.2.0` — including Figma import, browser capture, JSX/TSX code components, interactive Play, Paper shaders, and signed macOS updates — currently live on `main` and are available by [running from source](#run-from-source) until the next tagged release. Existing `v1.2.0` SQLite databases open unchanged in the native app.
-
 ## What you can do
 
 - **Design with real web layout and CSS.** Arrange frames, pages, text, vector paths, and nested boxes on an infinite canvas powered by a CSS cascade engine and [Taffy](https://github.com/DioxusLabs/taffy) layout (block, flexbox, grid, `calc()`, `@container` queries, CSS custom properties, and variable modes).
@@ -45,13 +43,13 @@ On Apple silicon, install Sheet with Homebrew in one step. Sheet isn’t notariz
 brew install --cask deepanshumishraa/tap/sheet
 ```
 
-Download the latest published installer from [GitHub Releases](https://github.com/DeepanshuMishraa/sheet/releases/latest):
+Or download a release archive from [GitHub Releases](https://github.com/DeepanshuMishraa/sheet/releases/latest):
 
-| Platform | Published `v1.2.0` assets | Next native `vX.Y.Z` release artifacts |
-| --- | --- | --- |
-| **macOS (Apple Silicon)** | `Sheet-macos-arm64.dmg` (`Sheet_1.2.0_aarch64.dmg`) | `Sheet-macos-arm64.dmg` + signed updates (`sheet-macos.json`, `Sheet-macos-arm64.tar.zst`) |
-| **Windows (x64)** | `Sheet-windows-x64.exe` (`Sheet_1.2.0_x64-setup.exe`) | `Sheet-windows-x64.zip` (`Sheet.exe` + `sheet-mcp.exe`) |
-| **Linux (x64)** | `Sheet-linux-x64.AppImage`, `.deb` | `Sheet-linux-x64.tar.gz` (`sheet`, `sheet-mcp`, `install-desktop.sh`) |
+| Platform | Release artifacts |
+| --- | --- |
+| **macOS (Apple Silicon)** | `Sheet-macos-arm64.dmg` + signed in-app updates (`sheet-macos.json`, `Sheet-macos-arm64.tar.zst`) |
+| **Windows (x64)** | `Sheet-windows-x64.zip` (`Sheet.exe` + `sheet-mcp.exe`) |
+| **Linux (x64)** | `Sheet-linux-x64.tar.gz` (`sheet`, `sheet-mcp`, `install-desktop.sh`) |
 
 - **macOS:** Requires macOS 13.0+ on Apple Silicon. Drag `Sheet.app` into a writable Applications folder (not the mounted DMG) so in-app updates work.
 - **Linux:** From an extracted native `.tar.gz` release, run `./Sheet/install-desktop.sh` to register Sheet and its icons in your desktop app menu.
@@ -114,6 +112,18 @@ http://127.0.0.1:4100/mcp
 
 Use **Install skill** in **Settings → Agents** to copy the bundled [Sheet Design Guide](./skills/sheet-design-guide/SKILL.md) into your local agent skill directories so agents follow Sheet's authoring, visual-verification, and draft-review workflows.
 
+## Agent & native benchmarks
+
+Measured with Claude Code (`claude-opus-5-5`, medium effort, built-in tools disabled, stdio `sheet-mcp` against a fresh SQLite catalog) on Apple M4 (16 GB, macOS 27.0, Node v26.13.1, CLI 2.1.353):
+
+| Scenario | Time | Total tokens | Tool calls | Errors |
+| --- | ---: | ---: | ---: | ---: |
+| **Signal** (1200×800 desktop app, 1-pass / with polish) | **62.0s** / **62.9s** | **78,316** / **110,767** | 2 / 3 | 0 |
+| **Ledger** (iPhone 18 Pro mobile screen) | **40.4s** | **96,578** | 3 | 0 |
+| **Meridian** (1440×900 editorial landing page) | — *(parallel run)* | **134,151** | 3 | 0 |
+
+On the same Apple M4 machine, Sheet's native Rune pipeline prepares 6,960 nodes in **5.10 ms** (median), runs active 120 Hz Play at **4.14 ms** CPU p95, and idles below **0.02% CPU**. See [docs/performance.md](./docs/performance.md) and [benchmark/README.md](./benchmark/README.md) for full methodology and reproduction steps.
+
 ### Local data and privacy
 
 Sheet stores everything locally on your computer — there is no Sheet cloud or telemetry. By default, your data lives at:
@@ -131,21 +141,22 @@ Back up both `sheet.db` and the adjacent `assets/` directory (which stores conte
 | Guide | What it covers |
 | --- | --- |
 | [Documentation Index](./docs/README.md) | Map of every guide, benchmark, skill reference, and legal page |
-| [Installation & Packaging](./docs/installation.md) | Releases vs. `main`, OS prerequisites, building, macOS DMG/updates, Linux desktop install, optional website |
+| [Installation & Packaging](./docs/installation.md) | OS prerequisites, building from source, macOS DMG/updates, Linux desktop install, optional website |
 | [Editor Workflows](./docs/workflows.md) | Canvas, CSS/Taffy layout, components & JSX/TSX sync, Play & motion, Figma/HTML import, comments, branches, exports, shortcuts |
 | [MCP Server & Agents](./docs/mcp-and-agents.md) | HTTP & stdio MCP setup, all 7 agent configs, skill installation, tool catalog, data storage, environment variables |
 | [Browser Capture](./docs/browser-capture.md) | Capture to Sheet Chrome extension (unpacked from source) and `captureWebsite` MCP tool |
 | [Developer & Testing Guide](./docs/development.md) | Rust + Rune workspace, crate map, rendering & compositor notes, tests, headless snapshots, Play smoke replay |
 | [Figma Acceptance Checks](./docs/figma-acceptance.md) | Optional Figma corpus compatibility, geometry, and rendered-thumbnail verification |
-| [Performance & Benchmarks](./docs/performance.md) | Reproducing latency, Play hover, GPU shader, and concurrent MCP benchmarks |
+| [Performance & Benchmarks](./docs/performance.md) | Agent design benchmarks (speed, tokens, environment) plus native Rune latency, Play, and MCP load suites |
 | [Troubleshooting](./docs/troubleshooting.md) | Solutions for common build, update, MCP, agent config, Figma, capture, and export issues |
 | [Attributions & Licenses](./docs/attributions.md) | MIT license and bundled third-party licenses (icons, fonts, shaders, vendored crates) |
 
 ## Repository layout
 
 ```text
-apps/native/                Native Rust + Rune desktop app, 13 workspace crates, and sheet-mcp server
+apps/native/                Native Rust + Rune desktop app, workspace crates, and sheet-mcp server
 apps/site/                  Optional marketing website for sheet.dipxsy.app (Vite + React, Cloudflare Wrangler)
+benchmark/                  Isolated Signal MCP agent benchmark runner (timing, tokens, review)
 docs/                       User & developer documentation, README images, and legal pages
 extensions/browser-capture/ Chrome extension ("Capture to Sheet") for importing live web pages
 skills/sheet-design-guide/  Bundled agent skill installed by Sheet's Settings → Agents

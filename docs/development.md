@@ -123,8 +123,8 @@ To release:
 ```sh
 # bump [workspace.package] version in apps/native/Cargo.toml, then
 cd apps/native && cargo update --workspace && cd ../..
-git commit -am "chore(release): v1.3.0" && git push
-git tag v1.3.0 && git push origin v1.3.0
+git commit -am "chore(release): v1.0.0" && git push
+git tag v1.0.0 && git push origin v1.0.0
 ```
 
 [.github/workflows/release-cache.yml](../.github/workflows/release-cache.yml) keeps the Cargo cache warm on `main` (GitHub lets a tag run restore only caches from its own ref or the default branch). It rebuilds when `Cargo.lock` or the toolchain changes and touches the cache weekly so it is not evicted. Both workflows share [.github/actions/setup-native](../.github/actions/setup-native/action.yml) so their cache keys match.

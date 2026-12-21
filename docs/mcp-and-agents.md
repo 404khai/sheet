@@ -61,27 +61,12 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 
 ### Building a frame
 
-Stream new screens onto the canvas step by step so the person sees progress live:
-call `createFrame` first (by size or preset; omit `left`/`top` for free space),
-write the outer shell, shared `<style>` (including `:root` variables) and first
-section with `parentId: frameId`, then append each remaining section one
-`writeHtml` call at a time inside the returned shell ID. Use
-[`<sheet-icon>` and `data-sheet-repeat`](../skills/sheet-design-guide/references/web-authoring.md#write-html-into-a-design)
-for bundled SVGs and repeated editable layers. They expand inside the same undoable transaction.
-
-For a separate frame on an existing page, call `createFrame` (omitting `left`
-and `top` so Sheet measures the page and finds free space, or setting one/both
-for alignment or exact placement; open pages accept negative coordinates) and
-write inside the new `frameId` with `cssScope:"local"` for frame-specific rules.
-For a small standalone graphic, omitting `parentId`, `replaceId` and root insets
-in `writeHtml` also places it in free space.
-
-Add `preview:"frame"` on the last section (or after a refinement) to receive the
-enclosing frame PNG after the text receipt. `preview:"final"` also ends presence
-after a complete capture. Both require one frame and cap output at 1.6 MP without
-changing layout. Inspect the image, `preview.complete` and `preview.skippedImages`.
-If a saved edit reports `preview.error`, request a screenshot of the current
-revision. The edit is intact.
+- **Blank desktop single-screen frame:** Send one sized root element (`<div data-name="…" style="width:1200px;height:800px">`) plus shared `<style>` (`:root` variables and shared classes) in a single `writeHtml` call with `preview:"final"`.
+- **Mobile presets or multi-section pages:** Call `createFrame` first (by preset or size, omitting `left`/`top` for free space; respect `device.safeArea` on mobile), then build inside `frameId` in 1–2 cohesive `writeHtml` calls with `preview:"final"` on the last call.
+- **Zero-lookup container targeting:** Give major containers `data-name` attributes. `writeHtml` returns `namedIds` (up to 32 `data-name` → node ID entries) and `stylesheetIds`, so follow-up appends or `replaceId` polish calls target containers directly without extra `getTreeSummary` round-trips.
+- **Compact native primitives:** Use [`<sheet-icon>` and `data-sheet-repeat`](../skills/sheet-design-guide/references/web-authoring.md#write-html-into-a-design) for bundled SVGs and repeated editable layers; use inline `<svg>` or rotated/rounded CSS boxes for geometric artwork (avoid `clip-path` and CSS border-triangle hacks).
+- **Separate frames:** Omit `parentId`, `replaceId` and root insets on `writeHtml` (or call `createFrame` omitting `left`/`top`) so Sheet places the frame in free space, and pass `cssScope:"local"` for frame-specific rules.
+- **Inline previews:** `preview:"frame"` returns the enclosing frame PNG (capped at 1.6 MP without changing layout) alongside the receipt; `preview:"final"` also ends presence on a complete capture. Inspect the image, `preview.complete`, and `preview.skippedImages`, and fix any real visual defect in at most one targeted call. If a saved edit reports `preview.error`, request `getWebScreenshot` at the current revision — the edit is intact.
 
 ### Working on an existing design
 

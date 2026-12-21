@@ -2,12 +2,6 @@
 
 This guide covers installing pre-built Sheet releases, building the native Rust desktop app from source, packaging release artifacts, macOS signed updates, and running the optional website.
 
-## Published releases vs. `main`
-
-- **Latest published binary release (`v1.2.0`):** Built on the previous Tauri/TypeScript architecture and available on [GitHub Releases](https://github.com/DeepanshuMishraa/sheet/releases/tag/v1.2.0) for macOS Apple Silicon (`.dmg`), Windows x64 (`.exe`), and Linux x64 (`.AppImage`, `.deb`).
-- **Current `main` (source-only until the next `vX.Y.Z` release):** The native Rust + Rune rewrite in `apps/native` — no webview, no Node, no Tauri — plus Figma import, browser capture, JSX/TSX code components, interactive Play, Paper shaders, and signed macOS updates.
-- **Database compatibility:** The native app keeps the same SQLite schema and document JSON shape, so existing `sheet.db` files written by `v1.2.0` open unchanged.
-
 ## Supported platforms and artifacts
 
 The release workflow ([.github/workflows/release.yml](../.github/workflows/release.yml)) builds native binaries when a `vX.Y.Z` tag is pushed:
@@ -93,7 +87,7 @@ On macOS, package `Sheet.app` and a standalone DMG from the release build:
 
 ```sh
 cd apps/native
-scripts/bundle-macos.sh 1.3.0
+scripts/bundle-macos.sh 1.0.0
 ```
 
 Output lands in `apps/native/target/bundle/` (`Sheet.app` and `Sheet-macos-arm64.dmg`). The bundle registers the `sheet://` URL scheme (`CFBundleIdentifier` `design.sheet.desktop`) and declares `LSMinimumSystemVersion` `13.0`.
@@ -116,7 +110,7 @@ Pushing a stable `vX.Y.Z` tag triggers [.github/workflows/release.yml](../.githu
 3. The private key must match the Minisign public key embedded in [apps/native/crates/sheet-updates/src/lib.rs](../apps/native/crates/sheet-updates/src/lib.rs). This signs updates only — it is not Apple notarization.
 4. Two feeds are uploaded:
    - `sheet-macos.json` + `Sheet-macos-arm64.tar.zst`: Native Rune updater verifies the Ed25519 signature, release sequence, and SHA-256 before replacing the bundle.
-   - `latest.json` + `Sheet_aarch64.app.tar.gz`: Allows older `v1.2.0` Tauri installations to upgrade to the native app.
+   - `latest.json` + `Sheet_aarch64.app.tar.gz`: Legacy updater feed for migrating earlier macOS installations.
    - `Sheet-macos-arm64.dmg`: Standalone download.
 5. Once all three platforms succeed, one job creates the GitHub release with every artifact and generated release notes.
 6. For the latest release, **Update Homebrew cask** commits the version and DMG SHA-256 to `DeepanshuMishraa/homebrew-tap`. The `HOMEBREW_TAP_DEPLOY_KEY` Actions secret holds the private key for a write-enabled deploy key on that repository. If the tap update fails, rerun the failed job. The published release stays intact.
