@@ -11,7 +11,11 @@ use crate::widgets::{Notice, ghost, primary, secondary, switch, toast_with};
 
 pub fn init() {
     rune_update::macos::run_if_asked(|| None);
-    let banner = concat!("Sheet ", env!("CARGO_PKG_VERSION"), " (stable)");
+    let banner = if cfg!(debug_assertions) {
+        concat!("Sheet Dev ", env!("CARGO_PKG_VERSION"))
+    } else {
+        concat!("Sheet ", env!("CARGO_PKG_VERSION"), " (stable)")
+    };
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--version") {
         println!("{banner}");
         std::process::exit(0);

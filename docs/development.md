@@ -15,7 +15,7 @@ Keep workspace crates acyclic (`sheet-model` imports no database, rendering, or 
 | `apps/native/crates/sheet-layout` | CSS layout on [Taffy](https://github.com/DioxusLabs/taffy): block, flex, grid, absolute, two-pass `calc()`, replaced elements, and inline formatting for styled rich text |
 | `apps/native/crates/sheet-render` | Paints laid-out boxes as Rune elements (`paint.rs`) for the canvas, thumbnails, and icon previews, plus offscreen GPU PNG/JPG captures of a page or node |
 | `apps/native/crates/sheet-db` | SQLite schema (`rusqlite`), designs, branches (drafts), versions, comments & attachments, content-addressed large assets (`> 8 MiB`), compare-and-swap saves, idempotent `canvas_transaction` log |
-| `apps/native/crates/sheet-server` | Loopback Streamable HTTP (`127.0.0.1:4100`) and `--stdio` MCP server (`sheet-mcp`), 64 tools (`tools.json`), agent sessions & presence, `/ready`, `/api/asset/:id`, `/api/handoff/:token`, `/api/play/:token`, `/api/capture` |
+| `apps/native/crates/sheet-server` | Loopback Streamable HTTP (port 4101 in dev, 4100 in release) and `--stdio` MCP server (`sheet-mcp`), 64 tools (`tools.json`), agent sessions & presence, `/ready`, `/api/asset/:id`, `/api/handoff/:token`, `/api/play/:token`, `/api/capture` |
 | `apps/native/crates/sheet-figma` | Figma clipboard, `.fig` file, and REST API import into editable layers, components, and variable modes |
 | `apps/native/crates/sheet-icons` | Compressed Hugeicons (6,990) and Lucide (2,100) data: search, editable `svg` node generation, restyling |
 | `apps/native/crates/sheet-shaders` | 19 Paper shaders: parameter registry, GLSL-to-WGSL translation via `naga`, GPU renderer, live player thread |
@@ -56,6 +56,27 @@ cargo run -p sheet                                     # launch desktop app + lo
 cargo run -p sheet-server --bin sheet-mcp              # launch standalone HTTP MCP server
 cargo run -p sheet-server --bin sheet-mcp -- --stdio   # launch stdio MCP server
 cargo build --locked --release -p sheet -p sheet-server
+```
+
+### Sheet Dev
+
+Debug builds of the app and standalone MCP server share a separate library. On macOS, `cargo run -p sheet` uses the same identity and library as the development bundle.
+
+| macOS | Sheet Dev | Sheet |
+| --- | --- | --- |
+| Bundle ID | `design.sheet.desktop.dev` | `design.sheet.desktop` |
+| Design links | `sheet-dev://` | `sheet://` |
+| Library under `~/Library/Application Support/` | `Sheet Dev/sheet.db` | `Sheet/sheet.db` |
+| Local MCP port | `4101` | `4100` |
+
+Windows uses `%APPDATA%\Sheet Dev` and Linux uses `${XDG_DATA_HOME:-~/.local/share}/sheet-dev` for development. Each library has its own assets, settings and thumbnails. Launching Sheet Dev never copies or syncs release data. Explicit `SHEET_DATA_DIR`, `SHEET_SQLITE_PATH` and `SHEET_MCP_ADDR` overrides still apply.
+
+To build a local Mac app with its own Dock entry and design links, run these commands from `apps/native`. Quit any running copy of Sheet Dev before rebuilding.
+
+```sh
+cargo build --locked -p sheet -p sheet-mcp-launcher
+scripts/bundle-macos.sh --dev
+open "target/debug/Sheet Dev.app"
 ```
 
 ### Coding conventions

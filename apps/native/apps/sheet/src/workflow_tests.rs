@@ -1348,7 +1348,14 @@ fn design_links_route_by_id_and_archived_or_missing_links_preserve_the_current_t
     let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
     rt.frame(0.);
     rt.update(|app, tx| {
-        app.open_design_link(&format!("sheet://design/{}", design.id), tx);
+        let (prefix, other_prefix) = if cfg!(debug_assertions) {
+            ("sheet-dev://design/", "sheet://design/")
+        } else {
+            ("sheet://design/", "sheet-dev://design/")
+        };
+        app.open_design_link(&format!("{other_prefix}{}", design.id), tx);
+        assert!(app.editor().is_none());
+        app.open_design_link(&format!("{prefix}{}", design.id), tx);
         assert_eq!(app.editor().expect("open").design.id, design.id);
         app.open_palette(tx);
         let palette = app.palette.as_mut().expect("palette");
@@ -1356,12 +1363,12 @@ fn design_links_route_by_id_and_archived_or_missing_links_preserve_the_current_t
         assert!(matches!(palette.hits().as_slice(), [crate::palette::Hit::Design {id, ..}] if *id == other.id));
         app.palette = None;
         for (id, msg) in [(archived.id.as_str(), "archived"), ("design_missing", "missing"), ("../../etc", "invalid")] {
-            app.open_design_link(&format!("sheet://design/{id}"), tx);
+            app.open_design_link(&format!("{prefix}{id}"), tx);
             let ed = app.editor().expect("still open");
             assert_eq!(ed.design.id, design.id);
             assert!(ed.status.as_deref().is_some_and(|v| v.contains(msg)), "{:?}", ed.status);
         }
-        app.open_design_link(&format!("sheet://design/{}", other.id), tx);
+        app.open_design_link(&format!("{prefix}{}", other.id), tx);
         assert_eq!(app.editor().expect("switched").design.id, other.id);
         assert_eq!(app.tab_order.len(), 2);
     });

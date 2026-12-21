@@ -284,7 +284,7 @@ fn route(data: &Value) -> Option<Route> {
     if !hostname(host) { return None; }
     let service = rule["service"].as_str()?.trim_end_matches('/');
     let port = service.strip_prefix("http://127.0.0.1:").or_else(|| service.strip_prefix("http://localhost:"))?.parse::<u16>().ok()?;
-    if port < 1024 || port == 4100 { return None; }
+    if port < 1024 || matches!(port, 4100 | 4101) { return None; }
     Some(Route { host: host.into(), port })
 }
 

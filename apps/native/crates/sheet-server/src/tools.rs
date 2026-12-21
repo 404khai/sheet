@@ -82,10 +82,13 @@ fn check_write_args(name: &str, args: &Value) -> Result<(), ToolError> {
 /// development build may also be using a completely different local library.
 fn with_open_info(design: &str, mut value: Value) -> Value {
     let shortcut = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" };
-    value["openHint"] = json!(format!("In Sheet, press {shortcut} and paste the design ID or name."));
+    let app = crate::APP_NAME;
+    value["openHint"] = json!(format!("In {app}, press {shortcut} and paste the design ID or name."));
     static BUNDLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *BUNDLED.get_or_init(|| cfg!(target_os = "macos")
-        && std::env::current_exe().is_ok_and(|exe| exe.ends_with("Contents/MacOS/Sheet"))) {
+    if *BUNDLED.get_or_init(|| {
+        let binary = if cfg!(debug_assertions) { "Contents/MacOS/sheet" } else { "Contents/MacOS/Sheet" };
+        cfg!(target_os = "macos") && std::env::current_exe().is_ok_and(|exe| exe.ends_with(binary))
+    }) {
         value["openUrl"] = json!(format!("{}{design}", crate::DESIGN_URL_PREFIX));
     }
     value

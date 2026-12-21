@@ -282,7 +282,8 @@ CREATE TABLE IF NOT EXISTS editor_session (
 );
 "#;
 
-/// Where the desktop app keeps its file: `SHEET_DATA_DIR`, else the OS app-data folder.
+/// The app and standalone server share a library within each build profile.
+/// Explicit paths still take precedence, including for headless runs.
 pub fn default_path() -> PathBuf {
     if let Some(dir) = std::env::var_os("SHEET_DATA_DIR") {
         return PathBuf::from(dir).join("sheet.db");
@@ -291,13 +292,25 @@ pub fn default_path() -> PathBuf {
         return PathBuf::from(p);
     }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/Sheet/sheet.db")
+    let root = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
     } else if cfg!(target_os = "windows") {
-        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or(home).join("Sheet/sheet.db")
+        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or(home)
     } else {
-        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share")).join("sheet/sheet.db")
-    }
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"))
+    };
+    library_path(&root, cfg!(debug_assertions))
+}
+
+fn library_path(root: &Path, dev: bool) -> PathBuf {
+    // Assets, settings and thumbnails live beside the database.
+    let folder = match (cfg!(any(target_os = "macos", target_os = "windows")), dev) {
+        (true, false) => "Sheet",
+        (true, true) => "Sheet Dev",
+        (false, false) => "sheet",
+        (false, true) => "sheet-dev",
+    };
+    root.join(folder).join("sheet.db")
 }
 
 impl Db {
@@ -1266,6 +1279,21 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dev_library_keeps_the_release_database_and_its_siblings_separate() {
+        let root = Path::new("data");
+        let release = library_path(root, false);
+        let dev = library_path(root, true);
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
+            assert_eq!(release, root.join("Sheet/sheet.db"));
+            assert_eq!(dev, root.join("Sheet Dev/sheet.db"));
+        } else {
+            assert_eq!(release, root.join("sheet/sheet.db"));
+            assert_eq!(dev, root.join("sheet-dev/sheet.db"));
+        }
+        assert_ne!(release.with_file_name("assets"), dev.with_file_name("assets"));
+    }
 
     #[test]
     fn confirmed_deletion_commits_once_or_leaves_the_active_design_intact() {

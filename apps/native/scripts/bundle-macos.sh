@@ -1,12 +1,30 @@
 #!/usr/bin/env bash
-# Packs the release binaries into Sheet.app and a DMG.
-# Usage: native/scripts/bundle-macos.sh <version> [target-dir]
-# Expects `cargo build --release -p sheet -p sheet-mcp-launcher` to have run.
+# Packs Sheet.app and a DMG, or just Sheet Dev.app for a debug build.
+# Build sheet and sheet-mcp-launcher in the matching profile first.
 set -euo pipefail
 
-version="${1:?usage: bundle-macos.sh <version> [target-dir]}"
+version="${1:?usage: bundle-macos.sh <version>|--dev [target-dir]}"
 here="$(cd "$(dirname "$0")/.." && pwd)"
 target="${2:-$here/target/release}"
+if [[ "$version" == --dev || "${target%/}" == */debug ]]; then
+  target="${2:-$here/target/debug}"
+  # Use the identity embedded by build.rs, and refuse a stale or release binary.
+  plist="$(otool -XP "$target/sheet")"
+  if [[ "$(plutil -extract CFBundleIdentifier raw - <<<"$plist")" != design.sheet.desktop.dev ]]; then
+    echo "Expected Sheet Dev. Rebuild sheet and sheet-mcp-launcher in the debug profile." >&2
+    exit 1
+  fi
+  app="$target/Sheet Dev.app"
+  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+  printf '%s\n' "$plist" > "$app/Contents/Info.plist"
+  cp "$target/sheet" "$app/Contents/MacOS/sheet"
+  cp "$target/sheet-mcp-launcher" "$app/Contents/MacOS/sheet-mcp"
+  cp "$here/apps/sheet/icons/icon.icns" "$app/Contents/Resources/icon.icns"
+  bash "$here/scripts/package-licenses.sh" "$app/Contents/Resources"
+  codesign --force --deep --sign - "$app"
+  echo "$app"
+  exit 0
+fi
 out="$here/target/bundle"
 app="$out/Sheet.app"
 

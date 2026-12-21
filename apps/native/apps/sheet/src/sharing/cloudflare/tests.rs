@@ -37,7 +37,7 @@ fn only_dedicated_public_http_routes_can_serve_a_viewer() {
         {"service":"http_status:404"}
     ]}});
     assert_eq!(route(&config).expect("valid").port, 44107);
-    for service in ["http://localhost:4100", "http://192.168.0.1:8000", "ssh://localhost:2200", "http://localhost:0", "http://localhost:5555/path"] {
+    for service in ["http://localhost:4100", "http://localhost:4101", "http://192.168.0.1:8000", "ssh://localhost:2200", "http://localhost:0", "http://localhost:5555/path"] {
         config["config"]["ingress"][0]["service"] = json!(service);
         assert!(route(&config).is_none());
     }

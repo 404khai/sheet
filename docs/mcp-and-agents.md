@@ -4,7 +4,7 @@ Sheet runs a loopback [Model Context Protocol (MCP)](https://modelcontextprotoco
 
 ## Starting the MCP server
 
-- **Automatic (recommended):** Launching the Sheet desktop app automatically starts the Streamable HTTP MCP server at `http://127.0.0.1:4100/mcp`.
+- **Automatic (recommended)** — Sheet starts its MCP server at `http://127.0.0.1:4100/mcp`. [Sheet Dev](./development.md#sheet-dev) uses `http://127.0.0.1:4101/mcp` and a separate library. The commands below start the development server.
 - **Standalone HTTP (desktop window closed):**
   ```sh
   cd apps/native
@@ -125,7 +125,7 @@ Never write to `sheet.db` directly from external scripts while Sheet or `sheet-m
 | --- | --- | --- |
 | `SHEET_DATA_DIR` | OS app-data folder | Points `sheet` and `sheet-mcp` at an alternate folder containing `sheet.db` and `assets/` |
 | `SHEET_SQLITE_PATH` | `<data_dir>/sheet.db` | Overrides the SQLite file path directly (must be a file path for HTTP workers) |
-| `SHEET_MCP_ADDR` | `127.0.0.1:4100` | Loopback `host:port` for the local HTTP server (browser Play requires `127.0.0.1`) |
+| `SHEET_MCP_ADDR` | `127.0.0.1:4100` in release, `127.0.0.1:4101` in dev | Loopback `host:port` for the local HTTP server (browser Play requires `127.0.0.1`) |
 | `SHEET_HANDOFF_SECRET` | `<data_dir>/handoff.key` | Overrides the signing secret (at least 16 bytes) for hand-off and browser Play tokens |
 | `SHEET_CHROME` | Auto-detected Chrome/Chromium | Path to a Chromium executable for `captureWebsite` |
 | `FIGMA_TOKEN` | *(unset)* | Fallback Figma personal access token (`file_content:read`) used when the Import Figma Link token field is left blank |

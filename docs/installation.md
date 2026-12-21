@@ -62,7 +62,7 @@ cd apps/native
 cargo run -p sheet
 ```
 
-Note that `apps/native/Cargo.toml` compiles dev builds with `opt-level = 1` (and dependencies at `opt-level = 2`) so per-frame CSS cascade, layout, and rendering stay responsive during development.
+This opens [Sheet Dev](./development.md#sheet-dev) with its own library and MCP server on port 4101. The dev profile uses `opt-level = 1` (and dependencies at `opt-level = 2`) so per-frame CSS cascade, layout, and rendering stay responsive during development.
 
 ### Standalone MCP server
 
@@ -70,7 +70,7 @@ To run the local MCP server without opening the desktop window:
 
 ```sh
 cd apps/native
-cargo run -p sheet-server --bin sheet-mcp            # Streamable HTTP on 127.0.0.1:4100
+cargo run -p sheet-server --bin sheet-mcp            # Sheet Dev on 127.0.0.1:4101
 cargo run -p sheet-server --bin sheet-mcp -- --stdio # MCP over stdio
 ```
 

@@ -79,7 +79,7 @@ cd sheet/apps/native
 cargo run -p sheet
 ```
 
-Launching `sheet` opens the desktop app and automatically starts the local MCP server on `http://127.0.0.1:4100/mcp`.
+This starts [Sheet Dev](./docs/development.md#sheet-dev) with its own library and MCP server at `http://127.0.0.1:4101/mcp`. Installed releases use port `4100`.
 
 ### Run the standalone MCP server (optional)
 
@@ -87,7 +87,7 @@ If you want agents to read or edit designs while the desktop window is closed, o
 
 ```sh
 cd apps/native
-cargo run -p sheet-server --bin sheet-mcp            # Streamable HTTP on 127.0.0.1:4100
+cargo run -p sheet-server --bin sheet-mcp            # Sheet Dev on 127.0.0.1:4101
 cargo run -p sheet-server --bin sheet-mcp -- --stdio # MCP over stdio
 ```
 
@@ -126,7 +126,7 @@ On the same Apple M4 machine, Sheet's native Rune pipeline prepares 6,960 nodes 
 
 ### Local data and privacy
 
-Sheet stores everything locally on your computer — there is no Sheet cloud or telemetry. By default, your data lives at:
+Sheet stores everything locally on your computer. Installed releases use these default paths.
 
 | OS | Database path |
 | --- | --- |

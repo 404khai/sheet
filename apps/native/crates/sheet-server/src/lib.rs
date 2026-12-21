@@ -30,7 +30,9 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 pub use presence::{Activity, Agent, AgentKind, Presence};
 
-pub const DEFAULT_ADDR: &str = "127.0.0.1:4100";
+pub const APP_NAME: &str = if cfg!(debug_assertions) { "Sheet Dev" } else { "Sheet" };
+pub const DEFAULT_ADDR: &str = if cfg!(debug_assertions) { "127.0.0.1:4101" } else { "127.0.0.1:4100" };
+pub const DESIGN_URL_PREFIX: &str = if cfg!(debug_assertions) { "sheet-dev://design/" } else { "sheet://design/" };
 
 /// The standalone server's command line, shared by `sheet-mcp` and `sheet mcp`: `--stdio`
 /// speaks MCP on stdin and stdout, otherwise Streamable HTTP on `SHEET_MCP_ADDR` (default
@@ -61,7 +63,6 @@ pub fn cli_main(args: impl IntoIterator<Item = String>) -> i32 {
         }
     }
 }
-pub const DESIGN_URL_PREFIX: &str = "sheet://design/";
 const TOOLS_JSON: &str = include_str!("tools.json");
 static TOOLS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::from_str(TOOLS_JSON).unwrap_or(Value::Array(Vec::new())));
 const MAX_BODY: usize = 8 * 1024 * 1024;
@@ -314,7 +315,8 @@ fn foreign_origin(request: &Request) -> bool {
         });
         let isolated_read = origin == "null" && request.method() == &Method::Get &&
             (request.url().starts_with("/api/play/") || request.url().starts_with("/api/asset/"));
-        !(loopback || isolated_read || origin.starts_with("sheet://"))
+        let app_origin = if cfg!(debug_assertions) { "sheet-dev://" } else { "sheet://" };
+        !(loopback || isolated_read || origin.starts_with(app_origin))
     })
 }
 

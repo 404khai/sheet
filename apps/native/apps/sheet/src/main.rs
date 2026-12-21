@@ -1279,7 +1279,7 @@ fn main() {
         min_size: Some((960.0, 620.0)),
         on_key: Some(on_key),
         poll: Some(poll),
-        ..AppSpec::without_init("Sheet", size, view)
+        ..AppSpec::without_init(sheet_server::APP_NAME, size, view)
     };
     // The view draws the titlebar (traffic lights over it on macOS); panels sit on the
     // window's vibrancy there, Mica on Windows 11, compositor blur on Wayland. macOS draws its
@@ -1307,7 +1307,7 @@ fn main() {
         // The window's vibrancy and the titlebar capsules.
         .max_native_materials(12);
     #[cfg(target_os = "linux")]
-    let app = app.app_id("design.sheet");
+    let app = app.app_id(if cfg!(debug_assertions) { "design.sheet.dev" } else { "design.sheet" });
     // On macOS, chrome over Sheet's own content is liquid glass drawn in the window.
     let app = if lens::ON && settings::LIQUID_GLASS_SETTING {
         app.compositor(lens::GlassCompositor::default())
