@@ -3,6 +3,8 @@ use std::net::TcpStream;
 
 use serde_json::{Value, json};
 
+mod git;
+
 #[test]
 fn incremental_geometry_matches_a_cold_read_and_falls_back_when_frames_interact() {
     use crate::canvas_layout::{Boxes, PageCache};
@@ -1409,7 +1411,7 @@ fn a_batch_of_comments_resolves_only_when_its_shared_fix_is_applied() {
     assert_eq!(no_match, json!([]));
     assert!(call(addr, &sid, "resolveComment", json!({ "designId": design, "commentId": note })).1, "proposals resolve only when the branch is applied");
     let comparison = db.compare_draft(design, &draft.id).expect("compare");
-    let applied = db.apply_draft(design, &draft.id, comparison.main_revision, comparison.draft.revision, &Default::default()).expect("apply");
+    let applied = db.apply_draft(design, &draft.id, comparison.main_revision, comparison.draft.revision, Some(&comparison.main_name), &Default::default()).expect("apply");
     let sheet_db::branches::BranchApply::Applied { version_id, .. } = applied else { panic!("merged cleanly") };
     let resolved = tool("listComments", json!({ "designId": design, "status": "resolved", "pageId": null }));
     assert_eq!(resolved.as_array().map(Vec::len), Some(notes.len()));

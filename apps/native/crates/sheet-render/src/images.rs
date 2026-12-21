@@ -399,7 +399,10 @@ impl Images {
     }
 
     fn fetch(&self, src: &str, side: u32) -> Option<(Pixels, (f32, f32))> {
-        if self.denied(src).is_some() { return None; }
+        if self.denied(src).is_some() {
+            FAILED.set(true);
+            return None;
+        }
         let remote = src.starts_with("http://") || src.starts_with("https://");
         if asset_id(src).is_none() && !src.starts_with("data:") {
             EXTERNAL.set(true);

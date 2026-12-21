@@ -113,6 +113,8 @@ Branches in Sheet are local drafts with the lifecycle `active → proposed → a
 
 Every edit saves as an undoable transaction (undo/redo via `⌘Z` / `⇧⌘Z`). Click **Commit** in the titlebar (or press `⌘S` / `Ctrl+S`) to save a named checkpoint on Main or on the active branch, and browse saved checkpoints in the **History** panel.
 
+Use the split view icon next to a version or draft to compare frames. To share a version with a code repository, choose **Git repository → Connect…** in History. See [Git and visual review](./git.md).
+
 ## Share a view-only link
 
 1. Install [cloudflared](https://developers.cloudflare.com/tunnel/get-started/) and sign in with [Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/) using `cf auth login`. Sheet falls back to Wrangler if it cannot find a signed-in CF profile. Use `wrangler login` for that fallback. Your account needs an active domain, Zone Read, DNS Read and Write, and Tunnel Read and Write permissions.

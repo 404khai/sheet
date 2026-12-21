@@ -66,17 +66,14 @@ impl Editor {
             for step in self.undo.iter_mut().chain(&mut self.redo) {
                 step.rebase(&self.doc, &next.doc);
             }
-        } else if next.doc.name == self.design.name
+        } else if next.doc.name == self.doc.name
             && !matches!(&next.head, Head::Branch(d) if self.branch.as_ref() != Some(d))
         {
             return false;
         }
         match next.head {
             Head::Main(summary) => self.design = summary,
-            Head::Branch(draft) => {
-                self.branch = Some(draft);
-                self.design.name.clone_from(&next.doc.name);
-            }
+            Head::Branch(draft) => self.branch = Some(draft),
         }
         if let Some(page) = page {
             self.agent_motion.clear();

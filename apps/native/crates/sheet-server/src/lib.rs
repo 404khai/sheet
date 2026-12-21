@@ -10,6 +10,7 @@ mod comment_tools;
 mod component_tools;
 mod capture;
 mod frame_placement;
+pub mod git;
 pub mod handoff;
 pub mod play;
 pub mod presence;
@@ -38,8 +39,12 @@ pub const DESIGN_URL_PREFIX: &str = if cfg!(debug_assertions) { "sheet-dev://des
 /// speaks MCP on stdin and stdout, otherwise Streamable HTTP on `SHEET_MCP_ADDR` (default
 /// [`DEFAULT_ADDR`]). Returns only on failure, with the process exit code.
 pub fn cli_main(args: impl IntoIterator<Item = String>) -> i32 {
+    let mut args = args.into_iter().peekable();
+    if args.peek().is_some_and(|a| a == "git") {
+        return git::run(args.skip(1));
+    }
     let path = sheet_db::default_path();
-    if args.into_iter().any(|a| a == "--stdio") {
+    if args.any(|a| a == "--stdio") {
         eprintln!("[sheet-mcp] stdio ready, database {}", path.display());
         return match serve_stdio(path, Presence::default(), std::io::stdin().lock(), std::io::stdout().lock()) {
             Ok(()) => 0,

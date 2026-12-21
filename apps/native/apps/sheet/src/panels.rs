@@ -44,6 +44,7 @@ pub fn history(t: &Theme, ed: &Editor) -> El {
         } else {
             row().key("version/save").h(28.0).px(12.0).radius(8.0).items_center().justify_center().fill(t.well).child(label("No changes to commit", ty::MEDIUM, t.muted_fg.alpha(0.7)))
         });
+    body = body.child(crate::repository::connection(t, ed));
     body = body.child(row().w_full().items_center()
         .child(label("Drafts", ty::MEDIUM, t.ink).grow(1.0))
         .child(ghost(t, "draft/new", "New draft").on_press(|a: &mut App| a.with_editor(|e, db| e.create_branch(db)))));
@@ -56,11 +57,13 @@ pub fn history(t: &Theme, ed: &Editor) -> El {
             .child(label(draft.name.clone(), ty::MEDIUM, t.ink).wrap().w_full())
             .child(label(if proposed { "Proposed" } else { "In progress" }, ty::XS, if proposed { t.accent } else { t.muted_fg }))
             .children((!draft.description.is_empty()).then(|| label(draft.description.clone(), ty::SM, t.muted_fg).wrap().w_full()))
-            .child(row().w_full().gap(6.0)
+            .child(row().w_full().gap(4.0).items_center()
                 .child(ghost(t, &format!("draft/open/{open}"), if current { "Back to Main" } else { "Open" })
                     .on_press(move |a: &mut App| a.with_editor(|e, db| e.switch_branch(db, (!current).then_some(open.as_str())))))
-                .child(ghost(t, &format!("draft/review/{review}"), "Review draft")
-                    .on_press(move |a: &mut App| a.with_editor(|e, db| e.review_branch(db, &review, None))))));
+                .child(ghost(t, &format!("draft/review/{review}"), "Review")
+                    .on_press(move |a: &mut App| a.with_editor(|e, db| e.review_branch(db, &review, None))))
+                .child(el().grow(1.0))
+                .child(crate::repository::compare_draft(t, draft))));
     }
     body = body.child(label("Versions", ty::MEDIUM, t.ink));
     if ed.versions.is_empty() {
@@ -85,6 +88,7 @@ pub fn history(t: &Theme, ed: &Editor) -> El {
                 .child(label(format!("−{}", v.removed), ty::MONO_XS, t.destructive))
                 .child(label(format!("~{}", v.changed), ty::MONO_XS, t.muted_fg))
                 .child(el().grow(1.0))
+                .child(crate::repository::compare_version(t, ed, k))
                 .child(ghost(t, &format!("version/restore/{}", v.id), if confirming { "Check out now?" } else { "Check out" })
                     .help("Put the design back as it was in this version. Save a version first to keep what is there now.")
                     .fill(if confirming { t.destructive.alpha(0.15) } else { Color::TRANSPARENT })

@@ -7,6 +7,7 @@ use sheet_model::Document;
 use super::{BoxTransform, CaptureError, CaptureOptions, Captured, ImageFormat, MAX_SIDE, Scene, draw_observed, scene};
 
 mod motion;
+pub mod review;
 pub use motion::ShaderSurface;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

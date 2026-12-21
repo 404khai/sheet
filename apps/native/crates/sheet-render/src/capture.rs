@@ -18,6 +18,7 @@ use crate::text_host::color;
 use crate::{lay_out_in, page_box, page_of};
 
 mod preview;
+pub use preview::review;
 pub use preview::{AtlasPage, PagePreview, Preview, PreviewOptions, ShaderSurface, SkippedImage, export_image_issues, page_atlas, page_preview, preview};
 
 /// The largest side a capture may have, in device pixels: GPUs refuse bigger textures.

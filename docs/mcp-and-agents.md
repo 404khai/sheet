@@ -2,6 +2,8 @@
 
 Sheet runs a loopback [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that shares the exact same SQLite database and transaction engine as the desktop editor. Multiple agents can read and edit designs concurrently while you watch live avatars, dithered working marks, and cursors update on the canvas.
 
+For a code pull request, an agent can [open a Git checkpoint in an isolated library](./git.md#work-with-an-agent), edit it with the same tools and write a named version back to the checkout.
+
 ## Starting the MCP server
 
 - **Automatic (recommended)** — Sheet starts its MCP server at `http://127.0.0.1:4100/mcp`. [Sheet Dev](./development.md#sheet-dev) uses `http://127.0.0.1:4101/mcp` and a separate library. The commands below start the development server.
@@ -44,7 +46,7 @@ Connecting the MCP server and installing the design skill are separate steps. Cl
 
 If any managed guide file was modified locally, Sheet shows the changed paths and backs them up outside skill discovery before updating.
 
-## MCP tool catalog (64 tools)
+## MCP tool catalog (70 tools)
 
 The live server's `tools/list` response (backed by [apps/native/crates/sheet-server/src/tools.json](../apps/native/crates/sheet-server/src/tools.json)) provides the authoritative JSON Schema for every tool. See [skills/sheet-design-guide/references/mcp-tools.md](../skills/sheet-design-guide/references/mcp-tools.md) for argument tables and usage patterns.
 
@@ -56,6 +58,7 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 | **Components & code sync** | `listComponents`, `getComponent`, `importComponent`, `linkComponentUsage`, `previewComponentSync`, `confirmComponentSync`, `resetInstance` |
 | **Icons, shaders & assets** | `searchIcons`, `insertIcon`, `insertSvg`, `styleIcon`, `listShaders`, `insertShader`, `styleShader`, `listAssets` |
 | **Versions & branches** | `listVersions`, `commitVersion`, `listBranches`, `createBranch`, `proposeBranch`, `reopenBranch`, `compareBranch`, `applyBranch`, `closeBranch` |
+| **[Git & pull requests](./git.md#publish-through-mcp)** | `gitStatus`, `openGitChanges`, `writeGitVersion`, `commitGitVersion`, `pushGitBranch`, `createGitPullRequest` |
 | **Comments & multi-agent** | `listComments`, `waitForComments`, `getCommentContext`, `createComment`, `replyToComment`, `editCommentMessage`, `reactToComment`, `claimComment`, `proposeFix`, `resolveComment`, `listAgents`, `finishWork` |
 | **Screenshots & exports** | `getWebScreenshot`, `exportDesign`, `exportCode` |
 
@@ -79,6 +82,7 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 ### Concurrency and safety invariants
 
 - **Revision guards:** `applyWebTransaction` requires `expectedRevision`. `writeHtml`, `setText` and `setInteractions` accept it; omit it only to edit the latest state. A stale guard rejects the edit. For a dry run, `valid` checks the current document and `fresh` checks the requested revision. Neither reserves it.
+- If `compareBranch` returns `expectedMainName`, include it unchanged in `applyBranch`. A rename on Main during review requires a fresh comparison.
 - **Retries:** Use a new `transaction.id` for each transaction, or `idempotencyKey` for `writeHtml`, `editLayer`, `setText` or `styleTextRange`. A committed key can only replay the same intent on the same design and target. A duplicate reports `originalRevision`, `currentRevision` and the original result IDs. Unkeyed appends always create new layers. Check `tools/list` before sending guards to other tools.
 - **Targeting:** Supply at most one of `parentId`, `pageId` and `replaceId`. Element placement does not scope CSS: `writeHtml` defaults to global rules. Use `cssScope:"local"` to limit imported styles to the new roots and their descendants. `getComputedStyles` with `includeSources:true` shows where effective values came from.
 - Destructive MCP calls require explicit confirmation (`confirmed: true`). `deleteDesign` permanently removes the design, its versions, drafts and comments. Ask the user before calling it. The action can’t be undone.

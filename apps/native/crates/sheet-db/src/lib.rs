@@ -11,6 +11,7 @@ mod snapshots;
 pub mod branches;
 pub mod comments;
 pub mod frame_grids;
+pub mod repository;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -241,6 +242,16 @@ const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS `user` (`id` text PRIMARY KEY NOT NULL, `name` text NOT NULL, `email` text NOT NULL, `created_at` integer NOT NULL, `updated_at` integer NOT NULL);
 CREATE TABLE IF NOT EXISTS `design` (`id` text NOT NULL, `user_id` text NOT NULL, `name` text NOT NULL, `shapes` text NOT NULL, `pages` text NOT NULL, `canvas_version` integer DEFAULT 1 NOT NULL, `canvas_document` text, `revision` integer DEFAULT 0 NOT NULL, `archived_at` integer, `created_at` integer NOT NULL, `updated_at` integer NOT NULL, PRIMARY KEY(`id`, `user_id`), FOREIGN KEY (`user_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade);
 CREATE INDEX IF NOT EXISTS `design_user_id_idx` ON `design` (`user_id`);
+CREATE TABLE IF NOT EXISTS design_repository (
+    design_id TEXT NOT NULL, user_id TEXT NOT NULL, target TEXT NOT NULL,
+    worktree TEXT NOT NULL, branch TEXT NOT NULL, base_version TEXT, fingerprint TEXT,
+    PRIMARY KEY(design_id, user_id, target),
+    FOREIGN KEY(design_id, user_id) REFERENCES design(id, user_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS git_checkpoint_write (
+    stage TEXT PRIMARY KEY NOT NULL, worktree TEXT NOT NULL, branch TEXT NOT NULL, design_id TEXT NOT NULL,
+    previous TEXT, installed TEXT NOT NULL, committed INTEGER NOT NULL DEFAULT 0
+);
 -- Revision and listing queries can stay on the index, off the large document rows.
 CREATE INDEX IF NOT EXISTS design_head_idx ON design (user_id, id, revision, archived_at, updated_at, created_at, name);
 CREATE TABLE IF NOT EXISTS `design_draft` (`id` text NOT NULL, `design_id` text NOT NULL, `user_id` text NOT NULL, `name` text NOT NULL, `description` text DEFAULT '' NOT NULL, `status` text DEFAULT 'active' NOT NULL, `base_shapes` text NOT NULL, `shapes` text NOT NULL, `base_pages` text NOT NULL, `pages` text NOT NULL, `canvas_version` integer DEFAULT 1 NOT NULL, `base_canvas_version` integer DEFAULT 1 NOT NULL, `base_canvas_document` text, `canvas_document` text, `base_revision` integer NOT NULL, `revision` integer DEFAULT 0 NOT NULL, `applied_version_id` text, `proposed_at` integer, `applied_at` integer, `closed_at` integer, `created_at` integer NOT NULL, `updated_at` integer NOT NULL, PRIMARY KEY(`id`, `user_id`), FOREIGN KEY (`design_id`,`user_id`) REFERENCES `design`(`id`,`user_id`) ON UPDATE no action ON DELETE cascade);
@@ -279,6 +290,14 @@ CREATE TABLE IF NOT EXISTS `editor_focus` (`user_id` text PRIMARY KEY NOT NULL, 
 CREATE TABLE IF NOT EXISTS editor_session (
     user_id TEXT PRIMARY KEY NOT NULL REFERENCES editor_focus(user_id) ON DELETE CASCADE,
     stamp INTEGER NOT NULL, pid INTEGER NOT NULL, started INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS editor_git_notice (
+    user_id TEXT PRIMARY KEY NOT NULL REFERENCES editor_focus(user_id) ON DELETE CASCADE,
+    design_id TEXT NOT NULL, draft_id TEXT, stamp INTEGER NOT NULL, message TEXT
+);
+CREATE TABLE IF NOT EXISTS git_publication (
+    user_id TEXT PRIMARY KEY NOT NULL, id TEXT NOT NULL, session_hash TEXT NOT NULL,
+    request TEXT NOT NULL, expires INTEGER NOT NULL, approved INTEGER
 );
 "#;
 
@@ -356,6 +375,9 @@ impl Db {
         conn.pragma_update(None, "journal_mode", "WAL").map_err(sql("enable WAL"))?;
         Self::configure(&conn)?;
         conn.execute_batch(SCHEMA).map_err(sql("create schema"))?;
+        branches::migrate(&conn)?;
+        repository::migrate(&conn)?;
+        repository::recover_writes(&conn);
         comments::migrate(&conn)?;
         migrate_asset_scope(&conn)?;
         let now = now_ms();
@@ -699,8 +721,14 @@ impl Db {
 
     /// Puts version `version`'s document back on Main, if Main is still at `expected`.
     pub fn restore_version(&self, design: &str, version: &str, expected: i64) -> Result<(i64, Document), DbError> {
-        let doc = self.version_document(version)?;
+        let doc = self.read_version(version, Some(design), None)?;
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin version restore"))?;
         let revision = self.save(design, &doc, expected)?;
+        if self.design_name(design)? != doc.name {
+            self.rename(design, &doc.name)?;
+        }
+        tx.commit().map_err(sql("commit version restore"))?;
+        self.shared.signal();
         Ok((revision, doc))
     }
 
@@ -899,9 +927,16 @@ impl Db {
     }
 
     pub fn version_document(&self, version: &str) -> Result<Document, DbError> {
+        self.read_version(version, None, None)
+    }
+
+    fn read_version(&self, version: &str, design: Option<&str>, draft: Option<&str>) -> Result<Document, DbError> {
         let json: Option<Option<String>> = self
             .conn
-            .query_row("SELECT canvas_document FROM design_version WHERE id = ?1 AND user_id = ?2", params![version, LOCAL_USER], |r| r.get(0))
+            .query_row(
+                "SELECT canvas_document FROM design_version WHERE id = ?1 AND user_id = ?2 AND (?3 IS NULL OR (design_id = ?3 AND draft_id IS ?4))",
+                params![version, LOCAL_USER, design, draft], |r| r.get(0),
+            )
             .optional()
             .map_err(sql("read version"))?;
         let json = json.ok_or_else(|| DbError::NotFound { design: version.into() })?.ok_or_else(|| DbError::NoDocument { design: version.into() })?;
@@ -1561,6 +1596,26 @@ mod tests {
             db.create_asset(Some("missing"), "scoped.png", "image/png", b"i"),
             Err(DbError::NotFound { .. }),
         ));
+    }
+
+    #[test]
+    fn restoring_a_name_only_version_updates_main_atomically() {
+        let db = Db::in_memory().expect("db");
+        let design = db.create("Cart").expect("design");
+        let id = &design.id;
+        let save = |message| db.commit_version(id, message, &db.get(id).expect("main").document, false).expect("save").expect("version");
+        save("First");
+        db.rename(id, "Billing").expect("rename");
+        let v = save("New name");
+        db.rename(id, "Shop").expect("another rename");
+        let other = db.create("Other").expect("design");
+        assert!(db.restore_version(&other.id, &v.id, other.revision).is_err());
+        db.restore_version(id, &v.id, design.revision).expect("restore");
+        assert_eq!(db.design_name(id).expect("name"), "Billing");
+        assert_eq!(db.current_design(id).expect("document").1.name, "Billing");
+        db.rename(id, "Store").expect("rename");
+        assert!(db.restore_version(id, &v.id, design.revision).is_err());
+        assert_eq!(db.design_name(id).expect("preserved"), "Store");
     }
 
     #[test]
