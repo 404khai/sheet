@@ -411,6 +411,7 @@ impl Document {
             return Err(format!("a component has at most {MAX_PROPS} props"));
         }
         let mut names = HashSet::new();
+        let mut locals = HashSet::new();
         let mut slots: Vec<&str> = Vec::new();
         for p in props {
             // `children` is React's own slot; only a slot may take that name.
@@ -423,8 +424,8 @@ impl Document {
             if !names.insert(p.name.as_str()) {
                 return Err(format!("the prop `{}` is declared twice", p.name));
             }
-            if p.name != sheet_jsx::prop_local(&p.name) && props.iter().any(|q| q.name == sheet_jsx::prop_local(&p.name)) {
-                return Err(format!("`{}` and `{}` would share a local name; rename one", p.name, sheet_jsx::prop_local(&p.name)));
+            if !locals.insert(sheet_jsx::prop_local(&p.name)) {
+                return Err(format!("`{}` would share the local name `{}` with another prop; rename one", p.name, sheet_jsx::prop_local(&p.name)));
             }
             let in_template = |t: &str| self.template_owner(t).as_deref() == Some(component.id.as_str());
             let target = match &p.kind {

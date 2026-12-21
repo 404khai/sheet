@@ -1,5 +1,9 @@
 use super::*;
 
+fn locals_of(source: &str) -> BTreeMap<String, String> {
+    locals(source, "Badge").unwrap()
+}
+
 const APP: &str = include_str!("../fixtures/app.tsx");
 const CONTROLS: &str = include_str!("../fixtures/window-controls.tsx");
 
@@ -540,6 +544,13 @@ fn quoted_aria_and_data_props_are_renamed_to_local_names() {
     assert_eq!(span.attrs["title"], prop("title"));
     assert_eq!(prop("aria-label").jsx(), "ariaLabel");
     assert_eq!(prop("data-x} onClick={run()").jsx(), "null");
+    let locals = [("aria-label".to_owned(), "label".to_owned())].into();
+    assert_eq!(prop("aria-label").jsx_with(&locals), "label");
+    assert_eq!(locals_of(source)["aria-label"], "ariaLabel");
+    assert_eq!(locals_of(source)["title"], "heading");
+    assert_eq!(locals_of(source)["className"], "className");
+    let odd_keys = r#"export function Odd({ label }: { label?: string; 0?: string; ['x']?: string }) { return <i>{label}</i> }"#;
+    assert_eq!(parse(odd_keys, "Odd").unwrap().props[0].kind, Kind::Text);
     for (code, message) in [
         ("({ 'aria-label': ariaLabel }) => <i aria-label={aria}/>", "Unknown value aria"),
         ("({ 'on-click': onClick }) => <i/>", "aria-* or data-*"),

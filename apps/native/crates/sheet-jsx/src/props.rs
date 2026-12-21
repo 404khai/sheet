@@ -99,7 +99,7 @@ impl<'t> Types<'t> {
         }
         for property in children(ty) {
             if property.kind() == "property_signature" {
-                let name = key_name(self.source, field(property, "name")?)?;
+                let Ok(name) = key_name(self.source, field(property, "name")?) else { continue };
                 if let Some(ty) = property.child_by_field_name("type") {
                     fields.insert(name, ty);
                 }
@@ -274,6 +274,15 @@ pub fn variant_parameter(
         param,
         format!("Can't locate `{name}` in the inline props type"),
     ))
+}
+
+/// Each prop's local name in `symbol`'s parameter: `aria-label` → `ariaLabel` for
+/// `'aria-label': ariaLabel`, and the prop's own name when it isn't renamed.
+pub fn locals(source: &str, symbol: &str) -> Result<BTreeMap<String, String>, String> {
+    let tree = tree(source)?;
+    let root = tree.root_node();
+    let inputs = inputs(source, root, function(source, root, symbol)?.node)?;
+    Ok(inputs.locals.iter().map(|(local, &i)| (inputs.props[i].name.clone(), (*local).to_owned())).collect())
 }
 
 pub(super) fn inputs<'t>(
