@@ -122,6 +122,13 @@ fn physical_recording_wins_over_tab_navigation_and_reset_is_reversible() {
 }
 
 #[test]
+fn shift_0_defaults_to_actual_size() {
+    let defaults = Bindings::default();
+    assert_eq!(defaults.keys(Command::ActualSize), &["shift+0".parse().expect("shift+0")]);
+    assert_eq!(defaults.owner(&"shift+0".parse().expect("shift+0")), Some(Command::ActualSize));
+}
+
+#[test]
 fn hold_z_is_zoom_while_mod_z_stays_undo() {
     let defaults = Bindings::default();
     assert_eq!(defaults.keys(Command::Zoom), &["z".parse().expect("z")]);

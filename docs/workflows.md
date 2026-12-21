@@ -172,6 +172,7 @@ On Windows and Linux, substitute `Ctrl` for `⌘` and `Alt` for `⌥`.
 | | `Z` + click (`⌥` zooms out) | Zoom about the pointer |
 | | `Z` + drag | Marquee zoom to fit the dragged area |
 | | `⌘+` / `⌘-` / `⌘0` | Zoom in / Zoom out / Zoom to fit |
+| | `⇧0` | Actual size (100%) |
 | | `⌘` + right-click | Pick layer under pointer |
 | | `Esc` | Deselect, exit text editing, or exit Play |
 | **Layers** | `⌘Z` / `⇧⌘Z` | Undo / Redo |
