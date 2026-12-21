@@ -857,3 +857,42 @@ fn plaintext_paragraphs_take_their_own_direction_and_overrides_survive_line_brea
     let (over, _) = runs.iter().find(|(r, _)| r.text.contains("def")).expect("override");
     assert_eq!(over.text, "\u{202E}abc\n\u{202E}def\u{202C}");
 }
+
+#[test]
+fn webp_encode_keeps_rgba_and_starts_with_riff_webp() {
+    // Checker of opaque red and fully transparent green; WebP must keep alpha.
+    let mut rgba = Vec::with_capacity(4 * 4 * 4);
+    for y in 0..4 {
+        for x in 0..4 {
+            if (x + y) % 2 == 0 {
+                rgba.extend_from_slice(&[255, 0, 0, 255]);
+            } else {
+                rgba.extend_from_slice(&[0, 255, 0, 0]);
+            }
+        }
+    }
+    let bytes = capture::encode(&rgba, 4, 4, ImageFormat::Webp).expect("webp");
+    assert!(bytes.starts_with(b"RIFF"), "WebP container starts with RIFF");
+    assert_eq!(&bytes[8..12], b"WEBP");
+    let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::WebP)
+        .expect("decode webp")
+        .into_rgba8();
+    assert_eq!(decoded.dimensions(), (4, 4));
+    // Lossy quality 88 may nudge RGB by a few levels; alpha must still distinguish opaque vs clear.
+    assert!(near(decoded.get_pixel(0, 0), [255, 0, 0]));
+    assert_eq!(decoded.get_pixel(0, 0).0[3], 255);
+    assert!(decoded.get_pixel(1, 0).0[3] < 16, "transparent samples stay near-transparent, got {:?}", decoded.get_pixel(1, 0).0);
+}
+
+#[test]
+fn webp_capture_matches_png_bounds_when_gpu_is_available() {
+    let mut opts = opts(Some("b"), 1.0);
+    opts.format = ImageFormat::Webp;
+    let Some(shot) = capture_or_skip(doc(), &opts) else { return };
+    assert_eq!(shot.format, ImageFormat::Webp);
+    assert!(shot.bytes.starts_with(b"RIFF"));
+    assert_eq!(&shot.bytes[8..12], b"WEBP");
+    let image = decode(&shot);
+    assert_eq!(image.dimensions(), (40, 40));
+    assert!(image.pixels().all(|p| near(p, [0, 0, 255])));
+}

@@ -1,5 +1,5 @@
 //! Offscreen captures: a page or one node rendered by Rune's GPU renderer with no window, read
-//! back and encoded as PNG or JPG. The same paint code draws the editor canvas, so a capture
+//! back and encoded as PNG, JPG, or WebP. The same paint code draws the editor canvas, so a capture
 //! shows what the person sees.
 
 use std::cell::RefCell;

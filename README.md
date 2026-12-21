@@ -32,7 +32,7 @@ Sheet is a native desktop design app for macOS, Windows, and Linux built in Rust
 - **Review with comments, drafts, and version history.** Pin comments, regions, markup, and image attachments to the canvas, assign threads to an agent, review proposals in isolated drafts (`active → proposed → applied | closed`) with conflict-by-conflict merge, and save named version commits.
 - **[Track designs alongside code](./docs/git.md).** Connect a Git checkout in History, write a saved version as readable JSON and images, and compare affected frames before merging a draft or pull request.
 - **[Share a live, view-only link](docs/workflows.md#share-a-view-only-link).** Set up one address on your Cloudflare domain and share several designs from your desktop. See guests join under random names and revoke each link independently.
-- **Export one-way or share a local hand-off link.** Export PNG, JPG, SVG, PDF, HTML, React (`.tsx`/`.jsx`) with CSS or Tailwind, or whole-document JSON — or generate a signed, expiring local hand-off link for external tools.
+- **Export one-way or share a local hand-off link.** Export PNG, JPG, WebP, SVG, PDF, HTML, React (`.tsx`/`.jsx`) with CSS or Tailwind, or whole-document JSON — or generate a signed, expiring local hand-off link for external tools.
 
 ## Install
 
@@ -97,7 +97,7 @@ cargo run -p sheet-server --bin sheet-mcp -- --stdio # MCP over stdio
 1. **Create a design.** Open Sheet and click **New design** from the Home grid (or press `⌘K` / `Ctrl+K` to search existing designs).
 2. **Add a frame and layers.** Press **F** to place a frame from the device preset list (Phone, Tablet, Desktop, Slide, Smartwatch, Paper, Social media), then use **R** (Rectangle), **T** (Text), **P** (Pen), or the **Icons**, **Shaders**, and **Assets** tabs. Use the right-hand inspector for flex/grid layout, CSS rules, variables, and motion.
 3. **Preview with Play.** Add a hover rule, animation, or prototype interaction, select the interactive layer or frame, and press **Play** (`⌘↩`) to test it on the canvas or in a live browser window. Press `Esc` to return to editing.
-4. **Collaborate or export.** Press **C** to pin a review comment for a connected AI agent, or open **Export** to save PNG, JPG, SVG, PDF, HTML, React/Tailwind, or JSON.
+4. **Collaborate or export.** Press **C** to pin a review comment for a connected AI agent, or open **Export** to save PNG, JPG, WebP, SVG, PDF, HTML, React/Tailwind, or JSON.
 
 ## Connect an AI agent (MCP)
 
