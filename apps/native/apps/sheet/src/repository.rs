@@ -1,5 +1,7 @@
 //! History owns the connection, one per Main or draft. Keep Git, file IO,
 //! database reads of historical canvases and GPU comparisons off the UI thread.
+pub mod picker;
+
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
@@ -41,6 +43,7 @@ enum Done {
 
 pub struct Job {
     target: Option<Target>,
+    pub progress: &'static str,
     done: mpsc::Receiver<Result<Done, String>>,
 }
 
@@ -114,7 +117,7 @@ fn status(app: &mut App, message: String) {
     }
 }
 
-fn run(app: &mut App, message: &str, work: impl FnOnce(&Db) -> Result<Done, String> + Send + 'static) {
+fn run(app: &mut App, message: &'static str, work: impl FnOnce(&Db) -> Result<Done, String> + Send + 'static) {
     if app.git_job.is_some() {
         status(app, "Wait for the current History action to finish.".into());
         return;
@@ -125,15 +128,17 @@ fn run(app: &mut App, message: &str, work: impl FnOnce(&Db) -> Result<Done, Stri
     };
     let (send, done) = mpsc::channel();
     let wake = app.save_wake.clone();
-    match sheet_render::workers::spawn_background(move || {
+    // A slow clone must leave the shared thumbnail and rendering workers free.
+    match std::thread::Builder::new().name("sheet-history".into()).stack_size(8 * 1024 * 1024).spawn(move || {
+        sheet_render::workers::background_thread();
         let result = Db::open_worker(&path).map_err(|e| e.to_string()).and_then(|db| work(&db));
         let _ = send.send(result);
         if let Some(wake) = wake {
             wake();
         }
     }) {
-        Ok(()) => {
-            app.git_job = Some(Job { target: app.editor().map(Target::of), done });
+        Ok(_) => {
+            app.git_job = Some(Job { target: app.editor().map(Target::of), progress: message, done });
             if app.editor().is_some() {
                 status(app, message.into());
             }
@@ -158,9 +163,26 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
         Err(_) => Err("History stopped unexpectedly. Reopen History and try again.".into()),
     };
-    let current = job.target == app.editor().map(Target::of);
+    let target = job.target.clone();
+    let current = target == app.editor().map(Target::of);
     app.git_job = None;
     if !current {
+        // A connection may finish while its tab is parked. Keep its History
+        // and progress notice in sync without switching the active design.
+        if let Some(target) = target
+            && let Some(ed) = app.background.iter_mut().find(|ed| Target::of(ed) == target)
+            && let Ok(db) = &app.db
+        {
+            ed.checkout = Checkout::Unknown;
+            ed.status_seen = None;
+            ed.status = match result {
+                Ok(Done::Linked(message)) => Some(message),
+                Err(message) => Some(format!("Git error. {message}")),
+                _ => None,
+            };
+            ed.refresh_versions(db);
+            return true;
+        }
         if let Err(error) = result {
             status(app, format!("Git error. {error}"));
         }
@@ -221,7 +243,7 @@ fn read(app: &mut App, dir: PathBuf) {
     run(app, "Opening from Git…", move |db| db.open_repository(&dir).map(Done::Open).map_err(|e| e.to_string()));
 }
 
-fn connect(app: &mut App, tx: &mut Tx) {
+fn connect_folder(app: &mut App, tx: &mut Tx) {
     let Some(target) = app.editor().map(Target::of) else { return };
     tx.open_folder(rune::FileDialogOptions { title: "Connect a Git repository or worktree".into(), ..Default::default() }, move |app: &mut App, result, _| {
         if app.editor().map(Target::of).as_ref() != Some(&target) {
@@ -250,6 +272,10 @@ fn publish(app: &mut App, link: Link, version: String) {
 }
 
 fn menu(app: &mut App) {
+    if app.git_job.is_some() {
+        status(app, "Wait for the current History action to finish.".into());
+        return;
+    }
     let Some(ed) = app.editor() else { return };
     let Some(link) = ed.repository.as_ref() else { return };
     let dir = link.tree.root.join("design").join(&ed.design.id);
@@ -265,7 +291,13 @@ fn menu(app: &mut App) {
             });
         }
         "read" => read(app, dir.clone()),
-        "link" => connect(app, tx),
+        "link" => picker::open(app, tx),
+        "copy" => {
+            let Some(link) = app.editor().and_then(|e| e.repository.as_ref()) else { return };
+            tx.copy_then(link.tree.root.display().to_string(), |app: &mut App, result, _| {
+                status(app, if result.is_ok() { "Copied checkout path." } else { "Could not copy the checkout path. Check clipboard access." }.into());
+            });
+        }
         "disconnect" => app.with_editor(|ed, db| {
             ed.status = Some(match db.disconnect_repository(&ed.design.id, ed.branch.as_ref().map(|b| b.id.as_str())) {
                 Ok(()) => {
@@ -286,7 +318,8 @@ fn menu(app: &mut App) {
     }
     app.open_menu(
         menu.item(Item::new("refresh", "Refresh Git status").icon(&solid::HISTORY))
-            .item(Item::new("link", "Change worktree…").icon(&solid::FOLDER_OPEN))
+            .item(Item::new("copy", "Copy checkout path").icon(&solid::COPY))
+            .item(Item::new("link", "Change repository…").icon(&solid::FOLDER_OPEN))
             .separator()
             .item(Item::new("disconnect", "Disconnect").icon(&solid::LINK)),
     );
@@ -297,7 +330,7 @@ pub fn connection(t: &Theme, ed: &Editor) -> El {
     let Some(link) = &ed.repository else {
         return line
             .child(label("Git repository", ty::MEDIUM, t.ink).grow(1.))
-            .child(ghost(t, "git/connect", "Connect…").help("Link this design or draft to a local Git branch").on_press(connect));
+            .child(ghost(t, "git/connect", "Connect…").help("Choose a GitHub repository, paste a URL or open a local checkout").on_press(picker::open));
     };
     let name = link.tree.root.file_name().unwrap_or_default().to_string_lossy();
     let title = format!("{name} / {}", link.tree.branch);

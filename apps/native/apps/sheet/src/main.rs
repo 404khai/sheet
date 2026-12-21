@@ -101,6 +101,7 @@ pub struct App {
     last_db_stamp: Option<(u64, i64)>,
     external_edits: editor::ExternalEdits,
     git_job: Option<repository::Job>,
+    git_picker: repository::picker::Picker,
     git_notice_since: i64,
     git_home_error: Option<(String, f64)>,
     save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
@@ -242,6 +243,7 @@ impl App {
             last_db_stamp: None,
             external_edits: Default::default(),
             git_job: None,
+            git_picker: Default::default(),
             git_notice_since: sheet_db::now_ms(),
             git_home_error: None,
             save_wake: None,
@@ -654,6 +656,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = onboarding::poll(s, tx);
     changed |= s.poll_figma_import(tx);
     changed |= repository::poll(s, tx);
+    changed |= repository::picker::poll(s, tx);
     if let Some((_, until)) = &mut s.git_home_error {
         if *until == 0.0 { *until = clock + 6.0; }
         if *until <= clock || !matches!(s.screen, Screen::Home(_)) {
@@ -768,6 +771,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             // A notice leaves on its own after six seconds.
             match (&e.status, &e.status_seen) {
                 (None, _) => e.status_seen = None,
+                (Some(m), _) if s.git_job.as_ref().is_some_and(|job| job.progress == m) => {}
                 (Some(m), Some((seen, at))) if m == seen => {
                     if clock - at >= 6.0 {
                         e.status = None;
@@ -874,11 +878,21 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(dialog) = &s.figma_import.link_dialog {
         root = root.child(figma_import::link_dialog(&s.theme(cx), dialog));
     }
+    if let Some(dialog) = s.git_picker.view(&s.theme(cx)) {
+        root = root.child(dialog);
+    }
     root
 }
 
 /// Tab navigation precedes focused controls. A recording owns the whole window.
 fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.git_picker.visible() {
+        if ev.key == Key::Escape {
+            repository::picker::dismiss(s);
+            return true;
+        }
+        return false;
+    }
     if s.settings.is_some() {
         return settings::shortcuts::capture(s, ev, tx);
     }
@@ -955,6 +969,7 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.git_picker.visible() { return false; }
     if s.settings.is_some() {
         if settings::shortcuts::capture(s, ev, tx) { return true; }
         if ev.key == Key::Escape { s.settings = None; return true; }

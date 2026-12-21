@@ -7,10 +7,22 @@ Sheet keeps your working canvas, undo history, comments and drafts in the local 
 ## Share a design
 
 1. Open **History** and save a version with a short description.
-2. Choose **Git repository → Connect…** and select a trusted local repository or worktree with a branch checked out. Git must be on your path.
+2. Choose **Git repository → Connect…**. Search your GitHub repositories, paste a clone URL, or choose a local checkout. Git must be installed.
 3. Click **Write version to Git folder**. Sheet writes the latest saved version of the active design or draft. Any newer canvas edits stay local.
 4. Review the changes in your Git client and commit the design folder alongside your code. For a separate design commit, choose **… → Commit only this design** in History. Sheet uses the version name, respects Git hooks and signing, and leaves unrelated staged work alone.
 5. Push the branch and open a pull request in your Git client or [authorize your agent to publish it](#work-with-an-agent).
+
+### Choose a repository
+
+![Connect repository with search and read-only status](./images/git-picker.png)
+
+- **GitHub** uses the active GitHub.com account in GitHub CLI. Sign in with `gh auth login` and refresh if needed. Search by owner or name, then click a result or press Return. Archived, disabled and read-only repositories are unavailable.
+- **Repository URL** accepts HTTPS and Git SSH links such as `https://github.com/team/site` and `git@github.com:team/site.git`. Use your Git credentials or SSH key. Keep tokens out of the URL.
+- **Choose local folder…** connects an existing checkout or worktree on its current branch, including while offline.
+
+For a remote, Sheet creates a shallow checkout of the default branch under `repositories/` beside your library. Only `design/` appears in the working tree. Use **… → Copy checkout path** to open it in a Git client. Reconnecting preserves local commits. Connecting never publishes a design. Choose a local checkout if you need another branch or full history.
+
+### Files in Git
 
 For example, a project with one design might contain these files.
 

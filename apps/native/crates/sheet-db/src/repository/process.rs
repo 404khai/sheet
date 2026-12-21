@@ -37,7 +37,7 @@ pub(super) fn failure(output: &Output, fallback: &str) -> DbError {
         "error connecting",
         "unable to access the internet",
     ]) {
-        "Could not reach the remote. Check your connection and verify the branch or pull request before retrying. Local work is safe."
+        "Could not reach the remote. Check your connection. Verify any pending push or PR before retrying. Local work is safe."
     } else if has(&["certificate", "host key verification failed", "host identification has changed", "tls handshake"]) {
         "Could not verify the remote server. Check its address and trusted keys before retrying."
     } else if has(&["non-fast-forward", "fetch first", "stale info"]) {
@@ -48,13 +48,14 @@ pub(super) fn failure(output: &Output, fallback: &str) -> DbError {
         "A pull request already exists for this branch. Open it on GitHub."
     } else if has(&["no commits between"]) {
         "There are no new commits for this pull request. Verify the base and head branches."
+    } else if has(&["gh auth login"]) {
+        "Sign in to GitHub with gh auth login, then refresh repositories."
     } else if has(&["rate limit", "http 429"]) {
         "GitHub’s rate limit was reached. Wait before trying again."
     } else if has(&[
         "authentication failed",
         "could not read username",
         "terminal prompts disabled",
-        "gh auth login",
         "bad credentials",
         "http 401",
         "permission denied (publickey",
@@ -102,7 +103,7 @@ fn stop(child: &mut std::process::Child) {
 pub(super) fn network(cmd: &mut Command, input: Option<Vec<u8>>, fallback: &str) -> Result<Vec<u8>> {
     let result = run(cmd, input, Duration::from_secs(60)).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound if is_gh(cmd) => error("Could not start GitHub CLI. Install gh and sign in to GitHub first."),
-        std::io::ErrorKind::TimedOut => error("The request timed out. Check your connection, remote branch and open pull requests before retrying."),
+        std::io::ErrorKind::TimedOut => error("The request timed out. Check your connection and verify any pending push or PR before retrying."),
         _ => error(fallback),
     })?;
     if !result.status.success() {

@@ -1,5 +1,6 @@
 //! Git transports selected versions. Autosave never touches a checkout.
 //! Only an explicit design-only commit stages files.
+pub mod connect;
 mod process;
 mod remote;
 pub use remote::PullRequest;
@@ -367,11 +368,15 @@ impl Db {
     }
 
     pub fn connect_repository(&self, id: &str, draft: Option<&str>, folder: &Path) -> Result<Link> {
+        self.connect_checkout(id, draft, folder, self.repository(id, draft)?)
+    }
+
+    fn connect_checkout(&self, id: &str, draft: Option<&str>, folder: &Path, previous: Option<Link>) -> Result<Link> {
         let tree = Worktree::discover(folder)?;
         let dir = tree.directory(id)?;
-        let (_, doc) = self.live_document(id, draft)?;
+        let (revision, doc) = self.live_document(id, draft)?;
         let mut fingerprint = None;
-        let mut version = None;
+        let mut checkpoint = None;
         if dir.try_exists().map_err(io)? {
             let (existing, digest) = Snapshot::read(&dir)?;
             fingerprint = Some(digest);
@@ -385,11 +390,19 @@ impl Db {
                     return Err(error("Images differ. Use Open from Git to review this design."));
                 }
             }
-            version = Some(self.repository_version(id, draft, &base)?);
+            checkpoint = Some(base);
         }
         tree.verify()?;
+        // Keep the write lock off the network and filesystem scans. A second
+        // window can change the connection or close a draft while those run.
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin Git connection"))?;
+        if self.repository(id, draft)? != previous || self.live_design_revision(id, draft)? != Some(revision) {
+            return Err(error("The design or Git connection changed. Refresh History and try again."));
+        }
+        let version = checkpoint.map(|base| self.repository_version(id, draft, &base)).transpose()?;
         let link = Link { tree, version, fingerprint };
         self.link(id, draft, &link)?;
+        tx.commit().map_err(sql("save Git connection"))?;
         Ok(link)
     }
 
