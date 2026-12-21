@@ -3,7 +3,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use super::{ARRIVE, AgentMotion, Area, Beat, Build, FOCUS, Trace};
+use super::{ARRIVE, AgentMotion, Area, Beat, FOCUS, Trace, reveal::{Reveal, Shape}};
 use crate::{
     editor::Editor,
     icons::cursor_mark,
@@ -116,13 +116,19 @@ impl AgentMotion {
                     layer.child(el().key("canvas/focus").absolute(x - px, y - py).inert().a11y_hidden().child(mark));
             }
         }
-        if let Some(build) = &self.build {
-            layer = build_up(accent, build, ed, layer);
+        if let Some(reveal) = &self.reveal {
+            layer = build_up(t, reveal, ed, layer);
         }
         let Some(trace) = &self.trace else { return layer };
         let age = trace.age();
         let alpha = trace.opacity();
         for (i, &area) in trace.rects.iter().enumerate() {
+            if matches!(trace.phase, Beat::Applied)
+                && let Area::Layer(rect) = area
+                && self.reveal.as_ref().is_some_and(|r| r.roots.contains(&rect))
+            {
+                continue;
+            }
             let Some([x, y, w, h]) = area.screen(ed) else { continue };
             let local = age - i as f32 * 0.035;
             if local < 0. {
@@ -153,44 +159,48 @@ impl AgentMotion {
 /// 4×4 ordered-dither thresholds.
 const BAYER: [[f32; 4]; 4] = [[0., 8., 2., 10.], [12., 4., 14., 6.], [3., 11., 1., 9.], [15., 7., 13., 5.]];
 /// Most dither cells across one new subtree.
-const CELLS: f32 = 480.;
+const CELLS: f32 = 320.;
 
-/// Each new layer's outline flashes in turn, outermost first, while a band of
-/// dithered cells sweeps down each new subtree.
-fn build_up(accent: Color, build: &Build, ed: &Editor, mut layer: El) -> El {
+/// Each placeholder stays anchored to the layout and gives way to exactly
+/// its own layer. A thin, grainy highlight travels across the new composition.
+fn build_up(t: &Theme, reveal: &Reveal, ed: &Editor, mut layer: El) -> El {
     let [px, py] = ed.pan;
     let z = ed.zoom;
-    let age = build.started.elapsed().as_secs_f32();
-    let stagger = build.stagger();
-    for (i, &[x, y, w, h]) in build.outlines.iter().enumerate() {
-        let local = age - i as f32 * stagger;
-        if !(0. ..0.55).contains(&local) {
-            continue;
-        }
-        let alpha = ease(local / 0.06) * (1. - ease((local - 0.12) / 0.43));
-        layer = layer.child(
-            el().key(format!("agent/build/{i}"))
-                .absolute(x * z, y * z)
-                .size((w * z).max(1.), (h * z).max(1.))
-                .inert()
-                .a11y_hidden()
-                .border(1., accent.alpha(0.85 * alpha))
-                .fill(accent.alpha(0.05 * alpha)),
-        );
+    let accent = t.selection;
+    let ink = t.ink.mix(accent, 0.22);
+    for (i, part) in reveal.parts.iter().enumerate() {
+        let alpha = 1. - part.alpha.get();
+        if alpha <= 0. || Area::Layer(part.rect).screen(ed).is_none() { continue; }
+        let [x, y, w, h] = part.rect.map(|v| v * z);
+        let shape = el().key(format!("agent/skeleton/{i}"))
+            .absolute(x, y).size(w, h).inert().a11y_hidden().instant_changes();
+        layer = layer.child(match &part.shape {
+            Shape::Group => shape.radius(6.).border(1., ink.alpha(0.11 * alpha)).fill(ink.alpha(0.05 * alpha)),
+            Shape::Block(radius) => {
+                let strength = if w * h > 48_000. { 0.09 } else { 0.17 };
+                shape.radius((radius * z).max(4.).min(w.min(h) * 0.5)).fill(ink.alpha(strength * alpha))
+            }
+            Shape::Text(lines) => lines.iter().fold(shape, |shape, line| {
+                let [l, t, width, height] = line.map(|v| v * z);
+                shape.child(el().absolute(l, t).size(width, height).radius(height * 0.5).fill(ink.alpha(0.24 * alpha)))
+            }),
+        });
     }
-    let p = age / 0.7;
+    let p = reveal.started.elapsed().as_secs_f32() / 0.54;
     if p >= 1. {
         return layer;
     }
-    for (n, &rect) in build.roots.iter().take(4).enumerate() {
+    for (n, &rect) in reveal.roots.iter().enumerate() {
         let Some([sx, sy, sw, sh]) = Area::Layer(rect).screen(ed) else { continue };
         let cell = (sw * sh / CELLS).sqrt().max(6.);
         let (cols, rows) = ((sw / cell).ceil() as usize, (sh / cell).ceil() as usize);
-        let mut sweep = el().key(format!("agent/dither/{n}")).absolute(sx - px, sy - py).size(sw, sh).inert().a11y_hidden().clip_rounded(0.);
+        let mut sweep = el().key(format!("agent/dither/{n}")).absolute(sx - px, sy - py)
+            .size(sw, sh).inert().a11y_hidden().instant_changes().clip_rounded(0.);
         for r in 0..rows {
             for c in 0..cols {
-                // Mostly top to bottom, broken up by the dither threshold.
-                let threshold = 0.6 * r as f32 / rows.max(1) as f32 + 0.4 * (BAYER[r % 4][c % 4] + 0.5) / 16.;
+                // Sweep along the longer dimension, including narrow nav bars.
+                let along = if sw > sh { c as f32 / cols as f32 } else { r as f32 / rows as f32 };
+                let threshold = 0.72 * along + 0.28 * (BAYER[r % 4][c % 4] + 0.5) / 16.;
                 let d = (threshold - p * 1.15 + 0.1).abs();
                 if d >= 0.1 {
                     continue;
@@ -200,7 +210,7 @@ fn build_up(accent: Color, build: &Build, ed: &Editor, mut layer: El) -> El {
                 sweep = sweep.child(
                     el().absolute(c as f32 * cell, r as f32 * cell)
                         .size(cell - 1., cell - 1.)
-                        .fill(tint.alpha(0.32 * strength)),
+                        .fill(tint.alpha(0.20 * strength * (1. - ease(p)))),
                 );
             }
         }

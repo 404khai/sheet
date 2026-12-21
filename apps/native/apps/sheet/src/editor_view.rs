@@ -2046,7 +2046,9 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
             // Duplicated designs share node IDs, and Rune keeps these memos across tabs. A commit
             // inside one frame bumps that frame's generation only, so the rest keep their memo.
             let frame_gen = id.and_then(|id| ed.frame_gens.get(id)).copied().unwrap_or(0);
-            let version = (&ed.design.id, ed.canvas_gen, frame_gen, live_gen, motion_gen, holds_selection, t.dark, lifting, scale.to_bits(), lod.map(f32::to_bits), allow_cache);
+            // A cached texture would freeze its children's live reveal opacity.
+            let cache_frame = allow_cache && !id.is_some_and(|id| ed.agent_motion.revealing_frame(id));
+            let version = (&ed.design.id, ed.canvas_gen, frame_gen, live_gen, motion_gen, holds_selection, t.dark, lifting, scale.to_bits(), lod.map(f32::to_bits), cache_frame);
             let paint_awaits = &ed.paint_awaits;
             let lists = &mut lists;
             world = world.child(memo(key.clone(), version, move || {
@@ -2060,7 +2062,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
                 let painted = painted.unwrap_or_else(el).key(key);
                 // Settled frames rasterize once and composite as a texture while the camera pans,
                 // zooms or another frame resizes; the frame being dragged draws live.
-                if allow_cache && live_gen == 0 && motion_gen == 0 && paint_fits_box(&paint.layout.boxes[r]) {
+                if cache_frame && live_gen == 0 && motion_gen == 0 && paint_fits_box(&paint.layout.boxes[r]) {
                     painted.cache()
                 } else {
                     painted

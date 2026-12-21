@@ -4,6 +4,8 @@ mod badge;
 pub(crate) mod dither;
 mod follow;
 mod paint;
+mod reveal;
+use reveal::Reveal;
 pub(crate) use badge::badges;
 pub(crate) use follow::pill as follow_pill;
 
@@ -32,7 +34,6 @@ pub struct AgentMotion {
     trace: Option<Trace>,
     focus: Option<(Instant, Area)>,
     reveal: Option<Reveal>,
-    build: Option<Build>,
     follow: follow::Follow,
     glide: Option<follow::Glide>,
     insert: Option<follow::InsertReveal>,
@@ -48,28 +49,6 @@ pub struct AgentMotion {
 
 /// How long a page reached by following takes to fade in.
 const ARRIVE: f32 = 0.32;
-
-/// New layers arrive one outline at a time, with a dither sweep over each new subtree.
-struct Build {
-    started: Instant,
-    /// The new subtrees' own boxes, in page points.
-    roots: Vec<[f32; 4]>,
-    /// Every new element's box, roots first, in page points.
-    outlines: Vec<[f32; 4]>,
-}
-
-/// Most outlines drawn for one arrival.
-const OUTLINES: usize = 40;
-
-impl Build {
-    fn stagger(&self) -> f32 {
-        (0.45 / self.outlines.len().max(1) as f32).min(0.03)
-    }
-
-    fn length(&self) -> f32 {
-        self.stagger() * self.outlines.len() as f32 + 0.55
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Area {
@@ -96,21 +75,6 @@ enum Beat {
     Working,
     Inspected(f32),
     Applied,
-}
-
-/// Only new subtrees fade in. The alpha is shared with Rune's frame memo and
-/// must be restored to 1 even if this animation is interrupted.
-struct Reveal {
-    started: Instant,
-    roots: Vec<String>,
-    alpha: Live<f32>,
-    previous_stage: Option<Color>,
-}
-
-impl Drop for Reveal {
-    fn drop(&mut self) {
-        self.alpha.set(1.);
-    }
 }
 
 impl Trace {
@@ -249,26 +213,6 @@ impl Editor {
             }
             node = self.doc.nodes.get(node)?.parent_id()?;
         }
-    }
-
-    /// The boxes of the elements in the new subtrees, outermost first.
-    fn new_outlines(&self, roots: &[String]) -> Vec<[f32; 4]> {
-        let mut queue: std::collections::VecDeque<&str> = roots.iter().map(String::as_str).collect();
-        let mut rects = Vec::new();
-        while let Some(id) = queue.pop_front() {
-            if rects.len() == OUTLINES {
-                break;
-            }
-            if matches!(self.doc.nodes.get(id), Some(sheet_model::Node::Element(_)))
-                && let Some(rect) = self.displayed_rect(id)
-                && rect[2] >= 1.
-                && rect[3] >= 1.
-            {
-                rects.push(rect);
-            }
-            queue.extend(self.index.children(id).iter().map(String::as_str));
-        }
-        rects
     }
 
     /// The top-level frame on this page that holds `id`.
@@ -455,20 +399,8 @@ impl Editor {
             phase: Beat::Applied,
             follows: true,
         });
-        if !roots.is_empty() {
-            self.agent_motion.build = Some(Build {
-                started: start,
-                roots: roots.iter().filter_map(|id| self.displayed_rect(id)).collect(),
-                outlines: self.new_outlines(&roots),
-            });
-        }
         if stage_changed || !roots.is_empty() {
-            self.agent_motion.reveal = Some(Reveal {
-                started: start,
-                roots,
-                alpha: Live::new(0.),
-                previous_stage: stage_color(&before, &self.page),
-            });
+            self.agent_motion.reveal = Some(Reveal::new(self, &roots, start, stage_color(&before, &self.page)));
         }
         true
     }
@@ -478,7 +410,7 @@ impl Editor {
         self.agent_motion
             .reveal
             .as_ref()
-            .map_or(color, |r| r.previous_stage.unwrap_or(fallback).mix_premul(color, r.alpha.get()))
+            .map_or(color, |r| r.previous_stage.unwrap_or(fallback).mix_premul(color, r.stage_alpha))
     }
 }
 
@@ -500,6 +432,17 @@ fn changed_boxes(ed: &Editor, before: &Document, styles: &StyledTree) -> (Vec<Ar
             continue;
         }
         let old = before.nodes.get(id);
+        // A stylesheet can restyle the parent in the very transaction that
+        // inserts its children. Find new roots by ancestry, not box overlap.
+        if old.is_none() && let Some(element) = ed.doc.element(id)
+            && element.parent_id.as_deref().is_none_or(|p| before.nodes.contains_key(p) || ed.page.as_deref() == Some(p))
+            && let Some(rect) = ed.displayed_rect(id)
+            && (ed.agent_motion.following() || Area::Layer(rect).screen(ed).is_some())
+        {
+            roots.push(id.to_owned());
+            if roots.len() == LIMIT { break; }
+        }
+        if areas.len() == LIMIT || !roots.is_empty() { continue; }
         if old.zip(ed.doc.nodes.get(id)).is_some_and(|(a, b)| std::ptr::eq(a, b) || a == b)
             && !(css_changed && styles.by_id.get(id).is_some_and(|&i| styles.nodes[i].style != node.style))
         {
@@ -517,13 +460,10 @@ fn changed_boxes(ed: &Editor, before: &Document, styles: &StyledTree) -> (Vec<Ar
         }) {
             continue;
         }
-        if old.is_none() && ed.displayed_rect(id).is_some() {
-            roots.push(id.to_owned());
-        }
         areas.push(area);
-        if areas.len() == LIMIT {
-            break;
-        }
+    }
+    if !roots.is_empty() {
+        areas = roots.iter().filter_map(|id| ed.displayed_rect(id).map(Area::Layer)).collect();
     }
     (areas, roots)
 }
@@ -537,7 +477,7 @@ impl AgentMotion {
     /// then let Rune move the retained canvas without a cursor animation rebuilding it.
     pub fn camera_input(&mut self, tx: &Tx) -> bool {
         self.resume_at = Some(tx.clock() + 0.1);
-        let redraw = self.trace.is_some() || self.focus.is_some() || self.reveal.is_some() || self.build.is_some();
+        let redraw = self.trace.is_some() || self.focus.is_some() || self.reveal.is_some() || self.arrived.is_some();
         // Your camera wins: stop following until you ask again.
         let pill = self.present && self.follow == follow::Follow::On;
         self.pause_follow();
@@ -558,7 +498,7 @@ impl AgentMotion {
         self.trace = None;
         self.reveal = None;
         self.focus = None;
-        self.build = None;
+        self.arrived = None;
     }
 
     pub(crate) fn cancel_insert(&mut self) {
@@ -587,7 +527,11 @@ impl AgentMotion {
     }
 
     pub fn reveal(&self, id: &str) -> Option<&Live<f32>> {
-        self.reveal.as_ref().filter(|r| r.roots.iter().any(|root| root == id)).map(|r| &r.alpha)
+        self.reveal.as_ref()?.alpha(id)
+    }
+
+    pub fn revealing_frame(&self, id: &str) -> bool {
+        self.reveal.as_ref().is_some_and(|r| r.frames.iter().any(|frame| frame == id))
     }
 
     fn active_call(&self, call: u64) -> bool {
@@ -599,14 +543,11 @@ impl AgentMotion {
     }
 
     pub fn step(&mut self, tx: &mut Tx) -> bool {
-        if self.build.as_ref().is_some_and(|b| b.started.elapsed().as_secs_f32() > b.length()) {
-            self.build = None;
-        }
         let arriving = self.arrived.is_some();
         if self.arrived.is_some_and(|at| at.elapsed().as_secs_f32() > ARRIVE) {
             self.arrived = None;
         }
-        if self.trace.is_none() && self.focus.is_none() && self.build.is_none() && self.arrived.is_none() {
+        if self.trace.is_none() && self.focus.is_none() && self.reveal.is_none() && self.arrived.is_none() {
             return arriving;
         }
         if self.reduced.get() {
@@ -618,17 +559,12 @@ impl AgentMotion {
         }
         if self.trace.as_ref().is_some_and(|t| t.progress() >= 1. || t.age() > 60.) {
             self.trace = None;
-            self.reveal = None;
-        } else if let Some(reveal) = &self.reveal {
-            // A follow-up read can take over the cursor. It must never restart the fade.
-            let p = ((reveal.started.elapsed().as_secs_f32() - 0.13) / 0.35).clamp(0., 1.);
-            if p >= 1. {
-                self.reveal = None;
-            } else {
-                reveal.alpha.set(p * p * (3. - 2. * p));
-            }
         }
-        if self.trace.is_some() || self.focus.is_some() || self.build.is_some() || self.arrived.is_some() {
+        // Inspections can replace the cursor while the new layers are still arriving.
+        if self.reveal.as_mut().is_some_and(Reveal::step) {
+            self.reveal = None;
+        }
+        if self.trace.is_some() || self.focus.is_some() || self.reveal.is_some() || self.arrived.is_some() {
             tx.wake_after(Duration::ZERO);
         }
         true
