@@ -1450,7 +1450,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     updates::init();
     onboarding::register_fonts();
-    // Geist and Geist Mono (the interface's type, `theme::ty`) ship with the renderer; load
+    // Allo Variable and Geist Mono (the interface's type, `theme::ty`) ship with the renderer; load
     // them before the first screen, not with the first design, or Home draws in the fallback.
     sheet_render::fonts::register();
 

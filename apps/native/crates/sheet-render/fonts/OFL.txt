@@ -1,3 +1,4 @@
+Copyright 2026 Josh Puckett (https://joshpuckett.me)
 Copyright 2020 The Archivo Project Authors (https://github.com/Omnibus-Type/Archivo)
 Copyright 2014 The DM Sans Project Authors (https://github.com/googlefonts/dm-fonts)
 Copyright 2014-2020 The Fira Code Project Authors (https://github.com/tonsky/FiraCode)

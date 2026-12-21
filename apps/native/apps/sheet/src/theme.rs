@@ -360,12 +360,12 @@ impl Accent {
     }
 }
 
-/// The interface type scale: Geist at -0.15 pt tracking, and Geist Mono where text is code
+/// The interface type scale: Allo Variable at -0.15 pt tracking, and Geist Mono where text is code
 /// or a key (CSS values, shortcuts, sizes).
 pub mod ty {
     use super::TextStyle;
     use rune::Family;
-    const UI: Family = Family::Named("Geist, SF Pro Text, Helvetica Neue");
+    const UI: Family = Family::Named("Allo Variable, Geist, SF Pro Text, Helvetica Neue");
     const CODE: Family = Family::Named("Geist Mono, SF Mono, Menlo");
     const TRACK: f32 = -0.15;
     pub const XS: TextStyle = TextStyle::new(11.0, 400.0).family(UI).tracking(TRACK);
@@ -376,7 +376,7 @@ pub mod ty {
     pub const TITLE: TextStyle = TextStyle::new(17.0, 600.0).family(UI).tracking(-0.3);
     /// A screen's one headline (the file browser's "Recent").
     pub const HEADING: TextStyle = TextStyle::new(24.0, 600.0).family(UI).tracking(-0.6);
-    /// The home screen's title: large Geist, set tight.
+    /// The home screen's title: large Allo Variable, set tight.
     pub const DISPLAY: TextStyle = TextStyle::new(30.0, 600.0).family(UI).tracking(-1.1);
     /// Small Geist Mono in capitals, tracked out: an eyebrow or a quiet line of facts.
     pub const MONO_CAPS: TextStyle = TextStyle::new(10.5, 450.0).family(CODE).tracking(0.7);

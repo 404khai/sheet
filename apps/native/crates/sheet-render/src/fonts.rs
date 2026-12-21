@@ -1,4 +1,4 @@
-//! The web fonts the TS app self-hosted (Archivo, DM Sans, Fira Code, Geist, Geist Mono, IBM Plex
+//! The bundled fonts (Allo Variable, Archivo, DM Sans, Fira Code, Geist, Geist Mono, IBM Plex
 //! Sans and Mono, Inter, JetBrains Mono, Lora, Manrope, Outfit, Paper Mono, Playfair Display,
 //! Roboto Mono, Space Grotesk, Space Mono, Spline Sans Mono), so designs that name them draw in
 //! them here, in the editor and in captures alike. Plex, Lora, Playfair Display and Space Mono
@@ -35,6 +35,7 @@ static SPACE_BOLD: WebFace = WebFace { family: "Space Mono", weight: (700, 700),
 pub static WEB_FACES: &[&WebFace] = &[&WEB_INTER, &PLEX_REGULAR, &PLEX_MEDIUM, &PLEX_BOLD, &SPACE_REGULAR, &SPACE_BOLD];
 
 static FACES: &[&[u8]] = &[
+    include_bytes!("../fonts/allo-variable.ttf"),
     include_bytes!("../fonts/archivo-latin.ttf"),
     include_bytes!("../fonts/dm-sans-latin.ttf"),
     include_bytes!("../fonts/fira-code-latin.ttf"),

@@ -20,7 +20,7 @@ Sheet itself is open source under the [MIT License](../LICENSE). Bundled third-p
 | **Canvas fonts** (listed below) | `apps/native/crates/sheet-render/fonts/` | [Copyright notices and SIL Open Font License 1.1](../apps/native/crates/sheet-render/fonts/OFL.txt) |
 | **Website fonts & icons** (Allo, Geist, Devicon, LobeHub) | `apps/site/public/` | [allo-license.txt](../apps/site/public/fonts/allo-license.txt), [geist-license.txt](../apps/site/public/fonts/geist-license.txt), [LICENSE-Devicon](../apps/site/public/licenses/LICENSE-Devicon), [LICENSE-LobeHub](../apps/site/public/licenses/LICENSE-LobeHub) |
 
-The renderer bundles Archivo, DM Sans, Fira Code, Geist, Geist Mono,
+The renderer bundles Allo Variable, Archivo, DM Sans, Fira Code, Geist, Geist Mono,
 [IBM Plex Mono](https://github.com/google/fonts/tree/main/ofl/ibmplexmono),
 IBM Plex Sans, [Inter](https://github.com/rsms/inter), JetBrains Mono, Lora,
 Manrope, Outfit, Paper Mono, Playfair Display, Roboto Mono, Space Grotesk,
