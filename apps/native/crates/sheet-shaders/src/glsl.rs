@@ -108,14 +108,12 @@ fn uniform_decl(line: &str) -> Option<(String, String, Option<usize>)> {
     }
 }
 
-/// `in|out vec2 v_name;` → name.
-fn varying(line: &str, keyword: &str) -> Option<String> {
-    let rest = line.trim().strip_prefix(keyword)?.strip_prefix(' ')?.trim_end_matches(';');
-    let words: Vec<&str> = rest.split_whitespace().collect();
-    match words.as_slice() {
-        [_, name] if name.starts_with("v_") => Some((*name).to_owned()),
-        _ => None,
-    }
+/// `in|out vec2 v_name;` → `vec2 v_name;`.
+fn varying<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
+    let decl = line.strip_prefix(keyword)?.strip_prefix(' ')?;
+    let mut words = decl.split_whitespace();
+    words.next()?;
+    (words.next()?.starts_with("v_") && words.next().is_none()).then_some(decl)
 }
 
 #[derive(Debug)]
@@ -187,40 +185,37 @@ pub fn rewrite(vertex: &str, fragment: &str) -> Result<Rewritten, RewriteError> 
     block.finish();
     let header = format!("#version 450\n{}", block.glsl());
 
-    // Varyings get locations in the order the vertex stage declares them.
-    let mut locations: BTreeMap<String, usize> = BTreeMap::new();
-    for line in &vs.body {
-        if let Some(name) = varying(line, "out") {
-            let n = locations.len();
-            locations.entry(name).or_insert(n);
-        }
-    }
-
+    // DX12 also matches packed registers. Mirror the entire vertex signature in
+    // order, including varyings a particular fragment does not read.
     let mut v = header.clone();
+    let mut f = header;
+    let mut location = 0;
     v.push_str("const vec2 SHEET_QUAD[6] = vec2[6](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(-1.0, 1.0), vec2(1.0, -1.0), vec2(1.0, 1.0));\n");
     for line in &vs.body {
         let t = line.trim();
         if t.contains("in vec4 a_position") {
             continue;
         }
-        if let Some(name) = varying(t, "out") {
-            v.push_str(&format!("layout(location = {}) {t}\n", locations[&name]));
+        if let Some(decl) = varying(t, "out") {
+            v.push_str(&format!("layout(location = {location}) out {decl}\n"));
+            f.push_str(&format!("layout(location = {location}) in {decl}\n"));
+            location += 1;
             continue;
         }
         v.push_str(&line.replace("gl_Position = a_position;", "gl_Position = vec4(SHEET_QUAD[gl_VertexIndex], 0.0, 1.0);"));
         v.push('\n');
     }
 
-    let mut f = header;
     for (i, s) in fs.samplers.iter().enumerate() {
         f.push_str(&format!("layout(set = 0, binding = {}) uniform texture2D {s}_t;\n", 1 + 2 * i));
         f.push_str(&format!("layout(set = 0, binding = {}) uniform sampler {s}_s;\n", 2 + 2 * i));
+        // The noise texture has one mip. Implicit derivatives force FXC to
+        // unroll the nested sampling loops in Voronoi and Dot Orbit.
+        f.push_str(&format!("vec4 sheet_sample_{s}(vec2 uv) {{ return textureLod(sampler2D({s}_t, {s}_s), uv, 0.0); }}\n"));
     }
     for line in &fs.body {
         let t = line.trim();
-        if let Some(name) = varying(t, "in") {
-            let loc = locations.get(&name).copied().unwrap_or(0);
-            f.push_str(&format!("layout(location = {loc}) {t}\n"));
+        if varying(t, "in").is_some() {
             continue;
         }
         if t.starts_with("out vec4 ") {
@@ -229,7 +224,7 @@ pub fn rewrite(vertex: &str, fragment: &str) -> Result<Rewritten, RewriteError> 
         }
         let mut l = line.clone();
         for s in &fs.samplers {
-            l = l.replace(&format!("texture({s},"), &format!("texture(sampler2D({s}_t, {s}_s),"));
+            l = l.replace(&format!("texture({s},"), &format!("sheet_sample_{s}("));
         }
         f.push_str(&l);
         f.push('\n');
