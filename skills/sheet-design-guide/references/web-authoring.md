@@ -296,7 +296,8 @@ in the inspector copy a request to paste into an agent, not permission to
 apply a patch. Read the state again even if the request includes an ID.
 
 Use static named functions with destructured props, literal defaults,
-conditions, style objects, CSS tokens, children or named `ReactNode` slots,
+renamed props such as `'aria-label': ariaLabel` (any `aria-*` or `data-*`
+name works as a value prop), conditions, style objects, CSS tokens, children or named `ReactNode` slots,
 and nested components with value props. Nested calls accept static children
 (including other component instances) and literal root styles. For changing
 content, pass a value prop to the nested component instead of using an

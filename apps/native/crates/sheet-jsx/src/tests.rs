@@ -514,3 +514,40 @@ fn undefined_clears_conditional_styles_and_decimal_literals_are_numeric() {
         .is_err()
     );
 }
+
+#[test]
+fn quoted_aria_and_data_props_are_renamed_to_local_names() {
+    let source = r#"
+        type BadgeProps = { children?: ReactNode; className?: string; 'aria-label'?: string; "data-state"?: "on" | "off" }
+        export function Badge({ children, className, 'aria-label': ariaLabel, "data-state": state = "off", title: heading }: BadgeProps) {
+            return <span className={className} aria-label={ariaLabel} data-state={state} title={heading}>{children}</span>
+        }
+    "#;
+    let badge = parse(source, "Badge").unwrap();
+    assert_eq!(
+        badge.props.iter().map(|p| (p.name.as_str(), p.kind.clone(), p.default.clone())).collect::<Vec<_>>(),
+        [
+            ("children", Kind::Slot, None),
+            ("className", Kind::Text, None),
+            ("aria-label", Kind::Text, None),
+            ("data-state", Kind::Options(vec![string("on"), string("off")]), Some(string("off"))),
+            ("title", Kind::Auto, None),
+        ]
+    );
+    let span = element(&badge.body[0]);
+    assert_eq!(span.attrs["aria-label"], prop("aria-label"));
+    assert_eq!(span.attrs["data-state"], prop("data-state"));
+    assert_eq!(span.attrs["title"], prop("title"));
+    assert_eq!(prop("aria-label").jsx(), "ariaLabel");
+    assert_eq!(prop("data-x} onClick={run()").jsx(), "null");
+    for (code, message) in [
+        ("({ 'aria-label': ariaLabel }) => <i aria-label={aria}/>", "Unknown value aria"),
+        ("({ 'on-click': onClick }) => <i/>", "aria-* or data-*"),
+        ("({ 'aria-label': { a } }) => <i/>", "one local name"),
+        ("({ title, 'aria-label': title }) => <i/>", "local name"),
+        ("({ ...rest }) => <i/>", "rest props"),
+    ] {
+        let err = parse(&format!("export const Bad = {code}"), "Bad").unwrap_err();
+        assert!(err.contains(message), "{code}: {err}");
+    }
+}

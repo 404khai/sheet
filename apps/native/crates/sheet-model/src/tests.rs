@@ -872,6 +872,32 @@ mod linked {
     }
 
     #[test]
+    fn aria_and_data_props_renamed_in_the_signature_import_render_and_export() {
+        let def = r#"export function Badge({ children, className = "badge", 'aria-label': ariaLabel, "data-testid": testId = "badge" }: { children?: ReactNode; className?: string; 'aria-label'?: string; "data-testid"?: string }) {
+            return <span className={className} aria-label={ariaLabel} data-testid={testId}>{children}</span>
+        }"#;
+        let (doc, id) = import(&Document::empty("d", "Badges", 0.), &source("Badge", "Badge.tsx", def));
+        let names: Vec<_> = doc.components[&id].props.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["children", "className", "aria-label", "data-testid"]);
+        let doc = edit(&doc, vec![Operation::InstanceCreate {
+            id: Some("one".into()), root_id: Some("root-one".into()), parent_id: None, component_id: id.clone(), order: 1.,
+            props: [("aria-label".into(), PropValue::Text("Unread".into()))].into(), slots: Default::default(),
+        }]);
+        let root = doc.element("root-one").unwrap();
+        assert_eq!(root.attributes["aria-label"], "Unread");
+        assert_eq!(root.attributes["data-testid"], "badge");
+        let tsx = doc.to_react(None, Styling::Inline, Lang::Tsx).unwrap();
+        assert!(tsx.contains(r#""aria-label"?: string;"#) && tsx.contains(r#""aria-label": ariaLabel"#), "{tsx}");
+        assert!(tsx.contains(r#""data-testid": dataTestid = "badge""#) && tsx.contains("aria-label={ariaLabel}"), "{tsx}");
+        assert!(tsx.contains(r#"<Badge aria-label="Unread" "#), "{tsx}");
+        let caller = r#"function Inbox(){ return <Badge aria-label="New" /> }"#;
+        let (doc, _) = import(&doc, &source("Inbox", "Inbox.tsx", caller));
+        assert!(doc.instances.values().any(|i| i.props.get("aria-label") == Some(&PropValue::Text("New".into()))));
+        let clash = r#"export function Tag({ ariaLabel, 'aria-label': label }: { ariaLabel?: string; 'aria-label'?: string }) { return <i aria-label={label}>{ariaLabel}</i> }"#;
+        assert!(Document::empty("d", "Tags", 0.).import_component(&source("Tag", "Tag.tsx", clash)).unwrap_err().contains("local name"));
+    }
+
+    #[test]
     fn extract_a_variant_to_its_definition_and_only_the_linked_key() {
         let def = r#"export function Card({ title }: { title: string }) { return <section style={{padding: 10}}>{title}</section> }"#;
         let caller = r#"function Planner(){ return <><Card key="one" title="Mint"/><Card key="two" title="Basil"/></> }"#;

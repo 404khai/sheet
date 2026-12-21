@@ -97,7 +97,7 @@ impl<'t> Lower<'t> {
             self.expr(value, 0)?;
             let name = text(self.source, field(binding, "name")?);
             if !identifier(name)
-                || self.inputs.kind(name).is_some()
+                || self.inputs.local(name).is_some()
                 || self.constants.insert(name, value).is_some()
             {
                 return Err(error(
@@ -157,8 +157,8 @@ impl<'t> Lower<'t> {
             }
             "identifier" | "shorthand_property_identifier" => {
                 let name = text(self.source, node);
-                if self.inputs.kind(name).is_some() {
-                    Ok(Expr::Prop(name.into()))
+                if let Some(prop) = self.inputs.local(name) {
+                    Ok(Expr::Prop(prop.name.clone()))
                 } else if let Some(value) = self.constants.get(name) {
                     self.expr(*value, next)
                 } else {
@@ -233,9 +233,9 @@ impl<'t> Lower<'t> {
         }
     }
 
-    fn slot(&self, node: Node<'_>) -> Option<&'t str> {
-        let name = text(self.source, node);
-        (node.kind() == "identifier" && self.inputs.kind(name) == Some(&Kind::Slot)).then_some(name)
+    fn slot(&self, node: Node<'_>) -> Option<String> {
+        let prop = self.inputs.local(text(self.source, node))?;
+        (node.kind() == "identifier" && prop.kind == Kind::Slot).then(|| prop.name.clone())
     }
 
     fn render(&mut self, node: Node<'t>, depth: usize) -> Result<Vec<Child>, String> {
@@ -296,7 +296,7 @@ impl<'t> Lower<'t> {
             "binary_expression" if matches!(field(node, "operator")?.kind(), "??" | "||") => {
                 if let Some(name) = self.slot(unwrap_expr(field(node, "left")?)?) {
                     Child::Slot {
-                        name: name.into(),
+                        name,
                         fallback: self.render(field(node, "right")?, next)?,
                     }
                 } else {
@@ -306,12 +306,12 @@ impl<'t> Lower<'t> {
             "true" | "false" | "null" | "undefined" => return Ok(Vec::new()),
             _ => {
                 if let Some(name) = self.slot(node) {
-                    let fallback = match self.inputs.fallbacks.get(name) {
+                    let fallback = match self.inputs.fallbacks.get(&name) {
                         Some(&value) => self.render(value, next)?,
                         None => Vec::new(),
                     };
                     Child::Slot {
-                        name: name.into(),
+                        name,
                         fallback,
                     }
                 } else {

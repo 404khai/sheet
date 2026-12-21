@@ -85,6 +85,7 @@ impl Expr {
         match self {
             Self::Literal(v) => serde_json::to_string(v).unwrap_or_else(|_| "null".into()),
             Self::Prop(name) if identifier(name) => name.clone(),
+            Self::Prop(name) if attribute_prop(name) => prop_local(name),
             Self::Prop(_) => "null".into(),
             Self::Not(e) => format!("!({})", e.jsx()),
             Self::Equal(a, b) => format!("({} === {})", a.jsx(), b.jsx()),
@@ -116,6 +117,34 @@ impl Expr {
             _ => self.jsx(),
         }
     }
+}
+
+/// A hyphenated attribute prop such as `aria-label` or `data-testid`, passed as
+/// `'aria-label': ariaLabel` because it can't be a local name.
+pub fn attribute_prop(s: &str) -> bool {
+    (s.starts_with("aria-") || s.starts_with("data-"))
+        && s.len() <= 48
+        && s.split('-').all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
+}
+
+/// The local name generated code reads a prop through: `aria-label` → `ariaLabel`.
+pub fn prop_local(name: &str) -> String {
+    if !attribute_prop(name) {
+        return name.to_owned();
+    }
+    let mut out = String::with_capacity(name.len());
+    let mut upper = false;
+    for c in name.chars() {
+        if c == '-' {
+            upper = true;
+        } else if upper {
+            out.push(c.to_ascii_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 pub fn identifier(s: &str) -> bool {
