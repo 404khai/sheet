@@ -153,7 +153,17 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
             parse_color(v).is_some(),
         "border-top-left-radius" | "border-top-right-radius" | "border-bottom-left-radius" | "border-bottom-right-radius" =>
             tokens::split_ws(v).into_iter().all(size),
-        _ => return false,
+        "direction" => matches!(v, "ltr" | "rtl"),
+        "unicode-bidi" => matches!(v, "normal" | "embed" | "isolate" | "bidi-override" | "isolate-override" | "plaintext"),
+        "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline" | "inset-block"
+        | "border-inline-width" | "border-inline-style" | "border-inline-color" | "border-block-width" | "border-block-style" | "border-block-color" => {
+            let expanded = crate::shorthand::expand(&name, v);
+            !expanded.is_empty() && expanded.iter().all(|(k, v)| k != &name && supports_declaration(k, v))
+        }
+        logical => match style::physical_property(logical, style::Direction::Ltr) {
+            Some(physical) => supports_declaration(&physical, v),
+            None => return false,
+        },
     };
     wide || supported
 }

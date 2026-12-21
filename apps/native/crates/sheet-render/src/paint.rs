@@ -517,11 +517,12 @@ fn text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
     let width = if run.wrap { crate::text_host::paint_width(w, scale) } else { w };
     let mut t = rich(run.text.clone(), text.spans).font(text.font).color(text.ink).w(width).h(h)
         .span_styles(text.styles).span_boxes(text.boxes);
-    t = match run.align {
+    t = t.dir(if run.direction.is_rtl() { rune::Direction::Rtl } else { rune::Direction::Ltr });
+    t = match run.logical_align() {
         TextAlign::Center => t.align(Align::Center),
         TextAlign::End => t.align(Align::End),
         TextAlign::Justify => t.justify(),
-        TextAlign::Start => t,
+        TextAlign::Start | TextAlign::Left | TextAlign::Right => t,
     };
     if !run.wrap {
         t = if run.ellipsis { t.truncate() } else { t.nowrap() };

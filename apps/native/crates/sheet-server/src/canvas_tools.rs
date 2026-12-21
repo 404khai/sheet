@@ -260,6 +260,25 @@ impl Call<'_> {
                     _ => {}
                 }
             }
+            let mut unrendered = std::collections::BTreeSet::new();
+            let mut note = |props: &sheet_model::Props| {
+                unrendered.extend(props.keys().filter(|k| sheet_css::style::unrendered_property(k)).map(|k| k.to_ascii_lowercase()));
+            };
+            for op in &plan.operations {
+                match op {
+                    Operation::NodeInsert { node: Node::Element(el) } => note(&el.styles),
+                    Operation::StylesheetInsert { stylesheet } => stylesheet.rules.values().for_each(|rule| note(&rule.declarations)),
+                    Operation::RuleInsert { rule, .. } => note(&rule.declarations),
+                    _ => {}
+                }
+            }
+            if !unrendered.is_empty() {
+                let names = unrendered.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+                let warning = format!("{names} kept in the design and its exports, but the canvas does not draw them yet. Check the screenshot, or reach the same look with flex, grid or supported properties.");
+                if let Some(list) = result["warnings"].as_array_mut() {
+                    list.push(json!(warning));
+                }
+            }
             if !named.is_empty() {
                 result["namedIds"] = Value::Object(named);
             }

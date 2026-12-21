@@ -1572,3 +1572,20 @@ fn write_html_returns_named_ids_for_data_name_elements() {
     })).unwrap_or_else(|e| panic!("{}", e.0));
     assert!(plain.get("namedIds").is_none());
 }
+
+#[test]
+fn write_html_warns_about_css_it_keeps_but_does_not_draw() {
+    let db = sheet_db::Db::in_memory().expect("database");
+    let design = db.create("Unrendered").expect("design").id;
+    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let ctx = crate::tools::Ctx { db: &db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let call = |name, args: Value| ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0));
+    let html = "<style>.a{float:left;direction:rtl;margin-inline-start:auto}</style><div class='a' style='writing-mode:vertical-rl;unicode-bidi:isolate'>A</div>";
+    let written = call("writeHtml", json!({"designId":design,"html":html}));
+    let warnings = written["warnings"].as_array().expect("warnings");
+    let warning = warnings.iter().filter_map(Value::as_str).find(|w| w.contains("does not draw")).expect("unrendered warning");
+    assert!(warning.contains("`float`") && warning.contains("`writing-mode`"), "{warning}");
+    assert!(!warning.contains("direction") && !warning.contains("inline") && !warning.contains("unicode-bidi"), "{warning}");
+    let plain = call("writeHtml", json!({"designId":design,"html":"<p dir='rtl' style='text-align:right'>שלום</p>"}));
+    assert_eq!(plain["warnings"], json!([]), "{plain}");
+}

@@ -168,9 +168,12 @@ impl<'a> Builder<'a> {
             Source::Element { .. } if self.tag(i) == "br" => b.line_break(),
             Source::Element { .. } => {
                 let start = b.open_box();
+                let style = self.style(i);
+                let closer = b.open_bidi(style.unicode_bidi, style.direction);
                 for &c in self.flat_children(i).iter() {
                     self.push_inline(b, c);
                 }
+                b.close_bidi(closer);
                 if let Some(boxed) = crate::text::InlineBox::from_style(self.style(i)) {
                     b.close_box(start, boxed, self.st.nodes[i].node_id());
                 }
@@ -240,13 +243,14 @@ impl<'a> Builder<'a> {
         if kids.is_empty() {
             return;
         }
-        let justify = match cs.text_align {
+        let justify = match cs.text_align.logical(cs.direction) {
             TextAlign::Center => AlignContent::CENTER,
             TextAlign::End => AlignContent::FLEX_END,
             _ => AlignContent::FLEX_START,
         };
         let style = Style {
             display: taffy::style::Display::Flex,
+            direction: if cs.direction.is_rtl() { taffy::style::Direction::Rtl } else { taffy::style::Direction::Ltr },
             flex_wrap: FlexWrap::Wrap,
             align_items: AlignItems::BASELINE,
             justify_content: justify,

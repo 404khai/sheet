@@ -94,6 +94,24 @@ pub fn family(css: &str) -> Family {
     })
 }
 
+fn alignment(run: &TextRun) -> Alignment {
+    use sheet_css::style::TextAlign;
+    match run.align {
+        TextAlign::Start => Alignment::Start,
+        TextAlign::Center => Alignment::Center,
+        TextAlign::End => Alignment::End,
+        TextAlign::Justify => Alignment::Justify,
+        TextAlign::Left => Alignment::Left,
+        TextAlign::Right => Alignment::Right,
+    }
+}
+
+/// The paragraph direction the run lays out in: its container's `direction`, never guessed
+/// from the text, so a Hebrew line in a left-to-right box starts at the left as in a browser.
+pub fn text_dir(run: &TextRun) -> rune::text::TextDir {
+    rune::text::TextDir::Fixed(if run.direction.is_rtl() { rune::text::Flow::Rtl } else { rune::text::Flow::Ltr })
+}
+
 pub fn style(run: &TextRun) -> TextStyle {
     let b = &run.base;
     let mut s = TextStyle::new(b.size.max(1.0), b.weight).family(family(&b.family)).lh(b.line_height.max(1.0)).tracking(b.letter_spacing);
@@ -213,12 +231,7 @@ pub(crate) fn nested_borders(run: &TextRun, width: f32) -> Vec<([f32; 4], [f32; 
         end: b.end as u32,
         style: SpanBox::new().pad_x(b.pad_left, b.pad_right).bg(Color::WHITE),
     }).collect();
-    let align = match run.align {
-        sheet_css::style::TextAlign::Start => Alignment::Start,
-        sheet_css::style::TextAlign::Center => Alignment::Center,
-        sheet_css::style::TextAlign::End => Alignment::End,
-        sheet_css::style::TextAlign::Justify => Alignment::Justify,
-    };
+    let align = alignment(run);
     let style = style(run);
     with_box_layout(run, &spans(run), style, &probe, Some(width), align, |layout| {
         let limit = visible_lines(run, layout.len());
@@ -303,7 +316,7 @@ fn with_box_layout<T>(
         mono_tab_columns: text::DEFAULT_MONO_TAB_COLUMNS, line_height_mode: text::LineHeightMode::Relative,
         text_indent: 0.0, hanging_indent: text::HangingIndent::None, shape_key: None, wrap_anywhere: false,
         pretty: false, total_fit: false, redacted: false, masked_display: false, by_line: false, by_paragraph: false,
-        dir: text::TextDir::Auto,
+        dir: text_dir(run),
         language: None,
     };
     with_system(|system| {
@@ -321,12 +334,7 @@ pub(crate) fn with_review_text<T>(run: &TextRun, width: f32, read: impl FnOnce(&
     let boxes: Vec<_> = span_boxes(run, false).into_iter().map(|(range, style)| SpanBoxRun {
         start: range.start as u32, end: range.end as u32, style,
     }).collect();
-    let align = match run.align {
-        sheet_css::style::TextAlign::Start => Alignment::Start,
-        sheet_css::style::TextAlign::Center => Alignment::Center,
-        sheet_css::style::TextAlign::End => Alignment::End,
-        sheet_css::style::TextAlign::Justify => Alignment::Justify,
-    };
+    let align = alignment(run);
     with_box_layout(run, &spans(run), style(run), &boxes, Some(width), align, |layout| {
         read(layout, visible_lines(run, layout.len()))
     })

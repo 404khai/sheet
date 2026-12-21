@@ -326,3 +326,73 @@ fn transform_and_translate_compose_in_css_order() {
         "expected CSS Transforms Level 2 order (translate, rotate, scale, transform), got {tr:?}"
     );
 }
+
+#[test]
+fn direction_dir_and_flow_relative_properties_resolve_as_a_browser_does() {
+    use crate::style::{Direction, TextAlign, UnicodeBidi};
+    let mut d = Document::empty("d", "D", 0.0);
+    let import = d
+        .import_html(
+            r#"<style>
+            .later { margin-right: 3px } .later { margin-inline-start: 9px }
+            .earlier { margin-inline-start: 9px } .earlier { margin-right: 3px }
+            .both { padding-inline: 1px 2px; border-inline-start: 4px solid red; inset-inline-end: 5px; border-start-end-radius: 6px }
+            p { text-align: right }
+            .override { direction: ltr }
+            </style>
+            <div dir="rtl"><span class="later">a</span><span class="earlier">b</span><span class="both">c</span><p>d</p><ul><li>e</li></ul>
+              <span dir="ltr">f</span><span dir="rtl" class="override">g</span><bdi>Hello</bdi><bdi>שלום</bdi><span dir="auto">123 עברית</span></div>
+            <p>h</p>"#,
+            sheet_model::html::Target::Append { parent: None },
+        )
+        .unwrap();
+    d = d.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let index = d.index();
+    let kids = index.children(&d.roots[0]).to_vec();
+    let style = |id: &str| tree.nodes[tree.by_id[id]].style.clone();
+    let root = style(&d.roots[0]);
+    assert_eq!((root.direction, root.unicode_bidi), (Direction::Rtl, UnicodeBidi::Isolate));
+
+    // The later declaration wins between a physical and a flow-relative longhand.
+    let later = style(&kids[0]);
+    assert_eq!((later.margin.right, later.margin.left), (Length::px(9.0), Length::ZERO));
+    let earlier = style(&kids[1]);
+    assert_eq!((earlier.margin.right, earlier.margin.left), (Length::px(3.0), Length::ZERO));
+    let both = style(&kids[2]);
+    assert_eq!((both.padding.right, both.padding.left), (Length::px(1.0), Length::px(2.0)));
+    assert_eq!(both.border.right.width, 4.0);
+    assert_eq!(both.inset.left, Length::px(5.0));
+    assert_eq!(both.radius[0], Length::px(6.0));
+
+    // `text-align: right` stays physical; `direction` inherits.
+    let p = style(&kids[3]);
+    assert_eq!((p.text_align, p.direction), (TextAlign::Right, Direction::Rtl));
+    assert_eq!(p.text_align.logical(Direction::Rtl), TextAlign::Start);
+    assert_eq!(TextAlign::Right.logical(Direction::Ltr), TextAlign::End);
+    // A list's indent is `padding-inline-start`.
+    let ul = style(&kids[4]);
+    assert_eq!((ul.padding.right, ul.padding.left), (Length::px(40.0), Length::ZERO));
+
+    // `dir` sits under author rules; `dir="auto"` and `<bdi>` read the first strong character.
+    assert_eq!(style(&kids[5]).direction, Direction::Ltr);
+    assert_eq!(style(&kids[6]).direction, Direction::Ltr);
+    let bdi = style(&kids[7]);
+    assert_eq!((bdi.direction, bdi.unicode_bidi), (Direction::Ltr, UnicodeBidi::Isolate));
+    assert_eq!(style(&kids[8]).direction, Direction::Rtl);
+    assert_eq!(style(&kids[9]).direction, Direction::Rtl);
+    assert_eq!(style(&d.roots[1]).direction, Direction::Ltr);
+}
+
+#[test]
+fn flow_relative_shorthands_expand_to_start_and_end() {
+    use crate::shorthand::expand;
+    let pairs = |k: &str, v: &str| expand(k, v).into_iter().map(|(a, b)| format!("{a}:{b}")).collect::<Vec<_>>();
+    assert_eq!(pairs("margin-inline", "4px auto"), ["margin-inline-start:4px", "margin-inline-end:auto"]);
+    assert_eq!(pairs("inset-block", "0"), ["inset-block-start:0", "inset-block-end:0"]);
+    assert_eq!(pairs("border-inline-width", "1px 2px"), ["border-inline-start-width:1px", "border-inline-end-width:2px"]);
+    assert_eq!(
+        pairs("border-inline-end", "2px dashed blue"),
+        ["border-inline-end-width:2px", "border-inline-end-style:dashed", "border-inline-end-color:blue"]
+    );
+}

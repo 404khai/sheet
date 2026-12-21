@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use sheet_css::color::Rgba;
-use sheet_css::style::{ComputedStyle, TextAlign, TextTransform, WhiteSpace};
+use sheet_css::style::{ComputedStyle, Direction, TextAlign, TextTransform, UnicodeBidi, WhiteSpace};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextBase {
@@ -86,6 +86,8 @@ pub struct TextRun {
     /// Boxed inline elements, by byte range. Nested elements may overlap until shaping.
     pub boxes: Vec<InlineBox>,
     pub align: TextAlign,
+    /// The paragraph's base direction (bidi level), from the container's `direction`.
+    pub direction: Direction,
     pub wrap: bool,
     pub ellipsis: bool,
     pub line_clamp: Option<u32>,
@@ -95,8 +97,18 @@ pub struct TextRun {
 
 impl TextRun {
     pub fn is_blank(&self) -> bool {
-        self.text.trim().is_empty()
+        self.text.chars().all(|c| c.is_whitespace() || is_bidi_control(c))
     }
+
+    /// `align` as `start`, `center`, `end` or `justify` of this paragraph's direction.
+    pub fn logical_align(&self) -> TextAlign {
+        self.align.logical(self.direction)
+    }
+}
+
+/// The explicit bidi formatting characters inline elements' `unicode-bidi` adds to a run.
+pub fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 pub fn transform(text: &str, t: TextTransform) -> String {
@@ -139,6 +151,7 @@ impl RunBuilder {
                 spans: Vec::new(),
                 boxes: Vec::new(),
                 align: container.text_align,
+                direction: container.direction,
                 wrap: !matches!(container.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre),
                 ellipsis: container.text_overflow_ellipsis,
                 line_clamp: container.line_clamp,
@@ -217,6 +230,32 @@ impl RunBuilder {
         boxed.node = node.map(str::to_owned);
         let at = self.run.boxes.partition_point(|b| b.start < start);
         self.run.boxes.insert(at, boxed);
+    }
+
+    /// Opens an inline element's bidi embedding or isolate, as `unicode-bidi` and its
+    /// `direction` ask (UAX #9 explicit formatting); pass the result to [`RunBuilder::close_bidi`].
+    pub fn open_bidi(&mut self, bidi: UnicodeBidi, direction: Direction) -> &'static str {
+        let rtl = direction.is_rtl();
+        let (open, close) = match bidi {
+            UnicodeBidi::Normal => return "",
+            UnicodeBidi::Embed => (if rtl { "\u{202B}" } else { "\u{202A}" }, "\u{202C}"),
+            UnicodeBidi::Isolate => (if rtl { "\u{2067}" } else { "\u{2066}" }, "\u{2069}"),
+            UnicodeBidi::BidiOverride => (if rtl { "\u{202E}" } else { "\u{202D}" }, "\u{202C}"),
+            UnicodeBidi::IsolateOverride => (if rtl { "\u{2067}\u{202E}" } else { "\u{2066}\u{202D}" }, "\u{202C}\u{2069}"),
+            UnicodeBidi::Plaintext => ("\u{2068}", "\u{2069}"),
+        };
+        if self.pending_space {
+            self.run.text.push(' ');
+            self.pending_space = false;
+        }
+        self.run.text.push_str(open);
+        close
+    }
+
+    /// Closes what [`RunBuilder::open_bidi`] opened. Collapsible space before it stays pending,
+    /// outside the isolate, as the next word's separator.
+    pub fn close_bidi(&mut self, close: &'static str) {
+        self.run.text.push_str(close);
     }
 
     /// A forced break (`<br>`).

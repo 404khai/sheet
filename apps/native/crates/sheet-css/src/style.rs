@@ -101,6 +101,131 @@ pub enum TextAlign {
     Center,
     End,
     Justify,
+    /// Physical: the left edge whatever the paragraph's direction.
+    Left,
+    /// Physical: the right edge whatever the paragraph's direction.
+    Right,
+}
+
+impl TextAlign {
+    /// `left` and `right` as `start` and `end` of a paragraph laid out in `direction`.
+    pub fn logical(self, direction: Direction) -> TextAlign {
+        match (self, direction) {
+            (TextAlign::Left, Direction::Ltr) | (TextAlign::Right, Direction::Rtl) => TextAlign::Start,
+            (TextAlign::Left, Direction::Rtl) | (TextAlign::Right, Direction::Ltr) => TextAlign::End,
+            (other, _) => other,
+        }
+    }
+}
+
+/// CSS `direction`, inherited: the inline base direction of text, flex rows and grid columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
+pub enum Direction {
+    #[default]
+    Ltr,
+    Rtl,
+}
+
+impl Direction {
+    pub fn is_rtl(self) -> bool {
+        self == Direction::Rtl
+    }
+}
+
+/// CSS `unicode-bidi`: how an inline element takes part in its paragraph's bidi reordering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum UnicodeBidi {
+    #[default]
+    Normal,
+    Embed,
+    Isolate,
+    BidiOverride,
+    IsolateOverride,
+    Plaintext,
+}
+
+/// The direction of a character that has a strong one (UAX #9 L, R and AL), as far as
+/// `dir="auto"` needs it: Hebrew, Arabic and the other right-to-left scripts, or a letter.
+pub fn strong_direction(c: char) -> Option<Direction> {
+    let rtl = matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF);
+    if rtl {
+        Some(Direction::Rtl)
+    } else if c.is_alphabetic() {
+        Some(Direction::Ltr)
+    } else {
+        None
+    }
+}
+
+/// Properties designs often author that are kept in the document (and exports) but that the
+/// canvas does not draw yet, so an import can say so rather than leave it to a screenshot.
+pub fn unrendered_property(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "writing-mode" | "text-orientation" | "float" | "clear" | "vertical-align" | "text-indent" | "word-spacing"
+            | "word-break" | "overflow-wrap" | "word-wrap" | "hyphens" | "columns" | "column-count" | "column-width"
+            | "mix-blend-mode" | "background-blend-mode" | "clip-path" | "mask" | "mask-image" | "-webkit-mask-image"
+            | "background-position" | "background-repeat" | "table-layout" | "border-collapse" | "border-spacing"
+            | "list-style" | "list-style-type" | "font-variant" | "font-variant-numeric" | "font-feature-settings"
+            | "text-underline-offset" | "text-decoration-thickness"
+    )
+}
+
+/// The physical longhand a flow-relative one names in `direction` (horizontal writing mode):
+/// `margin-inline-start` is `margin-right` right to left. `None` for other properties.
+pub fn physical_property(name: &str, direction: Direction) -> Option<Cow<'static, str>> {
+    let (start, end) = if direction.is_rtl() { ("right", "left") } else { ("left", "right") };
+    let side = |logical: &str| -> Option<&'static str> {
+        Some(match logical {
+            "inline-start" => start,
+            "inline-end" => end,
+            "block-start" => "top",
+            "block-end" => "bottom",
+            _ => return None,
+        })
+    };
+    match name {
+        "inline-size" => return Some(Cow::Borrowed("width")),
+        "block-size" => return Some(Cow::Borrowed("height")),
+        "min-inline-size" => return Some(Cow::Borrowed("min-width")),
+        "min-block-size" => return Some(Cow::Borrowed("min-height")),
+        "max-inline-size" => return Some(Cow::Borrowed("max-width")),
+        "max-block-size" => return Some(Cow::Borrowed("max-height")),
+        _ => {}
+    }
+    for prefix in ["margin-", "padding-"] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            return side(rest).map(|s| Cow::Owned(format!("{prefix}{s}")));
+        }
+    }
+    if let Some(rest) = name.strip_prefix("inset-") {
+        return side(rest).map(Cow::Borrowed);
+    }
+    if let Some(rest) = name.strip_prefix("border-") {
+        for suffix in ["-width", "-style", "-color"] {
+            if let Some(logical) = rest.strip_suffix(suffix) {
+                return side(logical).map(|s| Cow::Owned(format!("border-{s}{suffix}")));
+            }
+        }
+        let corner = |logical: &str| -> Option<&'static str> {
+            Some(match logical {
+                "start" => start,
+                "end" => end,
+                _ => return None,
+            })
+        };
+        if let Some(corners) = rest.strip_suffix("-radius")
+            && let Some((block, inline)) = corners.split_once('-')
+        {
+            let vertical = match block {
+                "start" => "top",
+                "end" => "bottom",
+                _ => return None,
+            };
+            return corner(inline).map(|h| Cow::Owned(format!("border-{vertical}-{h}-radius")));
+        }
+    }
+    None
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -286,6 +411,7 @@ pub struct ComputedStyle {
     pub row_gap: Length,
     pub column_gap: Length,
     pub order: i32,
+    pub unicode_bidi: UnicodeBidi,
     pub grid: Option<Box<GridStyle>>,
 
     pub overflow_x: Overflow,
@@ -307,6 +433,7 @@ pub struct ComputedStyle {
     pub line_height: LineHeight,
     pub letter_spacing: f32,
     pub text_align: TextAlign,
+    pub direction: Direction,
     pub text_transform: TextTransform,
     pub white_space: WhiteSpace,
     pub underline: bool,
@@ -359,6 +486,7 @@ impl ComputedStyle {
             row_gap: Length::ZERO,
             column_gap: Length::ZERO,
             order: 0,
+            unicode_bidi: UnicodeBidi::Normal,
             grid: None,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
@@ -376,6 +504,7 @@ impl ComputedStyle {
             line_height: LineHeight::Normal,
             letter_spacing: 0.0,
             text_align: TextAlign::Start,
+            direction: Direction::Ltr,
             text_transform: TextTransform::None,
             white_space: WhiteSpace::Normal,
             underline: false,
@@ -458,6 +587,7 @@ impl ComputedStyle {
         s.line_height = self.line_height;
         s.letter_spacing = self.letter_spacing;
         s.text_align = self.text_align;
+        s.direction = self.direction;
         s.text_transform = self.text_transform;
         s.white_space = self.white_space;
         s.visible = self.visible;
@@ -651,6 +781,14 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             }
         }
     }
+    // Direction next: flow-relative properties resolve against it.
+    if let Some(v) = get("direction") {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "rtl" => s.direction = Direction::Rtl,
+            "ltr" | "initial" => s.direction = Direction::Ltr,
+            _ => {}
+        }
+    }
     let u = Units { em: s.font_size, ..base };
     let len = |v: &str| parse_length(v, &u);
     let mut current = s.color;
@@ -671,6 +809,8 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
     let mut prop_rotate: Option<Vec<Transform>> = None;
 
     for (name, value) in declared {
+        let physical = physical_property(name, s.direction);
+        let name: &str = physical.as_deref().unwrap_or(name);
         let v = value.trim();
         let lower: Cow<'_, str> = if v.bytes().any(|b| b.is_ascii_uppercase()) {
             Cow::Owned(v.to_ascii_lowercase())
@@ -685,7 +825,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
         if lower_str == "initial" || lower_str == "unset" || lower_str == "revert" {
             continue;
         }
-        match name.as_str() {
+        match name {
             "display" => s.display = display(lower_str).unwrap_or(s.display),
             "position" => {
                 s.position = match lower.as_ref() {
@@ -698,7 +838,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             }
             "top" | "right" | "bottom" | "left" => {
                 if let Some(l) = len(v) {
-                    match name.as_str() {
+                    match name {
                         "top" => s.inset.top = l,
                         "right" => s.inset.right = l,
                         "bottom" => s.inset.bottom = l,
@@ -759,7 +899,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                 }
             }
             "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" => {
-                let i = match name.as_str() {
+                let i = match name {
                     "border-top-left-radius" => 0,
                     "border-top-right-radius" => 1,
                     "border-bottom-right-radius" => 2,
@@ -798,6 +938,16 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             "row-gap" => s.row_gap = if lower == "normal" { Length::ZERO } else { len(v).unwrap_or(s.row_gap) },
             "column-gap" => s.column_gap = if lower == "normal" { Length::ZERO } else { len(v).unwrap_or(s.column_gap) },
             "order" => s.order = v.parse().unwrap_or(0),
+            "unicode-bidi" => {
+                s.unicode_bidi = match lower.as_ref() {
+                    "embed" => UnicodeBidi::Embed,
+                    "isolate" | "-webkit-isolate" => UnicodeBidi::Isolate,
+                    "bidi-override" => UnicodeBidi::BidiOverride,
+                    "isolate-override" | "-webkit-isolate-override" => UnicodeBidi::IsolateOverride,
+                    "plaintext" | "-webkit-plaintext" => UnicodeBidi::Plaintext,
+                    _ => UnicodeBidi::Normal,
+                }
+            }
             "grid-template-columns" => s.grid_mut().columns = track_list(v, &u).unwrap_or(TrackList::None),
             "grid-template-rows" => s.grid_mut().rows = track_list(v, &u).unwrap_or(TrackList::None),
             "grid-auto-rows" => s.grid_mut().auto_rows = split_ws(v).into_iter().filter_map(|t| track(t, &u)).collect(),
@@ -956,7 +1106,9 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             "text-align" => {
                 s.text_align = match lower.as_ref() {
                     "center" | "-webkit-center" => TextAlign::Center,
-                    "right" | "end" => TextAlign::End,
+                    "end" => TextAlign::End,
+                    "left" | "-webkit-left" => TextAlign::Left,
+                    "right" | "-webkit-right" => TextAlign::Right,
                     "justify" => TextAlign::Justify,
                     _ => TextAlign::Start,
                 }
