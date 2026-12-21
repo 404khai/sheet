@@ -549,6 +549,9 @@ fn quoted_aria_and_data_props_are_renamed_to_local_names() {
     assert_eq!(locals_of(source)["aria-label"], "ariaLabel");
     assert_eq!(locals_of(source)["title"], "heading");
     assert_eq!(locals_of(source)["className"], "className");
+    let quoted = r#"export function Row({ tone: t = 'list' }: { 'tone'?: 'list' | 'row' }) { return <i data-tone={t} /> }"#;
+    let Ok(VariantParameter::Extend(at)) = variant_parameter(quoted, "Row", "tone", true) else { panic!("extend a quoted key") };
+    assert_eq!(&quoted[at - 5..at], "'row'");
     let odd_keys = r#"export function Odd({ label }: { label?: string; 0?: string; ['x']?: string }) { return <i>{label}</i> }"#;
     assert_eq!(parse(odd_keys, "Odd").unwrap().props[0].kind, Kind::Text);
     for (code, message) in [

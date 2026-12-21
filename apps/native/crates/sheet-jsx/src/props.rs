@@ -260,7 +260,8 @@ pub fn variant_parameter(
         return Ok(VariantParameter::Untyped);
     };
     for property in children(first(annotation)?) {
-        if property.kind() == "property_signature" && text(source, field(property, "name")?) == name
+        if property.kind() == "property_signature"
+            && key_name(source, field(property, "name")?).is_ok_and(|key| key == name)
         {
             let ty = first(field(property, "type")?)?;
             return match ty.kind() {
