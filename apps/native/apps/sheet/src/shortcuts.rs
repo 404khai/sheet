@@ -38,6 +38,7 @@ commands! {
         Text "text" "Text" "t";
         Comment "comment-tool" "Comment" "c";
         Pan "pan" "Hold to pan" "space";
+        Zoom "zoom" "Hold to zoom" "z";
         FinishPen "finish-pen" "Finish pen path" "enter";
     }
     "Workspace" "window" {
@@ -242,6 +243,14 @@ impl Bindings {
 
     pub fn command(&self, event: &KeyEvent, tx: &Tx) -> Option<Command> {
         self.owner(&shortcut(event, tx)?)
+    }
+
+    /// ⌥/Alt held before Z still arms hold-to-zoom (⌥ picks zoom-out) when nothing owns the chord.
+    pub fn zoom_with_alt(&self, key: &Shortcut) -> bool {
+        let mods = key.modifiers();
+        mods.alt && !(mods.cmd || mods.ctrl || mods.logo) && self.owner(key).is_none()
+            && physical(key.physical_key(), rune::Mods { alt: false, ..mods })
+                .is_some_and(|plain| self.owner(&plain) == Some(Command::Zoom))
     }
 }
 

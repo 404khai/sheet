@@ -62,6 +62,8 @@ pub enum Gesture {
     Resizing { id: NodeId, handle: [i8; 2], start: [f32; 4], origin: Option<(f32, f32)>, content_box: bool, base: Arc<Document>, styles: BTreeMap<String, Option<String>> },
     /// Drawing a rectangle from `start` to `now`, both in page points.
     Drawing { start: [f32; 2], now: [f32; 2] },
+    /// A hold-Z click zoomed the camera; the rest of the press does nothing until release.
+    Zooming,
     /// A pen press that placed a point; dragging pulls out its handle.
     Pen,
     /// A control (a slider) restyling `id` live from `base`; release saves `styles` once.

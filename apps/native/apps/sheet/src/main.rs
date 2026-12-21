@@ -102,6 +102,9 @@ pub struct App {
     save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     last_press_haptic: Option<f64>,
     pan_key: Option<rune::PhysicalKeyCode>,
+    zoom_key: Option<rune::PhysicalKeyCode>,
+    /// Live Alt/Option while hold-to-zoom is armed; drives the zoom-out cursor.
+    zoom_alt: bool,
     #[cfg(target_os = "macos")]
     editor_corner_hovered: bool,
     pub screen: Screen,
@@ -240,6 +243,8 @@ impl App {
             save_wake: None,
             last_press_haptic: None,
             pan_key: None,
+            zoom_key: None,
+            zoom_alt: false,
             #[cfg(target_os = "macos")]
             editor_corner_hovered: false,
             screen: Screen::Home(home),
@@ -598,10 +603,11 @@ impl App {
 
     pub fn canvas_drag(&mut self, d: &mut Drag, tx: &mut Tx) {
         let space_held = self.pan_key.is_some();
+        let zoom_held = self.zoom_key.is_some();
         self.with_editor(|e, db| {
             #[cfg(target_os = "macos")]
             let inspector = e.inspector_open();
-            editor_view::canvas_drag(e, db, d, tx, space_held);
+            editor_view::canvas_drag(e, db, d, tx, space_held, zoom_held);
             // Rune normally snaps pointer-drag commits. Only animate the change
             // that opens or dismisses the inspector, never a drag's live preview.
             #[cfg(target_os = "macos")]
@@ -894,7 +900,13 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
             if s.pan_key.is_some_and(|key| shortcuts::shortcut(ev, tx).is_some_and(|k| k.physical_key() == key)) {
                 s.pan_key = None;
             }
+            if s.zoom_key.is_some_and(|key| shortcuts::shortcut(ev, tx).is_some_and(|k| k.physical_key() == key)) {
+                s.zoom_key = None;
+            }
             false
+        })
+        .on_modifiers(|s, mods, _| {
+            s.zoom_alt = mods.alt;
         })
         .on_visibility(|s, visible, _| s.player.set_live_visibility(visible))
         .on_focus(|s, focused, _| {
@@ -905,6 +917,7 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
             }
             if !focused {
                 s.pan_key = None;
+                s.zoom_key = None;
                 if let Some(st) = &mut s.settings { st.shortcuts.cancel(); }
             } else {
                 s.with_editor(|e, db| {
@@ -990,7 +1003,8 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.menu = None;
     }
     let key = shortcuts::shortcut(ev, tx);
-    let command = key.as_ref().and_then(|k| s.prefs.shortcuts.owner(k));
+    let command = key.as_ref().and_then(|k| s.prefs.shortcuts.owner(k))
+        .or_else(|| key.as_ref().filter(|k| s.prefs.shortcuts.zoom_with_alt(k)).map(|_| Command::Zoom));
     if command == Some(Command::Settings) && (!in_field && s.palette.is_none() || shortcuts::field_chord(ev)) {
         return Command::Settings.run(s, tx);
     }
@@ -1065,6 +1079,10 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if cmd == Command::Pan && s.editor().is_some() {
         s.pan_key = key.map(|k| k.physical_key());
+        return true;
+    }
+    if cmd == Command::Zoom && s.editor().is_some() {
+        s.zoom_key = key.map(|k| k.physical_key());
         return true;
     }
     cmd.run(s, tx)

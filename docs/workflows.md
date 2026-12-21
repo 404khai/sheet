@@ -169,6 +169,7 @@ On Windows and Linux, substitute `Ctrl` for `⌘` and `Alt` for `⌥`.
 | | `⌘↩` | Toggle Play (when an interactive layer or frame is selected) |
 | **Tools & canvas** | `V` / `H` / `F` / `R` / `P` / `T` / `C` | Select / Hand / Frame / Rectangle / Pen / Text / Comment |
 | | `Space` + drag | Pan canvas |
+| | `Z` + click (`⌥` zooms out) | Zoom about the pointer |
 | | `⌘+` / `⌘-` / `⌘0` | Zoom in / Zoom out / Zoom to fit |
 | | `⌘` + right-click | Pick layer under pointer |
 | | `Esc` | Deselect, exit text editing, or exit Play |

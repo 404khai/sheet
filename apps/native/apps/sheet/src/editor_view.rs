@@ -1150,12 +1150,16 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     let surface = el().key("canvas-surface").w_full().h_full();
     #[cfg(target_os = "macos")]
     let surface = surface.frame_motion(macos::SLIDE);
+    let zoom_held = s.zoom_key.is_some();
+    let zoom_out = s.zoom_alt;
     let surface = if matches!(ed.gesture, Gesture::Resizing { .. }) {
         surface.retained(&ed.resize_region, |s: &App, cx| {
-            s.editor().map_or_else(el, |e| canvas(&s.view_theme.get(), e, cx.env().scale))
+            s.editor().map_or_else(el, |e| {
+                canvas(&s.view_theme.get(), e, cx.env().scale, s.zoom_key.is_some(), s.zoom_alt)
+            })
         })
     } else {
-        surface.child(canvas(t, ed, cx.env().scale))
+        surface.child(canvas(t, ed, cx.env().scale, zoom_held, zoom_out))
     };
     let mut center = el().key("canvas-card").grow(1.0).h_full().min_w(0.0).child(surface);
     if !playing {
@@ -1939,7 +1943,7 @@ fn paint_fits_box(b: &sheet_layout::LaidBox) -> bool {
     !b.unclipped_svg && left >= x && top >= y && right <= x + w && bottom <= y + h
 }
 
-fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
+fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -> El {
     ed.frame_grids.sync_tiles(ed, scale);
     let (doc, styled, layout) = ed.prototype.as_ref().and_then(|play| play.render.clone())
         .or_else(|| ed.motion_frame.clone()).unwrap_or_else(|| (ed.doc.clone(), ed.styled.clone(), ed.layout.clone()));
@@ -2069,12 +2073,16 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
     let surface = el()
         .key("canvas")
         .motion(rune::Spring::NONE)
-        .cursor(match ed.tool {
-            Tool::Hand if matches!(ed.gesture, Gesture::Panning { .. }) => Cursor::Grabbing,
-            Tool::Hand => Cursor::Grab,
-            Tool::Rect | Tool::Pen | Tool::Comment => Cursor::Crosshair,
-            Tool::Text => Cursor::Text,
-            Tool::Select => Cursor::Default,
+        .cursor(if zoom_held {
+            if zoom_out { Cursor::ZoomOut } else { Cursor::ZoomIn }
+        } else {
+            match ed.tool {
+                Tool::Hand if matches!(ed.gesture, Gesture::Panning { .. }) => Cursor::Grabbing,
+                Tool::Hand => Cursor::Grab,
+                Tool::Rect | Tool::Pen | Tool::Comment => Cursor::Crosshair,
+                Tool::Text => Cursor::Text,
+                Tool::Select => Cursor::Default,
+            }
         })
         .grow(1.0)
         .h_full()
@@ -2239,7 +2247,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32) -> El {
 }
 
 /// What a canvas drag does, by phase.
-pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, space_held: bool) {
+pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, space_held: bool, zoom_held: bool) {
     let at = ed.to_page([d.x, d.y]);
     if ed.prototype.is_some() {
         if tx.button() == PointerButton::Primary {
@@ -2248,6 +2256,23 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
             tx.live_only();
         }
         return;
+    }
+    if matches!(ed.gesture, Gesture::Zooming) && d.phase != Phase::Down {
+        if d.phase == Phase::Up {
+            ed.gesture = Gesture::Idle;
+        }
+        return;
+    }
+    // Hold Z (without ⌘/Ctrl) zooms about the pointer, over any tool; ⌥/Alt zooms out. `mod+z` stays Undo.
+    if d.phase == Phase::Down && zoom_held && !space_held && tx.button() == PointerButton::Primary {
+        let mods = d.press_mods();
+        if !(mods.cmd || mods.ctrl) {
+            let factor = if mods.alt { 1.0 / crate::editor::ZOOM_STEP } else { crate::editor::ZOOM_STEP };
+            ed.agent_motion.camera_input(tx);
+            ed.zoom_about([d.x, d.y], factor);
+            ed.gesture = Gesture::Zooming;
+            return;
+        }
     }
     if d.phase == Phase::Down && (tx.button() == PointerButton::Middle || space_held || ed.tool == Tool::Hand) {
         ed.agent_motion.camera_input(tx);
