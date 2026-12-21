@@ -19,6 +19,17 @@ fn sample() -> Document {
 }
 
 #[test]
+fn page_only_edits_are_versionable() {
+    let doc = sample();
+    let mut next = doc.clone();
+    next.metadata.page_one_name = Some("Shipping".into());
+    assert!(doc.differs(&next));
+    assert_eq!(doc.diff(&next).changed, 1);
+    next.metadata.page = Some(PageSize { width: 320., height: 480. });
+    assert_eq!(doc.diff(&next).changed, 2);
+}
+
+#[test]
 fn node_storage_identity_changes_even_for_nonstructural_edits() {
     let doc = sample();
     assert!(doc.nodes.shares_storage(&doc.clone().nodes));

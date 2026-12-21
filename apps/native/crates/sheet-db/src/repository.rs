@@ -1,0 +1,477 @@
+//! Git transports selected versions. Autosave never touches a checkout.
+//! Only an explicit design-only commit stages files. No network access.
+pub mod revisions;
+mod snapshot;
+pub use snapshot::Snapshot;
+
+use rusqlite::{OptionalExtension, params};
+use sheet_model::Document;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::{Db, DbError, LOCAL_USER, now_ms, sql};
+
+type Result<T> = std::result::Result<T, DbError>;
+fn error(e: impl std::fmt::Display) -> DbError {
+    DbError::Invalid(e.to_string())
+}
+fn io(e: std::io::Error) -> DbError {
+    error(format!("Could not access the design in Git ({e}). Check permissions and available space. Your local version is safe."))
+}
+
+fn safe_key(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 150 && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worktree {
+    pub root: PathBuf,
+    pub branch: String,
+}
+
+fn command(root: &Path) -> Command {
+    let mut git = Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        git.creation_flags(0x08000000);
+    }
+    git.current_dir(root)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    git
+}
+
+fn text(folder: &Path, args: &[&str]) -> Result<String> {
+    let output = command(folder).args(args).output().map_err(|e| error(format!("Could not start Git ({e}). Check the folder and Git installation.")))?;
+    if !output.status.success() {
+        return Err(error(format!("Git {} failed. Check the repository and switch to a local branch.", args[0])));
+    }
+    Ok(String::from_utf8(output.stdout).map_err(error)?.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+impl Worktree {
+    pub fn discover(folder: &Path) -> Result<Self> {
+        let git = |args: &[&str]| text(folder, args);
+        let root = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?);
+        let reference = git(&["symbolic-ref", "HEAD"])?;
+        let branch = reference.strip_prefix("refs/heads/").ok_or_else(|| error("Switch to a local Git branch first."))?.to_owned();
+        Ok(Self { root, branch })
+    }
+
+    fn directory(&self, id: &str) -> Result<PathBuf> {
+        if !safe_key(id) {
+            return Err(error("Invalid design identifier."));
+        }
+        let parent = self.root.join("design");
+        match parent.symlink_metadata() {
+            Ok(meta) if !meta.is_dir() => return Err(error("The repository’s design path must be a directory without symlinks.")),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
+            _ => {}
+        }
+        Ok(parent.join(id))
+    }
+
+    fn verify(&self) -> Result<()> {
+        if Self::discover(&self.root)? != *self {
+            return Err(error(format!("The Git branch changed. Switch back to {} or connect the new branch to a draft.", self.branch)));
+        }
+        Ok(())
+    }
+
+    fn select(&self, folder: &Path) -> Result<PathBuf> {
+        let chosen = folder.canonicalize().map_err(io)?;
+        let root = self.root.canonicalize().map_err(io)?;
+        if chosen != root && chosen != root.join("design") {
+            return Ok(chosen);
+        }
+        let parent = self.root.join("design");
+        if !parent.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return Err(error("No Sheet designs here. Choose a checkout with a design folder."));
+        }
+        let mut found = None;
+        for entry in fs::read_dir(&parent).map_err(io)? {
+            let entry = entry.map_err(io)?;
+            if entry.file_name().to_string_lossy().starts_with("design_") && entry.file_type().map_err(io)?.is_dir() {
+                if found.is_some() {
+                    return Err(error("This repository has several designs. Choose a specific folder inside design/."));
+                }
+                found = Some(entry.path());
+            }
+        }
+        found.ok_or_else(|| error("No Sheet checkpoints found. Choose a folder inside design/."))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub tree: Worktree,
+    pub version: Option<String>,
+    fingerprint: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum Status {
+    Switched(String),
+    Incoming,
+    Missing,
+    Local,
+    Written,
+    ReviewIndex,
+    Committed,
+}
+
+impl Link {
+    pub fn inspect(&self, id: &str) -> Result<(Status, String)> {
+        let tree = Worktree::discover(&self.tree.root)?;
+        let remotes = text(&tree.root, &["remote"])?.lines().collect::<Vec<_>>().join(", ");
+        if tree != self.tree {
+            return Ok((Status::Switched(tree.branch), remotes));
+        }
+        let files = current(&tree.directory(id)?)?;
+        let state = if files.is_none() && self.fingerprint.is_some() {
+            Status::Missing
+        } else if files != self.fingerprint {
+            Status::Incoming
+        } else if self.version.is_none() {
+            Status::Local
+        } else {
+            let status = text(&tree.root, &["status", "--porcelain", "--ignored", "--untracked-files=all", "--", &format!("design/{id}")])?;
+            if status.is_empty() {
+                Status::Committed
+            } else if status.lines().all(|s| s.starts_with(' ') || s.starts_with("??")) {
+                Status::Written
+            } else {
+                Status::ReviewIndex
+            }
+        };
+        Ok((state, remotes))
+    }
+}
+
+pub struct Opened {
+    pub design: String,
+    pub draft: Option<String>,
+}
+
+fn current(dir: &Path) -> Result<Option<String>> {
+    match dir.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io(e)),
+        Ok(_) => snapshot::fingerprint(dir).map(Some),
+    }
+}
+
+impl Db {
+    fn checkpoint_message(&self, id: &str, draft: Option<&str>, version: &str) -> Result<String> {
+        self.conn
+            .query_row(
+                "SELECT message FROM design_version WHERE id=?1 AND user_id=?2 AND design_id=?3 AND draft_id IS ?4",
+                params![version, LOCAL_USER, id, draft],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql("read Git checkpoint"))?
+            .ok_or_else(|| error("Select a saved version of this design and draft."))
+    }
+
+    /// Never stage the application, replace a partial stage, bypass hooks, or
+    /// let an ignore rule silently drop one of a checkpoint's dependencies.
+    pub fn commit_repository(&self, id: &str, draft: Option<&str>, expected: &Link) -> Result<String> {
+        let root = &expected.tree.root;
+        let path = format!("design/{id}");
+        let version = expected.version.as_deref().ok_or_else(|| error("Write a saved version first."))?;
+        let message = self.checkpoint_message(id, draft, version)?;
+        if self.repository(id, draft)?.as_ref() != Some(expected)
+            || self.live_design_revision(id, draft)?.is_none()
+            || !matches!(expected.inspect(id)?.0, Status::Written)
+        {
+            return Err(error("The branch or design changed. Refresh History before committing."));
+        }
+        expected.tree.verify()?;
+        text(root, &["add", "-A", "--", &path])?;
+        if current(&expected.tree.directory(id)?)? != expected.fingerprint || expected.tree.verify().is_err() {
+            return Err(error("The checkout changed during staging. Review the staged design in your Git client."));
+        }
+        text(root, &["commit", "--only", "-m", &message, "--", &path])
+            .map_err(|_| error("Git could not commit. The design is staged. Check your author, signing and hooks in your Git client."))?;
+        text(root, &["rev-parse", "--short", "HEAD"])
+    }
+
+    pub fn repository(&self, id: &str, draft: Option<&str>) -> Result<Option<Link>> {
+        self.conn
+            .query_row(
+                "SELECT worktree, branch, base_version, fingerprint FROM design_repository WHERE design_id=?1 AND user_id=?2 AND target=?3",
+                params![id, LOCAL_USER, draft.unwrap_or("")],
+                |r| Ok(Link { tree: Worktree { root: PathBuf::from(r.get::<_, String>(0)?), branch: r.get(1)? }, version: r.get(2)?, fingerprint: r.get(3)? }),
+            )
+            .optional()
+            .map_err(sql("read Git connection"))
+    }
+
+    pub fn disconnect_repository(&self, id: &str, draft: Option<&str>) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM design_repository WHERE design_id=?1 AND user_id=?2 AND target=?3", params![id, LOCAL_USER, draft.unwrap_or("")])
+            .map_err(sql("disconnect repository"))?;
+        Ok(())
+    }
+
+    /// An incoming draft can include local edits made after the Git import.
+    /// Mark the resulting Main version as written only on an exact match.
+    pub(crate) fn accept_checkpoint(&self, id: &str, draft: &str, version: &str, merged: &Document) -> Result<()> {
+        let Some(incoming) = self.repository(id, Some(draft))? else { return Ok(()) };
+        let Some(mut main) = self.repository(id, None)? else { return Ok(()) };
+        let Some(base) = incoming.version else { return Ok(()) };
+        if main.tree != incoming.tree {
+            return Ok(());
+        }
+        main.version = Some(if same(&self.version_document(&base)?, merged) { version.to_owned() } else { base });
+        main.fingerprint = incoming.fingerprint;
+        self.link(id, None, &main)
+    }
+
+    fn link(&self, id: &str, draft: Option<&str>, link: &Link) -> Result<()> {
+        let root = link.tree.root.to_str().ok_or_else(|| error("Choose a repository with a UTF-8 path."))?;
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO design_repository (design_id,user_id,target,worktree,branch,base_version,fingerprint)
+            VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                params![id, LOCAL_USER, draft.unwrap_or(""), root, link.tree.branch, link.version, link.fingerprint],
+            )
+            .map_err(sql("connect Git repository"))?;
+        Ok(())
+    }
+
+    pub fn connect_repository(&self, id: &str, draft: Option<&str>, folder: &Path) -> Result<Link> {
+        let tree = Worktree::discover(folder)?;
+        let dir = tree.directory(id)?;
+        let (_, doc) = self.live_document(id, draft)?;
+        let mut fingerprint = None;
+        let mut version = None;
+        if dir.try_exists().map_err(io)? {
+            let (existing, digest) = Snapshot::read(&dir)?;
+            fingerprint = Some(digest);
+            let mut candidates = vec![(*doc).clone()];
+            candidates.push(self.head(id, draft, &doc)?);
+            let Some(base) = candidates.into_iter().find(|d| same(d, &existing.document)) else {
+                return Err(error("This checkout contains different changes. Use Open from Git to review them first."));
+            };
+            for (asset, bytes) in existing.assets {
+                if self.asset_bytes(&asset)?.as_ref() != Some(&bytes) {
+                    return Err(error("Images differ. Use Open from Git to review this design."));
+                }
+            }
+            version = Some(self.repository_version(id, draft, &base)?);
+        }
+        tree.verify()?;
+        let link = Link { tree, version, fingerprint };
+        self.link(id, draft, &link)?;
+        Ok(link)
+    }
+
+    fn repository_version(&self, id: &str, draft: Option<&str>, doc: &Document) -> Result<String> {
+        let head: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM design_version WHERE design_id=?1 AND user_id=?2 AND draft_id IS ?3
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                params![id, LOCAL_USER, draft],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql("read latest Git version"))?;
+        if let Some(head) = head
+            && same(&self.version_document(&head)?, doc)
+        {
+            return Ok(head);
+        }
+        self.commit(id, draft, "Git checkpoint", doc, false)?.map(|v| v.id).ok_or_else(|| error("Could not record the Git checkpoint."))
+    }
+
+    /// Select an existing association on this checkout or fork the local target.
+    /// A branch with its own checkpoint takes the normal incoming review path.
+    pub fn repository_draft(&self, id: &str, from: Option<&str>, root: &Path) -> Result<Opened> {
+        let tree = Worktree::discover(root)?;
+        for draft in self.drafts(id)? {
+            if draft.status == crate::branches::Status::Active && self.repository(id, Some(&draft.id))?.is_some_and(|l| l.tree == tree) {
+                return Ok(Opened { design: id.into(), draft: Some(draft.id) });
+            }
+        }
+        let dir = tree.directory(id)?;
+        if dir.try_exists().map_err(io)? {
+            return self.open_repository(&dir);
+        }
+        if self.repository(id, None)?.is_some_and(|l| l.tree == tree) {
+            return Ok(Opened { design: id.into(), draft: None });
+        }
+        let tx = self.conn.unchecked_transaction().map_err(sql("begin Git draft"))?;
+        let draft = self.create_draft_from(id, &tree.branch, from)?;
+        self.link(id, Some(&draft.id), &Link { tree, version: None, fingerprint: None })?;
+        tx.commit().map_err(sql("create Git draft"))?;
+        Ok(Opened { design: id.into(), draft: Some(draft.id) })
+    }
+
+    /// Write exactly the version selected in History, even if an agent edits
+    /// the live canvas during serialization. Only this design directory moves.
+    pub fn publish_version(&self, id: &str, draft: Option<&str>, version: &str, expected: &Link) -> Result<Link> {
+        self.checkpoint_message(id, draft, version)?;
+        let tree = &expected.tree;
+        tree.verify()?;
+        let dir = tree.directory(id)?;
+        let parent = tree.root.join("design");
+        fs::create_dir_all(&parent).map_err(io)?;
+        let stage = tempfile::Builder::new().prefix(".sheet-write-").tempdir_in(&parent).map_err(io)?;
+        let next = stage.path().join(id);
+        let old = stage.path().join("previous");
+        let snapshot = Snapshot::collect(self, self.version_document(version)?)?;
+        if snapshot.document.id != id || !id.starts_with("design_") {
+            return Err(error("This version has a different design ID. Save a fresh version and retry."));
+        }
+        snapshot.write(&next)?;
+        let fingerprint = snapshot::fingerprint(&next)?;
+        if current(&dir)? != expected.fingerprint {
+            return Err(error("This design changed in Git. Open it from Git and review the changes before writing again."));
+        }
+        tree.verify()?;
+        let tx = self.conn.unchecked_transaction().map_err(sql("begin checkpoint"))?;
+        if self.repository(id, draft)?.as_ref() != Some(expected) || self.live_design_revision(id, draft)?.is_none() {
+            return Err(error("The Git connection or draft changed. Reopen History and retry."));
+        }
+        let link = Link { tree: tree.clone(), version: Some(version.into()), fingerprint: Some(fingerprint) };
+        self.link(id, draft, &link)?;
+        if link.fingerprint != expected.fingerprint {
+            if expected.fingerprint.is_some() {
+                fs::rename(&dir, &old).map_err(io)?;
+            }
+            let install = (|| {
+                // Check the actual directory we moved. Another process can write
+                // between the preflight scan and the rename.
+                if current(&old)? != expected.fingerprint {
+                    return Err(error("The design changed during the write. Review the changes in Git first."));
+                }
+                fs::rename(&next, &dir).map_err(io)
+            })();
+            if let Err(e) = install {
+                if expected.fingerprint.is_some() && fs::rename(&old, &dir).is_err() {
+                    let backup = stage.keep();
+                    return Err(error(format!("Could not install the checkpoint ({e}). Recover the previous design from {}/previous.", backup.display())));
+                }
+                return Err(e);
+            }
+        }
+        tx.commit().map_err(|e| error(format!("Checkpoint written but connection update failed ({e}). Reconnect the repository.")))?;
+        Ok(link)
+    }
+
+    /// Open a checkout without overwriting a local canvas. Incoming changes
+    /// become a reviewable draft based on the last shared checkpoint.
+    pub fn open_repository(&self, folder: &Path) -> Result<Opened> {
+        let tree = Worktree::discover(folder)?;
+        let folder = tree.select(folder)?;
+        let id = folder.file_name().and_then(|n| n.to_str()).ok_or_else(|| error("Choose the design folder."))?;
+        let dir = tree.directory(id)?;
+        if dir.canonicalize().map_err(io)? != folder.canonicalize().map_err(io)? {
+            return Err(error("Choose a design inside the repository’s design folder."));
+        }
+        let (snapshot, fingerprint) = Snapshot::read(&dir)?;
+        let main_link = self.repository(id, None)?;
+        // A feature may have branched before Main's most recent publish. Using
+        // that newer canvas as its base would silently undo later Main edits.
+        let common = if let Some(link) = &main_link
+            && link.version.is_some()
+            && link.tree.branch != tree.branch
+            && link.fingerprint.as_ref() != Some(&fingerprint)
+        {
+            Some(revisions::base_document(&tree.root, &link.tree.branch, id)?)
+        } else {
+            None
+        };
+        if fingerprint != snapshot::fingerprint(&dir)? {
+            return Err(error("The checkout changed while opening. Try again."));
+        }
+        tree.verify()?;
+        let mut files = Vec::new();
+        let result = (|| {
+            let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin Git import"))?;
+            let doc = &snapshot.document;
+            let draft = if self.revision(id)?.is_none() {
+                let now = now_ms();
+                tx.execute(
+                    "INSERT INTO design (id,user_id,name,shapes,pages,canvas_version,canvas_document,revision,created_at,updated_at)
+                    VALUES (?1,?2,?3,'[]','[]',3,?4,0,?5,?5)",
+                    params![id, LOCAL_USER, doc.name, doc.to_json(), now],
+                )
+                .map_err(sql("open Git design"))?;
+                None
+            } else {
+                let (rev, main) = self.live_document(id, None)?;
+                if self.repository(id, None)? != main_link {
+                    return Err(error("The Git connection changed while opening. Try again."));
+                }
+                let branches = self.drafts(id)?;
+                for target in branches
+                    .iter()
+                    .filter(|d| matches!(d.status, crate::branches::Status::Active | crate::branches::Status::Proposed))
+                    .map(|d| Some(d.id.as_str()))
+                    .chain([None])
+                {
+                    if let Some(link) = self.repository(id, target)?
+                        && link.tree == tree
+                        && link.fingerprint.as_ref() == Some(&fingerprint)
+                    {
+                        return Ok(Opened { design: id.into(), draft: target.map(str::to_owned) });
+                    }
+                }
+                if same(&main, doc) && main_link.as_ref().is_none_or(|l| l.tree == tree) {
+                    None
+                } else {
+                    let base = match (common, main_link.and_then(|l| l.version)) {
+                        (Some(base), _) => base,
+                        (_, Some(v)) => self.version_document(&v)?,
+                        (_, None) if same(&main, doc) => (*main).clone(),
+                        _ => return Err(error("No shared checkpoint found. Connect Main to its original checkout before importing this branch.")),
+                    };
+                    let branch = self.create_draft(id, &tree.branch)?;
+                    tx.execute(
+                        "UPDATE design_draft SET base_canvas_document=?1,canvas_document=?2,base_revision=?3 WHERE id=?4 AND design_id=?5",
+                        params![base.to_json(), doc.to_json(), rev, branch.id, id],
+                    )
+                    .map_err(sql("prepare Git draft"))?;
+                    Some(branch.id)
+                }
+            };
+            for (asset, (mime, bytes)) in &snapshot.assets {
+                match self.asset_bytes(asset)? {
+                    Some((m, b)) if m == *mime && b == *bytes => {}
+                    Some(_) => return Err(error(format!("Image {asset} conflicts with an existing image. Assign it a new ID."))),
+                    None => self.save_asset(Some(id), asset, asset, mime, bytes, &mut files)?,
+                }
+            }
+            let version = self.repository_version(id, draft.as_deref(), doc)?;
+            self.link(id, draft.as_deref(), &Link { tree, version: Some(version), fingerprint: Some(fingerprint) })?;
+            tx.commit().map_err(sql("commit Git import"))?;
+            self.shared.signal();
+            Ok(Opened { design: id.into(), draft })
+        })();
+        if result.is_err() {
+            self.reclaim_asset_files(files.iter().map(String::as_str))?;
+        }
+        result
+    }
+}
+
+fn same(left: &Document, right: &Document) -> bool {
+    let mut left = left.clone();
+    left.metadata.created_at = right.metadata.created_at;
+    left.metadata.updated_at = right.metadata.updated_at;
+    left.metadata.migrated_from = right.metadata.migrated_from;
+    left.metadata.migration_warnings.clone_from(&right.metadata.migration_warnings);
+    left == *right
+}
+
+#[cfg(test)]
+mod tests;

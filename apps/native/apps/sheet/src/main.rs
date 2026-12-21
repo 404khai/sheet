@@ -21,6 +21,7 @@ mod text_keys;
 mod variable_modes;
 mod editor;
 mod history;
+mod repository;
 mod review;
 mod editor_view;
 mod device_preview;
@@ -99,6 +100,7 @@ pub struct App {
     existing_readers: store_watch::ExistingReaders,
     last_db_stamp: Option<(u64, i64)>,
     external_edits: editor::ExternalEdits,
+    git_job: Option<repository::Job>,
     save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     last_press_haptic: Option<f64>,
     pan_key: Option<rune::PhysicalKeyCode>,
@@ -237,6 +239,7 @@ impl App {
             existing_readers: startup.existing_readers,
             last_db_stamp: None,
             external_edits: Default::default(),
+            git_job: None,
             save_wake: None,
             last_press_haptic: None,
             pan_key: None,
@@ -646,6 +649,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let presence = s.presence.clone();
     let mut changed = onboarding::poll(s, tx);
     changed |= s.poll_figma_import(tx);
+    changed |= repository::poll(s, tx);
     #[cfg(target_os = "macos")]
     if let Some(updates) = &mut s.updates {
         changed |= updates.poll(tx, s.settings.as_ref().is_some_and(|st| st.section == settings::Section::Updates));
@@ -870,6 +874,15 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    if s.editor().is_some_and(|e| e.visual_review.is_some()) {
+        match ev.key {
+            Key::Escape => repository::dismiss(s),
+            Key::Left => repository::step(s, -1),
+            Key::Right => repository::step(s, 1),
+            _ => return false,
+        }
+        return true;
+    }
     if s.editor().is_some_and(|e| e.review.is_some()) {
         if ev.key == Key::Escape {
             if let Some(e) = s.editor_mut() {
@@ -924,7 +937,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(&s.screen, Screen::Home(h) if h.confirm_delete.is_some()) {
         return false;
     }
-    if s.editor().is_some_and(|e| e.review.is_some() || e.comment_picture_open()) {
+    if s.editor().is_some_and(|e| e.review.is_some() || e.visual_review.is_some() || e.comment_picture_open()) {
         return false;
     }
     if s.figma_import.link_dialog.is_some() {
@@ -1261,8 +1274,10 @@ fn main() {
     // `sheet mcp [--stdio]` is the standalone MCP server from this same binary, so a release
     // ships one copy of the engine; nothing of the window starts.
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("mcp") {
-        std::process::exit(sheet_server::cli_main(args));
+    match args.next().as_deref() {
+        Some("mcp") => std::process::exit(sheet_server::cli_main(args)),
+        Some("git") => std::process::exit(sheet_server::git::run(args)),
+        _ => {}
     }
     #[cfg(target_os = "macos")]
     updates::init();

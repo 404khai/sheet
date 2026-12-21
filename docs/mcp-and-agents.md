@@ -2,6 +2,8 @@
 
 Sheet runs a loopback [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that shares the exact same SQLite database and transaction engine as the desktop editor. Multiple agents can read and edit designs concurrently while you watch live avatars, dithered working marks, and cursors update on the canvas.
 
+For a code pull request, an agent can [open a Git checkpoint in an isolated library](./git.md#work-with-an-agent), edit it with the same tools and write a named version back to the checkout.
+
 ## Starting the MCP server
 
 - **Automatic (recommended)** — Sheet starts its MCP server at `http://127.0.0.1:4100/mcp`. [Sheet Dev](./development.md#sheet-dev) uses `http://127.0.0.1:4101/mcp` and a separate library. The commands below start the development server.

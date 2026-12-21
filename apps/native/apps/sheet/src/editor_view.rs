@@ -1230,6 +1230,9 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
             }
         }));
     }
+    if let Some(review) = &ed.visual_review {
+        root = root.child(crate::repository::dialog(t, review, cx.window_size()));
+    }
     if ed.comment_picture_open() && let Some(picture) = crate::comments::pictures::preview(t, ed, cx.window_size()) {
         root = root.child(picture);
     }

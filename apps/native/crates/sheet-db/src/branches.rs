@@ -343,6 +343,7 @@ impl Db {
             )
             .map_err(sql("mark branch applied"))?;
         self.finish_branch_comments(design, id, Some(&version_id))?;
+        self.accept_checkpoint(design, id, &version_id, &merged.document)?;
         tx.commit().map_err(sql("commit branch apply"))?;
         self.shared.signal();
         Ok(BranchApply::Applied { revision, version_id, document: merged.document })

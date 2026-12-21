@@ -223,6 +223,9 @@ pub struct Editor {
     pub global_assets: bool,
     pub right: RightTab,
     pub versions: Vec<sheet_db::VersionSummary>,
+    pub repository: Option<sheet_db::repository::Link>,
+    pub checkout: crate::repository::Checkout,
+    pub visual_review: Option<crate::repository::VisualReview>,
     pub version_name: TextEdit,
     /// A version whose Restore was pressed once; the second press restores.
     pub confirm_restore: Option<String>,
@@ -863,6 +866,9 @@ impl Editor {
             global_assets: false,
             right: RightTab::Design,
             versions: Vec::new(),
+            repository: None,
+            checkout: Default::default(),
+            visual_review: None,
             version_name: TextEdit::new(""),
             confirm_restore: None,
             comments: Vec::new(),
@@ -1055,6 +1061,7 @@ impl Editor {
         match tab {
             RightTab::Comments => { self.refresh_comments(db); }
             RightTab::History => {
+                self.checkout = Default::default();
                 self.refresh_versions(db);
                 self.refresh_branches(db);
             }
@@ -1072,6 +1079,11 @@ impl Editor {
 
     fn load_versions(&mut self, db: &Db, saved: Option<(&str, &Arc<Document>)>) -> Result<(), sheet_db::DbError> {
         let target = self.branch.as_ref().map(|b| b.id.as_str());
+        let connection = db.repository(&self.design.id, target)?;
+        if connection != self.repository {
+            self.checkout = Default::default();
+            self.repository = connection;
+        }
         let head = db.commits(&self.design.id, target).and_then(|versions| {
             self.versions = versions;
             if let Some((id, snapshot)) = saved && self.versions.first().is_some_and(|v| v.id == id) {
@@ -2244,6 +2256,10 @@ impl Editor {
     pub fn reactivated(&mut self) {
         self.parked = false;
         self.published_focus = None;
+        // A Git client or an agent may have changed the checkout while away.
+        if matches!(self.checkout, crate::repository::Checkout::Ready(_)) {
+            self.checkout = Default::default();
+        }
     }
 
     /// Writes the open design, branch, page and selection for agents' `getSelection`, when
@@ -2932,6 +2948,9 @@ impl Editor {
         match loaded {
             Ok((branch, doc)) => {
                 self.review = None;
+                self.visual_review = None;
+                self.repository = None;
+                self.checkout = Default::default();
                 let reduced = self.agent_motion.reduced.get();
                 self.agent_motion = Default::default();
                 self.agent_motion.reduced.set(reduced);

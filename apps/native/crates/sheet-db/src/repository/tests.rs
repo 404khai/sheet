@@ -1,0 +1,180 @@
+use super::*;
+use sheet_model::{
+    Operation, Transaction,
+    frames::{FrameSpec, frame_node},
+};
+use std::collections::BTreeMap;
+
+fn git(path: &Path, args: &[&str]) {
+    let result = Command::new("git").current_dir(path).args(args).output().expect("start git");
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+}
+
+fn fixture() -> (tempfile::TempDir, Db, String, String) {
+    let tmp = tempfile::tempdir().expect("worktree");
+    git(tmp.path(), &["init", "-q", "-b", "main"]);
+    for (key, value) in [("user.name", "Sheet Test"), ("user.email", "sheet@example.test"), ("commit.gpgsign", "false"), ("core.hooksPath", ".git/no-hooks")] {
+        git(tmp.path(), &["config", key, value]);
+    }
+    let db = Db::in_memory().expect("db");
+    let id = db.create("Checkout").expect("design").id;
+    let asset = db.create_asset(Some(&id), "test.png", "image/png", b"asset").expect("asset");
+    let mut node = frame_node(FrameSpec { parent: None, order: 1., name: "Checkout", width: 300., height: 100., left: 0., top: 0. });
+    if let sheet_model::Node::Element(n) = &mut node {
+        n.styles.insert("background-image".into(), format!("url(asset:{asset})"));
+    }
+    db.apply(&id, 0, &Transaction::new("Insert", vec![Operation::NodeInsert { node }]), "test").expect("insert");
+    let doc = db.get(&id).expect("read").document;
+    let version = db.save_version(&id, "Original", &doc).expect("commit");
+    let link = db.connect_repository(&id, None, tmp.path()).expect("connect");
+    db.publish_version(&id, None, &version, &link).expect("write");
+    (tmp, db, id, version)
+}
+
+#[test]
+fn commit_is_scoped_and_never_replaces_an_existing_stage() {
+    let (tmp, db, id, _) = fixture();
+    let repo = tmp.path();
+    let link = db.repository(&id, None).expect("link").expect("connected");
+    fs::write(repo.join("code.txt"), "other work").expect("write code");
+    git(repo, &["add", "code.txt"]);
+    assert!(matches!(link.inspect(&id).expect("inspect").0, Status::Written));
+    db.commit_repository(&id, None, &link).expect("initial design commit");
+    assert_eq!(text(repo, &["ls-tree", "--name-only", "HEAD"]).expect("tree"), "design");
+    assert_eq!(text(repo, &["diff", "--cached", "--name-only"]).expect("stage"), "code.txt");
+    assert!(matches!(link.inspect(&id).expect("inspect").0, Status::Committed));
+    let mut doc = db.get(&id).expect("current").document;
+    doc.metadata.page_one_name = Some("Shipping".into());
+    let version = db.save_version(&id, "New name", &doc).expect("save");
+    let next = db.publish_version(&id, None, &version, &link).expect("write");
+    git(repo, &["add", "design"]);
+    let stage = text(repo, &["write-tree"]).expect("tree");
+    assert!(matches!(next.inspect(&id).expect("inspect").0, Status::ReviewIndex));
+    assert!(db.commit_repository(&id, None, &next).is_err());
+    assert_eq!(stage, text(repo, &["write-tree"]).expect("same tree"));
+}
+
+#[test]
+fn incoming_branch_preserves_main_edits_after_the_fork() {
+    let (tmp, db, id, _) = fixture();
+    let repo = tmp.path();
+    let link = db.repository(&id, None).expect("link").expect("connected");
+    db.commit_repository(&id, None, &link).expect("initial commit");
+    git(repo, &["switch", "-qc", "feature"]);
+    let agent = Db::in_memory().expect("agent");
+    agent.open_repository(repo).expect("open");
+    let checkout = agent.repository(&id, None).expect("link").expect("connected");
+    let mut feature = agent.get(&id).expect("feature").document;
+    feature.metadata.page_one_name = Some("Billing".into());
+    let version = agent.save_version(&id, "New name", &feature).expect("save");
+    let next = agent.publish_version(&id, None, &version, &checkout).expect("write");
+    agent.commit_repository(&id, None, &next).expect("commit");
+    git(repo, &["switch", "-q", "main"]);
+    let node = frame_node(FrameSpec { parent: None, order: 2., name: "Help", width: 100., height: 100., left: 500., top: 0. });
+    db.apply(&id, 1, &Transaction::new("Add help", vec![Operation::NodeInsert { node }]), "test").expect("insert");
+    let main = db.get(&id).expect("main").document;
+    let version = db.save_version(&id, "Help", &main).expect("save");
+    let new_main = db.publish_version(&id, None, &version, &link).expect("write");
+    db.commit_repository(&id, None, &new_main).expect("commit");
+    let mut reviewed = 0;
+    revisions::compare(repo, "main", "feature", |before, after| {
+        assert_eq!(before.expect("common ancestor").document.nodes.len(), 1);
+        assert_eq!(after.expect("feature").document.metadata.page_one_name, feature.metadata.page_one_name);
+        reviewed += 1;
+        Ok(())
+    })
+    .expect("report");
+    assert_eq!(reviewed, 1);
+    git(repo, &["switch", "-q", "feature"]);
+    assert!(matches!(new_main.inspect(&id).expect("check").0, Status::Switched(branch) if branch == "feature"));
+    let draft = db.repository_draft(&id, None, repo).expect("review").draft.expect("draft");
+    let review = db.compare_draft(&id, &draft).expect("comparison");
+    db.apply_draft(&id, &draft, review.main_revision, review.draft.revision, &BTreeMap::new()).expect("merge");
+    let merged = db.get(&id).expect("merged").document;
+    assert_eq!(merged.nodes, main.nodes);
+    assert_eq!(merged.metadata.page_one_name, feature.metadata.page_one_name);
+    assert_eq!(db.repository(&id, None).expect("connection"), Some(new_main));
+}
+
+#[test]
+fn round_trip_assets_and_review_without_replacing_main() {
+    let (tmp, db, id, version) = fixture();
+    let folder = tmp.path().join("design").join(&id);
+    let other = Db::in_memory().expect("db");
+    let opened = other.open_repository(&folder).expect("open");
+    assert_eq!(opened.design, id);
+    let mut doc = other.get(&id).expect("doc").document;
+    assert!(same(&db.version_document(&version).expect("version"), &doc));
+    for image in sheet_model::assets::references(&doc) {
+        assert_eq!(other.asset_bytes(image).expect("asset"), Some(("image/png".into(), b"asset".to_vec())));
+    }
+    let link = other.repository(&id, None).expect("link").expect("connected");
+    doc.metadata.updated_at += 25.;
+    let unchanged = other.save_version(&id, "Same design", &doc).expect("save");
+    let link2 = other.publish_version(&id, None, &unchanged, &link).expect("publish");
+    assert_eq!(link.fingerprint, link2.fingerprint);
+    doc.metadata.page_one_name = Some("From Git".into());
+    let changed = other.save_version(&id, "Rename page", &doc).expect("save");
+    other.publish_version(&id, None, &changed, &link2).expect("publish");
+    let original = db.repository(&id, None).expect("link").expect("connected");
+    assert!(db.publish_version(&id, None, &version, &original).is_err());
+    let draft = db.open_repository(&folder).expect("review").draft.expect("new draft");
+    assert!(db.get(&id).expect("main").document.metadata.page_one_name.is_none());
+    let comparison = db.compare_draft(&id, &draft).expect("compare");
+    db.apply_draft(&id, &draft, comparison.main_revision, comparison.draft.revision, &BTreeMap::new()).expect("merge");
+    assert_eq!(db.get(&id).expect("main").document.metadata.page_one_name, doc.metadata.page_one_name);
+    let accepted = db.repository(&id, None).expect("connection").expect("linked");
+    assert_eq!(accepted.version.as_deref(), db.versions(&id).expect("versions").first().map(|v| v.id.as_str()));
+}
+
+#[test]
+fn guards_branch_scope_and_unrelated_files() {
+    let (tmp, db, id, version) = fixture();
+    let link = db.repository(&id, None).expect("link").expect("connected");
+    git(tmp.path(), &["switch", "-q", "-c", "feature"]);
+    assert!(db.publish_version(&id, None, &version, &link).is_err());
+    let draft = db.create_draft(&id, "feature").expect("draft");
+    let branch = db.connect_repository(&id, Some(&draft.id), tmp.path()).expect("connect");
+    assert_eq!(branch.tree.branch, "feature");
+    assert!(db.publish_version(&id, Some(&draft.id), &version, &branch).is_err());
+    let file = tmp.path().join("design").join(&id).join("notes.txt");
+    fs::write(&file, "untouched").expect("notes");
+    assert!(db.publish_version(&id, Some(&draft.id), &branch.version.clone().expect("version"), &branch).is_err());
+    assert_eq!(fs::read_to_string(file).expect("notes"), "untouched");
+}
+
+#[cfg(unix)]
+#[test]
+fn never_follows_asset_or_design_symlinks() {
+    use std::os::unix::fs::symlink;
+    let (tmp, db, id, _) = fixture();
+    let dir = tmp.path().join("design").join(&id);
+    symlink("/etc/hosts", dir.join("assets/other")).expect("symlink");
+    assert!(Snapshot::read(&dir).is_err());
+    let other = tempfile::tempdir().expect("repo");
+    git(other.path(), &["init", "-q", "-b", "main"]);
+    symlink(tmp.path(), other.path().join("design")).expect("symlink");
+    assert!(db.connect_repository(&id, None, other.path()).is_err());
+}
+
+#[test]
+fn reports_new_and_removed_designs_even_from_a_nested_directory() {
+    let (tmp, db, id, _) = fixture();
+    let root = tmp.path();
+    git(root, &["commit", "--allow-empty", "-qm", "Start"]);
+    let link = db.repository(&id, None).expect("link").expect("connected");
+    db.commit_repository(&id, None, &link).expect("add");
+    git(root, &["rm", "-qr", "design"]);
+    git(root, &["commit", "-qm", "Remove"]);
+    let nested = root.join("code");
+    fs::create_dir(&nested).expect("directory");
+    let mut sides = vec![];
+    for (a, b) in [("HEAD~2", "HEAD~1"), ("HEAD~1", "HEAD"), ("HEAD", "HEAD")] {
+        revisions::compare(&nested, a, b, |before, after| {
+            sides.push((before.is_some(), after.is_some()));
+            Ok(())
+        })
+        .expect("compare commits");
+    }
+    assert_eq!(sides, [(false, true), (true, false)]);
+}

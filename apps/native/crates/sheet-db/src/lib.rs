@@ -11,6 +11,7 @@ mod snapshots;
 pub mod branches;
 pub mod comments;
 pub mod frame_grids;
+pub mod repository;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -241,6 +242,12 @@ const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS `user` (`id` text PRIMARY KEY NOT NULL, `name` text NOT NULL, `email` text NOT NULL, `created_at` integer NOT NULL, `updated_at` integer NOT NULL);
 CREATE TABLE IF NOT EXISTS `design` (`id` text NOT NULL, `user_id` text NOT NULL, `name` text NOT NULL, `shapes` text NOT NULL, `pages` text NOT NULL, `canvas_version` integer DEFAULT 1 NOT NULL, `canvas_document` text, `revision` integer DEFAULT 0 NOT NULL, `archived_at` integer, `created_at` integer NOT NULL, `updated_at` integer NOT NULL, PRIMARY KEY(`id`, `user_id`), FOREIGN KEY (`user_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade);
 CREATE INDEX IF NOT EXISTS `design_user_id_idx` ON `design` (`user_id`);
+CREATE TABLE IF NOT EXISTS design_repository (
+    design_id TEXT NOT NULL, user_id TEXT NOT NULL, target TEXT NOT NULL,
+    worktree TEXT NOT NULL, branch TEXT NOT NULL, base_version TEXT, fingerprint TEXT,
+    PRIMARY KEY(design_id, user_id, target),
+    FOREIGN KEY(design_id, user_id) REFERENCES design(id, user_id) ON DELETE CASCADE
+);
 -- Revision and listing queries can stay on the index, off the large document rows.
 CREATE INDEX IF NOT EXISTS design_head_idx ON design (user_id, id, revision, archived_at, updated_at, created_at, name);
 CREATE TABLE IF NOT EXISTS `design_draft` (`id` text NOT NULL, `design_id` text NOT NULL, `user_id` text NOT NULL, `name` text NOT NULL, `description` text DEFAULT '' NOT NULL, `status` text DEFAULT 'active' NOT NULL, `base_shapes` text NOT NULL, `shapes` text NOT NULL, `base_pages` text NOT NULL, `pages` text NOT NULL, `canvas_version` integer DEFAULT 1 NOT NULL, `base_canvas_version` integer DEFAULT 1 NOT NULL, `base_canvas_document` text, `canvas_document` text, `base_revision` integer NOT NULL, `revision` integer DEFAULT 0 NOT NULL, `applied_version_id` text, `proposed_at` integer, `applied_at` integer, `closed_at` integer, `created_at` integer NOT NULL, `updated_at` integer NOT NULL, PRIMARY KEY(`id`, `user_id`), FOREIGN KEY (`design_id`,`user_id`) REFERENCES `design`(`id`,`user_id`) ON UPDATE no action ON DELETE cascade);

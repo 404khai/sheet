@@ -1,0 +1,56 @@
+name: Design review
+
+on:
+  pull_request:
+    paths:
+      - "design/design_*/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: design-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    name: Compare frames
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      # Build the renderer from the trusted base. Never build the PR's code.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-native
+      - name: Build Sheet
+        working-directory: apps/native
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers
+          cargo build --locked -p sheet-server --bin sheet-mcp
+
+      - uses: actions/checkout@v6
+        with:
+          path: project
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Render changes since the common ancestor
+        working-directory: project
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          "$GITHUB_WORKSPACE/apps/native/target/debug/sheet-mcp" git diff \
+            "$BASE_SHA" "$HEAD_SHA" "$RUNNER_TEMP/design-review.html" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        id: report
+        with:
+          name: design-review
+          path: ${{ runner.temp }}/design-review.html
+          if-no-files-found: error
+      - name: Link report
+        env:
+          REPORT_URL: ${{ steps.report.outputs.artifact-url }}
+        run: echo "[Download the offline comparison]($REPORT_URL)" >> "$GITHUB_STEP_SUMMARY"
