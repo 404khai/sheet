@@ -1599,3 +1599,16 @@ fn write_html_warns_about_css_it_keeps_but_does_not_draw() {
     let warning = placed["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).find(|w| w.contains("does not draw")).unwrap_or_default();
     assert!(warning.contains("`float`") && warning.contains("`clip-path`"), "{placed}");
 }
+
+#[test]
+fn comment_context_reads_a_comment_on_main_without_a_draft() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    let design = call(addr, &sid, "createDesign", json!({"name": "Review"})).0["id"].clone();
+    let frame = call(addr, &sid, "createFrame", json!({"designId": design, "width": 300, "height": 200})).0;
+    let thread = call(addr, &sid, "createComment", json!({"designId": design, "nodeId": frame["frameId"], "body": "Spacing"})).0["id"].clone();
+    let (context, failed) = call(addr, &sid, "getCommentContext", json!({"designId": design, "commentId": thread, "includeImage": false}));
+    assert!(!failed, "getCommentContext refused a comment on Main: {context}");
+    assert_eq!(context["thread"]["id"], thread);
+}
