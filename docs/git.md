@@ -56,12 +56,14 @@ Start the agent's stdio server with `sheet mcp --stdio` in that environment. Inc
 
 Only the desktop app and CLI can choose a repository. Use `gitStatus` to read its branch, checked-out branch, state, head SHA and remote names. Each action below requires user authorization and `confirmed: true`. Use the connected `branch` as `expectedBranch` when publishing.
 
-1. **Write** with `writeGitVersion` using `versionId` from a successful `commitVersion` result's `version.id`. Review the diff.
-2. **Commit** with `commitGitVersion` using the same version ID. This commits only the design and returns the full `head` SHA. To include code in the same commit, use your Git client after the write.
+Use `version.id` from `commitVersion`. If it returns `committed: false`, use `listVersions` to identify the intended checkpoint. Stop if you cannot identify it. When `gitStatus.versionId` matches, skip the write for `written` and go straight to reviewing outgoing commits for `committed`.
+
+1. **Write** with `writeGitVersion` using that `versionId`. Review the diff and check `gitStatus` again.
+2. **Commit** with `commitGitVersion` only for the same version ID in the `written` state. This commits only the design and returns the full `head` SHA. To include code in the same commit, use your Git client after the write.
 3. **Push** with `pushGitBranch` using `expectedHead` and a named `remote`. A push includes the entire branch history, including code. Sheet pushes the reviewed SHA to the same branch name without forcing.
 4. **Open a PR** with `createGitPullRequest`, passing the same `remote`, `expectedHead`, a different `base` branch, `title` and optional `body`. This requires GitHub CLI (`gh`) signed in to GitHub.com and a pushed branch on the same repository. Check for an existing PR before retrying.
 
-After your Git client pulls changes or switches branches, call `openGitChanges` with `checkedOutBranch` as `expectedBranch`. Review the returned draft with `compareBranch` before applying it.
+After your Git client pulls changes or switches branches, call `openGitChanges` with `checkedOutBranch` as `expectedBranch`. Review the returned draft with `compareBranch`. For a proposed rename, pass its `expectedMainName` back to `applyBranch` along with both reviewed revisions.
 
 ### If a Git action fails
 

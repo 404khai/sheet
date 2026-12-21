@@ -939,7 +939,8 @@ impl Call<'_> {
             "compareBranch" => {
                 let (c, base, draft) = db.review_draft(str_arg(args, "designId")?, str_arg(args, "draftId")?)?;
                 let mut result = json!({ "draft": draft_json(&c.draft), "mainRevision": c.main_revision, "summary": c.summary, "conflicts": c.conflicts, "unresolved": c.unresolved });
-                if base.name != draft.name {
+                if c.draft.proposed_name.is_some() {
+                    result["expectedMainName"] = json!(c.main_name);
                     result["rename"] = json!({ "from": base.name, "to": draft.name });
                 }
                 Ok(result)
@@ -950,7 +951,8 @@ impl Call<'_> {
                 let choices: BTreeMap<String, String> = args.get("resolutions").and_then(|r| serde_json::from_value(r.clone()).ok()).unwrap_or_default();
                 let (before, _) = load(db, design, None)?;
                 let _order = self.presence.committing();
-                match db.apply_draft(design, str_arg(args, "draftId")?, rev("expectedMainRevision")?, rev("expectedDraftRevision")?, &resolutions(&choices))? {
+                let name = args.get("expectedMainName").and_then(Value::as_str);
+                match db.apply_draft(design, str_arg(args, "draftId")?, rev("expectedMainRevision")?, rev("expectedDraftRevision")?, name, &resolutions(&choices))? {
                     BranchApply::Applied { revision, version_id, document } => {
                         let mut nodes: Vec<_> = before.nodes.keys().filter(|id| before.nodes.get(id) != document.nodes.get(id)).cloned().collect();
                         nodes.extend(document.nodes.keys().filter(|id| !before.nodes.contains_key(id)).cloned());

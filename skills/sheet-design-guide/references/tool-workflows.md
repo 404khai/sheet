@@ -89,9 +89,14 @@ Use `gitStatus` on the intended design and draft. Connect locally in History
 or through `sheet git connect` first. Only use `confirmed: true` for actions
 the user has authorized. Preserve the same design and draft IDs throughout.
 
-1. Pass `branch` as `expectedBranch`. Take `version.id` from a successful
-   `commitVersion` and pass it as `versionId` to `writeGitVersion`. Inspect the diff.
-2. Use `commitGitVersion` with the same version ID for a design-only commit.
+1. Pass `branch` as `expectedBranch`. Use `version.id` from `commitVersion`.
+   If `committed: false`, find the intended checkpoint with `listVersions`.
+   Stop if you cannot identify it. Check `gitStatus` against that `versionId`.
+   If it matches and the state is `committed`, go to step 3. If it matches
+   and is `written`, review the diff and go to step 2. Otherwise, resolve
+   incoming changes or index issues first, then use `writeGitVersion` with
+   that ID. Inspect the diff and check `gitStatus` again.
+2. Only use `commitGitVersion` for the same `versionId` in the `written` state.
    To combine design and code changes, commit them together in the checkout instead.
 3. Review all outgoing commits. Use `pushGitBranch` with a configured `remote`
    and the reviewed full `head` as `expectedHead`. The whole branch is shared.
@@ -119,7 +124,8 @@ a push, change the destination or bypass branch protection to make it work.
    for claimed feedback use `proposeFix` instead. `reopenBranch` can restore a
    proposed or closed branch to active when authorized.
 4. Only when authorized to merge, pass `mainRevision` as `expectedMainRevision`
-   and **`draft.revision`** as `expectedDraftRevision` to `applyBranch`. Map each
+   and **`draft.revision`** as `expectedDraftRevision` to `applyBranch`. If the
+   comparison includes `expectedMainName`, pass it back unchanged. Map each
    conflict ID to `"main"` or `"draft"` in `resolutions` using agreed choices.
    Don't choose a winner for disputed work. If either side moved, compare again.
    Check `applied`, verify Main after success, and report its new revision.

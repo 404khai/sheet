@@ -85,11 +85,11 @@ impl Link {
             _ => {}
         }
         let request = json!({"head": self.tree.branch, "base": pr.base, "title": pr.title, "body": pr.body});
-        create_pr(github_cli(), repo, &request)
+        create_pr(github_cli(), repo, &request, head)
     }
 }
 
-fn github_cli() -> Command {
+pub(super) fn github_cli() -> Command {
     // Finder-launched apps may not inherit the user's Homebrew PATH.
     #[cfg(target_os = "macos")]
     if !std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|dir| dir.join("gh").is_file()) {
@@ -102,7 +102,7 @@ fn github_cli() -> Command {
     Command::new("gh")
 }
 
-fn create_pr(mut gh: Command, repo: &str, request: &Value) -> Result<(u64, String)> {
+fn create_pr(mut gh: Command, repo: &str, request: &Value, expected_head: &str) -> Result<(u64, String)> {
     gh.args(["api", "--hostname", "github.com", "--method", "POST", &format!("repos/{repo}/pulls"), "--input", "-"]).env("GH_PROMPT_DISABLED", "1");
     let bytes = network(
         &mut gh,
@@ -111,10 +111,14 @@ fn create_pr(mut gh: Command, repo: &str, request: &Value) -> Result<(u64, Strin
     )?;
     let response: Value = serde_json::from_slice(&bytes).map_err(|_| error("Check GitHub before retrying. The PR response was unreadable."))?;
     let number = response["number"].as_u64().filter(|n| *n > 0).ok_or_else(|| error("GitHub returned no PR number. Check the repository before retrying."))?;
-    Ok((number, format!("https://github.com/{repo}/pull/{number}")))
+    let url = format!("https://github.com/{repo}/pull/{number}");
+    if response["head"]["sha"].as_str() != Some(expected_head) {
+        return Err(error(format!("GitHub created {url}, but could not confirm the reviewed commit. Inspect the PR before continuing.")));
+    }
+    Ok((number, url))
 }
 
-fn github_repo(url: &str) -> Option<&str> {
+pub(super) fn github_repo(url: &str) -> Option<&str> {
     let path = ["git@github.com:", "https://github.com/", "ssh://git@github.com/"].into_iter().find_map(|prefix| url.strip_prefix(prefix))?;
     let path = path.trim_end_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
@@ -143,13 +147,17 @@ fn pr_payload_is_json_on_stdin_and_cli_output_is_scoped() {
         r#"
         test "$*" = "api --hostname github.com --method POST repos/team/shop/pulls --input -" || exit 1
         cat > body.json
-        echo '{"number":19, "other":"private"}'
+        echo '{"number":19, "head":{"sha":"reviewed"}, "other":"private"}'
     "#,
         "gh",
     ]);
     let request = json!({"head":"billing","base":"main","title":"Refresh 'payment'","body":"$HOME\n`text`"});
-    let result = create_pr(stub, "team/shop", &request).expect("PR");
+    let result = create_pr(stub, "team/shop", &request, "reviewed").expect("PR");
     assert_eq!(result, (19, "https://github.com/team/shop/pull/19".to_owned()));
     let payload = std::fs::read(dir.path().join("body.json")).expect("payload");
     assert_eq!(serde_json::from_slice::<Value>(&payload).expect("json"), request);
+    let mut moved = Command::new("sh");
+    moved.args(["-c", r#"cat >/dev/null; echo '{"number":20,"head":{"sha":"moved"}}'"#]);
+    let error = create_pr(moved, "team/shop", &request, "reviewed").expect_err("branch moved after preflight");
+    assert!(error.to_string().contains("https://github.com/team/shop/pull/20"));
 }

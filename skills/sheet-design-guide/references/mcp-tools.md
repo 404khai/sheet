@@ -120,7 +120,7 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 | `compareBranch` | `designId`, `draftId` | — |
 | `proposeBranch` | `designId`, `draftId` | `description` |
 | `reopenBranch` | `designId`, `draftId` | — |
-| `applyBranch` | `designId`, `draftId`, `expectedMainRevision`, `expectedDraftRevision` | `resolutions` |
+| `applyBranch` | `designId`, `draftId`, `expectedMainRevision`, `expectedDraftRevision` | `expectedMainName`, `resolutions` |
 | `closeBranch` | `designId`, `draftId`, `confirmed` | — |
 | `finishWork` | `designId` | — |
 

@@ -711,8 +711,14 @@ impl Db {
 
     /// Puts version `version`'s document back on Main, if Main is still at `expected`.
     pub fn restore_version(&self, design: &str, version: &str, expected: i64) -> Result<(i64, Document), DbError> {
-        let doc = self.version_document(version)?;
+        let doc = self.read_version(version, Some(design), None)?;
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin version restore"))?;
         let revision = self.save(design, &doc, expected)?;
+        if self.design_name(design)? != doc.name {
+            self.rename(design, &doc.name)?;
+        }
+        tx.commit().map_err(sql("commit version restore"))?;
+        self.shared.signal();
         Ok((revision, doc))
     }
 
@@ -911,9 +917,16 @@ impl Db {
     }
 
     pub fn version_document(&self, version: &str) -> Result<Document, DbError> {
+        self.read_version(version, None, None)
+    }
+
+    fn read_version(&self, version: &str, design: Option<&str>, draft: Option<&str>) -> Result<Document, DbError> {
         let json: Option<Option<String>> = self
             .conn
-            .query_row("SELECT canvas_document FROM design_version WHERE id = ?1 AND user_id = ?2", params![version, LOCAL_USER], |r| r.get(0))
+            .query_row(
+                "SELECT canvas_document FROM design_version WHERE id = ?1 AND user_id = ?2 AND (?3 IS NULL OR (design_id = ?3 AND draft_id IS ?4))",
+                params![version, LOCAL_USER, design, draft], |r| r.get(0),
+            )
             .optional()
             .map_err(sql("read version"))?;
         let json = json.ok_or_else(|| DbError::NotFound { design: version.into() })?.ok_or_else(|| DbError::NoDocument { design: version.into() })?;
@@ -1573,6 +1586,26 @@ mod tests {
             db.create_asset(Some("missing"), "scoped.png", "image/png", b"i"),
             Err(DbError::NotFound { .. }),
         ));
+    }
+
+    #[test]
+    fn restoring_a_name_only_version_updates_main_atomically() {
+        let db = Db::in_memory().expect("db");
+        let design = db.create("Cart").expect("design");
+        let id = &design.id;
+        let save = |message| db.commit_version(id, message, &db.get(id).expect("main").document, false).expect("save").expect("version");
+        save("First");
+        db.rename(id, "Billing").expect("rename");
+        let v = save("New name");
+        db.rename(id, "Shop").expect("another rename");
+        let other = db.create("Other").expect("design");
+        assert!(db.restore_version(&other.id, &v.id, other.revision).is_err());
+        db.restore_version(id, &v.id, design.revision).expect("restore");
+        assert_eq!(db.design_name(id).expect("name"), "Billing");
+        assert_eq!(db.current_design(id).expect("document").1.name, "Billing");
+        db.rename(id, "Store").expect("rename");
+        assert!(db.restore_version(id, &v.id, design.revision).is_err());
+        assert_eq!(db.design_name(id).expect("preserved"), "Store");
     }
 
     #[test]

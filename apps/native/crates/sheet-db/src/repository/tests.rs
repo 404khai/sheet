@@ -171,7 +171,7 @@ fn incoming_branch_preserves_main_edits_after_the_fork() {
     assert!(matches!(new_main.inspect(&id).expect("check").0, Status::Switched(branch) if branch == "feature"));
     let draft = db.repository_draft(&id, None, repo).expect("review").draft.expect("draft");
     let review = db.compare_draft(&id, &draft).expect("comparison");
-    db.apply_draft(&id, &draft, review.main_revision, review.draft.revision, &BTreeMap::new()).expect("merge");
+    db.apply_draft(&id, &draft, review.main_revision, review.draft.revision, Some(&review.main_name), &BTreeMap::new()).expect("merge");
     let merged = db.get(&id).expect("merged").document;
     assert_eq!(merged.nodes, main.nodes);
     assert_eq!(merged.metadata.page_one_name, feature.metadata.page_one_name);
@@ -203,7 +203,7 @@ fn round_trip_assets_and_review_without_replacing_main() {
     let draft = db.open_repository(&folder).expect("review").draft.expect("new draft");
     assert!(db.get(&id).expect("main").document.metadata.page_one_name.is_none());
     let comparison = db.compare_draft(&id, &draft).expect("compare");
-    db.apply_draft(&id, &draft, comparison.main_revision, comparison.draft.revision, &BTreeMap::new()).expect("merge");
+    db.apply_draft(&id, &draft, comparison.main_revision, comparison.draft.revision, Some(&comparison.main_name), &BTreeMap::new()).expect("merge");
     assert_eq!(db.get(&id).expect("main").document.metadata.page_one_name, doc.metadata.page_one_name);
     let accepted = db.repository(&id, None).expect("connection").expect("linked");
     assert_eq!(accepted.version.as_deref(), db.versions(&id).expect("versions").first().map(|v| v.id.as_str()));
@@ -229,7 +229,12 @@ fn proposed_rename_survives_edits_and_only_applies_after_review() {
     assert_eq!((base.name.as_str(), proposed.name.as_str()), ("Checkout", "Billing"));
     assert_eq!(review.unresolved.len(), 1);
     let choices = [(review.unresolved[0].clone(), sheet_model::merge::Side::Branch)].into();
-    db.apply_draft(&id, &draft, review.main_revision, review.draft.revision, &choices).expect("apply");
+    assert!(db.apply_draft(&id, &draft, review.main_revision, review.draft.revision, None, &choices).is_err());
+    db.rename(&id, "Store").expect("rename after review");
+    assert!(db.apply_draft(&id, &draft, review.main_revision, review.draft.revision, Some(&review.main_name), &choices).is_err());
+    assert_eq!(db.design_name(&id).expect("preserved"), "Store");
+    let review = db.compare_draft(&id, &draft).expect("review again");
+    db.apply_draft(&id, &draft, review.main_revision, review.draft.revision, Some(&review.main_name), &choices).expect("apply");
     assert_eq!(db.design_name(&id).expect("accepted"), "Billing");
     assert_eq!(db.get(&id).expect("main").document.name, "Billing");
 }

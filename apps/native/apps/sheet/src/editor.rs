@@ -1137,7 +1137,10 @@ impl Editor {
             Ok((revision, doc)) => {
                 match &mut self.branch {
                     Some(b) => b.revision = revision,
-                    None => self.design.revision = revision,
+                    None => {
+                        self.design.revision = revision;
+                        self.design.name.clone_from(&doc.name);
+                    }
                 }
                 self.doc = doc.into();
                 // The restore replaced the document wholesale; old inverses no longer apply.
@@ -2257,9 +2260,7 @@ impl Editor {
         self.parked = false;
         self.published_focus = None;
         // A Git client or an agent may have changed the checkout while away.
-        if matches!(self.checkout, crate::repository::Checkout::Ready(_)) {
-            self.checkout = Default::default();
-        }
+        self.checkout = Default::default();
     }
 
     /// Writes the open design, branch, page and selection for agents' `getSelection`, when
@@ -3039,7 +3040,7 @@ impl Editor {
             return;
         }
         // Apply the reviewed revisions only. Never substitute a newer comparison.
-        match db.apply_draft(&self.design.id, id, c.main_revision, c.draft.revision, &r.picks) {
+        match db.apply_draft(&self.design.id, id, c.main_revision, c.draft.revision, Some(&c.main_name), &r.picks) {
             Ok(sheet_db::branches::BranchApply::Applied { .. }) => {
                 let page = self.page.clone();
                 self.switch_branch(db, None);
@@ -4617,7 +4618,7 @@ impl Editor {
     }
 
     fn update_name(&mut self, name: String) {
-        if self.branch.is_none() || self.doc.name == self.design.name {
+        if self.branch.as_ref().is_none_or(|draft| draft.proposed_name.is_none()) {
             Arc::make_mut(&mut self.doc).name.clone_from(&name);
             self.sync_dirty();
         }
@@ -5313,6 +5314,34 @@ mod tests {
     }
 
     #[test]
+    fn reactivating_a_branch_drops_queued_git_status_and_preserves_proposed_names() {
+        let dir = tempfile::tempdir().expect("library");
+        let path = dir.path().join("sheet.db");
+        let db = Db::open(&path).expect("db");
+        let design = db.create("Checkout").expect("design");
+        let id = &design.id;
+        let draft = db.create_draft(id, "Git").expect("draft");
+        rusqlite::Connection::open(&path).expect("db")
+            .execute("UPDATE design_draft SET proposed_name='Billing' WHERE id=?1", [&draft.id]).expect("import rename");
+        let rec = db.get(id).expect("get");
+        let mut ed = Editor::open(rec.summary, rec.document, sheet_shaders::Player::spawn(), sheet_render::Images::default());
+        ed.switch_branch(&db, Some(&draft.id));
+        let (send, done) = std::sync::mpsc::channel();
+        ed.checkout = crate::repository::Checkout::Checking(done);
+        send.send(Err("stale result".into())).expect("inspection");
+        ed.reactivated();
+        assert!(matches!(ed.checkout, crate::repository::Checkout::Unknown));
+        ed.reload(&db);
+        assert_eq!(ed.design.name, "Checkout");
+        for name in ["Billing", "Shop"] {
+            db.rename(id, name).expect("rename");
+            assert!(ed.refresh_name(&db, &mut false));
+            assert_eq!(ed.design.name, name);
+            assert_eq!(ed.doc.name, "Billing");
+        }
+    }
+
+    #[test]
     fn restoring_a_version_requires_confirmation_and_clears_undo() {
         let (db, mut ed) = editor();
         ed.add_frame(&db, 120.0, 80.0, "Card");
@@ -5323,9 +5352,12 @@ mod tests {
         ed.delete_selected(&db);
         assert!(ed.doc.nodes.is_empty());
         let v = ed.versions[0].id.clone();
+        db.rename(&ed.design.id, "Renamed").expect("rename");
+        ed.update_name("Renamed".into());
         ed.restore_version(&db, &v);
         assert!(ed.doc.nodes.is_empty(), "the first press only asks");
         ed.restore_version(&db, &v);
+        assert_eq!(ed.design.name, "Test");
         assert!(ed.doc.nodes.contains_key(&frame), "{:?}", ed.status);
         assert!(ed.undo.is_empty());
     }
