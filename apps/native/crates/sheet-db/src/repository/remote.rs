@@ -1,14 +1,8 @@
 //! Network operations use a configured remote and an explicit, reviewed
 //! commit. Never accept a refspec, URL, or working directory from the agent.
-use super::{Link, Result, Status, Worktree, command, error, process::network, text};
+use super::{Link, Publication, Result, Status, Worktree, command, error, process::network, text};
 use serde_json::{Value, json};
 use std::process::Command;
-
-pub struct PullRequest<'a> {
-    pub base: &'a str,
-    pub title: &'a str,
-    pub body: &'a str,
-}
 
 impl Worktree {
     pub fn head(&self) -> Result<Option<String>> {
@@ -23,7 +17,7 @@ impl Worktree {
 }
 
 impl Link {
-    fn check_remote(&self, id: &str, remote: &str, head: &str) -> Result<()> {
+    pub(super) fn check_remote(&self, id: &str, remote: &str, head: &str) -> Result<String> {
         let git = std::path::PathBuf::from(text(&self.tree.root, &["rev-parse", "--absolute-git-dir"])?);
         Worktree::ready(&git)?;
         if git.join("index.lock").try_exists().map_err(super::io)? {
@@ -43,36 +37,35 @@ impl Link {
         if urls.lines().count() != 1 {
             return Err(error("Choose a remote with a single push destination."));
         }
-        Ok(())
+        Ok(urls)
     }
 
-    pub fn push(&self, id: &str, remote: &str, head: &str) -> Result<()> {
-        self.check_remote(id, remote, head)?;
+    pub(super) fn send(&self, publication: &Publication) -> Result<Option<(u64, String)>> {
+        let head = &publication.head;
         let refspec = format!("{head}:refs/heads/{}", self.tree.branch);
         let mut git = command(&self.tree.root);
-        git.args(["push", "--porcelain", "--no-force", "--no-follow-tags", "--recurse-submodules=no", "--", remote, &refspec]);
+        if publication.pr.is_some() {
+            return self.create_pull_request(publication).map(Some);
+        }
+        if let Some(login) = &publication.github_login {
+            git.args(["-c", "credential.https://github.com.helper=", "-c", github_helper(), "-c", &format!("credential.https://github.com.username={login}")]);
+        }
+        git.args(["push", "--porcelain", "--no-force", "--no-follow-tags", "--recurse-submodules=no", "--", &publication.destination, &refspec]);
         network(&mut git, None, "Git could not confirm the push. Check the remote branch and your access before retrying. Your local commit is safe.")?;
-        Ok(())
+        Ok(None)
     }
 
     /// Only offer PR creation for a previously pushed branch. No implicit
     /// push, fork, credential in the response, or fallback to another repo.
-    pub fn create_pull_request(&self, id: &str, remote: &str, head: &str, pr: PullRequest<'_>) -> Result<(u64, String)> {
-        self.check_remote(id, remote, head)?;
+    fn create_pull_request(&self, publication: &Publication) -> Result<(u64, String)> {
+        let pr = publication.pr.as_ref().ok_or_else(|| error("Missing pull request details."))?;
+        let head = publication.head.as_str();
         let root = &self.tree.root;
         let base = format!("refs/heads/{}", pr.base);
-        if pr.base == self.tree.branch || pr.base.starts_with('-') || !command(root).args(["check-ref-format", &base]).output().map_err(error)?.status.success()
-        {
-            return Err(error("Choose a valid base branch different from the branch you pushed."));
-        }
-        let url = text(root, &["remote", "get-url", remote])?;
-        let push = text(root, &["remote", "get-url", "--push", remote])?;
-        let repo = github_repo(&url)
-            .filter(|name| github_repo(&push) == Some(*name))
-            .ok_or_else(|| error("Select a remote that fetches and pushes the same GitHub.com repository over HTTPS or SSH."))?;
+        let repo = github_repo(&publication.destination).ok_or_else(|| error("Choose a GitHub.com repository."))?;
         let branch = format!("refs/heads/{}", self.tree.branch);
         let mut git = command(root);
-        git.args(["ls-remote", "--refs", "--", remote, &branch, &base]);
+        git.args(["ls-remote", "--refs", "--", &publication.destination, &branch, &base]);
         let refs = network(&mut git, None, "Could not verify the remote branches. Check your connection and read access.")?;
         let refs = String::from_utf8(refs).map_err(error)?;
         let find = |name: &str| refs.lines().filter_map(|line| line.split_once('\t')).find(|(_, r)| *r == name).map(|(oid, _)| oid);
@@ -84,8 +77,29 @@ impl Link {
             Some(commit) if commit == head => return Err(error("The two branches have the same commit. There is nothing to review.")),
             _ => {}
         }
-        let request = json!({"head": self.tree.branch, "base": pr.base, "title": pr.title, "body": pr.body});
-        create_pr(github_cli(), repo, &request, head)
+        // GitHub resolves the branch at creation. A concurrent update must never open a ready PR.
+        let request = json!({"head": self.tree.branch, "base": pr.base, "title": pr.title, "body": pr.body, "draft": true});
+        let login = publication.github_login.as_deref().ok_or_else(|| error("Review the GitHub account before opening a draft."))?;
+        create_pr(github_cli(), repo, &request, head, login)
+    }
+}
+
+pub(super) fn github_login() -> Result<String> {
+    let mut gh = github_cli();
+    gh.args(["api", "--hostname", "github.com", "user", "--jq", ".login"]).env("GH_PROMPT_DISABLED", "1");
+    let bytes = network(&mut gh, None, "Could not check your GitHub account. Sign in with gh auth login and retry.")?;
+    let login = std::str::from_utf8(&bytes).unwrap_or("").trim();
+    if login.is_empty() || !login.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
+        return Err(error("Could not verify the GitHub login. Check your account and retry."));
+    }
+    Ok(login.into())
+}
+
+pub(super) fn github_helper() -> &'static str {
+    match github_cli().get_program().to_str() {
+        Some("/opt/homebrew/bin/gh") => "credential.https://github.com.helper=!/opt/homebrew/bin/gh auth git-credential",
+        Some("/usr/local/bin/gh") => "credential.https://github.com.helper=!/usr/local/bin/gh auth git-credential",
+        _ => "credential.https://github.com.helper=!gh auth git-credential",
     }
 }
 
@@ -102,7 +116,7 @@ pub(super) fn github_cli() -> Command {
     Command::new("gh")
 }
 
-fn create_pr(mut gh: Command, repo: &str, request: &Value, expected_head: &str) -> Result<(u64, String)> {
+fn create_pr(mut gh: Command, repo: &str, request: &Value, expected_head: &str, login: &str) -> Result<(u64, String)> {
     gh.args(["api", "--hostname", "github.com", "--method", "POST", &format!("repos/{repo}/pulls"), "--input", "-"]).env("GH_PROMPT_DISABLED", "1");
     let bytes = network(
         &mut gh,
@@ -112,8 +126,8 @@ fn create_pr(mut gh: Command, repo: &str, request: &Value, expected_head: &str) 
     let response: Value = serde_json::from_slice(&bytes).map_err(|_| error("Check GitHub before retrying. The PR response was unreadable."))?;
     let number = response["number"].as_u64().filter(|n| *n > 0).ok_or_else(|| error("GitHub returned no PR number. Check the repository before retrying."))?;
     let url = format!("https://github.com/{repo}/pull/{number}");
-    if response["head"]["sha"].as_str() != Some(expected_head) {
-        return Err(error(format!("GitHub created {url}, but could not confirm the reviewed commit. Inspect the PR before continuing.")));
+    if response["head"]["sha"].as_str() != Some(expected_head) || response["draft"] != true || response["user"]["login"] != login {
+        return Err(error(format!("GitHub created {url}, but the commit, author or draft status could not be verified. Inspect it before continuing.")));
     }
     Ok((number, url))
 }
@@ -147,17 +161,17 @@ fn pr_payload_is_json_on_stdin_and_cli_output_is_scoped() {
         r#"
         test "$*" = "api --hostname github.com --method POST repos/team/shop/pulls --input -" || exit 1
         cat > body.json
-        echo '{"number":19, "head":{"sha":"reviewed"}, "other":"private"}'
+        echo '{"number":19, "head":{"sha":"reviewed"}, "user":{"login":"studio"}, "draft":true, "other":"private"}'
     "#,
         "gh",
     ]);
-    let request = json!({"head":"billing","base":"main","title":"Refresh 'payment'","body":"$HOME\n`text`"});
-    let result = create_pr(stub, "team/shop", &request, "reviewed").expect("PR");
+    let request = json!({"head":"billing","base":"main","title":"Refresh 'payment'","body":"$HOME\n`text`","draft":true});
+    let result = create_pr(stub, "team/shop", &request, "reviewed", "studio").expect("PR");
     assert_eq!(result, (19, "https://github.com/team/shop/pull/19".to_owned()));
     let payload = std::fs::read(dir.path().join("body.json")).expect("payload");
     assert_eq!(serde_json::from_slice::<Value>(&payload).expect("json"), request);
     let mut moved = Command::new("sh");
-    moved.args(["-c", r#"cat >/dev/null; echo '{"number":20,"head":{"sha":"moved"}}'"#]);
-    let error = create_pr(moved, "team/shop", &request, "reviewed").expect_err("branch moved after preflight");
+    moved.args(["-c", r#"cat >/dev/null; echo '{"number":20,"draft":true,"user":{"login":"studio"},"head":{"sha":"moved"}}'"#]);
+    let error = create_pr(moved, "team/shop", &request, "reviewed", "studio").expect_err("branch moved after preflight");
     assert!(error.to_string().contains("https://github.com/team/shop/pull/20"));
 }

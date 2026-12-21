@@ -3,7 +3,7 @@
 use super::{
     Db, Link, Result, Worktree, command, error, io,
     process::network,
-    remote::{github_cli, github_repo},
+    remote::{github_cli, github_helper, github_repo},
     text,
 };
 use serde::Deserialize;
@@ -199,16 +199,10 @@ impl Remote {
         if self.url.starts_with("https://github.com/") {
             // Use the CLI's credential helper only for GitHub on this checkout.
             // Never copy a token into a URL, config file or command argument.
-            let gh = github_cli();
-            let helper = match gh.get_program().to_str() {
-                Some("/opt/homebrew/bin/gh") => "!/opt/homebrew/bin/gh auth git-credential",
-                Some("/usr/local/bin/gh") => "!/usr/local/bin/gh auth git-credential",
-                _ => "!gh auth git-credential",
-            };
             if self.account.is_some() {
                 git.args(["--config", "credential.https://github.com.helper="]);
             }
-            git.args(["--config", &format!("credential.https://github.com.helper={helper}")]);
+            git.args(["--config", github_helper()]);
         }
         git.arg("--").arg(&self.url).arg(work);
         network(&mut git, None, "Could not clone the repository. Check its URL, your access and available disk space.")?;

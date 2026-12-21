@@ -5,10 +5,10 @@ use sheet_db::{
     repository::{PullRequest, Status},
 };
 
-pub(crate) fn execute(db: &Db, tool: &str, args: &Value) -> Out {
+pub(crate) fn execute(db: &Db, agent: &crate::Agent, tool: &str, args: &Value) -> Out {
     let id = str_arg(args, "designId")?;
     let draft = args.get("draftId").map(|_| str_arg(args, "draftId")).transpose()?;
-    let result = run(db, tool, args, id, draft);
+    let result = run(db, agent, tool, args, id, draft);
     if (result.is_err() || matches!(tool, "writeGitVersion" | "commitGitVersion" | "openGitChanges"))
         && let Err(error) = db.notify_git(id, draft, result.as_ref().err().map(|e| e.0.as_str()))
     {
@@ -17,7 +17,7 @@ pub(crate) fn execute(db: &Db, tool: &str, args: &Value) -> Out {
     result
 }
 
-fn run(db: &Db, tool: &str, args: &Value, id: &str, draft: Option<&str>) -> Out {
+fn run(db: &Db, agent: &crate::Agent, tool: &str, args: &Value, id: &str, draft: Option<&str>) -> Out {
     if let Some(schema) = crate::TOOLS.as_array().and_then(|tools| tools.iter().find(|t| t["name"] == tool))
         && args.as_object().is_some_and(|map| map.keys().any(|key| schema["inputSchema"]["properties"].get(key).is_none()))
     {
@@ -46,11 +46,18 @@ fn run(db: &Db, tool: &str, args: &Value, id: &str, draft: Option<&str>) -> Out 
         };
         return Ok(json!({
             "connected": true, "branch": branch, "checkedOutBranch": current, "state": state,
-            "versionId": link.version, "head": link.tree.head()?, "remotes": remotes,
+            "versionId": link.version, "head": link.tree.head()?, "remotes": remotes, "targetId": link.target_id()?,
         }));
     }
     if args["confirmed"] != true {
         return Err(ToolError(format!("{tool} requires confirmed: true after user authorization.")));
+    }
+    if agent.session.is_empty() {
+        return Err("Initialize an MCP session before making Git changes.".into());
+    }
+    let target = str_arg(args, "expectedTarget")?;
+    if target != link.target_id()? {
+        return Err("The checkout or remote changed. Check gitStatus again before continuing.".into());
     }
     let expected = str_arg(args, "expectedBranch")?;
     if tool == "openGitChanges" {
@@ -77,7 +84,8 @@ fn run(db: &Db, tool: &str, args: &Value, id: &str, draft: Option<&str>) -> Out 
         "pushGitBranch" => {
             let remote = str_arg(args, "remote")?;
             let head = str_arg(args, "expectedHead")?;
-            link.push(id, remote, head)?;
+            let request = link.publication(&agent.name, id, draft, remote, head, None)?;
+            db.publish_branch(&agent.session, &request, target)?;
             Ok(json!({"branch": branch, "head": head, "remote": remote}))
         }
         "createGitPullRequest" => {
@@ -92,8 +100,11 @@ fn run(db: &Db, tool: &str, args: &Value, id: &str, draft: Option<&str>) -> Out 
                 return Err("Choose a different base branch, a title of 1–256 characters and a body of up to 65536 characters.".into());
             }
             let head = str_arg(args, "expectedHead")?;
-            let (number, url) = link.create_pull_request(id, str_arg(args, "remote")?, head, PullRequest { base, title, body })?;
-            Ok(json!({"number":number, "url":url}))
+            let pr = PullRequest { base: base.into(), title: title.into(), body: body.into() };
+            let request = link.publication(&agent.name, id, draft, str_arg(args, "remote")?, head, Some(pr))?;
+            let (number, url) =
+                db.publish_branch(&agent.session, &request, target)?.ok_or_else(|| ToolError("Could not verify the draft PR. Check GitHub.".into()))?;
+            Ok(json!({"number":number, "url":url, "draft":true, "head":head}))
         }
         _ => Err("Unknown Git operation.".into()),
     }

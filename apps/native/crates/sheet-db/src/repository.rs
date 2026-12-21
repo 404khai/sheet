@@ -2,8 +2,9 @@
 //! Only an explicit design-only commit stages files.
 pub mod connect;
 mod process;
+mod publication;
 mod remote;
-pub use remote::PullRequest;
+pub use publication::{Publication, PublicationReview, PullRequest};
 pub mod revisions;
 mod snapshot;
 pub use snapshot::Snapshot;
@@ -96,37 +97,57 @@ impl CheckoutLock {
         Ok(Self { dir, index })
     }
 
-    fn commit(self, tree: &Worktree, path: &str, message: &str, verify_files: impl FnOnce() -> Result<()>) -> Result<String> {
-        // Git writes to a private copy while we own the real index lock. Only
-        // install it after a successful commit. Unrelated staged entries survive.
+    fn commit(self, tree: &Worktree, id: &str, message: &str, expected: &str) -> Result<String> {
+        let path = format!("design/{id}");
+        let stage = tempfile::tempdir_in(&self.dir).map_err(io)?;
+        let isolated = stage.path().join("index");
         let index = self.dir.join("index");
-        let run = |args: &[&str], fallback: &str| {
+        let run = |target: &Path, args: &[&str], fallback: &str| {
             let output = command(&tree.root)
-                .env("GIT_INDEX_FILE", self.index.as_os_str())
+                .env("GIT_INDEX_FILE", target)
                 .env("SHEET_EXPECTED_HEAD", format!("refs/heads/{}", tree.branch))
                 .args(args)
                 .output()
                 .map_err(io)?;
-            if output.status.success() { Ok(()) } else { Err(process::failure(&output, fallback)) }
+            if !output.status.success() {
+                return Err(process::failure(&output, fallback));
+            }
+            Ok(output.stdout)
         };
+        let head = tree.head()?;
+        run(&isolated, &["read-tree", head.as_deref().unwrap_or("--empty")], "Git could not read the starting commit.")?;
+        run(&isolated, &["add", "-A", "--", &path], "Git could not stage the design. Check ignore rules and permissions.")?;
+        let staged = run(&isolated, &["write-tree"], "Git could not prepare the design commit.")?;
+        let staged = std::str::from_utf8(&staged).map_err(error)?.trim();
+        if revisions::fingerprint(&tree.root, staged, id)? != expected {
+            return Err(error("The staged design differs from the saved version. Check for edits or Git filters before committing."));
+        }
+        // Prepare the user's index separately so hooks and commits only see the verified design.
         if index.try_exists().map_err(io)? {
             fs::copy(&index, &self.index).map_err(io)?;
         } else {
-            run(&["read-tree", "--empty"], "Git could not initialize the index. Check the repository and try again.")?;
+            run(&self.index, &["read-tree", "--empty"], "Git could not initialize the index. Check the repository and try again.")?;
         }
-        run(&["add", "-A", "--", path], "Git could not stage the design. Check ignore rules and permissions.")?;
-        verify_files()?;
+        run(&self.index, &["reset", "-q", staged, "--", &path], "Git could not prepare the index. Check the repository and try again.")?;
         tree.verify()?;
+        if tree.head()? != head {
+            return Err(error("The branch moved while staging. Refresh History and review the new commit."));
+        }
         // Also reject a direct ref change at Git's prepared transaction on
         // versions with configurable hooks. Do not replace user hooks.
         const GUARD: &str =
             r#"hook.sheet-checkout.command=if test "$1" = prepared; then test "$(git symbolic-ref -q HEAD)" = "$SHEET_EXPECTED_HEAD" || exit 1; fi; :"#;
         run(
-            &["-c", "hook.sheet-checkout.event=reference-transaction", "-c", GUARD, "commit", "--only", "-m", message, "--", path],
+            &isolated,
+            &["-c", "hook.sheet-checkout.event=reference-transaction", "-c", GUARD, "commit", "-m", message],
             "Git could not commit. The original index is unchanged. Check the branch, author, signing and hooks.",
         )?;
+        let commit = text(&tree.root, &["rev-parse", "--verify", &format!("refs/heads/{}", tree.branch)])?;
+        if text(&tree.root, &["rev-parse", &format!("{commit}^{{tree}}")])? != staged {
+            return Err(error("The commit differs from the reviewed files. Check Git hooks, the new commit and the original index before pushing."));
+        }
         self.index.persist(&index).map_err(|e| error(format!("Git committed but could not update the index ({e}). Review staged files in Git.")))?;
-        text(&tree.root, &["rev-parse", "--verify", &format!("refs/heads/{}", tree.branch)])
+        Ok(commit)
     }
 }
 
@@ -305,7 +326,6 @@ impl Db {
     /// Never stage the application, replace a partial stage, bypass hooks, or
     /// let an ignore rule silently drop one of a checkpoint's dependencies.
     pub fn commit_repository(&self, id: &str, draft: Option<&str>, expected: &Link) -> Result<String> {
-        let path = format!("design/{id}");
         let version = expected.version.as_deref().ok_or_else(|| error("Write a saved version first."))?;
         let message = self.checkpoint_message(id, draft, version)?;
         let checkout = CheckoutLock::acquire(&expected.tree)?;
@@ -315,12 +335,8 @@ impl Db {
         {
             return Err(error("The branch or design changed. Refresh History before committing."));
         }
-        checkout.commit(&expected.tree, &path, &message, || {
-            if current(&expected.tree.directory(id)?)? != expected.fingerprint {
-                return Err(error("The design changed during staging. Refresh History and review the files."));
-            }
-            Ok(())
-        })
+        let digest = expected.fingerprint.as_deref().ok_or_else(|| error("Write a saved version before committing."))?;
+        checkout.commit(&expected.tree, id, &message, digest)
     }
 
     pub fn repository(&self, id: &str, draft: Option<&str>) -> Result<Option<Link>> {
@@ -502,7 +518,25 @@ impl Db {
                 return Err(e);
             }
         }
-        tx.commit().map_err(|e| error(format!("Checkpoint written but connection update failed ({e}). Reconnect the repository.")))?;
+        if let Err(e) = tx.commit() {
+            if link.fingerprint != expected.fingerprint {
+                let restore = (|| {
+                    fs::rename(&dir, &next).map_err(io)?;
+                    if expected.fingerprint.is_some() {
+                        fs::rename(&old, &dir).map_err(io)?;
+                    }
+                    if current(&next)? != link.fingerprint {
+                        return Err(error("The installed files changed during the write."));
+                    }
+                    Ok(())
+                })();
+                if let Err(reason) = restore {
+                    let saved = stage.keep();
+                    return Err(error(format!("Could not track the checkpoint ({e}). {reason} Check the checkout and recovery files in {}.", saved.display())));
+                }
+            }
+            return Err(error(format!("Could not track the checkpoint ({e}). The previous checkout is intact. Check disk space and retry.")));
+        }
         Ok(link)
     }
 

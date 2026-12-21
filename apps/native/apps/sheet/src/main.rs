@@ -102,6 +102,7 @@ pub struct App {
     external_edits: editor::ExternalEdits,
     git_job: Option<repository::Job>,
     git_picker: repository::picker::Picker,
+    git_review: Option<sheet_db::repository::PublicationReview>,
     git_notice_since: i64,
     git_home_error: Option<(String, f64)>,
     save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
@@ -244,6 +245,7 @@ impl App {
             external_edits: Default::default(),
             git_job: None,
             git_picker: Default::default(),
+            git_review: None,
             git_notice_since: sheet_db::now_ms(),
             git_home_error: None,
             save_wake: None,
@@ -709,6 +711,19 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         None
     };
     let mut refresh_ok = true;
+    if pending_stamp.is_some() || s.git_review.as_ref().is_some_and(|review| review.expires <= now) {
+        match db.pending_publication() {
+            Ok(review) if review != s.git_review => {
+                s.git_review = review;
+                changed = true;
+            }
+            Ok(_) => {}
+            Err(_) => refresh_ok = false,
+        }
+    }
+    if let Some(review) = &s.git_review {
+        tx.wake_after(Duration::from_millis((review.expires - now).max(100) as u64));
+    }
     if pending_stamp.is_some() {
         for ed in background.iter_mut() {
             refresh_ok &= ed.refresh_name(db, &mut changed);
@@ -881,11 +896,21 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(dialog) = s.git_picker.view(&s.theme(cx)) {
         root = root.child(dialog);
     }
+    if let Some(review) = &s.git_review {
+        root = root.child(repository::approval::view(&s.theme(cx), review));
+    }
     root
 }
 
 /// Tab navigation precedes focused controls. A recording owns the whole window.
 fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.git_review.is_some() {
+        if ev.key == Key::Escape {
+            repository::approval::decline(s);
+            return true;
+        }
+        return false;
+    }
     if s.git_picker.visible() {
         if ev.key == Key::Escape {
             repository::picker::dismiss(s);
@@ -969,7 +994,7 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.git_picker.visible() { return false; }
+    if s.git_review.is_some() || s.git_picker.visible() { return false; }
     if s.settings.is_some() {
         if settings::shortcuts::capture(s, ev, tx) { return true; }
         if ev.key == Key::Escape { s.settings = None; return true; }

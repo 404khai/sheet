@@ -66,14 +66,16 @@ Start the agent's stdio server with `sheet mcp --stdio` in that environment. Inc
 
 ### Publish through MCP
 
-Only the desktop app and CLI can choose a repository. Use `gitStatus` to read its branch, checked-out branch, state, head SHA and remote names. Each action below requires user authorization and `confirmed: true`. Use the connected `branch` as `expectedBranch` when publishing.
+Only the desktop app and CLI can choose a repository. In an initialized MCP session, use `gitStatus` to read its branch, checked-out branch, state, head SHA and remote names. Each Git change requires user authorization, `confirmed: true` and the returned `targetId` as `expectedTarget`. Use the connected `branch` as `expectedBranch` when publishing.
+
+Pushes and pull requests each require a one-time review. The first call stops before publication. Check the agent, checkout, destination, credentials, branch and commit in Sheet, then choose **Allow once** or **Decline**. With Sheet closed, run `sheet git approve` in your own interactive terminal using the same library. After approval the agent repeats the same call in the same session within five minutes of the request. A failed attempt consumes approval.
 
 Use `version.id` from `commitVersion`. If it returns `committed: false`, use `listVersions` to identify the intended checkpoint. Stop if you cannot identify it. When `gitStatus.versionId` matches, skip the write for `written` and go straight to reviewing outgoing commits for `committed`.
 
 1. **Write** with `writeGitVersion` using that `versionId`. Review the diff and check `gitStatus` again.
 2. **Commit** with `commitGitVersion` only for the same version ID in the `written` state. This commits only the design and returns the full `head` SHA. To include code in the same commit, use your Git client after the write.
-3. **Push** with `pushGitBranch` using `expectedHead` and a named `remote`. A push includes the entire branch history, including code. Sheet pushes the reviewed SHA to the same branch name without forcing.
-4. **Open a PR** with `createGitPullRequest`, passing the same `remote`, `expectedHead`, a different `base` branch, `title` and optional `body`. This requires GitHub CLI (`gh`) signed in to GitHub.com and a pushed branch on the same repository. Check for an existing PR before retrying.
+3. **Push** with `pushGitBranch` using `expectedHead` and a named `remote`. A push shares the branch history, including code. Sheet pushes the reviewed SHA to the same branch name without forcing. GitHub.com over HTTPS uses the signed-in GitHub CLI account. SSH and other HTTPS hosts use the checkout's Git credentials.
+4. **Open a draft PR** with `createGitPullRequest`, passing the same `remote`, `expectedHead`, a different `base` branch, `title` and optional `body`. This requires GitHub CLI (`gh`) signed in to GitHub.com and a pushed branch on the same repository. [GitHub resolves a live branch when creating a PR](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request). Sheet verifies the head before the request and checks the returned draft. If the branch moves during creation, a draft may already exist at another commit. Inspect the returned link before retrying or marking it ready.
 
 After your Git client pulls changes or switches branches, call `openGitChanges` with `checkedOutBranch` as `expectedBranch`. Review the returned draft with `compareBranch`. For a proposed rename, pass its `expectedMainName` back to `applyBranch` along with both reviewed revisions.
 
@@ -111,4 +113,4 @@ sheet git diff origin/main HEAD /tmp/design-review.html
 
 Open the resulting HTML file locally. It compares committed designs since the merge base, including new and removed frames. The report embeds its images and flags unavailable external images. Use a fresh output path each time. This command leaves the checkout and the Sheet library alone.
 
-The [GitHub Actions workflow](../.github/workflows/design-review.yml) builds Sheet from the base branch, reads the pull request as Git objects, then links the downloadable report in the run summary. To reuse it in another repository, set the **first** checkout's `repository` to `DeepanshuMishraa/sheet` and its `ref` to a trusted Sheet commit containing this feature. The second checkout supplies your project's history.
+The [GitHub Actions workflow](../.github/workflows/design-review.yml) builds the renderer from a pinned Sheet commit and checks for the report command. It reads both project revisions as Git objects and links the download in the run summary. You can copy the workflow to another repository. Keep the first checkout pinned to a trusted Sheet commit. The second checkout supplies your project's history.

@@ -291,6 +291,10 @@ CREATE TABLE IF NOT EXISTS editor_git_notice (
     user_id TEXT PRIMARY KEY NOT NULL REFERENCES editor_focus(user_id) ON DELETE CASCADE,
     design_id TEXT NOT NULL, draft_id TEXT, stamp INTEGER NOT NULL, message TEXT
 );
+CREATE TABLE IF NOT EXISTS git_publication (
+    user_id TEXT PRIMARY KEY NOT NULL, id TEXT NOT NULL, session_hash TEXT NOT NULL,
+    request TEXT NOT NULL, expires INTEGER NOT NULL, approved INTEGER
+);
 "#;
 
 /// The app and standalone server share a library within each build profile.

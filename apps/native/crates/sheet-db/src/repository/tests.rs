@@ -32,6 +32,76 @@ fn fixture() -> (tempfile::TempDir, Db, String, String) {
 }
 
 #[test]
+fn approval_expires_and_does_not_follow_an_identical_relinked_checkout() {
+    let (tmp, db, id, _) = fixture();
+    let root = tmp.path();
+    git(root, &["init", "-q", "--bare", "dest.git"]);
+    let dest = root.join("dest.git");
+    let url = dest.to_str().expect("path");
+    git(root, &["remote", "add", "origin", url]);
+    let link = db.repository(&id, None).expect("link").expect("connected");
+    let head = db.commit_repository(&id, None, &link).expect("commit");
+    let target = link.target_id().expect("target");
+    let request = link.publication("Agent", &id, None, "origin", &head, None).expect("push");
+    let publish = || db.publish_branch("session", &request, &target);
+    let review = || db.pending_publication().expect("read approval").expect("pending");
+    assert!(publish().is_err());
+    let first = review();
+    db.decide_publication(&first, true).expect("approve");
+    db.conn.execute("UPDATE git_publication SET expires=0", []).expect("expire");
+    assert!(publish().is_err());
+    let fresh = review();
+    assert_ne!(fresh.id, first.id);
+    db.decide_publication(&fresh, true).expect("approve again");
+    git(root, &["clone", "-q", "--local", ".", "other"]);
+    let second = root.join("other");
+    git(&second, &["remote", "set-url", "origin", url]);
+    let other = db.connect_repository(&id, None, &second).expect("relink");
+    assert_eq!(other.tree.head().expect("head").as_ref(), Some(&head));
+    assert_ne!(other.target_id().expect("new target"), target);
+    assert!(publish().expect_err("wrong checkout").to_string().contains("target or identity changed"));
+    assert!(text(&dest, &["branch", "--list"]).expect("empty").is_empty());
+}
+
+#[test]
+fn failed_tracking_commit_restores_the_checkout_and_allows_retry() {
+    let (tmp, db, id, _) = fixture();
+    let link = db.repository(&id, None).expect("link").expect("connected");
+    let path = tmp.path().join("design").join(&id);
+    let mut doc = db.get(&id).expect("main").document;
+    doc.metadata.page_one_name = Some("Next".into());
+    let version = db.save_version(&id, "Next", &doc).expect("save");
+    db.conn
+        .execute_batch(
+            "
+        CREATE TABLE fail_commit (k TEXT REFERENCES user(id) DEFERRABLE INITIALLY DEFERRED);
+        CREATE TRIGGER fail_tracking AFTER INSERT ON design_repository BEGIN
+            INSERT INTO fail_commit VALUES ('missing');
+        END;
+    ",
+        )
+        .expect("defer failure until commit");
+    let err = db.publish_version(&id, None, &version, &link).expect_err("commit fails");
+    assert_eq!(current(&path).expect("checkout"), link.fingerprint, "{err}");
+    assert_eq!(db.repository(&id, None).expect("tracking").as_ref(), Some(&link));
+    db.conn.execute_batch("DROP TRIGGER fail_tracking").expect("recover");
+    db.publish_version(&id, None, &version, &link).expect("retry");
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_refuses_staged_bytes_different_from_the_written_version() {
+    let (tmp, db, id, _) = fixture();
+    let root = tmp.path();
+    let link = db.repository(&id, None).expect("link").expect("connected");
+    fs::write(root.join(".gitattributes"), "design/**/document.json filter=change\n").expect("filter");
+    git(root, &["config", "filter.change.clean", "cat; echo changed"]);
+    assert!(db.commit_repository(&id, None, &link).is_err());
+    assert!(link.tree.head().expect("head").is_none());
+    assert!(text(root, &["diff", "--cached", "--name-only"]).expect("index").is_empty());
+}
+
+#[test]
 fn unfinished_git_operations_block_writes_and_leave_the_checkpoint_intact() {
     let (tmp, db, id, version) = fixture();
     let link = db.repository(&id, None).expect("link").expect("connected");

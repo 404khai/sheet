@@ -218,6 +218,12 @@ pub(super) fn fingerprint(dir: &Path) -> Result<String> {
     scan(dir, None)
 }
 
+pub(super) fn hash_entry(hash: &mut Sha256, path: &str, size: u64) {
+    hash.update((path.len() as u64).to_le_bytes());
+    hash.update(path);
+    hash.update(size.to_le_bytes());
+}
+
 /// Status checks stream assets through the digest. Only an actual import
 /// needs to keep their bytes for the SQLite transaction.
 fn scan(dir: &Path, mut contents: Option<&mut BTreeMap<String, Vec<u8>>>) -> Result<String> {
@@ -247,9 +253,7 @@ fn scan(dir: &Path, mut contents: Option<&mut BTreeMap<String, Vec<u8>>>) -> Res
     let mut hash = Sha256::new();
     for (path, size) in files {
         let mut input = fs::File::open(dir.join(&path)).map_err(io)?.take(size + 1);
-        hash.update((path.len() as u64).to_le_bytes());
-        hash.update(&path);
-        hash.update(size.to_le_bytes());
+        hash_entry(&mut hash, &path, size);
         let read = if let Some(data) = &mut contents {
             let mut bytes = Vec::with_capacity(size as usize);
             let read = input.read_to_end(&mut bytes).map_err(io)?;

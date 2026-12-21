@@ -87,7 +87,13 @@ Inspect success and warnings before continuing. Writes already save;
 
 Use `gitStatus` on the intended design and draft. Connect locally in History
 or through `sheet git connect` first. Only use `confirmed: true` for actions
-the user has authorized. Preserve the same design and draft IDs throughout.
+the user has authorized. Pass `gitStatus.targetId` as `expectedTarget` for every
+Git change. Preserve the same design, draft and initialized MCP session.
+
+Each push and draft PR first stops for one-time approval. Ask the user to
+review the exact action in Sheet or run `sheet git approve` themselves.
+Never approve your own request. Only after approval, repeat the identical
+call in the same session within five minutes. Stop on denial or expiry.
 
 1. Pass `branch` as `expectedBranch`. Use `version.id` from `commitVersion`.
    If `committed: false`, find the intended checkpoint with `listVersions`.
@@ -101,8 +107,9 @@ the user has authorized. Preserve the same design and draft IDs throughout.
 3. Review all outgoing commits. Use `pushGitBranch` with a configured `remote`
    and the reviewed full `head` as `expectedHead`. The whole branch is shared.
 4. Use `createGitPullRequest` with the same remote and SHA, `base`, `title`
-   and optional `body` for a same-repository GitHub.com PR. It uses local
-   GitHub CLI authentication. Check for an existing PR before retrying.
+   and optional `body` for a same-repository GitHub.com draft PR. It uses local
+   GitHub CLI authentication. GitHub resolves the live source branch. If it
+   moved, report the returned link and check the draft before retrying.
 5. For incoming files, use `checkedOutBranch` as `expectedBranch` for
    `openGitChanges`. Review the returned draft, including any design rename,
    with `compareBranch`. Resolve staged changes and Git conflicts in the checkout.

@@ -1,5 +1,6 @@
 //! History owns the connection, one per Main or draft. Keep Git, file IO,
 //! database reads of historical canvases and GPU comparisons off the UI thread.
+pub mod approval;
 pub mod picker;
 
 use std::path::PathBuf;

@@ -18,10 +18,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      # Build the renderer from the trusted base. Never build the PR's code.
+      # The project base can predate the renderer. Never execute the incoming head.
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          repository: DeepanshuMishraa/sheet
+          ref: 2f91fb153e6d1c6d4d824347490bf952efabbfc0
           persist-credentials: false
       - uses: ./.github/actions/setup-native
       - name: Build Sheet
@@ -29,6 +30,7 @@ jobs:
         run: |
           sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers
           cargo build --locked -p sheet-server --bin sheet-mcp
+          timeout 10s target/debug/sheet-mcp git --help | grep -F 'sheet git diff '
 
       - uses: actions/checkout@v6
         with:

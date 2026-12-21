@@ -33,7 +33,7 @@ fn agents_publish_only_the_requested_version_and_branch_to_a_configured_remote()
     call("renameDesign", &json!({"designId":id, "name":"Payments"}));
     call("createFrame", &json!({"designId":id, "name":"Details", "width":320, "height":480}));
     let version = call("commitVersion", &json!({"designId":id, "message":"Design billing"}));
-    let mut write = json!({"designId":id, "versionId": version["version"]["id"], "expectedBranch":"billing"});
+    let mut write = json!({"designId":id, "versionId": version["version"]["id"], "expectedBranch":"billing", "expectedTarget":initial["targetId"]});
     for name in ["writeGitVersion", "commitGitVersion", "openGitChanges", "pushGitBranch", "createGitPullRequest"] {
         assert!(ctx.call(name, &write).is_err());
     }
@@ -50,7 +50,8 @@ fn agents_publish_only_the_requested_version_and_branch_to_a_configured_remote()
     let commit = call("commitGitVersion", &write);
     assert_eq!(call("gitStatus", &read)["head"], commit["head"]);
     assert_eq!(call("gitStatus", &read)["state"], "committed");
-    let mut push = json!({"designId": id, "confirmed":true, "expectedBranch":"billing", "expectedHead":"stale", "remote":"origin"});
+    let mut push =
+        json!({"designId": id, "confirmed":true, "expectedBranch":"billing", "expectedTarget":initial["targetId"], "expectedHead":"stale", "remote":"origin"});
     assert!(ctx.call("pushGitBranch", &push).is_err());
     push["expectedHead"] = commit["head"].clone();
     push["remote"] = json!("./published.git");
@@ -61,6 +62,9 @@ fn agents_publish_only_the_requested_version_and_branch_to_a_configured_remote()
     unsafe_push["force"] = json!(true);
     assert!(ctx.call("pushGitBranch", &unsafe_push).is_err());
     git(root, &["remote", "set-url", "origin", "./nonexistent.git"]);
+    let stale = ctx.call("pushGitBranch", &push).expect_err("different destination");
+    assert!(stale.0.contains("checkout or remote changed"));
+    push["expectedTarget"] = call("gitStatus", &read)["targetId"].clone();
     let error = ctx.call("pushGitBranch", &push).expect_err("no such repository");
     assert!(error.0.contains("inaccessible"), "{}", error.0);
     assert!(!error.0.contains("nonexistent"));
@@ -69,8 +73,26 @@ fn agents_publish_only_the_requested_version_and_branch_to_a_configured_remote()
     assert!(db.git_notice(&id, Some("another"), 0).expect("different draft").is_none());
     assert!(db.git_notice(&id, None, stamp).expect("already shown").is_none());
     git(root, &["remote", "set-url", "origin", "./published.git"]);
+    push["expectedTarget"] = initial["targetId"].clone();
     assert_eq!(git(&root.join("published.git"), &["branch", "--list"]), "");
     assert_eq!(call("gitStatus", &read)["head"], commit["head"]);
+    let request = || db.pending_publication().expect("read approval").expect("approval needed");
+    assert!(ctx.call("pushGitBranch", &push).expect_err("confirmation alone").0.contains("Approval required"));
+    let first = request();
+    assert_eq!(first.request.head, commit["head"]);
+    assert!(first.request.destination.ends_with("/published.git") || first.request.destination.ends_with("\\published.git"));
+    db.decide_publication(&first, false).expect("deny");
+    assert!(ctx.call("pushGitBranch", &push).expect_err("denied").0.contains("declined"));
+    assert!(ctx.call("pushGitBranch", &push).is_err());
+    assert!(db.decide_publication(&first, true).is_err(), "a stale dialog must not approve a new request");
+    db.decide_publication(&request(), true).expect("allow once");
+    let stranger = crate::Agent { session: "other".into(), ..agent.clone() };
+    let other_client = crate::tools::Ctx { agent: &stranger, ..ctx };
+    assert!(other_client.call("pushGitBranch", &push).is_err(), "a second client cannot spend this approval");
+    git(root, &["remote", "set-url", "origin", "./nonexistent.git"]);
+    assert!(ctx.call("pushGitBranch", &push).is_err(), "the remote changed after approval");
+    git(root, &["remote", "set-url", "origin", "./published.git"]);
+    assert_eq!(git(&root.join("published.git"), &["branch", "--list"]), "");
     call("pushGitBranch", &push);
     assert_eq!(git(&root.join("published.git"), &["rev-parse", "refs/heads/billing"]), commit["head"]);
     assert_eq!(git(&root.join("published.git"), &["branch", "--format=%(refname)"]), "refs/heads/billing");
@@ -80,6 +102,8 @@ fn agents_publish_only_the_requested_version_and_branch_to_a_configured_remote()
     git(root, &["switch", "-qc", "other"]);
     git(root, &["branch", "-f", "billing", "HEAD~1"]);
     git(root, &["switch", "-q", "billing"]);
+    assert!(ctx.call("pushGitBranch", &push).is_err(), "approval was consumed");
+    db.decide_publication(&request(), true).expect("approve another attempt");
     let error = ctx.call("pushGitBranch", &push).expect_err("non-fast-forward");
     assert!(error.0.contains("reconcile"), "{}", error.0);
     assert_eq!(git(&root.join("published.git"), &["rev-parse", "billing"]), other);
@@ -87,7 +111,7 @@ fn agents_publish_only_the_requested_version_and_branch_to_a_configured_remote()
     push["base"] = json!("main");
     assert!(ctx.call("createGitPullRequest", &push).is_err(), "local path is not a GitHub remote");
     git(root, &["switch", "-q", "-c", "review"]);
-    let opened = call("openGitChanges", &json!({"designId":id,"expectedBranch":"review","confirmed":true}));
+    let opened = call("openGitChanges", &json!({"designId":id,"expectedBranch":"review","expectedTarget":initial["targetId"],"confirmed":true}));
     assert!(opened["draftId"].is_string());
     assert_eq!(call("gitStatus", &opened)["branch"], "review");
 }

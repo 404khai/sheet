@@ -5,6 +5,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::Stdio;
 
+use sha2::{Digest, Sha256};
+
 use super::{Result, Snapshot, error, safe_key, snapshot::MAX_BYTES};
 
 fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
@@ -52,18 +54,44 @@ pub fn compare(root: &Path, base: &str, head: &str, mut review: impl FnMut(Optio
 }
 
 fn read(root: &Path, rev: &str, id: &str) -> Result<Option<Snapshot>> {
+    let mut files = BTreeMap::new();
+    if !visit(root, rev, id, |key, size, reader| {
+        let mut bytes = vec![0; size];
+        reader.read_exact(&mut bytes).map_err(error)?;
+        if files.insert(key.to_owned(), bytes).is_some() {
+            return Err(error("Duplicate design file in Git."));
+        }
+        Ok(())
+    })? {
+        return Ok(None);
+    }
+    Snapshot::from_files(Path::new(id), files).map(Some)
+}
+
+pub(super) fn fingerprint(root: &Path, tree: &str, id: &str) -> Result<String> {
+    let mut hash = Sha256::new();
+    visit(root, tree, id, |key, size, reader| {
+        super::snapshot::hash_entry(&mut hash, key, size as u64);
+        if std::io::copy(&mut reader.take(size as u64), &mut hash).map_err(error)? != size as u64 {
+            return Err(error("Incomplete Git object. Check the checkout before committing."));
+        }
+        Ok(())
+    })?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn visit(root: &Path, rev: &str, id: &str, mut file: impl FnMut(&str, usize, &mut dyn Read) -> Result<()>) -> Result<bool> {
     let prefix = format!("design/{id}/");
     let listing = git(root, &["ls-tree", "-rz", rev, "--", &prefix])?;
     if listing.is_empty() {
-        return Ok(None);
+        return Ok(false);
     }
     let mut child = super::command(root).args(["cat-file", "--batch"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(error)?;
     let result = (|| {
         let mut input = child.stdin.take().ok_or_else(|| error("Git input unavailable."))?;
         let mut output = BufReader::new(child.stdout.take().ok_or_else(|| error("Git output unavailable."))?);
-        let mut files = BTreeMap::new();
         let mut budget = MAX_BYTES;
-        for entry in listing.split(|&b| b == 0).filter(|s| !s.is_empty()) {
+        for (index, entry) in listing.split(|&b| b == 0).filter(|s| !s.is_empty()).enumerate() {
             let invalid = || error(format!("Invalid Git entry or symbolic link in {prefix}."));
             let (meta, name) = std::str::from_utf8(entry).map_err(error)?.split_once('\t').ok_or_else(invalid)?;
             let oid = meta.strip_prefix("100644 blob ").filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit())).ok_or_else(invalid)?;
@@ -73,23 +101,22 @@ fn read(root: &Path, rev: &str, id: &str) -> Result<Option<Snapshot>> {
             output.read_line(&mut line).map_err(error)?;
             let size: usize = line.trim().strip_prefix(&format!("{oid} blob ")).ok_or_else(invalid)?.parse().map_err(error)?;
             budget = budget.checked_sub(size as u64).ok_or_else(|| error("Design exceeds 512 MiB."))?;
-            if files.len() >= sheet_model::MAX_NODES * 2 + 4 {
+            if index >= sheet_model::MAX_NODES * 2 + 4 {
                 return Err(error("Too many files in one design."));
             }
-            let mut bytes = vec![0; size];
-            output.read_exact(&mut bytes).map_err(error)?;
+            file(key, size, &mut output)?;
             let mut newline = [0];
             output.read_exact(&mut newline).map_err(error)?;
-            if newline != [b'\n'] || files.insert(key.to_owned(), bytes).is_some() {
+            if newline != [b'\n'] {
                 return Err(invalid());
             }
         }
-        Ok(files)
+        Ok(())
     })();
     let status = child.wait().map_err(error)?;
-    let files = result?;
+    result?;
     if !status.success() {
         return Err(error("Could not read Git objects. Fetch the complete design and try again."));
     }
-    Snapshot::from_files(Path::new(id), files).map(Some)
+    Ok(true)
 }

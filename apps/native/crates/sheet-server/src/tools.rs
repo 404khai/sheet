@@ -634,7 +634,7 @@ impl Call<'_> {
         let db = self.db;
         match name {
             "gitStatus" | "openGitChanges" | "writeGitVersion" | "commitGitVersion" | "pushGitBranch" | "createGitPullRequest" => {
-                crate::git::agent::execute(db, name, args)
+                crate::git::agent::execute(db, self.agent, name, args)
             }
             "listDesigns" => {
                 let now = now_ms();

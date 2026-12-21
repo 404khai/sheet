@@ -7,13 +7,14 @@ use sheet_db::{
 };
 use sheet_model::Document;
 use sheet_render::{Images, capture::review};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::Arc;
 
 const HELP: &str = "sheet git open <repository-or-design-folder>
 sheet git connect <designId> <repository> [draftId]
 sheet git write <designId> <versionId> [draftId]
+sheet git approve
 sheet git diff <base> <head> <report.html>";
 
 pub fn run(args: impl Iterator<Item = String>) -> i32 {
@@ -35,6 +36,7 @@ fn execute(args: &[&str]) -> Result<String, DbError> {
     let db = || Db::open(&sheet_db::default_path());
     match args {
         ["diff", base, head, path] => report(Path::new("."), base, head, Path::new(path)),
+        ["approve"] => approve(&db()?),
         ["open", dir] => {
             let target = db()?.open_repository(Path::new(dir))?;
             Ok(serde_json::json!({"designId":target.design, "draftId":target.draft}).to_string())
@@ -53,6 +55,34 @@ fn execute(args: &[&str]) -> Result<String, DbError> {
         [] | ["--help"] | ["help"] => Ok(HELP.into()),
         _ => Err(DbError::Invalid(HELP.into())),
     }
+}
+
+fn approve(db: &Db) -> Result<String, DbError> {
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return Err(invalid("Review Git publication in Sheet or run this command in an interactive terminal."));
+    }
+    let review = db.pending_publication()?.ok_or_else(|| invalid("No Git publication is waiting for approval."))?;
+    let request = &review.request;
+    eprintln!("{} requests Git publication\n{}", request.agent, request.scope());
+    eprintln!(
+        "Checkout {:?}\nRemote {:?}  {:?}\nAccount {:?}\nBranch {:?}\nCommit {}",
+        request.checkout,
+        request.remote,
+        request.destination,
+        request.identity(),
+        request.branch,
+        request.head
+    );
+    if let Some(pr) = &request.pr {
+        eprintln!("Draft into {:?}\nTitle {:?}\nBody {:?}", pr.base, pr.title, pr.body);
+    }
+    eprint!("Type yes to allow this once. Any other answer declines. ");
+    std::io::stderr().flush().map_err(invalid)?;
+    let mut reply = String::new();
+    std::io::stdin().read_line(&mut reply).map_err(invalid)?;
+    let approved = reply.trim() == "yes";
+    db.decide_publication(&review, approved)?;
+    Ok(if approved { "Approved once. Ask the agent to repeat the same request." } else { "Declined. Nothing was published." }.into())
 }
 
 fn html(text: &str) -> String {
