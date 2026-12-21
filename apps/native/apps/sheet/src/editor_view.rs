@@ -1750,6 +1750,13 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
                 el().px(6.0).py(2.0).radius(6.0).fill(t.selection).child(label(format!("{placement} · {} × {}", w.round(), h.round()), ty::MONO_XS, Color::WHITE)),
             ));
     }
+    if let Gesture::ZoomMarquee { start, now } = &ed.gesture {
+        let [x, y, w, h] = drag_rect(*start, *now);
+        let z = ed.zoom;
+        layer = layer.child(
+            el().absolute(x * z, y * z).size((w * z).max(1.0), (h * z).max(1.0)).fill(t.selection.alpha(0.08)).border(1.0, t.selection),
+        );
+    }
     if !ed.pen.is_empty() {
         layer = layer.child(pen_preview(t, ed));
     }
@@ -2073,7 +2080,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
     let surface = el()
         .key("canvas")
         .motion(rune::Spring::NONE)
-        .cursor(if zoom_held {
+        .cursor(if zoom_held || matches!(ed.gesture, Gesture::ZoomMarquee { .. }) {
             if zoom_out { Cursor::ZoomOut } else { Cursor::ZoomIn }
         } else {
             match ed.tool {
@@ -2257,20 +2264,38 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
         }
         return;
     }
-    if matches!(ed.gesture, Gesture::Zooming) && d.phase != Phase::Down {
-        if d.phase == Phase::Up {
-            ed.gesture = Gesture::Idle;
+    // A Z marquee owns its press until release, whatever the tool (Comment included).
+    if matches!(ed.gesture, Gesture::ZoomMarquee { .. }) && d.phase != Phase::Down {
+        if d.phase == Phase::Move {
+            if let Gesture::ZoomMarquee { now, .. } = &mut ed.gesture {
+                *now = at;
+            }
+            tx.live_only();
+            return;
+        }
+        let gesture = std::mem::replace(&mut ed.gesture, Gesture::Idle);
+        if d.cancelled() {
+            return;
+        }
+        let Gesture::ZoomMarquee { start, now } = gesture else { return };
+        let click = d.dx.abs() <= crate::editor::ZOOM_MARQUEE_SLOP && d.dy.abs() <= crate::editor::ZOOM_MARQUEE_SLOP;
+        ed.agent_motion.camera_input(tx);
+        if click {
+            let factor = if d.press_mods().alt { 1.0 / crate::editor::ZOOM_STEP } else { crate::editor::ZOOM_STEP };
+            ed.zoom_about([d.start_x, d.start_y], factor);
+        } else {
+            let rect = drag_rect(start, now);
+            if rect[2] > 0.0 && rect[3] > 0.0 {
+                ed.zoom_to_rect(rect);
+            }
         }
         return;
     }
-    // Hold Z (without ⌘/Ctrl) zooms about the pointer, over any tool; ⌥/Alt zooms out. `mod+z` stays Undo.
+    // Hold Z (without ⌘/Ctrl): click zooms, drag marquees, over any tool. `mod+z` stays Undo.
     if d.phase == Phase::Down && zoom_held && !space_held && tx.button() == PointerButton::Primary {
         let mods = d.press_mods();
         if !(mods.cmd || mods.ctrl) {
-            let factor = if mods.alt { 1.0 / crate::editor::ZOOM_STEP } else { crate::editor::ZOOM_STEP };
-            ed.agent_motion.camera_input(tx);
-            ed.zoom_about([d.x, d.y], factor);
-            ed.gesture = Gesture::Zooming;
+            ed.gesture = Gesture::ZoomMarquee { start: at, now: at };
             return;
         }
     }

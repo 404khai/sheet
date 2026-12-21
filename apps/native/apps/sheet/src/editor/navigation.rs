@@ -75,7 +75,7 @@ impl Editor {
 
     pub fn reveal_selection(&mut self) {
         if !self.fitted || self.prototype.is_some() || self.agent_motion.moving_camera()
-            || matches!(self.gesture, Gesture::Panning { .. } | Gesture::Resizing { .. } | Gesture::Styling { .. })
+            || matches!(self.gesture, Gesture::Panning { .. } | Gesture::Resizing { .. } | Gesture::Styling { .. } | Gesture::ZoomMarquee { .. })
         { return; }
         let Some(rect) = self.selection_area() else { return };
         let mut pan = self.pan;

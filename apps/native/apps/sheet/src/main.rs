@@ -902,6 +902,7 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
             }
             if s.zoom_key.is_some_and(|key| shortcuts::shortcut(ev, tx).is_some_and(|k| k.physical_key() == key)) {
                 s.zoom_key = None;
+                s.with_editor(|e, _| e.cancel_zoom_marquee());
             }
             false
         })
@@ -918,6 +919,7 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
             if !focused {
                 s.pan_key = None;
                 s.zoom_key = None;
+                s.with_editor(|e, _| e.cancel_zoom_marquee());
                 if let Some(st) = &mut s.settings { st.shortcuts.cancel(); }
             } else {
                 s.with_editor(|e, db| {
@@ -963,6 +965,10 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         return false;
+    }
+    if ev.key == Key::Escape && s.editor().is_some_and(|e| matches!(e.gesture, editor::Gesture::ZoomMarquee { .. })) {
+        s.with_editor(|e, _| e.cancel_zoom_marquee());
+        return true;
     }
     if ev.key == Key::Escape && s.editor().is_some_and(|e| e.spacing_start.is_some()) {
         s.with_editor(|e, db| e.end_spacing(db, true));

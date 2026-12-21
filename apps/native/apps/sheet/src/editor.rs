@@ -62,8 +62,9 @@ pub enum Gesture {
     Resizing { id: NodeId, handle: [i8; 2], start: [f32; 4], origin: Option<(f32, f32)>, content_box: bool, base: Arc<Document>, styles: BTreeMap<String, Option<String>> },
     /// Drawing a rectangle from `start` to `now`, both in page points.
     Drawing { start: [f32; 2], now: [f32; 2] },
-    /// A hold-Z click zoomed the camera; the rest of the press does nothing until release.
-    Zooming,
+    /// Hold-Z marquee: pointer preview only. `start`/`now` are page points; release zooms to fit
+    /// (or steps about the press when the drag stayed under the slop).
+    ZoomMarquee { start: [f32; 2], now: [f32; 2] },
     /// A pen press that placed a point; dragging pulls out its handle.
     Pen,
     /// A control (a slider) restyling `id` live from `base`; release saves `styles` once.
@@ -673,6 +674,21 @@ pub const MIN_ZOOM: f32 = 0.002;
 pub const MAX_ZOOM: f32 = 16.0;
 /// One zoom step: the toolbar's zoom in / out and one notch of a ⌘ mouse wheel.
 pub const ZOOM_STEP: f32 = 1.25;
+/// Screen points a Z-drag must travel before it becomes a marquee instead of a click zoom.
+pub const ZOOM_MARQUEE_SLOP: f32 = 4.0;
+
+/// Camera that fits `rect` (`[x, y, w, h]` in page points) into `viewport`, capped by `zoom_limit`.
+/// `pad` is the horizontal and vertical inset in screen points.
+pub fn camera_fitting_rect(viewport: [f32; 4], rect: [f32; 4], zoom_limit: f32, pad: [f32; 2]) -> Option<([f32; 2], f32)> {
+    let [_, _, vw, vh] = viewport;
+    let [x, y, w, h] = rect;
+    if vw <= 0.0 || vh <= 0.0 || w <= 0.0 || h <= 0.0 || !zoom_limit.is_finite() {
+        return None;
+    }
+    let zoom = ((vw - pad[0]) / w.max(1.0)).min((vh - pad[1]) / h.max(1.0)).clamp(MIN_ZOOM, zoom_limit.max(MIN_ZOOM));
+    let pan = [(vw - w * zoom) * 0.5 - x * zoom, (vh - h * zoom) * 0.5 - y * zoom];
+    Some((pan, zoom))
+}
 
 /// How far a ⌘ / Ctrl wheel zooms. A notched wheel steps by [`ZOOM_STEP`] per notch, so its zoom
 /// does not depend on the OS lines-per-notch setting; a trackpad scales with its points. Shift
@@ -3417,14 +3433,28 @@ impl Editor {
 
     /// Centres the selection without exceeding its frame's zoom limit.
     pub fn zoom_to_selection(&mut self) {
-        let Some([x, y, w, h]) = self.selection_area() else { return };
+        let Some(rect) = self.selection_area() else { return };
+        let limit = self.zoom_limit_at([rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5]).min(4.);
+        let Some((pan, zoom)) = camera_fitting_rect(self.viewport, rect, limit, [96.0, 152.0]) else { return };
         self.agent_motion.pause_follow();
-        let [_, _, vw, vh] = self.viewport;
-        if vw <= 0.0 || vh <= 0.0 { return; }
-        let limit = self.zoom_limit_at([x + w * 0.5, y + h * 0.5]).min(4.);
-        let zoom = ((vw - 96.0) / w.max(1.0)).min((vh - 152.0) / h.max(1.0)).clamp(MIN_ZOOM, limit);
-        self.set_camera([(vw - w * zoom) * 0.5 - x * zoom, (vh - h * zoom) * 0.5 - y * zoom], zoom);
+        self.set_camera(pan, zoom);
         self.fitted = true;
+    }
+
+    /// Fits a page-space rectangle into the viewport (Z + drag marquee). Camera only — no document write.
+    pub fn zoom_to_rect(&mut self, rect: [f32; 4]) {
+        let limit = self.zoom_limit_at([rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5]);
+        let Some((pan, zoom)) = camera_fitting_rect(self.viewport, rect, limit, [64.0, 64.0]) else { return };
+        self.agent_motion.pause_follow();
+        self.set_camera(pan, zoom);
+        self.fitted = true;
+    }
+
+    /// Clears a live Z-marquee without changing the camera or document.
+    pub fn cancel_zoom_marquee(&mut self) {
+        if matches!(self.gesture, Gesture::ZoomMarquee { .. }) {
+            self.gesture = Gesture::Idle;
+        }
     }
 
     /// An instance of `component`: inside the selected element, or placed like an insert.
@@ -5755,6 +5785,36 @@ mod tests {
             ed.zoom_about(anchor, 0.5);
             assert_eq!(ed.zoom, limit / 2.);
         }
+    }
+
+    #[test]
+    fn marquee_zoom_fits_the_rect_without_touching_document_or_undo() {
+        let (pan, zoom) = camera_fitting_rect([0., 0., 800., 600.], [100., 200., 400., 300.], 16., [64., 64.])
+            .expect("camera");
+        let expect = ((800.0_f32 - 64.0) / 400.0).min((600.0 - 64.0) / 300.0);
+        assert!((zoom - expect).abs() < 1e-4);
+        assert!((pan[0] - ((800.0 - 400.0 * zoom) * 0.5 - 100.0 * zoom)).abs() < 1e-3);
+        assert!((pan[1] - ((600.0 - 300.0 * zoom) * 0.5 - 200.0 * zoom)).abs() < 1e-3);
+        assert!(camera_fitting_rect([0., 0., 0., 600.], [0., 0., 10., 10.], 4., [0., 0.]).is_none());
+
+        let (db, mut ed) = editor();
+        ed.viewport = [0., 0., 800., 600.];
+        ed.add_rect(&db, [0., 0., 200., 100.]);
+        let rev = ed.revision();
+        let doc = ed.doc.clone();
+        let undo_len = ed.undo.len();
+        let redo_len = ed.redo.len();
+        ed.zoom_to_rect([100., 50., 200., 150.]);
+        assert_eq!(ed.revision(), rev);
+        assert!(Arc::ptr_eq(&ed.doc, &doc) || *ed.doc == *doc);
+        assert_eq!((ed.undo.len(), ed.redo.len()), (undo_len, redo_len));
+        let expect = ((800.0_f32 - 64.0) / 200.0).min((600.0 - 64.0) / 150.0);
+        assert!((ed.zoom - expect).abs() < 1e-3);
+        ed.gesture = Gesture::ZoomMarquee { start: [0., 0.], now: [40., 30.] };
+        ed.cancel_zoom_marquee();
+        assert!(matches!(ed.gesture, Gesture::Idle));
+        assert_eq!(ed.revision(), rev);
+        assert_eq!((ed.undo.len(), ed.redo.len()), (undo_len, redo_len));
     }
 
     #[test]
