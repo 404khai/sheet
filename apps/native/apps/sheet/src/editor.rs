@@ -597,6 +597,7 @@ pub enum RightTab {
 pub enum ExportFormat {
     Png,
     Jpg,
+    Webp,
     Svg,
     Pdf,
     Html,
@@ -606,12 +607,23 @@ pub enum ExportFormat {
 }
 
 impl ExportFormat {
-    pub const ALL: [ExportFormat; 8] = [ExportFormat::Png, ExportFormat::Jpg, ExportFormat::Svg, ExportFormat::Pdf, ExportFormat::Html, ExportFormat::Tsx, ExportFormat::Jsx, ExportFormat::Json];
+    pub const ALL: [ExportFormat; 9] = [
+        ExportFormat::Png,
+        ExportFormat::Jpg,
+        ExportFormat::Webp,
+        ExportFormat::Svg,
+        ExportFormat::Pdf,
+        ExportFormat::Html,
+        ExportFormat::Tsx,
+        ExportFormat::Jsx,
+        ExportFormat::Json,
+    ];
 
     pub fn ext(self) -> &'static str {
         match self {
             ExportFormat::Png => "png",
             ExportFormat::Jpg => "jpg",
+            ExportFormat::Webp => "webp",
             ExportFormat::Svg => "svg",
             ExportFormat::Pdf => "pdf",
             ExportFormat::Html => "html",
@@ -623,7 +635,7 @@ impl ExportFormat {
 
     /// A picture of the design (with a scale), rather than code.
     pub fn is_image(self) -> bool {
-        matches!(self, ExportFormat::Png | ExportFormat::Jpg | ExportFormat::Svg | ExportFormat::Pdf)
+        matches!(self, ExportFormat::Png | ExportFormat::Jpg | ExportFormat::Webp | ExportFormat::Svg | ExportFormat::Pdf)
     }
 }
 
@@ -1245,8 +1257,12 @@ impl Editor {
                 let opts = sheet_render::CaptureOptions { root: root.as_deref(), width: 1440.0, pixel_ratio: self.export_scale, format: sheet_render::ImageFormat::Jpeg, images: &images };
                 sheet_render::vector::pdf(self.doc.clone(), &opts).map(|bytes| (bytes, name("pdf"))).map_err(|e| e.to_string())
             }
-            f @ (ExportFormat::Png | ExportFormat::Jpg) => {
-                let format = if f == ExportFormat::Png { sheet_render::ImageFormat::Png } else { sheet_render::ImageFormat::Jpeg };
+            f @ (ExportFormat::Png | ExportFormat::Jpg | ExportFormat::Webp) => {
+                let format = match f {
+                    ExportFormat::Png => sheet_render::ImageFormat::Png,
+                    ExportFormat::Webp => sheet_render::ImageFormat::Webp,
+                    _ => sheet_render::ImageFormat::Jpeg,
+                };
                 let opts = sheet_render::CaptureOptions { root: root.as_deref(), width: 1440.0, pixel_ratio: self.export_scale, format, images: &images };
                 sheet_render::capture(self.doc.clone(), &opts).map(|c| (c.bytes, name(f.ext()))).map_err(|e| e.to_string())
             }

@@ -7,7 +7,7 @@
 # crates/sheet-db      the SQLite file the desktop app already keeps
 # crates/sheet-icons   Hugeicons and Lucide: search, svg nodes, restyling
 # crates/sheet-shaders Paper shaders: registry, params, GLSL compiled by naga, GPU frames
-# crates/sheet-render  laid-out boxes drawn as Rune elements; offscreen PNG/JPG captures
+# crates/sheet-render  laid-out boxes drawn as Rune elements; offscreen PNG/JPG/WebP captures
 # crates/sheet-appkit  the few unsafe AppKit calls (macOS), behind safe functions
 # crates/sheet-mcp-launcher  the `sheet-mcp` shipped beside the app: runs `sheet mcp`
 # apps/sheet           the Rune desktop app

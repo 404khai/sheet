@@ -1,5 +1,5 @@
 //! Drawing a design: the cascade and layout of a page, its boxes painted as Rune elements, and
-//! offscreen captures of those elements as PNG or JPG for screenshots and exports.
+//! offscreen captures of those elements as PNG, JPG, or WebP for screenshots and exports.
 
 #![forbid(unsafe_code)]
 

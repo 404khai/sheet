@@ -413,6 +413,7 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
             }
         }
         match ed.export_format {
+            ExportFormat::Webp => body = body.child(label("WebP keeps transparency, like PNG. JPG flattens alpha over white.", ty::XS, t.muted_fg).wrap().w_full()),
             ExportFormat::Svg => body = body.child(label("Vector SVG: boxes, borders, gradients, icons, images and text stay editable. Shaders and blur need PNG.", ty::XS, t.muted_fg).wrap().w_full()),
             ExportFormat::Pdf => body = body.child(label("One PDF page at the chosen scale, as a flattened image. Use SVG for editable vectors.", ty::XS, t.muted_fg).wrap().w_full()),
             _ => {}
