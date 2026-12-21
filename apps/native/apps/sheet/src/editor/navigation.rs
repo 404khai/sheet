@@ -133,4 +133,49 @@ impl Editor {
         }
         results
     }
+
+    /// Top-level frames on the current page, in document (layer) order.
+    pub fn page_frames(&self) -> Vec<NodeId> {
+        let roots: Vec<NodeId> = match &self.page {
+            Some(page) => self.index.children(page).to_vec(),
+            None => self.doc.visible_roots(&None),
+        };
+        roots
+            .into_iter()
+            .filter(|id| self.doc.element(id).is_some() && !self.doc.is_page_node(id))
+            .collect()
+    }
+
+    /// Which top-level frame contains the primary selection, when one does.
+    fn frame_index_of_selection(&self, frames: &[NodeId]) -> Option<usize> {
+        let mut at = self.selected.as_deref()?;
+        loop {
+            if let Some(i) = frames.iter().position(|frame| frame == at) {
+                return Some(i);
+            }
+            if self.page.as_deref() == Some(at) {
+                return None;
+            }
+            at = self.doc.nodes.get(at)?.parent_id()?;
+        }
+    }
+
+    /// Select the next or previous top-level frame and fit the viewport to it.
+    /// Wraps around; does nothing when the page has no frames.
+    pub fn cycle_frame(&mut self, previous: bool) {
+        let frames = self.page_frames();
+        if frames.is_empty() {
+            return;
+        }
+        let at = self.frame_index_of_selection(&frames);
+        let index = if previous {
+            at.map_or(frames.len() - 1, |i| (i + frames.len() - 1) % frames.len())
+        } else {
+            at.map_or(0, |i| (i + 1) % frames.len())
+        };
+        let target = frames[index].clone();
+        self.select(Some(target.clone()));
+        self.expand_to(&target);
+        self.zoom_to_selection();
+    }
 }

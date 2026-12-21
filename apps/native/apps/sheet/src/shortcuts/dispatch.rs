@@ -105,6 +105,12 @@ impl Command {
                     if self == Fit { e.fit(); } else { e.zoom_to_selection(); }
                 }
             }
+            NextFrame | PrevFrame => {
+                if let Some(e) = s.editor_mut() {
+                    e.agent_motion.camera_input(tx);
+                    e.cycle_frame(self == PrevFrame);
+                }
+            }
             Rulers => (menu::RULERS.2)(s, tx),
             PixelGrid => (menu::PIXEL_GRID.2)(s, tx),
             ToggleUi => (menu::TOGGLE_UI.2)(s, tx),

@@ -129,6 +129,16 @@ fn shift_0_defaults_to_actual_size() {
 }
 
 #[test]
+fn n_and_shift_n_cycle_frames_without_conflicting() {
+    let defaults = Bindings::default();
+    assert_eq!(defaults.keys(Command::NextFrame), &["n".parse().expect("n")]);
+    assert_eq!(defaults.keys(Command::PrevFrame), &["shift+n".parse().expect("shift+n")]);
+    assert_eq!(defaults.owner(&"n".parse().expect("n")), Some(Command::NextFrame));
+    assert_eq!(defaults.owner(&"shift+n".parse().expect("shift+n")), Some(Command::PrevFrame));
+    assert_ne!(defaults.owner(&"mod+n".parse().expect("mod+n")), Some(Command::NextFrame));
+}
+
+#[test]
 fn undoing_mod_z_rebinding_clears_the_undo_chord_warning() {
     let defaults = Bindings::default();
     assert!(defaults.undo_chord_warning().is_none());

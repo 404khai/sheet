@@ -61,6 +61,8 @@ commands! {
         Fit "fit" "Zoom to fit" "mod+0" "shift+1";
         ZoomSelection "zoom-selection" "Zoom to selection" "shift+2";
         ActualSize "actual-size" "Actual size" "shift+0";
+        NextFrame "next-frame" "Next frame" "n";
+        PrevFrame "prev-frame" "Previous frame" "shift+n";
         Rulers "rulers" "Toggle rulers" "shift+r";
         PixelGrid "pixel-grid" "Toggle pixel grid";
         Stage "stage" "Toggle stage background";
