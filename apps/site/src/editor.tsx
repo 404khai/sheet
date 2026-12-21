@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { animate, motion, useMotionValue, useReducedMotion, useTransform, type MotionValue } from 'motion/react'
 import { CopyButton } from './copy-button'
 import { Icon, type IconName } from './icons'
-import { AgentMark, type Agent } from './marks'
+import { AgentMark, PresenceMark, type Agent } from './marks'
 import { Picker } from './picker'
 import type { Scene } from './showcase'
 
@@ -13,7 +13,10 @@ type PanelProps = {
 }
 
 const covers = ['Summer', 'Autumn', 'Winter'] as const
-const tabs = ['Design', 'Review', 'History', 'Export'] as const
+const tabs = [
+  ['Design', 'sliders', 'Design'], ['Review', 'comment', 'Comments'],
+  ['History', 'history', 'History'], ['Export', 'external', 'Export'],
+] as const
 const typography = [
   { family: 'Geist Serif', weight: 'Regular', size: 187, font: '400 13cqw/1.18 Geist Serif, serif' },
   { family: 'Satoshi', weight: 'Medium', size: 187, font: '500 13cqw/1.18 Satoshi, sans-serif' },
@@ -30,31 +33,38 @@ const layers: [IconName, string, number][] = [
   ['component', 'Arrows', 2],
 ]
 
-function Titlebar({ scene, select, agent }: PanelProps) {
+function CanvasHeader({ scene, select, agent }: PanelProps) {
   const playing = scene === 'Play'
   return (
-    <div className="titlebar">
-      <div className="chrome" aria-hidden="true">
-        <span className="lights"><i /><i /><i /></span>
-        <Icon name="sidebar" /><Icon name="home" />
-        <span className="file-tab"><Icon name="file" /> Alpine Journal <Icon name="close" /></span>
-        <Icon name="plus" />
-      </div>
-      <div className="participants" aria-hidden="true">
-        <AgentMark name={agent === 'Codex' ? 'Claude Code' : 'Codex'} />
-        <AgentMark name={agent} />
-      </div>
-      <button className="preview-action" onClick={() => select(playing ? 'Design' : 'Play')}>
+    <div className="canvas-header">
+      <span className="file-tab raised" aria-hidden="true">Alpine Journal <Icon name="down" /></span>
+      <button className="preview-action raised" onClick={() => select(playing ? 'Design' : 'Play')}>
         <Icon name={playing ? 'stop' : 'play'} />{playing ? 'Stop' : 'Play'}
       </button>
-      <span className="committed" aria-hidden="true"><Icon name="check" /> Committed</span>
+      <div className="participants raised" aria-hidden="true">
+        <PresenceMark name={agent === 'Codex' ? 'Claude Code' : 'Codex'} />
+        <PresenceMark name={agent} />
+      </div>
+      <div className="zoom raised" aria-hidden="true"><Icon name="minus" /> 54% <Icon name="plus" /></div>
+    </div>
+  )
+}
+
+function Inspector({ scene, select, children }: Pick<PanelProps, 'scene' | 'select'> & { children: ReactNode }) {
+  const [open, setOpen] = useState(true)
+  return (
+    <div className="inspector panel" data-open={open}>
       <div className="inspector-tabs">
-        {tabs.map((tab) => (
-          <button key={tab} aria-pressed={scene === tab} onClick={() => select(tab)}>
-            {tab === 'Review' ? 'Comments' : tab}
+        {tabs.map(([tab, icon, label]) => (
+          <button key={tab} aria-label={label} title={label} aria-pressed={scene === tab} onClick={() => select(tab)}>
+            <Icon name={icon} />{scene === tab && label}
           </button>
         ))}
+        <button className="inspector-toggle raised" aria-label="Inspector" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <Icon name="sidebar" />
+        </button>
       </div>
+      {children}
     </div>
   )
 }
@@ -62,16 +72,19 @@ function Titlebar({ scene, select, agent }: PanelProps) {
 function Layers({ scene }: { scene: Scene }) {
   return (
     <div className="layers-panel panel" aria-hidden="true">
+      <div className="panel-home"><Icon name="home" /></div>
       <div className="tools-strip">
-        <span><Icon name="layers" /></span>
+        <span className="raised"><Icon name="layers" /> Layers</span>
         <Icon name="images" />
         <Icon name="shapes" />
         <Icon name="sparkles" />
       </div>
-      <h4>Pages <Icon name="plus" /></h4>
-      <div className="page-row"><Icon name="file" />Page 1</div>
+      <div className="page-row">
+        <Icon name="file" />Page 1<Icon name="next" />
+        <span><Icon name="down" /><Icon name="down" /></span>
+        <Icon name="search" />
+      </div>
       <div className="layer-list">
-        <h4>Layers</h4>
         {layers.map(([icon, label, level]) => (
           <div
             key={label}
@@ -79,16 +92,24 @@ function Layers({ scene }: { scene: Scene }) {
             data-child={level}
             data-selected={label === (scene === 'Design' ? 'Dolomites' : scene === 'Review' ? 'Landscape' : 'Desktop')}
           >
-            {level < 2 && <Icon name="down" />}
             <Icon name={icon} />
             {label}
           </div>
         ))}
       </div>
       <div className="components-list">
-        <h4>Components<Icon name="plus" /></h4>
+        <h4><Icon name="down" />Components<Icon name="plus" /></h4>
         <span><Icon name="component" />Logo</span>
         <span><Icon name="component" />Arrows</span>
+      </div>
+      <div className="layers-footer">
+        <span className="raised">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.35" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M12 14.5V2.2m-4.2 4.2L12 2.2l4.2 4.2M7 9.7H6a2.5 2.5 0 0 0-2.5 2.5v7A2.5 2.5 0 0 0 6 21.7h12a2.5 2.5 0 0 0 2.5-2.5v-7A2.5 2.5 0 0 0 18 9.7h-1" />
+          </svg>
+          Share
+        </span>
+        <span><Icon name="check" /> Committed</span>
       </div>
     </div>
   )
@@ -97,7 +118,7 @@ function Layers({ scene }: { scene: Scene }) {
 function Toolbar() {
   return (
     <div className="canvas-tools" aria-hidden="true">
-      <div className="dock">
+      <div className="dock raised">
         <span><Icon name="cursor" /></span>
         <Icon name="hand" />
         <i />
@@ -108,7 +129,6 @@ function Toolbar() {
         <i />
         <Icon name="comment" />
       </div>
-      <div className="zoom"><Icon name="minus" /> 48% <Icon name="plus" /></div>
     </div>
   )
 }
@@ -128,28 +148,43 @@ function Properties({ x, y, font, color, changeFont, changeColor }: {
   const face = typography[font]
   return (
     <div className="properties" role="group" aria-label="Title properties">
-      <h4 aria-hidden="true"><Icon name="type" /> Dolomites <code>text</code></h4>
+      <div className="layer-info" aria-hidden="true">
+        <span>Desktop <Icon name="next" /> Hero <Icon name="next" /></span>
+        <h4><Icon name="type" /> Dolomites <code>Text</code></h4>
+      </div>
       <div aria-hidden="true">
-        <h4>Layout</h4>
-        <div className="control-pair">
+        <h4>Layout
+          <span className="layout-icons">
+            <Icon name="alignStart" /><Icon name="alignHorizontal" /><Icon name="alignEnd" />
+            <Icon name="alignTop" /><Icon name="alignVertical" /><Icon name="alignBottom" />
+          </span>
+        </h4>
+        <div className="control-pair position-fields">
           <span><i>X</i> <motion.span>{left}</motion.span></span>
           <span><i>Y</i> <motion.span>{top}</motion.span></span>
+          <span><Icon name="rotate" /> 0°</span>
+        </div>
+        <div className="control-pair">
           <span><i>W</i> 800</span><span><i>H</i> 252</span>
         </div>
       </div>
       <div aria-hidden="true">
-        <h4>Blending</h4>
-        <div className="control-pair"><span>Normal <Icon name="down" /></span><span>100%</span></div>
+        <h4>Opacity <code>100%</code></h4>
+        <div className="opacity-track" />
       </div>
       <div>
-        <strong className="panel-heading">Fill</strong>
-        <label className="control color-control">
-          <b style={{ backgroundColor: color }} /> {color.slice(1).toUpperCase()} <i>100%</i>
+        <strong className="panel-heading">Fill <Icon name="sliders" /></strong>
+        <label className="color-control">
+          <b style={{ backgroundColor: color }} />
+          <span className="control"><i>#</i>{color.slice(1).toUpperCase()}</span>
+          <span className="control"><i>%</i>100</span>
           <input type="color" aria-label="Title color" value={color} onChange={(event) => changeColor(event.target.value)} />
         </label>
+        <span className="style-source" aria-hidden="true"><Icon name="info" />Inline<Icon name="next" /></span>
       </div>
       <div>
-        <strong className="panel-heading">Typography</strong>
+        <strong className="panel-heading">Text</strong>
+        <span className="control" aria-hidden="true">Dolomites</span>
         <Picker
           className="control family"
           label="Title font"
@@ -157,7 +192,13 @@ function Properties({ x, y, font, color, changeFont, changeColor }: {
           options={families}
           onChange={(family) => changeFont(families.indexOf(family))}
         />
-        <div className="control-pair"><span>{face.weight}</span><span>{face.size}</span></div>
+        <span className="style-source" aria-hidden="true"><Icon name="info" />Family · Inline<Icon name="next" /></span>
+        <div className="control-pair font-fields" aria-hidden="true">
+          <span>{face.weight} {font === 0 ? 400 : 500} <Icon name="down" /></span><span><i>Sz</i> {face.size}</span>
+        </div>
+        <div className="control-pair" aria-hidden="true">
+          <span><i>Lh</i> 1.18</span><span><i>Ls</i> {Math.round(-0.055 * face.size)}</span>
+        </div>
         <div className="text-align">
           <motion.span className="position-indicator" style={{ x: indicator }} />
           {(['alignLeft', 'alignCenter', 'alignRight'] as const).map((icon, index) => (
@@ -177,7 +218,6 @@ function Properties({ x, y, font, color, changeFont, changeColor }: {
       </div>
       <h4 aria-hidden="true">Shadow <Icon name="plus" /></h4>
       <h4 aria-hidden="true">Effects <Icon name="plus" /></h4>
-      <h4 aria-hidden="true">Motion <Icon name="plus" /></h4>
     </div>
   )
 }
@@ -361,7 +401,8 @@ function LandingTitle({ x, y, active, stop, title }: {
           onPointerDown={(event) => {
             if (!event.isPrimary || event.button !== 0 || grab.current) return
             const target = event.currentTarget
-            const box = target.parentElement!.getBoundingClientRect()
+            if (!target.parentElement) return
+            const box = target.parentElement.getBoundingClientRect()
             target.setPointerCapture(event.pointerId)
             stop()
             x.stop()
@@ -381,7 +422,12 @@ function LandingTitle({ x, y, active, stop, title }: {
           onLostPointerCapture={finish}
         >
           Dolomites
-          {active && <span className="selection"><i /><i /><i /><i /></span>}
+          {active && (
+            <span className="selection" aria-hidden="true">
+              <i /><i /><i /><i />
+              <span>800 × 252</span>
+            </span>
+          )}
         </button>
       </motion.div>
     </>
@@ -389,6 +435,7 @@ function LandingTitle({ x, y, active, stop, title }: {
 }
 
 export function Editor({ scene, select, playing, agent }: PanelProps & { playing: boolean }) {
+  const [layersOpen, setLayersOpen] = useState(true)
   const [cover, setCover] = useState(0)
   const [font, setFont] = useState(0)
   const [color, setColor] = useState('#e5e5e5')
@@ -431,9 +478,15 @@ export function Editor({ scene, select, playing, agent }: PanelProps & { playing
         onPointerDownCapture={() => { if (playing) select(scene) }}
         onFocusCapture={() => { if (playing) select(scene) }}
       >
-        <Titlebar scene={scene} select={select} agent={agent} />
-        <Layers scene={scene} />
+        <div className="window-controls">
+          <span className="lights raised" aria-hidden="true"><i /><i /><i /></span>
+          <button className="raised" aria-label="Layers" aria-expanded={layersOpen} onClick={() => setLayersOpen(!layersOpen)}>
+            <Icon name="sidebar" />
+          </button>
+        </div>
+        {layersOpen && <Layers scene={scene} />}
         <div className="canvas">
+          <CanvasHeader scene={scene} select={select} agent={agent} />
           <div className="artboard">
             <div className="art-label" aria-hidden="true">Desktop</div>
             <motion.div
@@ -465,9 +518,9 @@ export function Editor({ scene, select, playing, agent }: PanelProps & { playing
               </div>
               <LandingTitle x={x} y={y} active={designing} title={title} stop={() => select(scene)} />
               {designing && (
-                <div className="agent-cursor" aria-hidden="true" data-agent={agent}>
-                  <Icon name="cursor" />
-                  <span><AgentMark name={agent} plain />{agent === 'Claude Code' ? 'Claude' : agent === 'GitHub Copilot' ? 'Copilot' : agent}</span>
+                <div className="agent-cursor" aria-hidden="true">
+                  <span>{agent === 'Claude Code' ? 'Claude' : agent === 'GitHub Copilot' ? 'Copilot' : agent}</span>
+                  <small>Editing text</small>
                 </div>
               )}
               {showSlides && (
@@ -481,12 +534,12 @@ export function Editor({ scene, select, playing, agent }: PanelProps & { playing
           </div>
           <Toolbar />
         </div>
-        <div className="inspector panel">
+        <Inspector key={scene} scene={scene} select={select}>
           {designing && <Properties x={x} y={y} font={font} color={color} changeFont={setFont} changeColor={setColor} />}
           {comparing && <Discussion agent={agent} onApply={() => { setCover(2); select('Design') }} />}
           {scene === 'History' && <History cover={cover} change={(n) => { select(scene); setCover(n) }} />}
           {scene === 'Export' && <Export cover={cover} x={x.get()} y={y.get()} title={title} />}
-        </div>
+        </Inspector>
       </div>
     </div>
   )

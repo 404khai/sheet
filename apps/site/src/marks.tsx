@@ -7,6 +7,9 @@ import copilot from '../../native/apps/sheet/icons/agents/github-copilot.svg?inl
 import opencode from '../../native/apps/sheet/icons/agents/opencode.svg?inline'
 import vscode from '../../native/apps/sheet/icons/agents/vscode.svg?inline'
 import antigravity from '../../native/apps/sheet/icons/agents/color/antigravity.svg?inline'
+import claudeColor from '../../native/apps/sheet/icons/agents/color/claude-code.svg?inline'
+import codexColor from '../../native/apps/sheet/icons/agents/color/codex.svg?inline'
+import vscodeColor from '../../native/apps/sheet/icons/agents/color/vscode.svg?inline'
 import './marks.css'
 
 /** The Apple mark, at its own tall aspect ratio. */
@@ -62,6 +65,12 @@ const agents = {
 
 export type Agent = keyof typeof agents
 
+const presence = { ...agents, 'Claude Code': claudeColor, Codex: codexColor, 'VS Code': vscodeColor }
+
+export function PresenceMark({ name }: { name: Agent }) {
+  return <img data-agent={name} src={presence[name]} alt="" draggable={false} />
+}
+
 export function AppTile({ name, children }: { name: string; children: ReactNode }) {
   return (
     <span className="app-tile" data-app={name} aria-hidden="true">
@@ -70,9 +79,8 @@ export function AppTile({ name, children }: { name: string; children: ReactNode 
   )
 }
 
-export function AgentMark({ name, plain = false }: { name: Agent; plain?: boolean }) {
-  const symbol = <img className="agent-mark" src={agents[name]} alt="" draggable={false} />
-  return plain ? symbol : <AppTile name={name}>{symbol}</AppTile>
+export function AgentMark({ name }: { name: Agent }) {
+  return <AppTile name={name}><img className="agent-mark" src={agents[name]} alt="" draggable={false} /></AppTile>
 }
 
 export function GitHubMark() {

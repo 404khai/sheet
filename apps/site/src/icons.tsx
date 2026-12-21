@@ -1,6 +1,12 @@
 import alignCenter from '../../native/apps/sheet/icons/glyphwork/solid/align-center.svg?inline'
 import alignLeft from '../../native/apps/sheet/icons/glyphwork/solid/align-left.svg?inline'
 import alignRight from '../../native/apps/sheet/icons/glyphwork/solid/align-right.svg?inline'
+import alignStart from '../../native/apps/sheet/icons/glyphwork/solid/align-start.svg?inline'
+import alignHorizontal from '../../native/apps/sheet/icons/glyphwork/solid/align-horizontal-center.svg?inline'
+import alignEnd from '../../native/apps/sheet/icons/glyphwork/solid/align-end.svg?inline'
+import alignTop from '../../native/apps/sheet/icons/glyphwork/solid/align-top.svg?inline'
+import alignVertical from '../../native/apps/sheet/icons/glyphwork/solid/align-vertical-center.svg?inline'
+import alignBottom from '../../native/apps/sheet/icons/glyphwork/solid/align-bottom.svg?inline'
 import arrow from '../../native/apps/sheet/icons/glyphwork/solid/arrow-right.svg?inline'
 import agent from '../../native/apps/sheet/icons/glyphwork/solid/bot.svg?inline'
 import external from '../../native/apps/sheet/icons/glyphwork/solid/arrow-up-right.svg?inline'
@@ -22,6 +28,7 @@ import history from '../../native/apps/sheet/icons/glyphwork/solid/history.svg?i
 import home from '../../native/apps/sheet/icons/glyphwork/solid/house.svg?inline'
 import image from '../../native/apps/sheet/icons/glyphwork/solid/image.svg?inline'
 import images from '../../native/apps/sheet/icons/glyphwork/solid/images.svg?inline'
+import info from '../../native/apps/sheet/icons/glyphwork/solid/info-circle.svg?inline'
 import layers from '../../native/apps/sheet/icons/glyphwork/solid/layers.svg?inline'
 import comment from '../../native/apps/sheet/icons/glyphwork/solid/message-square.svg?inline'
 import minus from '../../native/apps/sheet/icons/glyphwork/solid/minus.svg?inline'
@@ -30,8 +37,11 @@ import pen from '../../native/apps/sheet/icons/glyphwork/solid/pen-nib.svg?inlin
 import play from '../../native/apps/sheet/icons/glyphwork/solid/play.svg?inline'
 import plus from '../../native/apps/sheet/icons/glyphwork/solid/plus.svg?inline'
 import reset from '../../native/apps/sheet/icons/glyphwork/solid/rotate-ccw.svg?inline'
+import rotate from '../../native/apps/sheet/icons/glyphwork/solid/rotate-cw.svg?inline'
+import search from '../../native/apps/sheet/icons/glyphwork/solid/magnifier.svg?inline'
 import shapes from '../../native/apps/sheet/icons/glyphwork/solid/shapes.svg?inline'
 import sidebar from '../../native/apps/sheet/icons/glyphwork/solid/sidebar.svg?inline'
+import sliders from '../../native/apps/sheet/icons/glyphwork/solid/sliders-horizontal.svg?inline'
 import sparkles from '../../native/apps/sheet/icons/glyphwork/solid/sparkles.svg?inline'
 import square from '../../native/apps/sheet/icons/glyphwork/solid/square.svg?inline'
 import stop from '../../native/apps/sheet/icons/glyphwork/solid/stop.svg?inline'
@@ -40,6 +50,7 @@ import type from '../../native/apps/sheet/icons/glyphwork/solid/type.svg?inline'
 import close from '../../native/apps/sheet/icons/glyphwork/solid/x.svg?inline'
 
 const icons = {
+  alignStart, alignHorizontal, alignEnd, alignTop, alignVertical, alignBottom, info, rotate, search, sliders,
   agent, alignCenter, alignLeft, alignRight, arrow, external, book, check, down, next, code, component,
   copy, corner, cursor, file, frame, group, hand, hash, history, home, image, images, layers, comment,
   minus, moon, pen, play, plus, reset, shapes, sidebar, sparkles, square, stop, sun, type, close,

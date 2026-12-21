@@ -253,8 +253,19 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
         .on_hover_change(|s: &mut App, inside, _| s.editor_corner_hovered = inside);
     if !show { return corner; }
     if !fullscreen {
-        let lights = el().key("editor/lights").absolute(origin, top).size(width, PILL).window_drag().a11y_hidden()
+        let mut lights = el().key("editor/lights").absolute(origin, top).size(width, PILL).window_drag().a11y_hidden()
             .animated_changes().transition(rune::Transition::opacity()).transition_motion(mo::FADE_IN, mo::FADE_OUT);
+        // AppKit supplies these in a real window. Its buttons stay the same size at every UI zoom.
+        if s.headless {
+            let size = rune::Chrome::TRAFFIC_LIGHT / scale;
+            let inset = (PILL - size) / 2.;
+            let buttons = [("lights/close", 0xff5f57), ("lights/minimize", 0xfebc2e), ("lights/zoom", 0x28c840)];
+            for (i, (key, rgb)) in buttons.into_iter().enumerate() {
+                let x = inset + i as f32 * rune::Chrome::TRAFFIC_PITCH / scale;
+                lights = lights.child(el().key(key).absolute(x, inset).size(size, size)
+                    .radius(size / 2.).fill(Color::srgb(rgb)).inert());
+            }
+        }
         corner = corner.child(control(t, lights, PILL / 2.));
     }
     if playing { return corner; }
@@ -589,9 +600,12 @@ mod tests {
             let rect = |key: &str| controls.iter().find(|el| el.key.as_deref() == Some(key))
                 .expect("control").rect.map(|v| v * scale);
             let [x, y, width, height] = rect("editor/lights");
-            for [left, top, w, h] in lights {
+            for (key, [left, top, w, h]) in ["lights/close", "lights/minimize", "lights/zoom"].into_iter().zip(lights) {
                 assert!(left >= x + 4. && top >= y + 4.);
                 assert!(left + w <= x + width - 4. && top + h <= y + height - 4.);
+                let [sx, sy, sw, sh] = rect(key);
+                assert!((sx - left).abs() < 1. && (sy - top).abs() < 1., "{key} at scale {scale}");
+                assert!((sw - w).abs() < 1. && (sh - h).abs() < 1.);
             }
             assert!(x + width < rect("panel/left")[0]);
             rt.update(|s, _| s.close_editor());

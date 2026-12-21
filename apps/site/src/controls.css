@@ -27,21 +27,20 @@
 }
 .back-trail { --cap-face: var(--silver-face); --cap-edge: var(--silver-edge); }
 
-.icon-button, .edit-print, .agent-picker, .preview-action, .copy-button, .chapter-chip,
+.icon-button, .edit-print, .agent-picker, .copy-button, .chapter-chip,
 .toggle-track, .platforms button[aria-pressed=true] {
   background-color: var(--cap-color);
 }
 .small-download, .secondary, .theme { background-color: var(--hero-surface); }
 
 .button, .small-download, .copy-button, .icon-button, .picker, .edit-print, .mini-primary,
-.preview-action, .season button, .back-trail, .save-trail {
+.season button, .back-trail, .save-trail {
   background-image: var(--cap-face);
   box-shadow: var(--cap-edge), 0 1px 0 1px #0002, 0 3px 4px #0001, 0 5px 10px -5px #0002;
   transition: transform 150ms var(--ease-out), box-shadow 150ms ease, background-color 160ms ease, color 160ms ease;
 }
 .chapter-chip, .toggle-track, .platforms button[aria-pressed=true],
-.inspector-tabs button[aria-pressed=true], .export-tabs button[aria-pressed=true],
-.text-align .position-indicator, .versions button[aria-pressed=true] {
+.export-tabs button[aria-pressed=true], .versions button[aria-pressed=true] {
   background-image: var(--cap-face);
   box-shadow: var(--cap-edge), 0 1px 2px #0002;
 }
@@ -51,12 +50,12 @@
 
 @media (hover: hover) and (pointer: fine) {
   :is(.button, .small-download, .copy-button, .icon-button, .picker, .edit-print,
-      .mini-primary, .preview-action, .save-trail, .back-trail):not(:disabled):hover {
+      .mini-primary, .save-trail, .back-trail):not(:disabled):hover {
     box-shadow: var(--cap-edge), 0 1px 0 1px #0002, 0 3px 5px #0002, 0 7px 12px -6px #0003;
   }
 }
 :is(.button, .small-download, .copy-button, .icon-button, .picker, .edit-print,
-    .mini-primary, .preview-action, .season button, .back-trail, .save-trail):not(:disabled):active,
+    .mini-primary, .season button, .back-trail, .save-trail):not(:disabled):active,
 .picker[aria-expanded=true] {
   box-shadow: var(--cap-edge), inset 0 2px 3px #0002;
   transform: translateY(1px) scale(.98);
