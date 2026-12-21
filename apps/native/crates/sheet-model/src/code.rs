@@ -5,9 +5,11 @@
 //!
 //! One-way, like every export: the stored model stays nodes and rules.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::components::{PropKind, PropValue};
+use crate::export::Placement;
 use crate::{Component, Document, Instance, Namespace, Node, NodeId, Override};
 
 /// How styles come out.
@@ -151,8 +153,7 @@ struct Writer<'d> {
     /// Components to define, found while writing.
     used: BTreeSet<String>,
     index: std::sync::Arc<crate::Index>,
-    /// Top-level frames being exported: their canvas placement is left out.
-    frames: BTreeSet<NodeId>,
+    layout: HashMap<NodeId, Placement>,
     play_ids: bool,
     patched: BTreeSet<NodeId>,
     standalone: bool,
@@ -173,7 +174,7 @@ impl<'d> Writer<'d> {
             }
             names.insert(c.id.clone(), n);
         }
-        Self { doc, styling, lang, names, used: BTreeSet::new(), index: doc.index(), frames: BTreeSet::new(), play_ids: false, patched: BTreeSet::new(), standalone: false, omit_hidden: false }
+        Self { doc, styling, lang, names, used: BTreeSet::new(), index: doc.index(), layout: HashMap::new(), play_ids: false, patched: BTreeSet::new(), standalone: false, omit_hidden: false }
     }
 
     fn style_expression(&self, body: &str) -> String {
@@ -282,7 +283,15 @@ impl<'d> Writer<'d> {
         let mut patches = Vec::new();
         for (live, template) in &inst.bindings {
             let mut fields = Vec::new();
-            if let Some(value) = inst.overrides.get(live) {
+            // Put viewport sizing on this usage, leaving the reusable definition alone.
+            let mut value = inst.overrides.get(live).map(Cow::Borrowed);
+            if let Some(placement) = self.layout.get(live) {
+                let patch = value.get_or_insert_with(|| Cow::Owned(Override::CustomProperties { properties: BTreeMap::new() }));
+                if let Override::CustomProperties { properties } | Override::Attributes { properties, .. } = patch.to_mut() {
+                    placement.apply_override(properties);
+                }
+            }
+            if let Some(value) = value.as_deref() {
                 if let Override::Text { text } = value {
                     fields.push(format!("text: {}", js_string(text)));
                 }
@@ -291,20 +300,14 @@ impl<'d> Writer<'d> {
                     fields.push(format!("attrs: {}", patch_object(attributes, |k| jsx_attr(k, svg))));
                 }
                 if let Override::CustomProperties { properties } | Override::Attributes { properties, .. } = value && !properties.is_empty() {
-                    let mut export = std::borrow::Cow::Borrowed(properties);
-                    if self.frames.contains(live) {
-                        export.to_mut().retain(|key, _| !crate::is_placement(key));
-                    }
-                    if !export.is_empty() {
-                        let style = self.style_expression(&patch_object(&export, camel));
-                        if *live == inst.root_id {
-                            attrs.push(format!("style={{{style}}}"));
-                            if export.values().any(Option::is_none) {
-                                self.patched.insert(template.clone());
-                            }
-                        } else {
-                            fields.push(format!("style: {style}"));
+                    let style = self.style_expression(&patch_object(properties, camel));
+                    if *live == inst.root_id {
+                        attrs.push(format!("style={{{style}}}"));
+                        if properties.values().any(Option::is_none) {
+                            self.patched.insert(template.clone());
                         }
+                    } else {
+                        fields.push(format!("style: {style}"));
                     }
                 }
             }
@@ -384,11 +387,8 @@ impl<'d> Writer<'d> {
             Some(Node::Text(t)) => out.push_str(&format!("{pad}{}\n", jsx_text(&t.text))),
             Some(Node::Element(e)) => {
                 let mut e = e.clone();
-                // A frame's spot on the canvas is not part of what it looks like.
-                if self.frames.contains(id) {
-                    for k in ["position", "left", "top"] {
-                        e.styles.remove(k);
-                    }
+                if let Some(placement) = self.layout.get(id) {
+                    placement.apply(&mut e.styles);
                 }
                 let a = self.attrs(&e, &[], None);
                 let kids = self.index.children(id).to_vec();
@@ -627,12 +627,11 @@ impl Document {
         while w.names.values().any(|n| *n == main) {
             main.push_str("Page");
         }
-        let frames = if root.is_some() { roots.iter().filter(|r| self.nodes.get(*r).and_then(Node::parent_id).is_none_or(|p| self.is_page_node(p))).cloned().collect() } else { BTreeSet::new() };
         let index = self.index();
         let plays = roots.iter().any(|root| {
             std::iter::once(root.clone()).chain(self.descendants(&index, root)).any(|id| !self.interactions(&id).is_empty())
         });
-        w.frames = frames;
+        w.layout = self.web_layout(&roots);
         w.play_ids = plays;
         let mut page = String::new();
         let wrap = plays || roots.len() != 1;
@@ -650,7 +649,11 @@ impl Document {
         if w.patched.len() != patches {
             defs = defined.iter().map(|id| w.definition(id)).collect();
         }
-        let css = self.browser_css(styling == Styling::Tailwind);
+        let mut css = self.browser_css(styling == Styling::Tailwind);
+        // Cancel the browser's default page inset. A host's own body rule wins.
+        if !w.layout.is_empty() {
+            css.insert_str(0, ":where(body){margin:0}");
+        }
         let mut out = format!("// {} — exported from Sheet.\n", self.name.replace(['\n', '\r', '\u{2028}', '\u{2029}'], " "));
         if lang == Lang::Tsx && !defs.is_empty() {
             let children = if defs.iter().any(|d| d.contains("ReactNode")) { ", ReactNode" } else { "" };

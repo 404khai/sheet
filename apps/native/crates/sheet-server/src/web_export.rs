@@ -149,12 +149,6 @@ fn project(doc: &Document, root: Option<&str>, react: bool) -> Result<Document, 
             doc.stage_color(&page).map(|color| [(sheet_model::STAGE_MAIN_KEY.into(), color.into())].into());
         if let Some(Node::Element(element)) = out.nodes.get_mut(id) {
             element.parent_id = None;
-            if element.styles.get("position").is_some_and(|v| v == "absolute") {
-                for key in ["inset", "left", "top", "right", "bottom"] {
-                    element.styles.remove(key);
-                }
-                element.styles.insert("position".into(), "relative".into());
-            }
         }
         if doc.element(id).is_some_and(|e| e.parent_id.is_some()) {
             let ids: HashSet<_> = out.nodes.keys().cloned().collect();

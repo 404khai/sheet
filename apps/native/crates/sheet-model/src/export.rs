@@ -1,7 +1,9 @@
 //! One-way serialization: the authored DOM to HTML, the authored rules to CSS.
 
-use crate::{Condition, Document, Namespace, Node, StyleSheet};
-use crate::interactions;
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use crate::{Condition, Document, Namespace, Node, NodeId, Props, StyleSheet, frames, interactions};
 
 fn escape_text(s: &str, out: &mut String) {
     for c in s.chars() {
@@ -34,28 +36,119 @@ fn declarations<K: std::fmt::Display>(map: &std::collections::BTreeMap<K, String
     map.iter().map(|(k, v)| format!("{k}:{v}")).collect::<Vec<_>>().join(";")
 }
 
+/// Presentation changes shared by the HTML and React writers. They only apply to
+/// the exported roots, never to their descendants or a reusable definition.
+#[derive(Clone, Copy)]
+pub(crate) enum Placement {
+    Viewport,
+    Offset(f64, f64),
+}
+
+impl Placement {
+    fn styles(self) -> Props {
+        match self {
+            // A definite height lets a 100%-high child fill the page. Let longer
+            // content grow or scroll with the document instead of clipping it.
+            Self::Viewport => [
+                ("position", "relative"), ("inset", "auto"), ("box-sizing", "border-box"), ("margin", "0"),
+                ("width", "100%"), ("max-width", "none"), ("height", "100dvh"), ("max-height", "none"),
+                ("min-height", "min-content"), ("overflow", "visible"),
+            ].into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
+            Self::Offset(x, y) => [("left".into(), frames::px(x)), ("top".into(), frames::px(y))].into(),
+        }
+    }
+
+    fn keep(self, key: &str) -> bool {
+        matches!(self, Self::Offset(..)) || !(crate::is_placement(key) || key.starts_with("margin-"))
+    }
+
+    pub(crate) fn apply(self, styles: &mut Props) {
+        styles.retain(|key, _| self.keep(key));
+        styles.extend(self.styles());
+    }
+
+    pub(crate) fn apply_override(self, properties: &mut std::collections::BTreeMap<String, Option<String>>) {
+        properties.retain(|key, _| self.keep(key));
+        properties.extend(self.styles().into_iter().map(|(k, v)| (k.into(), Some(v))));
+    }
+}
+
+#[derive(Default)]
+struct Html {
+    include_node_ids: bool,
+    tailwind: bool,
+    play_ids: bool,
+    layout: HashMap<NodeId, Placement>,
+}
+
 impl Document {
-    fn write_node(&self, index: &crate::Index, id: &str, out: &mut String, include_node_ids: bool, tailwind: bool, play_ids: bool) {
-        if !include_node_ids && self.layer_state(id).hidden { return; }
+    pub(crate) fn web_layout(&self, roots: &[NodeId]) -> HashMap<NodeId, Placement> {
+        let mut layout = HashMap::new();
+        let index = self.index();
+        let page = match roots {
+            [id] if self.is_page_node(id) => Some(id.clone()),
+            _ => None,
+        };
+        let layers = page.as_ref().map_or(roots, |id| index.children(id));
+        let visible: Vec<_> = layers.iter().filter(|id| !self.layer_state(id).hidden).collect();
+        if let Some(id) = &page {
+            layout.insert(id.clone(), Placement::Viewport);
+            // Intentional space inside a bounded page stays in the composition.
+            if self.is_bounded_page(&page) && !matches!(visible.as_slice(), [only] if self.covers_page(id, only)) {
+                return layout;
+            }
+        }
+        if let [only] = visible.as_slice() {
+            layout.insert((*only).clone(), Placement::Viewport);
+        } else {
+            // Keep a multi-frame composition together, including overlaps.
+            let placed: Option<Vec<_>> = visible.iter().map(|id| {
+                let styles = &self.element(id)?.styles;
+                if styles.get("position")? != "absolute" { return None; }
+                Some((*id, frames::pixels(styles.get("left"))?, frames::pixels(styles.get("top"))?))
+            }).collect();
+            if let Some(placed) = placed {
+                let left = placed.iter().map(|(_, x, _)| *x).fold(f64::INFINITY, f64::min);
+                let top = placed.iter().map(|(_, _, y)| *y).fold(f64::INFINITY, f64::min);
+                for (id, x, y) in placed {
+                    layout.insert(id.clone(), Placement::Offset(x - left, y - top));
+                }
+            }
+        }
+        layout
+    }
+
+    fn covers_page(&self, page: &str, child: &str) -> bool {
+        let Some((c, p)) = self.element(child).zip(self.element(page)) else { return false };
+        ["left", "top"].iter().all(|k| frames::pixels(c.styles.get(*k)) == Some(0.))
+            && ["width", "height"].iter().all(|k| c.styles.get(*k) == p.styles.get(*k))
+    }
+
+    fn write_node(&self, index: &crate::Index, id: &str, out: &mut String, html: &Html) {
+        if !html.include_node_ids && self.layer_state(id).hidden { return; }
         match self.nodes.get(id) {
             Some(Node::Text(t)) => escape_text(&t.text, out),
             Some(Node::Element(e)) => {
                 out.push('<');
                 out.push_str(&e.tag);
-                if include_node_ids {
+                if html.include_node_ids {
                     out.push_str(" data-sheet-node=\"");
                     escape_attr(&e.id, out);
                     out.push('"');
                 }
                 let mut attributes = e.attributes.clone();
                 attributes.remove(interactions::ID_ATTRIBUTE);
-                if play_ids {
+                if html.play_ids {
                     attributes.insert(interactions::ID_ATTRIBUTE.into(), e.id.clone());
                 }
+                let mut styles = Cow::Borrowed(&e.styles);
+                if let Some(placement) = html.layout.get(id) {
+                    placement.apply(styles.to_mut());
+                }
                 // Tailwind: styles as utilities beside the classes kept for variants.
-                if tailwind {
+                if html.tailwind {
                     attributes.remove(crate::tailwind::MARK);
-                    let tw = crate::tailwind::classes(&e.styles);
+                    let tw = crate::tailwind::classes(&styles);
                     let class = [attributes.remove("class").unwrap_or_default(), tw].into_iter().filter(|c| !c.is_empty()).collect::<Vec<_>>().join(" ");
                     if !class.is_empty() {
                         attributes.insert("class".into(), class);
@@ -71,9 +164,9 @@ impl Document {
                     escape_attr(v, out);
                     out.push('"');
                 }
-                if !tailwind && !e.styles.is_empty() {
+                if !html.tailwind && !styles.is_empty() {
                     out.push_str(" style=\"");
-                    escape_attr(&declarations(&e.styles), out);
+                    escape_attr(&declarations(&styles), out);
                     out.push('"');
                 }
                 out.push('>');
@@ -81,7 +174,7 @@ impl Document {
                     return;
                 }
                 for c in index.children(id) {
-                    self.write_node(index, c, out, include_node_ids, tailwind, play_ids);
+                    self.write_node(index, c, out, html);
                 }
                 out.push_str("</");
                 out.push_str(&e.tag);
@@ -104,9 +197,9 @@ impl Document {
     fn document_html(&self, include_node_ids: bool) -> String {
         let index = self.index();
         let mut out = String::new();
-        let play_ids = self.has_interactions();
+        let html = Html { include_node_ids, play_ids: self.has_interactions(), ..Default::default() };
         for root in self.ordered_roots() {
-            self.write_node(&index, &root, &mut out, include_node_ids, false, play_ids);
+            self.write_node(&index, &root, &mut out, &html);
         }
         out
     }
@@ -114,7 +207,8 @@ impl Document {
     /// One subtree's authored DOM.
     pub fn node_html(&self, id: &str) -> String {
         let mut out = String::new();
-        self.write_node(&self.index(), id, &mut out, true, false, self.has_interactions());
+        let html = Html { include_node_ids: true, play_ids: self.has_interactions(), ..Default::default() };
+        self.write_node(&self.index(), id, &mut out, &html);
         out
     }
 
@@ -122,7 +216,8 @@ impl Document {
     pub fn portable_node_html(&self, id: &str) -> String {
         if self.hidden_by(id).is_some() { return String::new(); }
         let mut out = String::new();
-        self.write_node(&self.index(), id, &mut out, false, false, self.has_interactions());
+        let html = Html { play_ids: self.has_interactions(), ..Default::default() };
+        self.write_node(&self.index(), id, &mut out, &html);
         out
     }
 
@@ -205,8 +300,12 @@ impl Document {
         page.push_str("</style></head><body>");
         let index = self.index();
         let play_ids = self.has_interactions() || nonce.is_some();
-        for root in self.ordered_roots() {
-            self.write_node(&index, &root, &mut page, false, tailwind, play_ids);
+        let roots = self.ordered_roots();
+        // Play supplies its own device dimensions and navigation layout.
+        let layout = if nonce.is_some() { HashMap::new() } else { self.web_layout(&roots) };
+        let html = Html { tailwind, play_ids, layout, ..Default::default() };
+        for root in roots {
+            self.write_node(&index, &root, &mut page, &html);
         }
         if play_ids {
             page.push_str("<script");

@@ -44,11 +44,7 @@ pub fn page_preview(doc: Arc<Document>, page: &sheet_model::PageId, images: &cra
     let (styled, layout) = crate::lay_out(&doc, page, images);
     let root = page.as_ref().and_then(|id| layout.by_node.get(id).copied()).unwrap_or(0);
     let size = crate::page_box(&doc, page);
-    let region = if doc.is_bounded_page(page) {
-        crate::content_bounds(&layout)
-    } else {
-        crate::paint::content_bounds_in(&layout, root)
-    }.unwrap_or([0., 0., size.0, size.1]);
+    let region = super::page_region(&doc, page, &layout, size);
     let [left, top, ..] = region;
     let index = doc.index();
     let slots = doc.live_slots();

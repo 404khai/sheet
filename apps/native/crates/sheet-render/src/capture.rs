@@ -281,6 +281,13 @@ fn retain_gpu(gpu: &Arc<Gpu>) {
     LOCAL.with_borrow_mut(|slot| *slot = Some(gpu.clone()));
 }
 
+/// An open page is a coordinate system. Its layout box is not an output edge.
+fn page_region(doc: &Document, page: &PageId, layout: &Layout, size: (f32, f32)) -> [f32; 4] {
+    let root = page.as_ref().filter(|_| !doc.is_bounded_page(page))
+        .and_then(|id| layout.by_node.get(id).copied()).unwrap_or(0);
+    crate::paint::content_bounds_in(layout, root).unwrap_or([0., 0., size.0, size.1])
+}
+
 /// The region and background a capture of `opts.root` shows, with the layout it comes from.
 pub(crate) fn scene(doc: Arc<Document>, opts: &CaptureOptions<'_>, record: bool) -> Result<Scene, CaptureError> {
     let page = match opts.root {
@@ -299,7 +306,7 @@ pub(crate) fn scene(doc: Arc<Document>, opts: &CaptureOptions<'_>, record: bool)
         .and_then(|id| layout.by_node.get(id).copied());
     let stage = doc.stage_color(&page).and_then(parse_color).map(|c| color(c.resolve(sheet_css::Rgba::BLACK)));
     let region = match opts.root {
-        Some(id) => layout
+        Some(id) if Some(id) != page.as_deref() || doc.is_bounded_page(&page) => layout
             .boxes
             .iter()
             .find(|b| !b.anonymous && styled.nodes[b.styled].node_id() == Some(id))
@@ -313,7 +320,7 @@ pub(crate) fn scene(doc: Arc<Document>, opts: &CaptureOptions<'_>, record: bool)
             })
             .filter(|r| r[2] > 0.0 && r[3] > 0.0)
             .ok_or_else(|| CaptureError::NotDrawn(id.to_owned()))?,
-        None => content_bounds(&layout).unwrap_or([0.0, 0.0, size.0, size.1]),
+        _ => page_region(&doc, &page, &layout, size),
     };
     let background = if screen.is_some() { Color::TRANSPARENT } else { stage.unwrap_or(Color::WHITE) };
     Ok(Scene { doc, styled, layout, lists: Default::default(), record_page, screen, region, background, shaders: Frames::default(), images: opts.images.clone(), markup: Vec::new() })

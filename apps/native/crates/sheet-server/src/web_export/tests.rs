@@ -9,6 +9,35 @@ fn sample(html: &str) -> (Document, String) {
 }
 
 #[test]
+fn a_single_frame_uses_the_viewport_for_both_page_and_selection_exports() {
+    let db = Db::in_memory().expect("db");
+    let (doc, frame) = sample(r#"<div style="position:absolute;left:80px;top:80px;width:1440px;height:900px;overflow:hidden">
+        <main style="width:100%;height:100%"><article style="position:absolute;left:17px;top:23px;width:320px">Card</article></main>
+    </div>"#);
+    let before = doc.to_json();
+    for styling in [Styling::Inline, Styling::Tailwind] {
+        for lang in [None, Some(Lang::Jsx), Some(Lang::Tsx)] {
+            for root in [None, Some(frame.as_str())] {
+                let file = code(&db, &doc, root, styling, lang).expect("export");
+                for offset in ["80px", "1440px", "900px", "left-20", "top-20"] {
+                    assert!(!file.contains(offset), "{file}");
+                }
+                assert!(file.contains("margin:0"), "{file}");
+                let full_width = match (styling, lang) {
+                    (Styling::Tailwind, _) => "w-full",
+                    (_, Some(_)) => "width: \"100%\"",
+                    (_, None) => "width:100%",
+                };
+                assert_eq!(file.matches(full_width).count(), 2, "{file}");
+                assert!(file.contains("relative") && file.contains("100dvh"), "{file}");
+                assert!(file.contains("absolute") && file.contains("17px") && file.contains("23px"), "{file}");
+            }
+        }
+    }
+    assert_eq!(doc.to_json(), before);
+}
+
+#[test]
 fn hidden_content_does_not_load_assets_or_escape_through_a_direct_export() {
     let db = Db::in_memory().expect("db");
     let (doc, root) = sample("<main><span>Visible</span><section><img src='/api/asset/asset_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'><p>Private</p></section></main>");
@@ -146,6 +175,24 @@ fn mcp(db: &Db) -> (String, impl Fn(&str, Value) -> Value + '_) {
         ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0))
     };
     (design, call)
+}
+
+#[test]
+fn a_standalone_card_fills_the_page_without_resizing_the_component_definition() {
+    let db = Db::in_memory().expect("db");
+    let (_, call) = mcp(&db);
+    call("importComponent", json!({"symbol":"Card","expectedRevision":0,
+        "code":r#"export function Card({title = "Welcome"}) { return <article style={{width:320, height:180}}>{title}</article> }"#}));
+    let written = call("writeHtml", json!({"html":r#"<Card title="Balance" style="position:absolute;left:87px;top:93px;color:red"/>"#}));
+    let root = &written["rootIds"][0];
+    for format in ["react", "tailwind"] {
+        let result = call("exportCode", json!({"format":format, "rootId":root}));
+        let file = result["code"].as_str().expect("code");
+        let (definition, usage) = file.split_once("export default").expect("module");
+        assert!(definition.contains("function Card(") && !definition.contains("100dvh"), "{file}");
+        assert!(usage.contains("<Card") && usage.contains("Balance") && usage.contains("red"), "{file}");
+        assert!(!usage.contains("87px") && !usage.contains("93px") && usage.contains("100dvh"), "{file}");
+    }
 }
 
 #[test]

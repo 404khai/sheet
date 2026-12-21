@@ -129,6 +129,10 @@ Sheet routes the address to a read-only viewer on `127.0.0.1:44107`. Keep that p
 
 All exports are **one-way** (they do not create a two-way synced file).
 
+Export a frame or card on its own to make it fill the browser viewport in HTML, JSX, or TSX. The same applies to an open page with one visible frame. Nested components keep their own layout. Add responsive rules to the design for changes such as stacking columns on phones.
+
+Image and PDF exports use the artwork’s bounds on open pages. A bounded page keeps its own edges. To export one frame from a group, choose **Selection** or pass its `rootId`.
+
 | Format | Where to use it | Behavior |
 | --- | --- | --- |
 | **PNG / JPG** | Export panel, layer presets (1×/2×/3×), or MCP (`exportDesign`, `getWebScreenshot`) | GPU-rendered raster; Paper shaders render a still frame. |

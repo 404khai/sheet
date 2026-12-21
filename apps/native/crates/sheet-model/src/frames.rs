@@ -112,7 +112,7 @@ pub fn find_preset(name: &str) -> Option<FramePreset> {
     FRAME_PRESET_GROUPS.iter().flat_map(|g| g.presets.iter()).find(|p| p.name.to_lowercase() == wanted).copied()
 }
 
-fn pixels(v: Option<&String>) -> Option<f64> {
+pub(crate) fn pixels(v: Option<&String>) -> Option<f64> {
     let value = v?.trim();
     value.strip_suffix("px").unwrap_or(value).parse::<f64>().ok().filter(|v| v.is_finite())
 }

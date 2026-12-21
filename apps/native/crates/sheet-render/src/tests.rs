@@ -588,6 +588,32 @@ fn flex_duration_and_default_button_label_match_browser_line_boxes() {
 }
 
 #[test]
+fn open_page_exports_crop_to_the_artwork_but_bounded_pages_keep_their_edges() {
+    let mut sample = doc();
+    let bounded = opts(Some("p"), 1.);
+    let fixed = crate::vector::svg(Arc::new(sample.clone()), &bounded).expect("bounded page");
+    assert_eq!((fixed.width, fixed.height), (300., 200.));
+    let Some(sheet_model::Node::Element(page)) = sample.nodes.get_mut("p") else { panic!("page") };
+    page.styles.insert("position".into(), "relative".into());
+    page.styles.insert("overflow".into(), "visible".into());
+    let Some(sheet_model::Node::Element(frame)) = sample.nodes.get_mut("f") else { panic!("frame") };
+    frame.parent_id = Some("p".into());
+    frame.styles.insert("left".into(), "800px".into());
+    sample.roots.retain(|id| id != "f");
+
+    for root in ["p", "f"] {
+        let options = opts(Some(root), 1.);
+        let svg = crate::vector::svg(Arc::new(sample.clone()), &options).expect("SVG");
+        assert_eq!((svg.width, svg.height), (200., 120.));
+        let Some(shot) = capture_or_skip(sample.clone(), &options) else { return };
+        assert_eq!((shot.width, shot.height), (200, 120));
+        let image = decode(&shot);
+        assert!(near(image.get_pixel(0, 0), [0, 0, 255]));
+        assert!(near(image.get_pixel(199, 119), [255, 0, 0]));
+    }
+}
+
+#[test]
 fn svg_export_draws_boxes_borders_gradients_and_wrapped_text_as_vectors() {
     let doc = Document::empty("d", "D", 0.0);
     let html = r#"<div style="position:absolute;left:0;top:0;width:240px;padding:12px;background:linear-gradient(90deg,#ff0000,#0000ff);border:2px solid #00ff00;border-radius:8px"><p style="margin:0;font-size:16px;color:#111111">A headline long enough to wrap onto a second line &amp; more</p></div>"#;

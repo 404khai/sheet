@@ -1139,6 +1139,32 @@ fn markup_and_style_blocks_become_nodes_and_rules() {
 }
 
 #[test]
+fn open_page_exports_keep_the_arrangement_and_ignore_hidden_frames() {
+    use crate::frames::{FrameSpec, PageSpec, frame_node, page_node};
+    let page = page_node(PageSpec { name: "Cards", order: 1., width: 1440., height: 900., background: None, open: true });
+    let id = page.id().to_owned();
+    let frame = |name, left, top| frame_node(FrameSpec {
+        name, parent: Some(id.clone()), order: left, width: 200., height: 100., left, top,
+    });
+    let second = frame("Two", 160., 50.);
+    let hide = Operation::LayerSetState { id: second.id().into(), state: LayerState { hidden: true, locked: false } };
+    let insert = [page, frame("One", -60., 80.), second].into_iter().map(|node| Operation::NodeInsert { node }).collect();
+    let doc = Document::empty("d", "Cards", 0.).apply(&Transaction::new("Cards", insert)).expect("insert").document;
+    let html = doc.to_page();
+    assert!(html.contains("left:0px") && html.contains("top:30px") && html.contains("left:220px") && html.contains("top:0px"), "{html}");
+    assert_eq!(html.matches("width:200px").count(), 2);
+    let doc = doc.apply(&Transaction::new("Hide", vec![hide])).expect("hide").document;
+    let html = doc.to_page();
+    let jsx = doc.to_react(Some(&id), code::Styling::Inline, code::Lang::Jsx).expect("JSX");
+    for file in [html, jsx] {
+        assert!(!file.contains("-60px") && !file.contains("200px") && !file.contains("1440px"), "{file}");
+        assert_eq!(file.matches("100dvh").count(), 2);
+    }
+    assert!(doc.preview_page("nonce").contains("left:-60px"));
+    assert!(doc.portable_html().contains("left:-60px"));
+}
+
+#[test]
 fn prototype_links_follow_remapped_ids_after_html_export_and_import() {
     use crate::interactions::{Action, Interaction, Trigger};
 
