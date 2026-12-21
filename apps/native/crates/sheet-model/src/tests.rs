@@ -1372,3 +1372,17 @@ fn comment_markup_caps_freehand_points_and_rejects_invalid_geometry() {
     assert!(!Markup::Box { rect: [0.0, 0.0, 0.0, 1.0] }.valid());
     assert!(!Markup::Arrow { from: [f32::NAN, 1.0], to: [2.0, 3.0] }.valid());
 }
+
+#[test]
+fn node_insert_refuses_blank_ids_the_way_subtree_insert_does() {
+    let doc = sample();
+    let layer = |id: &str| Node::Element(ElementNode {
+        id: id.into(), parent_id: None, order: 3.0, namespace: Namespace::Html, tag: "div".into(),
+        attributes: Default::default(), styles: Default::default(),
+    });
+    for id in ["", "   ", "\n"] {
+        let tx = Transaction::new("Insert", vec![Operation::NodeInsert { node: layer(id) }]);
+        assert!(doc.apply(&tx).is_err(), "node.insert accepted a blank id {id:?}");
+    }
+    assert!(doc.apply(&Transaction::new("Insert", vec![Operation::NodeInsert { node: layer("fresh") }])).is_ok());
+}

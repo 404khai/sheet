@@ -338,6 +338,11 @@ impl Document {
                     remove_subtree(&mut doc, id, &mut inverse, &mut changed);
                 }
                 Operation::NodeInsert { node } => {
+                    // The same rule the clipboard's subtree insert keeps: a node the document
+                    // cannot address by id, or order beyond the floats, is not a layer.
+                    if node.id().trim().is_empty() || !node.order().is_finite() {
+                        return Err(comp("Every inserted layer needs a non-blank id and a finite order"));
+                    }
                     if doc.nodes.contains_key(node.id()) {
                         return Err(ApplyError::NodeExists { id: node.id().into() });
                     }
