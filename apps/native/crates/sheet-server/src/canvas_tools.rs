@@ -261,14 +261,27 @@ impl Call<'_> {
                 }
             }
             let mut unrendered = std::collections::BTreeSet::new();
-            let mut note = |props: &sheet_model::Props| {
-                unrendered.extend(props.keys().filter(|k| sheet_css::style::unrendered_property(k)).map(|k| k.to_ascii_lowercase()));
+            let mut note = |names: &mut dyn Iterator<Item = &str>| {
+                unrendered.extend(names.filter(|k| sheet_css::style::unrendered_property(k)).map(|k| k.to_ascii_lowercase()));
             };
             for op in &plan.operations {
                 match op {
-                    Operation::NodeInsert { node: Node::Element(el) } => note(&el.styles),
-                    Operation::StylesheetInsert { stylesheet } => stylesheet.rules.values().for_each(|rule| note(&rule.declarations)),
-                    Operation::RuleInsert { rule, .. } => note(&rule.declarations),
+                    Operation::NodeInsert { node: Node::Element(el) } => note(&mut el.styles.keys().map(AsRef::as_ref)),
+                    Operation::InstanceCreate { slots, .. } => {
+                        for node in slots.values().flatten() {
+                            if let Node::Element(el) = node {
+                                note(&mut el.styles.keys().map(AsRef::as_ref));
+                            }
+                        }
+                    }
+                    Operation::InstanceSetOverride {
+                        value: sheet_model::Override::Attributes { properties, .. } | sheet_model::Override::CustomProperties { properties },
+                        ..
+                    } => {
+                        note(&mut properties.iter().filter(|(_, v)| v.is_some()).map(|(k, _)| k.as_str()));
+                    }
+                    Operation::StylesheetInsert { stylesheet } => stylesheet.rules.values().for_each(|rule| note(&mut rule.declarations.keys().map(AsRef::as_ref))),
+                    Operation::RuleInsert { rule, .. } => note(&mut rule.declarations.keys().map(AsRef::as_ref)),
                     _ => {}
                 }
             }

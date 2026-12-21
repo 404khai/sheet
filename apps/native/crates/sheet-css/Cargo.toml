@@ -6,3 +6,4 @@ version.workspace = true
 
 [dependencies]
 sheet-model = { workspace = true }
+unicode-bidi = "0.3"

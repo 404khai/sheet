@@ -172,7 +172,8 @@ headings, paragraphs and controls where defaults affect the result.
   `row-reverse` on every row. Rows, grids, `text-align: start` and logical
   properties (`margin-inline-start`, `padding-inline`, `inset-inline-end`) then
   mirror as in a browser. Wrap embedded LTR runs (numbers with signs, codes) in
-  `<bdi>` or `unicode-bidi: isolate`.
+  `<bdi>` (direction from its text) or give them both `unicode-bidi: isolate`
+  and `direction: ltr`; an isolate alone inherits RTL.
 
 ## Responsive rules
 

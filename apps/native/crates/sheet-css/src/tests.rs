@@ -396,3 +396,36 @@ fn flow_relative_shorthands_expand_to_start_and_end() {
         ["border-inline-end-width:2px", "border-inline-end-style:dashed", "border-inline-end-color:blue"]
     );
 }
+
+#[test]
+fn flow_relative_resets_inheritance_and_auto_direction_follow_the_resolved_side() {
+    use crate::style::Direction;
+    let mut d = Document::empty("d", "D", 0.0);
+    let import = d
+        .import_html(
+            r#"<style>
+            .reset { margin-left: 20px } .reset { margin-inline-start: initial }
+            .parent { padding-right: 12px; border-right: 3px solid red }
+            .child { padding-inline-start: inherit; border-inline-start-width: inherit; border-inline-start-style: inherit }
+            </style>
+            <div class="reset">a</div>
+            <div dir="rtl" class="parent"><div class="child">b</div></div>
+            <div dir="auto">١abc</div><div dir="auto">١אבג</div><input dir="auto" value="שלום"><input dir="auto" placeholder="Name">"#,
+            sheet_model::html::Target::Append { parent: None },
+        )
+        .unwrap();
+    d = d.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let style = |id: &str| tree.nodes[tree.by_id[id]].style.clone();
+    assert_eq!(style(&d.roots[0]).margin.left, Length::ZERO);
+    let child = d.index().children(&d.roots[1])[0].clone();
+    let child = style(&child);
+    assert_eq!((child.padding.right, child.border.right.width), (Length::px(12.0), 3.0));
+    // An Arabic-Indic digit has no strong direction; the letter after it decides.
+    assert_eq!(style(&d.roots[2]).direction, Direction::Ltr);
+    assert_eq!(style(&d.roots[3]).direction, Direction::Rtl);
+    assert_eq!(style(&d.roots[4]).direction, Direction::Rtl);
+    assert_eq!(style(&d.roots[5]).direction, Direction::Ltr);
+    assert!(crate::cascade::supports_matches("(border-inline: 1px solid red)"));
+    assert!(crate::cascade::supports_matches("(border-block-start: 2px dashed blue)"));
+}

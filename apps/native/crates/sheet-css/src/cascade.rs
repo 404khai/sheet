@@ -853,7 +853,7 @@ impl StyledTree {
                         }
                     }
                     let auto_dir = match node {
-                        Some(Node::Element(e)) if !svg => dir_from_attribute(e, || text_direction(doc, &index, e.id.as_str())),
+                        Some(Node::Element(e)) if !svg => dir_from_attribute(e, || auto_direction(doc, &index, e)),
                         _ => None,
                     };
                     if !svg && capture.is_none() && !auto_dir.is_some_and(|d| d.auto)
@@ -1147,6 +1147,15 @@ fn dir_from_attribute(element: &sheet_model::ElementNode, text: impl FnOnce() ->
         _ if element.tag.eq_ignore_ascii_case("bdi") => Some(DirAttribute { rtl: text().is_some_and(|d| d.is_rtl()), auto: true }),
         _ => None,
     }
+}
+
+/// What `dir="auto"` reads: a field's value (or, empty, its placeholder), else the element's text.
+fn auto_direction(doc: &Document, index: &sheet_model::Index, element: &sheet_model::ElementNode) -> Option<crate::style::Direction> {
+    if element.tag.eq_ignore_ascii_case("input") {
+        let first = |attr: &str| element.attributes.get(attr).filter(|v| !v.is_empty()).and_then(|v| v.chars().find_map(crate::style::strong_direction));
+        return element.attributes.get("value").filter(|v| !v.is_empty()).map_or_else(|| first("placeholder"), |_| first("value"));
+    }
+    text_direction(doc, index, element.id.as_str())
 }
 
 /// The direction of the first strong character in an element's text, skipping descendants

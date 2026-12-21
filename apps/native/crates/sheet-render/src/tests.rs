@@ -829,4 +829,7 @@ fn right_to_left_rows_grids_alignment_and_isolates_match_the_browser() {
     assert!(at("+") < at("72"), "+ at {} and 72 at {}", at("+"), at("72"));
     // The Hebrew word before the span is at the right, the one after it at the left.
     assert!(at("שינוי") > at("72") && at("השבוע") < at("+"));
+    // Editable SVG keeps the paragraph direction its lines were placed with.
+    let svg = crate::vector::svg(Arc::new(doc), &opts(None, 1.0)).expect("svg").svg;
+    assert!(svg.contains(r#"direction="rtl" unicode-bidi="embed" text-anchor="end""#));
 }

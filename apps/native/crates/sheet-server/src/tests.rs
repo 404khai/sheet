@@ -1588,4 +1588,12 @@ fn write_html_warns_about_css_it_keeps_but_does_not_draw() {
     assert!(!warning.contains("direction") && !warning.contains("inline") && !warning.contains("unicode-bidi"), "{warning}");
     let plain = call("writeHtml", json!({"designId":design,"html":"<p dir='rtl' style='text-align:right'>שלום</p>"}));
     assert_eq!(plain["warnings"], json!([]), "{plain}");
+
+    // Component placement styles and slot content count too.
+    let module = r#"export function Tag({children}: {children?: ReactNode}) { return <div><i>{children}</i></div> }"#;
+    let revision = plain["revision"].clone();
+    call("importComponent", json!({"designId":design,"expectedRevision":revision,"symbol":"Tag","path":"src/Tag.tsx","code":module}));
+    let placed = call("writeHtml", json!({"designId":design,"html":"<Tag style='float:left'><b style='clip-path:circle(50%)'>Slot</b></Tag>"}));
+    let warning = placed["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).find(|w| w.contains("does not draw")).unwrap_or_default();
+    assert!(warning.contains("`float`") && warning.contains("`clip-path`"), "{placed}");
 }

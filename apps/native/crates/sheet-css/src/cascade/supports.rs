@@ -130,7 +130,8 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
             let expanded = crate::shorthand::expand(&name, v);
             !expanded.is_empty() && expanded.iter().all(|(k, v)| k != &name && supports_declaration(k, v))
         }
-        "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
+        "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline" | "border-block"
+        | "border-inline-start" | "border-inline-end" | "border-block-start" | "border-block-end" => {
             let parts = tokens::split_ws(v);
             let (mut w, mut s, mut c) = (false, false, false);
             !parts.is_empty() && parts.into_iter().all(|t| {

@@ -144,16 +144,14 @@ pub enum UnicodeBidi {
     Plaintext,
 }
 
-/// The direction of a character that has a strong one (UAX #9 L, R and AL), as far as
-/// `dir="auto"` needs it: Hebrew, Arabic and the other right-to-left scripts, or a letter.
+/// The direction of a character whose UAX #9 bidi class is strong: `L` is left to right,
+/// `R` and `AL` right to left. Digits, punctuation and marks have none.
 pub fn strong_direction(c: char) -> Option<Direction> {
-    let rtl = matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF);
-    if rtl {
-        Some(Direction::Rtl)
-    } else if c.is_alphabetic() {
-        Some(Direction::Ltr)
-    } else {
-        None
+    use unicode_bidi::BidiClass;
+    match unicode_bidi::bidi_class(c) {
+        BidiClass::L => Some(Direction::Ltr),
+        BidiClass::R | BidiClass::AL => Some(Direction::Rtl),
+        _ => None,
     }
 }
 
@@ -803,6 +801,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
         b.color = current;
     }
     let color = |v: &str| parse_color(v).map(|c: ColorValue| c.resolve(current));
+    let fresh = s.clone();
     let mut prop_transform: Option<Vec<Transform>> = None;
     let mut prop_translate: Option<Vec<Transform>> = None;
     let mut prop_scale: Option<Vec<Transform>> = None;
@@ -823,6 +822,9 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             continue;
         }
         if lower_str == "initial" || lower_str == "unset" || lower_str == "revert" {
+            // An earlier alias of the same side (`margin-left` before `margin-inline-start`)
+            // may have set it: back to where this element started.
+            copy_box_property(&mut s, &fresh, name);
             continue;
         }
         match name {
@@ -1181,15 +1183,58 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
 
 fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
     match name {
-        "width" => s.width = p.width,
-        "height" => s.height = p.height,
         "background-color" => s.background_color = p.background_color,
         "display" => s.display = p.display,
         "opacity" => s.opacity = p.opacity,
-        "border-top-color" => s.border.top.color = p.border.top.color,
-        "border-right-color" => s.border.right.color = p.border.right.color,
-        "border-bottom-color" => s.border.bottom.color = p.border.bottom.color,
-        "border-left-color" => s.border.left.color = p.border.left.color,
-        _ => {}
+        _ => copy_box_property(s, p, name),
+    }
+}
+
+/// Copies one sized or sided property (the ones flow-relative names resolve to) from `from`.
+fn copy_box_property(s: &mut ComputedStyle, from: &ComputedStyle, name: &str) {
+    fn side<T: Copy>(e: &mut Edges<T>, f: &Edges<T>, side: &str) {
+        match side {
+            "top" => e.top = f.top,
+            "right" => e.right = f.right,
+            "bottom" => e.bottom = f.bottom,
+            "left" => e.left = f.left,
+            _ => {}
+        }
+    }
+    match name {
+        "width" => s.width = from.width,
+        "height" => s.height = from.height,
+        "min-width" => s.min_width = from.min_width,
+        "min-height" => s.min_height = from.min_height,
+        "max-width" => s.max_width = from.max_width,
+        "max-height" => s.max_height = from.max_height,
+        "top" | "right" | "bottom" | "left" => side(&mut s.inset, &from.inset, name),
+        "border-top-left-radius" => s.radius[0] = from.radius[0],
+        "border-top-right-radius" => s.radius[1] = from.radius[1],
+        "border-bottom-right-radius" => s.radius[2] = from.radius[2],
+        "border-bottom-left-radius" => s.radius[3] = from.radius[3],
+        n => {
+            if let Some(rest) = n.strip_prefix("margin-") {
+                side(&mut s.margin, &from.margin, rest);
+            } else if let Some(rest) = n.strip_prefix("padding-") {
+                side(&mut s.padding, &from.padding, rest);
+            } else if let Some(rest) = n.strip_prefix("border-")
+                && let Some((edge, part)) = rest.split_once('-')
+            {
+                let (target, source) = match edge {
+                    "top" => (&mut s.border.top, from.border.top),
+                    "right" => (&mut s.border.right, from.border.right),
+                    "bottom" => (&mut s.border.bottom, from.border.bottom),
+                    "left" => (&mut s.border.left, from.border.left),
+                    _ => return,
+                };
+                match part {
+                    "width" => target.width = source.width,
+                    "style" => target.style = source.style,
+                    "color" => target.color = source.color,
+                    _ => {}
+                }
+            }
+        }
     }
 }

@@ -140,6 +140,8 @@ pub struct RunBuilder {
     run: TextRun,
     pending_space: bool,
     base_style: ComputedStyle,
+    /// What closes the container's own `unicode-bidi: bidi-override` at the end of the run.
+    closer: &'static str,
 }
 
 impl RunBuilder {
@@ -160,7 +162,26 @@ impl RunBuilder {
             },
             pending_space: false,
             base_style: container.clone(),
+            closer: "",
         }
+        .with_container_bidi(container)
+    }
+
+    /// A block's own `unicode-bidi`: an override reorders all its text; `plaintext` takes the
+    /// paragraph direction from the text (see [`RunBuilder::finish`]). Isolation and
+    /// embedding change nothing inside a block.
+    fn with_container_bidi(mut self, container: &ComputedStyle) -> RunBuilder {
+        if matches!(container.unicode_bidi, UnicodeBidi::BidiOverride | UnicodeBidi::IsolateOverride) {
+            self.run.text.push(if container.direction.is_rtl() { '\u{202E}' } else { '\u{202D}' });
+            self.closer = "\u{202C}";
+        }
+        self
+    }
+
+    /// Whether collapsible space here would follow a break or another space: the last
+    /// character that isn't a bidi control is a newline or a space, or there is none.
+    fn at_break(&self) -> bool {
+        self.run.text.chars().rev().find(|&c| !is_bidi_control(c)).is_none_or(|c| c == '\n' || c == ' ')
     }
 
     /// Appends `text` as styled by `style` (the text's parent element), from `node`.
@@ -182,7 +203,7 @@ impl RunBuilder {
                         self.pending_space = false;
                         self.run.text.push('\n');
                     } else if c.is_whitespace() {
-                        if !self.run.text.is_empty() && !self.run.text.ends_with('\n') {
+                        if !self.at_break() {
                             self.pending_space = true;
                         }
                     } else {
@@ -308,6 +329,11 @@ impl RunBuilder {
     pub fn finish(mut self) -> TextRun {
         // Trailing collapsible space hangs and takes no room.
         self.pending_space = false;
+        if self.base_style.unicode_bidi == UnicodeBidi::Plaintext
+            && let Some(direction) = self.run.text.chars().find_map(sheet_css::style::strong_direction)
+        {
+            self.run.direction = direction;
+        }
         if !matches!(self.base_style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap) {
             while self.run.text.ends_with(' ') {
                 self.run.text.pop();
@@ -324,6 +350,7 @@ impl RunBuilder {
             }
             self.run.boxes.retain(|b| b.end > b.start);
         }
+        self.run.text.push_str(self.closer);
         self.run
     }
 }
