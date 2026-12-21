@@ -40,14 +40,18 @@ classes or conditions. They can also mask a later responsive rule.
 ## Write HTML into a design
 
 `writeHtml` imports plain HTML and optional `<style>` in one undoable step.
-For a new desktop frame, include the entire design in one sized element.
-The global `:root` rule supplies editable variables. A complete final preview
-returns the frame PNG for inspection and ends your presence.
+Stream multi-section screens onto the canvas progressively: call `createFrame`
+first so the frame appears immediately, write the shell + shared `<style>` (with
+`:root` variables) and first section with `parentId: frameId`, then append each
+remaining section inside the returned shell ID one call at a time. Pass
+`preview:"frame"` on the last section (or `preview:"final"` when done) to
+receive the enclosing frame PNG for inspection without an extra screenshot call.
 
 ```json
 {
-  "designId":"D","expectedRevision":0,"idempotencyKey":"activity-1","preview":"final",
-  "html":"<style>:root{--ink:#172523;--paper:#faf8f1}.activity{display:flex;align-items:center;gap:8px;padding:24px;color:var(--ink);background:var(--paper)}.tick{width:6px;background:currentColor}</style><main class='activity' data-name='Activity' style='width:400px;height:140px;box-sizing:border-box'><sheet-icon name='activity' size='20'/>Activity<i class='tick' data-sheet-repeat='height:8 24 12 32'/></main>"
+  "designId":"D","expectedRevision":1,"idempotencyKey":"activity-shell-1",
+  "parentId":"F","label":"Add activity shell",
+  "html":"<style>:root{--ink:#172523;--paper:#faf8f1}.activity{display:flex;flex-direction:column;gap:12px;width:100%;height:100%;padding:24px;box-sizing:border-box;color:var(--ink);background:var(--paper)}.bar{display:flex;align-items:center;gap:8px}.tick{width:6px;background:currentColor}</style><main class='activity' data-name='Activity'><header class='bar' data-name='Header'><sheet-icon name='activity' size='20'/>Activity<i class='tick' data-sheet-repeat='height:8 24 12 32'/></header></main>"
 }
 ```
 
@@ -80,7 +84,7 @@ Here's a **section** inside an existing shell, assuming the variables exist:
 - The response includes `rootIds`, `revision`, `nodes`, `rules` and `warnings`.
   An HTML `id` or `data-name` is **not** a Sheet node ID. Get nested IDs via
   `getTreeSummary`. Keep a map of frame → content root → important controls.
-- Split large imports at section boundaries.
+- Write one meaningful section at a time (5,000 imported nodes maximum per call); never pack a whole multi-section screen into one monolithic `writeHtml` call.
   `cssScope:"local"` restricts new selectors to the inserted elements
   and their descendants; `:root` binds to the new roots. Wrap bare text in an
   element. Keyframes require shared CSS. Existing rules still cascade in.
@@ -94,18 +98,19 @@ Here's a **section** inside an existing shell, assuming the variables exist:
 
 ## Pages and naming
 
-Page 1 is empty when a design is created and has no edge. For a separate
-screen, variant or design system, append a sized root with `writeHtml` on the
-same page. Omit `parentId`, `replaceId` and root insets so Sheet finds space
-around the existing frames. Use `cssScope:"local"` for styles specific to
-the new frame. Reuse existing tokens and components.
+Page 1 is empty when a design is created and has no edge. For a new screen,
+variant or design system, call `createFrame` first with a preset from
+`listFramePresets` or explicit dimensions, then stream sections inside the new
+`frameId` (use `cssScope:"local"` for styles specific to the new frame, and
+reuse existing tokens and components). Omit `left` and `top` to find free
+space, or set one to align a row or column. Supplying both sets the exact
+position and can cover existing work. Use canvas coordinates from
+`getComputedStyles` when a specific location is requested. On open pages
+negative values place frames left of or above the origin.
 
-Alternatively, call `createFrame` with a preset from `listFramePresets` or
-both dimensions. Add content inside the new `frameId`. Omit `left` and
-`top` to find free space, or set one to align a row or column. Supplying
-both sets the exact position and can cover existing work. Use canvas
-coordinates from `getComputedStyles` when a specific location is requested.
-On open pages negative values place frames left of or above the origin.
+For a small single-element graphic or standalone card, you can also omit
+`parentId`, `replaceId` and root insets in `writeHtml` so Sheet places that
+sized root in free space on the page.
 
 For mobile, default to `preset: "iPhone 18 Pro"` and pass its returned
 `frameId` as `parentId` for its content. The preset creates a 402 × 874

@@ -34,9 +34,14 @@ else's work to recover your own.
 
 1. Confirm the required tools are callable. `createDesign` starts empty on
    Page 1. Don't create a second design when the request is for another screen.
-2. On a blank desktop canvas, send one [complete frame](web-authoring.md#write-html-into-a-design)
-   with `writeHtml`, shared `:root` variables and `preview:"final"`. For mobile
-   use `createFrame` first. When adding to an existing design, read its variables,
+2. Stream new screens onto the canvas step by step: call `createFrame` first
+   (desktop size or mobile preset; omit `left`/`top` for free space), then
+   [`writeHtml`](web-authoring.md#write-html-into-a-design) with
+   `parentId: frameId` for the shell, shared `<style>` (with `:root` variables)
+   and first section, then one `writeHtml` per remaining section inside the
+   returned shell ID. Pass `preview:"frame"` on the last section to inspect the
+   rendered frame PNG. Never pack an entire multi-section screen into a single
+   `writeHtml` call. When adding to an existing design, read its variables,
    components and relevant assets first.
 3. For a requested website copy, use `captureWebsite {designId, url}` instead
    of an empty frame. It loads a signed-out Chrome profile. Choose `width`

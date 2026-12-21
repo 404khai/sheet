@@ -69,13 +69,17 @@ const WORKERS: usize = 16;
 
 pub const INSTRUCTIONS: &str = r#"Use getSelection for the current editor or selection, listDesigns for a named design. An explicit target and revision suffice. Keep draftId on every call for a branch, omit for Main.
 
-On a blank canvas, build a whole desktop frame in ONE writeHtml with preview:"final". Include <style> with :root variables, shared classes, then one sized, named element containing the complete design. This creates editable tokens, rules and layers together. Use compact markup, precise type and spacing, original artwork, <sheet-icon name='search'/> for bundled icons and data-sheet-repeat='height:8 24 12' for repeated marks. For mobile, createFrame with the requested preset first, respect device.safeArea and write inside frameId.
+Stream builds onto the canvas step by step so the person sees progress live instead of waiting on one large call:
+1. Call createFrame first (by size or preset; omit left/top for free space; respect device.safeArea on mobile) so the frame appears immediately.
+2. Call writeHtml with parentId = frameId for the outer shell, shared <style> (including :root variables and shared classes), and first section. Keep its returned rootIds[0] as the shell ID.
+3. Append each remaining section one writeHtml call at a time inside that shell ID (or frameId). Never pack an entire multi-section screen into a single writeHtml call.
+4. Keep markup compact: use <sheet-icon name='search'/> for bundled icons and data-sheet-repeat='height:8 24 12' for repeated marks. Pass preview:"frame" on the last section to receive the rendered frame PNG with the write (or preview:"final" on a final write to also end presence).
 
-For a separate screen, variant or design system, keep the original intact. Append a sized root on the same page with writeHtml, omitting parentId, replaceId and root insets, or call createFrame and write inside its new frameId. Sheet finds free space. Use cssScope:"local" for frame-specific rules. For exact placement, createFrame accepts left and top in either direction.
+For a separate screen, variant or design system, keep the original intact. Call createFrame omitting left/top so Sheet finds free space (or pass left/top for exact placement in either direction), then stream sections inside its new frameId with cssScope:"local" for frame-specific rules.
 
-Inspect the returned PNG for composition, legibility, clipping and missing details. Fix visible issues. The PNG is the actual frame screenshot. A complete final preview ends presence. Otherwise use getWebScreenshot as needed and call finishWork once after your last design call.
+Inspect the returned PNG (or getWebScreenshot) for composition, legibility, clipping and missing details. Fix visible issues and call finishWork once after your last design call unless a complete preview:"final" already ended presence.
 
-Reuse existing variables and components. Prefer getTreeSummary queries or getWebDocument nodeIds. Use expectedRevision for dependent writes. Reuse transaction.id or idempotencyKey only for identical retries. On stale, reread and replan once with a fresh key. Coordinate with other agents and reread overlapping edits.
+Reuse existing variables and components (use setVariables for token changes). Prefer getTreeSummary queries or getWebDocument nodeIds. Use expectedRevision for dependent writes. Reuse transaction.id or idempotencyKey only for identical retries. On stale, reread and replan once with a fresh key. Coordinate with other agents and reread overlapping edits.
 
 For website copies use captureWebsite. For code sync review previewComponentSync edits with the user before applying and confirming. Never overwrite source with exportCode. For review comments claim the thread, read its context, fix on a branch and proposeFix unless allowDirectFix permits Main."#;
 

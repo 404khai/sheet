@@ -61,23 +61,27 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 
 ### Building a frame
 
-For a blank desktop canvas send one `writeHtml` with a global `<style>` block,
-`:root` variables and a single sized top-level element. Use
+Stream new screens onto the canvas step by step so the person sees progress live:
+call `createFrame` first (by size or preset; omit `left`/`top` for free space),
+write the outer shell, shared `<style>` (including `:root` variables) and first
+section with `parentId: frameId`, then append each remaining section one
+`writeHtml` call at a time inside the returned shell ID. Use
 [`<sheet-icon>` and `data-sheet-repeat`](../skills/sheet-design-guide/references/web-authoring.md#write-html-into-a-design)
 for bundled SVGs and repeated editable layers. They expand inside the same undoable transaction.
 
-For a separate frame on an existing page, omit `parentId`, `replaceId` and
-root insets in `writeHtml`, or use `createFrame` and write inside the new
-`frameId`. Sheet measures the page to find free space. With `createFrame`,
-set `left` or `top` to align one axis, or both for exact placement, including
-intentional overlap. Open pages accept negative coordinates. Use
-`cssScope:"local"` for new rules that should only affect the added content.
+For a separate frame on an existing page, call `createFrame` (omitting `left`
+and `top` so Sheet measures the page and finds free space, or setting one/both
+for alignment or exact placement; open pages accept negative coordinates) and
+write inside the new `frameId` with `cssScope:"local"` for frame-specific rules.
+For a small standalone graphic, omitting `parentId`, `replaceId` and root insets
+in `writeHtml` also places it in free space.
 
-Add `preview:"frame"` to receive the enclosing frame PNG after the text receipt.
-`preview:"final"` also ends presence after a complete capture. Both require one
-frame and cap output at 1.6 MP without changing layout. Inspect the image,
-`preview.complete` and `preview.skippedImages`. If a saved edit reports
-`preview.error`, request a screenshot of the current revision. The edit is intact.
+Add `preview:"frame"` on the last section (or after a refinement) to receive the
+enclosing frame PNG after the text receipt. `preview:"final"` also ends presence
+after a complete capture. Both require one frame and cap output at 1.6 MP without
+changing layout. Inspect the image, `preview.complete` and `preview.skippedImages`.
+If a saved edit reports `preview.error`, request a screenshot of the current
+revision. The edit is intact.
 
 ### Working on an existing design
 
