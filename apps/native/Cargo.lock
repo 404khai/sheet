@@ -2561,7 +2561,7 @@ dependencies = [
 
 [[package]]
 name = "sheet"
-version = "1.3.0"
+version = "1.0.0"
 dependencies = [
  "embed-resource",
  "image",
@@ -2596,7 +2596,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-appkit"
-version = "1.3.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "objc2",
@@ -2605,14 +2605,14 @@ dependencies = [
 
 [[package]]
 name = "sheet-css"
-version = "1.3.0"
+version = "1.0.0"
 dependencies = [
  "sheet-model",
 ]
 
 [[package]]
 name = "sheet-db"
-version = "1.3.0"
+version = "1.0.0"
 dependencies = [
  "base64",
  "rusqlite",
@@ -2626,7 +2626,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-figma"
-version = "1.3.0"
+version = "1.0.0"
 dependencies = [
  "base64",
  "flate2",
@@ -2642,7 +2642,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-icons"
-version = "1.3.0"
+version = "1.0.0"
 dependencies = [
  "miniz_oxide 0.8.9",
  "serde_json",
@@ -2651,7 +2651,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-jsx"
-version = "1.3.0"
+version = "1.0.0"
 dependencies = [
  "html-escape",
  "serde",
@@ -2662,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-layout"
-version = "1.3.0"
+version = "1.0.0"
 dependencies = [
  "sheet-css",
  "sheet-model",
@@ -2671,11 +2671,11 @@ dependencies = [
 
 [[package]]
 name = "sheet-mcp-launcher"
-version = "1.3.0"
+version = "1.0.0"
 
 [[package]]
 name = "sheet-model"
-version = "1.3.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2686,7 +2686,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-render"
-version = "1.3.0"
+version = "1.0.0"
 dependencies = [
  "image",
  "objc2",
@@ -2704,7 +2704,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-server"
-version = "1.3.0"
+version = "1.0.0"
 dependencies = [
  "getrandom 0.2.17",
  "hmac 0.12.1",
@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-setup"
-version = "1.3.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -2736,7 +2736,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-shaders"
-version = "1.3.0"
+version = "1.0.0"
 dependencies = [
  "image",
  "naga",
@@ -2750,7 +2750,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-updates"
-version = "1.3.0"
+version = "1.0.0"
 dependencies = [
  "base64",
  "minisign",
