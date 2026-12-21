@@ -168,6 +168,12 @@ headings, paragraphs and controls where defaults affect the result.
   measure the final content extent and adjust frame height intentionally.
 - Reserve `position: absolute` for badges, overlays, and decorative layers; give
   the parent `position: relative`.
+- Right-to-left (Hebrew, Arabic): put `dir="rtl"` on the root, not
+  `row-reverse` on every row. Rows, grids, `text-align: start` and logical
+  properties (`margin-inline-start`, `padding-inline`, `inset-inline-end`) then
+  mirror as in a browser. Wrap embedded LTR runs (numbers with signs, codes) in
+  `<bdi>` (direction from its text) or give them both `unicode-bidi: isolate`
+  and `direction: ltr`; an isolate alone inherits RTL.
 
 ## Responsive rules
 

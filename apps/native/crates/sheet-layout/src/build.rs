@@ -168,9 +168,12 @@ impl<'a> Builder<'a> {
             Source::Element { .. } if self.tag(i) == "br" => b.line_break(),
             Source::Element { .. } => {
                 let start = b.open_box();
+                let style = self.style(i);
+                let closer = b.open_bidi(style.unicode_bidi, style.direction);
                 for &c in self.flat_children(i).iter() {
                     self.push_inline(b, c);
                 }
+                b.close_bidi(closer);
                 if let Some(boxed) = crate::text::InlineBox::from_style(self.style(i)) {
                     b.close_box(start, boxed, self.st.nodes[i].node_id());
                 }
@@ -183,6 +186,11 @@ impl<'a> Builder<'a> {
         if run.is_blank() {
             return None;
         }
+        self.text_leaf_kept(owner, run)
+    }
+
+    /// A text leaf even when blank: an empty paragraph still takes its line.
+    fn text_leaf_kept(&mut self, owner: usize, run: TextRun) -> Option<NodeId> {
         let idx = self.runs.len();
         self.runs.push(run.clone());
         let style = Style { display: taffy::style::Display::Block, ..Style::default() };
@@ -203,7 +211,15 @@ impl<'a> Builder<'a> {
             for &i in &taken {
                 self.push_inline(&mut b, i);
             }
-            if let Some(id) = self.text_leaf(container, b.finish()) {
+            let run = b.finish();
+            if cs.unicode_bidi == sheet_css::style::UnicodeBidi::Plaintext && run.text.contains('\n') && !run.is_blank() {
+                // Each paragraph takes its own direction: one block-level line box each.
+                for part in run.paragraphs() {
+                    if let Some(id) = self.text_leaf_kept(container, part) {
+                        out.push(id);
+                    }
+                }
+            } else if let Some(id) = self.text_leaf(container, run) {
                 out.push(id);
             }
             return;
@@ -240,13 +256,14 @@ impl<'a> Builder<'a> {
         if kids.is_empty() {
             return;
         }
-        let justify = match cs.text_align {
+        let justify = match cs.text_align.logical(cs.direction) {
             TextAlign::Center => AlignContent::CENTER,
             TextAlign::End => AlignContent::FLEX_END,
             _ => AlignContent::FLEX_START,
         };
         let style = Style {
             display: taffy::style::Display::Flex,
+            direction: if cs.direction.is_rtl() { taffy::style::Direction::Rtl } else { taffy::style::Direction::Ltr },
             flex_wrap: FlexWrap::Wrap,
             align_items: AlignItems::BASELINE,
             justify_content: justify,

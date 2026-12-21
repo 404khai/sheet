@@ -75,6 +75,24 @@ fn is_shorthand(name: &str) -> bool {
             | "font"
             | "text-decoration"
             | "outline"
+            | "margin-inline"
+            | "margin-block"
+            | "padding-inline"
+            | "padding-block"
+            | "inset-inline"
+            | "inset-block"
+            | "border-inline"
+            | "border-block"
+            | "border-inline-start"
+            | "border-inline-end"
+            | "border-block-start"
+            | "border-block-end"
+            | "border-inline-width"
+            | "border-inline-style"
+            | "border-inline-color"
+            | "border-block-width"
+            | "border-block-style"
+            | "border-block-color"
     )
 }
 
@@ -318,6 +336,37 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
         "outline" => {
             let (w, s, c) = border_parts(v);
             vec![("outline-width".into(), w), ("outline-style".into(), s), ("outline-color".into(), c)]
+        }
+        "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline" | "inset-block" => {
+            let p = split_ws(v);
+            let (a, b) = match p.len() {
+                1 => (p[0], p[0]),
+                2 => (p[0], p[1]),
+                _ => return Vec::new(),
+            };
+            vec![(format!("{name}-start"), a.into()), (format!("{name}-end"), b.into())]
+        }
+        "border-inline-width" | "border-inline-style" | "border-inline-color" | "border-block-width" | "border-block-style" | "border-block-color" => {
+            let (axis, part) = name[7..].split_once('-').unwrap_or(("inline", "width"));
+            let p = split_ws(v);
+            let (a, b) = match p.len() {
+                1 => (p[0], p[0]),
+                2 => (p[0], p[1]),
+                _ => return Vec::new(),
+            };
+            vec![(format!("border-{axis}-start-{part}"), a.into()), (format!("border-{axis}-end-{part}"), b.into())]
+        }
+        "border-inline" | "border-block" | "border-inline-start" | "border-inline-end" | "border-block-start" | "border-block-end" => {
+            let targets: Vec<String> = if matches!(name, "border-inline" | "border-block") {
+                vec![format!("{name}-start"), format!("{name}-end")]
+            } else {
+                vec![name.to_owned()]
+            };
+            let (w, s, c) = if global { (v.to_owned(), v.to_owned(), v.to_owned()) } else { border_parts(v) };
+            targets
+                .into_iter()
+                .flat_map(|t| [(format!("{t}-width"), w.clone()), (format!("{t}-style"), s.clone()), (format!("{t}-color"), c.clone())])
+                .collect()
         }
         "-webkit-text-fill-color" => one("-webkit-text-fill-color", v),
         _ => one(name, v),

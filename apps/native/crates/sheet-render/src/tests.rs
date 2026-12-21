@@ -583,7 +583,7 @@ fn flex_duration_and_default_button_label_match_browser_line_boxes() {
     let bounds = layout.boxes[layout.by_node[&doc.roots[1]]].rect;
     assert!((rect[1] + rect[3] / 2.0 - bounds[1] - 24.0).abs() <= 1.0, "{rect:?} in {bounds:?}");
     let (custom, rect) = label("Custom");
-    assert_eq!(custom.align, sheet_css::style::TextAlign::Start);
+    assert_eq!(custom.align, sheet_css::style::TextAlign::Left);
     assert!((rect[1] - layout.boxes[layout.by_node[&doc.roots[2]]].rect[1]).abs() <= 1.0);
 }
 
@@ -764,4 +764,96 @@ fn lod_paint_prunes_subpixel_text_and_keeps_frame_structure() {
     assert!(lod_els.iter().any(|e| e.text.as_deref() == Some("Hero")), "large 48px display text stays visible at 0.12 LOD");
     assert!(!lod_els.iter().any(|e| e.text.as_deref() == Some("Card heading")), "sub-pixel 14px text is pruned at 0.12 LOD");
     assert!(!lod_els.iter().any(|e| e.text.as_deref() == Some("Body copy")), "sub-pixel 11px text is pruned at 0.12 LOD");
+}
+
+#[test]
+fn right_to_left_rows_grids_alignment_and_isolates_match_the_browser() {
+    fonts::register();
+    let doc = Document::empty("d", "D", 0.0);
+    let html = r#"<style>
+.rr{width:760px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px;padding:24px;font-family:Arial, sans-serif;font-size:16px;line-height:1.4}
+.rr p{margin:0}
+.rr-box{width:360px;box-sizing:border-box;padding:8px;border:1px solid #bbb}
+.rr-row{display:flex;gap:8px}
+.rr-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.rr-cell{padding:4px 12px;text-align:center}
+</style>
+<main class="rr">
+  <div class="rr-box"><div class="rr-row" dir="rtl"><span class="rr-cell">a1</span><span class="rr-cell">a2</span><span class="rr-cell">a3</span></div></div>
+  <div class="rr-box"><div class="rr-grid" style="direction:rtl"><span class="rr-cell">b1</span><span class="rr-cell">b2</span><span class="rr-cell">b3</span></div></div>
+  <div class="rr-box"><div class="rr-row" style="direction:rtl"><span class="rr-cell">c1</span><span class="rr-cell">c2</span><span class="rr-cell" style="margin-inline-start:auto">c3</span></div></div>
+  <div class="rr-box"><p style="direction:rtl;text-align:right">שלום עולם</p></div>
+  <div class="rr-box"><p style="direction:rtl;text-align:left">עולם שלום</p></div>
+  <div class="rr-box"><p style="direction:rtl;text-align:start">₪1,832,000</p></div>
+  <div class="rr-box"><p>שלום רב</p></div>
+  <div class="rr-box"><p style="direction:rtl">שינוי <span style="unicode-bidi:isolate;direction:ltr">+₪72,000</span> השבוע</p></div>
+</main>"#;
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&sheet_model::Transaction::new("Fixture", import.operations)).expect("apply").document;
+    let (_, layout) = lay_out_in(&doc, &None, (1000.0, 1000.0), no_images());
+    let text = |s: &str| layout.boxes.iter().find_map(|b| match &b.content {
+        sheet_layout::Content::Text(run) if run.text.contains(s) => Some((run.as_ref(), b.rect)),
+        _ => None,
+    }).unwrap_or_else(|| panic!("text {s}"));
+    let x = |s: &str| text(s).1[0];
+    // A right-to-left flex row and grid put their first item at the right.
+    assert!(x("a1") > x("a2") && x("a2") > x("a3"), "row {} {} {}", x("a1"), x("a2"), x("a3"));
+    assert!(x("b1") > x("b2") && x("b2") > x("b3"), "grid {} {} {}", x("b1"), x("b2"), x("b3"));
+    // `margin-inline-start: auto` is the left margin right to left: c3 goes to the left edge.
+    assert!(x("c3") < x("c2") && x("c2") < x("c1"));
+    assert!(x("a3") - x("c3") > 4.0, "c3 {} left of a3 {}", x("c3"), x("a3"));
+    // Ink of a paragraph, from the shaped glyphs, inside its box.
+    let ink = |s: &str| {
+        let (run, rect) = text(s);
+        let boxes = text_host::review_text_boxes(run, rect[2], 0, run.text.len());
+        let left = boxes.iter().map(|b| b[0]).fold(f32::MAX, f32::min);
+        let right = boxes.iter().map(|b| b[0] + b[2]).fold(f32::MIN, f32::max);
+        (left, right, rect[2])
+    };
+    let (left, right, width) = ink("שלום עולם");
+    assert!(width - right < 2.0 && left > 40.0, "right-aligned Hebrew at the right: {left}..{right} of {width}");
+    let (left, right, width) = ink("עולם שלום");
+    assert!(left < 2.0 && width - right > 40.0, "left-aligned Hebrew at the left: {left}..{right} of {width}");
+    let (left, right, width) = ink("₪1,832,000");
+    assert!(width - right < 2.0 && left > 40.0, "start of a right-to-left line is its right: {left}..{right} of {width}");
+    let (left, right, width) = ink("שלום רב");
+    assert!(left < 2.0 && width - right > 40.0, "Hebrew in a left-to-right box starts at the left: {left}..{right} of {width}");
+    // The isolated span keeps its own order: `+` stays left of the digits it signs.
+    let (run, rect) = text("+₪72,000");
+    assert_eq!(run.direction, sheet_css::style::Direction::Rtl);
+    assert!(run.text.contains('\u{2066}') && run.text.contains('\u{2069}'), "{:?}", run.text);
+    let at = |needle: &str| {
+        let start = run.text.find(needle).expect("needle");
+        text_host::review_text_boxes(run, rect[2], start, start + needle.len())[0][0]
+    };
+    assert!(at("+") < at("72"), "+ at {} and 72 at {}", at("+"), at("72"));
+    // The Hebrew word before the span is at the right, the one after it at the left.
+    assert!(at("שינוי") > at("72") && at("השבוע") < at("+"));
+    // Editable SVG keeps the paragraph direction its lines were placed with.
+    let svg = crate::vector::svg(Arc::new(doc), &opts(None, 1.0)).expect("svg").svg;
+    assert!(svg.contains(r#"direction="rtl" unicode-bidi="embed" text-anchor="end""#));
+}
+
+#[test]
+fn plaintext_paragraphs_take_their_own_direction_and_overrides_survive_line_breaks() {
+    fonts::register();
+    let doc = Document::empty("d", "D", 0.0);
+    let html = "<p style='width:300px;margin:0;unicode-bidi:plaintext'>abc<br><br>שלום</p>\
+        <p style='width:300px;margin:0'>abc<br><br>שלום</p>\
+        <p style='width:300px;margin:0;direction:rtl;unicode-bidi:bidi-override'>abc<br>def</p>";
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&sheet_model::Transaction::new("Fixture", import.operations)).expect("apply").document;
+    let (_, layout) = lay_out_in(&doc, &None, (1000.0, 1000.0), no_images());
+    let height = |i: usize| layout.boxes[layout.by_node[&doc.roots[i]]].rect[3];
+    assert!((height(0) - height(1)).abs() < 0.5, "an empty paragraph keeps its line: {} vs {}", height(0), height(1));
+    let runs: Vec<_> = layout.boxes.iter().filter_map(|b| match &b.content {
+        sheet_layout::Content::Text(run) => Some((run.as_ref(), b.rect)),
+        _ => None,
+    }).collect();
+    let hebrew = runs.iter().find(|(r, _)| r.text == "שלום").expect("own paragraph");
+    assert_eq!(hebrew.0.direction, sheet_css::style::Direction::Rtl);
+    let abc = runs.iter().find(|(r, _)| r.text == "abc").expect("own paragraph");
+    assert_eq!(abc.0.direction, sheet_css::style::Direction::Ltr);
+    let (over, _) = runs.iter().find(|(r, _)| r.text.contains("def")).expect("override");
+    assert_eq!(over.text, "\u{202E}abc\n\u{202E}def\u{202C}");
 }

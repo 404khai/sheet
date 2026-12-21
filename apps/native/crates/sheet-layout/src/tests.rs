@@ -107,3 +107,19 @@ fn subtree_hit_and_paint_bounds_track_overflow_shadows_and_transforms() {
     assert_eq!(moved.hit_bounds, [200.0, 300.0, 240.0, 340.0]);
     assert_eq!(moved.paint_bounds, [200.0, 300.0, 240.0, 340.0]);
 }
+
+#[test]
+fn bidi_scopes_keep_one_collapsed_space_and_a_block_override_reorders_its_text() {
+    use sheet_css::style::Direction;
+    let base = Document::empty("d", "D", 0.0);
+    let html = r#"<p>a <bdi> </bdi>b</p><p style="direction:rtl;unicode-bidi:bidi-override">abc</p><p style="unicode-bidi:plaintext">שלום world</p>"#;
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = base.apply(&sheet_model::Transaction::new("T", plan.operations)).expect("apply").document;
+    let st = StyledTree::build(&doc, &doc.ordered_roots(), Env { viewport: (1000.0, 800.0) });
+    let l = layout(&st, (1000.0, 800.0), &mut Fixed);
+    let runs: Vec<_> = l.boxes.iter().filter_map(|b| match &b.content { Content::Text(run) => Some(run.as_ref().clone()), _ => None }).collect();
+    let visible = |run: &TextRun| run.text.chars().filter(|&c| !crate::text::is_bidi_control(c)).collect::<String>();
+    assert_eq!(visible(&runs[0]), "a b", "{:?}", runs[0].text);
+    assert_eq!(runs[1].text, "\u{202E}abc\u{202C}");
+    assert_eq!(runs[2].direction, Direction::Rtl);
+}

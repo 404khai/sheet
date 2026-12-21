@@ -173,6 +173,7 @@ pub fn map(s: &ComputedStyle, outer: Outer, parent_is_flex_or_grid: bool) -> Map
     };
     let mut style = Style {
         display,
+        direction: if s.direction.is_rtl() { taffy::style::Direction::Rtl } else { taffy::style::Direction::Ltr },
         box_sizing: if s.box_sizing_border { BoxSizing::BorderBox } else { BoxSizing::ContentBox },
         position: match s.position {
             css::Position::Absolute | css::Position::Fixed => TPosition::Absolute,

@@ -404,9 +404,11 @@ impl Writer<'_> {
             }
             let _ = write!(
                 self.body,
-                r#"<text x="{}" y="{}" font-family="{family}" font-size="{}" font-weight="{}"{}{} fill="{}" xml:space="preserve"{shadow}{}>"#,
+                r#"<text x="{}" y="{}"{} font-family="{family}" font-size="{}" font-weight="{}"{}{} fill="{}" xml:space="preserve"{shadow}{}>"#,
                 num(x + left),
                 num(y + baseline),
+                // Right to left, the line's end is its left edge, where layout put it.
+                if run.direction.is_rtl() { r#" direction="rtl" unicode-bidi="embed" text-anchor="end""# } else { "" },
                 num(base.size),
                 num(base.weight),
                 if base.italic { r#" font-style="italic""# } else { "" },
