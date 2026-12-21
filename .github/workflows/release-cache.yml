@@ -56,7 +56,8 @@ jobs:
         if: steps.setup.outputs.cache-hit != 'true'
         working-directory: apps/native
         run: |
-          cargo build --locked --release -p sheet -p sheet-server -p sheet-mcp-launcher
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            cargo build --locked --release -p sheet-updates --example package-macos
-          fi
+          case "$RUNNER_OS" in
+            Windows) cargo build --locked --release -p sheet -p sheet-server ;;
+            macOS)   cargo build --locked --release --bin sheet --bin sheet-mcp-launcher --example package-macos ;;
+            Linux)   cargo build --locked --release --bin sheet --bin sheet-mcp-launcher ;;
+          esac

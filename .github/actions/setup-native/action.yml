@@ -21,7 +21,7 @@ runs:
       shell: bash
       run: |
         sudo apt-get update -qq
-        sudo apt-get install -y -qq --no-install-recommends pigz libxkbcommon-dev libwayland-dev libx11-dev \
+        sudo apt-get install -y -qq --no-install-recommends clang lld pigz libxkbcommon-dev libwayland-dev libx11-dev \
           libxcursor-dev libxrandr-dev libxi-dev libvulkan-dev libfontconfig1-dev libdbus-1-dev build-essential
 
     - name: Install the pinned Rust toolchain
@@ -32,14 +32,19 @@ runs:
         {
           echo "RUSTUP_TOOLCHAIN=$toolchain"
           echo "CARGO_PROFILE_RELEASE_LTO=false"
+          echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
           echo "CARGO_NET_RETRY=10"
           echo "CARGO_TERM_COLOR=always"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang"
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld"
+          fi
         } >> "$GITHUB_ENV"
 
     - uses: swatinem/rust-cache@v2
       id: cache
       with:
         workspaces: apps/native
-        shared-key: native-release-${{ runner.os }}-${{ runner.arch }}
+        shared-key: native-release-v2-${{ runner.os }}-${{ runner.arch }}
         cache-bin: false
         save-if: ${{ inputs.save-cache }}

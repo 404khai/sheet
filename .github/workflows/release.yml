@@ -97,14 +97,11 @@ jobs:
         run: |
           # macOS and Linux ship `sheet-mcp` as a launcher for `sheet mcp`: one copy of the
           # engine. Windows has no exec, so it keeps the standalone server.
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            cargo build --locked --release -p sheet -p sheet-server
-          else
-            cargo build --locked --release -p sheet -p sheet-mcp-launcher
-          fi
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            cargo build --locked --release -p sheet-updates --example package-macos
-          fi
+          case "$RUNNER_OS" in
+            Windows) cargo build --locked --release -p sheet -p sheet-server ;;
+            macOS)   cargo build --locked --release --bin sheet --bin sheet-mcp-launcher --example package-macos ;;
+            Linux)   cargo build --locked --release --bin sheet --bin sheet-mcp-launcher ;;
+          esac
 
       - name: Package
         run: |
