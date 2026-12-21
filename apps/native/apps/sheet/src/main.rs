@@ -656,15 +656,11 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         }
         changed |= st.arrived(&presence, now);
     }
-    // The working mark flickers on every tab with an agent at work.
-    let dithering = s.presence.any_matching(&s.tab_order, now, |a| agent_motion::dither::working(a, now));
-    changed |= std::mem::replace(&mut s.agent_working, dithering) != dithering;
     let clients = s.settings.as_ref().is_some_and(|st| st.section == settings::Section::Agents);
     let design = s.editor().map(|e| e.design.id.as_str());
     if (clients || design.is_some()) && let Some(at) = presence.next_expiry(design, clients, now) {
         tx.wake_after(Duration::from_millis((at - now) as u64));
     }
-    let dither_step = std::time::Duration::from_millis(agent_motion::dither::STEP_MS);
     let App { db, screen, last_home_poll, refresh_pending, last_db_stamp, external_edits, background, prefs, .. } = s;
     let accent = prefs.accent;
     let Ok(db) = db else { return changed };
@@ -692,14 +688,22 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     };
     let mut refresh_ok = true;
     if pending_stamp.is_some() {
-        for ed in background {
+        for ed in background.iter_mut() {
             refresh_ok &= ed.refresh_name(db, &mut changed);
+            if let Err(error) = ed.refresh_tab_activity(db, now) {
+                if error.is_busy() {
+                    refresh_ok = false;
+                } else {
+                    eprintln!("Sheet could not check agent activity in tab {} ({error}).", ed.design.id);
+                }
+            }
         }
     }
+    let mut navigating = false;
     match screen {
         Screen::Editor(e) => {
             // Observe the request against the old layout before applying its revision.
-            let navigating = matches!(e.gesture, editor::Gesture::Panning { .. }) || e.agent_motion.paused(clock, tx);
+            navigating = matches!(e.gesture, editor::Gesture::Panning { .. }) || e.agent_motion.paused(clock, tx);
             if !navigating {
                 changed |= e.observe_agents(&presence, now);
             }
@@ -711,10 +715,6 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             if !navigating {
                 changed |= e.step_follow(tx);
                 changed |= e.agent_motion.step(tx);
-                if dithering {
-                    tx.wake_after(dither_step);
-                    changed = true;
-                }
             }
             changed |= e.poll_comment_pictures(tx);
             changed |= e.step_motion(clock);
@@ -759,10 +759,6 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             if db.try_clear_editor_focus().is_err() {
                 tx.wake_after(Duration::from_millis(100));
             }
-            if dithering {
-                tx.wake_after(dither_step);
-                changed = true;
-            }
             if pending_stamp.is_some() {
                 if let Ok(heads) = db.design_heads(sheet_db::Listing::Active) {
                     if heads != h.designs {
@@ -789,6 +785,16 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             external_edits.invalidate();
             tx.wake_after(Duration::from_millis(400));
         }
+    }
+    // Include writes that finished between two display frames. Schedule the
+    // next working mark only while a visible tab can show one.
+    let dithering = presence.any_matching(&s.tab_order, now, |a| agent_motion::dither::working(a, now))
+        || s.editor().is_some_and(|ed| ed.recent_tab_activity(now))
+        || s.background.iter().any(|ed| ed.recent_tab_activity(now));
+    changed |= std::mem::replace(&mut s.agent_working, dithering) != dithering;
+    if dithering && !navigating {
+        tx.wake_after(Duration::from_millis(agent_motion::dither::STEP_MS));
+        changed = true;
     }
     s.publish_play();
     changed
@@ -829,7 +835,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root.child(panel);
     }
     if let Some(m) = &s.menu {
-        root = root.child(menu::view(&s.theme(cx), m));
+        root = root.child(menu::view(&s.theme(cx), m, s));
     }
     if let Some(dialog) = &s.figma_import.link_dialog {
         root = root.child(figma_import::link_dialog(&s.theme(cx), dialog));

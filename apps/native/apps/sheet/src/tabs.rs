@@ -37,14 +37,20 @@ fn tab_shell(t: &Theme, key: String, on: bool) -> El {
     if on { raised(t, e) } else { e.fill(crate::theme::wash(t)).hover(t.hover) }
 }
 
-/// One design's tab: its name, and a close button. While an agent works in the
-/// design, the working mark leads the name, on tabs in the background as well.
-fn design_tab(t: &Theme, app: &App, id: &str, name: &str, on: bool) -> El {
+/// Read the current activity when painting, including while the picker stays open.
+pub(crate) fn working_mark(app: &App, id: &str, surface: &str, reduced: bool) -> Option<El> {
     use crate::agent_motion::dither;
     let now = sheet_db::now_ms();
-    let working = app.presence.in_design(id, now).iter().any(|a| dither::working(a, now));
-    let reduced = app.editor().is_some_and(|e| e.agent_motion.reduced.get());
-    let mark = working.then(|| dither::dots(&format!("tab/{id}"), 10.0, dither::frame(reduced)).mr(2.0));
+    let working = app.presence.in_design(id, now).iter().any(|a| dither::working(a, now))
+        || app.editor().into_iter().chain(app.background.iter().map(Box::as_ref))
+            .any(|ed| ed.design.id == id && ed.recent_tab_activity(now));
+    working.then(|| dither::dots(&format!("{surface}/{id}"), 11., dither::frame(reduced)))
+}
+
+/// One design's tab: its name, and a close button. While an agent works in the
+/// design, the working mark leads the name, on tabs in the background as well.
+fn design_tab(t: &Theme, app: &App, id: &str, name: &str, on: bool, reduced: bool) -> El {
+    let mark = working_mark(app, id, "tab", reduced).map(|mark| mark.mr(2.));
     let sharing = !on && app.background.iter().any(|e| e.design.id == id && e.sharing.live());
     let open_id = id.to_owned();
     let close_id = id.to_owned();
@@ -124,7 +130,7 @@ fn open_picker(app: &mut App) {
         menu = menu.separator();
         for (n, id) in app.tab_order.iter().enumerate() {
             let Some(name) = tab_name(app, id) else { continue };
-            let mut item = Item::new(format!("switch/{id}"), name).highlighted(id == &active.design.id);
+            let mut item = Item::new(format!("switch/{id}"), name).tab(id, id == &active.design.id);
             if n < 8 { item = item.detail(format!("⌘{}", n + 1)); }
             menu = menu.item(item);
         }
@@ -135,14 +141,16 @@ fn open_picker(app: &mut App) {
 }
 
 #[cfg(target_os = "macos")]
-pub fn picker(t: &Theme, ed: &crate::editor::Editor, pill: El, max_width: f32) -> El {
+pub fn picker(t: &Theme, app: &App, ed: &crate::editor::Editor, pill: El, max_width: f32) -> El {
     if let Some(edit) = &ed.name_edit {
         return pill.px(6.).child(el_name_field(t, edit));
     }
     let name = &ed.design.name;
+    let mark = working_mark(app, &ed.design.id, "tab", ed.agent_motion.reduced.get());
     pill.key(PICKER).max_w(max_width).pl(12.).pr(10.).gap(7.)
         .label(format!("{name}, switch tabs")).help("Switch tabs or open a new tab")
         .focusable(true).felt().hover_brightness(1.12).press_scale(mo::PRESS)
+        .children(mark)
         .child(label(name.clone(), ty::MEDIUM, t.ink).shrink().min_w(0.).truncate())
         .child(icon("chevron-down", 12., t.muted_fg))
         .on_press(open_picker)
@@ -150,12 +158,12 @@ pub fn picker(t: &Theme, ed: &crate::editor::Editor, pill: El, max_width: f32) -
 
 /// The open designs in strip order, in a row that scrolls sideways once they outgrow the bar.
 /// `new`, when given, closes the row right after the last tab.
-pub fn strip(t: &Theme, app: &App, new: Option<El>) -> El {
+pub fn strip(t: &Theme, app: &App, new: Option<El>, reduced: bool) -> El {
     let mut strip = row().key("tabs").gap(2.0).py(2.0).items_center().animated_changes();
     for id in &app.tab_order {
         let active = app.editor().is_some_and(|e| &e.design.id == id);
         let Some(name) = tab_name(app, id) else { continue };
-        strip = strip.child(design_tab(t, app, id, name, active)
+        strip = strip.child(design_tab(t, app, id, name, active, reduced)
             .transition(rune::Transition::scale(0.94).combined(rune::Transition::opacity()))
             .transition_motion(mo::ENTER, mo::EXIT));
     }

@@ -44,10 +44,12 @@ pub enum Tone {
 }
 
 /// Commands and layers use solid symbols. Agent names keep their own logos.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Mark {
     Glyph(&'static rune::Icon),
     Agent(sheet_setup::Agent),
+    #[cfg(target_os = "macos")]
+    Tab(String),
 }
 
 #[derive(Clone, Debug)]
@@ -91,7 +93,8 @@ impl Item {
     }
     /// Keep the trailing shortcut column aligned across all choices.
     #[cfg(target_os = "macos")]
-    pub fn highlighted(mut self, on: bool) -> Item {
+    pub fn tab(mut self, design: &str, on: bool) -> Item {
+        self.mark = Some(Mark::Tab(design.to_owned()));
         self.tone = Tone::Highlight(on);
         self
     }
@@ -349,7 +352,7 @@ fn surface(t: &Theme, panel: El) -> El {
 
 /// The open menu, drawn over everything: a clear layer that closes it on a press, the point it
 /// hangs from (for a right-click), and the panel.
-pub fn view(t: &Theme, menu: &Menu) -> El {
+pub fn view(t: &Theme, menu: &Menu, app: &App) -> El {
     let (anchor_key, point) = match &menu.anchor {
         Anchor::Key(k) => (k.clone(), None),
         Anchor::Point([x, y]) => (POINT_KEY.to_owned(), Some(el().key(POINT_KEY).absolute(*x, *y).size(1.0, 1.0))),
@@ -367,7 +370,7 @@ pub fn view(t: &Theme, menu: &Menu) -> El {
                     let space = if item.mark.is_some() { 80.0 } else { 58.0 };
                     min_width = min_width.max((text + space).ceil().min(320.0));
                 }
-                item_row(t, item, n, menu.pick.clone())
+                item_row(t, item, n, menu.pick.clone(), app)
             }
         });
     }
@@ -388,7 +391,7 @@ pub fn view(t: &Theme, menu: &Menu) -> El {
     layer.child(panel)
 }
 
-fn item_row(t: &Theme, item: &Item, n: usize, pick: Pick) -> El {
+fn item_row(t: &Theme, item: &Item, n: usize, pick: Pick, _app: &App) -> El {
     let danger = item.enabled && item.tone == Tone::Destructive;
     let ink = if danger { t.destructive } else { t.ink };
     let mut r = row().key(format!("menu/item/{n}/{}", item.id)).w_full().h(30.0)
@@ -402,10 +405,14 @@ fn item_row(t: &Theme, item: &Item, n: usize, pick: Pick) -> El {
         }
         _ => r.role("menuitem"),
     };
-    if let Some(mark) = item.mark {
+    if let Some(mark) = &item.mark {
         let glyph = match mark {
             Mark::Glyph(symbol) => rune::icon(symbol, 16.0).color(ink),
-            Mark::Agent(agent) => agent_logo(agent, 16.0, ink),
+            Mark::Agent(agent) => agent_logo(*agent, 16.0, ink),
+            #[cfg(target_os = "macos")]
+            Mark::Tab(id) => el().size(16., 16.).center().children(crate::tabs::working_mark(
+                _app, id, "picker", _app.editor().is_some_and(|ed| ed.agent_motion.reduced.get()),
+            )),
         };
         r = r.child(glyph.opacity(if danger { 1.0 } else { 0.76 }));
     }

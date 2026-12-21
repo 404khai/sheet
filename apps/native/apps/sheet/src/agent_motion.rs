@@ -43,6 +43,8 @@ pub struct AgentMotion {
     observed: Option<(u64, Phase)>,
     /// A write can outlive its badge (final previews, stdio and follow-up reads).
     recent: Vec<RecentEdit>,
+    /// Last unseen agent revision and when the background tab noticed it.
+    parked_edit: Option<(i64, i64)>,
     /// When following last brought you to another page; it fades in from here.
     arrived: Option<Instant>,
     scroll_to_page: bool,
@@ -112,6 +114,28 @@ impl Trace {
 }
 
 impl Editor {
+    /// Parked tabs only need the revision and author, never a layout or a copy
+    /// of the document. Standalone MCP processes do not share live presence.
+    pub fn refresh_tab_activity(&mut self, db: &Db, now: i64) -> Result<(), sheet_db::DbError> {
+        let draft = self.branch.as_ref().map(|b| b.id.as_str());
+        let revision = match draft {
+            Some(id) => db.draft_revision(&self.design.id, id)?,
+            None => db.revision(&self.design.id)?,
+        };
+        if let Some(rev) = revision.filter(|&rev| rev > self.revision())
+            && self.agent_motion.parked_edit.is_none_or(|(seen, _)| seen != rev)
+            && db.recent_agent_edit(&self.design.id, draft, rev)?.is_some()
+        {
+            self.agent_motion.parked_edit = Some((rev, now));
+        }
+        Ok(())
+    }
+
+    pub fn recent_tab_activity(&self, now: i64) -> bool {
+        self.agent_motion.parked_edit.is_some_and(|(rev, at)| rev > self.revision() && now - at < dither::LINGER_MS)
+            || self.agent_motion.recent.iter().any(|edit| now - edit.at_ms < dither::LINGER_MS)
+    }
+
     pub fn observe_agents(&mut self, presence: &Presence, now: i64) -> bool {
         let resumed = self.agent_motion.resume_at.take().is_some();
         let refreshed = presence.refresh_badges(&self.design.id, now, &mut self.agents);

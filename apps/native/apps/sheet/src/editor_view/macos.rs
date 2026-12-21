@@ -271,7 +271,7 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
                 .animated_changes().frame_motion(SLIDE)
                 .transition(rune::Transition::offset(0., -4.).combined(rune::Transition::opacity()))
                 .transition_motion(mo::ENTER, mo::FADE_OUT).enter_in_instant();
-            crate::tabs::picker(t, ed, control(t, pill, PILL / 2.), tab_width)
+            crate::tabs::picker(t, s, ed, control(t, pill, PILL / 2.), tab_width)
         }))
 }
 
@@ -309,6 +309,49 @@ mod tests {
         rt.frame(0.);
         rt.frame(0.016);
         rt
+    }
+
+    #[test]
+    fn active_and_background_designs_and_their_pages_show_live_work() {
+        use sheet_server::{Agent, AgentKind, presence::{Intent, Target}};
+        let mut rt = editor((1160., 800.));
+        let first = rt.state.editor().expect("first tab").design.id.clone();
+        rt.update(|app, _| {
+            app.create();
+            app.with_editor(|ed, db| {
+                ed.add_page(db);
+                ed.set_page(None);
+                ed.pages_expanded = true;
+                ed.left_open = true;
+            });
+        });
+        rt.poll = Some(crate::poll);
+        rt.frame(0.016);
+        let ed = rt.state.editor().expect("second tab");
+        let current = ed.design.id.clone();
+        let page = ed.doc.pages()[1].id.clone().expect("second page");
+        let presence = rt.state.presence.clone();
+        let agent = Agent { session: "c".into(), kind: AgentKind::Claude, name: "Claude".into() };
+        presence.begin(&current, &agent, "writeHtml", &[], Some(Intent {
+            draft: None, page: Some(page.clone()), target: Target::Canvas,
+        }));
+        rt.frame(0.016);
+        rt.frame(0.25);
+        assert!(rt.find(&format!("dither/tab/{current}")).is_some());
+        assert!(rt.find(&format!("dither/page/{page}")).is_some());
+        assert!(rt.find("dither/page/main").is_none());
+        rt.click("tabs/picker");
+        rt.frame(0.25);
+        assert!(rt.find(&format!("dither/picker/{current}")).is_some());
+        let other = format!("dither/picker/{first}");
+        assert!(rt.find(&other).is_none());
+        presence.begin(&first, &agent, "createFrame", &[], None);
+        rt.frame(0.016);
+        assert!(rt.find(&other).is_some());
+        presence.finish(&first, &agent.session);
+        rt.frame(0.016);
+        assert!(rt.find(&other).is_none());
+        assert_eq!(rt.state.editor().expect("still active").design.id, current);
     }
 
     #[test]

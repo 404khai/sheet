@@ -61,7 +61,7 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, leading: f32, layers: bool, single_
         }))
         .child(home_button(t))
         .child(el().w(1.0).h(16.0).mx(6.0).fill(t.line))
-        .child(crate::tabs::strip(t, s, Some(new_button(t))))
+        .child(crate::tabs::strip(t, s, Some(new_button(t)), ed.agent_motion.reduced.get()))
         .child(el().w(12.0))
         .children(page_button(t, ed, single_panel && layers))
         .children(branch_button(t, ed))
@@ -509,6 +509,8 @@ fn pages(t: &Theme, ed: &Editor, page_control: Option<El>) -> El {
     }
     let section_box = col().key("pages").w_full().min_h(36.).shrink().child(header);
     if !expanded { return section_box; }
+    let busy: Vec<_> = ed.working_pages(sheet_db::now_ms()).collect();
+    let frame = (!busy.is_empty()).then(|| crate::agent_motion::dither::frame(ed.agent_motion.reduced.get()));
     // Only the rows in view are built: a file of a thousand pages lists as fast as one of five.
     let list = col().key("page-rows").w_full().growth(GrowthSpec::default())
         .virtual_rows(
@@ -523,8 +525,8 @@ fn pages(t: &Theme, ed: &Editor, page_control: Option<El>) -> El {
                 None => el(),
             },
         )
-        // The working mark on a page row changes with each dither step.
-        .virtual_rows_version((&ed.design.id, ed.design.revision, ed.agent_motion.present().then(|| crate::agent_motion::dither::frame(ed.agent_motion.reduced.get()))));
+        // A mark can move to another page even with motion disabled.
+        .virtual_rows_version((&ed.design.id, ed.revision(), &ed.page, &busy, frame));
     section_box.min_h(36. + LAYER_ROW + 1.)
         .child(col().key("pages/list").w_full().px(8.).max_h((LAYER_ROW + 1.) * 4.)
             .shrink().min_h(LAYER_ROW + 1.).scroll(ScrollSpec::default()).child(list))
@@ -1469,10 +1471,10 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     let labels_version = (
         (&ed.design.id, &ed.page, ed.canvas_gen, labels_frame_gens),
         (ed.zoom.to_bits(), &ed.selected, ed.tool == Tool::Select, resizing),
-        (t.dark, view_key, dither_frame, busy.len()),
+        (t.dark, view_key, dither_frame, &busy),
     );
     let paint_bounds = &ed.paint_bounds;
-    layer = layer.child(memo("overlay/frame-labels", labels_version, move || {
+    layer = layer.child(memo("overlay/frame-labels", labels_version, || {
         let mut group = el().key("overlay/frame-labels").absolute(0.0, 0.0).w_full().h_full();
         if resizing {
             return group;
