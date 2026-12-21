@@ -738,7 +738,9 @@ html:has(dialog[open]) { overflow: hidden; }
 .build-note a { display: inline-flex; align-items: center; gap: 3px; }
 
 .download-inner:has(.mac-install) .install { min-height: 0; padding: 20px 0 16px; }
-.mac-install { text-align: left; font-size: .875rem; }
+.mac-install { display: grid; gap: 10px; margin-top: 16px; text-align: left; }
+.mac-install p { font-size: .875rem; }
+.mac-install a { color: var(--blue); text-decoration: underline; }
 .install-command {
   display: flex;
   align-items: center;
@@ -775,22 +777,6 @@ html:has(dialog[open]) { overflow: hidden; }
   font-size: .8125rem;
 }
 .install-command button:not(:is(:hover, :focus-visible, [data-response])) [aria-live] { clip-path: inset(50%); }
-.mac-install details { margin-top: 10px; }
-.mac-install summary {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 3px 10px;
-  cursor: pointer;
-  color: var(--secondary);
-  min-height: 34px;
-}
-.mac-install summary::-webkit-details-marker { display: none; }
-.mac-install summary span { display: inline-flex; gap: 4px; align-items: center; color: var(--ink); }
-.mac-install details[open] summary .glyph { transform: rotate(180deg); }
-.mac-install details p { margin: 9px 0 12px; font-size: .875rem; }
-.mac-install details a { color: var(--blue); text-decoration: underline; }
 
 @media (hover: hover) and (pointer: fine) {
   .brand:hover img { transform: rotate(-8deg) scale(1.05); }

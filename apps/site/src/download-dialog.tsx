@@ -21,20 +21,15 @@ function instructions(platform: Platform, file: string) {
 function MacInstall() {
   return (
     <div className="mac-install">
-      <details>
-        <summary>
-          Sheet isn’t notarized by Apple.
-          <span>How to open <Icon name="down" /></span>
-        </summary>
-        <p>
-          If you trust this download, try opening Sheet once. Then go to System Settings → Privacy &amp; Security
-          and choose <a href="https://support.apple.com/en-us/102445">Open Anyway</a>.
-        </p>
-        <p>
-          Or remove quarantine from Sheet in Terminal. Enter your Mac administrator password when prompted.
-        </p>
-        <InstallCommand text="sudo xattr -d com.apple.quarantine /Applications/Sheet.app" label="Copy quarantine command" />
-      </details>
+      <p>
+        Sheet isn’t notarized by Apple. If macOS blocks Sheet and you trust this download,
+        run this command in Terminal to remove quarantine.
+      </p>
+      <InstallCommand text="sudo xattr -d com.apple.quarantine /Applications/Sheet.app" label="Copy quarantine command" />
+      <p>
+        Enter your administrator password if prompted. Or choose{' '}
+        <a href="https://support.apple.com/en-us/102445">Open Anyway</a> in System Settings → Privacy &amp; Security.
+      </p>
     </div>
   )
 }
