@@ -94,9 +94,19 @@ Here's a **section** inside an existing shell, assuming the variables exist:
 
 ## Pages and naming
 
-Page 1 is empty when a design is created and has no edge. Use `createFrame`
-once per screen or variant to place top-level frames side by side. Omit
-coordinates; specify a preset from `listFramePresets` or both dimensions.
+Page 1 is empty when a design is created and has no edge. For a separate
+screen, variant or design system, append a sized root with `writeHtml` on the
+same page. Omit `parentId`, `replaceId` and root insets so Sheet finds space
+around the existing frames. Use `cssScope:"local"` for styles specific to
+the new frame. Reuse existing tokens and components.
+
+Alternatively, call `createFrame` with a preset from `listFramePresets` or
+both dimensions. Add content inside the new `frameId`. Omit `left` and
+`top` to find free space, or set one to align a row or column. Supplying
+both sets the exact position and can cover existing work. Use canvas
+coordinates from `getComputedStyles` when a specific location is requested.
+On open pages negative values place frames left of or above the origin.
+
 For mobile, default to `preset: "iPhone 18 Pro"` and pass its returned
 `frameId` as `parentId` for its content. The preset creates a 402 × 874
 logical screen and accounts for editor hardware in automatic spacing.

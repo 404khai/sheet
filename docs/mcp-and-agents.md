@@ -66,6 +66,13 @@ For a blank desktop canvas send one `writeHtml` with a global `<style>` block,
 [`<sheet-icon>` and `data-sheet-repeat`](../skills/sheet-design-guide/references/web-authoring.md#write-html-into-a-design)
 for bundled SVGs and repeated editable layers. They expand inside the same undoable transaction.
 
+For a separate frame on an existing page, omit `parentId`, `replaceId` and
+root insets in `writeHtml`, or use `createFrame` and write inside the new
+`frameId`. Sheet measures the page to find free space. With `createFrame`,
+set `left` or `top` to align one axis, or both for exact placement, including
+intentional overlap. Open pages accept negative coordinates. Use
+`cssScope:"local"` for new rules that should only affect the added content.
+
 Add `preview:"frame"` to receive the enclosing frame PNG after the text receipt.
 `preview:"final"` also ends presence after a complete capture. Both require one
 frame and cap output at 1.6 MP without changing layout. Inspect the image,

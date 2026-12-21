@@ -84,19 +84,6 @@ pub struct FramePlacement {
     pub outset: f64,
 }
 
-impl FramePlacement {
-    /// The server and the editor use exactly the same slot, including the
-    /// space reserved for a device bezel and the bounds of a fixed page.
-    pub fn position(&self, doc: &sheet_model::Document, page: &Option<String>) -> Result<(f64, f64), String> {
-        if let Some(id) = page.as_deref().filter(|_| doc.is_bounded_page(page)) {
-            doc.bounded_frame_spot(id, self.width, self.height, self.left, self.top)
-        } else {
-            let (x, y) = doc.free_frame_spot_with_outset(page.as_deref(), self.outset);
-            Ok((self.left.unwrap_or(x), self.top.unwrap_or(y)))
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Intent {
     pub draft: Option<String>,

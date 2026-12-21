@@ -47,6 +47,14 @@ pub struct Import {
     pub rule_count: usize,
 }
 
+/// Hosts with a layout engine can resolve stylesheet insets and measure all
+/// the new frames before choosing their canvas positions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FramePositioning {
+    Estimate,
+    DeferToLayout,
+}
+
 /// The host supplies bundled shapes so the model has no icon library dependency.
 pub struct InlineIcon {
     pub attributes: crate::Props,
@@ -621,7 +629,7 @@ struct Builder<'d> {
     /// Instance creations, after the nodes they sit in.
     later: Vec<Operation>,
     /// Each instance's root, record id and inline `style` (its placement override).
-    placed: Vec<(NodeId, String, BTreeMap<String, String>)>,
+    placed: Vec<(NodeId, String, crate::Props)>,
     count: usize,
     warnings: Vec<String>,
 }
@@ -797,7 +805,7 @@ impl Builder<'_> {
             slots: slot_nodes,
         });
         self.later.extend(nested_later);
-        self.placed.push((root.clone(), instance_id, placement.into_iter().map(|(k, v)| (k.to_string(), v)).collect()));
+        self.placed.push((root.clone(), instance_id, placement));
         Some(root)
     }
 }
@@ -837,13 +845,17 @@ impl Document {
     }
 
     pub fn import_html_with_icons(&self, html: &str, target: Target<'_>, scope: CssScope, icons: Option<IconResolver>) -> Result<Import, String> {
+        self.plan_html(html, target, scope, icons, FramePositioning::Estimate)
+    }
+
+    pub fn plan_html(&self, html: &str, target: Target<'_>, scope: CssScope, icons: Option<IconResolver>, positioning: FramePositioning) -> Result<Import, String> {
         let mut warnings = Vec::new();
         let (raws, css) = parse(html, &mut warnings, icons)?;
-        self.import_raw(&raws, &css, target, scope, warnings)
+        self.import_raw(&raws, &css, target, scope, warnings, positioning)
     }
 
     /// Plans parsed markup and its CSS as one transaction at `target`.
-    fn import_raw(&self, raws: &[Raw], css: &str, target: Target<'_>, scope: CssScope, mut warnings: Vec<String>) -> Result<Import, String> {
+    fn import_raw(&self, raws: &[Raw], css: &str, target: Target<'_>, scope: CssScope, mut warnings: Vec<String>, positioning: FramePositioning) -> Result<Import, String> {
         let (parent, base_order, replaced) = match target {
             Target::Append { parent } => {
                 if let Some(p) = parent {
@@ -915,11 +927,36 @@ impl Document {
             Some(marker)
         } else { None };
 
-        // Top-level elements on a page are frames: placed side by side unless the markup
-        // places them. A replacement keeps the replaced node's place.
+        // A positioning context (e.g. position:relative for absolute children)
+        // is not a canvas location. Only authored insets pin an axis.
         let on_page = parent.as_deref().is_none_or(|p| self.is_page_node(p));
-        let mut spot = self.free_frame_spot(parent.as_deref());
+        let mut spot = (on_page && replaced.is_none() && positioning == FramePositioning::Estimate)
+            .then(|| self.free_frame_spot(parent.as_deref()));
         let replaced_place: Option<crate::Props> = replaced.as_ref().and_then(Node::as_element).map(|e| e.styles.iter().filter(|(k, _)| matches!(k.as_str(), "position" | "left" | "top")).map(|(k, v)| (k.clone(), v.clone())).collect());
+        let mut place = |styles: &mut crate::Props, fallback_width: f64| {
+            if let Some(old) = replaced_place.as_ref().filter(|p| !p.is_empty()) {
+                if !styles.contains_key("position") {
+                    styles.extend(old.clone());
+                }
+                return;
+            }
+            if !on_page || replaced.is_some() {
+                return;
+            }
+            if styles.get("position").is_some_and(|v| !v.eq_ignore_ascii_case("relative")) {
+                return;
+            }
+            styles.insert("position".into(), "absolute".into());
+            if let Some(spot) = &mut spot {
+                if !styles.contains_key("right") && !styles.contains_key("inset") {
+                    styles.entry("left".into()).or_insert_with(|| format!("{}px", spot.0));
+                }
+                if !styles.contains_key("bottom") && !styles.contains_key("inset") {
+                    styles.entry("top".into()).or_insert_with(|| format!("{}px", spot.1));
+                }
+                spot.0 += px(styles.get("width")).unwrap_or(fallback_width) + GAP;
+            }
+        };
         for node in nodes.iter_mut() {
             let Node::Element(e) = node else { continue };
             if !roots.contains(&e.id) {
@@ -928,18 +965,7 @@ impl Document {
             if let Some(attribute) = &marker {
                 e.attributes.insert(attribute.clone().into(), String::new());
             }
-            if let Some(place) = replaced_place.as_ref().filter(|p| !p.is_empty()) {
-                if !e.styles.contains_key("position") {
-                    e.styles.extend(place.clone());
-                }
-                continue;
-            }
-            if on_page && !e.styles.contains_key("position") {
-                e.styles.insert("position".into(), "absolute".into());
-                e.styles.insert("left".into(), format!("{}px", spot.0));
-                e.styles.insert("top".into(), format!("{}px", spot.1));
-                spot.0 += px(e.styles.get("width")).unwrap_or(1440.0) + GAP;
-            }
+            place(&mut e.styles, 1440.);
         }
         let mut operations = Vec::new();
         if let Some(old) = &replaced {
@@ -956,19 +982,12 @@ impl Document {
         operations.extend(b.later);
         // Instances are placed by an override on their root, as the editor places them.
         for (root, instance_id, mut placement) in b.placed {
-            if roots.contains(&root) && !placement.contains_key("position") {
-                if let Some(place) = replaced_place.as_ref().filter(|p| !p.is_empty()) {
-                    placement.extend(place.iter().map(|(k, v)| (k.to_string(), v.clone())));
-                } else if on_page {
-                    placement.insert("position".into(), "absolute".into());
-                    placement.insert("left".into(), format!("{}px", spot.0));
-                    placement.insert("top".into(), format!("{}px", spot.1));
-                    spot.0 += 480.0 + GAP;
-                }
+            if roots.contains(&root) {
+                place(&mut placement, 480.);
             }
             let attribute = marker.as_ref().filter(|_| roots.contains(&root));
             if !placement.is_empty() || attribute.is_some() {
-                let properties = placement.into_iter().map(|(k, v)| (k, Some(v))).collect();
+                let properties = placement.into_iter().map(|(k, v)| (k.to_string(), Some(v))).collect();
                 let value = match attribute {
                     Some(key) => crate::Override::Attributes { properties, attributes: [(key.clone(), Some(String::new()))].into() },
                     None => crate::Override::CustomProperties { properties },

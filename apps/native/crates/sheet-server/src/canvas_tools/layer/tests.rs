@@ -13,6 +13,30 @@ fn tool(db: &Db, name: &str, args: Value) -> Value {
 }
 
 #[test]
+fn cloning_an_anchored_frame_keeps_its_size_and_clears_the_original() {
+    let db = Db::in_memory().expect("db");
+    for css in [
+        "right:40px;bottom:10px;width:380px;height:220px",
+        "left:25%;top:50%;width:240px;height:160px",
+        "left:10px;right:30px;top:40px;bottom:80px",
+        "inset:20px",
+    ] {
+        let design = db.create("Card").expect("design").id;
+        let html = format!("<style>.card{{{css}}}</style><article class='card'>Card</article>");
+        let original = tool(&db, "writeHtml", json!({"designId":design,"html":html}));
+        let id = &original["rootIds"][0];
+        let copy = tool(&db, "editLayer", json!({"designId":design,"action":"clone","nodeId":id,"expectedRevision":1}));
+        let doc = db.get(&design).expect("design").document;
+        let (_, layout) = sheet_render::lay_out(&doc, &None, &Default::default());
+        let rect = |node: &Value| layout.boxes[layout.by_node[node.as_str().expect("frame")]].rect;
+        let [x, y, w, h] = rect(id);
+        let [a, b, width, height] = rect(&copy["rootIds"][0]);
+        assert_eq!([width, height], [w, h], "{css}");
+        assert!(a >= x + w || b >= y + h || x >= a + width || y >= b + height, "{css}: {a},{b} overlaps {x},{y}");
+    }
+}
+
+#[test]
 fn day_shift_receipt_survives_a_restart_and_the_draft_leaves_night_shift_alone() {
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("design.db");

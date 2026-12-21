@@ -9,6 +9,7 @@ pub mod canvas_tools;
 mod comment_tools;
 mod component_tools;
 mod capture;
+mod frame_placement;
 pub mod handoff;
 pub mod play;
 pub mod presence;
@@ -69,6 +70,8 @@ const WORKERS: usize = 16;
 pub const INSTRUCTIONS: &str = r#"Use getSelection for the current editor or selection, listDesigns for a named design. An explicit target and revision suffice. Keep draftId on every call for a branch, omit for Main.
 
 On a blank canvas, build a whole desktop frame in ONE writeHtml with preview:"final". Include <style> with :root variables, shared classes, then one sized, named element containing the complete design. This creates editable tokens, rules and layers together. Use compact markup, precise type and spacing, original artwork, <sheet-icon name='search'/> for bundled icons and data-sheet-repeat='height:8 24 12' for repeated marks. For mobile, createFrame with the requested preset first, respect device.safeArea and write inside frameId.
+
+For a separate screen, variant or design system, keep the original intact. Append a sized root on the same page with writeHtml, omitting parentId, replaceId and root insets, or call createFrame and write inside its new frameId. Sheet finds free space. Use cssScope:"local" for frame-specific rules. For exact placement, createFrame accepts left and top in either direction.
 
 Inspect the returned PNG for composition, legibility, clipping and missing details. Fix visible issues. The PNG is the actual frame screenshot. A complete final preview ends presence. Otherwise use getWebScreenshot as needed and call finishWork once after your last design call.
 

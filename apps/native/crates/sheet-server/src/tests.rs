@@ -734,6 +734,121 @@ fn screenshots_and_image_exports_render_the_design() {
 }
 
 #[test]
+fn new_frames_clear_a_css_sized_card_and_each_other() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "frames".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let design = db.create("Card").expect("design").id;
+    let tool = |name, mut args: Value| {
+        args["designId"] = json!(design);
+        ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0))
+    };
+    let card = tool("writeHtml", json!({"html":"<style>.card{width:380px;height:220px;padding:32px}</style><article class='card'>Card</article>"}));
+    let original = db.get(&design).expect("card").document;
+    let system = tool("createFrame", json!({"name":"Design system","width":900,"height":640}));
+    tool("writeHtml", json!({"parentId":system["frameId"],"html":"<h1>Design system</h1>"}));
+    let examples = tool("writeHtml", json!({"html":"<main style='position:relative;width:720px;height:600px'>Examples</main>"}));
+    let variant = tool("editLayer", json!({"nodeId":card["rootIds"][0],"action":"clone","expectedRevision":examples["revision"]}));
+    let shell = tool("writeHtml", json!({"html":"<section style='width:800px'></section>"}));
+    tool("writeHtml", json!({"parentId":shell["rootIds"][0],"html":"<div style='height:500px'>More examples</div>"}));
+    let doc = db.get(&design).expect("frames").document;
+    let card = card["rootIds"][0].as_str().expect("card");
+    assert_eq!(doc.node_html(card), original.node_html(card));
+    let (_, layout) = sheet_render::lay_out(&doc, &None, &Default::default());
+    let ids = [
+        card, system["frameId"].as_str().expect("system"), examples["rootIds"][0].as_str().expect("examples"),
+        variant["rootIds"][0].as_str().expect("variant"), shell["rootIds"][0].as_str().expect("shell"),
+    ];
+    for (i, id) in ids.iter().enumerate() {
+        assert!(doc.roots.iter().any(|root| root == id));
+        let [x, y, w, h] = layout.boxes[layout.by_node[*id]].rect;
+        for other in &ids[..i] {
+            let [a, b, c, d] = layout.boxes[layout.by_node[*other]].rect;
+            assert!(x >= a + c || a >= x + w || y >= b + d || b >= y + h,
+                "frames overlap: {id} at {x},{y} ({w}×{h}) and {other} at {a},{b} ({c}×{d})");
+        }
+    }
+}
+
+#[test]
+fn automatically_placed_html_clears_existing_in_flow_content() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "frames".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let design = db.create("Card").expect("design").id;
+    for html in [
+        "<article style='position:static;width:420px;height:250px'>Card</article>",
+        "<section style='width:900px;height:620px;margin:12px'>Design system</section>",
+    ] {
+        ctx.call("writeHtml", &json!({"designId":design,"html":html})).unwrap_or_else(|e| panic!("{}", e.0));
+    }
+    let doc = db.get(&design).expect("frames").document;
+    let (_, layout) = sheet_render::lay_out(&doc, &None, &Default::default());
+    let rect = |i: usize| layout.boxes[layout.by_node[&doc.roots[i]]].rect;
+    assert_eq!(rect(0), [0., 0., 420., 250.]);
+    assert_eq!(rect(1), [0., 298., 900., 620.]);
+}
+
+#[test]
+fn frame_coordinates_can_pin_either_axis_or_both_on_an_open_page() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "frames".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let design = db.create("Grid").expect("design").id;
+    assert!(ctx.call("createFrame", &json!({"designId":design,"top":"120px"})).is_err());
+    assert_eq!(db.revision(&design).expect("unchanged"), Some(0));
+    let frame = |mut args: Value| {
+        args["designId"] = json!(design);
+        args["width"] = json!(320);
+        args["height"] = json!(200);
+        let result = ctx.call("createFrame", &args).unwrap_or_else(|e| panic!("{}", e.0));
+        let x = result["left"].as_f64().expect("left");
+        let y = result["top"].as_f64().expect("top");
+        let doc = db.get(&design).expect("stored").document;
+        let e = doc.element(result["frameId"].as_str().expect("frame")).expect("frame");
+        assert_eq!(e.styles["left"], sheet_model::frames::px(x));
+        assert_eq!(e.styles["top"], sheet_model::frames::px(y));
+        (x, y)
+    };
+    assert_eq!(frame(json!({"left":-450.5,"top":-200})), (-450.5, -200.));
+    let first = db.get(&design).expect("first").document;
+    let (_, layout) = sheet_render::lay_out(&first, &None, &Default::default());
+    let [_, _, right, bottom] = layout.boxes[layout.by_node[&first.roots[0]]].hit_bounds;
+    // Explicit offsets retain fractions. Clearance starts at the rendered pixel edge.
+    let gap = sheet_model::frames::FRAME_GAP;
+    assert_eq!(frame(json!({"left":-450.5})), (-450.5, f64::from(bottom) + gap));
+    assert_eq!(frame(json!({"top":-200})), (f64::from(right) + gap, -200.));
+    assert_eq!(frame(json!({"left":-440,"top":-190})), (-440., -190.));
+    let page = ctx.call("createPage", &json!({"designId":design,"open":true})).unwrap_or_else(|e| panic!("{}", e.0));
+    let on_page = json!({"pageId":page["pageId"]});
+    assert_eq!(frame(on_page.clone()), (80., 80.));
+    assert_eq!(frame(on_page.clone()), (448., 80.));
+    assert_eq!(frame(on_page.clone()), (80., 328.));
+    assert_eq!(frame(on_page), (448., 328.));
+}
+
+#[test]
+fn multi_root_writes_use_free_rows_on_a_bounded_page_or_fail_atomically() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "frames".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let design = db.create("Variants").expect("design").id;
+    let page = ctx.call("createPage", &json!({"designId":design,"width":500,"height":400})).unwrap_or_else(|e| panic!("{}", e.0));
+    let write = |html| ctx.call("writeHtml", &json!({"designId":design,"pageId":page["pageId"],"html":html}));
+    let result = write("<style>.tile{width:220px;height:170px}.anchor{left:268px;top:0}</style>
+        <div class='tile'/><div class='tile'/><div class='tile' style='position:absolute;left:0'/>
+        <div class='tile anchor' style='position:absolute'/>").unwrap_or_else(|e| panic!("{}", e.0));
+    let doc = db.get(&design).expect("stored").document;
+    let page = page["pageId"].as_str().expect("page").to_owned();
+    let (_, layout) = sheet_render::lay_out(&doc, &Some(page), &Default::default());
+    let boxes: Vec<_> = result["rootIds"].as_array().expect("roots").iter()
+        .map(|id| layout.boxes[layout.by_node[id.as_str().expect("tile")]].rect).collect();
+    assert_eq!(boxes, [[0., 218., 220., 170.], [268., 218., 220., 170.], [0., 0., 220., 170.], [268., 0., 220., 170.]]);
+    assert!(write("<style>div{color:red}</style><div class='tile'/>").is_err());
+    assert_eq!(db.get(&design).expect("unchanged").document, doc);
+}
+
+#[test]
 fn write_html_resolves_bundled_icons_and_rejects_invalid_requests_atomically() {
     let db = sheet_db::Db::in_memory().expect("db");
     let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
@@ -1151,7 +1266,8 @@ fn presence_spans_the_call_and_points_at_the_selection_and_page() {
     let doc = db.get(&design).expect("empty").document;
     let (frame, result) = pair("createFrame", json!({"designId":design,"width":440,"height":300}), Phase::Complete);
     let Target::Frame(placement) = frame.expect("frame target").target else { panic!("frame") };
-    let (x, y) = placement.position(&doc, &None).expect("slot");
+    let (_, layout) = sheet_render::lay_out(&doc, &None, &Default::default());
+    let (x, y) = placement.position(&doc, &None, &layout).expect("slot");
     let id = result["frameId"].as_str().expect("frame ID").to_owned();
     let layer = db.get(&design).expect("updated").document;
     let style = &layer.element(&id).expect("frame").styles;

@@ -1041,6 +1041,28 @@ fn repeated_html_never_duplicates_identity_children_or_unbounded_input() {
 }
 
 #[test]
+fn html_frames_distinguish_a_positioning_context_from_a_canvas_location() {
+    use crate::html::Target;
+    let blank = Document::empty("d", "Frames", 0.);
+    let append = Target::Append { parent: None };
+    let first = blank.import_html("<main style='position:absolute;left:0;top:0;width:340px;height:200px'/>", append).expect("first");
+    let doc = blank.apply(&Transaction::new("First", first.operations)).expect("apply").document;
+    let next = doc.import_html("<div style='position:relative;width:460px'><section style='position:relative'/></div>", append).expect("next");
+    let id = &next.roots[0];
+    let doc = doc.apply(&Transaction::new("Next", next.operations)).expect("apply").document;
+    let frame = doc.element(id).expect("frame");
+    assert_eq!(frame.styles["position"], "absolute");
+    assert_eq!(frame.styles["left"], crate::frames::px(340. + crate::frames::FRAME_GAP));
+    let index = doc.index();
+    let child = doc.element(&index.children(id)[0]).expect("nested layer");
+    assert_eq!(child.styles["position"], "relative");
+    assert!(!child.styles.contains_key("left"));
+    let replace = doc.import_html("<article/>", Target::Replace { id }).expect("replacement");
+    let after = doc.apply(&Transaction::new("Replace", replace.operations)).expect("apply").document;
+    assert_eq!(after.element(&replace.roots[0]).expect("replacement").styles["left"], frame.styles["left"]);
+}
+
+#[test]
 fn local_css_import_marks_only_new_roots_and_undo_removes_the_rules() {
     use crate::html::{CssScope, Target};
     let doc = Document::empty("d", "Scope", 0.);

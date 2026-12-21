@@ -63,6 +63,9 @@ For a small edit, match the surrounding design and skip the redesign process.
    for section styles. For mobile use `createFrame` once per screen with
    the requested preset (default iPhone 18 Pro), respect `device.safeArea`
    and pass its **frameId** as `parentId`. Omit `left`/`top` for auto placement.
+   For a separate variant or design system, append a new frame on the same
+   page. Leave the original out of `parentId` and `replaceId`. Omit canvas
+   coordinates to find free space and use `cssScope:"local"` for its own styles.
 3. Use `data-name`, semantic tags, flex/grid and shared classes. Use
    `<sheet-icon name='search'/>` for editable library icons. Use
    `data-sheet-repeat` for repeated marks. Append sections inside the

@@ -105,7 +105,7 @@ pub const FRAME_PRESET_GROUPS: &[FramePresetGroup] = &[
 
 pub const NEW_FRAME_SIZE: (f64, f64) = (320.0, 240.0);
 pub const FRAME_GAP: f64 = 48.0;
-const FIRST_FRAME_ORIGIN: (f64, f64) = (80.0, 80.0);
+pub const FIRST_FRAME_ORIGIN: (f64, f64) = (80.0, 80.0);
 
 pub fn find_preset(name: &str) -> Option<FramePreset> {
     let wanted = name.trim().to_lowercase();
@@ -113,7 +113,8 @@ pub fn find_preset(name: &str) -> Option<FramePreset> {
 }
 
 fn pixels(v: Option<&String>) -> Option<f64> {
-    v?.trim().strip_suffix("px")?.parse().ok()
+    let value = v?.trim();
+    value.strip_suffix("px").unwrap_or(value).parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
 pub fn px(v: f64) -> String {
@@ -134,13 +135,15 @@ impl Document {
         self.free_frame_spot_with_outset(parent, 0.0)
     }
 
+    pub fn bounded_page_size(&self, page: &str) -> Result<(f64, f64), String> {
+        self.element(page).and_then(|e| Some((pixels(e.styles.get("width"))?, pixels(e.styles.get("height"))?)))
+            .ok_or_else(|| "This page needs a fixed pixel size. Set its width and height or use an open page.".into())
+    }
+
     /// A bounded page clips its children. Place from the top-left, wrapping
     /// below the last row when needed. Explicit coordinates may overlap.
     pub fn bounded_frame_spot(&self, page: &str, width: f64, height: f64, left: Option<f64>, top: Option<f64>) -> Result<(f64, f64), String> {
-        let bounds = self.element(page).and_then(|e| Some((pixels(e.styles.get("width"))?, pixels(e.styles.get("height"))?)));
-        let Some((w, h)) = bounds else {
-            return Err("This page needs a fixed pixel size. Set its width and height or use an open page.".into());
-        };
+        let (w, h) = self.bounded_page_size(page)?;
         let fits = |x: f64, y: f64| x >= 0.0 && y >= 0.0 && x + width <= w && y + height <= h;
         let (mut right, mut bottom) = (0.0_f64, 0.0_f64);
         for child in self.ordered_children(Some(page)) {

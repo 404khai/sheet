@@ -11,6 +11,14 @@ pub struct CopyPlan {
     pub board_sources: Vec<NodeId>,
 }
 
+/// Used pixel offsets for a frame copy. Keep both edges of stretched frames.
+pub struct CopyInsets {
+    pub left: Option<f64>,
+    pub top: Option<f64>,
+    pub right: Option<f64>,
+    pub bottom: Option<f64>,
+}
+
 pub fn layer_style_operation(instance: Option<&Instance>, id: &str, styles: BTreeMap<String, Option<String>>) -> Option<Operation> {
     let Some(instance) = instance else {
         return Some(Operation::NodePatch { id: id.into(), patch: NodePatch::Element { tag: None, attributes: BTreeMap::new(), styles } });
@@ -82,6 +90,12 @@ fn board_shift(doc: &Document, parent: &Option<NodeId>, boards: &[Board<'_>]) ->
 
 impl Layers {
     pub fn plan_copy(&self, doc: &Document, parent: Option<NodeId>) -> Result<CopyPlan, String> {
+        self.plan_copy_at(doc, parent, None)
+    }
+
+    /// A host with layout can supply the measured destination of a single frame,
+    /// including one whose size comes from a stylesheet.
+    pub fn plan_copy_at(&self, doc: &Document, parent: Option<NodeId>, at: Option<CopyInsets>) -> Result<CopyPlan, String> {
         let first = self.nodes.first().ok_or("Select a layer to copy.")?;
         let source = first.parent_id();
         let on_page = parent.as_deref().is_none_or(|p| doc.is_page_node(p));
@@ -91,7 +105,13 @@ impl Layers {
         let instances: HashMap<_, _> = copy.instances.iter().map(|i| (i.root_id.as_str(), i)).collect();
         let mut board_sources = Vec::new();
         let mut positions = HashMap::new();
-        if on_page {
+        if let Some(at) = at {
+            if !on_page || self.nodes.iter().skip(1).any(|n| n.parent_id() == source) {
+                return Err("Choose one frame on a page for exact placement.".into());
+            }
+            positions.insert(&mapping[first.id()], at);
+            board_sources.push(first.id().to_owned());
+        } else if on_page {
             let containers: HashSet<_> = self.nodes.iter().filter_map(|n| n.as_element()?.parent_id.as_deref()).collect();
             let boards: Vec<_> = self
                 .nodes
@@ -103,7 +123,9 @@ impl Layers {
             if !boards.is_empty() {
                 let (dx, dy) = board_shift(doc, &parent, &boards)?;
                 for board in boards {
-                    positions.insert(&mapping[board.id], (board.left + dx, board.top + dy));
+                    positions.insert(&mapping[board.id], CopyInsets {
+                        left: Some(board.left + dx), top: Some(board.top + dy), right: None, bottom: None,
+                    });
                     board_sources.push(board.id.to_owned());
                 }
             }
@@ -123,9 +145,12 @@ impl Layers {
                         styles.insert(k.into(), None);
                     }
                 }
-            } else if let Some(&(x, y)) = positions.get(&e.id) {
-                styles.insert("left".into(), Some(px(x)));
-                styles.insert("top".into(), Some(px(y)));
+            } else if let Some(at) = positions.get(&e.id) {
+                for (key, offset) in [("left", at.left), ("top", at.top), ("right", at.right), ("bottom", at.bottom)] {
+                    if let Some(value) = offset {
+                        styles.insert(key.into(), Some(px(value)));
+                    }
+                }
             } else if matches!(e.styles.get("position").map(String::as_str), Some("absolute" | "fixed")) {
                 for k in ["left", "top"] {
                     if let Some(v) = pixels(e, k) {

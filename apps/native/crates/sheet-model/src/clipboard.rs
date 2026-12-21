@@ -6,7 +6,7 @@ use crate::{ApplyError, Document, Instance, Node, NodeId, Operation, Override, i
 mod placement;
 #[cfg(test)]
 mod tests;
-pub use placement::{CopyPlan, layer_style_operation};
+pub use placement::{CopyInsets, CopyPlan, layer_style_operation};
 
 #[derive(Clone, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Layers {

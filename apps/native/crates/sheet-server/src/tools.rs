@@ -857,6 +857,11 @@ impl Call<'_> {
                     Some(p) => Some(find_preset(p).ok_or_else(|| ToolError(format!("No frame preset is called `{p}`; call listFramePresets for the names. Nothing was inserted.")))?),
                     None => None,
                 };
+                for key in ["left", "top", "width", "height"] {
+                    if args.get(key).is_some_and(|v| !v.is_number()) {
+                        return Err(ToolError(format!("Pass `{key}` as a number in pixels or omit it. Nothing was inserted.")));
+                    }
+                }
                 let placement = frame_placement(args, preset);
                 let (width, height) = (placement.width, placement.height);
                 let device = preset.and_then(|p| p.device());
@@ -869,8 +874,7 @@ impl Call<'_> {
                 if width <= 0.0 || height <= 0.0 {
                     return Err(ToolError("Frame width and height must be positive. Nothing was inserted.".into()));
                 }
-                let (left, top) = placement.position(&doc, &page)
-                    .map_err(|e| ToolError(format!("{e} Use createPage with open=true for an infinite canvas. Nothing was inserted.")))?;
+                let (left, top) = placement.resolve(db, &doc, &page)?;
                 let name = opt_str(args, "name").map(str::to_owned).or(preset.map(|p| p.name.to_owned())).unwrap_or_else(|| "Frame".into());
                 let node = frame_node_with_device(FrameSpec {
                     parent: page.clone(),
@@ -883,7 +887,7 @@ impl Call<'_> {
                 }, device);
                 let id = node.id().to_owned();
                 let (revision, changed) = self.apply_ops(design, draft, read_at, "Create frame", vec![Operation::NodeInsert { node }])?;
-                let mut result = json!({ "frameId": id, "name": name, "width": width, "height": height, "revision": revision, "changedNodeIds": changed });
+                let mut result = json!({ "frameId": id, "name": name, "left": left, "top": top, "width": width, "height": height, "revision": revision, "changedNodeIds": changed });
                 if let Some(device) = device {
                     result["device"] = device_json(device, device.scale(width, height).max(0.));
                 }

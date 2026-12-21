@@ -50,7 +50,7 @@ impl Call<'_> {
                 return Err(ToolError("Choose the whole instance or a layer in one of its slots.".into()));
             }
             match action {
-                "clone" => clone_layer(doc, node, requested),
+                "clone" => clone_layer(self.db, doc, node, requested),
                 "move" => {
                     let zone = match str_arg(args, "position")? {
                         "before" => DropZone::Before,
@@ -65,7 +65,7 @@ impl Call<'_> {
         })
     }
 
-    fn move_layer(&self, doc: &Document, node: &Node, target: &str, zone: DropZone) -> Plan {
+    fn move_layer(&self, doc: &Arc<Document>, node: &Node, target: &str, zone: DropZone) -> Plan {
         let id = node.id();
         if doc.template_owner(target).is_some() || doc.is_page_node(target) && zone != DropZone::Inside {
             return Err(ToolError("Choose a live layer as targetId, or use inside with a page.".into()));
@@ -87,7 +87,7 @@ impl Call<'_> {
         let mut tx = Transaction::new("Move layer", vec![Operation::NodeMove { id: id.into(), parent_id: parent.clone(), order }]);
         let mut result = json!({ "nodeId": id, "flowChanged": false });
         let after = if from != to && node.as_element().is_some() {
-            let images = design_images(self.db, &Arc::new(doc.clone()));
+            let images = design_images(self.db, doc);
             rebase(doc, id, to, &images, &mut tx, &mut result)?
         } else {
             doc.apply(&tx)?.document
@@ -115,10 +115,11 @@ impl Call<'_> {
     }
 }
 
-fn clone_layer(doc: &Document, node: &Node, requested: &[Value]) -> Plan {
+fn clone_layer(db: &sheet_db::Db, doc: &Arc<Document>, node: &Node, requested: &[Value]) -> Plan {
     let parent = node.parent_id();
     let clip = Layers::standalone(doc, &[node.id().into()], None)?;
-    let plan = clip.plan_copy(doc, parent.map(str::to_owned))?;
+    let at = crate::frame_placement::copy_position(db, doc, node)?;
+    let plan = clip.plan_copy_at(doc, parent.map(str::to_owned), at)?;
     let mut mapping = BTreeMap::new();
     for id in requested {
         let id = id.as_str().ok_or("Use string IDs in mapIds.")?;

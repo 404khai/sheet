@@ -4,12 +4,13 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sheet_db::{Applied, Receipt, now_ms};
 use sheet_model::code::{Lang, Styling};
-use sheet_model::html::{CssScope, Target};
+use sheet_model::html::{CssScope, FramePositioning, Target};
 use sheet_model::{Document, Node, NodeId, Operation, Transaction};
 
 use crate::canvas_layout::Boxes;
@@ -137,7 +138,7 @@ fn declaration_json(d: &sheet_css::cascade::Declaration) -> Value {
 }
 
 impl Call<'_> {
-    fn edit(&self, args: &Value, intent: impl serde::Serialize, plan: impl FnOnce(&Document) -> Result<(Transaction, Value), ToolError>) -> Out {
+    fn edit(&self, args: &Value, intent: impl serde::Serialize, plan: impl FnOnce(&Arc<Document>) -> Result<(Transaction, Value), ToolError>) -> Out {
         let design = str_arg(args, "designId")?;
         let draft = opt_str(args, "draftId");
         let (doc, read_at) = load(self.db, design, draft)?;
@@ -220,7 +221,12 @@ impl Call<'_> {
                 Some(id) => Target::Replace { id },
                 None => Target::Append { parent: parent.or(page) },
             };
-            let plan = doc.import_html_with_icons(html, target, scope, Some(sheet_icons::inline_icon)).map_err(ToolError)?;
+            let placement = if replace.is_none() && parent.is_none_or(|id| doc.is_page_node(id)) {
+                FramePositioning::DeferToLayout
+            } else {
+                FramePositioning::Estimate
+            };
+            let plan = doc.plan_html(html, target, scope, Some(sheet_icons::inline_icon), placement).map_err(ToolError)?;
             if preview {
                 let container = parent.or_else(|| replace.and_then(|id| doc.nodes.get(id)?.parent_id()));
                 let inside_frame = container.is_some_and(|id| !doc.is_page_node(id));
@@ -245,7 +251,12 @@ impl Call<'_> {
                 result["instanceCount"] = json!(count);
                 result["instances"] = Value::Array(instances);
             }
-            Ok((Transaction::new(label, plan.operations), result))
+            let mut tx = Transaction::new(label, plan.operations);
+            if placement == FramePositioning::DeferToLayout && !plan.roots.is_empty() {
+                let page = parent.or(page).map(str::to_owned);
+                crate::frame_placement::place_import(self.db, doc, &page, &mut tx, &plan.roots)?;
+            }
+            Ok((tx, result))
         })?;
         if preview && result["applied"] == true {
             self.screenshots.attach_frame(self.db, args, &mut result);

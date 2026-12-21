@@ -186,7 +186,9 @@ impl Snapshot {
         if page.is_some_and(|id| !doc.is_page_node(id)) {
             return Err("Choose an existing page with listPages.".into());
         }
-        let (left, top) = doc.free_frame_spot(page);
+        let (left, top) = crate::presence::FramePlacement {
+            left: None, top: None, width: self.width.into(), height: self.height.into(), outset: 0.,
+        }.resolve(db, &doc, &page.map(str::to_owned))?;
         let frame = frame_node(FrameSpec {
             parent: page.map(String::from),
             order: doc.next_order(page),
@@ -286,7 +288,7 @@ impl Snapshot {
             return Err("Design changed during capture. Retry the import.".into());
         };
         Ok(
-            json!({"designId":design,"revision":revision,"frameId":frame_id,"name":self.name,"width":self.width,"height":self.height,
+            json!({"designId":design,"revision":revision,"frameId":frame_id,"name":self.name,"left":left,"top":top,"width":self.width,"height":self.height,
             "layers":layers,"images":images.len(),"textRuns":texts}),
         )
     }
