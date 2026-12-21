@@ -1186,6 +1186,7 @@ fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
         "background-color" => s.background_color = p.background_color,
         "display" => s.display = p.display,
         "opacity" => s.opacity = p.opacity,
+        "unicode-bidi" => s.unicode_bidi = p.unicode_bidi,
         _ => copy_box_property(s, p, name),
     }
 }

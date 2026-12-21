@@ -428,4 +428,12 @@ fn flow_relative_resets_inheritance_and_auto_direction_follow_the_resolved_side(
     assert_eq!(style(&d.roots[5]).direction, Direction::Ltr);
     assert!(crate::cascade::supports_matches("(border-inline: 1px solid red)"));
     assert!(crate::cascade::supports_matches("(border-block-start: 2px dashed blue)"));
+
+    let mut d = Document::empty("d", "D", 0.0);
+    let import = d.import_html("<p style='unicode-bidi:bidi-override'><span style='unicode-bidi:inherit'>a</span><span>b</span></p>", sheet_model::html::Target::Append { parent: None }).unwrap();
+    d = d.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let kids = d.index().children(&d.roots[0]).to_vec();
+    let bidi = |id: &str| tree.nodes[tree.by_id[id]].style.unicode_bidi;
+    assert_eq!((bidi(&kids[0]), bidi(&kids[1])), (crate::style::UnicodeBidi::BidiOverride, crate::style::UnicodeBidi::Normal));
 }

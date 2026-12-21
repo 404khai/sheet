@@ -833,3 +833,27 @@ fn right_to_left_rows_grids_alignment_and_isolates_match_the_browser() {
     let svg = crate::vector::svg(Arc::new(doc), &opts(None, 1.0)).expect("svg").svg;
     assert!(svg.contains(r#"direction="rtl" unicode-bidi="embed" text-anchor="end""#));
 }
+
+#[test]
+fn plaintext_paragraphs_take_their_own_direction_and_overrides_survive_line_breaks() {
+    fonts::register();
+    let doc = Document::empty("d", "D", 0.0);
+    let html = "<p style='width:300px;margin:0;unicode-bidi:plaintext'>abc<br><br>שלום</p>\
+        <p style='width:300px;margin:0'>abc<br><br>שלום</p>\
+        <p style='width:300px;margin:0;direction:rtl;unicode-bidi:bidi-override'>abc<br>def</p>";
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&sheet_model::Transaction::new("Fixture", import.operations)).expect("apply").document;
+    let (_, layout) = lay_out_in(&doc, &None, (1000.0, 1000.0), no_images());
+    let height = |i: usize| layout.boxes[layout.by_node[&doc.roots[i]]].rect[3];
+    assert!((height(0) - height(1)).abs() < 0.5, "an empty paragraph keeps its line: {} vs {}", height(0), height(1));
+    let runs: Vec<_> = layout.boxes.iter().filter_map(|b| match &b.content {
+        sheet_layout::Content::Text(run) => Some((run.as_ref(), b.rect)),
+        _ => None,
+    }).collect();
+    let hebrew = runs.iter().find(|(r, _)| r.text == "שלום").expect("own paragraph");
+    assert_eq!(hebrew.0.direction, sheet_css::style::Direction::Rtl);
+    let abc = runs.iter().find(|(r, _)| r.text == "abc").expect("own paragraph");
+    assert_eq!(abc.0.direction, sheet_css::style::Direction::Ltr);
+    let (over, _) = runs.iter().find(|(r, _)| r.text.contains("def")).expect("override");
+    assert_eq!(over.text, "\u{202E}abc\n\u{202E}def\u{202C}");
+}

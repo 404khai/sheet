@@ -186,6 +186,11 @@ impl<'a> Builder<'a> {
         if run.is_blank() {
             return None;
         }
+        self.text_leaf_kept(owner, run)
+    }
+
+    /// A text leaf even when blank: an empty paragraph still takes its line.
+    fn text_leaf_kept(&mut self, owner: usize, run: TextRun) -> Option<NodeId> {
         let idx = self.runs.len();
         self.runs.push(run.clone());
         let style = Style { display: taffy::style::Display::Block, ..Style::default() };
@@ -206,7 +211,15 @@ impl<'a> Builder<'a> {
             for &i in &taken {
                 self.push_inline(&mut b, i);
             }
-            if let Some(id) = self.text_leaf(container, b.finish()) {
+            let run = b.finish();
+            if cs.unicode_bidi == sheet_css::style::UnicodeBidi::Plaintext && run.text.contains('\n') && !run.is_blank() {
+                // Each paragraph takes its own direction: one block-level line box each.
+                for part in run.paragraphs() {
+                    if let Some(id) = self.text_leaf_kept(container, part) {
+                        out.push(id);
+                    }
+                }
+            } else if let Some(id) = self.text_leaf(container, run) {
                 out.push(id);
             }
             return;
