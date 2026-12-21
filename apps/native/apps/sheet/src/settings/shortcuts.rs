@@ -61,6 +61,12 @@ fn apply(s: &mut App, next: Bindings, message: Option<String>, tx: &mut Tx) {
 fn change(s: &mut App, cmd: Command, keys: Vec<Shortcut>, message: String, tx: &mut Tx) {
     let mut next = s.prefs.shortcuts.clone();
     next.assign(cmd, keys);
+    let message = match next.undo_chord_warning() {
+        Some(warning) if s.prefs.shortcuts.undo_chord_warning().is_none() => {
+            format!("{message} · {warning}")
+        }
+        _ => message,
+    };
     apply(s, next, Some(message), tx);
 }
 
@@ -374,6 +380,8 @@ fn footer(t: &Theme, bindings: &Bindings, state: &Editor) -> El {
                     .child(ghost(t, "shortcuts/undo", "Undo").on_press(|s: &mut App, tx: &mut Tx| {
                         if let Some((prev, _)) = editor(s).and_then(|st| st.undo.take()) { apply(s, prev, None, tx); }
                     }));
+            } else if let Some(warning) = bindings.undo_chord_warning() {
+                bar = bar.child(icon("warning-triangle", 16., t.ink)).child(note(warning));
             } else {
                 bar = bar.child(note("Click a shortcut to change it. Use + to add another."));
             }
