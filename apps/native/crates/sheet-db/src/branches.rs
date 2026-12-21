@@ -93,6 +93,23 @@ fn conflict(design: &str, detail: impl Into<String>) -> DbError {
     DbError::Branch { design: design.into(), detail: detail.into() }
 }
 
+/// Ordinary drafts follow Main's current name. A proposed rename is independent
+/// of its Git connection and survives editing the draft or disconnecting it.
+pub(super) fn migrate(conn: &rusqlite::Connection) -> Result<(), DbError> {
+    let missing = || conn.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM pragma_table_info('design_draft') WHERE name='proposed_name')",
+        [], |r| r.get::<_, bool>(0),
+    ).map_err(sql("check draft rename schema"));
+    if missing()? {
+        let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin draft migration"))?;
+        if missing()? {
+            tx.execute("ALTER TABLE design_draft ADD COLUMN proposed_name TEXT", []).map_err(sql("add proposed design names"))?;
+        }
+        tx.commit().map_err(sql("commit draft migration"))?;
+    }
+    Ok(())
+}
+
 impl Db {
     pub fn drafts(&self, design: &str) -> Result<Vec<Draft>, DbError> {
         let mut stmt = self
@@ -107,17 +124,21 @@ impl Db {
         let found = self
             .conn
             .query_row(
-                &format!("SELECT {COLUMNS}, base_canvas_document, canvas_document FROM design_draft WHERE id = ?1 AND design_id = ?2 AND user_id = ?3"),
+                &format!("SELECT {COLUMNS}, base_canvas_document, canvas_document, proposed_name FROM design_draft WHERE id = ?1 AND design_id = ?2 AND user_id = ?3"),
                 params![id, design, LOCAL_USER],
-                |r| Ok((row(r)?, r.get::<_, Option<String>>(11)?, r.get::<_, Option<String>>(12)?)),
+                |r| Ok((row(r)?, r.get::<_, Option<String>>(11)?, r.get::<_, Option<String>>(12)?, r.get::<_, Option<String>>(13)?)),
             )
             .optional()
             .map_err(sql("read branch"))?;
-        let (draft, base, doc) = found.ok_or_else(|| DbError::NotFound { design: format!("{design} branch {id}") })?;
+        let (draft, base, doc, proposed_name) = found.ok_or_else(|| DbError::NotFound { design: format!("{design} branch {id}") })?;
         let mut base = parse(design, base)?;
         let mut doc = parse(design, doc)?;
-        doc.name = self.design_name(design)?;
-        base.name.clone_from(&doc.name);
+        if let Some(name) = proposed_name {
+            doc.name = name;
+        } else {
+            doc.name = self.design_name(design)?;
+            base.name.clone_from(&doc.name);
+        }
         Ok((draft, base, doc))
     }
 
@@ -134,7 +155,7 @@ impl Db {
                 SELECT 1 FROM design WHERE id = ?2 AND user_id = ?3 AND archived_at IS NULL)"
         } else { "" };
         let query = format!("SELECT {COLUMNS}, CASE WHEN revision = ?4 THEN NULL ELSE canvas_document END,
-            (SELECT name FROM design WHERE id = ?2 AND user_id = ?3)
+            coalesce(proposed_name, (SELECT name FROM design WHERE id = ?2 AND user_id = ?3))
             FROM design_draft WHERE id = ?1 AND design_id = ?2 AND user_id = ?3 {filter}");
         let found = self.conn.prepare_cached(&query).and_then(|mut stmt| {
             stmt.query_row(params![id, design, LOCAL_USER, revision], |r| Ok((row(r)?, r.get(11)?, r.get::<_, String>(12)?))).optional()
@@ -179,8 +200,10 @@ impl Db {
         let now = now_ms();
         self.conn
             .execute(
-                "INSERT INTO design_draft (id, design_id, user_id, name, description, status, base_shapes, shapes, base_pages, pages, canvas_version, base_canvas_version, base_canvas_document, canvas_document, base_revision, revision, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, '', 'active', '[]', '[]', '[]', '[]', 3, 3, ?5, ?6, ?7, 0, ?8, ?8)",
-                params![id, design, LOCAL_USER, name, base, doc, base_revision, now],
+                "INSERT INTO design_draft (id, design_id, user_id, name, description, status, base_shapes, shapes, base_pages, pages, canvas_version, base_canvas_version, base_canvas_document, canvas_document, base_revision, revision, created_at, updated_at, proposed_name)
+                 VALUES (?1, ?2, ?3, ?4, '', 'active', '[]', '[]', '[]', '[]', 3, 3, ?5, ?6, ?7, 0, ?8, ?8,
+                    (SELECT proposed_name FROM design_draft WHERE id=?9 AND design_id=?2 AND user_id=?3))",
+                params![id, design, LOCAL_USER, name, base, doc, base_revision, now, from],
             )
             .map_err(sql("create branch"))?;
         Ok(Draft { id, name: name.into(), description: String::new(), status: Status::Active, base_revision, revision: 0, proposed_at: None, applied_at: None, closed_at: None, created_at: now, updated_at: now })
@@ -334,6 +357,9 @@ impl Db {
         let before = format!("Before applying: {}", draft.name);
         self.save_version(design, &before, &main.document)?;
         let revision = self.save(design, &merged.document, expected_main)?;
+        if merged.document.name != main.summary.name {
+            self.rename(design, &merged.document.name)?;
+        }
         let version_id = self.save_version(design, &format!("Applied branch: {}", draft.name), &merged.document)?;
         let now = now_ms();
         self.conn

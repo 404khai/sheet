@@ -44,7 +44,7 @@ pub struct Job {
     done: mpsc::Receiver<Result<Done, String>>,
 }
 
-type Inspection = Result<(Status, String), String>;
+type Inspection = Result<(Status, Vec<String>), String>;
 
 #[derive(Default)]
 pub enum Checkout {
@@ -83,7 +83,25 @@ fn inspect(app: &mut App, tx: &mut Tx) -> bool {
         },
         Checkout::Ready(_) => return false,
     }
+    if let Checkout::Ready(Err(message)) = &ed.checkout {
+        ed.status = Some(format!("Git error. {message}"));
+        ed.status_seen = None;
+    }
     true
+}
+
+pub fn agent_notice(ed: &mut Editor, db: &Db, since: &mut i64) -> Result<bool, sheet_db::DbError> {
+    let Some((stamp, error)) = db.git_notice(&ed.design.id, ed.branch.as_ref().map(|b| b.id.as_str()), *since)? else { return Ok(false) };
+    *since = stamp;
+    ed.checkout = Checkout::Unknown;
+    if ed.right_open && ed.right == RightTab::History {
+        ed.refresh_versions(db);
+    }
+    if let Some(message) = error {
+        ed.status = Some(format!("Git error. {message}"));
+        ed.status_seen = None;
+    }
+    Ok(true)
 }
 
 fn status(app: &mut App, message: String) {
@@ -92,7 +110,7 @@ fn status(app: &mut App, message: String) {
             e.status = Some(message);
             e.status_seen = None;
         }
-        Screen::Home(h) => h.error = Some(message),
+        Screen::Home(_) => app.git_home_error = Some((message, 0.)),
     }
 }
 
@@ -144,7 +162,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     app.git_job = None;
     if !current {
         if let Err(error) = result {
-            status(app, error);
+            status(app, format!("Git error. {error}"));
         }
         return true;
     }
@@ -182,7 +200,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             if let Some(ed) = app.editor_mut() {
                 ed.checkout = Checkout::Unknown;
             }
-            status(app, message);
+            status(app, format!("Git error. {message}"));
         }
     }
     inspect(app, tx);
@@ -243,7 +261,7 @@ fn menu(app: &mut App) {
             let target = Target::of(ed);
             run(app, "Committing design…", move |db| {
                 let hash = db.commit_repository(&target.design, target.draft.as_deref(), &link).map_err(|e| e.to_string())?;
-                Ok(Done::Linked(format!("Committed {hash} on {}. Push from your Git client.", link.tree.branch)))
+                Ok(Done::Linked(format!("Committed {hash:.8} on {}. Push from your Git client.", link.tree.branch)))
             });
         }
         "read" => read(app, dir.clone()),
@@ -287,7 +305,7 @@ pub fn connection(t: &Theme, ed: &Editor) -> El {
     if let Checkout::Ready(Ok((_, remote))) = &ed.checkout
         && !remote.is_empty()
     {
-        location.push_str(&format!(" · {remote}"));
+        location.push_str(&format!(" · {}", remote.join(", ")));
     }
     let mut group = col().w_full().gap(4.).child(
         line.child(label(title, ty::MEDIUM, t.ink).truncate().min_w(0.).grow(1.).help(location))
@@ -313,7 +331,9 @@ pub fn connection(t: &Theme, ed: &Editor) -> El {
         Checkout::Ready(Ok((Status::Missing, _))) => {
             return group.child(label("Design folder missing. Restore it in Git or reconnect to write a new copy.", ty::XS, t.muted_fg).wrap().w_full());
         }
-        Checkout::Ready(Ok((Status::ReviewIndex, _))) => "Review staged, ignored or conflicted files in Git.",
+        Checkout::Ready(Ok((Status::ReviewIndex, _))) => {
+            return group.child(label("Review staged, ignored or conflicted files in Git.", ty::XS, t.muted_fg).wrap().w_full());
+        }
         Checkout::Ready(Ok((Status::Written, _))) => "Ready to commit",
         Checkout::Ready(Ok((Status::Committed, _))) => "Committed to Git",
         Checkout::Ready(Ok((Status::Local, _))) => "Save a version to write it to Git.",

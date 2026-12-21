@@ -135,7 +135,7 @@ Sheet stores everything locally on your computer. Installed releases use these d
 | **Windows** | `%APPDATA%\Sheet\sheet.db` |
 | **Linux** | `${XDG_DATA_HOME:-~/.local/share}/sheet/sheet.db` |
 
-Back up both `sheet.db` and the adjacent `assets/` directory (which stores content-addressed binary assets larger than 8 MiB). Use `SHEET_DATA_DIR=/path/to/dir` to isolate a separate database for testing or scripting. See [docs/mcp-and-agents.md](./docs/mcp-and-agents.md) for all environment variables, agent config paths, HTTP routes, and the 64 MCP tools.
+Back up both `sheet.db` and the adjacent `assets/` directory (which stores content-addressed binary assets larger than 8 MiB). Use `SHEET_DATA_DIR=/path/to/dir` to isolate a separate database for testing or scripting. See [docs/mcp-and-agents.md](./docs/mcp-and-agents.md) for all environment variables, agent config paths, HTTP routes, and the 70 MCP tools.
 
 ## Documentation
 

@@ -633,6 +633,9 @@ impl Call<'_> {
         check_write_args(name, args)?;
         let db = self.db;
         match name {
+            "gitStatus" | "openGitChanges" | "writeGitVersion" | "commitGitVersion" | "pushGitBranch" | "createGitPullRequest" => {
+                crate::git::agent::execute(db, name, args)
+            }
             "listDesigns" => {
                 let now = now_ms();
                 let mut list = db.design_heads(Listing::Active)?;
@@ -934,8 +937,12 @@ impl Call<'_> {
                 Ok(json!({ "id": d.id, "status": d.status.as_str() }))
             }
             "compareBranch" => {
-                let c = db.compare_draft(str_arg(args, "designId")?, str_arg(args, "draftId")?)?;
-                Ok(json!({ "draft": draft_json(&c.draft), "mainRevision": c.main_revision, "summary": c.summary, "conflicts": c.conflicts, "unresolved": c.unresolved }))
+                let (c, base, draft) = db.review_draft(str_arg(args, "designId")?, str_arg(args, "draftId")?)?;
+                let mut result = json!({ "draft": draft_json(&c.draft), "mainRevision": c.main_revision, "summary": c.summary, "conflicts": c.conflicts, "unresolved": c.unresolved });
+                if base.name != draft.name {
+                    result["rename"] = json!({ "from": base.name, "to": draft.name });
+                }
+                Ok(result)
             }
             "applyBranch" => {
                 let design = str_arg(args, "designId")?;

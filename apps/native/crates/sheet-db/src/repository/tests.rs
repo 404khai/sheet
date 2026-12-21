@@ -32,6 +32,88 @@ fn fixture() -> (tempfile::TempDir, Db, String, String) {
 }
 
 #[test]
+fn unfinished_git_operations_block_writes_and_leave_the_checkpoint_intact() {
+    let (tmp, db, id, version) = fixture();
+    let link = db.repository(&id, None).expect("link").expect("connected");
+    let root = tmp.path();
+    for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "rebase-merge", "REVERT_HEAD"] {
+        let path = root.join(".git").join(marker);
+        fs::write(&path, "in progress").expect("marker");
+        assert!(db.publish_version(&id, None, &version, &link).is_err());
+        assert!(db.commit_repository(&id, None, &link).is_err());
+        assert!(!root.join(".git/index.lock").exists());
+        fs::remove_file(path).expect("clear marker");
+    }
+    assert_eq!(current(&link.tree.directory(&id).expect("path")).expect("contents"), link.fingerprint);
+    assert!(link.tree.head().expect("head").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn denied_commit_leaves_the_index_and_branch_untouched() {
+    use std::os::unix::fs::PermissionsExt;
+    let (tmp, db, id, _) = fixture();
+    let root = tmp.path();
+    let link = db.repository(&id, None).expect("link").expect("connected");
+    fs::write(root.join("code"), "staged work").expect("file");
+    git(root, &["add", "code"]);
+    let index = fs::read(root.join(".git/index")).expect("index");
+    git(root, &["config", "core.hooksPath", ".git/hooks"]);
+    let hook = root.join(".git/hooks/pre-commit");
+    fs::create_dir_all(root.join(".git/hooks")).expect("hooks");
+    fs::write(&hook, "#!/bin/sh\necho 'permission denied: PRIVATE' >&2\nexit 1\n").expect("hook");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("executable");
+    let error = db.commit_repository(&id, None, &link).expect_err("denied").to_string();
+    assert!(error.contains("Access denied") && !error.contains("PRIVATE"), "{error}");
+    assert_eq!(fs::read(root.join(".git/index")).expect("same index"), index);
+    assert!(!root.join(".git/index.lock").exists());
+    assert!(link.tree.head().expect("head").is_none());
+}
+
+#[test]
+fn checkout_lock_excludes_git_switch_and_never_steals_a_foreign_lock() {
+    let (tmp, db, id, version) = fixture();
+    let root = tmp.path();
+    let link = db.repository(&id, None).expect("link").expect("connected");
+    db.commit_repository(&id, None, &link).expect("initial");
+    git(root, &["branch", "identical"]);
+    let held = CheckoutLock::acquire(&link.tree).expect("lock");
+    assert!(!command(root).args(["switch", "identical"]).output().expect("switch").status.success());
+    assert!(db.publish_version(&id, None, &version, &link).is_err());
+    assert!(db.commit_repository(&id, None, &link).is_err());
+    assert!(held.index.exists());
+    drop(held);
+    git(root, &["switch", "-q", "identical"]);
+    assert!(db.publish_version(&id, None, &version, &link).is_err());
+    assert!(!root.join(".git/index.lock").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn independent_checkout_cannot_switch_during_a_commit_hook() {
+    use std::os::unix::fs::PermissionsExt;
+    let (tmp, db, id, _) = fixture();
+    let root = tmp.path();
+    let link = db.repository(&id, None).expect("link").expect("connected");
+    db.commit_repository(&id, None, &link).expect("initial");
+    git(root, &["branch", "identical"]);
+    let before = text(root, &["rev-parse", "HEAD"]).expect("original");
+    git(root, &["config", "core.hooksPath", ".git/hooks"]);
+    let hook = root.join(".git/hooks/pre-commit");
+    fs::create_dir_all(root.join(".git/hooks")).expect("hooks");
+    fs::write(&hook, "#!/bin/sh\nunset GIT_INDEX_FILE\nif git switch identical; then exit 1; fi\ntouch .git/hook-ran\n").expect("hook");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("executable");
+    let mut doc = db.get(&id).expect("doc").document;
+    doc.metadata.page_one_name = Some("Orders".into());
+    let version = db.save_version(&id, "Orders", &doc).expect("save");
+    let next = db.publish_version(&id, None, &version, &link).expect("write");
+    let commit = db.commit_repository(&id, None, &next).expect("commit");
+    assert!(root.join(".git/hook-ran").exists());
+    assert_eq!(text(root, &["rev-parse", "identical"]).expect("other"), before);
+    assert_eq!(text(root, &["rev-parse", "main"]).expect("main"), commit);
+}
+
+#[test]
 fn commit_is_scoped_and_never_replaces_an_existing_stage() {
     let (tmp, db, id, _) = fixture();
     let repo = tmp.path();
@@ -125,6 +207,31 @@ fn round_trip_assets_and_review_without_replacing_main() {
     assert_eq!(db.get(&id).expect("main").document.metadata.page_one_name, doc.metadata.page_one_name);
     let accepted = db.repository(&id, None).expect("connection").expect("linked");
     assert_eq!(accepted.version.as_deref(), db.versions(&id).expect("versions").first().map(|v| v.id.as_str()));
+}
+
+#[test]
+fn proposed_rename_survives_edits_and_only_applies_after_review() {
+    let (tmp, db, id, _) = fixture();
+    let other = Db::in_memory().expect("db");
+    other.open_repository(tmp.path()).expect("open");
+    other.rename(&id, "Billing").expect("rename");
+    let doc = other.get(&id).expect("renamed").document;
+    let version = other.commit(&id, None, "Rename", &doc, true).expect("commit").expect("rename is versioned");
+    let link = other.repository(&id, None).expect("link").expect("connected");
+    other.publish_version(&id, None, &version.id, &link).expect("write");
+    let draft = db.open_repository(tmp.path()).expect("import").draft.expect("proposal");
+    assert_eq!(db.design_name(&id).expect("main"), "Checkout");
+    assert_eq!(db.current_draft(&id, &draft).expect("proposal").1.name, "Billing");
+    let edit = Transaction::new("Edit", vec![Operation::PageSetName { name: Some("Summary".into()) }]);
+    db.apply_canvas(&id, Some(&draft), 0, &edit, "agent", None).expect("edit");
+    db.rename(&id, "Shop").expect("independent rename");
+    let (review, base, proposed) = db.review_draft(&id, &draft).expect("review");
+    assert_eq!((base.name.as_str(), proposed.name.as_str()), ("Checkout", "Billing"));
+    assert_eq!(review.unresolved.len(), 1);
+    let choices = [(review.unresolved[0].clone(), sheet_model::merge::Side::Branch)].into();
+    db.apply_draft(&id, &draft, review.main_revision, review.draft.revision, &choices).expect("apply");
+    assert_eq!(db.design_name(&id).expect("accepted"), "Billing");
+    assert_eq!(db.get(&id).expect("main").document.name, "Billing");
 }
 
 #[test]

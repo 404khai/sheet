@@ -10,7 +10,7 @@ Sheet keeps your working canvas, undo history, comments and drafts in the local 
 2. Choose **Git repository → Connect…** and select a trusted local repository or worktree with a branch checked out. Git must be on your path.
 3. Click **Write version to Git folder**. Sheet writes the latest saved version of the active design or draft. Any newer canvas edits stay local.
 4. Review the changes in your Git client and commit the design folder alongside your code. For a separate design commit, choose **… → Commit only this design** in History. Sheet uses the version name, respects Git hooks and signing, and leaves unrelated staged work alone.
-5. Push the branch and open a pull request in your usual Git client.
+5. Push the branch and open a pull request in your Git client or [authorize your agent to publish it](#work-with-an-agent).
 
 For example, a project with one design might contain these files.
 
@@ -41,23 +41,51 @@ After a pull or branch switch, return to **History**. Choose **Review changes fr
 
 ## Work with an agent
 
-Check out the branch you intend to edit. Use an isolated data directory for each agent checkout and pass it to both the CLI and the MCP subprocess.
+For a connected design, start with `gitStatus`. For an isolated checkout, check out the branch you intend to edit. Use a separate data directory for each checkout and pass it to both the CLI and the MCP subprocess. This shell example uses `jq`.
 
 ```sh
 export SHEET_DATA_DIR="$(mktemp -d)"
-sheet git open "$PWD"
+checkout=$(sheet git open "$PWD")
+design_id=$(printf '%s\n' "$checkout" | jq -er '.designId')
+draft_id=$(printf '%s\n' "$checkout" | jq -r '.draftId // empty')
 ```
 
-The command returns `designId` and `draftId`. Start the agent's stdio server with `sheet mcp --stdio` in that environment. Read the document and revision with `getWebDocument`, edit through `applyWebTransaction` and verify the result with a preview. Call `commitVersion` with a message. Include the returned draft ID in each call when present.
+Start the agent's stdio server with `sheet mcp --stdio` in that environment. Include `designId` and, when present, `draftId` in each MCP call. Read the document and revision with `getWebDocument`, edit through `applyWebTransaction`, verify the preview and call `commitVersion` with a message.
 
-Use `version.id` from the successful commit to write the checkpoint. Append the draft ID as the final argument when working on a draft.
+### Publish through MCP
+
+Only the desktop app and CLI can choose a repository. Use `gitStatus` to read its branch, checked-out branch, state, head SHA and remote names. Each action below requires user authorization and `confirmed: true`. Use the connected `branch` as `expectedBranch` when publishing.
+
+1. **Write** with `writeGitVersion` using `versionId` from a successful `commitVersion` result's `version.id`. Review the diff.
+2. **Commit** with `commitGitVersion` using the same version ID. This commits only the design and returns the full `head` SHA. To include code in the same commit, use your Git client after the write.
+3. **Push** with `pushGitBranch` using `expectedHead` and a named `remote`. A push includes the entire branch history, including code. Sheet pushes the reviewed SHA to the same branch name without forcing.
+4. **Open a PR** with `createGitPullRequest`, passing the same `remote`, `expectedHead`, a different `base` branch, `title` and optional `body`. This requires GitHub CLI (`gh`) signed in to GitHub.com and a pushed branch on the same repository. Check for an existing PR before retrying.
+
+After your Git client pulls changes or switches branches, call `openGitChanges` with `checkedOutBranch` as `expectedBranch`. Review the returned draft with `compareBranch` before applying it.
+
+### If a Git action fails
+
+Sheet stops the action and shows the error on the active canvas. Agents receive the same reason. Local editing and local commits can continue offline. If a push or PR request times out, check the remote branch or open PRs before retrying. The server may have accepted the request before the connection dropped.
+
+- For an access error, check the repository address, Git credentials or SSH key, and write permissions. PR creation also needs a signed-in GitHub CLI.
+- For a rejected push, fetch and review incoming commits in your Git client. Use a feature branch if the target is protected.
+- For a busy checkout, finish the active Git operation. Resolve conflicts and refresh Git status in History before trying again.
+
+### Write from the shell
+
+As an alternative to `writeGitVersion`, paste the successful tool's one-line JSON result when prompted. This accepts either the decoded tool result or its full stdio response.
 
 ```sh
-sheet git write "$design_id" "$version_id"
-git diff --stat
+printf 'Paste the commitVersion result and press Return\n'
+IFS= read -r checkpoint
+version_id=$(printf '%s\n' "$checkpoint" | jq -er '
+  (if .result then .result.content[0].text | fromjson else . end)
+  | select(.committed == true) | .version.id | strings | select(length > 0)
+') && sheet git write "${design_id:?Open a checkout first}" "$version_id" ${draft_id:+"$draft_id"} &&
+  git status --short
 ```
 
-To link a design that already exists locally, use `sheet git connect "$design_id" "$PWD"` with the same optional draft ID. The standalone `sheet-mcp` executable accepts the same `git` commands. Directory access stays in the CLI and desktop app.
+To link an existing design, use `sheet git connect "$design_id" "$PWD"` with the same optional draft ID. The standalone `sheet-mcp` executable accepts the same `git` commands.
 
 ## Compare a pull request
 

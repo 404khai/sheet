@@ -109,6 +109,12 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 | `createFrame` | `designId` | `draftId`, `preset`, `width`, `height`, `name`, `pageId`, `left`, `top` |
 | `listVersions` | `designId` | `draftId`, `limit` |
 | `commitVersion` | `designId`, `message` | `draftId` |
+| `gitStatus` | `designId` | `draftId` |
+| `openGitChanges` | `designId`, `expectedBranch`, `confirmed` | `draftId` |
+| `writeGitVersion` | `designId`, `expectedBranch`, `versionId`, `confirmed` | `draftId` |
+| `commitGitVersion` | `designId`, `expectedBranch`, `versionId`, `confirmed` | `draftId` |
+| `pushGitBranch` | `designId`, `expectedBranch`, `expectedHead`, `remote`, `confirmed` | `draftId` |
+| `createGitPullRequest` | `designId`, `expectedBranch`, `expectedHead`, `remote`, `base`, `title`, `confirmed` | `draftId`, `body` |
 | `listBranches` | `designId` | — |
 | `createBranch` | `designId`, `name` | — |
 | `compareBranch` | `designId`, `draftId` | — |

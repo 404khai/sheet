@@ -4617,7 +4617,10 @@ impl Editor {
     }
 
     fn update_name(&mut self, name: String) {
-        Arc::make_mut(&mut self.doc).name.clone_from(&name);
+        if self.branch.is_none() || self.doc.name == self.design.name {
+            Arc::make_mut(&mut self.doc).name.clone_from(&name);
+            self.sync_dirty();
+        }
         self.design.name = name;
     }
 

@@ -287,6 +287,10 @@ CREATE TABLE IF NOT EXISTS editor_session (
     user_id TEXT PRIMARY KEY NOT NULL REFERENCES editor_focus(user_id) ON DELETE CASCADE,
     stamp INTEGER NOT NULL, pid INTEGER NOT NULL, started INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS editor_git_notice (
+    user_id TEXT PRIMARY KEY NOT NULL REFERENCES editor_focus(user_id) ON DELETE CASCADE,
+    design_id TEXT NOT NULL, draft_id TEXT, stamp INTEGER NOT NULL, message TEXT
+);
 "#;
 
 /// The app and standalone server share a library within each build profile.
@@ -363,6 +367,7 @@ impl Db {
         conn.pragma_update(None, "journal_mode", "WAL").map_err(sql("enable WAL"))?;
         Self::configure(&conn)?;
         conn.execute_batch(SCHEMA).map_err(sql("create schema"))?;
+        branches::migrate(&conn)?;
         comments::migrate(&conn)?;
         migrate_asset_scope(&conn)?;
         let now = now_ms();

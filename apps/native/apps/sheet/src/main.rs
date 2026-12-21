@@ -101,6 +101,8 @@ pub struct App {
     last_db_stamp: Option<(u64, i64)>,
     external_edits: editor::ExternalEdits,
     git_job: Option<repository::Job>,
+    git_notice_since: i64,
+    git_home_error: Option<(String, f64)>,
     save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     last_press_haptic: Option<f64>,
     pan_key: Option<rune::PhysicalKeyCode>,
@@ -240,6 +242,8 @@ impl App {
             last_db_stamp: None,
             external_edits: Default::default(),
             git_job: None,
+            git_notice_since: sheet_db::now_ms(),
+            git_home_error: None,
             save_wake: None,
             last_press_haptic: None,
             pan_key: None,
@@ -650,6 +654,15 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = onboarding::poll(s, tx);
     changed |= s.poll_figma_import(tx);
     changed |= repository::poll(s, tx);
+    if let Some((_, until)) = &mut s.git_home_error {
+        if *until == 0.0 { *until = clock + 6.0; }
+        if *until <= clock || !matches!(s.screen, Screen::Home(_)) {
+            s.git_home_error = None;
+            changed = true;
+        } else {
+            tx.wake_at(*until);
+        }
+    }
     #[cfg(target_os = "macos")]
     if let Some(updates) = &mut s.updates {
         changed |= updates.poll(tx, s.settings.as_ref().is_some_and(|st| st.section == settings::Section::Updates));
@@ -742,6 +755,15 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                 let before = e.comments.clone();
                 refresh_ok &= e.refresh_comments(db);
                 changed |= before != e.comments;
+                match repository::agent_notice(e, db, &mut s.git_notice_since) {
+                    Ok(true) => {
+                        changed = true;
+                        tx.wake_after(Duration::ZERO);
+                    }
+                    Ok(false) => {}
+                    Err(error) if error.is_busy() => refresh_ok = false,
+                    Err(error) => eprintln!("Could not read Git notifications ({error})."),
+                }
             }
             // A notice leaves on its own after six seconds.
             match (&e.status, &e.status_seen) {
@@ -822,6 +844,10 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     // `instant_changes`: layout, text, mounts and screen switches land at once instead of on
     // Rune's default springs and fades. Menus, dialogs and toasts opt back in.
     let mut root = el().key("root").w_full().h_full().instant_changes().child(screen);
+    if let Some((message, _)) = &s.git_home_error {
+        let toast = widgets::toast(&s.theme(cx), "git/error", message, widgets::Notice::Error, |s| s.git_home_error = None);
+        root = root.child(el().pin(None, None, Some(20.), Some(20.)).child(toast));
+    }
     #[cfg(target_os = "macos")]
     if let Some(notice) = updates::notice(s, &s.theme(cx)) {
         root = root.child(notice);

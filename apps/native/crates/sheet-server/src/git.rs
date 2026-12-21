@@ -1,5 +1,6 @@
-//! Headless access for agents and pull request checks. Only explicit local
-//! commands can link directories or write checkpoints. MCP stays sandboxed.
+//! Only the local CLI and desktop can choose a checkout. Agent actions use
+//! that connection and require the expected branch plus confirmation.
+pub(crate) mod agent;
 use sheet_db::{
     Db, DbError, b64,
     repository::{Snapshot, revisions},
@@ -78,8 +79,11 @@ fn report(root: &Path, base: &str, head: &str, path: &Path) -> Result<String, Db
     let mut designs = 0;
     let mut incomplete = false;
     revisions::compare(root, base, head, |before, after| {
-        let name = after.as_ref().or(before.as_ref()).map_or("", |s| &s.document.name);
-        writeln!(file, "<h2>{}</h2>", html(name)).map_err(invalid)?;
+        let name = match (&before, &after) {
+            (Some(a), Some(b)) if a.document.name != b.document.name => format!("{} → {}", a.document.name, b.document.name),
+            _ => after.as_ref().or(before.as_ref()).map_or_else(String::new, |s| s.document.name.clone()),
+        };
+        writeln!(file, "<h2>{}</h2>", html(&name)).map_err(invalid)?;
         let (a, left) = side(before);
         let (b, right) = side(after);
         let diff = a.diff(&b);

@@ -1,5 +1,8 @@
 //! Git transports selected versions. Autosave never touches a checkout.
-//! Only an explicit design-only commit stages files. No network access.
+//! Only an explicit design-only commit stages files.
+mod process;
+mod remote;
+pub use remote::PullRequest;
 pub mod revisions;
 mod snapshot;
 pub use snapshot::Snapshot;
@@ -17,6 +20,13 @@ fn error(e: impl std::fmt::Display) -> DbError {
     DbError::Invalid(e.to_string())
 }
 fn io(e: std::io::Error) -> DbError {
+    match e.kind() {
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => {
+            return error("Access denied. Check the repository’s file permissions or choose a writable checkout. Your local version is safe.");
+        }
+        std::io::ErrorKind::StorageFull => return error("The disk is full. Free some space and retry. Your local version is safe."),
+        _ => {}
+    }
     error(format!("Could not access the design in Git ({e}). Check permissions and available space. Your local version is safe."))
 }
 
@@ -41,17 +51,82 @@ fn command(root: &Path) -> Command {
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
+        .env("LC_ALL", "C")
+        .env("GCM_INTERACTIVE", "never")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env("GIT_ASKPASS", "")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0");
     git
 }
 
 fn text(folder: &Path, args: &[&str]) -> Result<String> {
-    let output = command(folder).args(args).output().map_err(|e| error(format!("Could not start Git ({e}). Check the folder and Git installation.")))?;
+    let output = command(folder).args(args).output().map_err(|e| match e.kind() {
+        std::io::ErrorKind::PermissionDenied => error("Git cannot access this folder. Check your permissions or connect another checkout."),
+        std::io::ErrorKind::NotFound if !folder.is_dir() => error("The Git folder is missing. Restore it or reconnect to its new location."),
+        _ => error(format!("Could not start Git ({e}). Check the folder and Git installation.")),
+    })?;
     if !output.status.success() {
-        return Err(error(format!("Git {} failed. Check the repository and switch to a local branch.", args[0])));
+        return Err(process::failure(&output, "Git could not read this checkout. Check the repository and switch to a local branch."));
     }
     Ok(String::from_utf8(output.stdout).map_err(error)?.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+/// Use Git's worktree-specific lock names. A switch takes the index lock
+/// before updating checkout files. Never remove a lock owned by another client.
+fn lock(dir: &Path, name: &str) -> Result<tempfile::TempPath> {
+    tempfile::Builder::new().prefix(name).rand_bytes(0).tempfile_in(dir).map(|file| file.into_temp_path()).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => error("Git is busy. Wait for the other Git operation to finish and retry."),
+        _ => io(e),
+    })
+}
+
+struct CheckoutLock {
+    dir: PathBuf,
+    index: tempfile::TempPath,
+}
+
+impl CheckoutLock {
+    fn acquire(tree: &Worktree) -> Result<Self> {
+        let dir = PathBuf::from(text(&tree.root, &["rev-parse", "--absolute-git-dir"])?);
+        let index = lock(&dir, "index.lock")?;
+        tree.verify()?;
+        Worktree::ready(&dir)?;
+        Ok(Self { dir, index })
+    }
+
+    fn commit(self, tree: &Worktree, path: &str, message: &str, verify_files: impl FnOnce() -> Result<()>) -> Result<String> {
+        // Git writes to a private copy while we own the real index lock. Only
+        // install it after a successful commit. Unrelated staged entries survive.
+        let index = self.dir.join("index");
+        let run = |args: &[&str], fallback: &str| {
+            let output = command(&tree.root)
+                .env("GIT_INDEX_FILE", self.index.as_os_str())
+                .env("SHEET_EXPECTED_HEAD", format!("refs/heads/{}", tree.branch))
+                .args(args)
+                .output()
+                .map_err(io)?;
+            if output.status.success() { Ok(()) } else { Err(process::failure(&output, fallback)) }
+        };
+        if index.try_exists().map_err(io)? {
+            fs::copy(&index, &self.index).map_err(io)?;
+        } else {
+            run(&["read-tree", "--empty"], "Git could not initialize the index. Check the repository and try again.")?;
+        }
+        run(&["add", "-A", "--", path], "Git could not stage the design. Check ignore rules and permissions.")?;
+        verify_files()?;
+        tree.verify()?;
+        // Also reject a direct ref change at Git's prepared transaction on
+        // versions with configurable hooks. Do not replace user hooks.
+        const GUARD: &str =
+            r#"hook.sheet-checkout.command=if test "$1" = prepared; then test "$(git symbolic-ref -q HEAD)" = "$SHEET_EXPECTED_HEAD" || exit 1; fi; :"#;
+        run(
+            &["-c", "hook.sheet-checkout.event=reference-transaction", "-c", GUARD, "commit", "--only", "-m", message, "--", path],
+            "Git could not commit. The original index is unchanged. Check the branch, author, signing and hooks.",
+        )?;
+        self.index.persist(&index).map_err(|e| error(format!("Git committed but could not update the index ({e}). Review staged files in Git.")))?;
+        text(&tree.root, &["rev-parse", "--verify", &format!("refs/heads/{}", tree.branch)])
+    }
 }
 
 impl Worktree {
@@ -81,6 +156,26 @@ impl Worktree {
             return Err(error(format!("The Git branch changed. Switch back to {} or connect the new branch to a draft.", self.branch)));
         }
         Ok(())
+    }
+
+    fn ready(git: &Path) -> Result<()> {
+        for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_START"] {
+            if git.join(marker).try_exists().map_err(io)? {
+                return Err(error("Finish the merge, rebase or other operation in Git before continuing."));
+            }
+        }
+        Ok(())
+    }
+
+    fn index_status(&self, id: &str) -> Result<Status> {
+        let status = text(&self.root, &["status", "--porcelain", "--ignored", "--untracked-files=all", "--", &format!("design/{id}")])?;
+        Ok(if status.is_empty() {
+            Status::Committed
+        } else if status.lines().all(|s| s.starts_with(' ') || s.starts_with("??")) {
+            Status::Written
+        } else {
+            Status::ReviewIndex
+        })
     }
 
     fn select(&self, folder: &Path) -> Result<PathBuf> {
@@ -126,10 +221,13 @@ pub enum Status {
 }
 
 impl Link {
-    pub fn inspect(&self, id: &str) -> Result<(Status, String)> {
+    pub fn inspect(&self, id: &str) -> Result<(Status, Vec<String>)> {
         let tree = Worktree::discover(&self.tree.root)?;
-        let remotes = text(&tree.root, &["remote"])?.lines().collect::<Vec<_>>().join(", ");
-        if tree != self.tree {
+        if tree.root != self.tree.root {
+            return Err(error("This folder is no longer the connected Git checkout. Reconnect the repository in History."));
+        }
+        let remotes = text(&tree.root, &["remote"])?.lines().map(str::to_owned).collect();
+        if tree.branch != self.tree.branch {
             return Ok((Status::Switched(tree.branch), remotes));
         }
         let files = current(&tree.directory(id)?)?;
@@ -140,14 +238,7 @@ impl Link {
         } else if self.version.is_none() {
             Status::Local
         } else {
-            let status = text(&tree.root, &["status", "--porcelain", "--ignored", "--untracked-files=all", "--", &format!("design/{id}")])?;
-            if status.is_empty() {
-                Status::Committed
-            } else if status.lines().all(|s| s.starts_with(' ') || s.starts_with("??")) {
-                Status::Written
-            } else {
-                Status::ReviewIndex
-            }
+            tree.index_status(id)?
         };
         Ok((state, remotes))
     }
@@ -167,6 +258,37 @@ fn current(dir: &Path) -> Result<Option<String>> {
 }
 
 impl Db {
+    // The standalone stdio server and the desktop can be separate processes.
+    // Keep only the latest result for the focused canvas, cleared with focus.
+    pub fn notify_git(&self, id: &str, draft: Option<&str>, message: Option<&str>) -> Result<()> {
+        let affected = self
+            .conn
+            .execute(
+                "INSERT INTO editor_git_notice(user_id, design_id, draft_id, stamp, message)
+             SELECT user_id, design_id, draft_id, ?4, ?5 FROM editor_focus
+             WHERE user_id=?1 AND design_id=?2 AND draft_id IS ?3
+             ON CONFLICT(user_id) DO UPDATE SET design_id=excluded.design_id, draft_id=excluded.draft_id,
+               stamp=max(excluded.stamp,editor_git_notice.stamp+1), message=excluded.message",
+                params![LOCAL_USER, id, draft, now_ms(), message],
+            )
+            .map_err(sql("notify editor of Git action"))?;
+        if affected != 0 {
+            self.signal_if_committed();
+        }
+        Ok(())
+    }
+
+    pub fn git_notice(&self, id: &str, draft: Option<&str>, since: i64) -> Result<Option<(i64, Option<String>)>> {
+        self.conn
+            .query_row(
+                "SELECT stamp, message FROM editor_git_notice WHERE user_id=?1 AND design_id=?2 AND draft_id IS ?3 AND stamp>?4",
+                params![LOCAL_USER, id, draft, since],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(sql("read Git notice"))
+    }
+
     fn checkpoint_message(&self, id: &str, draft: Option<&str>, version: &str) -> Result<String> {
         self.conn
             .query_row(
@@ -182,24 +304,22 @@ impl Db {
     /// Never stage the application, replace a partial stage, bypass hooks, or
     /// let an ignore rule silently drop one of a checkpoint's dependencies.
     pub fn commit_repository(&self, id: &str, draft: Option<&str>, expected: &Link) -> Result<String> {
-        let root = &expected.tree.root;
         let path = format!("design/{id}");
         let version = expected.version.as_deref().ok_or_else(|| error("Write a saved version first."))?;
         let message = self.checkpoint_message(id, draft, version)?;
+        let checkout = CheckoutLock::acquire(&expected.tree)?;
         if self.repository(id, draft)?.as_ref() != Some(expected)
             || self.live_design_revision(id, draft)?.is_none()
             || !matches!(expected.inspect(id)?.0, Status::Written)
         {
             return Err(error("The branch or design changed. Refresh History before committing."));
         }
-        expected.tree.verify()?;
-        text(root, &["add", "-A", "--", &path])?;
-        if current(&expected.tree.directory(id)?)? != expected.fingerprint || expected.tree.verify().is_err() {
-            return Err(error("The checkout changed during staging. Review the staged design in your Git client."));
-        }
-        text(root, &["commit", "--only", "-m", &message, "--", &path])
-            .map_err(|_| error("Git could not commit. The design is staged. Check your author, signing and hooks in your Git client."))?;
-        text(root, &["rev-parse", "--short", "HEAD"])
+        checkout.commit(&expected.tree, &path, &message, || {
+            if current(&expected.tree.directory(id)?)? != expected.fingerprint {
+                return Err(error("The design changed during staging. Refresh History and review the files."));
+            }
+            Ok(())
+        })
     }
 
     pub fn repository(&self, id: &str, draft: Option<&str>) -> Result<Option<Link>> {
@@ -321,7 +441,7 @@ impl Db {
         self.checkpoint_message(id, draft, version)?;
         let tree = &expected.tree;
         tree.verify()?;
-        let dir = tree.directory(id)?;
+        tree.directory(id)?;
         let parent = tree.root.join("design");
         fs::create_dir_all(&parent).map_err(io)?;
         let stage = tempfile::Builder::new().prefix(".sheet-write-").tempdir_in(&parent).map_err(io)?;
@@ -333,10 +453,16 @@ impl Db {
         }
         snapshot.write(&next)?;
         let fingerprint = snapshot::fingerprint(&next)?;
+        let checkout = CheckoutLock::acquire(tree)?;
+        let _head = lock(&checkout.dir, "HEAD.lock")?;
+        tree.verify()?;
+        let dir = tree.directory(id)?;
+        if matches!(tree.index_status(id)?, Status::ReviewIndex) {
+            return Err(error("Resolve staged, ignored or conflicted design files in Git before writing."));
+        }
         if current(&dir)? != expected.fingerprint {
             return Err(error("This design changed in Git. Open it from Git and review the changes before writing again."));
         }
-        tree.verify()?;
         let tx = self.conn.unchecked_transaction().map_err(sql("begin checkpoint"))?;
         if self.repository(id, draft)?.as_ref() != Some(expected) || self.live_design_revision(id, draft)?.is_none() {
             return Err(error("The Git connection or draft changed. Reopen History and retry."));
@@ -376,6 +502,15 @@ impl Db {
         let dir = tree.directory(id)?;
         if dir.canonicalize().map_err(io)? != folder.canonicalize().map_err(io)? {
             return Err(error("Choose a design inside the repository’s design folder."));
+        }
+        self.open_checkout(tree, id)
+    }
+
+    pub fn open_checkout(&self, tree: Worktree, id: &str) -> Result<Opened> {
+        tree.verify()?;
+        let dir = tree.directory(id)?;
+        if !dir.try_exists().map_err(io)? {
+            return Err(error("This branch has no checkpoint for the design. Restore it in Git or connect a draft in History."));
         }
         let (snapshot, fingerprint) = Snapshot::read(&dir)?;
         let main_link = self.repository(id, None)?;
@@ -437,8 +572,8 @@ impl Db {
                     };
                     let branch = self.create_draft(id, &tree.branch)?;
                     tx.execute(
-                        "UPDATE design_draft SET base_canvas_document=?1,canvas_document=?2,base_revision=?3 WHERE id=?4 AND design_id=?5",
-                        params![base.to_json(), doc.to_json(), rev, branch.id, id],
+                        "UPDATE design_draft SET base_canvas_document=?1,canvas_document=?2,base_revision=?3,proposed_name=?6 WHERE id=?4 AND design_id=?5",
+                        params![base.to_json(), doc.to_json(), rev, branch.id, id, (base.name != doc.name).then_some(&doc.name)],
                     )
                     .map_err(sql("prepare Git draft"))?;
                     Some(branch.id)

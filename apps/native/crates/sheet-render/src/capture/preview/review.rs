@@ -184,6 +184,24 @@ mod tests {
     };
 
     #[test]
+    fn denied_images_make_even_identical_pixels_incomplete() {
+        let node = frame_node(FrameSpec { parent: None, order: 1., name: "Logo", width: 64., height: 48., left: 0., top: 0. });
+        let image = |mut node: sheet_model::Node, src: &str| {
+            if let sheet_model::Node::Element(e) = &mut node {
+                e.tag = "img".into();
+                e.attributes.insert("src".into(), src.into());
+            }
+            Arc::new(Document::empty("demo", "Checkout", 0.).apply(&Transaction::new("Logo", vec![Operation::NodeInsert { node }])).expect("insert").document)
+        };
+        let images = Images::embedded(Arc::new(|_| panic!("external images must stay blocked")));
+        let left = image(node.clone(), "https://example.invalid/logo.png");
+        let right = image(node, "file:///private/logo.png");
+        let result = compare(left, &images, right, &images).expect("comparison");
+        assert!(result.incomplete);
+        assert!(images.is_empty());
+    }
+
+    #[test]
     fn shared_color_changes_only_consuming_frames() {
         let mut doc = Document::empty("demo", "Checkout", 0.);
         let mut ops = doc.variable_ops(&[("brand".into(), Some("#1474de".into()))].into()).expect("color");

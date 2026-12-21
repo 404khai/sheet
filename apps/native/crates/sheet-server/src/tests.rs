@@ -3,6 +3,8 @@ use std::net::TcpStream;
 
 use serde_json::{Value, json};
 
+mod git;
+
 #[test]
 fn incremental_geometry_matches_a_cold_read_and_falls_back_when_frames_interact() {
     use crate::canvas_layout::{Boxes, PageCache};

@@ -83,6 +83,29 @@ preview. Check `valid` and `fresh`, then remove `dryRun` to commit.
 Inspect success and warnings before continuing. Writes already save;
 `commitVersion` adds a named history checkpoint, not a branch or a merge.
 
+## Publish with Git
+
+Use `gitStatus` on the intended design and draft. Connect locally in History
+or through `sheet git connect` first. Only use `confirmed: true` for actions
+the user has authorized. Preserve the same design and draft IDs throughout.
+
+1. Pass `branch` as `expectedBranch`. Take `version.id` from a successful
+   `commitVersion` and pass it as `versionId` to `writeGitVersion`. Inspect the diff.
+2. Use `commitGitVersion` with the same version ID for a design-only commit.
+   To combine design and code changes, commit them together in the checkout instead.
+3. Review all outgoing commits. Use `pushGitBranch` with a configured `remote`
+   and the reviewed full `head` as `expectedHead`. The whole branch is shared.
+4. Use `createGitPullRequest` with the same remote and SHA, `base`, `title`
+   and optional `body` for a same-repository GitHub.com PR. It uses local
+   GitHub CLI authentication. Check for an existing PR before retrying.
+5. For incoming files, use `checkedOutBranch` as `expectedBranch` for
+   `openGitChanges`. Review the returned draft, including any design rename,
+   with `compareBranch`. Resolve staged changes and Git conflicts in the checkout.
+
+Stop on an error. Report the reason and preserve local work. If a network call
+times out, verify the remote branch or existing PR before retrying. Never force
+a push, change the destination or bypass branch protection to make it work.
+
 ## Use branches safely
 
 1. For a proposal, `createBranch {designId, name}` forks Main. For an existing

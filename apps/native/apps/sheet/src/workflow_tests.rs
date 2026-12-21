@@ -13,6 +13,30 @@ pub(crate) fn show_layers(rt: &mut rune::Runtime<App>) {
 }
 
 #[test]
+fn git_agent_errors_reach_only_the_focused_canvas_and_expire_once() {
+    let dir = tempfile::tempdir().expect("library");
+    let path = dir.path().join("git.db");
+    let mut app = App::init_at(path.clone(), true);
+    app.create();
+    let id = app.editor().expect("editor").design.id.clone();
+    app.git_notice_since = 0;
+    let step = |app: &mut App, clock| {
+        crate::poll(app, clock, &mut rune::Tx { clock, ..Default::default() });
+    };
+    step(&mut app, 0.0);
+    let agent = sheet_db::Db::open_worker(&path).expect("agent");
+    agent.notify_git(&id, None, Some("Access denied. Check your permissions.")).expect("notify");
+    step(&mut app, 1.0);
+    let message = app.editor().expect("editor").status.as_deref().expect("toast");
+    assert!(message.contains("Access denied"));
+    assert_eq!(crate::widgets::Notice::of(message), crate::widgets::Notice::Error);
+    step(&mut app, 7.1);
+    agent.notify_git(&id, Some("other"), Some("Wrong draft")).expect("wrong draft");
+    step(&mut app, 8.0);
+    assert!(app.editor().expect("editor").status.is_none());
+}
+
+#[test]
 fn quiet_home_and_editor_request_no_poll_or_redraw_after_a_notice_expires() {
     let mut app = App::init_at(":memory:".into(), true);
     let step = |app: &mut App, clock| {
