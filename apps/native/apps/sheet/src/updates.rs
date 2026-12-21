@@ -122,7 +122,7 @@ impl Updates {
         };
         let download = || {
             secondary(t, "settings/update/open", "Download").on_press(|_: &mut App, tx: &mut Tx| {
-                let _ = tx.open_url(&format!("{}/latest/download/Sheet-macos-arm64.dmg", sheet_updates::RELEASES));
+                let _ = tx.open_url(&format!("{}/latest/download/Sheet.dmg", sheet_updates::RELEASES));
             })
         };
         let control = match snap.state {

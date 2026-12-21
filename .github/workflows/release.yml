@@ -141,7 +141,9 @@ jobs:
         run: |
           release/examples/package-macos bundle
           cd bundle
-          mv Sheet-macos-arm64.dmg Sheet-macos-arm64.tar.zst Sheet_aarch64.app.tar.gz sheet-macos.json latest.json \
+          # Sheet 1.0.0's updater and the Homebrew cask download Sheet-macos-arm64.dmg.
+          cp Sheet.dmg Sheet-macos-arm64.dmg
+          mv Sheet.dmg Sheet-macos-arm64.dmg Sheet-macos-arm64.tar.zst Sheet_aarch64.app.tar.gz sheet-macos.json latest.json \
             "$GITHUB_WORKSPACE/out/"
 
       - uses: actions/upload-artifact@v6

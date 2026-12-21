@@ -53,5 +53,11 @@ if (( ${xcode_major:-0} >= 26 )); then
 fi
 # Ad-hoc signed, not notarized.
 codesign --force --deep --sign - "$app"
-hdiutil create -volname Sheet -srcfolder "$app" -ov -format UDZO "$out/Sheet-macos-arm64.dmg"
-echo "$out/Sheet-macos-arm64.dmg"
+# The DMG window shows Sheet.app next to an Applications link to drag it onto.
+stage="$out/dmg"
+mkdir -p "$stage"
+cp -R "$app" "$stage/"
+ln -s /Applications "$stage/Applications"
+hdiutil create -volname Sheet -srcfolder "$stage" -ov -format UDZO "$out/Sheet.dmg"
+rm -rf "$stage"
+echo "$out/Sheet.dmg"

@@ -8,7 +8,7 @@ The release workflow ([.github/workflows/release.yml](../.github/workflows/relea
 
 | Platform | Target | Native release artifact | Notes |
 | --- | --- | --- | --- |
-| **macOS** | Apple Silicon (`arm64`) | `Sheet-macos-arm64.dmg`, `Sheet-macos-arm64.tar.zst`, `sheet-macos.json`, `Sheet_aarch64.app.tar.gz`, `latest.json` | Requires macOS 13.0+. Run `Sheet.app` from a writable Applications folder, not the mounted DMG. |
+| **macOS** | Apple Silicon (`arm64`) | `Sheet.dmg`, `Sheet-macos-arm64.tar.zst`, `sheet-macos.json`, `Sheet_aarch64.app.tar.gz`, `latest.json` | Requires macOS 13.0+. Run `Sheet.app` from a writable Applications folder, not the mounted DMG. |
 | **Windows** | x64 | `Sheet-windows-x64.zip` | Contains `Sheet.exe`, `sheet-mcp.exe`, and license files. |
 | **Linux** | x64 (built on Ubuntu 22.04) | `Sheet-linux-x64.tar.gz` | Contains `sheet`, `sheet-mcp`, icons, `install-desktop.sh`, and license files. |
 
@@ -90,7 +90,7 @@ cd apps/native
 scripts/bundle-macos.sh 1.0.0
 ```
 
-Output lands in `apps/native/target/bundle/` (`Sheet.app` and `Sheet-macos-arm64.dmg`). The bundle registers the `sheet://` URL scheme (`CFBundleIdentifier` `design.sheet.desktop`) and declares `LSMinimumSystemVersion` `13.0`.
+Output lands in `apps/native/target/bundle/` (`Sheet.app` and `Sheet.dmg`, which holds Sheet.app and an Applications link). The bundle registers the `sheet://` URL scheme (`CFBundleIdentifier` `design.sheet.desktop`) and declares `LSMinimumSystemVersion` `13.0`.
 
 ## macOS in-app updates
 
@@ -111,7 +111,7 @@ Pushing a stable `vX.Y.Z` tag triggers [.github/workflows/release.yml](../.githu
 4. Two feeds are uploaded:
    - `sheet-macos.json` + `Sheet-macos-arm64.tar.zst`: Native Rune updater verifies the Ed25519 signature, release sequence, and SHA-256 before replacing the bundle.
    - `latest.json` + `Sheet_aarch64.app.tar.gz`: Legacy updater feed for migrating earlier macOS installations.
-   - `Sheet-macos-arm64.dmg`: Standalone download.
+   - `Sheet.dmg`: Standalone download. A copy named `Sheet-macos-arm64.dmg` serves the Homebrew cask and Sheet 1.0.0's updater.
 5. Once all three platforms succeed, one job creates the GitHub release with every artifact and generated release notes.
 6. For the latest release, **Update Homebrew cask** commits the version and DMG SHA-256 to `DeepanshuMishraa/homebrew-tap`. The `HOMEBREW_TAP_DEPLOY_KEY` Actions secret holds the private key for a write-enabled deploy key on that repository. If the tap update fails, rerun the failed job. The published release stays intact.
 

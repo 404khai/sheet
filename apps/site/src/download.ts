@@ -13,7 +13,7 @@ export function detectPlatform(): Platform | null {
 }
 
 const files = {
-  macOS: ['Sheet-macos-arm64.dmg'],
+  macOS: ['Sheet.dmg', 'Sheet-macos-arm64.dmg'],
   Windows: ['Sheet-windows-x64.zip', 'Sheet-windows-x64.exe'],
   Linux: ['Sheet-linux-x64.tar.gz', 'Sheet-linux-x64.AppImage'],
 }

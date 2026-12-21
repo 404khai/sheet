@@ -47,7 +47,7 @@ Or download a release archive from [GitHub Releases](https://github.com/Deepansh
 
 | Platform | Release artifacts |
 | --- | --- |
-| **macOS (Apple Silicon)** | `Sheet-macos-arm64.dmg` + signed in-app updates (`sheet-macos.json`, `Sheet-macos-arm64.tar.zst`) |
+| **macOS (Apple Silicon)** | `Sheet.dmg` + signed in-app updates (`sheet-macos.json`, `Sheet-macos-arm64.tar.zst`) |
 | **Windows (x64)** | `Sheet-windows-x64.zip` (`Sheet.exe` + `sheet-mcp.exe`) |
 | **Linux (x64)** | `Sheet-linux-x64.tar.gz` (`sheet`, `sheet-mcp`, `install-desktop.sh`) |
 
