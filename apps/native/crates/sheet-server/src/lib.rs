@@ -70,8 +70,9 @@ const WORKERS: usize = 16;
 pub const INSTRUCTIONS: &str = r#"Use getSelection for the current editor or selection, listDesigns for a named design. An explicit target and revision suffice. Keep draftId on every call for a branch, omit for Main.
 
 Design craft first:
-- Commit to a distinctive visual direction for the subject before writing: intentional surface/ink palette, one purposeful accent, clear typographic hierarchy (display scale, quiet labels, tabular numerals for times/metrics using system fonts), and one signature focal visual rather than generic dark cards, uniform boxed sections, or decorative pill clusters.
-- Budget exact frame width and height so every column and section feels intentionally proportioned—no dead vertical voids, clipped copy, or sparse unlabeled charts. Give original artwork, covers and data visuals layered geometric detail and strong contrast (>=4.5:1 for body copy).
+- Let one subject or typographic idea dominate so the purpose and next action read in 3 seconds. Take color from material or light: 2-3 restrained grounds (main, stepped surface, optional deep contrast rail) + one purposeful accent; avoid preset purple, neon, heavy glow, and pure-white cards on cream.
+- Organize with space, aligned grid baselines, nested radii, 1px low-alpha borders, and one-color icons. Skip decorative pills/badges, eyebrow clutter, card trios, routine arrows, and boxed-every-section layouts. Set clear type hierarchy (display scale, quiet labels, tabular numerals for times/metrics using system fonts) with >=4.5:1 body contrast.
+- Budget exact frame width and height with zero dead voids, clipping, or unlabeled charts. Give original artwork and covers multi-tone depth (light/mid/dark tones, consistent light direction, detail across silhouette, parts and fine marks) so nothing reads flat.
 
 Fast, low-token builds:
 - On a blank desktop canvas for a single-screen frame, write ONE complete sized root (<div data-name="…" style="width:1200px;height:800px">) with <style> (:root variables + shared classes) in a single writeHtml call with preview:"final".

@@ -50,11 +50,14 @@ claims. Replace “Unlock possibilities” with what someone gets; replace
 “Continue” with “Review order” when that is the actual next step.
 
 **Try subtraction first.** If every section is boxed, remove the boxes and
-regroup with alignment and space. Add a surface back only when it signals
-containment, elevation or selection. If every label is a pill and every
-heading has an icon, reserve those cues for true status and recognition.
-If a section still feels empty, improve the content, scale or crop before
-adding decoration. A generous blank area can be the composition's strongest edge.
+regroup with alignment, nested radii, 1 px low-alpha hairlines, and space.
+Add a surface back only when it signals containment, elevation or selection.
+Skip decorative pills/badges, eyebrow clutter, routine arrows, card trios,
+preset purple/neon, heavy glow, and pure-white cards on cream grounds. Use
+one-color icons and let one subject or typographic idea dominate in three
+seconds. Give drawn artwork and covers multi-tone depth (light, mid, dark
+tones and fine marks) rather than flat fills. A generous blank area can be
+the composition's strongest edge.
 
 ## Give the frame a rhythm
 
