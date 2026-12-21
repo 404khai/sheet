@@ -1205,6 +1205,29 @@ fn markup_and_style_blocks_become_nodes_and_rules() {
 }
 
 #[test]
+fn a_pre_keeps_its_line_breaks_indentation_and_blank_lines() {
+    let empty = Document::empty("d", "Pre", 0.0);
+    let html = "<pre>a\n  b\n\nc</pre><p>one\n  two</p><pre>\nlead</pre><pre>a\n<span>  b</span></pre>";
+    let plan = empty.import_html(html, crate::html::Target::Append { parent: None }).expect("import");
+    let doc = empty.apply(&Transaction::new("Import", plan.operations)).expect("apply").document;
+    let text_in = |root: &str| -> String {
+        let first = doc.index().children(root).first().cloned().expect("a text child");
+        match doc.nodes.get(&first) {
+            Some(Node::Text(t)) => t.text.clone(),
+            other => panic!("expected text, found {other:?}"),
+        }
+    };
+    assert_eq!(text_in(&plan.roots[0]), "a\n  b\n\nc");
+    assert_eq!(text_in(&plan.roots[1]), "one two", "outside a <pre> white space still collapses");
+    assert_eq!(text_in(&plan.roots[2]), "lead", "HTML drops the one newline right after the start tag");
+    let index = doc.index();
+    let nested = index.children(&plan.roots[3]);
+    assert_eq!(nested.len(), 2, "the <span> stays an element");
+    let inner = index.children(&nested[1])[0].clone();
+    assert!(matches!(doc.nodes.get(&inner), Some(Node::Text(t)) if t.text == "  b"), "a nested element inherits the preformatted text");
+}
+
+#[test]
 fn open_page_exports_keep_the_arrangement_and_ignore_hidden_frames() {
     use crate::frames::{FrameSpec, PageSpec, frame_node, page_node};
     let page = page_node(PageSpec { name: "Cards", order: 1., width: 1440., height: 900., background: None, open: true });
