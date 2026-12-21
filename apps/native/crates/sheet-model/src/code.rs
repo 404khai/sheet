@@ -426,7 +426,7 @@ impl<'d> Writer<'d> {
         let pad = "  ".repeat(depth);
         let is_root = c.template_root_ids.first().is_some_and(|r| r == id);
         let hidden_by = c.props.iter().find_map(|p| match &p.kind {
-            PropKind::Boolean { target: Some(t), .. } if t == id => Some(p.name.clone()),
+            PropKind::Boolean { target: Some(t), .. } if t == id => Some(sheet_jsx::prop_local(&p.name)),
             _ => None,
         }).or_else(|| part?.show.as_ref().map(sheet_jsx::Expr::jsx));
         let (open, close, inner_pad) = match &hidden_by {
@@ -439,7 +439,7 @@ impl<'d> Writer<'d> {
         match self.doc.nodes.get(id).cloned() {
             Some(Node::Text(t)) => {
                 let text = c.props.iter().find_map(|p| match &p.kind {
-                    PropKind::Text { target } if target == id => Some(p.name.clone()),
+                    PropKind::Text { target } if target == id => Some(sheet_jsx::prop_local(&p.name)),
                     _ => None,
                 }).or_else(|| part?.text.as_ref().map(sheet_jsx::Expr::jsx));
                 let value = match (overrides, text) {
@@ -453,9 +453,9 @@ impl<'d> Writer<'d> {
                 let mut extra: Vec<(String, String)> = Vec::new();
                 for p in &c.props {
                     match &p.kind {
-                        PropKind::Variant { .. } if is_root => extra.push((crate::components::data_attribute(&p.name), p.name.clone())),
-                        PropKind::Boolean { .. } if is_root => extra.push((crate::components::data_attribute(&p.name), p.name.clone())),
-                        PropKind::Attribute { target, attribute } if target == id => extra.push((attribute.clone(), p.name.clone())),
+                        PropKind::Variant { .. } if is_root => extra.push((crate::components::data_attribute(&p.name), sheet_jsx::prop_local(&p.name))),
+                        PropKind::Boolean { .. } if is_root => extra.push((crate::components::data_attribute(&p.name), sheet_jsx::prop_local(&p.name))),
+                        PropKind::Attribute { target, attribute } if target == id => extra.push((attribute.clone(), sheet_jsx::prop_local(&p.name))),
                         _ => {}
                     }
                 }
@@ -546,10 +546,12 @@ impl<'d> Writer<'d> {
                 PropKind::Boolean { default, .. } => ("boolean".to_owned(), Some(default.to_string())),
                 PropKind::Slot { .. } => (if self.standalone { "React.ReactNode" } else { "ReactNode" }.to_owned(), None),
             };
-            fields.push(format!("  {}?: {ty};", p.name));
+            let local = sheet_jsx::prop_local(&p.name);
+            let (key, binding) = if local == p.name { (p.name.clone(), local) } else { (js_string(&p.name), format!("{}: {local}", js_string(&p.name))) };
+            fields.push(format!("  {key}?: {ty};"));
             params.push(match default.filter(|_| !c.program.as_ref().is_some_and(|program| program.optional.contains(&p.name))) {
-                Some(d) => format!("{} = {d}", p.name),
-                None => p.name.clone(),
+                Some(d) => format!("{binding} = {d}"),
+                None => binding,
             });
         }
         if !self.standalone {

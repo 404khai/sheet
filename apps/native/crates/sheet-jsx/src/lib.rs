@@ -10,9 +10,9 @@ mod lower;
 mod props;
 mod syntax;
 
-pub use expr::{Expr, Value, identifier};
+pub use expr::{Expr, Value, attribute_prop, identifier, prop_local};
 pub use lower::parse;
-pub use props::{Parameters, VariantParameter, parameters, variant_parameter};
+pub use props::{Parameters, VariantParameter, locals, parameters, variant_parameter};
 pub use syntax::{StyleValue, Usage, function_range, single_component_name, usage};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

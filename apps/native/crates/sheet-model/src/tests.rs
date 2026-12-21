@@ -883,6 +883,61 @@ mod linked {
     }
 
     #[test]
+    fn aria_and_data_props_renamed_in_the_signature_import_render_and_export() {
+        let def = r#"export function Badge({ children, className = "badge", 'aria-label': ariaLabel, "data-testid": testId = "badge" }: { children?: ReactNode; className?: string; 'aria-label'?: string; "data-testid"?: string }) {
+            return <span className={className} aria-label={ariaLabel} data-testid={testId}>{children}</span>
+        }"#;
+        let (doc, id) = import(&Document::empty("d", "Badges", 0.), &source("Badge", "Badge.tsx", def));
+        let names: Vec<_> = doc.components[&id].props.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["children", "className", "aria-label", "data-testid"]);
+        let doc = edit(&doc, vec![Operation::InstanceCreate {
+            id: Some("one".into()), root_id: Some("root-one".into()), parent_id: None, component_id: id.clone(), order: 1.,
+            props: [("aria-label".into(), PropValue::Text("Unread".into()))].into(), slots: Default::default(),
+        }]);
+        let root = doc.element("root-one").unwrap();
+        assert_eq!(root.attributes["aria-label"], "Unread");
+        assert_eq!(root.attributes["data-testid"], "badge");
+        let tsx = doc.to_react(None, Styling::Inline, Lang::Tsx).unwrap();
+        assert!(tsx.contains(r#""aria-label"?: string;"#) && tsx.contains(r#""aria-label": ariaLabel"#), "{tsx}");
+        assert!(tsx.contains(r#""data-testid": dataTestid = "badge""#) && tsx.contains("aria-label={ariaLabel}"), "{tsx}");
+        assert!(tsx.contains(r#"<Badge aria-label="Unread" "#), "{tsx}");
+        let caller = r#"function Inbox(){ return <Badge aria-label="New" /> }"#;
+        let (doc, _) = import(&doc, &source("Inbox", "Inbox.tsx", caller));
+        assert!(doc.instances.values().any(|i| i.props.get("aria-label") == Some(&PropValue::Text("New".into()))));
+        let clash = r#"export function Tag({ ariaLabel, 'aria-label': label }: { ariaLabel?: string; 'aria-label'?: string }) { return <i aria-label={label}>{ariaLabel}</i> }"#;
+        assert!(Document::empty("d", "Tags", 0.).import_component(&source("Tag", "Tag.tsx", clash)).unwrap_err().contains("local name"));
+        let clash = r#"export function Tag({ 'data-a1': a, 'data-a-1': b }: { 'data-a1'?: string; 'data-a-1'?: string }) { return <i data-a1={a} data-a-1={b} /> }"#;
+        assert!(Document::empty("d", "Tags", 0.).import_component(&source("Tag", "Tag.tsx", clash)).unwrap_err().contains("local name"));
+    }
+
+    #[test]
+    fn variant_sync_writes_renamed_props_through_their_source_locals() {
+        let def = r#"export function Card({ title: heading = "A", subtitle: title = "B" }: { title?: string; subtitle?: string }) { return <section title={heading}>{title}</section> }"#;
+        let caller = r#"function Planner(){ return <Card key="one" /> }"#;
+        let (doc, id) = import(&Document::empty("d", "Plants", 0.), &source("Card", "Card.tsx", def));
+        let doc = edit(&doc, vec![Operation::InstanceCreate {
+            id: Some("one".into()), root_id: Some("root-one".into()), parent_id: None,
+            component_id: id.clone(), order: 1., props: Default::default(), slots: Default::default(),
+        }]);
+        let link = LinkUsage { instance_id: "one".into(), path: "Planner.tsx".into(), owner: "Planner".into(), code: caller.into(), key: Some("one".into()), ..Default::default() };
+        let doc = edit(&doc, doc.link_usage(&link).unwrap());
+        let doc = edit(&doc, vec![Operation::InstanceSetOverride {
+            instance_id: "one".into(), id: "root-one".into(), value: Override::Attributes {
+                attributes: [("title".into(), Some("X".into()))].into(), properties: Default::default(),
+            },
+        }]);
+        let request = Sync { scope: Scope::Variant, instance_id: Some("one".into()), code: def.into(),
+            usage_code: Some(caller.into()), variant_value: Some("tile".into()), ..Default::default() };
+        let mut plan = doc.preview_component_sync(&request).unwrap();
+        let new_def = plan.files[0].apply(def).unwrap();
+        assert!(new_def.contains(r#"title={variant === "tile" ? "X" : heading}"#), "{new_def}");
+        assert!(new_def.contains("{title}</section>"), "{new_def}");
+
+        let clash = Sync { variant_name: Some("heading".into()), ..request };
+        assert!(doc.preview_component_sync(&clash).unwrap_err().contains("renamed prop"));
+    }
+
+    #[test]
     fn extract_a_variant_to_its_definition_and_only_the_linked_key() {
         let def = r#"export function Card({ title }: { title: string }) { return <section style={{padding: 10}}>{title}</section> }"#;
         let caller = r#"function Planner(){ return <><Card key="one" title="Mint"/><Card key="two" title="Basil"/></> }"#;
