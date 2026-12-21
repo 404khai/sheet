@@ -2,7 +2,27 @@
 //! commit. Never accept a refspec, URL, or working directory from the agent.
 use super::{Link, Publication, Result, Status, Worktree, command, error, process::network, text};
 use serde_json::{Value, json};
+use std::path::Path;
 use std::process::Command;
+
+/// A remote name can be retargeted after review, and passing its expanded URL
+/// directly applies Git's rewrite rules again. Use a fresh, command-local name
+/// with an explicit pushurl (disables pushInsteadOf) and an exact, single-pass
+/// insteadOf match. The reviewed URL is the result, never the input, of rewriting.
+fn routed_command(root: &Path, destination: &str) -> Result<(Command, String)> {
+    let route = sheet_model::new_id("sheet");
+    let mut git = command(root);
+    // A config key can contain '=' in a local path. Keep the key and value
+    // separate, preserving settings supplied by the parent process.
+    let count = std::env::var("GIT_CONFIG_COUNT").unwrap_or_default();
+    let slot = if count.is_empty() { 0 } else { count.parse::<u32>().map_err(|_| error("Invalid Git configuration count."))? };
+    let total = slot.checked_add(1).ok_or_else(|| error("Too many Git configuration entries."))?;
+    git.env("GIT_CONFIG_COUNT", total.to_string())
+        .env(format!("GIT_CONFIG_KEY_{slot}"), format!("url.{destination}.insteadOf"))
+        .env(format!("GIT_CONFIG_VALUE_{slot}"), &route)
+        .args(["-c", &format!("remote.{route}.url={route}"), "-c", &format!("remote.{route}.pushurl={route}")]);
+    Ok((git, route))
+}
 
 impl Worktree {
     pub fn head(&self) -> Result<Option<String>> {
@@ -41,23 +61,25 @@ impl Link {
     }
 
     pub(super) fn send(&self, publication: &Publication) -> Result<Option<(u64, String)>> {
-        let head = &publication.head;
-        let refspec = format!("{head}:refs/heads/{}", self.tree.branch);
-        let mut git = command(&self.tree.root);
         if publication.pr.is_some() {
             return self.create_pull_request(publication).map(Some);
         }
-        if let Some(login) = &publication.github_login {
-            git.args(["-c", "credential.https://github.com.helper=", "-c", github_helper(), "-c", &format!("credential.https://github.com.username={login}")]);
-        }
-        // get-url already applied insteadOf/pushInsteadOf. Passing its output
-        // as a URL would let Git apply another rule to the reviewed destination.
+        let mut git = self.push_command(publication)?;
+        network(&mut git, None, "Git could not confirm the push. Check the remote branch and your access before retrying. Your local commit is safe.")?;
+        Ok(None)
+    }
+
+    fn push_command(&self, publication: &Publication) -> Result<Command> {
         if self.target_id()? != publication.target {
             return Err(error("The Git destination changed. Check gitStatus again before pushing."));
         }
-        git.args(["push", "--porcelain", "--no-force", "--no-follow-tags", "--recurse-submodules=no", "--", &publication.remote, &refspec]);
-        network(&mut git, None, "Git could not confirm the push. Check the remote branch and your access before retrying. Your local commit is safe.")?;
-        Ok(None)
+        let (mut git, route) = routed_command(&self.tree.root, &publication.destination)?;
+        if let Some(login) = &publication.github_login {
+            git.args(["-c", "credential.https://github.com.helper=", "-c", github_helper(), "-c", &format!("credential.https://github.com.username={login}")]);
+        }
+        let refspec = format!("{}:refs/heads/{}", publication.head, publication.branch);
+        git.args(["push", "--porcelain", "--no-force", "--no-follow-tags", "--recurse-submodules=no", "--", &route, &refspec]);
+        Ok(git)
     }
 
     /// Only offer PR creation for a previously pushed branch. No implicit
@@ -79,11 +101,12 @@ impl Link {
         let base = format!("refs/heads/{base}");
         let branch = format!("refs/heads/{}", self.tree.branch);
         // Fetch and push can use different credentials and protocols.
-        if github_repo(&text(root, &["remote", "get-url", remote])?) != Some(repo) {
+        let fetch = text(root, &["remote", "get-url", remote])?;
+        if github_repo(&fetch) != Some(repo) {
             return Err(error("The Git fetch destination changed. Check gitStatus before opening a draft."));
         }
-        let mut git = command(root);
-        git.args(["ls-remote", "--refs", "--", remote, &branch, &base]);
+        let (mut git, route) = routed_command(root, &fetch)?;
+        git.args(["ls-remote", "--refs", "--", &route, &branch, &base]);
         let refs = network(&mut git, None, "Could not verify the remote branches. Check your connection and read access.")?;
         let refs = String::from_utf8(refs).map_err(error)?;
         let find = |name: &str| refs.lines().filter_map(|line| line.split_once('\t')).find(|(_, r)| *r == name).map(|(oid, _)| oid);
@@ -178,6 +201,29 @@ pub(super) fn github_repo(url: &str) -> Option<&str> {
     let (owner, repo) = path.split_once('/')?;
     let valid = |s: &str| !matches!(s, "" | "." | "..") && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'));
     (valid(owner) && valid(repo)).then_some(path)
+}
+
+#[test]
+fn dispatch_keeps_the_reviewed_url_when_remote_and_rewrites_change_after_the_last_check() {
+    let (tmp, db, id, _) = super::tests::fixture();
+    let root = tmp.path();
+    let link = db.repository(&id, None).expect("main").expect("linked");
+    let head = db.commit_repository(&id, None, &link).expect("initial");
+    let git = |args: &[&str]| text(root, args).expect("git");
+    let approved = "approved = destination.git";
+    git(&["init", "-q", "--bare", approved]);
+    git(&["init", "-q", "--bare", "other.git"]);
+    git(&["remote", "add", "origin", "./other.git"]);
+    git(&["remote", "set-url", "--push", "origin", &format!("./{approved}")]);
+    let request = link.publication("Agent", &id, None, "origin", &head, None).expect("review");
+    let mut dispatch = link.push_command(&request).expect("prepared");
+    git(&["remote", "set-url", "--push", "origin", "./other.git"]);
+    git(&["config", "url../other.git.insteadOf", &request.destination]);
+    git(&["config", "url../other.git.pushInsteadOf", "sheet"]);
+    assert!(link.push_command(&request).is_err(), "a new attempt needs review");
+    network(&mut dispatch, None, "push").expect("dispatch");
+    assert_eq!(text(&root.join(approved), &["rev-parse", "refs/heads/main"]).expect("approved"), head);
+    assert!(text(&root.join("other.git"), &["branch", "--list"]).expect("other").is_empty());
 }
 
 #[test]

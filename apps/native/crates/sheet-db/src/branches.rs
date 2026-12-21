@@ -104,7 +104,7 @@ pub(super) fn migrate(conn: &rusqlite::Connection) -> Result<(), DbError> {
         "SELECT NOT EXISTS (SELECT 1 FROM pragma_table_info('design_draft') WHERE name=?1)",
         [column], |r| r.get::<_, bool>(0),
     ).map_err(sql("check draft rename schema"));
-    if missing("reviewed_main_name")? {
+    if missing("fork_source")? {
         let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin draft migration"))?;
         if missing("proposed_name")? {
             tx.execute("ALTER TABLE design_draft ADD COLUMN proposed_name TEXT", []).map_err(sql("add proposed design names"))?;
@@ -118,6 +118,19 @@ pub(super) fn migrate(conn: &rusqlite::Connection) -> Result<(), DbError> {
                  WHEN NEW.status='applied' AND OLD.proposed_name IS NOT NULL AND NEW.reviewed_main_name IS NULL
                  BEGIN SELECT RAISE(ABORT, 'Update Sheet to review the proposed rename before applying this draft.'); END;"
             ).map_err(sql("protect draft rename review"))?;
+        }
+        // Legacy forks copy the base revision, but omit both their parent
+        // and its proposed name. They can be indistinguishable from a new
+        // draft off Main. Require an explicit source when this is ambiguous.
+        if missing("fork_source")? {
+            tx.execute_batch(
+                "ALTER TABLE design_draft ADD COLUMN fork_source TEXT;
+                 CREATE TRIGGER require_rename_fork BEFORE INSERT ON design_draft
+                 WHEN NEW.fork_source IS NULL AND NEW.proposed_name IS NULL AND EXISTS (
+                    SELECT 1 FROM design_draft WHERE design_id=NEW.design_id AND user_id=NEW.user_id
+                    AND base_revision=NEW.base_revision AND proposed_name IS NOT NULL)
+                 BEGIN SELECT RAISE(ABORT, 'Update Sheet before creating this branch to preserve the proposed rename.'); END;"
+            ).map_err(sql("protect draft renames on fork"))?;
         }
         tx.commit().map_err(sql("commit draft migration"))?;
     }
@@ -214,9 +227,9 @@ impl Db {
         let now = now_ms();
         self.conn
             .execute(
-                "INSERT INTO design_draft (id, design_id, user_id, name, description, status, base_shapes, shapes, base_pages, pages, canvas_version, base_canvas_version, base_canvas_document, canvas_document, base_revision, revision, created_at, updated_at, proposed_name)
-                 VALUES (?1, ?2, ?3, ?4, '', 'active', '[]', '[]', '[]', '[]', 3, 3, ?5, ?6, ?7, 0, ?8, ?8, ?9)",
-                params![id, design, LOCAL_USER, name, base, doc, base_revision, now, proposed_name],
+                "INSERT INTO design_draft (id, design_id, user_id, name, description, status, base_shapes, shapes, base_pages, pages, canvas_version, base_canvas_version, base_canvas_document, canvas_document, base_revision, revision, created_at, updated_at, proposed_name, fork_source)
+                 VALUES (?1, ?2, ?3, ?4, '', 'active', '[]', '[]', '[]', '[]', 3, 3, ?5, ?6, ?7, 0, ?8, ?8, ?9, ?10)",
+                params![id, design, LOCAL_USER, name, base, doc, base_revision, now, proposed_name, from.unwrap_or("main")],
             )
             .map_err(sql("create branch"))?;
         Ok(Draft { id, name: name.into(), proposed_name, description: String::new(), status: Status::Active, base_revision, revision: 0, proposed_at: None, applied_at: None, closed_at: None, created_at: now, updated_at: now })

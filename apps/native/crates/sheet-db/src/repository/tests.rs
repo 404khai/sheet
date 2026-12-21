@@ -79,7 +79,7 @@ fn push_uses_the_reviewed_destination_even_with_chained_rewrites() {
     git(root, &["config", &format!("url.{}.insteadOf", other.display()), reviewed.to_str().expect("path")]);
     let request = link.publication("Agent", &id, None, "origin", &head, None).expect("push");
     assert_eq!(Path::new(&request.destination), reviewed);
-    link.send(&request).expect("push through named remote");
+    link.send(&request).expect("push to the approved destination");
     assert_eq!(text(&reviewed, &["rev-parse", "refs/heads/main"]).expect("published"), head);
     assert!(text(&other, &["branch", "--list"]).expect("unapproved").is_empty());
 }
@@ -127,8 +127,9 @@ fn reopening_recovers_interrupted_writes_on_both_sides_of_the_sqlite_commit() {
         let next = stage.path().join(&id);
         Snapshot::collect(&db, doc).expect("collect").write(&next).expect("stage");
         let digest = snapshot::fingerprint(&next).expect("digest");
-        let write = checkpoint::Write::begin(&db.conn, &stage, &id, &before, &digest).expect("journal");
-        let locks = write.lock(&before.tree).expect("locks");
+        let write = checkpoint::Write::begin(&db.conn, stage, &id, &before, &digest).expect("journal");
+        write.lock().expect("locks");
+        let stage = write.stage();
         let index = root.join(".git/index.lock");
         let head = root.join(".git/HEAD.lock");
         Db::open(&library).expect("opening another window leaves a live writer alone");
@@ -139,7 +140,7 @@ fn reopening_recovers_interrupted_writes_on_both_sides_of_the_sqlite_commit() {
         db.link(&id, None, &after).expect("update");
         write.mark_committed(&tx).expect("record");
         if before.fingerprint.is_some() {
-            fs::rename(&dir, stage.path().join("previous")).expect("backup");
+            fs::rename(&dir, stage.join("previous")).expect("backup");
         }
         if step != "backup" {
             fs::rename(&next, &dir).expect("install");
@@ -151,12 +152,10 @@ fn reopening_recovers_interrupted_writes_on_both_sides_of_the_sqlite_commit() {
         }
         // Model process termination: OS releases the writer, Git lock files
         // and the stage remain, SQLite retains only committed changes.
-        let stage = stage.keep();
-        for lock in locks {
-            lock.keep().expect("leave Git lock");
-        }
         drop(write);
         drop(db);
+        let document = dir.join("document.json");
+        let written = fs::read(&document).ok();
         if step == "external edit" {
             fs::write(dir.join("document.json"), "other work").expect("concurrent edit");
         }
@@ -167,11 +166,15 @@ fn reopening_recovers_interrupted_writes_on_both_sides_of_the_sqlite_commit() {
         if step == "external edit" || step == "foreign lock" {
             assert_eq!(current(&stage.join("previous")).expect("backup"), before.fingerprint);
             if step == "external edit" {
-                assert_eq!(fs::read(dir.join("document.json")).expect("preserved"), b"other work");
+                assert_eq!(fs::read(&document).expect("preserved"), b"other work");
+                assert!(index.exists(), "failed recovery must keep the index lock");
+                fs::write(&document, written.expect("installed document")).expect("resolve conflicting edit");
             } else {
-                assert_eq!(fs::read(index).expect("foreign lock"), b"owned by Git");
+                assert_eq!(fs::read(&index).expect("foreign lock"), b"owned by Git");
+                fs::remove_file(&index).expect("foreign writer finished");
             }
-            continue;
+            assert!(head.exists(), "retain our lock until recovery succeeds");
+            checkpoint::recover_checkout(&db.conn, &before.tree).expect("retry after resolving conflict");
         }
         let expected = if step == "committed" { &after } else { &before };
         assert_eq!(current(&dir).expect("files"), expected.fingerprint, "{step}");
@@ -179,6 +182,78 @@ fn reopening_recovers_interrupted_writes_on_both_sides_of_the_sqlite_commit() {
         assert!(!stage.exists() && !index.exists() && !head.exists(), "{step}");
         db.publish_version(&id, None, &version, expected).expect("retry");
     }
+}
+
+#[test]
+fn cleanup_can_restart_after_each_removal_without_repeating_a_rollback() {
+    let (tmp, db, id, _) = fixture();
+    let root = tmp.path();
+    let link = db.repository(&id, None).expect("link").expect("connected");
+    let index = root.join(".git/index.lock");
+    let head = root.join(".git/HEAD.lock");
+    let dir = link.tree.directory(&id).expect("dir");
+    for step in 0..=6 {
+        let stage = tempfile::Builder::new().prefix(".sheet-write-").tempdir_in(root.join("design")).expect("stage");
+        let write = checkpoint::Write::begin(&db.conn, stage, &id, &link, "discarded").expect("journal");
+        write.lock().expect("locks");
+        let stage = write.stage();
+        let discard = stage.join(&id);
+        fs::create_dir(&discard).expect("discard");
+        fs::write(discard.join("partial"), "leftover").expect("partial");
+        db.conn.execute("UPDATE git_checkpoint_write SET cleanup=1", []).expect("cleanup");
+        drop(write);
+        if step >= 1 {
+            fs::remove_file(&index).expect("release index");
+        }
+        if step >= 2 {
+            fs::remove_file(&head).expect("release HEAD");
+        }
+        if step >= 3 {
+            fs::remove_file(discard.join("partial")).expect("partially removed");
+        }
+        if step >= 4 {
+            fs::remove_dir(discard).expect("removed");
+        }
+        if step >= 5 {
+            fs::remove_file(stage.join("owner")).expect("release marker");
+        }
+        if step >= 6 {
+            fs::remove_dir(&stage).expect("retire");
+        }
+        if step == 1 {
+            fs::write(&index, "new owner").expect("another Git process");
+        }
+        for _ in 0..2 {
+            checkpoint::recover_checkout(&db.conn, &link.tree).expect("restart cleanup");
+        }
+        if step == 1 {
+            assert_eq!(fs::read(&index).expect("foreign lock"), b"new owner");
+            fs::remove_file(&index).expect("finished");
+        }
+        assert!(!stage.exists() && !index.exists() && !head.exists(), "step {step}");
+        assert_eq!(db.conn.query_row("SELECT count(*) FROM git_checkpoint_write", [], |r| r.get::<_, i64>(0)).expect("journal"), 0);
+        assert_eq!(current(&dir).expect("checkout"), link.fingerprint);
+    }
+}
+
+#[test]
+fn missing_marker_cannot_discard_an_active_backup_or_strand_an_empty_legacy_stage() {
+    let (tmp, db, id, version) = fixture();
+    let link = db.repository(&id, None).expect("link").expect("connected");
+    let stage = tempfile::Builder::new().prefix(".sheet-write-").tempdir_in(tmp.path().join("design")).expect("stage");
+    let write = checkpoint::Write::begin(&db.conn, stage, &id, &link, "new").expect("journal");
+    let stage = write.stage();
+    drop(write);
+    let dir = link.tree.directory(&id).expect("dir");
+    let backup = stage.join("previous");
+    fs::rename(&dir, &backup).expect("backup");
+    fs::remove_file(stage.join("owner")).expect("missing marker");
+    assert!(checkpoint::recover_checkout(&db.conn, &link.tree).is_err());
+    assert_eq!(current(&backup).expect("preserved"), link.fingerprint);
+    fs::rename(&backup, &dir).expect("previously restored");
+    checkpoint::recover_checkout(&db.conn, &link.tree).expect("legacy cleanup");
+    assert!(!stage.exists());
+    db.publish_version(&id, None, &version, &link).expect("can publish again");
 }
 
 #[test]
@@ -234,6 +309,75 @@ fn unfinished_git_operations_block_writes_and_leave_the_checkpoint_intact() {
     }
     assert_eq!(current(&link.tree.directory(&id).expect("path")).expect("contents"), link.fingerprint);
     assert!(link.tree.head().expect("head").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hook_cannot_commit_unreviewed_bytes_or_advance_the_branch() {
+    use std::os::unix::fs::PermissionsExt;
+    for hook in ["pre-commit", "prepare-commit-msg", "commit-msg"] {
+        let (tmp, db, id, _) = fixture();
+        let root = tmp.path();
+        let link = db.repository(&id, None).expect("link").expect("connected");
+        fs::write(root.join("code"), "staged work").expect("file");
+        git(root, &["add", "code"]);
+        let original = fs::read(root.join(".git/index")).expect("index");
+        git(root, &["config", "core.hooksPath", ".git/hooks"]);
+        fs::create_dir_all(root.join(".git/hooks")).expect("hooks");
+        let path = root.join(".git/hooks").join(hook);
+        fs::write(&path, "#!/bin/sh\ntouch .git/hook-ran\ngit add code\n").expect("hook");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("executable");
+        assert!(db.commit_repository(&id, None, &link).is_err(), "{hook}");
+        assert!(root.join(".git/hook-ran").exists());
+        assert!(link.tree.head().expect("branch").is_none(), "{hook} already moved the branch");
+        assert_eq!(fs::read(root.join(".git/index")).expect("index"), original);
+        assert!(!root.join(".git/index.lock").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_signing_reference_hooks_and_index_installation_leave_the_branch_unchanged() {
+    use std::os::unix::fs::PermissionsExt;
+    let (tmp, db, id, _) = fixture();
+    let root = tmp.path();
+    let link = db.repository(&id, None).expect("link").expect("connected");
+    git(root, &["config", "commit.gpgSign", "true"]);
+    git(root, &["config", "gpg.program", "./missing-signing-program"]);
+    assert!(db.commit_repository(&id, None, &link).is_err(), "must honor signing");
+    assert!(link.tree.head().expect("branch").is_none());
+    git(root, &["config", "commit.gpgSign", "false"]);
+    git(root, &["config", "core.hooksPath", ".git/hooks"]);
+    let hook = root.join(".git/hooks/reference-transaction");
+    fs::create_dir_all(root.join(".git/hooks")).expect("hooks");
+    fs::write(&hook, "#!/bin/sh\nif test \"$1\" = prepared; then touch .git/ref-checked; exit 1; fi\n").expect("deny");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("executable");
+    assert!(db.commit_repository(&id, None, &link).is_err());
+    assert!(root.join(".git/ref-checked").exists());
+    assert!(link.tree.head().expect("branch").is_none());
+    assert!(!root.join(".git/index").exists());
+    fs::write(&hook, "#!/bin/sh\nif test \"$1\" = prepared; then mkdir .git/index; fi\n").expect("prevent installation");
+    assert!(db.commit_repository(&id, None, &link).is_err());
+    assert!(root.join(".git/index").is_dir());
+    assert!(link.tree.head().expect("branch").is_none());
+    for path in ["index.lock", "HEAD.lock", "refs/heads/main.lock"] {
+        assert!(!root.join(".git").join(path).exists(), "{path}");
+    }
+    fs::remove_dir(root.join(".git/index")).expect("repair");
+    // Make Git's final ref rename fail after installing the prepared index.
+    // Only break this throwaway fixture's files-based ref transaction.
+    if root.join(".git/refs/heads").is_dir() && !root.join(".git/reftable").exists() {
+        fs::write(root.join("code"), "staged separately").expect("code");
+        git(root, &["add", "code"]);
+        let original = fs::read(root.join(".git/index")).expect("original index");
+        fs::write(&hook, "#!/bin/sh\nif test \"$1\" = prepared; then rm .git/refs/heads/main.lock; fi\n").expect("interrupt ref commit");
+        let failure = db.commit_repository(&id, None, &link).expect_err("ref update failed");
+        assert!(failure.to_string().contains("original index was restored"), "{failure}");
+        assert_eq!(fs::read(root.join(".git/index")).expect("restored index"), original);
+        assert!(link.tree.head().expect("branch").is_none());
+    }
+    fs::remove_file(hook).expect("remove hook");
+    db.commit_repository(&id, None, &link).expect("retry");
 }
 
 #[cfg(unix)]
@@ -429,6 +573,16 @@ fn proposed_rename_survives_edits_and_only_applies_after_review() {
     let link = other.repository(&id, None).expect("link").expect("connected");
     other.publish_version(&id, None, &version.id, &link).expect("write");
     let draft = db.open_repository(tmp.path()).expect("import").draft.expect("proposal");
+    // Older clients flatten both names to Main's and omit the proposal on fork.
+    let legacy = db.conn.execute(
+        "INSERT INTO design_draft (id,design_id,user_id,name,base_shapes,shapes,base_pages,pages,base_revision,base_canvas_document,canvas_document,created_at,updated_at)
+         SELECT 'legacy-child',design_id,user_id,'Fork','[]','[]','[]','[]',base_revision,base_canvas_document,base_canvas_document,1,1 FROM design_draft WHERE id=?1",
+        [&draft],
+    );
+    assert!(legacy.expect_err("old clients cannot silently lose the rename on fork").to_string().contains("rename"));
+    let child = db.create_draft_from(&id, "Child", Some(&draft)).expect("modern fork");
+    assert_eq!(child.proposed_name.as_deref(), Some("Billing"));
+    assert_eq!(db.create_draft(&id, "Independent").expect("normal draft").proposed_name, None);
     let legacy = db.conn.execute("UPDATE design_draft SET status='applied', applied_at=1, applied_version_id='legacy', updated_at=1 WHERE id=?1", [&draft]);
     assert!(legacy.expect_err("old servers cannot silently discard the rename").to_string().contains("rename"));
     assert_eq!(db.design_name(&id).expect("main"), "Checkout");

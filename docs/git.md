@@ -12,6 +12,8 @@ Sheet keeps your working canvas, undo history, comments and drafts in the local 
 4. Review the changes in your Git client and commit the design folder alongside your code. For a separate design commit, choose **… → Commit only this design** in History. Sheet uses the version name, respects Git hooks and signing, and leaves unrelated staged work alone.
 5. Push the branch and open a pull request in your Git client or [authorize your agent to publish it](#work-with-an-agent).
 
+**Commit only this design** uses Git’s `hook run` command. If a hook changes the staged files, Sheet stops before moving the branch. Review the hook’s changes in your Git client. A failed post-commit hook is reported with the commit ID because the commit already exists.
+
 ### Choose a repository
 
 ![Connect repository with search and read-only status](./images/git-picker.png)
@@ -69,6 +71,8 @@ Start the agent's stdio server with `sheet mcp --stdio` in that environment. Inc
 Only the desktop app and CLI can choose a repository. In an initialized MCP session, use `gitStatus` to read its branch, checked-out branch, state, head SHA and remote names. Each Git change requires user authorization, `confirmed: true` and the returned `targetId` as `expectedTarget`. Use the connected `branch` as `expectedBranch` when publishing.
 
 Pushes and pull requests each require a one-time review. The first call stops before publication. Check the agent, checkout, destination, credentials, branch and commit in Sheet, then choose **Allow once** or **Decline**. With Sheet closed, run `sheet git approve` in your own interactive terminal using the same library. After approval the agent repeats the same call in the same session within five minutes of the request. A failed attempt consumes approval.
+
+Sheet pins the reviewed URL for the push with a temporary remote that exists only for that command. If you maintain a pre-push hook, use its second argument for the destination URL. Its first argument is the temporary name.
 
 Use `version.id` from `commitVersion`. If it returns `committed: false`, use `listVersions` to identify the intended checkpoint. Stop if you cannot identify it. When `gitStatus.versionId` matches, skip the write for `written` and go straight to reviewing outgoing commits for `committed`.
 

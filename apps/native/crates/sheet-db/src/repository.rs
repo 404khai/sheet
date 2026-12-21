@@ -1,6 +1,7 @@
 //! Git transports selected versions. Autosave never touches a checkout.
 //! Only an explicit design-only commit stages files.
 mod checkpoint;
+mod commit;
 pub mod connect;
 mod process;
 mod publication;
@@ -55,6 +56,7 @@ fn command(root: &Path) -> Command {
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("LC_ALL", "C")
         .env("GCM_INTERACTIVE", "never")
         .env("SSH_ASKPASS_REQUIRE", "never")
@@ -99,57 +101,9 @@ impl CheckoutLock {
         Ok(Self { dir, index })
     }
 
+    // Keep the real index locked until the branch and the user's index agree.
     fn commit(self, tree: &Worktree, id: &str, message: &str, expected: &str) -> Result<String> {
-        let path = format!("design/{id}");
-        let stage = tempfile::tempdir_in(&self.dir).map_err(io)?;
-        let isolated = stage.path().join("index");
-        let index = self.dir.join("index");
-        let run = |target: &Path, args: &[&str], fallback: &str| {
-            let output = command(&tree.root)
-                .env("GIT_INDEX_FILE", target)
-                .env("SHEET_EXPECTED_HEAD", format!("refs/heads/{}", tree.branch))
-                .args(args)
-                .output()
-                .map_err(io)?;
-            if !output.status.success() {
-                return Err(process::failure(&output, fallback));
-            }
-            Ok(output.stdout)
-        };
-        let head = tree.head()?;
-        run(&isolated, &["read-tree", head.as_deref().unwrap_or("--empty")], "Git could not read the starting commit.")?;
-        run(&isolated, &["add", "-A", "--", &path], "Git could not stage the design. Check ignore rules and permissions.")?;
-        let staged = run(&isolated, &["write-tree"], "Git could not prepare the design commit.")?;
-        let staged = std::str::from_utf8(&staged).map_err(error)?.trim();
-        if revisions::fingerprint(&tree.root, staged, id)? != expected {
-            return Err(error("The staged design differs from the saved version. Check for edits or Git filters before committing."));
-        }
-        // Prepare the user's index separately so hooks and commits only see the verified design.
-        if index.try_exists().map_err(io)? {
-            fs::copy(&index, &self.index).map_err(io)?;
-        } else {
-            run(&self.index, &["read-tree", "--empty"], "Git could not initialize the index. Check the repository and try again.")?;
-        }
-        run(&self.index, &["reset", "-q", staged, "--", &path], "Git could not prepare the index. Check the repository and try again.")?;
-        tree.verify()?;
-        if tree.head()? != head {
-            return Err(error("The branch moved while staging. Refresh History and review the new commit."));
-        }
-        // Also reject a direct ref change at Git's prepared transaction on
-        // versions with configurable hooks. Do not replace user hooks.
-        const GUARD: &str =
-            r#"hook.sheet-checkout.command=if test "$1" = prepared; then test "$(git symbolic-ref -q HEAD)" = "$SHEET_EXPECTED_HEAD" || exit 1; fi; :"#;
-        run(
-            &isolated,
-            &["-c", "hook.sheet-checkout.event=reference-transaction", "-c", GUARD, "commit", "-m", message],
-            "Git could not commit. The original index is unchanged. Check the branch, author, signing and hooks.",
-        )?;
-        let commit = text(&tree.root, &["rev-parse", "--verify", &format!("refs/heads/{}", tree.branch)])?;
-        if text(&tree.root, &["rev-parse", &format!("{commit}^{{tree}}")])? != staged {
-            return Err(error("The commit differs from the reviewed files. Check Git hooks, the new commit and the original index before pushing."));
-        }
-        self.index.persist(&index).map_err(|e| error(format!("Git committed but could not update the index ({e}). Review staged files in Git.")))?;
-        Ok(commit)
+        commit::create(&self, tree, id, message, expected)
     }
 }
 
@@ -282,13 +236,17 @@ fn current(dir: &Path) -> Result<Option<String>> {
 }
 
 pub(super) fn migrate(conn: &rusqlite::Connection) -> Result<()> {
-    let missing = || {
-        conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM pragma_table_info('design_repository') WHERE name='main_version')", [], |r| r.get::<_, bool>(0))
+    let missing = |table: &str, column: &str| {
+        conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)", [table, column], |r| r.get::<_, bool>(0))
             .map_err(sql("check Git checkpoint schema"))
     };
-    if missing()? {
+    if missing("git_checkpoint_write", "cleanup")? || missing("design_repository", "main_version")? {
         let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin Git checkpoint migration"))?;
-        if missing()? {
+        if missing("git_checkpoint_write", "cleanup")? {
+            tx.execute("ALTER TABLE git_checkpoint_write ADD COLUMN cleanup INTEGER NOT NULL DEFAULT 0", [])
+                .map_err(sql("track completed checkpoint recovery"))?;
+        }
+        if missing("design_repository", "main_version")? {
             tx.execute_batch(
                 "ALTER TABLE design_repository ADD COLUMN main_version TEXT;
                  ALTER TABLE design_repository ADD COLUMN main_fingerprint TEXT;",
@@ -515,85 +473,44 @@ impl Db {
         }
         snapshot.write(&next)?;
         let fingerprint = snapshot::fingerprint(&next)?;
-        let write = checkpoint::Write::begin(&self.conn, &stage, id, expected, &fingerprint)?;
+        let write = checkpoint::Write::begin(&self.conn, stage, id, expected, &fingerprint)?;
         let link = Link { tree: tree.clone(), version: Some(version.into()), fingerprint: Some(fingerprint) };
-        let result = self.install_checkpoint(id, draft, expected, &link, stage, &write);
-        if let Err(e) = write.finish(&self.conn) {
+        let result = (|| {
+            write.lock()?;
+            tree.verify()?;
+            let dir = tree.directory(id)?;
+            if matches!(tree.index_status(id)?, Status::ReviewIndex) {
+                return Err(error("Resolve staged, ignored or conflicted design files in Git before writing."));
+            }
+            if current(&dir)? != expected.fingerprint {
+                return Err(error("This design changed in Git. Open it from Git and review the changes before writing again."));
+            }
+            let tx = self.conn.unchecked_transaction().map_err(sql("begin checkpoint"))?;
+            if self.repository(id, draft)?.as_ref() != Some(expected) || self.live_design_revision(id, draft)?.is_none() {
+                return Err(error("The Git connection or draft changed. Reopen History and retry."));
+            }
+            self.link(id, draft, &link)?;
+            write.mark_committed(&tx)?;
+            if link.fingerprint != expected.fingerprint {
+                if expected.fingerprint.is_some() {
+                    let backup = write.stage().join("previous");
+                    fs::rename(&dir, &backup).map_err(io)?;
+                    if current(&backup)? != expected.fingerprint {
+                        return Err(error("The design changed during the write. Review the changes in Git first."));
+                    }
+                }
+                fs::rename(&next, &dir).map_err(io)?;
+            }
+            tx.commit().map_err(|e| error(format!("Could not track the checkpoint ({e}). Check disk space and retry.")))
+        })();
+        // A returned error and a process interruption use the same rollback.
+        if let Err(e) = write.finish(&self.conn, result.is_ok()) {
             return Err(match result {
                 Ok(()) => error(format!("The checkpoint was written, but recovery cleanup failed ({e}). Reopen the library before retrying.")),
-                Err(reason) => error(format!("{reason} Recovery cleanup also failed ({e}). Reopen the library.")),
+                Err(reason) => error(format!("{reason} Recovery is pending ({e}). Reopen the library.")),
             });
         }
         result.map(|()| link)
-    }
-
-    fn install_checkpoint(
-        &self,
-        id: &str,
-        draft: Option<&str>,
-        expected: &Link,
-        link: &Link,
-        stage: tempfile::TempDir,
-        write: &checkpoint::Write,
-    ) -> Result<()> {
-        let tree = &link.tree;
-        let next = stage.path().join(id);
-        let old = stage.path().join("previous");
-        let _locks = write.lock(tree)?;
-        tree.verify()?;
-        let dir = tree.directory(id)?;
-        if matches!(tree.index_status(id)?, Status::ReviewIndex) {
-            return Err(error("Resolve staged, ignored or conflicted design files in Git before writing."));
-        }
-        if current(&dir)? != expected.fingerprint {
-            return Err(error("This design changed in Git. Open it from Git and review the changes before writing again."));
-        }
-        let tx = self.conn.unchecked_transaction().map_err(sql("begin checkpoint"))?;
-        if self.repository(id, draft)?.as_ref() != Some(expected) || self.live_design_revision(id, draft)?.is_none() {
-            return Err(error("The Git connection or draft changed. Reopen History and retry."));
-        }
-        self.link(id, draft, link)?;
-        write.mark_committed(&tx)?;
-        if link.fingerprint != expected.fingerprint {
-            if expected.fingerprint.is_some() {
-                fs::rename(&dir, &old).map_err(io)?;
-            }
-            let install = (|| {
-                // Check the actual directory we moved. Another process can write
-                // between the preflight scan and the rename.
-                if current(&old)? != expected.fingerprint {
-                    return Err(error("The design changed during the write. Review the changes in Git first."));
-                }
-                fs::rename(&next, &dir).map_err(io)
-            })();
-            if let Err(e) = install {
-                if expected.fingerprint.is_some() && fs::rename(&old, &dir).is_err() {
-                    let backup = stage.keep();
-                    return Err(error(format!("Could not install the checkpoint ({e}). Recover the previous design from {}/previous.", backup.display())));
-                }
-                return Err(e);
-            }
-        }
-        if let Err(e) = tx.commit() {
-            if link.fingerprint != expected.fingerprint {
-                let restore = (|| {
-                    fs::rename(&dir, &next).map_err(io)?;
-                    if expected.fingerprint.is_some() {
-                        fs::rename(&old, &dir).map_err(io)?;
-                    }
-                    if current(&next)? != link.fingerprint {
-                        return Err(error("The installed files changed during the write."));
-                    }
-                    Ok(())
-                })();
-                if let Err(reason) = restore {
-                    let saved = stage.keep();
-                    return Err(error(format!("Could not track the checkpoint ({e}). {reason} Check the checkout and recovery files in {}.", saved.display())));
-                }
-            }
-            return Err(error(format!("Could not track the checkpoint ({e}). The previous checkout is intact. Check disk space and retry.")));
-        }
-        Ok(())
     }
 
     /// Open a checkout without overwriting a local canvas. Incoming changes
