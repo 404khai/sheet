@@ -94,7 +94,10 @@ fn visit(root: &Path, rev: &str, id: &str, mut file: impl FnMut(&str, usize, &mu
         for (index, entry) in listing.split(|&b| b == 0).filter(|s| !s.is_empty()).enumerate() {
             let invalid = || error(format!("Invalid Git entry or symbolic link in {prefix}."));
             let (meta, name) = std::str::from_utf8(entry).map_err(error)?.split_once('\t').ok_or_else(invalid)?;
-            let oid = meta.strip_prefix("100644 blob ").filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit())).ok_or_else(invalid)?;
+            let (mode, oid) = meta.split_once(" blob ").ok_or_else(invalid)?;
+            if !matches!(mode, "100644" | "100755") || oid.is_empty() || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(invalid());
+            }
             let key = name.strip_prefix(&prefix).ok_or_else(invalid)?;
             writeln!(input, "{oid}").map_err(error)?;
             let mut line = String::new();

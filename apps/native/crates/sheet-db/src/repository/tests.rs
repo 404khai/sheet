@@ -10,7 +10,7 @@ fn git(path: &Path, args: &[&str]) {
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
 }
 
-fn fixture() -> (tempfile::TempDir, Db, String, String) {
+pub(super) fn fixture() -> (tempfile::TempDir, Db, String, String) {
     let tmp = tempfile::tempdir().expect("worktree");
     git(tmp.path(), &["init", "-q", "-b", "main"]);
     for (key, value) in [("user.name", "Sheet Test"), ("user.email", "sheet@example.test"), ("commit.gpgsign", "false"), ("core.hooksPath", ".git/no-hooks")] {
@@ -61,6 +61,124 @@ fn approval_expires_and_does_not_follow_an_identical_relinked_checkout() {
     assert_ne!(other.target_id().expect("new target"), target);
     assert!(publish().expect_err("wrong checkout").to_string().contains("target or identity changed"));
     assert!(text(&dest, &["branch", "--list"]).expect("empty").is_empty());
+}
+
+#[test]
+fn push_uses_the_reviewed_destination_even_with_chained_rewrites() {
+    let (tmp, db, id, _) = fixture();
+    let root = tmp.path();
+    let link = db.repository(&id, None).expect("link").expect("connected");
+    let head = db.commit_repository(&id, None, &link).expect("commit");
+    for name in ["reviewed.git", "other.git"] {
+        git(root, &["init", "-q", "--bare", name]);
+    }
+    let reviewed = root.join("reviewed.git").canonicalize().expect("destination");
+    let other = root.join("other.git").canonicalize().expect("other");
+    git(root, &["remote", "add", "origin", "alias:project"]);
+    git(root, &["config", &format!("url.{}.insteadOf", reviewed.display()), "alias:project"]);
+    git(root, &["config", &format!("url.{}.insteadOf", other.display()), reviewed.to_str().expect("path")]);
+    let request = link.publication("Agent", &id, None, "origin", &head, None).expect("push");
+    assert_eq!(Path::new(&request.destination), reviewed);
+    link.send(&request).expect("push through named remote");
+    assert_eq!(text(&reviewed, &["rev-parse", "refs/heads/main"]).expect("published"), head);
+    assert!(text(&other, &["branch", "--list"]).expect("unapproved").is_empty());
+}
+
+#[test]
+fn executable_checkpoint_blobs_are_regular_files_but_symlinks_are_not() {
+    let (tmp, db, id, _) = fixture();
+    let root = tmp.path();
+    let original = db.repository(&id, None).expect("link").expect("connected");
+    db.commit_repository(&id, None, &original).expect("initial");
+    let path = format!("design/{id}/document.json");
+    git(root, &["config", "core.filemode", "false"]);
+    git(root, &["update-index", "--chmod=+x", "--", &path]);
+    git(root, &["commit", "-qm", "Tracked as executable"]);
+    let mut doc = db.get(&id).expect("main").document;
+    doc.metadata.page_one_name = Some("Next".into());
+    let version = db.save_version(&id, "Next", &doc).expect("save");
+    let next = db.publish_version(&id, None, &version, &original).expect("write");
+    db.commit_repository(&id, None, &next).expect("commit regular executable file");
+    assert!(text(root, &["ls-tree", "HEAD", "--", &path]).expect("mode").starts_with("100755 blob "));
+    let oid = text(root, &["rev-parse", &format!("HEAD:{path}")]).expect("blob");
+    git(root, &["update-index", "--cacheinfo", "120000", &oid, &path]);
+    let tree = text(root, &["write-tree"]).expect("tree");
+    assert!(revisions::fingerprint(root, &tree, &id).is_err());
+}
+
+#[test]
+fn reopening_recovers_interrupted_writes_on_both_sides_of_the_sqlite_commit() {
+    for step in ["backup", "installed", "committed", "external edit", "foreign lock", "first write"] {
+        let (tmp, _source, id, _) = fixture();
+        let root = tmp.path();
+        let library = root.join("library.db");
+        let db = Db::open(&library).expect("library");
+        db.open_repository(root).expect("import");
+        let dir = root.join("design").join(&id);
+        if step == "first write" {
+            fs::remove_dir_all(&dir).expect("remove checkout copy");
+            db.connect_repository(&id, None, root).expect("empty checkout");
+        }
+        let before = db.repository(&id, None).expect("link").expect("connected");
+        let mut doc = db.get(&id).expect("main").document;
+        doc.metadata.page_one_name = Some("New page name".into());
+        let version = db.save_version(&id, "New page", &doc).expect("version");
+        let stage = tempfile::Builder::new().prefix(".sheet-write-").tempdir_in(root.join("design")).expect("stage");
+        let next = stage.path().join(&id);
+        Snapshot::collect(&db, doc).expect("collect").write(&next).expect("stage");
+        let digest = snapshot::fingerprint(&next).expect("digest");
+        let write = checkpoint::Write::begin(&db.conn, &stage, &id, &before, &digest).expect("journal");
+        let locks = write.lock(&before.tree).expect("locks");
+        let index = root.join(".git/index.lock");
+        let head = root.join(".git/HEAD.lock");
+        Db::open(&library).expect("opening another window leaves a live writer alone");
+        assert!(index.exists() && head.exists() && next.exists());
+
+        let after = Link { tree: before.tree.clone(), version: Some(version.clone()), fingerprint: Some(digest) };
+        let tx = db.conn.unchecked_transaction().expect("start");
+        db.link(&id, None, &after).expect("update");
+        write.mark_committed(&tx).expect("record");
+        if before.fingerprint.is_some() {
+            fs::rename(&dir, stage.path().join("previous")).expect("backup");
+        }
+        if step != "backup" {
+            fs::rename(&next, &dir).expect("install");
+        }
+        if step == "committed" {
+            tx.commit().expect("commit");
+        } else {
+            drop(tx);
+        }
+        // Model process termination: OS releases the writer, Git lock files
+        // and the stage remain, SQLite retains only committed changes.
+        let stage = stage.keep();
+        for lock in locks {
+            lock.keep().expect("leave Git lock");
+        }
+        drop(write);
+        drop(db);
+        if step == "external edit" {
+            fs::write(dir.join("document.json"), "other work").expect("concurrent edit");
+        }
+        if step == "foreign lock" {
+            fs::write(&index, "owned by Git").expect("another writer");
+        }
+        let db = Db::open(&library).expect("reopen");
+        if step == "external edit" || step == "foreign lock" {
+            assert_eq!(current(&stage.join("previous")).expect("backup"), before.fingerprint);
+            if step == "external edit" {
+                assert_eq!(fs::read(dir.join("document.json")).expect("preserved"), b"other work");
+            } else {
+                assert_eq!(fs::read(index).expect("foreign lock"), b"owned by Git");
+            }
+            continue;
+        }
+        let expected = if step == "committed" { &after } else { &before };
+        assert_eq!(current(&dir).expect("files"), expected.fingerprint, "{step}");
+        assert_eq!(db.repository(&id, None).expect("link").as_ref(), Some(expected));
+        assert!(!stage.exists() && !index.exists() && !head.exists(), "{step}");
+        db.publish_version(&id, None, &version, expected).expect("retry");
+    }
 }
 
 #[test]
@@ -280,6 +398,27 @@ fn round_trip_assets_and_review_without_replacing_main() {
 }
 
 #[test]
+fn applying_an_older_draft_keeps_the_new_main_checkpoint() {
+    let (tmp, db, id, _) = fixture();
+    let root = tmp.path();
+    let original = db.repository(&id, None).expect("main").expect("link");
+    db.commit_repository(&id, None, &original).expect("commit original");
+    let mut doc = db.get(&id).expect("main").document;
+    doc.metadata.page_one_name = Some("Incoming".into());
+    let dir = original.tree.directory(&id).expect("directory");
+    Snapshot::collect(&db, doc.clone()).expect("snapshot").write(&dir).expect("incoming");
+    let draft = db.open_repository(root).expect("import").draft.expect("draft");
+    let review = db.compare_draft(&id, &draft).expect("compare");
+    git(root, &["restore", "--", "design"]);
+    doc.metadata.page_one_name = Some("New checkpoint".into());
+    let version = db.save_version(&id, "Next", &doc).expect("save");
+    let newer = db.publish_version(&id, None, &version, &original).expect("write new main");
+    db.apply_draft(&id, &draft, review.main_revision, review.draft.revision, Some(&review.main_name), &BTreeMap::new()).expect("apply");
+    assert_eq!(db.repository(&id, None).expect("link"), Some(newer.clone()));
+    db.commit_repository(&id, None, &newer).expect("newer checkpoint can still be committed");
+}
+
+#[test]
 fn proposed_rename_survives_edits_and_only_applies_after_review() {
     let (tmp, db, id, _) = fixture();
     let other = Db::in_memory().expect("db");
@@ -290,6 +429,8 @@ fn proposed_rename_survives_edits_and_only_applies_after_review() {
     let link = other.repository(&id, None).expect("link").expect("connected");
     other.publish_version(&id, None, &version.id, &link).expect("write");
     let draft = db.open_repository(tmp.path()).expect("import").draft.expect("proposal");
+    let legacy = db.conn.execute("UPDATE design_draft SET status='applied', applied_at=1, applied_version_id='legacy', updated_at=1 WHERE id=?1", [&draft]);
+    assert!(legacy.expect_err("old servers cannot silently discard the rename").to_string().contains("rename"));
     assert_eq!(db.design_name(&id).expect("main"), "Checkout");
     assert_eq!(db.current_draft(&id, &draft).expect("proposal").1.name, "Billing");
     let edit = Transaction::new("Edit", vec![Operation::PageSetName { name: Some("Summary".into()) }]);

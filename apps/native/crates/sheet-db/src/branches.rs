@@ -100,14 +100,24 @@ fn conflict(design: &str, detail: impl Into<String>) -> DbError {
 /// Ordinary drafts follow Main's current name. A proposed rename is independent
 /// of its Git connection and survives editing the draft or disconnecting it.
 pub(super) fn migrate(conn: &rusqlite::Connection) -> Result<(), DbError> {
-    let missing = || conn.query_row(
-        "SELECT NOT EXISTS (SELECT 1 FROM pragma_table_info('design_draft') WHERE name='proposed_name')",
-        [], |r| r.get::<_, bool>(0),
+    let missing = |column: &str| conn.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM pragma_table_info('design_draft') WHERE name=?1)",
+        [column], |r| r.get::<_, bool>(0),
     ).map_err(sql("check draft rename schema"));
-    if missing()? {
+    if missing("reviewed_main_name")? {
         let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin draft migration"))?;
-        if missing()? {
+        if missing("proposed_name")? {
             tx.execute("ALTER TABLE design_draft ADD COLUMN proposed_name TEXT", []).map_err(sql("add proposed design names"))?;
+        }
+        // Old servers silently substitute Main's name for a proposal. Abort their
+        // entire apply transaction rather than losing the rename on downgrade.
+        if missing("reviewed_main_name")? {
+            tx.execute_batch(
+                "ALTER TABLE design_draft ADD COLUMN reviewed_main_name TEXT;
+                 CREATE TRIGGER require_rename_review BEFORE UPDATE OF status ON design_draft
+                 WHEN NEW.status='applied' AND OLD.proposed_name IS NOT NULL AND NEW.reviewed_main_name IS NULL
+                 BEGIN SELECT RAISE(ABORT, 'Update Sheet to review the proposed rename before applying this draft.'); END;"
+            ).map_err(sql("protect draft rename review"))?;
         }
         tx.commit().map_err(sql("commit draft migration"))?;
     }
@@ -372,8 +382,9 @@ impl Db {
         let now = now_ms();
         self.conn
             .execute(
-                "UPDATE design_draft SET status = 'applied', applied_at = ?1, applied_version_id = ?2, updated_at = ?1 WHERE id = ?3 AND design_id = ?4 AND user_id = ?5",
-                params![now, version_id, id, design, LOCAL_USER],
+                "UPDATE design_draft SET status = 'applied', applied_at = ?1, applied_version_id = ?2, updated_at = ?1,
+                 reviewed_main_name = ?6 WHERE id = ?3 AND design_id = ?4 AND user_id = ?5",
+                params![now, version_id, id, design, LOCAL_USER, expected_main_name],
             )
             .map_err(sql("mark branch applied"))?;
         self.finish_branch_comments(design, id, Some(&version_id))?;

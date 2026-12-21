@@ -50,7 +50,12 @@ impl Link {
         if let Some(login) = &publication.github_login {
             git.args(["-c", "credential.https://github.com.helper=", "-c", github_helper(), "-c", &format!("credential.https://github.com.username={login}")]);
         }
-        git.args(["push", "--porcelain", "--no-force", "--no-follow-tags", "--recurse-submodules=no", "--", &publication.destination, &refspec]);
+        // get-url already applied insteadOf/pushInsteadOf. Passing its output
+        // as a URL would let Git apply another rule to the reviewed destination.
+        if self.target_id()? != publication.target {
+            return Err(error("The Git destination changed. Check gitStatus again before pushing."));
+        }
+        git.args(["push", "--porcelain", "--no-force", "--no-follow-tags", "--recurse-submodules=no", "--", &publication.remote, &refspec]);
         network(&mut git, None, "Git could not confirm the push. Check the remote branch and your access before retrying. Your local commit is safe.")?;
         Ok(None)
     }
@@ -60,12 +65,25 @@ impl Link {
     fn create_pull_request(&self, publication: &Publication) -> Result<(u64, String)> {
         let pr = publication.pr.as_ref().ok_or_else(|| error("Missing pull request details."))?;
         let head = publication.head.as_str();
-        let root = &self.tree.root;
-        let base = format!("refs/heads/{}", pr.base);
         let repo = github_repo(&publication.destination).ok_or_else(|| error("Choose a GitHub.com repository."))?;
+        let login = publication.github_login.as_deref().ok_or_else(|| error("Review the GitHub account before opening a draft."))?;
+        let gh = draft_client(github_cli, login)?;
+        self.verify_pr_refs(&publication.remote, repo, head, &pr.base)?;
+        // GitHub resolves the branch at creation. A concurrent update must never open a ready PR.
+        let request = json!({"head": self.tree.branch, "base": pr.base, "title": pr.title, "body": pr.body, "draft": true});
+        create_pr(gh, repo, &request, head, login)
+    }
+
+    fn verify_pr_refs(&self, remote: &str, repo: &str, head: &str, base: &str) -> Result<()> {
+        let root = &self.tree.root;
+        let base = format!("refs/heads/{base}");
         let branch = format!("refs/heads/{}", self.tree.branch);
+        // Fetch and push can use different credentials and protocols.
+        if github_repo(&text(root, &["remote", "get-url", remote])?) != Some(repo) {
+            return Err(error("The Git fetch destination changed. Check gitStatus before opening a draft."));
+        }
         let mut git = command(root);
-        git.args(["ls-remote", "--refs", "--", &publication.destination, &branch, &base]);
+        git.args(["ls-remote", "--refs", "--", remote, &branch, &base]);
         let refs = network(&mut git, None, "Could not verify the remote branches. Check your connection and read access.")?;
         let refs = String::from_utf8(refs).map_err(error)?;
         let find = |name: &str| refs.lines().filter_map(|line| line.split_once('\t')).find(|(_, r)| *r == name).map(|(oid, _)| oid);
@@ -73,19 +91,18 @@ impl Link {
             return Err(error("The remote branch does not match the reviewed commit. Check gitStatus and push or review incoming changes first."));
         }
         match find(&base) {
-            None => return Err(error("The base branch does not exist on this remote. Choose an existing branch.")),
-            Some(commit) if commit == head => return Err(error("The two branches have the same commit. There is nothing to review.")),
-            _ => {}
+            None => Err(error("The base branch does not exist on this remote. Choose an existing branch.")),
+            Some(commit) if commit == head => Err(error("The two branches have the same commit. There is nothing to review.")),
+            _ => Ok(()),
         }
-        // GitHub resolves the branch at creation. A concurrent update must never open a ready PR.
-        let request = json!({"head": self.tree.branch, "base": pr.base, "title": pr.title, "body": pr.body, "draft": true});
-        let login = publication.github_login.as_deref().ok_or_else(|| error("Review the GitHub account before opening a draft."))?;
-        create_pr(github_cli(), repo, &request, head, login)
     }
 }
 
 pub(super) fn github_login() -> Result<String> {
-    let mut gh = github_cli();
+    login_for(github_cli())
+}
+
+fn login_for(mut gh: Command) -> Result<String> {
     gh.args(["api", "--hostname", "github.com", "user", "--jq", ".login"]).env("GH_PROMPT_DISABLED", "1");
     let bytes = network(&mut gh, None, "Could not check your GitHub account. Sign in with gh auth login and retry.")?;
     let login = std::str::from_utf8(&bytes).unwrap_or("").trim();
@@ -93,6 +110,28 @@ pub(super) fn github_login() -> Result<String> {
         return Err(error("Could not verify the GitHub login. Check your account and retry."));
     }
     Ok(login.into())
+}
+
+// Verify and submit with one credential, even if the active gh account
+// changes between the requests. Never put the credential in argv or SQLite.
+fn draft_client(cli: impl Fn() -> Command, login: &str) -> Result<Command> {
+    let mut auth = cli();
+    auth.args(["auth", "token", "--hostname", "github.com"]).env("GH_PROMPT_DISABLED", "1");
+    let unavailable = "Could not access the GitHub credential. Sign in with gh auth login and retry.";
+    let bytes = network(&mut auth, None, unavailable)?;
+    let token = std::str::from_utf8(&bytes).map_err(|_| error(unavailable))?.trim();
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(error(unavailable));
+    }
+    let authenticated = || {
+        let mut gh = cli();
+        gh.env("GH_TOKEN", token);
+        gh
+    };
+    if login_for(authenticated())? != login {
+        return Err(error("The GitHub account changed. Review the new account before opening a draft."));
+    }
+    Ok(authenticated())
 }
 
 pub(super) fn github_helper() -> &'static str {
@@ -149,6 +188,58 @@ fn github_targets_exclude_credentials_and_extra_paths() {
     for url in ["https://github.com.evil.test/a/b", "https://user@github.com/team/repo", "git@github.com:../repo", "git@github.com:a/b/c"] {
         assert!(github_repo(url).is_none());
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn draft_verifies_the_named_fetch_route_with_a_separate_push_protocol() {
+    let (tmp, db, id, _) = super::tests::fixture();
+    let root = tmp.path();
+    let link = db.repository(&id, None).expect("main").expect("linked");
+    db.commit_repository(&id, None, &link).expect("initial");
+    let git = |args: &[&str]| text(root, args).expect("git");
+    git(&["branch", "base"]);
+    git(&["commit", "--allow-empty", "-qm", "Next"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    git(&["remote", "add", "origin", "git@github.com:team/shop.git"]);
+    git(&["remote", "set-url", "--push", "origin", "https://github.com/team/shop.git"]);
+    git(&["config", "protocol.https.allow", "never"]);
+    git(&["config", "core.sshCommand", "sh -c 'exec git upload-pack .'"]);
+    git(&["config", "ssh.variant", "simple"]);
+    link.verify_pr_refs("origin", "team/shop", &head, "base").expect("read via SSH");
+    assert!(link.verify_pr_refs("origin", "team/other", &head, "base").is_err());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn draft_uses_the_verified_credential_even_if_the_active_account_changes() {
+    let dir = tempfile::tempdir().expect("temp");
+    let cli = || {
+        let mut stub = Command::new("sh");
+        stub.current_dir(dir.path()).env_remove("GH_TOKEN").args([
+            "-c",
+            r#"
+            case "$*" in
+                'auth token --hostname github.com') cat active ;;
+                'api --hostname github.com user --jq .login')
+                    echo "$GH_TOKEN"
+                    echo switched > active ;;
+                'api --hostname github.com --method POST repos/team/shop/pulls --input -')
+                    cat > request
+                    test "$GH_TOKEN" = studio || exit 1
+                    echo '{"number":19,"head":{"sha":"reviewed"},"user":{"login":"studio"},"draft":true}' ;;
+                *) exit 1 ;;
+            esac
+            "#,
+            "gh",
+        ]);
+        stub
+    };
+    std::fs::write(dir.path().join("active"), "studio").expect("initial");
+    let gh = draft_client(cli, "studio").expect("verified");
+    assert!(draft_client(cli, "studio").is_err(), "reject an unapproved account before POST");
+    assert!(!dir.path().join("request").exists());
+    create_pr(gh, "team/shop", &json!({"draft":true}), "reviewed", "studio").expect("approved account");
 }
 
 #[cfg(all(test, unix))]

@@ -12,6 +12,10 @@ fn decide(app: &mut App, allow: bool) {
     let Some(review) = app.git_review.take() else { return };
     let Ok(db) = &app.db else { return };
     match db.decide_publication(&review, allow) {
+        Err(e) if e.is_busy() => {
+            app.git_review = Some(review);
+            status(app, "The library is busy. Your decision wasn’t saved. Try again.".into());
+        }
         Err(e) => status(app, e.to_string()),
         Ok(()) if allow => status(app, "Approved once. The agent can now repeat this request.".into()),
         Ok(()) => {}
@@ -93,6 +97,14 @@ fn desktop_review_authorizes_the_displayed_request_once() {
     rt.frame(0.);
     assert!(rt.find("git/allow").is_some());
     assert!(rt.find("git/decline").is_some());
+    let mut writer = rusqlite::Connection::open(&path).expect("second writer");
+    let lock = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).expect("hold library");
+    for button in ["git/allow", "git/decline"] {
+        rt.click(button);
+        assert!(rt.state.git_review.is_some(), "a busy library must allow retrying {button}");
+        assert_eq!(agent.pending_publication().expect("pending"), rt.state.git_review);
+    }
+    drop(lock);
     rt.click("git/allow");
     rt.frame(0.016);
     assert!(rt.state.git_review.is_none());

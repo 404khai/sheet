@@ -1,5 +1,6 @@
 //! Git transports selected versions. Autosave never touches a checkout.
 //! Only an explicit design-only commit stages files.
+mod checkpoint;
 pub mod connect;
 mod process;
 mod publication;
@@ -7,6 +8,7 @@ mod remote;
 pub use publication::{Publication, PublicationReview, PullRequest};
 pub mod revisions;
 mod snapshot;
+pub(super) use checkpoint::recover_writes;
 pub use snapshot::Snapshot;
 
 use rusqlite::{OptionalExtension, params};
@@ -279,6 +281,25 @@ fn current(dir: &Path) -> Result<Option<String>> {
     }
 }
 
+pub(super) fn migrate(conn: &rusqlite::Connection) -> Result<()> {
+    let missing = || {
+        conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM pragma_table_info('design_repository') WHERE name='main_version')", [], |r| r.get::<_, bool>(0))
+            .map_err(sql("check Git checkpoint schema"))
+    };
+    if missing()? {
+        let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin Git checkpoint migration"))?;
+        if missing()? {
+            tx.execute_batch(
+                "ALTER TABLE design_repository ADD COLUMN main_version TEXT;
+                 ALTER TABLE design_repository ADD COLUMN main_fingerprint TEXT;",
+            )
+            .map_err(sql("track the Main checkpoint reviewed by a draft"))?;
+        }
+        tx.commit().map_err(sql("commit Git checkpoint migration"))?;
+    }
+    Ok(())
+}
+
 impl Db {
     // The standalone stdio server and the desktop can be separate processes.
     // Keep only the latest result for the focused canvas, cleared with focus.
@@ -361,22 +382,34 @@ impl Db {
     /// Mark the resulting Main version as written only on an exact match.
     pub(crate) fn accept_checkpoint(&self, id: &str, draft: &str, version: &str, merged: &Document) -> Result<()> {
         let Some(incoming) = self.repository(id, Some(draft))? else { return Ok(()) };
-        let Some(mut main) = self.repository(id, None)? else { return Ok(()) };
+        let Some(main) = self.repository(id, None)? else { return Ok(()) };
         let Some(base) = incoming.version else { return Ok(()) };
         if main.tree != incoming.tree {
             return Ok(());
         }
-        main.version = Some(if same(&self.version_document(&base)?, merged) { version.to_owned() } else { base });
-        main.fingerprint = incoming.fingerprint;
-        self.link(id, None, &main)
+        // Applying a draft never writes files. Only hand off its checkpoint if
+        // Main still tracks the exact version it tracked when the draft was linked.
+        let version = if same(&self.version_document(&base)?, merged) { version } else { &base };
+        self.conn
+            .execute(
+                "UPDATE design_repository AS main SET base_version=?4, fingerprint=?5
+                 WHERE design_id=?1 AND user_id=?2 AND target='' AND EXISTS (
+                    SELECT 1 FROM design_repository AS draft WHERE draft.design_id=?1 AND draft.user_id=?2 AND draft.target=?3
+                    AND draft.main_version IS main.base_version AND draft.main_fingerprint IS main.fingerprint)",
+                params![id, LOCAL_USER, draft, version, incoming.fingerprint],
+            )
+            .map_err(sql("accept Git checkpoint"))?;
+        Ok(())
     }
 
     fn link(&self, id: &str, draft: Option<&str>, link: &Link) -> Result<()> {
         let root = link.tree.root.to_str().ok_or_else(|| error("Choose a repository with a UTF-8 path."))?;
         self.conn
             .execute(
-                "INSERT OR REPLACE INTO design_repository (design_id,user_id,target,worktree,branch,base_version,fingerprint)
-            VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                "INSERT OR REPLACE INTO design_repository (design_id,user_id,target,worktree,branch,base_version,fingerprint,main_version,main_fingerprint)
+                 SELECT ?1,?2,?3,?4,?5,?6,?7,main.base_version,main.fingerprint FROM (SELECT 1)
+                 LEFT JOIN design_repository AS main ON ?3<>'' AND main.target='' AND main.design_id=?1 AND main.user_id=?2
+                   AND main.worktree=?4 AND main.branch=?5",
                 params![id, LOCAL_USER, draft.unwrap_or(""), root, link.tree.branch, link.version, link.fingerprint],
             )
             .map_err(sql("connect Git repository"))?;
@@ -473,17 +506,40 @@ impl Db {
         tree.directory(id)?;
         let parent = tree.root.join("design");
         fs::create_dir_all(&parent).map_err(io)?;
-        let stage = tempfile::Builder::new().prefix(".sheet-write-").tempdir_in(&parent).map_err(io)?;
+        checkpoint::recover_checkout(&self.conn, tree)?;
+        let stage = tempfile::Builder::new().prefix(".sheet-write-").rand_bytes(20).tempdir_in(&parent).map_err(io)?;
         let next = stage.path().join(id);
-        let old = stage.path().join("previous");
         let snapshot = Snapshot::collect(self, self.version_document(version)?)?;
         if snapshot.document.id != id || !id.starts_with("design_") {
             return Err(error("This version has a different design ID. Save a fresh version and retry."));
         }
         snapshot.write(&next)?;
         let fingerprint = snapshot::fingerprint(&next)?;
-        let checkout = CheckoutLock::acquire(tree)?;
-        let _head = lock(&checkout.dir, "HEAD.lock")?;
+        let write = checkpoint::Write::begin(&self.conn, &stage, id, expected, &fingerprint)?;
+        let link = Link { tree: tree.clone(), version: Some(version.into()), fingerprint: Some(fingerprint) };
+        let result = self.install_checkpoint(id, draft, expected, &link, stage, &write);
+        if let Err(e) = write.finish(&self.conn) {
+            return Err(match result {
+                Ok(()) => error(format!("The checkpoint was written, but recovery cleanup failed ({e}). Reopen the library before retrying.")),
+                Err(reason) => error(format!("{reason} Recovery cleanup also failed ({e}). Reopen the library.")),
+            });
+        }
+        result.map(|()| link)
+    }
+
+    fn install_checkpoint(
+        &self,
+        id: &str,
+        draft: Option<&str>,
+        expected: &Link,
+        link: &Link,
+        stage: tempfile::TempDir,
+        write: &checkpoint::Write,
+    ) -> Result<()> {
+        let tree = &link.tree;
+        let next = stage.path().join(id);
+        let old = stage.path().join("previous");
+        let _locks = write.lock(tree)?;
         tree.verify()?;
         let dir = tree.directory(id)?;
         if matches!(tree.index_status(id)?, Status::ReviewIndex) {
@@ -496,8 +552,8 @@ impl Db {
         if self.repository(id, draft)?.as_ref() != Some(expected) || self.live_design_revision(id, draft)?.is_none() {
             return Err(error("The Git connection or draft changed. Reopen History and retry."));
         }
-        let link = Link { tree: tree.clone(), version: Some(version.into()), fingerprint: Some(fingerprint) };
-        self.link(id, draft, &link)?;
+        self.link(id, draft, link)?;
+        write.mark_committed(&tx)?;
         if link.fingerprint != expected.fingerprint {
             if expected.fingerprint.is_some() {
                 fs::rename(&dir, &old).map_err(io)?;
@@ -537,7 +593,7 @@ impl Db {
             }
             return Err(error(format!("Could not track the checkpoint ({e}). The previous checkout is intact. Check disk space and retry.")));
         }
-        Ok(link)
+        Ok(())
     }
 
     /// Open a checkout without overwriting a local canvas. Incoming changes

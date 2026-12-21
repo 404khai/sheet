@@ -29,7 +29,7 @@ pub struct Publication {
     pub destination: String,
     pub github_login: Option<String>,
     pub pr: Option<PullRequest>,
-    target: String,
+    pub(super) target: String,
     version: Option<String>,
 }
 
@@ -134,16 +134,19 @@ impl Db {
     }
 
     pub fn decide_publication(&self, review: &PublicationReview, approve: bool) -> Result<()> {
-        let changed = self
-            .conn
-            .execute(
-                "UPDATE git_publication SET approved=?1 WHERE user_id=?2 AND id=?3 AND request=?4 AND expires>?5 AND approved IS NULL",
-                params![approve, LOCAL_USER, review.id, serde_json::to_string(&review.request).map_err(error)?, now_ms()],
-            )
-            .map_err(sql("record Git approval"))?;
-        if changed != 1 {
-            return Err(error("This Git request expired or was already reviewed. Ask the agent to check Git status."));
-        }
+        self.try_write(|| {
+            let changed = self
+                .conn
+                .execute(
+                    "UPDATE git_publication SET approved=?1 WHERE user_id=?2 AND id=?3 AND request=?4 AND expires>?5 AND approved IS NULL",
+                    params![approve, LOCAL_USER, review.id, serde_json::to_string(&review.request).map_err(error)?, now_ms()],
+                )
+                .map_err(sql("record Git approval"))?;
+            if changed != 1 {
+                return Err(error("This Git request expired or was already reviewed. Ask the agent to check Git status."));
+            }
+            Ok(())
+        })?;
         self.signal_if_committed();
         Ok(())
     }

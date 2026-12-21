@@ -86,6 +86,7 @@ Sheet stops the action and shows the error on the active canvas. Agents receive 
 - For an access error, check the repository address, Git credentials or SSH key, and write permissions. PR creation also needs a signed-in GitHub CLI.
 - For a rejected push, fetch and review incoming commits in your Git client. Use a feature branch if the target is protected.
 - For a busy checkout, finish the active Git operation. Resolve conflicts and refresh Git status in History before trying again.
+- If Sheet closes during a checkpoint write, reopen the same library with the checkout available. Sheet restores the previous files when the library update was interrupted and keeps the new files when it completed. If another tool changed the files or took a Git lock, inspect the recovery folder under `design/.sheet-write-…` before retrying. Your saved version remains in the library.
 
 ### Write from the shell
 
