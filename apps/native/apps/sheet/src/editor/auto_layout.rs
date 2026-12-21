@@ -143,9 +143,9 @@ impl Editor {
     }
 }
 
-pub(crate) fn wrap_button(t: &Theme) -> El {
+pub(crate) fn wrap_button(t: &Theme, keys: &crate::shortcuts::Bindings) -> El {
     secondary(t, "selection/auto-layout", "Wrap in auto layout")
-        .help("Wrap in auto layout  ⇧A")
+        .help(keys.hint(crate::Command::Wrap, "Wrap in auto layout"))
         .on_press(|s: &mut App| s.with_editor(|e, _| e.preview_wrap()))
 }
 

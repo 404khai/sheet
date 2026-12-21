@@ -3,6 +3,7 @@
 
 mod appearance;
 mod agents;
+pub(crate) mod shortcuts;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -44,6 +45,7 @@ pub(crate) fn mcp_url(server: &Result<std::net::SocketAddr, String>) -> Option<S
 
 pub struct Settings {
     pub section: Section,
+    pub shortcuts: shortcuts::Editor,
     #[cfg(debug_assertions)]
     extension_setup: Option<String>,
     /// One line per agent or skill folder after the last action.
@@ -68,6 +70,7 @@ impl Settings {
             #[cfg(debug_assertions)]
             extension_setup: None,
             section: Section::Appearance,
+            shortcuts: Default::default(),
             messages: Vec::new(),
             update: Arc::new(Mutex::new(UpdateState::Idle)),
             agent_check: agents::scan(url, None),
@@ -98,8 +101,9 @@ impl Settings {
 }
 
 /// What Settings stores.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
+    pub shortcuts: crate::shortcuts::Bindings,
     pub theme: ThemeChoice,
     pub accent: Accent,
     pub app_icon: AppIcon,
@@ -164,6 +168,7 @@ pub const INSPECTOR_W: f32 = 288.0;
 impl Default for Prefs {
     fn default() -> Self {
         Prefs {
+            shortcuts: Default::default(),
             theme: ThemeChoice::System, accent: Accent::Mono, app_icon: AppIcon::default(), automatic_updates: true, vibrancy: true,
             liquid_glass: true, always_show_title_bar: true, global_assets: false, components_h: COMPONENTS_H, layers_w: LAYERS_W,
             inspector_w: INSPECTOR_W, onboarded: false, ui_scale: 1.0,
@@ -183,6 +188,7 @@ impl Prefs {
             v[key].as_f64().map(|x| x as f32).filter(|x| x.is_finite() && *x > 0.0).unwrap_or(default)
         };
         Prefs {
+            shortcuts: crate::shortcuts::Bindings::load(&v["shortcuts"]),
             theme: match v["theme"].as_str() {
                 Some("light") => ThemeChoice::Light,
                 Some("dark") => ThemeChoice::Dark,
@@ -211,6 +217,7 @@ impl Prefs {
             ThemeChoice::Dark => "dark",
         };
         let text = serde_json::to_string_pretty(&json!({
+            "shortcuts": self.shortcuts.save(),
             "theme": theme, "accent": self.accent.id(), "appIcon": self.app_icon.id(), "automaticUpdates": self.automatic_updates,
             "vibrancy": self.vibrancy, "liquidGlass": self.liquid_glass, "globalAssets": self.global_assets,
             "alwaysShowTitleBar": self.always_show_title_bar,
@@ -446,79 +453,6 @@ fn agents(t: &Theme, app: &App, settings: &Settings) -> El {
             secondary(t, "settings/skill", skill).on_press(|s: &mut App| s.install_skill())))
 }
 
-fn shortcut_group(t: &Theme, title: &str, entries: &[(&str, &str)]) -> El {
-    let mut list = col().w_full().role("description-list").label(title);
-    for &(action, keys) in entries {
-        let mut binding = row().role("definition").gap(4.0).items_center();
-        for chord in keys.split("  ") {
-            #[cfg(not(target_os = "macos"))]
-            let chord = chord.replace('⌘', "Ctrl+").replace('⌥', "Alt+").replace('⇧', "Shift+").replace('⌫', "Backspace");
-            binding = binding.child(el().min_w(24.0).h(21.0).px(6.0).center().radius(5.0)
-                .fill(t.surface_2).border(0.75, t.edge)
-                .box_shadow(rune::Shadow { x: 0.0, y: 1.0, blur: 0.0, spread: 0.0, color: t.edge, inset: false })
-                .child(label(chord, ty::MONO_SM, t.ink)));
-        }
-        list = list.child(row().role("none").w_full().min_h(29.0).items_center().gap(8.0)
-            .child(el().role("term").grow(1.0).min_w(0.0).child(label(action, ty::SM, t.ink).wrap().w_full()))
-            .child(binding));
-    }
-    col().w_full().gap(6.0).child(heading(t, title)).child(list)
-}
-
-fn shortcuts(t: &Theme) -> El {
-    // Spelled-out modifiers such as Ctrl and Shift need the full row.
-    let groups = if cfg!(target_os = "macos") { row().gap(36.0) } else { col().gap(18.0) };
-    let column = || col().grow(1.0).min_w(0.0).w_full().gap(18.0).shrink();
-    let canvas = column()
-        .child(shortcut_group(t, "Workspace", &[
-            ("Search designs", "⌘K"),
-            ("Save version", "⌘S"),
-            ("Close design tab", "⌘W"),
-            ("Settings", "⌘,"),
-        ]))
-        .child(shortcut_group(t, "Tools", &[
-            ("Select", "V"),
-            ("Hand", "H"),
-            ("Frame", "F"),
-            ("Rectangle", "R"),
-            ("Pen", "P"),
-            ("Text", "T"),
-            ("Comment", "C"),
-        ]))
-        .child(shortcut_group(t, "Canvas", &[
-            ("Hold and drag to pan", "Space"),
-            ("Zoom in, out, or to fit", "⌘+  ⌘-  ⌘0"),
-            ("Pick a layer", "⌘Right-click"),
-            ("Deselect or end text editing", "Esc"),
-        ]));
-    let editing = column()
-        .child(shortcut_group(t, "Layers", &[
-            ("Undo or redo", "⌘Z  ⇧⌘Z"),
-            ("Copy layers", "⌘C"),
-            ("Paste layers or HTML", "⌘V"),
-            ("Duplicate", "⌘D"),
-            ("Group or ungroup", "⌘G  ⇧⌘G"),
-            ("Bring forward or send back", "]  ["),
-            ("Toggle sibling selection", "Shift-click"),
-            ("Move by 1 or 10 px", "Arrows  ⇧Arrows"),
-            ("Delete selection", "⌫"),
-        ]))
-        .child(shortcut_group(t, "Text", &[
-            ("Bold", "⌘B"),
-            ("Italic", "⌘I"),
-            ("Underline", "⌘U"),
-            ("Align left, center, or right", "⌥⌘L  ⌥⌘T  ⌥⌘R"),
-            ("Increase or decrease size", "⇧⌘>  ⇧⌘<"),
-        ]))
-        .child(label(if cfg!(target_os = "macos") { "Hold ⌥ to change size in steps of 10." } else { "Hold Alt to change size in steps of 10." },
-            ty::SM, t.muted_fg).wrap().w_full());
-    col().w_full().label("Keyboard shortcuts")
-        .child(groups.w_full().child(canvas).child(editing))
-        .child(rule(t).mt(18.0))
-        .child(label("Double-click text to edit it. Drag a field’s label to adjust its value, or right-click a layer for more actions.",
-            ty::SM, t.muted_fg).wrap().w_full().pt(14.0))
-}
-
 fn update_settings(t: &Theme, app: &App) -> El {
     #[cfg(target_os = "macos")]
     if let Some(updates) = &app.updates {
@@ -601,6 +535,7 @@ fn header(t: &Theme, current: Section, compact: bool) -> El {
             .on_press(move |a: &mut App| {
                 if let Some(st) = a.settings.as_mut() && st.section != sec {
                     st.section = sec;
+                    st.shortcuts.cancel();
                     st.skill_changes.clear();
                     st.messages.clear();
                 }
@@ -626,15 +561,17 @@ pub fn view(t: &Theme, app: &App, s: &Settings, window: (f32, f32)) -> El {
     let body = match s.section {
         Section::Appearance => appearance::general(t, app, width - 2.0 * (inset + pad)),
         Section::Agents => agents(t, app, s),
-        Section::Shortcuts => shortcuts(t),
+        Section::Shortcuts => shortcuts::view(t, &app.prefs.shortcuts, &s.shortcuts, compact),
         Section::Updates => about(t, app),
     };
     let mut pane = col().w_full().grow(1.0).min_h(0.0).role("tabpanel").label(name)
         .radius(14.0).continuous_corners().clip_rounded(14.0)
         .fill(if t.vibrancy { t.surface.alpha(0.94) } else { t.surface })
-        .child(col().key(format!("settings/body/{name}")).w_full().grow(1.0).min_h(0.0)
+        .child(if s.section == Section::Shortcuts { body } else {
+            col().key(format!("settings/body/{name}")).w_full().grow(1.0).min_h(0.0)
             .scroll(ScrollSpec::default()).scroll_edge_fade(12.0)
-            .child(col().w_full().px(pad).py(if compact { 14.0 } else { 20.0 }).child(body)));
+            .child(col().w_full().px(pad).py(if compact { 14.0 } else { 20.0 }).child(body))
+        });
     if !s.messages.is_empty() {
         let mut notes = col().w_full().gap(4.0).py(12.0);
         for message in &s.messages {
@@ -680,7 +617,7 @@ mod tests {
         assert_eq!(Prefs::load_at(&path).app_icon, AppIcon::FieldKit);
         std::fs::write(&path, r#"{"theme":"light","accent":"blue","uiScale":1.5}"#).expect("older settings");
         let mut app = App::init_at(db.clone(), true);
-        let original = app.prefs;
+        let original = app.prefs.clone();
         assert_eq!(original.app_icon, AppIcon::FieldKit);
         app.open_settings();
         let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
@@ -688,7 +625,7 @@ mod tests {
         for choice in AppIcon::ALL {
             rt.click(&format!("settings/app-icon/{}", choice.id()));
             let saved = crate::Startup::new(db.clone()).prefs;
-            assert_eq!(saved, Prefs { app_icon: choice, ..original });
+            assert_eq!(saved, Prefs { app_icon: choice, ..original.clone() });
             assert_eq!(rt.state.prefs, saved);
             let icons: Vec<_> = rt.elements().into_iter()
                 .filter(|e| e.key.as_deref().is_some_and(|key| key.starts_with("settings/app-icon/")))

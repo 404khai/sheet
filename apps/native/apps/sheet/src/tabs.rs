@@ -109,6 +109,8 @@ pub fn picking(app: &App) -> bool {
 fn open_picker(app: &mut App) {
     use crate::icons::solid;
     use crate::menu::{Item, Menu};
+    use crate::shortcuts::Command;
+    let keys = &app.prefs.shortcuts;
 
     let Some(active) = app.editor() else { return };
     let mut menu = Menu::new(PICKER, |s, id, tx| match id {
@@ -125,19 +127,20 @@ fn open_picker(app: &mut App) {
         _ => {
             if let Some(tab) = id.strip_prefix("switch/") { s.open(tab); }
         }
-    }).item(Item::new("new", "New Tab").icon(&solid::PLUS).keys("mod+n"));
+    }).item(Item::new("new", "New Tab").icon(&solid::PLUS).keys(keys, Command::New));
     if app.tab_order.len() > 1 {
         menu = menu.separator();
         for (n, id) in app.tab_order.iter().enumerate() {
             let Some(name) = tab_name(app, id) else { continue };
             let mut item = Item::new(format!("switch/{id}"), name).tab(id, id == &active.design.id);
-            if n < 8 { item = item.detail(format!("⌘{}", n + 1)); }
+            if n < 8 { item = item.keys(keys, Command::TABS[n]); }
+            else if n + 1 == app.tab_order.len() { item = item.keys(keys, Command::LastTab); }
             menu = menu.item(item);
         }
     }
     app.open_menu(menu.separator()
-        .item(Item::new("rename", "Rename Design…").icon(&solid::PENCIL))
-        .item(Item::new("close", "Close Tab").icon(&solid::X).keys("mod+w")));
+        .item(Item::new("rename", "Rename Design…").icon(&solid::PENCIL).keys(keys, Command::Rename))
+        .item(Item::new("close", "Close Tab").icon(&solid::X).keys(keys, Command::Close)));
 }
 
 #[cfg(target_os = "macos")]

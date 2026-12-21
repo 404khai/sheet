@@ -441,10 +441,10 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
 
     // Search opens the ⌘K palette: a matching glass icon button beside the theme and settings group.
     let search = chrome_glass(t, row().h(32.0).px(2.0).radius(10.0).continuous_corners().items_center(), 10.0)
-        .child(icon_button(t, "search", "search", "Search designs  ⌘K").on_press(|s: &mut App, tx: &mut rune::Tx| s.open_palette(tx)));
+        .child(icon_button(t, "search", "search", &s.prefs.shortcuts.hint(crate::Command::Search, "Search designs")).on_press(|s: &mut App, tx: &mut rune::Tx| s.open_palette(tx)));
     let tools = chrome_glass(t, row().h(32.0).px(2.0).gap(0.0).radius(10.0).continuous_corners().items_center(), 10.0)
         .child(theme_toggle(t, "theme"))
-        .child(icon_button(t, "settings", "settings", "Settings  ⌘,").on_press(|s: &mut App| s.open_settings()));
+        .child(icon_button(t, "settings", "settings", &s.prefs.shortcuts.hint(crate::Command::Settings, "Settings")).on_press(|s: &mut App| s.open_settings()));
     let bar = row().w_full().h(HEADER).items_center().gap(10.0).window_drag();
     #[cfg(not(target_os = "macos"))]
     let bar = bar.pl(leading + 12.).pr(cx.chrome_insets().trailing + 12.);
@@ -475,7 +475,7 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
         main = main.child(label("Reading Figma layers…", ty::SM, t.muted_fg).key("home/figma-importing").mb(16.0));
     }
     main = main.child(if empty {
-        header::welcome(t, compact)
+        header::welcome(t, s, compact)
     } else {
         library(t, s, home, width)
     });

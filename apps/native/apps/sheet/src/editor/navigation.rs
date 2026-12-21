@@ -31,6 +31,18 @@ impl Editor {
         Ok(folded)
     }
 
+    /// Select a single sibling set, skipping hidden and locked layers as canvas hits do.
+    pub fn select_page_layers(&mut self) {
+        let layers: Vec<_> = self.rows.iter()
+            .filter(|(id, depth)| *depth == 0 && self.can_move(id) && self.doc.hidden_by(id).is_none())
+            .map(|(id, _)| id.clone()).collect();
+        let mut layers = layers.into_iter();
+        self.select(layers.next());
+        self.additional_selection.extend(layers);
+        self.refresh_common_styles();
+        self.rows_gen += 1;
+    }
+
     pub fn fold_page_layers(&mut self, db: &Db, collapse: bool) {
         if collapse {
             self.collapsed.extend(self.rows.windows(2)

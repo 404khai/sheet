@@ -116,9 +116,9 @@ fn inspector_button(t: &Theme, ed: &Editor, open: bool) -> El {
         })
 }
 
-pub(super) fn canvas_controls(t: &Theme, ed: &Editor, layout: &Layout, center: El) -> El {
+pub(super) fn canvas_controls(t: &Theme, s: &App, ed: &Editor, layout: &Layout, center: El) -> El {
     let top = (HEADER - CONTROL) * 0.5 + if ed.rulers { RULER } else { 0. };
-    let play = super::play_button(t, ed).map(|button| control(t, el().h(CONTROL).px(3.).center(), 10.).child(button));
+    let play = super::play_button(t, ed, &s.prefs.shortcuts).map(|button| control(t, el().h(CONTROL).px(3.).center(), 10.).child(button));
     let agents = crate::agent_motion::badges_width(ed);
     let stack = play.is_some() && layout.canvas < (if layout.layers.is_none() { 420. } else { 280. }) + agents;
     let available = layout.canvas - 190. - if play.is_some() && !stack { 82. } else { 0. }
@@ -133,10 +133,10 @@ pub(super) fn canvas_controls(t: &Theme, ed: &Editor, layout: &Layout, center: E
     }
     let tools = tools
         .children(crate::agent_motion::badges(t, ed, available))
-        .child(super::zoom_pill(t, ed))
+        .child(super::zoom_pill(t, ed, &s.prefs.shortcuts))
         .children(layout.inspector.is_none().then(|| inspector_button(t, ed, layout.floating.is_some())));
     center.child(tools)
-        .children(layout.floating.map(|width| inspector_card(t, ed, width, layout.canvas, top + CONTROL + GAP)))
+        .children(layout.floating.map(|width| inspector_card(t, s, ed, width, layout.canvas, top + CONTROL + GAP)))
 }
 
 /// Keep the tool strip centred on the window until a sidebar would cover it.
@@ -169,13 +169,13 @@ fn inspector_tabs(t: &Theme, ed: &Editor) -> El {
     buttons
 }
 
-fn inspector_card(t: &Theme, ed: &Editor, width: f32, canvas: f32, top: f32) -> El {
+fn inspector_card(t: &Theme, s: &App, ed: &Editor, width: f32, canvas: f32, top: f32) -> El {
     let card = col().key("right-island").w_full().shrink().min_h(0.).pt(9.).pb(5.).hit().clip_rounded(17.)
         .animated_changes().motion(rune::Spring::NONE).frame_motion(sidebars::SWITCH)
         .transition(rune::Transition::offset(0., -5.).combined(rune::Transition::opacity()))
         .transition_motion(sidebars::SWITCH, mo::FADE_OUT).enter_in_instant()
         .child(inspector_tabs(t, ed).w_full().px(10.))
-        .child(super::right_content(t, ed))
+        .child(super::right_content(t, ed, &s.prefs.shortcuts))
         .child(Sidebar::Inspector.divider(t, width, canvas - width).absolute(0., 0.));
     col().key("inspector-card").pin(None, Some(top), Some(INSET), Some(76.)).w(width)
         .child(control(t, card, 17.).fill(t.float.mix(t.canvas, 0.42)))
@@ -196,12 +196,12 @@ fn layers(t: &Theme, s: &App, ed: &Editor, width: f32, layout: &Layout) -> El {
     let footer = row().w_full().px(6.).py(8.).items_center()
         .child(crate::sharing::button(t, ed))
         .children(super::branch_button(t, ed))
-        .child(el().grow(1.)).child(super::commit_button(t, ed));
+        .child(el().grow(1.)).child(super::commit_button(t, ed, &s.prefs.shortcuts));
     let page = super::page_button(t, ed, layout.floating.is_none())
         .unwrap_or_else(|| el().size(28., 28.).center().child(crate::icons::icon("file", 14., t.muted_fg)));
     let body = col()
         .child(header)
-        .child(el().w_full().min_h(0.).grow(1.).child(super::left_panel(t, ed, width, s.prefs.components_h, Some(page))))
+        .child(el().w_full().min_h(0.).grow(1.).child(super::left_panel(t, ed, &s.prefs.shortcuts, width, s.prefs.components_h, Some(page))))
         .child(footer);
     panel(t, Sidebar::Layers, width, body)
 }
@@ -305,7 +305,7 @@ pub(super) fn workspace(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layou
     panels = panels.child(center);
     if let Some(width) = layout.inspector {
         panels = panels.child(Sidebar::Inspector.divider(t, width, layout.canvas))
-            .child(super::right_panel(t, ed, width));
+            .child(super::right_panel(t, ed, &s.prefs.shortcuts, width));
     }
     el().key("editor-main").w_full().h_full()
         .child(panels)

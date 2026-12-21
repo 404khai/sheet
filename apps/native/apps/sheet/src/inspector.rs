@@ -280,22 +280,22 @@ fn styles(pairs: &[(&str, &str)]) -> BTreeMap<String, Option<String>> {
     pairs.iter().map(|(k, v)| ((*k).to_owned(), Some((*v).to_owned()))).collect()
 }
 
-pub fn view(t: &Theme, ed: &Editor) -> El {
+pub fn view(t: &Theme, ed: &Editor, keys: &crate::shortcuts::Bindings) -> El {
     if !ed.additional_selection.is_empty() {
         let title = format!("{} layers selected", ed.selection().count());
         let actions = col().w_full().gap(8.0)
             .child(label("Shift-click a sibling to add or remove it.", ty::SM, t.muted_fg).wrap().w_full())
             .child(row().items_center().gap(8.0)
-                .child(primary(t, "selection/group", "Group").help("Group  ⌘G").on_press(|s: &mut App| s.with_editor(|ed, db| ed.group(db))))
+                .child(primary(t, "selection/group", "Group").help(keys.hint(crate::Command::Group, "Group")).on_press(|s: &mut App| s.with_editor(|ed, db| ed.group(db))))
                 .child(ghost(t, "selection/frame", "Frame selection").on_press(|s: &mut App| s.with_editor(|ed, db| ed.frame_selection(db)))))
-            .child(crate::editor::wrap_button(t));
+            .child(crate::editor::wrap_button(t, keys));
         return col().w_full()
             .child(section(t, &title, true, None, Some(actions)))
             .child(selection_styles::common(t, ed))
             .child(selection_styles::colors(t, ed));
     }
     match ed.selected.clone() {
-        Some(id) => col().key("selection-settings").w_full().child(selection(t, ed, id))
+        Some(id) => col().key("selection-settings").w_full().child(selection(t, ed, id, keys))
             .children((!ed.is_text() && !ed.is_svg()).then(|| selection_styles::colors(t, ed)))
             .child(variables(t, ed)),
         None => col().key("page-settings").w_full().child(page(t, ed)).child(variables(t, ed)),
@@ -820,17 +820,19 @@ fn svg_syntax(t: &Theme, kit: &Kit) -> SyntaxTheme {
         .with(Syntax::Operator, t.muted_fg)
 }
 
+pub(crate) fn open_svg(s: &mut App, tx: &mut Tx) {
+    if let Some(e) = s.editor_mut() {
+        e.svg_draft = Some(crate::editor::SvgDraft { name: rune::TextEdit::new(""), code: rune::TextEdit::new("") });
+    }
+    tx.focus("svg/code", false);
+}
+
 /// The Icons tab's SVG filter: a button that opens the "New icon from SVG" dialog, then the
 /// icons this design has made from SVG (filtered by the tab's search). Press one to place
 /// another copy, as library icons place; right-click to find where it is used.
 pub(crate) fn svg_icons(t: &Theme, ed: &Editor) -> El {
     let mut c = col().w_full().gap(8.0).px(12.0).pb(12.0);
-    c = c.child(crate::widgets::secondary(t, "svg/new", "Create from SVG code").w_full().on_press(|s: &mut App, tx: &mut Tx| {
-        if let Some(e) = s.editor_mut() {
-            e.svg_draft = Some(crate::editor::SvgDraft { name: rune::TextEdit::new(""), code: rune::TextEdit::new("") });
-        }
-        tx.focus("svg/code", false);
-    }));
+    c = c.child(crate::widgets::secondary(t, "svg/new", "Create from SVG code").w_full().on_press(open_svg));
     let query = ed.icon_query.text.trim().to_ascii_lowercase();
     let icons_used = ed.icons_used();
     let mine: Vec<&crate::editor::UsedIcon> = icons_used.iter().filter(|u| u.source == crate::editor::IconSource::Custom).collect();
@@ -868,7 +870,7 @@ pub(crate) fn svg_icons(t: &Theme, ed: &Editor) -> El {
     c.child(grid)
 }
 
-fn selection(t: &Theme, ed: &Editor, id: String) -> El {
+fn selection(t: &Theme, ed: &Editor, id: String, keys: &crate::shortcuts::Bindings) -> El {
     let Some(target) = ed.style_target() else { return col().w_full() };
     let text = ed.is_text();
     let svg = ed.is_svg();
@@ -909,7 +911,7 @@ fn selection(t: &Theme, ed: &Editor, id: String) -> El {
     }
     body = body.child(layout(t, ed, &target, text, svg));
     if !svg && (!text || ed.target_style().is_some_and(|s| s.display.is_flex() || s.display.is_grid())) {
-        body = body.child(auto_layout::section_view(t, ed));
+        body = body.child(auto_layout::section_view(t, ed, keys));
     }
     if let Some(grids) = crate::frame_grids::controls(t, ed, &id) {
         body = body.child(grids);

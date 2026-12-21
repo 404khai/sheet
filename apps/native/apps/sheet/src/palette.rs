@@ -6,6 +6,7 @@ use sheet_db::{DesignHead, Listing};
 
 use crate::widgets::Felt;
 use crate::App;
+use crate::shortcuts::{Bindings, Command};
 use crate::icons::icon;
 use crate::theme::{Theme, mo, ty};
 use crate::widgets::{frosted_sheet, kbd, label};
@@ -129,12 +130,12 @@ fn row_top(n: usize, designs: usize) -> f32 {
     LIST_PAD + captions as f32 * CAPTION + n as f32 * ROW
 }
 
-fn hit_row(t: &Theme, hit: &Hit, n: usize) -> El {
+fn hit_row(t: &Theme, hit: &Hit, n: usize, bindings: &Bindings) -> El {
     let (glyph, title, meta): (&'static str, String, String) = match hit {
         Hit::Design { name, updated_at, .. } => ("file", name.clone(), crate::panels::ago(*updated_at)),
-        Hit::New => ("plus", "New design".into(), "⌘N".into()),
-        Hit::Settings => ("settings", "Settings".into(), "⌘,".into()),
-        Hit::Welcome => ("sparkles", "Show welcome".into(), String::new()),
+        Hit::New => ("plus", "New design".into(), bindings.display(Command::New)),
+        Hit::Settings => ("settings", "Settings".into(), bindings.display(Command::Settings)),
+        Hit::Welcome => ("sparkles", "Show welcome".into(), bindings.display(Command::Welcome)),
     };
     let pick = hit.clone();
     let r = row().key(format!("palette/hit/{n}")).w_full().h(ROW).px(10.0).gap(10.0).items_center().focusable(true).felt()
@@ -154,7 +155,7 @@ fn hit_row(t: &Theme, hit: &Hit, n: usize) -> El {
     if meta.is_empty() { r } else { r.child(label(meta, ty::XS, t.muted_fg)) }
 }
 
-pub fn view(t: &Theme, p: &Palette) -> El {
+pub fn view(t: &Theme, p: &Palette, bindings: &Bindings) -> El {
     let input = text_input(&p.query, rune::TextStyle { size: 15.0, weight: 400.0, ..ty::MEDIUM })
         .key("palette/input")
         .w_full()
@@ -191,7 +192,7 @@ pub fn view(t: &Theme, p: &Palette) -> El {
         if n == designs {
             list = list.child(caption("Actions"));
         }
-        list = list.child(hit_row(t, h, n));
+        list = list.child(hit_row(t, h, n, bindings));
     }
     if hits.is_empty() {
         list = list.child(label(format!("Nothing is named like \u{201c}{}\u{201d}.", p.query.text.trim()), ty::SM, t.muted_fg).px(10.0).py(14.0));

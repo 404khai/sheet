@@ -157,14 +157,15 @@ impl Editor {
         }
     }
 
-    pub fn canvas_text_key(&mut self, db: &Db, event: &rune::KeyEvent) -> bool {
+    pub fn canvas_text_key(&mut self, db: &Db, command: crate::shortcuts::Command) -> bool {
         let Some(ct) = &self.canvas_text else { return false };
         if ct.edit.is_composing() { return false; }
-        if matches!(event.key, rune::Key::Command('z' | 'Z')) && ct.formatted && !ct.edit.has_history() {
-            if event.mods.shift { self.redo(db); } else { self.undo(db); }
+        use crate::shortcuts::Command;
+        if matches!(command, Command::Undo | Command::Redo) && ct.formatted && !ct.edit.has_history() {
+            if command == Command::Redo { self.redo(db); } else { self.undo(db); }
             return true;
         }
-        if ct.has_selection() && let Some(command) = crate::text_keys::command_for(&event.key, event.mods.shift, event.mods.alt) {
+        if ct.has_selection() && let Some(command) = command.text() {
             return self.text_command(db, command);
         }
         false

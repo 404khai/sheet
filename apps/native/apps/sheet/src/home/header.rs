@@ -9,10 +9,10 @@ use crate::menu::{Item, Menu, import_button};
 use crate::theme::{Theme, mo, ty};
 use crate::widgets::{Felt, Seg, label, primary_icon, segmented};
 
-fn actions(t: &Theme) -> El {
+fn actions(t: &Theme, s: &App) -> El {
     let new = primary_icon(t, "home/new", "plus", "New design")
         .h(36.0).radius(11.0).pl(13.0).pr(16.0).label("New design")
-        .help(if cfg!(target_os = "macos") { "New design  ⌘N" } else { "New design  Ctrl+N" })
+        .help(s.prefs.shortcuts.hint(crate::Command::New, "New design"))
         .on_press(|s: &mut App, tx: &mut Tx| {
             s.create();
             crate::tabs::reveal_active(s, tx);
@@ -71,16 +71,16 @@ pub(super) fn bar(t: &Theme, s: &App, h: &Home, compact: bool) -> El {
         .child(el().size(size * 0.82, size).center().child(s.prefs.app_icon.view(size)))
         .child(label(greeting(), if compact { ty::TITLE } else { ty::HEADING }, t.ink)
             .role("heading").grow(1.0).min_w(0.0).truncate_fade())
-        .child(actions(t));
+        .child(actions(t, s));
     col().key("home/header").w_full().pt(if compact { 8.0 } else { 16.0 }).gap(if compact { 12.0 } else { 22.0 })
         .child(heading).child(filters)
 }
 
-pub(super) fn welcome(t: &Theme, compact: bool) -> El {
+pub(super) fn welcome(t: &Theme, s: &App, compact: bool) -> El {
     col().w_full().items_center()
         .child(crate::onboarding::library_art(t, if compact { 0.36 } else { 0.60 }))
         .child(label(greeting(), if compact { ty::HEADING } else { ty::DISPLAY }, t.ink)
             .role("heading").mt(if compact { 8.0 } else { 18.0 }).truncate_fade())
         .child(label("Start with a blank canvas or import a design from Figma.", ty::MEDIUM, t.muted_fg).mt(6.0))
-        .child(actions(t).mt(if compact { 16.0 } else { 24.0 }))
+        .child(actions(t, s).mt(if compact { 16.0 } else { 24.0 }))
 }

@@ -7,6 +7,7 @@ use std::rc::Rc;
 use rune::{Align, Color, El, Side, Transition, Tx, col, el, row};
 
 use crate::App;
+use crate::shortcuts::{Bindings, Command};
 use crate::icons::{agent_logo, solid};
 use crate::theme::{Theme, elevation, mo, ty};
 use crate::widgets::{Felt, label};
@@ -79,9 +80,8 @@ impl Item {
         self.detail = Some(text.into());
         self
     }
-    /// The shortcut shown at the right, as an accelerator (`mod+c`).
-    pub fn keys(self, keys: &'static str) -> Item {
-        self.detail(keys.parse::<rune::Shortcut>().map(|s| s.menu_display()).unwrap_or_else(|_| keys.to_owned()))
+    pub fn keys(self, bindings: &Bindings, command: Command) -> Item {
+        if bindings.keys(command).is_empty() { self } else { self.detail(bindings.display(command)) }
     }
     pub fn enabled(mut self, on: bool) -> Item {
         self.enabled = on;
@@ -117,14 +117,14 @@ pub type Pick = Rc<dyn Fn(&mut App, &str, &mut Tx)>;
 
 type FileAction = (&'static str, &'static str, fn(&mut App, &mut Tx));
 
-const NEW_DESIGN: FileAction = ("file/new-design", "New Design", |app, tx| {
+pub(crate) const NEW_DESIGN: FileAction = ("file/new-design", "New Design", |app, tx| {
     app.create();
     crate::tabs::reveal_active(app, tx);
 });
-const FIGMA_LINK: FileAction = ("file/import-figma-link", "Import Figma Link…", App::show_figma_link_dialog);
-const FIGMA_FILE: FileAction = ("file/import-figma-file", "Import Figma File…", App::choose_figma_files);
+pub(crate) const FIGMA_LINK: FileAction = ("file/import-figma-link", "Import Figma Link…", App::show_figma_link_dialog);
+pub(crate) const FIGMA_FILE: FileAction = ("file/import-figma-file", "Import Figma File…", App::choose_figma_files);
 
-const HTML: FileAction = ("file/import-html", "Import HTML…", |_, tx| {
+pub(crate) const HTML: FileAction = ("file/import-html", "Import HTML…", |_, tx| {
     tx.open_files(rune::FileDialogOptions { title: "Import HTML".into(), ..Default::default() }.filter("HTML", &["html", "htm"]),
         |s: &mut App, result, tx| {
             match result {
@@ -161,7 +161,8 @@ pub fn import_button(t: &Theme) -> El {
                 }
             });
             for ((id, title, _), glyph) in FIGMA_IMPORTS.into_iter().zip([&solid::LINK, &solid::FILE_IMPORT]) {
-                menu = menu.item(Item::new(id, title).icon(glyph));
+                let cmd = if id == FIGMA_LINK.0 { Command::FigmaLink } else { Command::FigmaFile };
+                menu = menu.item(Item::new(id, title).icon(glyph).keys(&s.prefs.shortcuts, cmd));
             }
             s.open_menu(menu);
         })
@@ -238,10 +239,10 @@ pub fn install_file_menu(app: rune::App<App>) -> rune::App<App> {
 }
 
 // View, Object and Help commands shared by the macOS menu bar and the File button elsewhere.
-const RULERS: FileAction = ("view/rulers", "Rulers", |s, _| {
+pub(crate) const RULERS: FileAction = ("view/rulers", "Rulers", |s, _| {
     if let Some(e) = s.editor_mut() { e.rulers = !e.rulers; }
 });
-const PIXEL_GRID: FileAction = ("view/pixel-grid", "Pixel Grid", |s, _| {
+pub(crate) const PIXEL_GRID: FileAction = ("view/pixel-grid", "Pixel Grid", |s, _| {
     if let Some(e) = s.editor_mut() {
         e.pixel_grid = !e.pixel_grid;
         if e.pixel_grid && e.zoom < crate::editor_view::PIXEL_GRID_ZOOM {
@@ -249,11 +250,11 @@ const PIXEL_GRID: FileAction = ("view/pixel-grid", "Pixel Grid", |s, _| {
         }
     }
 });
-const TOGGLE_UI: FileAction = ("view/toggle-ui", "Show/Hide UI", |s, _| {
+pub(crate) const TOGGLE_UI: FileAction = ("view/toggle-ui", "Show/Hide UI", |s, _| {
     if let Some(e) = s.editor_mut() { e.toggle_ui(); }
 });
-const FRAME_SELECTION: FileAction = ("object/frame", "Frame Selection", |s, _| s.with_editor(|e, db| e.frame_selection(db)));
-const WRAP_LAYOUT: FileAction = ("object/wrap-layout", "Wrap in Auto Layout…", |s, _| s.with_editor(|e, _| e.preview_wrap()));
+pub(crate) const FRAME_SELECTION: FileAction = ("object/frame", "Frame Selection", |s, _| s.with_editor(|e, db| e.frame_selection(db)));
+pub(crate) const WRAP_LAYOUT: FileAction = ("object/wrap-layout", "Wrap in Auto Layout…", |s, _| s.with_editor(|e, _| e.preview_wrap()));
 const DOCS: FileAction = ("help/docs", "Sheet Documentation", |s, tx| open_link(s, tx, "https://github.com/DeepanshuMishraa/sheet#readme"));
 const REPORT_BUG: FileAction = ("help/bug", "Report a Bug…", |s, tx| open_link(s, tx, "https://github.com/DeepanshuMishraa/sheet/issues/new"));
 #[cfg(not(target_os = "macos"))]
@@ -274,6 +275,7 @@ fn open_link(s: &mut App, tx: &mut Tx, url: &str) {
 pub fn file_button(t: &Theme) -> El {
     crate::widgets::ghost(t, "file/menu", "File").on_press(|app: &mut App| {
         let item = |(id, title, _): FileAction| Item::new(id, title);
+        let keys = &app.prefs.shortcuts;
         let editing = app.editor().is_some();
         app.open_menu(Menu::new("file/menu", |app, picked, tx| {
             if let Some((_, _, action)) = std::iter::once(NEW_DESIGN).chain(IMPORTS).chain(MORE)
@@ -282,17 +284,17 @@ pub fn file_button(t: &Theme) -> El {
                 action(app, tx);
             }
         })
-        .item(item(NEW_DESIGN).icon(&solid::FILE_PLUS))
+        .item(item(NEW_DESIGN).icon(&solid::FILE_PLUS).keys(keys, Command::New))
         .separator()
-        .item(item(FIGMA_LINK).icon(&solid::LINK))
-        .item(item(FIGMA_FILE).icon(&solid::FILE_IMPORT))
-        .item(item(HTML).icon(&solid::CODE_XML))
+        .item(item(FIGMA_LINK).icon(&solid::LINK).keys(keys, Command::FigmaLink))
+        .item(item(FIGMA_FILE).icon(&solid::FILE_IMPORT).keys(keys, Command::FigmaFile))
+        .item(item(HTML).icon(&solid::CODE_XML).keys(keys, Command::Html))
         .separator()
-        .item(item(RULERS).icon(&solid::RULER))
-        .item(item(PIXEL_GRID).icon(&solid::GRID_3X3))
-        .item(item(TOGGLE_UI).icon(&solid::SIDEBAR_BOTH))
-        .item(item(FRAME_SELECTION).icon(&solid::FRAME))
-        .item(item(WRAP_LAYOUT).icon(&solid::FRAME).keys("shift+a").enabled(editing))
+        .item(item(RULERS).icon(&solid::RULER).keys(keys, Command::Rulers))
+        .item(item(PIXEL_GRID).icon(&solid::GRID_3X3).keys(keys, Command::PixelGrid))
+        .item(item(TOGGLE_UI).icon(&solid::SIDEBAR_BOTH).keys(keys, Command::ToggleUi))
+        .item(item(FRAME_SELECTION).icon(&solid::FRAME).keys(keys, Command::FrameSelection))
+        .item(item(WRAP_LAYOUT).icon(&solid::FRAME).keys(keys, Command::Wrap).enabled(editing))
         .separator()
         .item(item(DOCS).icon(&solid::BOOK_OPEN))
         .item(item(REPORT_BUG).icon(&solid::BUG)));

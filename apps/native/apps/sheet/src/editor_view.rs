@@ -9,6 +9,7 @@ use sheet_model::{Node, NodeId};
 use crate::widgets::Felt;
 use crate::window_material::GUTTER;
 use crate::App;
+use crate::shortcuts::{Bindings, Command};
 use crate::editor::{Editor, Gesture, IconFilter, LeftTab, RightTab, Tool};
 use crate::icons::{icon, solid};
 use crate::menu::{Item, Menu};
@@ -64,9 +65,9 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, chrome: rune::ChromeInsets, layers:
         .child(el().w(12.0))
         .children(page_button(t, ed, single_panel && layers))
         .children(branch_button(t, ed))
-        .children(play_button(t, ed))
+        .children(play_button(t, ed, &s.prefs.shortcuts))
         .child(crate::sharing::button(t, ed))
-        .child(commit_button(t, ed).ml(2.0))
+        .child(commit_button(t, ed, &s.prefs.shortcuts).ml(2.0))
 }
 
 fn home_button(t: &Theme) -> El {
@@ -114,7 +115,7 @@ fn bar_icon(t: &Theme, key: &str, glyph: &'static str, on: bool, help: &str) -> 
         .child(icon(glyph, 15.0, if on { t.ink } else { t.muted_fg }).group_color(t.ink))
 }
 
-fn play_button(t: &Theme, ed: &Editor) -> Option<El> {
+fn play_button(t: &Theme, ed: &Editor, keys: &Bindings) -> Option<El> {
     let playing = ed.prototype.is_some();
     if !playing {
         ed.play_frame()?;
@@ -124,7 +125,7 @@ fn play_button(t: &Theme, ed: &Editor) -> Option<El> {
         .hover(t.hover).press(t.hover).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
         .hover_group_pointer()
         .label(if playing { "Stop" } else { "Play" })
-        .help(if playing { "Stop playing  Esc" } else { "Play selection  ⌘↩" })
+        .help(if playing { "Stop playing  Esc".to_owned() } else { keys.hint(Command::Play, "Play selection") })
         .child(icon(if playing { "stop" } else { "play" }, 12.0, tint).group_color(t.ink))
         .child(label(if playing { "Stop" } else { "Play" }, ty::SM, tint).group_color(t.ink));
     let button = if playing { button.fill(t.hover) } else { button };
@@ -132,7 +133,7 @@ fn play_button(t: &Theme, ed: &Editor) -> Option<El> {
 }
 
 /// The titlebar's Commit button: records what is open (Main or the branch) in its history.
-fn commit_button(t: &Theme, ed: &Editor) -> El {
+fn commit_button(t: &Theme, ed: &Editor, keys: &Bindings) -> El {
     let shape = row().key("commit/open").h(28.0).px(12.0).gap(5.0).radius(7.0).continuous_corners().items_center();
     if !ed.dirty {
         // Nothing to commit: quiet text, no slab.
@@ -143,7 +144,7 @@ fn commit_button(t: &Theme, ed: &Editor) -> El {
     }
     // The same glossy accent slab as every other primary action.
     crate::widgets::accent_shell(t, shape)
-        .help("Commit the design  ⌘S")
+        .help(keys.hint(Command::Save, "Commit the design"))
         .child(label("Commit", ty::SM, t.accent_fg))
         .on_press(|s: &mut App, tx: &mut Tx| {
             s.with_editor(|e, db| e.toggle_commit(db));
@@ -468,7 +469,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
         .children(navigation::layer_controls(t, ed, &id, hovered || head))
 }
 
-fn pages(t: &Theme, ed: &Editor, page_control: Option<El>) -> El {
+fn pages(t: &Theme, ed: &Editor, keys: &Bindings, page_control: Option<El>) -> El {
     let lists = ed.lists();
     let expanded = ed.pages_expanded || ed.page_edit.is_some();
     let current = lists.pages.iter().find(|p| p.id == ed.page);
@@ -503,7 +504,7 @@ fn pages(t: &Theme, ed: &Editor, page_control: Option<El>) -> El {
         header = header.children(navigation::fold_button(t, ed));
     }
     if ed.layer_find.is_none() {
-        header = header.child(bar_icon(t, "layers/find", "search", false, "Find layers  ⌘F")
+        header = header.child(bar_icon(t, "layers/find", "search", false, &keys.hint(Command::Find, "Find layers"))
             .label("Find layers").on_press(navigation::open_find));
     }
     let section_box = col().key("pages").w_full().min_h(36.).shrink().child(header);
@@ -613,10 +614,10 @@ fn page_menu(page: &sheet_model::PageId, deletable: bool, at: crate::menu::Ancho
     .item(Item::new("delete", "Delete page").icon(&solid::TRASH).enabled(deletable).destructive())
 }
 
-fn layers(t: &Theme, ed: &Editor, page_control: Option<El>) -> El {
+fn layers(t: &Theme, ed: &Editor, keys: &Bindings, page_control: Option<El>) -> El {
     let tree = if ed.rows.is_empty() {
         row().key("empty/frame").w_full().h(32.).px(8.).gap(8.).items_center().radius(8.).hover(t.hover)
-            .focusable(true).felt().label("Add Desktop frame").help("Desktop · 1440 × 900 · Press F for more sizes")
+            .focusable(true).felt().label("Add Desktop frame").help(keys.hint(Command::Frame, "Desktop · 1440 × 900 · More sizes"))
             .child(icon("plus", 15., t.muted_fg)).child(label("Add Desktop frame", ty::SM, t.muted_fg))
             .on_press(|s: &mut App| s.with_editor(|e, db| e.add_frame(db, 1440., 900., "Desktop")))
     } else {
@@ -649,7 +650,7 @@ fn layers(t: &Theme, ed: &Editor, page_control: Option<El>) -> El {
     };
     // Reserve one page, a search field and a layer above the resizable Components pane.
     col().w_full().grow(1.0).min_h(144.)
-        .child(pages(t, ed, page_control))
+        .child(pages(t, ed, keys, page_control))
         .children(navigation::find_bar(t, ed))
         .child(crate::widgets::inset_rule(t))
         .child(col().key("layers").w_full().grow(1.0).min_h(LAYER_ROW + 2.).px(8.0).scroll(ScrollSpec::default()).child(tree))
@@ -661,17 +662,18 @@ fn components(t: &Theme, ed: &Editor, height: f32) -> El {
     let open = !empty && !ed.components_collapsed;
     let selected = ed.can_define_component();
     let add = bar_icon(t, "component/new", "plus", false, "New component").on_press(move |s: &mut App| {
-        let m = Menu::new("component/new", |s: &mut App, picked, tx| match picked {
-            "blank" => s.with_editor(|e, db| e.new_component(db)),
-            "selection" => s.with_editor(|e, db| e.define_component(db)),
-            "paste" => tx.read_clipboard::<App>(|s, content, _| {
-                s.with_editor(|e, db| e.paste_component(db, content.text()));
-            }),
-            _ => {}
+        let m = Menu::new("component/new", |s: &mut App, picked, tx| {
+            let cmd = match picked {
+                "blank" => Command::NewComponent,
+                "selection" => Command::Component,
+                "paste" => Command::PasteComponent,
+                _ => return,
+            };
+            cmd.run(s, tx);
         })
-        .item(Item::new("blank", "New component").icon(&solid::COMPONENT))
-        .item(Item::new("selection", "From selection").icon(&solid::LAYERS).keys("mod+alt+k").enabled(selected))
-        .item(Item::new("paste", "Paste JSX or TSX").icon(&solid::CODE_XML));
+        .item(Item::new("blank", "New component").icon(&solid::COMPONENT).keys(&s.prefs.shortcuts, Command::NewComponent))
+        .item(Item::new("selection", "From selection").icon(&solid::LAYERS).keys(&s.prefs.shortcuts, Command::Component).enabled(selected))
+        .item(Item::new("paste", "Paste JSX or TSX").icon(&solid::CODE_XML).keys(&s.prefs.shortcuts, Command::PasteComponent));
         s.open_menu(m);
     });
     let title = row().h(28.).items_center().gap(8.).px(8.).radius(8.)
@@ -843,7 +845,7 @@ fn component_menu(id: &str, at: crate::menu::Anchor) -> Menu {
     .item(Item::new("delete", "Delete component").icon(&solid::TRASH).destructive())
 }
 
-fn left_panel(t: &Theme, ed: &Editor, width: f32, components_h: f32, page_control: Option<El>) -> El {
+fn left_panel(t: &Theme, ed: &Editor, keys: &Bindings, width: f32, components_h: f32, page_control: Option<El>) -> El {
     let mut tabs = sidebars::tabs("left-tabs", "Navigator").w_full().px(10.);
     for (tab, key, glyph, name) in [
         (LeftTab::Layers, "left-tabs/layers", "layers", "Layers"),
@@ -859,7 +861,7 @@ fn left_panel(t: &Theme, ed: &Editor, width: f32, components_h: f32, page_contro
             })));
     }
     let (key, body) = match ed.left {
-        LeftTab::Layers => ("navigator/layers", col().child(layers(t, ed, page_control)).child(components(t, ed, components_h))),
+        LeftTab::Layers => ("navigator/layers", col().child(layers(t, ed, keys, page_control)).child(components(t, ed, components_h))),
         LeftTab::Assets => ("navigator/assets", assets(t, ed, width)),
         LeftTab::Icons => ("navigator/icons", icons(t, ed)),
         LeftTab::Shaders => ("navigator/shaders", shaders(t, ed)),
@@ -870,9 +872,9 @@ fn left_panel(t: &Theme, ed: &Editor, width: f32, components_h: f32, page_contro
 // ---------------------------------------------------------------------------------------------
 // Right: the inspector (`inspector.rs`), comments, history and export
 
-fn right_content(t: &Theme, ed: &Editor) -> El {
+fn right_content(t: &Theme, ed: &Editor, keys: &Bindings) -> El {
     let (key, body) = match ed.right {
-        RightTab::Design => ("panel/design", col().key("inspector").scroll(ScrollSpec::default()).scroll_edge_fade(10.).child(crate::inspector::view(t, ed))),
+        RightTab::Design => ("panel/design", col().key("inspector").scroll(ScrollSpec::default()).scroll_edge_fade(10.).child(crate::inspector::view(t, ed, keys))),
         RightTab::Comments => ("panel/threads", crate::comments::panel(t, ed)),
         RightTab::History => ("panel/history", crate::panels::history(t, ed)),
         RightTab::Export => ("panel/export", crate::panels::export(t, ed)),
@@ -880,8 +882,8 @@ fn right_content(t: &Theme, ed: &Editor) -> El {
     sidebars::tab_content(key, body)
 }
 
-fn right_panel(t: &Theme, ed: &Editor, width: f32) -> El {
-    let content = right_content(t, ed).grow(1.);
+fn right_panel(t: &Theme, ed: &Editor, keys: &Bindings, width: f32) -> El {
+    let content = right_content(t, ed, keys).grow(1.);
     #[cfg(target_os = "macos")]
     return macos::inspector(t, ed, width, content);
 
@@ -928,7 +930,7 @@ fn right_tabs(t: &Theme, ed: &Editor) -> El {
 }
 
 /// On Mac, the header browses threads. C or the toolbar explicitly activates the pin tool.
-fn open_right(s: &mut App, tab: RightTab) {
+pub(crate) fn open_right(s: &mut App, tab: RightTab) {
     s.with_editor(|e, db| match tab {
         RightTab::Comments if !cfg!(target_os = "macos") => e.begin_comment_mode(db),
         _ => {
@@ -966,7 +968,7 @@ fn frame_menu() -> Menu {
     m
 }
 
-fn toolbar(t: &Theme, ed: &Editor) -> El {
+fn toolbar(t: &Theme, ed: &Editor, keys: &Bindings) -> El {
     let active = ed.tool;
     let accent_key = (
         t.accent_fill.r.to_bits(),
@@ -978,7 +980,7 @@ fn toolbar(t: &Theme, ed: &Editor) -> El {
         t.accent_fg.b.to_bits(),
         t.accent_fg.a.to_bits(),
     );
-    memo("toolbar", (active, t.dark, t.vibrant_window(), accent_key), || {
+    memo("toolbar", (active, t.dark, t.vibrant_window(), accent_key, keys), || {
         let pick = |kind: Tool| {
             move |s: &mut App, _tx: &mut Tx| {
                 s.with_editor(|e, db| e.set_tool(db, kind));
@@ -990,23 +992,23 @@ fn toolbar(t: &Theme, ed: &Editor) -> El {
         #[cfg(not(target_os = "macos"))]
         let bar = crate::theme::glass(t, bar, 24.0, crate::lens::Glass::chrome(t.dark));
         bar
-            .child(tool(t, "tool/select", "pointer", active == Tool::Select).help("Select  V").on_press(pick(Tool::Select)))
-            .child(tool(t, "tool/hand", "hand", active == Tool::Hand).help("Hand  H").on_press(pick(Tool::Hand)))
+            .child(tool(t, "tool/select", "pointer", active == Tool::Select).help(keys.hint(Command::Select, "Select")).on_press(pick(Tool::Select)))
+            .child(tool(t, "tool/hand", "hand", active == Tool::Hand).help(keys.hint(Command::Hand, "Hand")).on_press(pick(Tool::Hand)))
             .child(el().w(4.0))
             .child(vdivider(t))
             .child(el().w(4.0))
-            .child(tool(t, "tool/frame", "hash", false).help("Frame  F").on_press(|s: &mut App| s.open_frame_menu()))
-            .child(tool(t, "tool/rect", "square", active == Tool::Rect).help("Rectangle  R").on_press(pick(Tool::Rect)))
-            .child(tool(t, "tool/pen", "pen-tool", active == Tool::Pen).help("Pen  P").on_press(pick(Tool::Pen)))
-            .child(tool(t, "tool/text", "type", active == Tool::Text).help("Text  T").on_press(pick(Tool::Text)))
+            .child(tool(t, "tool/frame", "hash", false).help(keys.hint(Command::Frame, "Frame")).on_press(|s: &mut App| s.open_frame_menu()))
+            .child(tool(t, "tool/rect", "square", active == Tool::Rect).help(keys.hint(Command::Rectangle, "Rectangle")).on_press(pick(Tool::Rect)))
+            .child(tool(t, "tool/pen", "pen-tool", active == Tool::Pen).help(keys.hint(Command::Pen, "Pen")).on_press(pick(Tool::Pen)))
+            .child(tool(t, "tool/text", "type", active == Tool::Text).help(keys.hint(Command::Text, "Text")).on_press(pick(Tool::Text)))
             .child(el().w(4.0))
             .child(vdivider(t))
             .child(el().w(4.0))
-            .child(tool(t, "tool/comment", "comment", active == Tool::Comment).help("Comment  C").on_press(|s: &mut App| s.with_editor(|e, db| e.begin_comment_mode(db))))
+            .child(tool(t, "tool/comment", "comment", active == Tool::Comment).help(keys.hint(Command::Comment, "Comment")).on_press(|s: &mut App| s.with_editor(|e, db| e.begin_comment_mode(db))))
     })
 }
 
-fn zoom_pill(t: &Theme, ed: &Editor) -> El {
+fn zoom_pill(t: &Theme, ed: &Editor, keys: &Bindings) -> El {
     let pct = format!("{}%", (ed.zoom * 100.0).round() as i32);
     let stepper = |key, glyph, help| {
         if cfg!(target_os = "macos") { bar_icon(t, key, glyph, false, help) } else { icon_button(t, key, glyph, help) }
@@ -1017,7 +1019,7 @@ fn zoom_pill(t: &Theme, ed: &Editor) -> El {
     #[cfg(not(target_os = "macos"))]
     let pill = crate::theme::glass(t, pill.h(40.0).px(6.0).radius(20.0).continuous_corners(), 20.0, crate::lens::Glass::chrome(t.dark));
     pill
-        .child(stepper("zoom/out", "minus", "Zoom out  ⌘-").on_press(|s: &mut App| {
+        .child(stepper("zoom/out", "minus", &keys.hint(Command::ZoomOut, "Zoom out")).on_press(|s: &mut App| {
             if let Some(e) = s.editor_mut() {
                 let c = [e.viewport[2] / 2.0, e.viewport[3] / 2.0];
                 e.zoom_about(c, 1.0 / crate::editor::ZOOM_STEP);
@@ -1045,16 +1047,16 @@ fn zoom_pill(t: &Theme, ed: &Editor) -> El {
                             e.zoom_about(c, z / e.zoom);
                         }
                     })
-                    .item(Item::new("fit", "Zoom to fit").keys("mod+0"))
-                    .item(Item::new("selection", "Zoom to selection").keys("shift+2").enabled(selection))
+                    .item(Item::new("fit", "Zoom to fit").keys(&s.prefs.shortcuts, Command::Fit))
+                    .item(Item::new("selection", "Zoom to selection").keys(&s.prefs.shortcuts, Command::ZoomSelection).enabled(selection))
                     .separator()
                     .item(Item::new("0.5", "50%").checked(percent == 50))
-                    .item(Item::new("1", "100%").checked(percent == 100))
+                    .item(Item::new("1", "100%").keys(&s.prefs.shortcuts, Command::ActualSize).checked(percent == 100))
                     .item(Item::new("2", "200%").checked(percent == 200).enabled(limit >= 2. || ed.zoom > 2.));
                     s.open_menu(menu);
                 }),
         )
-        .child(stepper("zoom/in", "plus", "Zoom in  ⌘+").on_press(|s: &mut App| {
+        .child(stepper("zoom/in", "plus", &keys.hint(Command::ZoomIn, "Zoom in")).on_press(|s: &mut App| {
             if let Some(e) = s.editor_mut() {
                 let c = [e.viewport[2] / 2.0, e.viewport[3] / 2.0];
                 e.zoom_about(c, crate::editor::ZOOM_STEP);
@@ -1063,34 +1065,35 @@ fn zoom_pill(t: &Theme, ed: &Editor) -> El {
 }
 
 /// Shared by the canvas and the layer list.
-pub fn layer_menu(ed: &Editor, at: rune::PointerPress) -> Menu {
+fn layer_menu(ed: &Editor, keys: &Bindings, at: rune::PointerPress) -> Menu {
     let any = ed.selected.is_some();
     let movable = any && ed.selection().all(|id| ed.can_move(id));
+    let item = |cmd: Command, title: &str| Item::new(cmd.id(), title).keys(keys, cmd);
     Menu::new(at, |s: &mut App, id, tx| s.layer_action(id, tx))
-        .item(Item::new("copy", "Copy").icon(&solid::COPY).keys("mod+c").enabled(any))
-        .item(Item::new("paste", "Paste").icon(&solid::PASTE).keys("mod+v"))
-        .item(Item::new("paste-local", "Paste HTML with local CSS").icon(&solid::CODE_XML))
-        .item(Item::new("react", "Copy as React").icon(&solid::ATOM))
-        .item(Item::new("tailwind", "Copy as Tailwind").icon(&solid::WIND))
-        .item(Item::new("duplicate", "Duplicate").icon(&solid::COPY_PLUS).keys("mod+d").enabled(movable))
+        .item(item(Command::Copy, "Copy").icon(&solid::COPY).enabled(any))
+        .item(item(Command::Paste, "Paste").icon(&solid::PASTE))
+        .item(item(Command::PasteLocal, "Paste HTML with local CSS").icon(&solid::CODE_XML))
+        .item(item(Command::React, "Copy as React").icon(&solid::ATOM))
+        .item(item(Command::Tailwind, "Copy as Tailwind").icon(&solid::WIND))
+        .item(item(Command::Duplicate, "Duplicate").icon(&solid::COPY_PLUS).enabled(movable))
         .separator()
-        .item(Item::new("group", "Group").icon(&solid::GROUP).keys("mod+g").enabled(movable))
-        .item(Item::new("wrap-layout", "Wrap in auto layout").icon(&solid::FRAME).keys("shift+a").enabled(movable))
-        .item(Item::new("ungroup", "Ungroup").icon(&solid::UNGROUP).keys("mod+shift+g").enabled(movable && ed.selected_instance().is_none()))
-        .item(Item::new("forward", "Bring forward").icon(&solid::BRING_FRONT).keys("bracketright").enabled(movable))
-        .item(Item::new("backward", "Send backward").icon(&solid::SEND_BACK).keys("bracketleft").enabled(movable))
+        .item(item(Command::Group, "Group").icon(&solid::GROUP).enabled(movable))
+        .item(item(Command::Wrap, "Wrap in auto layout").icon(&solid::FRAME).enabled(movable))
+        .item(item(Command::Ungroup, "Ungroup").icon(&solid::UNGROUP).enabled(movable && ed.selected_instance().is_none()))
+        .item(item(Command::Forward, "Bring forward").icon(&solid::BRING_FRONT).enabled(movable))
+        .item(item(Command::Backward, "Send backward").icon(&solid::SEND_BACK).enabled(movable))
         .separator()
-        .item(Item::new("component", "Create component").icon(&solid::COMPONENT).keys("mod+alt+k").enabled(ed.can_define_component()))
-        .item(Item::new("detach", "Detach instance").icon(&solid::INSTANCE_DETACH).enabled(ed.selected_instance().is_some_and(|(i, _)| ed.can_move(&i.root_id))))
-        .item(Item::new("comment", "Comment").icon(&solid::MESSAGE_SQUARE).enabled(any))
+        .item(item(Command::Component, "Create component").icon(&solid::COMPONENT).enabled(ed.can_define_component()))
+        .item(item(Command::Detach, "Detach instance").icon(&solid::INSTANCE_DETACH).enabled(ed.selected_instance().is_some_and(|(i, _)| ed.can_move(&i.root_id))))
+        .item(item(Command::CommentSelection, "Comment").icon(&solid::MESSAGE_SQUARE).enabled(any))
         .separator()
-        .item(Item::new("delete", "Delete").icon(&solid::TRASH).keys("backspace").enabled(movable).destructive())
+        .item(item(Command::Delete, "Delete").icon(&solid::TRASH).enabled(movable).destructive())
 }
 
 impl App {
     pub fn open_layer_menu(&mut self, at: rune::PointerPress) {
         let Some(e) = self.editor() else { return };
-        let m = layer_menu(e, at);
+        let m = layer_menu(e, &self.prefs.shortcuts, at);
         self.open_menu(m);
     }
 
@@ -1126,23 +1129,8 @@ impl App {
     }
 
     pub fn layer_action(&mut self, id: &str, tx: &mut Tx) {
-        match id {
-            "copy" => self.copy_layers(tx),
-            "paste" => self.paste_layers(tx),
-            "paste-local" => self.paste_local_html(tx),
-            "react" => self.copy_code(sheet_model::code::Styling::Inline, tx),
-            "tailwind" => self.copy_code(sheet_model::code::Styling::Tailwind, tx),
-            "duplicate" => self.with_editor(|e, db| e.duplicate(db)),
-            "group" => self.with_editor(|e, db| e.group(db)),
-            "wrap-layout" => self.with_editor(|e, _| e.preview_wrap()),
-            "ungroup" => self.with_editor(|e, db| e.ungroup(db)),
-            "forward" => self.with_editor(|e, db| e.restack(db, true)),
-            "backward" => self.with_editor(|e, db| e.restack(db, false)),
-            "component" => self.with_editor(|e, db| e.define_component(db)),
-            "detach" => self.with_editor(|e, db| e.detach_instance(db)),
-            "comment" => self.with_editor(|e, db| e.comment_on_selection(db, tx)),
-            "delete" => self.with_editor(|e, db| e.delete_selected(db)),
-            _ => {}
+        if let Some(cmd) = Command::ALL.iter().find(|cmd| cmd.id() == id) {
+            cmd.run(self, tx);
         }
     }
 }
@@ -1158,7 +1146,7 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     let agents = crate::agent_motion::badges_width(ed);
     let stack_zoom = !cfg!(target_os = "macos") && layout.canvas < 306.0 + 2.0 * (120.0 + 16.0 + GUTTER + agents);
     let zoom_controls = || row().gap(8.).items_center()
-        .children(crate::agent_motion::badges(t, ed, layout.canvas - 150.)).child(zoom_pill(t, ed));
+        .children(crate::agent_motion::badges(t, ed, layout.canvas - 150.)).child(zoom_pill(t, ed, &s.prefs.shortcuts));
     let surface = el().key("canvas-surface").w_full().h_full();
     #[cfg(target_os = "macos")]
     let surface = surface.frame_motion(macos::SLIDE);
@@ -1187,9 +1175,9 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
                 None => el(),
             })
             .children(stack_zoom.then(|| row().w_full().pr(8.0).justify_end().child(zoom_controls())))
-            .child(toolbar(t, ed)));
+            .child(toolbar(t, ed, &s.prefs.shortcuts)));
         #[cfg(target_os = "macos")]
-        { center = macos::canvas_controls(t, ed, &layout, center); }
+        { center = macos::canvas_controls(t, s, ed, &layout, center); }
         #[cfg(not(target_os = "macos"))]
         {
             if !stack_zoom {
@@ -1254,13 +1242,13 @@ fn workspace(t: &Theme, s: &App, ed: &Editor, chrome: rune::ChromeInsets, layout
     let mut panels = row().w_full().grow(1.0).min_h(0.0).px(GUTTER).pb(GUTTER);
     if let Some(width) = layout.layers {
         panels = panels
-            .child(crate::theme::island(t, left_panel(t, ed, width, s.prefs.components_h, None)).key("left-island"))
+            .child(crate::theme::island(t, left_panel(t, ed, &s.prefs.shortcuts, width, s.prefs.components_h, None)).key("left-island"))
             .child(Sidebar::Layers.divider(t, width, layout.canvas));
     }
     panels = panels.child(center);
     if let Some(width) = layout.inspector {
         panels = panels.child(Sidebar::Inspector.divider(t, width, layout.canvas))
-            .child(right_panel(t, ed, width));
+            .child(right_panel(t, ed, &s.prefs.shortcuts, width));
     }
     col().key("editor-main").w_full().h_full()
         .child(titlebar(t, s, ed, chrome, layout.layers.is_some(), layout.single_panel))
@@ -1334,20 +1322,22 @@ fn icons(t: &Theme, ed: &Editor) -> El {
         .child(col().key(scroll_key).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(grid))
 }
 
+pub(crate) fn upload_assets(_: &mut App, tx: &mut Tx) {
+    let options = rune::FileDialogOptions { title: "Upload assets".into(), ..Default::default() }.filter("Images", &["png", "jpg", "jpeg", "gif", "webp"]);
+    tx.open_files(options, |s: &mut App, result, _| match result {
+        Ok(Some(paths)) => s.with_editor(|e, db| e.import_images(db, &paths, None)),
+        Ok(None) => {}
+        Err(err) => {
+            if let Some(e) = s.editor_mut() {
+                e.status = Some(format!("The file dialog could not open ({err}). Nothing was uploaded."));
+            }
+        }
+    });
+}
+
 /// The Assets tab: upload files or insert a file already in the library.
 fn assets(t: &Theme, ed: &Editor, width: f32) -> El {
-    let upload = primary(t, "assets/upload", "Upload assets").on_press(|_: &mut App, tx: &mut rune::Tx| {
-        let options = rune::FileDialogOptions { title: "Upload assets".into(), ..Default::default() }.filter("Images", &["png", "jpg", "jpeg", "gif", "webp"]);
-        tx.open_files(options, |s: &mut App, result, _| match result {
-            Ok(Some(paths)) => s.with_editor(|e, db| e.import_images(db, &paths, None)),
-            Ok(None) => {}
-            Err(err) => {
-                if let Some(e) = s.editor_mut() {
-                    e.status = Some(format!("The file dialog could not open ({err}). Nothing was uploaded."));
-                }
-            }
-        });
-    });
+    let upload = primary(t, "assets/upload", "Upload assets").on_press(upload_assets);
     let grid = if ed.assets.is_empty() {
         col().w_full().px(12.0).child(label("Upload an image.", ty::XS, t.muted_fg).wrap().w_full())
     } else {
@@ -1614,9 +1604,11 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
                             .on_input_change(|s: &mut App, _| {
                                 if let Some(ct) = s.editor_mut().and_then(|e| e.canvas_text.as_mut()) { ct.update_runs(); }
                             })
-                            .on_input_key(|s: &mut App, ev, _| {
+                            .on_input_key(|s: &mut App, ev, tx| {
+                                if !crate::shortcuts::field_chord(ev) { return false; }
+                                let Some(command) = s.prefs.shortcuts.command(ev, tx) else { return false };
                                 let mut handled = false;
-                                s.with_editor(|ed, db| handled = ed.canvas_text_key(db, ev));
+                                s.with_editor(|ed, db| handled = ed.canvas_text_key(db, command));
                                 handled
                             })
                             .on_submit(|s: &mut App, _| s.with_editor(|e, db| e.commit_canvas_text(db)))

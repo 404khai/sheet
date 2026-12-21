@@ -39,6 +39,8 @@ mod panels;
 mod props;
 mod settings;
 mod sharing;
+mod shortcuts;
+use shortcuts::Command;
 #[cfg(target_os = "macos")]
 mod store_watch;
 #[cfg(target_os = "macos")]
@@ -99,7 +101,7 @@ pub struct App {
     external_edits: editor::ExternalEdits,
     save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     last_press_haptic: Option<f64>,
-    space_held: bool,
+    pan_key: Option<rune::PhysicalKeyCode>,
     #[cfg(target_os = "macos")]
     editor_corner_hovered: bool,
     pub screen: Screen,
@@ -237,7 +239,7 @@ impl App {
             external_edits: Default::default(),
             save_wake: None,
             last_press_haptic: None,
-            space_held: false,
+            pan_key: None,
             #[cfg(target_os = "macos")]
             editor_corner_hovered: false,
             screen: Screen::Home(home),
@@ -595,7 +597,7 @@ impl App {
     }
 
     pub fn canvas_drag(&mut self, d: &mut Drag, tx: &mut Tx) {
-        let space_held = self.space_held;
+        let space_held = self.pan_key.is_some();
         self.with_editor(|e, db| {
             #[cfg(target_os = "macos")]
             let inspector = e.inspector_open();
@@ -825,7 +827,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root.child(onboarding::view(s, cx));
     }
     if let Some(p) = &s.palette {
-        root = root.child(palette::view(&s.theme(cx), p));
+        root = root.child(palette::view(&s.theme(cx), p, &s.prefs.shortcuts));
     }
     if let Some(st) = &s.settings {
         root = root.child(settings::view(&s.theme(cx), s, st, cx.window_size()));
@@ -845,10 +847,11 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     root
 }
 
-/// The window's keymap, ahead of whatever has focus: tab switching works from a focused tab,
-/// a field or the canvas alike, as in a browser. ⌃⇥ and ⌃⇧⇥, or ⌘⇧] and ⌘⇧[, step through
-/// the tabs; ⌘1 to ⌘9 jump to one. Dialogs and menus keep their keys.
+/// Tab navigation precedes focused controls. A recording owns the whole window.
 fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.settings.is_some() {
+        return settings::shortcuts::capture(s, ev, tx);
+    }
     if s.onboarding.is_some() {
         return matches!(ev.key, Key::Escape | Key::Enter | Key::Left | Key::Right)
             && onboarding::on_key(s, ev, tx);
@@ -876,29 +879,20 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    if s.settings.is_some() || s.palette.is_some() || s.menu.is_some() || s.paint_picker.is_some() || s.figma_import.link_dialog.is_some()
-        || s.editor().is_some_and(|e| e.property_editor.is_some() || e.layout_preview.is_some() || e.reset_preview.is_some())
+    if s.palette.is_some() || s.menu.is_some() || s.paint_picker.is_some() || s.figma_import.link_dialog.is_some()
+        || s.editor().is_some_and(|e| e.property_editor.is_some() || e.layout_preview.is_some() || e.reset_preview.is_some() || e.svg_draft.is_some())
     {
         return false;
     }
-    let taken = match ev.key {
-        Key::Tab if ev.mods.ctrl => s.step_tab(if ev.mods.shift { -1 } else { 1 }),
-        Key::Command(c @ (']' | '}' | '[' | '{')) if ev.mods.shift => s.step_tab(if matches!(c, ']' | '}') { 1 } else { -1 }),
-        Key::Command(c @ '1'..='9') if !ev.mods.shift && !ev.mods.alt => c.to_digit(10).is_some_and(|n| s.show_tab(n as usize)),
-        _ => return false,
-    };
-    crate::tabs::reveal_active(s, tx);
-    taken
+    shortcuts::field_chord(ev) && s.prefs.shortcuts.command(ev, tx).is_some_and(|cmd| cmd.switch_tab(s, tx))
 }
 
 fn with_window_input(app: rune::App<App>) -> rune::App<App> {
     app.on_open_url(App::open_design_link)
         .on_key_capture(on_key_capture)
         .on_key_up_capture(|s, ev, tx| {
-            if tx.physical_key() == Some(rune::PhysicalKeyCode::Space)
-                || matches!(&ev.key, Key::Text(t) if t == " ")
-            {
-                s.space_held = false;
+            if s.pan_key.is_some_and(|key| shortcuts::shortcut(ev, tx).is_some_and(|k| k.physical_key() == key)) {
+                s.pan_key = None;
             }
             false
         })
@@ -910,7 +904,8 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
                 updates.service.set_app_focused(focused);
             }
             if !focused {
-                s.space_held = false;
+                s.pan_key = None;
+                if let Some(st) = &mut s.settings { st.shortcuts.cancel(); }
             } else {
                 s.with_editor(|e, db| {
                     e.reactivated();
@@ -921,6 +916,11 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.settings.is_some() {
+        if settings::shortcuts::capture(s, ev, tx) { return true; }
+        if ev.key == Key::Escape { s.settings = None; return true; }
+        return false;
+    }
     if matches!(&s.screen, Screen::Home(h) if h.confirm_delete.is_some()) {
         return false;
     }
@@ -980,8 +980,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    let in_field = tx.focused().is_some_and(|k| k.starts_with("prop/") || k.starts_with("page/") || (k.starts_with("component/") && k.ends_with("/name")) || k.starts_with("var/") || k.starts_with("svg/") || k.starts_with("comment-") || matches!(k, "search" | "design-name" | "canvas-text" | "icon-search" | "comment-draft" | "version-name"));
-    let in_field = in_field || matches!(tx.focused(), Some("layer-search" | "share/subdomain"));
+    let in_field = tx.text_focused();
     if s.menu.is_some() {
         if ev.key == Key::Escape {
             s.menu = None;
@@ -990,82 +989,28 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         // Any other shortcut acts on the window as usual, and the menu closes.
         s.menu = None;
     }
-    if let Key::Command(',') = ev.key
-        && !ev.mods.shift
-    {
-        s.palette = None;
-        s.open_settings();
-        return true;
+    let key = shortcuts::shortcut(ev, tx);
+    let command = key.as_ref().and_then(|k| s.prefs.shortcuts.owner(k));
+    if command == Some(Command::Settings) && (!in_field && s.palette.is_none() || shortcuts::field_chord(ev)) {
+        return Command::Settings.run(s, tx);
     }
     if s.palette.is_some() {
-        if ev.key == Key::Escape {
-            s.palette = None;
-        }
+        if ev.key == Key::Escape { s.palette = None; }
         return ev.key == Key::Escape;
     }
-    if ev.key == Key::Escape && s.settings.is_none() && let Some(ed) = s.editor_mut()
+    if ev.key == Key::Escape && let Some(ed) = s.editor_mut()
         && (tx.focused().is_some_and(|key| key.starts_with("share/"))
             || (!in_field && ed.gesture.is_idle() && ed.selected.is_none() && ed.prototype.is_none()))
         && ed.sharing.dismiss()
     {
         return true;
     }
-    if s.settings.is_none() && s.editor().is_some_and(|e| e.prototype.is_some()) {
+    if s.editor().is_some_and(|e| e.prototype.is_some()) {
         if ev.key != Key::Escape && tx.focused().is_some_and(|key| key.starts_with("prototype/")) {
             return false;
         }
+        if command == Some(Command::Play) { return Command::Play.run(s, tx); }
         return s.editor_mut().is_some_and(|e| e.prototype_key(ev, tx));
-    }
-    if ev.key == Key::Enter && ev.mods.cmd && !in_field && s.editor().is_some() {
-        s.toggle_play(tx);
-        tx.wake_after(std::time::Duration::ZERO);
-        return true;
-    }
-    // Text commands work on a selected text layer, and while typing into one on the canvas.
-    if let Some(command) = text_keys::command_for(&ev.key, ev.mods.shift, ev.mods.alt)
-        && (!in_field || tx.focused().is_some_and(|k| k == "canvas-text"))
-    {
-        let mut done = false;
-        s.with_editor(|e, db| done = e.text_command(db, command));
-        if done {
-            return true;
-        }
-    }
-    match &ev.key {
-        // ⌘⌥K makes a component from the selection; ⌘K alone opens the palette.
-        Key::Command(c) if c.eq_ignore_ascii_case(&'k') && ev.mods.alt && s.settings.is_none() => {
-            if !in_field && s.editor().is_some() {
-                s.with_editor(|e, db| e.define_component(db));
-                return true;
-            }
-            return false;
-        }
-        Key::Command(c) if c.eq_ignore_ascii_case(&'k') && s.settings.is_none() => {
-            s.open_palette(tx);
-            return true;
-        }
-        // ⌘N starts a new design from anywhere.
-        Key::Command(c) if c.eq_ignore_ascii_case(&'n') && !ev.mods.shift && !ev.mods.alt && s.settings.is_none() && !in_field => {
-            s.create();
-            tabs::reveal_active(s, tx);
-            return true;
-        }
-        // ⌘W closes the design tab on screen.
-        Key::Command(c) if c.eq_ignore_ascii_case(&'w') && s.settings.is_none() => {
-            if let Some(id) = s.editor().map(|e| e.design.id.clone()) {
-                s.close_tab(&id);
-                return true;
-            }
-            return false;
-        }
-        _ => {}
-    }
-    if s.settings.is_some() {
-        if ev.key == Key::Escape {
-            s.settings = None;
-            return true;
-        }
-        return false;
     }
     if ev.key == Key::Escape
         && let Some(e) = s.editor_mut()
@@ -1090,167 +1035,39 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         e.tool = editor::Tool::Select;
         return true;
     }
-    if matches!(&ev.key, Key::Text(t) if t == "c") && !in_field && !ev.mods.cmd && !ev.mods.ctrl && s.editor().is_some() {
-        s.with_editor(|e, db| e.begin_comment_mode(db));
+    if ev.key == Key::Escape && let Some(e) = s.editor_mut() {
+        if e.layer_find.take().is_some() {
+            e.prefer_layers = false;
+            return true;
+        }
+        if !in_field && !e.pen.is_empty() {
+            return Command::FinishPen.run(s, tx);
+        }
+        if e.canvas_text.take().is_some() { return true; }
+        e.name_edit = None;
+        if e.component_edit.take().is_some() || e.prop_edit.take().is_some() || e.page_edit.take().is_some()
+            || e.var_edit.take().is_some() || e.var_search.take().is_some() {
+            return true;
+        }
+        if !matches!(e.tool, editor::Tool::Select | editor::Tool::Hand) {
+            e.tool = editor::Tool::Select;
+            return true;
+        }
+    }
+    let Some(cmd) = command else {
+        // Releasing ⌘W from Close Tab must not turn it into Close Window on macOS.
+        return cfg!(target_os = "macos") && s.editor().is_some() && ev.key == Key::Command('w')
+            && tx.key_fallback() == Some(rune::KeyFallback::Close);
+    };
+    if in_field && !(shortcuts::field_chord(ev) && (matches!(cmd, Command::Search | Command::Save | Command::Close)
+        || (tx.focused() == Some("canvas-text") && cmd.text().is_some()))) {
+        return false;
+    }
+    if cmd == Command::Pan && s.editor().is_some() {
+        s.pan_key = key.map(|k| k.physical_key());
         return true;
     }
-    if ev.key == Key::Escape && let Some(e) = s.editor_mut() && e.layer_find.take().is_some() {
-        e.prefer_layers = false;
-        return true;
-    }
-    match (&ev.key, ev.mods) {
-        (Key::Command(c), m) if c.eq_ignore_ascii_case(&'f') && !m.alt && !in_field && s.editor().is_some() => {
-            editor_view::navigation::open_find(s, tx);
-            true
-        }
-        (Key::Text(t), m) if !in_field && m.shift && !m.cmd && !m.alt && !m.ctrl && !m.logo
-            && matches!(t.as_str(), "1" | "!" | "2" | "@") && s.editor().is_some() => {
-            if let Some(e) = s.editor_mut() {
-                e.agent_motion.camera_input(tx);
-                if matches!(t.as_str(), "2" | "@") { e.zoom_to_selection(); } else { e.fit(); }
-            }
-            true
-        }
-        (Key::Command(c), _) if c.eq_ignore_ascii_case(&'s') && s.editor().is_some() => {
-            s.with_editor(|e, db| {
-                if !e.committing {
-                    e.toggle_commit(db);
-                }
-            });
-            tx.focus("version-name", false);
-            true
-        }
-        (Key::Command(c), _) if c.eq_ignore_ascii_case(&'c') && !in_field => {
-            if s.editor().is_none() {
-                return false;
-            }
-            s.copy_layers(tx);
-            true
-        }
-        (Key::Command(c), _) if c.eq_ignore_ascii_case(&'v') && !in_field => {
-            s.paste_layers(tx);
-            true
-        }
-        (Key::Command(c), _) if c.eq_ignore_ascii_case(&'d') && !in_field => {
-            s.with_editor(|e, db| e.duplicate(db));
-            true
-        }
-        (Key::Command('\\'), m) if !m.alt && !in_field && s.editor().is_some() => {
-            if let Some(e) = s.editor_mut() { e.toggle_ui(); }
-            true
-        }
-        (Key::Text(t), m) if t.eq_ignore_ascii_case("a") && m.shift && !m.cmd && !m.ctrl && !m.alt && !m.logo
-            && !in_field && s.editor().is_some_and(|e| e.canvas_text.is_none() && !e.committing) =>
-        {
-            s.with_editor(|e, _| e.preview_wrap());
-            true
-        }
-        (Key::Command(c), m) if c.eq_ignore_ascii_case(&'g') && m.alt && !in_field => {
-            s.with_editor(|e, db| e.frame_selection(db));
-            true
-        }
-        (Key::Command(c), m) if c.eq_ignore_ascii_case(&'g') && !in_field => {
-            if m.shift { s.with_editor(|e, db| e.ungroup(db)) } else { s.with_editor(|e, db| e.group(db)) }
-            true
-        }
-        (Key::Text(t), _) if (t == "]" || t == "[") && !in_field => {
-            let up = t == "]";
-            s.with_editor(|e, db| e.restack(db, up));
-            true
-        }
-        (Key::Command(c), m) if c.eq_ignore_ascii_case(&'z') => {
-            if m.shift { s.with_editor(|e, db| e.redo(db)) } else { s.with_editor(|e, db| e.undo(db)) }
-            true
-        }
-        (Key::Command('0'), _) => {
-            if let Some(e) = s.editor_mut() {
-                e.agent_motion.pause_follow();
-                e.fit();
-            }
-            true
-        }
-        (Key::Command('=') | Key::Command('+'), _) => {
-            if let Some(e) = s.editor_mut() {
-                let c = [e.viewport[2] / 2.0, e.viewport[3] / 2.0];
-                e.zoom_about(c, crate::editor::ZOOM_STEP);
-            }
-            true
-        }
-        (Key::Command('-'), _) => {
-            if let Some(e) = s.editor_mut() {
-                let c = [e.viewport[2] / 2.0, e.viewport[3] / 2.0];
-                e.zoom_about(c, 1.0 / crate::editor::ZOOM_STEP);
-            }
-            true
-        }
-        (Key::Left | Key::Right | Key::Up | Key::Down, m)
-            if !in_field && !m.cmd && !m.ctrl && !m.alt && !m.logo
-                && s.editor().is_some_and(|e| e.canvas_text.is_none() && e.selected.is_some() && e.tool == editor::Tool::Select) =>
-        {
-            let step = if m.shift { 10.0 } else { 1.0 };
-            let (dx, dy) = match ev.key {
-                Key::Left => (-step, 0.0),
-                Key::Right => (step, 0.0),
-                Key::Up => (0.0, -step),
-                _ => (0.0, step),
-            };
-            s.with_editor(|e, db| e.nudge(db, dx, dy));
-            true
-        }
-        (Key::Backspace | Key::Delete, _) if !in_field => {
-            s.with_editor(|e, db| e.delete_selected(db));
-            true
-        }
-        // Return or Escape ends a pen path, left open.
-        (Key::Enter | Key::Escape, _) if !in_field && s.editor().is_some_and(|e| !e.pen.is_empty()) => {
-            s.with_editor(|e, db| e.finish_pen(db, false));
-            true
-        }
-        (Key::Escape, _) => {
-            if let Some(e) = s.editor_mut() {
-                if e.canvas_text.take().is_some() {
-                    return true;
-                }
-                e.name_edit = None;
-                if e.component_edit.take().is_some() || e.prop_edit.take().is_some() || e.page_edit.take().is_some() || e.var_edit.take().is_some() || e.svg_draft.take().is_some() {
-                    return true;
-                }
-                if e.var_search.take().is_some() {
-                    return true;
-                }
-                if e.tool != editor::Tool::Select && e.tool != editor::Tool::Hand {
-                    e.tool = editor::Tool::Select;
-                    return true;
-                }
-                e.select(None);
-            }
-            true
-        }
-        (Key::Text(t), m) if !in_field && !m.cmd && m.shift && t.eq_ignore_ascii_case("r") && s.editor().is_some() => {
-            if let Some(e) = s.editor_mut() { e.rulers = !e.rulers; }
-            true
-        }
-        (Key::Text(t), m) if !in_field && !m.cmd && matches!(t.as_str(), "v" | "h" | "r" | "p" | "t") && s.editor().is_some() => {
-            let tool = match t.as_str() {
-                "h" => editor::Tool::Hand,
-                "r" => editor::Tool::Rect,
-                "p" => editor::Tool::Pen,
-                "t" => editor::Tool::Text,
-                _ => editor::Tool::Select,
-            };
-            s.with_editor(|e, db| e.set_tool(db, tool));
-            true
-        }
-        (Key::Text(t), m) if t == "f" && !in_field && !m.cmd && s.editor().is_some() => {
-            s.open_frame_menu();
-            true
-        }
-        (Key::Text(t), m) if t == " " && !in_field && !m.cmd && !m.ctrl && !m.alt && s.editor().is_some() => {
-            s.space_held = true;
-            true
-        }
-        _ => false,
-    }
+    cmd.run(s, tx)
 }
 
 /// Headless scenes (`--snap out.png --scene editor`): the editor on a design picked by
@@ -1468,7 +1285,7 @@ fn main() {
     // window's vibrancy there, Mica on Windows 11, compositor blur on Wayland. macOS draws its
     // materials only in a transparent window.
     let startup = Startup::new(sheet_db::default_path());
-    let prefs = startup.prefs;
+    let prefs = &startup.prefs;
     if !rune::is_headless() && let Err(error) = prefs.app_icon.apply() {
         eprintln!("Could not load the {} app icon: {error}", prefs.app_icon.name());
     }

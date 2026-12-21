@@ -53,23 +53,3 @@ impl Editor {
         true
     }
 }
-
-/// The text command for a ⌘ shortcut, as in Figma: ⌘B, ⌘I, ⌘U; ⌥⌘L / ⌥⌘T / ⌥⌘R / ⌥⌘J align;
-/// ⇧⌘> and ⇧⌘< step the size by 1 (10 with ⌥).
-pub fn command_for(key: &rune::Key, shift: bool, alt: bool) -> Option<TextCommand> {
-    let rune::Key::Command(c) = key else { return None };
-    let c = c.to_ascii_lowercase();
-    let step = if alt { 10.0 } else { 1.0 };
-    match (c, shift, alt) {
-        ('b', false, false) => Some(TextCommand::Bold),
-        ('i', false, false) => Some(TextCommand::Italic),
-        ('u', false, false) => Some(TextCommand::Underline),
-        ('l', false, true) => Some(TextCommand::Align("left")),
-        ('t', false, true) => Some(TextCommand::Align("center")),
-        ('r', false, true) => Some(TextCommand::Align("right")),
-        ('j', false, true) => Some(TextCommand::Align("justify")),
-        ('.' | '>', true, _) => Some(TextCommand::Size(step)),
-        (',' | '<', true, _) => Some(TextCommand::Size(-step)),
-        _ => None,
-    }
-}

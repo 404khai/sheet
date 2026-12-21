@@ -1024,7 +1024,7 @@ impl Editor {
         let Some(mut play) = self.prototype.take() else {
             return false;
         };
-        if event.key == Key::Escape || (event.key == Key::Enter && event.mods.cmd) {
+        if event.key == Key::Escape {
             self.prototype = Some(play);
             self.stop_prototype();
             return true;

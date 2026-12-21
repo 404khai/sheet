@@ -26,7 +26,7 @@ pub(super) fn placement(t: &Theme, ed: &Editor, target: &str) -> Option<El> {
     Some(label(caption.clone(), ty::XS, t.muted_fg).key("layout/placement").help(caption).truncate())
 }
 
-pub(super) fn section_view(t: &Theme, ed: &Editor) -> El {
+pub(super) fn section_view(t: &Theme, ed: &Editor, keys: &crate::shortcuts::Bindings) -> El {
     let Some(style) = ed.target_style().filter(|s| s.display.is_flex() || s.display.is_grid()) else {
         let mut add = styles(&[("display", "flex")]);
         if !ed.inspection.declared.contains_key("flex-direction") { add.extend(styles(&[("flex-direction", "column")])); }
@@ -35,7 +35,7 @@ pub(super) fn section_view(t: &Theme, ed: &Editor) -> El {
         }
         let toggle = add_remove(t, "flex", false, add, &[], "Auto layout").label("Apply auto layout to contents").help("Lay out children in this layer");
         let wrap = ed.selected.as_ref().filter(|id| ed.can_move(id) && !ed.in_instance.contains(*id))
-            .map(|_| crate::editor::wrap_button(t).w_full());
+            .map(|_| crate::editor::wrap_button(t, keys).w_full());
         return section(t, "Auto layout", false, Some(toggle), wrap);
     };
     let grid = style.display.is_grid();
