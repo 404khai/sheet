@@ -69,15 +69,18 @@ const WORKERS: usize = 16;
 
 pub const INSTRUCTIONS: &str = r#"Use getSelection for the current editor or selection, listDesigns for a named design. An explicit target and revision suffice. Keep draftId on every call for a branch, omit for Main.
 
-Stream builds onto the canvas step by step so the person sees progress live instead of waiting on one large call:
-1. Call createFrame first (by size or preset; omit left/top for free space; respect device.safeArea on mobile) so the frame appears immediately.
-2. Call writeHtml with parentId = frameId for the outer shell, shared <style> (including :root variables and shared classes), and first section. Keep its returned rootIds[0] as the shell ID.
-3. Append each remaining section one writeHtml call at a time inside that shell ID (or frameId). Never pack an entire multi-section screen into a single writeHtml call.
-4. Keep markup compact: use <sheet-icon name='search'/> for bundled icons and data-sheet-repeat='height:8 24 12' for repeated marks. Pass preview:"frame" on the last section to receive the rendered frame PNG with the write (or preview:"final" on a final write to also end presence).
+Design craft first:
+- Commit to a distinctive visual direction for the subject before writing: intentional surface/ink palette, one purposeful accent, clear typographic hierarchy (display scale, quiet labels, tabular numerals for times/metrics using system fonts), and one signature focal visual rather than generic dark cards, uniform boxed sections, or decorative pill clusters.
+- Budget exact frame width and height so every column and section feels intentionally proportioned—no dead vertical voids, clipped copy, or sparse unlabeled charts. Give original artwork, covers and data visuals layered geometric detail and strong contrast (>=4.5:1 for body copy).
 
-For a separate screen, variant or design system, keep the original intact. Call createFrame omitting left/top so Sheet finds free space (or pass left/top for exact placement in either direction), then stream sections inside its new frameId with cssScope:"local" for frame-specific rules.
+Fast, low-token builds:
+- On a blank desktop canvas for a single-screen frame, write ONE complete sized root (<div data-name="…" style="width:1200px;height:800px">) with <style> (:root variables + shared classes) in a single writeHtml call with preview:"final".
+- For mobile (use createFrame with the requested preset and respect device.safeArea) or multi-section pages, call createFrame first (omit left/top for free space), then build inside frameId in 1-2 cohesive writeHtml calls with preview:"final" on the last call. Give major containers data-name attributes—writeHtml returns namedIds and stylesheetIds so you never need extra getTreeSummary lookups.
+- Keep HTML and CSS concise: short class names, shared rules, no redundant comments, <sheet-icon name='search'/> for bundled icons, and data-sheet-repeat='height:8 24 12' for repeated marks. For geometric artwork (triangles, arcs, polygons), use inline <svg> or rounded/rotated boxes—avoid clip-path and CSS border-triangle hacks.
 
-Inspect the returned PNG (or getWebScreenshot) for composition, legibility, clipping and missing details. Fix visible issues and call finishWork once after your last design call unless a complete preview:"final" already ended presence.
+For a separate screen, variant or design system, keep the original intact. Omit parentId, replaceId and root insets on writeHtml (or call createFrame omitting left/top) so Sheet finds free space, and use cssScope:"local" for frame-specific rules.
+
+Inspect the returned PNG critically for dead voids, alignment, contrast, clipping, missing data labels and generic clutter. If a real defect stands out, fix it in at most ONE targeted call (writeHtml with replaceId on the affected namedIds container + preview:"final", or setText/setVariables)—avoid multi-call micro-tweaks or getTreeSummary loops. If the frame already looks sharp and complete, stop immediately (a complete preview:"final" already ended presence; otherwise call finishWork once).
 
 Reuse existing variables and components (use setVariables for token changes). Prefer getTreeSummary queries or getWebDocument nodeIds. Use expectedRevision for dependent writes. Reuse transaction.id or idempotencyKey only for identical retries. On stale, reread and replan once with a fresh key. Coordinate with other agents and reread overlapping edits.
 

@@ -1546,3 +1546,29 @@ fn chrome_captures_a_rendered_page_into_one_frame() {
     assert!(html.contains("Editable") && html.contains("heading") && html.contains("Below fold") && html.contains("Search"));
     assert!(html.contains("/api/asset/") && !html.contains("private"));
 }
+
+#[test]
+fn write_html_returns_named_ids_for_data_name_elements() {
+    let db = sheet_db::Db::in_memory().expect("database");
+    let design = db.create("Named").expect("design");
+    let pages = crate::canvas_layout::PageCache::default();
+    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let ctx = crate::tools::Ctx { db: &db, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &pages };
+    let written = ctx.call("writeHtml", &json!({
+        "designId": design.id,
+        "html": "<style>.s{color:#fff}</style><div data-name='Shell' class='s'><main data-name='Stage'></main><aside data-name='Queue'></aside><p>Plain</p></div>",
+    })).unwrap_or_else(|e| panic!("{}", e.0));
+    let shell = written["rootIds"][0].as_str().expect("shell id");
+    assert_eq!(written["namedIds"]["Shell"], shell);
+    assert!(written["namedIds"]["Stage"].as_str().is_some());
+    assert!(written["namedIds"]["Queue"].as_str().is_some());
+    assert!(written["namedIds"].as_object().is_some_and(|m| m.len() == 3));
+    assert!(written["stylesheetIds"].as_array().is_some_and(|a| a.len() == 1));
+
+    let plain = ctx.call("writeHtml", &json!({
+        "designId": design.id,
+        "parentId": shell,
+        "html": "<span>Unnamed</span>",
+    })).unwrap_or_else(|e| panic!("{}", e.0));
+    assert!(plain.get("namedIds").is_none());
+}

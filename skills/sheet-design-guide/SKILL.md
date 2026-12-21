@@ -51,37 +51,36 @@ For a small edit, match the surrounding design and skip the redesign process.
    alignment, negative space and contrast. Don't default to a centered slogan,
    a row of identical cards, decorative pills and a gradient.
 
-## Build step by step
+## Build cleanly with live progress
 
-Stream new screens onto the canvas progressively so the designer sees the frame
-and each section appear live instead of waiting on one large call:
+Show progress on the canvas without burning turns on tiny fragments or ID lookups:
 
-1. Call `createFrame` first (by requested size, e.g. `1440 × 900` for desktop,
-   or `preset` for mobile, default `iPhone 18 Pro` — respect `device.safeArea`).
-   Pass `pageId` for a named page or omit on Page 1; omit `left`/`top` for
-   automatic free-space placement. In existing work reuse `listVariables`,
-   `listComponents` and relevant `listAssets`, and use `setVariables` for token
-   changes. For a separate variant or design system on the same page, create a
-   new frame leaving the original out of `parentId` and `replaceId`, and use
+1. On a blank desktop canvas for a single-screen frame, write ONE complete sized
+   root (`<div data-name="…" style="width:1200px;height:800px">`) with shared
+   `<style>` (`:root` theme variables + shared classes) in one `writeHtml` call
+   with `preview:"final"`.
+2. For mobile (call `createFrame` with the requested `preset`, default
+   `iPhone 18 Pro`, and respect `device.safeArea`) or multi-section pages, call
+   `createFrame` first (omit `left`/`top` for free space), then build inside
+   `frameId` in **1–2 cohesive `writeHtml` calls** with `preview:"final"` on the
+   last call. Give major containers `data-name` attributes — `writeHtml` returns
+   `namedIds` and `stylesheetIds` so you never need extra `getTreeSummary` calls.
+   In existing work reuse `listVariables`, `listComponents` and relevant
+   `listAssets`, and use `setVariables` for token changes. For a separate variant
+   or design system on the same page, leave the original intact and use
    `cssScope:"local"` for its own styles.
-2. Call `writeHtml` with `parentId` = the returned **frameId**,
-   `expectedRevision` and a fresh `idempotencyKey`. Include shared `<style>`
-   (with `:root` theme variables and shared classes), the named outer shell and
-   the first section (e.g. header/nav). Keep its returned `rootIds[0]` as the
-   shell ID. Use `var(--ink)` and other roles you need.
-3. Append each remaining section **one `writeHtml` call at a time** inside that
-   returned shell ID (`parentId: shellId`). Never pack an entire multi-section
-   screen into one monolithic `writeHtml` call. Use `data-name`, semantic tags,
-   flex/grid, shared classes, `<sheet-icon name='search'/>` for editable library
-   icons and `data-sheet-repeat` for repeated marks. Check warnings and revision
-   after each call.
-4. Pass `preview:"frame"` on the last section's `writeHtml` to receive the
-   rendered frame PNG immediately (or `preview:"final"` on a final polish write
-   to also end presence). Inspect this composition before multiplying it across
-   screens. Use [worked examples](references/worked-examples.md) for complete
-   calls and [web authoring](references/web-authoring.md) for responsive CSS,
-   components, modes, icons and shaders. Sheet renders natively, not in a
-   browser.
+3. Keep markup compact and editable: use `data-name`, semantic tags, flex/grid,
+   shared classes, `<sheet-icon name='search'/>` for editable library icons and
+   `data-sheet-repeat` for repeated marks. Check warnings and revision after
+   each call.
+4. Pass `preview:"final"` on the last `writeHtml` call to receive the rendered
+   frame PNG and end presence in one step. Inspect the PNG critically; if a real
+   visual issue stands out, fix it in one targeted call (`writeHtml` with
+   `replaceId` on the affected `namedIds` container + `preview:"final"`, or
+   `setText` / `setVariables`). Use [worked examples](references/worked-examples.md)
+   for complete calls and [web authoring](references/web-authoring.md) for
+   responsive CSS, components, modes, icons and shaders. Sheet renders natively,
+   not in a browser.
 
 ## Change only what needs changing
 

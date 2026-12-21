@@ -239,13 +239,32 @@ impl Call<'_> {
             });
             let mut instances = Vec::new();
             let mut count = 0;
+            let mut named = serde_json::Map::new();
+            let mut stylesheets = Vec::new();
             for op in &plan.operations {
-                if let Operation::InstanceCreate { id: Some(id), component_id, root_id: Some(root), .. } = op {
-                    count += 1;
-                    if instances.len() < 32 {
-                        instances.push(json!({"rootId":root, "instanceId":id, "componentId":component_id}));
+                match op {
+                    Operation::InstanceCreate { id: Some(id), component_id, root_id: Some(root), .. } => {
+                        count += 1;
+                        if instances.len() < 32 {
+                            instances.push(json!({"rootId":root, "instanceId":id, "componentId":component_id}));
+                        }
                     }
+                    Operation::NodeInsert { node: Node::Element(el) } if named.len() < 32 => {
+                        if let Some(name) = el.attributes.get("data-name").map(|s| s.trim()).filter(|n| !n.is_empty()) {
+                            named.entry(name.to_owned()).or_insert_with(|| json!(el.id));
+                        }
+                    }
+                    Operation::StylesheetInsert { stylesheet } => {
+                        stylesheets.push(json!(stylesheet.id));
+                    }
+                    _ => {}
                 }
+            }
+            if !named.is_empty() {
+                result["namedIds"] = Value::Object(named);
+            }
+            if !stylesheets.is_empty() {
+                result["stylesheetIds"] = Value::Array(stylesheets);
             }
             if count > 0 {
                 result["instanceCount"] = json!(count);
