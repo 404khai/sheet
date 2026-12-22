@@ -11,6 +11,7 @@ on:
     paths:
       - apps/native/Cargo.lock
       - apps/native/rust-toolchain.toml
+      - apps/native/.cargo/config.toml
       - .github/actions/setup-native/**
       - .github/workflows/release-cache.yml
   schedule:

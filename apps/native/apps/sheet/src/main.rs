@@ -4,6 +4,9 @@
 //! `cargo run -p sheet` opens the window. `-- --snap out.png` renders headless (Rune tooling).
 
 #![forbid(unsafe_code)]
+// Without this, opening Sheet.exe also opens a terminal, and closing that quits Sheet. Commands
+// that print belong to `sheet-mcp.exe` on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[cfg(test)]
 mod benchmarks;
@@ -17,6 +20,8 @@ mod component_props;
 mod comments;
 mod spacing;
 mod constraints;
+#[cfg(windows)]
+mod crash;
 mod text_keys;
 mod variable_modes;
 mod editor;
@@ -1369,6 +1374,8 @@ fn main() {
         Some("git") => std::process::exit(sheet_server::git::run(args)),
         _ => {}
     }
+    #[cfg(windows)]
+    crash::install();
     #[cfg(target_os = "macos")]
     updates::init();
     onboarding::register_fonts();
@@ -1435,7 +1442,7 @@ fn main() {
         })
     };
     let handle = app.handle();
-    app.init_send(move || startup.open(), move |opened| {
+    let app = app.init_send(move || startup.open(), move |opened| {
         let mut state = App::from_startup(opened, rune::is_headless());
         if !state.headless {
             #[cfg(target_os = "macos")]
@@ -1468,7 +1475,15 @@ fn main() {
         }
         state.images.on_ready(move || handle.wake());
         state
-    }).run();
+    });
+    #[cfg(windows)]
+    if let Err(error) = app.try_run() {
+        eprintln!("{error}");
+        crash::report(&error);
+        std::process::exit(1);
+    }
+    #[cfg(not(windows))]
+    app.run();
 }
 
 fn check_versions_on_quit(app: &mut App, tx: &mut Tx) -> rune::QuitResponse {

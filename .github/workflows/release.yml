@@ -117,6 +117,11 @@ jobs:
               mkdir -p dist/Sheet
               cp apps/native/target/release/sheet.exe dist/Sheet/Sheet.exe
               cp apps/native/target/release/sheet-mcp.exe dist/Sheet/
+              # Windows doesn't include this DLL; needing it stops Sheet before it starts (#34).
+              if grep -aiq 'vcruntime140' dist/Sheet/*.exe; then
+                echo "::error::A Windows binary needs the Visual C++ Redistributable. Check crt-static in apps/native/.cargo/config.toml."
+                exit 1
+              fi
               bash apps/native/scripts/package-licenses.sh dist/Sheet
               (cd dist && 7z a -bd -mx=3 -mmt=on ../out/Sheet-windows-x64.zip Sheet)
               ;;
