@@ -178,11 +178,9 @@ pub fn parse_image(s: &str) -> Option<Image> {
     }
 }
 
-pub fn parse_images(s: &str) -> Vec<Image> {
-    if s.trim().eq_ignore_ascii_case("none") {
-        return Vec::new();
-    }
-    split_top(s, ',').into_iter().filter_map(parse_image).collect()
+/// The images of a `background-image` list, each with its place among the CSS layers.
+pub fn parse_image_layers(s: &str) -> Vec<(usize, Image)> {
+    split_top(s, ',').into_iter().enumerate().filter_map(|(layer, s)| Some((layer, parse_image(s)?))).collect()
 }
 
 pub(crate) fn parse_drop_shadow(s: &str, u: &Units) -> Option<Shadow> {

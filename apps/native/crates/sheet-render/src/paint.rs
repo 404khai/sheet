@@ -246,7 +246,7 @@ fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, size: Option
     let (across, down) = repeat.tiles();
     let fills = |(tw, th): &(f32, f32)| {
         let (cols, rows) = tiles(repeat, w, h, *tw, *th);
-        *tw >= if across { 2.0 } else { 0.0 } && *th >= if down { 2.0 } else { 0.0 } && cols * rows <= 4_000
+        *tw >= if across { 1.0 } else { 0.0 } && *th >= if down { 1.0 } else { 0.0 } && cols * rows <= 4_000
     };
     match img {
         Image::Linear { angle, stops: st, .. } => {
@@ -310,15 +310,20 @@ fn draw_layer(layer: Layer, s: &ComputedStyle, w: f32, h: f32, radii: [f32; 4], 
         Layer::Image(index, repeat) => {
             let fx = s.effects.as_deref()?;
             let Image::Url(src) = fx.background_images.get(index)? else { return None };
-            let size = fx.background_size.get(index);
+            let size = fx.background_size_for(index);
             let (px, natural) = images.get(src)?;
             let layer = base.clip_corners(radii);
             Some(match size.map(|z| z.trim()) {
                 Some("cover") => layer.child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill)),
-                Some("contain") => layer.child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fit)),
+                Some("contain") if repeat == BackgroundRepeat::NoRepeat => layer.child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fit)),
                 _ => {
                     // `auto`: the image at its own size, as CSS draws it.
-                    let (tw, th) = size.and_then(|size| tile_size(size, w, h, Some(natural))).unwrap_or(natural);
+                    let (tw, th) = if size.is_some_and(|size| size.trim() == "contain") {
+                        let [_, _, tw, th] = fitted(sheet_css::style::ObjectFit::Contain, natural, w, h);
+                        (tw, th)
+                    } else {
+                        size.and_then(|size| tile_size(size, w, h, Some(natural))).unwrap_or(natural)
+                    };
                     if repeat == BackgroundRepeat::Repeat {
                         layer.pixels_wrap(&px, [0.0, 0.0, tw, th], rune::PixelsWrap::Repeat)
                     } else {
@@ -764,7 +769,7 @@ impl Paint<'_> {
             }
             if has_bg_layers && let Some(fx) = s.effects.as_deref() {
                 for (k, img) in fx.background_images.iter().enumerate().rev() {
-                    if let Some(layer) = background_layer(img, s, w, h, fx.background_size.get(k), fx.background_repeat_for(k), k)
+                    if let Some(layer) = background_layer(img, s, w, h, fx.background_size_for(k), fx.background_repeat_for(k), k)
                         && let Some(layer_el) = draw_layer(layer, s, w, h, radii, self.images)
                     {
                         e = e.child(layer_el);

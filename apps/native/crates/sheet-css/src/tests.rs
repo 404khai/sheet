@@ -484,3 +484,31 @@ fn background_repeat_reaches_the_computed_style_per_layer() {
     let invalid = effects("<div style='background-repeat:potato'>");
     assert_eq!(invalid.background_repeat, [] as [BackgroundRepeat; 0], "an unknown keyword is not a declaration");
 }
+
+#[test]
+fn background_repeat_resets_inherits_and_keeps_its_layer() {
+    use crate::style::BackgroundRepeat::{NoRepeat, Repeat};
+    let base = Document::empty("r", "Repeat", 0.0);
+    let html = "<style>.a{background-repeat:no-repeat}.b{background:linear-gradient(red,blue) repeat}\
+        @supports (background-repeat:no-repeat){.s{background-repeat:no-repeat}}\
+        @supports (background-repeat:potato){.t{background-repeat:no-repeat}}</style>\
+        <div class='a b'></div><div class='a'><p style='background-repeat:inherit'></p><p></p></div>\
+        <div style='background-image:none,linear-gradient(red,blue);background-repeat:no-repeat,repeat'></div>\
+        <div class='s'></div><div class='t'></div>";
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let d = base.apply(&sheet_model::Transaction::new("Repeat", plan.operations)).expect("insert").document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let repeat = |id: &str| tree.nodes[tree.by_id[id]].style.effects.as_deref().map_or(Repeat, |e| e.background_repeat_for(0));
+    assert_eq!(repeat(&plan.roots[0]), Repeat, "the shorthand resets an earlier rule");
+    let kids = d.index().children(&plan.roots[1]).to_vec();
+    assert_eq!((repeat(&kids[0]), repeat(&kids[1])), (NoRepeat, Repeat), "only an explicit inherit copies the parent");
+    assert_eq!(repeat(&plan.roots[2]), Repeat, "`none` still takes the first entry of the list");
+    assert_eq!((repeat(&plan.roots[3]), repeat(&plan.roots[4])), (NoRepeat, Repeat), "@supports knows the property");
+    assert!(!crate::style::unrendered_property("background-repeat"));
+
+    let mut plain = Document::empty("p", "Plain", 0.0);
+    let plan = plain.import_html("<div style='background:#fff'></div>", sheet_model::html::Target::Append { parent: None }).expect("markup");
+    plain = plain.apply(&sheet_model::Transaction::new("Plain", plan.operations)).expect("insert").document;
+    let tree = StyledTree::build(&plain, &plain.roots, Env { viewport: (800.0, 600.0) });
+    assert!(tree.nodes[tree.by_id[&plain.roots[0]]].style.effects.is_none(), "a plain background is not an effect");
+}

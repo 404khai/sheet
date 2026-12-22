@@ -380,7 +380,11 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
 fn background(v: &str) -> Vec<(String, String)> {
     let lower = v.to_ascii_lowercase();
     if lower == "none" || lower == "transparent" {
-        return vec![("background-color".into(), "transparent".into()), ("background-image".into(), "none".into())];
+        return vec![
+            ("background-color".into(), "transparent".into()),
+            ("background-image".into(), "none".into()),
+            ("background-repeat".into(), "repeat".into()),
+        ];
     }
     let layers = split_top(v, ',');
     let mut images = Vec::new();
@@ -422,12 +426,10 @@ fn background(v: &str) -> Vec<(String, String)> {
     let mut out = vec![
         ("background-color".to_owned(), color.unwrap_or_else(|| "transparent".into())),
         ("background-image".to_owned(), images.join(", ")),
+        ("background-repeat".to_owned(), repeats.join(", ")),
     ];
     if sizes.iter().any(|s| s != "auto") {
         out.push(("background-size".into(), sizes.join(", ")));
-    }
-    if repeats.iter().any(|r| r != "repeat") {
-        out.push(("background-repeat".into(), repeats.join(", ")));
     }
     out
 }

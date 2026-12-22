@@ -83,6 +83,7 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "color" | "background-color" | "-webkit-text-fill-color" | "fill" | "stroke" => parse_color(v).is_some(),
         "background" | "background-image" => v == "none" || name == "background" && parse_color(v).is_some()
             || tokens::split_top(v, ',').iter().all(|s| paint::parse_image(s).is_some()),
+        "background-repeat" => tokens::split_top(v, ',').into_iter().all(|s| style::BackgroundRepeat::parse(s).is_some()),
         "box-sizing" => matches!(v, "border-box" | "content-box"),
         "box-shadow" | "text-shadow" => v == "none" || !paint::parse_shadows(v, &units).is_empty(),
         "transform" => v == "none" || !paint::parse_transforms(v, &units).is_empty(),

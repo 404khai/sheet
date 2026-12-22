@@ -980,3 +980,18 @@ fn background_size_resolves_percentages_and_auto_for_a_tile() {
     assert_eq!(image("50px"), vec![[0.0, 0.0, 50.0, 10.0]], "an image's auto side keeps its proportions");
     assert_eq!(image("auto 40px"), vec![[0.0, 0.0, 200.0, 40.0]]);
 }
+
+#[test]
+fn hairline_tiles_and_contained_images_repeat() {
+    use std::sync::Arc;
+    let lines = background_tiles("background-image:linear-gradient(90deg,#ff0000,#0000ff);background-size:100% 1px", no_images());
+    assert_eq!((lines.len(), lines[119]), (120, [0.0, 119.0, 200.0, 1.0]));
+
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(100, 100, image::Rgba([255, 0, 0, 255])).write_to(&mut png, image::ImageFormat::Png).expect("png");
+    let png = png.into_inner();
+    let store = Images::new(Arc::new(move |_| Some(png.clone())), false);
+    let across = background_tiles("background-image:url(/api/asset/logo);background-size:contain;background-repeat:repeat-x", &store);
+    let across: Vec<_> = across.iter().map(|t| t.map(f32::round)).collect();
+    assert_eq!(across, vec![[0.0, 0.0, 120.0, 120.0], [120.0, 0.0, 120.0, 120.0]]);
+}

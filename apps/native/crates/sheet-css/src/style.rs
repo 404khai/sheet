@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::color::{ColorValue, Rgba, parse_color};
 use crate::length::{Length, Units, parse_length};
-use crate::paint::{Image, Shadow, Transform, parse_images, parse_shadows, parse_transforms};
+use crate::paint::{Image, Shadow, Transform, parse_image_layers, parse_shadows, parse_transforms};
 use crate::tokens::split_ws;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -211,7 +211,7 @@ pub fn unrendered_property(name: &str) -> bool {
         "writing-mode" | "text-orientation" | "float" | "clear" | "vertical-align" | "text-indent" | "word-spacing"
             | "word-break" | "overflow-wrap" | "word-wrap" | "hyphens" | "columns" | "column-count" | "column-width"
             | "mix-blend-mode" | "background-blend-mode" | "clip-path" | "mask" | "mask-image" | "-webkit-mask-image"
-            | "background-position" | "background-repeat" | "table-layout" | "border-collapse" | "border-spacing"
+            | "background-position" | "table-layout" | "border-collapse" | "border-spacing"
             | "list-style" | "list-style-type" | "font-variant" | "font-variant-numeric" | "font-feature-settings"
             | "text-underline-offset" | "text-decoration-thickness"
     )
@@ -393,6 +393,8 @@ impl Default for GridStyle {
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectsStyle {
     pub background_images: Vec<Image>,
+    /// The CSS layer each of those images is: `none` paints nothing but still counts as a layer.
+    pub background_layers: Vec<usize>,
     /// `background-size` per layer, raw (the paint pass resolves it against the box).
     pub background_size: Vec<String>,
     /// `background-repeat` per layer.
@@ -413,6 +415,7 @@ impl Default for EffectsStyle {
     fn default() -> Self {
         Self {
             background_images: Vec::new(),
+            background_layers: Vec::new(),
             background_size: Vec::new(),
             background_repeat: Vec::new(),
             shadows: Vec::new(),
@@ -428,13 +431,23 @@ impl Default for EffectsStyle {
 }
 
 impl EffectsStyle {
-    /// The `background-repeat` of the background layer at `index`: CSS repeats the list for any
+    /// The CSS layer the painted image at `index` is.
+    fn background_layer(&self, index: usize) -> usize {
+        self.background_layers.get(index).copied().unwrap_or(index)
+    }
+
+    /// The `background-size` of the painted image at `index`.
+    pub fn background_size_for(&self, index: usize) -> Option<&String> {
+        self.background_size.get(self.background_layer(index))
+    }
+
+    /// The `background-repeat` of the painted image at `index`: CSS repeats the list for any
     /// layers past its end, so one keyword covers every layer.
     pub fn background_repeat_for(&self, index: usize) -> BackgroundRepeat {
         if self.background_repeat.is_empty() {
             BackgroundRepeat::Repeat
         } else {
-            self.background_repeat[index % self.background_repeat.len()]
+            self.background_repeat[self.background_layer(index) % self.background_repeat.len()]
         }
     }
 }
@@ -1041,9 +1054,11 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             "visibility" => s.visible = lower == "visible",
             "background-color" => s.background_color = color(v).unwrap_or(s.background_color),
             "background-image" => {
-                let imgs = parse_images(v);
+                let (layers, imgs): (Vec<_>, Vec<_>) = parse_image_layers(v).into_iter().unzip();
                 if !imgs.is_empty() || s.effects.is_some() {
-                    s.effects_mut().background_images = imgs;
+                    let effects = s.effects_mut();
+                    effects.background_images = imgs;
+                    effects.background_layers = layers;
                 }
             }
             "background-size" => {
@@ -1054,7 +1069,8 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             }
             "background-repeat" => {
                 let repeats = crate::tokens::split_top(&lower, ',').into_iter().map(BackgroundRepeat::parse).collect::<Option<Vec<_>>>();
-                if let Some(repeats) = repeats.filter(|r| !r.is_empty()) {
+                // A plain `background` sets the initial value, which adds no effects to a box without any.
+                if let Some(repeats) = repeats.filter(|r| !r.is_empty() && (s.effects.is_some() || lower != "repeat")) {
                     s.effects_mut().background_repeat = repeats;
                 }
             }
@@ -1253,6 +1269,12 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
 fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
     match name {
         "background-color" => s.background_color = p.background_color,
+        "background-repeat" => {
+            let repeats = p.effects.as_deref().map(|e| e.background_repeat.clone()).unwrap_or_default();
+            if !repeats.is_empty() || s.effects.is_some() {
+                s.effects_mut().background_repeat = repeats;
+            }
+        }
         "display" => s.display = p.display,
         "opacity" => s.opacity = p.opacity,
         "unicode-bidi" => s.unicode_bidi = p.unicode_bidi,
