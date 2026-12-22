@@ -141,6 +141,12 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
     rootStyle.backgroundImage === 'none' && getComputedStyle(document.body).backgroundColor
   const range = document.createRange()
   const intersects = (a: Bounds, b: Bounds) => a.right > b.left && a.bottom > b.top && a.left < b.right && a.top < b.bottom
+  const overlap = (a: Bounds, b: Bounds): Bounds => ({
+    left: Math.max(a.left, b.left),
+    top: Math.max(a.top, b.top),
+    right: Math.min(a.right, b.right),
+    bottom: Math.min(a.bottom, b.bottom),
+  })
   const transparent = 'rgba(0, 0, 0, 0)'
   const label = (value: string, length: number) => value.slice(0, length).replace(/[\uD800-\uDBFF]$/, '')
   if (bodyPaint && bodyPaint !== transparent) {
@@ -162,6 +168,57 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
       }
     }
     return layers.push({ parent, x, y, width, height, name: label(name, 80), styles, text, raster }) - 1
+  }
+  // How far transforms stretch a box. Undefined when it is rotated, skewed, mirrored or in 3D.
+  function scaleOf(el: Element) {
+    let x = 1, y = 1
+    for (let up: Element | null | undefined = el; up; up = up.assignedSlot || up.parentElement || (up.getRootNode() as ShadowRoot).host) {
+      const { transform, scale, rotate } = getComputedStyle(up)
+      const m = new DOMMatrix(transform)
+      const [sx = 1, sy = sx, sz = 1] = scale === 'none' ? [] : scale.split(' ').map(Number)
+      if (!m.is2D || m.b || m.c || rotate !== 'none' || sz !== 1) return
+      x *= m.a * sx
+      y *= m.d * sy
+    }
+    return x > 0 && y > 0 ? { x, y } : undefined
+  }
+  // What `clip-path: inset()` or the older `clip: rect()` leaves of a box. Both can hide it entirely.
+  // Undefined when nothing is clipped, or when the shape is not one we can measure.
+  function clippedArea(el: Element, s: CSSStyleDeclaration, r: DOMRect): Bounds | undefined {
+    const nothing = { left: r.left, top: r.top, right: r.left, bottom: r.top }
+    if (/^circle\(0(?:px|%)?[ )]/.test(s.clipPath)) return nothing
+    // A trailing reference box, such as margin-box, does not match.
+    const inset = /^inset\(([^()]+)\)$/.exec(s.clipPath)?.[1]
+    const rect = ['absolute', 'fixed'].includes(s.position) && /^rect\((.+)\)$/.exec(s.clip)?.[1]
+    if (!inset && !rect) return
+    // Offsets are in the element's own pixels, but `r` is measured after transforms.
+    const scale = scaleOf(el)
+    const width = scale ? r.width / scale.x : el instanceof HTMLElement ? el.offsetWidth : r.width
+    const height = scale ? r.height / scale.y : el instanceof HTMLElement ? el.offsetHeight : r.height
+    let left, top, right, bottom
+    if (inset) {
+      const sides = inset.split(' round ')[0]!.trim().split(/\s+/)
+      const px = (value: string, size: number) => parseFloat(value) * (value.endsWith('%') ? size / 100 : 1)
+      const [t = '0', e = t, b = t, l = e] = sides
+      left = px(l, width)
+      top = px(t, height)
+      right = width - px(e, width)
+      bottom = height - px(b, height)
+    } else {
+      const [t, e, b, l] = (rect as string).split(/[,\s]+/).map(parseFloat)
+      const or = (value: number | undefined, auto: number) => value == null || Number.isNaN(value) ? auto : value
+      left = or(l, 0)
+      top = or(t, 0)
+      right = or(e, width)
+      bottom = or(b, height)
+    }
+    if (left >= right || top >= bottom) return nothing
+    return scale && {
+      left: r.left + left * scale.x,
+      top: r.top + top * scale.y,
+      right: r.left + right * scale.x,
+      bottom: r.top + bottom * scale.y,
+    }
   }
   // Split only wrapped runs. Binary search for each line break instead of measuring every glyph.
   function lines(node: Text, style: CSSStyleDeclaration, parent: Parent, clip: Bounds) {
@@ -209,7 +266,8 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
       add(parent, rect, label(text.trim(), 60), styles, { text, source: range })
     }
   }
-  function visit(el: Element, parent: Parent, clip: Bounds, depth: number, fixedToViewport: boolean) {
+  // `shape` is what clip-path leaves. Unlike overflow, it also applies to fixed descendants.
+  function visit(el: Element, parent: Parent, clip: Bounds, shape: Bounds, depth: number, fixedToViewport: boolean) {
     const s = getComputedStyle(el)
     if (s.display === 'none' || s.opacity === '0' || s.contentVisibility === 'hidden') return
     if (s.display !== 'contents' && !el.checkVisibility()) return
@@ -217,7 +275,13 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
     const r = el.getBoundingClientRect()
     if (s.position === 'fixed' && fixedToViewport) {
       parent = viewportParent
-      clip = viewport
+      clip = shape
+    }
+    const area = s.display !== 'contents' && clippedArea(el, s, r)
+    if (area) {
+      shape = overlap(area, shape)
+      clip = overlap(area, clip)
+      if (clip.left >= clip.right || clip.top >= clip.bottom) return
     }
     const visible = s.visibility === 'visible' && r.width > 0 && r.height > 0 && intersects(r, clip)
     // Viewport overflow propagates from body. An absolute app shell can leave both roots 0px tall.
@@ -299,12 +363,12 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
       s.perspective === 'none' && !/layout|paint|strict|content/.test(s.contain)
     const children = el instanceof HTMLSlotElement ? el.assignedNodes({ flatten: true }) : (el.shadowRoot || el).childNodes
     for (const child of children) {
-      if (child instanceof Element) visit(child, parent, clip, depth + 1, childFixed)
+      if (child instanceof Element) visit(child, parent, clip, shape, depth + 1, childFixed)
       else if (child instanceof Text && s.visibility === 'visible') lines(child, s, parent, clip)
     }
   }
   try {
-    visit(document.documentElement, null, viewport, 0, true)
+    visit(document.documentElement, null, viewport, viewport, 0, true)
     if (!layers.length) return { error: 'No visible layers found. Let the page load and try again.' }
     const overlaps = editable.filter(({ rect }) => images.some(image => intersects(rect, image)))
     if (overlaps.length) {

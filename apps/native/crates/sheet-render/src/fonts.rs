@@ -134,6 +134,13 @@ pub fn sample(family: &str, weight: u16, italic: bool, text: &str) -> Vec<Resolv
     resolve([text], family, weight.into(), 16., italic)
 }
 
+/// The width of `text` on one line in the font Sheet draws it with.
+pub fn line_width(text: &str, family: &str, weight: f32, size: f32, italic: bool, letter_spacing: f32) -> f32 {
+    let mut style = rune::TextStyle::new(size, weight).family(crate::text_host::family(family)).tracking(letter_spacing);
+    if italic { style = style.italic(); }
+    crate::text_host::with_system(|system| system.layout_rich(text, &[], style, 1.0, None).full_width())
+}
+
 fn resolve<'a>(texts: impl IntoIterator<Item = &'a str>, family: &str, weight: f32, size: f32, italic: bool) -> Vec<ResolvedFont> {
     let requested = sheet_css::tokens::split_top(family, ',').into_iter().next().unwrap_or("").trim().trim_matches(['"', '\'']);
     let mut style = rune::TextStyle::new(size, weight).family(crate::text_host::family(family));

@@ -105,6 +105,42 @@ test('masks editable text over media without erasing generated icon glyphs', asy
   assert.equal(await page.evaluate(() => CSS.highlights.size), 0)
 })
 
+test('leaves out tooltips and labels hidden by clipping', async () => {
+  await page.setContent(`<style>body{margin:0} span{position:absolute;padding:4px;background:black;color:white}</style>
+    <button>Copy</button>
+    <span style="clip-path:inset(50%)">hidden tooltip</span>
+    <span style="clip-path:inset(0 100% 0 0 round 4px)">hidden reveal</span>
+    <span style="clip-path:circle(0px at 50% 50%)">hidden circle</span>
+    <span style="clip:rect(0 0 0 0)">hidden label</span>
+    <span style="clip-path:inset(-20px)">Shown</span>
+    <canvas id="half" style="position:absolute;left:0;top:100px;width:100px;height:40px;clip-path:inset(0 50% 25% 10px)"></canvas>`)
+  const { layers } = await measure(page)
+  assert.deepEqual(layers.flatMap(l => l.text ?? []), ['Copy', 'Shown'])
+  const half = layers.find(l => l.name === 'half')!
+  assert.deepEqual([half.x, half.y, half.width, half.height], [10, 100, 40, 30])
+})
+
+test('measures clips through transforms, reference boxes and fixed descendants', async () => {
+  await page.setContent(`<style>body{margin:0} canvas{position:absolute;left:0;top:0;width:100px;height:100px}</style>
+    <canvas id="scaled" style="transform:scale(.5);transform-origin:0 0;clip-path:inset(40px)"></canvas>
+    <div style="scale:.5;transform-origin:0 0;position:absolute;width:100px;height:100px">
+      <canvas id="legacy" style="clip:rect(10px 90px auto 20px)"></canvas></div>
+    <canvas id="margin" style="margin:50px;clip-path:inset(60px) margin-box"></canvas>
+    <canvas id="turned" style="transform:rotate(90deg);clip-path:inset(0 60px 0 0)"></canvas>
+    <canvas id="gone" style="transform:rotate(45deg);clip-path:inset(50%)"></canvas>
+    <div style="position:absolute;left:0;top:0;width:200px;height:200px;clip-path:inset(0 0 0 50%)">
+      <canvas id="fixed" style="position:fixed;width:200px"></canvas></div>`)
+  const { layers } = await measure(page)
+  const boxes = Object.fromEntries(layers.filter(l => l.raster).map(l => [l.name, [l.x, l.y, l.width, l.height].map(Math.round)]))
+  assert.deepEqual(boxes, {
+    scaled: [20, 20, 10, 10],
+    legacy: [10, 5, 35, 45],
+    margin: [50, 50, 100, 100],
+    turned: [0, 0, 100, 100],
+    fixed: [100, 0, 100, 100],
+  })
+})
+
 test('loads dist as an extension, retries a failed save and posts only needed pixels', async t => {
   const origin = 'chrome-extension://ajploeopenkcmndaloiimakhbmdcbceg'
   const posts: { origin?: string, body: Snapshot }[] = []

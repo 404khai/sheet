@@ -1606,6 +1606,34 @@ fn browser_capture_accepts_only_the_extension_and_imports_typed_layers() {
 }
 
 #[test]
+fn browser_capture_fits_substituted_fonts_to_the_measured_width() {
+    let line = |family: &str, size: f32, spacing: f32| {
+        sheet_render::fonts::line_width("coding agent.", family, 400., size, false, spacing)
+    };
+    let natural = line("Inter", 72., -1.);
+    let import = |width: f32| {
+        let db = sheet_db::Db::in_memory().expect("database");
+        let body = json!({"name":"Hero","width":1280,"height":200,"layers":[
+            {"name":"line","x":10,"y":20,"width":width,"height":84,"raster":false,"text":"coding agent.",
+             "styles":{"font-family":"\"Missing Web Font\", Inter","font-size":"72px","font-weight":"400","letter-spacing":"-1px"}}
+        ]});
+        let result = crate::capture::extension(&db, body.to_string().as_bytes()).unwrap_or_else(|e| panic!("{}", e.0));
+        let doc = db.get(result["designId"].as_str().expect("id")).expect("design").document;
+        let id = doc.nodes.keys().find(|id| doc.layer_name(id) == "line").expect("line");
+        let px = |key: &str| doc.element(id).expect("element").styles[key].trim_end_matches("px").parse::<f32>().expect("px");
+        (px("font-size"), px("letter-spacing"))
+    };
+    assert_eq!(import(natural + 20.), (72., -1.), "a line with room is left alone");
+    let (size, spacing) = import(natural * 0.96);
+    assert_eq!(size, 72., "a small difference only tightens the letters");
+    assert!((line("Inter", size, spacing) - natural * 0.96).abs() < 1.);
+    let (size, spacing) = import(natural * 0.8);
+    assert!(size < 72. && spacing < -1.);
+    assert!((line("Inter", size, spacing) - natural * 0.8).abs() < 1.);
+    assert_eq!(import(natural * 0.2), (72., -1.), "a transformed line is not a font substitution");
+}
+
+#[test]
 #[ignore = "requires Chrome or SHEET_CHROME"]
 fn chrome_captures_a_rendered_page_into_one_frame() {
     let server = tiny_http::Server::http("127.0.0.1:0").expect("fixture");
