@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::*;
 
-fn doc() -> Document {
+pub(crate) fn doc() -> Document {
     let json = r##"{
       "model":"web","schemaVersion":3,"id":"d","name":"Doc",
       "nodes":{
@@ -353,6 +353,7 @@ fn a_page_captures_without_an_adapter_by_painting_on_the_cpu() {
     let (shot, ()) = capture::draw_with(Err(CaptureError::Gpu("no adapter".into())), page, 1.0, ImageFormat::Png, false, |_, _| ())
         .expect("the software painter draws the page");
     assert_eq!(&shot.bytes[..8], b"\x89PNG\r\n\x1a\n");
+    assert!(!shot.approximate, "flat boxes need no GPU");
     let page = decode(&shot);
     assert_eq!(page.dimensions(), (200, 120));
     assert!(near(page.get_pixel(150, 100), [255, 0, 0]));
@@ -361,6 +362,24 @@ fn a_page_captures_without_an_adapter_by_painting_on_the_cpu() {
     colors.sort_unstable();
     colors.dedup();
     assert_eq!(colors.len(), 2, "two flat boxes, and nothing guessed at: {colors:?}");
+}
+
+/// A GPU can disappear mid-capture, as when its driver resets.
+#[test]
+fn a_capture_whose_gpu_is_lost_is_painted_on_the_cpu() {
+    let gpu = match rune::render::Gpu::try_new(rune::render::Gpu::instance(), None) {
+        Ok(gpu) => Arc::new(gpu),
+        Err(e) if std::env::var_os("RUNE_ALLOW_NO_GPU").is_some() => return eprintln!("skipping: no GPU ({e})"),
+        Err(e) => panic!("gpu: {e}"),
+    };
+    gpu.device.destroy();
+    let page = capture::scene(Arc::new(doc()), &opts(None, 1.0), true).expect("scene");
+    let (shot, ()) = capture::draw_with(Ok(gpu), page, 1.0, ImageFormat::Png, false, |_, _| ())
+        .expect("the software painter draws the page");
+    let page = decode(&shot);
+    assert_eq!(page.dimensions(), (200, 120));
+    assert!(near(page.get_pixel(150, 100), [255, 0, 0]));
+    assert!(near(page.get_pixel(10, 10), [0, 0, 255]));
 }
 
 /// A blurred layer is a GPU effect Rune lets a frame drop; without an adapter the capture paints
@@ -373,9 +392,41 @@ fn a_capture_without_an_adapter_paints_a_blurred_layer_degraded_instead_of_faili
     let page = capture::scene(Arc::new(blurred), &opts(None, 1.0), true).expect("scene");
     let (shot, ()) = capture::draw_with(Err(CaptureError::Gpu("no adapter".into())), page, 1.0, ImageFormat::Png, false, |_, _| ())
         .expect("the software painter draws the blurred page");
+    assert!(shot.approximate, "the missing blur is reported");
     let page = decode(&shot);
     assert_eq!(page.dimensions(), (200, 120));
     assert!(near(page.get_pixel(150, 100), [255, 0, 0]), "the blurred frame keeps its colour");
+}
+
+/// `doc()` with `id` drawn by a shader.
+pub(crate) fn shader_doc(id: &str) -> Document {
+    let mut d = doc();
+    let Some(sheet_model::Node::Element(frame)) = d.nodes.get_mut(id) else { panic!("frame") };
+    frame.attributes.insert(sheet_shaders::NAME_ATTRIBUTE.into(), sheet_shaders::all()[0].name.clone());
+    d
+}
+
+/// `d` with one more inline style on `f`.
+pub(crate) fn styled_frame(mut d: Document, name: &str, value: &str) -> Document {
+    let Some(sheet_model::Node::Element(frame)) = d.nodes.get_mut("f") else { panic!("frame") };
+    frame.styles.insert(name.into(), value.into());
+    d
+}
+
+#[test]
+fn a_capture_without_an_adapter_reports_missing_transforms_and_shaders() {
+    for (name, sample, approximate) in [
+        ("skew", styled_frame(doc(), "transform", "skewX(20deg)"), true),
+        ("shader", shader_doc("f"), true),
+        ("invisible shader", styled_frame(shader_doc("f"), "visibility", "hidden"), false),
+        ("transparent shader", styled_frame(shader_doc("f"), "opacity", "0"), false),
+        ("shader in a transparent frame", styled_frame(shader_doc("b"), "opacity", "0"), false),
+    ] {
+        let page = capture::scene(Arc::new(sample), &opts(None, 1.0), true).expect("scene");
+        let (shot, ()) = capture::draw_with(Err(CaptureError::Gpu("no adapter".into())), page, 1.0, ImageFormat::Png, false, |_, _| ())
+            .expect("the software painter draws the page");
+        assert_eq!(shot.approximate, approximate, "{name}");
+    }
 }
 
 #[test]
@@ -671,6 +722,8 @@ fn css_matrix_reaches_raster_and_vector_exports() {
     let options = opts(Some("f"), 1.0);
     let svg = crate::vector::svg(Arc::new(d.clone()), &options).expect("SVG export");
     assert!(svg.svg.contains("matrix(1 0 0.5 1 40 10)"));
+    // The software painter, which stands in for WARP, draws a skewed layer without its skew.
+    if rune::render::Gpu::try_new(rune::render::Gpu::instance(), None).is_ok_and(|gpu| sheet_shaders::gpu::is_warp(&gpu)) { return; }
     let Some(capture) = capture_or_skip(d.clone(), &options) else { return };
     let image = decode(&capture);
     assert!(near(image.get_pixel(10, 10), [255, 0, 0]), "the untransformed child is gone");

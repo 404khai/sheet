@@ -11,6 +11,7 @@ sheet-layout = { workspace = true }
 sheet-shaders = { workspace = true }
 rune = { workspace = true }
 rune-host = { workspace = true, features = ["cpu-boot"] }
+rune-staging = { workspace = true }
 rayon = "1.12"
 sheet-db = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

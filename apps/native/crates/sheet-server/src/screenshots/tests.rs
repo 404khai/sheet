@@ -30,7 +30,7 @@ fn cache_requires_same_crop_scale_budget_target_revision_and_assets() {
     let capture = |args, revision, degraded| {
         let request = Request::from_args(&args, revision).unwrap_or_else(|e| panic!("{}", e.0));
         cache.get_or_draw(&db, &doc, request, |_| Ok(Preview {
-            image: Captured { bytes: vec![1], width: 1, height: 1, format: ImageFormat::Png },
+            image: Captured { bytes: vec![1], width: 1, height: 1, format: ImageFormat::Png, approximate: false },
             scale: 1., region: [0., 0., 1., 1.],
             skipped_images: if degraded { vec![SkippedImage { node_id: "d".into(), reason: "blocked" }] } else { vec![] },
         })).unwrap_or_else(|e| panic!("{}", e.0))
@@ -51,6 +51,26 @@ fn cache_requires_same_crop_scale_budget_target_revision_and_assets() {
     let ready = capture(json!({}), 3, false);
     assert!(!Arc::ptr_eq(&degraded, &ready));
     assert_eq!(metadata(&ready)["complete"], true);
+}
+
+#[test]
+fn an_approximate_capture_is_incomplete_and_drawn_again() {
+    let db = Db::in_memory().expect("db");
+    let cache = Screenshots::default();
+    let doc = Arc::new(Document::empty("d", "Preview", 0.));
+    let capture = |approximate| {
+        let request = Request::from_args(&json!({}), 1).unwrap_or_else(|e| panic!("{}", e.0));
+        cache.get_or_draw(&db, &doc, request, |_| Ok(Preview {
+            image: Captured { bytes: vec![1], width: 1, height: 1, format: ImageFormat::Png, approximate },
+            scale: 1., region: [0., 0., 1., 1.], skipped_images: vec![],
+        })).unwrap_or_else(|e| panic!("{}", e.0))
+    };
+    let software = metadata(&capture(true));
+    assert_eq!(software["complete"], false);
+    assert!(software["limitation"].is_string());
+    let recovered = metadata(&capture(false));
+    assert_eq!(recovered["complete"], true);
+    assert!(recovered.get("limitation").is_none());
 }
 
 #[test]

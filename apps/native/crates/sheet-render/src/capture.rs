@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
+use rune::wgpu;
 use rune::{Color, Cx, El, Runtime, el};
 use sheet_css::StyledTree;
 use sheet_css::color::parse_color;
@@ -60,6 +61,8 @@ pub struct Captured {
     pub width: u32,
     pub height: u32,
     pub format: ImageFormat,
+    /// Something in the design is missing or simplified because no usable GPU drew it.
+    pub approximate: bool,
 }
 
 #[derive(Debug)]
@@ -70,7 +73,7 @@ pub enum CaptureError {
     InvalidPreview(&'static str),
     TooLarge { width: u32, height: u32 },
     Gpu(String),
-    /// No adapter, and Rune's software painter cannot draw this frame.
+    /// No usable GPU, and Rune's software painter cannot draw this frame.
     Cpu(String),
     Encode(String),
 }
@@ -83,7 +86,7 @@ impl std::fmt::Display for CaptureError {
             CaptureError::InvalidPreview(message) => write!(f, "{message} Nothing was rendered."),
             CaptureError::TooLarge { width, height } => write!(f, "The image would be {width}×{height} pixels, over the {MAX_SIDE}px limit per side. Use a smaller width, pixelRatio, or a rootId. Nothing was rendered."),
             CaptureError::Gpu(e) => write!(f, "No GPU was available to render the capture ({e}). The design is untouched; retry, or read it with getWebDocument."),
-            CaptureError::Cpu(e) => write!(f, "This machine has no GPU adapter and its software painter could not draw the capture ({e}). The design is untouched; read it with getWebDocument, or capture it on a machine with a GPU."),
+            CaptureError::Cpu(e) => write!(f, "This machine has no usable GPU and its software painter could not draw the capture ({e}). The design is untouched; read it with getWebDocument, or capture it on a machine with a GPU."),
             CaptureError::Encode(e) => write!(f, "The capture rendered but could not be encoded ({e}). The design is untouched."),
         }
     }
@@ -166,8 +169,10 @@ pub fn thumbnail_prepared(doc: Arc<Document>, prepared: (StyledTree, Layout, Dis
     // The page's own coordinates that land at the thumbnail's top-left corner, at scale `k`.
     let region = [b[0] - ((w - b[2] * k) / 2.0) / k, b[1] - ((h - b[3] * k) / 2.0) / k, w / k, h / k];
     let stage = doc.stage_color(&None).and_then(parse_color).map(|c| color(c.resolve(sheet_css::Rgba::BLACK)));
-    let gpu = gpu()?;
-    let shaders = surface_stills(&gpu, &doc, &styled, &layout, (k * ratio).clamp(0.25, 2.0), screen, Some(region));
+    let gpu = gpu().ok();
+    let shaders = gpu.as_deref()
+        .map(|gpu| surface_stills(gpu, &doc, &styled, &layout, (k * ratio).clamp(0.25, 2.0), screen, Some(region)))
+        .unwrap_or_default();
     let scene = Scene { doc, styled, layout, lists: Mutex::new(lists), record_page: false, screen, region, background: stage.unwrap_or(Color::TRANSPARENT), shaders, images: images.clone(), markup: Vec::new() };
     let (pw, ph) = ((w * ratio).ceil() as u32, (h * ratio).ceil() as u32);
     // The scene lays out at page size and the device scale shrinks it into the thumbnail.
@@ -175,7 +180,7 @@ pub fn thumbnail_prepared(doc: Arc<Document>, prepared: (StyledTree, Layout, Dis
     // An unset stage lets the card's own canvas show through in either theme.
     rt.set_transparent(true);
     let (pw, ph) = (pw.max(1), ph.max(1));
-    let mut pixels = draw_pixels(&gpu, pw, ph, &mut rt);
+    let mut pixels = draw_pixels(gpu.as_ref(), pw, ph, &mut rt, true)?.rgba;
     straight_alpha(&mut pixels);
     Ok(Some(rune::Pixels::from_rgba(pw, ph, pixels)))
 }
@@ -266,7 +271,7 @@ fn gpu() -> Result<Arc<Gpu>, CaptureError> {
     let acquire = || {
         let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(gpu) = shared.upgrade().filter(|g| !g.is_lost()) { return Ok(gpu); }
-        let gpu = Arc::new(Gpu::try_new(Gpu::instance(), None).map_err(CaptureError::Gpu)?);
+        let gpu = Arc::new(sheet_shaders::gpu::offscreen_gpu().map_err(CaptureError::Gpu)?);
         *shared = Arc::downgrade(&gpu);
         Ok(gpu)
     };
@@ -369,7 +374,7 @@ pub fn capture_surface(doc: &Document, id: &str, viewport: (f32, f32), images: &
     retain_gpu(&device);
     let (width, height) = pixels.size();
     let format = ImageFormat::Png;
-    encode(&pixels.rgba(), width, height, format).map(|bytes| Captured { bytes, width, height, format })
+    encode(&pixels.rgba(), width, height, format).map(|bytes| Captured { bytes, width, height, format, approximate: false })
 }
 
 /// Capture an explicit page crop with optional review markup.
@@ -428,6 +433,7 @@ pub(crate) fn draw_with<T>(gpu: Result<Arc<Gpu>, CaptureError>, mut scene: Scene
             scene.shaders = surface_stills(adapter, &scene.doc, &scene.styled, &scene.layout, ratio.max(2.0), scene.screen, Some(scene.region));
         }
     });
+    let shader_missing = preview::shader_missing(&scene);
     let mut rt = Runtime::new(scene, view, (w, h), rune::Env::new(false, ratio));
     rt.set_transparent(transparent);
     // Huge readbacks (48+ MiB RGBA) serialize end-to-end; normal pages overlap
@@ -435,20 +441,18 @@ pub(crate) fn draw_with<T>(gpu: Result<Arc<Gpu>, CaptureError>, mut scene: Scene
     static LARGE: Mutex<()> = Mutex::new(());
     let _large = (pw * ph > 12_000_000).then(|| LARGE.lock().unwrap_or_else(|e| e.into_inner()));
     let opaque_bg = rt.state.background.a >= 1.0;
-    let (drawn, painted) = crate::Images::painted(|| match &adapter {
-        Some(gpu) => Ok(draw_pixels(gpu, pw, ph, &mut rt)),
-        None => draw_cpu_pixels(&mut rt, pw, ph, transparent),
-    });
-    let mut rgba = drawn?;
+    let (drawn, painted) = crate::Images::painted(|| draw_pixels(adapter.as_ref(), pw, ph, &mut rt, transparent));
+    let Drawn { mut rgba, approximate, .. } = drawn?;
+    let approximate = approximate || shader_missing;
     if transparent && !opaque_bg { straight_alpha(&mut rgba); }
     let evidence = inspect(&rt.state, &painted);
-    encode(&rgba, pw, ph, format).map(|bytes| (Captured { bytes, width: pw, height: ph, format }, evidence))
+    encode(&rgba, pw, ph, format).map(|bytes| (Captured { bytes, width: pw, height: ph, format, approximate }, evidence))
 }
 
 /// The frame's pixels in straight RGBA, painted by Rune's software painter the way a window
 /// without an adapter paints itself: a frame it cannot draw exactly is painted degraded — without
 /// the effect only a GPU can draw — when Rune allows that, so the capture keeps its content.
-fn draw_cpu_pixels<S: 'static>(rt: &mut Runtime<S>, width: u32, height: u32, transparent: bool) -> Result<Vec<u8>, CaptureError> {
+fn draw_cpu_pixels<S: 'static>(rt: &mut Runtime<S>, width: u32, height: u32, transparent: bool) -> Result<Drawn, CaptureError> {
     use rune_host::render::cpu_boot::{CpuPainter, Scene as CpuScene, Target};
     rt.frame(0.0);
     let core = rt.core_mut();
@@ -465,15 +469,17 @@ fn draw_cpu_pixels<S: 'static>(rt: &mut Runtime<S>, width: u32, height: u32, tra
     if !spatial.is_empty() { scene = scene.spatial_nodes(spatial); }
     let stride = width as usize * 4;
     let mut bgra = vec![0u8; stride * height as usize];
-    match painter.paint(&scene, &mut Target::with_stride(&mut bgra, width, height, stride)) {
-        Ok(_) => {}
+    let approximate = match painter.paint(&scene, &mut Target::with_stride(&mut bgra, width, height, stride)) {
+        Ok(_) => false,
         Err(why) if why.is_degradable() => {
             painter.paint(&scene.degraded(true), &mut Target::with_stride(&mut bgra, width, height, stride))
                 .map_err(|blocker| CaptureError::Cpu(format!("the frame needs {blocker:?} to draw")))?;
+            true
         }
         Err(why) => return Err(CaptureError::Cpu(format!("the frame needs {why:?} to draw"))),
-    }
-    Ok(bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect())
+    };
+    let rgba = bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+    Ok(Drawn { rgba, approximate, on_gpu: false })
 }
 
 // Bound the combined targets, staging buffers and renderers while allowing
@@ -505,16 +511,52 @@ impl Drop for DrawSlots {
     }
 }
 
-fn draw_pixels<S: 'static>(gpu: &Arc<Gpu>, width: u32, height: u32, rt: &mut Runtime<S>) -> Vec<u8> {
+struct Drawn {
+    rgba: Vec<u8>,
+    /// The software painter left out an effect or a transform that only a GPU draws.
+    approximate: bool,
+    on_gpu: bool,
+}
+
+/// The frame's pixels from `gpu`, or painted on the CPU when there is none, it is WARP, or it was lost.
+fn draw_pixels<S: 'static>(gpu: Option<&Arc<Gpu>>, width: u32, height: u32, rt: &mut Runtime<S>, transparent: bool) -> Result<Drawn, CaptureError> {
+    // Newer Windows' WARP draws shaders, but a page can crash it inside `d3d10warp.dll`.
+    if let Some(gpu) = gpu.filter(|gpu| sheet_shaders::gpu::is_warp(gpu)) {
+        // Keep it for the next capture's shaders. Polling starts wgpu's thread locals, which
+        // `retain_gpu` needs first, and shows whether the device is still there.
+        if gpu.device.poll(wgpu::PollType::Poll).is_ok() && !gpu.is_lost() { retain_gpu(gpu); }
+    } else if let Some(gpu) = gpu {
+        if let Some(rgba) = draw_gpu_pixels(gpu, width, height, rt) { return Ok(Drawn { rgba, approximate: false, on_gpu: true }); }
+        eprintln!("[sheet] the GPU was lost during a capture; drawing it on the CPU");
+    }
+    draw_cpu_pixels(rt, width, height, transparent)
+}
+
+/// `None` when the device was lost before the pixels came back. `Offscreen::read` panics then,
+/// which ends the process in release builds, so this reads through its own staging buffer.
+fn draw_gpu_pixels<S: 'static>(gpu: &Arc<Gpu>, width: u32, height: u32, rt: &mut Runtime<S>) -> Option<Vec<u8>> {
     // Resolve images and build the frame before reserving GPU capacity.
     rt.frame(0.0);
     let _draw = DrawSlots::acquire(width, height);
+    if gpu.is_lost() { return None; }
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-    let target = Offscreen::new(&gpu.device, width, height);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, rt);
-    let rgba = target.read(&gpu.device);
+    let target = Offscreen::from_texture(gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("sheet capture"),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: OFFSCREEN_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    }));
+    let readback = rune_staging::Readback::new(&gpu.device, "sheet capture readback", width, height, 4);
+    renderer.render_runtime_to_offscreen_with(&gpu.device, &gpu.queue, &target, rt, |encoder| {
+        readback.copy_from(encoder, target.texture());
+    });
+    let rgba = readback.try_read(&gpu.device)?;
     retain_gpu(gpu);
-    rgba
+    Some(rgba)
 }
 
 /// A drawn thumbnail as PNG bytes, to keep between launches.
