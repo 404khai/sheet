@@ -411,6 +411,14 @@ pub struct EffectsStyle {
     pub backdrop_blur: f32,
 }
 
+impl EffectsStyle {
+    /// The `background-size` that applies to the background layer at `index`: CSS repeats the list
+    /// for any layers past its end, so one size covers every layer.
+    pub fn background_size_for(&self, index: usize) -> Option<&String> {
+        if self.background_size.is_empty() { None } else { self.background_size.get(index % self.background_size.len()) }
+    }
+}
+
 impl Default for EffectsStyle {
     fn default() -> Self {
         Self {
