@@ -1675,6 +1675,11 @@ fn highlights_follow_the_ellipsis_of_a_centered_line_limit() {
     // The second line is "four…", so the room right of the word is wider by the ellipsis.
     let ellipsis = w - (x + width) - x;
     assert!(ellipsis > 8.0, "room for the ellipsis: {ellipsis}");
+    // Text the limit hides has no highlight, and doesn't light up the ellipsis.
+    let all = crate::text_host::review_text_boxes(run, w, 0, run.text.len());
+    let [_, [last_x, _, last_width, _]] = all[..] else { panic!("one box per line: {all:?}") };
+    assert_eq!([last_x, last_width], [x, width]);
+    assert_eq!(crate::text_host::review_text_boxes(run, w, four + 5, run.text.len()), Vec::<[f32; 4]>::new());
     // Past the ellipsis is the end of the text that shows.
     assert_eq!(crate::text_host::review_text_hits(run, w, [x + 1.0, 30.0], [w, 30.0]), Some([four, four + 4]));
 }

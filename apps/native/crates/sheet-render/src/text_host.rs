@@ -364,12 +364,16 @@ pub(crate) fn with_review_text<T>(run: &TextRun, width: f32, read: impl FnOnce(&
     })
 }
 
+/// How much of `run` shows once it is `cut`: the ellipsis is not part of the text.
+fn shown(run: &TextRun, cut: Option<&TextRun>) -> usize {
+    cut.map_or(run.text.len(), |cut| cut.text.len() - '…'.len_utf8())
+}
+
 /// UTF-8 cursor offsets in one shaped text run. Dragging can cross wrapped lines in that run.
 pub fn review_text_hits(run: &TextRun, width: f32, from: [f32; 2], to: [f32; 2]) -> Option<[usize; 2]> {
     // Painting centers or ends the last line with its ellipsis.
     let cut = cut_to_limit(run, width);
-    // The ellipsis is not part of the text.
-    let shown = cut.as_ref().map_or(run.text.len(), |cut| cut.text.len() - '…'.len_utf8());
+    let shown = shown(run, cut.as_ref());
     let run = cut.as_ref().unwrap_or(run);
     with_review_text(run, width, |layout, visible| {
         let last_line = layout.get(visible.checked_sub(1)?)?;
@@ -385,6 +389,10 @@ pub fn review_text_boxes(run: &TextRun, width: f32, start: usize, end: usize) ->
     }
     // Painting centers or ends the last line with its ellipsis.
     let cut = cut_to_limit(run, width);
+    let end = end.min(shown(run, cut.as_ref()));
+    if start >= end {
+        return Vec::new();
+    }
     let run = cut.as_ref().unwrap_or(run);
     with_review_text(run, width, |layout, visible| {
         rune::text::range_boxes(layout, start, end, false).into_iter().filter_map(|(b, line)| {
