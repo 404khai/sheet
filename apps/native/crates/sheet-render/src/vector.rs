@@ -297,7 +297,7 @@ impl Writer<'_> {
                 );
                 Some(format!("url(#{id})"))
             }
-            Image::Radial { center, circle, stops: list } => {
+            Image::Radial { center, circle, stops: list, repeating } => {
                 let id = self.id("grad");
                 let (cx, cy) = (x + w * center[0], y + h * center[1]);
                 // farthest-corner, as CSS does by default.
@@ -305,9 +305,10 @@ impl Writer<'_> {
                 let fy = (h * center[1]).max(h * (1.0 - center[1]));
                 let r = if *circle { (fx * fx + fy * fy).sqrt() } else { fx * std::f32::consts::SQRT_2 };
                 let scale_y = if *circle || fx <= 0.0 { 1.0 } else { fy / fx };
+                let spread = if *repeating { r#" spreadMethod="repeat""# } else { "" };
                 let _ = write!(
                     self.defs,
-                    r#"<radialGradient id="{id}" gradientUnits="userSpaceOnUse" cx="{}" cy="{}" r="{}" gradientTransform="translate({} {}) scale(1 {}) translate({} {})">{}</radialGradient>"#,
+                    r#"<radialGradient id="{id}" gradientUnits="userSpaceOnUse" cx="{}" cy="{}" r="{}" gradientTransform="translate({} {}) scale(1 {}) translate({} {})"{spread}>{}</radialGradient>"#,
                     num(cx), num(cy), num(r), num(cx), num(cy), num(scale_y), num(-cx), num(-cy), stops(list, r)
                 );
                 Some(format!("url(#{id})"))

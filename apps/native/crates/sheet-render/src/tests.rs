@@ -995,3 +995,123 @@ fn hairline_tiles_and_contained_images_repeat() {
     let across: Vec<_> = across.iter().map(|t| t.map(f32::round)).collect();
     assert_eq!(across, vec![[0.0, 0.0, 120.0, 120.0], [120.0, 0.0, 120.0, 120.0]]);
 }
+
+/// The layers one background image of `style` paints in a `w`×`h` box.
+fn painted(style: &sheet_css::ComputedStyle, w: f32, h: f32, index: usize) -> Vec<crate::paint::Layer> {
+    let fx = style.effects.as_deref().expect("background layers");
+    let size = fx.background_size_for(index);
+    let repeat = fx.background_repeat_for(index);
+    crate::paint::background_layer(&style.background_images()[index].clone(), style, w, h, size, repeat, index)
+}
+
+/// The computed style of one absolutely positioned 260×120 box painted from `decl`.
+fn background_style(decl: &str) -> sheet_css::ComputedStyle {
+    let doc = Document::empty("bgs", "Backgrounds", 0.);
+    let html = format!("<div style=\"position:absolute;left:0;top:0;width:260px;height:120px;{decl}\"></div>");
+    let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("bgs", plan.operations)).expect("insert").document;
+    let (styled, _) = lay_out(&doc, &None, no_images());
+    let root = doc.visible_roots(&None)[0].clone();
+    (*styled.nodes[styled.by_id[&root]].style).clone()
+}
+
+/// A gradient's colour at `at`, interpolated across its stops the way Rune interpolates them.
+fn ramp(stops: &[(f32, rune::Color)], at: f32) -> [f32; 4] {
+    let mut list = stops.to_vec();
+    list.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let Some(first) = list.first().copied() else { return [0.; 4] };
+    let last = list.last().copied().unwrap_or(first);
+    let at = at.clamp(first.0, last.0);
+    let mut here = first;
+    for stop in &list {
+        if stop.0 > at {
+            let t = if stop.0 > here.0 { (at - here.0) / (stop.0 - here.0) } else { 1.0 };
+            return [
+                here.1.r + (stop.1.r - here.1.r) * t,
+                here.1.g + (stop.1.g - here.1.g) * t,
+                here.1.b + (stop.1.b - here.1.b) * t,
+                here.1.a + (stop.1.a - here.1.a) * t,
+            ];
+        }
+        here = *stop;
+    }
+    [here.1.r, here.1.g, here.1.b, here.1.a]
+}
+
+fn only_layer(layers: &[crate::paint::Layer]) -> &crate::paint::Layer {
+    match layers {
+        [layer] => layer,
+        other => panic!("expected one painted layer, got {}", other.len()),
+    }
+}
+
+#[test]
+fn repeating_linear_gradients_tile_their_pattern_across_the_box() {
+    let s = background_style("background-image:repeating-linear-gradient(90deg,#111 0 10px,#fff 10px 20px)");
+    let layers = painted(&s, 260., 120., 0);
+    let crate::paint::Layer::Linear(angle, stops, Some((tw, th)), _) = only_layer(&layers) else {
+        panic!("a repeating gradient tiles its own pattern instead of clamping the last stop");
+    };
+    assert!((angle - std::f32::consts::FRAC_PI_2).abs() < 1e-4, "angle {angle}");
+    assert_eq!((*tw, *th), (20., 120.), "one 20px stripe period tiles the box");
+    let stripe = ramp(stops, 0.25);
+    let gap = ramp(stops, 0.75);
+    assert!(stripe[0] < 0.1, "the tile starts dark: {stripe:?}");
+    assert!(gap[0] > 0.9, "the tile ends white: {gap:?}");
+}
+
+#[test]
+fn repeating_radial_gradients_paint_rings_past_the_first_period() {
+    let s = background_style("background-image:repeating-radial-gradient(circle at 50% 50%,#111 0 6px,#fff 6px 14px)");
+    let layers = painted(&s, 260., 120., 0);
+    let radii: Vec<f32> = layers
+        .iter()
+        .map(|layer| match layer {
+            crate::paint::Layer::Radial(_, r, _, None, _) => r[0],
+            other => panic!("a repeating radial gradient paints one untitled ring per period: {other:?}"),
+        })
+        .collect();
+    assert!(radii.len() > 8, "rings continue past the first period, got {}", radii.len());
+    for pair in radii.windows(2) {
+        let step = pair[1] - pair[0];
+        assert!(step > 0. && step <= 14.01, "rings sit one 14px period apart: {radii:?}");
+    }
+    assert!((radii[radii.len() - 1] - 130_f32.hypot(60.)).abs() < 0.01, "rings reach farthest-corner: {radii:?}");
+    // Every ring restarts the pattern at its inner edge: dark for 6px, then white for 8px.
+    for (ring, layer) in layers.iter().enumerate().skip(1) {
+        let crate::paint::Layer::Radial(_, r, stops, _, _) = layer else { panic!("ring {ring}") };
+        let inner = ring as f32 * 14. / r[0];
+        assert!(ramp(stops, inner - 0.005)[3] < 0.05, "nothing is painted inside ring {ring}");
+        assert!(ramp(stops, inner + 0.001)[0] < 0.1, "ring {ring} opens dark");
+        assert!(ramp(stops, inner + 3. / r[0])[0] < 0.1, "ring {ring} stays dark for 6px");
+        assert!(ramp(stops, inner + 10. / r[0])[0] > 0.9, "ring {ring} turns white 6px in");
+    }
+}
+
+#[test]
+fn background_size_tiles_a_radial_gradient() {
+    let s = background_style("background-image:radial-gradient(#111 1.5px,transparent 2px);background-size:16px 16px");
+    let layers = painted(&s, 260., 120., 0);
+    let crate::paint::Layer::Radial(center, r, _, Some((tw, th)), _) = only_layer(&layers) else {
+        panic!("background-size gives the gradient its own tile to repeat");
+    };
+    assert_eq!((*tw, *th), (16., 16.), "the dot grid repeats a 16px tile");
+    assert_eq!(*center, [0.5, 0.5]);
+    let corner = 8. * std::f32::consts::SQRT_2;
+    assert!((r[0] - corner).abs() < 0.01, "farthest-corner radius of the 16px tile: {r:?}");
+}
+
+#[test]
+fn one_background_size_tiles_every_background_layer() {
+    let s = background_style(
+        "background-image:linear-gradient(90deg,#2563eb 3px,transparent 3px),linear-gradient(#22c55e 3px,transparent 3px);background-size:20px 20px",
+    );
+    assert_eq!(s.effects.as_deref().map(|fx| fx.background_images.len()), Some(2));
+    for index in 0..2 {
+        let layers = painted(&s, 260., 120., index);
+        let crate::paint::Layer::Linear(_, _, Some((tw, th)), _) = only_layer(&layers) else {
+            panic!("layer {index} takes the background-size one layer up");
+        };
+        assert_eq!((*tw, *th), (20., 20.), "layer {index} paints a 20px tile");
+    }
+}
