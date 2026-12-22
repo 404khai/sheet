@@ -1384,5 +1384,38 @@ fn node_insert_refuses_blank_ids_the_way_subtree_insert_does() {
         let tx = Transaction::new("Insert", vec![Operation::NodeInsert { node: layer(id) }]);
         assert!(doc.apply(&tx).is_err(), "node.insert accepted a blank id {id:?}");
     }
+    for order in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let Node::Element(mut node) = layer("fresh") else { panic!("element") };
+        node.order = order;
+        let tx = Transaction::new("Insert", vec![Operation::NodeInsert { node: Node::Element(node) }]);
+        assert!(doc.apply(&tx).is_err(), "node.insert accepted the order {order}");
+    }
     assert!(doc.apply(&Transaction::new("Insert", vec![Operation::NodeInsert { node: layer("fresh") }])).is_ok());
+}
+
+#[test]
+fn a_layer_added_inside_a_deleted_frame_follows_the_frame_out_of_the_merge() {
+    let base = sample();
+    let deleted = |doc: &Document| {
+        doc.apply(&Transaction::new("Delete", vec![Operation::NodeDelete { id: "b".into() }])).expect("delete").document
+    };
+    let added = |doc: &Document| {
+        doc.apply(&Transaction::new("Add", vec![
+            Operation::NodeInsert { node: Node::Element(ElementNode {
+                id: "n".into(), parent_id: Some("b".into()), order: 2.0, namespace: Namespace::Html,
+                tag: "em".into(), attributes: Default::default(), styles: Default::default(),
+            }) },
+            Operation::NodeInsert { node: Node::Text(TextNode { id: "g".into(), parent_id: Some("n".into()), order: 1.0, text: "new".into() }) },
+        ])).expect("add").document
+    };
+    // Whichever side deletes `b`, a layer added inside it has nowhere to go: it follows `b`
+    // out of the merge instead of stranding the whole draft on a broken parent.
+    for (main, branch) in [(deleted(&base), added(&base)), (added(&base), deleted(&base))] {
+        let merged = merge::merge(&base, &main, &branch, &BTreeMap::new())
+            .expect("a merge never strands a layer on the parent the other side deleted");
+        assert!(merged.unresolved.is_empty(), "{:?}", merged.conflicts);
+        assert_eq!(merged.document.nodes.keys().cloned().collect::<Vec<_>>(), vec!["a"]);
+        assert_eq!(merged.document.roots, vec!["a"]);
+        assert_eq!(Document::parse(&merged.document.to_json()).expect("the merged document reopens").roots, vec!["a"]);
+    }
 }
