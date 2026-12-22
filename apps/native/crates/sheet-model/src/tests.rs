@@ -1374,6 +1374,26 @@ fn comment_markup_caps_freehand_points_and_rejects_invalid_geometry() {
 }
 
 #[test]
+fn node_insert_refuses_blank_ids_the_way_subtree_insert_does() {
+    let doc = sample();
+    let layer = |id: &str| Node::Element(ElementNode {
+        id: id.into(), parent_id: None, order: 3.0, namespace: Namespace::Html, tag: "div".into(),
+        attributes: Default::default(), styles: Default::default(),
+    });
+    for id in ["", "   ", "\n"] {
+        let tx = Transaction::new("Insert", vec![Operation::NodeInsert { node: layer(id) }]);
+        assert!(doc.apply(&tx).is_err(), "node.insert accepted a blank id {id:?}");
+    }
+    for order in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let Node::Element(mut node) = layer("fresh") else { panic!("element") };
+        node.order = order;
+        let tx = Transaction::new("Insert", vec![Operation::NodeInsert { node: Node::Element(node) }]);
+        assert!(doc.apply(&tx).is_err(), "node.insert accepted the order {order}");
+    }
+    assert!(doc.apply(&Transaction::new("Insert", vec![Operation::NodeInsert { node: layer("fresh") }])).is_ok());
+}
+
+#[test]
 fn a_layer_added_inside_a_deleted_frame_follows_the_frame_out_of_the_merge() {
     let base = sample();
     let deleted = |doc: &Document| {
