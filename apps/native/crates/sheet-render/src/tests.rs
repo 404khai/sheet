@@ -1108,7 +1108,6 @@ fn one_background_size_tiles_every_background_layer() {
     );
     assert_eq!(s.effects.as_deref().map(|fx| fx.background_images.len()), Some(2));
     for index in 0..2 {
-        let img = s.background_images()[index].clone();
         let layers = painted(&s, 260., 120., index);
         let crate::paint::Layer::Linear(_, _, Some((tw, th)), _) = only_layer(&layers) else {
             panic!("layer {index} takes the background-size one layer up");
@@ -1168,4 +1167,80 @@ fn svg_repeats_one_period_of_a_repeating_gradient() {
     let svg = crate::vector::svg(std::sync::Arc::new(doc), &opts(None, 1.0)).expect("svg").svg;
     assert!(svg.contains(r#"x1="0" y1="50" x2="20" y2="50" spreadMethod="repeat""#), "{svg}");
     assert!(svg.contains(r#"r="14""#) && svg.matches("spreadMethod").count() == 2, "{svg}");
+}
+
+fn layers_of(decl: &str, w: f32, h: f32) -> Vec<crate::paint::Layer> {
+    let s = background_style(decl);
+    painted(&s, w, h, 0)
+}
+
+/// The colours linear `layers` paint at `x` along their line, bottom first, where not transparent.
+fn painted_at(layers: &[crate::paint::Layer], x: f32) -> Vec<[f32; 4]> {
+    layers.iter().filter_map(|layer| {
+        let crate::paint::Layer::Linear(_, stops, _, _) = layer else { panic!("linear") };
+        assert!(stops.len() <= 16, "Rune keeps 16 stops, got {}", stops.len());
+        Some(ramp(stops, x)).filter(|c| c[3] > 0.01)
+    }).collect()
+}
+
+#[test]
+fn background_size_keeps_auto_axes_and_counts_none_as_a_layer() {
+    let tile = |decl: &str| match only_layer(&layers_of(decl, 260., 120.)) {
+        crate::paint::Layer::Linear(_, _, tile, _) | crate::paint::Layer::Radial(_, _, _, tile, _) => *tile,
+        other => panic!("{other:?}"),
+    };
+    let gradient = "background-image:linear-gradient(#000,#fff);background-size";
+    assert_eq!(tile(&format!("{gradient}:auto 20px")), Some((260., 20.)));
+    assert_eq!(tile(&format!("{gradient}:20px auto")), Some((20., 120.)));
+    assert_eq!(tile(&format!("{gradient}:20px")), Some((20., 120.)), "a missing height is auto");
+    assert_eq!(tile("background-image:none,radial-gradient(#000,#fff);background-size:20px 20px,auto"), None);
+    // One row of 5000 columns is 5000 elements, however little of the tile's height shows.
+    let wide = layers_of(&format!("{gradient}:2px 1000000px"), 10_000., 100.);
+    assert!(matches!(only_layer(&wide), crate::paint::Layer::Linear(_, _, None, _)));
+}
+
+#[test]
+fn a_repeating_gradient_uses_its_authored_stops() {
+    let layers = layers_of("background-image:repeating-linear-gradient(90deg,#000 -10px,#fff 10px)", 260., 120.);
+    let crate::paint::Layer::Linear(_, stops, Some((tw, _)), _) = only_layer(&layers) else { panic!("tiled") };
+    assert!((tw - 20.).abs() < 0.001, "{tw}");
+    // Rune colours are linear: sRGB mid-grey is 0.214.
+    assert!((ramp(stops, 0.)[0] - 0.214).abs() < 0.01, "mid-grey at 0px: {stops:?}");
+
+    // Transparent red contributes no red where the tile cuts the ramp.
+    let layers = layers_of("background-image:repeating-linear-gradient(90deg,rgba(255,0,0,0) 5px,#00f 15px)", 260., 120.);
+    let edge = painted_at(&layers, 0.)[0];
+    assert!(edge[0] < 0.01 && edge[2] > 0.99 && (edge[3] - 0.5).abs() < 0.01, "{edge:?}");
+}
+
+#[test]
+fn repeating_gradients_with_many_stops_paint_the_whole_line() {
+    // Twenty 2px bands: a pattern longer than one Rune gradient holds.
+    let bands: Vec<String> = (0..20).map(|i| format!("{} {}px {}px", if i % 2 == 0 { "#000" } else { "#fff" }, i * 2, i * 2 + 2)).collect();
+    let layers = layers_of(&format!("background-image:repeating-linear-gradient(90deg,{})", bands.join(",")), 260., 120.);
+    let crate::paint::Layer::Linear(_, _, Some((tw, _)), _) = &layers[0] else { panic!("tiled") };
+    assert!((tw - 40.).abs() < 0.001 && layers.len() > 1);
+    for band in 0..20 {
+        let top = *painted_at(&layers, (band as f32 * 2. + 1.) / 40.).last().expect("painted");
+        assert!((top[0] - (band % 2) as f32).abs() < 0.05, "band {band}: {top:?}");
+    }
+
+    // Patterns too fine for a tile per period still cover the box, within the element limit.
+    for (decl, w, h) in [("90deg,#000 0 0.5px,#fff 0.5px 1px", 200., 100.), ("45deg,#000 0 1.5px,#fff 1.5px 3px", 1000., 1000.)] {
+        let layers = layers_of(&format!("background-image:repeating-linear-gradient({decl})"), w, h);
+        let crate::paint::Layer::Linear(angle, _, Some((tw, th)), _) = &layers[0] else { panic!("{decl} tiles") };
+        let tiles = (w / tw).ceil() * (h / th).ceil();
+        assert!(tiles as usize * layers.len() <= 4_000, "{decl}: {tiles} tiles of {} layers", layers.len());
+        let line = (tw * angle.sin()).abs() + (th * angle.cos()).abs();
+        let period = if w < 500. { 1. } else { 3. };
+        let whole = (line / period).round();
+        assert!((line / period - whole).abs() < 0.01, "{decl}: whole periods");
+        // The box's line starts at its bottom edge, the tiles at its top.
+        let from = ((h - th) * angle.cos().max(0.) / period).fract();
+        for copy in 1..whole as i32 {
+            let dark = *painted_at(&layers, (copy as f32 + 0.25 - from) / whole).last().expect("dark");
+            let light = *painted_at(&layers, (copy as f32 + 0.75 - from) / whole).last().expect("light");
+            assert!(dark[0] < 0.1 && light[0] > 0.9, "{decl} period {copy}: {dark:?} {light:?}");
+        }
+    }
 }

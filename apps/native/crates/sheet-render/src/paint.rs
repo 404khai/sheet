@@ -152,7 +152,25 @@ pub(crate) fn corners(s: &ComputedStyle, w: f32, h: f32) -> [f32; 4] {
 }
 
 /// Stops resolved to 0..=1 along a gradient line `line` points long.
+/// How many tiles of `tw`×`th` the box draws, on the axes the layer repeats. A tile under a
+/// point wide stops tiling rather than asking for an element grid the box cannot fill.
+fn tiles(repeat: BackgroundRepeat, w: f32, h: f32, tw: f32, th: f32) -> (i32, i32) {
+    let (x, y) = repeat.tiles();
+    let count = |on: bool, side: f32, tile: f32| {
+        if !on || tile < 1.0 {
+            return 1;
+        }
+        ((side / tile).ceil() as i32).clamp(1, 4_000)
+    };
+    (count(x, w, tw), count(y, h, th))
+}
+
 pub(crate) fn gradient_stops(list: &[Stop], current: sheet_css::Rgba, line: f32) -> Vec<(f32, sheet_css::Rgba)> {
+    authored_stops(list, current, line).into_iter().take(16).map(|(at, rgba)| (at.clamp(0.0, 1.0), rgba)).collect()
+}
+
+/// Every stop at the fraction of `line` it was authored at, which can lie outside 0 to 1.
+fn authored_stops(list: &[Stop], current: sheet_css::Rgba, line: f32) -> Vec<(f32, sheet_css::Rgba)> {
     let n = list.len();
     if n == 0 {
         return Vec::new();
@@ -182,12 +200,11 @@ pub(crate) fn gradient_stops(list: &[Stop], current: sheet_css::Rgba, line: f32)
         }
         i = end;
     }
-    let mut last = 0.0f32;
+    let mut last = f32::NEG_INFINITY;
     list.iter()
         .zip(at)
-        .take(16)
         .map(|(s, t)| {
-            let t = t.unwrap_or(0.0).clamp(0.0, 1.0).max(last);
+            let t = t.unwrap_or(0.0).max(last);
             last = t;
             (t, s.color.resolve(current))
         })
@@ -196,21 +213,6 @@ pub(crate) fn gradient_stops(list: &[Stop], current: sheet_css::Rgba, line: f32)
 
 fn stops(list: &[Stop], current: sheet_css::Rgba, line: f32) -> Vec<(f32, Color)> {
     gradient_stops(list, current, line).into_iter().map(|(at, rgba)| (at, color(rgba))).collect()
-}
-
-/// A `background-size` layer as points, or `None` for `auto` and anything else the painter leaves
-/// at the box's own size.
-/// How many tiles of `tw`×`th` the box draws, on the axes the layer repeats. A tile under a
-/// point wide stops tiling rather than asking for an element grid the box cannot fill.
-fn tiles(repeat: BackgroundRepeat, w: f32, h: f32, tw: f32, th: f32) -> (i32, i32) {
-    let (x, y) = repeat.tiles();
-    let count = |on: bool, side: f32, tile: f32| {
-        if !on || tile < 1.0 {
-            return 1;
-        }
-        ((side / tile).ceil() as i32).clamp(1, 4_000)
-    };
-    (count(x, w, tw), count(y, h, th))
 }
 
 /// One tile of a layer under `background-size`, or `None` when it names no size the painter
@@ -244,7 +246,7 @@ fn tile_size(size: &str, w: f32, h: f32, natural: Option<(f32, f32)>) -> Option<
 /// The period, along a gradient line `natural` points long, that a `repeating-*` gradient's stops
 /// repeat over.
 pub(crate) fn period(list: &[Stop], current: sheet_css::Rgba, natural: f32) -> Option<f32> {
-    let base = gradient_stops(list, current, natural);
+    let base = authored_stops(list, current, natural);
     let (first, last) = (base.first()?, base.last()?);
     let period = (last.0 - first.0) * natural;
     (period.is_finite() && period > 0.01).then_some(period)
@@ -255,8 +257,13 @@ pub(crate) fn period(list: &[Stop], current: sheet_css::Rgba, natural: f32) -> O
 fn cut(base: &[(f32, sheet_css::Rgba)], lo: f32, hi: f32) -> Vec<(f32, sheet_css::Rgba)> {
     let between = |a: &(f32, sheet_css::Rgba), b: &(f32, sheet_css::Rgba), x: f32| {
         let t = ((x - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
-        let mix = |a: f32, b: f32| a + (b - a) * t;
-        sheet_css::Rgba { r: mix(a.1.r, b.1.r), g: mix(a.1.g, b.1.g), b: mix(a.1.b, b.1.b), a: mix(a.1.a, b.1.a) }
+        // CSS mixes premultiplied colours: a transparent stop adds none of its own.
+        let alpha = a.1.a + (b.1.a - a.1.a) * t;
+        if alpha <= 0.0 {
+            return sheet_css::Rgba { a: 0.0, ..if t < 0.5 { a.1 } else { b.1 } };
+        }
+        let mix = |x: f32, y: f32| (x * a.1.a * (1.0 - t) + y * b.1.a * t) / alpha;
+        sheet_css::Rgba { r: mix(a.1.r, b.1.r), g: mix(a.1.g, b.1.g), b: mix(a.1.b, b.1.b), a: alpha }
     };
     // At a hard stop the first edge takes the colour after it and the last edge the one before.
     let first = base.windows(2).find(|p| p[0].0 <= lo && lo < p[1].0).map(|p| between(&p[0], &p[1], lo));
@@ -268,18 +275,33 @@ fn cut(base: &[(f32, sheet_css::Rgba)], lo: f32, hi: f32) -> Vec<(f32, sheet_css
     out
 }
 
+/// The most periods of a pattern one gradient line repeats.
+const MAX_COPIES: f32 = 8_000.0;
+
+/// The most elements the tiles of one background image paint.
+const MAX_TILES: usize = 4_000;
+
+/// The stops of one linear segment, leaving room in Rune's 16 for the edges that hide the rest.
+const SEGMENT: usize = 12;
+
+/// The tiles of `tw`×`th` that cover a `w`×`h` box.
+fn tile_count(w: f32, h: f32, tw: f32, th: f32) -> usize {
+    ((w / tw).ceil().max(1.0) as usize).saturating_mul((h / th).ceil().max(1.0) as usize)
+}
+
 /// `repeating-*` gradients continue their stop pattern instead of clamping the last colour: this
 /// lays the copies one period apart, from `from` to `from + line`, off a ramp resolved over
 /// `natural`.
 pub(crate) fn repeated(list: &[Stop], current: sheet_css::Rgba, natural: f32, from: f32, line: f32) -> Vec<(f32, sheet_css::Rgba)> {
-    let base = gradient_stops(list, current, natural);
-    let Some(period) = period(list, current, natural).filter(|_| line.is_finite() && line > 0.0) else { return base };
+    // A pattern too fine to see repeated keeps its plain ramp.
+    let fits = |period: &f32| line.is_finite() && line > 0.0 && line / period <= MAX_COPIES;
+    let Some(period) = period(list, current, natural).filter(fits) else { return gradient_stops(list, current, natural) };
+    let base = authored_stops(list, current, natural);
     let ramp: Vec<_> = base.iter().map(|&(at, rgba)| (at * natural - from, rgba)).collect();
     let start = ramp[0].0;
     let mut out = Vec::new();
     let mut copy = (-start / period).floor() as i32;
-    // Rune keeps at most 16 stops, so a finer pattern than that stops at a fraction of `line`.
-    while start + copy as f32 * period < line - 0.001 && out.len() < 16 {
+    while start + copy as f32 * period < line - 0.001 {
         let offset = copy as f32 * period;
         let (lo, hi) = ((start + offset).max(0.0), (start + offset + period).min(line));
         if hi - lo > 0.001 {
@@ -287,27 +309,68 @@ pub(crate) fn repeated(list: &[Stop], current: sheet_css::Rgba, natural: f32, fr
         }
         copy += 1;
     }
-    if out.is_empty() { base } else { out }
+    if out.is_empty() { gradient_stops(list, current, natural) } else { out }
 }
 
 fn repeated_stops(list: &[Stop], current: sheet_css::Rgba, natural: f32, from: f32, line: f32) -> Vec<(f32, Color)> {
-    repeated(list, current, natural, from, line).into_iter().map(|(at, rgba)| (at, color(rgba))).collect()
+    repeated(list, current, natural, from, line).into_iter().take(16).map(|(at, rgba)| (at, color(rgba))).collect()
 }
 
-/// The tile a `repeating-*` gradient paints when `background-size` leaves it `auto`: one period of
-/// its pattern along the gradient line, grown to the box's edges so the tiles join seamlessly.
+/// A repeating linear gradient over `tile`, or the whole box: one layer while its stops fit in one
+/// Rune gradient, else one per stretch of the line, each transparent outside its own.
+fn linear_segments(angle: f32, ramp: &[(f32, sheet_css::Rgba)], tile: Option<(f32, f32)>, repeat: BackgroundRepeat, most: usize) -> Vec<Layer> {
+    let paint = |st: &[(f32, sheet_css::Rgba)]| st.iter().map(|&(at, rgba)| (at, color(rgba))).collect::<Vec<_>>();
+    if ramp.len() <= 16 || ramp.len().div_ceil(SEGMENT - 1) > most {
+        return if ramp.is_empty() { Vec::new() } else { vec![Layer::Linear(angle, paint(&ramp[..ramp.len().min(16)]), tile, repeat)] };
+    }
+    let translucent = ramp.iter().any(|(_, rgba)| rgba.a < 1.0);
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at + 1 < ramp.len() {
+        // A segment opens on the stop the one before it ended on, so the ramp between them stays.
+        let end = (at + SEGMENT).min(ramp.len());
+        let (first, last) = (ramp[at], ramp[end - 1]);
+        let mut st = Vec::with_capacity(SEGMENT + 3);
+        if at > 0 {
+            st.push((0.0, color(first.1).alpha(0.0)));
+            st.push((first.0, color(first.1).alpha(0.0)));
+        }
+        st.extend(paint(&ramp[at..end]));
+        if translucent && end < ramp.len() {
+            st.push((last.0, color(last.1).alpha(0.0)));
+        }
+        out.push(Layer::Linear(angle, st, tile, repeat));
+        at = end - 1;
+    }
+    out
+}
+
+/// The tile a `repeating-*` gradient paints when `background-size` leaves it `auto`: whole periods
+/// of its pattern along the gradient line, grown to the box's edges so the tiles join seamlessly.
+/// One period, or as many as keep a fine pattern's tiles few enough to paint.
 fn pattern_tile(angle: f32, list: &[Stop], current: sheet_css::Rgba, w: f32, h: f32) -> Option<(f32, f32)> {
     let (sin, cos) = (angle.sin().abs(), angle.cos().abs());
     let period = period(list, current, w * sin + h * cos)?;
-    let tw = if sin > 0.001 { (period / sin).min(w) } else { w };
-    let th = if cos > 0.001 { (period / cos).min(h) } else { h };
-    (tw >= 2.0 && th >= 2.0).then_some((tw, th))
+    let mut periods = 1.0;
+    loop {
+        let tw = if sin > 0.001 { (periods * period / sin).min(w) } else { w };
+        let th = if cos > 0.001 { (periods * period / cos).min(h) } else { h };
+        let stops = ((tw * sin + th * cos) / period).ceil() as usize * (list.len() + 1);
+        let segments = if stops <= 16 { 1 } else { stops.div_ceil(SEGMENT - 1) };
+        if tw >= 2.0 && th >= 2.0 && tile_count(w, h, tw, th).saturating_mul(segments) <= MAX_TILES {
+            return Some((tw, th));
+        }
+        if tw >= w && th >= h {
+            return None;
+        }
+        periods *= 2.0;
+    }
 }
 
 /// `repeating-radial-gradient` rings: a gradient carries at most 16 stops, so each period paints as
 /// its own radial layer, transparent inside the ring it covers.
 fn radial_rings(center: [f32; 2], r: [f32; 2], list: &[Stop], current: sheet_css::Rgba, tile: Option<(f32, f32)>, repeat: BackgroundRepeat) -> Vec<Layer> {
-    let ramp: Vec<_> = gradient_stops(list, current, r[0]).into_iter().map(|(at, rgba)| (at * r[0], rgba)).collect();
+    let ramp: Vec<_> = authored_stops(list, current, r[0]).into_iter().map(|(at, rgba)| (at * r[0], rgba)).collect();
     let single = || {
         let st = repeated_stops(list, current, r[0], 0.0, r[0]);
         if st.is_empty() { Vec::new() } else { vec![Layer::Radial(center, r, st, tile, repeat)] }
@@ -355,54 +418,36 @@ pub(crate) fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, s
     let tile = size.and_then(|size| tile_size(size, w, h, None));
     // Only an axis that tiles needs a tile wide enough to repeat: a `no-repeat` rule can be 1px.
     let (across, down) = repeat.tiles();
-    let fits = |(tw, th): &(f32, f32)| {
-        let (cols, rows) = tiles(repeat, w, h, *tw, *th);
-        *tw >= if across { 1.0 } else { 0.0 } && *th >= if down { 1.0 } else { 0.0 } && cols * rows <= 4_000
-    };
+    let sized = tile.filter(|&(tw, th)| {
+        let (cols, rows) = tiles(repeat, w, h, tw, th);
+        tw >= if across { 1.0 } else { 0.0 } && th >= if down { 1.0 } else { 0.0 } && cols * rows <= MAX_TILES as i32
+    });
     match img {
         Image::Linear { angle, stops: st, repeating } => {
             // The gradient line: as long as the box's projection onto the angle.
-            let line = |bw: f32, bh: f32| (bw * angle.sin()).abs() + (bh * angle.cos()).abs();
-            // A repeating gradient without a size of its own tiles its pattern.
-            // Its line starts at the box's corner the angle points away from, while the tiles start
-            // at the top left: `from` is how far along the line the first tile begins.
-            let (tile, natural, from) = match tile.filter(fits) {
-                Some((tw, th)) => (Some((tw, th)), line(tw, th), 0.0),
-                None if *repeating => {
+            let line = |(bw, bh): (f32, f32)| (bw * angle.sin()).abs() + (bh * angle.cos()).abs();
+            if !*repeating {
+                let st = stops(st, s.color, line(sized.unwrap_or((w, h))));
+                return if st.is_empty() { Vec::new() } else { vec![Layer::Linear(*angle, st, sized, repeat)] };
+            }
+            // A repeating gradient without a size of its own tiles its pattern. Its line starts at
+            // the box's corner the angle points away from, while the tiles start at the top left:
+            // `from` is how far along the line the first tile begins.
+            let (tile, natural, from) = match tile {
+                Some(_) => (sized, line(sized.unwrap_or((w, h))), 0.0),
+                None => {
                     let tile = pattern_tile(*angle, st, s.color, w, h);
                     let from = tile.map_or(0.0, |(tw, th)| (w - tw) * (-angle.sin()).max(0.0) + (h - th) * angle.cos().max(0.0));
-                    (tile, line(w, h), from)
-                }
-                None => (None, line(w, h), 0.0),
-            };
-            let (st, tile) = match tile {
-                Some((tw, th)) => {
-                    let st = if *repeating {
-                        repeated_stops(st, s.color, natural, from, line(tw, th))
-                    } else {
-                        stops(st, s.color, line(tw, th))
-                    };
-                    (st, Some((tw, th)))
-                }
-                _ => {
-                    let natural = line(w, h);
-                    let st = if *repeating {
-                        repeated_stops(st, s.color, natural, 0.0, natural)
-                    } else {
-                        stops(st, s.color, natural)
-                    };
-                    (st, None)
+                    (tile, line((w, h)), from)
                 }
             };
-            if st.is_empty() {
-                return Vec::new();
-            }
-            vec![Layer::Linear(*angle, st, tile, repeat)]
+            let (tw, th) = tile.unwrap_or((w, h));
+            let ramp = repeated(st, s.color, natural, from, line((tw, th)));
+            linear_segments(*angle, &ramp, tile, repeat, MAX_TILES / tile_count(w, h, tw, th).max(1))
         }
         Image::Radial { center, circle, stops: st, repeating } => {
             // `background-size` shrinks the gradient to its tile, which then repeats (dot grids).
-            let tiled = tile.filter(fits);
-            let (bw, bh) = tiled.unwrap_or((w, h));
+            let (bw, bh) = sized.unwrap_or((w, h));
             // `farthest-corner`, as CSS defaults.
             let (cx, cy) = (center[0] * bw, center[1] * bh);
             let fx = cx.max(bw - cx);
@@ -414,13 +459,13 @@ pub(crate) fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, s
                 [fx * std::f32::consts::SQRT_2, fy * std::f32::consts::SQRT_2]
             };
             if *repeating {
-                return radial_rings(*center, r, st, s.color, tiled, repeat);
+                return radial_rings(*center, r, st, s.color, sized, repeat);
             }
             let st = stops(st, s.color, r[0]);
             if st.is_empty() {
                 return Vec::new();
             }
-            vec![Layer::Radial(*center, r, st, tiled, repeat)]
+            vec![Layer::Radial(*center, r, st, sized, repeat)]
         }
         Image::Conic { from, center, stops: st } => {
             let st = stops(st, s.color, 0.0);
