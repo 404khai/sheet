@@ -55,6 +55,15 @@
     button:active { filter: brightness(.94) }
     button:focus-visible { outline: 2px solid light-dark(#2563eb, #4d8dff); outline-offset: 2px }
     button:disabled { opacity: .6; cursor: progress }
+    fieldset { display: flex; gap: 2px; margin: 0 0 10px; padding: 3px; border: 0; border-radius: 10px; background: var(--well) }
+    legend, input { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%) }
+    label { flex: 1; padding: 5px 0; border-radius: 7px; color: var(--muted); font-weight: 500; text-align: center; cursor: pointer }
+    label:hover { color: var(--ink) }
+    label:has(:checked) { background: light-dark(#fff, #3a3a3a); box-shadow: 0 1px 2px #0003; color: var(--ink) }
+    label:has(:focus-visible) { outline: 2px solid light-dark(#2563eb, #4d8dff); outline-offset: 1px }
+    fieldset:disabled label { cursor: default }
+    fieldset:disabled label:not(:has(:checked)) { opacity: .5 }
+    [data-state="saved"] fieldset { display: none }
     [data-state] svg { display: none }
     @media (prefers-reduced-motion: no-preference) {
       button { transition: transform .14s ease-out }
@@ -69,14 +78,18 @@
     <span id="connection"></span>
   </header>
   <strong id="host" dir="auto">Current tab</strong>
-  <p role="status">Save the visible part of this page as editable layers in a new local design.</p>
+  <p role="status">Save the whole page, top to bottom, as editable layers in a new design.</p>
+  <fieldset disabled>
+    <legend>Capture area</legend>
+    <label><input type="radio" name="area" value="full" checked>Full page</label>
+    <label><input type="radio" name="area" value="viewport">Viewport</label>
+  </fieldset>
   <button disabled>
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/>
     </svg>
-    <span>Capture visible page</span>
+    <span>Capture</span>
   </button>
-  <script src="capture.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

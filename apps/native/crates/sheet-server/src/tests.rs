@@ -1577,6 +1577,13 @@ fn browser_capture_accepts_only_the_extension_and_imports_typed_layers() {
     assert_eq!(styles["width"], "max-content");
     assert_eq!(styles["min-width"], "60px");
     assert_eq!(styles["color"], "red");
+
+    capture["width"] = json!(1920);
+    capture["height"] = json!(32_000);
+    let (status, result) = send(crate::capture::ORIGIN, &capture);
+    assert_eq!(status, "200", "a full-length page: {result}");
+    capture["height"] = json!(34_000);
+    assert_eq!(send(crate::capture::ORIGIN, &capture).0, "400");
 }
 
 #[test]
