@@ -23,10 +23,11 @@ pub enum Agent {
     GithubCopilot,
     OpenCode,
     Antigravity,
+    Pi,
 }
 
 impl Agent {
-    pub const ALL: [Agent; 7] = [Agent::ClaudeCode, Agent::Codex, Agent::Cursor, Agent::VsCode, Agent::GithubCopilot, Agent::OpenCode, Agent::Antigravity];
+    pub const ALL: [Agent; 8] = [Agent::ClaudeCode, Agent::Codex, Agent::Cursor, Agent::VsCode, Agent::GithubCopilot, Agent::OpenCode, Agent::Antigravity, Agent::Pi];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -37,6 +38,7 @@ impl Agent {
             Agent::GithubCopilot => "github-copilot",
             Agent::OpenCode => "opencode",
             Agent::Antigravity => "antigravity",
+            Agent::Pi => "pi",
         }
     }
 
@@ -49,6 +51,7 @@ impl Agent {
             Agent::GithubCopilot => "GitHub Copilot",
             Agent::OpenCode => "OpenCode",
             Agent::Antigravity => "Antigravity",
+            Agent::Pi => "Pi",
         }
     }
 
@@ -61,13 +64,14 @@ impl Agent {
             Agent::VsCode | Agent::GithubCopilot => vscode_user_dir(home).join("mcp.json"),
             Agent::OpenCode => home.join(".config").join("opencode").join("opencode.json"),
             Agent::Antigravity => home.join(".gemini").join("antigravity").join("mcp_config.json"),
+            Agent::Pi => home.join(".pi").join("agent").join("mcp.json"),
         }
     }
 
     /// The JSON key holding the server map, and Sheet's entry in it.
     fn json_entry(self, url: &str) -> (&'static str, Json) {
         match self {
-            Agent::Cursor => ("mcpServers", Json::object(&[("url", Json::str(url))])),
+            Agent::Cursor | Agent::Pi => ("mcpServers", Json::object(&[("url", Json::str(url))])),
             Agent::ClaudeCode => ("mcpServers", Json::object(&[("type", Json::str("http")), ("url", Json::str(url))])),
             Agent::VsCode | Agent::GithubCopilot => ("servers", Json::object(&[("type", Json::str("http")), ("url", Json::str(url))])),
             Agent::OpenCode => ("mcp", Json::object(&[("type", Json::str("remote")), ("url", Json::str(url)), ("enabled", Json::Bool(true))])),
@@ -272,7 +276,7 @@ pub struct SkillResult {
 
 fn skill_targets(home: &Path) -> impl Iterator<Item = (&'static str, PathBuf, bool)> {
     [
-        ("Shared agents folder (Codex, OpenCode, Copilot, Cursor)", home.join(".agents").join("skills"), None),
+        ("Shared agents folder (Codex, OpenCode, Copilot, Cursor, Pi)", home.join(".agents").join("skills"), None),
         ("Claude Code", home.join(".claude").join("skills"), Some(home.join(".claude"))),
         ("Cursor", home.join(".cursor").join("skills"), Some(home.join(".cursor"))),
         ("Codex", home.join(".codex").join("skills"), Some(home.join(".codex"))),

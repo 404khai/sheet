@@ -23,7 +23,7 @@ After updating Sheet, restart standalone MCP servers with the matching build. Ol
 
 ## Connecting supported agents
 
-Open **Settings → Agents** in Sheet to inspect, connect, or repair configurations for all seven supported clients. Sheet writes each config file atomically (write temp file beside target, preserve permissions, rename) and refuses to overwrite unreadable configs or symlinks.
+Open **Settings → Agents** in Sheet to inspect, connect, or repair configurations for all eight supported clients. Sheet writes each config file atomically (write temp file beside target, preserve permissions, rename) and refuses to overwrite unreadable configs or symlinks.
 
 | Agent | User-level config file | Format & key written |
 | --- | --- | --- |
@@ -34,6 +34,7 @@ Open **Settings → Agents** in Sheet to inspect, connect, or repair configurati
 | **GitHub Copilot** | Same VS Code user `mcp.json` path above | JSON `servers.sheet` (`{ "type": "http", "url": "http://127.0.0.1:4100/mcp" }`) |
 | **OpenCode** | `~/.config/opencode/opencode.json` | JSON `mcp.sheet` (`{ "type": "remote", "url": "http://127.0.0.1:4100/mcp", "enabled": true }`) |
 | **Antigravity** | `~/.gemini/antigravity/mcp_config.json` | JSON `mcpServers.sheet` (`{ "serverUrl": "http://127.0.0.1:4100/mcp" }`) |
+| **Pi** | `~/.pi/agent/mcp.json` | JSON `mcpServers.sheet` (`{ "url": "http://127.0.0.1:4100/mcp" }`) |
 
 Restart your agent or refresh its MCP tools after connecting or changing the server port.
 
@@ -41,7 +42,7 @@ Restart your agent or refresh its MCP tools after connecting or changing the ser
 
 Connecting the MCP server and installing the design skill are separate steps. Click **Install skill** in **Settings → Agents** to copy [skills/sheet-design-guide](../skills/sheet-design-guide/SKILL.md) (including its `references/` docs and `mcp-tools.json` schema snapshot) into:
 
-- `~/.agents/skills/sheet-design-guide` (shared folder for Codex, OpenCode, Copilot, Cursor)
+- `~/.agents/skills/sheet-design-guide` (shared folder for Codex, OpenCode, Copilot, Cursor, Pi)
 - Tool-specific folders that already exist on your machine: `~/.claude/skills`, `~/.cursor/skills`, `~/.codex/skills`, `~/.config/opencode/skills`, `~/.copilot/skills`, and `~/.gemini/antigravity/skills`
 
 If any managed guide file was modified locally, Sheet shows the changed paths and backs them up outside skill discovery before updating.

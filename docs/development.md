@@ -19,7 +19,7 @@ Keep workspace crates acyclic (`sheet-model` imports no database, rendering, or 
 | `apps/native/crates/sheet-figma` | Figma clipboard, `.fig` file, and REST API import into editable layers, components, and variable modes |
 | `apps/native/crates/sheet-icons` | Compressed Hugeicons (6,990) and Lucide (2,100) data: search, editable `svg` node generation, restyling |
 | `apps/native/crates/sheet-shaders` | 19 Paper shaders: parameter registry, GLSL-to-WGSL translation via `naga`, GPU renderer, live player thread |
-| `apps/native/crates/sheet-setup` | Atomic user-level MCP configuration for 7 agents and installation of the embedded `sheet-design-guide` skill |
+| `apps/native/crates/sheet-setup` | Atomic user-level MCP configuration for 8 agents and installation of the embedded `sheet-design-guide` skill |
 | `apps/native/crates/sheet-updates` | macOS update feed (`sheet-macos.json`, `latest.json`), Ed25519/Minisign verification, and release packager example |
 | `apps/native/crates/sheet-appkit` | Minimal `unsafe` macOS AppKit integrations isolated behind safe Rust functions |
 | `apps/native/vendor/grafta-figfile` | Vendored patched Figma `.fig` decoder (pinned via `[patch.crates-io]`) |

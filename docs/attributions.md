@@ -8,7 +8,7 @@ Sheet itself is open source under the [MIT License](../LICENSE). Bundled third-p
 | --- | --- | --- |
 | **Hugeicons** (6,990 icons) | `apps/native/crates/sheet-icons/data/` | [MIT License](../apps/native/crates/sheet-icons/data/LICENSE-hugeicons.md) |
 | **Lucide** (2,100 icons) | `apps/native/crates/sheet-icons/data/` | [ISC License](../apps/native/crates/sheet-icons/data/LICENSE-lucide) |
-| **Agent brand logos** (Claude Code, Codex, Cursor, GitHub Copilot, OpenCode, Antigravity) | [Lobe Icons](https://github.com/lobehub/lobe-icons) (`@lobehub/icons-static-svg` 1.106.0) — see [icons/agents/README.md](../apps/native/apps/sheet/icons/agents/README.md) | [LICENSE-LobeHub](../apps/native/apps/sheet/icons/agents/LICENSE-LobeHub) |
+| **Agent brand logos** (Claude Code, Codex, Cursor, GitHub Copilot, OpenCode, Antigravity, Pi) | [Lobe Icons](https://github.com/lobehub/lobe-icons) (`@lobehub/icons-static-svg` 1.106.0) — see [icons/agents/README.md](../apps/native/apps/sheet/icons/agents/README.md) | [LICENSE-LobeHub](../apps/native/apps/sheet/icons/agents/LICENSE-LobeHub) |
 | **VS Code icon** | [Devicon v2.17.0](https://github.com/devicons/devicon) — see [icons/agents/README.md](../apps/native/apps/sheet/icons/agents/README.md) | [LICENSE-Devicon](../apps/native/apps/sheet/icons/agents/LICENSE-Devicon) |
 
 ## Shaders and fonts

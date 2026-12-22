@@ -877,6 +877,7 @@ pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
                     sheet_server::AgentKind::Codex => Some(sheet_setup::Agent::Codex),
                     sheet_server::AgentKind::Cursor => Some(sheet_setup::Agent::Cursor),
                     sheet_server::AgentKind::Opencode => Some(sheet_setup::Agent::OpenCode),
+                    sheet_server::AgentKind::Pi => Some(sheet_setup::Agent::Pi),
                     _ => None,
                 };
                 logo.map_or_else(number, |agent| {
@@ -1012,7 +1013,8 @@ fn assign_menu(s: &mut App, anchor: &str, ids: Vec<String>) {
     .item(Item::agent("claude", Agent::ClaudeCode))
     .item(Item::agent("codex", Agent::Codex))
     .item(Item::agent("cursor", Agent::Cursor))
-    .item(Item::agent("opencode", Agent::OpenCode)));
+    .item(Item::agent("opencode", Agent::OpenCode))
+    .item(Item::agent("pi", Agent::Pi)));
 }
 
 pub fn panel(t: &Theme, ed: &Editor) -> El {
