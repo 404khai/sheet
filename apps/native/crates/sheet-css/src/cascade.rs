@@ -935,9 +935,8 @@ impl StyledTree {
                     // (important, origin, specificity, order) → later wins.
                     decls.clear();
                     let mut seq = 0usize;
-                    const SVG_PAINT: &[&str] = &["fill", "stroke", "color", "fill-opacity", "stroke-opacity", "stroke-width", "stroke-linecap", "stroke-dasharray", "stroke-dashoffset", "opacity", "font-family", "font-size", "font-weight", "font-style", "letter-spacing", "visibility"];
                     if let Some(Node::Element(e)) = node.filter(|_| svg) {
-                        for &property in SVG_PAINT {
+                        for &property in sheet_model::variables::SVG_PAINT_ATTRIBUTES {
                             if let Some(value) = e.attributes.get(property) {
                                 decls.push(((false, 0, Specificity::default(), seq), Cow::Borrowed(property), value, None));
                                 seq += 1;
@@ -1066,7 +1065,7 @@ impl StyledTree {
                             }
                             let mut attributes = e.attributes.clone();
                             if svg {
-                                for &property in SVG_PAINT {
+                                for &property in sheet_model::variables::SVG_PAINT_ATTRIBUTES {
                                     if let Some(value) = declared.remove(property) {
                                         attributes.insert(property.into(), value);
                                     }

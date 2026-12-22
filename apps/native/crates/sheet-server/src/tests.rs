@@ -1251,6 +1251,47 @@ fn code_components_are_linked_reviewed_and_synced_over_mcp() {
 }
 
 #[test]
+fn renaming_a_variable_updates_overridden_component_instances() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    let design = call(addr, &sid, "createDesign", json!({"name":"Tokens"})).0["id"].clone();
+    let tool = |name: &str, mut args: Value| {
+        args["designId"] = design.clone();
+        let (reply, error) = call(addr, &sid, name, args);
+        assert!(!error, "{name}: {reply}");
+        reply
+    };
+    tool("setVariables", json!({"variables":{"accent":"#2248e8", "accent-2":"#111"}}));
+    let imported = tool("importComponent", json!({"expectedRevision":1, "symbol":"Tag", "path":"src/Tag.tsx",
+        "code":"function Tag({label = 'x'}){return <b style={{color:'var(--accent)'}}>{label}</b>}"}));
+    let placed = tool("writeHtml", json!({"expectedRevision":imported["revision"], "html":
+        "<main><Tag label=\"One\" style=\"background:var(--accent, blue);border-color:var(--accent-2);--accent:gold\"/></main>"}));
+    assert_eq!(placed["applied"], true);
+    let read = || tool("getWebDocument", json!({}))["document"].clone();
+    let instance = |doc: &Value| doc["instances"].as_object().expect("instances").values().next().expect("instance").clone();
+    let before = instance(&read());
+    let root = before["rootId"].as_str().expect("instance root");
+    let overrides = |doc: &Value| instance(doc)["overrides"][root]["properties"].clone();
+    assert_eq!(overrides(&read()), json!({"background":"var(--accent, blue)", "border-color":"var(--accent-2)", "--accent":"gold"}));
+
+    let renamed = tool("setVariables", json!({"rename":{"accent":"brand"}}));
+    assert_eq!(renamed["applied"], true);
+    assert_eq!(renamed["variables"], json!({"brand":"#2248e8", "accent-2":"#111"}));
+    let after = read();
+    let expected = json!({"background":"var(--brand, blue)", "border-color":"var(--accent-2)", "--brand":"gold"});
+    assert_eq!(overrides(&after), expected);
+    let styles = &after["nodes"][root]["styles"];
+    assert_eq!(styles["color"], "var(--brand)");
+    for (key, value) in expected.as_object().expect("properties") {
+        assert_eq!(&styles[key], value, "the live layer follows its override");
+    }
+    assert!(!after.to_string().contains("var(--accent)") && !after.to_string().contains("var(--accent,"));
+    let computed = tool("getComputedStyles", json!({"nodeIds":[root]}));
+    assert_eq!(computed["nodes"][root]["styles"]["color"], json!("gold"), "{computed}");
+}
+
+#[test]
 fn agent_builds_with_html_reads_the_tree_edits_text_and_exports_react() {
     let dir = tempfile::tempdir().expect("data dir");
     let path = dir.path().join("sheet.db");
