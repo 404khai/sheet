@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { getRelease, platforms, RELEASES, REPO, type Platform } from './download'
+import { getRelease, macChips, platforms, RELEASES, REPO, type MacChip, type Platform } from './download'
 import { DownloadIcon, Icon } from './icons'
 import { InstallCommand } from './install-command'
 import { PlatformMark } from './marks'
@@ -38,7 +38,9 @@ export function DownloadDialog({ initial, onClose }: { initial: Platform; onClos
   const ref = useRef<HTMLDialogElement>(null)
   const [platform, setPlatform] = useState(initial)
   const [release, setRelease] = useState<Awaited<ReturnType<typeof getRelease>> | null>()
-  const file = release?.file(platform)
+  const [chip, setChip] = useState<MacChip>('arm64')
+  const file = release?.file(platform, chip)
+  const noIntelBuild = platform === 'macOS' && chip === 'x64' && release && !file
 
   useEffect(() => {
     const dialog = ref.current
@@ -71,13 +73,23 @@ export function DownloadDialog({ initial, onClose }: { initial: Platform; onClos
             </button>
           ))}
         </div>
+        {platform === 'macOS' && (
+          <div className="platforms chips" role="group" aria-label="Mac chip">
+            {(Object.keys(macChips) as MacChip[]).map((name) => (
+              <button key={name} aria-pressed={chip === name} onClick={() => setChip(name)}>{macChips[name]}</button>
+            ))}
+          </div>
+        )}
         <div className="install" aria-live="polite">
-          <h3>{platform} · {platform === 'macOS' ? 'Apple silicon' : 'x86-64'}</h3>
+          <h3>{platform} · {platform === 'macOS' ? macChips[chip] : 'x86-64'}</h3>
           <p>
             {release === undefined ? 'Checking the latest release…' : file
               ? instructions(platform, file)
-              : 'Choose the latest available build for your system on GitHub.'}
+              : noIntelBuild ? `Sheet ${release.version} has no Intel build. It arrives in the next release.` : 'Choose the latest available build for your system on GitHub.'}
           </p>
+          {platform === 'macOS' && (
+            <p className="chip-hint">Not sure which Mac you have? Open Apple menu → About This Mac and look for Chip or Processor.</p>
+          )}
         </div>
         {release === undefined ? (
           <button className="button primary" disabled>Checking release…</button>

@@ -12,8 +12,11 @@ export function detectPlatform(): Platform | null {
   return null
 }
 
+export const macChips = { arm64: 'Apple silicon', x64: 'Intel' } as const
+export type MacChip = keyof typeof macChips
+
 const files = {
-  macOS: ['Sheet.dmg', 'Sheet-macos-arm64.dmg'],
+  macOS: { arm64: ['Sheet.dmg', 'Sheet-macos-arm64.dmg'], x64: ['Sheet-macos-x64.dmg'] },
   Windows: ['Sheet-windows-x64.zip', 'Sheet-windows-x64.exe'],
   Linux: ['Sheet-linux-x64.tar.gz', 'Sheet-linux-x64.AppImage'],
 }
@@ -28,6 +31,7 @@ export async function getRelease() {
   return {
     version: String(tag_name),
     native: names.has('sheet-macos.json') || names.has('Sheet-windows-x64.zip') || names.has('Sheet-linux-x64.tar.gz'),
-    file: (platform: Platform) => files[platform].find((name) => names.has(name)),
+    file: (platform: Platform, chip: MacChip) =>
+      (platform === 'macOS' ? files.macOS[chip] : files[platform]).find((name) => names.has(name)),
   }
 }
