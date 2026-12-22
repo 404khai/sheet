@@ -109,6 +109,12 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
         rootStyle.backgroundImage === 'none' && getComputedStyle(document.body).backgroundColor;
     const range = document.createRange();
     const intersects = (a, b) => a.right > b.left && a.bottom > b.top && a.left < b.right && a.top < b.bottom;
+    const overlap = (a, b) => ({
+        left: Math.max(a.left, b.left),
+        top: Math.max(a.top, b.top),
+        right: Math.min(a.right, b.right),
+        bottom: Math.min(a.bottom, b.bottom),
+    });
     const transparent = 'rgba(0, 0, 0, 0)';
     const label = (value, length) => value.slice(0, length).replace(/[\uD800-\uDBFF]$/, '');
     if (bodyPaint && bodyPaint !== transparent) {
@@ -133,30 +139,55 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
         }
         return layers.push({ parent, x, y, width, height, name: label(name, 80), styles, text, raster }) - 1;
     }
-    function clippedArea(s, r) {
+    function scaleOf(el) {
+        let x = 1, y = 1;
+        for (let up = el; up; up = up.assignedSlot || up.parentElement || up.getRootNode().host) {
+            const { transform, scale, rotate } = getComputedStyle(up);
+            const m = new DOMMatrix(transform);
+            const [sx = 1, sy = sx, sz = 1] = scale === 'none' ? [] : scale.split(' ').map(Number);
+            if (!m.is2D || m.b || m.c || rotate !== 'none' || sz !== 1)
+                return;
+            x *= m.a * sx;
+            y *= m.d * sy;
+        }
+        return x > 0 && y > 0 ? { x, y } : undefined;
+    }
+    function clippedArea(el, s, r) {
+        const nothing = { left: r.left, top: r.top, right: r.left, bottom: r.top };
         if (/^circle\(0(?:px|%)?[ )]/.test(s.clipPath))
-            return { left: r.left, top: r.top, right: r.left, bottom: r.top };
-        const inset = /^inset\(([^()]+)\)/.exec(s.clipPath)?.[1];
+            return nothing;
+        const inset = /^inset\(([^()]+)\)$/.exec(s.clipPath)?.[1];
+        const rect = ['absolute', 'fixed'].includes(s.position) && /^rect\((.+)\)$/.exec(s.clip)?.[1];
+        if (!inset && !rect)
+            return;
+        const scale = scaleOf(el);
+        const width = scale ? r.width / scale.x : el instanceof HTMLElement ? el.offsetWidth : r.width;
+        const height = scale ? r.height / scale.y : el instanceof HTMLElement ? el.offsetHeight : r.height;
+        let left, top, right, bottom;
         if (inset) {
             const sides = inset.split(' round ')[0].trim().split(/\s+/);
-            const [top, right = top, bottom = top, left = right] = sides;
             const px = (value, size) => parseFloat(value) * (value.endsWith('%') ? size / 100 : 1);
-            return {
-                left: r.left + px(left, r.width),
-                top: r.top + px(top, r.height),
-                right: r.right - px(right, r.width),
-                bottom: r.bottom - px(bottom, r.height),
-            };
+            const [t = '0', e = t, b = t, l = e] = sides;
+            left = px(l, width);
+            top = px(t, height);
+            right = width - px(e, width);
+            bottom = height - px(b, height);
         }
-        const rect = ['absolute', 'fixed'].includes(s.position) && /^rect\((.+)\)$/.exec(s.clip)?.[1];
-        if (!rect)
-            return;
-        const [top, right, bottom, left] = rect.split(/[,\s]+/).map(parseFloat);
-        return {
-            left: Number.isNaN(left) ? r.left : r.left + left,
-            top: Number.isNaN(top) ? r.top : r.top + top,
-            right: Number.isNaN(right) ? r.right : r.left + right,
-            bottom: Number.isNaN(bottom) ? r.bottom : r.top + bottom,
+        else {
+            const [t, e, b, l] = rect.split(/[,\s]+/).map(parseFloat);
+            const or = (value, auto) => value == null || Number.isNaN(value) ? auto : value;
+            left = or(l, 0);
+            top = or(t, 0);
+            right = or(e, width);
+            bottom = or(b, height);
+        }
+        if (left >= right || top >= bottom)
+            return nothing;
+        return scale && {
+            left: r.left + left * scale.x,
+            top: r.top + top * scale.y,
+            right: r.left + right * scale.x,
+            bottom: r.top + bottom * scale.y,
         };
     }
     function lines(node, style, parent, clip) {
@@ -215,7 +246,7 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
             add(parent, rect, label(text.trim(), 60), styles, { text, source: range });
         }
     }
-    function visit(el, parent, clip, depth, fixedToViewport) {
+    function visit(el, parent, clip, shape, depth, fixedToViewport) {
         const s = getComputedStyle(el);
         if (s.display === 'none' || s.opacity === '0' || s.contentVisibility === 'hidden')
             return;
@@ -226,16 +257,12 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
         const r = el.getBoundingClientRect();
         if (s.position === 'fixed' && fixedToViewport) {
             parent = viewportParent;
-            clip = viewport;
+            clip = shape;
         }
-        const area = s.display !== 'contents' && clippedArea(s, r);
+        const area = s.display !== 'contents' && clippedArea(el, s, r);
         if (area) {
-            clip = {
-                left: Math.max(area.left, clip.left),
-                top: Math.max(area.top, clip.top),
-                right: Math.min(area.right, clip.right),
-                bottom: Math.min(area.bottom, clip.bottom),
-            };
+            shape = overlap(area, shape);
+            clip = overlap(area, clip);
             if (clip.left >= clip.right || clip.top >= clip.bottom)
                 return;
         }
@@ -332,13 +359,13 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
         const children = el instanceof HTMLSlotElement ? el.assignedNodes({ flatten: true }) : (el.shadowRoot || el).childNodes;
         for (const child of children) {
             if (child instanceof Element)
-                visit(child, parent, clip, depth + 1, childFixed);
+                visit(child, parent, clip, shape, depth + 1, childFixed);
             else if (child instanceof Text && s.visibility === 'visible')
                 lines(child, s, parent, clip);
         }
     }
     try {
-        visit(document.documentElement, null, viewport, 0, true);
+        visit(document.documentElement, null, viewport, viewport, 0, true);
         if (!layers.length)
             return { error: 'No visible layers found. Let the page load and try again.' };
         const overlaps = editable.filter(({ rect }) => images.some(image => intersects(rect, image)));
