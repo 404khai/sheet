@@ -720,12 +720,17 @@ impl Db {
         })
     }
 
-    /// Puts version `version`'s document back on Main, if Main is still at `expected`.
-    pub fn restore_version(&self, design: &str, version: &str, expected: i64) -> Result<(i64, Document), DbError> {
+    /// Puts version `version`'s document and name back on Main, if Main is still at `expected`
+    /// and named `expected_name`. A rename does not advance the revision.
+    pub fn restore_version(&self, design: &str, version: &str, expected: i64, expected_name: &str) -> Result<(i64, Document), DbError> {
         let doc = self.read_version(version, Some(design), None)?;
         let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin version restore"))?;
+        let name = self.design_name(design)?;
+        if name != expected_name {
+            return Err(DbError::Branch { design: design.into(), detail: format!("Main was renamed to “{name}” after this version was chosen; review the new name, then choose the version again") });
+        }
         let revision = self.save(design, &doc, expected)?;
-        if self.design_name(design)? != doc.name {
+        if name != doc.name {
             self.rename(design, &doc.name)?;
         }
         tx.commit().map_err(sql("commit version restore"))?;
@@ -1627,12 +1632,14 @@ mod tests {
         let v = save("New name");
         db.rename(id, "Shop").expect("another rename");
         let other = db.create("Other").expect("design");
-        assert!(db.restore_version(&other.id, &v.id, other.revision).is_err());
-        db.restore_version(id, &v.id, design.revision).expect("restore");
+        assert!(db.restore_version(&other.id, &v.id, other.revision, "Other").is_err());
+        assert!(matches!(db.restore_version(id, &v.id, design.revision, "Cart"), Err(DbError::Branch { .. })), "a stale name is refused");
+        assert_eq!(db.current_design(id).map(|(d, _)| (d.name, d.revision)).expect("main"), ("Shop".into(), design.revision));
+        db.restore_version(id, &v.id, design.revision, "Shop").expect("restore");
         assert_eq!(db.design_name(id).expect("name"), "Billing");
         assert_eq!(db.current_design(id).expect("document").1.name, "Billing");
         db.rename(id, "Store").expect("rename");
-        assert!(db.restore_version(id, &v.id, design.revision).is_err());
+        assert!(db.restore_version(id, &v.id, design.revision, "Store").is_err());
         assert_eq!(db.design_name(id).expect("preserved"), "Store");
     }
 
@@ -1652,10 +1659,10 @@ mod tests {
         assert!(matches!(db.commit_version(&d.id, "Again", &doc, true), Ok(None)), "unchanged is skipped");
         assert!(db.commit_version(&d.id, "  ", &doc, false).is_err());
         let Ok(rev2) = db.save(&d.id, &rec.document, rev) else { panic!("save") };
-        let Ok((rev3, back)) = db.restore_version(&d.id, &v.id, rev2) else { panic!("restore") };
+        let Ok((rev3, back)) = db.restore_version(&d.id, &v.id, rev2, "Card") else { panic!("restore") };
         assert_eq!(rev3, rev2 + 1);
         assert!(back.nodes.contains_key("a"));
-        assert!(db.restore_version(&d.id, &v.id, rev2).is_err(), "a stale revision is refused");
+        assert!(db.restore_version(&d.id, &v.id, rev2, "Card").is_err(), "a stale revision is refused");
     }
 }
 

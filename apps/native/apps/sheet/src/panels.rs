@@ -74,7 +74,7 @@ pub fn history(t: &Theme, ed: &Editor) -> El {
     let last = ed.versions.len().saturating_sub(1);
     for (k, v) in ed.versions.iter().enumerate() {
         let id = v.id.clone();
-        let confirming = ed.confirm_restore.as_deref() == Some(v.id.as_str());
+        let confirming = ed.confirming_restore(&v.id);
         let rail = col().w(14.0).h_full().items_center()
             .child(el().w(1.5).h(10.0).fill(if k == 0 { Color::TRANSPARENT } else { t.line }))
             .child(el().size(9.0, 9.0).radius(5.0).fill(if k == 0 { t.accent } else { t.surface }).border(1.5, if k == 0 { t.accent } else { t.muted_fg.alpha(0.6) }))

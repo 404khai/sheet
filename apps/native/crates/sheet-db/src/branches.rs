@@ -236,25 +236,27 @@ impl Db {
     }
 
     /// Puts commit `version`'s document back on an active branch, if the branch is still at
-    /// `expected`.
+    /// `expected`. The check and the write share one transaction: a status change does not
+    /// advance the revision, so the revision alone cannot show that the branch was frozen.
     pub fn restore_draft_version(&self, design: &str, id: &str, version: &str, expected: i64) -> Result<(i64, Document), DbError> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin branch restore"))?;
         let (draft, current) = self.current_draft(design, id)?;
         if draft.status != Status::Active {
             return Err(conflict(design, format!("branch `{}` is {}; only an active branch can check out a commit (reopen it first)", draft.name, draft.status.as_str())));
         }
         let mut doc = self.read_version(version, Some(design), Some(id))?;
         doc.name.clone_from(&current.name);
-        let changed = self
-            .conn
+        let changed = tx
             .execute(
-                "UPDATE design_draft SET canvas_document = ?1, revision = revision + 1, updated_at = ?2 WHERE id = ?3 AND design_id = ?4 AND user_id = ?5 AND revision = ?6",
+                "UPDATE design_draft SET canvas_document = ?1, revision = revision + 1, updated_at = ?2 WHERE id = ?3 AND design_id = ?4 AND user_id = ?5 AND revision = ?6 AND status = 'active'",
                 params![doc.to_json(), now_ms(), id, design, LOCAL_USER, expected],
             )
             .map_err(sql("restore branch commit"))?;
         if changed != 1 {
             return Err(DbError::Conflict { design: design.into(), expected, actual: draft.revision });
         }
-        self.signal_if_committed();
+        tx.commit().map_err(sql("commit branch restore"))?;
+        self.shared.signal();
         Ok((expected + 1, doc))
     }
 
@@ -471,5 +473,73 @@ mod tests {
         let Ok((rev, back)) = db.restore_draft_version(&d.id, &a.id, &c1.id, 2) else { panic!("checkout") };
         assert_eq!((rev, back.node_count()), (3, 1));
         assert!(db.restore_draft_version(&d.id, &a.id, &c1.id, 2).is_err(), "a stale revision is refused");
+    }
+
+    /// Another window's connection, holding an uncommitted write to the branch.
+    struct Rival {
+        db: Db,
+        design: String,
+        draft: String,
+    }
+
+    thread_local! {
+        static RIVAL: std::cell::RefCell<Option<Rival>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// SQLite calls this when the restore first needs the write lock the rival holds. That is
+    /// after any read made outside a write transaction, so the rival commits at the worst moment
+    /// without threads or sleeps.
+    fn rival_commits(_: i32) -> bool {
+        RIVAL.with_borrow(|rival| rival.as_ref().is_some_and(|r| r.db.conn.execute_batch("COMMIT").is_ok()))
+    }
+
+    /// Restores a branch's first version while `rival` commits a write to the same branch.
+    fn restore_during(rival: impl FnOnce(&Rival)) -> (Result<(i64, Document), DbError>, Draft, usize) {
+        let dir = tempfile::tempdir().expect("library");
+        let path = dir.path().join("sheet.db");
+        let db = Db::open(&path).expect("editor");
+        let design = db.create("Card").expect("design").id;
+        let draft = db.create_draft(&design, "Try blue").expect("branch").id;
+        let (_, empty) = db.current_draft(&design, &draft).expect("branch");
+        let version = db.commit(&design, Some(&draft), "Empty", &empty, false).expect("save").expect("version").id;
+        db.apply_draft_tx(&design, &draft, 0, &add_frame("Later work")).expect("edit");
+
+        let other = Rival { db: Db::open_worker(&path).expect("another window"), design, draft };
+        other.db.conn.execute_batch("BEGIN IMMEDIATE").expect("take the write lock");
+        rival(&other);
+        let (design, draft) = (other.design.clone(), other.draft.clone());
+        RIVAL.set(Some(other));
+        db.conn.busy_handler(Some(rival_commits)).expect("wait for the rival");
+        let restored = db.restore_draft_version(&design, &draft, &version, 1);
+        let rival = RIVAL.take().expect("rival");
+        assert!(rival.db.conn.is_autocommit(), "the restore must have waited for the rival's commit");
+        let (after, doc) = rival.db.current_draft(&design, &draft).expect("branch");
+        (restored, after, doc.node_count())
+    }
+
+    fn add_frame(name: &str) -> Transaction {
+        let node = frame_node(FrameSpec { parent: None, order: 1.0, name, width: 10.0, height: 10.0, left: 0.0, top: 0.0 });
+        Transaction::new("Add", vec![Operation::NodeInsert { node }])
+    }
+
+    #[test]
+    fn restoring_a_branch_cannot_change_work_frozen_by_another_connection() {
+        for to in [Status::Proposed, Status::Closed] {
+            let (restored, after, nodes) = restore_during(|r| {
+                r.db.set_draft_status(&r.design, &r.draft, &[Status::Active], to, None).expect("change status");
+            });
+            assert_eq!((after.status, after.revision, nodes), (to, 1, 1), "the frozen branch was rewritten");
+            let Err(DbError::Branch { detail, .. }) = restored else { panic!("expected a refusal that names the status, got {restored:?}") };
+            assert!(detail.contains(to.as_str()) && detail.contains("reopen"), "{detail}");
+        }
+    }
+
+    #[test]
+    fn restoring_a_branch_reports_the_revision_another_connection_just_saved() {
+        let (restored, after, nodes) = restore_during(|r| {
+            r.db.apply_draft_locked(&r.design, &r.draft, 1, &add_frame("Agent"), "agent").expect("edit");
+        });
+        assert_eq!((after.revision, nodes), (2, 2), "the newer edit was overwritten");
+        assert!(matches!(restored, Err(DbError::Conflict { expected: 1, actual: 2, .. })), "{restored:?}");
     }
 }

@@ -1362,6 +1362,67 @@ fn agent_edits_arrive_between_frames_without_interrupting_navigation_or_a_previe
 }
 
 #[test]
+fn checking_out_a_version_asks_again_when_an_agent_edit_arrives_after_the_first_press() {
+    use sheet_db::Applied;
+    use sheet_model::{Transaction, html::Target};
+
+    for on_branch in [false, true] {
+        let dir = tempfile::tempdir().expect("temporary catalog");
+        let path = dir.path().join("sheet.db");
+        let mut app = App::init_at(path.clone(), true);
+        let (wake, ready) = std::sync::mpsc::channel();
+        app.external_edits.on_ready(move || { let _ = wake.send(()); });
+        app.create();
+        app.with_editor(|ed, db| {
+            if on_branch { ed.create_branch(db); }
+            ed.add_frame(db, 320., 160., "First");
+            ed.version_name.text = "First".into();
+            ed.save_version(db);
+            ed.add_frame(db, 320., 160., "Second");
+            ed.set_right(db, crate::editor::RightTab::History);
+        });
+        let ed = app.editor().expect("open");
+        let design = ed.design.id.clone();
+        let draft = ed.branch.as_ref().map(|b| b.id.clone());
+        let checkout = format!("version/restore/{}", ed.versions[0].id);
+        let agent = sheet_db::Db::open_worker(&path).expect("second connection");
+        let saved = || match &draft {
+            Some(id) => agent.current_draft(&design, id).map(|(d, doc)| (d.revision, doc)).expect("branch"),
+            None => agent.current_design(&design).map(|(d, doc)| (d.revision, doc)).expect("main"),
+        };
+        let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+        rt.frame(0.);
+        rt.click(&checkout);
+        rt.frame(0.016);
+
+        let (revision, doc) = saved();
+        let plan = doc.import_html("<main style='width:120px;height:100px'>Agent</main>", Target::Append { parent: None }).expect("import");
+        let added = plan.roots[0].clone();
+        let tx = Transaction::new("Append", plan.operations);
+        let applied = match &draft {
+            Some(id) => agent.apply_draft_tx_as(&design, id, revision, &tx, "Claude"),
+            None => agent.apply(&design, revision, &tx, "Claude"),
+        };
+        assert!(matches!(applied, Ok(Applied::Applied { .. })));
+        rt.update(|app, tx| { crate::poll(app, 0.1, tx); });
+        ready.recv_timeout(std::time::Duration::from_secs(5)).expect("agent edit laid out");
+        rt.update(|app, tx| { crate::poll(app, 0.2, tx); });
+        let ed = rt.state.editor().expect("open");
+        assert!(ed.doc.nodes.contains_key(&added), "the agent's layer is on screen");
+        let notice = ed.status.clone();
+        rt.frame(0.216);
+
+        rt.click(&checkout);
+        rt.frame(0.232);
+        assert!(saved().1.nodes.contains_key(&added), "the second press replaced work that was never reviewed");
+        assert!(notice.as_deref().is_some_and(|s| s.contains("Review")), "{notice:?}");
+        // Pressing again, with the agent's layer on screen, is a new confirmation.
+        rt.click(&checkout);
+        assert_eq!(saved().1.node_count(), 1, "{:?}", rt.state.editor().and_then(|ed| ed.status.clone()));
+    }
+}
+
+#[test]
 fn design_links_route_by_id_and_archived_or_missing_links_preserve_the_current_tab() {
     let app = App::init_at(":memory:".into(), true);
     let db = app.db.as_ref().expect("db");
@@ -1980,4 +2041,36 @@ fn a_layer_snapped_to_an_odd_centre_stays_where_the_preview_showed_it() {
     rt.frame(1.5);
     let ed = rt.state.editor().expect("editor");
     assert_eq!(ed.layout.boxes[ed.layout.by_node[&ids[1]]].rect[0], shown);
+}
+
+#[test]
+fn stale_undo_keeps_stacked_move_whose_temporary_cycle_breaks_on_retry() {
+    use sheet_model::{ElementNode, Namespace, Node, Operation, Transaction};
+    let dir = tempfile::tempdir().expect("sandbox");
+    let mut app = App::init_at(dir.path().join("test.db"), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        let el = |id: &str, parent: Option<&str>| Operation::NodeInsert {
+            node: Node::Element(ElementNode {
+                id: id.into(), parent_id: parent.map(str::to_owned), order: 1.0,
+                namespace: Namespace::Html, tag: "div".into(), attributes: Default::default(), styles: Default::default(),
+            }),
+        };
+        let mv = |id: &str, parent: &str| Operation::NodeMove { id: id.into(), parent_id: Some(parent.into()), order: 1.0 };
+        ed.transact(db, Transaction::new("Setup", vec![el("home", None), el("away", None), el("card", Some("home")), el("box", None)]));
+        ed.transact(db, Transaction::new("Move card", vec![mv("card", "away")]));
+        ed.transact(db, Transaction::new("Move box", vec![mv("box", "card")]));
+        // Another client moves `home` inside `box` while the editor has not reloaded yet.
+        let design = ed.design.id.clone();
+        let rev = ed.design.revision;
+        let ext = Transaction::new("External move", vec![mv("home", "box")]);
+        assert!(matches!(db.apply(&design, rev, &ext, "agent"), Ok(sheet_db::Applied::Applied { .. })));
+
+        // Press Undo directly (stale revision triggers reload inside commit): `box` moves back
+        // to root, breaking the temporary cycle, so the second Undo still returns `card` to `home`.
+        ed.undo(db);
+        assert_eq!(ed.doc.nodes["box"].parent_id(), None, "first undo should move box back to root: {:?}", ed.status);
+        ed.undo(db);
+        assert_eq!(ed.doc.nodes["card"].parent_id(), Some("home"), "second undo should return card to home: {:?}", ed.status);
+    });
 }

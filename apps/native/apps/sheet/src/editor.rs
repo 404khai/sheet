@@ -31,7 +31,7 @@ use sheet_layout::Layout;
 use sheet_model::ops::NodePatch;
 use sheet_model::clipboard::{Layers, layer_style_operation};
 use sheet_model::export_presets::{self, ExportPreset, PresetFormat};
-use sheet_model::{Document, Node, NodeId, Operation, PageId, Transaction};
+use sheet_model::{ApplyError, Document, Node, NodeId, Operation, PageId, Transaction};
 
 use sheet_render::lay_out;
 
@@ -244,8 +244,9 @@ pub struct Editor {
     pub checkout: crate::repository::Checkout,
     pub visual_review: Option<crate::repository::VisualReview>,
     pub version_name: TextEdit,
-    /// A version whose Restore was pressed once; the second press restores.
-    pub confirm_restore: Option<String>,
+    /// A version whose Restore was pressed once; the second press restores, but only onto the
+    /// work that was reviewed at the first.
+    confirm_restore: Option<RestoreTarget>,
     pub comments: Vec<sheet_db::Comment>,
     pub comment_ui: crate::comments::ReviewUi,
     pub comment_draft: TextEdit,
@@ -387,6 +388,20 @@ pub struct Editor {
     /// Whether anything changed since `head`: Commit is enabled only then.
     pub dirty: bool,
 }
+
+/// What pressing Check out would replace, as it was on screen at the first press.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RestoreTarget {
+    version: String,
+    /// `None` for Main.
+    branch: Option<String>,
+    revision: i64,
+    /// Restoring Main replaces its name, and a rename does not advance the revision.
+    name: String,
+}
+
+const SUPERSEDED: &str = "This edit was superseded by a change from another client. The newer work was kept.";
+const RESTORE_STALE: &str = "The design changed after you chose this version, so it was not checked out. Review the newer work, then check it out again.";
 
 /// A layer a drawing tool makes: where it goes (page points), whether it takes that size or
 /// sizes to its content (text), what it is, the styles beyond its place, and its children.
@@ -1173,17 +1188,40 @@ impl Editor {
         }
     }
 
+    fn restore_target(&self, version: &str) -> RestoreTarget {
+        RestoreTarget {
+            version: version.to_owned(),
+            branch: self.branch.as_ref().map(|b| b.id.clone()),
+            revision: self.revision(),
+            name: self.branch.as_ref().map_or(&self.design.name, |b| &b.name).clone(),
+        }
+    }
+
+    /// Whether the next press of Check out on `version` replaces what is open.
+    pub fn confirming_restore(&self, version: &str) -> bool {
+        self.confirm_restore.as_ref().is_some_and(|target| *target == self.restore_target(version))
+    }
+
+    /// Withdraws a confirmation given for work that has since changed, and says why.
+    fn withdraw_stale_restore(&mut self) {
+        if self.confirm_restore.as_ref().is_some_and(|target| !self.confirming_restore(&target.version)) {
+            self.confirm_restore = None;
+            self.status = Some(RESTORE_STALE.into());
+        }
+    }
+
     /// Checks out a commit of what is open, Main or the branch (the second press; the first
     /// asks to confirm). The document before it stays reachable: commit it first to keep it.
     pub fn restore_version(&mut self, db: &Db, id: &str) {
-        if self.confirm_restore.as_deref() != Some(id) {
-            self.confirm_restore = Some(id.to_owned());
+        self.withdraw_stale_restore();
+        if !self.confirming_restore(id) {
+            self.confirm_restore = Some(self.restore_target(id));
             return;
         }
         self.confirm_restore = None;
         let restored = match &self.branch {
             Some(b) => db.restore_draft_version(&self.design.id, &b.id, id, b.revision),
-            None => db.restore_version(&self.design.id, id, self.design.revision),
+            None => db.restore_version(&self.design.id, id, self.design.revision, &self.design.name),
         };
         match restored {
             Ok((revision, doc)) => {
@@ -1202,6 +1240,9 @@ impl Editor {
                 self.relayout();
                 self.status = None;
             }
+            // Another client's write landed before this editor read it.
+            Err(sheet_db::DbError::Conflict { .. }) => self.status = Some(RESTORE_STALE.into()),
+            Err(e @ sheet_db::DbError::Branch { .. }) => self.status = Some(say(&e)),
             Err(e) => self.status = Some(format!("{e}. The version was not restored; {} is as it was.", self.target_name())),
         }
     }
@@ -2942,7 +2983,12 @@ impl Editor {
         ImportDisplay { page, layout }
     }
 
-    pub(crate) fn accept_import(&mut self, db: &Db, revision: i64, document: Arc<Document>, display: ImportDisplay) {
+    /// Shows an import a worker saved. `base` is the revision and document it was applied to:
+    /// the editor reads no outside edits while importing, so `base` can hold some it never saw.
+    pub(crate) fn accept_import(&mut self, db: &Db, base: (i64, &Document), revision: i64, document: Arc<Document>, display: ImportDisplay) {
+        if base.0 != self.revision() {
+            self.rebase_history(base.1);
+        }
         match &mut self.branch {
             Some(branch) => branch.revision = revision,
             None => self.design.revision = revision,
@@ -2985,24 +3031,35 @@ impl Editor {
 
     fn replay(&mut self, db: &Db, undo: bool) {
         let stack = if undo { &mut self.undo } else { &mut self.redo };
-        let Some(step) = stack.pop() else { return };
-        let Step::Edit(mut tx) = step else {
-            self.status = Some("This edit was superseded by a change from another client. The newer work was kept.".into());
-            return;
+        let mut tx = match stack.last() {
+            None => return,
+            Some(Step::Superseded) => {
+                stack.pop();
+                self.status = Some(SUPERSEDED.into());
+                return;
+            }
+            Some(Step::Edit(tx)) => tx.clone(),
         };
         // A replayed inverse is a new write: it needs its own idempotency id.
         tx.id = sheet_model::new_id("tx");
         let before = self.doc.clone();
         match self.commit(db, &tx) {
             Some(inverse) => {
+                let stack = if undo { &mut self.undo } else { &mut self.redo };
+                stack.pop();
                 let reverse = if undo { &mut self.redo } else { &mut self.undo };
                 reverse.push(Step::Edit(inverse));
                 self.refresh_text_after_replay();
             }
             None => {
-                if Arc::ptr_eq(&before, &self.doc) || can_rebase(&tx, &before, &self.doc) {
-                    let stack = if undo { &mut self.undo } else { &mut self.redo };
-                    stack.push(Step::Edit(tx));
+                let stack = if undo { &mut self.undo } else { &mut self.redo };
+                // The layer or parent this step needs left with a newer edit. Kept, the step
+                // would fail on every press and hide the older ones behind it.
+                if matches!(self.doc.apply(&tx), Err(ApplyError::MissingNode { .. } | ApplyError::BadParent { .. } | ApplyError::BoundToComponent { .. })) {
+                    stack.pop();
+                    self.status = Some(SUPERSEDED.into());
+                } else if !Arc::ptr_eq(&before, &self.doc) && !can_rebase(&tx, &before, &self.doc) {
+                    stack.pop();
                 }
             }
         }
@@ -3036,6 +3093,7 @@ impl Editor {
                 self.agents.clear();
                 self.branch = branch;
                 self.doc = doc;
+                self.confirm_restore = None;
                 self.undo.clear();
                 self.redo.clear();
                 self.page = None;
@@ -4715,6 +4773,7 @@ impl Editor {
             self.sync_dirty();
         }
         self.design.name = name;
+        self.withdraw_stale_restore();
     }
 
     /// The layers panel's rows top to bottom, with their depth, as `layer_row` draws them.
@@ -5501,6 +5560,80 @@ mod tests {
         assert_eq!(ed.design.name, "Test");
         assert!(ed.doc.nodes.contains_key(&frame), "{:?}", ed.status);
         assert!(ed.undo.is_empty());
+    }
+
+    #[test]
+    fn a_restore_confirmation_does_not_cover_a_newer_name_revision_or_target() {
+        let (db, mut ed) = editor();
+        ed.add_frame(&db, 120.0, 80.0, "Card");
+        ed.version_name = TextEdit::new("One card");
+        ed.save_version(&db);
+        let v = ed.versions[0].id.clone();
+        ed.add_frame(&db, 120.0, 80.0, "Later card");
+        let id = ed.design.id.clone();
+        let kept = |ed: &Editor, name: &str| {
+            let main = db.get(&id).expect("main");
+            assert_eq!((main.document.node_count(), main.summary.name.as_str()), (2, name), "{:?}", ed.status);
+        };
+
+        // Renames do not advance the revision, and restoring replaces the name.
+        ed.restore_version(&db, &v);
+        db.rename(&id, "Billing").expect("another window renames Main");
+        ed.restore_version(&db, &v);
+        kept(&ed, "Billing");
+        assert!(ed.status.as_deref().is_some_and(|s| s.contains("Billing") && s.contains("Review")), "{:?}", ed.status);
+        assert!(ed.refresh_name(&db, &mut false));
+
+        ed.restore_version(&db, &v);
+        db.rename(&id, "Shop").expect("rename");
+        assert!(ed.refresh_name(&db, &mut false));
+        ed.restore_version(&db, &v);
+        kept(&ed, "Shop");
+
+        ed.restore_version(&db, &v);
+        assert_eq!(ed.doc.node_count(), 1, "a second press on reviewed work restores it: {:?}", ed.status);
+
+        // An edit this editor has not read yet is refused by the store.
+        ed.add_frame(&db, 120.0, 80.0, "Later card");
+        ed.restore_version(&db, &v);
+        let agent = Transaction::new("Agent", vec![Operation::PageSetName { name: Some("Agent".into()) }]);
+        db.apply(&id, ed.revision(), &agent, "agent").expect("agent edit");
+        ed.restore_version(&db, &v);
+        kept(&ed, "Test");
+        assert!(ed.status.as_deref().is_some_and(|s| s.contains("Review")), "{:?}", ed.status);
+        ed.reload(&db);
+
+        // Leaving Main withdraws the confirmation, even if nothing changed on return.
+        ed.restore_version(&db, &v);
+        ed.create_branch(&db);
+        ed.switch_branch(&db, None);
+        ed.restore_version(&db, &v);
+        kept(&ed, "Test");
+    }
+
+    #[test]
+    fn undo_reaches_older_edits_past_steps_whose_parent_an_agent_deleted() {
+        let (db, mut ed) = editor();
+        ed.add_frame(&db, 400.0, 400.0, "Page");
+        let page = ed.selected.clone().expect("frame");
+        let layer = |id: &str, parent: &str| Operation::NodeInsert { node: Node::Element(sheet_model::ElementNode {
+            id: id.into(), parent_id: Some(parent.into()), order: 1.0, namespace: sheet_model::Namespace::Html,
+            tag: "div".into(), attributes: Default::default(), styles: Default::default(),
+        }) };
+        ed.transact(&db, Transaction::new("Card", vec![layer("card", &page), layer("badge", "card")]));
+        ed.transact(&db, Transaction::new("Name", vec![Operation::PageSetName { name: Some("Local".into()) }]));
+        ed.transact(&db, Transaction::new("Delete badge", vec![Operation::NodeDelete { id: "badge".into() }]));
+        ed.transact(&db, Transaction::new("Delete card", vec![Operation::NodeDelete { id: "card".into() }]));
+        let agent = Transaction::new("Agent", vec![Operation::NodeDelete { id: page }]);
+        db.apply(&ed.design.id, ed.revision(), &agent, "agent").expect("agent deletes the page frame");
+        ed.reload(&db);
+        for step in ["card", "badge"] {
+            ed.undo(&db);
+            assert!(ed.status.as_deref().is_some_and(|s| s.contains("superseded")), "{step}: {:?}", ed.status);
+        }
+        ed.undo(&db);
+        assert_eq!(ed.doc.metadata.page_one_name, None, "older edits stay undoable: {:?}", ed.status);
+        assert!(ed.doc.nodes.is_empty());
     }
 
     fn style(ed: &Editor, id: &str, k: &str) -> Option<String> {
