@@ -1694,11 +1694,11 @@ fn write_html_warns_about_css_it_keeps_but_does_not_draw() {
     let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
     let ctx = crate::tools::Ctx { db: &db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let call = |name, args: Value| ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0));
-    let html = "<style>.a{float:left;direction:rtl;margin-inline-start:auto}</style><div class='a' style='writing-mode:vertical-rl;unicode-bidi:isolate'>A</div>";
+    let html = "<style>.a{float:left;direction:rtl;margin-inline-start:auto}</style><div class='a' style='vertical-align:super;unicode-bidi:isolate'>A</div>";
     let written = call("writeHtml", json!({"designId":design,"html":html}));
     let warnings = written["warnings"].as_array().expect("warnings");
     let warning = warnings.iter().filter_map(Value::as_str).find(|w| w.contains("does not draw")).expect("unrendered warning");
-    assert!(warning.contains("`float`") && warning.contains("`writing-mode`"), "{warning}");
+    assert!(warning.contains("`float`") && warning.contains("`vertical-align`"), "{warning}");
     assert!(!warning.contains("direction") && !warning.contains("inline") && !warning.contains("unicode-bidi"), "{warning}");
     let plain = call("writeHtml", json!({"designId":design,"html":"<p dir='rtl' style='text-align:right'>שלום</p>"}));
     assert_eq!(plain["warnings"], json!([]), "{plain}");
@@ -1707,9 +1707,9 @@ fn write_html_warns_about_css_it_keeps_but_does_not_draw() {
     let module = r#"export function Tag({children}: {children?: ReactNode}) { return <div><i>{children}</i></div> }"#;
     let revision = plain["revision"].clone();
     call("importComponent", json!({"designId":design,"expectedRevision":revision,"symbol":"Tag","path":"src/Tag.tsx","code":module}));
-    let placed = call("writeHtml", json!({"designId":design,"html":"<Tag style='float:left'><b style='clip-path:circle(50%)'>Slot</b></Tag>"}));
+    let placed = call("writeHtml", json!({"designId":design,"html":"<Tag style='float:left'><b style='hyphens:auto'>Slot</b></Tag>"}));
     let warning = placed["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).find(|w| w.contains("does not draw")).unwrap_or_default();
-    assert!(warning.contains("`float`") && warning.contains("`clip-path`"), "{placed}");
+    assert!(warning.contains("`float`") && warning.contains("`hyphens`"), "{placed}");
 }
 
 #[test]

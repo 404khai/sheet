@@ -276,10 +276,10 @@ impl Writer<'_> {
     /// A gradient fill reference, or `None` for a `url()` image.
     fn gradient(&mut self, img: &Image, s: &ComputedStyle, [x, y, w, h]: [f32; 4]) -> Option<String> {
         // SVG repeats the whole gradient vector, so a repeating gradient's is one period long.
-        let period = |list: &[sheet_css::paint::Stop], len: f32, repeating: bool| {
+        let period = |list: &sheet_css::paint::Stops, len: f32, repeating: bool| {
             if repeating { crate::paint::period(list, s.color, len) } else { None }
         };
-        let stops = |stops: &[sheet_css::paint::Stop], len: f32, period: Option<f32>| {
+        let stops = |stops: &sheet_css::paint::Stops, len: f32, period: Option<f32>| {
             let mut out = String::new();
             let ramp = match period {
                 Some(period) => crate::paint::repeated(stops, s.color, len, 0.0, period),
@@ -307,14 +307,11 @@ impl Writer<'_> {
                 );
                 Some(format!("url(#{id})"))
             }
-            Image::Radial { center, circle, stops: list, repeating } => {
+            Image::Radial { center, circle, reach, stops: list, repeating } => {
                 let id = self.id("grad");
                 let (cx, cy) = (x + w * center[0], y + h * center[1]);
-                // farthest-corner, as CSS does by default.
-                let fx = (w * center[0]).max(w * (1.0 - center[0]));
-                let fy = (h * center[1]).max(h * (1.0 - center[1]));
-                let r = if *circle { (fx * fx + fy * fy).sqrt() } else { fx * std::f32::consts::SQRT_2 };
-                let scale_y = if *circle || fx <= 0.0 { 1.0 } else { fy / fx };
+                let [r, ry] = reach.radii(*center, *circle, w, h);
+                let scale_y = if r > 0.0 { ry / r } else { 1.0 };
                 let spread = if *repeating { r#" spreadMethod="repeat""# } else { "" };
                 let period = period(list, r, *repeating);
                 let _ = write!(
@@ -327,7 +324,7 @@ impl Writer<'_> {
             Image::Conic { stops: list, .. } => {
                 // SVG has no conic gradient: the first stop's colour stands in.
                 self.notes.push("Conic gradients were replaced by their first colour.".into());
-                list.first().map(|stop| paint(stop.color.resolve(s.color)))
+                list.list.first().map(|stop| paint(stop.color.resolve(s.color)))
             }
             Image::Url(_) => None,
         }
@@ -512,7 +509,7 @@ fn strip_outer_svg(html: &str) -> String {
 }
 
 /// A rectangle with per-corner radii (top-left, top-right, bottom-right, bottom-left) as path data.
-fn rounded_path([x, y, w, h]: [f32; 4], r: [f32; 4]) -> String {
+pub(crate) fn rounded_path([x, y, w, h]: [f32; 4], r: [f32; 4]) -> String {
     let max = (w.min(h) / 2.0).max(0.0);
     let [tl, tr, br, bl] = r.map(|r| r.clamp(0.0, max));
     if tl + tr + br + bl <= 0.0 {

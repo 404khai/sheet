@@ -129,6 +129,19 @@ pub fn for_text(text: &str, style: &sheet_css::ComputedStyle) -> Vec<ResolvedFon
     resolve([text], &style.font_family, style.font_weight, style.font_size, style.italic)
 }
 
+/// The font file `text` is drawn with, and the family it names itself.
+pub(crate) fn face(text: &str, s: &sheet_css::ComputedStyle) -> Option<(String, Vec<u8>)> {
+    let mut style = rune::TextStyle::new(s.font_size, s.font_weight).family(crate::text_host::family(&s.font_family));
+    if s.italic { style = style.italic(); }
+    crate::text_host::with_system(|system| {
+        let layout = system.layout_rich(if text.trim().is_empty() { "x" } else { text }, &[], style, 1.0, None);
+        let font = layout.lines().next()?.runs().next()?.font().clone();
+        let mut collection = FontCollection::new();
+        let (family, _) = collection.register_fonts(font.blob.clone(), None).into_iter().next()?;
+        Some((collection.family_name(family)?.to_string(), font.blob.as_ref().to_vec()))
+    })
+}
+
 pub fn sample(family: &str, weight: u16, italic: bool, text: &str) -> Vec<ResolvedFont> {
     register();
     resolve([text], family, weight.into(), 16., italic)

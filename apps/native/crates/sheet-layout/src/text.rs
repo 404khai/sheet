@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use sheet_css::color::Rgba;
-use sheet_css::style::{ComputedStyle, Direction, TextAlign, TextTransform, UnicodeBidi, WhiteSpace};
+use sheet_css::style::{ComputedStyle, Direction, LineHeight, TextAlign, TextDetail, TextTransform, UnicodeBidi, WhiteSpace, WordBreak};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextBase {
@@ -11,6 +11,8 @@ pub struct TextBase {
     pub weight: f32,
     pub family: Arc<str>,
     pub line_height: f32,
+    /// The line height is a length, which text of another size on the line shares.
+    pub fixed_lines: bool,
     pub letter_spacing: f32,
     /// OpenType features as a `font-feature-settings` list.
     pub features: Option<Arc<str>>,
@@ -25,6 +27,7 @@ impl TextBase {
             weight: s.font_weight,
             family: s.font_family.clone(),
             line_height: s.line_height_px(),
+            fixed_lines: matches!(s.line_height, LineHeight::Px(_)),
             letter_spacing: s.letter_spacing,
             features: s.opentype_features(),
             italic: s.italic,
@@ -48,6 +51,10 @@ pub struct TextSpan {
     pub letter_spacing: Option<f32>,
     /// Features layered over the paragraph's, as a `font-feature-settings` list.
     pub features: Option<Arc<str>>,
+    pub line_through: bool,
+    /// The background fills the letters: its style is `node`'s.
+    pub clip_text: bool,
+    pub detail: Option<Arc<TextDetail>>,
     /// The node the range came from, for hit testing text back to its layer.
     pub node: Option<String>,
 }
@@ -98,9 +105,18 @@ pub struct TextRun {
     pub line_clamp: Option<u32>,
     pub underline: bool,
     pub line_through: bool,
+    pub detail: Option<Arc<TextDetail>>,
 }
 
 impl TextRun {
+    pub fn is_vertical(&self) -> bool {
+        self.detail.as_deref().is_some_and(TextDetail::is_vertical)
+    }
+
+    pub fn breaks(&self) -> WordBreak {
+        self.detail.as_deref().map_or(WordBreak::Normal, |d| d.breaks)
+    }
+
     pub fn is_blank(&self) -> bool {
         self.text.chars().all(|c| c.is_whitespace() || is_bidi_control(c))
     }
@@ -197,6 +213,7 @@ impl RunBuilder {
                 line_clamp: container.line_clamp,
                 underline: container.underline,
                 line_through: container.line_through,
+                detail: container.text.clone(),
             },
             pending_space: false,
             base_style: container.clone(),
@@ -236,7 +253,8 @@ impl RunBuilder {
     /// Appends `text` as styled by `style` (the text's parent element), from `node`.
     pub fn push(&mut self, text: &str, style: &ComputedStyle, node: Option<&str>) {
         let text = transform(text, style.text_transform);
-        let start = self.run.text.len();
+        let mut start = self.run.text.len();
+        let before = self.pending_space;
         match style.white_space {
             WhiteSpace::Pre | WhiteSpace::PreWrap => {
                 if self.pending_space {
@@ -268,6 +286,10 @@ impl RunBuilder {
             }
         }
         let end = self.run.text.len();
+        // The collapsed space before this text belongs to the element that wrote it.
+        if before && end > start + 1 && self.run.text[start..].starts_with(' ') {
+            start += 1;
+        }
         if end > start {
             self.span(start, end, style, node);
         }
@@ -364,7 +386,19 @@ impl RunBuilder {
             span.underline = Some(s.color);
             differs = true;
         }
-        if s.background_color.is_visible() {
+        if s.line_through && !b.line_through {
+            span.line_through = true;
+            differs = true;
+        }
+        if s.text != b.text {
+            span.detail = s.text.clone();
+            differs = true;
+        }
+        if s.clips_to_text() {
+            // Text right inside the block is filled along with the whole paragraph.
+            span.clip_text = s.effects != b.effects;
+            differs |= span.clip_text;
+        } else if s.background_color.is_visible() {
             span.background = Some(s.background_color);
             differs = true;
         }

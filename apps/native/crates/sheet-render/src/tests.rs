@@ -1283,9 +1283,7 @@ fn hairline_tiles_and_contained_images_repeat() {
 /// The layers one background image of `style` paints in a `w`×`h` box.
 fn painted(style: &sheet_css::ComputedStyle, w: f32, h: f32, index: usize) -> Vec<crate::paint::Layer> {
     let fx = style.effects.as_deref().expect("background layers");
-    let size = fx.background_size_for(index);
-    let repeat = fx.background_repeat_for(index);
-    crate::paint::background_layer(&style.background_images()[index].clone(), style, w, h, size, repeat, index)
+    crate::paint::background_layer(&style.background_images()[index], style, w, h, fx, index)
 }
 
 /// The computed style of one absolutely positioned 260×120 box painted from `decl`.
@@ -1677,4 +1675,195 @@ fn highlights_follow_the_ellipsis_of_a_centered_line_limit() {
     assert!(ellipsis > 8.0, "room for the ellipsis: {ellipsis}");
     // Past the ellipsis is the end of the text that shows.
     assert_eq!(crate::text_host::review_text_hits(run, w, [x + 1.0, 30.0], [w, 30.0]), Some([four, four + 4]));
+}
+
+/// Draws `tiles` as 40×40 boxes in one row, and reads pixels at (tile, x, y).
+fn tiles_or_skip(tiles: &[&str]) -> Option<impl Fn(usize, u32, u32) -> image::Rgba<u8> + use<>> {
+    let base = Document::empty("tiles", "Tiles", 0.);
+    let row: String = tiles.iter().map(|t| format!("<div style='width:40px;height:40px;position:relative'>{t}</div>")).collect();
+    let html = format!("<main style='display:flex;width:{}px;height:40px;background:#fff'>{row}</main>", tiles.len() * 40);
+    let plan = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = base.apply(&sheet_model::Transaction::new("Tiles", plan.operations)).expect("insert").document;
+    let page = decode(&capture_or_skip(doc, &opts(None, 1.0))?);
+    Some(move |tile: usize, x: u32, y: u32| *page.get_pixel(tile as u32 * 40 + x, y))
+}
+
+#[test]
+fn blend_modes_mix_a_layer_with_what_its_parent_drew() {
+    let tile = |mode: &str, ground: &str| format!("<div style='width:40px;height:40px;background:{ground}'><div style='width:30px;height:40px;background:#4080c0;opacity:.5;mix-blend-mode:{mode}'></div></div>");
+    // What a browser shows for #4080c0 at half opacity over #c06030.
+    let expected = [
+        ("multiply", [120, 72, 42]), ("darken", [128, 96, 48]), ("lighten", [192, 112, 120]), ("difference", [160, 64, 96]),
+        ("exclusion", [176, 112, 108]), ("overlay", [176, 96, 60]), ("hard-light", [144, 96, 96]), ("soft-light", [180, 96, 60]),
+        ("luminosity", [184, 88, 40]),
+    ];
+    let html: Vec<_> = expected.iter().map(|(mode, _)| tile(mode, "#c06030"))
+        // A parent with no color of its own mixes with the one it stands on.
+        .chain([format!("<div style='background:#c06030'>{}</div>", tile("difference", "none"))]).collect();
+    let Some(at) = tiles_or_skip(&html.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    for (i, (mode, want)) in expected.iter().chain([&("difference", [160, 64, 96])]).enumerate() {
+        assert!(near(&at(i, 15, 20), *want), "{mode}: {:?}", at(i, 15, 20));
+        assert!(near(&at(i, 36, 20), [192, 96, 48]), "{mode} beside the layer: {:?}", at(i, 36, 20));
+    }
+}
+
+#[test]
+fn backgrounds_mix_with_each_other_and_the_color_below() {
+    let tile = |mode: &str| format!("<div style='width:40px;height:40px;background-color:#c06030;background-image:linear-gradient(#4080c0,#4080c0);background-size:30px 40px;background-repeat:no-repeat;background-blend-mode:{mode}'></div>");
+    let expected = [
+        ("normal", [64, 128, 192]), ("multiply", [48, 48, 36]), ("screen", [208, 176, 204]), ("darken", [64, 96, 48]), ("difference", [128, 32, 144]),
+        ("exclusion", [160, 127, 168]), ("overlay", [161, 96, 72]), ("hard-light", [96, 97, 153]), ("luminosity", [189, 93, 45]),
+    ];
+    let html: Vec<_> = expected.iter().map(|(mode, _)| tile(mode)).collect();
+    let Some(at) = tiles_or_skip(&html.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    for (i, (mode, want)) in expected.iter().enumerate() {
+        assert!(near(&at(i, 15, 20), *want), "{mode}: {:?}", at(i, 15, 20));
+        assert!(near(&at(i, 36, 20), [192, 96, 48]), "{mode} beside the layer: {:?}", at(i, 36, 20));
+    }
+}
+
+#[test]
+fn outlines_clips_masks_filters_and_placed_backgrounds_draw() {
+    let picture = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Crect width='10' height='10' fill='%23f00'/%3E%3C/svg%3E".replace('\'', "%27");
+    let Some(at) = tiles_or_skip(&[
+        "<div style='position:absolute;inset:10px;background:#00f;outline:4px solid #0f0;outline-offset:2px'></div>",
+        "<div style='width:40px;height:40px;background:#00f;clip-path:polygon(0 0, 100% 0, 0 100%)'></div>",
+        "<div style='width:40px;height:40px;background:#00f;mask-image:linear-gradient(90deg, #000 50%, transparent 50%)'></div>",
+        "<div style='width:40px;height:40px;background:#c06030;filter:invert(1)'></div>",
+        &format!("<div style='width:40px;height:40px;background-color:#00f;background-image:url(&quot;{picture}&quot;);background-size:10px 10px;background-position:right top;background-repeat:no-repeat'></div>"),
+        "<div style='width:40px;height:40px;border-top:6px solid #f00;border-bottom:6px solid #0f0;box-sizing:border-box'></div>",
+        // An unfilled box shows its shadow beside it, never through it.
+        "<div style='position:absolute;left:5px;top:5px;width:20px;height:20px;box-shadow:10px 10px 0 #00f'></div>",
+        "<div style='width:40px;height:40px;background:linear-gradient(in oklch 90deg, #f00, #00f)'></div>",
+    ]) else { return };
+    let checks: [(usize, u32, u32, [u8; 3]); 16] = [
+        (0, 20, 20, [0, 0, 255]), (0, 9, 20, [255, 255, 255]), (0, 6, 20, [0, 255, 0]),
+        (1, 8, 8, [0, 0, 255]), (1, 32, 32, [255, 255, 255]),
+        (2, 10, 20, [0, 0, 255]), (2, 30, 20, [255, 255, 255]),
+        (3, 20, 20, [63, 159, 207]),
+        (4, 35, 5, [255, 0, 0]), (4, 5, 5, [0, 0, 255]), (4, 35, 25, [0, 0, 255]),
+        (5, 20, 2, [255, 0, 0]), (5, 20, 37, [0, 255, 0]),
+        (6, 20, 20, [255, 255, 255]), (6, 30, 30, [0, 0, 255]),
+        // The way round through purple, which mixing in sRGB leaves dull.
+        (7, 20, 20, [186, 0, 194]),
+    ];
+    for (tile, x, y, want) in checks {
+        assert!(near(&at(tile, x, y), want), "tile {tile} at {x},{y}: {:?}", at(tile, x, y));
+    }
+}
+
+#[test]
+fn svg_layers_draw_gradients_clips_masks_transforms_and_text() {
+    let svg = |body: &str| format!("<svg width='40' height='40' viewBox='0 0 40 40' style='display:block'>{body}</svg>");
+    let tiles = [
+        svg("<defs><linearGradient id='g'><stop offset='.5' stop-color='#f00'/><stop offset='.5' stop-color='#00f'/></linearGradient></defs><rect width='40' height='40' fill='url(#g)'/>"),
+        svg("<defs><clipPath id='c'><rect width='20' height='40'/></clipPath></defs><rect width='40' height='40' clip-path='url(#c)' fill='#00f'/>"),
+        svg("<g transform='translate(20 0)'><rect width='20' height='40' fill='#00f'/></g>"),
+        svg("<text x='2' y='38' font-size='60' font-family='Inter' font-weight='900' fill='#00f'>I</text>"),
+    ];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    for (tile, x, want) in [(0, 5, [255, 0, 0]), (0, 35, [0, 0, 255]), (1, 10, [0, 0, 255]), (1, 30, [255; 3]), (2, 10, [255; 3]), (2, 30, [0, 0, 255])] {
+        assert!(near(&at(tile, x, 20), want), "tile {tile} at {x}: {:?}", at(tile, x, 20));
+    }
+    assert!((0..40).any(|x| near(&at(3, x, 20), [0, 0, 255])), "SVG text draws at its own size");
+}
+
+#[test]
+fn text_is_filled_outlined_and_turned() {
+    let text = |css: &str| format!("<p style='margin:0;width:40px;height:40px;font:900 40px/40px Inter;{css}'>H</p>");
+    let tiles = [
+        text("color:transparent;background:linear-gradient(90deg,#f00 50%,#00f 50%);background-clip:text"),
+        text("color:#ff0;-webkit-text-stroke:4px #00f"),
+        text("font-size:20px;line-height:20px;writing-mode:vertical-rl;color:#f00"),
+        text("font-size:12px;line-height:20px;text-decoration:underline 4px #00f;text-underline-offset:4px"),
+        text("color:#ff0;-webkit-text-stroke:4px #00f;paint-order:stroke"),
+        "<p style='margin:0;width:40px;height:40px;font:12px/20px Inter;white-space:pre-wrap;color:#fff;text-decoration:underline 4px #00f'>H<br>H</p>".to_owned(),
+    ];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let count = |tile: usize, color: [u8; 3], xs: std::ops::Range<u32>| xs.flat_map(|x| (0..40).map(move |y| (x, y))).filter(|&(x, y)| near(&at(tile, x, y), color)).count();
+    assert!(count(0, [255, 0, 0], 0..20) > 40 && count(0, [0, 0, 255], 20..40) > 40, "the background fills the letters");
+    assert_eq!(count(0, [255, 0, 0], 20..40) + count(0, [0, 0, 255], 0..19), 0);
+    assert!(near(&at(0, 20, 3), [255; 3]), "and only the letters");
+    assert!(count(1, [0, 0, 255], 0..40) > 60 && count(1, [255, 255, 0], 0..40) > 40, "an outline over the fill");
+    assert!(count(4, [255, 255, 0], 0..40) > count(1, [255, 255, 0], 0..40), "letters over their outline keep their weight");
+    assert_eq!(count(5, [0, 0, 255], 11..40), 0, "a line ends with its text, not after the break");
+    // Vertical text starts at the right edge.
+    assert!(count(2, [255, 0, 0], 20..40) > 30 && count(2, [255, 0, 0], 0..20) == 0);
+    assert!(count(3, [0, 0, 255], 0..9) >= 4 * 6, "a thick line in its own color");
+}
+
+#[test]
+fn measured_text_follows_indent_word_spacing_breaks_and_balance() {
+    use sheet_layout::Host;
+    let size = |css: &str, text: &str| {
+        let base = Document::empty("text", "Text", 0.);
+        let plan = base.import_html(&format!("<p style='margin:0;font:16px/20px Inter;width:fit-content;{css}'>{text}</p>"), sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let doc = base.apply(&sheet_model::Transaction::new("Text", plan.operations)).expect("insert").document;
+        let (_, layout) = lay_out(&doc, &None, no_images());
+        let b = layout.boxes.iter().find(|b| matches!(b.content, sheet_layout::Content::Text(_))).expect("text").clone();
+        let sheet_layout::Content::Text(run) = &b.content else { unreachable!() };
+        (b.rect[2], b.rect[3], run.as_ref().clone())
+    };
+    let plain = size("", "one two three").0;
+    assert!((size("text-indent:24px", "one two three").0 - plain - 24.0).abs() < 1.0);
+    assert!((size("word-spacing:10px", "one two three").0 - plain - 20.0).abs() < 1.0);
+    let word = "Donaudampfschifffahrtsgesellschaft";
+    assert_eq!(size("width:100px", word).1, 20.0);
+    assert!(size("width:100px;overflow-wrap:anywhere", word).1 > 40.0);
+    assert_eq!(size("width:100px;-webkit-line-clamp:2;display:-webkit-box;overflow:hidden", "many short words that take more than two whole lines").1, 40.0);
+    // Two lines of about the same length instead of one long and one short.
+    let (_, height, run) = size("width:220px;text-wrap:balance", "a heading that wraps onto two lines");
+    assert_eq!(height, 40.0);
+    let lines: Vec<_> = run.text.split('\n').map(|line| {
+        crate::text_host::RuneHost { images: &|_| None }.measure_text(&sheet_layout::TextRun { text: line.into(), ..run.clone() }, None).0
+    }).collect();
+    assert!(matches!(lines[..], [a, b] if (a - b).abs() < 60.0), "{lines:?} {:?}", run.text);
+}
+#[test]
+fn mixing_leaves_no_edge_around_a_layer() {
+    let Some(at) = tiles_or_skip(&[
+        "<div style='width:40px;height:40px;background:linear-gradient(#000,#000)'><div style='position:relative;left:10px;top:10px;width:20px;height:20px;background:#e5484d;mix-blend-mode:color-dodge'></div></div>",
+    ]) else { return };
+    for x in 6..34 {
+        assert!(near(&at(0, x, 20), [0, 0, 0]), "{x}: {:?}", at(0, x, 20));
+    }
+}
+
+#[test]
+fn repeating_gradients_and_none_layers_keep_their_place_in_masks_and_mixed_backgrounds() {
+    let Some(at) = tiles_or_skip(&[
+        // Ten pixels shown, ten hidden.
+        "<div style='width:40px;height:40px;background:#f00;mask-image:repeating-linear-gradient(90deg,#000 0 10px,transparent 10px 20px)'></div>",
+        "<div style='width:40px;height:40px;background:repeating-linear-gradient(90deg,#f00 0 10px,#00f 10px 20px);background-blend-mode:screen'></div>",
+        // The second size and position are the gradient's: `none` is the first layer.
+        "<div style='width:40px;height:40px;background-image:none,linear-gradient(#f00,#f00);background-size:40px 40px,10px 10px;background-position:0 0,20px 20px;background-repeat:no-repeat'></div>",
+        "<div style='width:40px;height:40px;background-image:repeating-linear-gradient(90deg in oklab,#f00 0 10px,#00f 10px 20px);background-position:5px 0;background-size:40px 40px'></div>",
+        "<div style='width:40px;height:40px;background:conic-gradient(#f00 0 50%,#00f 50%) 0 0/20px 20px'></div>",
+    ]) else { return };
+    let (red, blue, white) = ([255, 0, 0], [0, 0, 255], [255, 255, 255]);
+    for (tile, x, y, want) in [
+        (0, 5, 20, red), (0, 15, 20, white), (0, 25, 20, red), (0, 35, 20, white),
+        (1, 5, 20, red), (1, 15, 20, blue), (1, 25, 20, red), (1, 35, 20, blue),
+        (2, 25, 25, red), (2, 5, 5, white), (2, 35, 25, white),
+        (3, 2, 20, blue), (3, 10, 20, red), (3, 20, 20, blue), (3, 30, 20, red),
+        (4, 15, 10, red), (4, 5, 10, blue), (4, 35, 30, red), (4, 25, 30, blue),
+    ] {
+        assert!(near(&at(tile, x, y), want), "tile {tile} at {x},{y}: {:?}, not {want:?}", at(tile, x, y));
+    }
+}
+
+#[test]
+fn styled_underlines_stop_before_the_space_that_ends_a_line() {
+    use sheet_layout::Content;
+    let doc = Document::empty("lines", "Lines", 0.);
+    let html = "<p style='margin:0;width:100px;font:16px/20px Inter;text-decoration:underline wavy'>Wavy underline here</p>\
+        <p style='margin:0;width:400px;font:16px/20px Inter'>One <span style='text-decoration:underline wavy'>two three</span> four</p>";
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Lines", import.operations)).expect("insert").document;
+    let (_, layout) = lay_out(&doc, &None, no_images());
+    let lines: Vec<Vec<String>> = layout.boxes.iter().filter_map(|b| match &b.content {
+        Content::Text(run) => Some(crate::text_host::decorations(run, b.rect[2], None).iter().map(|d| run.text[d.range()].to_owned()).collect()),
+        _ => None,
+    }).collect();
+    assert_eq!(lines, [vec!["Wavy", "underline", "here"], vec!["two three"]]);
 }

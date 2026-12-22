@@ -19,6 +19,10 @@ pub trait Host {
     /// `(width, height)` of `run` wrapped at `max_width` (`None`: no wrapping; `Some(0.0)`:
     /// the widest unbreakable piece).
     fn measure_text(&mut self, run: &TextRun, max_width: Option<f32>) -> (f32, f32);
+    /// The run's text with line breaks where `text-wrap: balance` puts them, if it wraps at `width`.
+    fn balance_text(&mut self, _run: &TextRun, _width: f32) -> Option<String> {
+        None
+    }
     fn image_size(&mut self, src: &str) -> Option<(f32, f32)>;
 }
 
@@ -193,7 +197,11 @@ impl<'a> Builder<'a> {
     fn text_leaf_kept(&mut self, owner: usize, run: TextRun) -> Option<NodeId> {
         let idx = self.runs.len();
         self.runs.push(run.clone());
-        let style = Style { display: taffy::style::Display::Block, ..Style::default() };
+        let mut style = Style { display: taffy::style::Display::Block, ..Style::default() };
+        if run.is_vertical() {
+            // Its lines run down the box, so they wrap at the box's height.
+            style.size.height = Dimension::percent(1.0);
+        }
         let id = self.taffy.new_leaf_with_context(style, Ctx::Text(idx)).ok()?;
         self.meta.insert(id, Meta { styled: owner, anonymous: true, content: Content::Text(Box::new(run)) });
         Some(id)
@@ -445,6 +453,14 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
                 match ctx {
                     Some(Ctx::Text(i)) => {
                         let run = &runs[*i];
+                        if run.is_vertical() {
+                            let max = known.height.or(match space.height {
+                                AvailableSpace::Definite(h) => Some(h.max(0.0)),
+                                _ => None,
+                            }).filter(|_| run.wrap);
+                            let (length, depth) = host.measure_text(run, max);
+                            return Size { width: known.width.unwrap_or(depth), height: known.height.unwrap_or(length) };
+                        }
                         let max = if !run.wrap {
                             None
                         } else if let Some(w) = known.width {
@@ -495,6 +511,17 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
 
     let mut boxes = Vec::with_capacity(cap);
     let mut by_node = HashMap::with_capacity(cap);
+    for (id, meta) in &mut b.meta {
+        if let Content::Text(run) = &mut meta.content
+            && run.wrap && run.detail.as_deref().is_some_and(|d| d.balance)
+            && let Ok(l) = b.taffy.layout(*id)
+        {
+            let width = if run.is_vertical() { l.size.height } else { l.size.width };
+            if let Some(text) = b.host.balance_text(run, width) {
+                run.text = text;
+            }
+        }
+    }
     collect(&b.taffy, &mut b.meta, styled, root, (0.0, 0.0), &mut boxes, &mut by_node);
     let size = boxes.first().map_or(page, |first| (first.rect[2], first.rect[3]));
     compute_bounds(&mut boxes, styled);
@@ -609,6 +636,10 @@ fn box_bounds(
                         own[3] + sh.y + outset,
                     ]);
                 }
+            }
+            let ring = fx.outline.used_width() + fx.outline_offset;
+            if fx.outline.used_width() > 0.0 && ring > 0.0 {
+                paint = union_aabb(paint, [own[0] - ring, own[1] - ring, own[2] + ring, own[3] + ring]);
             }
             for sh in &fx.drop_shadows {
                 let outset = sh.blur.max(0.0) * 3.0;
