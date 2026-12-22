@@ -1108,10 +1108,64 @@ fn one_background_size_tiles_every_background_layer() {
     );
     assert_eq!(s.effects.as_deref().map(|fx| fx.background_images.len()), Some(2));
     for index in 0..2 {
+        let img = s.background_images()[index].clone();
         let layers = painted(&s, 260., 120., index);
         let crate::paint::Layer::Linear(_, _, Some((tw, th)), _) = only_layer(&layers) else {
             panic!("layer {index} takes the background-size one layer up");
         };
         assert_eq!((*tw, *th), (20., 20.), "layer {index} paints a 20px tile");
     }
+}
+
+#[test]
+fn a_repeating_linear_gradient_keeps_its_phase_and_slope_across_tiles() {
+    // Browsers measure `0deg` from the bottom edge, which a 120px box does not reach in whole 50px tiles.
+    let s = background_style("background-image:repeating-linear-gradient(0deg,#000 0 25px,#fff 25px 50px)");
+    let layers = painted(&s, 260., 120., 0);
+    let crate::paint::Layer::Linear(_, stops, Some((_, th)), _) = only_layer(&layers) else { panic!("tiled") };
+    assert_eq!(*th, 50.);
+    // The first tile's bottom is y=50, 70px up the line: 20px into the second period.
+    assert!(ramp(stops, 2. / 50.)[0] < 0.1, "still dark 22px into the period: {stops:?}");
+    assert!(ramp(stops, 15. / 50.)[0] > 0.9, "white 35px into the period: {stops:?}");
+    assert!(ramp(stops, 40. / 50.)[0] < 0.1, "dark again in the next period: {stops:?}");
+
+    // A pattern whose first stop is not at 0 repeats backwards from it too.
+    let s = background_style("background-image:repeating-linear-gradient(90deg,#000 5px,#fff 15px)");
+    let layers = painted(&s, 260., 120., 0);
+    let crate::paint::Layer::Linear(_, stops, Some((tw, _)), _) = only_layer(&layers) else { panic!("tiled") };
+    assert!((tw - 10.).abs() < 0.001, "one 10px period: {tw}");
+    assert!((ramp(stops, 0.001)[0] - ramp(stops, 0.999)[0]).abs() < 0.02, "tiles join: {stops:?}");
+    assert!(ramp(stops, 0.49)[0] > 0.9 && ramp(stops, 0.51)[0] < 0.1, "the pattern restarts at 5px: {stops:?}");
+}
+
+#[test]
+fn translucent_repeating_rings_do_not_stack_and_keep_their_phase() {
+    let s = background_style("background-image:repeating-radial-gradient(circle,rgba(0,0,0,0.5) 5px,rgba(255,255,255,0.5) 15px)");
+    let layers = painted(&s, 260., 120., 0);
+    let alpha_at = |x: f32| -> Vec<[f32; 4]> {
+        layers.iter().filter_map(|layer| {
+            let crate::paint::Layer::Radial(_, r, stops, _, _) = layer else { panic!("ring") };
+            // Past its radius a gradient clamps to its last stop.
+            let c = if x >= r[0] { let c = stops.last()?.1; [c.r, c.g, c.b, c.a] } else { ramp(stops, x / r[0]) };
+            (c[3] > 0.01).then_some(c)
+        }).collect()
+    };
+    for x in [2., 10., 40., 100.] {
+        let painted = alpha_at(x);
+        assert_eq!(painted.len(), 1, "one ring paints at {x}px: {painted:?}");
+        assert!((painted[0][3] - 0.5).abs() < 0.01);
+    }
+    assert!(alpha_at(14.)[0][0] > alpha_at(6.)[0][0], "dark at 5px, light at 15px");
+    assert!(alpha_at(4.)[0][0] > alpha_at(6.)[0][0], "the centre is the end of the previous period");
+}
+
+#[test]
+fn svg_repeats_one_period_of_a_repeating_gradient() {
+    let html = r#"<div style="position:absolute;left:0;top:0;width:200px;height:100px;background-image:repeating-linear-gradient(90deg,#111 0 10px,#fff 10px 20px),repeating-radial-gradient(circle,#111 0 6px,#fff 6px 14px)"></div>"#;
+    let doc = Document::empty("svg", "Svg", 0.);
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("svg", plan.operations)).expect("insert").document;
+    let svg = crate::vector::svg(std::sync::Arc::new(doc), &opts(None, 1.0)).expect("svg").svg;
+    assert!(svg.contains(r#"x1="0" y1="50" x2="20" y2="50" spreadMethod="repeat""#), "{svg}");
+    assert!(svg.contains(r#"r="14""#) && svg.matches("spreadMethod").count() == 2, "{svg}");
 }
