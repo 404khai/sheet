@@ -62,11 +62,17 @@ else's work to recover your own.
 
 Use `setText` for one copy change. For mixed content, find the exact text
 node rather than removing its sibling icon or span. Use `writeHtml` to **add**,
-not update. It allocates new IDs. `replaceId` removes the old subtree and
-doesn't remove its stylesheet rules. Check interactions, bindings and comment
-anchors before a requested replacement. Choose just one of `parentId`,
-`replaceId`, `pageId`, or omit them all for Page 1. Pass `expectedRevision`
-and a new `idempotencyKey` for each `writeHtml` or `setText` intent.
+not update. It allocates new IDs. `replaceId` rewrites a subtree. One element
+in its place keeps its ID. Repeat `data-sheet-node` on the descendants that
+stay, so they keep their IDs, comments, locks and visibility; any other layer
+is new. Component layers always get new IDs. Rules from `cssScope:"local"`
+leave with the last layer they could match; global rules stay. A
+`data-scope_…` attribute in `getWebHTML` ties a root to those rules: repeat it
+to keep them, or leave it out when you send the section's full `<style>` again.
+Check interactions and bindings before a requested replacement. Choose just
+one of `parentId`, `replaceId`, `pageId`, or omit them all for Page 1. Pass
+`expectedRevision` and a new `idempotencyKey` for each `writeHtml` or `setText`
+intent.
 Frame, page, icon, shader and variable creation have no caller retry key or
 revision guard. Don't rely on an unadvertised argument for protection.
 

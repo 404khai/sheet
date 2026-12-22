@@ -175,6 +175,43 @@ fn rules_of(doc: &Value, sheet: &str) -> Map<String, Value> {
     doc.pointer(&format!("/stylesheets/{}/rules", sheet.replace('~', "~0").replace('/', "~1"))).map(obj).unwrap_or_default()
 }
 
+/// Reconciles local import rules with the layers that carry their markers after a merge:
+/// - Restores a base rule deleted when one side replaced its last carrier if the other side kept
+///   or copied a carrier (while leaving deliberate deletions beside a live carrier deleted).
+/// - Prunes a base rule that survived because each side still carried a different root, once the
+///   merged document no longer has any layer carrying its marker.
+fn reconcile_scoped_rules(document: &mut Document, base: &Document, sides: [&Document; 2]) {
+    let markers = |doc: &Document| -> HashSet<String> { doc.nodes.values().flat_map(crate::html::scope_markers).map(str::to_owned).collect() };
+    let live = markers(document);
+    let base_markers = markers(base);
+    let gone: HashSet<&str> = base_markers.iter().filter(|m| !live.contains(m.as_str())).map(String::as_str).collect();
+    let carried = sides.map(markers);
+    for (id, sheet) in &base.stylesheets {
+        let Some(merged) = document.stylesheets.get_mut(id) else { continue };
+        for (key, rule) in &sheet.rules {
+            if let Some(current) = merged.rules.get(key) {
+                if !gone.is_empty()
+                    && crate::html::needs_marker(&current.selector, &gone)
+                    && !live.iter().any(|marker| current.selector.contains(marker.as_str()))
+                {
+                    merged.rules.remove(key);
+                }
+                continue;
+            }
+            if live.is_empty() {
+                continue;
+            }
+            let found = sides.map(|side| side.stylesheets.get(id).and_then(|s| s.rules.get(key)));
+            let mut named = live.iter().filter(|marker| rule.selector.contains(marker.as_str())).peekable();
+            let left_with_layers = named.peek().is_some()
+                && named.all(|marker| found.iter().zip(&carried).all(|(rule, carried)| rule.is_some() || !carried.contains(marker)));
+            if left_with_layers && found.contains(&Some(rule)) {
+                merged.rules.insert(key.clone(), rule.clone());
+            }
+        }
+    }
+}
+
 /// Nodes added, removed and changed from `a` to `b`.
 pub fn summary(a: &Document, b: &Document) -> Summary {
     let mut s = Summary::default();
@@ -301,6 +338,7 @@ pub fn merge(base: &Document, main: &Document, branch: &Document, resolutions: &
     doc_value["instances"] = Value::Object(instances);
     let mut document: Document = serde_json::from_value(doc_value).map_err(ParseError::Json)?;
     document.metadata.layer_states.retain(|id, _| document.nodes.contains_key(id));
+    reconcile_scoped_rules(&mut document, base, [main, branch]);
     document.sync_orders();
     document.validate_tree()?;
     let mut changed = std::collections::HashSet::new();
