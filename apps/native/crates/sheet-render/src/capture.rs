@@ -335,9 +335,16 @@ pub(crate) fn scene(doc: Arc<Document>, opts: &CaptureOptions<'_>, record: bool)
     Ok(Scene { doc, styled, layout, lists: Default::default(), record_page, screen, region, background, shaders: Frames::default(), images: opts.images.clone(), markup: Vec::new() })
 }
 
-/// Renders `opts.root` (or Page 1) of `doc` to an encoded image.
+/// Renders `opts.root` (or Page 1) of `doc` to an encoded image. A layer keeps its transparency
+/// in formats with alpha; a page, or a layer on a coloured stage, keeps that backdrop.
 pub fn capture(doc: Arc<Document>, opts: &CaptureOptions<'_>) -> Result<Captured, CaptureError> {
-    draw(scene(doc, opts, true)?, opts.pixel_ratio.clamp(1.0, 3.0), opts.format)
+    let transparent = opts.format != ImageFormat::Jpeg && opts.root.is_some_and(|id| {
+        let page = page_of(&doc, id);
+        page.as_deref() != Some(id) && doc.stage_color(&page).is_none()
+    });
+    let mut scene = scene(doc, opts, true)?;
+    if transparent { scene.background = Color::TRANSPARENT; }
+    draw_observed(scene, opts.pixel_ratio.clamp(1.0, 3.0), opts.format, transparent, |_, _| ()).map(|(image, ())| image)
 }
 
 /// Captures a frame from a browser preview document already scoped to that frame.

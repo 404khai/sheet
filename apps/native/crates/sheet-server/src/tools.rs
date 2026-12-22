@@ -715,8 +715,8 @@ impl Call<'_> {
             "exportDesign" => {
                 let design = str_arg(args, "designId")?;
                 let format = str_arg(args, "format")?;
-                if !matches!(format, "html" | "png" | "jpg" | "json" | "tsx" | "jsx") {
-                    return Err(ToolError(format!("`format` must be html, tsx, jsx, png, jpg or json, not \"{format}\". Nothing was exported.")));
+                if !matches!(format, "html" | "png" | "jpg" | "webp" | "json" | "tsx" | "jsx") {
+                    return Err(ToolError(format!("`format` must be html, tsx, jsx, png, jpg, webp or json, not \"{format}\". Nothing was exported.")));
                 }
                 let tailwind = match opt_str(args, "styling").unwrap_or("css") {
                     "css" => false,
@@ -742,7 +742,7 @@ impl Call<'_> {
                     }
                     "json" => ("application/json", serde_json::to_string_pretty(&*document)?.into_bytes(), None),
                     _ => {
-                        let image = if format == "png" { ImageFormat::Png } else { ImageFormat::Jpeg };
+                        let image = match format { "png" => ImageFormat::Png, "webp" => ImageFormat::Webp, _ => ImageFormat::Jpeg };
                         let shot = crate::screenshots::View::from_args(args).render(db, document, image)?;
                         (image.mime(), shot.bytes, Some((shot.width, shot.height)))
                     }

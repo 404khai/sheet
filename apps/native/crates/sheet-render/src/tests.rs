@@ -983,6 +983,36 @@ fn webp_capture_matches_png_bounds_when_gpu_is_available() {
     assert!(image.pixels().all(|p| near(p, [0, 0, 255])));
 }
 
+#[test]
+fn layer_captures_keep_transparency_but_pages_stages_and_jpg_stay_opaque() {
+    let html = r#"<div style="position:absolute;left:0;top:0;width:80px;height:40px"><div style="width:40px;height:40px;background:#ff0000"></div></div>"#;
+    let empty = Document::empty("alpha", "Alpha", 0.0);
+    let plan = empty.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = empty.apply(&sheet_model::Transaction::new("seed", plan.operations)).expect("insert").document;
+    let root = doc.ordered_roots()[0].clone();
+    let shot = |doc: &Document, root: Option<&str>, format| {
+        let options = CaptureOptions { format, ..opts(root, 1.0) };
+        capture_or_skip(doc.clone(), &options).map(|shot| decode(&shot))
+    };
+    for format in [ImageFormat::Png, ImageFormat::Webp] {
+        let Some(image) = shot(&doc, Some(&root), format) else { return };
+        assert_eq!(image.dimensions(), (80, 40));
+        assert!(near(image.get_pixel(10, 20), [255, 0, 0]));
+        assert_eq!(image.get_pixel(10, 20).0[3], 255);
+        assert_eq!(image.get_pixel(70, 20).0[3], 0, "{format:?} keeps the empty half clear");
+        let Some(page) = shot(&doc, None, format) else { return };
+        assert_eq!(page.get_pixel(70, 20).0[3], 255, "{format:?} pages keep their backdrop");
+    }
+    let Some(jpg) = shot(&doc, Some(&root), ImageFormat::Jpeg) else { return };
+    assert!(near(jpg.get_pixel(70, 20), [255, 255, 255]));
+
+    let mut staged = doc;
+    staged.metadata.stage_colors = Some([(sheet_model::STAGE_MAIN_KEY.to_owned(), "#00ff00".to_owned())].into());
+    let Some(image) = shot(&staged, Some(&root), ImageFormat::Webp) else { return };
+    assert!(near(image.get_pixel(70, 20), [0, 255, 0]));
+    assert_eq!(image.get_pixel(70, 20).0[3], 255);
+}
+
 fn background_tiles(extra: &str, images: &Images) -> Vec<[f32; 4]> {
     let html = format!(
         r#"<div style="position:absolute;left:0;top:0;width:200px;height:120px;{extra}"></div>"#
