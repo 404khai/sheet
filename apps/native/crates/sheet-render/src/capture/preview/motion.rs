@@ -57,7 +57,7 @@ impl PagePreview {
         let [x, y, w, h] = surface.bounds;
         let region = [x + left, y + top, w, h];
         let (_, scale) = PreviewOptions::new(1., Some(1_048_576), None)?.fit(w, h, 2.)?;
-        let gpu = gpu()?;
+        let gpu = gpu().ok();
         let pass = |value: u8| -> Result<_, CaptureError> {
             let mut scene = self.crop(region)?;
             let (width, height) = scene.prepare_output(scale)?;
@@ -65,7 +65,7 @@ impl PagePreview {
             scene.shaders.nodes.insert(surface.node.clone(), flat);
             let mut rt = rune::Runtime::new(scene, view, (w, h), rune::Env::new(false, scale));
             rt.set_transparent(true);
-            Ok((width, height, draw_pixels(&gpu, width, height, &mut rt)))
+            Ok((width, height, draw_pixels(gpu.as_ref(), width, height, &mut rt, true)?))
         };
         let (width, height, mut ink) = pass(0)?;
         let (_, _, paper) = pass(255)?;

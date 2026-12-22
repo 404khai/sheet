@@ -8,7 +8,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use rune::Pixels;
-use rune::render::Gpu;
 
 use crate::{Params, Renderer, Shader};
 use crate::gpu::Draw;
@@ -264,7 +263,7 @@ fn create_renderer(_shared: &Shared) -> Result<Renderer, String> {
             return Err("simulated device loss".into());
         }
     }
-    let renderer = Renderer::new(&Gpu::try_new(Gpu::instance(), None)?);
+    let renderer = Renderer::new(&crate::gpu::offscreen_gpu()?);
     #[cfg(test)]
     {
         _shared.0.lock().expect("player state").probe.renderer = Arc::downgrade(&renderer.lifetime);

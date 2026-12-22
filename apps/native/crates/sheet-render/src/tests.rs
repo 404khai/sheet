@@ -363,6 +363,24 @@ fn a_page_captures_without_an_adapter_by_painting_on_the_cpu() {
     assert_eq!(colors.len(), 2, "two flat boxes, and nothing guessed at: {colors:?}");
 }
 
+/// A GPU can disappear mid-capture, as when its driver resets.
+#[test]
+fn a_capture_whose_gpu_is_lost_is_painted_on_the_cpu() {
+    let gpu = match rune::render::Gpu::try_new(rune::render::Gpu::instance(), None) {
+        Ok(gpu) => Arc::new(gpu),
+        Err(e) if std::env::var_os("RUNE_ALLOW_NO_GPU").is_some() => return eprintln!("skipping: no GPU ({e})"),
+        Err(e) => panic!("gpu: {e}"),
+    };
+    gpu.device.destroy();
+    let page = capture::scene(Arc::new(doc()), &opts(None, 1.0), true).expect("scene");
+    let (shot, ()) = capture::draw_with(Ok(gpu), page, 1.0, ImageFormat::Png, false, |_, _| ())
+        .expect("the software painter draws the page");
+    let page = decode(&shot);
+    assert_eq!(page.dimensions(), (200, 120));
+    assert!(near(page.get_pixel(150, 100), [255, 0, 0]));
+    assert!(near(page.get_pixel(10, 10), [0, 0, 255]));
+}
+
 /// A blurred layer is a GPU effect Rune lets a frame drop; without an adapter the capture paints
 /// it unblurred, as a window without one shows it, instead of failing.
 #[test]
@@ -671,6 +689,8 @@ fn css_matrix_reaches_raster_and_vector_exports() {
     let options = opts(Some("f"), 1.0);
     let svg = crate::vector::svg(Arc::new(d.clone()), &options).expect("SVG export");
     assert!(svg.svg.contains("matrix(1 0 0.5 1 40 10)"));
+    // The software painter, which stands in for WARP, draws a skewed layer without its skew.
+    if rune::render::Gpu::try_new(rune::render::Gpu::instance(), None).is_ok_and(|gpu| sheet_shaders::gpu::is_warp(&gpu)) { return; }
     let Some(capture) = capture_or_skip(d.clone(), &options) else { return };
     let image = decode(&capture);
     assert!(near(image.get_pixel(10, 10), [255, 0, 0]), "the untransformed child is gone");

@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen};
 use rune::wgpu;
@@ -11,6 +12,36 @@ use rune_staging::Readback;
 
 use crate::glsl::{self, Block};
 use crate::{Params, Shader, Uniform};
+
+/// The GPU to draw with off screen. An error when there is none, or only Windows 10's WARP.
+///
+/// WARP is the software GPU Windows offers when no real one works. Windows 10's loses its device on
+/// text, clipped layers and some shaders, and can crash the process inside `d3d10warp.dll`.
+pub fn offscreen_gpu() -> Result<Gpu, String> {
+    // The live player retries a failed start, so don't make a WARP device only to refuse it again.
+    static REFUSED: AtomicBool = AtomicBool::new(false);
+    const WHY: &str = "Windows 10's software GPU can't draw reliably";
+    if REFUSED.load(Ordering::Relaxed) { return Err(WHY.into()); }
+    let gpu = Gpu::try_new(Gpu::instance(), None)?;
+    // wgpu has kept the version in either field, depending on its release.
+    let info = gpu.adapter.get_info();
+    if is_warp(&gpu) && [&info.driver_info, &info.driver].into_iter().any(|version| is_windows_10_build(version)) {
+        REFUSED.store(true, Ordering::Relaxed);
+        return Err(WHY.into());
+    }
+    Ok(gpu)
+}
+
+/// Whether `gpu` is WARP, of any Windows version.
+pub fn is_warp(gpu: &Gpu) -> bool {
+    let info = gpu.adapter.get_info();
+    info.backend == wgpu::Backend::Dx12 && info.device_type == wgpu::DeviceType::Cpu
+}
+
+/// Whether a system file's version, such as `10.0.19041.5965`, is from before Windows 11.
+pub(crate) fn is_windows_10_build(version: &str) -> bool {
+    version.split('.').nth(2).and_then(|build| build.parse::<u32>().ok()).is_some_and(|build| build < 22_000)
+}
 
 /// Paper's default cap on a shader canvas: 1920×1080 at 2×.
 pub const MAX_PIXELS: f32 = 1920.0 * 1080.0 * 4.0;

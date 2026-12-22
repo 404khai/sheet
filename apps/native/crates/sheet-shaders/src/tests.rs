@@ -1,11 +1,17 @@
-use rune::render::Gpu;
 use serde_json::json;
 
 use super::*;
 
 #[test]
+fn only_builds_before_windows_11_are_windows_10() {
+    assert!(gpu::is_windows_10_build("10.0.19041.5965"));
+    assert!(!gpu::is_windows_10_build("10.0.26100.1301"));
+    assert!(!gpu::is_windows_10_build(""));
+}
+
+#[test]
 fn grouped_readbacks_preserve_pixel_order_and_distinct_uniforms() {
-    let gpu = match Gpu::try_new(Gpu::instance(), None) {
+    let gpu = match gpu::offscreen_gpu() {
         Ok(gpu) => gpu,
         Err(_) if std::env::var("RUNE_ALLOW_NO_GPU").is_ok() => return,
         Err(e) => panic!("{e}"),
@@ -43,7 +49,7 @@ fn grouped_readbacks_preserve_pixel_order_and_distinct_uniforms() {
 #[test]
 #[ignore]
 fn gallery_submissions() {
-    let gpu = Gpu::try_new(Gpu::instance(), None).expect("GPU");
+    let gpu = gpu::offscreen_gpu().expect("GPU");
     let mut renderer = Renderer::new(&gpu);
     let params: Vec<_> = all().iter().map(Shader::defaults).collect();
     let mut times = [Vec::new(), Vec::new()];
@@ -73,7 +79,7 @@ fn gallery_submissions() {
 /// Every shader compiles and draws something that is not empty, on a real GPU.
 #[test]
 fn every_shader_draws() {
-    let gpu = match Gpu::try_new(Gpu::instance(), None) {
+    let gpu = match gpu::offscreen_gpu() {
         Ok(g) => g,
         Err(e) if std::env::var("RUNE_ALLOW_NO_GPU").is_ok() => return eprintln!("skipping: no GPU ({e})"),
         Err(e) => panic!("{e}"),
@@ -97,7 +103,7 @@ fn every_shader_draws() {
 #[ignore]
 fn contact_sheet() {
     let Ok(path) = std::env::var("SHEET_SHADER_SHEET") else { return };
-    let Ok(gpu) = Gpu::try_new(Gpu::instance(), None) else { return };
+    let Ok(gpu) = gpu::offscreen_gpu() else { return };
     let mut r = Renderer::new(&gpu);
     let (w, h, cols) = (240u32, 180u32, 5u32);
     let rows = (all().len() as u32).div_ceil(cols);
@@ -121,7 +127,7 @@ fn hiding_releases_the_renderer_and_restore_retries_without_a_new_plan() {
         }
     }
 
-    if Gpu::try_new(Gpu::instance(), None).is_err() && std::env::var_os("RUNE_ALLOW_NO_GPU").is_some() {
+    if gpu::offscreen_gpu().is_err() && std::env::var_os("RUNE_ALLOW_NO_GPU").is_some() {
         return;
     }
     let player = Player::spawn();

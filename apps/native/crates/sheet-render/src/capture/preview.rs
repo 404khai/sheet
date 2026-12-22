@@ -102,7 +102,7 @@ pub fn page_atlas(doc: Arc<Document>, pages: &[sheet_model::PageId], images: &cr
     let side = (2304 / cols).min(896) & !1;
     let (width, height) = (side * cols, side * count.div_ceil(cols));
     let images = images.at_most(side);
-    let gpu = super::gpu()?;
+    let gpu = super::gpu().ok();
     let mut cells = Vec::with_capacity(pages.len());
     let mut metadata = Vec::with_capacity(pages.len());
     for (i, page) in pages.iter().enumerate() {
@@ -111,13 +111,15 @@ pub fn page_atlas(doc: Arc<Document>, pages: &[sheet_model::PageId], images: &cr
         let scale = ((side - 4) as f32 / w.max(h)).min(1.5);
         let crop = [i as u32 % cols * side + 2, i as u32 / cols * side + 2,
             (w * scale).ceil().max(1.) as u32, (h * scale).ceil().max(1.) as u32];
-        scene.shaders = super::surface_stills(&gpu, &doc, &scene.styled, &scene.layout, scale, None, Some(scene.region));
+        if let Some(gpu) = &gpu {
+            scene.shaders = super::surface_stills(gpu, &doc, &scene.styled, &scene.layout, scale, None, Some(scene.region));
+        }
         metadata.push(AtlasPage { region: scene.region, crop, layers });
         cells.push(AtlasCell { scene, scale, crop });
     }
     let mut rt = rune::Runtime::new(cells, atlas_view, (width as f32, height as f32), rune::Env::new(false, 1.));
     rt.set_transparent(true);
-    let mut rgba = super::draw_pixels(&gpu, width, height, &mut rt);
+    let mut rgba = super::draw_pixels(gpu.as_ref(), width, height, &mut rt, true)?;
     super::straight_alpha(&mut rgba);
     let bytes = super::webp_bytes(&rgba, width, height, 72., 2)?;
     Ok((Captured { bytes, width, height, format: ImageFormat::Webp }, metadata))
@@ -130,8 +132,8 @@ impl PagePreview {
         let s = &self.scene;
         // Share the stills across concurrent tile requests. Match the editor's
         // shader budget so zooming never recompiles a shader per tile.
-        let shaders = if self.shader_pixels > 0. {
-            let gpu = super::gpu()?;
+        // Without a GPU the shader boxes paint empty, as they do in a window without one.
+        let shaders = if self.shader_pixels > 0. && let Ok(gpu) = super::gpu() {
             self.stills.get_or_init(|| {
                 let scale = (2_500_000. / self.shader_pixels).sqrt().min(2.);
                 super::surface_stills(&gpu, &s.doc, &s.styled, &s.layout, scale, None, Some(s.region))
