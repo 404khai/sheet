@@ -12,6 +12,7 @@ mod capture;
 mod frame_placement;
 pub mod git;
 pub mod handoff;
+mod links;
 pub mod play;
 pub mod presence;
 pub mod share;
@@ -189,6 +190,8 @@ struct Shared {
     db_path: PathBuf,
     presence: Presence,
     sessions: Arc<Mutex<Sessions>>,
+    /// The bound HTTP address; `None` over stdio.
+    addr: Option<SocketAddr>,
 }
 
 impl Shared {
@@ -213,7 +216,7 @@ impl Shared {
     fn new(db_path: PathBuf, presence: Presence) -> Shared {
         let sessions = Arc::default();
         presence.watch_sessions(&sessions);
-        Shared { db_path, presence, pages: Default::default(), screenshots: Default::default(), sessions }
+        Shared { db_path, presence, pages: Default::default(), screenshots: Default::default(), sessions, addr: None }
     }
 }
 
@@ -255,7 +258,9 @@ pub fn spawn(addr: &str, db_path: PathBuf, presence: Presence) -> Result<SocketA
     let idle = Arc::new(Mutex::new(vec![first]));
     let server = Server::http(addr).map_err(|e| ServeError::Bind { addr: addr.into(), detail: e.to_string() })?;
     let bound = server.server_addr().to_ip().ok_or_else(|| ServeError::Bind { addr: addr.into(), detail: "not an IP socket".into() })?;
-    let shared = Arc::new(Shared::new(db_path, presence));
+    let mut shared = Shared::new(db_path, presence);
+    shared.addr = Some(bound);
+    let shared = Arc::new(shared);
     let server = Arc::new(server);
     // Enough workers that two comment waits, a slow render and several agents' edits never
     // queue behind each other. SQLite in WAL mode lets readers run alongside the one writer.
@@ -511,7 +516,7 @@ fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>) -> (u
                 let empty = Value::Object(Default::default());
                 let args = params.get("arguments").unwrap_or(&empty);
                 let agent = session.or(new_session.as_ref()).map(Arc::as_ref).unwrap_or_else(|| &ANONYMOUS);
-                let ctx = tools::Ctx { db, pages: &shared.pages, screenshots: &shared.screenshots, agent, presence: &shared.presence };
+                let ctx = tools::Ctx { db, addr: shared.addr, pages: &shared.pages, screenshots: &shared.screenshots, agent, presence: &shared.presence };
                 let started = std::time::Instant::now();
                 let (result, company) = shared.call_tool(&ctx, name, args);
                 let is_error = result.is_err();

@@ -7,7 +7,7 @@ fn guarded_edits_and_retries_keep_run_ids_and_respect_the_draft() {
     let db = sheet_db::Db::in_memory().expect("database");
     let design = db.create("Poster").expect("design").id;
     let ctx = Ctx {
-        db: &db, screenshots: &Default::default(), presence: &Default::default(), pages: &Default::default(),
+        db: &db, addr: None, screenshots: &Default::default(), presence: &Default::default(), pages: &Default::default(),
         agent: &Agent { session: "writer".into(), name: "Editor".into(), kind: AgentKind::Other },
     };
     let call = |name, mut args: Value| {
@@ -79,7 +79,7 @@ fn colour_tokens_must_reach_the_selected_text_through_the_cascade() {
     let db = sheet_db::Db::in_memory().expect("database");
     let design = db.create("Scoped").expect("design").id;
     let ctx = Ctx {
-        db: &db, screenshots: &Default::default(), presence: &Default::default(), pages: &Default::default(),
+        db: &db, addr: None, screenshots: &Default::default(), presence: &Default::default(), pages: &Default::default(),
         agent: &Agent { session: "writer".into(), name: "Editor".into(), kind: AgentKind::Other },
     };
     let call = |name, mut args: Value| {

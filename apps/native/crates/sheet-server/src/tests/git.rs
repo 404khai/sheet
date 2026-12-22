@@ -21,7 +21,7 @@ fn agents_publish_only_the_requested_version_and_branch_to_a_configured_remote()
     git(root, &["remote", "add", "origin", "./published.git"]);
     let db = sheet_db::Db::in_memory().expect("db");
     let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Agent".into() };
-    let ctx = crate::tools::Ctx { db: &db, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &Default::default() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &Default::default() };
     let call = |name: &str, args: &Value| ctx.call(name, args).unwrap_or_else(|err| panic!("{name}: {}", err.0));
     let id = db.create("Checkout").expect("design").id;
     let read = json!({"designId": id});

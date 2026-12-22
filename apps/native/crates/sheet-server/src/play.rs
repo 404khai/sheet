@@ -17,7 +17,7 @@ use sheet_model::interactions::{Action, PreviewDevice};
 use sheet_model::{Document, Node};
 use tiny_http::{Request, Response};
 
-const TTL: i64 = 8 * 60 * 60;
+pub(crate) const TTL: i64 = 8 * 60 * 60;
 const MAX_FRAMES: usize = 128;
 const MAX_STREAMS: usize = 8;
 static STREAMS: AtomicUsize = AtomicUsize::new(0);
@@ -82,7 +82,7 @@ pub fn url(
     Ok(format!("http://{addr}/api/play/{token}"))
 }
 
-fn is_frame(doc: &Document, id: &str) -> bool {
+pub(crate) fn is_frame(doc: &Document, id: &str) -> bool {
     doc.element(id).is_some_and(|element| {
         !doc.is_page_node(id)
             && element

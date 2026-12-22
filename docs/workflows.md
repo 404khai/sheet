@@ -147,7 +147,9 @@ Image and PDF exports use the artwork’s bounds on open pages. A bounded page k
 
 ### Hand-off links
 
-Generate a local **hand-off link** from the Export panel to give an external tool read-only access to one design's document (`sheet.design-handoff` schema v4), HTML/CSS, and assets at `http://127.0.0.1:4100/api/handoff/<token>` without requiring MCP. Tokens are HMAC-SHA256 signed with `handoff.key` (or `SHEET_HANDOFF_SECRET`) and expire after 7 days.
+Ask a connected agent for a local **hand-off link** (the `createHandOffLink` MCP tool) to give an external tool read-only access to one design's document (`sheet.design-handoff` schema v4), HTML/CSS, and assets at `http://127.0.0.1:4100/api/handoff/<token>` without requiring MCP. Tokens are HMAC-SHA256 signed with `handoff.key` (or `SHEET_HANDOFF_SECRET`) and expire after 7 days. A link opens only on this computer and cannot be revoked on its own; deleting `handoff.key` and restarting invalidates every hand-off and browser Play link.
+
+Agents can get browser Play links the same way with `getPlayUrl`. Over stdio, both tools need Sheet (or an HTTP `sheet-mcp`) running on the same library to serve the link.
 
 ## Settings and keyboard shortcuts
 
