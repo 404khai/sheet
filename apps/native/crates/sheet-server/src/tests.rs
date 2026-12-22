@@ -732,11 +732,15 @@ fn screenshots_and_image_exports_render_the_design() {
     assert_eq!(meta["filename"], json!("shot-me.webp"));
     assert_eq!((meta["width"].as_u64(), meta["height"].as_u64()), (Some(320), Some(200)));
 
+    let (written, err) = call(addr, &sid, "writeHtml", json!({ "designId": design, "html": "<div style='width:80px;height:40px'><div style='width:40px;height:40px;background:#f00'></div></div>" }));
+    assert!(!err, "{written}");
     let path = dir.path().join("out.webp");
-    let (saved, err) = call(addr, &sid, "exportDesign", json!({ "designId": design, "rootId": frame_id, "format": "webp", "path": path }));
+    let (saved, err) = call(addr, &sid, "exportDesign", json!({ "designId": design, "rootId": written["rootIds"][0], "format": "webp", "path": path }));
     assert!(!err, "{saved}");
     assert_eq!(saved["mimeType"], json!("image/webp"));
-    assert_eq!(&std::fs::read(path).expect("saved WebP")[8..12], b"WEBP");
+    let bytes = std::fs::read(path).expect("saved WebP");
+    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::WebP).expect("decode WebP").into_rgba8();
+    assert_eq!((image.get_pixel(10, 20).0[3], image.get_pixel(70, 20).0[3]), (255, 0), "the empty half stays transparent");
 
     let path = dir.path().join("out.html");
     let (saved, err) = call(addr, &sid, "exportDesign", json!({ "designId": design, "format": "html", "path": path }));
