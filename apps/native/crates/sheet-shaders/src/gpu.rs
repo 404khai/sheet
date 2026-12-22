@@ -15,7 +15,7 @@ use crate::{Params, Shader, Uniform};
 
 /// Follow Rune's window policy before creating an offscreen adapter. On Intel-only
 /// Macs, even probing Metal's `counterSets` inside `Gpu::try_new` can crash (#66, #67).
-pub(crate) fn cpu_only() -> bool {
+pub fn cpu_only() -> bool {
     #[cfg(target_os = "macos")]
     return rune_host::window::macos::skip_prewarm(rune::CpuFirst::Auto);
     #[cfg(not(target_os = "macos"))]

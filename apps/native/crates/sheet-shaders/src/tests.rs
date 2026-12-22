@@ -9,13 +9,21 @@ fn only_builds_before_windows_11_are_windows_10() {
     assert!(!gpu::is_windows_10_build(""));
 }
 
+fn test_gpu() -> Option<rune::render::Gpu> {
+    if gpu::cpu_only() { return None; }
+    match gpu::offscreen_gpu() {
+        Ok(gpu) => Some(gpu),
+        Err(e) if std::env::var_os("RUNE_ALLOW_NO_GPU").is_some() => {
+            eprintln!("skipping: no GPU ({e})");
+            None
+        }
+        Err(e) => panic!("gpu: {e}"),
+    }
+}
+
 #[test]
 fn grouped_readbacks_preserve_pixel_order_and_distinct_uniforms() {
-    let gpu = match gpu::offscreen_gpu() {
-        Ok(gpu) => gpu,
-        Err(_) if std::env::var("RUNE_ALLOW_NO_GPU").is_ok() => return,
-        Err(e) => panic!("{e}"),
-    };
+    let Some(gpu) = test_gpu() else { return };
     let mut renderer = Renderer::new(&gpu);
     let shaders = all();
     let params: Vec<_> = shaders.iter().map(Shader::defaults).collect();
@@ -79,11 +87,7 @@ fn gallery_submissions() {
 /// Every shader compiles and draws something that is not empty, on a real GPU.
 #[test]
 fn every_shader_draws() {
-    let gpu = match gpu::offscreen_gpu() {
-        Ok(g) => g,
-        Err(e) if std::env::var("RUNE_ALLOW_NO_GPU").is_ok() => return eprintln!("skipping: no GPU ({e})"),
-        Err(e) => panic!("{e}"),
-    };
+    let Some(gpu) = test_gpu() else { return };
     let mut r = Renderer::new(&gpu);
     assert!(!all().is_empty());
     for s in all() {
@@ -127,9 +131,7 @@ fn hiding_releases_the_renderer_and_restore_retries_without_a_new_plan() {
         }
     }
 
-    if gpu::offscreen_gpu().is_err() && std::env::var_os("RUNE_ALLOW_NO_GPU").is_some() {
-        return;
-    }
+    if test_gpu().is_none() { return; }
     let player = Player::spawn();
     assert!(player.set_jobs(Vec::new()).is_empty());
     assert!(!player.probe().0);
