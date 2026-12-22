@@ -476,8 +476,11 @@ fn header(t: &Theme, current: Section, compact: bool) -> El {
         } else {
             item.hover(t.hover)
         };
-        tabs = tabs.child(item.child(rune::icon(glyph, 20.0).a11y_hidden())
-            .child(label(name, ty::MEDIUM, if selected { t.ink } else { t.ink.alpha(0.72) }).group_color(t.ink))
+        // The highlight joins the selected tab as its first child, so the icon and name need keys
+        // to stay the same elements, in place, when the selection moves.
+        tabs = tabs.child(item.child(rune::icon(glyph, 20.0).key(format!("settings/nav/{name}/icon")).a11y_hidden())
+            .child(label(name, ty::MEDIUM, if selected { t.ink } else { t.ink.alpha(0.72) })
+                .key(format!("settings/nav/{name}/name")).group_color(t.ink))
             .on_press(move |a: &mut App| {
                 if let Some(st) = a.settings.as_mut() && st.section != sec {
                     st.section = sec;
@@ -552,6 +555,66 @@ mod tests {
         assert_eq!(rt.state.prefs.theme, ThemeChoice::Light);
         assert_eq!(rt.state.prefs.accent, Accent::Orange);
         assert_eq!(rt.state.settings.as_ref().expect("settings").section, Section::Agents);
+    }
+
+    /// Every tab keyed under `list` and what it holds, except the highlight `pill`, with where
+    /// each is drawn and how opaque it is. Element paths escape the slashes in keys.
+    fn drawn_in(rt: &rune::Runtime<App>, list: &str, pill: &str) -> Vec<(String, [f32; 4], f32)> {
+        let (list, pill) = (list.replace('/', "%2F"), pill.replace('/', "%2F"));
+        rt.elements().into_iter()
+            .filter(|e| e.path.contains(&list) && !e.path.contains(&pill))
+            .map(|e| (e.path, e.rect, e.opacity))
+            .collect()
+    }
+
+    #[test]
+    fn switching_tabs_slides_the_highlight_and_leaves_icons_and_names_in_place() {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.open_settings();
+        let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
+        rt.frame(0.);
+        rt.settle_all();
+        rt.frame(0.5);
+        for (list, pill) in [("settings/nav/", "settings/active-tab"), ("shortcuts/filter/", "shortcuts/category")] {
+            if list == "shortcuts/filter/" {
+                rt.click("settings/nav/Shortcuts");
+                rt.settle_all();
+                rt.frame(0.5);
+            }
+            let home = drawn_in(&rt, list, pill);
+            let mut tabs: Vec<String> = home.iter().filter_map(|(path, ..)| {
+                let name = path.split_once(&list.replace('/', "%2F"))?.1.split(['/', '%']).next()?;
+                Some(format!("{list}{name}"))
+            }).collect();
+            tabs.dedup();
+            tabs.truncate(4);
+            assert!(tabs.len() >= 4, "{tabs:?}");
+            // Every tab to every other, once let to finish and once cut short by the next pick.
+            for from in &tabs {
+                for to in tabs.iter().filter(|to| *to != from) {
+                    for (pick, frames) in [(from, 12), (to, 12), (from, 3), (to, 3)] {
+                        let start = rt.presented(pill).expect("highlight").0;
+                        rt.click(pick);
+                        let mut slid = false;
+                        for _ in 0..frames {
+                            rt.frame(1.0 / 60.0);
+                            let now = rt.presented(pill).expect("highlight").0;
+                            let end = rt.presented(pick).expect("tab").0;
+                            slid |= now[..2] != start[..2] && now[..2] != end[..2];
+                            let after = drawn_in(&rt, list, pill);
+                            assert_eq!(after.len(), home.len(), "{pick}: {after:?}");
+                            for ((path, rect, opacity), (kept, place, _)) in after.iter().zip(&home) {
+                                assert_eq!(path, kept, "{pick} replaced an element");
+                                assert_eq!(*opacity, 1.0, "{pick} faded {path}");
+                                // A pressed tab scales by a few percent around its middle.
+                                assert!(rect.iter().zip(place).all(|(a, b)| (a - b).abs() < 3.0), "{pick} moved {path}: {place:?} to {rect:?}");
+                            }
+                        }
+                        assert!(slid || frames < 12 || pick == from, "{pick}: the highlight jumped");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
