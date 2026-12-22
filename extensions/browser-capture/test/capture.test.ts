@@ -105,6 +105,21 @@ test('masks editable text over media without erasing generated icon glyphs', asy
   assert.equal(await page.evaluate(() => CSS.highlights.size), 0)
 })
 
+test('leaves out tooltips and labels hidden by clipping', async () => {
+  await page.setContent(`<style>body{margin:0} span{position:absolute;padding:4px;background:black;color:white}</style>
+    <button>Copy</button>
+    <span style="clip-path:inset(50%)">hidden tooltip</span>
+    <span style="clip-path:inset(0 100% 0 0 round 4px)">hidden reveal</span>
+    <span style="clip-path:circle(0px at 50% 50%)">hidden circle</span>
+    <span style="clip:rect(0 0 0 0)">hidden label</span>
+    <span style="clip-path:inset(-20px)">Shown</span>
+    <canvas id="half" style="position:absolute;left:0;top:100px;width:100px;height:40px;clip-path:inset(0 50% 25% 10px)"></canvas>`)
+  const { layers } = await measure(page)
+  assert.deepEqual(layers.flatMap(l => l.text ?? []), ['Copy', 'Shown'])
+  const half = layers.find(l => l.name === 'half')!
+  assert.deepEqual([half.x, half.y, half.width, half.height], [10, 100, 40, 30])
+})
+
 test('loads dist as an extension, retries a failed save and posts only needed pixels', async t => {
   const origin = 'chrome-extension://ajploeopenkcmndaloiimakhbmdcbceg'
   const posts: { origin?: string, body: Snapshot }[] = []

@@ -163,6 +163,31 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
     }
     return layers.push({ parent, x, y, width, height, name: label(name, 80), styles, text, raster }) - 1
   }
+  // What `clip-path: inset()` or the older `clip: rect()` leaves of a box. Both can hide it entirely.
+  function clippedArea(s: CSSStyleDeclaration, r: DOMRect): Bounds | undefined {
+    if (/^circle\(0(?:px|%)?[ )]/.test(s.clipPath)) return { left: r.left, top: r.top, right: r.left, bottom: r.top }
+    const inset = /^inset\(([^()]+)\)/.exec(s.clipPath)?.[1]
+    if (inset) {
+      const sides = inset.split(' round ')[0]!.trim().split(/\s+/)
+      const [top, right = top, bottom = top, left = right] = sides
+      const px = (value: string | undefined, size: number) => parseFloat(value!) * (value!.endsWith('%') ? size / 100 : 1)
+      return {
+        left: r.left + px(left, r.width),
+        top: r.top + px(top, r.height),
+        right: r.right - px(right, r.width),
+        bottom: r.bottom - px(bottom, r.height),
+      }
+    }
+    const rect = ['absolute', 'fixed'].includes(s.position) && /^rect\((.+)\)$/.exec(s.clip)?.[1]
+    if (!rect) return
+    const [top, right, bottom, left] = rect.split(/[,\s]+/).map(parseFloat)
+    return {
+      left: Number.isNaN(left!) ? r.left : r.left + left!,
+      top: Number.isNaN(top!) ? r.top : r.top + top!,
+      right: Number.isNaN(right!) ? r.right : r.left + right!,
+      bottom: Number.isNaN(bottom!) ? r.bottom : r.top + bottom!,
+    }
+  }
   // Split only wrapped runs. Binary search for each line break instead of measuring every glyph.
   function lines(node: Text, style: CSSStyleDeclaration, parent: Parent, clip: Bounds) {
     if (!node.data.trim()) return
@@ -218,6 +243,16 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
     if (s.position === 'fixed' && fixedToViewport) {
       parent = viewportParent
       clip = viewport
+    }
+    const area = s.display !== 'contents' && clippedArea(s, r)
+    if (area) {
+      clip = {
+        left: Math.max(area.left, clip.left),
+        top: Math.max(area.top, clip.top),
+        right: Math.min(area.right, clip.right),
+        bottom: Math.min(area.bottom, clip.bottom),
+      }
+      if (clip.left >= clip.right || clip.top >= clip.bottom) return
     }
     const visible = s.visibility === 'visible' && r.width > 0 && r.height > 0 && intersects(r, clip)
     // Viewport overflow propagates from body. An absolute app shell can leave both roots 0px tall.

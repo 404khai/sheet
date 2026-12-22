@@ -133,6 +133,32 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
         }
         return layers.push({ parent, x, y, width, height, name: label(name, 80), styles, text, raster }) - 1;
     }
+    function clippedArea(s, r) {
+        if (/^circle\(0(?:px|%)?[ )]/.test(s.clipPath))
+            return { left: r.left, top: r.top, right: r.left, bottom: r.top };
+        const inset = /^inset\(([^()]+)\)/.exec(s.clipPath)?.[1];
+        if (inset) {
+            const sides = inset.split(' round ')[0].trim().split(/\s+/);
+            const [top, right = top, bottom = top, left = right] = sides;
+            const px = (value, size) => parseFloat(value) * (value.endsWith('%') ? size / 100 : 1);
+            return {
+                left: r.left + px(left, r.width),
+                top: r.top + px(top, r.height),
+                right: r.right - px(right, r.width),
+                bottom: r.bottom - px(bottom, r.height),
+            };
+        }
+        const rect = ['absolute', 'fixed'].includes(s.position) && /^rect\((.+)\)$/.exec(s.clip)?.[1];
+        if (!rect)
+            return;
+        const [top, right, bottom, left] = rect.split(/[,\s]+/).map(parseFloat);
+        return {
+            left: Number.isNaN(left) ? r.left : r.left + left,
+            top: Number.isNaN(top) ? r.top : r.top + top,
+            right: Number.isNaN(right) ? r.right : r.left + right,
+            bottom: Number.isNaN(bottom) ? r.bottom : r.top + bottom,
+        };
+    }
     function lines(node, style, parent, clip) {
         if (!node.data.trim())
             return;
@@ -201,6 +227,17 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
         if (s.position === 'fixed' && fixedToViewport) {
             parent = viewportParent;
             clip = viewport;
+        }
+        const area = s.display !== 'contents' && clippedArea(s, r);
+        if (area) {
+            clip = {
+                left: Math.max(area.left, clip.left),
+                top: Math.max(area.top, clip.top),
+                right: Math.min(area.right, clip.right),
+                bottom: Math.min(area.bottom, clip.bottom),
+            };
+            if (clip.left >= clip.right || clip.top >= clip.bottom)
+                return;
         }
         const visible = s.visibility === 'visible' && r.width > 0 && r.height > 0 && intersects(r, clip);
         const box = el !== document.documentElement && el !== document.body && s.display !== 'contents';
