@@ -26,7 +26,10 @@ pub enum AgentKind {
 impl AgentKind {
     pub fn from_client(name: &str) -> AgentKind {
         let n = name.to_ascii_lowercase();
-        if n.contains("claude") {
+        if n.split(|c: char| !c.is_ascii_alphanumeric()).next() == Some("pi") {
+            // A substring match would also claim names such as "api".
+            AgentKind::Pi
+        } else if n.contains("claude") {
             AgentKind::Claude
         } else if n.contains("codex") || n.contains("openai") {
             AgentKind::Codex
@@ -40,9 +43,6 @@ impl AgentKind {
             AgentKind::Opencode
         } else if n.contains("antigravity") || n.contains("gemini") {
             AgentKind::Antigravity
-        } else if n.split(|c: char| !c.is_ascii_alphanumeric()).next() == Some("pi") {
-            // A substring match would also claim names such as "api".
-            AgentKind::Pi
         } else {
             AgentKind::Other
         }
@@ -427,7 +427,7 @@ mod tests {
 
     #[test]
     fn pi_is_recognised_by_its_whole_name() {
-        for name in ["pi", "Pi", "Pi 2", "pi-coding-agent"] {
+        for name in ["pi", "Pi", "Pi 2", "pi-coding-agent", "pi-claude", "pi-codex"] {
             assert_eq!(AgentKind::from_client(name), AgentKind::Pi, "{name}");
         }
         assert_eq!(AgentKind::from_client("github-copilot"), AgentKind::Copilot);
