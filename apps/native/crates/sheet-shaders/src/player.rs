@@ -174,7 +174,12 @@ impl Player {
 
     /// Preserve pixel handles across plan changes. A still image need only be
     /// rendered again when an input changed or the last draw never finished.
-    pub fn set_jobs(&self, jobs: Vec<Job>) -> Frames {
+    pub fn set_jobs(&self, mut jobs: Vec<Job>) -> Frames {
+        // A CPU-only window has no live previews. Clear any previous plan without
+        // starting a worker that would retry device creation indefinitely.
+        if !jobs.is_empty() && crate::gpu::cpu_only() {
+            jobs.clear();
+        }
         let shared = &self.0.shared;
         let (lock, cvar) = &**shared;
         let Ok(mut state) = lock.lock() else {

@@ -13,11 +13,21 @@ use rune_staging::Readback;
 use crate::glsl::{self, Block};
 use crate::{Params, Shader, Uniform};
 
-/// The GPU to draw with off screen. An error when there is none, or only Windows 10's WARP.
+/// Follow Rune's window policy before creating an offscreen adapter. On Intel-only
+/// Macs, even probing Metal's `counterSets` inside `Gpu::try_new` can crash (#66, #67).
+pub(crate) fn cpu_only() -> bool {
+    #[cfg(target_os = "macos")]
+    return rune_host::window::macos::skip_prewarm(rune::CpuFirst::Auto);
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// The GPU to draw with off screen. An error when no adapter is safe to use.
 ///
 /// WARP is the software GPU Windows offers when no real one works. Windows 10's loses its device on
 /// text, clipped layers and some shaders, and can crash the process inside `d3d10warp.dll`.
 pub fn offscreen_gpu() -> Result<Gpu, String> {
+    if cpu_only() { return Err("Sheet is using CPU rendering on this Mac".into()); }
     // The live player retries a failed start, so don't make a WARP device only to refuse it again.
     static REFUSED: AtomicBool = AtomicBool::new(false);
     const WHY: &str = "Windows 10's software GPU can't draw reliably";
