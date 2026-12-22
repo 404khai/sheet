@@ -1537,3 +1537,30 @@ fn a_layer_added_inside_a_deleted_frame_follows_the_frame_out_of_the_merge() {
         assert_eq!(Document::parse(&merged.document.to_json()).expect("the merged document reopens").roots, vec!["a"]);
     }
 }
+
+#[test]
+fn rule_order_keeps_duplicates_skips_stale_ids_and_sorts_missing_rules() {
+    let mut sheet = StyleSheet {
+        id: "s".into(),
+        name: "Imported".into(),
+        order: 0.0,
+        rules: HashMap::new(),
+        rule_order: (0..32).map(|i| format!("r{i}")).collect(),
+    };
+    sheet.rule_order.push("r1".into());
+    for i in [1, 0, 33, 32] {
+        let id = format!("r{i}");
+        sheet.rules.insert(
+            id.clone(),
+            StyleRule {
+                id,
+                selector: format!(".c{i}"),
+                declarations: Props::default(),
+                conditions: vec![],
+                order: i as f64,
+            },
+        );
+    }
+    let ids: Vec<_> = sheet.ordered_rules().iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["r0", "r1", "r1", "r32", "r33"]);
+}
