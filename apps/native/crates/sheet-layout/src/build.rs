@@ -280,6 +280,16 @@ impl<'a> Builder<'a> {
         let s = self.style(i);
         let mut out = Vec::new();
         if s.display.is_flex() || s.display.is_grid() {
+            // Flex and grid items lay out and paint in order-modified document order (Flexbox
+            // §4.3 and §5.4, Grid §6.4): the lowest `order` first, ties in document order, which
+            // a stable sort by `order` gives. The sort also orders the boxes the painter draws.
+            let kids: Cow<'a, [usize]> = if kids.iter().all(|&k| self.style(k).order == 0) {
+                kids
+            } else {
+                let mut ordered = kids.into_owned();
+                ordered.sort_by_key(|&k| self.style(k).order);
+                Cow::Owned(ordered)
+            };
             for &k in kids.iter() {
                 if self.is_text(k) {
                     let mut b = RunBuilder::new(s);
