@@ -978,6 +978,48 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_being_edited_wears_the_working_mark_at_its_right_edge() {
+        use sheet_server::{Agent, AgentKind, presence::Intent};
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        let mut ids = Vec::new();
+        for (name, w) in [("Player / Mobile, with a name longer than its frame", 240.), ("Icon", 60.), ("Idle", 240.)] {
+            app.with_editor(|ed, db| {
+                ed.add_frame(db, w, 160., name);
+                ids.push(ed.selected.clone().expect("frame"));
+            });
+        }
+        let presence = app.presence.clone();
+        let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
+        rt.poll = Some(crate::poll);
+        rt.frame(0.);
+        rt.update(|app, tx| {
+            let ed = app.editor_mut().expect("editor");
+            ed.set_camera([40., 200.], 1.);
+            ed.agent_motion.camera_input(tx);
+            ed.selected = None;
+            let codex = Agent { session: "mark".into(), kind: AgentKind::Codex, name: "Codex".into() };
+            let target = Target::Layers(ids[..2].to_vec());
+            presence.begin(&ed.design.id, &codex, "writeHtml", &[], Some(Intent { draft: None, page: None, target }));
+        });
+        rt.frame(0.016);
+        rt.frame(0.25);
+        let mark = |id: &str| rt.presented(&format!("dither/frame/{id}")).map(|m| m.0);
+        let ed = rt.state.editor().expect("editor");
+        for (id, size) in [(&ids[0], dither::RIBBON_SIZE), (&ids[1], [9., 9.])] {
+            let [x, y, w, h] = mark(id).expect("working mark");
+            assert_eq!([w, h], size);
+            let [fx, fy, fw, _] = ed.displayed_rect(id).expect("frame");
+            let [vx, vy, ..] = ed.viewport;
+            let edge = [vx + ed.pan[0] + (fx + fw) * ed.zoom, vy + ed.pan[1] + fy * ed.zoom];
+            assert!((x + w - edge[0]).abs() <= 1.5 && y + h < edge[1] && y > edge[1] - 20., "{:?} at {edge:?}", [x, y, w, h]);
+        }
+        assert!(mark(&ids[2]).is_none(), "an idle frame has no mark");
+        let [x, _, w, _] = rt.presented(&format!("frame-label/{}", ids[0])).expect("name").0;
+        assert!(x + w <= mark(&ids[0]).expect("working mark")[0], "the name runs under the mark");
+    }
+
+    #[test]
     fn the_camera_follows_a_write_off_screen_until_you_move_it() {
         use sheet_server::{Agent, AgentKind, presence::Intent};
         let mut app = crate::App::init_at(":memory:".into(), true);
