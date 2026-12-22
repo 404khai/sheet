@@ -5,6 +5,34 @@ use sheet_model::{
 };
 use std::collections::BTreeMap;
 
+#[test]
+fn repository_snapshots_round_trip_more_than_twenty_five_thousand_nodes() {
+    let tmp = tempfile::tempdir().expect("snapshot directory");
+    let db = Db::in_memory().expect("db");
+    let id = db.create("Large library").expect("design").id;
+    let mut doc = db.get(&id).expect("document").document;
+    let root = frame_node(FrameSpec { parent: None, order: 1., name: "Library", width: 300., height: 100., left: 0., top: 0. });
+    let root_id = root.id().to_owned();
+    doc.roots.push(root_id.clone());
+    doc.nodes.insert(root_id.clone(), root);
+    for index in 0..25_000 {
+        let node = sheet_model::Node::Text(sheet_model::TextNode {
+            id: format!("text-{index}"), parent_id: Some(root_id.clone()), order: index as f64, text: "x".into(),
+        });
+        doc.nodes.insert(node.id().into(), node);
+    }
+    let version = db.save_version(&id, "Large", &doc).expect("save large version");
+    let saved = db.version_document(&version).expect("reopen large version");
+    assert_eq!(saved, doc);
+    let dir = tmp.path().join(&id);
+    Snapshot::collect(&db, saved).expect("collect").write(&dir).expect("write snapshot");
+    let (snapshot, _) = Snapshot::read(&dir).expect("read large snapshot");
+    // Repository checkpoints omit the editor's local save clocks.
+    doc.metadata.created_at = 0.;
+    doc.metadata.updated_at = 0.;
+    assert!(snapshot.document == doc, "large snapshot preserves all authored content");
+}
+
 fn git(path: &Path, args: &[&str]) {
     let result = Command::new("git").current_dir(path).args(args).output().expect("start git");
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));

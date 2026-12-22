@@ -1023,11 +1023,17 @@ impl Db {
     /// transaction cannot leave asset rows behind. Large content-addressed blobs are safe
     /// to reuse even if the database write that staged one was rolled back.
     pub fn apply_import(&self, design: &str, branch: Option<&str>, expected: i64, tx: &sheet_model::Transaction, assets: &[ImportAsset<'_>]) -> Result<Applied, DbError> {
+        self.apply_import_with_progress(design, branch, expected, tx, assets, &mut |_, _| {})
+    }
+
+    /// Like `apply_import`, with operation progress for a background import worker.
+    /// Asset writes, revision checks and publication keep the same atomic transaction.
+    pub fn apply_import_with_progress(&self, design: &str, branch: Option<&str>, expected: i64, tx: &sheet_model::Transaction, assets: &[ImportAsset<'_>], progress: &mut dyn FnMut(usize, usize)) -> Result<Applied, DbError> {
         let writer = self.shared.writer();
         let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin import"))?;
         let applied = match branch {
-            Some(branch) => self.apply_draft_locked(design, branch, expected, tx, "editor"),
-            None => self.apply_main_locked(design, expected, tx, "editor"),
+            Some(branch) => self.apply_draft_progress_locked(design, branch, expected, tx, "editor", progress),
+            None => self.apply_main_progress_locked(design, expected, tx, "editor", progress),
         }?;
         let mut files = Vec::new();
         let result = (|| {
@@ -1090,6 +1096,10 @@ impl Db {
     }
 
     fn apply_main_locked(&self, design: &str, expected: i64, tx: &sheet_model::Transaction, author: &str) -> Result<Applied, DbError> {
+        self.apply_main_progress_locked(design, expected, tx, author, &mut |_, _| {})
+    }
+
+    fn apply_main_progress_locked(&self, design: &str, expected: i64, tx: &sheet_model::Transaction, author: &str, progress: &mut dyn FnMut(usize, usize)) -> Result<Applied, DbError> {
         if let Some(revision) = self.duplicate_revision(design, "main", tx)? {
             return Ok(Applied::Duplicate { revision });
         }
@@ -1098,7 +1108,7 @@ impl Db {
             return Ok(Applied::Stale { revision });
         }
         let working = Arc::unwrap_or_clone(self.current_design(design)?.1);
-        let result = working.apply_indexed(tx).map_err(|(operation, source)| DbError::Apply { design: design.into(), operation, source })?;
+        let result = working.apply_indexed_with_progress(tx, progress).map_err(|(operation, source)| DbError::Apply { design: design.into(), operation, source })?;
         let mut doc = result.document;
         doc.metadata.updated_at = now_ms() as f64;
         let revision = self.save(design, &doc, expected)?;
@@ -1545,7 +1555,9 @@ mod tests {
                 ImportAsset::new("bad.zip".into(), "application/zip", b"sample bytes"),
             ];
             let seen = db.edit_generation();
-            assert!(db.apply_import(&design.id, branch, 0, &tx, &assets).is_err());
+            let mut progress = Vec::new();
+            assert!(db.apply_import_with_progress(&design.id, branch, 0, &tx, &assets, &mut |done, total| progress.push((done, total))).is_err());
+            assert_eq!(progress, vec![(0, 1), (1, 1)], "completed operations don't imply assets or the document committed");
             assert_eq!(seen, db.edit_generation(), "rolled back imports must not wake readers");
             assert!(db.assets(AssetScope::All).expect("asset library").iter().all(|entry| entry.0 != assets[0].id()));
             let (revision, doc) = match branch {
@@ -1556,7 +1568,12 @@ mod tests {
             assert!(doc.metadata.page_one_name.is_none());
             assert!(matches!(db.apply_import(&design.id, branch, 0, &tx, &assets[..1]), Ok(Applied::Applied { revision: 1, .. })));
             let retry = ImportAsset::new("retry.png".into(), "image/png", b"sample bytes");
-            assert!(matches!(db.apply_import(&design.id, branch, 0, &tx, &[retry]), Ok(Applied::Duplicate { revision: 1 })));
+            progress.clear();
+            assert!(matches!(db.apply_import_with_progress(&design.id, branch, 0, &tx, &[retry], &mut |done, total| progress.push((done, total))), Ok(Applied::Duplicate { revision: 1 })));
+            assert!(progress.is_empty(), "a duplicate must not replay operations");
+            let stale = sheet_model::Transaction::new("Stale", tx.operations.clone());
+            assert!(matches!(db.apply_import_with_progress(&design.id, branch, 0, &stale, &[], &mut |done, total| progress.push((done, total))), Ok(Applied::Stale { revision: 1 })));
+            assert!(progress.is_empty(), "a stale import must not apply anything");
             assert_eq!(db.assets(AssetScope::All).unwrap().iter().filter(|entry| entry.0 == assets[0].id()).count(), 1);
         }
         assert_eq!(db.assets(AssetScope::All).unwrap().len(), 2);

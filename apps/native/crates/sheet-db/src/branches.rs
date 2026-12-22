@@ -319,6 +319,10 @@ impl Db {
     }
 
     pub(super) fn apply_draft_locked(&self, design: &str, id: &str, expected: i64, tx: &Transaction, author: &str) -> Result<Applied, DbError> {
+        self.apply_draft_progress_locked(design, id, expected, tx, author, &mut |_, _| {})
+    }
+
+    pub(super) fn apply_draft_progress_locked(&self, design: &str, id: &str, expected: i64, tx: &Transaction, author: &str, progress: &mut dyn FnMut(usize, usize)) -> Result<Applied, DbError> {
         let target = format!("draft:{id}");
         if let Some(revision) = self.duplicate_revision(design, &target, tx)? {
             return Ok(Applied::Duplicate { revision });
@@ -330,7 +334,7 @@ impl Db {
         if draft.revision != expected {
             return Ok(Applied::Stale { revision: draft.revision });
         }
-        let result = (*doc).clone().apply_indexed(tx).map_err(|(operation, source)| DbError::Apply { design: design.into(), operation, source })?;
+        let result = (*doc).clone().apply_indexed_with_progress(tx, progress).map_err(|(operation, source)| DbError::Apply { design: design.into(), operation, source })?;
         let changed_rows = self
             .conn
             .execute(

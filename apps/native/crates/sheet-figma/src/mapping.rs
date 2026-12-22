@@ -34,6 +34,8 @@ type Styles = sheet_model::Props;
 
 const NO_AUTO_LAYOUT: &str = "No Auto Layout was found in this import, so layers keep fixed positions. To get responsive flex layers in Sheet, turn on Auto Layout for the containers in Figma and import again.";
 
+const LARGE_DOCUMENT_NODES: usize = 25_000;
+
 struct Mapper<'a> {
     graph: &'a SceneGraph,
     grids: &'a HashSet<Guid>,
@@ -169,6 +171,12 @@ pub fn plan(
         component_limit,
         sheet_model::components::MAX_INSTANCES.saturating_sub(doc.instances.len()),
     );
+    let total_nodes = doc.nodes.len() + map.node_count;
+    if total_nodes > LARGE_DOCUMENT_NODES {
+        map.warnings.insert(0, format!(
+            "This import brings the design to {total_nodes} nodes. Designs above {LARGE_DOCUMENT_NODES} nodes may be slower to edit and render."
+        ));
+    }
     // A lone layer has no children to flow, so the hint only applies to nested ones.
     if map.flex_count == 0 && map.fixed.is_empty() && map.nested && !map.flex_in_templates() {
         map.warnings.insert(0, NO_AUTO_LAYOUT.into());
@@ -189,8 +197,12 @@ pub fn plan(
 impl Mapper<'_> {
     fn push(&mut self, node: Node) -> Result<NodeId, String> {
         if self.node_count >= self.limit {
+            let existing = MAX_NODES.saturating_sub(self.limit);
+            let required = self.node_count + 1;
+            let total = existing + required;
+            let available = self.limit;
             return Err(format!(
-                "Import would exceed Sheet's {MAX_NODES}-node limit. Import fewer layers at a time."
+                "Import needs at least {required} additional nodes ({total} total with the design's {existing} existing nodes), but only {available} node slots remain under Sheet's {MAX_NODES}-node limit. The import stopped counting at the limit; no layers were imported. Remove layers from the design or reduce the import."
             ));
         }
         let id = node.id().to_owned();

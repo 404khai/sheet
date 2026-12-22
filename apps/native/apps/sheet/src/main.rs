@@ -346,6 +346,7 @@ impl App {
 
     /// Runs `f` with the open editor and the database, when both are there.
     pub fn with_editor(&mut self, f: impl FnOnce(&mut Editor, &Db)) {
+        if self.figma_import.is_importing() { return; }
         let App { db, screen, .. } = self;
         if let (Ok(db), Screen::Editor(e)) = (db, screen) {
             f(e, db);
@@ -367,6 +368,7 @@ impl App {
     }
 
     pub(crate) fn with_home(&mut self, f: impl FnOnce(&mut Home, &Db)) {
+        if self.figma_import.is_importing() { return; }
         let App { db, screen, .. } = self;
         if let (Ok(db), Screen::Home(h)) = (db, screen) {
             f(h, db);
@@ -405,6 +407,7 @@ impl App {
     /// Shows design `id` in its tab: the one on screen, a tab behind it brought forward, or a
     /// new tab. The screen it replaces stays open behind it.
     pub fn open(&mut self, id: &str) {
+        if self.figma_import.is_importing() { return; }
         self.menu = None;
         self.palette = None;
         if self.editor().is_some_and(|e| e.design.id == id) {
@@ -488,6 +491,7 @@ impl App {
 
     /// Goes to the file browser; the open design stays in its tab.
     pub fn close_editor(&mut self) {
+        if self.figma_import.is_importing() { return; }
         #[cfg(target_os = "macos")]
         { self.editor_corner_hovered = false; }
         self.menu = None;
@@ -522,6 +526,7 @@ impl App {
     /// Closes design `id`'s tab, freeing its document, layout and history.
     /// Closing the tab shows the next one, or the files.
     pub fn close_tab(&mut self, id: &str) {
+        if self.figma_import.is_importing() { return; }
         self.menu = None;
         let Some(at) = self.tab_order.iter().position(|t| t == id) else { return };
         self.tab_order.remove(at);
@@ -588,6 +593,7 @@ impl App {
     }
 
     fn create_named(&mut self, name: &str) {
+        if self.figma_import.is_importing() { return; }
         let created = match &self.db {
             Ok(db) => db.create(name).map_err(|e| e.to_string()),
             Err(e) => Err(e.clone()),
@@ -671,6 +677,9 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let presence = s.presence.clone();
     let mut changed = onboarding::poll(s, tx);
     changed |= s.poll_figma_import(tx);
+    // The import owns the write transaction on a worker. Avoid focus/autosave
+    // work waiting for that writer from this UI thread; the modal owns input.
+    if s.figma_import.is_importing() { return changed; }
     changed |= repository::poll(s, tx);
     changed |= repository::picker::poll(s, tx);
     if let Some((_, until)) = &mut s.git_home_error {
@@ -903,6 +912,9 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(dialog) = &s.figma_import.link_dialog {
         root = root.child(figma_import::link_dialog(&s.theme(cx), dialog));
     }
+    if let Some(progress) = figma_import::progress_dialog(&s.theme(cx), &s.figma_import) {
+        root = root.child(progress);
+    }
     if let Some(dialog) = s.git_picker.view(&s.theme(cx)) {
         root = root.child(dialog);
     }
@@ -918,6 +930,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
 
 /// Tab navigation precedes focused controls. A recording owns the whole window.
 fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.figma_import.is_importing() { return true; }
     if s.git_review.is_some() {
         if ev.key == Key::Escape {
             repository::approval::decline(s);
@@ -1017,6 +1030,7 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.figma_import.is_importing() { return true; }
     if s.git_review.is_some() || s.git_picker.visible() { return false; }
     if s.settings.is_some() {
         if settings::shortcuts::capture(s, ev, tx) { return true; }

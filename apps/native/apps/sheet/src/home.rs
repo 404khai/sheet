@@ -471,9 +471,6 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
         main = main.child(row().w_full().mb(16.0).px(12.0).py(8.0).radius(10.0).continuous_corners().fill(t.destructive.alpha(0.1))
             .child(label(err.clone(), ty::SM, t.destructive).wrap().grow(1.0).min_w(0.0)));
     }
-    if s.figma_import.importing_from_home() {
-        main = main.child(label("Reading Figma layers…", ty::SM, t.muted_fg).key("home/figma-importing").mb(16.0));
-    }
     main = main.child(if empty {
         header::welcome(t, s, compact)
     } else {

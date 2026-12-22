@@ -43,7 +43,8 @@ pub use pages::{Page, PageId};
 pub use key::{Key, Props};
 
 pub const SCHEMA_VERSION: u32 = 3;
-pub const MAX_NODES: usize = 25_000;
+/// Shared safety ceiling for imports, edits, parsing and repository snapshots.
+pub const MAX_NODES: usize = 250_000;
 pub const PAGE_ATTRIBUTE: &str = "data-sheet-page";
 pub const NAME_ATTRIBUTE: &str = "data-name";
 pub const STAGE_MAIN_KEY: &str = "main";
