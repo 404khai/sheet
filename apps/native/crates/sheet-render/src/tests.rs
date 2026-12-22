@@ -1390,3 +1390,27 @@ fn background_repeat_applies_to_radial_and_repeating_gradients() {
     assert_eq!(background_tiles(stripes, no_images()).len(), 10, "without a size the pattern still covers the box");
     assert_eq!(background_tiles(&format!("{stripes};background-size:40px 40px"), no_images()), vec![[0.0, 0.0, 40.0, 40.0]]);
 }
+
+#[test]
+fn svg_gradients_resolve_stop_color_and_transforms_flip_shapes() {
+    let html = r##"<div style="width:40px;height:40px;background:#ffffff">
+        <svg viewBox="0 0 40 40" width="40" height="40">
+            <defs>
+                <linearGradient id="warm"><stop offset="0%" stop-color="#ff6600"/><stop offset="100%" stop-color="#ff8800"/></linearGradient>
+            </defs>
+            <g transform="translate(40 0) scale(-1 1)">
+                <rect x="0" y="0" width="20" height="40" fill="url(#warm)"/>
+            </g>
+        </svg>
+    </div>"##;
+    let doc = Document::empty("svg-grad", "SvgGrad", 0.);
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("svg-grad", plan.operations)).expect("insert").document;
+    let cap = crate::capture(std::sync::Arc::new(doc), &opts(None, 1.0)).expect("capture");
+    let img = image::load_from_memory(&cap.bytes).expect("png").to_rgba8();
+    // Flipped rect covers x=20..40 (right half) in warm orange, leaving x=0..20 white.
+    let left = img.get_pixel(10, 20).0;
+    let right = img.get_pixel(30, 20).0;
+    assert!(left[0] > 240 && left[1] > 240 && left[2] > 240, "left half should stay white: {left:?}");
+    assert!(right[0] > 200 && right[1] > 80 && right[2] < 40, "right half should paint warm orange, not black: {right:?}");
+}
