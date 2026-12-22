@@ -256,6 +256,59 @@ mod components {
     }
 
     #[test]
+    fn relink_maps_prop_targets_and_preserves_existing_values() {
+        use crate::components::{PropDef, PropKind, PropValue};
+        let mut doc = relink_fixture();
+        for (component, root, text) in [("c", "t", "tt"), ("library", "library-root", "library-text")] {
+            doc = run(&doc, vec![Operation::ComponentSetProps {
+                id: component.into(),
+                props: vec![
+                    PropDef { name: "label".into(), kind: PropKind::Text { target: text.into() } },
+                    PropDef { name: "hint".into(), kind: PropKind::Attribute { target: root.into(), attribute: "title".into() } },
+                    PropDef { name: "visible".into(), kind: PropKind::Boolean { default: true, target: Some(root.into()) } },
+                    PropDef { name: "size".into(), kind: PropKind::Variant { options: vec!["sm".into(), "lg".into()], default: "sm".into() } },
+                ],
+            }]).document;
+        }
+        doc = run(&doc, vec![Operation::InstanceSetProps {
+            instance_id: "use".into(),
+            props: [
+                ("label".into(), Some(PropValue::Text("Buy".into()))),
+                ("hint".into(), Some(PropValue::Text("Purchase".into()))),
+                ("visible".into(), Some(PropValue::Bool(true))),
+            ].into(),
+        }]).document;
+        let op = doc.plan_relink("use", &["library".into()]).expect("independent template IDs");
+        let result = run(&doc, vec![op]);
+        assert_eq!(result.document.nodes, doc.nodes);
+        assert_eq!(result.document.instances["use"].props, doc.instances["use"].props);
+        assert_eq!(result.document.instances["use"].component_id, "library");
+        assert!(result.document.instances["use"].bindings.values().any(|id| id == "library-text"));
+        assert_eq!(result.document.apply(&result.inverse).unwrap().document, doc);
+
+        // Even a valid target is incompatible if it points to a different corresponding node.
+        let mut wrong = doc.clone();
+        wrong.components.get_mut("library").unwrap().props[2].kind =
+            PropKind::Boolean { default: true, target: Some("library-text".into()) };
+        assert!(wrong.plan_relink("use", &["library".into()]).is_err());
+        let mut wrong = doc.clone();
+        wrong.components.get_mut("library").unwrap().props[2].kind =
+            PropKind::Boolean { default: false, target: Some("library-root".into()) };
+        assert!(wrong.plan_relink("use", &["library".into()]).is_err());
+        let mut wrong = doc.clone();
+        wrong.components.get_mut("library").unwrap().props[1].kind =
+            PropKind::Attribute { target: "library-root".into(), attribute: "aria-label".into() };
+        assert!(wrong.plan_relink("use", &["library".into()]).is_err());
+        let mut wrong = doc.clone();
+        wrong.components.get_mut("library").unwrap().props[0].name = "caption".into();
+        assert!(wrong.plan_relink("use", &["library".into()]).is_err());
+        let mut wrong = doc.clone();
+        wrong.components.get_mut("library").unwrap().props[1].kind =
+            PropKind::Slot { target: "library-root".into() };
+        assert!(wrong.plan_relink("use", &["library".into()]).is_err());
+    }
+
+    #[test]
     fn relink_refuses_ambiguity_near_matches_and_stale_batches() {
         let doc = relink_fixture();
         assert!(doc.plan_relink("use", &["library".into(), "other".into()]).unwrap_err().contains("ambiguous"));

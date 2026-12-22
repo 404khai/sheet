@@ -37,13 +37,13 @@ impl Document {
         }
         if a.name.trim().is_empty()
             || a.name != b.name
-            || a.props != b.props
             || a.stylesheet_id != b.stylesheet_id
             || a.program.is_some()
             || b.program.is_some()
             || old.source.is_some()
             || old.populated
             || a.slot_targets().next().is_some()
+            || b.slot_targets().next().is_some()
         {
             return Err("incompatible interface, slot or code usage".into());
         }
@@ -64,6 +64,7 @@ impl Document {
         next.component_id = b.id.clone();
         let index = self.index();
         let mut stack = vec![(left, right)];
+        let mut correspondence = HashMap::new();
         let mut count = 0;
         while let Some((x, y)) = stack.pop() {
             count += 1;
@@ -111,10 +112,28 @@ impl Document {
                 return Err("different template content or geometry".into());
             }
             stack.extend(index.children(x).iter().zip(index.children(y)));
+            correspondence.insert(x, y);
             next.bindings.insert(id.clone(), y.clone());
         }
         if count != live.len() {
             return Err("extra bindings".into());
+        }
+        // Prop targets are local template IDs. Compare the interface only after
+        // the ordered tree walk establishes which nodes correspond.
+        let mut props = a.props.clone();
+        for prop in &mut props {
+            use crate::components::PropKind;
+            let target = match &mut prop.kind {
+                PropKind::Text { target } | PropKind::Attribute { target, .. } => Some(target),
+                PropKind::Boolean { target, .. } => target.as_mut(),
+                _ => None,
+            };
+            if let Some(target) = target {
+                *target = (*correspondence.get(target).ok_or("unmapped prop target")?).clone();
+            }
+        }
+        if props != b.props {
+            return Err("incompatible prop interface".into());
         }
         for id in next.bindings.keys() {
             let node = self.nodes.get(id).ok_or("missing live node")?;
