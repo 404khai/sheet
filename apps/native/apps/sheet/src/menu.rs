@@ -172,9 +172,9 @@ pub fn import_button(t: &Theme) -> El {
 #[cfg(target_os = "macos")]
 pub fn install_file_menu(app: rune::App<App>) -> rune::App<App> {
     let item = |(id, title, action): FileAction| rune::MenuItem::new(title, action).id(id).menu("File");
-    app.menu_item(rune::MenuItem::new("Check for Updates…", |s: &mut App, _| {
-        s.show_updates();
+    app.menu_item(rune::MenuItem::new("Check for Updates…", |s: &mut App, tx| {
         s.check_for_updates();
+        tx.animated();
     }).id("app/updates").after("orderFrontStandardAboutPanel:"))
         .menu_item(item(NEW_DESIGN))
         .menu_item(item(GIT))

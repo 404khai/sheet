@@ -51,6 +51,7 @@ use shortcuts::Command;
 mod store_watch;
 #[cfg(target_os = "macos")]
 mod updates;
+mod update_toast;
 mod sound;
 mod lens;
 mod theme;
@@ -144,6 +145,7 @@ pub struct App {
     pub settings: Option<settings::Settings>,
     #[cfg(target_os = "macos")]
     updates: Option<updates::Updates>,
+    update_toast: update_toast::UpdateToast,
     /// Layers copied with ⌘C, as their subtrees (parents first).
     pub clipboard: sheet_model::clipboard::Layers,
     /// The HTML that copy also put on the system clipboard, so paste can tell its own copy
@@ -280,6 +282,7 @@ impl App {
             settings: None,
             #[cfg(target_os = "macos")]
             updates: None,
+            update_toast: Default::default(),
             clipboard: Default::default(),
             clipboard_html: String::new(),
             figma_import: figma_import::ImportState::default(),
@@ -679,12 +682,9 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             tx.wake_at(*until);
         }
     }
-    #[cfg(target_os = "macos")]
-    if let Some(updates) = &mut s.updates {
-        changed |= updates.poll(tx, s.settings.as_ref().is_some_and(|st| st.section == settings::Section::Updates));
-    }
-    // An update check and the agent status answer from threads: look often while one is
-    // pending, and redraw only when an answer lands.
+    changed |= update_toast::poll(s, clock, tx);
+    // The agent status answers from a thread: look often while it is pending, and redraw
+    // only when the answer lands.
     if let Some(st) = s.settings.as_mut() {
         if st.busy() {
             tx.wake_after(std::time::Duration::from_millis(100));
@@ -874,13 +874,12 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     // `instant_changes`: layout, text, mounts and screen switches land at once instead of on
     // Rune's default springs and fades. Menus, dialogs and toasts opt back in.
     let mut root = el().key("root").w_full().h_full().instant_changes().child(screen);
+    let update = update_toast::view(s, &s.theme(cx));
     if let Some((message, _)) = &s.git_home_error {
         let toast = widgets::toast(&s.theme(cx), "git/error", message, widgets::Notice::Error, |s| s.git_home_error = None);
-        root = root.child(el().pin(None, None, Some(20.), Some(20.)).child(toast));
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(notice) = updates::notice(s, &s.theme(cx)) {
-        root = root.child(notice);
+        // The top corner while the update card has the bottom one.
+        let (top, bottom) = if update.is_some() { (Some(64.), None) } else { (None, Some(20.)) };
+        root = root.child(el().pin(None, top, Some(20.), bottom).child(toast));
     }
     // The welcome covers the window while it is up, and fades off the file list at the end.
     if s.onboarding.is_some() {
@@ -909,6 +908,10 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     if let Some(review) = &s.git_review {
         root = root.child(repository::approval::view(&s.theme(cx), review));
+    }
+    // Last, and live over dialogs: a check started in Settings answers here.
+    if let Some(card) = update {
+        root = root.child(card.pin(None, None, Some(20.), Some(20.)).modal_exempt(true));
     }
     root
 }
@@ -1344,6 +1347,54 @@ fn scene_palette_dark(s: &mut App) {
     s.theme_choice = ThemeChoice::Dark;
 }
 
+/// The update card at each step, over Home; the last two sit over Settings and in dark.
+fn scene_update(s: &mut App, phase: update_toast::Phase) {
+    s.theme_choice = ThemeChoice::Light;
+    s.update_toast = update_toast::UpdateToast::pin(phase);
+}
+
+fn scene_update_checking(s: &mut App) {
+    scene_update(s, update_toast::Phase::Checking);
+}
+
+fn scene_update_offer(s: &mut App) {
+    scene_update(s, update_toast::Phase::Offer { version: "1.1.0".into(), page: None });
+}
+
+fn scene_update_progress(s: &mut App) {
+    let work = update_toast::Work::Downloading { done: 26_400_000, total: 41_800_000 };
+    scene_update(s, update_toast::Phase::Working { version: "1.1.0".into(), work });
+}
+
+fn scene_update_ready(s: &mut App) {
+    scene_update(s, update_toast::Phase::Ready { version: "1.1.0".into() });
+}
+
+fn scene_update_current(s: &mut App) {
+    scene_update(s, update_toast::Phase::Current);
+}
+
+fn scene_update_failed(s: &mut App) {
+    let detail = "Check your connection and try again, or download it yourself.".into();
+    scene_update(s, update_toast::Phase::Failed { title: "Couldn’t download the update", detail });
+}
+
+fn scene_update_settings(s: &mut App) {
+    scene_update_offer(s);
+    s.open_settings();
+    if let Some(st) = &mut s.settings { st.section = settings::Section::Updates; }
+}
+
+fn scene_update_offer_dark(s: &mut App) {
+    scene_update_offer(s);
+    s.theme_choice = ThemeChoice::Dark;
+}
+
+fn scene_update_progress_dark(s: &mut App) {
+    scene_update_progress(s);
+    s.theme_choice = ThemeChoice::Dark;
+}
+
 /// A long error toast over the inspector in light, with a deep layer selected so the
 /// Variables panel lists what it uses; `toast-dark` is the same in dark.
 fn scene_toast(s: &mut App) {
@@ -1387,7 +1438,7 @@ fn main() {
     let maximize = cfg!(any(target_os = "linux", target_os = "windows")) && !rune::is_headless();
     let size = if maximize { (1120., 660.) } else { (1440., 900.) };
     let spec = AppSpec::<App> {
-        scenes: &[("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
+        scenes: &[("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("update-checking", scene_update_checking), ("update-offer", scene_update_offer), ("update-progress", scene_update_progress), ("update-ready", scene_update_ready), ("update-current", scene_update_current), ("update-failed", scene_update_failed), ("update-settings", scene_update_settings), ("update-offer-dark", scene_update_offer_dark), ("update-progress-dark", scene_update_progress_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
         min_size: Some((960.0, 620.0)),
         on_key: Some(on_key),
         poll: Some(poll),
@@ -1456,6 +1507,7 @@ fn main() {
                     }
                 }
             }
+            state.check_release_at_launch();
             let window = handle.clone();
             state.player.observe_window(move || window.is_visible() && window.is_minimized() != Some(true));
             let activity = handle.clone();

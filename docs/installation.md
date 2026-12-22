@@ -101,10 +101,10 @@ Output lands in `apps/native/target/bundle/` (`Sheet.app` and `Sheet.dmg`, which
 
 In bundled Apple Silicon builds, use **Sheet → Check for Updates…** or **Settings → About**:
 
-- Installed Apple Silicon builds check GitHub after launch and every ten minutes while active.
-- By default, Sheet downloads and verifies updates in the background, then installs on quit without reopening.
-- Choose **Restart now** to apply immediately, or disable **Automatic updates** for manual checks and restarts only.
-- Run Sheet from a writable Applications folder, not from a mounted DMG. Debug and unbundled builds show a manual link to GitHub Releases; headless runs never start the updater.
+- Installed Apple Silicon builds check GitHub about two seconds after launch and every ten minutes while active. Turn off **Settings → About → Check automatically** to check only by hand.
+- A new release shows a card in the bottom-right corner. **Update now** downloads and verifies it there with live progress; nothing downloads before that. **Not now** hides that version until the next launch or manual check.
+- When the download is ready, choose **Restart** to apply it. If you quit instead, Sheet installs it on the way out without reopening.
+- Run Sheet from a writable Applications folder, not from a mounted DMG. Other builds, including Intel, Windows and Linux, show the same card with a **Download** button that opens GitHub Releases (debug builds only when you check by hand); headless runs never start the updater.
 
 ### Release signing mechanics
 

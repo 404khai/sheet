@@ -23,9 +23,9 @@ Sheet uses **Rust 2024** and pins toolchain `1.99.1` in [apps/native/rust-toolch
 
 ## macOS updates
 
-### "Check for Updates" opens GitHub instead of installing automatically
+### The update card says "Download" instead of "Update now"
 
-- Automatic signed updates run only in bundled Apple Silicon `Sheet.app` release builds launched from a **writable Applications folder** — not when launched directly from the mounted `.dmg`, and not in debug/unbundled `cargo run` builds or headless runs.
+- In-app signed updates run only in bundled Apple Silicon `Sheet.app` release builds launched from a **writable Applications folder** — not when launched directly from the mounted `.dmg`, and not in debug/unbundled `cargo run` builds or headless runs.
 - Drag `Sheet.app` into `/Applications` (or `~/Applications`) and relaunch it from there.
 
 ## Play and editor UI
