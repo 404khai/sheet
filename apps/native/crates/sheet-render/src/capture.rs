@@ -198,10 +198,8 @@ fn straight_alpha(pixels: &mut [u8]) {
     }
 }
 
-type ShaderBox<'a> = (&'a str, &'static sheet_shaders::Shader, sheet_shaders::Params, (f32, f32));
-
-/// The shader layers that show in `region`, with the size each is drawn at.
-fn shader_boxes<'a>(doc: &Document, styled: &'a StyledTree, layout: &Layout, screen: Option<usize>, region: Option<[f32; 4]>) -> Vec<ShaderBox<'a>> {
+fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layout, scale: f32, screen: Option<usize>, region: Option<[f32; 4]>) -> Frames {
+    let mut out = Frames::default();
     let mut shaders = Vec::new();
     for b in layout.boxes.iter().filter(|b| !b.anonymous) {
         let node = &styled.nodes[b.styled];
@@ -231,12 +229,6 @@ fn shader_boxes<'a>(doc: &Document, styled: &'a StyledTree, layout: &Layout, scr
         let Some((shader, params)) = sheet_shaders::info(doc.nodes.get(id)) else { continue };
         shaders.push((id, shader, params, (b.rect[2], b.rect[3])));
     }
-    shaders
-}
-
-fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layout, scale: f32, screen: Option<usize>, region: Option<[f32; 4]>) -> Frames {
-    let mut out = Frames::default();
-    let shaders = shader_boxes(doc, styled, layout, screen, region);
     if shaders.is_empty() { return out; }
     let mut renderer = sheet_shaders::Renderer::new(gpu);
     let draws: Vec<_> = shaders.iter().map(|(_, shader, params, size)| {
@@ -441,8 +433,7 @@ pub(crate) fn draw_with<T>(gpu: Result<Arc<Gpu>, CaptureError>, mut scene: Scene
             scene.shaders = surface_stills(adapter, &scene.doc, &scene.styled, &scene.layout, ratio.max(2.0), scene.screen, Some(scene.region));
         }
     });
-    let shader_missing = shader_boxes(&scene.doc, &scene.styled, &scene.layout, scene.screen, Some(scene.region))
-        .iter().any(|(id, ..)| !scene.shaders.nodes.contains_key(*id));
+    let shader_missing = preview::shader_missing(&scene);
     let mut rt = Runtime::new(scene, view, (w, h), rune::Env::new(false, ratio));
     rt.set_transparent(transparent);
     // Huge readbacks (48+ MiB RGBA) serialize end-to-end; normal pages overlap

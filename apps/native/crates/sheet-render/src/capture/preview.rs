@@ -94,6 +94,11 @@ fn atlas_view(cells: &Vec<AtlasCell>, _: &mut rune::Cx<Vec<AtlasCell>>) -> rune:
 }
 
 pub fn page_atlas(doc: Arc<Document>, pages: &[sheet_model::PageId], images: &crate::Images) -> Result<(Captured, Vec<AtlasPage>), CaptureError> {
+    page_atlas_with(super::gpu().ok(), doc, pages, images)
+}
+
+/// `gpu` is a parameter so a test can draw without one.
+fn page_atlas_with(gpu: Option<Arc<rune::render::Gpu>>, doc: Arc<Document>, pages: &[sheet_model::PageId], images: &crate::Images) -> Result<(Captured, Vec<AtlasPage>), CaptureError> {
     let count = pages.len() as u32;
     if count == 0 || pages.len() > sheet_model::MAX_NODES + 1 {
         return Err(CaptureError::InvalidPreview("Invalid shared page count."));
@@ -102,7 +107,7 @@ pub fn page_atlas(doc: Arc<Document>, pages: &[sheet_model::PageId], images: &cr
     let side = (2304 / cols).min(896) & !1;
     let (width, height) = (side * cols, side * count.div_ceil(cols));
     let images = images.at_most(side);
-    let gpu = super::gpu().ok();
+    let mut shaders_missing = false;
     let mut cells = Vec::with_capacity(pages.len());
     let mut metadata = Vec::with_capacity(pages.len());
     for (i, page) in pages.iter().enumerate() {
@@ -114,15 +119,16 @@ pub fn page_atlas(doc: Arc<Document>, pages: &[sheet_model::PageId], images: &cr
         if let Some(gpu) = &gpu {
             scene.shaders = super::surface_stills(gpu, &doc, &scene.styled, &scene.layout, scale, None, Some(scene.region));
         }
+        shaders_missing |= shader_missing(&scene);
         metadata.push(AtlasPage { region: scene.region, crop, layers });
         cells.push(AtlasCell { scene, scale, crop });
     }
     let mut rt = rune::Runtime::new(cells, atlas_view, (width as f32, height as f32), rune::Env::new(false, 1.));
     rt.set_transparent(true);
-    let mut rgba = super::draw_pixels(gpu.as_ref(), width, height, &mut rt, true)?.rgba;
+    let super::Drawn { mut rgba, approximate, .. } = super::draw_pixels(gpu.as_ref(), width, height, &mut rt, true)?;
     super::straight_alpha(&mut rgba);
     let bytes = super::webp_bytes(&rgba, width, height, 72., 2)?;
-    Ok((Captured { bytes, width, height, format: ImageFormat::Webp, approximate: false }, metadata))
+    Ok((Captured { bytes, width, height, format: ImageFormat::Webp, approximate: approximate || shaders_missing }, metadata))
 }
 
 impl PagePreview {
@@ -271,6 +277,17 @@ fn in_frame(scene: &Scene, styled: usize, mut rect: [f32; 4]) -> bool {
     screen.is_none() && intersection(scene.region, rect).is_some()
 }
 
+/// Whether a shader that shows in the frame has no still to draw.
+pub(super) fn shader_missing(scene: &Scene) -> bool {
+    scene.layout.boxes.iter().filter(|b| !b.anonymous).any(|b| {
+        scene.styled.nodes[b.styled].node_id().is_some_and(|id| {
+            sheet_shaders::info(scene.doc.nodes.get(id)).is_some()
+                && !scene.shaders.nodes.contains_key(id)
+                && in_frame(scene, b.styled, b.rect)
+        })
+    })
+}
+
 fn skipped_images(scene: &Scene, painted: &crate::images::Painted) -> Vec<SkippedImage> {
     let reason = |src: &str| match painted.get(src.trim()) {
         Some(reason) => *reason,
@@ -317,6 +334,20 @@ fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout, r
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{doc, shader_doc, styled_frame};
+
+    #[test]
+    fn an_atlas_drawn_without_a_gpu_reports_what_it_left_out() {
+        for (name, sample, approximate) in [
+            ("flat boxes", doc(), false),
+            ("blur", styled_frame(doc(), "filter", "blur(8px)"), true),
+            ("shader", shader_doc("f"), true),
+            ("transparent shader", styled_frame(shader_doc("f"), "opacity", "0"), false),
+        ] {
+            let (atlas, _) = page_atlas_with(None, Arc::new(sample), &[None], &crate::Images::default()).expect(name);
+            assert_eq!(atlas.approximate, approximate, "{name}");
+        }
+    }
 
     #[test]
     fn full_page_recording_waits_for_the_final_pixel_budget() {

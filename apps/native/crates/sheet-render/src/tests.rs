@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::*;
 
-fn doc() -> Document {
+pub(crate) fn doc() -> Document {
     let json = r##"{
       "model":"web","schemaVersion":3,"id":"d","name":"Doc",
       "nodes":{
@@ -398,19 +398,34 @@ fn a_capture_without_an_adapter_paints_a_blurred_layer_degraded_instead_of_faili
     assert!(near(page.get_pixel(150, 100), [255, 0, 0]), "the blurred frame keeps its colour");
 }
 
+/// `doc()` with `id` drawn by a shader.
+pub(crate) fn shader_doc(id: &str) -> Document {
+    let mut d = doc();
+    let Some(sheet_model::Node::Element(frame)) = d.nodes.get_mut(id) else { panic!("frame") };
+    frame.attributes.insert(sheet_shaders::NAME_ATTRIBUTE.into(), sheet_shaders::all()[0].name.clone());
+    d
+}
+
+/// `d` with one more inline style on `f`.
+pub(crate) fn styled_frame(mut d: Document, name: &str, value: &str) -> Document {
+    let Some(sheet_model::Node::Element(frame)) = d.nodes.get_mut("f") else { panic!("frame") };
+    frame.styles.insert(name.into(), value.into());
+    d
+}
+
 #[test]
 fn a_capture_without_an_adapter_reports_missing_transforms_and_shaders() {
-    let mut skewed = doc();
-    let Some(sheet_model::Node::Element(frame)) = skewed.nodes.get_mut("f") else { panic!("frame") };
-    frame.styles.insert("transform".into(), "skewX(20deg)".into());
-    let mut shader = doc();
-    let Some(sheet_model::Node::Element(frame)) = shader.nodes.get_mut("f") else { panic!("frame") };
-    frame.attributes.insert(sheet_shaders::NAME_ATTRIBUTE.into(), sheet_shaders::all()[0].name.clone());
-    for (name, sample) in [("skew", skewed), ("shader", shader)] {
+    for (name, sample, approximate) in [
+        ("skew", styled_frame(doc(), "transform", "skewX(20deg)"), true),
+        ("shader", shader_doc("f"), true),
+        ("invisible shader", styled_frame(shader_doc("f"), "visibility", "hidden"), false),
+        ("transparent shader", styled_frame(shader_doc("f"), "opacity", "0"), false),
+        ("shader in a transparent frame", styled_frame(shader_doc("b"), "opacity", "0"), false),
+    ] {
         let page = capture::scene(Arc::new(sample), &opts(None, 1.0), true).expect("scene");
         let (shot, ()) = capture::draw_with(Err(CaptureError::Gpu("no adapter".into())), page, 1.0, ImageFormat::Png, false, |_, _| ())
             .expect("the software painter draws the page");
-        assert!(shot.approximate, "{name}");
+        assert_eq!(shot.approximate, approximate, "{name}");
     }
 }
 
