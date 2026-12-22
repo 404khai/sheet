@@ -885,6 +885,40 @@ fn write_html_resolves_bundled_icons_and_rejects_invalid_requests_atomically() {
 }
 
 #[test]
+fn inline_icons_keep_their_size_in_stretched_rows_and_headless_pngs() {
+    let dir = tempfile::tempdir().expect("temp");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("icons.db"), Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    let design = call(addr, &sid, "createDesign", json!({"name":"Icons"})).0["id"].clone();
+    let frame = call(addr, &sid, "createFrame", json!({"designId":design,"width":240,"height":80})).0["frameId"].clone();
+    let send = |name: &str, args: Value| post(addr, Some(&sid), &json!({
+        "id":2, "method":"tools/call", "params":{"name":name,"arguments":args},
+    })).1["result"]["content"].clone();
+    let preview = send("writeHtml", json!({
+        "designId":design, "parentId":frame, "preview":"final",
+        "html":"<style>.large{width:36px;height:36px}</style><div style='display:flex;width:240px;height:24px;gap:8px;color:black'><sheet-icon name='heart' size='12'/><sheet-icon name='heart' size='18'/><sheet-icon name='heart'/><sheet-icon name='heart' size='18' class='large'/></div>"
+    }));
+    let shot = send("getWebScreenshot", json!({"designId":design,"rootId":frame}));
+    assert_eq!(preview[1], shot[0]);
+    let bytes = shot[0]["data"].as_str().and_then(crate::base64_decode).expect("PNG");
+    let png = image::load_from_memory(&bytes).expect("image").to_rgb8();
+    let mut widths = Vec::new();
+    let mut width = 0;
+    for x in 0..png.width() {
+        if (0..png.height()).any(|y| png.get_pixel(x, y)[0] < 160) {
+            width += 1;
+        } else if width > 0 {
+            widths.push(width);
+            width = 0;
+        }
+    }
+    assert_eq!(widths.len(), 4, "{widths:?}");
+    for (ink, size) in widths.iter().zip([12, 18, 24, 36]) {
+        assert!((size * 4 / 5..=size).contains(ink), "{widths:?}");
+    }
+}
+
+#[test]
 fn write_html_previews_the_committed_frame_and_finishes_only_on_request() {
     let dir = tempfile::tempdir().expect("catalog");
     let presence = crate::Presence::default();

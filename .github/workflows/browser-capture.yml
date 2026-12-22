@@ -1,0 +1,43 @@
+name: Browser capture
+
+on:
+  pull_request:
+    paths:
+      - "extensions/browser-capture/**"
+      - "apps/native/apps/sheet/icons/linux/**"
+      - "apps/site/public/fonts/Allo-Latin.woff2"
+      - "apps/site/public/fonts/allo-license.txt"
+      - "apps/native/crates/sheet-css/src/cascade.rs"
+      - "apps/native/crates/sheet-server/src/capture*"
+      - "apps/native/crates/sheet-server/src/capture/**"
+      - ".github/workflows/browser-capture.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Load the unpacked extension and capture a local page
+        working-directory: extensions/browser-capture
+        run: |
+          npm ci
+          npm test
+      - name: Check the scripts embedded in Sheet
+        run: git diff --exit-code -- extensions/browser-capture/generated
+      - uses: ./.github/actions/setup-native
+      - name: Test native Chrome capture and headless icon sizes
+        working-directory: apps/native
+        run: cargo test --locked --release -p sheet-server --lib -- --include-ignored chrome browser_capture inline_icons

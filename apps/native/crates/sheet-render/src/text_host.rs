@@ -64,6 +64,7 @@ fn resolve_family(css: &str) -> Family {
         }
         match p.to_ascii_lowercase().as_str() {
             "" => {}
+            "allo" => named.push("Allo Variable".to_owned()),
             "inter" => named.push(crate::fonts::CANVAS_INTER.to_owned()),
             _ => named.push(p.to_owned()),
         }
