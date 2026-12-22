@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Document, ElementNode, Node, NodeId};
 
-pub const MAX_COMPONENTS: usize = 256;
-pub const MAX_INSTANCES: usize = 2_000;
+pub const MAX_COMPONENTS: usize = 4_096;
+pub const MAX_INSTANCES: usize = 20_000;
 pub const MAX_NESTING: usize = 32;
 
 pub const MAX_PROPS: usize = 64;

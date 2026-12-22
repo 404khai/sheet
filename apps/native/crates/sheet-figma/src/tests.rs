@@ -8,6 +8,48 @@ use sheet_model::{Document, Transaction};
 use super::*;
 
 #[test]
+fn large_imports_warn_and_remain_editable_above_the_old_limit() {
+    let children: Vec<_> = (0..25_001).map(|index| json!({
+        "id":format!("1:{index}"), "type":"RECTANGLE", "name":"Cell", "size":{"x":10,"y":10}
+    })).collect();
+    let import = from_rest(&json!({"document":{
+        "id":"0:0", "type":"DOCUMENT", "children":[{
+            "id":"0:1", "type":"CANVAS", "name":"Library", "children":children
+        }]
+    }})).expect("large Figma response");
+    let doc = Document::empty("large", "Large", 1.0);
+    let plan = import.plan(&doc, Placement::Pages, &BTreeMap::new()).expect("large import");
+    assert_eq!(plan.layer_count, 25_001);
+    // The report displays only its first 100 notes; keep capacity advice visible.
+    assert!(plan.warnings.first().is_some_and(|warning| warning.contains("25001 nodes") && warning.contains("slower")));
+    let applied = doc.apply(&Transaction::new("Import library", plan.operations)).expect("apply large import");
+    assert_eq!(applied.document.nodes.len(), 25_001);
+    assert_eq!(Document::parse(&applied.document.to_json()).expect("reopen import"), applied.document);
+}
+
+#[test]
+fn import_limit_errors_report_existing_available_and_minimum_required_nodes() {
+    let import = from_rest(&json!({"document":{
+        "id":"1:1", "type":"TEXT", "name":"Label", "characters":"Hello", "size":{"x":10,"y":10}
+    }})).expect("text response");
+    let mut doc = Document::empty("full", "Full", 1.0);
+    let filler = sheet_model::frames::page_node(sheet_model::frames::PageSpec {
+        name: "Filler", order: 1.0, width: 10.0, height: 10.0, background: None, open: true,
+    });
+    for index in 0..sheet_model::MAX_NODES - 1 {
+        doc.nodes.insert(format!("filler-{index}"), filler.clone());
+    }
+    let error = import.plan(&doc, Placement::Selection { page: None, origin: [0.0, 0.0] }, &BTreeMap::new())
+        .err().expect("text needs an element and a text node");
+    assert!(error.contains("at least 2 additional nodes"), "{error}");
+    assert!(error.contains(&format!("{} existing nodes", sheet_model::MAX_NODES - 1)), "{error}");
+    assert!(error.contains(&format!("{} total", sheet_model::MAX_NODES + 1)), "{error}");
+    assert!(error.contains("only 1 node slots remain"), "{error}");
+    assert!(error.contains("no layers were imported"), "{error}");
+    assert_eq!(doc.nodes.len(), sheet_model::MAX_NODES - 1);
+}
+
+#[test]
 fn figma_file_and_clipboard_share_the_kiwi_mapper() {
     let canvas = design_canvas();
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));

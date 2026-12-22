@@ -1,6 +1,32 @@
 use super::*;
 use crate::ops::NodePatch;
 
+#[test]
+fn large_documents_round_trip_and_keep_the_node_ceiling_atomic() {
+    let mut doc = Document::empty("large", "Large", 1.0);
+    let node = |index: usize| Node::Text(TextNode {
+        id: format!("text-{index}"), parent_id: None, order: index as f64, text: "x".into(),
+    });
+    for index in 0..MAX_NODES - 1 {
+        let node = node(index);
+        doc.roots.push(node.id().into());
+        doc.nodes.insert(node.id().into(), node);
+    }
+    let tx = Transaction::new("Last node", vec![Operation::NodeInsert { node: node(MAX_NODES - 1) }]);
+    let applied = doc.apply(&tx).expect("insert at the raised ceiling");
+    assert_eq!(applied.document.nodes.len(), MAX_NODES);
+    let reopened = Document::parse(&applied.document.to_json()).expect("reopen large document");
+    assert_eq!(reopened, applied.document);
+    let too_many = Transaction::new("Over limit", vec![Operation::NodeInsert { node: node(MAX_NODES) }]);
+    assert!(matches!(reopened.apply(&too_many), Err(ApplyError::TooManyNodes)));
+    assert_eq!(reopened.nodes.len(), MAX_NODES);
+    assert_eq!(reopened.apply(&applied.inverse).expect("undo").document, doc);
+    let mut over = reopened;
+    let extra = node(MAX_NODES);
+    over.nodes.insert(extra.id().into(), extra);
+    assert!(matches!(Document::parse(&over.to_json()), Err(ParseError::TooManyNodes { count }) if count == MAX_NODES + 1));
+}
+
 fn sample() -> Document {
     let json = r#"{
       "model":"web","schemaVersion":3,"id":"d","name":"Doc",
@@ -179,6 +205,32 @@ mod components {
             stylesheet: None,
         }])
         .document
+    }
+
+    #[test]
+    fn enterprise_libraries_exceed_the_old_component_and_instance_caps() {
+        let doc = with_button();
+        let mut operations = Vec::new();
+        for index in 1..257 {
+            let id = format!("component-{index}");
+            let root = format!("template-{index}");
+            operations.push(Operation::ComponentDefine {
+                component: Component { id, name: "Button".into(), template_root_ids: vec![root.clone()], stylesheet_id: None, description: None, props: Vec::new(), program: None },
+                template: vec![el(&root, None, "button")], stylesheet: None,
+            });
+        }
+        for index in 0..2_001 {
+            operations.push(Operation::InstanceCreate {
+                id: Some(format!("instance-{index}")), root_id: None, component_id: "c".into(),
+                parent_id: Some("f".into()), order: index as f64, props: Default::default(), slots: Default::default(),
+            });
+        }
+        let applied = run(&doc, operations);
+        assert_eq!(applied.document.components.len(), 257);
+        assert_eq!(applied.document.instances.len(), 2_001);
+        let reopened = Document::parse(&applied.document.to_json()).expect("reopen library");
+        assert_eq!(reopened, applied.document);
+        assert_eq!(reopened.apply(&applied.inverse).expect("undo library").document, doc);
     }
 
     #[test]
