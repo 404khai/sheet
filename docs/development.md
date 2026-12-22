@@ -98,7 +98,7 @@ SHEET_SCENE_DESIGN="Crypto Profile Card" target/debug/sheet --snap editor.png --
 target/debug/sheet --script drag.json --scene editor --snap after.png --at 2
 ```
 
-- `--scene <name>` selects a built-in scene (for example `editor`, `inspector`, `component`, `layers`, `motion`, `settings`, `palette`, `dark`, `welcome`).
+- `--scene <name>` selects a built-in scene (for example `editor`, `inspector`, `component`, `layers`, `motion`, `settings`, `palette`, `dark`, `welcome`, `update-offer`, `update-progress`).
 - `SHEET_SCENE_DESIGN` picks the design by name or ID (otherwise the most recently edited design opens).
 - `--realtime` lets live Paper shaders step on wall-clock time during a snapshot.
 

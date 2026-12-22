@@ -156,7 +156,7 @@ Open Settings with `⌘,` (`Ctrl+,` on Windows/Linux):
 - On macOS, **Always show editor title bar** is on by default. Turn it off to reveal the window controls and file switcher by moving the pointer to the top-left corner. Transparency follows the macOS Reduce Transparency setting. Windows and Linux offer a **Vibrancy** switch.
 - **Agents:** Live local MCP server status and address, one-click configuration/repair for all 7 supported agents, and **Install skill**.
 - **Shortcuts:** In-app shortcut reference.
-- **About:** Version, update checks (plus Automatic updates toggle on bundled Apple Silicon macOS builds), and local SQLite database path with copy button.
+- **About:** Version, update checks (answered by a card in the bottom-right corner), the Check automatically toggle, and local SQLite database path with copy button.
 
 ### Key shortcuts
 

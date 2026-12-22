@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
-use rune::{AppHandle, El, QuitReason, Tx, col, el, row};
+use rune::{AppHandle, QuitReason, Tx};
 use rune_update::machine::View;
+use rune_update::platform::StageStep;
 use rune_update::service::{Answer, QuitDecision, Ticket, UpdaterService};
+use sheet_updates::Consent;
 
 use crate::App;
-use crate::settings::{Section, setting};
-use crate::theme::Theme;
-use crate::widgets::{Notice, ghost, primary, secondary, switch, toast_with};
+use crate::update_toast::{Phase, Work};
 
 pub fn init() {
     rune_update::macos::run_if_asked(|| None);
@@ -27,17 +27,27 @@ pub fn init() {
     }
 }
 
+/// What the last check the person asked for came to, when it left nothing to install.
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Current,
+    Failed(String),
+}
+
 pub struct Updates {
     pub service: UpdaterService,
+    /// Holds a found release back until the person accepts it.
+    consent: Consent,
+    /// The check, download or install the person is waiting on.
     pending: Option<Ticket>,
-    dismissed: Option<String>,
+    outcome: Option<Outcome>,
     install_failed: bool,
 }
 
 impl Updates {
     pub fn start(automatic: bool, handle: AppHandle<App>) -> Option<Self> {
         let quit = handle.clone();
-        let service = sheet_updates::start(
+        let (service, consent) = sheet_updates::start(
             automatic,
             Arc::new(move |_, reply| {
                 quit.request_quit_then(QuitReason::Update, move |approved| {
@@ -46,20 +56,42 @@ impl Updates {
             }),
             move || handle.wake(),
         )?;
-        Some(Self { service, pending: None, dismissed: None, install_failed: false })
+        Some(Self::new(service, consent))
+    }
+
+    fn new(service: UpdaterService, consent: Consent) -> Self {
+        Self { service, consent, pending: None, outcome: None, install_failed: false }
     }
 
     pub fn check(&mut self) {
-        if self.pending.is_none()
-            && !matches!(self.service.snapshot().state, View::Disabled | View::Installing(_) | View::Ready(_))
-        {
-            self.pending = Some(self.service.check());
+        self.outcome = None;
+        match self.service.snapshot().state {
+            View::Disabled => {
+                self.outcome = Some(Outcome::Failed("Updates are unavailable for this installation. Download the latest version instead.".into()));
+            }
+            View::Installing(_) | View::Ready(_) => {}
+            _ if self.pending.is_none() => {
+                self.install_failed = false;
+                self.pending = Some(self.service.check());
+            }
+            _ => {}
         }
     }
 
-    pub fn poll(&mut self, tx: &mut Tx, about_open: bool) -> bool {
-        let progress = self.service.progress_revision();
-        let changed = self.service.poll();
+    /// Downloads the offered release. Progress shows until it is ready to restart into.
+    pub fn accept(&mut self, version: &str) {
+        if self.consent.accept(version) {
+            self.check();
+        }
+    }
+
+    /// Whether a downloaded release waits for a restart.
+    pub fn staged(&self) -> bool {
+        matches!(self.service.snapshot().state, View::Ready(_) | View::Installed(_))
+    }
+
+    pub fn poll(&mut self, tx: &mut Tx) {
+        self.service.poll();
         if self.service.take_apply_error().is_some() {
             self.install_failed = true;
         }
@@ -67,9 +99,28 @@ impl Updates {
             && let Some(answer) = self.service.take_answer(ticket)
         {
             self.pending = None;
-            if let Answer::Installed(Err(why)) = answer {
-                tx.cancel_quit();
-                self.install_failed = why != "Update cancelled";
+            match answer {
+                Answer::Installed(Err(why)) => {
+                    tx.cancel_quit();
+                    self.install_failed = why != "Update cancelled";
+                }
+                Answer::Checked(View::Error(why)) => {
+                    eprintln!("sheet: the update check or download failed ({why})");
+                    self.outcome = Some(Outcome::Failed("Check your connection and try again, or download it yourself.".into()));
+                }
+                // "Update now" landed while an earlier check was still running, and that check
+                // answered before it could know. Ask once more, now that the download is wanted.
+                Answer::Checked(View::UpToDate) if self.consent.covers_offer() => {
+                    self.pending = Some(self.service.check());
+                }
+                Answer::Checked(View::UpToDate) => {
+                    // Another release replaced the accepted one: offer it afresh.
+                    if self.consent.offer().is_some() {
+                        self.consent.withdraw();
+                    }
+                    self.outcome = Some(Outcome::Current);
+                }
+                Answer::Installed(Ok(())) | Answer::Checked(_) => {}
             }
         }
         if self.install_failed
@@ -82,99 +133,68 @@ impl Updates {
         if self.service.take_handoff_quit() {
             tx.quit();
         }
-        if about_open && self.available() != self.dismissed.as_deref() {
-            self.dismiss();
-        }
-        changed || (about_open && self.service.progress_revision() != progress)
     }
 
-    fn available(&self) -> Option<&str> {
-        match &self.service.snapshot().state {
-            View::Ready(v) | View::DownloadRequired(v) | View::Installed(v) => Some(v),
-            _ => None,
-        }
-    }
-
-    fn dismiss(&mut self) {
-        self.dismissed = self.available().map(str::to_owned);
-    }
-
-    pub fn settings(&self, t: &Theme, automatic: bool) -> El {
+    pub fn phase(&self) -> Option<Phase> {
         let snap = self.service.snapshot();
-        let line = if self.install_failed {
-            "Sheet couldn’t install the update. Try again or download it manually.".into()
-        } else {
-            match &snap.state {
-                View::Starting | View::Idle => "Check GitHub for a newer version of Sheet.".into(),
-                View::Disabled => "Updates are unavailable for this installation.".into(),
-                View::Checking => "Checking for updates…".into(),
-                View::Downloading(v) => match snap.progress {
-                    Some(p) if !p.step.downloads() => format!("Preparing Sheet {v}…"),
-                    Some(p) if p.total > 0 => format!("Downloading Sheet {v} · {:.0}%", 100.0 * p.fraction().unwrap_or_default()),
-                    _ => format!("Downloading Sheet {v}…"),
-                },
-                View::UpToDate => "You’re up to date.".into(),
-                View::Installed(v) => format!("Restart to use Sheet {v}."),
-                View::Ready(v) if self.service.installs_on_quit() => format!("Sheet {v} will install when you quit."),
-                View::Ready(v) => format!("Sheet {v} is ready to install."),
-                View::DownloadRequired(v) => {
-                    format!("Sheet {v} is available. Install it in Applications to enable in-app updates.")
+        if self.install_failed && !matches!(snap.state, View::Installing(_)) {
+            return Some(Phase::Failed { title: "Couldn’t install the update", detail: "Your current version still works. Try again, or download it yourself.".into() });
+        }
+        match &snap.state {
+            View::Downloading(version) => {
+                let work = match snap.progress {
+                    Some(p) if matches!(p.step, StageStep::Downloading { .. }) => Work::Downloading { done: p.downloaded, total: p.total },
+                    Some(_) => Work::Unpacking,
+                    None => Work::Starting,
+                };
+                Some(Phase::Working { version: version.clone(), work })
+            }
+            View::Installing(version) => Some(Phase::Restarting { version: version.clone() }),
+            View::Ready(version) | View::Installed(version) => Some(Phase::Ready { version: version.clone() }),
+            View::DownloadRequired(version) => {
+                Some(Phase::Offer { version: version.clone(), page: Some(format!("{}/latest/download/Sheet.dmg", sheet_updates::RELEASES)) })
+            }
+            View::Starting | View::Checking if self.pending.is_some() => Some(match self.consent.accepted() {
+                Some(version) => Phase::Working { version, work: Work::Starting },
+                None => Phase::Checking,
+            }),
+            _ => match &self.outcome {
+                Some(Outcome::Failed(detail)) => {
+                    let title = if self.consent.accepted().is_some() { "Couldn’t download the update" } else { "Couldn’t check for updates" };
+                    Some(Phase::Failed { title, detail: detail.clone() })
                 }
-                View::Installing(v) => format!("Installing Sheet {v}…"),
-                View::Error(_) => "Couldn’t check or download the update. Try again or download it manually.".into(),
+                outcome => self.offered(outcome.is_some()).or_else(|| outcome.as_ref().map(|_| Phase::Current)),
+            },
+        }
+    }
+
+    /// The release waiting for a yes. One that crashed on its last launch is only offered to
+    /// someone who asks.
+    fn offered(&self, asked: bool) -> Option<Phase> {
+        let offer = self.consent.offer()?;
+        let crashed = self.service.failed_apply().is_some_and(|f| f.is_quarantined(&offer.version, offer.digest.as_deref()));
+        (asked || !crashed).then_some(Phase::Offer { version: offer.version, page: None })
+    }
+
+    /// Closes the card. A failure takes the "yes" back, and returns what would show in its place.
+    pub fn dismiss(&mut self) -> Option<Phase> {
+        let failed = std::mem::take(&mut self.install_failed) | matches!(self.outcome.take(), Some(Outcome::Failed(_)));
+        if !failed {
+            return None;
+        }
+        match &self.service.snapshot().state {
+            View::Ready(version) | View::Installed(version) => Some(Phase::Ready { version: version.clone() }),
+            _ => {
+                let version = self.consent.withdraw().or_else(|| self.consent.offer().map(|offer| offer.version))?;
+                Some(Phase::Offer { version, page: None })
             }
-        };
-        let download = || {
-            secondary(t, "settings/update/open", "Download").on_press(|_: &mut App, tx: &mut Tx| {
-                let _ = tx.open_url(&format!("{}/latest/download/Sheet.dmg", sheet_updates::RELEASES));
-            })
-        };
-        let control = match snap.state {
-            View::Ready(_) | View::Installed(_) => {
-                primary(t, "settings/update/restart", "Restart now").on_press(App::restart_to_update)
-            }
-            View::DownloadRequired(_) => download(),
-            View::Disabled => return setting(t, "Updates", &line, el()),
-            View::Checking | View::Downloading(_) | View::Installing(_) => {
-                secondary(t, "settings/update/check", "Check now").disabled(true).opacity(0.5)
-            }
-            _ => secondary(t, "settings/update/check", "Check now").on_press(App::check_for_updates),
-        };
-        let fallback =
-            (self.install_failed || matches!(snap.state, View::Error(_))) && !matches!(snap.state, View::DownloadRequired(_));
-        let control = if fallback { row().gap(6.0).child(download()).child(control) } else { control };
-        let toggle = switch(t, "settings/update/automatic", "Automatic updates", automatic, |app, enabled, _| {
-            app.set_prefs(|p| p.automatic_updates = enabled);
-            if let Some(updates) = &mut app.updates {
-                updates.service.set_auto_check_enabled(enabled);
-                updates.service.set_install_on_quit(enabled);
-                if enabled {
-                    updates.check();
-                }
-            }
-        });
-        col().w_full().child(setting(t, "Updates", &line, control)).child(setting(
-            t,
-            "Automatic updates",
-            "Download in the background and install when you quit Sheet.",
-            toggle,
-        ))
+        }
     }
 }
 
 impl App {
-    pub fn show_updates(&mut self) {
-        self.open_settings();
-        if let Some(st) = &mut self.settings {
-            st.section = Section::Updates;
-            st.messages.clear();
-        }
-        if let Some(updates) = &mut self.updates {
-            updates.dismiss();
-        }
-    }
-
-    fn restart_to_update(&mut self, tx: &mut Tx) {
+    pub fn restart_to_update(&mut self, tx: &mut Tx) {
+        self.update_toast.blocked = None;
         self.with_editor(|ed, db| ed.commit_canvas_text(db));
         if let Ok(db) = &self.db {
             for ed in &mut self.background {
@@ -184,10 +204,8 @@ impl App {
         if let Some(ed) =
             self.editor().into_iter().chain(self.background.iter().map(Box::as_ref)).find(|ed| ed.canvas_text.is_some())
         {
-            let message = format!("Finish or discard the unsaved text edit in “{}” before restarting.", ed.design.name);
-            if let Some(st) = &mut self.settings {
-                st.messages = vec![message];
-            }
+            self.update_toast.blocked =
+                Some(format!("Finish or discard the unsaved text edit in “{}” before restarting.", ed.design.name));
             return;
         }
         let Some(updates) = &mut self.updates else { return };
@@ -199,23 +217,8 @@ impl App {
             }
             _ => {}
         }
+        self.refresh_update_toast();
     }
-}
-
-pub fn notice(app: &App, t: &Theme) -> Option<El> {
-    let updates = app.updates.as_ref()?;
-    let version = updates.available()?;
-    if app.settings.is_some() || app.onboarding.is_some() || updates.dismissed.as_deref() == Some(version) {
-        return None;
-    }
-    let action = ghost(t, "updates/review", "Review").on_press(App::show_updates);
-    let message = format!("Sheet {version} is available.");
-    let card = toast_with(t, "updates/notice", &message, Notice::Info, Some(action), |app| {
-        if let Some(updates) = &mut app.updates {
-            updates.dismiss();
-        }
-    });
-    Some(el().pin(None, Some(64.0), Some(20.0), None).child(card))
 }
 
 #[cfg(test)]

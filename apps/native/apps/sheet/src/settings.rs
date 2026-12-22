@@ -15,10 +15,8 @@ use sheet_setup::Configuration;
 use crate::app_icon::AppIcon;
 use crate::icons::{agent_logo_color, color, icon};
 use crate::theme::{Accent, Theme, mo, ty};
-use crate::widgets::{Felt, icon_button, label, primary, secondary, settings_modal};
+use crate::widgets::{Felt, icon_button, label, secondary, settings_modal, switch};
 use crate::{App, ThemeChoice};
-
-pub const RELEASES_API: &str = "https://api.github.com/repos/DeepanshuMishraa/sheet/releases/latest";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -26,15 +24,6 @@ pub enum Section {
     Agents,
     Shortcuts,
     Updates,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum UpdateState {
-    Idle,
-    Checking,
-    UpToDate { latest: String },
-    Available { latest: String, url: String },
-    Failed(String),
 }
 
 type AgentConfigs = [Configuration; sheet_setup::Agent::ALL.len()];
@@ -50,7 +39,6 @@ pub struct Settings {
     extension_setup: Option<String>,
     /// One line per agent or skill folder after the last action.
     pub messages: Vec<String>,
-    pub update: Arc<Mutex<UpdateState>>,
     /// Whether each of `Agent::ALL` points at Sheet, read from their config files on a thread
     /// when Settings opens (some are large); `None` until that answers.
     agent_check: Arc<Mutex<Option<agents::Report>>>,
@@ -61,7 +49,7 @@ pub struct Settings {
     pub scale_draft: Option<f32>,
     /// What the threads had answered when the window last drew, so a poll redraws only when
     /// an answer arrives rather than on every tick while one is pending.
-    seen: (Option<agents::Report>, UpdateState),
+    seen: Option<agents::Report>,
 }
 
 impl Settings {
@@ -72,23 +60,22 @@ impl Settings {
             section: Section::Appearance,
             shortcuts: Default::default(),
             messages: Vec::new(),
-            update: Arc::new(Mutex::new(UpdateState::Idle)),
             agent_check: agents::scan(url, None),
             clients: Default::default(),
             skill_changes: Vec::new(),
             scale_draft: None,
-            seen: (None, UpdateState::Idle),
+            seen: None,
         }
     }
 
-    /// Whether a thread is still working (the agent check or an update check).
+    /// Whether the agent check is still working.
     pub fn busy(&self) -> bool {
-        self.agent_check.lock().is_ok_and(|c| c.is_none()) || self.update.lock().is_ok_and(|u| *u == UpdateState::Checking)
+        self.agent_check.lock().is_ok_and(|c| c.is_none())
     }
 
     /// Whether a thread answered since the last call: the only time Settings needs a redraw.
     pub fn arrived(&mut self, presence: &sheet_server::Presence, now: i64) -> bool {
-        let result = (self.agent_check.lock().ok().and_then(|c| *c), self.update.lock().map(|u| u.clone()).unwrap_or(UpdateState::Idle));
+        let result = self.agent_check.lock().ok().and_then(|c| *c);
         let mut changed = result != self.seen;
         self.seen = result;
         if self.section == Section::Agents {
@@ -232,43 +219,7 @@ pub(crate) fn home() -> PathBuf {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default()
 }
 
-/// Asks GitHub for the latest release on a thread; `state` holds the answer.
-pub fn check_updates(state: Arc<Mutex<UpdateState>>) {
-    if let Ok(mut s) = state.lock() {
-        *s = UpdateState::Checking;
-    }
-    let _ = std::thread::Builder::new().name("sheet-updates".into()).spawn(move || {
-        let result = (|| -> Result<UpdateState, String> {
-            let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(10)).user_agent("sheet-native").build();
-            let v: Value = agent.get(RELEASES_API).call().map_err(|e| format!("Could not reach GitHub ({e}). Check your connection and try again."))?.into_json().map_err(|e| e.to_string())?;
-            let latest = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_owned();
-            let url = v["html_url"].as_str().unwrap_or("https://github.com/DeepanshuMishraa/sheet/releases").to_owned();
-            Ok(if newer(&latest, env!("CARGO_PKG_VERSION")) { UpdateState::Available { latest, url } } else { UpdateState::UpToDate { latest } })
-        })();
-        if let Ok(mut s) = state.lock() {
-            *s = result.unwrap_or_else(UpdateState::Failed);
-        }
-    });
-}
-
-/// Whether version `a` is newer than `b` (dotted numbers; anything else compares as 0).
-pub fn newer(a: &str, b: &str) -> bool {
-    let parts = |v: &str| v.split(['.', '-']).take(3).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    parts(a) > parts(b)
-}
-
 impl App {
-    pub fn check_for_updates(&mut self) {
-        #[cfg(target_os = "macos")]
-        if let Some(updates) = &mut self.updates {
-            updates.check();
-            return;
-        }
-        if let Some(st) = &self.settings && st.update.lock().is_ok_and(|u| *u != UpdateState::Checking) {
-            check_updates(st.update.clone());
-        }
-    }
-
     pub fn set_prefs(&mut self, f: impl FnOnce(&mut Prefs)) {
         f(&mut self.prefs);
         self.theme_choice = self.prefs.theme;
@@ -308,7 +259,7 @@ impl App {
         if let Some(s) = self.settings.as_mut() {
             s.skill_changes.clear();
             s.messages = vec![line];
-            s.seen.0 = None;
+            s.seen = None;
             s.agent_check = agents::scan(Some(url), None);
         }
     }
@@ -456,27 +407,19 @@ fn agents(t: &Theme, app: &App, settings: &Settings) -> El {
             secondary(t, "settings/skill", skill).on_press(|s: &mut App| s.install_skill())))
 }
 
+/// What a check finds shows in the update toast, so this row never changes under the pointer.
 fn update_settings(t: &Theme, app: &App) -> El {
-    #[cfg(target_os = "macos")]
-    if let Some(updates) = &app.updates {
-        return updates.settings(t, app.prefs.automatic_updates);
-    }
-    let state = app.settings.as_ref().and_then(|s| s.update.lock().ok().map(|u| u.clone())).unwrap_or(UpdateState::Idle);
-    let line = match &state {
-        UpdateState::Idle => "Check GitHub for a newer version of Sheet.".to_owned(),
-        UpdateState::Checking => "Checking for updates…".to_owned(),
-        UpdateState::UpToDate { latest } => format!("You’re up to date. The latest release is {latest}."),
-        UpdateState::Available { latest, .. } => format!("Sheet {latest} is available."),
-        UpdateState::Failed(e) => e.clone(),
-    };
-    let control = match state {
-        UpdateState::Available { url, .. } => primary(t, "settings/update/open", "Download").on_press(move |_: &mut App, tx: &mut rune::Tx| {
-            let _ = tx.open_url(&url);
-        }),
-        UpdateState::Checking => secondary(t, "settings/update/check", "Check now").disabled(true).opacity(0.5),
-        _ => secondary(t, "settings/update/check", "Check now").on_press(App::check_for_updates),
-    };
-    setting(t, "Updates", &line, control)
+    let check = secondary(t, "settings/update/check", "Check now").on_press(App::check_for_updates);
+    let toggle = switch(t, "settings/update/automatic", "Check automatically", app.prefs.automatic_updates, |app, enabled, _| {
+        app.set_prefs(|p| p.automatic_updates = enabled);
+        #[cfg(target_os = "macos")]
+        if let Some(updates) = &mut app.updates {
+            updates.service.set_auto_check_enabled(enabled);
+        }
+    });
+    col().w_full()
+        .child(setting(t, "Updates", "See whether a newer version of Sheet is out.", check))
+        .child(setting(t, "Check automatically", "Look for a new version when Sheet starts. You choose when to download.", toggle))
 }
 
 fn about(t: &Theme, app: &App) -> El {

@@ -72,7 +72,7 @@ pub(super) fn scan(url: Option<String>, probe: Option<SocketAddr>) -> Arc<Mutex<
 impl App {
     fn check_connection(&mut self) {
         if let Some(settings) = self.settings.as_mut() {
-            settings.seen.0 = None;
+            settings.seen = None;
             settings.agent_check = scan(mcp_url(&self.server), self.server.as_ref().ok().copied());
         }
     }

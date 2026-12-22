@@ -1,7 +1,10 @@
 #![cfg(target_os = "macos")]
 #![forbid(unsafe_code)]
 
+mod consent;
+
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rune_update::config::UpdaterConfig;
@@ -13,6 +16,8 @@ use rune_update::service::{QuitRequester, UpdaterService};
 use rune_update::store::FileUpdateStore;
 use rune_update::transport::UreqTransport;
 use rune_update::trust::{SignatureMode, TrustPolicy};
+
+pub use consent::{AskFirst, Consent, Offer};
 
 pub const BUNDLE_ID: &str = "design.sheet.desktop";
 pub const PUBLIC_KEY: &str = "RWSK/r2755JEvaveAHJPm8K3ECoResM0oiF+iKz+sSzdJH+/7d50UAwZ";
@@ -38,7 +43,10 @@ fn config(automatic: bool) -> Option<UpdaterConfig> {
     config.gui_exe_names = vec!["Sheet".into()];
     config.excluded_sibling_binaries = vec!["sheet-mcp".into()];
     config.auto_check = automatic;
-    config.install_on_quit = automatic;
+    // Only a download the person asked for is ever staged, so quitting may finish it.
+    config.install_on_quit = true;
+    // Soon enough to greet a launch, late enough to stay out of its way.
+    config.initial_delay = Duration::from_secs(2);
     config.trust = TrustPolicy {
         ed25519_public_keys: vec![public_key],
         signature_mode: SignatureMode::Required,
@@ -48,7 +56,9 @@ fn config(automatic: bool) -> Option<UpdaterConfig> {
     Some(config)
 }
 
-pub fn start(automatic: bool, quit: QuitRequester, wake: impl Fn() + Send + Sync + 'static) -> Option<UpdaterService> {
+/// Starts the updater: `automatic` checks shortly after launch and every ten minutes. A release
+/// it finds waits in [`Consent`] until accepted.
+pub fn start(automatic: bool, quit: QuitRequester, wake: impl Fn() + Send + Sync + 'static) -> Option<(UpdaterService, Consent)> {
     if cfg!(debug_assertions) || !cfg!(target_arch = "aarch64") || std::env::var_os("RUNE_DIRS_ROOT").is_some() {
         return None;
     }
@@ -58,7 +68,9 @@ pub fn start(automatic: bool, quit: QuitRequester, wake: impl Fn() + Send + Sync
     let dir = macos::receipt::default_updates_dir(BUNDLE_ID);
     let store = Arc::new(FileUpdateStore::new(dir.join("updater-store.json")));
     let engine = Arc::new(UpdateEngine::new(config.clone(), Arc::new(feed()), Arc::new(UreqTransport::new()), store.clone()));
-    Some(UpdaterService::start(
+    let consent = Consent::default();
+    let gate = consent.clone();
+    let service = UpdaterService::start(
         &config,
         Box::new(move || {
             let platform = MacPlatform::with_engine(
@@ -68,11 +80,12 @@ pub fn start(automatic: bool, quit: QuitRequester, wake: impl Fn() + Send + Sync
                 engine,
                 Arc::new(DefaultHooks),
             )?;
-            Some(Arc::new(platform))
+            Some(Arc::new(AskFirst::new(Arc::new(platform), gate)))
         }),
         Some(store),
         None,
         Some(quit),
         Some(Arc::new(wake)),
-    ))
+    );
+    Some((service, consent))
 }
