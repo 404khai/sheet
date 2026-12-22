@@ -164,7 +164,9 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 ## Read results before continuing
 
 - `listDesigns` returns an array with each design’s `id`, `name`, `revision`,
-  `openHint`, and agents. The macOS app bundle also returns a local `openUrl`
+  `openHint`, and agents. `blank: true` marks an empty Main canvas; revision 0
+  alone doesn't, since a design opened from Git starts there with its layers.
+  The macOS app bundle also returns a local `openUrl`
   for the design. You can always open a design by pasting its ID into Sheet’s
   search palette (⌘K on macOS, Ctrl+K elsewhere). `getWebDocument` returns `status: "ready"`,
   `designId`, `name`, `revision`, and `document`. Read a branch’s revision

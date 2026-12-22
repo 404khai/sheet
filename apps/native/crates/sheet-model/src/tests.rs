@@ -859,6 +859,26 @@ mod linked {
     }
 
     #[test]
+    fn an_instance_is_replaced_by_another_instance_but_never_by_nothing() {
+        use crate::html::Target;
+        let (doc, id) = import(&Document::empty("d", "Tags", 0.), &source("Tag", "Tag.tsx", "const Tag = () => <b>Tag</b>"));
+        let placed = doc.import_html("<Tag/>", Target::Append { parent: None }).unwrap();
+        let doc = edit(&doc, placed.operations);
+        let target = Target::Replace { id: &placed.roots[0] };
+        assert!(doc.import_html("<style>b{color:red}</style>", target).is_err());
+        // An instance adds no plain nodes, only its root.
+        let swap = doc.import_html("<Tag/>", target).unwrap();
+        assert_eq!(swap.node_count, 0);
+        assert_eq!(edit(&doc, swap.operations).roots, swap.roots);
+        // A tag that matches two components is skipped. Say so instead of deleting the instance.
+        let mut ambiguous = doc.clone();
+        let twin = Component { id: "twin".into(), ..doc.components[&id].clone() };
+        ambiguous.components.insert("twin".into(), twin);
+        let refused = ambiguous.import_html("<Tag/>", target).unwrap_err();
+        assert!(refused.contains("Several components match <Tag>"), "{refused}");
+    }
+
+    #[test]
     fn repeated_siblings_need_stable_keys_before_transferring_local_edits() {
         for key in ["", " key=\"first\""] {
             let original = format!("function Row(){{return <div><span{key}>First</span></div>}}");
@@ -1421,6 +1441,42 @@ fn local_css_binds_root_references_inside_selectors_to_the_new_roots() {
     ];
     expected.sort();
     assert_eq!(selectors, expected);
+}
+
+#[test]
+fn replacing_a_layer_without_replacement_markup_is_refused() {
+    use crate::html::{CssScope, Target};
+    let blank = Document::empty("d", "Replace", 0.);
+    let append = Target::Append { parent: None };
+    let plan = blank.import_html("<main><section><p>Keep me</p></section></main>", append).expect("frame");
+    let doc = blank.apply(&Transaction::new("Frame", plan.operations)).expect("apply").document;
+    let frame = &plan.roots[0];
+    let index = doc.index();
+    let section = &index.children(frame)[0];
+    let css = "<style>main{color:red}</style>";
+    let mut wrong = Vec::new();
+    for html in ["", "   ", "\t", " \n\t ", "<!-- later -->", " <!-- later --> ", css, " <style>main{color:red}</style> ", "<!-- a --><style>main{color:red}</style>\n", "<script>go()</script>"] {
+        for id in [frame, section] {
+            for scope in [CssScope::Global, CssScope::Local] {
+                let planned = doc.import_html_with_scope(html, Target::Replace { id }, scope).map(|plan| plan.operations);
+                if !matches!(&planned, Err(e) if e.contains(id.as_str()) && e.contains("nothing was changed")) {
+                    wrong.push((html, scope, planned));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "not refused as a replacement without markup: {wrong:#?}");
+
+    // CSS alone is still an import, and anything drawable is still a replacement.
+    let styles = doc.import_html(css, append).expect("css-only append");
+    assert_eq!((styles.roots.len(), styles.rule_count), (0, 1));
+    let styled = doc.apply(&Transaction::new("CSS", styles.operations)).expect("apply").document;
+    assert_eq!(styled.nodes, doc.nodes);
+    for html in ["<article/>", "Just text", "<style>article{color:red}</style><article/>"] {
+        let plan = doc.import_html(html, Target::Replace { id: section }).expect(html);
+        let after = doc.apply(&Transaction::new("Replace", plan.operations)).expect("apply").document;
+        assert_eq!(after.index().children(frame), plan.roots, "{html}");
+    }
 }
 
 #[test]
