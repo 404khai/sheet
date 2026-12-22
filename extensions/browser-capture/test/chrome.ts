@@ -13,8 +13,8 @@ export function launch() {
 
 const script = readFileSync('dist/capture.js', 'utf8')
 
-export async function measure(page: Page, fullPage = false): Promise<Snapshot> {
-  const result = await page.evaluate(`${script}\nmeasurePage(${fullPage})`) as Awaited<ReturnType<typeof measurePage>>
+export async function measure(page: Page, fullPage = false, preparePixels = false): Promise<Snapshot> {
+  const result = await page.evaluate(`${script}\nmeasurePage(${fullPage}, ${preparePixels})`) as Awaited<ReturnType<typeof measurePage>>
   if ('error' in result) throw Error(result.error)
   return result
 }

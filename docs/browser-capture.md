@@ -23,7 +23,7 @@ After updating the source, run `npm run build` again and reload the extension on
 
 The popup uses `activeTab` and `scripting` on demand. It checks `/ready` on `127.0.0.1:4100` (release), then `127.0.0.1:4101` (development) if needed. Clicking capture sends measured layers and, only when needed, one viewport PNG to `/api/capture` on the connected local server. Sheet keeps only the cropped images used by imported layers.
 
-When text overlaps an image crop, the extension briefly hides the tab's text while taking the PNG. This keeps a second copy of the words out of the background when you edit them. It restores the text after the screenshot, with a fallback timer if the popup closes.
+The extension briefly hides editable text that overlaps image crops while taking the PNG. This keeps a second copy of the words out of the background without erasing icons drawn with CSS. It restores the text after the screenshot, with a fallback timer if the popup closes.
 
 Visible personal information on the tab can appear in captured text and pixels (including overlays on images) — check the tab before capturing it. The extension has no background worker and no permission to browse your history.
 

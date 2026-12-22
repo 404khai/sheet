@@ -37,6 +37,8 @@ async function measurePage(fullPage = false, preparePixels = false): Promise<Sna
   const { scrollX, scrollY } = window
   if (width * height > 16000000 || height > 16000) return { error: 'Page too large. Try a smaller viewport.' }
   const layers: Layer[] = []
+  const images: DOMRect[] = []
+  const editable: { rect: DOMRect; source: Range | HTMLInputElement; styles: Styles }[] = []
   const viewport = new DOMRect(0, 0, width, height)
   let viewportParent: Parent = null
   const roots: (Document | ShadowRoot)[] = [document]
@@ -54,9 +56,18 @@ async function measurePage(fullPage = false, preparePixels = false): Promise<Sna
   const font = ['font-family', 'font-weight', 'font-style', 'font-size', 'letter-spacing', 'color',
     'text-transform', 'text-decoration-line', 'text-shadow', 'direction']
   const textStyle = (s: CSSStyleDeclaration): Styles => Object.fromEntries(font.map(key => [key, s.getPropertyValue(key)]))
-  function add(parent: Parent, rect: DOMRect, name: string, styles: Styles, text?: string, raster = false) {
+  function add(parent: Parent, rect: DOMRect, name: string, styles: Styles, content?: 'raster' | { text: string; source: Range | HTMLInputElement }) {
     if (layers.length >= 6000) throw Error('Over 6,000 layers. Try a smaller viewport.')
     const { x, y, width, height } = rect
+    const raster = content === 'raster'
+    const text = raster ? undefined : content?.text
+    if (preparePixels && content) {
+      if (raster) images.push(rect)
+      else {
+        const source = content.source
+        editable.push({ rect, source: source instanceof Range ? source.cloneRange() : source, styles })
+      }
+    }
     return layers.push({ parent, x, y, width, height, name: label(name, 80), styles, text, raster }) - 1
   }
   // Split only wrapped runs. Binary search for each line break instead of measuring every glyph.
@@ -102,7 +113,7 @@ async function measurePage(fullPage = false, preparePixels = false): Promise<Sna
       const styles = textStyle(style)
       styles['line-height'] = rect.height + 'px'
       styles['white-space'] = 'pre'
-      add(parent, rect, label(text.trim(), 60), styles, text)
+      add(parent, rect, label(text.trim(), 60), styles, { text, source: range })
     }
   }
   function visit(el: Element, parent: Parent, clip: Bounds, depth: number, fixedToViewport: boolean) {
@@ -145,7 +156,7 @@ async function measurePage(fullPage = false, preparePixels = false): Promise<Sna
       if (bitmap) {
         const x = Math.max(r.left, clip.left)
         const y = Math.max(r.top, clip.top)
-        add(parent, new DOMRect(x, y, Math.min(r.right, clip.right) - x, Math.min(r.bottom, clip.bottom) - y), name, styles, undefined, true)
+        add(parent, new DOMRect(x, y, Math.min(r.right, clip.right) - x, Math.min(r.bottom, clip.bottom) - y), name, styles, 'raster')
         return
       }
       if (s.backgroundColor !== transparent && !(el === document.body && bodyPaint)) styles['background-color'] = s.backgroundColor
@@ -171,7 +182,7 @@ async function measurePage(fullPage = false, preparePixels = false): Promise<Sna
         if (caption) {
           Object.assign(styles, textStyle(s), { 'text-align': 'center', 'white-space': 'pre',
             'line-height': Math.max(1, r.height - parseFloat(s.borderTopWidth) - parseFloat(s.borderBottomWidth)) + 'px' })
-          add(parent, r, caption, styles, caption)
+          add(parent, r, caption, styles, { text: caption, source: el })
           return
         }
       }
@@ -180,7 +191,7 @@ async function measurePage(fullPage = false, preparePixels = false): Promise<Sna
         const placeholder = getComputedStyle(el, '::placeholder')
         const input = add(parent, r, name, styles)
         const area = new DOMRect(r.left + inset, r.top, Math.max(1, r.width - inset), r.height)
-        add(input, area, 'Placeholder', { ...textStyle(placeholder), 'line-height': r.height + 'px', 'white-space': 'pre' }, el.placeholder)
+        add(input, area, 'Placeholder', { ...textStyle(placeholder), 'line-height': r.height + 'px', 'white-space': 'pre' }, { text: el.placeholder, source: el })
         return
       }
       if (Object.keys(styles).length || el.childElementCount > 1 || ['header', 'main', 'section', 'article', 'nav', 'footer', 'button'].includes(tag)) {
@@ -202,14 +213,34 @@ async function measurePage(fullPage = false, preparePixels = false): Promise<Sna
   try {
     visit(document.documentElement, null, viewport, 0, true)
     if (!layers.length) return { error: 'No visible layers found. Let the page load and try again.' }
-    const images = layers.filter(l => l.raster)
-    if (preparePixels && images.length && layers.some(l => l.text && images.some(image =>
-      l.x < image.x + image.width && l.x + l.width > image.x &&
-      l.y < image.y + image.height && l.y + l.height > image.y))) {
+    const overlaps = editable.filter(({ rect }) => images.some(image => intersects(rect, image)))
+    if (overlaps.length) {
+      const name = `sheet-capture-${crypto.getRandomValues(new Uint32Array(2)).join('-')}`
+      const marker = `data-${name}`
+      const ranges = new Highlight()
+      const marked = new Set<Element>()
+      for (const { source, styles } of overlaps) {
+        if (source instanceof HTMLInputElement) {
+          marked.add(source)
+        } else {
+          ranges.add(source)
+          const owner = source.startContainer.parentElement
+          if (owner && (styles['text-shadow'] !== 'none' || styles['text-decoration-line'] !== 'none')) marked.add(owner)
+        }
+      }
       const mask = new CSSStyleSheet()
-      mask.replaceSync('* { -webkit-text-fill-color: transparent !important; text-shadow: none !important; text-decoration-color: transparent !important; caret-color: transparent !important }')
+      mask.replaceSync(`
+        ::highlight(${name}) { color: transparent !important }
+        ::highlight(${name}), input[${marker}], input[${marker}]::placeholder {
+          -webkit-text-fill-color: transparent !important; -webkit-text-stroke-color: transparent !important;
+        }
+        [${marker}], input[${marker}]::placeholder {
+          text-shadow: none !important; text-decoration-color: transparent !important;
+        }`)
       const restore = () => {
         clearTimeout(timer)
+        CSS.highlights.delete(name)
+        for (const el of marked) el.removeAttribute(marker)
         for (const root of roots) {
           const at = root.adoptedStyleSheets.indexOf(mask)
           if (at >= 0) root.adoptedStyleSheets.splice(at, 1)
@@ -218,6 +249,8 @@ async function measurePage(fullPage = false, preparePixels = false): Promise<Sna
       }
       const timer = setTimeout(restore, 1500)
       window.restoreSheetText = restore
+      CSS.highlights.set(name, ranges)
+      for (const el of marked) el.setAttribute(marker, '')
       for (const root of roots) root.adoptedStyleSheets.push(mask)
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 80))))
     }

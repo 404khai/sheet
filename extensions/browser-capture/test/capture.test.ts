@@ -77,6 +77,34 @@ test('preserves image-replacement sprites and positions fixed overlays above lat
   assert.equal(layers.find(l => l.text === 'Editable notice')?.parent, layers.indexOf(notice))
 })
 
+test('masks editable text over media without erasing generated icon glyphs', async () => {
+  await page.setContent(`<style>
+    body { margin: 0; font: 24px/40px sans-serif }
+    canvas { position: absolute; z-index: -1; background: white }
+    main { text-shadow: 1px 1px black }
+    i, b { position: absolute; top: 0; width: 40px; text-align: center; font-style: normal }
+    #before { left: 160px } #after { left: 200px } b { left: 240px }
+    #before::before, #after::after { content: '★' }
+  </style><canvas width="150" height="40"></canvas><main>Editable<i id="before"></i></main><i id="after"></i><b>OK</b>`)
+  const original = await page.content()
+  const { layers } = await measure(page, false, true)
+  assert.deepEqual(layers.filter(l => l.raster).map(l => l.name), ['canvas', 'before', 'after'])
+  assert.deepEqual(layers.flatMap(l => l.text ?? []), ['Editable', 'OK'])
+  const png = await page.screenshot({ encoding: 'base64', clip: { x: 0, y: 0, width: 280, height: 40 } })
+  const ink = await page.evaluate(async data => {
+    window.restoreSheetText?.()
+    const image = new Image()
+    image.src = `data:image/png;base64,${data}`
+    await image.decode()
+    const ctx = document.createElement('canvas').getContext('2d')!
+    ctx.drawImage(image, 0, 0, 280, 40)
+    return [[0, 150], [160, 40], [200, 40], [240, 40]].map(([x, w]) => ctx.getImageData(x, 0, w, 40).data.some(c => c < 128))
+  }, png)
+  assert.deepEqual(ink, [false, true, true, true])
+  assert.equal(await page.content(), original)
+  assert.equal(await page.evaluate(() => CSS.highlights.size), 0)
+})
+
 test('loads dist as an extension, retries a failed save and posts only needed pixels', async t => {
   const origin = 'chrome-extension://ajploeopenkcmndaloiimakhbmdcbceg'
   const posts: { origin?: string, body: Snapshot }[] = []
