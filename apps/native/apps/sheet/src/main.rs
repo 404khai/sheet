@@ -4,6 +4,9 @@
 //! `cargo run -p sheet` opens the window. `-- --snap out.png` renders headless (Rune tooling).
 
 #![forbid(unsafe_code)]
+// Without this, opening Sheet.exe also opens a terminal, and closing that quits Sheet. Commands
+// that print belong to `sheet-mcp.exe` on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[cfg(test)]
 mod benchmarks;
@@ -17,10 +20,13 @@ mod component_props;
 mod comments;
 mod spacing;
 mod constraints;
+#[cfg(windows)]
+mod crash;
 mod text_keys;
 mod variable_modes;
 mod editor;
 mod history;
+mod repository;
 mod review;
 mod editor_view;
 mod device_preview;
@@ -99,9 +105,17 @@ pub struct App {
     existing_readers: store_watch::ExistingReaders,
     last_db_stamp: Option<(u64, i64)>,
     external_edits: editor::ExternalEdits,
+    git_job: Option<repository::Job>,
+    git_picker: repository::picker::Picker,
+    git_review: Option<sheet_db::repository::PublicationReview>,
+    git_notice_since: i64,
+    git_home_error: Option<(String, f64)>,
     save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     last_press_haptic: Option<f64>,
     pan_key: Option<rune::PhysicalKeyCode>,
+    zoom_key: Option<rune::PhysicalKeyCode>,
+    /// Live Alt/Option while hold-to-zoom is armed; drives the zoom-out cursor.
+    zoom_alt: bool,
     #[cfg(target_os = "macos")]
     editor_corner_hovered: bool,
     pub screen: Screen,
@@ -237,9 +251,16 @@ impl App {
             existing_readers: startup.existing_readers,
             last_db_stamp: None,
             external_edits: Default::default(),
+            git_job: None,
+            git_picker: Default::default(),
+            git_review: None,
+            git_notice_since: sheet_db::now_ms(),
+            git_home_error: None,
             save_wake: None,
             last_press_haptic: None,
             pan_key: None,
+            zoom_key: None,
+            zoom_alt: false,
             #[cfg(target_os = "macos")]
             editor_corner_hovered: false,
             screen: Screen::Home(home),
@@ -598,10 +619,11 @@ impl App {
 
     pub fn canvas_drag(&mut self, d: &mut Drag, tx: &mut Tx) {
         let space_held = self.pan_key.is_some();
+        let zoom_held = self.zoom_key.is_some();
         self.with_editor(|e, db| {
             #[cfg(target_os = "macos")]
             let inspector = e.inspector_open();
-            editor_view::canvas_drag(e, db, d, tx, space_held);
+            editor_view::canvas_drag(e, db, d, tx, space_held, zoom_held);
             // Rune normally snaps pointer-drag commits. Only animate the change
             // that opens or dismisses the inspector, never a drag's live preview.
             #[cfg(target_os = "macos")]
@@ -646,6 +668,17 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let presence = s.presence.clone();
     let mut changed = onboarding::poll(s, tx);
     changed |= s.poll_figma_import(tx);
+    changed |= repository::poll(s, tx);
+    changed |= repository::picker::poll(s, tx);
+    if let Some((_, until)) = &mut s.git_home_error {
+        if *until == 0.0 { *until = clock + 6.0; }
+        if *until <= clock || !matches!(s.screen, Screen::Home(_)) {
+            s.git_home_error = None;
+            changed = true;
+        } else {
+            tx.wake_at(*until);
+        }
+    }
     #[cfg(target_os = "macos")]
     if let Some(updates) = &mut s.updates {
         changed |= updates.poll(tx, s.settings.as_ref().is_some_and(|st| st.section == settings::Section::Updates));
@@ -689,6 +722,19 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         None
     };
     let mut refresh_ok = true;
+    if pending_stamp.is_some() || s.git_review.as_ref().is_some_and(|review| review.expires <= now) {
+        match db.pending_publication() {
+            Ok(review) if review != s.git_review => {
+                s.git_review = review;
+                changed = true;
+            }
+            Ok(_) => {}
+            Err(_) => refresh_ok = false,
+        }
+    }
+    if let Some(review) = &s.git_review {
+        tx.wake_after(Duration::from_millis((review.expires - now).max(100) as u64));
+    }
     if pending_stamp.is_some() {
         for ed in background.iter_mut() {
             refresh_ok &= ed.refresh_name(db, &mut changed);
@@ -738,10 +784,20 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                 let before = e.comments.clone();
                 refresh_ok &= e.refresh_comments(db);
                 changed |= before != e.comments;
+                match repository::agent_notice(e, db, &mut s.git_notice_since) {
+                    Ok(true) => {
+                        changed = true;
+                        tx.wake_after(Duration::ZERO);
+                    }
+                    Ok(false) => {}
+                    Err(error) if error.is_busy() => refresh_ok = false,
+                    Err(error) => eprintln!("Could not read Git notifications ({error})."),
+                }
             }
             // A notice leaves on its own after six seconds.
             match (&e.status, &e.status_seen) {
                 (None, _) => e.status_seen = None,
+                (Some(m), _) if s.git_job.as_ref().is_some_and(|job| job.progress == m) => {}
                 (Some(m), Some((seen, at))) if m == seen => {
                     if clock - at >= 6.0 {
                         e.status = None;
@@ -818,6 +874,10 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     // `instant_changes`: layout, text, mounts and screen switches land at once instead of on
     // Rune's default springs and fades. Menus, dialogs and toasts opt back in.
     let mut root = el().key("root").w_full().h_full().instant_changes().child(screen);
+    if let Some((message, _)) = &s.git_home_error {
+        let toast = widgets::toast(&s.theme(cx), "git/error", message, widgets::Notice::Error, |s| s.git_home_error = None);
+        root = root.child(el().pin(None, None, Some(20.), Some(20.)).child(toast));
+    }
     #[cfg(target_os = "macos")]
     if let Some(notice) = updates::notice(s, &s.theme(cx)) {
         root = root.child(notice);
@@ -844,11 +904,31 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(dialog) = &s.figma_import.link_dialog {
         root = root.child(figma_import::link_dialog(&s.theme(cx), dialog));
     }
+    if let Some(dialog) = s.git_picker.view(&s.theme(cx)) {
+        root = root.child(dialog);
+    }
+    if let Some(review) = &s.git_review {
+        root = root.child(repository::approval::view(&s.theme(cx), review));
+    }
     root
 }
 
 /// Tab navigation precedes focused controls. A recording owns the whole window.
 fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.git_review.is_some() {
+        if ev.key == Key::Escape {
+            repository::approval::decline(s);
+            return true;
+        }
+        return false;
+    }
+    if s.git_picker.visible() {
+        if ev.key == Key::Escape {
+            repository::picker::dismiss(s);
+            return true;
+        }
+        return false;
+    }
     if s.settings.is_some() {
         return settings::shortcuts::capture(s, ev, tx);
     }
@@ -869,6 +949,15 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         return false;
+    }
+    if s.editor().is_some_and(|e| e.visual_review.is_some()) {
+        match ev.key {
+            Key::Escape => repository::dismiss(s),
+            Key::Left => repository::step(s, -1),
+            Key::Right => repository::step(s, 1),
+            _ => return false,
+        }
+        return true;
     }
     if s.editor().is_some_and(|e| e.review.is_some()) {
         if ev.key == Key::Escape {
@@ -894,7 +983,14 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
             if s.pan_key.is_some_and(|key| shortcuts::shortcut(ev, tx).is_some_and(|k| k.physical_key() == key)) {
                 s.pan_key = None;
             }
+            if s.zoom_key.is_some_and(|key| shortcuts::shortcut(ev, tx).is_some_and(|k| k.physical_key() == key)) {
+                s.zoom_key = None;
+                s.with_editor(|e, _| e.cancel_zoom_marquee());
+            }
             false
+        })
+        .on_modifiers(|s, mods, _| {
+            s.zoom_alt = mods.alt;
         })
         .on_visibility(|s, visible, _| s.player.set_live_visibility(visible))
         .on_focus(|s, focused, _| {
@@ -905,6 +1001,8 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
             }
             if !focused {
                 s.pan_key = None;
+                s.zoom_key = None;
+                s.with_editor(|e, _| e.cancel_zoom_marquee());
                 if let Some(st) = &mut s.settings { st.shortcuts.cancel(); }
             } else {
                 s.with_editor(|e, db| {
@@ -916,6 +1014,7 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
 }
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.git_review.is_some() || s.git_picker.visible() { return false; }
     if s.settings.is_some() {
         if settings::shortcuts::capture(s, ev, tx) { return true; }
         if ev.key == Key::Escape { s.settings = None; return true; }
@@ -924,7 +1023,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(&s.screen, Screen::Home(h) if h.confirm_delete.is_some()) {
         return false;
     }
-    if s.editor().is_some_and(|e| e.review.is_some() || e.comment_picture_open()) {
+    if s.editor().is_some_and(|e| e.review.is_some() || e.visual_review.is_some() || e.comment_picture_open()) {
         return false;
     }
     if s.figma_import.link_dialog.is_some() {
@@ -950,6 +1049,10 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         return false;
+    }
+    if ev.key == Key::Escape && s.editor().is_some_and(|e| matches!(e.gesture, editor::Gesture::ZoomMarquee { .. })) {
+        s.with_editor(|e, _| e.cancel_zoom_marquee());
+        return true;
     }
     if ev.key == Key::Escape && s.editor().is_some_and(|e| e.spacing_start.is_some()) {
         s.with_editor(|e, db| e.end_spacing(db, true));
@@ -990,7 +1093,8 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.menu = None;
     }
     let key = shortcuts::shortcut(ev, tx);
-    let command = key.as_ref().and_then(|k| s.prefs.shortcuts.owner(k));
+    let command = key.as_ref().and_then(|k| s.prefs.shortcuts.owner(k))
+        .or_else(|| key.as_ref().filter(|k| s.prefs.shortcuts.zoom_with_alt(k)).map(|_| Command::Zoom));
     if command == Some(Command::Settings) && (!in_field && s.palette.is_none() || shortcuts::field_chord(ev)) {
         return Command::Settings.run(s, tx);
     }
@@ -1065,6 +1169,10 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if cmd == Command::Pan && s.editor().is_some() {
         s.pan_key = key.map(|k| k.physical_key());
+        return true;
+    }
+    if cmd == Command::Zoom && s.editor().is_some() {
+        s.zoom_key = key.map(|k| k.physical_key());
         return true;
     }
     cmd.run(s, tx)
@@ -1261,9 +1369,13 @@ fn main() {
     // `sheet mcp [--stdio]` is the standalone MCP server from this same binary, so a release
     // ships one copy of the engine; nothing of the window starts.
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("mcp") {
-        std::process::exit(sheet_server::cli_main(args));
+    match args.next().as_deref() {
+        Some("mcp") => std::process::exit(sheet_server::cli_main(args)),
+        Some("git") => std::process::exit(sheet_server::git::run(args)),
+        _ => {}
     }
+    #[cfg(windows)]
+    crash::install();
     #[cfg(target_os = "macos")]
     updates::init();
     onboarding::register_fonts();
@@ -1330,7 +1442,7 @@ fn main() {
         })
     };
     let handle = app.handle();
-    app.init_send(move || startup.open(), move |opened| {
+    let app = app.init_send(move || startup.open(), move |opened| {
         let mut state = App::from_startup(opened, rune::is_headless());
         if !state.headless {
             #[cfg(target_os = "macos")]
@@ -1363,7 +1475,15 @@ fn main() {
         }
         state.images.on_ready(move || handle.wake());
         state
-    }).run();
+    });
+    #[cfg(windows)]
+    if let Err(error) = app.try_run() {
+        eprintln!("{error}");
+        crash::report(&error);
+        std::process::exit(1);
+    }
+    #[cfg(not(windows))]
+    app.run();
 }
 
 fn check_versions_on_quit(app: &mut App, tx: &mut Tx) -> rune::QuitResponse {

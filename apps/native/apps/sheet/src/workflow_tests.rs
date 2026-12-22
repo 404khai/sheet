@@ -13,6 +13,30 @@ pub(crate) fn show_layers(rt: &mut rune::Runtime<App>) {
 }
 
 #[test]
+fn git_agent_errors_reach_only_the_focused_canvas_and_expire_once() {
+    let dir = tempfile::tempdir().expect("library");
+    let path = dir.path().join("git.db");
+    let mut app = App::init_at(path.clone(), true);
+    app.create();
+    let id = app.editor().expect("editor").design.id.clone();
+    app.git_notice_since = 0;
+    let step = |app: &mut App, clock| {
+        crate::poll(app, clock, &mut rune::Tx { clock, ..Default::default() });
+    };
+    step(&mut app, 0.0);
+    let agent = sheet_db::Db::open_worker(&path).expect("agent");
+    agent.notify_git(&id, None, Some("Access denied. Check your permissions.")).expect("notify");
+    step(&mut app, 1.0);
+    let message = app.editor().expect("editor").status.as_deref().expect("toast");
+    assert!(message.contains("Access denied"));
+    assert_eq!(crate::widgets::Notice::of(message), crate::widgets::Notice::Error);
+    step(&mut app, 7.1);
+    agent.notify_git(&id, Some("other"), Some("Wrong draft")).expect("wrong draft");
+    step(&mut app, 8.0);
+    assert!(app.editor().expect("editor").status.is_none());
+}
+
+#[test]
 fn quiet_home_and_editor_request_no_poll_or_redraw_after_a_notice_expires() {
     let mut app = App::init_at(":memory:".into(), true);
     let step = |app: &mut App, clock| {
@@ -1785,5 +1809,41 @@ fn a_canvas_image_drop_creates_a_layer_at_the_pointer_and_a_reusable_asset() {
         ed.undo(db);
         assert!(ed.doc.roots.is_empty());
         assert!(db.asset_bytes(&ed.assets[0].id).expect("read asset").is_some());
+    });
+}
+
+#[test]
+fn export_format_webp_is_an_image_with_webp_extension() {
+    use crate::editor::ExportFormat;
+    assert_eq!(ExportFormat::Webp.ext(), "webp");
+    assert!(ExportFormat::Webp.is_image());
+    let formats: Vec<_> = ExportFormat::ALL.iter().map(|f| f.ext()).collect();
+    assert_eq!(formats.iter().position(|&e| e == "jpg"), Some(1));
+    assert_eq!(formats.iter().position(|&e| e == "webp"), Some(2));
+    assert!(ExportFormat::ALL.contains(&ExportFormat::Webp));
+}
+
+#[test]
+fn export_file_webp_writes_a_riff_webp_when_gpu_is_available() {
+    use crate::editor::ExportFormat;
+    let mut app = editor_with_text();
+    app.with_editor(|ed, db| {
+        ed.export_format = ExportFormat::Webp;
+        ed.export_scale = 1.0;
+        match ed.export_file(db) {
+            Ok((bytes, name)) => {
+                assert_eq!(name, "untitled.webp");
+                assert!(bytes.starts_with(b"RIFF"), "expected RIFF header");
+                assert_eq!(&bytes[8..12], b"WEBP");
+            }
+            Err(err) if err.contains("GPU") || err.contains("adapter") || err.contains("Vulkan") || err.contains("wgpu") => {
+                if std::env::var_os("RUNE_ALLOW_NO_GPU").is_some() {
+                    eprintln!("skipping: no GPU ({err})");
+                } else {
+                    panic!("webp export: {err}");
+                }
+            }
+            Err(err) => panic!("webp export: {err}"),
+        }
     });
 }

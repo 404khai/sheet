@@ -435,9 +435,12 @@ impl Ctx<'_> {
         let computed = if ids.is_empty() {
             Value::Null
         } else {
-            self.get_computed_styles(
-                &json!({ "designId": design, "draftId": draft, "nodeIds": ids }),
-            )?
+            // A comment on Main has no draft; naming one as null is not the same as leaving it out.
+            let mut styles = json!({ "designId": design, "nodeIds": ids });
+            if let Some(draft) = draft {
+                styles["draftId"] = json!(draft);
+            }
+            self.get_computed_styles(&styles)?
         };
         let page_id = page(&doc, &c);
         let mut result = json!({ "thread": record(&doc, &c, false), "revision": revision, "nodes": nodes, "computed": computed });

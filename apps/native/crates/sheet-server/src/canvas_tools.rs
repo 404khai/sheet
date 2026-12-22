@@ -260,6 +260,38 @@ impl Call<'_> {
                     _ => {}
                 }
             }
+            let mut unrendered = std::collections::BTreeSet::new();
+            let mut note = |names: &mut dyn Iterator<Item = &str>| {
+                unrendered.extend(names.filter(|k| sheet_css::style::unrendered_property(k)).map(|k| k.to_ascii_lowercase()));
+            };
+            for op in &plan.operations {
+                match op {
+                    Operation::NodeInsert { node: Node::Element(el) } => note(&mut el.styles.keys().map(AsRef::as_ref)),
+                    Operation::InstanceCreate { slots, .. } => {
+                        for node in slots.values().flatten() {
+                            if let Node::Element(el) = node {
+                                note(&mut el.styles.keys().map(AsRef::as_ref));
+                            }
+                        }
+                    }
+                    Operation::InstanceSetOverride {
+                        value: sheet_model::Override::Attributes { properties, .. } | sheet_model::Override::CustomProperties { properties },
+                        ..
+                    } => {
+                        note(&mut properties.iter().filter(|(_, v)| v.is_some()).map(|(k, _)| k.as_str()));
+                    }
+                    Operation::StylesheetInsert { stylesheet } => stylesheet.rules.values().for_each(|rule| note(&mut rule.declarations.keys().map(AsRef::as_ref))),
+                    Operation::RuleInsert { rule, .. } => note(&mut rule.declarations.keys().map(AsRef::as_ref)),
+                    _ => {}
+                }
+            }
+            if !unrendered.is_empty() {
+                let names = unrendered.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+                let warning = format!("{names} kept in the design and its exports, but the canvas does not draw them yet. Check the screenshot, or reach the same look with flex, grid or supported properties.");
+                if let Some(list) = result["warnings"].as_array_mut() {
+                    list.push(json!(warning));
+                }
+            }
             if !named.is_empty() {
                 result["namedIds"] = Value::Object(named);
             }

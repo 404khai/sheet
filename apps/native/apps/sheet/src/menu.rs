@@ -123,6 +123,7 @@ pub(crate) const NEW_DESIGN: FileAction = ("file/new-design", "New Design", |app
 });
 pub(crate) const FIGMA_LINK: FileAction = ("file/import-figma-link", "Import Figma Link…", App::show_figma_link_dialog);
 pub(crate) const FIGMA_FILE: FileAction = ("file/import-figma-file", "Import Figma File…", App::choose_figma_files);
+const GIT: FileAction = ("file/open-git", "Open Design from Git…", crate::repository::open);
 
 pub(crate) const HTML: FileAction = ("file/import-html", "Import HTML…", |_, tx| {
     tx.open_files(rune::FileDialogOptions { title: "Import HTML".into(), ..Default::default() }.filter("HTML", &["html", "htm"]),
@@ -143,7 +144,7 @@ pub(crate) const HTML: FileAction = ("file/import-html", "Import HTML…", |_, t
         });
 });
 #[cfg(not(target_os = "macos"))]
-const IMPORTS: [FileAction; 3] = [FIGMA_LINK, FIGMA_FILE, HTML];
+const IMPORTS: [FileAction; 4] = [FIGMA_LINK, FIGMA_FILE, HTML, GIT];
 
 const FIGMA_IMPORTS: [FileAction; 2] = [FIGMA_LINK, FIGMA_FILE];
 
@@ -176,6 +177,7 @@ pub fn install_file_menu(app: rune::App<App>) -> rune::App<App> {
         s.check_for_updates();
     }).id("app/updates").after("orderFrontStandardAboutPanel:"))
         .menu_item(item(NEW_DESIGN))
+        .menu_item(item(GIT))
         .menu_item(rune::MenuItem::separator().menu("File"))
         .menu_item(item(FIGMA_LINK))
         .menu_item(item(FIGMA_FILE))
@@ -285,6 +287,7 @@ pub fn file_button(t: &Theme) -> El {
             }
         })
         .item(item(NEW_DESIGN).icon(&solid::FILE_PLUS).keys(keys, Command::New))
+        .item(item(GIT).icon(&solid::FOLDER_BRANCH))
         .separator()
         .item(item(FIGMA_LINK).icon(&solid::LINK).keys(keys, Command::FigmaLink))
         .item(item(FIGMA_FILE).icon(&solid::FILE_IMPORT).keys(keys, Command::FigmaFile))

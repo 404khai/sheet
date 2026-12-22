@@ -1,6 +1,6 @@
 use super::*;
 use crate::{App, editor::{RightTab, Tool}, settings::{Prefs, Section}};
-use rune::{Env, Mods, PhysicalInput, Runtime};
+use rune::{Env, KeyEvent, Mods, PhysicalInput, Runtime};
 
 #[test]
 fn every_default_has_one_owner_and_round_trips() {
@@ -119,6 +119,74 @@ fn physical_recording_wins_over_tab_navigation_and_reset_is_reversible() {
     assert_eq!(rt.state.prefs.shortcuts, Bindings::default());
     rt.click("shortcuts/undo");
     assert_eq!(rt.state.prefs.shortcuts, changed);
+}
+
+#[test]
+fn shift_0_defaults_to_actual_size() {
+    let defaults = Bindings::default();
+    assert_eq!(defaults.keys(Command::ActualSize), &["shift+0".parse().expect("shift+0")]);
+    assert_eq!(defaults.owner(&"shift+0".parse().expect("shift+0")), Some(Command::ActualSize));
+}
+
+#[test]
+fn n_and_shift_n_cycle_frames_without_conflicting() {
+    let defaults = Bindings::default();
+    assert_eq!(defaults.keys(Command::NextFrame), &["n".parse().expect("n")]);
+    assert_eq!(defaults.keys(Command::PrevFrame), &["shift+n".parse().expect("shift+n")]);
+    assert_eq!(defaults.owner(&"n".parse().expect("n")), Some(Command::NextFrame));
+    assert_eq!(defaults.owner(&"shift+n".parse().expect("shift+n")), Some(Command::PrevFrame));
+    assert_ne!(defaults.owner(&"mod+n".parse().expect("mod+n")), Some(Command::NextFrame));
+}
+
+#[test]
+fn undoing_mod_z_rebinding_clears_the_undo_chord_warning() {
+    let defaults = Bindings::default();
+    assert!(defaults.undo_chord_warning().is_none());
+
+    let mut rebound = defaults.clone();
+    rebound.assign(Command::Undo, vec!["mod+shift+u".parse().expect("alt undo")]);
+    let away = rebound.undo_chord_warning().expect("Undo left mod+z");
+    assert!(away.contains("no longer bound"), "{away}");
+
+    let mut stolen = defaults.clone();
+    stolen.assign(Command::Hand, vec!["mod+z".parse().expect("mod+z")]);
+    let other = stolen.undo_chord_warning().expect("mod+z on Hand");
+    assert!(other.contains("another action"), "{other}");
+    assert!(stolen.keys(Command::Undo).is_empty());
+
+    stolen.assign(Command::Undo, Command::Undo.default_keys().to_vec());
+    assert!(stolen.undo_chord_warning().is_none());
+    assert_eq!(stolen.owner(&"mod+z".parse().expect("mod+z")), Some(Command::Undo));
+}
+
+#[test]
+fn hold_z_is_zoom_while_mod_z_stays_undo() {
+    let defaults = Bindings::default();
+    assert_eq!(defaults.keys(Command::Zoom), &["z".parse().expect("z")]);
+    assert_eq!(defaults.owner(&"z".parse().expect("z")), Some(Command::Zoom));
+    assert_eq!(defaults.owner(&"mod+z".parse().expect("mod+z")), Some(Command::Undo));
+    assert_ne!(defaults.owner(&"alt+z".parse().expect("alt+z")), Some(Command::Zoom));
+    assert_ne!(defaults.owner(&"alt+z".parse().expect("alt+z")), Some(Command::Undo));
+    assert!(defaults.zoom_with_alt(&"alt+z".parse().expect("alt+z")));
+    assert!(!defaults.zoom_with_alt(&"z".parse().expect("z")));
+    assert!(!defaults.zoom_with_alt(&"alt+mod+z".parse().expect("alt+mod+z")));
+    assert!(!defaults.zoom_with_alt(&"alt+x".parse().expect("alt+x")));
+    let mut rt = settings();
+    rt.click("settings/close");
+    rt.update(|s, tx| {
+        assert_eq!(
+            s.prefs.shortcuts.command(&KeyEvent { key: Key::Text("z".into()), mods: Mods::NONE }, tx),
+            Some(Command::Zoom),
+        );
+        assert_eq!(
+            s.prefs.shortcuts.command(&KeyEvent { key: Key::Command('z'), mods: Mods::CMD }, tx),
+            Some(Command::Undo),
+        );
+        assert_eq!(
+            s.prefs.shortcuts.command(&KeyEvent { key: Key::Text("z".into()), mods: Mods::ALT }, tx),
+            None,
+        );
+    });
 }
 
 #[test]

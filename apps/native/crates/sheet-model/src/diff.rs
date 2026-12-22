@@ -34,12 +34,14 @@ impl Document {
     /// The editor only needs to know whether Commit should be enabled. Match
     /// `diff`'s treatment of derived bindings and ordering, stopping at the first change.
     pub fn differs(&self, next: &Document) -> bool {
-        self.nodes.len() != next.nodes.len()
+        self.name != next.name
+            || self.nodes.len() != next.nodes.len()
             || self.stylesheets.len() != next.stylesheets.len()
             || self.components != next.components
             || self.instances != next.instances
             || self.metadata.layer_states != next.metadata.layer_states
             || self.metadata.stage_colors != next.metadata.stage_colors
+            || self.metadata.page != next.metadata.page
             || self.metadata.page_one_name != next.metadata.page_one_name
             || self.stylesheets.iter().any(|(id, before)| next.stylesheets.get(id).is_none_or(|after| {
                 before.name != after.name || before.order != after.order || before.rules != after.rules
@@ -52,7 +54,9 @@ impl Document {
 
     pub fn diff(&self, next: &Document) -> Diff {
         let mut d = Diff::default();
+        d.changed += i64::from(self.name != next.name);
         d.changed += i64::from(self.metadata.stage_colors != next.metadata.stage_colors);
+        d.changed += i64::from(self.metadata.page != next.metadata.page);
         d.changed += i64::from(self.metadata.page_one_name != next.metadata.page_one_name);
         let bound_before: HashSet<String> = self.bound_index().into_keys().collect();
         let bound_after: HashSet<String> = next.bound_index().into_keys().collect();

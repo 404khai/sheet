@@ -1,0 +1,5 @@
+# Link the C runtime into the Windows binaries. Without this they need VCRUNTIME140.dll from the
+# Visual C++ Redistributable, which Windows doesn't include, and exit before `main` when it is
+# missing (0xC0000135). A RUSTFLAGS environment variable replaces these flags.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -41,6 +41,8 @@ impl Status {
 pub struct Draft {
     pub id: String,
     pub name: String,
+    /// A design rename imported from Git. Other drafts follow Main's name.
+    pub proposed_name: Option<String>,
     pub description: String,
     pub status: Status,
     pub base_revision: i64,
@@ -56,6 +58,7 @@ pub struct Draft {
 pub struct Comparison {
     pub draft: Draft,
     pub main_revision: i64,
+    pub main_name: String,
     pub summary: Summary,
     pub conflicts: Vec<Conflict>,
     pub unresolved: Vec<String>,
@@ -66,7 +69,7 @@ pub enum BranchApply {
     Unresolved { unresolved: Vec<String>, conflicts: Vec<Conflict> },
 }
 
-const COLUMNS: &str = "id, name, description, status, base_revision, revision, proposed_at, applied_at, closed_at, created_at, updated_at";
+const COLUMNS: &str = "id, name, description, status, base_revision, revision, proposed_at, applied_at, closed_at, created_at, updated_at, proposed_name";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Draft> {
     Ok(Draft {
@@ -81,6 +84,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Draft> {
         closed_at: r.get(8)?,
         created_at: r.get(9)?,
         updated_at: r.get(10)?,
+        proposed_name: r.get(11)?,
     })
 }
 
@@ -91,6 +95,46 @@ fn parse(design: &str, json: Option<String>) -> Result<Document, DbError> {
 
 fn conflict(design: &str, detail: impl Into<String>) -> DbError {
     DbError::Branch { design: design.into(), detail: detail.into() }
+}
+
+/// Ordinary drafts follow Main's current name. A proposed rename is independent
+/// of its Git connection and survives editing the draft or disconnecting it.
+pub(super) fn migrate(conn: &rusqlite::Connection) -> Result<(), DbError> {
+    let missing = |column: &str| conn.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM pragma_table_info('design_draft') WHERE name=?1)",
+        [column], |r| r.get::<_, bool>(0),
+    ).map_err(sql("check draft rename schema"));
+    if missing("fork_source")? {
+        let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin draft migration"))?;
+        if missing("proposed_name")? {
+            tx.execute("ALTER TABLE design_draft ADD COLUMN proposed_name TEXT", []).map_err(sql("add proposed design names"))?;
+        }
+        // Old servers silently substitute Main's name for a proposal. Abort their
+        // entire apply transaction rather than losing the rename on downgrade.
+        if missing("reviewed_main_name")? {
+            tx.execute_batch(
+                "ALTER TABLE design_draft ADD COLUMN reviewed_main_name TEXT;
+                 CREATE TRIGGER require_rename_review BEFORE UPDATE OF status ON design_draft
+                 WHEN NEW.status='applied' AND OLD.proposed_name IS NOT NULL AND NEW.reviewed_main_name IS NULL
+                 BEGIN SELECT RAISE(ABORT, 'Update Sheet to review the proposed rename before applying this draft.'); END;"
+            ).map_err(sql("protect draft rename review"))?;
+        }
+        // Legacy forks copy the base revision, but omit both their parent
+        // and its proposed name. They can be indistinguishable from a new
+        // draft off Main. Require an explicit source when this is ambiguous.
+        if missing("fork_source")? {
+            tx.execute_batch(
+                "ALTER TABLE design_draft ADD COLUMN fork_source TEXT;
+                 CREATE TRIGGER require_rename_fork BEFORE INSERT ON design_draft
+                 WHEN NEW.fork_source IS NULL AND NEW.proposed_name IS NULL AND EXISTS (
+                    SELECT 1 FROM design_draft WHERE design_id=NEW.design_id AND user_id=NEW.user_id
+                    AND base_revision=NEW.base_revision AND proposed_name IS NOT NULL)
+                 BEGIN SELECT RAISE(ABORT, 'Update Sheet before creating this branch to preserve the proposed rename.'); END;"
+            ).map_err(sql("protect draft renames on fork"))?;
+        }
+        tx.commit().map_err(sql("commit draft migration"))?;
+    }
+    Ok(())
 }
 
 impl Db {
@@ -109,15 +153,19 @@ impl Db {
             .query_row(
                 &format!("SELECT {COLUMNS}, base_canvas_document, canvas_document FROM design_draft WHERE id = ?1 AND design_id = ?2 AND user_id = ?3"),
                 params![id, design, LOCAL_USER],
-                |r| Ok((row(r)?, r.get::<_, Option<String>>(11)?, r.get::<_, Option<String>>(12)?)),
+                |r| Ok((row(r)?, r.get::<_, Option<String>>(12)?, r.get::<_, Option<String>>(13)?)),
             )
             .optional()
             .map_err(sql("read branch"))?;
         let (draft, base, doc) = found.ok_or_else(|| DbError::NotFound { design: format!("{design} branch {id}") })?;
         let mut base = parse(design, base)?;
         let mut doc = parse(design, doc)?;
-        doc.name = self.design_name(design)?;
-        base.name.clone_from(&doc.name);
+        if let Some(name) = &draft.proposed_name {
+            doc.name.clone_from(name);
+        } else {
+            doc.name = self.design_name(design)?;
+            base.name.clone_from(&doc.name);
+        }
         Ok((draft, base, doc))
     }
 
@@ -134,10 +182,10 @@ impl Db {
                 SELECT 1 FROM design WHERE id = ?2 AND user_id = ?3 AND archived_at IS NULL)"
         } else { "" };
         let query = format!("SELECT {COLUMNS}, CASE WHEN revision = ?4 THEN NULL ELSE canvas_document END,
-            (SELECT name FROM design WHERE id = ?2 AND user_id = ?3)
+            coalesce(proposed_name, (SELECT name FROM design WHERE id = ?2 AND user_id = ?3))
             FROM design_draft WHERE id = ?1 AND design_id = ?2 AND user_id = ?3 {filter}");
         let found = self.conn.prepare_cached(&query).and_then(|mut stmt| {
-            stmt.query_row(params![id, design, LOCAL_USER, revision], |r| Ok((row(r)?, r.get(11)?, r.get::<_, String>(12)?))).optional()
+            stmt.query_row(params![id, design, LOCAL_USER, revision], |r| Ok((row(r)?, r.get(12)?, r.get::<_, String>(13)?))).optional()
         }).map_err(sql("read current branch"))?;
         let (draft, json, name) = found.ok_or_else(|| DbError::NotFound { design: format!("{design} branch {id}") })?;
         let mut doc = match cached {
@@ -165,35 +213,37 @@ impl Db {
     /// A branch of Main (`from` = None) or of another branch, as it is now. A branch of a
     /// branch shares its parent's base, so applying it to Main brings the parent's work along.
     pub fn create_draft_from(&self, design: &str, name: &str, from: Option<&str>) -> Result<Draft, DbError> {
-        let (base, doc, base_revision) = match from {
+        let (base, doc, base_revision, proposed_name) = match from {
             None => {
                 let main = self.get(design)?;
-                (main.document.to_json(), main.document.to_json(), main.summary.revision)
+                (main.document.to_json(), main.document.to_json(), main.summary.revision, None)
             }
             Some(parent) => {
                 let (p, base, doc) = self.draft(design, parent)?;
-                (base.to_json(), doc.to_json(), p.base_revision)
+                (base.to_json(), doc.to_json(), p.base_revision, p.proposed_name)
             }
         };
         let id = sheet_model::new_id("draft");
         let now = now_ms();
         self.conn
             .execute(
-                "INSERT INTO design_draft (id, design_id, user_id, name, description, status, base_shapes, shapes, base_pages, pages, canvas_version, base_canvas_version, base_canvas_document, canvas_document, base_revision, revision, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, '', 'active', '[]', '[]', '[]', '[]', 3, 3, ?5, ?6, ?7, 0, ?8, ?8)",
-                params![id, design, LOCAL_USER, name, base, doc, base_revision, now],
+                "INSERT INTO design_draft (id, design_id, user_id, name, description, status, base_shapes, shapes, base_pages, pages, canvas_version, base_canvas_version, base_canvas_document, canvas_document, base_revision, revision, created_at, updated_at, proposed_name, fork_source)
+                 VALUES (?1, ?2, ?3, ?4, '', 'active', '[]', '[]', '[]', '[]', 3, 3, ?5, ?6, ?7, 0, ?8, ?8, ?9, ?10)",
+                params![id, design, LOCAL_USER, name, base, doc, base_revision, now, proposed_name, from.unwrap_or("main")],
             )
             .map_err(sql("create branch"))?;
-        Ok(Draft { id, name: name.into(), description: String::new(), status: Status::Active, base_revision, revision: 0, proposed_at: None, applied_at: None, closed_at: None, created_at: now, updated_at: now })
+        Ok(Draft { id, name: name.into(), proposed_name, description: String::new(), status: Status::Active, base_revision, revision: 0, proposed_at: None, applied_at: None, closed_at: None, created_at: now, updated_at: now })
     }
 
     /// Puts commit `version`'s document back on an active branch, if the branch is still at
     /// `expected`.
     pub fn restore_draft_version(&self, design: &str, id: &str, version: &str, expected: i64) -> Result<(i64, Document), DbError> {
-        let (draft, _, _) = self.draft(design, id)?;
+        let (draft, current) = self.current_draft(design, id)?;
         if draft.status != Status::Active {
             return Err(conflict(design, format!("branch `{}` is {}; only an active branch can check out a commit (reopen it first)", draft.name, draft.status.as_str())));
         }
-        let doc = self.version_document(version)?;
+        let mut doc = self.read_version(version, Some(design), Some(id))?;
+        doc.name.clone_from(&current.name);
         let changed = self
             .conn
             .execute(
@@ -311,17 +361,21 @@ impl Db {
         let (draft, base, doc) = self.draft(design, id)?;
         let merged = merge(&base, &main.document, &doc, &BTreeMap::new()).map_err(|source| DbError::Document { design: design.into(), source })?;
         let summary = sheet_model::merge::summary(&base, &doc);
-        Ok((Comparison { draft, main_revision: main.summary.revision, summary, conflicts: merged.conflicts, unresolved: merged.unresolved }, base, doc))
+        Ok((Comparison { draft, main_revision: main.summary.revision, main_name: main.summary.name, summary, conflicts: merged.conflicts, unresolved: merged.unresolved }, base, doc))
     }
 
     /// Merges the branch into Main when both are still at the reviewed revisions and every
     /// conflict has a resolution; records a version before and after.
-    pub fn apply_draft(&self, design: &str, id: &str, expected_main: i64, expected_draft: i64, resolutions: &BTreeMap<String, Side>) -> Result<BranchApply, DbError> {
+    pub fn apply_draft(&self, design: &str, id: &str, expected_main: i64, expected_draft: i64, expected_main_name: Option<&str>, resolutions: &BTreeMap<String, Side>) -> Result<BranchApply, DbError> {
         let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin branch apply"))?;
         let main = self.get(design)?;
         let (draft, base, doc) = self.draft(design, id)?;
         if main.summary.revision != expected_main || draft.revision != expected_draft {
             return Err(conflict(design, "Main or the branch changed during review; compare again and apply with the new revisions"));
+        }
+        // Renaming Main does not advance its canvas revision.
+        if draft.proposed_name.is_some() && expected_main_name != Some(main.summary.name.as_str()) {
+            return Err(conflict(design, "the reviewed name on Main is missing or out of date. Compare the draft again before applying"));
         }
         if !matches!(draft.status, Status::Active | Status::Proposed) {
             return Err(conflict(design, format!("branch `{}` is already {}", draft.name, draft.status.as_str())));
@@ -334,15 +388,20 @@ impl Db {
         let before = format!("Before applying: {}", draft.name);
         self.save_version(design, &before, &main.document)?;
         let revision = self.save(design, &merged.document, expected_main)?;
+        if merged.document.name != main.summary.name {
+            self.rename(design, &merged.document.name)?;
+        }
         let version_id = self.save_version(design, &format!("Applied branch: {}", draft.name), &merged.document)?;
         let now = now_ms();
         self.conn
             .execute(
-                "UPDATE design_draft SET status = 'applied', applied_at = ?1, applied_version_id = ?2, updated_at = ?1 WHERE id = ?3 AND design_id = ?4 AND user_id = ?5",
-                params![now, version_id, id, design, LOCAL_USER],
+                "UPDATE design_draft SET status = 'applied', applied_at = ?1, applied_version_id = ?2, updated_at = ?1,
+                 reviewed_main_name = ?6 WHERE id = ?3 AND design_id = ?4 AND user_id = ?5",
+                params![now, version_id, id, design, LOCAL_USER, expected_main_name],
             )
             .map_err(sql("mark branch applied"))?;
         self.finish_branch_comments(design, id, Some(&version_id))?;
+        self.accept_checkpoint(design, id, &version_id, &merged.document)?;
         tx.commit().map_err(sql("commit branch apply"))?;
         self.shared.signal();
         Ok(BranchApply::Applied { revision, version_id, document: merged.document })
@@ -376,7 +435,7 @@ mod tests {
         assert!(db.apply_draft_tx(&d.id, &b.id, 1, &fresh).is_err(), "a proposed branch is frozen");
         let Ok(cmp) = db.compare_draft(&d.id, &b.id) else { panic!("compare") };
         assert_eq!((cmp.summary.added, cmp.unresolved.len()), (1, 0));
-        let Ok(BranchApply::Applied { revision, .. }) = db.apply_draft(&d.id, &b.id, cmp.main_revision, 1, &BTreeMap::new()) else { panic!("apply") };
+        let Ok(BranchApply::Applied { revision, .. }) = db.apply_draft(&d.id, &b.id, cmp.main_revision, 1, None, &BTreeMap::new()) else { panic!("apply") };
         assert_eq!(revision, 1);
         assert_eq!(db.get(&d.id).map(|r| r.document.node_count()).ok(), Some(1));
         assert_eq!(db.versions(&d.id).map(|v| v.len()).ok(), Some(2));

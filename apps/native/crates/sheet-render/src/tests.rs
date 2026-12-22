@@ -583,7 +583,7 @@ fn flex_duration_and_default_button_label_match_browser_line_boxes() {
     let bounds = layout.boxes[layout.by_node[&doc.roots[1]]].rect;
     assert!((rect[1] + rect[3] / 2.0 - bounds[1] - 24.0).abs() <= 1.0, "{rect:?} in {bounds:?}");
     let (custom, rect) = label("Custom");
-    assert_eq!(custom.align, sheet_css::style::TextAlign::Start);
+    assert_eq!(custom.align, sheet_css::style::TextAlign::Left);
     assert!((rect[1] - layout.boxes[layout.by_node[&doc.roots[2]]].rect[1]).abs() <= 1.0);
 }
 
@@ -764,4 +764,234 @@ fn lod_paint_prunes_subpixel_text_and_keeps_frame_structure() {
     assert!(lod_els.iter().any(|e| e.text.as_deref() == Some("Hero")), "large 48px display text stays visible at 0.12 LOD");
     assert!(!lod_els.iter().any(|e| e.text.as_deref() == Some("Card heading")), "sub-pixel 14px text is pruned at 0.12 LOD");
     assert!(!lod_els.iter().any(|e| e.text.as_deref() == Some("Body copy")), "sub-pixel 11px text is pruned at 0.12 LOD");
+}
+
+#[test]
+fn right_to_left_rows_grids_alignment_and_isolates_match_the_browser() {
+    fonts::register();
+    let doc = Document::empty("d", "D", 0.0);
+    let html = r#"<style>
+.rr{width:760px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px;padding:24px;font-family:Arial, sans-serif;font-size:16px;line-height:1.4}
+.rr p{margin:0}
+.rr-box{width:360px;box-sizing:border-box;padding:8px;border:1px solid #bbb}
+.rr-row{display:flex;gap:8px}
+.rr-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.rr-cell{padding:4px 12px;text-align:center}
+</style>
+<main class="rr">
+  <div class="rr-box"><div class="rr-row" dir="rtl"><span class="rr-cell">a1</span><span class="rr-cell">a2</span><span class="rr-cell">a3</span></div></div>
+  <div class="rr-box"><div class="rr-grid" style="direction:rtl"><span class="rr-cell">b1</span><span class="rr-cell">b2</span><span class="rr-cell">b3</span></div></div>
+  <div class="rr-box"><div class="rr-row" style="direction:rtl"><span class="rr-cell">c1</span><span class="rr-cell">c2</span><span class="rr-cell" style="margin-inline-start:auto">c3</span></div></div>
+  <div class="rr-box"><p style="direction:rtl;text-align:right">שלום עולם</p></div>
+  <div class="rr-box"><p style="direction:rtl;text-align:left">עולם שלום</p></div>
+  <div class="rr-box"><p style="direction:rtl;text-align:start">₪1,832,000</p></div>
+  <div class="rr-box"><p>שלום רב</p></div>
+  <div class="rr-box"><p style="direction:rtl">שינוי <span style="unicode-bidi:isolate;direction:ltr">+₪72,000</span> השבוע</p></div>
+</main>"#;
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&sheet_model::Transaction::new("Fixture", import.operations)).expect("apply").document;
+    let (_, layout) = lay_out_in(&doc, &None, (1000.0, 1000.0), no_images());
+    let text = |s: &str| layout.boxes.iter().find_map(|b| match &b.content {
+        sheet_layout::Content::Text(run) if run.text.contains(s) => Some((run.as_ref(), b.rect)),
+        _ => None,
+    }).unwrap_or_else(|| panic!("text {s}"));
+    let x = |s: &str| text(s).1[0];
+    // A right-to-left flex row and grid put their first item at the right.
+    assert!(x("a1") > x("a2") && x("a2") > x("a3"), "row {} {} {}", x("a1"), x("a2"), x("a3"));
+    assert!(x("b1") > x("b2") && x("b2") > x("b3"), "grid {} {} {}", x("b1"), x("b2"), x("b3"));
+    // `margin-inline-start: auto` is the left margin right to left: c3 goes to the left edge.
+    assert!(x("c3") < x("c2") && x("c2") < x("c1"));
+    assert!(x("a3") - x("c3") > 4.0, "c3 {} left of a3 {}", x("c3"), x("a3"));
+    // Ink of a paragraph, from the shaped glyphs, inside its box.
+    let ink = |s: &str| {
+        let (run, rect) = text(s);
+        let boxes = text_host::review_text_boxes(run, rect[2], 0, run.text.len());
+        let left = boxes.iter().map(|b| b[0]).fold(f32::MAX, f32::min);
+        let right = boxes.iter().map(|b| b[0] + b[2]).fold(f32::MIN, f32::max);
+        (left, right, rect[2])
+    };
+    let (left, right, width) = ink("שלום עולם");
+    assert!(width - right < 2.0 && left > 40.0, "right-aligned Hebrew at the right: {left}..{right} of {width}");
+    let (left, right, width) = ink("עולם שלום");
+    assert!(left < 2.0 && width - right > 40.0, "left-aligned Hebrew at the left: {left}..{right} of {width}");
+    let (left, right, width) = ink("₪1,832,000");
+    assert!(width - right < 2.0 && left > 40.0, "start of a right-to-left line is its right: {left}..{right} of {width}");
+    let (left, right, width) = ink("שלום רב");
+    assert!(left < 2.0 && width - right > 40.0, "Hebrew in a left-to-right box starts at the left: {left}..{right} of {width}");
+    // The isolated span keeps its own order: `+` stays left of the digits it signs.
+    let (run, rect) = text("+₪72,000");
+    assert_eq!(run.direction, sheet_css::style::Direction::Rtl);
+    assert!(run.text.contains('\u{2066}') && run.text.contains('\u{2069}'), "{:?}", run.text);
+    let at = |needle: &str| {
+        let start = run.text.find(needle).expect("needle");
+        text_host::review_text_boxes(run, rect[2], start, start + needle.len())[0][0]
+    };
+    assert!(at("+") < at("72"), "+ at {} and 72 at {}", at("+"), at("72"));
+    // The Hebrew word before the span is at the right, the one after it at the left.
+    assert!(at("שינוי") > at("72") && at("השבוע") < at("+"));
+    // Editable SVG keeps the paragraph direction its lines were placed with.
+    let svg = crate::vector::svg(Arc::new(doc), &opts(None, 1.0)).expect("svg").svg;
+    assert!(svg.contains(r#"direction="rtl" unicode-bidi="embed" text-anchor="end""#));
+}
+
+#[test]
+fn plaintext_paragraphs_take_their_own_direction_and_overrides_survive_line_breaks() {
+    fonts::register();
+    let doc = Document::empty("d", "D", 0.0);
+    let html = "<p style='width:300px;margin:0;unicode-bidi:plaintext'>abc<br><br>שלום</p>\
+        <p style='width:300px;margin:0'>abc<br><br>שלום</p>\
+        <p style='width:300px;margin:0;direction:rtl;unicode-bidi:bidi-override'>abc<br>def</p>";
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&sheet_model::Transaction::new("Fixture", import.operations)).expect("apply").document;
+    let (_, layout) = lay_out_in(&doc, &None, (1000.0, 1000.0), no_images());
+    let height = |i: usize| layout.boxes[layout.by_node[&doc.roots[i]]].rect[3];
+    assert!((height(0) - height(1)).abs() < 0.5, "an empty paragraph keeps its line: {} vs {}", height(0), height(1));
+    let runs: Vec<_> = layout.boxes.iter().filter_map(|b| match &b.content {
+        sheet_layout::Content::Text(run) => Some((run.as_ref(), b.rect)),
+        _ => None,
+    }).collect();
+    let hebrew = runs.iter().find(|(r, _)| r.text == "שלום").expect("own paragraph");
+    assert_eq!(hebrew.0.direction, sheet_css::style::Direction::Rtl);
+    let abc = runs.iter().find(|(r, _)| r.text == "abc").expect("own paragraph");
+    assert_eq!(abc.0.direction, sheet_css::style::Direction::Ltr);
+    let (over, _) = runs.iter().find(|(r, _)| r.text.contains("def")).expect("override");
+    assert_eq!(over.text, "\u{202E}abc\n\u{202E}def\u{202C}");
+}
+
+#[test]
+fn webp_encode_keeps_rgba_and_starts_with_riff_webp() {
+    // Checker of opaque red and fully transparent green; WebP must keep alpha.
+    let mut rgba = Vec::with_capacity(4 * 4 * 4);
+    for y in 0..4 {
+        for x in 0..4 {
+            if (x + y) % 2 == 0 {
+                rgba.extend_from_slice(&[255, 0, 0, 255]);
+            } else {
+                rgba.extend_from_slice(&[0, 255, 0, 0]);
+            }
+        }
+    }
+    let bytes = capture::encode(&rgba, 4, 4, ImageFormat::Webp).expect("webp");
+    assert!(bytes.starts_with(b"RIFF"), "WebP container starts with RIFF");
+    assert_eq!(&bytes[8..12], b"WEBP");
+    let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::WebP)
+        .expect("decode webp")
+        .into_rgba8();
+    assert_eq!(decoded.dimensions(), (4, 4));
+    // Lossy quality 88 may nudge RGB by a few levels; alpha must still distinguish opaque vs clear.
+    assert!(near(decoded.get_pixel(0, 0), [255, 0, 0]));
+    assert_eq!(decoded.get_pixel(0, 0).0[3], 255);
+    assert!(decoded.get_pixel(1, 0).0[3] < 16, "transparent samples stay near-transparent, got {:?}", decoded.get_pixel(1, 0).0);
+}
+
+#[test]
+fn webp_capture_matches_png_bounds_when_gpu_is_available() {
+    let mut opts = opts(Some("b"), 1.0);
+    opts.format = ImageFormat::Webp;
+    let Some(shot) = capture_or_skip(doc(), &opts) else { return };
+    assert_eq!(shot.format, ImageFormat::Webp);
+    assert!(shot.bytes.starts_with(b"RIFF"));
+    assert_eq!(&shot.bytes[8..12], b"WEBP");
+    let image = decode(&shot);
+    assert_eq!(image.dimensions(), (40, 40));
+    assert!(image.pixels().all(|p| near(p, [0, 0, 255])));
+}
+
+fn background_tiles(extra: &str, images: &Images) -> Vec<[f32; 4]> {
+    let html = format!(
+        r#"<div style="position:absolute;left:0;top:0;width:200px;height:120px;{extra}"></div>"#
+    );
+    let doc = Document::empty("tiles", "Tiles", 0.0);
+    let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("seed", plan.operations)).expect("insert").document;
+    let (styled, layout) = lay_out(&doc, &None, no_images());
+    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images, skip: None, scale: 1.0 };
+    let root = paint.roots()[0];
+    let box_el = paint.boxed_with(root, [0.0, 0.0], &|_| None, &|_, _, _, e| e).expect("painted box");
+    let layer = box_el.children.first().expect("a background layer");
+    layer.children.iter().map(|tile| {
+        let inset = tile.style.inset();
+        let size = tile.style.size();
+        [
+            inset.left.resolve_to_option(Some(0.0)).expect("tile x"),
+            inset.top.resolve_to_option(Some(0.0)).expect("tile y"),
+            size.width.into_raw().resolve_to_option(Some(0.0)).expect("tile width"),
+            size.height.into_raw().resolve_to_option(Some(0.0)).expect("tile height"),
+        ]
+    }).collect()
+}
+
+#[test]
+fn background_repeat_stops_a_sized_gradient_layer_from_covering_the_box() {
+    let layer = "background-image:linear-gradient(0deg,#ff0000,#0000ff);background-size:40px 40px";
+    let repeat = background_tiles(&format!("{layer};background-repeat:repeat"), no_images());
+    assert_eq!(repeat.len(), 15, "a repeating 40px tile covers the 200×120 box 5×3");
+    assert_eq!(repeat[0], [0.0, 0.0, 40.0, 40.0]);
+    assert_eq!(repeat[14], [160.0, 80.0, 40.0, 40.0]);
+
+    let none = background_tiles(&format!("{layer};background-repeat:no-repeat"), no_images());
+    assert_eq!(none, vec![[0.0, 0.0, 40.0, 40.0]], "a no-repeat layer paints one tile at its position");
+
+    let across = background_tiles(&format!("{layer};background-repeat:repeat-x"), no_images());
+    assert_eq!(across.len(), 5, "repeat-x tiles the width only");
+    assert!(across.iter().all(|t| t[1] == 0.0 && t[3] == 40.0), "repeat-x keeps one row: {across:?}");
+
+    let down = background_tiles(&format!("{layer};background-repeat:repeat-y"), no_images());
+    assert_eq!(down.len(), 3, "repeat-y tiles the height only");
+    assert!(down.iter().all(|t| t[0] == 0.0 && t[2] == 40.0), "repeat-y keeps one column: {down:?}");
+}
+
+#[test]
+fn background_repeat_keeps_a_no_repeat_image_on_its_own_tile() {
+    use std::sync::Arc;
+    let mut png = std::io::Cursor::new(Vec::new());
+    let pixels = image::RgbaImage::from_raw(100, 20, [255, 0, 0, 255].repeat(2_000)).expect("pixels");
+    pixels.write_to(&mut png, image::ImageFormat::Png).expect("png");
+    let png = png.into_inner();
+    let store = Images::new(Arc::new(move |_| Some(png.clone())), false);
+    let layer = "background-image:url(/api/asset/logo)";
+
+    let none = background_tiles(&format!("{layer};background-size:40px 40px;background-repeat:no-repeat"), &store);
+    assert_eq!(none, vec![[0.0, 0.0, 40.0, 40.0]], "a no-repeat image paints once at its tile");
+
+    let auto = background_tiles(&format!("{layer};background-repeat:no-repeat"), &store);
+    assert_eq!(auto, vec![[0.0, 0.0, 100.0, 20.0]], "an unsized no-repeat image paints once at its own size");
+
+    let across = background_tiles(&format!("{layer};background-repeat:repeat-x"), &store);
+    assert_eq!(across.len(), 2, "repeat-x tiles a 100px image across 200px");
+    assert!(across.iter().all(|t| t[1] == 0.0 && t[3] == 20.0), "repeat-x keeps one row: {across:?}");
+}
+
+#[test]
+fn background_size_resolves_percentages_and_auto_for_a_tile() {
+    use std::sync::Arc;
+    let gradient = |rest: &str| background_tiles(&format!("background-image:linear-gradient(0deg,#ff0000,#0000ff);{rest}"), no_images());
+    assert_eq!(gradient("background-size:50% 100%;background-repeat:no-repeat"), vec![[0.0, 0.0, 100.0, 120.0]]);
+    assert_eq!(gradient("background-size:100% 1px;background-repeat:no-repeat"), vec![[0.0, 0.0, 200.0, 1.0]], "a hairline is one tile, not the whole box");
+    assert_eq!(gradient("background-size:40px;background-repeat:no-repeat"), vec![[0.0, 0.0, 40.0, 120.0]], "a gradient's auto side is the box's");
+
+    let mut png = std::io::Cursor::new(Vec::new());
+    let pixels = image::RgbaImage::from_raw(100, 20, [255, 0, 0, 255].repeat(2_000)).expect("pixels");
+    pixels.write_to(&mut png, image::ImageFormat::Png).expect("png");
+    let png = png.into_inner();
+    let store = Images::new(Arc::new(move |_| Some(png.clone())), false);
+    let image = |size: &str| background_tiles(&format!("background-image:url(/api/asset/logo);background-repeat:no-repeat;background-size:{size}"), &store);
+    assert_eq!(image("100% 100%"), vec![[0.0, 0.0, 200.0, 120.0]]);
+    assert_eq!(image("50px"), vec![[0.0, 0.0, 50.0, 10.0]], "an image's auto side keeps its proportions");
+    assert_eq!(image("auto 40px"), vec![[0.0, 0.0, 200.0, 40.0]]);
+}
+
+#[test]
+fn hairline_tiles_and_contained_images_repeat() {
+    use std::sync::Arc;
+    let lines = background_tiles("background-image:linear-gradient(90deg,#ff0000,#0000ff);background-size:100% 1px", no_images());
+    assert_eq!((lines.len(), lines[119]), (120, [0.0, 119.0, 200.0, 1.0]));
+
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(100, 100, image::Rgba([255, 0, 0, 255])).write_to(&mut png, image::ImageFormat::Png).expect("png");
+    let png = png.into_inner();
+    let store = Images::new(Arc::new(move |_| Some(png.clone())), false);
+    let across = background_tiles("background-image:url(/api/asset/logo);background-size:contain;background-repeat:repeat-x", &store);
+    let across: Vec<_> = across.iter().map(|t| t.map(f32::round)).collect();
+    assert_eq!(across, vec![[0.0, 0.0, 120.0, 120.0], [120.0, 0.0, 120.0, 120.0]]);
 }

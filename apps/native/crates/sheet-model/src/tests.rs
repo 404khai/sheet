@@ -19,6 +19,17 @@ fn sample() -> Document {
 }
 
 #[test]
+fn page_only_edits_are_versionable() {
+    let doc = sample();
+    let mut next = doc.clone();
+    next.metadata.page_one_name = Some("Shipping".into());
+    assert!(doc.differs(&next));
+    assert_eq!(doc.diff(&next).changed, 1);
+    next.metadata.page = Some(PageSize { width: 320., height: 480. });
+    assert_eq!(doc.diff(&next).changed, 2);
+}
+
+#[test]
 fn node_storage_identity_changes_even_for_nonstructural_edits() {
     let doc = sample();
     assert!(doc.nodes.shares_storage(&doc.clone().nodes));
@@ -872,6 +883,61 @@ mod linked {
     }
 
     #[test]
+    fn aria_and_data_props_renamed_in_the_signature_import_render_and_export() {
+        let def = r#"export function Badge({ children, className = "badge", 'aria-label': ariaLabel, "data-testid": testId = "badge" }: { children?: ReactNode; className?: string; 'aria-label'?: string; "data-testid"?: string }) {
+            return <span className={className} aria-label={ariaLabel} data-testid={testId}>{children}</span>
+        }"#;
+        let (doc, id) = import(&Document::empty("d", "Badges", 0.), &source("Badge", "Badge.tsx", def));
+        let names: Vec<_> = doc.components[&id].props.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["children", "className", "aria-label", "data-testid"]);
+        let doc = edit(&doc, vec![Operation::InstanceCreate {
+            id: Some("one".into()), root_id: Some("root-one".into()), parent_id: None, component_id: id.clone(), order: 1.,
+            props: [("aria-label".into(), PropValue::Text("Unread".into()))].into(), slots: Default::default(),
+        }]);
+        let root = doc.element("root-one").unwrap();
+        assert_eq!(root.attributes["aria-label"], "Unread");
+        assert_eq!(root.attributes["data-testid"], "badge");
+        let tsx = doc.to_react(None, Styling::Inline, Lang::Tsx).unwrap();
+        assert!(tsx.contains(r#""aria-label"?: string;"#) && tsx.contains(r#""aria-label": ariaLabel"#), "{tsx}");
+        assert!(tsx.contains(r#""data-testid": dataTestid = "badge""#) && tsx.contains("aria-label={ariaLabel}"), "{tsx}");
+        assert!(tsx.contains(r#"<Badge aria-label="Unread" "#), "{tsx}");
+        let caller = r#"function Inbox(){ return <Badge aria-label="New" /> }"#;
+        let (doc, _) = import(&doc, &source("Inbox", "Inbox.tsx", caller));
+        assert!(doc.instances.values().any(|i| i.props.get("aria-label") == Some(&PropValue::Text("New".into()))));
+        let clash = r#"export function Tag({ ariaLabel, 'aria-label': label }: { ariaLabel?: string; 'aria-label'?: string }) { return <i aria-label={label}>{ariaLabel}</i> }"#;
+        assert!(Document::empty("d", "Tags", 0.).import_component(&source("Tag", "Tag.tsx", clash)).unwrap_err().contains("local name"));
+        let clash = r#"export function Tag({ 'data-a1': a, 'data-a-1': b }: { 'data-a1'?: string; 'data-a-1'?: string }) { return <i data-a1={a} data-a-1={b} /> }"#;
+        assert!(Document::empty("d", "Tags", 0.).import_component(&source("Tag", "Tag.tsx", clash)).unwrap_err().contains("local name"));
+    }
+
+    #[test]
+    fn variant_sync_writes_renamed_props_through_their_source_locals() {
+        let def = r#"export function Card({ title: heading = "A", subtitle: title = "B" }: { title?: string; subtitle?: string }) { return <section title={heading}>{title}</section> }"#;
+        let caller = r#"function Planner(){ return <Card key="one" /> }"#;
+        let (doc, id) = import(&Document::empty("d", "Plants", 0.), &source("Card", "Card.tsx", def));
+        let doc = edit(&doc, vec![Operation::InstanceCreate {
+            id: Some("one".into()), root_id: Some("root-one".into()), parent_id: None,
+            component_id: id.clone(), order: 1., props: Default::default(), slots: Default::default(),
+        }]);
+        let link = LinkUsage { instance_id: "one".into(), path: "Planner.tsx".into(), owner: "Planner".into(), code: caller.into(), key: Some("one".into()), ..Default::default() };
+        let doc = edit(&doc, doc.link_usage(&link).unwrap());
+        let doc = edit(&doc, vec![Operation::InstanceSetOverride {
+            instance_id: "one".into(), id: "root-one".into(), value: Override::Attributes {
+                attributes: [("title".into(), Some("X".into()))].into(), properties: Default::default(),
+            },
+        }]);
+        let request = Sync { scope: Scope::Variant, instance_id: Some("one".into()), code: def.into(),
+            usage_code: Some(caller.into()), variant_value: Some("tile".into()), ..Default::default() };
+        let mut plan = doc.preview_component_sync(&request).unwrap();
+        let new_def = plan.files[0].apply(def).unwrap();
+        assert!(new_def.contains(r#"title={variant === "tile" ? "X" : heading}"#), "{new_def}");
+        assert!(new_def.contains("{title}</section>"), "{new_def}");
+
+        let clash = Sync { variant_name: Some("heading".into()), ..request };
+        assert!(doc.preview_component_sync(&clash).unwrap_err().contains("renamed prop"));
+    }
+
+    #[test]
     fn extract_a_variant_to_its_definition_and_only_the_linked_key() {
         let def = r#"export function Card({ title }: { title: string }) { return <section style={{padding: 10}}>{title}</section> }"#;
         let caller = r#"function Planner(){ return <><Card key="one" title="Mint"/><Card key="two" title="Basil"/></> }"#;
@@ -1315,4 +1381,51 @@ fn a_page_rename_is_a_change_versions_and_commit_count() {
     assert_ne!(renamed.metadata.page_one_name, doc.metadata.page_one_name);
     assert!(doc.differs(&renamed), "the editor would keep Commit disabled after a page rename");
     assert!(!doc.diff(&renamed).is_empty(), "commitVersion would answer \"Nothing changed since the last version\"");
+}
+
+#[test]
+fn node_insert_refuses_blank_ids_the_way_subtree_insert_does() {
+    let doc = sample();
+    let layer = |id: &str| Node::Element(ElementNode {
+        id: id.into(), parent_id: None, order: 3.0, namespace: Namespace::Html, tag: "div".into(),
+        attributes: Default::default(), styles: Default::default(),
+    });
+    for id in ["", "   ", "\n"] {
+        let tx = Transaction::new("Insert", vec![Operation::NodeInsert { node: layer(id) }]);
+        assert!(doc.apply(&tx).is_err(), "node.insert accepted a blank id {id:?}");
+    }
+    for order in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let Node::Element(mut node) = layer("fresh") else { panic!("element") };
+        node.order = order;
+        let tx = Transaction::new("Insert", vec![Operation::NodeInsert { node: Node::Element(node) }]);
+        assert!(doc.apply(&tx).is_err(), "node.insert accepted the order {order}");
+    }
+    assert!(doc.apply(&Transaction::new("Insert", vec![Operation::NodeInsert { node: layer("fresh") }])).is_ok());
+}
+
+#[test]
+fn a_layer_added_inside_a_deleted_frame_follows_the_frame_out_of_the_merge() {
+    let base = sample();
+    let deleted = |doc: &Document| {
+        doc.apply(&Transaction::new("Delete", vec![Operation::NodeDelete { id: "b".into() }])).expect("delete").document
+    };
+    let added = |doc: &Document| {
+        doc.apply(&Transaction::new("Add", vec![
+            Operation::NodeInsert { node: Node::Element(ElementNode {
+                id: "n".into(), parent_id: Some("b".into()), order: 2.0, namespace: Namespace::Html,
+                tag: "em".into(), attributes: Default::default(), styles: Default::default(),
+            }) },
+            Operation::NodeInsert { node: Node::Text(TextNode { id: "g".into(), parent_id: Some("n".into()), order: 1.0, text: "new".into() }) },
+        ])).expect("add").document
+    };
+    // Whichever side deletes `b`, a layer added inside it has nowhere to go: it follows `b`
+    // out of the merge instead of stranding the whole draft on a broken parent.
+    for (main, branch) in [(deleted(&base), added(&base)), (added(&base), deleted(&base))] {
+        let merged = merge::merge(&base, &main, &branch, &BTreeMap::new())
+            .expect("a merge never strands a layer on the parent the other side deleted");
+        assert!(merged.unresolved.is_empty(), "{:?}", merged.conflicts);
+        assert_eq!(merged.document.nodes.keys().cloned().collect::<Vec<_>>(), vec!["a"]);
+        assert_eq!(merged.document.roots, vec!["a"]);
+        assert_eq!(Document::parse(&merged.document.to_json()).expect("the merged document reopens").roots, vec!["a"]);
+    }
 }

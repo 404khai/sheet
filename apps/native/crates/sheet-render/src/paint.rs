@@ -7,7 +7,7 @@ use sheet_css::cascade::StyledTree;
 use sheet_css::color::{ColorValue, parse_color};
 use sheet_css::length::Length;
 use sheet_css::paint::{Image, Stop, Transform};
-use sheet_css::style::{BorderStyle, ComputedStyle, Position, TextAlign};
+use sheet_css::style::{BackgroundRepeat, BorderStyle, ComputedStyle, Position, TextAlign};
 use sheet_layout::{Content, LaidBox, Layout, TextRun};
 use sheet_model::Document;
 
@@ -197,31 +197,72 @@ fn stops(list: &[Stop], current: sheet_css::Rgba, line: f32) -> Vec<(f32, Color)
     gradient_stops(list, current, line).into_iter().map(|(at, rgba)| (at, color(rgba))).collect()
 }
 
-fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, size: Option<&String>, index: usize) -> Option<Layer> {
-    // A layer tiled by `background-size` (grid paper, dots) repeats its first tile.
-    let tile = size.and_then(|sz| {
-        let parts: Vec<f32> = sz.split_whitespace().filter_map(|p| p.trim_end_matches("px").parse().ok()).collect();
-        match parts.as_slice() {
-            [a] => Some((*a, *a)),
-            [a, b] => Some((*a, *b)),
-            _ => None,
+/// How many tiles of `tw`×`th` the box draws, on the axes the layer repeats. A tile under a
+/// point wide stops tiling rather than asking for an element grid the box cannot fill.
+fn tiles(repeat: BackgroundRepeat, w: f32, h: f32, tw: f32, th: f32) -> (i32, i32) {
+    let (x, y) = repeat.tiles();
+    let count = |on: bool, side: f32, tile: f32| {
+        if !on || tile < 1.0 {
+            return 1;
         }
-    });
+        ((side / tile).ceil() as i32).clamp(1, 4_000)
+    };
+    (count(x, w, tw), count(y, h, th))
+}
+
+/// One tile of a layer under `background-size`, or `None` when it names no size the painter
+/// resolves. Percentages are of the box. An `auto` side keeps an image's proportions; a gradient
+/// has none, so it takes the box's side.
+fn tile_size(size: &str, w: f32, h: f32, natural: Option<(f32, f32)>) -> Option<(f32, f32)> {
+    let side = |v: &str, full: f32| -> Option<Option<f32>> {
+        if v.eq_ignore_ascii_case("auto") {
+            return Some(None);
+        }
+        let px = match v.strip_suffix('%') {
+            Some(percent) => percent.parse::<f32>().ok()? / 100.0 * full,
+            None => v.trim_end_matches("px").parse().ok()?,
+        };
+        (px.is_finite() && px >= 0.0).then_some(Some(px))
+    };
+    let mut parts = size.split_whitespace();
+    let (x, y) = (parts.next()?, parts.next().unwrap_or("auto"));
+    if parts.next().is_some() {
+        return None;
+    }
+    let ratio = natural.filter(|(nw, nh)| *nw > 0.0 && *nh > 0.0).map(|(nw, nh)| nw / nh);
+    match (side(x, w)?, side(y, h)?) {
+        (Some(tw), Some(th)) => Some((tw, th)),
+        (Some(tw), None) => Some((tw, ratio.map_or(h, |r| tw / r))),
+        (None, Some(th)) => Some((ratio.map_or(w, |r| th * r), th)),
+        (None, None) => None,
+    }
+}
+
+fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, size: Option<&String>, repeat: BackgroundRepeat, index: usize) -> Option<Layer> {
+    // A layer tiled by `background-size` (grid paper, dots) repeats its first tile on the axes
+    // `background-repeat` names; `no-repeat` paints that one tile at its position in the box.
+    let tile = size.and_then(|size| tile_size(size, w, h, None));
+    // Only an axis that tiles needs a tile wide enough to repeat: a `no-repeat` rule can be 1px.
+    let (across, down) = repeat.tiles();
+    let fills = |(tw, th): &(f32, f32)| {
+        let (cols, rows) = tiles(repeat, w, h, *tw, *th);
+        *tw >= if across { 1.0 } else { 0.0 } && *th >= if down { 1.0 } else { 0.0 } && cols * rows <= 4_000
+    };
     match img {
         Image::Linear { angle, stops: st, .. } => {
             // The gradient line: as long as the box's projection onto the angle.
             let line = |bw: f32, bh: f32| (bw * angle.sin()).abs() + (bh * angle.cos()).abs();
-            match tile {
-                Some((tw, th)) if tw >= 2.0 && th >= 2.0 && (w / tw) * (h / th) <= 4_000.0 => {
+            match tile.filter(fills) {
+                Some((tw, th)) => {
                     let st = stops(st, s.color, line(tw, th));
                     if st.is_empty() {
                         return None;
                     }
-                    Some(Layer::Linear(*angle, st, Some((tw, th))))
+                    Some(Layer::Linear(*angle, st, Some((tw, th)), repeat))
                 }
-                _ => {
+                None => {
                     let st = stops(st, s.color, line(w, h));
-                    (!st.is_empty()).then_some(Layer::Linear(*angle, st, None))
+                    (!st.is_empty()).then_some(Layer::Linear(*angle, st, None, repeat))
                 }
             }
         }
@@ -246,17 +287,17 @@ fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, size: Option
             let st = stops(st, s.color, 0.0);
             (!st.is_empty()).then_some(Layer::Conic(*center, *from, st))
         }
-        Image::Url(_) => Some(Layer::Image(index, tile)),
+        Image::Url(_) => Some(Layer::Image(index, repeat)),
     }
 }
 
 fn draw_layer(layer: Layer, s: &ComputedStyle, w: f32, h: f32, radii: [f32; 4], images: &crate::Images) -> Option<El> {
     let base = el().absolute(0.0, 0.0).size(w, h).corners(radii);
     match layer {
-        Layer::Linear(angle, st, None) => Some(base.linear_gradient(angle, st)),
-        Layer::Linear(angle, st, Some((tw, th))) => {
+        Layer::Linear(angle, st, None, _) => Some(base.linear_gradient(angle, st)),
+        Layer::Linear(angle, st, Some((tw, th)), repeat) => {
             let mut layer = base.clip_corners(radii);
-            let (cols, rows) = ((w / tw).ceil() as i32, (h / th).ceil() as i32);
+            let (cols, rows) = tiles(repeat, w, h, tw, th);
             for r in 0..rows {
                 for c in 0..cols {
                     layer = layer.child(el().absolute(c as f32 * tw, r as f32 * th).size(tw, th).linear_gradient(angle, &st));
@@ -266,20 +307,36 @@ fn draw_layer(layer: Layer, s: &ComputedStyle, w: f32, h: f32, radii: [f32; 4], 
         }
         Layer::Radial(center, r, st) => Some(base.radial_gradient(center, r, st)),
         Layer::Conic(center, from, st) => Some(base.conic_gradient(center, from, st)),
-        Layer::Image(index, tile) => {
+        Layer::Image(index, repeat) => {
             let fx = s.effects.as_deref()?;
             let Image::Url(src) = fx.background_images.get(index)? else { return None };
-            let size = fx.background_size.get(index);
+            let size = fx.background_size_for(index);
             let (px, natural) = images.get(src)?;
             let layer = base.clip_corners(radii);
             Some(match size.map(|z| z.trim()) {
                 Some("cover") => layer.child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill)),
-                Some("contain") => layer.child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fit)),
-                _ => match tile {
-                    Some((tw, th)) => layer.pixels_wrap(&px, [0.0, 0.0, tw, th], rune::PixelsWrap::Repeat),
-                    // `auto`: the image at its own size, repeated, as CSS draws it.
-                    None => layer.pixels_wrap(&px, [0.0, 0.0, natural.0, natural.1], rune::PixelsWrap::Repeat),
-                },
+                Some("contain") if repeat == BackgroundRepeat::NoRepeat => layer.child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fit)),
+                _ => {
+                    // `auto`: the image at its own size, as CSS draws it.
+                    let (tw, th) = if size.is_some_and(|size| size.trim() == "contain") {
+                        let [_, _, tw, th] = fitted(sheet_css::style::ObjectFit::Contain, natural, w, h);
+                        (tw, th)
+                    } else {
+                        size.and_then(|size| tile_size(size, w, h, Some(natural))).unwrap_or(natural)
+                    };
+                    if repeat == BackgroundRepeat::Repeat {
+                        layer.pixels_wrap(&px, [0.0, 0.0, tw, th], rune::PixelsWrap::Repeat)
+                    } else {
+                        let (cols, rows) = tiles(repeat, w, h, tw, th);
+                        let mut grid = layer;
+                        for r in 0..rows {
+                            for c in 0..cols {
+                                grid = grid.child(el().absolute(c as f32 * tw, r as f32 * th).size(tw, th).pixels(&px));
+                            }
+                        }
+                        grid
+                    }
+                }
             })
         }
     }
@@ -517,11 +574,12 @@ fn text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
     let width = if run.wrap { crate::text_host::paint_width(w, scale) } else { w };
     let mut t = rich(run.text.clone(), text.spans).font(text.font).color(text.ink).w(width).h(h)
         .span_styles(text.styles).span_boxes(text.boxes);
-    t = match run.align {
+    t = t.dir(if run.direction.is_rtl() { rune::Direction::Rtl } else { rune::Direction::Ltr });
+    t = match run.logical_align() {
         TextAlign::Center => t.align(Align::Center),
         TextAlign::End => t.align(Align::End),
         TextAlign::Justify => t.justify(),
-        TextAlign::Start => t,
+        TextAlign::Start | TextAlign::Left | TextAlign::Right => t,
     };
     if !run.wrap {
         t = if run.ellipsis { t.truncate() } else { t.nowrap() };
@@ -711,7 +769,7 @@ impl Paint<'_> {
             }
             if has_bg_layers && let Some(fx) = s.effects.as_deref() {
                 for (k, img) in fx.background_images.iter().enumerate().rev() {
-                    if let Some(layer) = background_layer(img, s, w, h, fx.background_size.get(k), k)
+                    if let Some(layer) = background_layer(img, s, w, h, fx.background_size_for(k), fx.background_repeat_for(k), k)
                         && let Some(layer_el) = draw_layer(layer, s, w, h, radii, self.images)
                     {
                         e = e.child(layer_el);

@@ -106,7 +106,15 @@ impl Document {
         }
         let input = link.input(&component.id, code);
         let source = jsx::compile(self, &input, &component.id)?;
+        let locals = sheet_jsx::locals(code, &link.symbol)?;
         let variant = if request.scope == Scope::Variant { Some(request.variant()?) } else { None };
+        if let Some((prop, _)) = variant
+            && component.prop(prop).is_none()
+            && locals.values().any(|local| local == prop)
+        {
+            return Err(format!("`{prop}` already names a renamed prop in the signature. Choose another variantName."));
+        }
+        let selector = variant.map(|(prop, choice)| (locals.get(prop).map_or(prop, String::as_str), choice));
         if variant.is_some() && self.component_fingerprint(component)? != link.baseline {
             return Err("Sync shared changes before extracting a new variant.".into());
         }
@@ -166,13 +174,13 @@ impl Document {
                         if variant.is_none() && part.is_some_and(|p| p.attrs.contains_key(&key)) {
                             return Err(format!("`{key}` is computed. Change its input or supply a proposedDefinition preserving the expression."));
                         }
-                        let previous = part.and_then(|p| p.attrs.get(&key)).map(sheet_jsx::Expr::optional_jsx)
+                        let previous = part.and_then(|p| p.attrs.get(&key)).map(|e| e.optional_jsx_with(&locals))
                             .or_else(|| before.attributes.get(key.as_str()).map(|s| js_string(s)));
                         let attr = jsx_attr(&key, before.namespace == crate::Namespace::Svg);
-                        let expr = assign(previous, value.as_deref(), variant);
+                        let expr = assign(previous, value.as_deref(), selector);
                         file.attribute(code, usage, &attr, (value.is_some() || variant.is_some()).then(|| format!("{{{expr}}}")));
                     }
-                    patch_styles(&mut file, code, usage, styles, part, variant)?;
+                    patch_styles(&mut file, code, usage, styles, part, selector)?;
                 }
                 (Node::Text(before), Node::Text(after)) => {
                     let value = match local {
@@ -189,8 +197,8 @@ impl Document {
                     if previous.is_some() && variant.is_none() {
                         return Err("This text is computed. Change its prop on the usage or supply a proposedDefinition preserving the expression.".into());
                     }
-                    let old = previous.map(sheet_jsx::Expr::jsx).unwrap_or_else(|| js_string(&before.text));
-                    file.replace(code, range, format!("{{{}}}", assign(Some(old), Some(value), variant)));
+                    let old = previous.map(|e| e.jsx_with(&locals)).unwrap_or_else(|| js_string(&before.text));
+                    file.replace(code, range, format!("{{{}}}", assign(Some(old), Some(value), selector)));
                 }
                 _ => return Err("A part changed type. Provide a reviewed proposedDefinition.".into()),
             }

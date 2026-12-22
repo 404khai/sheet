@@ -87,7 +87,7 @@ impl Command {
             Frame => s.open_frame_menu(),
             Desktop => s.with_editor(|e, db| e.add_frame(db, 1440., 900., "Desktop")),
             Comment => s.with_editor(|e, db| e.begin_comment_mode(db)),
-            Pan => return false, // Held through key-up by the window.
+            Pan | Zoom => return false, // Held through key-up by the window.
             FinishPen => {
                 if s.editor().is_none_or(|e| e.pen.is_empty()) { return false; }
                 s.with_editor(|e, db| e.finish_pen(db, false));
@@ -103,6 +103,12 @@ impl Command {
                 if let Some(e) = s.editor_mut() {
                     e.agent_motion.camera_input(tx);
                     if self == Fit { e.fit(); } else { e.zoom_to_selection(); }
+                }
+            }
+            NextFrame | PrevFrame => {
+                if let Some(e) = s.editor_mut() {
+                    e.agent_motion.camera_input(tx);
+                    e.cycle_frame(self == PrevFrame);
                 }
             }
             Rulers => (menu::RULERS.2)(s, tx),

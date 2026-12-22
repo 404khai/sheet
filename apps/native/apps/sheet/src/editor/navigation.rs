@@ -75,7 +75,7 @@ impl Editor {
 
     pub fn reveal_selection(&mut self) {
         if !self.fitted || self.prototype.is_some() || self.agent_motion.moving_camera()
-            || matches!(self.gesture, Gesture::Panning { .. } | Gesture::Resizing { .. } | Gesture::Styling { .. })
+            || matches!(self.gesture, Gesture::Panning { .. } | Gesture::Resizing { .. } | Gesture::Styling { .. } | Gesture::ZoomMarquee { .. })
         { return; }
         let Some(rect) = self.selection_area() else { return };
         let mut pan = self.pan;
@@ -132,5 +132,50 @@ impl Editor {
             if !simple { pending.extend(kids.iter().rev().cloned()); }
         }
         results
+    }
+
+    /// Top-level frames on the current page, in document (layer) order.
+    pub fn page_frames(&self) -> Vec<NodeId> {
+        let roots: Vec<NodeId> = match &self.page {
+            Some(page) => self.index.children(page).to_vec(),
+            None => self.doc.visible_roots(&None),
+        };
+        roots
+            .into_iter()
+            .filter(|id| self.doc.element(id).is_some() && !self.doc.is_page_node(id) && self.doc.hidden_by(id).is_none())
+            .collect()
+    }
+
+    /// Which top-level frame contains the primary selection, when one does.
+    fn frame_index_of_selection(&self, frames: &[NodeId]) -> Option<usize> {
+        let mut at = self.selected.as_deref()?;
+        loop {
+            if let Some(i) = frames.iter().position(|frame| frame == at) {
+                return Some(i);
+            }
+            if self.page.as_deref() == Some(at) {
+                return None;
+            }
+            at = self.doc.nodes.get(at)?.parent_id()?;
+        }
+    }
+
+    /// Select the next or previous top-level frame and fit the viewport to it.
+    /// Wraps around; does nothing when the page has no frames.
+    pub fn cycle_frame(&mut self, previous: bool) {
+        let frames = self.page_frames();
+        if frames.is_empty() {
+            return;
+        }
+        let at = self.frame_index_of_selection(&frames);
+        let index = if previous {
+            at.map_or(frames.len() - 1, |i| (i + frames.len() - 1) % frames.len())
+        } else {
+            at.map_or(0, |i| (i + 1) % frames.len())
+        };
+        let target = frames[index].clone();
+        self.select(Some(target.clone()));
+        self.expand_to(&target);
+        self.zoom_to_selection();
     }
 }

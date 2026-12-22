@@ -38,6 +38,7 @@ commands! {
         Text "text" "Text" "t";
         Comment "comment-tool" "Comment" "c";
         Pan "pan" "Hold to pan" "space";
+        Zoom "zoom" "Hold to zoom" "z";
         FinishPen "finish-pen" "Finish pen path" "enter";
     }
     "Workspace" "window" {
@@ -59,7 +60,9 @@ commands! {
         ZoomOut "zoom-out" "Zoom out" "mod+minus";
         Fit "fit" "Zoom to fit" "mod+0" "shift+1";
         ZoomSelection "zoom-selection" "Zoom to selection" "shift+2";
-        ActualSize "actual-size" "Actual size";
+        ActualSize "actual-size" "Actual size" "shift+0";
+        NextFrame "next-frame" "Next frame" "n";
+        PrevFrame "prev-frame" "Previous frame" "shift+n";
         Rulers "rulers" "Toggle rulers" "shift+r";
         PixelGrid "pixel-grid" "Toggle pixel grid";
         Stage "stage" "Toggle stage background";
@@ -242,6 +245,29 @@ impl Bindings {
 
     pub fn command(&self, event: &KeyEvent, tx: &Tx) -> Option<Command> {
         self.owner(&shortcut(event, tx)?)
+    }
+
+    /// ⌥/Alt held before Z still arms hold-to-zoom (⌥ picks zoom-out) when nothing owns the chord.
+    pub fn zoom_with_alt(&self, key: &Shortcut) -> bool {
+        let mods = key.modifiers();
+        mods.alt && !(mods.cmd || mods.ctrl || mods.logo) && self.owner(key).is_none()
+            && physical(key.physical_key(), rune::Mods { alt: false, ..mods })
+                .is_some_and(|plain| self.owner(&plain) == Some(Command::Zoom))
+    }
+
+    /// Warns when ⌘Z / Ctrl+Z no longer undoes, so customizing shortcuts cannot silently break Undo.
+    pub fn undo_chord_warning(&self) -> Option<&'static str> {
+        static UNDO_CHORD: LazyLock<Shortcut> =
+            LazyLock::new(|| "mod+z".parse().expect("valid built-in shortcut"));
+        match self.owner(&UNDO_CHORD) {
+            Some(Command::Undo) => None,
+            Some(_) => Some(
+                "⌘Z / Ctrl+Z is assigned to another action. Restore Undo’s default if you still want one-key undo.",
+            ),
+            None => Some(
+                "Undo is no longer bound to ⌘Z / Ctrl+Z. Restore Undo’s default so you can undo edits.",
+            ),
+        }
     }
 }
 

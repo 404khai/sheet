@@ -21,6 +21,10 @@ fn is_border_style(s: &str) -> bool {
     matches!(s, "none" | "hidden" | "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset")
 }
 
+fn is_repeat_keyword(s: &str) -> bool {
+    matches!(s, "repeat" | "no-repeat" | "repeat-x" | "repeat-y" | "space" | "round")
+}
+
 fn is_width(s: &str) -> bool {
     matches!(s, "thin" | "medium" | "thick") || s.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == '-') || s.starts_with("calc(")
 }
@@ -75,6 +79,24 @@ fn is_shorthand(name: &str) -> bool {
             | "font"
             | "text-decoration"
             | "outline"
+            | "margin-inline"
+            | "margin-block"
+            | "padding-inline"
+            | "padding-block"
+            | "inset-inline"
+            | "inset-block"
+            | "border-inline"
+            | "border-block"
+            | "border-inline-start"
+            | "border-inline-end"
+            | "border-block-start"
+            | "border-block-end"
+            | "border-inline-width"
+            | "border-inline-style"
+            | "border-inline-color"
+            | "border-block-width"
+            | "border-block-style"
+            | "border-block-color"
     )
 }
 
@@ -319,6 +341,37 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
             let (w, s, c) = border_parts(v);
             vec![("outline-width".into(), w), ("outline-style".into(), s), ("outline-color".into(), c)]
         }
+        "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline" | "inset-block" => {
+            let p = split_ws(v);
+            let (a, b) = match p.len() {
+                1 => (p[0], p[0]),
+                2 => (p[0], p[1]),
+                _ => return Vec::new(),
+            };
+            vec![(format!("{name}-start"), a.into()), (format!("{name}-end"), b.into())]
+        }
+        "border-inline-width" | "border-inline-style" | "border-inline-color" | "border-block-width" | "border-block-style" | "border-block-color" => {
+            let (axis, part) = name[7..].split_once('-').unwrap_or(("inline", "width"));
+            let p = split_ws(v);
+            let (a, b) = match p.len() {
+                1 => (p[0], p[0]),
+                2 => (p[0], p[1]),
+                _ => return Vec::new(),
+            };
+            vec![(format!("border-{axis}-start-{part}"), a.into()), (format!("border-{axis}-end-{part}"), b.into())]
+        }
+        "border-inline" | "border-block" | "border-inline-start" | "border-inline-end" | "border-block-start" | "border-block-end" => {
+            let targets: Vec<String> = if matches!(name, "border-inline" | "border-block") {
+                vec![format!("{name}-start"), format!("{name}-end")]
+            } else {
+                vec![name.to_owned()]
+            };
+            let (w, s, c) = if global { (v.to_owned(), v.to_owned(), v.to_owned()) } else { border_parts(v) };
+            targets
+                .into_iter()
+                .flat_map(|t| [(format!("{t}-width"), w.clone()), (format!("{t}-style"), s.clone()), (format!("{t}-color"), c.clone())])
+                .collect()
+        }
         "-webkit-text-fill-color" => one("-webkit-text-fill-color", v),
         _ => one(name, v),
     }
@@ -327,15 +380,21 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
 fn background(v: &str) -> Vec<(String, String)> {
     let lower = v.to_ascii_lowercase();
     if lower == "none" || lower == "transparent" {
-        return vec![("background-color".into(), "transparent".into()), ("background-image".into(), "none".into())];
+        return vec![
+            ("background-color".into(), "transparent".into()),
+            ("background-image".into(), "none".into()),
+            ("background-repeat".into(), "repeat".into()),
+        ];
     }
     let layers = split_top(v, ',');
     let mut images = Vec::new();
     let mut sizes = Vec::new();
+    let mut repeats = Vec::new();
     let mut color: Option<String> = None;
     for (i, layer) in layers.iter().enumerate() {
         let mut image = "none".to_owned();
         let mut size = "auto".to_owned();
+        let mut repeat = Vec::new();
         let parts = split_ws(layer);
         let mut j = 0;
         while j < parts.len() {
@@ -353,6 +412,8 @@ fn background(v: &str) -> Vec<(String, String)> {
                 if !s.is_empty() {
                     size = s.join(" ");
                 }
+            } else if is_repeat_keyword(&pl) && repeat.len() < 2 {
+                repeat.push(pl);
             } else if i + 1 == layers.len() && parse_color(p).is_some() {
                 color = Some(p.to_owned());
             }
@@ -360,10 +421,12 @@ fn background(v: &str) -> Vec<(String, String)> {
         }
         images.push(image);
         sizes.push(size);
+        repeats.push(if repeat.is_empty() { "repeat".to_owned() } else { repeat.join(" ") });
     }
     let mut out = vec![
         ("background-color".to_owned(), color.unwrap_or_else(|| "transparent".into())),
         ("background-image".to_owned(), images.join(", ")),
+        ("background-repeat".to_owned(), repeats.join(", ")),
     ];
     if sizes.iter().any(|s| s != "auto") {
         out.push(("background-size".into(), sizes.join(", ")));

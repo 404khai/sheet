@@ -80,6 +80,9 @@ fn node_detail(old: Option<&Node>, new: Option<&Node>, label: &str) -> String {
 
 pub fn changes(base: &Document, draft: &Document) -> Vec<Change> {
     let mut rows = Vec::new();
+    if base.name != draft.name {
+        rows.push(Change { location: "Design name".into(), detail: format!("{} → {}", base.name, draft.name) });
+    }
     for id in base.nodes.keys().chain(draft.nodes.keys()).collect::<BTreeSet<_>>() {
         let (from, to) = (base.nodes.get(id), draft.nodes.get(id));
         if from == to {

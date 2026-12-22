@@ -31,13 +31,14 @@ impl DeclMap {
     fn get(&self, key: &str) -> Option<&str> {
         self.entries[..self.len].iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
     }
-    fn contains_key(&self, key: &str) -> bool {
-        self.entries[..self.len].iter().any(|(k, _)| k == key)
-    }
+    /// Sets `key`, which then comes last: a later winner of `margin-left` and
+    /// `margin-inline-start` overrides the other, as cascade order says.
     fn set(&mut self, key: &str, val: &str) {
-        if let Some((_, slot)) = self.entries[..self.len].iter_mut().find(|(k, _)| k == key) {
+        if let Some(pos) = self.entries[..self.len].iter().position(|(k, _)| k == key) {
+            let slot = &mut self.entries[pos].1;
             slot.clear();
             slot.push_str(val);
+            self.entries[pos..self.len].rotate_left(1);
             return;
         }
         if self.len < self.entries.len() {
@@ -851,7 +852,11 @@ impl StyledTree {
                             inputs.entry(source.to_owned()).or_default().entry(input).or_default().insert(subject.to_owned());
                         }
                     }
-                    if !svg && capture.is_none()
+                    let auto_dir = match node {
+                        Some(Node::Element(e)) if !svg => dir_from_attribute(e, || auto_direction(doc, &index, e)),
+                        _ => None,
+                    };
+                    if !svg && capture.is_none() && !auto_dir.is_some_and(|d| d.auto)
                         && let (Some(Node::Element(e)), Some(p)) = (node, parent)
                         && let Some(hit) = repeated.find_or_insert(i, e, p, |q| {
                             p == q || (Arc::ptr_eq(&nodes[p].style, &nodes[q].style)
@@ -875,6 +880,12 @@ impl StyledTree {
                                 seq += 1;
                             }
                         }
+                    }
+                    if let Some(dir) = auto_dir {
+                        // The user-agent sheet's `[dir]` and `bdi`: below every author rule.
+                        decls.push(((false, 0, Specificity::default(), seq), Cow::Borrowed("direction"), if dir.rtl { "rtl" } else { "ltr" }, None));
+                        decls.push(((false, 0, Specificity::default(), seq + 1), Cow::Borrowed("unicode-bidi"), "isolate", None));
+                        seq += 2;
                     }
                     for &(r, spec) in &repeated.rules {
                         let rule = &sheets.rules[r];
@@ -1085,6 +1096,8 @@ fn capture_inherited_text(style: &ComputedStyle, values: &mut BTreeMap<String, S
         TextAlign::Center => "center",
         TextAlign::End => "end",
         TextAlign::Justify => "justify",
+        TextAlign::Left => "left",
+        TextAlign::Right => "right",
     };
     let transform = match style.text_transform {
         TextTransform::None => "none",
@@ -1108,6 +1121,7 @@ fn capture_inherited_text(style: &ComputedStyle, values: &mut BTreeMap<String, S
         ("letter-spacing", format!("{}px", style.letter_spacing)),
         ("color", style.color.to_hex()),
         ("text-align", align.into()),
+        ("direction", if style.direction.is_rtl() { "rtl".into() } else { "ltr".into() }),
         ("text-transform", transform.into()),
         ("white-space", white_space.into()),
     ] {
@@ -1115,12 +1129,69 @@ fn capture_inherited_text(style: &ComputedStyle, values: &mut BTreeMap<String, S
     }
 }
 
+#[derive(Clone, Copy)]
+struct DirAttribute {
+    rtl: bool,
+    /// Resolved from the element's text (`dir="auto"`, `<bdi>`), so it can't share a sibling's style.
+    auto: bool,
+}
+
+/// What HTML's `dir` attribute (and `<bdi>`, which isolates as `dir="auto"` does) gives an
+/// element: `direction` and `unicode-bidi: isolate`, under every author rule.
+fn dir_from_attribute(element: &sheet_model::ElementNode, text: impl FnOnce() -> Option<crate::style::Direction>) -> Option<DirAttribute> {
+    let dir = element.attributes.get("dir").map(|d| d.trim().to_ascii_lowercase());
+    match dir.as_deref() {
+        Some("rtl") => Some(DirAttribute { rtl: true, auto: false }),
+        Some("ltr") => Some(DirAttribute { rtl: false, auto: false }),
+        Some("auto") => Some(DirAttribute { rtl: text().is_some_and(|d| d.is_rtl()), auto: true }),
+        _ if element.tag.eq_ignore_ascii_case("bdi") => Some(DirAttribute { rtl: text().is_some_and(|d| d.is_rtl()), auto: true }),
+        _ => None,
+    }
+}
+
+/// What `dir="auto"` reads: a field's value (or, empty, its placeholder), else the element's text.
+fn auto_direction(doc: &Document, index: &sheet_model::Index, element: &sheet_model::ElementNode) -> Option<crate::style::Direction> {
+    if element.tag.eq_ignore_ascii_case("input") {
+        let first = |attr: &str| element.attributes.get(attr).filter(|v| !v.is_empty()).and_then(|v| v.chars().find_map(crate::style::strong_direction));
+        return element.attributes.get("value").filter(|v| !v.is_empty()).map_or_else(|| first("placeholder"), |_| first("value"));
+    }
+    text_direction(doc, index, element.id.as_str())
+}
+
+/// The direction of the first strong character in an element's text, skipping descendants
+/// that set their own `dir` and those that hold no text, as `dir="auto"` reads it.
+fn text_direction(doc: &Document, index: &sheet_model::Index, id: &str) -> Option<crate::style::Direction> {
+    for child in index.children(id) {
+        match doc.nodes.get(child.as_str()) {
+            Some(Node::Text(t)) => {
+                if let Some(d) = t.text.chars().find_map(crate::style::strong_direction) {
+                    return Some(d);
+                }
+            }
+            Some(Node::Element(e)) => {
+                let tag = e.tag.to_ascii_lowercase();
+                if e.attributes.contains_key("dir") || tag == "bdi" || matches!(tag.as_str(), "script" | "style" | "textarea") {
+                    continue;
+                }
+                if let Some(d) = text_direction(doc, index, child) {
+                    return Some(d);
+                }
+            }
+            None => {}
+        }
+    }
+    None
+}
+
 /// The user-agent sheet, as far as designs lean on it: block tags, headings, buttons.
 /// `own` collects the inherited properties it sets, which the element then no longer inherits.
 fn ua_defaults(element: &sheet_model::ElementNode, declared: &DeclMap, s: &mut ComputedStyle, own: &mut Vec<&'static str>) {
     use crate::length::Length;
     use crate::style::Display;
-    let set = |k: &str| declared.contains_key(k);
+    let rtl = s.direction;
+    let set = |k: &str| {
+        declared.slice().iter().any(|(name, _)| name == k || crate::style::physical_property(name, rtl).is_some_and(|p| p == k))
+    };
     let tag = element.tag.to_ascii_lowercase();
     let block = matches!(
         tag.as_str(),
@@ -1179,8 +1250,15 @@ fn ua_defaults(element: &sheet_model::ElementNode, declared: &DeclMap, s: &mut C
             if !set("margin-bottom") {
                 s.margin.bottom = em(1.0);
             }
-            if matches!(tag.as_str(), "ul" | "ol") && !set("padding-left") {
-                s.padding.left = Length::px(40.0);
+            if matches!(tag.as_str(), "ul" | "ol") {
+                // `padding-inline-start: 40px`.
+                if rtl.is_rtl() {
+                    if !set("padding-right") {
+                        s.padding.right = Length::px(40.0);
+                    }
+                } else if !set("padding-left") {
+                    s.padding.left = Length::px(40.0);
+                }
             }
             if tag == "pre" && !set("font-family") {
                 s.font_family = crate::style::monospace_font_family();

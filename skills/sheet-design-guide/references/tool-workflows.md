@@ -83,6 +83,41 @@ preview. Check `valid` and `fresh`, then remove `dryRun` to commit.
 Inspect success and warnings before continuing. Writes already save;
 `commitVersion` adds a named history checkpoint, not a branch or a merge.
 
+## Publish with Git
+
+Use `gitStatus` on the intended design and draft. Connect locally in History
+or through `sheet git connect` first. Only use `confirmed: true` for actions
+the user has authorized. Pass `gitStatus.targetId` as `expectedTarget` for every
+Git change. Preserve the same design, draft and initialized MCP session.
+
+Each push and draft PR first stops for one-time approval. Ask the user to
+review the exact action in Sheet or run `sheet git approve` themselves.
+Never approve your own request. Only after approval, repeat the identical
+call in the same session within five minutes. Stop on denial or expiry.
+
+1. Pass `branch` as `expectedBranch`. Use `version.id` from `commitVersion`.
+   If `committed: false`, find the intended checkpoint with `listVersions`.
+   Stop if you cannot identify it. Check `gitStatus` against that `versionId`.
+   If it matches and the state is `committed`, go to step 3. If it matches
+   and is `written`, review the diff and go to step 2. Otherwise, resolve
+   incoming changes or index issues first, then use `writeGitVersion` with
+   that ID. Inspect the diff and check `gitStatus` again.
+2. Only use `commitGitVersion` for the same `versionId` in the `written` state.
+   To combine design and code changes, commit them together in the checkout instead.
+3. Review all outgoing commits. Use `pushGitBranch` with a configured `remote`
+   and the reviewed full `head` as `expectedHead`. The whole branch is shared.
+4. Use `createGitPullRequest` with the same remote and SHA, `base`, `title`
+   and optional `body` for a same-repository GitHub.com draft PR. It uses local
+   GitHub CLI authentication. GitHub resolves the live source branch. If it
+   moved, report the returned link and check the draft before retrying.
+5. For incoming files, use `checkedOutBranch` as `expectedBranch` for
+   `openGitChanges`. Review the returned draft, including any design rename,
+   with `compareBranch`. Resolve staged changes and Git conflicts in the checkout.
+
+Stop on an error. Report the reason and preserve local work. If a network call
+times out, verify the remote branch or existing PR before retrying. Never force
+a push, change the destination or bypass branch protection to make it work.
+
 ## Use branches safely
 
 1. For a proposal, `createBranch {designId, name}` forks Main. For an existing
@@ -96,7 +131,8 @@ Inspect success and warnings before continuing. Writes already save;
    for claimed feedback use `proposeFix` instead. `reopenBranch` can restore a
    proposed or closed branch to active when authorized.
 4. Only when authorized to merge, pass `mainRevision` as `expectedMainRevision`
-   and **`draft.revision`** as `expectedDraftRevision` to `applyBranch`. Map each
+   and **`draft.revision`** as `expectedDraftRevision` to `applyBranch`. If the
+   comparison includes `expectedMainName`, pass it back unchanged. Map each
    conflict ID to `"main"` or `"draft"` in `resolutions` using agreed choices.
    Don't choose a winner for disputed work. If either side moved, compare again.
    Check `applied`, verify Main after success, and report its new revision.

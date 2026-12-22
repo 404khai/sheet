@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use sheet_css::color::Rgba;
-use sheet_css::style::{ComputedStyle, TextAlign, TextTransform, WhiteSpace};
+use sheet_css::style::{ComputedStyle, Direction, TextAlign, TextTransform, UnicodeBidi, WhiteSpace};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextBase {
@@ -86,6 +86,8 @@ pub struct TextRun {
     /// Boxed inline elements, by byte range. Nested elements may overlap until shaping.
     pub boxes: Vec<InlineBox>,
     pub align: TextAlign,
+    /// The paragraph's base direction (bidi level), from the container's `direction`.
+    pub direction: Direction,
     pub wrap: bool,
     pub ellipsis: bool,
     pub line_clamp: Option<u32>,
@@ -95,8 +97,48 @@ pub struct TextRun {
 
 impl TextRun {
     pub fn is_blank(&self) -> bool {
-        self.text.trim().is_empty()
+        self.text.chars().all(|c| c.is_whitespace() || is_bidi_control(c))
     }
+
+    /// `unicode-bidi: plaintext` text, one run per paragraph (newline), each laid out in the
+    /// direction of its first strong character, else the container's. An empty paragraph
+    /// keeps its line as an empty run.
+    pub fn paragraphs(&self) -> Vec<TextRun> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        for end in self.text.match_indices('\n').map(|(i, _)| i).chain([self.text.len()]) {
+            let text = &self.text[start..end];
+            let clip = |a: usize, b: usize| (a.max(start).min(end) - start, b.max(start).min(end) - start);
+            let mut part = TextRun {
+                text: text.to_owned(),
+                spans: self.spans.iter().filter(|s| s.start < end && s.end > start).map(|s| {
+                    let (a, b) = clip(s.start, s.end);
+                    TextSpan { start: a, end: b, ..s.clone() }
+                }).collect(),
+                boxes: self.boxes.iter().filter(|b| b.start < end && b.end > start).map(|b| {
+                    let (a, z) = clip(b.start, b.end);
+                    InlineBox { start: a, end: z, ..b.clone() }
+                }).collect(),
+                direction: text.chars().find_map(sheet_css::style::strong_direction).unwrap_or(self.direction),
+                ..self.clone()
+            };
+            part.spans.retain(|s| s.end > s.start);
+            part.boxes.retain(|b| b.end > b.start);
+            out.push(part);
+            start = end + 1;
+        }
+        out
+    }
+
+    /// `align` as `start`, `center`, `end` or `justify` of this paragraph's direction.
+    pub fn logical_align(&self) -> TextAlign {
+        self.align.logical(self.direction)
+    }
+}
+
+/// The explicit bidi formatting characters inline elements' `unicode-bidi` adds to a run.
+pub fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 pub fn transform(text: &str, t: TextTransform) -> String {
@@ -128,6 +170,11 @@ pub struct RunBuilder {
     run: TextRun,
     pending_space: bool,
     base_style: ComputedStyle,
+    /// What closes the container's own `unicode-bidi: bidi-override` at the end of the run.
+    closer: &'static str,
+    /// The embeddings, overrides and isolates open here, outermost first. A newline ends a
+    /// bidi paragraph and every one of them, so each is reopened after it, as CSS asks.
+    open: Vec<&'static str>,
 }
 
 impl RunBuilder {
@@ -139,6 +186,7 @@ impl RunBuilder {
                 spans: Vec::new(),
                 boxes: Vec::new(),
                 align: container.text_align,
+                direction: container.direction,
                 wrap: !matches!(container.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre),
                 ellipsis: container.text_overflow_ellipsis,
                 line_clamp: container.line_clamp,
@@ -147,7 +195,37 @@ impl RunBuilder {
             },
             pending_space: false,
             base_style: container.clone(),
+            closer: "",
+            open: Vec::new(),
         }
+        .with_container_bidi(container)
+    }
+
+    /// A block's own `unicode-bidi`: an override reorders all its text; `plaintext` gives each
+    /// paragraph the direction of its own text (see [`TextRun::paragraphs`]). Isolation and
+    /// embedding change nothing inside a block.
+    fn with_container_bidi(mut self, container: &ComputedStyle) -> RunBuilder {
+        if matches!(container.unicode_bidi, UnicodeBidi::BidiOverride | UnicodeBidi::IsolateOverride) {
+            let open = if container.direction.is_rtl() { "\u{202E}" } else { "\u{202D}" };
+            self.run.text.push_str(open);
+            self.open.push(open);
+            self.closer = "\u{202C}";
+        }
+        self
+    }
+
+    /// A newline, then whatever bidi scopes were open before it, reopened.
+    fn newline(&mut self) {
+        self.run.text.push('\n');
+        for open in &self.open {
+            self.run.text.push_str(open);
+        }
+    }
+
+    /// Whether collapsible space here would follow a break or another space: the last
+    /// character that isn't a bidi control is a newline or a space, or there is none.
+    fn at_break(&self) -> bool {
+        self.run.text.chars().rev().find(|&c| !is_bidi_control(c)).is_none_or(|c| c == '\n' || c == ' ')
     }
 
     /// Appends `text` as styled by `style` (the text's parent element), from `node`.
@@ -160,16 +238,18 @@ impl RunBuilder {
                     self.run.text.push(' ');
                     self.pending_space = false;
                 }
-                self.run.text.push_str(&text);
+                for c in text.chars() {
+                    if c == '\n' { self.newline() } else { self.run.text.push(c) }
+                }
             }
             ws => {
                 let keep_newlines = ws == WhiteSpace::PreLine;
                 for c in text.chars() {
                     if keep_newlines && c == '\n' {
                         self.pending_space = false;
-                        self.run.text.push('\n');
+                        self.newline();
                     } else if c.is_whitespace() {
-                        if !self.run.text.is_empty() && !self.run.text.ends_with('\n') {
+                        if !self.at_break() {
                             self.pending_space = true;
                         }
                     } else {
@@ -219,10 +299,40 @@ impl RunBuilder {
         self.run.boxes.insert(at, boxed);
     }
 
+    /// Opens an inline element's bidi embedding or isolate, as `unicode-bidi` and its
+    /// `direction` ask (UAX #9 explicit formatting); pass the result to [`RunBuilder::close_bidi`].
+    pub fn open_bidi(&mut self, bidi: UnicodeBidi, direction: Direction) -> &'static str {
+        let rtl = direction.is_rtl();
+        let (open, close) = match bidi {
+            UnicodeBidi::Normal => return "",
+            UnicodeBidi::Embed => (if rtl { "\u{202B}" } else { "\u{202A}" }, "\u{202C}"),
+            UnicodeBidi::Isolate => (if rtl { "\u{2067}" } else { "\u{2066}" }, "\u{2069}"),
+            UnicodeBidi::BidiOverride => (if rtl { "\u{202E}" } else { "\u{202D}" }, "\u{202C}"),
+            UnicodeBidi::IsolateOverride => (if rtl { "\u{2067}\u{202E}" } else { "\u{2066}\u{202D}" }, "\u{202C}\u{2069}"),
+            UnicodeBidi::Plaintext => ("\u{2068}", "\u{2069}"),
+        };
+        if self.pending_space {
+            self.run.text.push(' ');
+            self.pending_space = false;
+        }
+        self.run.text.push_str(open);
+        self.open.push(open);
+        close
+    }
+
+    /// Closes what [`RunBuilder::open_bidi`] opened. Collapsible space before it stays pending,
+    /// outside the isolate, as the next word's separator.
+    pub fn close_bidi(&mut self, close: &'static str) {
+        if !close.is_empty() {
+            self.run.text.push_str(close);
+            self.open.pop();
+        }
+    }
+
     /// A forced break (`<br>`).
     pub fn line_break(&mut self) {
         self.pending_space = false;
-        self.run.text.push('\n');
+        self.newline();
     }
 
     fn span(&mut self, start: usize, end: usize, s: &ComputedStyle, node: Option<&str>) {
@@ -269,6 +379,13 @@ impl RunBuilder {
     pub fn finish(mut self) -> TextRun {
         // Trailing collapsible space hangs and takes no room.
         self.pending_space = false;
+        // One `plaintext` paragraph reads its own direction; several are split by the caller.
+        if self.base_style.unicode_bidi == UnicodeBidi::Plaintext
+            && !self.run.text.contains('\n')
+            && let Some(direction) = self.run.text.chars().find_map(sheet_css::style::strong_direction)
+        {
+            self.run.direction = direction;
+        }
         if !matches!(self.base_style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap) {
             while self.run.text.ends_with(' ') {
                 self.run.text.pop();
@@ -285,6 +402,7 @@ impl RunBuilder {
             }
             self.run.boxes.retain(|b| b.end > b.start);
         }
+        self.run.text.push_str(self.closer);
         self.run
     }
 }

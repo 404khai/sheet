@@ -411,15 +411,21 @@ impl Document {
             return Err(format!("a component has at most {MAX_PROPS} props"));
         }
         let mut names = HashSet::new();
+        let mut locals = HashSet::new();
         let mut slots: Vec<&str> = Vec::new();
         for p in props {
             // `children` is React's own slot; only a slot may take that name.
             let children_slot = p.name == "children" && matches!(p.kind, PropKind::Slot { .. });
-            if !valid_prop_name(&p.name) && !children_slot {
-                return Err(format!("\"{}\" is not a prop name: use a camelCase identifier of letters and digits, such as label or iconOnly, and not key, ref or style (children only for a slot)", p.name));
+            let attribute = sheet_jsx::attribute_prop(&p.name)
+                && !matches!(p.kind, PropKind::Slot { .. } | PropKind::Variant { .. });
+            if !valid_prop_name(&p.name) && !children_slot && !attribute {
+                return Err(format!("\"{}\" is not a prop name: use a camelCase identifier of letters and digits, such as label or iconOnly, or an aria-* or data-* name for a value prop, and not key, ref or style (children only for a slot)", p.name));
             }
             if !names.insert(p.name.as_str()) {
                 return Err(format!("the prop `{}` is declared twice", p.name));
+            }
+            if !locals.insert(sheet_jsx::prop_local(&p.name)) {
+                return Err(format!("`{}` would share the local name `{}` with another prop; rename one", p.name, sheet_jsx::prop_local(&p.name)));
             }
             let in_template = |t: &str| self.template_owner(t).as_deref() == Some(component.id.as_str());
             let target = match &p.kind {

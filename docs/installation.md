@@ -26,6 +26,10 @@ Sheet isn’t notarized by Apple. The [Homebrew cask](https://github.com/Deepans
 
 For a manual install, drag Sheet into Applications and open it once. If macOS can’t verify Sheet and you trust the download, choose [Open Anyway](https://support.apple.com/en-us/102445) in System Settings → Privacy & Security.
 
+### Running on Windows
+
+Extract `Sheet-windows-x64.zip` and open `Sheet.exe`. It needs no other runtime. If Sheet has to close, it shows the reason and saves it to `%APPDATA%\Sheet\crash.log`. Attach that file to a bug report.
+
 ### Installing the Linux desktop entry
 
 On X11, Sheet loads `libxkbcommon-x11.so.0` at launch. On Debian and Ubuntu, run `sudo apt-get install libxkbcommon-x11-0` if it is missing. This is separate from `libxkbcommon-dev`. The desktop installer does not install system packages.

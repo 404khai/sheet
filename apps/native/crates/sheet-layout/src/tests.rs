@@ -107,3 +107,83 @@ fn subtree_hit_and_paint_bounds_track_overflow_shadows_and_transforms() {
     assert_eq!(moved.hit_bounds, [200.0, 300.0, 240.0, 340.0]);
     assert_eq!(moved.paint_bounds, [200.0, 300.0, 240.0, 340.0]);
 }
+
+#[test]
+fn bidi_scopes_keep_one_collapsed_space_and_a_block_override_reorders_its_text() {
+    use sheet_css::style::Direction;
+    let base = Document::empty("d", "D", 0.0);
+    let html = r#"<p>a <bdi> </bdi>b</p><p style="direction:rtl;unicode-bidi:bidi-override">abc</p><p style="unicode-bidi:plaintext">שלום world</p>"#;
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = base.apply(&sheet_model::Transaction::new("T", plan.operations)).expect("apply").document;
+    let st = StyledTree::build(&doc, &doc.ordered_roots(), Env { viewport: (1000.0, 800.0) });
+    let l = layout(&st, (1000.0, 800.0), &mut Fixed);
+    let runs: Vec<_> = l.boxes.iter().filter_map(|b| match &b.content { Content::Text(run) => Some(run.as_ref().clone()), _ => None }).collect();
+    let visible = |run: &TextRun| run.text.chars().filter(|&c| !crate::text::is_bidi_control(c)).collect::<String>();
+    assert_eq!(visible(&runs[0]), "a b", "{:?}", runs[0].text);
+    assert_eq!(runs[1].text, "\u{202E}abc\u{202C}");
+    assert_eq!(runs[2].direction, Direction::Rtl);
+}
+
+#[test]
+fn order_puts_flex_and_grid_items_in_order_modified_document_order() {
+    // A browser lays flex and grid items out, and paints them, in order-modified document
+    // order: the lowest `order` first, ties in document order (Flexbox §4.3 and §5.4,
+    // Grid §6.4). `order` is computed from CSS; layout has to apply it.
+    let flex = r##"{
+      "model":"web","schemaVersion":3,"id":"d","name":"Order",
+      "nodes":{
+        "row":{"kind":"element","id":"row","parentId":null,"order":1,"namespace":"html","tag":"div","attributes":{},
+          "styles":{"width":"300px","height":"40px","display":"flex","gap":"10px"}},
+        "a":{"kind":"element","id":"a","parentId":"row","order":1,"namespace":"html","tag":"div","attributes":{},"styles":{"width":"50px","height":"20px"}},
+        "b":{"kind":"element","id":"b","parentId":"row","order":2,"namespace":"html","tag":"div","attributes":{},"styles":{"width":"50px","height":"20px"}},
+        "c":{"kind":"element","id":"c","parentId":"row","order":3,"namespace":"html","tag":"div","attributes":{},"styles":{"width":"50px","height":"20px","order":"-1"}}
+      },
+      "roots":["row"],"stylesheets":{},"stylesheetOrder":[],"components":{},"instances":{},"metadata":{"createdAt":0,"updatedAt":0}
+    }"##;
+    let (_, l) = lay(flex);
+    assert_eq!(rect(&l, "c"), [0.0, 0.0, 50.0, 20.0]);
+    assert_eq!(rect(&l, "a"), [60.0, 0.0, 50.0, 20.0]);
+    assert_eq!(rect(&l, "b"), [120.0, 0.0, 50.0, 20.0]);
+    // Painting follows the same order, so the row's first child box is `c`.
+    let row = l.by_node["row"];
+    assert_eq!(l.boxes[row].children, vec![l.by_node["c"], l.by_node["a"], l.by_node["b"]]);
+
+    let grid = r##"{
+      "model":"web","schemaVersion":3,"id":"d","name":"Order",
+      "nodes":{
+        "grid":{"kind":"element","id":"grid","parentId":null,"order":1,"namespace":"html","tag":"div","attributes":{},
+          "styles":{"width":"300px","display":"grid","grid-template-columns":"repeat(3, 100px)"}},
+        "a":{"kind":"element","id":"a","parentId":"grid","order":1,"namespace":"html","tag":"div","attributes":{},"styles":{"height":"20px"}},
+        "b":{"kind":"element","id":"b","parentId":"grid","order":2,"namespace":"html","tag":"div","attributes":{},"styles":{"height":"20px"}},
+        "c":{"kind":"element","id":"c","parentId":"grid","order":3,"namespace":"html","tag":"div","attributes":{},"styles":{"height":"20px","order":"-2"}}
+      },
+      "roots":["grid"],"stylesheets":{},"stylesheetOrder":[],"components":{},"instances":{},"metadata":{"createdAt":0,"updatedAt":0}
+    }"##;
+    let (_, l) = lay(grid);
+    assert_eq!(rect(&l, "c"), [0.0, 0.0, 100.0, 20.0]);
+    assert_eq!(rect(&l, "a"), [100.0, 0.0, 100.0, 20.0]);
+    assert_eq!(rect(&l, "b"), [200.0, 0.0, 100.0, 20.0]);
+}
+
+#[test]
+fn an_rtl_flex_container_lays_items_out_by_order_first_then_direction() {
+    // `order` decides the sequence and the container's writing direction decides where that
+    // sequence starts: under `direction: rtl` the first item takes the rightmost slot
+    // (Flexbox §5.4, CSS Writing Modes §2). Upstream's bidi support and this sort meet here.
+    let rtl = r##"{
+      "model":"web","schemaVersion":3,"id":"d","name":"Order",
+      "nodes":{
+        "row":{"kind":"element","id":"row","parentId":null,"order":1,"namespace":"html","tag":"div","attributes":{},
+          "styles":{"width":"300px","height":"40px","display":"flex","gap":"10px","direction":"rtl"}},
+        "a":{"kind":"element","id":"a","parentId":"row","order":1,"namespace":"html","tag":"div","attributes":{},"styles":{"width":"50px","height":"20px"}},
+        "b":{"kind":"element","id":"b","parentId":"row","order":2,"namespace":"html","tag":"div","attributes":{},"styles":{"width":"50px","height":"20px"}},
+        "c":{"kind":"element","id":"c","parentId":"row","order":3,"namespace":"html","tag":"div","attributes":{},"styles":{"width":"50px","height":"20px","order":"-1"}}
+      },
+      "roots":["row"],"stylesheets":{},"stylesheetOrder":[],"components":{},"instances":{},"metadata":{"createdAt":0,"updatedAt":0}
+    }"##;
+    let (_, l) = lay(rtl);
+    // `c` sorts first, so it takes the rightmost slot; `a` and `b` follow leftwards.
+    assert_eq!(rect(&l, "c"), [250.0, 0.0, 50.0, 20.0]);
+    assert_eq!(rect(&l, "a"), [190.0, 0.0, 50.0, 20.0]);
+    assert_eq!(rect(&l, "b"), [130.0, 0.0, 50.0, 20.0]);
+}

@@ -168,6 +168,12 @@ headings, paragraphs and controls where defaults affect the result.
   measure the final content extent and adjust frame height intentionally.
 - Reserve `position: absolute` for badges, overlays, and decorative layers; give
   the parent `position: relative`.
+- Right-to-left (Hebrew, Arabic): put `dir="rtl"` on the root, not
+  `row-reverse` on every row. Rows, grids, `text-align: start` and logical
+  properties (`margin-inline-start`, `padding-inline`, `inset-inline-end`) then
+  mirror as in a browser. Wrap embedded LTR runs (numbers with signs, codes) in
+  `<bdi>` (direction from its text) or give them both `unicode-bidi: isolate`
+  and `direction: ltr`; an isolate alone inherits RTL.
 
 ## Responsive rules
 
@@ -296,7 +302,9 @@ in the inspector copy a request to paste into an agent, not permission to
 apply a patch. Read the state again even if the request includes an ID.
 
 Use static named functions with destructured props, literal defaults,
-conditions, style objects, CSS tokens, children or named `ReactNode` slots,
+renamed props such as `'aria-label': ariaLabel` (an `aria-*` or `data-*`
+value prop of lowercase letters and digits in hyphen-separated words, at most
+48 characters, so not `data-test_id`), conditions, style objects, CSS tokens, children or named `ReactNode` slots,
 and nested components with value props. Nested calls accept static children
 (including other component instances) and literal root styles. For changing
 content, pass a value prop to the nested component instead of using an

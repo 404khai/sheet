@@ -83,6 +83,7 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "color" | "background-color" | "-webkit-text-fill-color" | "fill" | "stroke" => parse_color(v).is_some(),
         "background" | "background-image" => v == "none" || name == "background" && parse_color(v).is_some()
             || tokens::split_top(v, ',').iter().all(|s| paint::parse_image(s).is_some()),
+        "background-repeat" => tokens::split_top(v, ',').into_iter().all(|s| style::BackgroundRepeat::parse(s).is_some()),
         "box-sizing" => matches!(v, "border-box" | "content-box"),
         "box-shadow" | "text-shadow" => v == "none" || !paint::parse_shadows(v, &units).is_empty(),
         "transform" => v == "none" || !paint::parse_transforms(v, &units).is_empty(),
@@ -130,7 +131,8 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
             let expanded = crate::shorthand::expand(&name, v);
             !expanded.is_empty() && expanded.iter().all(|(k, v)| k != &name && supports_declaration(k, v))
         }
-        "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
+        "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline" | "border-block"
+        | "border-inline-start" | "border-inline-end" | "border-block-start" | "border-block-end" => {
             let parts = tokens::split_ws(v);
             let (mut w, mut s, mut c) = (false, false, false);
             !parts.is_empty() && parts.into_iter().all(|t| {
@@ -153,7 +155,17 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
             parse_color(v).is_some(),
         "border-top-left-radius" | "border-top-right-radius" | "border-bottom-left-radius" | "border-bottom-right-radius" =>
             tokens::split_ws(v).into_iter().all(size),
-        _ => return false,
+        "direction" => matches!(v, "ltr" | "rtl"),
+        "unicode-bidi" => matches!(v, "normal" | "embed" | "isolate" | "bidi-override" | "isolate-override" | "plaintext"),
+        "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline" | "inset-block"
+        | "border-inline-width" | "border-inline-style" | "border-inline-color" | "border-block-width" | "border-block-style" | "border-block-color" => {
+            let expanded = crate::shorthand::expand(&name, v);
+            !expanded.is_empty() && expanded.iter().all(|(k, v)| k != &name && supports_declaration(k, v))
+        }
+        logical => match style::physical_property(logical, style::Direction::Ltr) {
+            Some(physical) => supports_declaration(&physical, v),
+            None => return false,
+        },
     };
     wide || supported
 }

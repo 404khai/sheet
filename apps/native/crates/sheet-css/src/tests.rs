@@ -326,3 +326,189 @@ fn transform_and_translate_compose_in_css_order() {
         "expected CSS Transforms Level 2 order (translate, rotate, scale, transform), got {tr:?}"
     );
 }
+
+#[test]
+fn direction_dir_and_flow_relative_properties_resolve_as_a_browser_does() {
+    use crate::style::{Direction, TextAlign, UnicodeBidi};
+    let mut d = Document::empty("d", "D", 0.0);
+    let import = d
+        .import_html(
+            r#"<style>
+            .later { margin-right: 3px } .later { margin-inline-start: 9px }
+            .earlier { margin-inline-start: 9px } .earlier { margin-right: 3px }
+            .both { padding-inline: 1px 2px; border-inline-start: 4px solid red; inset-inline-end: 5px; border-start-end-radius: 6px }
+            p { text-align: right }
+            .override { direction: ltr }
+            </style>
+            <div dir="rtl"><span class="later">a</span><span class="earlier">b</span><span class="both">c</span><p>d</p><ul><li>e</li></ul>
+              <span dir="ltr">f</span><span dir="rtl" class="override">g</span><bdi>Hello</bdi><bdi>שלום</bdi><span dir="auto">123 עברית</span></div>
+            <p>h</p>"#,
+            sheet_model::html::Target::Append { parent: None },
+        )
+        .unwrap();
+    d = d.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let index = d.index();
+    let kids = index.children(&d.roots[0]).to_vec();
+    let style = |id: &str| tree.nodes[tree.by_id[id]].style.clone();
+    let root = style(&d.roots[0]);
+    assert_eq!((root.direction, root.unicode_bidi), (Direction::Rtl, UnicodeBidi::Isolate));
+
+    // The later declaration wins between a physical and a flow-relative longhand.
+    let later = style(&kids[0]);
+    assert_eq!((later.margin.right, later.margin.left), (Length::px(9.0), Length::ZERO));
+    let earlier = style(&kids[1]);
+    assert_eq!((earlier.margin.right, earlier.margin.left), (Length::px(3.0), Length::ZERO));
+    let both = style(&kids[2]);
+    assert_eq!((both.padding.right, both.padding.left), (Length::px(1.0), Length::px(2.0)));
+    assert_eq!(both.border.right.width, 4.0);
+    assert_eq!(both.inset.left, Length::px(5.0));
+    assert_eq!(both.radius[0], Length::px(6.0));
+
+    // `text-align: right` stays physical; `direction` inherits.
+    let p = style(&kids[3]);
+    assert_eq!((p.text_align, p.direction), (TextAlign::Right, Direction::Rtl));
+    assert_eq!(p.text_align.logical(Direction::Rtl), TextAlign::Start);
+    assert_eq!(TextAlign::Right.logical(Direction::Ltr), TextAlign::End);
+    // A list's indent is `padding-inline-start`.
+    let ul = style(&kids[4]);
+    assert_eq!((ul.padding.right, ul.padding.left), (Length::px(40.0), Length::ZERO));
+
+    // `dir` sits under author rules; `dir="auto"` and `<bdi>` read the first strong character.
+    assert_eq!(style(&kids[5]).direction, Direction::Ltr);
+    assert_eq!(style(&kids[6]).direction, Direction::Ltr);
+    let bdi = style(&kids[7]);
+    assert_eq!((bdi.direction, bdi.unicode_bidi), (Direction::Ltr, UnicodeBidi::Isolate));
+    assert_eq!(style(&kids[8]).direction, Direction::Rtl);
+    assert_eq!(style(&kids[9]).direction, Direction::Rtl);
+    assert_eq!(style(&d.roots[1]).direction, Direction::Ltr);
+}
+
+#[test]
+fn flow_relative_shorthands_expand_to_start_and_end() {
+    use crate::shorthand::expand;
+    let pairs = |k: &str, v: &str| expand(k, v).into_iter().map(|(a, b)| format!("{a}:{b}")).collect::<Vec<_>>();
+    assert_eq!(pairs("margin-inline", "4px auto"), ["margin-inline-start:4px", "margin-inline-end:auto"]);
+    assert_eq!(pairs("inset-block", "0"), ["inset-block-start:0", "inset-block-end:0"]);
+    assert_eq!(pairs("border-inline-width", "1px 2px"), ["border-inline-start-width:1px", "border-inline-end-width:2px"]);
+    assert_eq!(
+        pairs("border-inline-end", "2px dashed blue"),
+        ["border-inline-end-width:2px", "border-inline-end-style:dashed", "border-inline-end-color:blue"]
+    );
+}
+
+#[test]
+fn flow_relative_resets_inheritance_and_auto_direction_follow_the_resolved_side() {
+    use crate::style::Direction;
+    let mut d = Document::empty("d", "D", 0.0);
+    let import = d
+        .import_html(
+            r#"<style>
+            .reset { margin-left: 20px } .reset { margin-inline-start: initial }
+            .parent { padding-right: 12px; border-right: 3px solid red }
+            .child { padding-inline-start: inherit; border-inline-start-width: inherit; border-inline-start-style: inherit }
+            </style>
+            <div class="reset">a</div>
+            <div dir="rtl" class="parent"><div class="child">b</div></div>
+            <div dir="auto">١abc</div><div dir="auto">١אבג</div><input dir="auto" value="שלום"><input dir="auto" placeholder="Name">"#,
+            sheet_model::html::Target::Append { parent: None },
+        )
+        .unwrap();
+    d = d.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let style = |id: &str| tree.nodes[tree.by_id[id]].style.clone();
+    assert_eq!(style(&d.roots[0]).margin.left, Length::ZERO);
+    let child = d.index().children(&d.roots[1])[0].clone();
+    let child = style(&child);
+    assert_eq!((child.padding.right, child.border.right.width), (Length::px(12.0), 3.0));
+    // An Arabic-Indic digit has no strong direction; the letter after it decides.
+    assert_eq!(style(&d.roots[2]).direction, Direction::Ltr);
+    assert_eq!(style(&d.roots[3]).direction, Direction::Rtl);
+    assert_eq!(style(&d.roots[4]).direction, Direction::Rtl);
+    assert_eq!(style(&d.roots[5]).direction, Direction::Ltr);
+    assert!(crate::cascade::supports_matches("(border-inline: 1px solid red)"));
+    assert!(crate::cascade::supports_matches("(border-block-start: 2px dashed blue)"));
+
+    let mut d = Document::empty("d", "D", 0.0);
+    let import = d.import_html("<p style='unicode-bidi:bidi-override'><span style='unicode-bidi:inherit'>a</span><span>b</span></p>", sheet_model::html::Target::Append { parent: None }).unwrap();
+    d = d.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let kids = d.index().children(&d.roots[0]).to_vec();
+    let bidi = |id: &str| tree.nodes[tree.by_id[id]].style.unicode_bidi;
+    assert_eq!((bidi(&kids[0]), bidi(&kids[1])), (crate::style::UnicodeBidi::BidiOverride, crate::style::UnicodeBidi::Normal));
+}
+
+#[test]
+fn background_repeat_reaches_the_computed_style_per_layer() {
+    use crate::style::BackgroundRepeat::{self, NoRepeat, Repeat, RepeatX, RepeatY};
+
+    fn effects(html: &str) -> crate::style::EffectsStyle {
+        let base = Document::empty("r", "Repeat", 0.0);
+        let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let d = base.apply(&sheet_model::Transaction::new("Repeat", plan.operations)).expect("insert").document;
+        let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+        let id = d.roots[0].as_str();
+        tree.nodes[tree.by_id[id]].style.effects.as_deref().cloned().unwrap_or_default()
+    }
+
+    let one = effects("<div style='background-image:linear-gradient(red,blue),linear-gradient(blue,red);background-size:40px 40px;background-repeat:no-repeat'>");
+    assert_eq!(one.background_repeat, [NoRepeat]);
+    assert_eq!(one.background_repeat_for(0), NoRepeat);
+    assert_eq!(one.background_repeat_for(1), NoRepeat, "one keyword covers every layer, as `background-size` does");
+
+    let per_layer = effects("<div style='background-image:linear-gradient(red,blue),linear-gradient(blue,red);background-repeat:no-repeat, repeat-y'>");
+    assert_eq!(per_layer.background_repeat, [NoRepeat, RepeatY]);
+    assert_eq!(per_layer.background_repeat_for(2), NoRepeat, "the list cycles across extra layers");
+
+    let across = effects("<div style='background-repeat:repeat-x'>");
+    assert_eq!(across.background_repeat, [RepeatX]);
+    assert_eq!(across.background_repeat_for(0).tiles(), (true, false));
+
+    let two_values = effects("<div style='background-repeat:no-repeat repeat'>");
+    assert_eq!(two_values.background_repeat, [RepeatY], "`no-repeat repeat` is no tile across, tiles down");
+
+    let spaced = effects("<div style='background-repeat:space round'>");
+    assert_eq!(spaced.background_repeat, [Repeat], "space and round tile like repeat rather than dropping the layer");
+
+    let shorthand = effects("<div style='background:url(/api/asset/logo) no-repeat 40px 40px/40px 40px'>");
+    assert_eq!(shorthand.background_repeat, [NoRepeat], "the `background` shorthand carries background-repeat");
+
+    for style in ["background-repeat:No-Repeat", "background:url(/api/asset/logo) No-Repeat"] {
+        assert_eq!(effects(&format!("<div style='{style}'>")).background_repeat, [NoRepeat], "keywords ignore case");
+    }
+
+    let tiled = effects("<div style='background-image:linear-gradient(red,blue)'>");
+    assert!(tiled.background_repeat.is_empty());
+    assert_eq!(tiled.background_repeat_for(0), Repeat, "an unset layer tiles, as CSS does");
+
+    let invalid = effects("<div style='background-repeat:potato'>");
+    assert_eq!(invalid.background_repeat, [] as [BackgroundRepeat; 0], "an unknown keyword is not a declaration");
+}
+
+#[test]
+fn background_repeat_resets_inherits_and_keeps_its_layer() {
+    use crate::style::BackgroundRepeat::{NoRepeat, Repeat};
+    let base = Document::empty("r", "Repeat", 0.0);
+    let html = "<style>.a{background-repeat:no-repeat}.b{background:linear-gradient(red,blue) repeat}\
+        @supports (background-repeat:no-repeat){.s{background-repeat:no-repeat}}\
+        @supports (background-repeat:potato){.t{background-repeat:no-repeat}}</style>\
+        <div class='a b'></div><div class='a'><p style='background-repeat:inherit'></p><p></p></div>\
+        <div style='background-image:none,linear-gradient(red,blue);background-repeat:no-repeat,repeat'></div>\
+        <div class='s'></div><div class='t'></div>";
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let d = base.apply(&sheet_model::Transaction::new("Repeat", plan.operations)).expect("insert").document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let repeat = |id: &str| tree.nodes[tree.by_id[id]].style.effects.as_deref().map_or(Repeat, |e| e.background_repeat_for(0));
+    assert_eq!(repeat(&plan.roots[0]), Repeat, "the shorthand resets an earlier rule");
+    let kids = d.index().children(&plan.roots[1]).to_vec();
+    assert_eq!((repeat(&kids[0]), repeat(&kids[1])), (NoRepeat, Repeat), "only an explicit inherit copies the parent");
+    assert_eq!(repeat(&plan.roots[2]), Repeat, "`none` still takes the first entry of the list");
+    assert_eq!((repeat(&plan.roots[3]), repeat(&plan.roots[4])), (NoRepeat, Repeat), "@supports knows the property");
+    assert!(!crate::style::unrendered_property("background-repeat"));
+
+    let mut plain = Document::empty("p", "Plain", 0.0);
+    let plan = plain.import_html("<div style='background:#fff'></div>", sheet_model::html::Target::Append { parent: None }).expect("markup");
+    plain = plain.apply(&sheet_model::Transaction::new("Plain", plan.operations)).expect("insert").document;
+    let tree = StyledTree::build(&plain, &plain.roots, Env { viewport: (800.0, 600.0) });
+    assert!(tree.nodes[tree.by_id[&plain.roots[0]]].style.effects.is_none(), "a plain background is not an effect");
+}

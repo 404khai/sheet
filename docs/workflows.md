@@ -12,7 +12,7 @@ This guide covers the design, prototyping, import, collaboration, and export wor
 ## Canvas, layout, and styling
 
 - **Canvas zoom** follows the frame under your pointer. Zooming in stops when the frame fills the viewport in both directions. You can always reach actual size, with a 16× ceiling for small objects.
-- **Find and reveal:** `⌘F` searches layers on this page. Use Enter and Shift+Enter to step through matches, and the inspector breadcrumb to select an ancestor. `Shift+1` fits the page; `Shift+2` fits the selection. On narrow windows, switch between Layers and the inspector with the sidebar button.
+- **Find and reveal:** `⌘F` searches layers on this page. Use Enter and Shift+Enter to step through matches, and the inspector breadcrumb to select an ancestor. `Shift+1` fits the page; `Shift+2` fits the selection. `N` / `Shift+N` cycle forward / backward through top-level frames on the current page (wrapping). On narrow windows, switch between Layers and the inspector with the sidebar button.
 - **Visibility and locks:** The eye hides a subtree from layout and visual exports without removing its authored content. The lock protects it against direct edits, including agent edits, without changing its appearance. Show or unlock it from Layers.
 - **Auto layout:** `Shift+A` previews wrapping compatible siblings. Fixed gaps and distributed space have separate controls. Change one padding edge without replacing bindings on the others. Use the link beside a field to inspect its source, bind a variable or detach it locally.
 - **Mixed values:** Shift-select siblings to replace a shared property in one undo step. Selection colors distinguish a variable from a literal with the same value. Select a word while editing text to style it without replacing the paragraph.
@@ -113,6 +113,8 @@ Branches in Sheet are local drafts with the lifecycle `active → proposed → a
 
 Every edit saves as an undoable transaction (undo/redo via `⌘Z` / `⇧⌘Z`). Click **Commit** in the titlebar (or press `⌘S` / `Ctrl+S`) to save a named checkpoint on Main or on the active branch, and browse saved checkpoints in the **History** panel.
 
+Use the split view icon next to a version or draft to compare frames. To share a version with a code repository, choose **Git repository → Connect…** in History. See [Git and visual review](./git.md).
+
 ## Share a view-only link
 
 1. Install [cloudflared](https://developers.cloudflare.com/tunnel/get-started/) and sign in with [Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/) using `cf auth login`. Sheet falls back to Wrangler if it cannot find a signed-in CF profile. Use `wrangler login` for that fallback. Your account needs an active domain, Zone Read, DNS Read and Write, and Tunnel Read and Write permissions.
@@ -135,7 +137,7 @@ Image and PDF exports use the artwork’s bounds on open pages. A bounded page k
 
 | Format | Where to use it | Behavior |
 | --- | --- | --- |
-| **PNG / JPG** | Export panel, layer presets (1×/2×/3×), or MCP (`exportDesign`, `getWebScreenshot`) | GPU-rendered raster; Paper shaders render a still frame. |
+| **PNG / JPG / WebP** | Export panel (WebP), layer presets PNG/JPG (1×/2×/3×), or MCP (`exportDesign`, `getWebScreenshot`) | GPU-rendered raster; WebP keeps alpha like PNG. Paper shaders render a still frame. |
 | **SVG** | Native Export panel / layer presets | Editable vector boxes, borders, gradients, icons, images, and text; shaders and blur require raster export. |
 | **PDF** | Native Export panel / layer presets | Single-page flattened raster at the selected scale. |
 | **HTML** | Export panel, right-click → **Copy as HTML**, or MCP (`exportDesign`) | Embeds local images. **Embed licensed fonts** packages supported Inter, IBM Plex Mono and Space Mono faces with notices. Tailwind's browser script still needs network access. |
@@ -169,7 +171,11 @@ On Windows and Linux, substitute `Ctrl` for `⌘` and `Alt` for `⌥`.
 | | `⌘↩` | Toggle Play (when an interactive layer or frame is selected) |
 | **Tools & canvas** | `V` / `H` / `F` / `R` / `P` / `T` / `C` | Select / Hand / Frame / Rectangle / Pen / Text / Comment |
 | | `Space` + drag | Pan canvas |
+| | `Z` + click (`⌥` zooms out) | Zoom about the pointer |
+| | `Z` + drag | Marquee zoom to fit the dragged area |
 | | `⌘+` / `⌘-` / `⌘0` | Zoom in / Zoom out / Zoom to fit |
+| | `⇧0` | Actual size (100%) |
+| | `N` / `⇧N` | Next / previous top-level frame |
 | | `⌘` + right-click | Pick layer under pointer |
 | | `Esc` | Deselect, exit text editing, or exit Play |
 | **Layers** | `⌘Z` / `⇧⌘Z` | Undo / Redo |

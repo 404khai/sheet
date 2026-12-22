@@ -3,6 +3,8 @@ use std::net::TcpStream;
 
 use serde_json::{Value, json};
 
+mod git;
+
 #[test]
 fn incremental_geometry_matches_a_cold_read_and_falls_back_when_frames_interact() {
     use crate::canvas_layout::{Boxes, PageCache};
@@ -1409,7 +1411,7 @@ fn a_batch_of_comments_resolves_only_when_its_shared_fix_is_applied() {
     assert_eq!(no_match, json!([]));
     assert!(call(addr, &sid, "resolveComment", json!({ "designId": design, "commentId": note })).1, "proposals resolve only when the branch is applied");
     let comparison = db.compare_draft(design, &draft.id).expect("compare");
-    let applied = db.apply_draft(design, &draft.id, comparison.main_revision, comparison.draft.revision, &Default::default()).expect("apply");
+    let applied = db.apply_draft(design, &draft.id, comparison.main_revision, comparison.draft.revision, Some(&comparison.main_name), &Default::default()).expect("apply");
     let sheet_db::branches::BranchApply::Applied { version_id, .. } = applied else { panic!("merged cleanly") };
     let resolved = tool("listComments", json!({ "designId": design, "status": "resolved", "pageId": null }));
     assert_eq!(resolved.as_array().map(Vec::len), Some(notes.len()));
@@ -1571,4 +1573,42 @@ fn write_html_returns_named_ids_for_data_name_elements() {
         "html": "<span>Unnamed</span>",
     })).unwrap_or_else(|e| panic!("{}", e.0));
     assert!(plain.get("namedIds").is_none());
+}
+
+#[test]
+fn write_html_warns_about_css_it_keeps_but_does_not_draw() {
+    let db = sheet_db::Db::in_memory().expect("database");
+    let design = db.create("Unrendered").expect("design").id;
+    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let ctx = crate::tools::Ctx { db: &db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let call = |name, args: Value| ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0));
+    let html = "<style>.a{float:left;direction:rtl;margin-inline-start:auto}</style><div class='a' style='writing-mode:vertical-rl;unicode-bidi:isolate'>A</div>";
+    let written = call("writeHtml", json!({"designId":design,"html":html}));
+    let warnings = written["warnings"].as_array().expect("warnings");
+    let warning = warnings.iter().filter_map(Value::as_str).find(|w| w.contains("does not draw")).expect("unrendered warning");
+    assert!(warning.contains("`float`") && warning.contains("`writing-mode`"), "{warning}");
+    assert!(!warning.contains("direction") && !warning.contains("inline") && !warning.contains("unicode-bidi"), "{warning}");
+    let plain = call("writeHtml", json!({"designId":design,"html":"<p dir='rtl' style='text-align:right'>שלום</p>"}));
+    assert_eq!(plain["warnings"], json!([]), "{plain}");
+
+    // Component placement styles and slot content count too.
+    let module = r#"export function Tag({children}: {children?: ReactNode}) { return <div><i>{children}</i></div> }"#;
+    let revision = plain["revision"].clone();
+    call("importComponent", json!({"designId":design,"expectedRevision":revision,"symbol":"Tag","path":"src/Tag.tsx","code":module}));
+    let placed = call("writeHtml", json!({"designId":design,"html":"<Tag style='float:left'><b style='clip-path:circle(50%)'>Slot</b></Tag>"}));
+    let warning = placed["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).find(|w| w.contains("does not draw")).unwrap_or_default();
+    assert!(warning.contains("`float`") && warning.contains("`clip-path`"), "{placed}");
+}
+
+#[test]
+fn comment_context_reads_a_comment_on_main_without_a_draft() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    let design = call(addr, &sid, "createDesign", json!({"name": "Review"})).0["id"].clone();
+    let frame = call(addr, &sid, "createFrame", json!({"designId": design, "width": 300, "height": 200})).0;
+    let thread = call(addr, &sid, "createComment", json!({"designId": design, "nodeId": frame["frameId"], "body": "Spacing"})).0["id"].clone();
+    let (context, failed) = call(addr, &sid, "getCommentContext", json!({"designId": design, "commentId": thread, "includeImage": false}));
+    assert!(!failed, "getCommentContext refused a comment on Main: {context}");
+    assert_eq!(context["thread"]["id"], thread);
 }

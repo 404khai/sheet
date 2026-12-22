@@ -62,6 +62,9 @@ pub enum Gesture {
     Resizing { id: NodeId, handle: [i8; 2], start: [f32; 4], origin: Option<(f32, f32)>, content_box: bool, base: Arc<Document>, styles: BTreeMap<String, Option<String>> },
     /// Drawing a rectangle from `start` to `now`, both in page points.
     Drawing { start: [f32; 2], now: [f32; 2] },
+    /// Hold-Z marquee: pointer preview only. `start`/`now` are page points; release zooms to fit
+    /// (or steps about the press when the drag stayed under the slop).
+    ZoomMarquee { start: [f32; 2], now: [f32; 2] },
     /// A pen press that placed a point; dragging pulls out its handle.
     Pen,
     /// A control (a slider) restyling `id` live from `base`; release saves `styles` once.
@@ -223,6 +226,9 @@ pub struct Editor {
     pub global_assets: bool,
     pub right: RightTab,
     pub versions: Vec<sheet_db::VersionSummary>,
+    pub repository: Option<sheet_db::repository::Link>,
+    pub checkout: crate::repository::Checkout,
+    pub visual_review: Option<crate::repository::VisualReview>,
     pub version_name: TextEdit,
     /// A version whose Restore was pressed once; the second press restores.
     pub confirm_restore: Option<String>,
@@ -591,6 +597,7 @@ pub enum RightTab {
 pub enum ExportFormat {
     Png,
     Jpg,
+    Webp,
     Svg,
     Pdf,
     Html,
@@ -600,12 +607,23 @@ pub enum ExportFormat {
 }
 
 impl ExportFormat {
-    pub const ALL: [ExportFormat; 8] = [ExportFormat::Png, ExportFormat::Jpg, ExportFormat::Svg, ExportFormat::Pdf, ExportFormat::Html, ExportFormat::Tsx, ExportFormat::Jsx, ExportFormat::Json];
+    pub const ALL: [ExportFormat; 9] = [
+        ExportFormat::Png,
+        ExportFormat::Jpg,
+        ExportFormat::Webp,
+        ExportFormat::Svg,
+        ExportFormat::Pdf,
+        ExportFormat::Html,
+        ExportFormat::Tsx,
+        ExportFormat::Jsx,
+        ExportFormat::Json,
+    ];
 
     pub fn ext(self) -> &'static str {
         match self {
             ExportFormat::Png => "png",
             ExportFormat::Jpg => "jpg",
+            ExportFormat::Webp => "webp",
             ExportFormat::Svg => "svg",
             ExportFormat::Pdf => "pdf",
             ExportFormat::Html => "html",
@@ -617,7 +635,7 @@ impl ExportFormat {
 
     /// A picture of the design (with a scale), rather than code.
     pub fn is_image(self) -> bool {
-        matches!(self, ExportFormat::Png | ExportFormat::Jpg | ExportFormat::Svg | ExportFormat::Pdf)
+        matches!(self, ExportFormat::Png | ExportFormat::Jpg | ExportFormat::Webp | ExportFormat::Svg | ExportFormat::Pdf)
     }
 }
 
@@ -671,6 +689,21 @@ pub const MIN_ZOOM: f32 = 0.002;
 pub const MAX_ZOOM: f32 = 16.0;
 /// One zoom step: the toolbar's zoom in / out and one notch of a ⌘ mouse wheel.
 pub const ZOOM_STEP: f32 = 1.25;
+/// Screen points a Z-drag must travel before it becomes a marquee instead of a click zoom.
+pub const ZOOM_MARQUEE_SLOP: f32 = 4.0;
+
+/// Camera that fits `rect` (`[x, y, w, h]` in page points) into `viewport`, capped by `zoom_limit`.
+/// `pad` is the horizontal and vertical inset in screen points.
+pub fn camera_fitting_rect(viewport: [f32; 4], rect: [f32; 4], zoom_limit: f32, pad: [f32; 2]) -> Option<([f32; 2], f32)> {
+    let [_, _, vw, vh] = viewport;
+    let [x, y, w, h] = rect;
+    if vw <= 0.0 || vh <= 0.0 || w <= 0.0 || h <= 0.0 || !zoom_limit.is_finite() {
+        return None;
+    }
+    let zoom = ((vw - pad[0]) / w.max(1.0)).min((vh - pad[1]) / h.max(1.0)).clamp(MIN_ZOOM, zoom_limit.max(MIN_ZOOM));
+    let pan = [(vw - w * zoom) * 0.5 - x * zoom, (vh - h * zoom) * 0.5 - y * zoom];
+    Some((pan, zoom))
+}
 
 /// How far a ⌘ / Ctrl wheel zooms. A notched wheel steps by [`ZOOM_STEP`] per notch, so its zoom
 /// does not depend on the OS lines-per-notch setting; a trackpad scales with its points. Shift
@@ -863,6 +896,9 @@ impl Editor {
             global_assets: false,
             right: RightTab::Design,
             versions: Vec::new(),
+            repository: None,
+            checkout: Default::default(),
+            visual_review: None,
             version_name: TextEdit::new(""),
             confirm_restore: None,
             comments: Vec::new(),
@@ -1055,6 +1091,7 @@ impl Editor {
         match tab {
             RightTab::Comments => { self.refresh_comments(db); }
             RightTab::History => {
+                self.checkout = Default::default();
                 self.refresh_versions(db);
                 self.refresh_branches(db);
             }
@@ -1072,6 +1109,11 @@ impl Editor {
 
     fn load_versions(&mut self, db: &Db, saved: Option<(&str, &Arc<Document>)>) -> Result<(), sheet_db::DbError> {
         let target = self.branch.as_ref().map(|b| b.id.as_str());
+        let connection = db.repository(&self.design.id, target)?;
+        if connection != self.repository {
+            self.checkout = Default::default();
+            self.repository = connection;
+        }
         let head = db.commits(&self.design.id, target).and_then(|versions| {
             self.versions = versions;
             if let Some((id, snapshot)) = saved && self.versions.first().is_some_and(|v| v.id == id) {
@@ -1125,7 +1167,10 @@ impl Editor {
             Ok((revision, doc)) => {
                 match &mut self.branch {
                     Some(b) => b.revision = revision,
-                    None => self.design.revision = revision,
+                    None => {
+                        self.design.revision = revision;
+                        self.design.name.clone_from(&doc.name);
+                    }
                 }
                 self.doc = doc.into();
                 // The restore replaced the document wholesale; old inverses no longer apply.
@@ -1212,8 +1257,12 @@ impl Editor {
                 let opts = sheet_render::CaptureOptions { root: root.as_deref(), width: 1440.0, pixel_ratio: self.export_scale, format: sheet_render::ImageFormat::Jpeg, images: &images };
                 sheet_render::vector::pdf(self.doc.clone(), &opts).map(|bytes| (bytes, name("pdf"))).map_err(|e| e.to_string())
             }
-            f @ (ExportFormat::Png | ExportFormat::Jpg) => {
-                let format = if f == ExportFormat::Png { sheet_render::ImageFormat::Png } else { sheet_render::ImageFormat::Jpeg };
+            f @ (ExportFormat::Png | ExportFormat::Jpg | ExportFormat::Webp) => {
+                let format = match f {
+                    ExportFormat::Png => sheet_render::ImageFormat::Png,
+                    ExportFormat::Webp => sheet_render::ImageFormat::Webp,
+                    _ => sheet_render::ImageFormat::Jpeg,
+                };
                 let opts = sheet_render::CaptureOptions { root: root.as_deref(), width: 1440.0, pixel_ratio: self.export_scale, format, images: &images };
                 sheet_render::capture(self.doc.clone(), &opts).map(|c| (c.bytes, name(f.ext()))).map_err(|e| e.to_string())
             }
@@ -2244,6 +2293,8 @@ impl Editor {
     pub fn reactivated(&mut self) {
         self.parked = false;
         self.published_focus = None;
+        // A Git client or an agent may have changed the checkout while away.
+        self.checkout = Default::default();
     }
 
     /// Writes the open design, branch, page and selection for agents' `getSelection`, when
@@ -2932,6 +2983,9 @@ impl Editor {
         match loaded {
             Ok((branch, doc)) => {
                 self.review = None;
+                self.visual_review = None;
+                self.repository = None;
+                self.checkout = Default::default();
                 let reduced = self.agent_motion.reduced.get();
                 self.agent_motion = Default::default();
                 self.agent_motion.reduced.set(reduced);
@@ -3020,7 +3074,7 @@ impl Editor {
             return;
         }
         // Apply the reviewed revisions only. Never substitute a newer comparison.
-        match db.apply_draft(&self.design.id, id, c.main_revision, c.draft.revision, &r.picks) {
+        match db.apply_draft(&self.design.id, id, c.main_revision, c.draft.revision, Some(&c.main_name), &r.picks) {
             Ok(sheet_db::branches::BranchApply::Applied { .. }) => {
                 let page = self.page.clone();
                 self.switch_branch(db, None);
@@ -3415,14 +3469,28 @@ impl Editor {
 
     /// Centres the selection without exceeding its frame's zoom limit.
     pub fn zoom_to_selection(&mut self) {
-        let Some([x, y, w, h]) = self.selection_area() else { return };
+        let Some(rect) = self.selection_area() else { return };
+        let limit = self.zoom_limit_at([rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5]).min(4.);
+        let Some((pan, zoom)) = camera_fitting_rect(self.viewport, rect, limit, [96.0, 152.0]) else { return };
         self.agent_motion.pause_follow();
-        let [_, _, vw, vh] = self.viewport;
-        if vw <= 0.0 || vh <= 0.0 { return; }
-        let limit = self.zoom_limit_at([x + w * 0.5, y + h * 0.5]).min(4.);
-        let zoom = ((vw - 96.0) / w.max(1.0)).min((vh - 152.0) / h.max(1.0)).clamp(MIN_ZOOM, limit);
-        self.set_camera([(vw - w * zoom) * 0.5 - x * zoom, (vh - h * zoom) * 0.5 - y * zoom], zoom);
+        self.set_camera(pan, zoom);
         self.fitted = true;
+    }
+
+    /// Fits a page-space rectangle into the viewport (Z + drag marquee). Camera only — no document write.
+    pub fn zoom_to_rect(&mut self, rect: [f32; 4]) {
+        let limit = self.zoom_limit_at([rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5]);
+        let Some((pan, zoom)) = camera_fitting_rect(self.viewport, rect, limit, [64.0, 64.0]) else { return };
+        self.agent_motion.pause_follow();
+        self.set_camera(pan, zoom);
+        self.fitted = true;
+    }
+
+    /// Clears a live Z-marquee without changing the camera or document.
+    pub fn cancel_zoom_marquee(&mut self) {
+        if matches!(self.gesture, Gesture::ZoomMarquee { .. }) {
+            self.gesture = Gesture::Idle;
+        }
     }
 
     /// An instance of `component`: inside the selected element, or placed like an insert.
@@ -4598,7 +4666,10 @@ impl Editor {
     }
 
     fn update_name(&mut self, name: String) {
-        Arc::make_mut(&mut self.doc).name.clone_from(&name);
+        if self.branch.as_ref().is_none_or(|draft| draft.proposed_name.is_none()) {
+            Arc::make_mut(&mut self.doc).name.clone_from(&name);
+            self.sync_dirty();
+        }
         self.design.name = name;
     }
 
@@ -5291,6 +5362,83 @@ mod tests {
     }
 
     #[test]
+    fn cycle_frame_walks_forward_backward_and_wraps() {
+        let (db, mut ed) = editor();
+        ed.select(None);
+        ed.cycle_frame(false);
+        assert!(ed.selected.is_none(), "empty page is a no-op");
+        ed.cycle_frame(true);
+        assert!(ed.selected.is_none());
+
+        ed.add_frame(&db, 120.0, 80.0, "A");
+        let a = ed.selected.clone().expect("A");
+        ed.cycle_frame(false);
+        assert_eq!(ed.selected.as_deref(), Some(a.as_str()), "one frame wraps to itself");
+        ed.cycle_frame(true);
+        assert_eq!(ed.selected.as_deref(), Some(a.as_str()));
+
+        ed.add_frame(&db, 120.0, 80.0, "B");
+        let b = ed.selected.clone().expect("B");
+        ed.add_frame(&db, 120.0, 80.0, "C");
+        let c = ed.selected.clone().expect("C");
+        assert_eq!(ed.page_frames(), [a.clone(), b.clone(), c.clone()]);
+
+        ed.select(Some(a.clone()));
+        ed.cycle_frame(false);
+        assert_eq!(ed.selected.as_deref(), Some(b.as_str()));
+        ed.cycle_frame(false);
+        assert_eq!(ed.selected.as_deref(), Some(c.as_str()));
+        ed.cycle_frame(false);
+        assert_eq!(ed.selected.as_deref(), Some(a.as_str()), "next wraps");
+
+        ed.cycle_frame(true);
+        assert_eq!(ed.selected.as_deref(), Some(c.as_str()), "prev wraps");
+        ed.cycle_frame(true);
+        assert_eq!(ed.selected.as_deref(), Some(b.as_str()));
+
+        ed.select(None);
+        ed.cycle_frame(false);
+        assert_eq!(ed.selected.as_deref(), Some(a.as_str()), "no selection starts at the first frame");
+        ed.select(None);
+        ed.cycle_frame(true);
+        assert_eq!(ed.selected.as_deref(), Some(c.as_str()), "prev with no selection starts at the last frame");
+
+        ed.toggle_layer_state(&db, &b, false);
+        assert_eq!(ed.page_frames(), [a.clone(), c.clone()], "hidden frames are skipped");
+        ed.select(Some(a.clone()));
+        ed.cycle_frame(false);
+        assert_eq!(ed.selected.as_deref(), Some(c.as_str()));
+    }
+
+    #[test]
+    fn reactivating_a_branch_drops_queued_git_status_and_preserves_proposed_names() {
+        let dir = tempfile::tempdir().expect("library");
+        let path = dir.path().join("sheet.db");
+        let db = Db::open(&path).expect("db");
+        let design = db.create("Checkout").expect("design");
+        let id = &design.id;
+        let draft = db.create_draft(id, "Git").expect("draft");
+        rusqlite::Connection::open(&path).expect("db")
+            .execute("UPDATE design_draft SET proposed_name='Billing' WHERE id=?1", [&draft.id]).expect("import rename");
+        let rec = db.get(id).expect("get");
+        let mut ed = Editor::open(rec.summary, rec.document, sheet_shaders::Player::spawn(), sheet_render::Images::default());
+        ed.switch_branch(&db, Some(&draft.id));
+        let (send, done) = std::sync::mpsc::channel();
+        ed.checkout = crate::repository::Checkout::Checking(done);
+        send.send(Err("stale result".into())).expect("inspection");
+        ed.reactivated();
+        assert!(matches!(ed.checkout, crate::repository::Checkout::Unknown));
+        ed.reload(&db);
+        assert_eq!(ed.design.name, "Checkout");
+        for name in ["Billing", "Shop"] {
+            db.rename(id, name).expect("rename");
+            assert!(ed.refresh_name(&db, &mut false));
+            assert_eq!(ed.design.name, name);
+            assert_eq!(ed.doc.name, "Billing");
+        }
+    }
+
+    #[test]
     fn restoring_a_version_requires_confirmation_and_clears_undo() {
         let (db, mut ed) = editor();
         ed.add_frame(&db, 120.0, 80.0, "Card");
@@ -5301,9 +5449,12 @@ mod tests {
         ed.delete_selected(&db);
         assert!(ed.doc.nodes.is_empty());
         let v = ed.versions[0].id.clone();
+        db.rename(&ed.design.id, "Renamed").expect("rename");
+        ed.update_name("Renamed".into());
         ed.restore_version(&db, &v);
         assert!(ed.doc.nodes.is_empty(), "the first press only asks");
         ed.restore_version(&db, &v);
+        assert_eq!(ed.design.name, "Test");
         assert!(ed.doc.nodes.contains_key(&frame), "{:?}", ed.status);
         assert!(ed.undo.is_empty());
     }
@@ -5753,6 +5904,36 @@ mod tests {
             ed.zoom_about(anchor, 0.5);
             assert_eq!(ed.zoom, limit / 2.);
         }
+    }
+
+    #[test]
+    fn marquee_zoom_fits_the_rect_without_touching_document_or_undo() {
+        let (pan, zoom) = camera_fitting_rect([0., 0., 800., 600.], [100., 200., 400., 300.], 16., [64., 64.])
+            .expect("camera");
+        let expect = ((800.0_f32 - 64.0) / 400.0).min((600.0 - 64.0) / 300.0);
+        assert!((zoom - expect).abs() < 1e-4);
+        assert!((pan[0] - ((800.0 - 400.0 * zoom) * 0.5 - 100.0 * zoom)).abs() < 1e-3);
+        assert!((pan[1] - ((600.0 - 300.0 * zoom) * 0.5 - 200.0 * zoom)).abs() < 1e-3);
+        assert!(camera_fitting_rect([0., 0., 0., 600.], [0., 0., 10., 10.], 4., [0., 0.]).is_none());
+
+        let (db, mut ed) = editor();
+        ed.viewport = [0., 0., 800., 600.];
+        ed.add_rect(&db, [0., 0., 200., 100.]);
+        let rev = ed.revision();
+        let doc = ed.doc.clone();
+        let undo_len = ed.undo.len();
+        let redo_len = ed.redo.len();
+        ed.zoom_to_rect([100., 50., 200., 150.]);
+        assert_eq!(ed.revision(), rev);
+        assert!(Arc::ptr_eq(&ed.doc, &doc) || *ed.doc == *doc);
+        assert_eq!((ed.undo.len(), ed.redo.len()), (undo_len, redo_len));
+        let expect = ((800.0_f32 - 64.0) / 200.0).min((600.0 - 64.0) / 150.0);
+        assert!((ed.zoom - expect).abs() < 1e-3);
+        ed.gesture = Gesture::ZoomMarquee { start: [0., 0.], now: [40., 30.] };
+        ed.cancel_zoom_marquee();
+        assert!(matches!(ed.gesture, Gesture::Idle));
+        assert_eq!(ed.revision(), rev);
+        assert_eq!((ed.undo.len(), ed.redo.len()), (undo_len, redo_len));
     }
 
     #[test]

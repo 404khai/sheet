@@ -20,7 +20,7 @@ apps/native/apps/sheet          The Rune app: design browser, editor, panels, se
 apps/native/crates/sheet-model  Web document, pages, frames, components, typed transactions + inverses, merge, diff, export
 apps/native/crates/sheet-css    CSS values, selectors, cascade, computed styles
 apps/native/crates/sheet-layout CSS layout on Taffy; inline formatting
-apps/native/crates/sheet-render Painting laid-out boxes as Rune elements; offscreen PNG/JPG captures
+apps/native/crates/sheet-render Painting laid-out boxes as Rune elements; offscreen PNG/JPG/WebP captures
 apps/native/crates/sheet-db     SQLite schema, designs, branches (drafts), versions, comments, assets, transaction log
 apps/native/crates/sheet-server MCP over Streamable HTTP (127.0.0.1:4100) and stdio; presence; /ready, /api/asset/:id, /api/handoff/:token
 apps/native/crates/sheet-icons  Hugeicons and Lucide data, search, svg nodes
@@ -66,7 +66,7 @@ the tag equals the workspace version, builds macOS (DMG), Windows (zip) and Linu
 3. **All mutations are `Transaction`s of `Operation`s** with stable ids, applied by the same engine for the editor, MCP tools and branches. Every apply yields an inverse (undo).
 4. **Saves are compare-and-swap on revision** and logged idempotently in `canvas_transaction`.
 5. **Pointer previews are live-only**; commit one transaction on release.
-6. **Exports are one-way** (HTML, JSON, PNG, JPG).
+6. **Exports are one-way** (HTML, JSON, PNG, JPG, WebP).
 7. **Branches are drafts** (`active` → `proposed` → `applied` | `closed`). Pull requests are not a Sheet feature.
 8. **Archive is the soft way out.** A hard delete always asks for confirmation first (grid menu or Archived view); the store deletes only archived designs, so the app archives first.
 9. **Destructive MCP actions need confirmation** (`confirmed: true`).

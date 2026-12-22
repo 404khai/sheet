@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use tree_sitter::Node;
 
-use crate::expr::identifier;
+use crate::expr::{attribute_prop, identifier};
 use crate::syntax::{
     children, declarations, error, field, first, function, literal, text, tree, validate,
 };
@@ -12,12 +12,27 @@ use crate::{Kind, Prop, Value};
 #[derive(Default)]
 pub(super) struct Inputs<'t> {
     pub props: Vec<Prop>,
+    /// The local name each prop is read through, which differs for `'aria-label': ariaLabel`.
+    pub locals: BTreeMap<&'t str, usize>,
     pub fallbacks: BTreeMap<String, Node<'t>>,
 }
 
 impl Inputs<'_> {
-    pub fn kind(&self, name: &str) -> Option<&Kind> {
-        self.props.iter().find(|p| p.name == name).map(|p| &p.kind)
+    /// The prop a local name in the function body reads.
+    pub fn local(&self, name: &str) -> Option<&Prop> {
+        self.locals.get(name).map(|&i| &self.props[i])
+    }
+}
+
+/// A prop's name as declared: `title`, or `aria-label` from a quoted key.
+fn key_name(source: &str, key: Node<'_>) -> Result<String, String> {
+    match key.kind() {
+        "property_identifier" => Ok(text(source, key).to_owned()),
+        "string" => match literal(source, key)? {
+            Value::Text(name) => Ok(name),
+            _ => Err(error(key, "Name the prop with a plain string")),
+        },
+        _ => Err(error(key, "Name the prop with an identifier or a quoted string")),
     }
 }
 
@@ -71,7 +86,7 @@ impl<'t> Types<'t> {
         ))
     }
 
-    fn fields(&mut self, param: Node<'t>) -> Result<BTreeMap<&'t str, Node<'t>>, String> {
+    fn fields(&mut self, param: Node<'t>) -> Result<BTreeMap<String, Node<'t>>, String> {
         let mut fields = BTreeMap::new();
         let Some(annotation) = param.child_by_field_name("type") else {
             return Ok(fields);
@@ -84,7 +99,7 @@ impl<'t> Types<'t> {
         }
         for property in children(ty) {
             if property.kind() == "property_signature" {
-                let name = text(self.source, field(property, "name")?);
+                let Ok(name) = key_name(self.source, field(property, "name")?) else { continue };
                 if let Some(ty) = property.child_by_field_name("type") {
                     fields.insert(name, ty);
                 }
@@ -245,7 +260,8 @@ pub fn variant_parameter(
         return Ok(VariantParameter::Untyped);
     };
     for property in children(first(annotation)?) {
-        if property.kind() == "property_signature" && text(source, field(property, "name")?) == name
+        if property.kind() == "property_signature"
+            && key_name(source, field(property, "name")?).is_ok_and(|key| key == name)
         {
             let ty = first(field(property, "type")?)?;
             return match ty.kind() {
@@ -261,6 +277,15 @@ pub fn variant_parameter(
     ))
 }
 
+/// Each prop's local name in `symbol`'s parameter: `aria-label` → `ariaLabel` for
+/// `'aria-label': ariaLabel`, and the prop's own name when it isn't renamed.
+pub fn locals(source: &str, symbol: &str) -> Result<BTreeMap<String, String>, String> {
+    let tree = tree(source)?;
+    let root = tree.root_node();
+    let inputs = inputs(source, root, function(source, root, symbol)?.node)?;
+    Ok(inputs.locals.iter().map(|(local, &i)| (inputs.props[i].name.clone(), (*local).to_owned())).collect())
+}
+
 pub(super) fn inputs<'t>(
     source: &'t str,
     root: Node<'t>,
@@ -274,19 +299,48 @@ pub(super) fn inputs<'t>(
     let mut types = Types::new(source, root);
     let fields = types.fields(param)?;
     for prop in children(pattern) {
-        let (name, default_node) = match prop.kind() {
-            "shorthand_property_identifier_pattern" => (prop, None),
-            "object_assignment_pattern" => (field(prop, "left")?, Some(field(prop, "right")?)),
+        let (name, local, default_node) = match prop.kind() {
+            "shorthand_property_identifier_pattern" => (text(source, prop).to_owned(), prop, None),
+            "object_assignment_pattern" => {
+                let left = field(prop, "left")?;
+                (text(source, left).to_owned(), left, Some(field(prop, "right")?))
+            }
+            "pair_pattern" => {
+                let name = key_name(source, field(prop, "key")?)?;
+                let value = field(prop, "value")?;
+                match value.kind() {
+                    "identifier" => (name, value, None),
+                    "assignment_pattern" if field(value, "left")?.kind() == "identifier" => {
+                        (name, field(value, "left")?, Some(field(value, "right")?))
+                    }
+                    _ => {
+                        return Err(error(
+                            value,
+                            "Rename a prop to one local name, e.g. 'aria-label': ariaLabel",
+                        ));
+                    }
+                }
+            }
             _ => {
                 return Err(error(
                     prop,
-                    "List props by name; rest props, aliases and nested patterns are unsupported",
+                    "List props by name or rename them, e.g. 'aria-label': ariaLabel; rest props and nested patterns are unsupported",
                 ));
             }
         };
-        let name = text(source, name);
-        if !identifier(name) || inputs.kind(name).is_some() || name.len() > 128 {
-            return Err(error(prop, "Use a unique, simple identifier for each prop"));
+        let local = text(source, local);
+        let name = name.as_str();
+        if !(identifier(name) || attribute_prop(name))
+            || inputs.props.iter().any(|p| p.name == name)
+            || name.len() > 128
+        {
+            return Err(error(
+                prop,
+                "Use a unique identifier, or an aria-* or data-* name, for each prop",
+            ));
+        }
+        if !identifier(local) || inputs.locals.contains_key(local) {
+            return Err(error(prop, "Use a unique, simple identifier for each prop's local name"));
         }
         if inputs.props.len() >= 64 {
             return Err(error(
@@ -332,6 +386,7 @@ pub(super) fn inputs<'t>(
                 default = Some(value);
             }
         }
+        inputs.locals.insert(local, inputs.props.len());
         inputs.props.push(Prop {
             name: name.into(),
             kind,
