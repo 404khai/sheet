@@ -31,9 +31,11 @@ enum Source {
     Link(FileLink, String),
 }
 
+#[derive(Default)]
 pub struct Report {
     pub summary: String,
     pub details: Vec<String>,
+    pub advisories: Vec<String>,
 }
 
 impl Report {
@@ -149,6 +151,7 @@ struct Job {
     imported: usize,
     failures: usize,
     reports: Vec<String>,
+    advisories: Vec<String>,
 }
 
 impl App {
@@ -290,6 +293,7 @@ impl App {
                     imported: 0,
                     failures: 0,
                     reports: Vec::new(),
+                    advisories: Vec::new(),
                 });
                 if let Some(editor) = self.editor_mut() {
                     editor.status = Some("Reading Figma layers…".into());
@@ -309,6 +313,7 @@ impl App {
                 editor.figma_report = Some(Report {
                     summary: reason,
                     details: Vec::new(),
+                    ..Default::default()
                 });
             }
             Screen::Home(home) => home.error = Some(reason),
@@ -459,6 +464,7 @@ impl App {
                     editor.status = Some(format!("{} See the import report in Export.", done.report.summary));
                     job.reports.push(format!("{name}: {}", done.report.summary));
                     job.reports.extend(done.report.details.iter().cloned());
+                    job.advisories.extend(done.report.advisories.iter().cloned());
                     editor.figma_report = Some(done.report);
                 } else {
                     job.reports.push(format!("{name}: Saved successfully. Reopen the design to see the imported layers."));
@@ -473,7 +479,7 @@ impl App {
                     self.figma_error(reason);
                 } else if let Some(editor) = editor {
                     editor.status = Some(reason.clone());
-                    editor.figma_report = Some(Report { summary: reason, details: Vec::new() });
+                    editor.figma_report = Some(Report { summary: reason, ..Default::default() });
                 }
             }
         }
@@ -489,7 +495,7 @@ impl App {
         });
         if let Some(ed) = editor {
             ed.status = Some(format!("{summary} See the import report in Export."));
-            ed.figma_report = Some(Report { summary, details: job.reports });
+            ed.figma_report = Some(Report { summary, details: job.reports, advisories: job.advisories });
         } else {
             self.figma_error(format!("{summary} {}", job.reports.join(" ")));
         }
@@ -549,7 +555,7 @@ fn apply_figma(db: &Db, target: &Target, import: &FigmaImport, into: &Destinatio
                     plan.layer_count, plan.flex_count
                 );
                 set_progress(progress, "Preparing the imported page…", 0, 0);
-                let mut report = Report { summary, details };
+                let mut report = Report { summary, details, advisories: plan.advisories };
                 report.check_fonts(&document, &plan.roots);
                 let display = Editor::prepare_import_display(&document, &root, images);
                 return Ok(Completed { revision, document, inverse, root, report, assets: !assets.is_empty(), display });
@@ -719,12 +725,18 @@ pub fn controls(t: &Theme, report: Option<&Report>) -> El {
     let mut body = col().w_full().gap(6.0);
     if let Some(report) = report {
         body = body.child(label("Import", ty::LABEL, t.muted_fg)).child(label(report.summary.clone(), ty::SM, t.ink).wrap().w_full());
-        for detail in report.details.iter().take(100) {
-            body = body.child(label(detail.clone(), ty::XS, t.muted_fg).wrap().w_full());
+        // Advisories survive image notes and earlier files in a batch. Keep the
+        // structured priority instead of inferring severity from warning text.
+        for (index, advisory) in report.advisories.iter().enumerate() {
+            body = body.child(label(advisory.clone(), ty::SM, t.ink).key(format!("figma/report/advisory/{index}")).wrap().w_full());
         }
-        if report.details.len() > 100 {
+        let details: Vec<_> = report.details.iter().filter(|detail| !report.advisories.contains(detail)).collect();
+        for detail in details.iter().take(100) {
+            body = body.child(label((*detail).clone(), ty::XS, t.muted_fg).wrap().w_full());
+        }
+        if details.len() > 100 {
             body = body.child(label(
-                format!("{} more import notes.", report.details.len() - 100),
+                format!("{} more import notes.", details.len() - 100),
                 ty::XS,
                 t.muted_fg,
             ));
@@ -768,6 +780,34 @@ mod tests {
     }
 
     #[test]
+    fn batch_advisories_stay_visible_past_image_notes_and_earlier_files() {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        let target = Target::of(app.editor().expect("editor"));
+        let (_sender, receiver) = mpsc::sync_channel(1);
+        let early = "This import brings the design to 30000 nodes. Designs above 25000 nodes may be slower to edit and render.".to_owned();
+        let late = "This import brings the design to 60000 nodes. Designs above 25000 nodes may be slower to edit and render.".to_owned();
+        let mut reports: Vec<_> = (0..101).map(|index| format!("Image {index}: unsupported image format.")).collect();
+        reports.push(early.clone());
+        reports.extend((0..101).map(|index| format!("First file note {index}")));
+        reports.push(late.clone());
+        app.finish_figma_batch(Job {
+            target: Some(target), into: Destination::Pages, receiver, applying: None,
+            received: true, imported: 2, failures: 0, reports,
+            advisories: vec![early.clone(), late.clone()], progress: Default::default(),
+            names: vec!["first.fig".into(), "second.fig".into()], started: Instant::now(), new_design: false,
+        });
+        let report = app.editor().unwrap().figma_report.as_ref().unwrap();
+        assert_eq!(report.advisories, vec![early, late]);
+        assert!(report.details.len() > 200);
+        let mut rt = Runtime::new(app, |s, cx| controls(&s.theme(cx), s.editor().and_then(|editor| editor.figma_report.as_ref())), (1100., 760.), rune::Env::default());
+        rt.frame(0.);
+        for index in 0..2 {
+            assert!(rt.find(&format!("figma/report/advisory/{index}")).is_some(), "both files' advisories must precede the capped notes");
+        }
+    }
+
+    #[test]
     fn import_progress_stays_responsive_while_the_worker_owns_the_writer() {
         let directory = tempfile::tempdir().expect("test library");
         let path = directory.path().join("sheet.db");
@@ -795,7 +835,7 @@ mod tests {
         set_progress(&progress, "Applying layers and components…", 25, 100);
         app.figma_import.job = Some(Job {
             target: Some(target), into: Destination::Pages, receiver, applying: Some(applying),
-            received: true, imported: 0, failures: 0, reports: Vec::new(),
+            received: true, imported: 0, failures: 0, reports: Vec::new(), advisories: Vec::new(),
             progress: progress.clone(), names: vec!["test.fig".into()], started: Instant::now(), new_design: false,
         });
         let mut rt = Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
@@ -852,6 +892,7 @@ mod tests {
             imported: 0,
             failures: 0,
             reports: Vec::new(),
+            advisories: Vec::new(),
         });
         sender
             .send((Some("broken.fig".into()), Err("Couldn't read the Figma file.".into())))

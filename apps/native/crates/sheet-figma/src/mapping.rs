@@ -28,6 +28,9 @@ pub struct ImportPlan {
     pub layer_count: usize,
     pub flex_count: usize,
     pub warnings: Vec<String>,
+    /// Important document advisories, also present in `warnings` for plain-text consumers.
+    /// UIs should keep these visible separately from any truncated detail list.
+    pub advisories: Vec<String>,
 }
 
 type Styles = sheet_model::Props;
@@ -172,10 +175,13 @@ pub fn plan(
         sheet_model::components::MAX_INSTANCES.saturating_sub(doc.instances.len()),
     );
     let total_nodes = doc.nodes.len() + map.node_count;
+    let mut advisories = Vec::new();
     if total_nodes > LARGE_DOCUMENT_NODES {
-        map.warnings.insert(0, format!(
+        let advisory = format!(
             "This import brings the design to {total_nodes} nodes. Designs above {LARGE_DOCUMENT_NODES} nodes may be slower to edit and render."
-        ));
+        );
+        map.warnings.insert(0, advisory.clone());
+        advisories.push(advisory);
     }
     // A lone layer has no children to flow, so the hint only applies to nested ones.
     if map.flex_count == 0 && map.fixed.is_empty() && map.nested && !map.flex_in_templates() {
@@ -189,6 +195,7 @@ pub fn plan(
         operations: map.operations,
         roots: map.roots,
         warnings: map.warnings,
+        advisories,
         layer_count: map.layer_count,
         flex_count: map.flex_count,
     })

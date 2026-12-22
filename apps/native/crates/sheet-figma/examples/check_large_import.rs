@@ -20,12 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             started.elapsed()
         );
         for warning in &plan.warnings {
-            if warning.contains("nodes")
-                || warning.contains("library is full")
-                || warning.contains("could not fit")
-            {
-                eprintln!("{warning}");
-            }
+            eprintln!("{warning}");
         }
         let applied = doc.apply(&Transaction::new("Large import check", plan.operations))?;
         let doc = applied.document;

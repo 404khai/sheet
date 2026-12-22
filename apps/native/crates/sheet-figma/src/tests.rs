@@ -20,6 +20,9 @@ fn large_imports_warn_and_remain_editable_above_the_old_limit() {
     let doc = Document::empty("large", "Large", 1.0);
     let plan = import.plan(&doc, Placement::Pages, &BTreeMap::new()).expect("large import");
     assert_eq!(plan.layer_count, 25_001);
+    assert_eq!(plan.advisories.len(), 1);
+    assert!(plan.advisories[0].contains("25001 nodes"));
+    assert!(plan.warnings.contains(&plan.advisories[0]));
     // The report displays only its first 100 notes; keep capacity advice visible.
     assert!(plan.warnings.first().is_some_and(|warning| warning.contains("25001 nodes") && warning.contains("slower")));
     let applied = doc.apply(&Transaction::new("Import library", plan.operations)).expect("apply large import");
