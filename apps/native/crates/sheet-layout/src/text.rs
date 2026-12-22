@@ -12,6 +12,8 @@ pub struct TextBase {
     pub family: Arc<str>,
     pub line_height: f32,
     pub letter_spacing: f32,
+    /// OpenType features as a `font-feature-settings` list.
+    pub features: Option<Arc<str>>,
     pub italic: bool,
     pub color: Rgba,
 }
@@ -24,6 +26,7 @@ impl TextBase {
             family: s.font_family.clone(),
             line_height: s.line_height_px(),
             letter_spacing: s.letter_spacing,
+            features: s.opentype_features(),
             italic: s.italic,
             color: s.color,
         }
@@ -43,6 +46,8 @@ pub struct TextSpan {
     pub background: Option<Rgba>,
     pub family: Option<String>,
     pub letter_spacing: Option<f32>,
+    /// Features layered over the paragraph's, as a `font-feature-settings` list.
+    pub features: Option<Arc<str>>,
     /// The node the range came from, for hit testing text back to its layer.
     pub node: Option<String>,
 }
@@ -369,6 +374,10 @@ impl RunBuilder {
         }
         if s.letter_spacing != b.letter_spacing {
             span.letter_spacing = Some(s.letter_spacing);
+            differs = true;
+        }
+        if let Some(features) = s.opentype_features_over(b) {
+            span.features = Some(features);
             differs = true;
         }
         if differs {

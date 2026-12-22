@@ -95,6 +95,23 @@ fn editing_new_copy_and_binding_one_word_is_one_reversible_action() {
 }
 
 #[test]
+fn editing_keeps_the_figures_of_one_span() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        let html = "<p style='position:absolute;left:0;top:0;margin:0;font-feature-settings:\"kern\" 0'>Hall <b style='font-variant-numeric:tabular-nums'>1111</b></p>";
+        let plan = ed.doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let id = plan.roots[0].clone();
+        ed.transact(db, Transaction::new("Import", plan.operations));
+        assert!(ed.begin_canvas_text(&id));
+        let input = ed.canvas_text.as_ref().expect("input");
+        assert_eq!(input.edit.text, "Hall 1111");
+        // The paragraph's own features are in the field's style.
+        assert_eq!(input.span_styles(ed), [rune::text::SpanStyle::new(5, 9).features_css("'tnum' 1, 'kern' 0")]);
+    });
+}
+
+#[test]
 fn composing_or_stale_selections_cannot_format_newer_text() {
     for reload in [false, true] {
         let mut app = poster();

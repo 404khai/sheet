@@ -416,7 +416,7 @@ impl Writer<'_> {
             }
             let _ = write!(
                 self.body,
-                r#"<text x="{}" y="{}"{} font-family="{family}" font-size="{}" font-weight="{}"{}{} fill="{}" xml:space="preserve"{shadow}{}>"#,
+                r#"<text x="{}" y="{}"{} font-family="{family}" font-size="{}" font-weight="{}"{}{}{} fill="{}" xml:space="preserve"{shadow}{}>"#,
                 num(x + left),
                 num(y + baseline),
                 // Right to left, the line's end is its left edge, where layout put it.
@@ -425,6 +425,7 @@ impl Writer<'_> {
                 num(base.weight),
                 if base.italic { r#" font-style="italic""# } else { "" },
                 if base.letter_spacing.abs() > 0.001 { format!(r#" letter-spacing="{}""#, num(base.letter_spacing)) } else { String::new() },
+                base.features.as_deref().map(features).unwrap_or_default(),
                 paint(base.color),
                 decoration(run),
             );
@@ -459,6 +460,9 @@ impl Writer<'_> {
                         if let Some(spacing) = sp.letter_spacing {
                             let _ = write!(attrs, r#" letter-spacing="{}""#, num(spacing));
                         }
+                        if let Some(css) = &sp.features {
+                            attrs.push_str(&features(css));
+                        }
                         if sp.underline.is_some() {
                             attrs.push_str(r#" text-decoration="underline""#);
                         }
@@ -471,6 +475,11 @@ impl Writer<'_> {
             self.body.push_str("</text>");
         }
     }
+}
+
+/// SVG has no attribute for OpenType features, only the CSS property.
+fn features(css: &str) -> String {
+    format!(r#" style="font-feature-settings:{}""#, xml(css))
 }
 
 fn decoration(run: &TextRun) -> &'static str {

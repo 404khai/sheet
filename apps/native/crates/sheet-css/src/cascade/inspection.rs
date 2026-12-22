@@ -91,6 +91,8 @@ impl Trace {
                 "font-style" => a.italic == b.italic,
                 "line-height" => a.line_height == b.line_height,
                 "letter-spacing" => a.letter_spacing == b.letter_spacing,
+                "font-variant-numeric" => a.numeric == b.numeric,
+                "font-feature-settings" => a.font_features == b.font_features,
                 "text-align" => a.text_align == b.text_align,
                 "text-transform" => a.text_transform == b.text_transform,
                 "white-space" => a.white_space == b.white_space,
