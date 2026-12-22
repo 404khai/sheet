@@ -436,9 +436,10 @@ impl EffectsStyle {
         self.background_layers.get(index).copied().unwrap_or(index)
     }
 
-    /// The `background-size` of the painted image at `index`.
+    /// The `background-size` of the painted image at `index`: CSS repeats the list for any layers
+    /// past its end, so one size covers every layer.
     pub fn background_size_for(&self, index: usize) -> Option<&String> {
-        self.background_size.get(self.background_layer(index))
+        if self.background_size.is_empty() { None } else { self.background_size.get(self.background_layer(index) % self.background_size.len()) }
     }
 
     /// The `background-repeat` of the painted image at `index`: CSS repeats the list for any

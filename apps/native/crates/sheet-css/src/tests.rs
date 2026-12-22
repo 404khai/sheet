@@ -528,3 +528,44 @@ fn background_repeat_resets_inherits_and_keeps_its_layer() {
     let tree = StyledTree::build(&plain, &plain.roots, Env { viewport: (800.0, 600.0) });
     assert!(tree.nodes[tree.by_id[&plain.roots[0]]].style.effects.is_none(), "a plain background is not an effect");
 }
+
+/// The computed style of the one box `html` creates.
+fn style_of(html: &str) -> crate::style::ComputedStyle {
+    let mut d = Document::empty("d", "D", 0.0);
+    let import = d.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
+    d = d.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    (*tree.nodes[tree.by_id[d.roots[0].as_str()]].style).clone()
+}
+
+#[test]
+fn repeating_gradients_keep_their_repeat_flag() {
+    let style = style_of(
+        r#"<div style="background-image:repeating-linear-gradient(90deg,#111 0 10px,#fff 10px 20px),repeating-radial-gradient(circle at 50% 50%,#111 0 6px,#fff 6px 14px)"></div>"#,
+    );
+    let images = style.background_images();
+    assert_eq!(images.len(), 2);
+    assert!(matches!(images[0], crate::paint::Image::Linear { repeating: true, .. }), "{images:?}");
+    assert!(matches!(images[1], crate::paint::Image::Radial { repeating: true, .. }), "{images:?}");
+}
+
+#[test]
+fn one_background_size_covers_every_background_layer() {
+    // CSS repeats the `background-size` list across layers: one size applies to both.
+    let style = style_of(
+        r#"<div style="background-image:linear-gradient(90deg,#2563eb 3px,transparent 3px),linear-gradient(#22c55e 3px,transparent 3px);background-size:20px 20px"></div>"#,
+    );
+    let effects = style.effects.as_deref().expect("background layers");
+    assert_eq!(effects.background_size_for(0).map(String::as_str), Some("20px 20px"));
+    assert_eq!(effects.background_size_for(1).map(String::as_str), Some("20px 20px"));
+}
+
+#[test]
+fn a_background_size_list_cycles_across_extra_layers() {
+    let style = style_of(
+        r#"<div style="background-image:linear-gradient(#111,#111),linear-gradient(#222,#222),linear-gradient(#333,#333);background-size:10px 10px,30px 30px"></div>"#,
+    );
+    let effects = style.effects.as_deref().expect("background layers");
+    let sizes: Vec<_> = (0..3).map(|i| effects.background_size_for(i).map(String::as_str)).collect();
+    assert_eq!(sizes, [Some("10px 10px"), Some("30px 30px"), Some("10px 10px")]);
+}

@@ -275,9 +275,17 @@ impl Writer<'_> {
 
     /// A gradient fill reference, or `None` for a `url()` image.
     fn gradient(&mut self, img: &Image, s: &ComputedStyle, [x, y, w, h]: [f32; 4]) -> Option<String> {
-        let stops = |stops: &[sheet_css::paint::Stop], len: f32| {
+        // SVG repeats the whole gradient vector, so a repeating gradient's is one period long.
+        let period = |list: &[sheet_css::paint::Stop], len: f32, repeating: bool| {
+            if repeating { crate::paint::period(list, s.color, len) } else { None }
+        };
+        let stops = |stops: &[sheet_css::paint::Stop], len: f32, period: Option<f32>| {
             let mut out = String::new();
-            for (at, c) in gradient_stops(stops, s.color, len) {
+            let ramp = match period {
+                Some(period) => crate::paint::repeated(stops, s.color, len, 0.0, period),
+                None => gradient_stops(stops, s.color, len),
+            };
+            for (at, c) in ramp {
                 let _ = write!(out, r#"<stop offset="{}" stop-color="{}" stop-opacity="{}"/>"#, num(at), rgb_hex(c), num(c.a));
             }
             out
@@ -290,14 +298,16 @@ impl Writer<'_> {
                 let half = (w * dx.abs() + h * dy.abs()) / 2.0;
                 let (cx, cy) = (x + w / 2.0, y + h / 2.0);
                 let spread = if *repeating { r#" spreadMethod="repeat""# } else { "" };
+                let period = period(list, half * 2.0, *repeating);
+                let end = period.unwrap_or(half * 2.0) - half;
                 let _ = write!(
                     self.defs,
                     r#"<linearGradient id="{id}" gradientUnits="userSpaceOnUse" x1="{}" y1="{}" x2="{}" y2="{}"{spread}>{}</linearGradient>"#,
-                    num(cx - dx * half), num(cy - dy * half), num(cx + dx * half), num(cy + dy * half), stops(list, half * 2.0)
+                    num(cx - dx * half), num(cy - dy * half), num(cx + dx * end), num(cy + dy * end), stops(list, half * 2.0, period)
                 );
                 Some(format!("url(#{id})"))
             }
-            Image::Radial { center, circle, stops: list } => {
+            Image::Radial { center, circle, stops: list, repeating } => {
                 let id = self.id("grad");
                 let (cx, cy) = (x + w * center[0], y + h * center[1]);
                 // farthest-corner, as CSS does by default.
@@ -305,10 +315,12 @@ impl Writer<'_> {
                 let fy = (h * center[1]).max(h * (1.0 - center[1]));
                 let r = if *circle { (fx * fx + fy * fy).sqrt() } else { fx * std::f32::consts::SQRT_2 };
                 let scale_y = if *circle || fx <= 0.0 { 1.0 } else { fy / fx };
+                let spread = if *repeating { r#" spreadMethod="repeat""# } else { "" };
+                let period = period(list, r, *repeating);
                 let _ = write!(
                     self.defs,
-                    r#"<radialGradient id="{id}" gradientUnits="userSpaceOnUse" cx="{}" cy="{}" r="{}" gradientTransform="translate({} {}) scale(1 {}) translate({} {})">{}</radialGradient>"#,
-                    num(cx), num(cy), num(r), num(cx), num(cy), num(scale_y), num(-cx), num(-cy), stops(list, r)
+                    r#"<radialGradient id="{id}" gradientUnits="userSpaceOnUse" cx="{}" cy="{}" r="{}" gradientTransform="translate({} {}) scale(1 {}) translate({} {})"{spread}>{}</radialGradient>"#,
+                    num(cx), num(cy), num(period.unwrap_or(r)), num(cx), num(cy), num(scale_y), num(-cx), num(-cy), stops(list, r, period)
                 );
                 Some(format!("url(#{id})"))
             }

@@ -38,7 +38,7 @@ fn stop_at(s: &str) -> Option<StopAt> {
 pub enum Image {
     /// Angle in radians, CSS convention (0 up, π/2 right).
     Linear { angle: f32, stops: Vec<Stop>, repeating: bool },
-    Radial { center: [f32; 2], circle: bool, stops: Vec<Stop> },
+    Radial { center: [f32; 2], circle: bool, stops: Vec<Stop>, repeating: bool },
     /// Angular origin in radians, clockwise from the top.
     Conic { from: f32, center: [f32; 2], stops: Vec<Stop> },
     Url(String),
@@ -163,7 +163,12 @@ pub fn parse_image(s: &str) -> Option<Image> {
             } else {
                 (false, [0.5, 0.5], &parts[..])
             };
-            Some(Image::Radial { center, circle, stops: stops(rest, stop_at) })
+            Some(Image::Radial {
+                center,
+                circle,
+                stops: stops(rest, stop_at),
+                repeating: name.starts_with("repeating"),
+            })
         }
         "conic-gradient" => {
             let first = parts.first()?;
