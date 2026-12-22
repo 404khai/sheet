@@ -46,6 +46,8 @@ struct Mapper<'a> {
     layer_count: usize,
     flex_count: usize,
     nested: bool,
+    /// Component templates staged off the canvas contain flex layers.
+    staged_flex: bool,
     /// Auto layouts imported with fixed positions, by Figma id.
     fixed: HashSet<Guid>,
     masters: Vec<(Guid, String, Range<usize>)>,
@@ -74,6 +76,7 @@ pub fn plan(
         layer_count: 0,
         flex_count: 0,
         nested: false,
+        staged_flex: false,
         fixed: HashSet::new(),
         masters: Vec::new(),
         instances: Vec::new(),
@@ -170,7 +173,7 @@ pub fn plan(
         sheet_model::components::MAX_INSTANCES.saturating_sub(doc.instances.len()),
     );
     // A lone layer has no children to flow, so the hint only applies to nested ones.
-    if map.flex_count == 0 && map.fixed.is_empty() && map.nested {
+    if map.flex_count == 0 && !map.staged_flex && map.fixed.is_empty() && map.nested {
         map.warnings.insert(0, NO_AUTO_LAYOUT.into());
     }
     if let Some(stylesheet) = rules {
@@ -320,15 +323,25 @@ impl Mapper<'_> {
             .flatten();
         let children = master.unwrap_or(node);
         if !node.layout.mode.is_auto() {
-            let message = if self.grids.contains(&node.id) || self.grids.contains(&children.id) {
-                Some("grid imported with fixed positions")
-            } else if children.layout.mode.is_auto() {
-                Some("Auto Layout from its component imported with fixed positions")
+            let grid = "grid imported with fixed positions";
+            let component = (node.node_type == NodeType::Instance)
+                .then(|| self.graph.component_of(node))
+                .flatten();
+            let fixed = if self.grids.contains(&node.id) {
+                Some((node.id, grid))
             } else {
-                None
+                component.and_then(|component| {
+                    if self.grids.contains(&component.id) {
+                        Some((component.id, grid))
+                    } else if component.layout.mode.is_auto() {
+                        Some((component.id, "Auto Layout from its component imported with fixed positions"))
+                    } else {
+                        None
+                    }
+                })
             };
-            if let Some(message) = message
-                && self.fixed.insert(children.id)
+            if let Some((id, message)) = fixed
+                && self.fixed.insert(id)
             {
                 self.warn(node, message);
             }
@@ -386,17 +399,20 @@ impl Mapper<'_> {
             let first = self.instances.len();
             let (operations, masters, warnings) = (self.operations.len(), self.masters.len(), self.warnings.len());
             let counts = (self.node_count, self.layer_count, self.flex_count);
+            let fixed = self.fixed.clone();
             if self.layer(source, None, 0.0, None, [0.0, 0.0], 0, None).is_err() {
                 self.operations.truncate(operations);
                 self.masters.truncate(masters);
                 self.instances.truncate(first);
                 self.warnings.truncate(warnings);
+                self.fixed = fixed;
                 (self.node_count, self.layer_count, self.flex_count) = counts;
                 self.warn(source, "component master could not fit; imported its instances as editable layers");
                 continue;
             }
             needed.extend(self.instances[first..].iter().map(|(id, _, _)| *id));
         }
+        self.staged_flex = self.flex_count > visible_counts.2;
         (self.node_count, self.layer_count, self.flex_count) = visible_counts;
         visible_layers
     }

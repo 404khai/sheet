@@ -372,3 +372,78 @@ fn component_auto_layout_missing_from_instances_is_reported_once() {
         ["Row one: Auto Layout from its component imported with fixed positions"]
     );
 }
+
+/// A visible instance with its own layer, and a component kept off the canvas.
+fn instance_of_hidden_component(component: serde_json::Value) -> FigmaImport {
+    let mut import = from_rest(&json!({"nodes":{
+        "1:1":{"document":component},
+        "2:1":{"document":{
+            "id":"2:1","type":"INSTANCE","name":"Row one","componentId":"1:1","size":{"x":100,"y":40},
+            "children":[{"id":"I2:1;1:2","type":"RECTANGLE","name":"Cell","size":{"x":20,"y":20}}]
+        }}
+    }}))
+    .expect("instance response");
+    for node in import.graph.nodes.values_mut() {
+        node.internal_only = node.node_type == grafta_model::NodeType::Component;
+    }
+    import
+}
+
+#[test]
+fn instances_with_their_own_layers_report_component_auto_layout() {
+    let doc = Document::empty("instances", "Instances", 1.0);
+    let plan = instance_of_hidden_component(json!({
+        "id":"1:1","type":"COMPONENT","name":"Row","size":{"x":100,"y":40},"layoutMode":"HORIZONTAL",
+        "children":[{"id":"1:2","type":"RECTANGLE","name":"Cell","size":{"x":20,"y":20}}]
+    }))
+    .plan(&doc, Placement::Pages, &BTreeMap::new())
+    .expect("instance plan");
+    let expected = "Row one: Auto Layout from its component imported with fixed positions";
+    assert!(plan.warnings.iter().any(|w| w == expected), "{:?}", plan.warnings);
+}
+
+#[test]
+fn auto_layout_inside_a_component_template_counts_as_found() {
+    let doc = Document::empty("template", "Template", 1.0);
+    let plan = instance_of_hidden_component(json!({
+        "id":"1:1","type":"COMPONENT","name":"Row","size":{"x":100,"y":40},
+        "children":[{"id":"1:2","type":"FRAME","name":"Cell","size":{"x":20,"y":20},"layoutMode":"VERTICAL"}]
+    }))
+    .plan(&doc, Placement::Pages, &BTreeMap::new())
+    .expect("template plan");
+    assert_eq!(plan.flex_count, 0);
+    assert!(
+        !plan.warnings.iter().any(|w| w.starts_with("No Auto Layout")),
+        "{:?}",
+        plan.warnings
+    );
+}
+
+#[test]
+fn a_component_that_does_not_fit_leaves_the_auto_layout_hint() {
+    let import = instance_of_hidden_component(json!({
+        "id":"1:1","type":"COMPONENT","name":"Row","size":{"x":100,"y":40},
+        "children":[
+            {"id":"1:2","type":"FRAME","name":"Cell","size":{"x":20,"y":20},"layoutMode":"GRID"},
+            {"id":"1:3","type":"RECTANGLE","name":"Last","size":{"x":20,"y":20}}
+        ]
+    }));
+    // Room for the instance, the component and its grid, but not the last layer.
+    let mut doc = Document::empty("full", "Full", 1.0);
+    let filler = sheet_model::frames::page_node(sheet_model::frames::PageSpec {
+        name: "Filler",
+        order: 1024.0,
+        width: 100.0,
+        height: 100.0,
+        background: None,
+        open: true,
+    });
+    for index in 0..sheet_model::MAX_NODES - 4 {
+        doc.nodes.insert(format!("filler-{index}"), filler.clone());
+    }
+    let plan = import
+        .plan(&doc, Placement::Pages, &BTreeMap::new())
+        .expect("full plan");
+    assert!(plan.warnings.iter().any(|w| w.contains("could not fit")), "{:?}", plan.warnings);
+    assert!(plan.warnings[0].starts_with("No Auto Layout"), "{:?}", plan.warnings);
+}
