@@ -145,10 +145,10 @@ pub(super) enum Leaf {
 }
 
 pub(super) enum Layer {
-    Linear(f32, Vec<(f32, Color)>, Option<(f32, f32)>),
+    Linear(f32, Vec<(f32, Color)>, Option<(f32, f32)>, BackgroundRepeat),
     Radial([f32; 2], [f32; 2], Vec<(f32, Color)>),
     Conic([f32; 2], f32, Vec<(f32, Color)>),
-    Image(usize, Option<(f32, f32)>),
+    Image(usize, BackgroundRepeat),
 }
 
 pub(super) struct Text {
@@ -237,7 +237,7 @@ impl Op {
                 x: sh.x, y: sh.y, blur: sh.blur, spread: sh.spread, color: color(sh.color.resolve(s.color)), inset: sh.inset,
             }));
             layers.extend(fx.background_images.iter().enumerate().rev().filter_map(|(k, img)| {
-                background_layer(img, s, w, h, fx.background_size.get(k), k)
+                background_layer(img, s, w, h, fx.background_size_for(k), fx.background_repeat_for(k), k)
             }));
         }
         let leaf = match &b.content {
