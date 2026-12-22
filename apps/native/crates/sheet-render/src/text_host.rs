@@ -119,6 +119,9 @@ pub fn style(run: &TextRun) -> TextStyle {
     if b.italic {
         s = s.italic();
     }
+    if let Some(features) = &b.features {
+        s = s.intern_features(features);
+    }
     s
 }
 
@@ -146,10 +149,11 @@ pub fn spans(run: &TextRun) -> Vec<Span> {
 
 pub(crate) fn span_styles(run: &TextRun) -> Vec<SpanStyle> {
     run.spans.iter().filter_map(|span| {
-        if span.family.is_none() && span.letter_spacing.is_none() { return None; }
+        if span.family.is_none() && span.letter_spacing.is_none() && span.features.is_none() { return None; }
         let mut style = SpanStyle::new(span.start, span.end);
         if let Some(name) = &span.family { style = style.family(family(name)); }
         if let Some(spacing) = span.letter_spacing { style = style.letter_spacing(spacing); }
+        if let Some(features) = &span.features { style = style.features_css(features); }
         Some(style)
     }).collect()
 }
@@ -378,6 +382,7 @@ struct MeasureEntry {
     weight: u32,
     line_height: u32,
     letter_spacing: u32,
+    features: Option<Arc<str>>,
     italic: bool,
     max_width: Option<u32>,
     result: (f32, f32),
@@ -391,6 +396,7 @@ fn measure_slot(run: &TextRun, max_width: Option<u32>) -> usize {
     run.base.weight.to_bits().hash(&mut h);
     run.base.line_height.to_bits().hash(&mut h);
     run.base.letter_spacing.to_bits().hash(&mut h);
+    run.base.features.hash(&mut h);
     run.base.italic.hash(&mut h);
     max_width.hash(&mut h);
     (h.finish() as usize) & (MEASURE_CACHE_LEN - 1)
@@ -400,7 +406,7 @@ impl Host for RuneHost<'_> {
     fn measure_text(&mut self, run: &TextRun, max_width: Option<f32>) -> (f32, f32) {
         let max_width = max_width.filter(|_| run.wrap);
         let metric_plain = run.boxes.is_empty()
-            && run.spans.iter().all(|s| s.size.is_none() && s.weight.is_none() && !s.italic && s.family.is_none() && s.letter_spacing.is_none());
+            && run.spans.iter().all(|s| s.size.is_none() && s.weight.is_none() && !s.italic && s.family.is_none() && s.letter_spacing.is_none() && s.features.is_none());
         if metric_plain {
             let max_bits = max_width.map(f32::to_bits);
             let slot = measure_slot(run, max_bits);
@@ -417,6 +423,7 @@ impl Host for RuneHost<'_> {
                         && e.weight == weight_bits
                         && e.line_height == lh_bits
                         && e.letter_spacing == tracking_bits
+                        && e.features == run.base.features
                         && e.italic == run.base.italic
                         && e.max_width == max_bits
                         && &*e.text == run.text.as_str()
@@ -439,6 +446,7 @@ impl Host for RuneHost<'_> {
                     weight: weight_bits,
                     line_height: lh_bits,
                     letter_spacing: tracking_bits,
+                    features: run.base.features.clone(),
                     italic: run.base.italic,
                     max_width: max_bits,
                     result,

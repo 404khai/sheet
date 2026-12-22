@@ -123,6 +123,8 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "text-transform" => matches!(v, "none" | "uppercase" | "lowercase" | "capitalize"),
         "line-height" => v == "normal" || size(v) || numeric(v).is_some_and(|n| n >= 0.),
         "letter-spacing" => v == "normal" || size(v),
+        "font-variant-numeric" => style::NumericVariant::parse(v).is_some(),
+        "font-feature-settings" => v == "normal" || style::feature_tags(v).is_some(),
         "text-overflow" => matches!(v, "clip" | "ellipsis"),
         "line-clamp" | "-webkit-line-clamp" => v.parse::<u32>().is_ok_and(|n| n > 0),
         "container-type" => matches!(v, "normal" | "size" | "inline-size"),

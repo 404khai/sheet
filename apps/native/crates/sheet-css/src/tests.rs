@@ -569,3 +569,21 @@ fn a_background_size_list_cycles_across_extra_layers() {
     let sizes: Vec<_> = (0..3).map(|i| effects.background_size_for(i).map(String::as_str)).collect();
     assert_eq!(sizes, [Some("10px 10px"), Some("30px 30px"), Some("10px 10px")]);
 }
+
+#[test]
+fn numeric_variants_parse_like_css() {
+    use crate::style::NumericVariant;
+    let css = |v: &str| NumericVariant::parse(v).map(NumericVariant::css);
+    assert_eq!(css("slashed-zero Tabular-Nums").as_deref(), Some("tabular-nums slashed-zero"));
+    assert_eq!(css("normal").as_deref(), Some("normal"));
+    // Every set of the eight keywords: it reads back as itself, or holds both of a pair and is rejected.
+    let words = ["lining-nums", "oldstyle-nums", "proportional-nums", "tabular-nums", "diagonal-fractions", "stacked-fractions", "ordinal", "slashed-zero"];
+    for set in 1..256usize {
+        let value = (0..8).filter(|i| set >> i & 1 == 1).map(|i| words[i]).collect::<Vec<_>>().join(" ");
+        let clash = (0..3).any(|pair| set >> (2 * pair) & 3 == 3);
+        assert_eq!(css(&value), (!clash).then_some(value));
+    }
+    for invalid in ["", "tabular-nums proportional-nums", "ordinal ordinal", "normal ordinal", "tnum"] {
+        assert_eq!(css(invalid), None, "{invalid:?}");
+    }
+}
