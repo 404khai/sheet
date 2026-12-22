@@ -2244,7 +2244,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
                 ed.pen_hover = hover;
                 return;
             }
-            let hit = ed.hit(ed.to_page([p.x, p.y])).map(|h| if tx.mods().cmd || tx.mods().ctrl { h } else { ed.pick(&h) });
+            let hit = ed.hit(ed.to_page([p.x, p.y])).map(|h| pointer_target(ed, &h, tx.mods(), 1));
             if hit == ed.hovered {
                 tx.live_only();
             } else {
@@ -2259,6 +2259,24 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
     let world = world.instant_changes();
     surface.child(world)
         .child(overlay(t, ed, scale))
+}
+
+/// Shift toggles at the selection's level, even over a child of the primary
+/// selection or when repeated presses would normally drill into a layer.
+fn pointer_target(ed: &Editor, deepest: &str, mods: rune::Mods, clicks: u32) -> NodeId {
+    if mods.cmd || mods.ctrl || (!mods.shift && clicks >= 2) {
+        return deepest.to_owned();
+    }
+    if mods.shift && let Some(selected) = ed.selected.as_ref().and_then(|id| ed.doc.nodes.get(id)) {
+        let mut at = ed.doc.nodes.get(deepest);
+        while let Some(node) = at {
+            if node.parent_id() == selected.parent_id() {
+                return node.id().to_owned();
+            }
+            at = node.parent_id().and_then(|id| ed.doc.nodes.get(id));
+        }
+    }
+    ed.pick(deepest)
 }
 
 /// What a canvas drag does, by phase.
@@ -2346,11 +2364,13 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
             }
             let deepest = ed.hit(p);
             ed.stop_motion();
-            let direct = d.press_mods().cmd || d.press_mods().ctrl || d.clicks >= 2;
-            let hit = deepest.as_ref().map(|h| if direct { h.clone() } else { ed.pick(h) });
-            if d.press_mods().shift {
+            let mods = d.press_mods();
+            let hit = deepest.as_ref().map(|h| pointer_target(ed, h, mods, d.clicks));
+            if mods.shift {
                 if let Some(id) = hit {
                     ed.select_pointer(id, true);
+                } else {
+                    ed.select(None);
                 }
                 ed.gesture = Gesture::Inert;
                 return;
