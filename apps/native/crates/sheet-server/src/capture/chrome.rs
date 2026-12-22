@@ -1,14 +1,18 @@
 //! One ephemeral profile per request. Never attach to a user's debugging port or reuse cookies.
 use super::*;
 use std::{
+    io::{Read, Seek},
     net::TcpStream,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 use tungstenite::{Message, WebSocket};
 
-const MEASURE: &str = include_str!("../../../../../../extensions/browser-capture/capture.js");
+#[cfg(test)]
+mod tests;
+
+const MEASURE: &str = include_str!("../../../../../../extensions/browser-capture/generated/capture.js");
 
 struct Browser(Child);
 impl Drop for Browser {
@@ -50,6 +54,38 @@ fn executable() -> Result<PathBuf, ToolError> {
         .into_iter()
         .find(|p| p.is_file())
         .ok_or_else(|| "Install Chrome or set SHEET_CHROME to a Chromium executable.".into())
+}
+
+fn profile(_executable: &Path, _home: Option<&Path>) -> Result<tempfile::TempDir, ToolError> {
+    #[cfg(target_os = "linux")]
+    if _executable.starts_with("/snap/")
+        || (matches!(_executable.file_name().and_then(|s| s.to_str()), Some("chromium-browser" | "chromium"))
+            && Path::new("/snap/bin/chromium").exists())
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let home = _home.ok_or("Set HOME or use a non-Snap browser via SHEET_CHROME.")?;
+        let common = home.join("snap/chromium/common");
+        std::fs::create_dir_all(&common)?;
+        return Ok(tempfile::Builder::new()
+            .prefix("sheet-")
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(common)?);
+    }
+    Ok(tempfile::tempdir()?)
+}
+
+fn startup_error(reason: &str, mut log: std::fs::File) -> ToolError {
+    let mut bytes = Vec::new();
+    if log.rewind().is_ok() {
+        let _ = log.take(2048).read_to_end(&mut bytes);
+    }
+    let stderr = String::from_utf8_lossy(&bytes);
+    let hint = if cfg!(target_os = "linux") {
+        "If Snap or AppArmor blocks the temporary profile, set SHEET_CHROME to a non-Snap Chrome or Chromium executable."
+    } else {
+        "Set SHEET_CHROME to the Chrome or Chromium executable."
+    };
+    format!("Chrome {reason} before publishing DevToolsActivePort. {hint} {}", stderr.trim()).trim().into()
 }
 
 struct Session {
@@ -119,9 +155,13 @@ pub(super) fn capture(args: &Value) -> Result<Snapshot, ToolError> {
     let width = args["width"].as_u64().unwrap_or(1440).clamp(320, 3840);
     let height = args["height"].as_u64().unwrap_or(900).clamp(200, 3000);
     let full = args["fullPage"].as_bool().unwrap_or(false);
-    let profile = tempfile::tempdir()?;
+    let executable = executable()?;
+    let profile = profile(&executable, std::env::home_dir().as_deref())?;
+    let stderr = tempfile::tempfile()?;
+    let mut user_data = std::ffi::OsString::from("--user-data-dir=");
+    user_data.push(profile.path());
     let mut browser = Browser(
-        Command::new(executable()?)
+        Command::new(&executable)
             .args([
                 "--headless",
                 "--remote-debugging-port=0",
@@ -134,22 +174,28 @@ pub(super) fn capture(args: &Value) -> Result<Snapshot, ToolError> {
                 "--disable-extensions",
                 "--hide-scrollbars",
             ])
-            .arg(format!("--user-data-dir={}", profile.path().display()))
+            .arg(user_data)
             .arg("about:blank")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?,
+            .stderr(stderr.try_clone()?)
+            .spawn()
+            .map_err(|err| ToolError(format!("Could not launch {}: {err}. Check SHEET_CHROME.", executable.display())))?,
     );
     let start = Instant::now();
     let (port, path) = loop {
         if let Ok(contents) = std::fs::read_to_string(profile.path().join("DevToolsActivePort"))
             && let Some((port, path)) = contents.trim().split_once('\n')
+            && let Ok(port) = port.trim().parse::<u16>()
+            && path.starts_with("/devtools/browser/")
         {
-            break (port.trim().parse::<u16>()?, path.to_owned());
+            break (port, path.to_owned());
         }
-        if browser.0.try_wait()?.is_some() || start.elapsed() > Duration::from_secs(8) {
-            return Err("Chrome did not start. Check SHEET_CHROME.".into());
+        if let Some(status) = browser.0.try_wait()? {
+            return Err(startup_error(&format!("exited ({status})"), stderr));
+        }
+        if start.elapsed() > Duration::from_secs(8) {
+            return Err(startup_error("timed out", stderr));
         }
         std::thread::sleep(Duration::from_millis(30));
     };
@@ -172,6 +218,10 @@ pub(super) fn capture(args: &Value) -> Result<Snapshot, ToolError> {
     c.call(
         "Emulation.setDeviceMetricsOverride",
         json!({"width":width,"height":height,"deviceScaleFactor":1,"mobile":false}),
+    )?;
+    c.call(
+        "Emulation.setEmulatedMedia",
+        json!({"features":[{"name":"prefers-reduced-motion","value":"reduce"}]}),
     )?;
     c.call("Page.enable", json!({}))?;
     c.call("Page.setLifecycleEventsEnabled", json!({"enabled":true}))?;
@@ -199,12 +249,15 @@ pub(super) fn capture(args: &Value) -> Result<Snapshot, ToolError> {
     let mut result = c.call(
         "Runtime.evaluate",
         json!({
-            "expression":format!("{MEASURE}\nmeasurePage({full})"),
+            "expression":format!("{MEASURE}\nmeasurePage({full}, true)"),
             "contextId":world["executionContextId"], "returnByValue":true, "awaitPromise":true
         }),
     )?;
     if let Some(err) = result.pointer("/exceptionDetails/exception/description") {
         return Err(format!("Page measurement failed: {err}").into());
+    }
+    if let Some(err) = result.pointer("/result/value/error").and_then(Value::as_str) {
+        return Err(err.into());
     }
     let mut snapshot: Snapshot = serde_json::from_value(result["result"]["value"].take())?;
     snapshot.validate()?;

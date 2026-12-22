@@ -342,11 +342,14 @@ impl App {
 fn unpack_extension(dir: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     macro_rules! bundle {
-        ($($file:literal),*) => {
-            $(std::fs::write(dir.join($file), include_bytes!(concat!("../../../../../extensions/browser-capture/", $file)))?;)*
+        ($base:literal, $($file:literal),*) => {
+            $(std::fs::write(dir.join($file), include_bytes!(concat!($base, $file)))?;)*
         };
     }
-    bundle!("manifest.json", "capture.js", "popup.html", "popup.js");
+    bundle!("../../../../../extensions/browser-capture/", "manifest.json", "popup.html");
+    bundle!("../../../../../extensions/browser-capture/generated/", "capture.js", "popup.js");
+    bundle!("../../../../site/public/fonts/", "Allo-Latin.woff2", "allo-license.txt");
+    bundle!("../icons/linux/", "16.png", "32.png", "48.png", "128.png");
     Ok(())
 }
 

@@ -1,15 +1,82 @@
 <!doctype html>
-<meta charset="utf-8">
-<title>Capture to Sheet</title>
-<style>
-  body { width: 264px; margin: 18px; font: 14px/1.45 system-ui; color-scheme: light dark; background: Canvas; color: CanvasText }
-  strong { font-size: 16px }
-  p { opacity: .8 }
-  button { width: 100%; padding: 10px; border: none; border-radius: 9px; font: inherit; font-weight: 600; cursor: pointer; background: CanvasText; color: Canvas }
-  button:disabled { opacity: .6 }
-</style>
-<strong>Capture to Sheet</strong>
-<p role="status">Save the visible part of this tab as editable layers in a new local design. Keep Sheet open.</p>
-<button>Capture visible page</button>
-<script src="capture.js"></script>
-<script src="popup.js"></script>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Capture to Sheet</title>
+  <style>
+    @font-face {
+      font-family: Allo;
+      src: url("Allo-Latin.woff2") format("woff2");
+      font-weight: 100 900;
+    }
+    :root {
+      color-scheme: light dark;
+      --ink: light-dark(#171717, #e5e5e5);
+      --muted: light-dark(#5c5c59, #a1a1a1);
+      --surface: light-dark(#fff, #212121);
+      --accent-fg: light-dark(#fff, #1c1c1c);
+      --edge: light-dark(#17171714, #ffffff14);
+      --well: light-dark(#1717170b, #ffffff0f);
+    }
+    body {
+      width: 304px;
+      margin: 0;
+      padding: 16px;
+      background: var(--surface);
+      color: var(--ink);
+      font: 13px/18px Allo, system-ui, sans-serif;
+      letter-spacing: -.15px;
+    }
+    header, #connection, button { display: flex; align-items: center; gap: 6px }
+    header { gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--edge) }
+    h1 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -.3px }
+    #connection { margin-left: auto; background: var(--well); border-radius: 12px; padding: 2px 9px; color: var(--muted); font-size: 11px }
+    #connection:empty { display: none }
+    #connection::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
+    #connection.online::before { background: light-dark(#16a34a, #4ade80) }
+    #host { display: block; margin-top: 14px; font-weight: 550; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+    p { color: var(--muted); margin: 3px 0 14px; min-height: 36px; overflow-wrap: anywhere }
+    [data-state="error"] p { color: light-dark(#b91c1c, #f87171) }
+    button {
+      justify-content: center;
+      width: 100%;
+      height: 34px;
+      border: 0;
+      border-radius: 10px;
+      background: linear-gradient(#ffffff19, transparent 44%, #00000028), var(--ink);
+      box-shadow: inset 0 1px 1px #ffffff52, inset 0 -1px 1px #0002, 0 1px 3px #0002;
+      color: var(--accent-fg);
+      font: inherit;
+      font-weight: 500;
+      letter-spacing: inherit;
+      cursor: pointer;
+    }
+    button:hover { filter: brightness(1.08) }
+    button:active { filter: brightness(.94) }
+    button:focus-visible { outline: 2px solid light-dark(#2563eb, #4d8dff); outline-offset: 2px }
+    button:disabled { opacity: .6; cursor: progress }
+    [data-state] svg { display: none }
+    @media (prefers-reduced-motion: no-preference) {
+      button { transition: transform .14s ease-out }
+      button:active { transform: scale(.97) }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <img src="48.png" width="32" height="32" alt="">
+    <h1>Capture to Sheet</h1>
+    <span id="connection"></span>
+  </header>
+  <strong id="host" dir="auto">Current tab</strong>
+  <p role="status">Save the visible part of this page as editable layers in a new local design.</p>
+  <button disabled>
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/>
+    </svg>
+    <span>Capture visible page</span>
+  </button>
+  <script src="capture.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

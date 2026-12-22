@@ -44,6 +44,8 @@ fn safe_style(key: &str, value: &str) -> bool {
             | "background-image"
             | "opacity"
             | "overflow"
+            | "overflow-x"
+            | "overflow-y"
             | "box-shadow"
             | "z-index"
             | "font-family"
@@ -58,6 +60,7 @@ fn safe_style(key: &str, value: &str) -> bool {
             | "text-shadow"
             | "line-height"
             | "white-space"
+            | "direction"
     ) || ["top", "right", "bottom", "left"].iter().any(|side| {
         key.strip_prefix("border-")
             .and_then(|k| k.strip_prefix(side))
@@ -74,7 +77,8 @@ fn safe_style(key: &str, value: &str) -> bool {
         && !value.contains("/*")
         && !value.to_ascii_lowercase().contains("url")
         && (key != "background-image"
-            || value.starts_with("linear-gradient(")
+            || ["linear-gradient(", "radial-gradient(", "conic-gradient(", "repeating-linear-gradient(", "repeating-radial-gradient("]
+                .iter().any(|prefix| value.starts_with(prefix))
                 && !value.contains('"')
                 && !value.contains('\''))
 }

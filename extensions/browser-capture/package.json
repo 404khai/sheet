@@ -1,0 +1,17 @@
+{
+  "name": "@sheet/browser-capture",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "build": "tsc --noEmit && node build.ts",
+    "test": "npm run build && node --test test/capture.test.ts",
+    "bench": "npm run build && node test/bench.ts"
+  },
+  "devDependencies": {
+    "@types/chrome": "0.3.10",
+    "@types/node": "24.19.5",
+    "puppeteer-core": "26.3.0",
+    "typescript": "6.0.3"
+  }
+}

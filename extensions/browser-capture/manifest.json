@@ -1,7 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Capture to Sheet",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "description": "Save the visible part of a webpage as editable layers in a new local Sheet design.",
+  "icons": {
+    "16": "16.png",
+    "32": "32.png",
+    "48": "48.png",
+    "128": "128.png"
+  },
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmNXvABYMZ7zyo5851zsycFAfdAsqPejuI3geXG7hTBgAmtbXWOsbg/BDEBipF/a3HaYVyomHNB+ABwVi9maNKgbA9mHwIWdQ88ifDPqZU34/U8ayials/R98qZn2jfn3hk5JKZYHd/ag+C+bAh12sp7fkvkY1gn5cha/zMMjRqJwntRk/nzcuA5y308vR2SD1EmCNWE6kMa5/qUASJEGgR58W7vEbvFGtLgYxO4HjN1qh1Xx7se4hBHXUCdZawJ8NrVjTV23lB1jtZDUG/w1R/J9crDZh2WCaGz7RRfFVLDJIsEQWoEht3hkHG3UV2MdVcMMBhZfLp37rkQXPyBlsQIDAQAB",
   "permissions": [
     "activeTab",

@@ -65,13 +65,15 @@ Standalone HTTP workers require a real SQLite file on disk. Set `SHEET_DATA_DIR`
 
 ## Imports and browser capture
 
-### `captureWebsite` says "Install Chrome or set SHEET_CHROME"
+### `captureWebsite` can't start Chrome or find `DevToolsActivePort`
 
 Install Google Chrome or Chromium, or export `SHEET_CHROME=/path/to/chrome` before launching Sheet or `sheet-mcp`.
 
+On Linux, Snap Chromium uses a private `/tmp`. Sheet creates its disposable profile under `~/snap/chromium/common` for the Snap launcher and Ubuntu's `chromium-browser` wrapper. If the startup error mentions AppArmor, access denied or a missing `DevToolsActivePort`, try `SHEET_CHROME=/usr/bin/google-chrome-stable` with a non-Snap installation. Keep the browser sandbox enabled. The extension can also capture an already-open tab without launching another browser.
+
 ### Chrome extension doesn't show up in Settings → General
 
-The Chrome Web Store listing is pending and the in-app extension row is hidden on `main`. Load `extensions/browser-capture` unpacked via `chrome://extensions` as described in [docs/browser-capture.md](./browser-capture.md).
+The Chrome Web Store listing is pending and the in-app extension row is hidden on `main`. Build and load `extensions/browser-capture/dist` unpacked via `chrome://extensions` as described in [docs/browser-capture.md](./browser-capture.md).
 
 ### Figma clipboard paste is missing image fills
 

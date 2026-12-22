@@ -1243,6 +1243,17 @@ fn ua_defaults(element: &sheet_model::ElementNode, declared: &DeclMap, s: &mut C
         }
     }
     match tag.as_str() {
+        "svg" => {
+            for (key, size) in [("width", &mut s.width), ("height", &mut s.height)] {
+                if !set(key)
+                    && let Some(value) = element.attributes.get(key).map(|s| s.trim())
+                    && let Ok(px) = value.strip_suffix("px").unwrap_or(value).parse::<f32>()
+                    && px.is_finite() && px >= 0.0
+                {
+                    *size = Length::px(px);
+                }
+            }
+        }
         "p" | "blockquote" | "ul" | "ol" | "dl" | "figure" | "pre" => {
             if !set("margin-top") {
                 s.margin.top = em(1.0);
