@@ -26,16 +26,104 @@ interface Snapshot {
 
 interface Window {
   restoreSheetText?: () => void
+  restoreSheetPage?: () => void
+  showSheetTile?: (top: number) => Promise<void>
+}
+
+// Walk the page once so lazy content loads and scroll reveals play, then hold it still for measuring.
+// Everything is undone by restoreSheetPage, or by a timer if the popup closes midway.
+async function preparePage(maxHeight: number) {
+  window.restoreSheetPage?.()
+  const { scrollX, scrollY } = window
+  const marker = `data-sheet-capture-${crypto.getRandomValues(new Uint32Array(2)).join('-')}`
+  const marked = new Set<Element>()
+  const roots = new Set<Document | ShadowRoot>()
+  const sheet = new CSSStyleSheet()
+  // Sticky boxes with no inset stay in flow. Fixed boxes belong to the first screen only.
+  sheet.replaceSync(`
+    html, body { scroll-snap-type: none !important }
+    [${marker}=sticky] { inset: auto !important; transition: none !important }
+    [${marker}=fixed] { opacity: 0 !important; transition: none !important }`)
+  const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+  const frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  const go = (left: number, top: number) => window.scrollTo({ left, top, behavior: 'instant' })
+  const pageHeight = () => document.documentElement.scrollHeight
+  const parentOf = (el: Element) => el.assignedSlot || el.parentElement || (el.getRootNode() as ShadowRoot).host
+  function pinnedToViewport(el: Element, position: string) {
+    for (let up = parentOf(el); up && up !== document.body && up !== document.documentElement; up = parentOf(up)) {
+      const s = getComputedStyle(up)
+      if (position === 'sticky' ? /auto|scroll|hidden/.test(s.overflow)
+        : s.transform !== 'none' || s.filter !== 'none' || s.perspective !== 'none' || /layout|paint|strict|content/.test(s.contain)) return false
+    }
+    return true
+  }
+  function pin(position: 'sticky' | 'fixed', root: Document | ShadowRoot = document) {
+    if (!roots.has(root)) {
+      roots.add(root)
+      root.adoptedStyleSheets.push(sheet)
+    }
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) pin(position, el.shadowRoot)
+      if (getComputedStyle(el).position === position && !marked.has(el) && pinnedToViewport(el, position)) {
+        marked.add(el)
+        el.setAttribute(marker, position)
+      }
+    }
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const keepAlive = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => window.restoreSheetPage?.(), 8000)
+  }
+  window.restoreSheetPage = () => {
+    clearTimeout(timer)
+    window.restoreSheetText?.()
+    for (const el of marked) el.removeAttribute(marker)
+    for (const root of roots) root.adoptedStyleSheets = root.adoptedStyleSheets.filter(s => s !== sheet)
+    go(scrollX, scrollY)
+    delete window.restoreSheetPage
+    delete window.showSheetTile
+  }
+  window.showSheetTile = async top => {
+    keepAlive()
+    go(0, top)
+    await frames()
+    if (top > 0) {
+      pin('fixed')
+      await frames()
+    }
+  }
+  keepAlive()
+  // Follow sections that mount late, but do not chase an endless feed.
+  const end = Math.min(maxHeight, pageHeight() + 10 * innerHeight)
+  for (let top = 0; top < Math.min(end, pageHeight()); top += innerHeight) {
+    keepAlive()
+    go(0, top)
+    await pause(120)
+  }
+  go(0, 0)
+  keepAlive()
+  pin('sticky')
+  const loading = [...document.images].filter(image => !image.complete)
+  const settling = document.getAnimations().filter(a => a.playState === 'running' && a.effect?.getComputedTiming().endTime !== Infinity)
+  await Promise.race([
+    Promise.allSettled([...loading.map(image => image.decode()), ...settling.map(a => a.finished)]),
+    pause(3000),
+  ])
+  await pause(300)
+  // Freeze what still moves, such as logo marquees, so image crops match the measured boxes.
+  sheet.insertRule('*, ::before, ::after { animation-play-state: paused !important }')
+  keepAlive()
 }
 
 // Runs in an isolated world, both via activeTab and the agent's temporary Chrome profile.
-async function measurePage(fullPage = false, preparePixels = false): Promise<Snapshot | { error: string }> {
+async function measurePage(fullPage = false, preparePixels = false, maxArea = 16000000, maxHeight = 16000): Promise<Snapshot | { error: string }> {
   window.restoreSheetText?.()
   await Promise.race([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 1500))])
   const width = innerWidth
   const height = fullPage ? Math.max(innerHeight, document.documentElement.scrollHeight) : innerHeight
   const { scrollX, scrollY } = window
-  if (width * height > 16000000 || height > 16000) return { error: 'Page too large. Try a smaller viewport.' }
+  if (width * height > maxArea || height > maxHeight) return { error: 'Page too large. Try a smaller viewport.' }
   const layers: Layer[] = []
   const images: DOMRect[] = []
   const editable: { rect: DOMRect; source: Range | HTMLInputElement; styles: Styles }[] = []
@@ -247,7 +335,7 @@ async function measurePage(fullPage = false, preparePixels = false): Promise<Sna
         }
         delete window.restoreSheetText
       }
-      const timer = setTimeout(restore, 1500)
+      const timer = window.restoreSheetPage ? undefined : setTimeout(restore, 1500)
       window.restoreSheetText = restore
       CSS.highlights.set(name, ranges)
       for (const el of marked) el.setAttribute(marker, '')

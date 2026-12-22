@@ -88,7 +88,7 @@ impl Snapshot {
         if self.name.len() > 1024
             || self.width == 0
             || self.height == 0
-            || self.width.saturating_mul(self.height) > 16_000_000
+            || self.width.saturating_mul(self.height) > 64_000_000
             || !(1..=6000).contains(&self.layers.len())
         {
             return Err("Empty or oversized capture. Try a smaller page.".into());

@@ -1,10 +1,14 @@
 const button = document.querySelector('button')!
+const areas = document.querySelector('fieldset')!
+const viewportArea = document.querySelector<HTMLInputElement>('[value=viewport]')!
 const actionLabel = document.querySelector('button span')!
 const message = document.querySelector('[role=status]')!
 const connection = document.querySelector('#connection')!
 const host = document.querySelector('#host')!
 const offline = 'Open Sheet on this computer, then try again.'
 const changed = 'The tab or viewport changed. Reopen the popup to capture it.'
+const maxPageArea = 64_000_000
+const maxPageHeight = 32_000
 const local: RequestInit = { credentials: 'omit', redirect: 'error', cache: 'no-store' }
 
 async function activeTab() {
@@ -33,32 +37,114 @@ async function findSheet() {
   throw Error(offline)
 }
 
-async function capture(tab: Awaited<ReturnType<typeof activeTab>>, address: string) {
-  message.textContent = 'Reading page layers… Keep this popup open.'
-  const [injection] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: measurePage, args: [false, true] })
+// Chrome allows two screenshots a second.
+let lastShot = 0
+async function screenshot(windowId: number) {
+  await new Promise(resolve => setTimeout(resolve, Math.max(0, lastShot + 550 - Date.now())))
+  lastShot = Date.now()
+  return chrome.tabs.captureVisibleTab(windowId, { format: 'png' })
+}
+
+// Join the screens that hold images into one PNG, within the pixel budgets Sheet enforces.
+// An image comes from a single screenshot when it fits, so moving content is never split across two.
+async function stitch(page: Snapshot, screen: number, shoot: (top: number) => Promise<{ png: string; top: number }>) {
+  const rasters = page.layers.filter(layer => layer.raster)
+  const imageArea = rasters.reduce((sum, layer) => sum + layer.width * layer.height, 0)
+  const canvas = document.createElement('canvas')
+  const context = canvas.getContext('2d')!
+  let scale = 0
+  let pending = rasters.map(({ x, y, width, height }) => ({ left: x, right: x + width, top: y, bottom: y + height }))
+  while (pending.length) {
+    const next = pending.reduce((least, area) => Math.min(least, area.top), Infinity)
+    // Fixed elements show only at the very top.
+    const top = next < screen && !scale ? 0 : Math.floor(next)
+    message.textContent = `Capturing images… ${Math.round(top / page.height * 100)}%. Keep this popup open.`
+    const shot = await shoot(top)
+    const end = shot.top + screen
+    const image = new Image()
+    image.src = shot.png
+    await image.decode()
+    if (!scale) {
+      scale = Math.min(image.width / page.width, Math.sqrt(31e6 / (page.width * page.height)), Math.sqrt(45e6 / imageArea), 32767 / page.height)
+      canvas.width = Math.floor(page.width * scale)
+      canvas.height = Math.floor(page.height * scale)
+      // Where images overlap, keep the first screenshot.
+      context.globalCompositeOperation = 'destination-over'
+    }
+    const ratio = image.height / screen
+    let progress = false
+    pending = pending.filter(area => {
+      const fits = area.bottom <= end
+      if (area.top < shot.top || area.top >= end || (!fits && area.bottom - area.top <= screen - 1)) return true
+      const x = Math.floor(area.left * scale), y = Math.floor(area.top * scale)
+      const width = Math.ceil(area.right * scale) - x, height = Math.ceil(Math.min(area.bottom, end) * scale) - y
+      context.drawImage(image, x / scale * ratio, (y / scale - shot.top) * ratio, width / scale * ratio, height / scale * ratio, x, y, width, height)
+      progress = true
+      area.top = end
+      return !fits
+    })
+    if (!progress) throw Error(changed)
+  }
+  let output = canvas
+  let png = output.toDataURL('image/png')
+  while (png.length > 24 * 1024 * 1024) {
+    const smaller = document.createElement('canvas')
+    smaller.width = Math.floor(output.width * .75)
+    smaller.height = Math.floor(output.height * .75)
+    smaller.getContext('2d')!.drawImage(output, 0, 0, smaller.width, smaller.height)
+    output = smaller
+    png = output.toDataURL('image/png')
+  }
+  return png.split(',')[1]
+}
+
+async function capture(tab: Awaited<ReturnType<typeof activeTab>>, address: string, fullPage: boolean) {
+  message.textContent = fullPage ? 'Scrolling through the page… Keep this popup open.' : 'Reading page layers… Keep this popup open.'
+  const [injection] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['capture.js'] })
     .catch(() => { throw Error('Chrome blocked access to this page. Try a regular webpage.') })
-  const result = injection?.result
-  if (!result) throw Error('Could not measure this page. Try a smaller window.')
-  if ('error' in result) throw Error(result.error)
-  let check
+  if (!injection) throw Error(changed)
+  const target = { tabId: tab.id, documentIds: [injection.documentId] }
+  async function run<A extends unknown[], R>(func: (...args: A) => R, ...args: A) {
+    const [done] = await chrome.scripting.executeScript({ target, func, args } as chrome.scripting.ScriptInjection<A, R>)
+      .catch(() => { throw Error(changed) })
+    return done?.result
+  }
+  const view = () => run(() => [innerWidth, innerHeight, scrollX, scrollY])
+  let result
   try {
-    if (result.layers.some(layer => layer.raster)) {
-      const data = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' })
-      result.png = data.split(',')[1]
+    if (fullPage) await run(maxHeight => preparePage(maxHeight), maxPageHeight)
+    message.textContent = 'Reading page layers… Keep this popup open.'
+    const start = await view()
+    result = await run((...args) => measurePage(...args), fullPage, true, maxPageArea, maxPageHeight)
+    if (!result) throw Error('Could not measure this page. Try a smaller window.')
+    if ('error' in result) throw Error(fullPage ? `${result.error} Or switch to Viewport.` : result.error)
+    const unchanged = async (expected: number[] | undefined) => {
+      const now = await view()
+      const current = await activeTab()
+      if (current.id !== tab.id || current.url !== tab.url || !start || !now || String(now) !== String(expected) ||
+        now[0] !== start[0] || now[1] !== start[1]) throw Error(changed)
+      return now
+    }
+    const hasImages = result.layers.some(layer => layer.raster)
+    if (fullPage && hasImages) {
+      result.png = await stitch(result, start![1]!, async top => {
+        const shown = await run(async top => {
+          await window.showSheetTile?.(top)
+          return [innerWidth, innerHeight, scrollX, scrollY]
+        }, top)
+        const png = await screenshot(tab.windowId)
+        return { png, top: (await unchanged(shown))[3]! }
+      })
+    } else {
+      if (hasImages) result.png = (await screenshot(tab.windowId)).split(',')[1]
+      await unchanged(start)
     }
   } finally {
-    ;[check] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id, documentIds: [injection.documentId] },
-      func: () => {
-        window.restoreSheetText?.()
-        return [innerWidth, innerHeight, scrollX, scrollY]
-      },
-    }).catch(() => { throw Error(changed) })
+    await run(() => {
+      window.restoreSheetPage?.()
+      window.restoreSheetText?.()
+    }).catch(() => {})
   }
-  const current = await activeTab()
-  if (current.id !== tab.id || current.url !== tab.url) throw Error(changed)
-  const [width, height, x, y] = check?.result ?? []
-  if (width !== result.width || height !== result.height || x !== result.scrollX || y !== result.scrollY) throw Error(changed)
 
   message.textContent = 'Saving to Sheet… Keep this popup open.'
   const body = JSON.stringify(result)
@@ -87,12 +173,12 @@ async function init() {
   } catch (error) {
     showError(error)
   } finally {
-    button.disabled = false
+    button.disabled = areas.disabled = false
   }
 }
 
 button.onclick = async () => {
-  button.disabled = true
+  button.disabled = areas.disabled = true
   document.body.dataset.state = 'busy'
   actionLabel.textContent = 'Capturing…'
   try {
@@ -100,14 +186,27 @@ button.onclick = async () => {
     if (currentTab && (tab.id !== currentTab.id || tab.url !== currentTab.url)) throw Error(changed)
     host.textContent = new URL(tab.url).hostname
     const address = await findSheet()
-    message.textContent = await capture(tab, address)
+    message.textContent = await capture(tab, address, !viewportArea.checked)
     document.body.dataset.state = 'saved'
     actionLabel.textContent = 'Done'
     button.onclick = () => window.close()
   } catch (error) {
     showError(error)
   } finally {
-    button.disabled = false
+    button.disabled = areas.disabled = false
   }
 }
+function describeArea() {
+  delete document.body.dataset.state
+  actionLabel.textContent = 'Capture'
+  message.textContent = viewportArea.checked
+    ? 'Save what is on screen now as editable layers in a new design.'
+    : 'Save the whole page, top to bottom, as editable layers in a new design.'
+}
+areas.onchange = () => {
+  localStorage.area = viewportArea.checked ? 'viewport' : 'full'
+  describeArea()
+}
+viewportArea.checked = localStorage.area === 'viewport'
+describeArea()
 void init()

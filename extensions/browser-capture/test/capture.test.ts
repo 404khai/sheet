@@ -124,7 +124,7 @@ test('loads dist as an extension, retries a failed save and posts only needed pi
   })
   server.listen(4100, '127.0.0.1')
   await once(server, 'listening')
-  t.after(() => { server.close() })
+  t.after(() => { server.close(); server.closeAllConnections() })
   const extension = await browser.installExtension(resolve('dist'))
   assert.equal(`chrome-extension://${extension.id}`, origin)
   await page.goto('http://localhost:4100/')
@@ -159,4 +159,92 @@ test('loads dist as an extension, retries a failed save and posts only needed pi
   }, posts[1].body.png)
   assert.ok(clean, 'the background crop must not contain another copy of the editable text')
   assert.equal(await page.evaluate(() => document.adoptedStyleSheets.length), 0)
+})
+
+test('captures the whole page from any scroll position, or only the viewport when switched', async t => {
+  const posts: Snapshot[] = []
+  const html = `<!doctype html><title>Long</title><style>
+      body { margin: 0; height: 3000px; position: relative }
+      canvas { position: absolute; left: 0; width: 200px; height: 100px }
+      header { position: fixed; inset: 0 0 auto; height: 60px; background: red }
+      aside { position: sticky; top: 0; width: 100px; height: 40px }
+    </style><header>Header</header><aside>Sticky</aside>
+    <canvas id="top" style="top:100px;background:rgb(0,0,255)"></canvas>
+    <div id="lazy" style="position:absolute;top:1800px"></div>
+    <canvas id="end" style="top:2900px;background:rgb(0,128,0)"></canvas>
+    <canvas id="moving" style="top:400px;height:600px"></canvas>
+    <canvas id="tall" style="top:1100px;left:400px;height:1500px;background:rgb(255,0,255)"></canvas>
+    <p style="position:absolute;top:2700px">Last words</p>
+    <script>new IntersectionObserver(([e], o) => {
+      if (e.isIntersecting) { lazy.textContent = 'Lazy section'; o.disconnect() }
+    }).observe(lazy)
+    setInterval(() => { moving.style.background = 'rgb(' + (Date.now() / 100 % 256 | 0) + ',9,9)' }, 100)</script>`
+  const server = createServer(async (req, res) => {
+    if (req.url === '/ready') return res.end('{"ready":true}')
+    if (req.url !== '/api/capture') return res.writeHead(200, { 'Content-Type': 'text/html' }).end(html)
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    posts.push(JSON.parse(Buffer.concat(chunks).toString()))
+    res.end('{"layers":1,"textRuns":1,"images":1}')
+  })
+  server.listen(4100, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.close(); server.closeAllConnections() })
+  const extension = await browser.installExtension(resolve('dist'))
+  const tab = await browser.newPage()
+  await tab.goto('http://localhost:4100/')
+  const original = await tab.evaluate(() => document.querySelector('header')!.outerHTML)
+  const run = async (area: string) => {
+    await tab.bringToFront()
+    await tab.triggerExtensionAction(extension)
+    const target = await browser.waitForTarget(t => t.url().endsWith('/popup.html'))
+    const popup = await target.asPage()
+    await popup.waitForSelector('button:enabled')
+    const remembered = await popup.$eval('input:checked', input => (input as HTMLInputElement).value)
+    await popup.click(`label:has([value=${area}])`)
+    await popup.click('button')
+    await popup.waitForSelector('[data-state="saved"], [data-state="error"]')
+    assert.match(await popup.evaluate(() => document.body.innerText), /Saved to Sheet Home/)
+    await popup.close()
+    return remembered
+  }
+  const text = (page: Snapshot) => page.layers.flatMap(l => l.text ?? [])
+
+  await tab.evaluate(() => window.scrollTo(0, 700))
+  assert.equal(await run('full'), 'full')
+  const [full] = posts
+  assert.equal(full.height, 3000)
+  assert.deepEqual(text(full).sort(), ['Header', 'Last words', 'Lazy section', 'Sticky'])
+  assert.equal(full.layers.find(l => l.name === 'header')?.y, 0)
+  assert.equal(full.layers.find(l => l.name === 'aside')?.y, 0)
+  const colors = await tab.evaluate(async ({ png, width }) => {
+    const image = new Image()
+    image.src = `data:image/png;base64,${png}`
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = image.width
+    canvas.height = image.height
+    const ctx = canvas.getContext('2d')!
+    ctx.drawImage(image, 0, 0)
+    const scale = image.width / width
+    const at = (x: number, y: number) => [...ctx.getImageData(x * scale, y * scale, 1, 1).data]
+    return {
+      ends: [105, 195, 2905, 2995].map(y => at(50, y)),
+      moving: [405, 995].map(y => at(50, y)),
+      tall: Array.from({ length: 1490 }, (_, i) => at(450, 1105 + i)).every(c => c.join() === '255,0,255,255'),
+    }
+  }, { png: full.png!, width: full.width })
+  const blue = [0, 0, 255, 255], green = [0, 128, 0, 255]
+  assert.deepEqual(colors.ends, [blue, blue, green, green])
+  assert.equal(colors.moving[0][3], 255)
+  assert.deepEqual(colors.moving[0], colors.moving[1], 'an image that fits on one screen comes from one screenshot')
+  assert.ok(colors.tall, 'an image taller than the screen has no gaps')
+  assert.equal(await tab.evaluate(() => scrollY), 700)
+  assert.equal(await tab.evaluate(() => document.querySelector('header')!.outerHTML), original)
+  assert.equal(await tab.evaluate(() => document.adoptedStyleSheets.length), 0)
+
+  assert.equal(await run('viewport'), 'full')
+  assert.ok(posts[1].height < 1000)
+  assert.ok(!text(posts[1]).includes('Last words'))
+  assert.equal(await run('viewport'), 'viewport')
 })

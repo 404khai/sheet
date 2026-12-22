@@ -1,11 +1,95 @@
 "use strict";
-async function measurePage(fullPage = false, preparePixels = false) {
+async function preparePage(maxHeight) {
+    window.restoreSheetPage?.();
+    const { scrollX, scrollY } = window;
+    const marker = `data-sheet-capture-${crypto.getRandomValues(new Uint32Array(2)).join('-')}`;
+    const marked = new Set();
+    const roots = new Set();
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`
+    html, body { scroll-snap-type: none !important }
+    [${marker}=sticky] { inset: auto !important; transition: none !important }
+    [${marker}=fixed] { opacity: 0 !important; transition: none !important }`);
+    const pause = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+    const frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const go = (left, top) => window.scrollTo({ left, top, behavior: 'instant' });
+    const pageHeight = () => document.documentElement.scrollHeight;
+    const parentOf = (el) => el.assignedSlot || el.parentElement || el.getRootNode().host;
+    function pinnedToViewport(el, position) {
+        for (let up = parentOf(el); up && up !== document.body && up !== document.documentElement; up = parentOf(up)) {
+            const s = getComputedStyle(up);
+            if (position === 'sticky' ? /auto|scroll|hidden/.test(s.overflow)
+                : s.transform !== 'none' || s.filter !== 'none' || s.perspective !== 'none' || /layout|paint|strict|content/.test(s.contain))
+                return false;
+        }
+        return true;
+    }
+    function pin(position, root = document) {
+        if (!roots.has(root)) {
+            roots.add(root);
+            root.adoptedStyleSheets.push(sheet);
+        }
+        for (const el of root.querySelectorAll('*')) {
+            if (el.shadowRoot)
+                pin(position, el.shadowRoot);
+            if (getComputedStyle(el).position === position && !marked.has(el) && pinnedToViewport(el, position)) {
+                marked.add(el);
+                el.setAttribute(marker, position);
+            }
+        }
+    }
+    let timer;
+    const keepAlive = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => window.restoreSheetPage?.(), 8000);
+    };
+    window.restoreSheetPage = () => {
+        clearTimeout(timer);
+        window.restoreSheetText?.();
+        for (const el of marked)
+            el.removeAttribute(marker);
+        for (const root of roots)
+            root.adoptedStyleSheets = root.adoptedStyleSheets.filter(s => s !== sheet);
+        go(scrollX, scrollY);
+        delete window.restoreSheetPage;
+        delete window.showSheetTile;
+    };
+    window.showSheetTile = async (top) => {
+        keepAlive();
+        go(0, top);
+        await frames();
+        if (top > 0) {
+            pin('fixed');
+            await frames();
+        }
+    };
+    keepAlive();
+    const end = Math.min(maxHeight, pageHeight() + 10 * innerHeight);
+    for (let top = 0; top < Math.min(end, pageHeight()); top += innerHeight) {
+        keepAlive();
+        go(0, top);
+        await pause(120);
+    }
+    go(0, 0);
+    keepAlive();
+    pin('sticky');
+    const loading = [...document.images].filter(image => !image.complete);
+    const settling = document.getAnimations().filter(a => a.playState === 'running' && a.effect?.getComputedTiming().endTime !== Infinity);
+    await Promise.race([
+        Promise.allSettled([...loading.map(image => image.decode()), ...settling.map(a => a.finished)]),
+        pause(3000),
+    ]);
+    await pause(300);
+    sheet.insertRule('*, ::before, ::after { animation-play-state: paused !important }');
+    keepAlive();
+}
+async function measurePage(fullPage = false, preparePixels = false, maxArea = 16000000, maxHeight = 16000) {
     window.restoreSheetText?.();
     await Promise.race([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 1500))]);
     const width = innerWidth;
     const height = fullPage ? Math.max(innerHeight, document.documentElement.scrollHeight) : innerHeight;
     const { scrollX, scrollY } = window;
-    if (width * height > 16000000 || height > 16000)
+    if (width * height > maxArea || height > maxHeight)
         return { error: 'Page too large. Try a smaller viewport.' };
     const layers = [];
     const images = [];
@@ -251,7 +335,7 @@ async function measurePage(fullPage = false, preparePixels = false) {
                 }
                 delete window.restoreSheetText;
             };
-            const timer = setTimeout(restore, 1500);
+            const timer = window.restoreSheetPage ? undefined : setTimeout(restore, 1500);
             window.restoreSheetText = restore;
             CSS.highlights.set(name, ranges);
             for (const el of marked)
