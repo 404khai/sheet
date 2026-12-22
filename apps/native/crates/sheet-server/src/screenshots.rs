@@ -133,6 +133,9 @@ impl Screenshots {
             Ok((root, shot)) => {
                 result["preview"] = metadata(&shot);
                 result["preview"]["rootId"] = json!(root);
+                if args["preview"] == "final" && result["preview"]["complete"] == true {
+                    result["finished"] = json!(true);
+                }
                 result[CONTENT_KEY] = json!([
                     { "type": "text", "text": result.to_string() },
                     { "type": "image", "mimeType": "image/png", "data": crate::base64_encode(&shot.image.bytes) },

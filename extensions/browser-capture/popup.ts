@@ -13,7 +13,7 @@ const local: RequestInit = { credentials: 'omit', redirect: 'error', cache: 'no-
 
 async function activeTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-  if (!tab?.url || tab.id == null) throw Error('Wait for the page to finish loading, then reopen Capture to Sheet.')
+  if (!tab?.url || tab.id == null) throw Error('Wait for the page to finish loading, then reopen Sheet Web Capture.')
   if (!/^https?:/.test(tab.url)) throw Error('Open an HTTP or HTTPS webpage to capture it.')
   return { id: tab.id, windowId: tab.windowId, url: tab.url }
 }

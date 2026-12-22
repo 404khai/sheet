@@ -1,4 +1,4 @@
-# Capture to Sheet
+# Sheet Web Capture
 
 Save a full webpage, or just the viewport, as editable layers in a local Sheet design.
 
@@ -9,7 +9,7 @@ npm ci
 npm run build
 ```
 
-In Chrome, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select **`dist`**. Open Sheet and a webpage, then click **Capture to Sheet**, choose **Full page** or **Viewport**, then **Capture**. Rebuild and reload the extension after edits.
+In Chrome, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select **`dist`**. Open Sheet and a webpage, then click **Sheet Web Capture**, choose **Full page** or **Viewport**, then **Capture**. Rebuild and reload the extension after edits.
 
 ## Development
 

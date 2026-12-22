@@ -14,3 +14,6 @@ rune-staging = { workspace = true }
 # naga turns Paper's GLSL into WGSL; GPU types come from rune::wgpu (rune-gpu).
 naga = { version = "27", features = ["glsl-in", "wgsl-out"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rune-host = { workspace = true }

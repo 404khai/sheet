@@ -889,7 +889,7 @@ fn selection(t: &Theme, ed: &Editor, id: String, keys: &crate::shortcuts::Bindin
     let mut body = col().w_full().children(crate::editor_view::navigation::trail(t, ed, &id)).children((!ed.instance_roots.contains(&id)).then(||
         row().key("selection/name").w_full().px(12.0).py(10.0).gap(8.0).items_center().border_sides([0.0, 0.0, 1.0, 0.0], t.line)
             .child(icon(glyph_name, 16.0, t.ink))
-            .child(label(name, ty::MEDIUM, t.ink).truncate().grow(1.0).min_w(0.0))
+            .child(label(name.replace(['\r', '\n'], " "), ty::MEDIUM, t.ink).truncate().grow(1.0).min_w(0.0).help(name))
         .child(row().h(20.0).px(6.0).radius(6.0).items_center().fill(t.well).child(label(if text { "Text".into() } else { tag }, ty::MONO_XS, t.muted_fg)))
     ));
     if let Some(actions) = crate::editor_view::navigation::restricted(t, ed, &id) { return body.child(actions.key("selection/restricted")); }
@@ -1997,17 +1997,26 @@ fn type_section(t: &Theme, ed: &Editor) -> El {
             if let Some(e) = s.editor_mut() && (e.canvas_text.is_some() || e.begin_canvas_text(&id)) { tx.focus("canvas-text", false); }
         }));
     } else if let Some(edit) = &ed.text_edit {
-        c = c.child(field_input(
-            t,
-            text_input(edit, ty::SM)
-                .key("prop/text")
-                .label("Text content")
-                .w_full()
-                .color(t.ink)
-                .on_edit(|s: &mut App| s.editor_edit(|e| e.text_edit.as_mut()))
-                .on_submit(|s: &mut App, _| s.with_editor(|e, db| e.commit_text(db))),
-            "prop/text",
-        ));
+        // Rune doesn't elide editable text. Keep the full value and caret in a
+        // one-line viewport, with an ellipsized preview until the field has focus.
+        let input = text_input(edit, ty::SM)
+            .key("prop/text")
+            .label("Text content")
+            .help(edit.text.clone())
+            .w_full().min_w(0.)
+            .color(if ed.text_field_focused { t.ink } else { Color::TRANSPARENT })
+            .on_focus_change(|s: &mut App, focused, _| {
+                if let Some(ed) = s.editor_mut() { ed.text_field_focused = focused; }
+            })
+            .on_edit(|s: &mut App| s.editor_edit(|e| e.text_edit.as_mut()))
+            .on_submit(|s: &mut App, _| s.with_editor(|e, db| e.commit_text(db)));
+        let field = rune::auto_grow(input, 1, 1).min_w(0.);
+        c = c.child(field_input(t, field, "prop/text").min_w(0.).clip_rounded(6.)
+            .children((!ed.text_field_focused).then(|| {
+                label(edit.text.replace(['\r', '\n'], " "), ty::SM, t.ink)
+                    .key("prop/text/preview").a11y_hidden().truncate().min_w(0.)
+                    .pin(Some(8.), Some((28. - ty::SM.line_px()) / 2.), Some(8.), None)
+            })));
     }
     let current = ed.effective("font-weight").unwrap_or("400").to_owned();
     let family = ed.effective("font-family").and_then(|css| sheet_render::fonts::family_info(first_family(css)));
@@ -2146,6 +2155,38 @@ fn matched_rule(t: &Theme, i: usize, rule: &sheet_css::rules::Matched) -> El {
         );
     }
     card
+}
+
+#[cfg(test)]
+#[test]
+fn inspector_text_preview_truncates_without_changing_the_edit() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    let copy = "A long paragraph that needs more than one line in the inspector.\nSecond line.";
+    app.with_editor(|ed, db| ed.drop_text(db, [0., 0.], copy));
+    let mut rt = rune::Runtime::new(app, |app: &App, cx| {
+        type_section(&app.theme(cx), app.editor().expect("editor"))
+    }, (240., 420.), rune::Env::default());
+    rt.frame(0.);
+    let preview = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("prop/text/preview")).expect("preview");
+    assert!(preview.text_cut && !preview.wrap);
+    let input = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("prop/text")).expect("input");
+    assert_eq!(input.help.as_deref(), Some(copy));
+    rt.click("prop/text/well");
+    rt.frame(0.016);
+    assert!(rt.find("prop/text/preview").is_none());
+    assert_eq!(rt.state.editor().expect("editor").text_edit.as_ref().expect("edit").text, copy);
+    rt.key(rune::KeyEvent { key: rune::Key::Command('a'), mods: rune::Mods { cmd: true, ..Default::default() } });
+    rt.key(rune::KeyEvent { key: rune::Key::Text("Replacement".into()), mods: Default::default() });
+    rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: Default::default() });
+    rt.frame(0.016);
+    let ed = rt.state.editor().expect("editor");
+    assert_eq!(ed.doc.inline_text(ed.selected.as_ref().expect("text")).expect("content").text, "Replacement");
+    rt.update(|_, tx| tx.blur());
+    rt.frame(0.016);
+    let preview = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("prop/text/preview")).expect("restored preview");
+    assert_eq!(preview.text.as_deref(), Some("Replacement"));
+    assert!(!preview.text_cut);
 }
 
 #[cfg(test)]

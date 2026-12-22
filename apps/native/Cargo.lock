@@ -2745,6 +2745,7 @@ dependencies = [
  "image",
  "naga",
  "rune",
+ "rune-host",
  "rune-staging",
  "serde",
  "serde_json",

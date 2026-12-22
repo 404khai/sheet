@@ -1,20 +1,22 @@
-//! Editor entry points for Figma imports. Decode on a worker and apply the plan on the
-//! editor thread through the same revisioned transaction path as every canvas edit.
+//! Figma imports decode, plan, apply and prepare the page on workers. The editor
+//! only installs the completed revision; progress never exposes a partial import.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, mpsc::{self, Receiver, TryRecvError}};
+use std::time::Instant;
 
 use rune::{El, TextEdit, Tx, col, row, text_input};
 use sheet_db::{Applied, Db, ImportAsset};
 use sheet_figma::{FigmaImport, FileLink, Placement};
-use sheet_model::{NodeId, Transaction};
+use sheet_model::{Document, NodeId, Transaction};
 
 use crate::editor::Editor;
 use crate::theme::{Theme, ty};
 use crate::widgets::{field_input, label, modal, primary, secondary};
 use crate::{App, Screen};
 
+#[derive(Clone)]
 enum Destination {
     Pages,
     Selection {
@@ -32,6 +34,51 @@ enum Source {
 pub struct Report {
     pub summary: String,
     pub details: Vec<String>,
+}
+
+impl Report {
+    /// Walk the committed roots so linked instances and styled runs are included,
+    /// without reporting unrelated fonts already in the destination design.
+    fn check_fonts(&mut self, doc: &Document, roots: &[NodeId]) {
+        use sheet_render::fonts;
+
+        let index = doc.index();
+        let mut pending = roots.iter().rev().collect::<Vec<_>>();
+        let mut families = BTreeMap::new();
+        while let Some(id) = pending.pop() {
+            pending.extend(index.children(id).iter().rev());
+            let Some(stack) = doc.element(id).and_then(|e| e.styles.get("font-family")) else { continue };
+            let Some(first) = sheet_css::tokens::split_top(stack, ',').first().copied() else { continue };
+            let family = first.trim().trim_matches(['"', '\'']).trim();
+            if !family.is_empty() {
+                families.entry(family.to_ascii_lowercase()).or_insert((family, stack));
+            }
+        }
+
+        let mut missing = 0;
+        let mut fallbacks = BTreeMap::<Option<String>, Vec<&str>>::new();
+        for (name, stack) in families.into_values() {
+            if fonts::family_info(name).is_some() { continue; }
+            // Use the same sample as checkFonts. System aliases can resolve
+            // without a catalog entry, and the fallback varies by platform.
+            let face = fonts::sample(stack, 400, false, "Aa09").into_iter().next();
+            if face.as_ref().is_some_and(|f| !f.substituted) { continue; }
+            fallbacks.entry(face.map(|f| f.family)).or_default().push(name);
+            missing += 1;
+        }
+        if missing == 0 { return; }
+        let noun = if missing == 1 { "family" } else { "families" };
+        self.summary.push_str(&format!(" {missing} missing font {noun}."));
+        let notes = fallbacks.into_iter().map(|(fallback, names)| {
+            let names = names.join(", ");
+            match fallback {
+                Some(face) => format!("Sheet uses {face} in place of {names}."),
+                None => format!("Sheet couldn't find {names}."),
+            }
+        });
+        let help = "Install the missing fonts and restart Sheet. Use checkFonts to verify availability.";
+        self.details.splice(..0, notes.chain([help.to_owned()]));
+    }
 }
 
 #[derive(Default)]
@@ -63,12 +110,39 @@ impl Target {
 }
 
 impl ImportState {
-    pub fn importing_from_home(&self) -> bool {
-        self.job.as_ref().is_some_and(|job| job.target.is_none())
-    }
+    pub fn is_importing(&self) -> bool { self.job.is_some() || self.review.as_ref().is_some_and(crate::relink::Dialog::saving) }
+
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Progress {
+    stage: &'static str,
+    completed: usize,
+    total: usize,
+}
+
+type SharedProgress = Arc<Mutex<Progress>>;
+
+fn set_progress(progress: &SharedProgress, stage: &'static str, completed: usize, total: usize) {
+    *progress.lock().unwrap_or_else(|error| error.into_inner()) = Progress { stage, completed, total };
+}
+
+struct Completed {
+    revision: i64,
+    document: Arc<sheet_model::Document>,
+    inverse: Transaction,
+    root: NodeId,
+    report: Report,
+    assets: bool,
+    display: crate::editor::ImportDisplay,
 }
 
 struct Job {
+    applying: Option<Receiver<Result<Completed, String>>>,
+    progress: SharedProgress,
+    names: Vec<String>,
+    started: Instant,
+    new_design: bool,
     target: Option<Target>,
     into: Destination,
     receiver: Receiver<(Option<String>, Result<FigmaImport, String>)>,
@@ -171,6 +245,15 @@ impl App {
             self.figma_error("A Figma import is already running.".into());
             return;
         }
+        if self.editor().is_some_and(|editor| !editor.gesture.is_idle()) {
+            self.figma_error("Finish the current edit before importing from Figma.".into());
+            return;
+        }
+        let names = match &source {
+            Source::Files(paths) => paths.iter().map(|path| path.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect(),
+            Source::Clipboard(_) => vec!["Figma clipboard".into()],
+            Source::Link(..) => vec!["Figma link".into()],
+        };
         let (sender, receiver) = mpsc::sync_channel(1);
         let worker = match source {
             Source::Clipboard(html) => sheet_render::workers::spawn_background(move || {
@@ -196,6 +279,11 @@ impl App {
         match worker {
             Ok(_) => {
                 self.figma_import.job = Some(Job {
+                    applying: None,
+                    progress: Default::default(),
+                    names,
+                    started: Instant::now(),
+                    new_design: false,
                     target,
                     into,
                     receiver,
@@ -232,6 +320,22 @@ impl App {
         let Some(job) = &mut self.figma_import.job else {
             return false;
         };
+        if let Some(receiver) = &job.applying {
+            let result = match receiver.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => {
+                    tx.wake_after(std::time::Duration::from_millis(80));
+                    return true;
+                }
+                Err(TryRecvError::Disconnected) => Err("The Figma import worker stopped. Check the saved design before importing again.".into()),
+            };
+            let Some(mut job) = self.figma_import.job.take() else { return false };
+            job.applying = None;
+            self.finish_figma_apply(&mut job, result);
+            self.figma_import.job = Some(job);
+            tx.wake_after(std::time::Duration::from_millis(80));
+            return true;
+        }
         if matches!((&self.screen, &job.target), (Screen::Editor(editor), Some(target))
             if editor.design.id == target.design && !editor.gesture.is_idle())
         {
@@ -245,7 +349,7 @@ impl App {
             }
             Err(TryRecvError::Empty) => {
                 tx.wake_after(std::time::Duration::from_millis(80));
-                return false;
+                return true;
             }
             Err(TryRecvError::Disconnected) => {
                 if let Some(job) = self.figma_import.job.take() {
@@ -307,37 +411,71 @@ impl App {
                 .find(|editor| editor.design.id == target.design)
                 .map(Box::as_mut),
         };
-        match (&self.db, editor) {
-            (Ok(db), Some(editor))
-                if editor.branch.as_ref().map(|branch| &branch.id) == target.branch.as_ref() =>
-            {
-                match result.and_then(|import| editor.apply_figma(db, &import, &job.into)) {
-                    Ok(report) => {
-                        job.imported += 1;
-                        job.reports.push(format!("{}: {}", name.unwrap_or("Figma"), report.summary));
-                        job.reports.extend(report.details.iter().cloned());
-                        editor.figma_report = Some(report);
-                    }
-                    Err(reason) => {
-                        job.failures += 1;
-                        job.reports.push(format!("{}: {reason}", name.unwrap_or("Figma")));
-                        if new_design {
-                            let id = target.design.clone();
-                            job.target = None;
-                            self.close_tab(&id);
-                            self.figma_error(reason);
-                        } else {
-                            editor.status = Some(reason.clone());
-                            editor.figma_report = Some(Report { summary: reason, details: Vec::new() });
-                        }
-                    }
-                }
+        let setup = match (&self.db, editor) {
+            (Ok(db), Some(editor)) if editor.branch.as_ref().map(|branch| &branch.id) == target.branch.as_ref() => {
+                db.file().map(|path| (PathBuf::from(path), editor.images.clone()))
+                    .ok_or_else(|| "Figma imports need a saved library. Open a local library and try again.".to_owned())
             }
-            _ => {
-                let reason = "The import's design or branch was closed. Reopen it and import again.";
+            _ => Err("The import's design or branch was closed. Reopen it and import again.".into()),
+        };
+        job.new_design = new_design;
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let target = target.clone();
+        let into = job.into.clone();
+        let progress = job.progress.clone();
+        set_progress(&progress, "Preparing layers and components…", 0, 0);
+        let launched = match (setup, result) {
+            (Ok((path, images)), Ok(import)) => std::thread::Builder::new()
+                .name("sheet-figma-apply".into())
+                .spawn(move || {
+                sheet_render::workers::background_thread();
+                let result = Db::open_worker(&path).map_err(|error| error.to_string())
+                    .and_then(|db| apply_figma(&db, &target, &import, &into, &images, &progress));
+                let _ = sender.send(result);
+            }).map(|_| ()).map_err(|error| format!("Couldn't start the Figma import worker ({error}).")),
+            (Err(error), _) | (_, Err(error)) => Err(error),
+        };
+        match launched {
+            Ok(()) => job.applying = Some(receiver),
+            Err(error) => self.finish_figma_apply(job, Err(error)),
+        }
+    }
+
+    fn finish_figma_apply(&mut self, job: &mut Job, result: Result<Completed, String>) {
+        let name = job.names.get(job.imported + job.failures).map(String::as_str).unwrap_or("Figma");
+        let editor = job.target.as_ref().and_then(|target| {
+            let editor = match &mut self.screen {
+                Screen::Editor(editor) if editor.design.id == target.design => Some(editor.as_mut()),
+                _ => self.background.iter_mut().find(|editor| editor.design.id == target.design).map(Box::as_mut),
+            };
+            editor.filter(|editor| editor.branch.as_ref().map(|branch| &branch.id) == target.branch.as_ref())
+        });
+        match result {
+            Ok(done) => {
+                if let (Ok(db), Some(editor)) = (&self.db, editor) {
+                    editor.accept_import(db, done.revision, done.document, done.display);
+                    editor.record_undo(done.inverse);
+                    editor.reveal_figma_root(&done.root, &job.into);
+                    if done.assets { editor.refresh_assets(db); }
+                    editor.status = Some(format!("{} See the import report in Export.", done.report.summary));
+                    job.reports.push(format!("{name}: {}", done.report.summary));
+                    job.reports.extend(done.report.details.iter().cloned());
+                    editor.figma_report = Some(done.report);
+                } else {
+                    job.reports.push(format!("{name}: Saved successfully. Reopen the design to see the imported layers."));
+                }
+                job.imported += 1;
+            }
+            Err(reason) => {
                 job.failures += 1;
-                job.reports.push(format!("{}: {reason}", name.unwrap_or("Figma")));
-                self.figma_error(reason.into());
+                job.reports.push(format!("{name}: {reason}"));
+                if job.new_design {
+                    if let Some(target) = job.target.take() { self.close_tab(&target.design); }
+                    self.figma_error(reason);
+                } else if let Some(editor) = editor {
+                    editor.status = Some(reason.clone());
+                    editor.figma_report = Some(Report { summary: reason, details: Vec::new() });
+                }
             }
         }
     }
@@ -364,79 +502,84 @@ impl App {
 
 }
 
-impl Editor {
-    fn apply_figma(
-        &mut self,
-        db: &Db,
-        import: &FigmaImport,
-        into: &Destination,
-    ) -> Result<Report, String> {
-        let placement = || match into {
-            Destination::Pages => Placement::Pages,
-            Destination::Selection { page, origin } => Placement::Selection {
-                page: page.as_deref(),
-                origin: *origin,
-            },
+fn apply_figma(db: &Db, target: &Target, import: &FigmaImport, into: &Destination, images: &sheet_render::Images, progress: &SharedProgress) -> Result<Completed, String> {
+    let placement = || match into {
+        Destination::Pages => Placement::Pages,
+        Destination::Selection { page, origin } => Placement::Selection {
+            page: page.as_deref(),
+            origin: *origin,
+        },
+    };
+    let mut sources = BTreeMap::new();
+    let mut assets = Vec::new();
+    let mut details = Vec::new();
+    for (name, bytes) in import.images() {
+        let Some(media) = sheet_figma::image_media(bytes) else {
+            details.push(format!("Image {name}: unsupported image format."));
+            continue;
         };
-        let mut sources = BTreeMap::new();
-        let mut assets = Vec::new();
-        let mut details = Vec::new();
-        for (name, bytes) in import.images() {
-            let Some(media) = sheet_figma::image_media(bytes) else {
-                details.push(format!("Image {name}: unsupported image format."));
-                continue;
-            };
-            let asset = ImportAsset::new(format!("Figma {name}"), media, bytes);
-            sources.insert(name.to_owned(), format!("/api/asset/{}", asset.id()));
-            assets.push(asset);
-        }
-        for _ in 0..2 {
-            let plan = import.plan(&self.doc, placement(), &sources)?;
-            let root = plan
-                .roots
-                .into_iter()
-                .next()
-                .ok_or("No Figma layers were selected for import.")?;
-            let mut tx = Transaction::new("Import from Figma", plan.operations);
-            tx.figma = Some(Box::new(plan.sources));
-            let branch = self.branch.as_ref().map(|branch| branch.id.as_str());
-            match db
-                .apply_import(&self.design.id, branch, self.revision(), &tx, &assets)
-                .map_err(|err| err.to_string())?
-            {
-                Applied::Applied {
-                    revision,
-                    document,
-                    inverse,
-                    ..
-                } => {
-                    self.accept_commit(db, revision, document);
-                    self.record_undo(inverse);
-                    self.reveal_figma_root(&root, into);
-                    if !assets.is_empty() {
-                        self.refresh_assets(db);
-                    }
-                    details.extend(plan.warnings);
-                    let summary = format!(
-                        "Imported {} Figma layers. {} use auto layout.",
-                        plan.layer_count, plan.flex_count
-                    );
-                    self.status = Some(if details.is_empty() {
-                        summary.clone()
-                    } else {
-                        format!("{summary} See the import report in Export.")
-                    });
-                    return Ok(Report { summary, details });
-                }
-                Applied::Stale { .. } | Applied::Duplicate { .. } => {
-                    self.reload(db);
-                }
+        let asset = ImportAsset::new(format!("Figma {name}"), media, bytes);
+        sources.insert(name.to_owned(), format!("/api/asset/{}", asset.id()));
+        assets.push(asset);
+    }
+    for _ in 0..2 {
+        set_progress(progress, "Preparing layers and components…", 0, 0);
+        let (revision, doc) = match target.branch.as_deref() {
+            Some(branch) => db.current_draft(&target.design, branch).map(|(draft, doc)| (draft.revision, doc)),
+            None => db.current_design(&target.design).map(|(summary, doc)| (summary.revision, doc)),
+        }.map_err(|error| error.to_string())?;
+        let plan = import.plan(&doc, placement(), &sources)?;
+        let root = plan
+            .roots
+            .first()
+            .cloned()
+            .ok_or("No Figma layers were selected for import.")?;
+        let mut tx = Transaction::new("Import from Figma", plan.operations);
+        tx.figma = Some(Box::new(plan.sources));
+        match db
+            .apply_import_with_progress(&target.design, target.branch.as_deref(), revision, &tx, &assets, &mut |completed, total| {
+                if completed == total { set_progress(progress, "Saving design…", 0, 0); }
+                else { set_progress(progress, "Applying layers and components…", completed, total); }
+            })
+            .map_err(|err| err.to_string())?
+        {
+            Applied::Applied {
+                revision,
+                document,
+                inverse,
+                ..
+            } => {
+                details.extend(plan.warnings);
+                let summary = format!(
+                    "Imported {} Figma layers. {} use auto layout.",
+                    plan.layer_count, plan.flex_count
+                );
+                set_progress(progress, "Preparing the imported page…", 0, 0);
+                let mut report = Report { summary, details };
+                report.check_fonts(&document, &plan.roots);
+                let display = Editor::prepare_import_display(&document, &root, images);
+                return Ok(Completed { revision, document, inverse, root, report, assets: !assets.is_empty(), display });
+            }
+            Applied::Stale { .. } | Applied::Duplicate { .. } => {
+                // Re-read and remap against the current revision on the worker.
             }
         }
-        Err(
-            "The design kept changing during import. Try again after the other edits settle."
-                .into(),
-        )
+    }
+    Err(
+        "The design kept changing during import. Try again after the other edits settle."
+            .into(),
+    )
+}
+
+impl Editor {
+    #[cfg(test)]
+    fn apply_figma(&mut self, db: &Db, import: &FigmaImport, into: &Destination) -> Result<Report, String> {
+        let done = apply_figma(db, &Target::of(self), import, into, &self.images, &Default::default())?;
+        self.accept_import(db, done.revision, done.document, done.display);
+        self.record_undo(done.inverse);
+        self.reveal_figma_root(&done.root, into);
+        if done.assets { self.refresh_assets(db); }
+        Ok(done.report)
     }
 
     fn reveal_figma_root(&mut self, root: &str, into: &Destination) {
@@ -465,6 +608,44 @@ fn configured_token() -> Option<String> {
     std::env::var("FIGMA_TOKEN")
         .ok()
         .filter(|token| !token.trim().is_empty())
+}
+
+/// Stage-local percentages count actual completed model operations, never elapsed time.
+/// Decode, mapping, saving and layout have no reliable total and remain indeterminate.
+pub fn progress_dialog(t: &Theme, state: &ImportState) -> Option<El> {
+    let job = state.job.as_ref()?;
+    let index = job.imported + job.failures;
+    let name = job.names.get(index).or_else(|| job.names.last()).map(String::as_str).unwrap_or("Figma");
+    let progress = if index >= job.names.len() {
+        Progress { stage: "Finishing import…", ..Default::default() }
+    } else if job.applying.is_some() {
+        job.progress.lock().unwrap_or_else(|error| error.into_inner()).clone()
+    } else {
+        Progress { stage: "Reading Figma data…", ..Default::default() }
+    };
+    let fraction = (progress.total > 0).then(|| progress.completed.min(progress.total) as f64 / progress.total as f64);
+    let elapsed = job.started.elapsed().as_secs();
+    let mut track = rune::el().key("figma/progress").w(360.).h(6.).radius(3.).clip_rounded(3.)
+        .fill(t.ink.alpha(0.10)).role("progressbar").label(progress.stage);
+    let stage = match fraction {
+        Some(share) => {
+            track = track.range_value(share * 100., 0., 100.).child(rune::el().key("figma/progress/fill")
+                .w(360. * share as f32).h(6.).radius(3.).fill(t.accent_fill));
+            format!("{} {:.0}%", progress.stage, (share * 100.).floor())
+        }
+        None => {
+            track = track.child(rune::el().key("figma/progress/sweep").absolute(0., 0.).w(110.).h(6.).radius(3.).fill(t.accent_fill)
+                .looping(rune::LoopSpec::slide(1.3, [-1., 0.], [3.3, 0.]).essential(true)));
+            progress.stage.to_owned()
+        }
+    };
+    let panel = col().w(400.).padding(20.).gap(12.)
+        .child(label("Importing from Figma", ty::HEADING, t.ink))
+        .child(label(format!("File {} of {} · {name}", (index + 1).min(job.names.len()), job.names.len()), ty::SM, t.muted_fg).wrap().w_full())
+        .child(label(stage, ty::SM, t.ink).key("figma/progress/stage").wrap().w_full())
+        .child(track)
+        .child(label(format!("{}:{:02} elapsed · Editing resumes when the import finishes.", elapsed / 60, elapsed % 60), ty::XS, t.muted_fg).wrap().w_full());
+    Some(modal(t, "figma/import-progress", panel, |_| {}).role("dialog").label("Figma import progress"))
 }
 
 pub fn link_dialog(t: &Theme, dialog: &LinkDialog) -> El {
@@ -565,6 +746,85 @@ mod tests {
     use rune::Runtime;
 
     #[test]
+    fn figma_text_report_only_names_missing_families_from_this_import() {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        let source = sheet_figma::from_rest(&serde_json::json!({"nodes":{"1:1":{"document":{
+            "id":"1:1", "type":"TEXT", "name":"Headline", "characters":"ABC",
+            "size":{"x":240,"y":48}, "style":{"fontFamily":"Inter"},
+            "characterStyleOverrides":[0,1,2],
+            "styleOverrideTable":{"1":{"fontFamily":"Sheet Missing Test Face"},"2":{"fontFamily":"sheet missing test face"}}
+        }}}})).expect("Figma text");
+        app.with_editor(|ed, db| {
+            ed.drop_text(db, [0., 0.], "Existing text");
+            ed.set_style(db, "font-family", Some("Existing Missing Face".into()));
+            let report = ed.apply_figma(db, &source, &Destination::Pages).expect("import");
+            assert!(report.summary.contains("1 missing font"), "{}", report.summary);
+            let details = report.details.join(" ").to_ascii_lowercase();
+            assert_eq!(details.matches("sheet missing test face").count(), 1);
+            assert!(!details.contains("existing missing face"));
+            assert!(details.contains("checkfonts"));
+            let available = sheet_figma::from_rest(&serde_json::json!({"nodes":{"2:1":{"document":{
+                "id":"2:1", "type":"TEXT", "name":"Body", "characters":"Visible",
+                "size":{"x":240,"y":48}, "style":{"fontFamily":"Inter"}
+            }}}})).expect("bundled text");
+            let report = ed.apply_figma(db, &available, &Destination::Pages).expect("second import");
+            assert!(!report.summary.contains("missing font"));
+            assert!(report.details.is_empty());
+        });
+    }
+
+    #[test]
+    fn import_progress_stays_responsive_while_the_worker_owns_the_writer() {
+        let directory = tempfile::tempdir().expect("test library");
+        let path = directory.path().join("sheet.db");
+        let mut app = App::init_at(path.clone(), true);
+        app.create();
+        let target = Target::of(app.editor().expect("editor"));
+        let design = target.design.clone();
+        let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+        let (release_tx, release_rx) = mpsc::sync_channel(1);
+        let worker = std::thread::spawn(move || {
+            let db = Db::open_worker(&path).expect("worker db");
+            let tx = Transaction::new("Worker", vec![sheet_model::Operation::PageSetName { name: Some("Imported".into()) }]);
+            db.apply_import_with_progress(&design, None, 0, &tx, &[], &mut |done, _| {
+                if done == 0 {
+                    entered_tx.send(()).expect("notify UI test");
+                    // Bound the wait so a regression fails instead of hanging the suite.
+                    let _ = release_rx.recv_timeout(std::time::Duration::from_secs(3));
+                }
+            }).expect("worker commits");
+        });
+        entered_rx.recv_timeout(std::time::Duration::from_secs(5)).expect("worker owns writer");
+        let (_decode_tx, receiver) = mpsc::sync_channel(1);
+        let (_done_tx, applying) = mpsc::sync_channel(1);
+        let progress = SharedProgress::default();
+        set_progress(&progress, "Applying layers and components…", 25, 100);
+        app.figma_import.job = Some(Job {
+            target: Some(target), into: Destination::Pages, receiver, applying: Some(applying),
+            received: true, imported: 0, failures: 0, reports: Vec::new(),
+            progress: progress.clone(), names: vec!["test.fig".into()], started: Instant::now(), new_design: false,
+        });
+        let mut rt = Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
+        let started = Instant::now();
+        rt.update(|app, tx| { assert!(crate::poll(app, 0., tx)); });
+        rt.frame(0.);
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "UI must not wait for the import writer");
+        let value = |rt: &Runtime<App>| rt.accessibility_tree().nodes.into_iter()
+            .find(|(_, node)| node.author_id() == Some("figma/progress"))
+            .expect("visible accessible progress bar").1.numeric_value();
+        assert_eq!(value(&rt), Some(25.));
+        set_progress(&progress, "Saving design…", 0, 0);
+        rt.frame(0.1);
+        assert_eq!(value(&rt), None, "unknown totals must not pretend to be a percentage");
+        let count = rt.state.db.as_ref().expect("db").list(sheet_db::Listing::Active).expect("read during import").len();
+        rt.state.create();
+        assert_eq!(rt.state.db.as_ref().unwrap().list(sheet_db::Listing::Active).unwrap().len(), count, "native menu writes are deferred during import");
+        release_tx.send(()).expect("release worker");
+        worker.join().expect("worker completed");
+    }
+
+    #[test]
     fn figma_link_dialog_masks_tokens_and_rejects_invalid_links_before_import() {
         let app = App::init_at(":memory:".into(), true);
         let mut rt = Runtime::new(app, crate::view, (1100.0, 760.0), rune::Env::default());
@@ -582,10 +842,16 @@ mod tests {
 
     #[test]
     fn figma_import_from_home_opens_a_design_after_the_first_success() {
-        let app = App::init_at(":memory:".into(), true);
+        let directory = tempfile::tempdir().expect("test library");
+        let app = App::init_at(directory.path().join("sheet.db"), true);
         let mut rt = Runtime::new(app, crate::view, (1100.0, 760.0), rune::Env::default());
         let (sender, receiver) = mpsc::sync_channel(1);
         rt.state.figma_import.job = Some(Job {
+            applying: None,
+            progress: Default::default(),
+            names: vec!["broken.fig".into(), "good.fig".into()],
+            started: Instant::now(),
+            new_design: false,
             target: None,
             into: Destination::Pages,
             receiver,
@@ -617,9 +883,12 @@ mod tests {
         sender.send((Some("good.fig".into()), Ok(imported))).unwrap();
         drop(sender);
         rt.update(|app, tx| assert!(app.poll_figma_import(tx)));
-        rt.update(|app, tx| {
-            app.poll_figma_import(tx);
-        });
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while rt.state.figma_import.is_importing() && Instant::now() < deadline {
+            rt.update(|app, tx| { app.poll_figma_import(tx); });
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!rt.state.figma_import.is_importing(), "worker finishes without blocking poll");
         let editor = rt.state.editor().expect("import opens a new design");
         let report = editor.figma_report.as_ref().expect("combined report");
         assert!(report.details.iter().any(|outcome| outcome.starts_with("broken.fig")));

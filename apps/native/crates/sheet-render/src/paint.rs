@@ -575,13 +575,21 @@ enum SvgPaint {
 }
 
 impl SvgPaint {
-    fn from_value(value: Option<&String>, inherited: Self) -> Self {
+    fn from_value(value: Option<&String>, inherited: Self, gradients: &std::collections::HashMap<String, sheet_css::Rgba>) -> Self {
         match value.map(|v| v.trim()) {
             None | Some("inherit" | "unset" | "revert") => inherited,
             Some("none") => Self::None,
             Some(v) if v.starts_with("url(") => {
-                let fallback = v.rsplit_once(')').map(|(_, fallback)| fallback.trim()).unwrap_or("");
-                let paint = if fallback.is_empty() { inherited.color() } else { parse_color(fallback) };
+                let resolved = v.strip_prefix("url(")
+                    .and_then(|rest| rest.split_once(')'))
+                    .map(|(inside, _)| inside.trim().trim_matches(|c| c == '"' || c == '\''))
+                    .and_then(|ref_str| ref_str.strip_prefix('#'))
+                    .and_then(|id| gradients.get(id).copied())
+                    .map(ColorValue::Rgba);
+                let paint = resolved.or_else(|| {
+                    let fallback = v.rsplit_once(')').map(|(_, fallback)| fallback.trim()).unwrap_or("");
+                    if fallback.is_empty() { inherited.color() } else { parse_color(fallback) }
+                });
                 Self::PaintServer(paint)
             }
             Some(v) => parse_color(v).map_or(inherited, Self::Solid),
@@ -611,6 +619,286 @@ fn num(v: Option<&String>) -> f32 {
     v.and_then(|x| x.trim().trim_end_matches("px").parse().ok()).unwrap_or(0.0)
 }
 
+const IDENTITY_MATRIX: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+fn mat_mul(p: [f32; 6], c: [f32; 6]) -> [f32; 6] {
+    [
+        p[0] * c[0] + p[2] * c[1],
+        p[1] * c[0] + p[3] * c[1],
+        p[0] * c[2] + p[2] * c[3],
+        p[1] * c[2] + p[3] * c[3],
+        p[0] * c[4] + p[2] * c[5] + p[4],
+        p[1] * c[4] + p[3] * c[5] + p[5],
+    ]
+}
+
+fn parse_svg_transform(raw: Option<&String>) -> [f32; 6] {
+    let Some(mut s) = raw.map(|v| v.as_str()) else { return IDENTITY_MATRIX };
+    let mut m = IDENTITY_MATRIX;
+    while let Some(open) = s.find('(') {
+        let name = s[..open].trim().trim_start_matches(|c: char| c == ',' || c.is_whitespace());
+        let Some(close) = s[open + 1..].find(')') else { break };
+        let args: Vec<f32> = s[open + 1..open + 1 + close]
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter_map(|t| t.parse::<f32>().ok())
+            .collect();
+        s = &s[open + 1 + close + 1..];
+        let step = match name {
+            "translate" if !args.is_empty() => [1.0, 0.0, 0.0, 1.0, args[0], *args.get(1).unwrap_or(&0.0)],
+            "scale" if !args.is_empty() => [args[0], 0.0, 0.0, *args.get(1).unwrap_or(&args[0]), 0.0, 0.0],
+            "rotate" if !args.is_empty() => {
+                let rad = args[0].to_radians();
+                let (sin, cos) = rad.sin_cos();
+                let rot = [cos, sin, -sin, cos, 0.0, 0.0];
+                if args.len() >= 3 {
+                    let (cx, cy) = (args[1], args[2]);
+                    mat_mul(mat_mul([1.0, 0.0, 0.0, 1.0, cx, cy], rot), [1.0, 0.0, 0.0, 1.0, -cx, -cy])
+                } else {
+                    rot
+                }
+            }
+            "matrix" if args.len() >= 6 => [args[0], args[1], args[2], args[3], args[4], args[5]],
+            _ => continue,
+        };
+        m = mat_mul(m, step);
+    }
+    m
+}
+
+fn transform_svg_path(d: &str, m: [f32; 6]) -> String {
+    use std::fmt::Write;
+    let bytes = d.as_bytes();
+    let mut i = 0;
+    let skip_ws = |i: &mut usize| {
+        while *i < bytes.len() && (bytes[*i].is_ascii_whitespace() || bytes[*i] == b',') {
+            *i += 1;
+        }
+    };
+    let read_num = |i: &mut usize| -> Option<f32> {
+        skip_ws(i);
+        let start = *i;
+        if *i < bytes.len() && matches!(bytes[*i], b'+' | b'-') { *i += 1; }
+        let mut digits = false;
+        while *i < bytes.len() && bytes[*i].is_ascii_digit() { *i += 1; digits = true; }
+        if *i < bytes.len() && bytes[*i] == b'.' {
+            *i += 1;
+            while *i < bytes.len() && bytes[*i].is_ascii_digit() { *i += 1; digits = true; }
+        }
+        if !digits { *i = start; return None; }
+        if *i < bytes.len() && matches!(bytes[*i], b'e' | b'E') {
+            let exp = *i;
+            *i += 1;
+            if *i < bytes.len() && matches!(bytes[*i], b'+' | b'-') { *i += 1; }
+            let mut ed = false;
+            while *i < bytes.len() && bytes[*i].is_ascii_digit() { *i += 1; ed = true; }
+            if !ed { *i = exp; }
+        }
+        d[start..*i].parse().ok()
+    };
+    let read_flag = |i: &mut usize| -> Option<u8> {
+        skip_ws(i);
+        if *i < bytes.len() && matches!(bytes[*i], b'0' | b'1') {
+            let v = bytes[*i] - b'0';
+            *i += 1;
+            Some(v)
+        } else {
+            None
+        }
+    };
+    let pt = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+    let sx = m[0].hypot(m[1]);
+    let sy = m[2].hypot(m[3]);
+    let rot = m[1].atan2(m[0]).to_degrees();
+    let flip = (m[0] * m[3] - m[1] * m[2]) < 0.0;
+
+    let mut out = String::with_capacity(d.len() + 32);
+    let (mut cx, mut cy, mut sx0, mut sy0) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let mut cmd = b' ';
+    loop {
+        skip_ws(&mut i);
+        if i >= bytes.len() { break; }
+        if bytes[i].is_ascii_alphabetic() {
+            cmd = bytes[i];
+            i += 1;
+        } else if cmd == b' ' {
+            break;
+        }
+        match cmd {
+            b'Z' | b'z' => {
+                out.push('Z');
+                cx = sx0; cy = sy0;
+                cmd = b' ';
+            }
+            b'M' | b'm' => {
+                let Some(x) = read_num(&mut i) else { break };
+                let Some(y) = read_num(&mut i) else { break };
+                let (nx, ny) = if cmd == b'm' { (cx + x, cy + y) } else { (x, y) };
+                let (tx, ty) = pt(nx, ny);
+                let _ = write!(out, "M{tx} {ty}");
+                cx = nx; cy = ny; sx0 = nx; sy0 = ny;
+                cmd = if cmd == b'm' { b'l' } else { b'L' };
+            }
+            b'L' | b'l' => {
+                let Some(x) = read_num(&mut i) else { break };
+                let Some(y) = read_num(&mut i) else { break };
+                let (nx, ny) = if cmd == b'l' { (cx + x, cy + y) } else { (x, y) };
+                let (tx, ty) = pt(nx, ny);
+                let _ = write!(out, "L{tx} {ty}");
+                cx = nx; cy = ny;
+            }
+            b'H' | b'h' => {
+                let Some(x) = read_num(&mut i) else { break };
+                let nx = if cmd == b'h' { cx + x } else { x };
+                let (tx, ty) = pt(nx, cy);
+                let _ = write!(out, "L{tx} {ty}");
+                cx = nx;
+            }
+            b'V' | b'v' => {
+                let Some(y) = read_num(&mut i) else { break };
+                let ny = if cmd == b'v' { cy + y } else { y };
+                let (tx, ty) = pt(cx, ny);
+                let _ = write!(out, "L{tx} {ty}");
+                cy = ny;
+            }
+            b'C' | b'c' => {
+                let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x), Some(y)) = (
+                    read_num(&mut i), read_num(&mut i), read_num(&mut i), read_num(&mut i), read_num(&mut i), read_num(&mut i)
+                ) else { break };
+                let (ax1, ay1, ax2, ay2, ax, ay) = if cmd == b'c' {
+                    (cx + x1, cy + y1, cx + x2, cy + y2, cx + x, cy + y)
+                } else {
+                    (x1, y1, x2, y2, x, y)
+                };
+                let ((t1x, t1y), (t2x, t2y), (tx, ty)) = (pt(ax1, ay1), pt(ax2, ay2), pt(ax, ay));
+                let _ = write!(out, "C{t1x} {t1y} {t2x} {t2y} {tx} {ty}");
+                cx = ax; cy = ay;
+            }
+            b'S' | b's' | b'Q' | b'q' => {
+                let (Some(x1), Some(y1), Some(x), Some(y)) = (
+                    read_num(&mut i), read_num(&mut i), read_num(&mut i), read_num(&mut i)
+                ) else { break };
+                let rel = matches!(cmd, b's' | b'q');
+                let (ax1, ay1, ax, ay) = if rel { (cx + x1, cy + y1, cx + x, cy + y) } else { (x1, y1, x, y) };
+                let ((t1x, t1y), (tx, ty)) = (pt(ax1, ay1), pt(ax, ay));
+                let op = if matches!(cmd, b'S' | b's') { 'S' } else { 'Q' };
+                let _ = write!(out, "{op}{t1x} {t1y} {tx} {ty}");
+                cx = ax; cy = ay;
+            }
+            b'T' | b't' => {
+                let (Some(x), Some(y)) = (read_num(&mut i), read_num(&mut i)) else { break };
+                let (ax, ay) = if cmd == b't' { (cx + x, cy + y) } else { (x, y) };
+                let (tx, ty) = pt(ax, ay);
+                let _ = write!(out, "T{tx} {ty}");
+                cx = ax; cy = ay;
+            }
+            b'A' | b'a' => {
+                let (Some(rx), Some(ry), Some(xrot), Some(la), Some(sw), Some(x), Some(y)) = (
+                    read_num(&mut i), read_num(&mut i), read_num(&mut i), read_flag(&mut i), read_flag(&mut i), read_num(&mut i), read_num(&mut i)
+                ) else { break };
+                let (ax, ay) = if cmd == b'a' { (cx + x, cy + y) } else { (x, y) };
+                let (tx, ty) = pt(ax, ay);
+                let nsw = if flip { 1 - sw } else { sw };
+                let _ = write!(out, "A{} {} {} {la} {nsw} {tx} {ty}", rx * sx, ry * sy, xrot + rot);
+                cx = ax; cy = ay;
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
+fn collect_svg_gradients(styled: &StyledTree, root: usize) -> std::collections::HashMap<String, sheet_css::Rgba> {
+    let mut raw_stops: std::collections::HashMap<String, Vec<sheet_css::Rgba>> = std::collections::HashMap::new();
+    let mut hrefs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    fn stop_attr<'a>(styled: &'a StyledTree, idx: usize, attr: &str) -> Option<&'a str> {
+        let attrs = &styled.nodes[idx].attributes;
+        if let Some(v) = attrs.get(attr) {
+            return Some(v.as_str());
+        }
+        attrs.get("style").and_then(|s| {
+            s.split(';').find_map(|decl| {
+                let (k, v) = decl.split_once(':')?;
+                (k.trim().eq_ignore_ascii_case(attr)).then_some(v.trim())
+            })
+        })
+    }
+    fn walk(
+        styled: &StyledTree,
+        i: usize,
+        raw_stops: &mut std::collections::HashMap<String, Vec<sheet_css::Rgba>>,
+        hrefs: &mut std::collections::HashMap<String, String>,
+    ) {
+        let node = &styled.nodes[i];
+        if let Some(tag) = node.tag() {
+            if tag.eq_ignore_ascii_case("lineargradient") || tag.eq_ignore_ascii_case("radialgradient") {
+                if let Some(id) = node.attributes.get("id").filter(|s| !s.is_empty()) {
+                    let mut stops = Vec::new();
+                    for &c in &node.children {
+                        let cn = &styled.nodes[c];
+                        if cn.tag().is_some_and(|t| t.eq_ignore_ascii_case("stop")) {
+                            let color = stop_attr(styled, c, "stop-color")
+                                .and_then(parse_color)
+                                .map(|cv| cv.resolve(cn.style.color))
+                                .unwrap_or(sheet_css::Rgba::BLACK);
+                            let alpha = stop_attr(styled, c, "stop-opacity")
+                                .map(str::to_owned)
+                                .as_ref()
+                                .and_then(|s| svg_alpha(Some(s)))
+                                .unwrap_or(1.0);
+                            stops.push(color.with_alpha(color.a * alpha));
+                        }
+                    }
+                    if !stops.is_empty() {
+                        raw_stops.insert(id.clone(), stops);
+                    } else if let Some(h) = node.attributes.get("href").or_else(|| node.attributes.get("xlink:href"))
+                        && let Some(target) = h.trim().strip_prefix('#')
+                    {
+                        hrefs.insert(id.clone(), target.to_owned());
+                    }
+                }
+                return;
+            }
+        }
+        for &child in &node.children {
+            walk(styled, child, raw_stops, hrefs);
+        }
+    }
+    walk(styled, root, &mut raw_stops, &mut hrefs);
+    let average = |stops: &[sheet_css::Rgba]| -> sheet_css::Rgba {
+        let n = stops.len() as f32;
+        let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for s in stops {
+            r += s.r as f32;
+            g += s.g as f32;
+            b += s.b as f32;
+            a += s.a;
+        }
+        sheet_css::Rgba {
+            r: (r / n).clamp(0.0, 1.0),
+            g: (g / n).clamp(0.0, 1.0),
+            b: (b / n).clamp(0.0, 1.0),
+            a: (a / n).clamp(0.0, 1.0),
+        }
+    };
+    let mut out = std::collections::HashMap::new();
+    for (id, stops) in &raw_stops {
+        out.insert(id.clone(), average(stops));
+    }
+    for (id, target) in hrefs {
+        for _ in 0..4 {
+            if let Some(stops) = raw_stops.get(&target) {
+                out.insert(id, average(stops));
+                break;
+            }
+            match out.get(&target).copied() {
+                Some(c) => { out.insert(id, c); break; }
+                None => break,
+            }
+        }
+    }
+    out
+}
+
 #[derive(Clone, Copy)]
 struct SvgInherit {
     fill: SvgPaint,
@@ -620,6 +908,7 @@ struct SvgInherit {
     width: f32,
     opacity: f32,
     round: bool,
+    matrix: [f32; 6],
 }
 
 /// An SVG basic shape (`path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`) as
@@ -690,24 +979,45 @@ struct SvgPath<'a> {
 }
 
 fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut impl FnMut(SvgPath<'a>)) {
-    fn walk<'a>(styled: &'a StyledTree, i: usize, inh: SvgInherit, root: bool, visit: &mut impl FnMut(SvgPath<'a>)) {
+    let gradients = collect_svg_gradients(styled, root);
+    fn walk<'a>(
+        styled: &'a StyledTree,
+        i: usize,
+        inh: SvgInherit,
+        root: bool,
+        gradients: &std::collections::HashMap<String, sheet_css::Rgba>,
+        visit: &mut impl FnMut(SvgPath<'a>),
+    ) {
         let node = &styled.nodes[i];
         let (Some(tag), Some(id)) = (node.tag(), node.node_id()) else { return };
-        if matches!(tag, "defs" | "symbol" | "clippath" | "mask" | "pattern" | "marker" | "filter") || node.style.display == sheet_css::style::Display::None {
+        if matches!(tag, "defs" | "symbol" | "clippath" | "mask" | "pattern" | "marker" | "filter" | "lineargradient" | "radialgradient")
+            || node.style.display == sheet_css::style::Display::None
+        {
             return;
         }
         let a = |k: &str| node.attributes.get(k);
+        let matrix = if root {
+            IDENTITY_MATRIX
+        } else {
+            mat_mul(inh.matrix, parse_svg_transform(a("transform")))
+        };
         let here = SvgInherit {
-            fill: SvgPaint::from_value(a("fill"), inh.fill),
-            stroke: SvgPaint::from_value(a("stroke"), inh.stroke),
+            fill: SvgPaint::from_value(a("fill"), inh.fill, gradients),
+            stroke: SvgPaint::from_value(a("stroke"), inh.stroke, gradients),
             fill_alpha: svg_alpha(a("fill-opacity")).unwrap_or(inh.fill_alpha),
             stroke_alpha: svg_alpha(a("stroke-opacity")).unwrap_or(inh.stroke_alpha),
             width: a("stroke-width").and_then(|w| w.trim_end_matches("px").parse().ok()).unwrap_or(inh.width),
             // The outer layout box applies the SVG root opacity.
             opacity: if root { 1.0 } else { inh.opacity * node.style.opacity },
             round: a("stroke-linecap").map(|c| c == "round").unwrap_or(inh.round),
+            matrix,
         };
-        if node.style.visible && let Some(data) = shape_d(tag, &a) {
+        if node.style.visible && let Some(raw_data) = shape_d(tag, &a) {
+            let data = if here.matrix == IDENTITY_MATRIX {
+                raw_data
+            } else {
+                transform_svg_path(&raw_data, here.matrix)
+            };
             let can_fill = tag != "line";
             visit(SvgPath {
                 id, data, width: here.width, round: here.round, opacity: here.opacity,
@@ -719,13 +1029,14 @@ fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut impl FnMut(Svg
             });
         }
         for &child in &node.children {
-            walk(styled, child, here, false, visit);
+            walk(styled, child, here, false, gradients, visit);
         }
     }
     walk(styled, root, SvgInherit {
         fill: SvgPaint::Solid(ColorValue::Rgba(sheet_css::Rgba::BLACK)), stroke: SvgPaint::None,
         fill_alpha: 1.0, stroke_alpha: 1.0, width: 1.0, opacity: 1.0, round: false,
-    }, true, visit);
+        matrix: IDENTITY_MATRIX,
+    }, true, &gradients, visit);
 }
 
 /// Paint on drawable SVG shapes, including inherited colours and resolved currentColor.

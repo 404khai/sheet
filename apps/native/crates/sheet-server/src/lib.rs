@@ -73,7 +73,7 @@ static TOOLS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_jso
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const WORKERS: usize = 16;
 
-pub const INSTRUCTIONS: &str = r#"Use getSelection for the current editor or selection, listDesigns for a named design. An explicit target and revision suffice. Keep draftId on every call for a branch, omit for Main.
+pub const INSTRUCTIONS: &str = r#"Use getSelection for the current editor or selection, listDesigns for a named design. Keep draftId on every call for a branch, omit for Main.
 
 Design craft first:
 - Let one subject or typographic idea dominate so the purpose and next action read in 3 seconds. Take color from material or light: 2-3 restrained grounds (main, stepped surface, optional deep contrast rail) + one purposeful accent; avoid preset purple, neon, heavy glow, and pure-white cards on cream.
@@ -81,17 +81,16 @@ Design craft first:
 - Budget exact frame width and height with zero dead voids, clipping, or unlabeled charts. Give original artwork and covers multi-tone depth (light/mid/dark tones, consistent light direction, detail across silhouette, parts and fine marks) so nothing reads flat.
 
 Fast, low-token builds:
+- When listDesigns shows revision 0 (blank), skip all other discovery tools (getTreeSummary, checkFonts for system fonts, gitStatus) and go straight to writeHtml.
 - On a blank desktop canvas for a single-screen frame, write ONE complete sized root (<div data-name="…" style="width:1200px;height:800px">) with <style> (:root variables + shared classes) in a single writeHtml call with preview:"final".
-- For mobile (use createFrame with the requested preset and respect device.safeArea) or multi-section pages, call createFrame first (omit left/top for free space), then build inside frameId in 1-2 cohesive writeHtml calls with preview:"final" on the last call. Give major containers data-name attributes—writeHtml returns namedIds and stylesheetIds so you never need extra getTreeSummary lookups.
-- Keep HTML and CSS concise: short class names, shared rules, no redundant comments, <sheet-icon name='search'/> for bundled icons, and data-sheet-repeat='height:8 24 12' for repeated marks. For geometric artwork (triangles, arcs, polygons), use inline <svg> or rounded/rotated boxes—avoid clip-path and CSS border-triangle hacks.
+- For mobile presets (createFrame, respecting device.safeArea) or multi-section pages, call createFrame first (omit left/top for free space), then 1-2 cohesive writeHtml calls inside frameId with preview:"final" on the last call. Add data-name on major containers; writeHtml returns namedIds and stylesheetIds.
+- Keep HTML/CSS lean without sacrificing craft: put shared styles in <style> classes instead of repeating inline styles, use <sheet-icon name='search'/> for bundled icons, and ALWAYS use <i class='bar' data-sheet-repeat='height:14 28 20 ...'/> for waveforms, bars, or repeated marks instead of hand-writing dozens of elements. Use CSS linear-gradient/radial-gradient on <div> layers for gradients and crisp inline <svg> with solid fills/strokes (10-30 intentional shapes, not hundreds of micro-paths; avoid <defs>/url(#...), clip-path, and border-triangle hacks).
 
-For a separate screen, variant or design system, keep the original intact. Omit parentId, replaceId and root insets on writeHtml (or call createFrame omitting left/top) so Sheet finds free space, and use cssScope:"local" for frame-specific rules.
+For a separate screen, variant or design system, omit parentId, replaceId and root insets on writeHtml (or createFrame omitting left/top) and use cssScope:"local".
 
-Inspect the returned PNG critically for dead voids, alignment, contrast, clipping, missing data labels and generic clutter. If a real defect stands out, fix it in at most ONE targeted call (writeHtml with replaceId on the affected namedIds container + preview:"final", or setText/setVariables)—avoid multi-call micro-tweaks or getTreeSummary loops. If the frame already looks sharp and complete, stop immediately (a complete preview:"final" already ended presence; otherwise call finishWork once).
+Inspect the returned PNG once for dead voids, alignment, contrast, clipping, or missing details. Fix a real defect in at most ONE targeted call (writeHtml replaceId on the affected namedIds container + preview:"final", or setText/setVariables). When preview:"final" returns finished:true and the frame looks sharp, stop immediately—do NOT call finishWork.
 
-Reuse existing variables and components (use setVariables for token changes). Prefer getTreeSummary queries or getWebDocument nodeIds. Use expectedRevision for dependent writes. Reuse transaction.id or idempotencyKey only for identical retries. On stale, reread and replan once with a fresh key. Coordinate with other agents and reread overlapping edits.
-
-For website copies use captureWebsite. For code sync review previewComponentSync edits with the user before applying and confirming. Never overwrite source with exportCode. For review comments claim the thread, read its context, fix on a branch and proposeFix unless allowDirectFix permits Main."#;
+Reuse variables/components (setVariables for tokens). Use expectedRevision for dependent writes; reuse transaction.id/idempotencyKey only on identical retries. For website copies use captureWebsite; for code sync review previewComponentSync first; for review comments claim, fix on a branch, and proposeFix."#;
 
 #[derive(Debug)]
 pub enum ServeError {

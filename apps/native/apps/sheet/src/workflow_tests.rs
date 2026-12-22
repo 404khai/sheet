@@ -1417,6 +1417,49 @@ fn escape_dismisses_permanent_delete_without_archiving_the_design() {
 }
 
 #[test]
+fn canvas_shift_click_toggles_siblings_even_over_nested_content() {
+    use rune::{Mods, PhysicalInput};
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        for x in [40., 260.] {
+            ed.add_rect(db, [x, 60., 200., 140.]);
+            ed.add_rect(db, [x + 40., 90., 120., 80.]);
+        }
+        ed.fitted = true;
+        ed.set_camera([120., 180.], 1.);
+        ed.select(None);
+    });
+    let ed = app.editor().expect("editor");
+    let ids = ed.doc.roots.clone();
+    let children = ids.iter().map(|id| ed.index.children(id)[0].clone()).collect::<Vec<_>>();
+    let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
+    rt.frame(0.);
+    let mut click = |x: f32, shift: bool, expected: &[String]| {
+        let ed = rt.state.editor().expect("editor");
+        let x = ed.viewport[0] + ed.pan[0] + x * ed.zoom;
+        let y = ed.viewport[1] + ed.pan[1] + 130. * ed.zoom;
+        rt.physical_input(PhysicalInput::Modifiers(Mods { shift, ..Default::default() }));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        let ed = rt.state.editor().expect("editor");
+        assert_eq!(ed.selection().cloned().collect::<Vec<_>>(), expected, "at {x}, {y}, shift {shift}");
+    };
+    click(140., false, &ids[..1]);
+    click(360., true, &ids);
+    click(360., true, &ids[..1]);
+    click(360., true, &ids);
+    click(140., true, &ids[1..]);
+    click(250., true, &[]);
+    // Ordinary clicks still drill in. Shift-click in another container starts over.
+    click(140., false, &ids[..1]);
+    click(140., false, &children[..1]);
+    click(360., true, &children[1..]);
+}
+
+#[test]
 fn shift_click_nudges_and_groups_siblings_without_changing_their_order() {
     use rune::{Key, KeyEvent, Mods, PhysicalInput};
     let mut app = App::init_at(":memory:".into(), true);

@@ -12,15 +12,13 @@ import { fileURLToPath } from 'node:url';
 import { arch, homedir, platform, release } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import {
-  protocol,
   brief,
-  model,
-  effort,
   digest,
   instructions,
   makeArgs,
   templateHash,
 } from './protocol.mjs';
+import { defaultProfile } from './profiles.mjs';
 
 export const root = fileURLToPath(new URL('../runs/', import.meta.url));
 export const read = (file) => JSON.parse(readFileSync(file, 'utf8'));
@@ -35,13 +33,25 @@ export function createAttempt(folder = root) {
 
 // Presence only. Do not read or hash personal settings or instructions.
 // Configuration can also come from sources this short check cannot detect.
-export function contextSignals(cwd, home = homedir(), exists = existsSync) {
+export function contextSignals(cwd, home = homedir(), exists = existsSync, engine = 'claude') {
   const ancestors = [];
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
     ancestors.push(dir);
     if (dir === dirname(dir)) break;
   }
   const found = (dir, files) => files.some((file) => exists(join(dir, file)));
+  if (engine === 'codex') {
+    const profile = join(home, '.codex');
+    const instructions = ['AGENTS.md', 'AGENTS.override.md'];
+    return {
+      profile_instructions: found(profile, instructions),
+      profile_settings: found(profile, ['config.toml', 'hooks.json']),
+      ancestor_instructions: ancestors.some((dir) => found(dir, instructions)),
+      ancestor_settings: ancestors.some(
+        (dir) => dir !== home && found(join(dir, '.codex'), ['config.toml', 'hooks.json']),
+      ),
+    };
+  }
   const profile = join(home, '.claude');
   return {
     profile_instructions: found(profile, ['CLAUDE.md', 'rules']),
@@ -58,20 +68,23 @@ export function contextSignals(cwd, home = homedir(), exists = existsSync) {
   };
 }
 
-export function settings(dir, args, video, binaryHash) {
-  if (!isDeepStrictEqual(args, makeArgs(dir)) || typeof video !== 'boolean')
+export function settings(dir, args, video, binaryHash, profile = defaultProfile) {
+  if (!isDeepStrictEqual(args, makeArgs(dir, profile)) || typeof video !== 'boolean')
     throw Error('The launch arguments do not match the benchmark settings.');
   return {
-    protocol,
+    protocol: profile.protocol,
     tool: 'Sheet',
     adapter: 'sheet',
     sheet_mcp_sha256: binaryHash,
     prompt: brief,
     prompt_sha256: digest(brief),
-    requested_model: model,
-    effort,
+    ...(profile.engine === 'codex'
+      ? { engine: 'codex', provider: profile.provider, approvals_reviewer: profile.approvals_reviewer }
+      : {}),
+    requested_model: profile.model,
+    effort: profile.effort,
     instructions_sha256: digest(instructions),
-    launch_template_sha256: templateHash(),
+    launch_template_sha256: templateHash(profile),
     os: platform(),
     os_release: release(),
     architecture: arch(),

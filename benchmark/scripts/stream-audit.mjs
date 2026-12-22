@@ -1,8 +1,9 @@
 // Inspect only structured signals. Never persist CLI payloads, IDs, tool
 // names, error messages, account details, URLs or server instructions.
-import { digest, effort, model } from './protocol.mjs';
+import { digest } from './protocol.mjs';
+import { defaultProfile } from './profiles.mjs';
 
-export function streamAudit(fail) {
+export function streamAudit(fail, { model, effort } = defaultProfile) {
   const errors = new Set();
   let unnamedErrors = 0,
     retries = 0,

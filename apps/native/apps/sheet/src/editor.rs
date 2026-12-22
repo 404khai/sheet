@@ -144,6 +144,11 @@ struct CachedPageLayout {
     frame_gens: HashMap<NodeId, u64>,
 }
 
+pub(crate) struct ImportDisplay {
+    page: PageId,
+    layout: external::PageLayout,
+}
+
 pub struct Editor {
     pub design: DesignSummary,
     pub doc: Arc<Document>,
@@ -185,6 +190,7 @@ pub struct Editor {
     pub fields: Vec<PropField>,
     pub new_prop: TextEdit,
     pub text_edit: Option<TextEdit>,
+    pub text_field_focused: bool,
     pub name_edit: Option<TextEdit>,
     pub status: Option<String>,
     /// Agents working in this design now, from the server's presence.
@@ -873,6 +879,7 @@ impl Editor {
             fields: Vec::new(),
             new_prop: TextEdit::new(""),
             text_edit: None,
+            text_field_focused: false,
             name_edit: None,
             status: None,
             agents: Vec::new(),
@@ -2277,6 +2284,7 @@ impl Editor {
     /// Parked tabs keep their editable state. The player belongs to the visible
     /// screen, which will produce fresh pixel handles when the tab is restored.
     pub fn park(&mut self) {
+        self.text_field_focused = false;
         self.display_lists.take();
         self.page_layouts.clear();
         self.agent_motion.clear();
@@ -2909,6 +2917,26 @@ impl Editor {
         if let Some(inverse) = self.commit_with_assets(db, tx, &[], false) {
             self.record_undo(inverse);
         }
+    }
+
+    /// Prepare the imported destination page without running layout on the UI thread.
+    pub(crate) fn prepare_import_display(doc: &Document, root: &str, images: &sheet_render::Images) -> ImportDisplay {
+        let page = doc.top_of(root).filter(|top| doc.is_page_node(top)).map(str::to_owned);
+        let layout = external::PageLayout::full(doc, &page, images, None);
+        ImportDisplay { page, layout }
+    }
+
+    pub(crate) fn accept_import(&mut self, db: &Db, revision: i64, document: Arc<Document>, display: ImportDisplay) {
+        match &mut self.branch {
+            Some(branch) => branch.revision = revision,
+            None => self.design.revision = revision,
+        }
+        self.status = None;
+        self.stop_motion();
+        self.doc = document;
+        self.reset_page(display.page);
+        self.install_layout(display.layout);
+        self.remember_comment_positions(db);
     }
 
     pub(crate) fn accept_commit(&mut self, db: &Db, revision: i64, document: Arc<Document>) {

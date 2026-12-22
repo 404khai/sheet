@@ -100,7 +100,7 @@ The local server binds to loopback (`127.0.0.1:4100` by default) and answers:
 | `GET /api/asset/:id` | Serves a stored image/media asset |
 | `GET /api/handoff/:token` | Serves a signed, expiring hand-off bundle (and `/api/handoff/:token/asset/:id`) |
 | `GET /api/play/:token` | Serves the signed live browser Play shell, rendered frame HTML, assets, and native Compare captures |
-| `POST /api/capture` | Receives page captures from the [Capture to Sheet](./browser-capture.md) Chrome extension |
+| `POST /api/capture` | Receives page captures from the [Sheet Web Capture](./browser-capture.md) Chrome extension |
 
 The server rejects non-loopback origins and never exposes your designs to the network unless you explicitly bind or forward it yourself. Do not expose the local server publicly.
 

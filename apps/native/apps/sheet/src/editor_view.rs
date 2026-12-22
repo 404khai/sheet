@@ -335,7 +335,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
     let head = here == Band::Head;
     let ink = if head || hovered { t.ink } else if generic && glyph == "app-window" { t.muted_fg }
         else { t.ink.alpha(if frame { 0.94 } else { 0.82 }) };
-    let text = label(name.clone(), rune::TextStyle { weight: if head { 540. } else if frame { 480. } else { 400. }, ..ty::SM },
+    let text = label(name.replace(['\r', '\n'], " "), rune::TextStyle { weight: if head { 540. } else if frame { 480. } else { 400. }, ..ty::SM },
         if head && bound { t.ink } else { tint.unwrap_or(ink) });
     let mark_ink = tint.unwrap_or(if head { group_tint } else if frame { t.muted_fg } else { t.muted_fg.alpha(0.78) });
     let mark = el().size(16., 20.).center().child(if has_kids && hovered {
@@ -1397,22 +1397,27 @@ fn asset_row(t: &Theme, ed: &Editor, i: usize, columns: usize) -> El {
     cells
 }
 
-/// The Shaders tab: every shader running live; press one to place it on the page.
+/// Keep the gallery usable when the CPU painter can't show live shaders.
 fn shaders(t: &Theme, ed: &Editor) -> El {
     let (w, h) = crate::editor::GALLERY_TILE;
     let mut grid = row().w_full().flex_wrap().gap(8.0).px(12.0).py(12.0);
+    if ed.shader_frames.gallery.is_empty() {
+        grid = grid.child(label("Shader previews need a compatible GPU. You can still add and edit shaders.", ty::SM, t.muted_fg).wrap().w_full());
+    }
     for shader in sheet_shaders::all() {
         let name = shader.name.clone();
-        let mut tile = el().size(w, h).radius(8.0).clip_rounded(8.0).fill(t.well);
-        if let Some(px) = ed.shader_frames.gallery.get(shader.name.as_str()) {
-            tile = tile.child(el().size(w, h).pixels_fit(px, rune::SurfaceFit::Fill));
-        }
-        grid = grid.child(
-            col().key(format!("shader/{}", shader.name)).gap(4.0).focusable(true).help(shader.description.clone())
-                .child(tile)
+        let item = if let Some(px) = ed.shader_frames.gallery.get(shader.name.as_str()) {
+            col().gap(4.0)
+                .child(el().size(w, h).radius(8.0).clip_rounded(8.0).fill(t.well)
+                    .child(el().size(w, h).pixels_fit(px, rune::SurfaceFit::Fill)))
                 .child(label(shader.label.clone(), ty::XS, t.muted_fg).w(w).truncate())
-                .on_press(move |s: &mut App| s.with_editor(|e, db| e.insert_shader(db, &name))),
-        );
+        } else {
+            row().w_full().h(28.).items_center().px(8.).radius(8.).hover(t.hover).felt()
+                .child(label(shader.label.clone(), ty::SM, t.ink).grow(1.).truncate())
+                .child(icon("plus", 14., t.muted_fg))
+        };
+        grid = grid.child(item.key(format!("shader/{}", shader.name)).focusable(true).help(shader.description.clone())
+            .on_press(move |s: &mut App| s.with_editor(|e, db| e.insert_shader(db, &name))));
     }
     col().key("shaders").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(grid)
 }
@@ -2239,7 +2244,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
                 ed.pen_hover = hover;
                 return;
             }
-            let hit = ed.hit(ed.to_page([p.x, p.y])).map(|h| if tx.mods().cmd || tx.mods().ctrl { h } else { ed.pick(&h) });
+            let hit = ed.hit(ed.to_page([p.x, p.y])).map(|h| pointer_target(ed, &h, tx.mods(), 1));
             if hit == ed.hovered {
                 tx.live_only();
             } else {
@@ -2254,6 +2259,24 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
     let world = world.instant_changes();
     surface.child(world)
         .child(overlay(t, ed, scale))
+}
+
+/// Shift toggles at the selection's level, even over a child of the primary
+/// selection or when repeated presses would normally drill into a layer.
+fn pointer_target(ed: &Editor, deepest: &str, mods: rune::Mods, clicks: u32) -> NodeId {
+    if mods.cmd || mods.ctrl || (!mods.shift && clicks >= 2) {
+        return deepest.to_owned();
+    }
+    if mods.shift && let Some(selected) = ed.selected.as_ref().and_then(|id| ed.doc.nodes.get(id)) {
+        let mut at = ed.doc.nodes.get(deepest);
+        while let Some(node) = at {
+            if node.parent_id() == selected.parent_id() {
+                return node.id().to_owned();
+            }
+            at = node.parent_id().and_then(|id| ed.doc.nodes.get(id));
+        }
+    }
+    ed.pick(deepest)
 }
 
 /// What a canvas drag does, by phase.
@@ -2341,11 +2364,13 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
             }
             let deepest = ed.hit(p);
             ed.stop_motion();
-            let direct = d.press_mods().cmd || d.press_mods().ctrl || d.clicks >= 2;
-            let hit = deepest.as_ref().map(|h| if direct { h.clone() } else { ed.pick(h) });
-            if d.press_mods().shift {
+            let mods = d.press_mods();
+            let hit = deepest.as_ref().map(|h| pointer_target(ed, h, mods, d.clicks));
+            if mods.shift {
                 if let Some(id) = hit {
                     ed.select_pointer(id, true);
+                } else {
+                    ed.select(None);
                 }
                 ed.gesture = Gesture::Inert;
                 return;

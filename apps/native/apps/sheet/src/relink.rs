@@ -37,7 +37,7 @@ enum Phase {
     Working(String),
     Choose,
     Ready(Review),
-    Saving(usize),
+    Saving(usize, usize),
     Message(String),
 }
 enum Event {
@@ -49,7 +49,7 @@ enum Event {
 }
 
 pub fn open(app: &mut App, tx: &mut Tx) {
-    if app.figma_import.review.is_some() {
+    if app.figma_import.review.is_some() || app.figma_import.is_importing() {
         return;
     }
     let Some(editor) = app.editor() else {
@@ -91,6 +91,10 @@ pub fn open(app: &mut App, tx: &mut Tx) {
 }
 
 impl Dialog {
+    pub fn saving(&self) -> bool {
+        matches!(self.phase, Phase::Saving(..))
+    }
+
     fn start(
         &mut self,
         tx: &mut Tx,
@@ -154,13 +158,17 @@ impl Dialog {
         if operations.is_empty() {
             return;
         }
-        self.phase = Phase::Saving(operations.len());
-        self.start(tx, move |db, id, rev, _| {
-            db.apply(
+        self.phase = Phase::Saving(0, operations.len());
+        self.start(tx, move |db, id, rev, send| {
+            db.apply_import_with_progress(
                 &id,
+                None,
                 rev,
                 &Transaction::new("Relink components", operations),
-                "editor",
+                &[],
+                &mut |i, n| {
+                    let _ = send.send(Event::Progress(i, n));
+                },
             )
             .map(Event::Saved)
         });
@@ -176,7 +184,11 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let event = loop {
         match rx.try_recv() {
             Ok(Event::Progress(i, n)) => {
-                d.phase = Phase::Working(format!("Checked {i} of {n} references"));
+                d.phase = if d.saving() {
+                    Phase::Saving(i, n)
+                } else {
+                    Phase::Working(format!("Checked {i} of {n} references"))
+                };
                 changed = true;
             }
             Ok(event) => break event,
@@ -207,7 +219,11 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             inverse,
             ..
         }) => {
-            let count = if let Phase::Saving(n) = d.phase { n } else { 0 };
+            let count = if let Phase::Saving(_, n) = d.phase {
+                n
+            } else {
+                0
+            };
             if let (Ok(db), crate::Screen::Editor(ed)) = (&app.db, &mut app.screen)
                 && ed.design.id == d.design
                 && ed.branch.is_none()
@@ -234,7 +250,7 @@ fn close(app: &mut App) {
         .figma_import
         .review
         .as_ref()
-        .is_some_and(|d| matches!(d.phase, Phase::Saving(_)))
+        .is_some_and(|d| matches!(d.phase, Phase::Saving(..)))
     {
         app.figma_import.review = None;
     }
@@ -247,7 +263,7 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
         t.ink,
     ));
     let mut actions = row().w_full().gap(8.).justify_end();
-    if !matches!(d.phase, Phase::Saving(_)) {
+    if !matches!(d.phase, Phase::Saving(..)) {
         actions = actions.child(secondary(t, "relink/close", "Close").on_press(close));
     }
     let mut list = col().w_full().gap(6.);
@@ -255,9 +271,13 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
         Phase::Working(text) | Phase::Message(text) => {
             list = list.child(label(text.clone(), ty::SM, t.ink).wrap().w_full())
         }
-        Phase::Saving(count) => {
+        Phase::Saving(done, count) => {
             list = list.child(label(
-                format!("Verifying and saving {count} links…"),
+                if done == count {
+                    "Saving links…".to_string()
+                } else {
+                    format!("Applying {done} of {count} links…")
+                },
                 ty::SM,
                 t.ink,
             ))

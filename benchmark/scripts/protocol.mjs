@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { codexArgs } from './codex-profile.mjs';
+import { defaultProfile, profileFor } from './profiles.mjs';
 
-export const protocol = 'signal-v2-sheet';
-export const model = 'claude-opus-5-5';
-export const effort = 'medium';
+// The original series. Pass a profile for any other agent.
+export const { protocol, model, effort } = defaultProfile;
 export const settingSources = ['--setting-sources', 'project'];
 export const digest = (value) => createHash('sha256').update(value).digest('hex');
 export const brief = readFileSync(new URL('../prompt.txt', import.meta.url), 'utf8').trim();
@@ -27,11 +28,12 @@ export function sheetConfig(dir) {
   };
 }
 
-export function makeArgs(dir) {
+export function makeArgs(dir, profile = defaultProfile) {
+  if (profile.engine === 'codex') return codexArgs(sheetConfig(dir), instructions, brief, profile);
   return [
     '-p',
-    '--model', model,
-    '--effort', effort,
+    '--model', profile.model,
+    '--effort', profile.effort,
     '--output-format', 'stream-json',
     '--verbose',
     '--no-session-persistence',
@@ -48,8 +50,13 @@ export function makeArgs(dir) {
 }
 
 // Ignore machine-specific and per-attempt paths when comparing settings.
-export function templateHash() {
-  const args = makeArgs('ATTEMPT');
+export function templateHash(profile = defaultProfile) {
+  const args = makeArgs('ATTEMPT', profile);
+  if (profile.engine === 'codex') {
+    const prefix = 'mcp_servers.sheet.command=';
+    args[args.findIndex((v) => v.startsWith(prefix))] = prefix + JSON.stringify(executable);
+    return digest(JSON.stringify(args));
+  }
   const config = args.indexOf('--mcp-config') + 1;
   const servers = JSON.parse(args[config]);
   servers.mcpServers.sheet.command = executable;
@@ -58,7 +65,8 @@ export function templateHash() {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  console.log('Sheet only · 1 attempt ·', model, '·', effort, 'effort');
+  const profile = profileFor(process.argv[2]);
+  console.log('Sheet only · 1 attempt ·', profile.model, '·', profile.effort, 'effort');
   console.log(brief);
   console.log('Plan only. No editor, recording or model call.');
 }
