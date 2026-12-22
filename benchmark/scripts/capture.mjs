@@ -92,18 +92,26 @@ export function windowCapture(file, ui, { probe = probeDuration, origin = perfor
   return { stop: finish, cancel: finish };
 }
 
-export async function startCapture(
+export async function startCapture(file, region, options) {
+  const rect = parseRegion(region);
+  return startMovie(file, '/usr/sbin/screencapture', ['-v', '-x', '-T0', '-R' + rect], options);
+}
+
+// Both native recorders share the same preservation, timing and coverage checks.
+// The window helper sends a fixed acknowledgement only after recording starts.
+export async function startMovie(
   file,
-  region,
+  command,
+  args,
   {
     launch = spawn,
     probe = probeDuration,
     preroll = 2000,
     tail = 1000,
     now = () => performance.now(),
+    readyTimeout = 0,
   } = {},
 ) {
-  const rect = parseRegion(region);
   if (!isAbsolute(file) || !/\.mov$/i.test(file))
     throw new Error('Use an absolute .mov output path.');
   if (existsSync(file)) throw new Error('Already recorded. Refusing to overwrite ' + file);
@@ -116,14 +124,16 @@ export async function startCapture(
   const tempDir = mkdtempSync(join(parent, '.capture-'));
   const movie = join(tempDir, 'region.mov');
   // Keep stdin open. A terminal keypress or an EOF can end screencapture early.
-  const child = launch('/usr/sbin/screencapture', ['-v', '-x', '-T0', '-R' + rect, movie], {
+  const child = launch(command, [...args, movie], {
     stdio: ['pipe', 'ignore', 'pipe'],
   });
   let diagnostic = '',
     closed = false,
     stopping;
+  const ready = Promise.withResolvers();
   child.stderr.on('data', (chunk) => {
     diagnostic = (diagnostic + chunk).slice(-1024);
+    if (readyTimeout && /(?:^|\n)window-recording-ready\n/.test(diagnostic)) ready.resolve(true);
   });
   const interrupt = () => {
     if (!closed) child.kill('SIGINT');
@@ -140,8 +150,20 @@ export async function startCapture(
     });
   });
   const failure = (capture) => {
+    // Store only fixed helper codes. OS diagnostics can include private paths.
+    if (readyTimeout && capture?.coverage) {
+      const failure = diagnostic.split(/\r?\n/).find(line =>
+        ['window-target-unavailable','window-target-lost'].includes(line));
+      if (failure) {
+        capture.coverage.window_failure = failure;
+        capture.coverage.status = 'unknown';
+        capture.start = null;
+      }
+    }
     const error = new Error(
-      'Screen capture failed or ended early. Check the region and macOS Screen Recording access. ' +
+      (readyTimeout
+        ? 'Window recording failed or ended early. Check the window and macOS Screen Recording access. '
+        : 'Screen capture failed or ended early. Check the region and macOS Screen Recording access. ') +
         diagnostic.trim(),
     );
     error.capture = capture;
@@ -163,7 +185,21 @@ export async function startCapture(
       /* retain any partial recording */
     }
   }
-  await Promise.race([done, wait(preroll)]);
+  if (readyTimeout) {
+    const deadline = setTimeout(() => ready.resolve(false), readyTimeout);
+    const started = await Promise.race([ready.promise, done.then(() => false)]);
+    clearTimeout(deadline);
+    if (!started && !closed) {
+      diagnostic = 'Timed out waiting for the selected window to start recording.';
+      interrupt();
+      const force = setTimeout(() => {
+        if (!closed) child.kill('SIGKILL');
+      }, 3000);
+      await done;
+      clearTimeout(force);
+    }
+  }
+  if (!closed) await Promise.race([done, wait(preroll)]);
   if (closed) {
     preserve();
     throw failure({

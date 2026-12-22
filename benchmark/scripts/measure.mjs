@@ -1,6 +1,10 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { createMeter } from './meter.mjs';
+import { createCodexMeter, isCodexEnd } from './codex-meter.mjs';
+import { codexDiagnostics } from './codex-diagnostics.mjs';
+import { localTrace, runtimeProfile } from './runtime-profile.mjs';
+import { defaultProfile } from './profiles.mjs';
 import { settingSources } from './protocol.mjs';
 
 // Use an already signed-in CLI. Do not pass unrelated shell variables, API
@@ -39,16 +43,33 @@ export function checkLogin(cwd, launch = spawnSync) {
     throw Error('Could not verify Claude Code login. Check claude auth status. No attempt started.');
 }
 
+// Names of Sheet's own published tools only, never arguments or results.
+function sheetCalls(event) {
+  const publicName = (name) => typeof name === 'string' && /^[a-zA-Z]{1,40}$/.test(name);
+  if (event?.type === 'item.started' && event.item?.type === 'mcp_tool_call')
+    return event.item.server === 'sheet' && publicName(event.item.tool) ? [event.item.tool] : [];
+  if (event?.type !== 'assistant' || !Array.isArray(event.message?.content)) return [];
+  return event.message.content
+    .filter((b) => b?.type === 'tool_use' && typeof b.name === 'string' && b.name.startsWith('mcp__sheet__'))
+    .map((b) => b.name.slice('mcp__sheet__'.length))
+    .filter(publicName);
+}
+
 export async function measure(
   args,
   cwd,
-  { launch = spawn, now = () => performance.now(), display = process.stdout.isTTY } = {},
+  { launch = spawn, now = () => performance.now(), display = process.stdout.isTTY, profile = defaultProfile } = {},
 ) {
-  const meter = createMeter();
+  const codex = profile.engine === 'codex';
+  const meter = codex ? createCodexMeter() : createMeter(profile);
   const env = launchEnvironment();
-  const options = { cwd, stdio: ['ignore', 'pipe', 'ignore'], env };
+  if (codex) env.RUST_LOG = localTrace;
+  const options = { cwd, stdio: ['ignore', 'pipe', codex ? 'pipe' : 'ignore'], env };
   const started = now();
-  const child = launch('claude', args, options);
+  const child = launch(codex ? 'codex' : 'claude', args, options);
+  const diagnostics = codex ? codexDiagnostics(child.stderr) : null;
+  const runtime = codex ? runtimeProfile(child.stderr) : null;
+  const calls = [];
   const closed = new Promise((resolve) => {
     child.once('error', () => resolve(null));
     child.once('close', (code) => resolve(code));
@@ -71,8 +92,8 @@ export async function measure(
           '   ' +
           (((ended ?? now()) - started) / 1000).toFixed(1) +
           ' s   ' +
-          live.toLocaleString('en-US') +
-          ' tokens    ',
+          (codex && !live ? 'tokens pending' : live.toLocaleString('en-US') + ' tokens') +
+          '    ',
       );
     }, 200);
   try {
@@ -86,16 +107,27 @@ export async function measure(
         invalid = true;
         continue;
       }
-      if (event?.type === 'result') ended ??= at;
+      if (codex ? isCodexEnd(event) : event?.type === 'result') ended ??= at;
+      diagnostics?.observe(event);
+      runtime?.observe(event);
+      for (const name of sheetCalls(event)) calls.push([(at - started) / 1000, name]);
       live = meter.push(event, (at - started) / 1000);
     }
     const code = await closed;
     const report = meter.finish(code);
+    report.tool_calls = calls;
+    runtime?.apply(report);
+    if (codex && report.status === 'pending_review' && (!report.observed_model || !report.observed_effort))
+      report.reasons.push('Unverified Codex runtime profile.');
     if (invalid) report.reasons.push('Invalid JSON in stream.');
     if (interrupted) report.reasons.push('Interrupted by operator.');
     if (report.reasons.length) report.status = 'excluded';
+    if (diagnostics && report.status === 'excluded')
+      report.codex_failure = diagnostics.failure(code);
     return { report, started, ended };
   } finally {
+    runtime?.dispose();
+    diagnostics?.dispose();
     clearInterval(timer);
     if (display) process.stdout.write('\n');
     process.removeListener('SIGINT', interrupt);

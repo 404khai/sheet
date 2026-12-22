@@ -4,22 +4,27 @@ import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as wait } from 'node:timers/promises';
-import { binary, brief, digest, effort, makeArgs, model } from './protocol.mjs';
+import { binary, brief, digest, makeArgs } from './protocol.mjs';
+import { defaultProfile, profileFor, profiles } from './profiles.mjs';
+import { codexPreflight } from './codex-profile.mjs';
+import { selectWindow } from './window.mjs';
 import { contextSignals, createAttempt, save, settings } from './attempts.mjs';
 import { inspectSheet, prepareSheet } from './sheet.mjs';
 import { startCapture, windowCapture } from './capture.mjs';
 import { regionPrompt } from './region.mjs';
-import { checkLogin, measure } from './measure.mjs';
+import { checkLogin, launchEnvironment, measure } from './measure.mjs';
 
 export async function recordAttempt(
-  { dir, cwd, id, binaryHash, region, context },
+  { dir, cwd, id, binaryHash, region, context, profile = defaultProfile, version = null },
   { capture = startCapture, run = measure, inspect = inspectSheet, countdown = 4000 } = {},
 ) {
-  const launch = Object.freeze(makeArgs(dir));
+  const launch = Object.freeze(makeArgs(dir, profile));
   save(join(dir, 'settings.json'), {
-    ...settings(dir, launch, Boolean(region), binaryHash),
+    ...settings(dir, launch, Boolean(region), binaryHash, profile),
     ...(region === 'window' ? { capture_method: 'external_window' } : {}),
+    ...(region === 'native_window' ? { capture_method: 'window' } : {}),
     context,
+    ...(version ? { cli_version: version } : {}),
   });
   let recorder, report, started, ended;
   let stage = 'The Signal design was not verified as blank.';
@@ -30,7 +35,7 @@ export async function recordAttempt(
     stage = 'Capture did not start.';
     if (region) recorder = await capture(join(dir, 'canvas.mov'), region);
     stage = 'The process could not be measured.';
-    ({ report, started, ended } = await run(launch, cwd));
+    ({ report, started, ended } = await run(launch, cwd, { profile }));
   } catch (error) {
     report ??= {
       reasons: [],
@@ -70,38 +75,47 @@ export async function recordAttempt(
     }
     if (report.reasons.length) report.status = 'excluded';
   }
+  if (version) report.cli_version = version;
   save(join(dir, 'measurement.json'), report);
   return report;
 }
 
 async function main(argv) {
   if (!argv.length || argv[0] === '--help') {
-    console.log('Usage: npm run record -- sheet [--no-video | --video | --window-video]');
+    console.log('Usage: npm run record -- sheet [--profile ID] [--no-video | --video | --window | --window-video]');
+    for (const p of Object.values(profiles)) console.log(' ', p.id, '·', p.model, '·', p.effort, 'effort');
     console.log('Requires interactive confirmation. Video is off by default.');
     return;
   }
-  const [key, flag = '--no-video'] = argv;
-  if (key !== 'sheet' || argv.length > 2 || !['--video', '--no-video', '--window-video'].includes(flag))
+  const [key, ...rest] = argv;
+  let profile = defaultProfile;
+  if (rest[0] === '--profile') profile = profileFor(rest.splice(0, 2)[1] ?? '');
+  const [flag = '--no-video'] = rest;
+  if (key !== 'sheet' || rest.length > 1 || !['--video', '--no-video', '--window', '--window-video'].includes(flag))
     throw Error('Only Sheet is supported. See npm run record -- --help.');
   if (!process.stdin.isTTY) throw Error('Use an interactive terminal to confirm a live attempt.');
   const video = flag !== '--no-video';
   const external = flag === '--window-video';
+  const native = flag === '--window';
+  const codex = profile.engine === 'codex';
   if (video && process.platform !== 'darwin') throw Error('Video requires macOS.');
   try {
     accessSync(binary, constants.X_OK);
   } catch {
     throw Error('Build sheet-mcp first. See benchmark/README.md.');
   }
-  console.log('Sheet ·', model, '·', effort, 'effort');
+  console.log('Sheet ·', profile.model, '·', profile.effort, 'effort');
   console.log(brief);
   const cwd = mkdtempSync(join(tmpdir(), 'sheet-signal-'));
   const ui = createInterface({ input: process.stdin, output: process.stdout });
+  let recorder;
   try {
-    checkLogin(cwd);
-    const context = contextSignals(cwd);
+    const version = codex ? codexPreflight(launchEnvironment()) : null;
+    if (!codex) checkLogin(cwd);
+    const context = contextSignals(cwd, undefined, undefined, profile.engine);
     const found = Object.keys(context).filter((key) => context[key]);
     if (found.length) console.log('Possible additional context', found.join(', '));
-    console.log('One attempt uses your Claude Code account and edits a fresh, isolated Sheet design.');
+    console.log('One attempt uses your ' + (codex ? 'Codex' : 'Claude Code') + ' account and edits a fresh, isolated Sheet design.');
     if ((await ui.question('Type ready to proceed, or Return to cancel > ')).trim() !== 'ready')
       return;
     const dir = createAttempt();
@@ -112,7 +126,11 @@ async function main(argv) {
     if (video) {
       console.log('In another terminal, open Signal as described in the README using this folder');
       console.log(join(dir, 'sheet'));
-      if (external) {
+      if (native) {
+        await ui.question('Open the blank Signal canvas, then press Return > ');
+        recorder = await selectWindow(ui);
+        region = 'native_window';
+      } else if (external) {
         region = 'window';
         console.log('Start a silent recording of only the Sheet window now. Keep recording until prompted.');
       } else {
@@ -124,8 +142,8 @@ async function main(argv) {
     }
     if (!external) ui.close();
     console.log(video ? 'Starting in four seconds. Bring the canvas forward.' : 'Starting in four seconds.');
-    const report = await recordAttempt({ dir, cwd, id, binaryHash, region, context }, {
-      capture: external ? (file) => windowCapture(file, ui) : startCapture,
+    const report = await recordAttempt({ dir, cwd, id, binaryHash, region, context, profile, version }, {
+      capture: native ? (file) => recorder.start(file) : external ? (file) => windowCapture(file, ui) : startCapture,
     });
     console.log('Saved to', dir);
     if (report.status === 'excluded') {
@@ -137,6 +155,7 @@ async function main(argv) {
     console.log('Review with npm run review -- ' + basename(dir));
   } finally {
     ui.close();
+    recorder?.cleanup();
     rmSync(cwd, { recursive: true, force: true });
   }
 }

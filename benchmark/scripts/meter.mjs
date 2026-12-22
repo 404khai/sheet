@@ -1,6 +1,6 @@
 // One fresh main-agent stream per attempt. Persist only allowlisted numbers,
 // categories and fixed messages. Never store raw prompts from tools or chat.
-import { model } from './protocol.mjs';
+import { defaultProfile } from './profiles.mjs';
 import { streamAudit } from './stream-audit.mjs';
 
 export const fields = [
@@ -17,12 +17,13 @@ function usageOf(raw) {
   return Object.fromEntries(fields.map((key) => [key, raw[key]]));
 }
 
-export function createMeter() {
+export function createMeter(profile = defaultProfile) {
+  const { model } = profile;
   const messages = new Map();
   const snapshots = [];
   const failures = new Set();
   const fail = (reason) => failures.add(reason);
-  const audit = streamAudit(fail);
+  const audit = streamAudit(fail, profile);
   let observedModel = null,
     result = null;
   let lastTime = 0,
