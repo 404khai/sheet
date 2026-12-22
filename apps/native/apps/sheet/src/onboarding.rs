@@ -471,10 +471,11 @@ fn agents(s: &App, o: &Onboarding, t: &Theme, compact: bool) -> El {
         }
     };
     let mut grid = col().items_center().gap(8.);
-    for (left, right) in
-        [(Agent::ClaudeCode, Agent::Codex), (Agent::Cursor, Agent::VsCode), (Agent::OpenCode, Agent::Antigravity)]
-    {
-        grid = grid.child(row().gap(8.).child(slot(left)).child(slot(right)));
+    let choices = [
+        Agent::ClaudeCode, Agent::Codex, Agent::Cursor, Agent::VsCode, Agent::OpenCode, Agent::Antigravity, Agent::Pi,
+    ];
+    for pair in choices.chunks(2) {
+        grid = grid.child(row().gap(8.).children(pair.iter().map(|agent| slot(*agent))));
     }
     grid = if let Some(endpoint) = url {
         grid.child(

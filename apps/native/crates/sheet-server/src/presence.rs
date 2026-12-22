@@ -19,6 +19,7 @@ pub enum AgentKind {
     Copilot,
     Opencode,
     Antigravity,
+    Pi,
     Other,
 }
 
@@ -39,6 +40,9 @@ impl AgentKind {
             AgentKind::Opencode
         } else if n.contains("antigravity") || n.contains("gemini") {
             AgentKind::Antigravity
+        } else if n.split(|c: char| !c.is_ascii_alphanumeric()).next() == Some("pi") {
+            // A substring match would also claim names such as "api".
+            AgentKind::Pi
         } else {
             AgentKind::Other
         }
@@ -53,6 +57,7 @@ impl AgentKind {
             AgentKind::Copilot => "Copilot",
             AgentKind::Opencode => "OpenCode",
             AgentKind::Antigravity => "Antigravity",
+            AgentKind::Pi => "Pi",
             AgentKind::Other => "Agent",
         }
     }
@@ -419,6 +424,17 @@ impl Presence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pi_is_recognised_by_its_whole_name() {
+        for name in ["pi", "Pi", "Pi 2", "pi-coding-agent"] {
+            assert_eq!(AgentKind::from_client(name), AgentKind::Pi, "{name}");
+        }
+        assert_eq!(AgentKind::from_client("github-copilot"), AgentKind::Copilot);
+        for name in ["api", "pipeline", "raspberry-pi", ""] {
+            assert_eq!(AgentKind::from_client(name), AgentKind::Other, "{name}");
+        }
+    }
 
     #[test]
     fn idle_deadlines_exist_only_for_visible_badges_or_clients() {

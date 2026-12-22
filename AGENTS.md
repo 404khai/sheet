@@ -25,7 +25,7 @@ apps/native/crates/sheet-db     SQLite schema, designs, branches (drafts), versi
 apps/native/crates/sheet-server MCP over Streamable HTTP (127.0.0.1:4100) and stdio; presence; /ready, /api/asset/:id, /api/handoff/:token
 apps/native/crates/sheet-icons  Hugeicons and Lucide data, search, svg nodes
 apps/native/crates/sheet-shaders Paper shaders: GLSL → WGSL via naga, GPU renderer, live player
-apps/native/crates/sheet-setup  Writes MCP config for Claude Code, Codex, Cursor, opencode, VS Code, …
+apps/native/crates/sheet-setup  Writes MCP config for Claude Code, Codex, Cursor, opencode, VS Code, Pi, …
 apps/site                       The website (Vite + React, Cloudflare)
 skills/sheet-design-guide       The agent skill; copy changes to ~/.agents/skills and ~/.claude/skills
 docs                            Project documentation, README images, legal pages (privacy, terms)

@@ -493,7 +493,7 @@ fn display_author(key: String) -> String {
 pub fn mention(body: &str) -> Option<&'static str> {
     body.split(|c: char| !c.is_ascii_alphanumeric() && c != '@' && c != '-')
         .find_map(|word| {
-            ["claude", "codex", "cursor", "any"]
+            ["claude", "codex", "cursor", "pi", "any"]
                 .into_iter()
                 .find(|agent| {
                     word.strip_prefix('@')

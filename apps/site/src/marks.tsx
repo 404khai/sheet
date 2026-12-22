@@ -5,6 +5,7 @@ import codex from '../../native/apps/sheet/icons/agents/codex.svg?inline'
 import cursor from '../../native/apps/sheet/icons/agents/cursor.svg?inline'
 import copilot from '../../native/apps/sheet/icons/agents/github-copilot.svg?inline'
 import opencode from '../../native/apps/sheet/icons/agents/opencode.svg?inline'
+import pi from '../../native/apps/sheet/icons/agents/color/pi.svg?inline'
 import vscode from '../../native/apps/sheet/icons/agents/vscode.svg?inline'
 import antigravity from '../../native/apps/sheet/icons/agents/color/antigravity.svg?inline'
 import claudeColor from '../../native/apps/sheet/icons/agents/color/claude-code.svg?inline'
@@ -61,6 +62,7 @@ const agents = {
   Cursor: cursor,
   OpenCode: opencode,
   Antigravity: antigravity,
+  Pi: pi,
 }
 
 export type Agent = keyof typeof agents

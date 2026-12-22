@@ -1352,6 +1352,30 @@ fn comment_pictures_reach_the_agent_even_when_the_anchor_is_gone() {
 }
 
 #[test]
+fn a_pi_session_claims_the_comment_that_mentions_it() {
+    use sheet_db::comments::{Anchor, NewComment, mention};
+    let temp = tempfile::tempdir().expect("temp");
+    let path = temp.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).expect("db");
+    let addr = crate::spawn("127.0.0.1:0", path, crate::Presence::default()).expect("server");
+    let open = |client| post(addr, None, &json!({"id":1, "method":"initialize", "params":{"clientInfo":{"name":client}}})).0;
+    let (pi, other) = (open("pi"), open("api"));
+    let design = db.create("Review").expect("design").id;
+    let body = "Tighten the spacing @pi.";
+    let note = db.create_comment_thread(&design, NewComment {
+        anchor: Anchor::Canvas { page_id: None, at: [10.0, 20.0] },
+        label: "Canvas", body, author: "user", assign: mention(body), markup: Vec::new(),
+    }).expect("comment");
+    let claim = json!({"designId":design, "commentId":note.id});
+    assert!(call(addr, &other, "claimComment", claim.clone()).1, "the comment is Pi's");
+    let (waiting, err) = call(addr, &pi, "waitForComments", json!({"designId":design, "timeoutMs":100}));
+    assert!(!err && waiting[0]["id"] == note.id.as_str(), "{waiting}");
+    let (claimed, err) = call(addr, &pi, "claimComment", claim);
+    assert!(!err, "{claimed}");
+    assert_eq!(db.comment(&design, &note.id).expect("comment").status.agent(), Some("Pi"));
+}
+
+#[test]
 fn a_batch_of_comments_resolves_only_when_its_shared_fix_is_applied() {
     use sheet_db::comments::{Anchor, NewComment};
     let temp = tempfile::tempdir().expect("temp");

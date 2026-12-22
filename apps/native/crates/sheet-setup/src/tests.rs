@@ -77,6 +77,18 @@ fn codex_repairs_a_stale_or_disabled_entry_and_preserves_other_settings() {
 }
 
 #[test]
+fn pi_reads_the_sheet_server_from_its_agent_folder() {
+    let h = tempfile::tempdir().expect("home");
+    let path = h.path().join(".pi/agent/mcp.json");
+    write_atomic(&path, r#"{"mcpServers":{"docs":{"url":"x"}}}"#).expect("write");
+    assert_eq!(configuration(Agent::Pi, URL, h.path()), Configuration::Missing);
+    assert_eq!(install_agent(Agent::Pi, URL, h.path()), Ok((path.clone(), Installed::Installed)));
+    let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
+    assert_eq!(cfg, serde_json::json!({ "mcpServers": { "docs": { "url": "x" }, "sheet": { "url": URL } } }));
+    assert_eq!(configuration(Agent::Pi, URL, h.path()), Configuration::Current);
+}
+
+#[test]
 fn updating_a_json_endpoint_keeps_agent_options_and_refuses_malformed_maps() {
     let h = tempfile::tempdir().expect("home");
     let path = Agent::Cursor.config_path(h.path());

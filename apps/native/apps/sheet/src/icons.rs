@@ -175,6 +175,7 @@ pub fn agent_logo(agent: sheet_setup::Agent, size: f32, ink: Color) -> El {
     static GITHUB_COPILOT: Icon = Icon::svg("github-copilot", include_str!("../icons/agents/github-copilot.svg"));
     static OPEN_CODE: Icon = Icon::svg("opencode", include_str!("../icons/agents/opencode.svg"));
     static ANTIGRAVITY: Icon = Icon::svg("antigravity", include_str!("../icons/agents/antigravity.svg"));
+    static PI: Icon = Icon::svg("pi", include_str!("../icons/agents/pi.svg"));
 
     let logo = match agent {
         Agent::ClaudeCode => &CLAUDE_CODE,
@@ -184,6 +185,7 @@ pub fn agent_logo(agent: sheet_setup::Agent, size: f32, ink: Color) -> El {
         Agent::GithubCopilot => &GITHUB_COPILOT,
         Agent::OpenCode => &OPEN_CODE,
         Agent::Antigravity => &ANTIGRAVITY,
+        Agent::Pi => &PI,
     };
     rune::icon(logo, size).color(ink)
 }
@@ -203,13 +205,14 @@ pub fn presence_mark(kind: sheet_server::AgentKind, size: f32, ink: Color) -> El
         AgentKind::Copilot => (Agent::GithubCopilot, tint("#8e74ee")),
         AgentKind::Opencode => (Agent::OpenCode, tint("#19a399")),
         AgentKind::Antigravity => (Agent::Antigravity, ink),
+        AgentKind::Pi => (Agent::Pi, ink),
         AgentKind::Other => return icon("bot", size, tint("#608cf6")),
     };
     agent_logo_color(agent, size, color)
 }
 
 /// An agent's logo in its own brand colours where it has them (Claude Code, Codex, VS Code,
-/// Antigravity). Cursor, GitHub Copilot and OpenCode are single-colour marks and draw in `ink`.
+/// Antigravity, Pi). Cursor, GitHub Copilot and OpenCode are single-colour marks and draw in `ink`.
 pub fn agent_logo_color(agent: sheet_setup::Agent, size: f32, ink: Color) -> El {
     use sheet_setup::Agent;
 
@@ -217,12 +220,14 @@ pub fn agent_logo_color(agent: sheet_setup::Agent, size: f32, ink: Color) -> El 
     static CODEX: Icon = Icon::svg("codex-color", include_str!("../icons/agents/color/codex.svg"));
     static VS_CODE: Icon = Icon::svg("vscode-color", include_str!("../icons/agents/color/vscode.svg"));
     static ANTIGRAVITY: Icon = Icon::svg("antigravity-color", include_str!("../icons/agents/color/antigravity.svg"));
+    static PI: Icon = Icon::svg("pi-color", include_str!("../icons/agents/color/pi.svg"));
 
     let logo = match agent {
         Agent::ClaudeCode => &CLAUDE_CODE,
         Agent::Codex => &CODEX,
         Agent::VsCode => &VS_CODE,
         Agent::Antigravity => &ANTIGRAVITY,
+        Agent::Pi => &PI,
         Agent::Cursor | Agent::GithubCopilot | Agent::OpenCode => return agent_logo(agent, size, ink),
     };
     // Codex's blossom fills only the middle of its box (its tile is dropped); match the others.

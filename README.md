@@ -101,9 +101,9 @@ cargo run -p sheet-server --bin sheet-mcp -- --stdio # MCP over stdio
 
 ## Connect an AI agent (MCP)
 
-Open **Settings → Agents** in Sheet to configure any of the seven supported clients with one click (Sheet updates each client's user-level config atomically):
+Open **Settings → Agents** in Sheet to configure any of the eight supported clients with one click (Sheet updates each client's user-level config atomically):
 
-- **Claude Code**, **Codex**, **Cursor**, **VS Code**, **GitHub Copilot**, **OpenCode**, and **Antigravity**
+- **Claude Code**, **Codex**, **Cursor**, **VS Code**, **GitHub Copilot**, **OpenCode**, **Antigravity**, and **Pi**
 
 For manual MCP configuration, point your client at the loopback Streamable HTTP endpoint:
 

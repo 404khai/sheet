@@ -14,6 +14,7 @@ const commands = {
   'GitHub Copilot': `copilot mcp add --transport http sheet ${url}`,
   'VS Code': `code --add-mcp '${JSON.stringify({ name: 'sheet', type: 'http', url })}'`,
   Antigravity: `agy mcp add --type http sheet ${url}`,
+  Pi: `pi mcp add sheet --url ${url}`,
 } satisfies Record<Agent, string | null>
 
 const clients = Object.keys(commands) as Agent[]
