@@ -643,6 +643,25 @@ pub fn natural_size(bytes: &[u8]) -> Result<(u32, u32), ImageError> {
     Ok((w, h))
 }
 
+/// Whether a file is an SVG document, which starts with a tag and has its root early on.
+fn is_svg(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(4096)];
+    let head = head.strip_prefix(b"\xef\xbb\xbf").unwrap_or(head).trim_ascii_start();
+    head.starts_with(b"<") && head.windows(4).any(|w| w == b"<svg")
+}
+
+/// Draws an SVG picture with its own size. Its shapes stay sharp when zoomed in, up to four
+/// times that size, without holding a full-size bitmap for a small drawing.
+fn drawn_svg(bytes: &[u8], side: u32) -> Result<(Pixels, (f32, f32)), ImageError> {
+    let draw = |side| rune::svg_rgba_with_options(bytes, &rune::SvgRasterOptions::new(side));
+    // Zero draws at twice the natural size.
+    let (w, h, rgba) = draw(0)?;
+    let size = (w as f32 / 2.0, h as f32 / 2.0);
+    let wanted = (w.max(h) * 2).clamp(512, 2048).min(side);
+    let (w, h, rgba) = if wanted == w.max(h) { (w, h, rgba) } else { draw(wanted)? };
+    Ok((Pixels::from_rgba(w, h, rgba), size))
+}
+
 /// Decodes `src`, scaled down to fit `side` px a side.
 fn load(src: &str, assets: &AssetSource, side: u32) -> Slot {
     let bytes = match bytes_of(src, assets) {
@@ -650,6 +669,12 @@ fn load(src: &str, assets: &AssetSource, side: u32) -> Slot {
         Err(e) => return Slot::Failed(e),
     };
     let failed = |e| Slot::Failed(Failure { reason: "decoding", detail: format!("could not decode {}: {e}", short(src)) });
+    if is_svg(&bytes) {
+        return match drawn_svg(&bytes, side) {
+            Ok((pixels, size)) => Slot::Ready { pixels, size },
+            Err(e) => failed(e),
+        };
+    }
     let (w, h) = match natural_size(&bytes) {
         Ok(size) => size,
         Err(e) => return failed(e),

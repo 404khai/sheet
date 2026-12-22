@@ -1582,3 +1582,19 @@ fn svg_gradients_resolve_stop_color_and_transforms_flip_shapes() {
     assert!(left[0] > 240 && left[1] > 240 && left[2] > 240, "left half should stay white: {left:?}");
     assert!(right[0] > 200 && right[1] > 80 && right[2] < 40, "right half should paint warm orange, not black: {right:?}");
 }
+
+#[test]
+fn svg_pictures_draw_at_their_own_size_and_keep_outside_references_out() {
+    let svg = r##"<?xml version="1.0"?>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="10 10 40 20"><style>.a{fill:#ff0000}</style>
+        <path class="a" d="M10 10h20v20H10z"/><image href="file:///etc/hosts" x="30" y="10" width="20" height="20"/></svg>"##;
+    let store = Images::new(Arc::new(move |id| Some(if id == "broken" { b"<svg><path".to_vec() } else { svg.as_bytes().to_vec() })), false);
+    let (pixels, size) = store.get("asset:city").expect("drawn");
+    assert_eq!((size, pixels.size()), ((40.0, 20.0), (512, 256)));
+    let rgba = pixels.rgba();
+    let at = |x: usize, y: usize| &rgba[(y * 512 + x) * 4..][..4];
+    assert_eq!(at(100, 128), [255, 0, 0, 255]);
+    assert_eq!(at(400, 128)[3], 0);
+    assert_eq!(store.thumb("asset:city", 64).expect("preview").size(), (64, 32));
+    assert!(store.get("asset:broken").is_none());
+}
