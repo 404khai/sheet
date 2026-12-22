@@ -1397,22 +1397,27 @@ fn asset_row(t: &Theme, ed: &Editor, i: usize, columns: usize) -> El {
     cells
 }
 
-/// The Shaders tab: every shader running live; press one to place it on the page.
+/// Keep the gallery usable when the CPU painter can't show live shaders.
 fn shaders(t: &Theme, ed: &Editor) -> El {
     let (w, h) = crate::editor::GALLERY_TILE;
     let mut grid = row().w_full().flex_wrap().gap(8.0).px(12.0).py(12.0);
+    if ed.shader_frames.gallery.is_empty() {
+        grid = grid.child(label("Shader previews need a compatible GPU. You can still add and edit shaders.", ty::SM, t.muted_fg).wrap().w_full());
+    }
     for shader in sheet_shaders::all() {
         let name = shader.name.clone();
-        let mut tile = el().size(w, h).radius(8.0).clip_rounded(8.0).fill(t.well);
-        if let Some(px) = ed.shader_frames.gallery.get(shader.name.as_str()) {
-            tile = tile.child(el().size(w, h).pixels_fit(px, rune::SurfaceFit::Fill));
-        }
-        grid = grid.child(
-            col().key(format!("shader/{}", shader.name)).gap(4.0).focusable(true).help(shader.description.clone())
-                .child(tile)
+        let item = if let Some(px) = ed.shader_frames.gallery.get(shader.name.as_str()) {
+            col().gap(4.0)
+                .child(el().size(w, h).radius(8.0).clip_rounded(8.0).fill(t.well)
+                    .child(el().size(w, h).pixels_fit(px, rune::SurfaceFit::Fill)))
                 .child(label(shader.label.clone(), ty::XS, t.muted_fg).w(w).truncate())
-                .on_press(move |s: &mut App| s.with_editor(|e, db| e.insert_shader(db, &name))),
-        );
+        } else {
+            row().w_full().h(28.).items_center().px(8.).radius(8.).hover(t.hover).felt()
+                .child(label(shader.label.clone(), ty::SM, t.ink).grow(1.).truncate())
+                .child(icon("plus", 14., t.muted_fg))
+        };
+        grid = grid.child(item.key(format!("shader/{}", shader.name)).focusable(true).help(shader.description.clone())
+            .on_press(move |s: &mut App| s.with_editor(|e, db| e.insert_shader(db, &name))));
     }
     col().key("shaders").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(grid)
 }

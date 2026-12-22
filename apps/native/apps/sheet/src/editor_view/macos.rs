@@ -570,6 +570,45 @@ mod tests {
     }
 
     #[test]
+    fn cpu_only_mac_can_insert_a_shader_and_return_home_to_a_thumbnail() {
+        // Exercise Rune's CPU-only path without changing the other tests' environment.
+        if std::env::var("RUNE_CPU_FIRST").as_deref() != Ok("only") {
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", std::thread::current().name().expect("test name")])
+                .env("RUNE_CPU_FIRST", "only")
+                .status().expect("run the CPU-only test");
+            assert!(status.success());
+            return;
+        }
+
+        let dir = tempfile::tempdir().expect("library");
+        let mut app = App::init_at(dir.path().join("designs.db"), true);
+        app.with_home(|home, _| home.on_previews_ready(|| {}));
+        app.create();
+        app.with_editor(|ed, db| ed.add_rect(db, [0., 0., 100., 100.]));
+        let mut rt = rune::Runtime::new(app, crate::view, (1200., 800.), rune::Env::default());
+        rt.frame(0.);
+        crate::workflow_tests::show_layers(&mut rt);
+        rt.click("left-tabs/shaders");
+        rt.frame(0.25);
+        assert!(rt.state.editor().expect("editor").shader_frames.is_empty());
+        rt.click("shader/mesh-gradient");
+        rt.frame(0.25);
+        let ed = rt.state.editor().expect("editor");
+        let id = ed.design.id.clone();
+        assert!(sheet_shaders::is_shader(ed.selected.as_ref().and_then(|id| ed.doc.nodes.get(id))));
+        assert!(ed.shader_frames.is_empty());
+
+        rt.click("titlebar/home");
+        rt.frame(0.25);
+        let crate::Screen::Home(home) = &mut rt.state.screen else { panic!("expected Home") };
+        home.settle_previews(rt.state.db.as_ref().expect("library"));
+        let Some(crate::home::Preview::Image(pixels)) = home.previews[&id].preview.as_deref() else { panic!("expected thumbnail") };
+        assert!(pixels.rgba().chunks_exact(4).any(|p| p[3] > 0));
+        assert!(sheet_shaders::gpu::offscreen_gpu().is_err());
+    }
+
+    #[test]
     fn home_welcome_and_settings_keep_the_editor_rim() {
         let mut rt = editor((1200., 800.));
         let material = rt.system_materials()[0].id;

@@ -230,9 +230,8 @@ fn library() {
 #[test]
 #[ignore = "release GPU benchmark, see LATENCY.md"]
 fn shader_frames() {
-    use rune::render::Gpu;
     use std::hash::{DefaultHasher, Hasher};
-    let gpu = Gpu::try_new(Gpu::instance(), None).expect("GPU");
+    let gpu = sheet_shaders::gpu::offscreen_gpu().expect("GPU");
     let mut renderer = sheet_shaders::Renderer::new(&gpu);
     let mut log = String::new();
     for (name, shaders, size, scale) in [
