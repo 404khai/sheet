@@ -1943,6 +1943,42 @@ fn a_page_rename_is_a_change_versions_and_commit_count() {
 }
 
 #[test]
+fn a_branch_summary_counts_css_and_page_settings() {
+    let run = |doc: &Document, ops| doc.apply(&Transaction::new("Edit", ops)).expect("edit").document;
+    let rule = |id: &str, selector: &str, color: &str| StyleRule {
+        id: id.into(), selector: selector.into(), order: 1.0, conditions: Vec::new(),
+        declarations: Props::from_iter([("--accent".into(), color.to_owned())]),
+    };
+    let sheet = |id: &str, rules: Vec<StyleRule>| StyleSheet {
+        id: id.into(), name: id.into(), order: 1.0,
+        rule_order: rules.iter().map(|r| r.id.clone()).collect(),
+        rules: rules.into_iter().map(|r| (r.id.clone(), r)).collect(),
+    };
+    let base = run(&sample(), vec![Operation::StylesheetInsert { stylesheet: sheet("theme", vec![
+        rule("root", ":root", "#111"), rule("dark", "[data-theme=\"dark\"]", "#eee"),
+    ]) }]);
+    let recolor = |id: &str| Operation::RulePatch { stylesheet_id: "theme".into(), id: id.into(), patch: crate::ops::RulePatch {
+        declarations: Some([("--accent".to_owned(), Some("#2248e8".to_owned()))].into()), ..Default::default()
+    } };
+    for (what, ops, counts) in [
+        ("tokens in two modes", vec![recolor("root"), recolor("dark")], (0, 0, 2)),
+        ("new rule", vec![Operation::RuleInsert { stylesheet_id: "theme".into(), rule: rule("card", ".card", "#222") }], (1, 0, 0)),
+        ("deleted rule", vec![Operation::RuleDelete { stylesheet_id: "theme".into(), id: "dark".into() }], (0, 1, 0)),
+        ("empty stylesheet", vec![Operation::StylesheetInsert { stylesheet: sheet("print", Vec::new()) }], (1, 0, 0)),
+        ("renamed stylesheet", vec![Operation::StylesheetPatch { id: "theme".into(), patch: crate::ops::StylesheetPatch { name: Some("Brand".into()), order: None } }], (0, 0, 1)),
+        ("deleted stylesheet", vec![Operation::StylesheetDelete { id: "theme".into() }], (0, 1, 0)),
+        ("page name", vec![Operation::PageSetName { name: Some("Cover".into()) }], (0, 0, 1)),
+        ("layer beside a token", vec![Operation::NodeDelete { id: "t".into() }, recolor("root")], (0, 1, 1)),
+        ("nothing", Vec::new(), (0, 0, 0)),
+    ] {
+        let branch = run(&base, ops);
+        let summary = merge::summary(&base, &branch);
+        assert_eq!((summary.added, summary.removed, summary.changed), counts, "{what}");
+        assert_eq!(merge::merge(&base, &base, &branch, &BTreeMap::new()).expect("merge").summary, summary, "{what}");
+    }
+}
+
+#[test]
 fn node_insert_refuses_blank_ids_the_way_subtree_insert_does() {
     let doc = sample();
     let layer = |id: &str| Node::Element(ElementNode {

@@ -1,12 +1,14 @@
-//! Version checkpoints count nodes, stylesheets and rules, components and instances by id,
-//! plus page colours. Bound instance nodes follow the template and the override journal,
-//! which are counted where they change.
+//! Versions and branch reviews count nodes, stylesheets and rules, components and instances by
+//! id, plus the design's name and page settings. Bound instance nodes follow the template and
+//! the override journal, which are counted where they change.
 
 use std::collections::{BTreeMap, HashSet};
 
+use serde::Serialize;
+
 use crate::Document;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Diff {
     pub added: i64,
     pub removed: i64,
