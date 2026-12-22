@@ -723,6 +723,21 @@ fn screenshots_and_image_exports_render_the_design() {
     let meta: Value = serde_json::from_str(r.pointer("/result/content/1/text").and_then(Value::as_str).unwrap_or("")).unwrap_or(Value::Null);
     assert_eq!(meta["filename"], json!("shot-me.jpg"));
 
+    let (_, r) = post(addr, Some(&sid), &json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "exportDesign", "arguments": { "designId": design, "rootId": frame_id, "format": "webp" } } }));
+    assert_eq!(r.pointer("/result/content/0/type").and_then(Value::as_str), Some("image"), "{r}");
+    assert_eq!(r.pointer("/result/content/0/mimeType").and_then(Value::as_str), Some("image/webp"));
+    let webp = r.pointer("/result/content/0/data").and_then(Value::as_str).and_then(crate::base64_decode).unwrap_or_default();
+    assert_eq!((&webp[..4], &webp[8..12]), (&b"RIFF"[..], &b"WEBP"[..]));
+    let meta: Value = serde_json::from_str(r.pointer("/result/content/1/text").and_then(Value::as_str).unwrap_or("")).unwrap_or(Value::Null);
+    assert_eq!(meta["filename"], json!("shot-me.webp"));
+    assert_eq!((meta["width"].as_u64(), meta["height"].as_u64()), (Some(320), Some(200)));
+
+    let path = dir.path().join("out.webp");
+    let (saved, err) = call(addr, &sid, "exportDesign", json!({ "designId": design, "rootId": frame_id, "format": "webp", "path": path }));
+    assert!(!err, "{saved}");
+    assert_eq!(saved["mimeType"], json!("image/webp"));
+    assert_eq!(&std::fs::read(path).expect("saved WebP")[8..12], b"WEBP");
+
     let path = dir.path().join("out.html");
     let (saved, err) = call(addr, &sid, "exportDesign", json!({ "designId": design, "format": "html", "path": path }));
     assert!(!err && saved.get("data").is_none(), "{saved}");

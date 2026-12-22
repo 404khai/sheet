@@ -20,7 +20,7 @@ Large library files live alongside the database, so backups need both
 
 | Output | Route and behavior |
 |---|---|
-| PNG / JPG | `getWebScreenshot` for a PNG check, or `exportDesign` with `format: "png"` or `"jpg"`. Use `rootId` for a frame crop. Set `pixelRatio` between 1 and 3 |
+| PNG / JPG / WebP | `getWebScreenshot` for a PNG check, or `exportDesign` with `format: "png"`, `"jpg"` or `"webp"`. WebP keeps transparency like PNG. Use `rootId` for a frame crop. Set `pixelRatio` between 1 and 3 |
 | HTML | `exportDesign` with `format: "html"`. Defaults to Page 1. Pass `rootId` for a page, frame or layer. Local images are embedded. The optional Tailwind browser script needs network access |
 | React / Tailwind | `exportCode` with `format: "react"` or `"tailwind"`, `language: "tsx"` or `"jsx"`, and optional `rootId`. Or use `exportDesign` with `format: "tsx"` or `"jsx"` and optional `styling` |
 | JSON | `exportDesign` with `format: "json"` for the **whole document** including other pages, regardless of `rootId`. Local assets stay references. Don't send it for a frame-only request. |
@@ -48,4 +48,4 @@ actual SVG, PDF, or browser output for format-specific differences.
 
 Use `rootId: frameId` for a mobile screen without device chrome. At 3× the
 default 402 × 874 screen exports at 1206 × 2622 pixels. Paper shaders render
-a still in PNG/JPG, so author a fallback background when delivering HTML.
+a still in PNG/JPG/WebP, so author a fallback background when delivering HTML.
