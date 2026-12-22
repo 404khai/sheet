@@ -234,7 +234,7 @@ impl Op {
         let mut shadows = Vec::new();
         let mut layers = Vec::new();
         if !b.anonymous && let Some(fx) = s.effects.as_deref() {
-            shadows.extend(fx.shadows.iter().map(|sh| Shadow {
+            shadows.extend(fx.shadows.iter().rev().map(|sh| Shadow {
                 x: sh.x, y: sh.y, blur: sh.blur, spread: sh.spread, color: color(sh.color.resolve(s.color)), inset: sh.inset,
             }));
             layers.extend(fx.background_images.iter().enumerate().rev().flat_map(|(k, img)| {

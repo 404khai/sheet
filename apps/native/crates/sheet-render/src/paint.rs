@@ -1427,7 +1427,8 @@ impl Paint<'_> {
                 e = if children.is_empty() && !has_svg { e.opacity(s.opacity) } else { e.layer_opacity(s.opacity) };
             }
             if depth == 0 && lod > 0.15 && let Some(fx) = s.effects.as_deref() {
-                for sh in &fx.shadows {
+                // CSS puts the first shadow on top, Rune the last.
+                for sh in fx.shadows.iter().rev() {
                     e = e.box_shadow(Shadow {
                         x: sh.x, y: sh.y, blur: sh.blur, spread: sh.spread,
                         color: color(sh.color.resolve(s.color)), inset: sh.inset,

@@ -1598,3 +1598,14 @@ fn svg_pictures_draw_at_their_own_size_and_keep_outside_references_out() {
     assert_eq!(store.thumb("asset:city", 64).expect("preview").size(), (64, 32));
     assert!(store.get("asset:broken").is_none());
 }
+
+#[test]
+fn the_first_box_shadow_lies_on_top() {
+    let base = Document::empty("shadows", "Shadows", 0.);
+    let html = "<main style='position:relative;width:60px;height:40px;background:#fff'><div style='position:absolute;left:5px;top:5px;width:20px;height:20px;box-shadow:10px 0 0 #00f,10px 0 0 #f00'></div></main>";
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = base.apply(&sheet_model::Transaction::new("Shadows", plan.operations)).expect("insert").document;
+    let Some(shot) = capture_or_skip(doc, &opts(None, 1.0)) else { return };
+    let p = *decode(&shot).get_pixel(30, 15);
+    assert!(near(&p, [0, 0, 255]), "{p:?}");
+}
