@@ -20,7 +20,7 @@ pub(super) fn response(preview: &PagePreview, slot: usize) -> Result<Arc<[u8]>, 
         (key, value)
     }).collect::<serde_json::Map<String, Value>>();
     let header = json!({
-        "program": surface.program.name, "speed": surface.params.number("speed"),
+        "program": surface.program.name, "speed": surface.params.number("speed"), "frame": surface.params.number("frame"),
         "size": surface.size, "corners": surface.corners, "uniforms": uniforms,
     });
     let mut bytes = header.to_string().into_bytes();

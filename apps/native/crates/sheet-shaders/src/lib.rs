@@ -1,4 +1,4 @@
-//! Paper shaders (`@paper-design/shaders` 0.0.81, Apache-2.0): the registry of the nineteen
+//! Paper shaders (`@paper-design/shaders` 0.0.81, Apache-2.0): the registry of the thirty
 //! shaders a design can hold, their params and how params become uniforms, the box a shader
 //! lives in, and a GPU renderer that draws one frame of a shader to pixels.
 //!
@@ -11,6 +11,7 @@
 
 pub mod glsl;
 pub mod gpu;
+mod picture;
 pub mod player;
 
 use std::collections::BTreeMap;
@@ -22,6 +23,7 @@ use sheet_model::ops::NodePatch;
 use sheet_model::{ElementNode, Namespace, Node, NodeId, Operation};
 
 pub use gpu::{RenderError, Renderer};
+pub use picture::sample;
 pub use player::{Frames, Job, JobKey, Player};
 
 /// Seconds into a shader's animation a still frame shows (captures, still shaders), as the
@@ -32,6 +34,8 @@ pub const NAME_ATTRIBUTE: &str = "data-shader";
 pub const PARAMS_ATTRIBUTE: &str = "data-shader-params";
 const MAX_COLORS: usize = 10;
 const MAX_COLOR_LENGTH: usize = 64;
+/// Room for a small picture written out as a data URL.
+const MAX_IMAGE_LENGTH: usize = 2_000_000;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,7 +50,8 @@ pub struct Param {
     pub max: Option<f64>,
     #[serde(default)]
     pub options: Vec<String>,
-    /// The uniform a number, colour or choice sets (`None` for `speed` and colour lists).
+    /// The uniform a number, colour, choice or toggle sets (`None` for the clock's `speed` and
+    /// `frame`, colour lists and pictures).
     #[serde(default)]
     pub uniform: Option<String>,
     /// A choice's value per option.
@@ -61,6 +66,9 @@ pub enum ParamKind {
     Color,
     Colors,
     Enum,
+    Toggle,
+    /// A picture's address, as an `<img>` takes it.
+    Image,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -69,6 +77,7 @@ pub enum Group {
     Gradient,
     Pattern,
     Effect,
+    Image,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -83,6 +92,9 @@ pub struct Shader {
     pub constants: BTreeMap<String, Value>,
     /// Whether it samples Paper's noise texture.
     pub noise: bool,
+    /// Whether it samples its picture through mipmaps.
+    #[serde(default)]
+    pub mipmaps: bool,
     pub fragment: String,
 }
 
@@ -120,13 +132,16 @@ pub enum ParamValue {
     Color(String),
     Colors(Vec<String>),
     Choice(String),
+    Toggle(bool),
+    Image(String),
 }
 
 impl ParamValue {
     fn to_json(&self) -> Value {
         match self {
+            ParamValue::Toggle(on) => Value::Bool(*on),
             ParamValue::Number(n) => serde_json::json!(n),
-            ParamValue::Color(c) | ParamValue::Choice(c) => Value::String(c.clone()),
+            ParamValue::Color(c) | ParamValue::Choice(c) | ParamValue::Image(c) => Value::String(c.clone()),
             ParamValue::Colors(list) => Value::Array(list.iter().cloned().map(Value::String).collect()),
         }
     }
@@ -146,6 +161,19 @@ impl Params {
             Some(ParamValue::Number(n)) => *n,
             _ => 0.0,
         }
+    }
+
+    /// The address of the picture the shader is given; `None` when it takes or has none.
+    pub fn image(&self) -> Option<&str> {
+        self.0.iter().find_map(|(_, v)| match v {
+            ParamValue::Image(src) if !src.is_empty() => Some(src.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Where the animation stands `elapsed` seconds in.
+    pub fn time(&self, elapsed: f32) -> f32 {
+        elapsed * self.number("speed") as f32 + self.number("frame") as f32 / 1000.0
     }
 
     /// As the TS editor writes it into `data-shader-params`: keys in spec order.
@@ -178,9 +206,14 @@ fn parse_param(p: &Param, raw: Option<&Value>) -> ParamValue {
             ParamValue::Colors(if list.is_empty() { default } else { list })
         }
         ParamKind::Enum => {
-            let v = raw.and_then(Value::as_str).filter(|s| p.options.iter().any(|o| o == s));
+            // A choice between on and off may be written as true or false.
+            let v = raw
+                .and_then(|v| v.as_str().or_else(|| v.as_bool().map(|on| if on { "on" } else { "off" })))
+                .filter(|s| p.options.iter().any(|o| o == s));
             ParamValue::Choice(v.map(str::to_owned).or_else(|| p.default.as_str().map(str::to_owned)).unwrap_or_default())
         }
+        ParamKind::Toggle => ParamValue::Toggle(raw.and_then(Value::as_bool).or_else(|| p.default.as_bool()).unwrap_or_default()),
+        ParamKind::Image => ParamValue::Image(raw.and_then(Value::as_str).map(str::trim).filter(|s| s.len() <= MAX_IMAGE_LENGTH).unwrap_or_default().to_owned()),
     }
 }
 
@@ -188,6 +221,21 @@ impl Shader {
     /// Fills defaults, clamps ranges and drops unknown keys.
     pub fn parse_params(&self, raw: &Value) -> Params {
         Params(self.params.iter().map(|p| (p.key.clone(), parse_param(p, raw.get(&p.key)))).collect())
+    }
+
+    pub fn takes_image(&self) -> bool {
+        self.params.iter().any(|p| p.kind == ParamKind::Image)
+    }
+
+    /// The picture to draw while the design names none. Shaders that draw something of their
+    /// own without one are left without.
+    pub fn placeholder(&self) -> Option<&'static rune::Pixels> {
+        (self.takes_image() && !matches!(self.name.as_str(), "liquid-metal" | "gem-smoke" | "paper-texture")).then(sample)
+    }
+
+    /// Whether it moves with `params`. Some shaders take a speed and draw one picture all the same.
+    pub fn animates(&self, params: &Params) -> bool {
+        params.number("speed") != 0.0 && self.fragment.contains("u_time")
     }
 
     pub fn defaults(&self) -> Params {
@@ -217,6 +265,9 @@ impl Shader {
                     let v = p.table.get(c).copied().unwrap_or(0.0);
                     out.insert(u.clone(), Uniform::Float(v as f32));
                 }
+                (ParamValue::Toggle(on), Some(u)) => {
+                    out.insert(u.clone(), Uniform::Float(f32::from(u8::from(*on))));
+                }
                 (ParamValue::Colors(list), _) => {
                     out.insert("u_colors".into(), Uniform::Vec4s(list.iter().map(|c| shader_color(c)).collect()));
                     out.insert("u_colorsCount".into(), Uniform::Float(list.len() as f32));
@@ -239,6 +290,8 @@ impl Shader {
                         ParamKind::Color => "color",
                         ParamKind::Colors => "colors",
                         ParamKind::Enum => "enum",
+                        ParamKind::Toggle => "toggle",
+                        ParamKind::Image => "image",
                     };
                     o.insert("kind".into(), kind.into());
                     match p.kind {
@@ -252,7 +305,7 @@ impl Shader {
                         ParamKind::Colors => {
                             o.insert("max".into(), serde_json::json!(p.max));
                         }
-                        ParamKind::Color => {}
+                        ParamKind::Color | ParamKind::Toggle | ParamKind::Image => {}
                     }
                     o.insert("default".into(), p.default.clone());
                     (p.key.clone(), Value::Object(o))
@@ -286,8 +339,13 @@ pub fn is_shader(node: Option<&Node>) -> bool {
 /// The shader a node draws and its params (defaults where its attribute is unreadable).
 pub fn info(node: Option<&Node>) -> Option<(&'static Shader, Params)> {
     let Some(Node::Element(e)) = node else { return None };
-    let shader = get(e.attributes.get(NAME_ATTRIBUTE)?)?;
-    let raw: Value = e.attributes.get(PARAMS_ATTRIBUTE).and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
+    read(&e.attributes)
+}
+
+/// [`info`] from a node's attributes alone.
+pub fn read(attributes: &sheet_model::Props) -> Option<(&'static Shader, Params)> {
+    let shader = get(attributes.get(NAME_ATTRIBUTE)?)?;
+    let raw: Value = attributes.get(PARAMS_ATTRIBUTE).and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
     Some((shader, shader.parse_params(&raw)))
 }
 

@@ -18,7 +18,7 @@ Keep workspace crates acyclic (`sheet-model` imports no database, rendering, or 
 | `apps/native/crates/sheet-server` | Loopback Streamable HTTP (port 4101 in dev, 4100 in release) and `--stdio` MCP server (`sheet-mcp`), 70 tools (`tools.json`), agent sessions & presence, `/ready`, `/api/asset/:id`, `/api/handoff/:token`, `/api/play/:token`, `/api/capture` |
 | `apps/native/crates/sheet-figma` | Figma clipboard, `.fig` file, and REST API import into editable layers, components, and variable modes |
 | `apps/native/crates/sheet-icons` | Compressed Hugeicons (6,990) and Lucide (2,100) data: search, editable `svg` node generation, restyling |
-| `apps/native/crates/sheet-shaders` | 19 Paper shaders: parameter registry, GLSL-to-WGSL translation via `naga`, GPU renderer, live player thread |
+| `apps/native/crates/sheet-shaders` | 30 Paper shaders: parameter registry, GLSL-to-WGSL translation via `naga`, GPU renderer, live player thread |
 | `apps/native/crates/sheet-setup` | Atomic user-level MCP configuration for 8 agents and installation of the embedded `sheet-design-guide` skill |
 | `apps/native/crates/sheet-updates` | macOS update feed (`sheet-macos.json`, `latest.json`), Ed25519/Minisign verification, and release packager example |
 | `apps/native/crates/sheet-appkit` | Minimal `unsafe` macOS AppKit integrations isolated behind safe Rust functions |

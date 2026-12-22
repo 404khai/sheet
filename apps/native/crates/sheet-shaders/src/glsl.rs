@@ -1,7 +1,7 @@
 //! Paper's GLSL ES 3.00 sources rewritten into the GLSL 4.50 naga reads: loose uniforms
 //! gathered into one std140 block (shared by both stages so offsets agree), varyings given
-//! locations, the noise sampler split into a texture and a sampler, and the quad's corners
-//! taken from the vertex index instead of a vertex buffer.
+//! locations, each sampler split into a texture and a sampler, and the quad's corners taken
+//! from the vertex index instead of a vertex buffer.
 
 use std::collections::BTreeMap;
 
@@ -108,9 +108,10 @@ fn uniform_decl(line: &str) -> Option<(String, String, Option<usize>)> {
     }
 }
 
-/// `in|out vec2 v_name;` → `vec2 v_name;`.
+/// `in|out [precision] vec2 v_name;` → `vec2 v_name;`.
 fn varying<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
     let decl = line.strip_prefix(keyword)?.strip_prefix(' ')?;
+    let decl = ["lowp ", "mediump ", "highp "].iter().find_map(|p| decl.strip_prefix(p)).unwrap_or(decl);
     let mut words = decl.split_whitespace();
     words.next()?;
     (words.next()?.starts_with("v_") && words.next().is_none()).then_some(decl)
@@ -121,8 +122,9 @@ pub struct Rewritten {
     pub vertex: String,
     pub fragment: String,
     pub block: Block,
-    /// Whether the fragment stage samples the noise texture (bindings 1 and 2).
-    pub samples_noise: bool,
+    /// The samplers the fragment stage reads, in binding order: the first one's texture is
+    /// binding 1 and its sampler 2, the next one's 3 and 4.
+    pub samplers: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -165,10 +167,35 @@ fn split(src: &str) -> Result<Split, RewriteError> {
     Ok(out)
 }
 
-/// Rewrites Paper's vertex and fragment sources for naga.
-pub fn rewrite(vertex: &str, fragment: &str) -> Result<Rewritten, RewriteError> {
+/// naga takes no combined samplers as arguments. The only one Paper's helpers are handed is
+/// the picture, so they read that and lose the argument.
+fn without_sampler_arguments(body: &mut [String]) {
+    const PARAMETER: &str = "(sampler2D tex, ";
+    let helpers: Vec<String> = body.iter().filter_map(|l| {
+        let head = l.split_once(PARAMETER)?.0;
+        Some(head.split_whitespace().last()?.to_owned())
+    }).collect();
+    let mut inside = false;
+    for line in body {
+        for helper in &helpers {
+            *line = line.replace(&format!("{helper}(u_image, "), &format!("{helper}("));
+            *line = line.replace(&format!("{helper}(tex, "), &format!("{helper}("));
+        }
+        if line.contains(PARAMETER) {
+            *line = line.replace(PARAMETER, "(");
+            inside = true;
+        } else if inside {
+            *line = line.replace("(tex,", "(u_image,");
+            inside = !line.starts_with('}');
+        }
+    }
+}
+
+/// Rewrites Paper's vertex and fragment sources for naga. `mipmaps`: the picture has them.
+pub fn rewrite(vertex: &str, fragment: &str, mipmaps: bool) -> Result<Rewritten, RewriteError> {
     let vs = split(vertex)?;
-    let fs = split(fragment)?;
+    let mut fs = split(fragment)?;
+    without_sampler_arguments(&mut fs.body);
     let mut block = Block::default();
     for (name, ty) in vs.uniforms.iter().chain(&fs.uniforms) {
         block.push(name, *ty);
@@ -177,10 +204,8 @@ pub fn rewrite(vertex: &str, fragment: &str) -> Result<Rewritten, RewriteError> 
     for (name, ty) in [("u_time", Ty::Float), ("u_resolution", Ty::Vec2), ("u_pixelRatio", Ty::Float)] {
         block.push(name, ty);
     }
-    if !fs.samplers.is_empty() {
-        for s in &fs.samplers {
-            block.push(&format!("{s}AspectRatio"), Ty::Float);
-        }
+    for s in &fs.samplers {
+        block.push(&format!("{s}AspectRatio"), Ty::Float);
     }
     block.finish();
     let header = format!("#version 450\n{}", block.glsl());
@@ -209,10 +234,16 @@ pub fn rewrite(vertex: &str, fragment: &str) -> Result<Rewritten, RewriteError> 
     for (i, s) in fs.samplers.iter().enumerate() {
         f.push_str(&format!("layout(set = 0, binding = {}) uniform texture2D {s}_t;\n", 1 + 2 * i));
         f.push_str(&format!("layout(set = 0, binding = {}) uniform sampler {s}_s;\n", 2 + 2 * i));
-        // The noise texture has one mip. Implicit derivatives force FXC to
+        // A texture with one mip needs no derivatives, which force FXC to
         // unroll the nested sampling loops in Voronoi and Dot Orbit.
-        f.push_str(&format!("vec4 sheet_sample_{s}(vec2 uv) {{ return textureLod(sampler2D({s}_t, {s}_s), uv, 0.0); }}\n"));
+        if mipmaps && s == "u_image" {
+            f.push_str(&format!("vec4 sheet_sample_{s}(vec2 uv) {{ return texture(sampler2D({s}_t, {s}_s), uv); }}\n"));
+        } else {
+            f.push_str(&format!("vec4 sheet_sample_{s}(vec2 uv) {{ return textureLod(sampler2D({s}_t, {s}_s), uv, 0.0); }}\n"));
+        }
     }
+    // Rows count from the bottom in Paper's canvas and from the top here.
+    f.push_str("vec2 sheet_frag_coord() { return vec2(gl_FragCoord.x, u_resolution.y - gl_FragCoord.y); }\n");
     for line in &fs.body {
         let t = line.trim();
         if varying(t, "in").is_some() {
@@ -222,14 +253,23 @@ pub fn rewrite(vertex: &str, fragment: &str) -> Result<Rewritten, RewriteError> 
             f.push_str(&format!("layout(location = 0) {t}\n"));
             continue;
         }
-        let mut l = line.clone();
+        let mut l = line.replace("gl_FragCoord.xy", "sheet_frag_coord()")
+            // Halftone CMYK hands its parts to an `inout` one by one, which WGSL allows of an
+            // array and not of a vector.
+            .replace("vec4 outMask = vec4(0.);", "float outMask[4] = float[4](0., 0., 0., 0.);")
+            // Metal drops every colour after the first when Color Panels leaves the loop that
+            // copies them early; going round to its end copies the same ones.
+            .replace("if (i >= colorsCount) break;", "if (i >= colorsCount) continue;");
         for s in &fs.samplers {
             l = l.replace(&format!("texture({s},"), &format!("sheet_sample_{s}("));
+            for call in ["textureLod", "textureGrad", "textureSize"] {
+                l = l.replace(&format!("{call}({s},"), &format!("{call}(sampler2D({s}_t, {s}_s),"));
+            }
         }
         f.push_str(&l);
         f.push('\n');
     }
-    Ok(Rewritten { vertex: v, fragment: f, block, samples_noise: !fs.samplers.is_empty() })
+    Ok(Rewritten { vertex: v, fragment: f, block, samplers: fs.samplers })
 }
 
 /// The block's bytes for `values`; members without a value stay zero.

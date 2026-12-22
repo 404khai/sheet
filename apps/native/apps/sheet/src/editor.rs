@@ -149,6 +149,14 @@ pub(crate) struct ImportDisplay {
     layout: external::PageLayout,
 }
 
+/// How the player draws one shader box: what `sync_shaders` compares to skip repeats.
+#[derive(Clone, Copy, PartialEq)]
+struct ShaderDraw {
+    scale: f32,
+    still: bool,
+    picture: Option<(u64, u64)>,
+}
+
 pub struct Editor {
     pub design: DesignSummary,
     pub doc: Arc<Document>,
@@ -258,7 +266,7 @@ pub struct Editor {
     parked: bool,
     /// What the shader player was last told (layout version, gallery open, each box's scale and
     /// stillness); `sync_shaders` skips repeats. `None` makes the next call send it again.
-    shader_plan: Option<(u64, bool, Vec<(f32, bool)>)>,
+    shader_plan: Option<(u64, bool, Vec<ShaderDraw>)>,
     /// Bumped on every full layout; the canvas memoizes each top-level frame on it. Starts at
     /// a value no other editor used, so a reopened design never matches an old memo.
     pub canvas_gen: u64,
@@ -1043,22 +1051,29 @@ impl Editor {
         };
         // Offscreen frames only serve as a placeholder until the camera reaches them.
         let quality = |rect| if on_screen(rect) { (active_scale, false) } else { (0.25, true) };
+        // A picture still loading is drawn once it arrives.
+        let pictures: Vec<_> = boxes.iter().map(|(.., params)| params.image().and_then(|src| self.images.get(src)).map(|(px, _)| px)).collect();
+        let draw = |(rect, picture): ([f32; 4], &Option<rune::Pixels>)| {
+            let (scale, still) = quality(rect);
+            ShaderDraw { scale, still, picture: picture.as_ref().map(rune::Pixels::signature) }
+        };
+        let draws = || boxes.iter().map(|(_, rect, ..)| *rect).zip(&pictures).map(draw);
         // Keys, sizes and params follow the layout version. Camera moves usually keep
         // this plan, including gallery defaults, entirely unchanged.
         if let Some((version, show_gallery, plan)) = &self.shader_plan
             && *version == self.version && *show_gallery == gallery
-            && plan.iter().copied().eq(boxes.iter().map(|(_, rect, ..)| quality(*rect)))
+            && plan.iter().copied().eq(draws())
         {
             return;
         }
-        let plan: Vec<_> = boxes.iter().map(|(_, rect, ..)| quality(*rect)).collect();
+        let plan: Vec<_> = draws().collect();
         let mut jobs = Vec::with_capacity(boxes.len() + if gallery { sheet_shaders::all().len() } else { 0 });
-        for ((id, [_, _, w, h], shader, params), &(scale, still)) in boxes.iter().zip(&plan) {
-            jobs.push(sheet_shaders::Job { key: sheet_shaders::JobKey::Node(id.clone()), shader, params: params.clone(), size: (*w, *h), scale, still });
+        for (((id, [_, _, w, h], shader, params), picture), &ShaderDraw { scale, still, .. }) in boxes.iter().zip(&pictures).zip(&plan) {
+            jobs.push(sheet_shaders::Job { key: sheet_shaders::JobKey::Node(id.clone()), shader, params: params.clone(), size: (*w, *h), scale, picture: picture.clone(), still });
         }
         if gallery {
             for shader in sheet_shaders::all() {
-                jobs.push(sheet_shaders::Job { key: sheet_shaders::JobKey::Gallery(&shader.name), shader, params: shader.defaults(), size: GALLERY_TILE, scale: 2.0, still: false });
+                jobs.push(sheet_shaders::Job { key: sheet_shaders::JobKey::Gallery(&shader.name), shader, params: shader.defaults(), size: GALLERY_TILE, scale: 2.0, picture: None, still: false });
             }
         }
         self.shader_plan = Some((self.version, gallery, plan));
@@ -1566,6 +1581,7 @@ impl Editor {
             self.canvas_gen += 1;
             self.frame_gens.clear();
         }
+        self.sync_shaders();
         true
     }
 

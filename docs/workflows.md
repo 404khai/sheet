@@ -32,7 +32,7 @@ Every layer in Sheet is a real web element styled with authored CSS — there is
 
 - **Design variables and modes:** Author CSS custom properties and switchable variable modes (for example, Light/Dark themes) in the Variables panel or via MCP.
 - **Icons:** Browse and search **6,990 Hugeicons** and **2,100 Lucide** icons in the virtualized Icons tab, or paste/edit raw SVG source via the SVG code dialog with live preview. Icons insert as editable vector `svg` nodes using `currentColor`.
-- **Paper shaders:** Choose from **19 live GPU Paper shaders** (including `mesh-gradient`, `static-mesh-gradient`, `grain-gradient`, `swirl`, `voronoi`, `waves`, `god-rays`, `metaballs`, and more) in the Shaders tab. Customize colors, speed, and shader parameters live on the canvas.
+- **Paper shaders:** Choose from **30 live GPU Paper shaders** (including `mesh-gradient`, `static-mesh-gradient`, `grain-gradient`, `swirl`, `voronoi`, `waves`, `god-rays`, `metaballs`, and more) in the Shaders tab. Ten of them, such as `halftone-dots`, `fluted-glass` and `liquid-metal`, work on a picture you give them with the `image` param. Customize colors, speed, and shader parameters live on the canvas.
 - **Assets:** Drag and drop images onto the canvas or manage uploads in the **Assets** tab. Enable **Shared assets** in **Settings → General** to show uploads from every design in the Assets tab without changing design ownership.
 - **Artwork placement:** Newly inserted icons, SVGs, and assets without an explicit target land clear of existing designs and the camera follows to reveal them; intentional canvas drops and explicit slot or paste targets are respected.
 

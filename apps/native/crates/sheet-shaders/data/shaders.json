@@ -15,6 +15,13 @@
      "max": 4
     },
     {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
+    },
+    {
      "key": "colors",
      "kind": "colors",
      "default": [
@@ -56,14 +63,42 @@
      "min": 0,
      "max": 1,
      "uniform": "u_grainOverlay"
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 1,
-    "u_rotation": 0,
-    "u_scale": 1,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -84,6 +119,13 @@
      "default": 0,
      "min": -4,
      "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
     },
     {
      "key": "colors",
@@ -159,14 +201,42 @@
      "min": 0,
      "max": 1,
      "uniform": "u_grainOverlay"
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 1,
-    "u_rotation": 0,
-    "u_scale": 1,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -187,6 +257,13 @@
      "default": 0.32,
      "min": -4,
      "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
     },
     {
      "key": "colorBack",
@@ -259,14 +336,42 @@
      "min": 0,
      "max": 1,
      "uniform": "u_noise"
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 1,
-    "u_rotation": 0,
-    "u_scale": 1,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -287,6 +392,13 @@
      "default": 1,
      "min": -4,
      "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
     },
     {
      "key": "colorBack",
@@ -352,14 +464,42 @@
       "blob": 6,
       "sphere": 7
      }
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 1,
-    "u_rotation": 0,
-    "u_scale": 1,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -380,6 +520,13 @@
      "default": 0,
      "min": -4,
      "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
     },
     {
      "key": "colorBack",
@@ -476,14 +623,42 @@
      "min": 0,
      "max": 1,
      "uniform": "u_grainOverlay"
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 1,
-    "u_rotation": 0,
-    "u_scale": 1,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -504,6 +679,13 @@
      "default": 0.5,
      "min": -4,
      "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
     },
     {
      "key": "colors",
@@ -532,14 +714,42 @@
      "min": 0,
      "max": 1,
      "uniform": "u_softness"
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 0.6,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 0,
-    "u_rotation": 0,
-    "u_scale": 0.6,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -560,6 +770,13 @@
      "default": 1,
      "min": -4,
      "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
     },
     {
      "key": "colors",
@@ -635,14 +852,42 @@
       "stripes": 1,
       "edge": 2
      }
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 0,
-    "u_rotation": 0,
-    "u_scale": 1,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -663,6 +908,13 @@
      "default": 1,
      "min": -4,
      "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
     },
     {
      "key": "colorBack",
@@ -739,14 +991,42 @@
      "min": 0,
      "max": 1,
      "uniform": "u_softness"
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 0,
-    "u_rotation": 0,
-    "u_scale": 1,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -767,6 +1047,13 @@
      "default": 0.5,
      "min": -4,
      "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
     },
     {
      "key": "colors",
@@ -865,14 +1152,42 @@
      "min": 0,
      "max": 10,
      "uniform": "u_density"
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 0.8,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 1,
-    "u_rotation": 0,
-    "u_scale": 0.8,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -893,6 +1208,13 @@
      "default": 1,
      "min": -4,
      "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
     },
     {
      "key": "colorFront",
@@ -927,14 +1249,42 @@
      "min": 0,
      "max": 1,
      "uniform": "u_contrast"
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 0,
-    "u_rotation": 0,
-    "u_scale": 1,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -955,6 +1305,13 @@
      "default": 0.5,
      "min": -4,
      "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
     },
     {
      "key": "colorBack",
@@ -1007,14 +1364,42 @@
      "min": 1,
      "max": 10,
      "uniform": "u_lacunarity"
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 0,
-    "u_rotation": 0,
-    "u_scale": 1,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -1035,6 +1420,13 @@
      "default": 0.5,
      "min": -4,
      "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
     },
     {
      "key": "colors",
@@ -1088,14 +1480,42 @@
      "min": 0,
      "max": 1,
      "uniform": "u_glow"
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 0.5,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 0,
-    "u_rotation": 0,
-    "u_scale": 0.5,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -1169,14 +1589,42 @@
      "min": 0,
      "max": 1,
      "uniform": "u_softness"
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 0.6,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 0,
-    "u_rotation": 0,
-    "u_scale": 0.6,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -1274,14 +1722,42 @@
       "square": 2,
       "triangle": 3
      }
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 0,
-    "u_rotation": 0,
-    "u_scale": 1,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -1302,6 +1778,13 @@
      "default": 1.5,
      "min": -4,
      "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
     },
     {
      "key": "colorBack",
@@ -1352,14 +1835,42 @@
      "min": 1,
      "max": 10,
      "uniform": "u_stepsPerColor"
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 0,
-    "u_rotation": 0,
-    "u_scale": 1,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -1380,6 +1891,13 @@
      "default": 0.75,
      "min": -4,
      "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
     },
     {
      "key": "colorBack",
@@ -1451,14 +1969,42 @@
      "min": 0,
      "max": 1,
      "uniform": "u_bloom"
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": -0.55,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 1,
-    "u_rotation": 0,
-    "u_scale": 1,
-    "u_offsetX": 0,
-    "u_offsetY": -0.55,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -1479,6 +2025,13 @@
      "default": 0.5,
      "min": -4,
      "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
     },
     {
      "key": "colorBack",
@@ -1533,14 +2086,42 @@
      "min": 0,
      "max": 1,
      "uniform": "u_innerShape"
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 0.8,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 1,
-    "u_rotation": 0,
-    "u_scale": 0.8,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -1561,6 +2142,13 @@
      "default": 1,
      "min": -4,
      "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
     },
     {
      "key": "colorBack",
@@ -1595,14 +2183,42 @@
      "min": 0,
      "max": 1,
      "uniform": "u_size"
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 1,
-    "u_rotation": 0,
-    "u_scale": 1,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -1623,6 +2239,13 @@
      "default": 1,
      "min": -4,
      "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
     },
     {
      "key": "colorBack",
@@ -1765,14 +2388,42 @@
      "min": 0,
      "max": 1,
      "uniform": "u_smokeSize"
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 0.6,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
     }
    ],
    "constants": {
     "u_fit": 1,
-    "u_rotation": 0,
-    "u_scale": 0.6,
-    "u_offsetX": 0,
-    "u_offsetY": 0,
     "u_originX": 0.5,
     "u_originY": 0.5,
     "u_worldWidth": 0,
@@ -1780,6 +2431,2121 @@
    },
    "noise": true,
    "fragment": "#version 300 es\nprecision lowp float;\n\nuniform float u_time;\n\nuniform vec4 u_colorBack;\nuniform vec4 u_colors[5];\nuniform float u_colorsCount;\nuniform float u_roundness;\nuniform float u_thickness;\nuniform float u_marginLeft;\nuniform float u_marginRight;\nuniform float u_marginTop;\nuniform float u_marginBottom;\nuniform float u_aspectRatio;\nuniform float u_softness;\nuniform float u_intensity;\nuniform float u_bloom;\nuniform float u_spotSize;\nuniform float u_spots;\nuniform float u_pulse;\nuniform float u_smoke;\nuniform float u_smokeSize;\n\nuniform sampler2D u_noiseTexture;\n\nin vec2 v_responsiveUV;\nin vec2 v_responsiveBoxGivenSize;\nin vec2 v_patternUV;\n\nout vec4 fragColor;\n\n\n#define TWO_PI 6.28318530718\n#define PI 3.14159265358979323846\n\n\nfloat beat(float time) {\n  float first = pow(abs(sin(time * TWO_PI)), 10.);\n  float second = pow(abs(sin((time - .15) * TWO_PI)), 10.);\n\n  return clamp(first + 0.6 * second, 0.0, 1.0);\n}\n\nfloat sst(float edge0, float edge1, float x) {\n  return smoothstep(edge0, edge1, x);\n}\n\nfloat roundedBox(vec2 uv, vec2 halfSize, float distance, float cornerDistance, float thickness, float softness) {\n  float borderDistance = abs(distance);\n  float aa = 2. * fwidth(distance);\n  float border = 1. - sst(min(mix(thickness, -thickness, softness), thickness + aa), max(mix(thickness, -thickness, softness), thickness + aa), borderDistance);\n  float cornerFadeCircles = 0.;\n  cornerFadeCircles = mix(1., cornerFadeCircles, sst(0., 1., length((uv + halfSize) / thickness)));\n  cornerFadeCircles = mix(1., cornerFadeCircles, sst(0., 1., length((uv - vec2(-halfSize.x, halfSize.y)) / thickness)));\n  cornerFadeCircles = mix(1., cornerFadeCircles, sst(0., 1., length((uv - vec2(halfSize.x, -halfSize.y)) / thickness)));\n  cornerFadeCircles = mix(1., cornerFadeCircles, sst(0., 1., length((uv - halfSize) / thickness)));\n  aa = fwidth(cornerDistance);\n  float cornerFade = sst(0., mix(aa, thickness, softness), cornerDistance);\n  cornerFade *= cornerFadeCircles;\n  border += cornerFade;\n  return border;\n}\n\n\n  vec2 randomGB(vec2 p) {\n    vec2 uv = floor(p) / 100. + .5;\n    return texture(u_noiseTexture, fract(uv)).gb;\n  }\n\n\nfloat randomG(vec2 p) {\n  vec2 uv = floor(p) / 100. + .5;\n  return texture(u_noiseTexture, fract(uv)).g;\n}\nfloat valueNoise(vec2 st) {\n  vec2 i = floor(st);\n  vec2 f = fract(st);\n  float a = randomG(i);\n  float b = randomG(i + vec2(1.0, 0.0));\n  float c = randomG(i + vec2(0.0, 1.0));\n  float d = randomG(i + vec2(1.0, 1.0));\n  vec2 u = f * f * (3.0 - 2.0 * f);\n  float x1 = mix(a, b, u.x);\n  float x2 = mix(c, d, u.x);\n  return mix(x1, x2, u.y);\n}\n\nvoid main() {\n  const float firstFrameOffset = 109.;\n  float t = 1.2 * (u_time + firstFrameOffset);\n\n  vec2 borderUV = v_responsiveUV;\n  float pulse = u_pulse * beat(.18 * u_time);\n\n  float canvasRatio = v_responsiveBoxGivenSize.x / v_responsiveBoxGivenSize.y;\n  vec2 halfSize = vec2(.5);\n  borderUV.x *= max(canvasRatio, 1.);\n  borderUV.y /= min(canvasRatio, 1.);\n  halfSize.x *= max(canvasRatio, 1.);\n  halfSize.y /= min(canvasRatio, 1.);\n\n  float mL = u_marginLeft;\n  float mR = u_marginRight;\n  float mT = u_marginTop;\n  float mB = u_marginBottom;\n  float mX = mL + mR;\n  float mY = mT + mB;\n\n  if (u_aspectRatio > 0.) {\n    float shapeRatio = canvasRatio * (1. - mX) / max(1. - mY, 1e-6);\n    float freeX = shapeRatio > 1. ? (1. - mX) * (1. - 1. / max(abs(shapeRatio), 1e-6)) : 0.;\n    float freeY = shapeRatio < 1. ? (1. - mY) * (1. - shapeRatio) : 0.;\n    mL += freeX * 0.5;\n    mR += freeX * 0.5;\n    mT += freeY * 0.5;\n    mB += freeY * 0.5;\n    mX = mL + mR;\n    mY = mT + mB;\n  }\n\n  float thickness = .5 * u_thickness * min(halfSize.x, halfSize.y);\n\n  halfSize.x *= (1. - mX);\n  halfSize.y *= (1. - mY);\n\n  vec2 centerShift = vec2(\n  (mL - mR) * max(canvasRatio, 1.) * 0.5,\n  (mB - mT) / min(canvasRatio, 1.) * 0.5\n  );\n\n  borderUV -= centerShift;\n  halfSize -= mix(thickness, 0., u_softness);\n\n  float radius = mix(0., min(halfSize.x, halfSize.y), u_roundness);\n  vec2 d = abs(borderUV) - halfSize + radius;\n  float outsideDistance = length(max(d, .0001)) - radius;\n  float insideDistance = min(max(d.x, d.y), .0001);\n  float cornerDistance = abs(min(max(d.x, d.y) - .45 * radius, .0));\n  float distance = outsideDistance + insideDistance;\n\n  float borderThickness = mix(thickness, 3. * thickness, u_softness);\n  float border = roundedBox(borderUV, halfSize, distance, cornerDistance, borderThickness, u_softness);\n  border = pow(border, 1. + u_softness);\n\n  vec2 smokeUV = .3 * u_smokeSize * v_patternUV;\n  float smoke = clamp(3. * valueNoise(2.7 * smokeUV + .5 * t), 0., 1.);\n  smoke -= valueNoise(3.4 * smokeUV - .5 * t);\n  float smokeThickness = thickness + .2;\n  smokeThickness = min(.4, max(smokeThickness, .1));\n  smoke *= roundedBox(borderUV, halfSize, distance, cornerDistance, smokeThickness, 1.);\n  smoke = 30. * smoke * smoke;\n  smoke *= mix(0., .5, pow(u_smoke, 2.));\n  smoke *= mix(1., pulse, u_pulse);\n  smoke = clamp(smoke, 0., 1.);\n  border += smoke;\n\n  border = clamp(border, 0., 1.);\n\n  vec3 blendColor = vec3(0.);\n  float blendAlpha = 0.;\n  vec3 addColor = vec3(0.);\n  float addAlpha = 0.;\n\n  float bloom = 4. * u_bloom;\n  float intensity = 1. + (1. + 4. * u_softness) * u_intensity;\n\n  float angle = atan(borderUV.y, borderUV.x) / TWO_PI;\n\n  for (int colorIdx = 0; colorIdx < 5; colorIdx++) {\n    if (colorIdx >= int(u_colorsCount)) break;\n    float colorIdxF = float(colorIdx);\n\n    vec3 c = u_colors[colorIdx].rgb * u_colors[colorIdx].a;\n    float a = u_colors[colorIdx].a;\n\n    for (int spotIdx = 0; spotIdx < 4; spotIdx++) {\n      if (spotIdx >= int(u_spots)) break;\n      float spotIdxF = float(spotIdx);\n\n      vec2 randVal = randomGB(vec2(spotIdxF * 10. + 2., 40. + colorIdxF));\n\n      float time = (.1 + .15 * abs(sin(spotIdxF * (2. + colorIdxF)) * cos(spotIdxF * (2. + 2.5 * colorIdxF)))) * t + randVal.x * 3.;\n      time *= mix(1., -1., step(.5, randVal.y));\n\n      float mask = .5 + .5 * mix(\n      sin(t + spotIdxF * (5. - 1.5 * colorIdxF)),\n      cos(t + spotIdxF * (3. + 1.3 * colorIdxF)),\n      step(mod(colorIdxF, 2.), .5)\n      );\n\n      float p = clamp(2. * u_pulse - randVal.x, 0., 1.);\n      mask = mix(mask, pulse, p);\n\n      float atg1 = fract(angle + time);\n      float spotSize = .05 + .6 * pow(u_spotSize, 2.) + .05 * randVal.x;\n      spotSize = mix(spotSize, .1, p);\n      float sector = sst(.5 - spotSize, .5, atg1) * (1. - sst(.5, .5 + spotSize, atg1));\n\n      sector *= mask;\n      sector *= border;\n      sector *= intensity;\n      sector = clamp(sector, 0., 1.);\n\n      vec3 srcColor = c * sector;\n      float srcAlpha = a * sector;\n\n      blendColor += ((1. - blendAlpha) * srcColor);\n      blendAlpha = blendAlpha + (1. - blendAlpha) * srcAlpha;\n      addColor += srcColor;\n      addAlpha += srcAlpha;\n    }\n  }\n\n  vec3 accumColor = mix(blendColor, addColor, bloom);\n  float accumAlpha = mix(blendAlpha, addAlpha, bloom);\n  accumAlpha = clamp(accumAlpha, 0., 1.);\n\n  vec3 bgColor = u_colorBack.rgb * u_colorBack.a;\n  vec3 color = accumColor + (1. - accumAlpha) * bgColor;\n  float opacity = accumAlpha + (1. - accumAlpha) * u_colorBack.a;\n\n  \n  color += 1. / 256. * (fract(sin(dot(.014 * gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453123) - .5);\n\n\n  fragColor = vec4(color, opacity);\n}"
+  },
+  {
+   "name": "dithering",
+   "label": "Dithering",
+   "description": "Animated 2-color dithering over multiple pattern sources (noise, warp, dots, waves, ripple, swirl, sphere).",
+   "group": "pattern",
+   "params": [
+    {
+     "key": "speed",
+     "kind": "number",
+     "default": 1,
+     "min": -4,
+     "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
+    },
+    {
+     "key": "colorBack",
+     "kind": "color",
+     "default": "#000000",
+     "uniform": "u_colorBack"
+    },
+    {
+     "key": "colorFront",
+     "kind": "color",
+     "default": "#00b2ff",
+     "uniform": "u_colorFront"
+    },
+    {
+     "key": "shape",
+     "kind": "enum",
+     "default": "sphere",
+     "options": [
+      "simplex",
+      "warp",
+      "dots",
+      "wave",
+      "ripple",
+      "swirl",
+      "sphere"
+     ],
+     "uniform": "u_shape",
+     "table": {
+      "simplex": 1,
+      "warp": 2,
+      "dots": 3,
+      "wave": 4,
+      "ripple": 5,
+      "swirl": 6,
+      "sphere": 7
+     }
+    },
+    {
+     "key": "type",
+     "kind": "enum",
+     "default": "4x4",
+     "options": [
+      "random",
+      "2x2",
+      "4x4",
+      "8x8"
+     ],
+     "uniform": "u_type",
+     "table": {
+      "random": 1,
+      "2x2": 2,
+      "4x4": 3,
+      "8x8": 4
+     }
+    },
+    {
+     "key": "size",
+     "kind": "number",
+     "default": 2,
+     "min": 0.5,
+     "max": 20,
+     "uniform": "u_pxSize"
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 0.6,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
+    }
+   ],
+   "constants": {
+    "u_fit": 0,
+    "u_originX": 0.5,
+    "u_originY": 0.5,
+    "u_worldWidth": 0,
+    "u_worldHeight": 0
+   },
+   "noise": false,
+   "fragment": "#version 300 es\nprecision mediump float;\n\nuniform float u_time;\n\nuniform vec2 u_resolution;\nuniform float u_pixelRatio;\nuniform float u_originX;\nuniform float u_originY;\nuniform float u_worldWidth;\nuniform float u_worldHeight;\nuniform float u_fit;\nuniform float u_scale;\nuniform float u_rotation;\nuniform float u_offsetX;\nuniform float u_offsetY;\n\nuniform float u_pxSize;\nuniform vec4 u_colorBack;\nuniform vec4 u_colorFront;\nuniform float u_shape;\nuniform float u_type;\n\nout vec4 fragColor;\n\n\nvec3 permute(vec3 x) { return mod(((x * 34.0) + 1.0) * x, 289.0); }\nfloat snoise(vec2 v) {\n  const vec4 C = vec4(0.211324865405187, 0.366025403784439,\n    -0.577350269189626, 0.024390243902439);\n  vec2 i = floor(v + dot(v, C.yy));\n  vec2 x0 = v - i + dot(i, C.xx);\n  vec2 i1;\n  i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);\n  vec4 x12 = x0.xyxy + C.xxzz;\n  x12.xy -= i1;\n  i = mod(i, 289.0);\n  vec3 p = permute(permute(i.y + vec3(0.0, i1.y, 1.0))\n    + i.x + vec3(0.0, i1.x, 1.0));\n  vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy),\n      dot(x12.zw, x12.zw)), 0.0);\n  m = m * m;\n  m = m * m;\n  vec3 x = 2.0 * fract(p * C.www) - 1.0;\n  vec3 h = abs(x) - 0.5;\n  vec3 ox = floor(x + 0.5);\n  vec3 a0 = x - ox;\n  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);\n  vec3 g;\n  g.x = a0.x * x0.x + h.x * x0.y;\n  g.yz = a0.yz * x12.xz + h.yz * x12.yw;\n  return 130.0 * dot(m, g);\n}\n\n\n#define TWO_PI 6.28318530718\n#define PI 3.14159265358979323846\n\n\n  float hash11(float p) {\n    p = fract(p * 0.3183099) + 0.1;\n    p *= p + 19.19;\n    return fract(p * p);\n  }\n\n\n  float hash21(vec2 p) {\n    p = fract(p * vec2(0.3183099, 0.3678794)) + 0.1;\n    p += dot(p, p + 19.19);\n    return fract(p.x * p.y);\n  }\n\n\nfloat getSimplexNoise(vec2 uv, float t) {\n  float noise = .5 * snoise(uv - vec2(0., .3 * t));\n  noise += .5 * snoise(2. * uv + vec2(0., .32 * t));\n\n  return noise;\n}\n\nconst int bayer2x2[4] = int[4](0, 2, 3, 1);\nconst int bayer4x4[16] = int[16](\n0, 8, 2, 10,\n12, 4, 14, 6,\n3, 11, 1, 9,\n15, 7, 13, 5\n);\n\nconst int bayer8x8[64] = int[64](\n0, 32, 8, 40, 2, 34, 10, 42,\n48, 16, 56, 24, 50, 18, 58, 26,\n12, 44, 4, 36, 14, 46, 6, 38,\n60, 28, 52, 20, 62, 30, 54, 22,\n3, 35, 11, 43, 1, 33, 9, 41,\n51, 19, 59, 27, 49, 17, 57, 25,\n15, 47, 7, 39, 13, 45, 5, 37,\n63, 31, 55, 23, 61, 29, 53, 21\n);\n\nfloat getBayerValue(vec2 uv, int size) {\n  ivec2 pos = ivec2(fract(uv / float(size)) * float(size));\n  int index = pos.y * size + pos.x;\n\n  if (size == 2) {\n    return float(bayer2x2[index]) / 4.0;\n  } else if (size == 4) {\n    return float(bayer4x4[index]) / 16.0;\n  } else if (size == 8) {\n    return float(bayer8x8[index]) / 64.0;\n  }\n  return 0.0;\n}\n\n\nvoid main() {\n  float t = .5 * u_time;\n\n  float pxSize = u_pxSize * u_pixelRatio;\n  vec2 pxSizeUV = gl_FragCoord.xy - .5 * u_resolution;\n  pxSizeUV /= pxSize;\n  vec2 canvasPixelizedUV = (floor(pxSizeUV) + .5) * pxSize;\n  vec2 normalizedUV = canvasPixelizedUV / u_resolution;\n\n  vec2 ditheringNoiseUV = canvasPixelizedUV;\n  vec2 shapeUV = normalizedUV;\n\n  vec2 boxOrigin = vec2(.5 - u_originX, u_originY - .5);\n  vec2 givenBoxSize = vec2(u_worldWidth, u_worldHeight);\n  givenBoxSize = max(givenBoxSize, vec2(1.)) * u_pixelRatio;\n  float r = u_rotation * PI / 180.;\n  mat2 graphicRotation = mat2(cos(r), sin(r), -sin(r), cos(r));\n  vec2 graphicOffset = vec2(-u_offsetX, u_offsetY);\n\n  float patternBoxRatio = givenBoxSize.x / givenBoxSize.y;\n  vec2 boxSize = vec2(\n  (u_worldWidth == 0.) ? u_resolution.x : givenBoxSize.x,\n  (u_worldHeight == 0.) ? u_resolution.y : givenBoxSize.y\n  );\n  \n  if (u_shape > 3.5) {\n    vec2 objectBoxSize = vec2(0.);\n    // fit = none\n    objectBoxSize.x = min(boxSize.x, boxSize.y);\n    if (u_fit == 1.) { // fit = contain\n      objectBoxSize.x = min(u_resolution.x, u_resolution.y);\n    } else if (u_fit == 2.) { // fit = cover\n      objectBoxSize.x = max(u_resolution.x, u_resolution.y);\n    }\n    objectBoxSize.y = objectBoxSize.x;\n    vec2 objectWorldScale = u_resolution.xy / objectBoxSize;\n\n    shapeUV *= objectWorldScale;\n    shapeUV += boxOrigin * (objectWorldScale - 1.);\n    shapeUV += vec2(-u_offsetX, u_offsetY);\n    shapeUV /= u_scale;\n    shapeUV = graphicRotation * shapeUV;\n  } else {\n    vec2 patternBoxSize = vec2(0.);\n    // fit = none\n    patternBoxSize.x = patternBoxRatio * min(boxSize.x / patternBoxRatio, boxSize.y);\n    float patternWorldNoFitBoxWidth = patternBoxSize.x;\n    if (u_fit == 1.) { // fit = contain\n      patternBoxSize.x = patternBoxRatio * min(u_resolution.x / patternBoxRatio, u_resolution.y);\n    } else if (u_fit == 2.) { // fit = cover\n      patternBoxSize.x = patternBoxRatio * max(u_resolution.x / patternBoxRatio, u_resolution.y);\n    }\n    patternBoxSize.y = patternBoxSize.x / patternBoxRatio;\n    vec2 patternWorldScale = u_resolution.xy / patternBoxSize;\n\n    shapeUV += vec2(-u_offsetX, u_offsetY) / patternWorldScale;\n    shapeUV += boxOrigin;\n    shapeUV -= boxOrigin / patternWorldScale;\n    shapeUV *= u_resolution.xy;\n    shapeUV /= u_pixelRatio;\n    if (u_fit > 0.) {\n      shapeUV *= (patternWorldNoFitBoxWidth / patternBoxSize.x);\n    }\n    shapeUV /= u_scale;\n    shapeUV = graphicRotation * shapeUV;\n    shapeUV += boxOrigin / patternWorldScale;\n    shapeUV -= boxOrigin;\n    shapeUV += .5;\n  }\n\n  float shape = 0.;\n  if (u_shape < 1.5) {\n    // Simplex noise\n    shapeUV *= .001;\n\n    shape = 0.5 + 0.5 * getSimplexNoise(shapeUV, t);\n    shape = smoothstep(0.3, 0.9, shape);\n\n  } else if (u_shape < 2.5) {\n    // Warp\n    shapeUV *= .003;\n\n    for (float i = 1.0; i < 6.0; i++) {\n      shapeUV.x += 0.6 / i * cos(i * 2.5 * shapeUV.y + t);\n      shapeUV.y += 0.6 / i * cos(i * 1.5 * shapeUV.x + t);\n    }\n\n    shape = .15 / max(0.001, abs(sin(t - shapeUV.y - shapeUV.x)));\n    shape = smoothstep(0.02, 1., shape);\n\n  } else if (u_shape < 3.5) {\n    // Dots\n    shapeUV *= .05;\n\n    float stripeIdx = floor(2. * shapeUV.x / TWO_PI);\n    float rand = hash11(stripeIdx * 10.);\n    rand = sign(rand - .5) * pow(.1 + abs(rand), .4);\n    shape = sin(shapeUV.x) * cos(shapeUV.y - 5. * rand * t);\n    shape = pow(abs(shape), 6.);\n\n  } else if (u_shape < 4.5) {\n    // Sine wave\n    shapeUV *= 4.;\n\n    float wave = cos(.5 * shapeUV.x - 2. * t) * sin(1.5 * shapeUV.x + t) * (.75 + .25 * cos(3. * t));\n    shape = 1. - smoothstep(-1., 1., shapeUV.y + wave);\n\n  } else if (u_shape < 5.5) {\n    // Ripple\n\n    float dist = length(shapeUV);\n    float waves = sin(pow(dist, 1.7) * 7. - 3. * t) * .5 + .5;\n    shape = waves;\n\n  } else if (u_shape < 6.5) {\n    // Swirl\n\n    float l = length(shapeUV);\n    float angle = 6. * atan(shapeUV.y, shapeUV.x) + 4. * t;\n    float twist = 1.2;\n    float offset = 1. / pow(max(l, 1e-6), twist) + angle / TWO_PI;\n    float mid = smoothstep(0., 1., pow(l, twist));\n    shape = mix(0., fract(offset), mid);\n\n  } else {\n    // Sphere\n    shapeUV *= 2.;\n\n    float d = 1. - pow(length(shapeUV), 2.);\n    vec3 pos = vec3(shapeUV, sqrt(max(0., d)));\n    vec3 lightPos = normalize(vec3(cos(1.5 * t), .8, sin(1.25 * t)));\n    shape = .5 + .5 * dot(lightPos, pos);\n    shape *= step(0., d);\n  }\n\n\n  int type = int(floor(u_type));\n  float dithering = 0.0;\n\n  switch (type) {\n    case 1: {\n      dithering = step(hash21(ditheringNoiseUV), shape);\n    } break;\n    case 2:\n    dithering = getBayerValue(pxSizeUV, 2);\n    break;\n    case 3:\n    dithering = getBayerValue(pxSizeUV, 4);\n    break;\n    default :\n    dithering = getBayerValue(pxSizeUV, 8);\n    break;\n  }\n\n  dithering -= .5;\n  float res = step(.5, shape + dithering);\n\n  vec3 fgColor = u_colorFront.rgb * u_colorFront.a;\n  float fgOpacity = u_colorFront.a;\n  vec3 bgColor = u_colorBack.rgb * u_colorBack.a;\n  float bgOpacity = u_colorBack.a;\n\n  vec3 color = fgColor * res;\n  float opacity = fgOpacity * res;\n\n  color += bgColor * (1. - opacity);\n  opacity += bgOpacity * (1. - opacity);\n\n  fragColor = vec4(color, opacity);\n}\n"
+  },
+  {
+   "name": "liquid-metal",
+   "label": "Liquid metal",
+   "description": "Futuristic liquid metal material applied to uploaded logo or abstract shape.",
+   "group": "image",
+   "params": [
+    {
+     "key": "speed",
+     "kind": "number",
+     "default": 1,
+     "min": -4,
+     "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
+    },
+    {
+     "key": "image",
+     "kind": "image",
+     "default": ""
+    },
+    {
+     "key": "colorBack",
+     "kind": "color",
+     "default": "#AAAAAC",
+     "uniform": "u_colorBack"
+    },
+    {
+     "key": "colorTint",
+     "kind": "color",
+     "default": "#ffffff",
+     "uniform": "u_colorTint"
+    },
+    {
+     "key": "repetition",
+     "kind": "number",
+     "default": 2,
+     "min": 1,
+     "max": 10,
+     "uniform": "u_repetition"
+    },
+    {
+     "key": "shiftRed",
+     "kind": "number",
+     "default": 0.3,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_shiftRed"
+    },
+    {
+     "key": "shiftBlue",
+     "kind": "number",
+     "default": 0.3,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_shiftBlue"
+    },
+    {
+     "key": "contour",
+     "kind": "number",
+     "default": 0.4,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_contour"
+    },
+    {
+     "key": "softness",
+     "kind": "number",
+     "default": 0.1,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_softness"
+    },
+    {
+     "key": "distortion",
+     "kind": "number",
+     "default": 0.07,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_distortion"
+    },
+    {
+     "key": "angle",
+     "kind": "number",
+     "default": 70,
+     "min": 0,
+     "max": 360,
+     "uniform": "u_angle"
+    },
+    {
+     "key": "shape",
+     "kind": "enum",
+     "default": "diamond",
+     "options": [
+      "none",
+      "circle",
+      "daisy",
+      "diamond",
+      "metaballs"
+     ],
+     "uniform": "u_shape",
+     "table": {
+      "none": 0,
+      "circle": 1,
+      "daisy": 2,
+      "diamond": 3,
+      "metaballs": 4
+     }
+    },
+    {
+     "key": "fit",
+     "kind": "enum",
+     "default": "contain",
+     "options": [
+      "none",
+      "contain",
+      "cover"
+     ],
+     "uniform": "u_fit",
+     "table": {
+      "none": 0,
+      "contain": 1,
+      "cover": 2
+     }
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 0.6,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
+    }
+   ],
+   "constants": {
+    "u_originX": 0.5,
+    "u_originY": 0.5,
+    "u_worldWidth": 0,
+    "u_worldHeight": 0
+   },
+   "noise": false,
+   "mipmaps": true,
+   "fragment": "#version 300 es\nprecision mediump float;\n\nuniform sampler2D u_image;\n\nuniform vec2 u_resolution;\nuniform float u_time;\n\nuniform vec4 u_colorBack;\nuniform vec4 u_colorTint;\n\nuniform float u_softness;\nuniform float u_repetition;\nuniform float u_shiftRed;\nuniform float u_shiftBlue;\nuniform float u_distortion;\nuniform float u_contour;\nuniform float u_angle;\n\nuniform float u_shape;\nuniform bool u_isImage;\n\nin vec2 v_objectUV;\nin vec2 v_responsiveUV;\nin vec2 v_responsiveBoxGivenSize;\nin vec2 v_imageUV;\n\nout vec4 fragColor;\n\n\n#define TWO_PI 6.28318530718\n#define PI 3.14159265358979323846\n\n\nvec2 rotate(vec2 uv, float th) {\n  return mat2(cos(th), sin(th), -sin(th), cos(th)) * uv;\n}\n\n\nvec3 permute(vec3 x) { return mod(((x * 34.0) + 1.0) * x, 289.0); }\nfloat snoise(vec2 v) {\n  const vec4 C = vec4(0.211324865405187, 0.366025403784439,\n    -0.577350269189626, 0.024390243902439);\n  vec2 i = floor(v + dot(v, C.yy));\n  vec2 x0 = v - i + dot(i, C.xx);\n  vec2 i1;\n  i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);\n  vec4 x12 = x0.xyxy + C.xxzz;\n  x12.xy -= i1;\n  i = mod(i, 289.0);\n  vec3 p = permute(permute(i.y + vec3(0.0, i1.y, 1.0))\n    + i.x + vec3(0.0, i1.x, 1.0));\n  vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy),\n      dot(x12.zw, x12.zw)), 0.0);\n  m = m * m;\n  m = m * m;\n  vec3 x = 2.0 * fract(p * C.www) - 1.0;\n  vec3 h = abs(x) - 0.5;\n  vec3 ox = floor(x + 0.5);\n  vec3 a0 = x - ox;\n  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);\n  vec3 g;\n  g.x = a0.x * x0.x + h.x * x0.y;\n  g.yz = a0.yz * x12.xz + h.yz * x12.yw;\n  return 130.0 * dot(m, g);\n}\n\n\nfloat getColorChanges(float c1, float c2, float stripe_p, vec3 w, float blur, float bump, float tint) {\n\n  float ch = mix(c2, c1, smoothstep(.0, 2. * blur, stripe_p));\n\n  float border = w[0];\n  ch = mix(ch, c2, smoothstep(border, border + 2. * blur, stripe_p));\n\n  if (u_isImage == true) {\n    bump = smoothstep(.2, .8, bump);\n  }\n  border = w[0] + .4 * (1. - bump) * w[1];\n  ch = mix(ch, c1, smoothstep(border, border + 2. * blur, stripe_p));\n\n  border = w[0] + .5 * (1. - bump) * w[1];\n  ch = mix(ch, c2, smoothstep(border, border + 2. * blur, stripe_p));\n\n  border = w[0] + w[1];\n  ch = mix(ch, c1, smoothstep(border, border + 2. * blur, stripe_p));\n\n  float gradient_t = (stripe_p - w[0] - w[1]) / w[2];\n  float gradient = mix(c1, c2, smoothstep(0., 1., gradient_t));\n  ch = mix(ch, gradient, smoothstep(border, border + .5 * blur, stripe_p));\n\n  // Tint color is applied with color burn blending\n  ch = mix(ch, 1. - min(1., (1. - ch) / max(tint, 0.0001)), u_colorTint.a);\n  return ch;\n}\n\nfloat getImgFrame(vec2 uv, float th) {\n  float frame = 1.;\n  frame *= smoothstep(0., th, uv.y);\n  frame *= 1.0 - smoothstep(1. - th, 1., uv.y);\n  frame *= smoothstep(0., th, uv.x);\n  frame *= 1.0 - smoothstep(1. - th, 1., uv.x);\n  return frame;\n}\n\nfloat blurEdge3x3(sampler2D tex, vec2 uv, vec2 dudx, vec2 dudy, float radius, float centerSample) {\n  vec2 texel = 1.0 / vec2(textureSize(tex, 0));\n  vec2 r = radius * texel;\n\n  float w1 = 1.0, w2 = 2.0, w4 = 4.0;\n  float norm = 16.0;\n  float sum = w4 * centerSample;\n\n  sum += w2 * textureGrad(tex, uv + vec2(0.0, -r.y), dudx, dudy).r;\n  sum += w2 * textureGrad(tex, uv + vec2(0.0, r.y), dudx, dudy).r;\n  sum += w2 * textureGrad(tex, uv + vec2(-r.x, 0.0), dudx, dudy).r;\n  sum += w2 * textureGrad(tex, uv + vec2(r.x, 0.0), dudx, dudy).r;\n\n  sum += w1 * textureGrad(tex, uv + vec2(-r.x, -r.y), dudx, dudy).r;\n  sum += w1 * textureGrad(tex, uv + vec2(r.x, -r.y), dudx, dudy).r;\n  sum += w1 * textureGrad(tex, uv + vec2(-r.x, r.y), dudx, dudy).r;\n  sum += w1 * textureGrad(tex, uv + vec2(r.x, r.y), dudx, dudy).r;\n\n  return sum / norm;\n}\n\nfloat lst(float edge0, float edge1, float x) {\n  return clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);\n}\n\nvoid main() {\n\n  const float firstFrameOffset = 2.8;\n  float t = .3 * (u_time + firstFrameOffset);\n\n  vec2 uv = v_imageUV;\n  vec2 dudx = dFdx(v_imageUV);\n  vec2 dudy = dFdy(v_imageUV);\n  vec4 img = textureGrad(u_image, uv, dudx, dudy);\n\n  if (u_isImage == false) {\n    uv = v_objectUV + .5;\n    uv.y = 1. - uv.y;\n  }\n\n  float cycleWidth = u_repetition;\n  float edge = 0.;\n  float contOffset = 1.;\n\n  vec2 rotatedUV = uv - vec2(.5);\n  float angle = (-u_angle + 70.) * PI / 180.;\n  float cosA = cos(angle);\n  float sinA = sin(angle);\n  rotatedUV = vec2(\n  rotatedUV.x * cosA - rotatedUV.y * sinA,\n  rotatedUV.x * sinA + rotatedUV.y * cosA\n  ) + vec2(.5);\n\n  // u_contour is applied in 2 separate ranges:\n  // - 0 to .4 sets the edge hardness, saturated above .4 (both branches below)\n  // - .5 to 1 warps the stripes direction along the edges, inactive below .5 (see u_contour range 2)\n  if (u_isImage == true) {\n    float edgeRaw = img.r;\n    edge = blurEdge3x3(u_image, uv, dudx, dudy, 6., edgeRaw);\n    edge = pow(edge, 1.6);\n    edge *= mix(0.0, 1.0, smoothstep(0.0, 0.4, u_contour));\n  } else {\n    if (u_shape < 1.) {\n      // full-fill on canvas\n      vec2 borderUV = v_responsiveUV + .5;\n      float ratio = v_responsiveBoxGivenSize.x / v_responsiveBoxGivenSize.y;\n      vec2 mask = min(borderUV, 1. - borderUV);\n      vec2 pixel_thickness = min(250. / v_responsiveBoxGivenSize, vec2(.5));\n      float maskX = smoothstep(0.0, pixel_thickness.x, mask.x);\n      float maskY = smoothstep(0.0, pixel_thickness.y, mask.y);\n      maskX = pow(maskX, .25);\n      maskY = pow(maskY, .25);\n      edge = clamp(1. - maskX * maskY, 0., 1.);\n\n      uv = v_responsiveUV;\n      if (ratio > 1.) {\n        uv.y /= ratio;\n      } else {\n        uv.x *= ratio;\n      }\n      uv += .5;\n      uv.y = 1. - uv.y;\n\n      cycleWidth *= 2.;\n      contOffset = 1.5;\n\n    } else if (u_shape < 2.) {\n      // circle\n      vec2 shapeUV = uv - .5;\n      shapeUV *= .67;\n      edge = pow(clamp(3. * length(shapeUV), 0., 1.), 18.);\n    } else if (u_shape < 3.) {\n      // daisy\n      vec2 shapeUV = uv - .5;\n      shapeUV *= 1.68;\n\n      float r = length(shapeUV) * 2.;\n      float a = atan(shapeUV.y, shapeUV.x) + .2;\n      r *= (1. + .05 * sin(3. * a + 2. * t));\n      float f = abs(cos(a * 3.));\n      edge = smoothstep(f, f + .7, r);\n      edge *= edge;\n\n      uv *= .8;\n      cycleWidth *= 1.6;\n\n    } else if (u_shape < 4.) {\n      // diamond\n      vec2 shapeUV = uv - .5;\n      shapeUV = rotate(shapeUV, .25 * PI);\n      shapeUV *= 1.42;\n      shapeUV += .5;\n      vec2 mask = min(shapeUV, 1. - shapeUV);\n      vec2 pixel_thickness = vec2(.15);\n      float maskX = smoothstep(0.0, pixel_thickness.x, mask.x);\n      float maskY = smoothstep(0.0, pixel_thickness.y, mask.y);\n      maskX = pow(maskX, .25);\n      maskY = pow(maskY, .25);\n      edge = clamp(1. - maskX * maskY, 0., 1.);\n    } else if (u_shape < 5.) {\n      // metaballs\n      vec2 shapeUV = uv - .5;\n      shapeUV *= 1.3;\n      edge = 0.;\n      for (int i = 0; i < 5; i++) {\n        float fi = float(i);\n        float speed = 1.5 + 2./3. * sin(fi * 12.345);\n        float angle = -fi * 1.5;\n        vec2 dir1 = vec2(cos(angle), sin(angle));\n        vec2 dir2 = vec2(cos(angle + 1.57), sin(angle + 1.));\n        vec2 traj = .4 * (dir1 * sin(t * speed + fi * 1.23) + dir2 * cos(t * (speed * 0.7) + fi * 2.17));\n        float d = length(shapeUV + traj);\n        edge += pow(1.0 - clamp(d, 0.0, 1.0), 4.0);\n      }\n      edge = 1. - smoothstep(.65, .9, edge);\n      edge = pow(edge, 4.);\n    }\n\n    edge = mix(smoothstep(.9 - 2. * fwidth(edge), .9, edge), edge, smoothstep(0.0, 0.4, u_contour));\n\n  }\n\n  float opacity = 0.;\n  if (u_isImage == true) {\n    opacity = img.g;\n    float frame = getImgFrame(v_imageUV, 0.);\n    opacity *= frame;\n  } else {\n    opacity = 1. - smoothstep(.9 - 2. * fwidth(edge), .9, edge);\n    if (u_shape < 2.) {\n      edge = 1.2 * edge;\n    } else if (u_shape < 5.) {\n      edge = 1.8 * pow(edge, 1.5);\n    }\n  }\n\n  float diagBLtoTR = rotatedUV.x - rotatedUV.y;\n  float diagTLtoBR = rotatedUV.x + rotatedUV.y;\n\n  vec3 color = vec3(0.);\n  vec3 color1 = vec3(.98, 0.98, 1.);\n  vec3 color2 = vec3(.1, .1, .1 + .1 * smoothstep(.7, 1.3, diagTLtoBR));\n\n  vec2 grad_uv = uv - .5;\n\n  float dist = length(grad_uv + vec2(0., .2 * diagBLtoTR));\n  grad_uv = rotate(grad_uv, (.25 - .2 * diagBLtoTR) * PI);\n  float direction = grad_uv.x;\n\n  float bump = pow(1.8 * dist, 1.2);\n  bump = 1. - bump;\n  bump *= pow(uv.y, .3);\n\n\n  float thin_strip_1_ratio = .12 / cycleWidth * (1. - .4 * bump);\n  float thin_strip_2_ratio = .07 / cycleWidth * (1. + .4 * bump);\n  float wide_strip_ratio = (1. - thin_strip_1_ratio - thin_strip_2_ratio);\n\n  float thin_strip_1_width = cycleWidth * thin_strip_1_ratio;\n  float thin_strip_2_width = cycleWidth * thin_strip_2_ratio;\n\n  float noise = snoise(uv - t);\n\n  edge += (1. - edge) * u_distortion * noise;\n\n  direction += diagBLtoTR;\n  float contour = 0.;\n  direction -= 2. * noise * diagBLtoTR * (smoothstep(0., 1., edge) * (1.0 - smoothstep(0., 1., edge)));\n  // u_contour range 2\n  direction *= mix(1., 1. - edge, smoothstep(.5, 1., u_contour));\n  direction -= 1.7 * edge * smoothstep(.5, 1., u_contour);\n  direction += .2 * pow(u_contour, 4.) * (1.0 - smoothstep(0., 1., edge));\n\n  bump *= clamp(pow(uv.y, .1), .3, 1.);\n  direction *= (.1 + (1.1 - edge) * bump);\n\n  direction *= (.4 + .6 * (1.0 - smoothstep(.5, 1., edge)));\n  direction += .18 * (smoothstep(.1, .2, uv.y) * (1.0 - smoothstep(.2, .4, uv.y)));\n  direction += .03 * (smoothstep(.1, .2, 1. - uv.y) * (1.0 - smoothstep(.2, .4, 1. - uv.y)));\n\n  direction *= (.5 + .5 * pow(uv.y, 2.));\n  direction *= cycleWidth;\n  direction -= t;\n\n\n  float colorDispersion = (1. - bump);\n  colorDispersion = clamp(colorDispersion, 0., 1.);\n  float dispersionRed = colorDispersion;\n  dispersionRed += .03 * bump * noise;\n  dispersionRed += 5. * (smoothstep(-.1, .2, uv.y) * (1.0 - smoothstep(.1, .5, uv.y))) * (smoothstep(.4, .6, bump) * (1.0 - smoothstep(.4, 1., bump)));\n  dispersionRed -= diagBLtoTR;\n\n  float dispersionBlue = colorDispersion;\n  dispersionBlue *= 1.3;\n  dispersionBlue += (smoothstep(0., .4, uv.y) * (1.0 - smoothstep(.1, .8, uv.y))) * (smoothstep(.4, .6, bump) * (1.0 - smoothstep(.4, .8, bump)));\n  dispersionBlue -= .2 * edge;\n\n  dispersionRed *= (u_shiftRed / 20.);\n  dispersionBlue *= (u_shiftBlue / 20.);\n\n  float blur = 0.;\n  float rExtraBlur = 0.;\n  float gExtraBlur = 0.;\n  if (u_isImage == true) {\n    float softness = 0.05 * u_softness;\n    blur = softness + .5 * smoothstep(1., 10., u_repetition) * smoothstep(.0, 1., edge);\n    float smallCanvasT = 1.0 - smoothstep(100., 500., min(u_resolution.x, u_resolution.y));\n    blur += smallCanvasT * smoothstep(.0, 1., edge);\n    rExtraBlur = softness * (0.05 + .1 * (u_shiftRed / 20.) * bump);\n    gExtraBlur = softness * 0.05 / max(0.001, abs(1. - diagBLtoTR));\n  } else {\n    blur = u_softness / 15. + .3 * contour;\n  }\n\n  vec3 w = vec3(thin_strip_1_width, thin_strip_2_width, wide_strip_ratio);\n  w[1] -= .02 * smoothstep(.0, 1., edge + bump);\n  float stripe_r = fract(direction + dispersionRed);\n  float r = getColorChanges(color1.r, color2.r, stripe_r, w, blur + fwidth(stripe_r) + rExtraBlur, bump, u_colorTint.r);\n  float stripe_g = fract(direction);\n  float g = getColorChanges(color1.g, color2.g, stripe_g, w, blur + fwidth(stripe_g) + gExtraBlur, bump, u_colorTint.g);\n  float stripe_b = fract(direction - dispersionBlue);\n  float b = getColorChanges(color1.b, color2.b, stripe_b, w, blur + fwidth(stripe_b), bump, u_colorTint.b);\n\n  color = vec3(r, g, b);\n  color *= opacity;\n\n  vec3 bgColor = u_colorBack.rgb * u_colorBack.a;\n  color = color + bgColor * (1. - opacity);\n  opacity = opacity + u_colorBack.a * (1. - opacity);\n\n  \n  color += 1. / 256. * (fract(sin(dot(.014 * gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453123) - .5);\n\n\n  fragColor = vec4(color, opacity);\n}\n"
+  },
+  {
+   "name": "gem-smoke",
+   "label": "Gem smoke",
+   "description": "Animated color fields placed over uploaded logo shape; gives the illusion of smoky noise.",
+   "group": "image",
+   "params": [
+    {
+     "key": "speed",
+     "kind": "number",
+     "default": 1,
+     "min": -4,
+     "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
+    },
+    {
+     "key": "image",
+     "kind": "image",
+     "default": ""
+    },
+    {
+     "key": "colors",
+     "kind": "colors",
+     "default": [
+      "#333333",
+      "#e7e6df"
+     ],
+     "max": 6
+    },
+    {
+     "key": "colorBack",
+     "kind": "color",
+     "default": "#f0efea",
+     "uniform": "u_colorBack"
+    },
+    {
+     "key": "innerDistortion",
+     "kind": "number",
+     "default": 0.8,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_innerDistortion"
+    },
+    {
+     "key": "outerDistortion",
+     "kind": "number",
+     "default": 0.6,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_outerDistortion"
+    },
+    {
+     "key": "outerGlow",
+     "kind": "number",
+     "default": 0.55,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_outerGlow"
+    },
+    {
+     "key": "innerGlow",
+     "kind": "number",
+     "default": 1,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_innerGlow"
+    },
+    {
+     "key": "colorInner",
+     "kind": "color",
+     "default": "#fafaf5",
+     "uniform": "u_colorInner"
+    },
+    {
+     "key": "offset",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offset"
+    },
+    {
+     "key": "angle",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 360,
+     "uniform": "u_angle"
+    },
+    {
+     "key": "size",
+     "kind": "number",
+     "default": 0.8,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_size"
+    },
+    {
+     "key": "shape",
+     "kind": "enum",
+     "default": "diamond",
+     "options": [
+      "none",
+      "circle",
+      "daisy",
+      "diamond",
+      "metaballs"
+     ],
+     "uniform": "u_shape",
+     "table": {
+      "none": 0,
+      "circle": 1,
+      "daisy": 2,
+      "diamond": 3,
+      "metaballs": 4
+     }
+    },
+    {
+     "key": "fit",
+     "kind": "enum",
+     "default": "contain",
+     "options": [
+      "none",
+      "contain",
+      "cover"
+     ],
+     "uniform": "u_fit",
+     "table": {
+      "none": 0,
+      "contain": 1,
+      "cover": 2
+     }
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 0.6,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
+    }
+   ],
+   "constants": {
+    "u_originX": 0.5,
+    "u_originY": 0.5,
+    "u_worldWidth": 0,
+    "u_worldHeight": 0
+   },
+   "noise": false,
+   "mipmaps": true,
+   "fragment": "#version 300 es\nprecision mediump float;\n\nin mediump vec2 v_imageUV;\nin mediump vec2 v_objectUV;\nin mediump vec2 v_responsiveUV;\nin mediump vec2 v_responsiveBoxGivenSize;\n                                               \nout vec4 fragColor;\n\nuniform sampler2D u_image;\nuniform float u_shape;\nuniform bool u_isImage;\n\nuniform float u_time;\nuniform vec4 u_colors[6];\nuniform float u_colorsCount;\nuniform vec4 u_colorBack;\nuniform vec4 u_colorInner;\nuniform float u_innerDistortion;\nuniform float u_outerDistortion;\nuniform float u_outerGlow;\nuniform float u_innerGlow;\nuniform float u_offset;\nuniform float u_angle;\nuniform float u_size;\n\n\n#define TWO_PI 6.28318530718\n#define PI 3.14159265358979323846\n\n\nvec2 rotate(vec2 uv, float th) {\n  return mat2(cos(th), sin(th), -sin(th), cos(th)) * uv;\n}\n\n\n// 9x9 Gaussian blur on R and G channels\nvec2 gaussBlur9x9RG(sampler2D tex, vec2 uv, float radius) {\n  vec2 texel = 1.0 / vec2(textureSize(tex, 0));\n  vec2 r = max(radius, 0.0) * texel;\n  // Pascal's row 8: sum = 256, 2D norm = 65536\n  const float k[9] = float[9](1.0, 8.0, 28.0, 56.0, 70.0, 56.0, 28.0, 8.0, 1.0);\n  vec2 sum = vec2(0.0);\n\n  for (int j = -4; j <= 4; ++j) {\n    float wy = k[j + 4];\n    for (int i = -4; i <= 4; ++i) {\n      float w = k[i + 4] * wy;\n      vec2 off = vec2(float(i) * r.x, float(j) * r.y);\n      sum += w * texture(tex, uv + off).rg;\n    }\n  }\n\n  return sum / 65536.0;\n}\n\nfloat sst(float a, float b, float x) {\n  return smoothstep(a, b, x);\n}\n\nvoid main() {\n  float time = u_time;\n\n  float roundness = 0.;\n  float imgAlpha = 0.;\n\n  if (u_isImage == true) {\n    // Image sampling (UV scaled inward to account for padding)\n    vec2 imageUV = v_imageUV;\n    imageUV -= .5;\n    imageUV *= .95;\n    imageUV += .5;\n\n    // Blurred image: x = roundness, y = alpha\n    vec2 blurred = gaussBlur9x9RG(u_image, imageUV, 10.);\n    roundness = 1. - blurred.x;\n    vec2 texelA = 1.0 / vec2(textureSize(u_image, 0));\n    const float k3[3] = float[3](1.0, 2.0, 1.0);\n    for (int j = -1; j <= 1; ++j) {\n      for (int i = -1; i <= 1; ++i) {\n        imgAlpha += k3[i + 1] * k3[j + 1] * texture(u_image, imageUV + vec2(float(i) * texelA.x, float(j) * texelA.y)).g;\n      }\n    }\n    imgAlpha /= 16.0;\n  } else {\n    vec2 uv = v_objectUV + .5;\n    uv.y = 1. - uv.y;\n    float edge = 0.;\n\n    if (u_shape < 1.) {\n      // full-fill on canvas\n      vec2 borderUV = v_responsiveUV + .5;\n      vec2 mask = min(borderUV, 1. - borderUV);\n      vec2 pixel_thickness = min(250. / v_responsiveBoxGivenSize, vec2(.5));\n      float maskX = smoothstep(0.0, pixel_thickness.x, mask.x);\n      float maskY = smoothstep(0.0, pixel_thickness.y, mask.y);\n      maskX = pow(maskX, .25);\n      maskY = pow(maskY, .25);\n      edge = clamp(1. - maskX * maskY, 0., 1.);\n    } else if (u_shape < 2.) {\n      // circle\n      vec2 shapeUV = uv - .5;\n      shapeUV *= .67;\n      edge = pow(clamp(3. * length(shapeUV), 0., 1.), 18.);\n    } else if (u_shape < 3.) {\n      // daisy\n      vec2 shapeUV = uv - .5;\n      shapeUV *= 1.68;\n\n      float r = length(shapeUV) * 2.;\n      float a = atan(shapeUV.y, shapeUV.x) + .2;\n      r *= (1. + .05 * sin(3. * a + 2. * time));\n      float f = abs(cos(a * 3.));\n      edge = smoothstep(f, f + .7, r);\n      edge *= edge;\n    } else if (u_shape < 4.) {\n      // diamond\n      vec2 shapeUV = uv - .5;\n      shapeUV = rotate(shapeUV, .25 * PI);\n      shapeUV *= 1.42;\n      shapeUV += .5;\n      vec2 mask = min(shapeUV, 1. - shapeUV);\n      vec2 pixel_thickness = vec2(.15);\n      float maskX = smoothstep(0.0, pixel_thickness.x, mask.x);\n      float maskY = smoothstep(0.0, pixel_thickness.y, mask.y);\n      maskX = pow(maskX, .25);\n      maskY = pow(maskY, .25);\n      edge = clamp(1. - maskX * maskY, 0., 1.);\n    } else if (u_shape < 5.) {\n      // metaballs\n      vec2 shapeUV = uv - .5;\n      shapeUV *= 1.3;\n      edge = 0.;\n      for (int i = 0; i < 5; i++) {\n        float fi = float(i);\n        float speed = 1.5 + 2./3. * sin(fi * 12.345);\n        float angle = -fi * 1.5;\n        vec2 dir1 = vec2(cos(angle), sin(angle));\n        vec2 dir2 = vec2(cos(angle + 1.57), sin(angle + 1.));\n        vec2 traj = .4 * (dir1 * sin(time * speed + fi * 1.23) + dir2 * cos(time * (speed * 0.7) + fi * 2.17));\n        float d = length(shapeUV + traj);\n        edge += pow(1.0 - clamp(d, 0.0, 1.0), 4.0);\n      }\n      edge = 1. - smoothstep(.65, .9, edge);\n      edge = pow(edge, 4.);\n    }\n\n    imgAlpha = 1. - smoothstep(.9 - 2. * fwidth(edge), .9, edge);\n    roundness = 1. - edge;\n  }\n\n// Smoke UV setup\n  vec2 smokeUV = v_objectUV;\n  smokeUV = rotate(smokeUV, u_angle * PI / 180.);\n  smokeUV *= mix(4., 1., u_size);\n\n  // Two swirl paths: inner (shape-masked) and outer (free), each with independent distortion\n  vec2 innerUV = smokeUV;\n  vec2 outerUV = smokeUV;\n\n  // Vertical displacement — applied independently to inner and outer\n  innerUV.y += u_innerDistortion * (1. - sst(0., 1., length(.4 * innerUV)));\n  innerUV.y -= .4 * u_innerDistortion;\n  innerUV.y += .7 * u_offset * roundness;\n\n  outerUV.y += u_outerDistortion * (1. - sst(0., 1., length(.4 * outerUV)));\n  outerUV.y -= .4 * u_outerDistortion;\n\n  float innerSwirl = u_innerDistortion * roundness;\n  float outerSwirl = u_outerDistortion;\n\n  for (int i = 1; i < 5; i++) {\n    float fi = float(i);\n\n    float stretchIn = max(length(dFdx(innerUV)), length(dFdy(innerUV)));\n    float dampenIn = 1. / (1. + stretchIn * 8.);\n    float sIn = innerSwirl * dampenIn;\n    innerUV.x += sIn / fi * cos(time + fi * 2.9 * innerUV.y);\n    innerUV.y += sIn / fi * cos(time + fi * 1.5 * innerUV.x);\n\n    float stretchOut = max(length(dFdx(outerUV)), length(dFdy(outerUV)));\n    float dampenOut = 1. / (1. + stretchOut * 8.);\n    float sOut = outerSwirl * dampenOut;\n    outerUV.x += sOut / fi * cos(time + fi * 2.9 * outerUV.y);\n    outerUV.y += sOut / fi * cos(time + fi * 1.5 * outerUV.x);\n  }\n\n  // Smoke shapes from swirl fields\n  float innerShape = exp(-1.5 * dot(innerUV, innerUV));\n  float outerShape = exp(-1.5 * dot(outerUV, outerUV));\n\n  // Visibility masks\n  float outerMask = pow(u_outerGlow, 2.) * (1. - imgAlpha);\n  float innerMask = (.01 + .99 * u_innerGlow) * imgAlpha;\n\n  innerShape *= innerMask;\n  outerShape *= outerMask;\n\n  // Color gradient\n  float mixer = (innerShape + outerShape) * u_colorsCount;\n  vec4 gradient = u_colors[0];\n  gradient.rgb *= gradient.a;\n\n  float smokeMask = 0.;\n  for (int i = 1; i < 7; i++) {\n    if (i > int(u_colorsCount)) break;\n\n    float m = sst(0., 1., clamp(mixer - float(i - 1), 0., 1.));\n    if (i == 1) smokeMask = m;\n\n    vec4 c = u_colors[i - 1];\n    c.rgb *= c.a;\n    gradient = mix(gradient, c, m);\n  }\n\n  // Compositing (premultiplied alpha, front-to-back)\n  vec3 color = gradient.rgb * smokeMask;\n  float opacity = gradient.a * smokeMask;\n\n  float innerOpacity = u_colorInner.a * imgAlpha;\n  vec3 innerColor = u_colorInner.rgb * innerOpacity;\n  color += innerColor * (1.0 - opacity);\n  opacity += innerOpacity * (1.0 - opacity);\n\n  vec3 backColor = u_colorBack.rgb * u_colorBack.a;\n  color += backColor * (1.0 - opacity);\n  opacity += u_colorBack.a * (1.0 - opacity);\n\n  fragColor = vec4(color, opacity);\n}\n"
+  },
+  {
+   "name": "water",
+   "label": "Water",
+   "description": "Water-like surface distortion with natural caustic realism. Works as an image filter or standalone animated texture.",
+   "group": "image",
+   "params": [
+    {
+     "key": "speed",
+     "kind": "number",
+     "default": 1,
+     "min": -4,
+     "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
+    },
+    {
+     "key": "image",
+     "kind": "image",
+     "default": ""
+    },
+    {
+     "key": "colorBack",
+     "kind": "color",
+     "default": "#909090",
+     "uniform": "u_colorBack"
+    },
+    {
+     "key": "colorHighlight",
+     "kind": "color",
+     "default": "#ffffff",
+     "uniform": "u_colorHighlight"
+    },
+    {
+     "key": "highlights",
+     "kind": "number",
+     "default": 0.07,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_highlights"
+    },
+    {
+     "key": "layering",
+     "kind": "number",
+     "default": 0.5,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_layering"
+    },
+    {
+     "key": "edges",
+     "kind": "number",
+     "default": 0.8,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_edges"
+    },
+    {
+     "key": "caustic",
+     "kind": "number",
+     "default": 0.1,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_caustic"
+    },
+    {
+     "key": "waves",
+     "kind": "number",
+     "default": 0.3,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_waves"
+    },
+    {
+     "key": "size",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 7,
+     "uniform": "u_size"
+    },
+    {
+     "key": "fit",
+     "kind": "enum",
+     "default": "contain",
+     "options": [
+      "none",
+      "contain",
+      "cover"
+     ],
+     "uniform": "u_fit",
+     "table": {
+      "none": 0,
+      "contain": 1,
+      "cover": 2
+     }
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 0.8,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
+    }
+   ],
+   "constants": {
+    "u_originX": 0.5,
+    "u_originY": 0.5,
+    "u_worldWidth": 0,
+    "u_worldHeight": 0
+   },
+   "noise": false,
+   "mipmaps": true,
+   "fragment": "#version 300 es\nprecision mediump float;\n\nuniform float u_time;\n\nuniform vec4 u_colorBack;\nuniform vec4 u_colorHighlight;\n\nuniform sampler2D u_image;\nuniform float u_imageAspectRatio;\n\nuniform float u_size;\nuniform float u_highlights;\nuniform float u_layering;\nuniform float u_edges;\nuniform float u_caustic;\nuniform float u_waves;\n\nin vec2 v_imageUV;\n\nout vec4 fragColor;\n\n\n#define TWO_PI 6.28318530718\n#define PI 3.14159265358979323846\n\n\nvec2 rotate(vec2 uv, float th) {\n  return mat2(cos(th), sin(th), -sin(th), cos(th)) * uv;\n}\n\n\nvec3 permute(vec3 x) { return mod(((x * 34.0) + 1.0) * x, 289.0); }\nfloat snoise(vec2 v) {\n  const vec4 C = vec4(0.211324865405187, 0.366025403784439,\n    -0.577350269189626, 0.024390243902439);\n  vec2 i = floor(v + dot(v, C.yy));\n  vec2 x0 = v - i + dot(i, C.xx);\n  vec2 i1;\n  i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);\n  vec4 x12 = x0.xyxy + C.xxzz;\n  x12.xy -= i1;\n  i = mod(i, 289.0);\n  vec3 p = permute(permute(i.y + vec3(0.0, i1.y, 1.0))\n    + i.x + vec3(0.0, i1.x, 1.0));\n  vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy),\n      dot(x12.zw, x12.zw)), 0.0);\n  m = m * m;\n  m = m * m;\n  vec3 x = 2.0 * fract(p * C.www) - 1.0;\n  vec3 h = abs(x) - 0.5;\n  vec3 ox = floor(x + 0.5);\n  vec3 a0 = x - ox;\n  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);\n  vec3 g;\n  g.x = a0.x * x0.x + h.x * x0.y;\n  g.yz = a0.yz * x12.xz + h.yz * x12.yw;\n  return 130.0 * dot(m, g);\n}\n\n\nfloat getUvFrame(vec2 uv) {\n  float aax = 2. * fwidth(uv.x);\n  float aay = 2. * fwidth(uv.y);\n\n  float left   = smoothstep(0., aax, uv.x);\n  float right = 1.0 - smoothstep(1. - aax, 1., uv.x);\n  float bottom = smoothstep(0., aay, uv.y);\n  float top = 1.0 - smoothstep(1. - aay, 1., uv.y);\n\n  return left * right * bottom * top;\n}\n\nmat2 rotate2D(float r) {\n  return mat2(cos(r), sin(r), -sin(r), cos(r));\n}\n\nfloat getCausticNoise(vec2 uv, float t, float scale) {\n  vec2 n = vec2(.1);\n  vec2 N = vec2(.1);\n  mat2 m = rotate2D(.5);\n  for (int j = 0; j < 6; j++) {\n    uv *= m;\n    n *= m;\n    vec2 q = uv * scale + float(j) + n + (.5 + .5 * float(j)) * (mod(float(j), 2.) - 1.) * t;\n    n += sin(q);\n    N += cos(q) / scale;\n    scale *= 1.1;\n  }\n  return (N.x + N.y + 1.);\n}\n\nvoid main() {\n  vec2 imageUV = v_imageUV;\n  vec2 patternUV = v_imageUV - .5;\n  patternUV = (patternUV * vec2(u_imageAspectRatio, 1.));\n  patternUV /= (.01 + .09 * u_size);\n\n  float t = u_time;\n\n  float wavesNoise = snoise((.3 + .1 * sin(t)) * .1 * patternUV + vec2(0., .4 * t));\n\n  float causticNoise = getCausticNoise(patternUV + u_waves * vec2(1., -1.) * wavesNoise, 2. * t, 1.5);\n\n  if (u_layering > 0.) {\n    causticNoise += u_layering * getCausticNoise(patternUV + 2. * u_waves * vec2(1., -1.) * wavesNoise, 1.5 * t, 2.);\n  }\n  causticNoise = causticNoise * causticNoise;\n\n  float edgesDistortion = smoothstep(0., .1, imageUV.x);\n  edgesDistortion *= smoothstep(0., .1, imageUV.y);\n  edgesDistortion *= (smoothstep(1., 1.1, imageUV.x) + (1.0 - smoothstep(.8, .95, imageUV.x)));\n  edgesDistortion *= (1.0 - smoothstep(.9, 1., imageUV.y));\n  edgesDistortion = mix(edgesDistortion, 1., u_edges);\n\n  float causticNoiseDistortion = .02 * causticNoise * edgesDistortion;\n\n  float wavesDistortion = .1 * u_waves * wavesNoise;\n\n  imageUV += vec2(wavesDistortion, -wavesDistortion);\n  imageUV += (u_caustic * causticNoiseDistortion);\n\n  float frame = getUvFrame(imageUV);\n\n  vec4 image = texture(u_image, imageUV);\n  vec4 backColor = u_colorBack;\n  backColor.rgb *= backColor.a;\n\n  vec3 color = mix(backColor.rgb, image.rgb, image.a * frame);\n  float opacity = backColor.a + image.a * frame;\n\n  causticNoise = max(-.2, causticNoise);\n\n  float hightlight = .025 * u_highlights * causticNoise;\n  hightlight *= u_colorHighlight.a;\n  color = mix(color, u_colorHighlight.rgb, .05 * u_highlights * causticNoise * u_colorHighlight.a);\n  opacity += hightlight;\n\n  color += hightlight * (.5 + .5 * wavesNoise);\n  opacity += hightlight * (.5 + .5 * wavesNoise);\n\n  opacity = clamp(opacity, 0., 1.);\n\n  fragColor = vec4(color, opacity);\n}\n"
+  },
+  {
+   "name": "paper-texture",
+   "label": "Paper texture",
+   "description": "Static paper-like texture built from a combination of grain, noise and multiple fold patterns.",
+   "group": "image",
+   "params": [
+    {
+     "key": "speed",
+     "kind": "number",
+     "default": 0,
+     "min": -4,
+     "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
+    },
+    {
+     "key": "image",
+     "kind": "image",
+     "default": ""
+    },
+    {
+     "key": "colorBack",
+     "kind": "color",
+     "default": "#d3d2ab",
+     "uniform": "u_colorBack"
+    },
+    {
+     "key": "colorPaper",
+     "kind": "color",
+     "default": "#ffffff",
+     "uniform": "u_colorPaper"
+    },
+    {
+     "key": "colorShadow",
+     "kind": "color",
+     "default": "#cccccc",
+     "uniform": "u_colorShadow"
+    },
+    {
+     "key": "blending",
+     "kind": "number",
+     "default": 1,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_blending"
+    },
+    {
+     "key": "distortion",
+     "kind": "number",
+     "default": 0.75,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_distortion"
+    },
+    {
+     "key": "clip",
+     "kind": "toggle",
+     "default": false,
+     "uniform": "u_clip"
+    },
+    {
+     "key": "angle",
+     "kind": "number",
+     "default": 300,
+     "min": 0,
+     "max": 360,
+     "uniform": "u_angle"
+    },
+    {
+     "key": "seed",
+     "kind": "number",
+     "default": 4,
+     "min": 0,
+     "max": 1000,
+     "uniform": "u_seed"
+    },
+    {
+     "key": "roughness",
+     "kind": "number",
+     "default": 0.4,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_roughness"
+    },
+    {
+     "key": "roughnessSize",
+     "kind": "number",
+     "default": 0.5,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_roughnessSize"
+    },
+    {
+     "key": "roughnessRows",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_roughnessRows"
+    },
+    {
+     "key": "fiber",
+     "kind": "number",
+     "default": 0.4,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_fiber"
+    },
+    {
+     "key": "fiberSize",
+     "kind": "number",
+     "default": 0.5,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_fiberSize"
+    },
+    {
+     "key": "folds",
+     "kind": "number",
+     "default": 0.5,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_folds"
+    },
+    {
+     "key": "foldSizeX",
+     "kind": "number",
+     "default": 1,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_foldSizeX"
+    },
+    {
+     "key": "foldSizeY",
+     "kind": "number",
+     "default": 1,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_foldSizeY"
+    },
+    {
+     "key": "foldOffsetX",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_foldOffsetX"
+    },
+    {
+     "key": "foldOffsetY",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_foldOffsetY"
+    },
+    {
+     "key": "wrinkles",
+     "kind": "number",
+     "default": 1,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_wrinkles"
+    },
+    {
+     "key": "wrinkleSize",
+     "kind": "number",
+     "default": 0.65,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_wrinkleSize"
+    },
+    {
+     "key": "crumples",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_crumples"
+    },
+    {
+     "key": "crumpleCount",
+     "kind": "number",
+     "default": 6,
+     "min": 2,
+     "max": 15,
+     "uniform": "u_crumpleCount"
+    },
+    {
+     "key": "drops",
+     "kind": "number",
+     "default": 0.4,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_drops"
+    },
+    {
+     "key": "fit",
+     "kind": "enum",
+     "default": "contain",
+     "options": [
+      "none",
+      "contain",
+      "cover"
+     ],
+     "uniform": "u_fit",
+     "table": {
+      "none": 0,
+      "contain": 1,
+      "cover": 2
+     }
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 0.9,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
+    }
+   ],
+   "constants": {
+    "u_originX": 0.5,
+    "u_originY": 0.5,
+    "u_worldWidth": 0,
+    "u_worldHeight": 0
+   },
+   "noise": true,
+   "mipmaps": true,
+   "fragment": "#version 300 es\nprecision mediump float;\n\nuniform sampler2D u_image;\nuniform bool u_isImage;\nuniform float u_imageAspectRatio;\n\nuniform vec4 u_colorBack;\nuniform vec4 u_colorPaper;\nuniform vec4 u_colorShadow;\n\nuniform float u_blending;\nuniform float u_distortion;\nuniform bool u_clip;\nuniform float u_angle;\nuniform float u_seed;\n\nuniform float u_roughness;\nuniform float u_roughnessSize;\nuniform float u_roughnessRows;\nuniform float u_fiber;\nuniform float u_fiberSize;\nuniform float u_folds;\nuniform float u_foldSizeX;\nuniform float u_foldSizeY;\nuniform float u_foldOffsetX;\nuniform float u_foldOffsetY;\nuniform float u_wrinkles;\nuniform float u_wrinkleSize;\nuniform float u_crumples;\nuniform float u_crumpleCount;\nuniform float u_drops;\n\nuniform sampler2D u_noiseTexture;\n\nin vec2 v_imageUV;\nout vec4 fragColor;\n\nfloat getUvFrame(vec2 uv) {\n  vec2 invAA = .5 / clamp(fwidth(uv), 1e-5, .02);\n  vec2 lo = clamp(uv * invAA + .5, 0., 1.);\n  vec2 hi = clamp((1. - uv) * invAA + .5, 0., 1.);\n  return lo.x * hi.x * lo.y * hi.y;\n}\n\nfloat lst(float edge0, float edge1, float x) {\n  return clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);\n}\n\n\n#define TWO_PI 6.28318530718\n#define PI 3.14159265358979323846\n\n\n  float hash21(vec2 p) {\n    p = fract(p * vec2(0.3183099, 0.3678794)) + 0.1;\n    p += dot(p, p + 19.19);\n    return fract(p.x * p.y);\n  }\n\n\n  vec2 hash22(vec2 p) {\n    p = fract(p * vec2(0.3183099, 0.3678794)) + 0.1;\n    p += dot(p, p.yx + 19.19);\n    return fract(vec2(p.x * p.y, p.x + p.y));\n  }\n\n\nfloat getRoughness(vec2 p, vec2 lightDir, vec2 seedShift, float basePixel) {\n  vec2 u = p / vec2(2, 4);\n  float w = 100. * basePixel;\n  float eps = 4. * w;\n\n  float size = mix(3.2, .8, u_roughnessSize);\n  float logLac = log2(2.1);\n  float level = -log2(w + 1e-8) / logLac;\n  float baseLevel = floor(level) - 2.;\n  float fade = fract(level);\n\n  vec2 px = (u.x + vec2(eps, -eps)) * .1;\n  float py = u.y * .1;\n\n  vec2 sum = vec2(0.);\n  float norm = 0., amp = .5;\n  float freq = exp2(baseLevel * logLac);\n  for (int i = 0; i < 4; i++) {\n    float absIdx = baseLevel + float(i);\n    vec2 qx = size * px * freq;\n    float qy = size * py * freq;\n\n    float wi = 1.;\n    if (i == 0) wi = 1. - fade;\n    if (i == 3) wi = fade;\n\n    vec2 fx = fract(qx);\n    float fy = fract(qy);\n    vec2 shift = .5 + absIdx * .3 + seedShift;\n    float uvY = floor(qy) / 50. + shift.y;\n    vec2 s0a = textureLod(u_noiseTexture, fract(vec2(floor(qx.x) / 50. + shift.x, uvY)), 0.).rg;\n    vec2 s1a = textureLod(u_noiseTexture, fract(vec2( ceil(qx.x) / 50. + shift.x, uvY)), 0.).rg;\n    vec2 s0b = textureLod(u_noiseTexture, fract(vec2(floor(qx.y) / 50. + shift.x, uvY)), 0.).rg;\n    vec2 s1b = textureLod(u_noiseTexture, fract(vec2( ceil(qx.y) / 50. + shift.x, uvY)), 0.).rg;\n    vec2 ny0 = mix(vec2(s0a.r, s0b.r), vec2(s0a.g, s0b.g), fy);\n    vec2 ny1 = mix(vec2(s1a.r, s1b.r), vec2(s1a.g, s1b.g), fy);\n    vec2 n = mix(ny0, ny1, fx);\n\n    sum += amp * wi * n;\n    norm += amp * wi;\n    amp *= .8;\n    freq *= 2.1;\n  }\n\n  vec2 r = sum / norm;\n  float dx = .5 + r.x - r.y;\n  float grain = 3. * dx * dx - .7;\n\n  float rowBand = fract(dot(p, lightDir) * .05 * size);\n  return grain + .6 * u_roughnessRows * (rowBand - .5);\n}\n\nfloat getFiber(vec2 p, vec2 seedShift, float basePixel) {\n  float size = mix(4., 1., u_fiberSize);\n  float w = 50. * basePixel;\n  float level = -log2(w + 1e-8);\n  float baseLevel = floor(level) - 3.;\n  float fade = fract(level);\n\n  vec2 grad = vec2(0.);\n  float scale = 1.;\n  float amp = 1.;\n  float freq = pow(1.7, baseLevel);\n  for (int i = 0; i < 5; i++) {\n    float absIdx = baseLevel + float(i);\n    vec2 q = size * p * freq;\n\n    float an = absIdx * .8;\n    float rc = cos(an), rs = sin(an);\n    q = vec2(rc * q.x - rs * q.y, rs * q.x + rc * q.y);\n\n    float wi = 1.;\n    if (i == 0) wi = 1. - fade;\n    if (i == 4) wi = fade;\n\n    vec2 iq = floor(q);\n    vec2 fq = fract(q);\n    float shift = absIdx * .3;\n    vec4 uv = fract(vec4(iq, iq + 1.) / 50. + .5 + shift + seedShift.xyxy);\n    float aF = textureLod(u_noiseTexture, uv.xy, 0.).b;\n    float bF = textureLod(u_noiseTexture, uv.zy, 0.).b;\n    float cF = textureLod(u_noiseTexture, uv.xw, 0.).b;\n    float dF = textureLod(u_noiseTexture, uv.zw, 0.).b;\n    vec2 u = fq * fq * (3. - 2. * fq);\n    vec2 du = 8. * fq * (1. - fq);\n    float dx = du.x * mix(bF - aF, dF - cF, u.y);\n    float dy = du.y * mix(cF - aF, dF - bF, u.x);\n    grad += wi * amp * scale * vec2(rc * dx + rs * dy, -rs * dx + rc * dy);\n    scale *= 1.7;\n    amp *= .5;\n    freq *= 1.7;\n  }\n\n  return clamp(.333 * length(grad), 0., 1.);\n}\n\nvec2 smoothNoise(vec2 p) {\n  vec2 t = p * 50. - .5;\n  vec2 i = floor(t);\n  vec2 f = fract(t);\n  f = f * f * (3. - 2. * f);\n  return textureLod(u_noiseTexture, fract((i + f + .5) / vec2(50.)), 0.).rg;\n}\n\nfloat getDrops(vec2 uv, vec2 seedShift) {\n  vec2 iDropsUV = floor(uv);\n  vec2 fDropsUV = fract(uv);\n  float dropsMinDist = 1.;\n  for (int y = -1; y < 2; y += 1) {\n    for (int x = -1; x < 2; x += 1) {\n      vec2 neighbor = vec2(float(y), float(x));\n      vec2 offset = hash22(iDropsUV + neighbor + 50. * seedShift);\n      vec2 pos = neighbor + offset - fDropsUV;\n      dropsMinDist *= min(1., dot(pos, pos));\n    }\n  }\n  return .5 * lst(.09, .08, sqrt(sqrt(dropsMinDist)));\n}\n\nvec2 getCellTilt(float idx, float radius) {\n  vec2 rand = hash22(vec2(idx + 31., idx * u_seed + 17.));\n  float an = rand.x * TWO_PI;\n  return vec2(cos(an), sin(an)) * mix(.3, 1.7, rand.y * rand.y) * mix(.7, 1., radius);\n}\n\nvec2 getCrumpleDetail(vec2 uv, float freq, float shift, float basePixel, out float depth) {\n  depth = 0.;\n  vec2 v = uv * freq;\n  float pixel = .9 * freq * basePixel;\n  vec2 base = floor(v);\n  float n1 = 9., n2 = 9.;\n  vec2 s1 = vec2(0.), s2 = vec2(0.), q1 = vec2(0.), q2 = vec2(0.);\n\n  for (int y = -1; y <= 1; y++) {\n    for (int x = -1; x <= 1; x++) {\n      vec2 cell = base + vec2(float(x), float(y));\n      vec2 q = hash22(vec2(cell.y * 1.9 + 3.1 + shift, cell.x * 1.3 + .11 * u_seed));\n      float keep = .8;\n      if (q.y > keep) continue;\n\n      vec2 r = hash22(vec2(cell.x + .37 * u_seed + shift + 11.1, cell.y - .21 * u_seed + 5.7));\n      vec2 s = cell + .06 + .88 * r;\n\n      vec2 d = v - s;\n      float dsq = dot(d, d);\n      if (dsq < n1) {\n        n2 = n1;\n        s2 = s1;\n        q2 = q1;\n        n1 = dsq;\n        s1 = s;\n        q1 = q;\n      } else if (dsq < n2) {\n        n2 = dsq;\n        s2 = s;\n        q2 = q;\n      }\n    }\n  }\n\n  if (n1 > 8.) return vec2(0.);\n\n  float an1 = q1.x * TWO_PI, mag1 = q1.y / .8;\n  vec2 t1 = vec2(cos(an1), sin(an1)) * mix(.3, 1.7, mag1 * mag1);\n  float an2 = q2.x * TWO_PI, mag2 = q2.y / .8;\n  vec2 t2 = vec2(cos(an2), sin(an2)) * mix(.3, 1.7, mag2 * mag2);\n\n  vec2 span = s1 - s2;\n  float spanLen = max(length(span), 1e-4);\n  float toEdge = (n2 - n1) / (2. * spanLen);\n\n  float pair = hash21(s1 + s2 + 1.7 * abs(s1 - s2));\n  float pairSoft = .05 + .1 * step(pair, .4);\n  float b = clamp(toEdge / max(1.5 * pixel, .5 * pairSoft), 0., 1.);\n  b = b * b * (3. - 2. * b);\n  float d1 = max(sqrt(n1), 1e-4);\n  depth = .2 * d1;\n  float shoulderAmt = max(0., 1. - toEdge / .42) * b;\n  vec2 shoulder = vec2(0.);\n  if (shoulderAmt > 0.) {\n    float d2 = max(sqrt(n2), 1e-4);\n    shoulder = shoulderAmt * ((v - s2) / d2 - (v - s1) / d1);\n  }\n\n  vec2 mid = .5 * (t1 + t2);\n  return mid + (t1 - mid) * b + .9 * shoulder;\n}\n\nvec4 getCrumples(vec2 uv) {\n  float crumpleN = max(2., floor(u_crumpleCount + .5));\n  float near = 60000., nearB = 60000.;\n  float idx = 0., rad = 0.;\n  vec2 nearP = vec2(0.), nearPb = vec2(0.);\n  vec4 seeds[15];\n  for (int i = 0; i < 15; i++) {\n    if (float(i) >= crumpleN) break;\n    vec2 rand = hash22(vec2(float(i), float(i) * u_seed));\n    float an = rand.x * TWO_PI;\n    vec2 p = vec2(cos(an), sin(an)) * rand.y;\n    seeds[i] = vec4(p, rand);\n\n    vec2 d = uv - p;\n    float dsq = dot(d, d);\n    if (dsq < near) {\n      nearB = near;\n      nearPb = nearP;\n      near = dsq;\n      idx = float(i);\n      rad = rand.y;\n      nearP = p;\n    } else if (dsq < nearB) {\n      nearB = dsq;\n      nearPb = p;\n    }\n  }\n  float l = sqrt(near), lb = sqrt(nearB);\n  vec2 dir = (uv - nearP) / max(l, 1e-4);\n  float edge = lst(0., .5, lb - l);\n\n  float shoulderLimit = l + .5;\n\n  vec2 tilt = getCellTilt(idx, rad);\n  float tiltSum = 1.;\n  vec2 wide = vec2(0.);\n  float wideSum = 0.;\n  float toEdge = 9., edgeSoft = 0.;\n\n  for (int i = 0; i < 15; i++) {\n    if (float(i) >= crumpleN) break;\n    if (float(i) == idx) continue;\n    vec4 seed = seeds[i];\n    vec2 p = seed.xy;\n    vec2 rand = seed.zw;\n\n    vec2 d = uv - p;\n    float dsq = dot(d, d);\n\n    if (dsq < shoulderLimit * shoulderLimit) {\n      float di = sqrt(dsq);\n      float shoulder = lst(.5, 0., di - l);\n      wide += shoulder * (d / max(di, 1e-4) - dir);\n      wideSum += shoulder;\n    }\n\n    float pairSoft = .01 + .05 * step(.2, rand.x) + .3 * rand.y;\n    float toBisector = (dsq - near) / (.2 * max(length(p - nearP), 1e-4));\n    if (toBisector < toEdge) {\n      toEdge = toBisector;\n      edgeSoft = pairSoft;\n    }\n\n    float w = 1. - toBisector / pairSoft;\n    if (w > 0.) {\n      w *= w;\n      tilt += w * getCellTilt(float(i), rand.y);\n      tiltSum += w;\n    }\n  }\n\n  float blend = clamp(toEdge / edgeSoft, 0., 1.);\n  vec2 sharp = (1. - edge) * ((uv - nearPb) / max(lb, 1e-4) - dir);\n  vec2 rounding = mix(sharp, wide / max(wideSum, 1.), min(2. * edgeSoft, 1.));\n  float radial = l / max(l + toEdge, 1e-4);\n\n  return vec4(tilt / tiltSum + rounding * blend * radial, .2 * l, edge);\n}\n\nvoid getFolds(vec2 coord, vec2 offset, vec2 count, vec2 noise, vec2 baseFwidth, out vec2 slope, out vec2 dark, out vec2 lift) {\n  vec2 g = coord * count + .5 * offset + noise;\n  vec2 dx = fract(g) - .5;\n  vec2 adx = abs(dx);\n  float foldRadius = .3;\n  vec2 t = clamp(adx / foldRadius, 0., 1.);\n  dark = t * t * (3. - 2. * t);\n  lift = 1. - t;\n  lift *= lift;\n\n  vec2 crease = clamp(dx / max(count * baseFwidth, 1e-5), -1., 1.);\n  slope = crease * (1. - dark);\n\n  vec2 lineWidth = .02 * count * mix(vec2(2.5), vec2(.8), dark.yx) + .1 * noise;\n  slope -= 1. - smoothstep(vec2(0.), lineWidth, adx);\n}\n\nvoid main() {\n\n  vec2 patternUV = (v_imageUV - .5) * vec2(u_imageAspectRatio, 1.);\n  float basePixel = max(length(dFdx(patternUV)), length(dFdy(patternUV)));\n  vec2 baseFwidth = fwidth(patternUV);\n\n  float pattern = 0.;\n\n  float crumpleDepth = 0.;\n  float wrinkleDepth = 0.;\n  float foldDepth = 0.;\n  float roughness = 0.;\n  float fiber = 0.;\n  float drops = 0.;\n\n  float grazing = 0.7;\n  float lightRad = radians(u_angle);\n  vec2 lightDir = vec2(sin(lightRad), -cos(lightRad));\n  float foldAngleInSector = mod(u_angle, 90.);\n  float foldLightRad = radians(u_angle - foldAngleInSector + mix(12., 78., foldAngleInSector / 90.));\n  vec2 foldLightDir = vec2(sin(foldLightRad), -cos(foldLightRad));\n  vec2 relief = vec2(0.);\n  vec2 foldSlope = vec2(0.);\n  float reliefAmount = 0.;\n  float foldInk = 1.;\n  vec2 crumpleFlow = vec2(0.);\n\n  vec2 warpNoise = vec2(0.);\n  if (u_crumples > 0. || u_folds > 0. || u_wrinkles > 0.) {\n    warpNoise = smoothNoise(patternUV * .1 + .2 + .6 * fract(.017 * u_seed)) - .5;\n  }\n  vec2 crumplesUV = (patternUV * .9) + .012 * warpNoise;\n\n  if (u_crumples > 0.) {\n    vec4 crumples = getCrumples(crumplesUV);\n\n    vec2 crumpleTilt = .5 * u_crumples * crumples.xy;\n    crumpleTilt -= .1 * max(dot(crumpleTilt, lightDir), 0.) * lightDir;\n    relief += crumpleTilt;\n    reliefAmount += .6 * u_crumples;\n    crumpleFlow = crumples.w * crumpleTilt;\n\n    crumpleDepth = clamp(5. * crumples.z, 0., 1.);\n  }\n\n  if (u_wrinkles > 0.) {\n    float detailFreq = mix(10., 1., u_wrinkleSize);\n    float detailAmp = .2;\n    vec2 detailGrad = vec2(0.);\n    float detailDepth = 0., depthSum = 0.;\n    for (int i = 0; i < 3; i++) {\n      float layerDepth;\n      detailGrad += detailAmp * getCrumpleDetail(crumplesUV, detailFreq, 31. * float(i), basePixel, layerDepth);\n      detailDepth += detailAmp * layerDepth;\n      depthSum += detailAmp;\n      detailAmp *= (.5 + .2 * detailGrad.x);\n      detailFreq *= 2.1;\n    }\n\n    vec2 detailTilt = 1.5 * u_wrinkles * detailGrad;\n    detailTilt -= .65 * max(dot(detailTilt, lightDir), 0.) * lightDir;\n    relief += detailTilt;\n    reliefAmount += .6 * u_wrinkles;\n\n    wrinkleDepth = clamp(5. * detailDepth / max(depthSum, 1e-4), 0., 1.);\n  }\n\n  if (u_folds > 0.) {\n    vec2 foldOffset = vec2(1. - 2. * u_foldOffsetX, 1. - 2. * u_foldOffsetY);\n    vec2 foldCount = vec2(mix(3., .5, u_foldSizeX), mix(3., .5, u_foldSizeY));\n    vec2 foldNoise = .005 * warpNoise * foldCount;\n    vec2 uv = patternUV + .03 * crumpleFlow;\n\n    vec2 slope, dark, lift;\n    getFolds(uv, foldOffset, foldCount, foldNoise, baseFwidth, slope, dark, lift);\n\n    foldSlope = u_folds * slope;\n    reliefAmount += 1. * u_folds;\n    vec2 ink = mix(vec2(.96), vec2(1.), dark);\n    float flatness = dark.x * dark.y;\n    foldInk *= mix(1., ink.x * ink.y * mix(.5, .3, flatness), u_folds);\n\n    foldDepth = u_folds * (lift.y * foldLightDir.y - lift.x * foldLightDir.x);\n  }\n\n  float unlit = cos(grazing);\n  float lit = unlit;\n\n  if (reliefAmount > 0.) {\n    float lightFalloff = clamp(.5 + dot(v_imageUV - .5, lightDir), 0., 1.);\n    float lightPower = mix(.5, 1., lightFalloff);\n    float slope = clamp(dot(relief, lightDir) + dot(foldSlope, foldLightDir), -1.2, 1.2);\n    lit = max(cos(slope + grazing), 0.);\n\n    pattern += (clamp(reliefAmount, 0., 1.) * unlit + (lit - unlit)) * foldInk * lightPower;\n  }\n\n  patternUV += .04 * crumpleFlow;\n\n  vec2 seedShift = floor(fract(u_seed * vec2(.7548776662, .5698402909)) * 50.) / 50.;\n\n  if (u_roughness > 0.) {\n    roughness = u_roughness * getRoughness(1000. * patternUV, lightDir, seedShift, basePixel);\n    pattern += roughness;\n  }\n\n  if (u_fiber > 0.) {\n    fiber = u_fiber * getFiber(50. * patternUV, seedShift, basePixel);\n    pattern += fiber;\n  }\n\n  if (u_drops > 0.) {\n    drops = u_drops * getDrops(patternUV * 10., seedShift);\n  }\n\n  pattern = clamp(pattern, 0., 1.);\n\n  vec3 backColor = u_colorBack.rgb * u_colorBack.a;\n  float backOpacity = u_colorBack.a;\n  vec3 baseColor = u_colorPaper.rgb * u_colorPaper.a;\n  float baseOpacity = u_colorPaper.a;\n  vec3 shadowColor = u_colorShadow.rgb * u_colorShadow.a;\n  float shadowOpacity = u_colorShadow.a;\n\n  float notClipped = u_clip ? .1 : 1.;\n  vec2 imageCenteredUV = v_imageUV - .5;\n  float edgeDist = 2. * max(abs(imageCenteredUV.x), abs(imageCenteredUV.y));\n  float wrinkleDistortion = mix(.38, .0175, smoothstep(0., 1., edgeDist));\n  float scaleDistortion = .15 * u_crumples * (crumpleDepth - .5) + wrinkleDistortion * u_wrinkles * (wrinkleDepth - .5) + .05 * foldDepth;\n  vec2 linearDistortion = notClipped * .002 * lightDir * drops;\n  float radialDistortion = notClipped * .02 * (roughness + fiber);\n  vec2 centeredUV = imageCenteredUV * (1. - u_distortion * scaleDistortion);\n  centeredUV -= u_distortion * linearDistortion;\n  vec2 imageUV = .5 + centeredUV * (1. - abs(u_distortion) * radialDistortion * dot(centeredUV, centeredUV));\n\n  vec3 color = shadowColor * pattern;\n  float opacity = shadowOpacity * pattern;\n  color += baseColor * (1. - opacity);\n  opacity += baseOpacity * (1. - opacity);\n\n  if (u_isImage) {\n    float frame = getUvFrame(imageUV);\n    vec4 image = texture(u_image, imageUV);\n    frame *= image.a;\n\n    float maxC = max(max(image.r, image.g), image.b);\n    float minC = min(min(image.r, image.g), image.b);\n    float sat = maxC > 0. ? (maxC - minC) / maxC : 0.;\n    float midC = image.r + image.g + image.b - maxC - minC;\n    float secondaryness = maxC > minC ? (midC - minC) / (maxC - minC) : 0.;\n    float satDampen = sat * (1. - .5 * secondaryness);\n    float darkDampen = 1. - dot(vec3(.2126, .7152, .0722), image.rgb);\n    float dampen = mix(0., .7, u_blending) * max(satDampen, darkDampen);\n\n    vec3 paper = vec3(1.) - opacity + color;\n    vec3 pic = image.rgb * paper * u_blending + image.rgb * (1. - u_blending);\n    pic = mix(pic, vec3(1.), .6 * pow(dampen, 2. + 3. * pattern));\n\n    color = mix(color, pic, frame);\n    opacity = frame + opacity * (1. - frame);\n\n    if (u_clip) {\n      color *= frame;\n      opacity *= frame;\n    }\n  }\n\n  color *= mix(vec3(1.), .5 * u_colorShadow.rgb, drops * shadowOpacity);\n\n  color += backColor * (1. - opacity);\n  opacity += backOpacity * (1. - opacity);\n\n  fragColor = vec4(color, opacity);\n}\n"
+  },
+  {
+   "name": "image-dithering",
+   "label": "Image dithering",
+   "description": "A dithering image filter with support for 4 dithering modes and multiple color palettes.",
+   "group": "image",
+   "params": [
+    {
+     "key": "speed",
+     "kind": "number",
+     "default": 0,
+     "min": -4,
+     "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
+    },
+    {
+     "key": "image",
+     "kind": "image",
+     "default": ""
+    },
+    {
+     "key": "colorFront",
+     "kind": "color",
+     "default": "#94ffaf",
+     "uniform": "u_colorFront"
+    },
+    {
+     "key": "colorBack",
+     "kind": "color",
+     "default": "#000c38",
+     "uniform": "u_colorBack"
+    },
+    {
+     "key": "colorHighlight",
+     "kind": "color",
+     "default": "#eaff94",
+     "uniform": "u_colorHighlight"
+    },
+    {
+     "key": "type",
+     "kind": "enum",
+     "default": "8x8",
+     "options": [
+      "random",
+      "2x2",
+      "4x4",
+      "8x8"
+     ],
+     "uniform": "u_type",
+     "table": {
+      "random": 1,
+      "2x2": 2,
+      "4x4": 3,
+      "8x8": 4
+     }
+    },
+    {
+     "key": "size",
+     "kind": "number",
+     "default": 2,
+     "min": 0.5,
+     "max": 20,
+     "uniform": "u_pxSize"
+    },
+    {
+     "key": "colorSteps",
+     "kind": "number",
+     "default": 2,
+     "min": 1,
+     "max": 7,
+     "uniform": "u_colorSteps"
+    },
+    {
+     "key": "originalColors",
+     "kind": "toggle",
+     "default": false,
+     "uniform": "u_originalColors"
+    },
+    {
+     "key": "inverted",
+     "kind": "toggle",
+     "default": false,
+     "uniform": "u_inverted"
+    },
+    {
+     "key": "fit",
+     "kind": "enum",
+     "default": "cover",
+     "options": [
+      "none",
+      "contain",
+      "cover"
+     ],
+     "uniform": "u_fit",
+     "table": {
+      "none": 0,
+      "contain": 1,
+      "cover": 2
+     }
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
+    }
+   ],
+   "constants": {
+    "u_originX": 0.5,
+    "u_originY": 0.5,
+    "u_worldWidth": 0,
+    "u_worldHeight": 0
+   },
+   "noise": false,
+   "fragment": "#version 300 es\nprecision mediump float;\n\nuniform vec2 u_resolution;\nuniform float u_pixelRatio;\nuniform float u_originX;\nuniform float u_originY;\nuniform float u_fit;\n\nuniform float u_scale;\nuniform float u_rotation;\nuniform float u_offsetX;\nuniform float u_offsetY;\n\nuniform vec4 u_colorFront;\nuniform vec4 u_colorBack;\nuniform vec4 u_colorHighlight;\n\nuniform sampler2D u_image;\nuniform float u_imageAspectRatio;\n\nuniform float u_type;\nuniform float u_pxSize;\nuniform bool u_originalColors;\nuniform bool u_inverted;\nuniform float u_colorSteps;\n\nout vec4 fragColor;\n\n\n\n  float hash21(vec2 p) {\n    p = fract(p * vec2(0.3183099, 0.3678794)) + 0.1;\n    p += dot(p, p + 19.19);\n    return fract(p.x * p.y);\n  }\n\n\n#define TWO_PI 6.28318530718\n#define PI 3.14159265358979323846\n\n\nfloat getUvFrame(vec2 uv, vec2 pad) {\n  float aa = 0.0001;\n\n  float left   = smoothstep(-pad.x, -pad.x + aa, uv.x);\n  float right  = smoothstep(1.0 + pad.x, 1.0 + pad.x - aa, uv.x);\n  float bottom = smoothstep(-pad.y, -pad.y + aa, uv.y);\n  float top    = smoothstep(1.0 + pad.y, 1.0 + pad.y - aa, uv.y);\n\n  return left * right * bottom * top;\n}\n\nvec2 getImageUV(vec2 uv) {\n  vec2 boxOrigin = vec2(.5 - u_originX, u_originY - .5);\n  float r = u_rotation * PI / 180.;\n  mat2 graphicRotation = mat2(cos(r), sin(r), -sin(r), cos(r));\n  vec2 graphicOffset = vec2(-u_offsetX, u_offsetY);\n\n  vec2 imageBoxSize;\n  if (u_fit == 1.) { // contain\n    imageBoxSize.x = min(u_resolution.x / u_imageAspectRatio, u_resolution.y) * u_imageAspectRatio;\n  } else if (u_fit == 2.) { // cover\n    imageBoxSize.x = max(u_resolution.x / u_imageAspectRatio, u_resolution.y) * u_imageAspectRatio;\n  } else {\n    imageBoxSize.x = min(10.0, 10.0 / u_imageAspectRatio * u_imageAspectRatio);\n  }\n  imageBoxSize.y = imageBoxSize.x / u_imageAspectRatio;\n  vec2 imageBoxScale = u_resolution.xy / imageBoxSize;\n\n  vec2 imageUV = uv;\n  imageUV *= imageBoxScale;\n  imageUV += boxOrigin * (imageBoxScale - 1.);\n  imageUV += graphicOffset;\n  imageUV /= u_scale;\n  imageUV.x *= u_imageAspectRatio;\n  imageUV = graphicRotation * imageUV;\n  imageUV.x /= u_imageAspectRatio;\n\n  imageUV += .5;\n  imageUV.y = 1. - imageUV.y;\n\n  return imageUV;\n}\n\nconst int bayer2x2[4] = int[4](0, 2, 3, 1);\nconst int bayer4x4[16] = int[16](\n0, 8, 2, 10,\n12, 4, 14, 6,\n3, 11, 1, 9,\n15, 7, 13, 5\n);\n\nconst int bayer8x8[64] = int[64](\n0, 32, 8, 40, 2, 34, 10, 42,\n48, 16, 56, 24, 50, 18, 58, 26,\n12, 44, 4, 36, 14, 46, 6, 38,\n60, 28, 52, 20, 62, 30, 54, 22,\n3, 35, 11, 43, 1, 33, 9, 41,\n51, 19, 59, 27, 49, 17, 57, 25,\n15, 47, 7, 39, 13, 45, 5, 37,\n63, 31, 55, 23, 61, 29, 53, 21\n);\n\nfloat getBayerValue(vec2 uv, int size) {\n  ivec2 pos = ivec2(fract(uv / float(size)) * float(size));\n  int index = pos.y * size + pos.x;\n\n  if (size == 2) {\n    return float(bayer2x2[index]) / 4.0;\n  } else if (size == 4) {\n    return float(bayer4x4[index]) / 16.0;\n  } else if (size == 8) {\n    return float(bayer8x8[index]) / 64.0;\n  }\n  return 0.0;\n}\n\n\nvoid main() {\n\n  float pxSize = u_pxSize * u_pixelRatio;\n  vec2 pxSizeUV = gl_FragCoord.xy - .5 * u_resolution;\n  pxSizeUV /= pxSize;\n  vec2 canvasPixelizedUV = (floor(pxSizeUV) + .5) * pxSize;\n  vec2 normalizedUV = canvasPixelizedUV / u_resolution;\n\n  vec2 imageUV = getImageUV(normalizedUV);\n  vec2 ditheringNoiseUV = canvasPixelizedUV;\n  vec4 image = texture(u_image, imageUV);\n  float frame = getUvFrame(imageUV, pxSize / u_resolution);\n\n  int type = int(floor(u_type));\n  float dithering = 0.0;\n\n  float lum = dot(vec3(.2126, .7152, .0722), image.rgb);\n  lum = u_inverted ? (1. - lum) : lum;\n\n  switch (type) {\n    case 1: {\n      dithering = step(hash21(ditheringNoiseUV), lum);\n    } break;\n    case 2:\n    dithering = getBayerValue(pxSizeUV, 2);\n    break;\n    case 3:\n    dithering = getBayerValue(pxSizeUV, 4);\n    break;\n    default :\n    dithering = getBayerValue(pxSizeUV, 8);\n    break;\n  }\n\n  float colorSteps = max(floor(u_colorSteps), 1.);\n  vec3 color = vec3(0.0);\n  float opacity = 1.;\n\n  dithering -= .5;\n  float brightness = clamp(lum + dithering / colorSteps, 0.0, 1.0);\n  brightness = mix(0.0, brightness, frame);\n  brightness = mix(0.0, brightness, image.a);\n  float quantLum = floor(brightness * colorSteps + 0.5) / colorSteps;\n  quantLum = mix(0.0, quantLum, frame);\n\n  if (u_originalColors == true) {\n    vec3 normColor = image.rgb / max(lum, 0.001);\n    color = normColor * quantLum;\n\n    float quantAlpha = floor(image.a * colorSteps + 0.5) / colorSteps;\n    opacity = mix(quantLum, 1., quantAlpha);\n  } else {\n    vec3 fgColor = u_colorFront.rgb * u_colorFront.a;\n    float fgOpacity = u_colorFront.a;\n    vec3 bgColor = u_colorBack.rgb * u_colorBack.a;\n    float bgOpacity = u_colorBack.a;\n    vec3 hlColor = u_colorHighlight.rgb * u_colorHighlight.a;\n    float hlOpacity = u_colorHighlight.a;\n\n    fgColor = mix(fgColor, hlColor, step(1.02 - .02 * u_colorSteps, brightness));\n    fgOpacity = mix(fgOpacity, hlOpacity, step(1.02 - .02 * u_colorSteps, brightness));\n\n    color = fgColor * quantLum;\n    opacity = fgOpacity * quantLum;\n    color += bgColor * (1.0 - opacity);\n    opacity += bgOpacity * (1.0 - opacity);\n  }\n\n  fragColor = vec4(color, opacity);\n}\n"
+  },
+  {
+   "name": "fluted-glass",
+   "label": "Fluted glass",
+   "description": "Shows an image through streaked, ribbed glass.",
+   "group": "image",
+   "params": [
+    {
+     "key": "speed",
+     "kind": "number",
+     "default": 0,
+     "min": -4,
+     "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
+    },
+    {
+     "key": "image",
+     "kind": "image",
+     "default": ""
+    },
+    {
+     "key": "colorBack",
+     "kind": "color",
+     "default": "#00000000",
+     "uniform": "u_colorBack"
+    },
+    {
+     "key": "colorShadow",
+     "kind": "color",
+     "default": "#000000",
+     "uniform": "u_colorShadow"
+    },
+    {
+     "key": "colorHighlight",
+     "kind": "color",
+     "default": "#ffffff",
+     "uniform": "u_colorHighlight"
+    },
+    {
+     "key": "shadows",
+     "kind": "number",
+     "default": 0.25,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_shadows"
+    },
+    {
+     "key": "size",
+     "kind": "number",
+     "default": 0.5,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_size"
+    },
+    {
+     "key": "angle",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 180,
+     "uniform": "u_angle"
+    },
+    {
+     "key": "distortion",
+     "kind": "number",
+     "default": 0.5,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_distortion"
+    },
+    {
+     "key": "shift",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_shift"
+    },
+    {
+     "key": "blur",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_blur"
+    },
+    {
+     "key": "edges",
+     "kind": "number",
+     "default": 0.25,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_edges"
+    },
+    {
+     "key": "marginLeft",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_marginLeft"
+    },
+    {
+     "key": "marginRight",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_marginRight"
+    },
+    {
+     "key": "marginTop",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_marginTop"
+    },
+    {
+     "key": "marginBottom",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_marginBottom"
+    },
+    {
+     "key": "stretch",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_stretch"
+    },
+    {
+     "key": "distortionShape",
+     "kind": "enum",
+     "default": "prism",
+     "options": [
+      "prism",
+      "lens",
+      "contour",
+      "cascade",
+      "flat"
+     ],
+     "uniform": "u_distortionShape",
+     "table": {
+      "prism": 1,
+      "lens": 2,
+      "contour": 3,
+      "cascade": 4,
+      "flat": 5
+     }
+    },
+    {
+     "key": "highlights",
+     "kind": "number",
+     "default": 0.1,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_highlights"
+    },
+    {
+     "key": "shape",
+     "kind": "enum",
+     "default": "lines",
+     "options": [
+      "lines",
+      "linesIrregular",
+      "wave",
+      "zigzag",
+      "pattern"
+     ],
+     "uniform": "u_shape",
+     "table": {
+      "lines": 1,
+      "linesIrregular": 2,
+      "wave": 3,
+      "zigzag": 4,
+      "pattern": 5
+     }
+    },
+    {
+     "key": "grainMixer",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_grainMixer"
+    },
+    {
+     "key": "grainOverlay",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_grainOverlay"
+    },
+    {
+     "key": "fit",
+     "kind": "enum",
+     "default": "cover",
+     "options": [
+      "none",
+      "contain",
+      "cover"
+     ],
+     "uniform": "u_fit",
+     "table": {
+      "none": 0,
+      "contain": 1,
+      "cover": 2
+     }
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
+    }
+   ],
+   "constants": {
+    "u_originX": 0.5,
+    "u_originY": 0.5,
+    "u_worldWidth": 0,
+    "u_worldHeight": 0
+   },
+   "noise": false,
+   "mipmaps": true,
+   "fragment": "#version 300 es\nprecision mediump float;\n\nuniform vec2 u_resolution;\nuniform float u_pixelRatio;\n\nuniform vec4 u_colorBack;\nuniform vec4 u_colorShadow;\nuniform vec4 u_colorHighlight;\n\nuniform sampler2D u_image;\nuniform float u_imageAspectRatio;\n\nuniform float u_size;\nuniform float u_shadows;\nuniform float u_angle;\nuniform float u_stretch;\nuniform float u_shape;\nuniform float u_distortion;\nuniform float u_highlights;\nuniform float u_distortionShape;\nuniform float u_shift;\nuniform float u_blur;\nuniform float u_edges;\nuniform float u_marginLeft;\nuniform float u_marginRight;\nuniform float u_marginTop;\nuniform float u_marginBottom;\nuniform float u_grainMixer;\nuniform float u_grainOverlay;\n\nin vec2 v_imageUV;\n\nout vec4 fragColor;\n\n\n#define TWO_PI 6.28318530718\n#define PI 3.14159265358979323846\n\n\nvec2 rotate(vec2 uv, float th) {\n  return mat2(cos(th), sin(th), -sin(th), cos(th)) * uv;\n}\n\n\n  float hash21(vec2 p) {\n    p = fract(p * vec2(0.3183099, 0.3678794)) + 0.1;\n    p += dot(p, p + 19.19);\n    return fract(p.x * p.y);\n  }\n\n\nfloat valueNoise(vec2 st) {\n  vec2 i = floor(st);\n  vec2 f = fract(st);\n  float a = hash21(i);\n  float b = hash21(i + vec2(1.0, 0.0));\n  float c = hash21(i + vec2(0.0, 1.0));\n  float d = hash21(i + vec2(1.0, 1.0));\n  vec2 u = f * f * (3.0 - 2.0 * f);\n  float x1 = mix(a, b, u.x);\n  float x2 = mix(c, d, u.x);\n  return mix(x1, x2, u.y);\n}\n\nfloat getUvFrame(vec2 uv, float softness) {\n  float aax = 2. * fwidth(uv.x);\n  float aay = 2. * fwidth(uv.y);\n  float left   = smoothstep(0., aax + softness, uv.x);\n  float right  = 1. - smoothstep(1. - softness - aax, 1., uv.x);\n  float bottom = smoothstep(0., aay + softness, uv.y);\n  float top    = 1. - smoothstep(1. - softness - aay, 1., uv.y);\n  return left * right * bottom * top;\n}\n\nconst int MAX_RADIUS = 50;\nvec4 samplePremultiplied(sampler2D tex, vec2 uv) {\n  vec4 c = texture(tex, uv);\n  c.rgb *= c.a;\n  return c;\n}\nvec4 getBlur(sampler2D tex, vec2 uv, vec2 texelSize, vec2 dir, float sigma) {\n  if (sigma <= .5) return texture(tex, uv);\n  int radius = int(min(float(MAX_RADIUS), ceil(3.0 * sigma)));\n\n  float twoSigma2 = 2.0 * sigma * sigma;\n  float gaussianNorm = 1.0 / sqrt(TWO_PI * sigma * sigma);\n\n  vec4 sum = samplePremultiplied(tex, uv) * gaussianNorm;\n  float weightSum = gaussianNorm;\n\n  for (int i = 1; i <= MAX_RADIUS; i++) {\n    if (i > radius) break;\n\n    float x = float(i);\n    float w = exp(-(x * x) / twoSigma2) * gaussianNorm;\n\n    vec2 offset = dir * texelSize * x;\n    vec4 s1 = samplePremultiplied(tex, uv + offset);\n    vec4 s2 = samplePremultiplied(tex, uv - offset);\n\n    sum += (s1 + s2) * w;\n    weightSum += 2.0 * w;\n  }\n\n  vec4 result = sum / weightSum;\n  if (result.a > 0.) {\n    result.rgb /= result.a;\n  }\n\n  return result;\n}\n\nvec2 rotateAspect(vec2 p, float a, float aspect) {\n  p.x *= aspect;\n  p = rotate(p, a);\n  p.x /= aspect;\n  return p;\n}\n\nfloat smoothFract(float x) {\n  float f = fract(x);\n  float w = fwidth(x);\n\n  float edge = abs(f - 0.5) - 0.5;\n  float band = smoothstep(-w, w, edge);\n\n  return mix(f, 1.0 - f, band);\n}\n\nvoid main() {\n\n  float patternRotation = -u_angle * PI / 180.;\n  float patternSize = mix(200., 5., u_size);\n\n  vec2 uv = v_imageUV;\n\n  vec2 uvMask = gl_FragCoord.xy / u_resolution.xy;\n  vec2 sw = vec2(.005);\n  vec4 margins = vec4(u_marginLeft, u_marginTop, u_marginRight, u_marginBottom);\n  float mask =\n  smoothstep(margins[0], margins[0] + sw.x, uvMask.x + sw.x) *\n  smoothstep(margins[2], margins[2] + sw.x, 1.0 - uvMask.x + sw.x) *\n  smoothstep(margins[1], margins[1] + sw.y, uvMask.y + sw.y) *\n  smoothstep(margins[3], margins[3] + sw.y, 1.0 - uvMask.y + sw.y);\n  float maskOuter =\n  smoothstep(margins[0] - sw.x, margins[0], uvMask.x + sw.x) *\n  smoothstep(margins[2] - sw.x, margins[2], 1.0 - uvMask.x + sw.x) *\n  smoothstep(margins[1] - sw.y, margins[1], uvMask.y + sw.y) *\n  smoothstep(margins[3] - sw.y, margins[3], 1.0 - uvMask.y + sw.y);\n  float maskStroke = maskOuter - mask;\n  float maskInner =\n  smoothstep(margins[0] - 2. * sw.x, margins[0], uvMask.x) *\n  smoothstep(margins[2] - 2. * sw.x, margins[2], 1.0 - uvMask.x) *\n  smoothstep(margins[1] - 2. * sw.y, margins[1], uvMask.y) *\n  smoothstep(margins[3] - 2. * sw.y, margins[3], 1.0 - uvMask.y);\n  float maskStrokeInner = maskInner - mask;\n\n  uv -= .5;\n  uv *= patternSize;\n  uv = rotateAspect(uv, patternRotation, u_imageAspectRatio);\n\n  float curve = 0.;\n  float patternY = uv.y / u_imageAspectRatio;\n  if (u_shape > 4.5) {\n    // pattern\n    curve = .5 + .5 * sin(.5 * PI * uv.x) * cos(.5 * PI * patternY);\n  } else if (u_shape > 3.5) {\n    // zigzag\n    curve = 10. * abs(fract(.1 * patternY) - .5);\n  } else if (u_shape > 2.5) {\n    // wave\n    curve = 4. * sin(.23 * patternY);\n  } else if (u_shape > 1.5) {\n    // lines irregular\n    curve = .5 + .5 * sin(.5 * uv.x) * sin(1.7 * uv.x);\n  } else {\n    // lines\n  }\n\n  vec2 UvToFract = uv + curve;\n  vec2 fractOrigUV = fract(uv);\n  vec2 floorOrigUV = floor(uv);\n\n  float x = smoothFract(UvToFract.x);\n  float xNonSmooth = fract(UvToFract.x) + .0001;\n\n  float highlightsWidth = 2. * max(.001, fwidth(UvToFract.x));\n  highlightsWidth += 2. * maskStrokeInner;\n  float highlights = smoothstep(0., highlightsWidth, xNonSmooth);\n  highlights *= smoothstep(1., 1. - highlightsWidth, xNonSmooth);\n  highlights = 1. - highlights;\n  highlights *= u_highlights;\n  highlights = clamp(highlights, 0., 1.);\n  highlights *= mask;\n\n  float shadows = pow(x, 1.3);\n  float distortion = 0.;\n  float fadeX = 1.;\n  float frameFade = 0.;\n\n  float aa = fwidth(xNonSmooth);\n  aa = max(aa, fwidth(uv.x));\n  aa = max(aa, fwidth(UvToFract.x));\n  aa = max(aa, .0001);\n\n  if (u_distortionShape == 1.) {\n    distortion = -pow(1.5 * x, 3.);\n    distortion += (.5 - u_shift);\n\n    frameFade = pow(1.5 * x, 3.);\n    aa = max(.2, aa);\n    aa += mix(.2, 0., u_size);\n    fadeX = smoothstep(0., aa, xNonSmooth) * smoothstep(1., 1. - aa, xNonSmooth);\n    distortion = mix(.5, distortion, fadeX);\n  } else if (u_distortionShape == 2.) {\n    distortion = 2. * pow(x, 2.);\n    distortion -= (.5 + u_shift);\n\n    frameFade = pow(abs(x - .5), 4.);\n    aa = max(.2, aa);\n    aa += mix(.2, 0., u_size);\n    fadeX = smoothstep(0., aa, xNonSmooth) * smoothstep(1., 1. - aa, xNonSmooth);\n    distortion = mix(.5, distortion, fadeX);\n    frameFade = mix(1., frameFade, .5 * fadeX);\n  } else if (u_distortionShape == 3.) {\n    distortion = pow(2. * (xNonSmooth - .5), 6.);\n    distortion -= .25;\n    distortion -= u_shift;\n\n    frameFade = 1. - 2. * pow(abs(x - .4), 2.);\n    aa = .15;\n    aa += mix(.1, 0., u_size);\n    fadeX = smoothstep(0., aa, xNonSmooth) * smoothstep(1., 1. - aa, xNonSmooth);\n    frameFade = mix(1., frameFade, fadeX);\n\n  } else if (u_distortionShape == 4.) {\n    x = xNonSmooth;\n    distortion = sin((x + .25) * TWO_PI);\n    shadows = .5 + .5 * asin(distortion) / (.5 * PI);\n    distortion *= .5;\n    distortion -= u_shift;\n    frameFade = .5 + .5 * sin(x * TWO_PI);\n  } else if (u_distortionShape == 5.) {\n    distortion -= pow(abs(x), .2) * x;\n    distortion += .33;\n    distortion -= 3. * u_shift;\n    distortion *= .33;\n\n    frameFade = .3 * (smoothstep(.0, 1., x));\n    shadows = pow(x, 2.5);\n\n    aa = max(.1, aa);\n    aa += mix(.1, 0., u_size);\n    fadeX = smoothstep(0., aa, xNonSmooth) * smoothstep(1., 1. - aa, xNonSmooth);\n    distortion *= fadeX;\n  }\n\n  vec2 dudx = dFdx(v_imageUV);\n  vec2 dudy = dFdy(v_imageUV);\n  vec2 grainUV = v_imageUV - .5;\n  grainUV *= (.8 / vec2(length(dudx), length(dudy)));\n  grainUV += .5;\n  if (u_grainMixer > 0.) {\n    float grain = valueNoise(grainUV);\n    grain = smoothstep(.4, .7, grain);\n    grain *= u_grainMixer;\n    distortion = mix(distortion, 0., grain);\n  }\n\n  shadows = min(shadows, 1.);\n  shadows += maskStrokeInner;\n  shadows *= mask;\n  shadows = min(shadows, 1.);\n  shadows *= pow(u_shadows, 2.);\n  shadows = clamp(shadows, 0., 1.);\n\n  distortion *= 3. * u_distortion;\n  frameFade *= u_distortion;\n\n  fractOrigUV.x += distortion;\n  floorOrigUV = rotateAspect(floorOrigUV, -patternRotation, u_imageAspectRatio);\n  fractOrigUV = rotateAspect(fractOrigUV, -patternRotation, u_imageAspectRatio);\n\n  uv = (floorOrigUV + fractOrigUV) / patternSize;\n  uv += pow(maskStroke, 4.);\n\n  uv += vec2(.5);\n\n  uv = mix(v_imageUV, uv, smoothstep(0., .7, mask));\n  float blur = mix(0., 50., u_blur);\n  blur = mix(0., blur, smoothstep(.5, 1., mask));\n\n  float edgeDistortion = mix(.0, .04, u_edges);\n  edgeDistortion += .06 * frameFade * u_edges;\n  edgeDistortion *= mask;\n  float frame = getUvFrame(uv, edgeDistortion);\n\n  float stretch = 1. - smoothstep(0., .5, xNonSmooth) * smoothstep(1., 1. - .5, xNonSmooth);\n  stretch = pow(stretch, 2.);\n  stretch *= mask;\n  stretch *= getUvFrame(uv, .1 + .05 * mask * frameFade);\n  uv.y = mix(uv.y, .5, u_stretch * stretch);\n\n  vec4 image = getBlur(u_image, uv, 1. / u_resolution / u_pixelRatio, vec2(0., 1.), blur);\n  image.rgb *= image.a;\n  vec4 backColor = u_colorBack;\n  backColor.rgb *= backColor.a;\n  vec4 highlightColor = u_colorHighlight;\n  highlightColor.rgb *= highlightColor.a;\n  vec4 shadowColor = u_colorShadow;\n\n  vec3 color = highlightColor.rgb * highlights;\n  float opacity = highlightColor.a * highlights;\n\n  shadows = mix(shadows * shadowColor.a, 0., highlights);\n  color = mix(color, shadowColor.rgb * shadowColor.a, .5 * shadows);\n  color += .5 * pow(shadows, .5) * shadowColor.rgb;\n  opacity += shadows;\n  color = clamp(color, vec3(0.), vec3(1.));\n  opacity = clamp(opacity, 0., 1.);\n\n  color += image.rgb * (1. - opacity) * frame;\n  opacity += image.a * (1. - opacity) * frame;\n\n  color += backColor.rgb * (1. - opacity);\n  opacity += backColor.a * (1. - opacity);\n\n  if (u_grainOverlay > 0.) {\n    float grainOverlay = valueNoise(rotate(grainUV, 1.) + vec2(3.));\n    grainOverlay = mix(grainOverlay, valueNoise(rotate(grainUV, 2.) + vec2(-1.)), .5);\n    grainOverlay = pow(grainOverlay, 1.3);\n\n    float grainOverlayV = grainOverlay * 2. - 1.;\n    vec3 grainOverlayColor = vec3(step(0., grainOverlayV));\n    float grainOverlayStrength = u_grainOverlay * abs(grainOverlayV);\n    grainOverlayStrength = pow(grainOverlayStrength, .8);\n    grainOverlayStrength *= mask;\n    color = mix(color, grainOverlayColor, .35 * grainOverlayStrength);\n\n    opacity += .5 * grainOverlayStrength;\n  }\n  opacity = clamp(opacity, 0., 1.);\n\n  fragColor = vec4(color, opacity);\n}\n"
+  },
+  {
+   "name": "lens-distortion",
+   "label": "Lens distortion",
+   "description": "Splits an image into shifting color layers and curves it like a camera lens.",
+   "group": "image",
+   "params": [
+    {
+     "key": "speed",
+     "kind": "number",
+     "default": 0,
+     "min": -4,
+     "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
+    },
+    {
+     "key": "image",
+     "kind": "image",
+     "default": ""
+    },
+    {
+     "key": "spread",
+     "kind": "number",
+     "default": 0.6,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_spread"
+    },
+    {
+     "key": "bias",
+     "kind": "number",
+     "default": 1,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_bias"
+    },
+    {
+     "key": "angle",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 360,
+     "uniform": "u_angle"
+    },
+    {
+     "key": "perspective",
+     "kind": "number",
+     "default": 0.1,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_perspective"
+    },
+    {
+     "key": "count",
+     "kind": "number",
+     "default": 35,
+     "min": 2,
+     "max": 50,
+     "uniform": "u_count"
+    },
+    {
+     "key": "dispersion",
+     "kind": "number",
+     "default": 1,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_dispersion"
+    },
+    {
+     "key": "dispersionShift",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_dispersionShift"
+    },
+    {
+     "key": "dispersionColor",
+     "kind": "number",
+     "default": 0.6,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_dispersionColor"
+    },
+    {
+     "key": "focusCenter",
+     "kind": "number",
+     "default": 0.8,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_focusCenter"
+    },
+    {
+     "key": "focusEdges",
+     "kind": "number",
+     "default": 1,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_focusEdges"
+    },
+    {
+     "key": "swirl",
+     "kind": "number",
+     "default": 0.35,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_swirl"
+    },
+    {
+     "key": "noise",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_noise"
+    },
+    {
+     "key": "noiseFrequency",
+     "kind": "number",
+     "default": 0.25,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_noiseFrequency"
+    },
+    {
+     "key": "noiseOffset",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_noiseOffset"
+    },
+    {
+     "key": "lensBulge",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_lensBulge"
+    },
+    {
+     "key": "lensCircle",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_lensCircle"
+    },
+    {
+     "key": "grainMixer",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_grainMixer"
+    },
+    {
+     "key": "grainOverlay",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_grainOverlay"
+    },
+    {
+     "key": "imageX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_imageX"
+    },
+    {
+     "key": "imageY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_imageY"
+    },
+    {
+     "key": "fit",
+     "kind": "enum",
+     "default": "contain",
+     "options": [
+      "none",
+      "contain",
+      "cover"
+     ],
+     "uniform": "u_fit",
+     "table": {
+      "none": 0,
+      "contain": 1,
+      "cover": 2
+     }
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
+    }
+   ],
+   "constants": {
+    "u_originX": 0.5,
+    "u_originY": 0.5,
+    "u_worldWidth": 0,
+    "u_worldHeight": 0
+   },
+   "noise": false,
+   "mipmaps": true,
+   "fragment": "#version 300 es\nprecision mediump float;\n\nuniform sampler2D u_image;\nuniform float u_imageAspectRatio;\nuniform float u_spread;\nuniform float u_bias;\nuniform float u_angle;\nuniform float u_perspective;\nuniform float u_count;\nuniform float u_dispersion;\nuniform float u_dispersionShift;\nuniform float u_dispersionColor;\nuniform float u_focusCenter;\nuniform float u_focusEdges;\nuniform float u_swirl;\nuniform float u_noise;\nuniform float u_noiseFrequency;\nuniform float u_noiseOffset;\nuniform float u_lensBulge;\nuniform float u_lensCircle;\nuniform float u_grainMixer;\nuniform float u_grainOverlay;\nuniform float u_imageX;\nuniform float u_imageY;\n\nin vec2 v_imageUV;\n\nout vec4 fragColor;\n\n\n#define TWO_PI 6.28318530718\n#define PI 3.14159265358979323846\n\n\n  float hash21(vec2 p) {\n    p = fract(p * vec2(0.3183099, 0.3678794)) + 0.1;\n    p += dot(p, p + 19.19);\n    return fract(p.x * p.y);\n  }\n\n\nvec2 rotate(vec2 uv, float th) {\n  return mat2(cos(th), sin(th), -sin(th), cos(th)) * uv;\n}\n\n\nfloat valueNoise(vec2 st) {\n  vec2 i = floor(st);\n  vec2 f = fract(st);\n  float a = hash21(i);\n  float b = hash21(i + vec2(1., 0.));\n  float c = hash21(i + vec2(0., 1.));\n  float d = hash21(i + vec2(1., 1.));\n  vec2 u = f * f * (3. - 2. * f);\n  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);\n}\n\nfloat getUvFrame(vec2 uv) {\n  vec2 invAA = 1. / clamp(fwidth(uv), 1e-5, .02);\n  vec2 lo = clamp(uv * invAA + .5, 0., 1.);\n  vec2 hi = clamp((1. - uv) * invAA + .5, 0., 1.);\n  return lo.x * hi.x * lo.y * hi.y;\n}\n\nvec4 sampleOverWhite(vec2 uv) {\n  vec4 img = texture(u_image, uv);\n  float cover = img.a * getUvFrame(uv);\n  vec3 colorOverWhite = mix(vec3(1.), img.rgb, cover);\n  return vec4(colorOverWhite, cover);\n}\n\nvec3 hueColor(float hue) {\n  vec3 rgb = clamp(abs(mod(hue * 6. + vec3(0., 4., 2.), 6.) - 3.) - 1., 0., 1.);\n  rgb = rgb * rgb * (3. - 2. * rgb);\n  return rgb;\n}\n                                            \nfloat boxInradius() {\n  return .5 * min(u_imageAspectRatio, 1.);\n}\n\nfloat boxOutradius() {\n  return .5 * length(vec2(u_imageAspectRatio, 1.));\n}\n\nfloat spreadReach() {\n  return .7 * pow(u_spread, 1.3 + 2.7 * u_spread);\n}\n\nfloat innerCircleMask(float radius, float inradius) {\n  return 1. - smoothstep(.5 * inradius, 1.1 * inradius, radius);\n}\n\nfloat dispersionCurve(float t, float biasPow) {\n  float mirroredT = u_bias < 0. ? 1. - t : t;\n  float curved = pow(mirroredT, biasPow);\n  return u_bias < 0. ? 1. - curved : curved;\n}\n\nvec2 getSpread(vec2 fromCenter, float radius, vec2 warpedUV, float edgeAA, float inradius, float outradius, float reach, out float outStrength) {\n  float angleRad = radians(u_angle);\n  vec2 uniformDir = vec2(cos(angleRad), sin(angleRad));\n\n  float invInradius = 1. / inradius;\n  vec2 radialDir = fromCenter * invInradius;\n  float maxLen = (outradius + reach) * invInradius;\n  float radialLen = radius * invInradius;\n  if (radialLen > maxLen) radialDir *= maxLen / radialLen;\n  vec2 spreadDir = mix(uniformDir, radialDir, u_perspective);\n\n  float bandProximity = smoothstep(inradius * .8, inradius, radius);\n  float lensCircleMaxing = bandProximity * u_lensCircle * u_lensCircle * u_lensCircle;\n  spreadDir = mix(spreadDir, radialDir, lensCircleMaxing);\n\n  vec2 warpedAbs = abs(warpedUV - .5);\n  float inner = mix(1., smoothstep(0., mix(inradius, outradius, u_focusCenter), radius), u_focusCenter);\n  float boxDist = max(warpedAbs.x, warpedAbs.y) * 2.;\n  float outer = mix(1., 1. - min(boxDist, 1.), u_focusEdges);\n  float strength = inner * outer;\n\n  strength *= mix(1., mix(.15, .03, max(-u_lensBulge, 0.)), lensCircleMaxing);\n\n  vec2 outside = max(warpedAbs - .5, 0.);\n  float margin = max(reach * length(spreadDir) * (1. - u_lensCircle), edgeAA);\n  strength *= 1. - smoothstep(0., margin, length(outside));\n\n  outStrength = strength;\n  vec2 axis = spreadDir * (reach * strength);\n\n  if (u_noise > 0.) {\n    float turn = (valueNoise(fromCenter * u_noiseFrequency * 18. + u_noiseOffset * 30.) - .5) * 2. * u_noise;\n    float cs = cos(turn), sn = sin(turn);\n    axis = mat2(cs, -sn, sn, cs) * axis;\n  }\n\n  axis.x /= u_imageAspectRatio;\n  return axis;\n}\n\nvec2 lensWarp(vec2 fromCenter, float radius, float inradius, out float bulgeFade) {\n  bulgeFade = 1.;\n  if (u_lensBulge == 0. && u_lensCircle <= 0.) return fromCenter;\n  if (radius < 1e-5) return fromCenter;\n  \n  float r = radius;\n\n  if (u_lensBulge != 0.) {\n    float rn = radius / inradius;\n    float bulge = abs(u_lensBulge) * (u_lensBulge > 0. ? 1.4 : 1.2);\n    if (u_lensBulge > 0.) bulgeFade = 1. - smoothstep(1.45, 1.53, rn * bulge);\n    float map = u_lensBulge > 0.\n      ? tan(min(rn * bulge, 1.53)) / tan(bulge)\n      : atan(rn * tan(bulge)) / bulge;\n    float bulgeScale = map / rn;\n    fromCenter *= bulgeScale;\n    r *= bulgeScale;\n  }\n\n  if (u_lensCircle > 0.) {\n    vec2 dir = fromCenter / max(r, 1e-5);\n    vec2 halfBox = vec2(u_imageAspectRatio, 1.) * .5;\n    float rBox = min(halfBox.x / max(abs(dir.x), 1e-4), halfBox.y / max(abs(dir.y), 1e-4));\n    float band = inradius * mix(.03, .2, .5 * (u_lensBulge + 1.));\n    float innerEdge = inradius - band;\n    float over = smoothstep(0., 1., (r - innerEdge) / band);\n    float g = r + (rBox - inradius) * pow(over, 14.);\n    fromCenter = dir * mix(r, g, u_lensCircle);\n  }\n\n  return fromCenter;\n}\n\nvoid main() {\n  vec2 uv = v_imageUV;\n\n  float invAspect = 1. / u_imageAspectRatio;\n  float inradius = boxInradius();\n  float outradius = boxOutradius();\n  float reach = spreadReach();\n\n  vec2 fromCenter = uv - .5;\n  fromCenter.x *= u_imageAspectRatio;\n  float radius = length(fromCenter);\n\n  float bulgeFade;\n  vec2 warpedFromCenter = lensWarp(fromCenter, radius, inradius, bulgeFade);\n  vec2 baseUV = vec2(warpedFromCenter.x * invAspect, warpedFromCenter.y) + .5;\n\n  vec2 baseDerivative = fwidth(baseUV);\n  float edgeAA = clamp(2. * max(baseDerivative.x, baseDerivative.y), .001, .02);\n\n  float spreadStrength;\n  vec2 spreadAxis = getSpread(fromCenter, radius, baseUV, edgeAA, inradius, outradius, reach, spreadStrength);\n\n  vec2 grainUV = vec2(0.);\n  if (u_grainMixer > 0. || u_grainOverlay > 0.) {\n    vec2 dudx = dFdx(v_imageUV);\n    vec2 dudy = dFdy(v_imageUV);\n    grainUV = (v_imageUV - .5) * (.8 / vec2(length(dudx), length(dudy))) + .5;\n  }\n\n  if (u_grainMixer > 0.) {\n    float grainSeed = valueNoise(grainUV);\n    vec2 jit = fract(grainSeed * vec2(157.31, 113.57)) * 2. - 1.;\n    spreadAxis += jit * .3 * u_grainMixer * length(spreadAxis);\n  }\n\n  float count = floor(u_count);\n  int countInteger = int(count);\n\n  float invCount = 1. / count;\n  float invSpan = 1. / max(count - 1., 1.);\n  float hueBase = u_dispersionColor + .5;\n  float biasPower = 1. + 2. * abs(u_bias);\n  vec2 tapBias = .5 - vec2(u_imageX, u_imageY);\n\n  float centerAmount = clamp(1. - u_dispersionShift, 0., 1.);\n  float edgesAmount = clamp(1. + u_dispersionShift, 0., 1.);\n  float dispersion = u_dispersion * mix(edgesAmount, centerAmount, innerCircleMask(radius, inradius));\n  float dispersionPower = pow(dispersion, .8);\n\n  float warpedRadius = length(warpedFromCenter);\n  float swirlAngle = u_swirl * .4 * PI * spreadStrength * u_spread * min(1., inradius / max(warpedRadius, 1e-4));\n\n  vec3 colorSum = vec3(0.);\n  vec3 weightSum = vec3(0.);\n  float coverSum = 0.;\n\n  for (int i = 0; i < 50; i++) {\n    if (i >= countInteger) break;\n\n    float layer = float(i);\n    float hue = hueBase + layer * invCount;\n\n    float spread = layer * invSpan;\n    if (u_bias != 0.) spread = dispersionCurve(spread, biasPower);\n\n    // mix(axis, -axis, spread) is axis scaled by the signed position along the fan\n    float fanPos = 1. - 2. * spread;\n    vec2 tapUV = baseUV + spreadAxis * fanPos - .5;\n\n    if (u_swirl != 0.) {\n      tapUV.x *= u_imageAspectRatio;\n      tapUV = rotate(tapUV, swirlAngle * fanPos);\n      tapUV.x *= invAspect;\n    }\n\n    vec4 tap = sampleOverWhite(tapUV + tapBias);\n    vec3 weight = 1. - dispersionPower * hueColor(hue);\n\n    colorSum += tap.rgb * weight;\n    weightSum += weight;\n    coverSum += tap.a;\n  }\n\n  vec3 color = colorSum / max(weightSum, 1e-4);\n  float coverAvg = coverSum * invCount;\n\n  float ground = min(color.r, min(color.g, color.b));\n  float alpha = max(coverAvg, 1. - ground);\n  vec3 premult = max(color - (1. - alpha), 0.);\n  fragColor = vec4(premult, alpha) * bulgeFade;\n\n  if (u_grainOverlay > 0.) {\n    float grain = valueNoise(rotate(grainUV, 1.) + vec2(3.));\n    grain = mix(grain, valueNoise(rotate(grainUV, 2.) + vec2(-1.)), .5);\n    grain = pow(grain, 1.3);\n    float grainV = grain * 2. - 1.;\n    float grainStrength = pow(u_grainOverlay * abs(grainV), .8) * fragColor.a;\n    fragColor.rgb = mix(fragColor.rgb, vec3(step(0., grainV)) * fragColor.a, .35 * grainStrength);\n  }\n}\n"
+  },
+  {
+   "name": "heatmap",
+   "label": "Heatmap",
+   "description": "A glowing gradient of colors flowing through an input shape.",
+   "group": "image",
+   "params": [
+    {
+     "key": "speed",
+     "kind": "number",
+     "default": 1,
+     "min": -4,
+     "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
+    },
+    {
+     "key": "image",
+     "kind": "image",
+     "default": ""
+    },
+    {
+     "key": "contour",
+     "kind": "number",
+     "default": 0.5,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_contour"
+    },
+    {
+     "key": "angle",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 360,
+     "uniform": "u_angle"
+    },
+    {
+     "key": "noise",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_noise"
+    },
+    {
+     "key": "innerGlow",
+     "kind": "number",
+     "default": 0.5,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_innerGlow"
+    },
+    {
+     "key": "outerGlow",
+     "kind": "number",
+     "default": 0.5,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_outerGlow"
+    },
+    {
+     "key": "colorBack",
+     "kind": "color",
+     "default": "#000000",
+     "uniform": "u_colorBack"
+    },
+    {
+     "key": "colors",
+     "kind": "colors",
+     "default": [
+      "#11206a",
+      "#1f3ba2",
+      "#2f63e7",
+      "#6bd7ff",
+      "#ffe679",
+      "#ff991e",
+      "#ff4c00"
+     ],
+     "max": 10
+    },
+    {
+     "key": "fit",
+     "kind": "enum",
+     "default": "contain",
+     "options": [
+      "none",
+      "contain",
+      "cover"
+     ],
+     "uniform": "u_fit",
+     "table": {
+      "none": 0,
+      "contain": 1,
+      "cover": 2
+     }
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 0.75,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
+    }
+   ],
+   "constants": {
+    "u_originX": 0.5,
+    "u_originY": 0.5,
+    "u_worldHeight": 0,
+    "u_worldWidth": 0
+   },
+   "noise": false,
+   "mipmaps": true,
+   "fragment": "#version 300 es\nprecision highp float;\n\nin mediump vec2 v_imageUV;\nin mediump vec2 v_objectUV;\nout vec4 fragColor;\n\nuniform sampler2D u_image;\nuniform float u_time;\n\nuniform vec4 u_colorBack;\nuniform vec4 u_colors[10];\nuniform float u_colorsCount;\n\nuniform float u_angle;\nuniform float u_noise;\nuniform float u_innerGlow;\nuniform float u_outerGlow;\nuniform float u_contour;\n\n#define TWO_PI 6.28318530718\n#define PI 3.14159265358979323846\n\nfloat getImgFrame(vec2 uv, float th) {\n  float frame = 1.;\n  frame *= smoothstep(0., th, uv.y);\n  frame *= 1. - smoothstep(1. - th, 1., uv.y);\n  frame *= smoothstep(0., th, uv.x);\n  frame *= 1. - smoothstep(1. - th, 1., uv.x);\n  return frame;\n}\n\nfloat circle(vec2 uv, vec2 c, vec2 r) {\n  return 1. - smoothstep(r[0], r[1], length(uv - c));\n}\n\nfloat lst(float edge0, float edge1, float x) {\n  return clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);\n}\n\nfloat sst(float edge0, float edge1, float x) {\n  return smoothstep(edge0, edge1, x);\n}\n\nfloat shadowShape(vec2 uv, float t, float contour) {\n  vec2 scaledUV = uv;\n\n  // base shape tranjectory\n  float posY = mix(-1., 2., t);\n\n  // scaleX when it's moving down\n  scaledUV.y -= .5;\n  float mainCircleScale = sst(0., .8, posY) * lst(1.4, .9, posY);\n  scaledUV *= vec2(1., 1. + 1.5 * mainCircleScale);\n  scaledUV.y += .5;\n\n  // base shape\n  float innerR = .4;\n  float outerR = 1. - .3 * (sst(.1, .2, t) * (1. - sst(.2, .5, t)));\n  float s = circle(scaledUV, vec2(.5, posY - .2), vec2(innerR, outerR));\n  float shapeSizing = sst(.2, .3, t) * sst(.6, .3, t);\n  s = pow(s, 1.4);\n  s *= 1.2;\n\n  // flat gradient to take over the shadow shape\n  float topFlattener = 0.;\n  {\n    float pos = posY - uv.y;\n    float edge = 1.2;\n    topFlattener = lst(-.4, 0., pos) * (1. - sst(.0, edge, pos));\n    topFlattener = pow(topFlattener, 3.);\n    float topFlattenerMixer = (1. - sst(.0, .3, pos));\n    s = mix(topFlattener, s, topFlattenerMixer);\n  }\n\n  // apple right circle\n  {\n    float visibility = sst(.6, .7, t) * (1. - sst(.8, .9, t));\n    float angle = -2. -t * TWO_PI;\n    float rightCircle = circle(uv, vec2(.95 - .2 * cos(angle), .4 - .1 * sin(angle)), vec2(.15, .3));\n    rightCircle *= visibility;\n    s = mix(s, 0., rightCircle);\n  }\n\n  // apple top circle\n  {\n    float topCircle = circle(uv, vec2(.5, .19), vec2(.05, .25));\n    topCircle += 2. * contour * circle(uv, vec2(.5, .19), vec2(.2, .5));\n    float visibility = .55 * sst(.2, .3, t) * (1. - sst(.3, .45, t));\n    topCircle *= visibility;\n    s = mix(s, 0., topCircle);\n  }\n\n  float leafMask = circle(uv, vec2(.53, .13), vec2(.08, .19));\n  leafMask = mix(leafMask, 0., 1. - sst(.4, .54, uv.x));\n  leafMask = mix(0., leafMask, sst(.0, .2, uv.y));\n  leafMask *= (sst(.5, 1.1, posY) * sst(1.5, 1.3, posY));\n  s += leafMask;\n\n  // apple bottom circle\n  {\n    float visibility = sst(.0, .4, t) * (1. - sst(.6, .8, t));\n    s = mix(s, 0., visibility * circle(uv, vec2(.52, .92), vec2(.09, .25)));\n  }\n\n  // random balls that are invisible if apple logo is selected\n  {\n    float pos = sst(.0, .6, t) * (1. - sst(.6, 1., t));\n    s = mix(s, .5, circle(uv, vec2(.0, 1.2 - .5 * pos), vec2(.1, .3)));\n    s = mix(s, .0, circle(uv, vec2(1., .5 + .5 * pos), vec2(.1, .3)));\n\n    s = mix(s, 1., circle(uv, vec2(.95, .2 + .2 * sst(.3, .4, t) * sst(.7, .5, t)), vec2(.07, .22)));\n    s = mix(s, 1., circle(uv, vec2(.95, .2 + .2 * sst(.3, .4, t) * (1. - sst(.5, .7, t))), vec2(.07, .22)));\n    s /= max(1e-4, sst(1., .85, uv.y));\n  }\n\n  s = clamp(0., 1., s);\n  return s;\n}\n\nfloat blurEdge3x3(sampler2D tex, vec2 uv, vec2 dudx, vec2 dudy, float radius, float centerSample) {\n  vec2 texel = 1.0 / vec2(textureSize(tex, 0));\n  vec2 r = radius * texel;\n\n  float w1 = 1.0, w2 = 2.0, w4 = 4.0;\n  float norm = 16.0;\n  float sum = w4 * centerSample;\n\n  sum += w2 * textureGrad(tex, uv + vec2(0.0, -r.y), dudx, dudy).g;\n  sum += w2 * textureGrad(tex, uv + vec2(0.0, r.y), dudx, dudy).g;\n  sum += w2 * textureGrad(tex, uv + vec2(-r.x, 0.0), dudx, dudy).g;\n  sum += w2 * textureGrad(tex, uv + vec2(r.x, 0.0), dudx, dudy).g;\n\n  sum += w1 * textureGrad(tex, uv + vec2(-r.x, -r.y), dudx, dudy).g;\n  sum += w1 * textureGrad(tex, uv + vec2(r.x, -r.y), dudx, dudy).g;\n  sum += w1 * textureGrad(tex, uv + vec2(-r.x, r.y), dudx, dudy).g;\n  sum += w1 * textureGrad(tex, uv + vec2(r.x, r.y), dudx, dudy).g;\n\n  return sum / norm;\n}\n\nvoid main() {\n  vec2 uv = v_objectUV + .5;\n  uv.y = 1. - uv.y;\n\n  vec2 imgUV = v_imageUV;\n  imgUV -= .5;\n  imgUV *= 0.5714285714285714;\n  imgUV += .5;\n  float imgSoftFrame = getImgFrame(imgUV, .03);\n\n  vec4 img = texture(u_image, imgUV);\n  vec2 dudx = dFdx(imgUV);\n  vec2 dudy = dFdy(imgUV);\n\n  if (img.a == 0.) {\n    fragColor = u_colorBack;\n    return;\n  }\n\n  float t = .1 * u_time;\n  t -= .3;\n\n  float tCopy = t + 1. / 3.;\n  float tCopy2 = t + 2. / 3.;\n\n  t = mod(t, 1.);\n  tCopy = mod(tCopy, 1.);\n  tCopy2 = mod(tCopy2, 1.);\n\n  vec2 animationUV = imgUV - vec2(.5);\n  float angle = -u_angle * PI / 180.;\n  float cosA = cos(angle);\n  float sinA = sin(angle);\n  animationUV = vec2(\n  animationUV.x * cosA - animationUV.y * sinA,\n  animationUV.x * sinA + animationUV.y * cosA\n  ) + vec2(.5);\n\n  float shape = img[0];\n\n  img[1] = blurEdge3x3(u_image, imgUV, dudx, dudy, 8., img[1]);\n\n  float outerBlur = 1. - mix(1., img[1], shape);\n  float innerBlur = mix(img[1], 0., shape);\n  float contour = mix(img[2], 0., shape);\n\n  outerBlur *= imgSoftFrame;\n\n  float shadow = shadowShape(animationUV, t, innerBlur);\n  float shadowCopy = shadowShape(animationUV, tCopy, innerBlur);\n  float shadowCopy2 = shadowShape(animationUV, tCopy2, innerBlur);\n\n  float inner = .8 + .8 * innerBlur;\n  inner = mix(inner, 0., shadow);\n  inner = mix(inner, 0., shadowCopy);\n  inner = mix(inner, 0., shadowCopy2);\n\n  inner *= mix(0., 2., u_innerGlow);\n\n  inner += (u_contour * 2.) * contour;\n  inner = min(1., inner);\n  inner *= (1. - shape);\n\n  float outer = 0.;\n  {\n    t *= 3.;\n    t = mod(t - .1, 1.);\n\n    outer = .9 * pow(outerBlur, .8);\n    float y = mod(animationUV.y - t, 1.);\n    float animatedMask = sst(.3, .65, y) * (1. - sst(.65, 1., y));\n    animatedMask = .5 + animatedMask;\n    outer *= animatedMask;\n    outer *= mix(0., 5., pow(u_outerGlow, 2.));\n    outer *= imgSoftFrame;\n  }\n\n  inner = pow(inner, 1.2);\n  float heat = clamp(inner + outer, 0., 1.);\n\n  heat += (.005 + .35 * u_noise) * (fract(sin(dot(uv, vec2(12.9898, 78.233))) * 43758.5453123) - .5);\n\n  float mixer = heat * u_colorsCount;\n  vec4 gradient = u_colors[0];\n  gradient.rgb *= gradient.a;\n  float outerShape = 0.;\n  for (int i = 1; i < 11; i++) {\n    if (i > int(u_colorsCount)) break;\n    float m = clamp(mixer - float(i - 1), 0., 1.);\n    if (i == 1) {\n      outerShape = m;\n    }\n    vec4 c = u_colors[i - 1];\n    c.rgb *= c.a;\n    gradient = mix(gradient, c, m);\n  }\n\n  vec3 color = gradient.rgb * outerShape;\n  float opacity = gradient.a * outerShape;\n\n  vec3 bgColor = u_colorBack.rgb * u_colorBack.a;\n  color = color + bgColor * (1.0 - opacity);\n  opacity = opacity + u_colorBack.a * (1.0 - opacity);\n\n  color += .02 * (fract(sin(dot(uv + 1., vec2(12.9898, 78.233))) * 43758.5453123) - .5);\n\n  fragColor = vec4(color, opacity);\n}\n"
+  },
+  {
+   "name": "halftone-dots",
+   "label": "Halftone dots",
+   "description": "A halftone-dot image filter featuring customizable grids, color palettes, and dot styles.",
+   "group": "image",
+   "params": [
+    {
+     "key": "speed",
+     "kind": "number",
+     "default": 0,
+     "min": -4,
+     "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
+    },
+    {
+     "key": "image",
+     "kind": "image",
+     "default": ""
+    },
+    {
+     "key": "colorFront",
+     "kind": "color",
+     "default": "#2b2b2b",
+     "uniform": "u_colorFront"
+    },
+    {
+     "key": "colorBack",
+     "kind": "color",
+     "default": "#f2f1e8",
+     "uniform": "u_colorBack"
+    },
+    {
+     "key": "size",
+     "kind": "number",
+     "default": 0.5,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_size"
+    },
+    {
+     "key": "grid",
+     "kind": "enum",
+     "default": "hex",
+     "options": [
+      "square",
+      "hex"
+     ],
+     "uniform": "u_grid",
+     "table": {
+      "square": 0,
+      "hex": 1
+     }
+    },
+    {
+     "key": "radius",
+     "kind": "number",
+     "default": 1.25,
+     "min": 0,
+     "max": 2,
+     "uniform": "u_radius"
+    },
+    {
+     "key": "contrast",
+     "kind": "number",
+     "default": 0.4,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_contrast"
+    },
+    {
+     "key": "originalColors",
+     "kind": "toggle",
+     "default": false,
+     "uniform": "u_originalColors"
+    },
+    {
+     "key": "inverted",
+     "kind": "toggle",
+     "default": false,
+     "uniform": "u_inverted"
+    },
+    {
+     "key": "grainMixer",
+     "kind": "number",
+     "default": 0.2,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_grainMixer"
+    },
+    {
+     "key": "grainOverlay",
+     "kind": "number",
+     "default": 0.2,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_grainOverlay"
+    },
+    {
+     "key": "grainSize",
+     "kind": "number",
+     "default": 0.5,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_grainSize"
+    },
+    {
+     "key": "type",
+     "kind": "enum",
+     "default": "gooey",
+     "options": [
+      "classic",
+      "gooey",
+      "holes",
+      "soft"
+     ],
+     "uniform": "u_type",
+     "table": {
+      "classic": 0,
+      "gooey": 1,
+      "holes": 2,
+      "soft": 3
+     }
+    },
+    {
+     "key": "fit",
+     "kind": "enum",
+     "default": "cover",
+     "options": [
+      "none",
+      "contain",
+      "cover"
+     ],
+     "uniform": "u_fit",
+     "table": {
+      "none": 0,
+      "contain": 1,
+      "cover": 2
+     }
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
+    }
+   ],
+   "constants": {
+    "u_originX": 0.5,
+    "u_originY": 0.5,
+    "u_worldWidth": 0,
+    "u_worldHeight": 0
+   },
+   "noise": false,
+   "fragment": "#version 300 es\nprecision mediump float;\n\nuniform vec4 u_colorFront;\nuniform vec4 u_colorBack;\nuniform float u_radius;\nuniform float u_contrast;\n\nuniform sampler2D u_image;\nuniform float u_imageAspectRatio;\n\nuniform float u_size;\nuniform float u_grainMixer;\nuniform float u_grainOverlay;\nuniform float u_grainSize;\nuniform float u_grid;\nuniform bool u_originalColors;\nuniform bool u_inverted;\nuniform float u_type;\n\nin vec2 v_imageUV;\n\nout vec4 fragColor;\n\n\n#define TWO_PI 6.28318530718\n#define PI 3.14159265358979323846\n\n\nvec2 rotate(vec2 uv, float th) {\n  return mat2(cos(th), sin(th), -sin(th), cos(th)) * uv;\n}\n\n\n  float hash21(vec2 p) {\n    p = fract(p * vec2(0.3183099, 0.3678794)) + 0.1;\n    p += dot(p, p + 19.19);\n    return fract(p.x * p.y);\n  }\n\n\nfloat valueNoise(vec2 st) {\n  vec2 i = floor(st);\n  vec2 f = fract(st);\n  float a = hash21(i);\n  float b = hash21(i + vec2(1.0, 0.0));\n  float c = hash21(i + vec2(0.0, 1.0));\n  float d = hash21(i + vec2(1.0, 1.0));\n  vec2 u = f * f * (3.0 - 2.0 * f);\n  float x1 = mix(a, b, u.x);\n  float x2 = mix(c, d, u.x);\n  return mix(x1, x2, u.y);\n}\n\nfloat lst(float edge0, float edge1, float x) {\n  return clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);\n}\n\nfloat sst(float edge0, float edge1, float x) {\n  return smoothstep(edge0, edge1, x);\n}\n\nfloat getCircle(vec2 uv, float r, float baseR) {\n  r = mix(.25 * baseR, 0., r);\n  float d = length(uv - .5);\n  float aa = fwidth(d);\n  return 1. - smoothstep(r - aa, r + aa, d);\n}\n\nfloat getCell(vec2 uv) {\n  float insideX = step(0.0, uv.x) * (1.0 - step(1.0, uv.x));\n  float insideY = step(0.0, uv.y) * (1.0 - step(1.0, uv.y));\n  return insideX * insideY;\n}\n\nfloat getCircleWithHole(vec2 uv, float r, float baseR) {\n  float cell = getCell(uv);\n\n  r = mix(.75 * baseR, 0., r);\n  float rMod = mod(r, .5);\n\n  float d = length(uv - .5);\n  float aa = fwidth(d);\n  float circle = 1. - smoothstep(rMod - aa, rMod + aa, d);\n  if (r < .5) {\n    return circle;\n  } else {\n    return cell - circle;\n  }\n}\n\nfloat getGooeyBall(vec2 uv, float r, float baseR) {\n  float d = length(uv - .5);\n  float sizeRadius = .3;\n  if (u_grid == 1.) {\n    sizeRadius = .42;\n  }\n  sizeRadius = mix(sizeRadius * baseR, 0., r);\n  d = 1. - sst(0., sizeRadius, d);\n\n  d = pow(d, 2. + baseR);\n  return d;\n}\n\nfloat getSoftBall(vec2 uv, float r, float baseR) {\n  float d = length(uv - .5);\n  float sizeRadius = clamp(baseR, 0., 1.);\n  sizeRadius = mix(.5 * sizeRadius, 0., r);\n  d = 1. - lst(0., sizeRadius, d);\n  float powRadius = 1. - lst(0., 2., baseR);\n  d = pow(d, 4. + 3. * powRadius);\n  return d;\n}\n\nfloat getUvFrame(vec2 uv, vec2 pad) {\n  float aa = 0.0001;\n\n  float left   = smoothstep(-pad.x, -pad.x + aa, uv.x);\n  float right  = smoothstep(1.0 + pad.x, 1.0 + pad.x - aa, uv.x);\n  float bottom = smoothstep(-pad.y, -pad.y + aa, uv.y);\n  float top    = smoothstep(1.0 + pad.y, 1.0 + pad.y - aa, uv.y);\n\n  return left * right * bottom * top;\n}\n\nfloat sigmoid(float x, float k) {\n  return 1.0 / (1.0 + exp(-k * (x - 0.5)));\n}\n\nfloat getLumAtPx(vec2 uv, float contrast) {\n  vec4 tex = texture(u_image, uv);\n  vec3 color = vec3(\n  sigmoid(tex.r, contrast),\n  sigmoid(tex.g, contrast),\n  sigmoid(tex.b, contrast)\n  );\n  float lum = dot(vec3(0.2126, 0.7152, 0.0722), color);\n  lum = mix(1., lum, tex.a);\n  lum = u_inverted ? (1. - lum) : lum;\n  return lum;\n}\n\nfloat getLumBall(vec2 p, vec2 pad, vec2 inCellOffset, float contrast, float baseR, float stepSize, out vec4 ballColor) {\n  p += inCellOffset;\n  vec2 uv_i = floor(p);\n  vec2 uv_f = fract(p);\n  vec2 samplingUV = (uv_i + .5 - inCellOffset) * pad + vec2(.5);\n  float outOfFrame = getUvFrame(samplingUV, pad * stepSize);\n\n  float lum = getLumAtPx(samplingUV, contrast);\n  ballColor = texture(u_image, samplingUV);\n  ballColor.rgb *= ballColor.a;\n  ballColor *= outOfFrame;\n\n  float ball = 0.;\n  if (u_type == 0.) {\n    // classic\n    ball = getCircle(uv_f, lum, baseR);\n  } else if (u_type == 1.) {\n    // gooey\n    ball = getGooeyBall(uv_f, lum, baseR);\n  } else if (u_type == 2.) {\n    // holes\n    ball = getCircleWithHole(uv_f, lum, baseR);\n  } else if (u_type == 3.) {\n    // soft\n    ball = getSoftBall(uv_f, lum, baseR);\n  }\n\n  return ball * outOfFrame;\n}\n\n\nvoid main() {\n\n  float stepMultiplier = 1.;\n  if (u_type == 0.) {\n    // classic\n    stepMultiplier = 2.;\n  } else if (u_type == 1. || u_type == 3.) {\n    // gooey & soft\n    stepMultiplier = 6.;\n  }\n\n  float cellsPerSide = mix(300., 7., pow(u_size, .7));\n  cellsPerSide /= stepMultiplier;\n  float cellSizeY = 1. / cellsPerSide;\n  vec2 pad = cellSizeY * vec2(1. / u_imageAspectRatio, 1.);\n  if (u_type == 1. && u_grid == 1.) {\n    // gooey diagonal grid works differently\n    pad *= .7;\n  }\n\n  vec2 uv = v_imageUV;\n  uv -= vec2(.5);\n  uv /= pad;\n\n  float contrast = mix(0., 15., pow(u_contrast, 1.5));\n  float baseRadius = u_radius;\n  if (u_originalColors == true) {\n    contrast = mix(.1, 4., pow(u_contrast, 2.));\n    baseRadius = 2. * pow(.5 * u_radius, .3);\n  }\n\n  float totalShape = 0.;\n  vec3 totalColor = vec3(0.);\n  float totalOpacity = 0.;\n\n  vec4 ballColor;\n  float shape;\n  float stepSize = 1. / stepMultiplier;\n  for (float x = -0.5; x < 0.5; x += stepSize) {\n    for (float y = -0.5; y < 0.5; y += stepSize) {\n      vec2 offset = vec2(x, y);\n\n      if (u_grid == 1.) {\n        float rowIndex = floor((y + .5) / stepSize);\n        float colIndex = floor((x + .5) / stepSize);\n        if (stepSize == 1.) {\n          rowIndex = floor(uv.y + y + 1.);\n          if (u_type == 1.) {\n            colIndex = floor(uv.x + x + 1.);\n          }\n        }\n        if (u_type == 1.) {\n          if (mod(rowIndex + colIndex, 2.) == 1.) {\n            continue;\n          }\n        } else {\n          if (mod(rowIndex, 2.) == 1.) {\n            offset.x += .5 * stepSize;\n          }\n        }\n      }\n\n      shape = getLumBall(uv, pad, offset, contrast, baseRadius, stepSize, ballColor);\n      totalColor   += ballColor.rgb * shape;\n      totalShape   += shape;\n      totalOpacity += shape;\n    }\n  }\n\n  const float eps = 1e-4;\n\n  totalColor /= max(totalShape, eps);\n  totalOpacity /= max(totalShape, eps);\n\n  float finalShape = 0.;\n  if (u_type == 0.) {\n    finalShape = min(1., totalShape);\n  } else if (u_type == 1.) {\n    float aa = fwidth(totalShape);\n    float th = .5;\n    finalShape = smoothstep(th - aa, th + aa, totalShape);\n  } else if (u_type == 2.) {\n    finalShape = min(1., totalShape);\n  } else if (u_type == 3.) {\n    finalShape = totalShape;\n  }\n\n  vec2 grainSize = mix(2000., 200., u_grainSize) * vec2(1., 1. / u_imageAspectRatio);\n  vec2 grainUV = v_imageUV - .5;\n  grainUV *= grainSize;\n  grainUV += .5;\n  if (u_grainMixer > 0.) {\n    float grain = valueNoise(grainUV);\n    grain = smoothstep(.55, .7 + .2 * u_grainMixer, grain);\n    grain *= u_grainMixer;\n    finalShape = mix(finalShape, 0., grain);\n  }\n\n  vec3 color = vec3(0.);\n  float opacity = 0.;\n\n  if (u_originalColors == true) {\n    color = totalColor * finalShape;\n    opacity = totalOpacity * finalShape;\n\n    vec3 bgColor = u_colorBack.rgb * u_colorBack.a;\n    color = color + bgColor * (1. - opacity);\n    opacity = opacity + u_colorBack.a * (1. - opacity);\n  } else {\n    vec3 fgColor = u_colorFront.rgb * u_colorFront.a;\n    float fgOpacity = u_colorFront.a;\n    vec3 bgColor = u_colorBack.rgb * u_colorBack.a;\n    float bgOpacity = u_colorBack.a;\n\n    color = fgColor * finalShape;\n    opacity = fgOpacity * finalShape;\n    color += bgColor * (1. - opacity);\n    opacity += bgOpacity * (1. - opacity);\n  }\n\n  if (u_grainOverlay > 0.) {\n    float grainOverlay = valueNoise(rotate(grainUV, 1.) + vec2(3.));\n    grainOverlay = mix(grainOverlay, valueNoise(rotate(grainUV, 2.) + vec2(-1.)), .5);\n    grainOverlay = pow(grainOverlay, 1.3);\n\n    float grainOverlayV = grainOverlay * 2. - 1.;\n    vec3 grainOverlayColor = vec3(step(0., grainOverlayV));\n    float grainOverlayStrength = u_grainOverlay * abs(grainOverlayV);\n    grainOverlayStrength = pow(grainOverlayStrength, .8);\n    color = mix(color, grainOverlayColor, .5 * grainOverlayStrength);\n\n    opacity += .5 * grainOverlayStrength;\n  }\n  opacity = clamp(opacity, 0., 1.);\n\n  fragColor = vec4(color, opacity);\n}\n"
+  },
+  {
+   "name": "halftone-cmyk",
+   "label": "Halftone CMYK",
+   "description": "CMYK halftone printing effect applied to images with customizable dot patterns.",
+   "group": "image",
+   "params": [
+    {
+     "key": "speed",
+     "kind": "number",
+     "default": 0,
+     "min": -4,
+     "max": 4
+    },
+    {
+     "key": "frame",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1000000000
+    },
+    {
+     "key": "image",
+     "kind": "image",
+     "default": ""
+    },
+    {
+     "key": "colorBack",
+     "kind": "color",
+     "default": "#fbfaf5",
+     "uniform": "u_colorBack"
+    },
+    {
+     "key": "colorC",
+     "kind": "color",
+     "default": "#00b4ff",
+     "uniform": "u_colorC"
+    },
+    {
+     "key": "colorM",
+     "kind": "color",
+     "default": "#fc519f",
+     "uniform": "u_colorM"
+    },
+    {
+     "key": "colorY",
+     "kind": "color",
+     "default": "#ffd800",
+     "uniform": "u_colorY"
+    },
+    {
+     "key": "colorK",
+     "kind": "color",
+     "default": "#231f20",
+     "uniform": "u_colorK"
+    },
+    {
+     "key": "size",
+     "kind": "number",
+     "default": 0.2,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_size"
+    },
+    {
+     "key": "contrast",
+     "kind": "number",
+     "default": 1,
+     "min": 0,
+     "max": 2,
+     "uniform": "u_contrast"
+    },
+    {
+     "key": "softness",
+     "kind": "number",
+     "default": 1,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_softness"
+    },
+    {
+     "key": "grainSize",
+     "kind": "number",
+     "default": 0.5,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_grainSize"
+    },
+    {
+     "key": "grainMixer",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_grainMixer"
+    },
+    {
+     "key": "grainOverlay",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_grainOverlay"
+    },
+    {
+     "key": "gridNoise",
+     "kind": "number",
+     "default": 0.2,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_gridNoise"
+    },
+    {
+     "key": "floodC",
+     "kind": "number",
+     "default": 0.15,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_floodC"
+    },
+    {
+     "key": "floodM",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_floodM"
+    },
+    {
+     "key": "floodY",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_floodY"
+    },
+    {
+     "key": "floodK",
+     "kind": "number",
+     "default": 0,
+     "min": 0,
+     "max": 1,
+     "uniform": "u_floodK"
+    },
+    {
+     "key": "gainC",
+     "kind": "number",
+     "default": 0.3,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_gainC"
+    },
+    {
+     "key": "gainM",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_gainM"
+    },
+    {
+     "key": "gainY",
+     "kind": "number",
+     "default": 0.2,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_gainY"
+    },
+    {
+     "key": "gainK",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_gainK"
+    },
+    {
+     "key": "type",
+     "kind": "enum",
+     "default": "ink",
+     "options": [
+      "dots",
+      "ink",
+      "sharp"
+     ],
+     "uniform": "u_type",
+     "table": {
+      "dots": 0,
+      "ink": 1,
+      "sharp": 2
+     }
+    },
+    {
+     "key": "fit",
+     "kind": "enum",
+     "default": "cover",
+     "options": [
+      "none",
+      "contain",
+      "cover"
+     ],
+     "uniform": "u_fit",
+     "table": {
+      "none": 0,
+      "contain": 1,
+      "cover": 2
+     }
+    },
+    {
+     "key": "scale",
+     "kind": "number",
+     "default": 1,
+     "min": 0.01,
+     "max": 10,
+     "uniform": "u_scale"
+    },
+    {
+     "key": "rotation",
+     "kind": "number",
+     "default": 0,
+     "min": -360,
+     "max": 360,
+     "uniform": "u_rotation"
+    },
+    {
+     "key": "offsetX",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetX"
+    },
+    {
+     "key": "offsetY",
+     "kind": "number",
+     "default": 0,
+     "min": -1,
+     "max": 1,
+     "uniform": "u_offsetY"
+    }
+   ],
+   "constants": {
+    "u_originX": 0.5,
+    "u_originY": 0.5,
+    "u_worldWidth": 0,
+    "u_worldHeight": 0
+   },
+   "noise": true,
+   "fragment": "#version 300 es\nprecision mediump float;\n\nuniform sampler2D u_image;\nuniform float u_imageAspectRatio;\n\nuniform vec4 u_colorBack;\nuniform vec4 u_colorC;\nuniform vec4 u_colorM;\nuniform vec4 u_colorY;\nuniform vec4 u_colorK;\nuniform float u_size;\nuniform float u_contrast;\nuniform float u_grainSize;\nuniform float u_grainMixer;\nuniform float u_grainOverlay;\nuniform float u_gridNoise;\nuniform float u_softness;\nuniform float u_floodC;\nuniform float u_floodM;\nuniform float u_floodY;\nuniform float u_floodK;\nuniform float u_gainC;\nuniform float u_gainM;\nuniform float u_gainY;\nuniform float u_gainK;\nuniform float u_type;\nuniform sampler2D u_noiseTexture;\n\nin vec2 v_imageUV;\nout vec4 fragColor;\n\nconst float shiftC = -.5;\nconst float shiftM = -.25;\nconst float shiftY = .2;\nconst float shiftK = 0.;\n\n// Precomputed sin/cos for rotation angles (15°, 75°, 0°, 45°)\nconst float cosC = 0.9659258;  const float sinC = 0.2588190;   // 15°\nconst float cosM = 0.2588190;  const float sinM = 0.9659258;   // 75°\nconst float cosY = 1.0;        const float sinY = 0.0;         // 0°\nconst float cosK = 0.7071068;  const float sinK = 0.7071068;   // 45°\n\n\n#define TWO_PI 6.28318530718\n#define PI 3.14159265358979323846\n\n\nvec2 randomRG(vec2 p) {\n  vec2 uv = floor(p) / 100. + .5;\n  return texture(u_noiseTexture, fract(uv)).rg;\n}\nvec3 hash23(vec2 p) {\n  vec3 p3 = fract(vec3(p.xyx) * vec3(0.3183099, 0.3678794, 0.3141592)) + 0.1;\n  p3 += dot(p3, p3.yzx + 19.19);\n  return fract(vec3(p3.x * p3.y, p3.y * p3.z, p3.z * p3.x));\n}\n\nfloat sst(float edge0, float edge1, float x) {\n  return smoothstep(edge0, edge1, x);\n}\n\nvec3 valueNoise3(vec2 st) {\n  vec2 i = floor(st);\n  vec2 f = fract(st);\n  vec3 a = hash23(i);\n  vec3 b = hash23(i + vec2(1.0, 0.0));\n  vec3 c = hash23(i + vec2(0.0, 1.0));\n  vec3 d = hash23(i + vec2(1.0, 1.0));\n  vec2 u = f * f * (3.0 - 2.0 * f);\n  vec3 x1 = mix(a, b, u.x);\n  vec3 x2 = mix(c, d, u.x);\n  return mix(x1, x2, u.y);\n}\n\nfloat getUvFrame(vec2 uv, vec2 pad) {\n  float left   = smoothstep(-pad.x, 0., uv.x);\n  float right  = smoothstep(1. + pad.x, 1., uv.x);\n  float bottom = smoothstep(-pad.y, 0., uv.y);\n  float top    = smoothstep(1. + pad.y, 1., uv.y);\n\n  return left * right * bottom * top;\n}\n\nvec4 RGBAtoCMYK(vec4 rgba) {\n  float k = 1. - max(max(rgba.r, rgba.g), rgba.b);\n  float denom = 1. - k;\n  vec3 cmy = vec3(0.);\n  if (denom > 1e-5) {\n    cmy = (1. - rgba.rgb - vec3(k)) / denom;\n  }\n  return vec4(cmy, k) * rgba.a;\n}\n\nvec3 applyContrast(vec3 rgb) {\n  return clamp((rgb - 0.5) * u_contrast + 0.5, 0.0, 1.0);\n}\n\n// Single-component CMYK extractors with contrast built-in, alpha-aware\nfloat getCyan(vec4 rgba) {\n  vec3 c = clamp((rgba.rgb - 0.5) * u_contrast + 0.5, 0.0, 1.0);\n  float maxRGB = max(max(c.r, c.g), c.b);\n  return (maxRGB > 1e-5 ? (maxRGB - c.r) / maxRGB : 0.) * rgba.a;\n}\nfloat getMagenta(vec4 rgba) {\n  vec3 c = clamp((rgba.rgb - 0.5) * u_contrast + 0.5, 0.0, 1.0);\n  float maxRGB = max(max(c.r, c.g), c.b);\n  return (maxRGB > 1e-5 ? (maxRGB - c.g) / maxRGB : 0.) * rgba.a;\n}\nfloat getYellow(vec4 rgba) {\n  vec3 c = clamp((rgba.rgb - 0.5) * u_contrast + 0.5, 0.0, 1.0);\n  float maxRGB = max(max(c.r, c.g), c.b);\n  return (maxRGB > 1e-5 ? (maxRGB - c.b) / maxRGB : 0.) * rgba.a;\n}\nfloat getBlack(vec4 rgba) {\n  vec3 c = clamp((rgba.rgb - 0.5) * u_contrast + 0.5, 0.0, 1.0);\n  return (1. - max(max(c.r, c.g), c.b)) * rgba.a;\n}\n\nvec2 cellCenterPos(vec2 uv, vec2 cellOffset, float channelIdx) {\n  vec2 cellCenter = floor(uv) + .5 + cellOffset;\n  return cellCenter + (randomRG(cellCenter + channelIdx * 50.) - .5) * u_gridNoise;\n}\n\nvec2 gridToImageUV(vec2 cellCenter, float cosA, float sinA, float shift, vec2 pad) {\n  vec2 uvGrid = mat2(cosA, -sinA, sinA, cosA) * (cellCenter - shift);\n  return uvGrid * pad + 0.5;\n}\n\nvoid colorMask(vec2 pos, vec2 cellCenter, float rad, float transparency, float grain, float channelAddon, float channelgain, float generalComp, bool isJoined, inout float outMask) {\n  float dist = length(pos - cellCenter);\n\n  float radius = rad;\n  radius *= (1. + generalComp);\n  radius += (.15 + channelgain * radius);\n  radius = max(0., radius);\n  radius = mix(0., radius, transparency);\n  radius += channelAddon;\n  radius *= (1. - grain);\n\n  float mask = 1. - sst(0., radius, dist);\n  if (isJoined) {\n    // ink or sharp (joined)\n    mask = pow(mask, 1.2);\n  } else {\n    // dots (separate)\n    mask = sst(.5 - .5 * u_softness, .51 + .49 * u_softness, mask);\n  }\n\n  mask *= mix(1., mix(.5, 1., 1.5 * radius), u_softness);\n  outMask += mask;\n}\n\nvec3 applyInk(vec3 paper, vec3 inkColor, float cov) {\n  vec3 inkEffect = mix(vec3(1.0), inkColor, clamp(cov, 0.0, 1.0));\n  return paper * inkEffect;\n}\n\nvoid main() {\n  vec2 uv = v_imageUV;\n\n  float cellsPerSide = mix(400.0, 7.0, pow(u_size, 0.7));\n  float cellSizeY = 1.0 / cellsPerSide;\n  vec2 pad = cellSizeY * vec2(1.0 / u_imageAspectRatio, 1.0);\n  vec2 uvGrid = (uv - .5) / pad;\n  float insideImageBox = getUvFrame(uv, pad);\n\n  float generalComp = .1 * u_softness + .1 * u_gridNoise + .1 * (1. - step(0.5, u_type)) * (1.5 - u_softness);\n\n  vec2 uvC = mat2(cosC, sinC, -sinC, cosC) * uvGrid + shiftC;\n  vec2 uvM = mat2(cosM, sinM, -sinM, cosM) * uvGrid + shiftM;\n  vec2 uvY = mat2(cosY, sinY, -sinY, cosY) * uvGrid + shiftY;\n  vec2 uvK = mat2(cosK, sinK, -sinK, cosK) * uvGrid + shiftK;\n\n  vec2 grainSize = mix(2000., 200., u_grainSize) * vec2(1., 1. / u_imageAspectRatio);\n  vec2 grainUV = (v_imageUV - .5) * grainSize + .5;\n  // shared by the grain mixer and the grain overlay, skip it when neither is on\n  vec3 noiseValues = vec3(0.);\n  if (u_grainMixer > 0. || u_grainOverlay > 0.) {\n    noiseValues = valueNoise3(grainUV);\n  }\n  float grain = sst(.55, 1., noiseValues.r);\n  grain *= u_grainMixer;\n\n  vec4 outMask = vec4(0.);\n  bool isJoined = u_type > 0.5;\n\n  if (u_type < 1.5) {\n    // dots or ink: per-cell color sampling\n    for (int dy = -1; dy <= 1; dy++) {\n      for (int dx = -1; dx <= 1; dx++) {\n        vec2 cellOffset = vec2(float(dx), float(dy));\n\n        vec2 cellCenterC = cellCenterPos(uvC, cellOffset, 0.);\n        vec4 texC = texture(u_image, gridToImageUV(cellCenterC, cosC, sinC, shiftC, pad));\n        colorMask(uvC, cellCenterC, getCyan(texC), insideImageBox * texC.a, grain, u_floodC, u_gainC, generalComp, isJoined, outMask[0]);\n\n        vec2 cellCenterM = cellCenterPos(uvM, cellOffset, 1.);\n        vec4 texM = texture(u_image, gridToImageUV(cellCenterM, cosM, sinM, shiftM, pad));\n        colorMask(uvM, cellCenterM, getMagenta(texM), insideImageBox * texM.a, grain, u_floodM, u_gainM, generalComp, isJoined, outMask[1]);\n\n        vec2 cellCenterY = cellCenterPos(uvY, cellOffset, 2.);\n        vec4 texY = texture(u_image, gridToImageUV(cellCenterY, cosY, sinY, shiftY, pad));\n        colorMask(uvY, cellCenterY, getYellow(texY), insideImageBox * texY.a, grain, u_floodY, u_gainY, generalComp, isJoined, outMask[2]);\n\n        vec2 cellCenterK = cellCenterPos(uvK, cellOffset, 3.);\n        vec4 texK = texture(u_image, gridToImageUV(cellCenterK, cosK, sinK, shiftK, pad));\n        colorMask(uvK, cellCenterK, getBlack(texK), insideImageBox * texK.a, grain, u_floodK, u_gainK, generalComp, isJoined, outMask[3]);\n      }\n    }\n  } else {\n    // sharp: direct px color sampling\n    vec4 tex = texture(u_image, uv);\n    tex.rgb = applyContrast(tex.rgb);\n    insideImageBox *= tex.a;\n    vec4 cmykOriginal = RGBAtoCMYK(tex);\n    for (int dy = -1; dy <= 1; dy++) {\n      for (int dx = -1; dx <= 1; dx++) {\n        vec2 cellOffset = vec2(float(dx), float(dy));\n\n        colorMask(uvC, cellCenterPos(uvC, cellOffset, 0.), cmykOriginal.x, insideImageBox, grain, u_floodC, u_gainC, generalComp, isJoined, outMask[0]);\n        colorMask(uvM, cellCenterPos(uvM, cellOffset, 1.), cmykOriginal.y, insideImageBox, grain, u_floodM, u_gainM, generalComp, isJoined, outMask[1]);\n        colorMask(uvY, cellCenterPos(uvY, cellOffset, 2.), cmykOriginal.z, insideImageBox, grain, u_floodY, u_gainY, generalComp, isJoined, outMask[2]);\n        colorMask(uvK, cellCenterPos(uvK, cellOffset, 3.), cmykOriginal.w, insideImageBox, grain, u_floodK, u_gainK, generalComp, isJoined, outMask[3]);\n      }\n    }\n  }\n\n  float shape;\n\n  float C = outMask[0];\n  float M = outMask[1];\n  float Y = outMask[2];\n  float K = outMask[3];\n\n  if (isJoined) {\n    // ink or sharp: apply threshold for joined dots\n    float th = .5;\n    float sLeft = th * u_softness;\n    float sRight = (1. - th) * u_softness + .01;\n    C = smoothstep(th - sLeft - fwidth(C), th + sRight, C);\n    M = smoothstep(th - sLeft - fwidth(M), th + sRight, M);\n    Y = smoothstep(th - sLeft - fwidth(Y), th + sRight, Y);\n    K = smoothstep(th - sLeft - fwidth(K), th + sRight, K);\n  }\n\n  C *= u_colorC.a;\n  M *= u_colorM.a;\n  Y *= u_colorY.a;\n  K *= u_colorK.a;\n\n  vec3 ink = vec3(1.);\n  ink = applyInk(ink, u_colorK.rgb, K);\n  ink = applyInk(ink, u_colorC.rgb, C);\n  ink = applyInk(ink, u_colorM.rgb, M);\n  ink = applyInk(ink, u_colorY.rgb, Y);\n\n  shape = clamp(max(max(C, M), max(Y, K)), 0., 1.);\n\n  vec3 color = u_colorBack.rgb * u_colorBack.a;\n\n  float opacity = u_colorBack.a;\n  color = mix(color, ink, shape);\n  opacity += shape;\n  opacity = clamp(opacity, 0., 1.);\n\n  float grainOverlay = mix(noiseValues.g, noiseValues.b, .5);\n  grainOverlay = pow(grainOverlay, 1.3);\n\n  float grainOverlayV = grainOverlay * 2. - 1.;\n  vec3 grainOverlayColor = vec3(step(0., grainOverlayV));\n  float grainOverlayStrength = u_grainOverlay * abs(grainOverlayV);\n  grainOverlayStrength = pow(grainOverlayStrength, .8);\n  color = mix(color, grainOverlayColor, .5 * grainOverlayStrength);\n\n  opacity += .5 * grainOverlayStrength;\n  opacity = clamp(opacity, 0., 1.);\n\n  fragColor = vec4(color, opacity);\n}\n"
   }
  ]
 }

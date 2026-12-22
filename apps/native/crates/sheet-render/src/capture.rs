@@ -171,7 +171,7 @@ pub fn thumbnail_prepared(doc: Arc<Document>, prepared: (StyledTree, Layout, Dis
     let stage = doc.stage_color(&None).and_then(parse_color).map(|c| color(c.resolve(sheet_css::Rgba::BLACK)));
     let gpu = gpu().ok();
     let shaders = gpu.as_deref()
-        .map(|gpu| surface_stills(gpu, &doc, &styled, &layout, (k * ratio).clamp(0.25, 2.0), screen, Some(region)))
+        .map(|gpu| surface_stills(gpu, &doc, &styled, &layout, images, (k * ratio).clamp(0.25, 2.0), screen, Some(region)))
         .unwrap_or_default();
     let scene = Scene { doc, styled, layout, lists: Mutex::new(lists), record_page: false, screen, region, background: stage.unwrap_or(Color::TRANSPARENT), shaders, images: images.clone(), markup: Vec::new() };
     let (pw, ph) = ((w * ratio).ceil() as u32, (h * ratio).ceil() as u32);
@@ -198,7 +198,7 @@ fn straight_alpha(pixels: &mut [u8]) {
     }
 }
 
-fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layout, scale: f32, screen: Option<usize>, region: Option<[f32; 4]>) -> Frames {
+fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layout, images: &crate::Images, scale: f32, screen: Option<usize>, region: Option<[f32; 4]>) -> Frames {
     let mut out = Frames::default();
     let mut shaders = Vec::new();
     for b in layout.boxes.iter().filter(|b| !b.anonymous) {
@@ -227,12 +227,13 @@ fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layou
         }
         let Some(id) = node.node_id() else { continue };
         let Some((shader, params)) = sheet_shaders::info(doc.nodes.get(id)) else { continue };
-        shaders.push((id, shader, params, (b.rect[2], b.rect[3])));
+        let picture = params.image().and_then(|src| images.get(src)).map(|(pixels, _)| pixels);
+        shaders.push((id, shader, params, picture, (b.rect[2], b.rect[3])));
     }
     if shaders.is_empty() { return out; }
     let mut renderer = sheet_shaders::Renderer::new(gpu);
-    let draws: Vec<_> = shaders.iter().map(|(_, shader, params, size)| {
-        sheet_shaders::gpu::Draw::new(shader, params, *size, scale, sheet_shaders::STILL_SECONDS)
+    let draws: Vec<_> = shaders.iter().map(|(_, shader, params, picture, size)| {
+        sheet_shaders::gpu::Draw::new(shader, params, *size, scale, sheet_shaders::STILL_SECONDS).with_picture(picture.as_ref())
     }).collect();
     let rendered = renderer.render_batch(&draws);
     for ((id, ..), result) in shaders.into_iter().zip(rendered) {
@@ -376,7 +377,7 @@ pub fn capture_surface(doc: &Document, id: &str, viewport: (f32, f32), images: &
     let scale = (1_200.0 / laid.rect[2].max(laid.rect[3])).min(1.0);
     let single = Layout { boxes: vec![laid], by_node: Arc::default(), size: layout.size, page_size: layout.page_size };
     let device = gpu()?;
-    let pixels = surface_stills(&device, doc, &styled, &single, scale, None, None)
+    let pixels = surface_stills(&device, doc, &styled, &single, images, scale, None, None)
         .nodes.remove(id).ok_or_else(|| CaptureError::NotDrawn(id.into()))?;
     retain_gpu(&device);
     let (width, height) = pixels.size();
@@ -437,7 +438,7 @@ pub(crate) fn draw_with<T>(gpu: Result<Arc<Gpu>, CaptureError>, mut scene: Scene
     // as it does in a window without an adapter.
     let adapter = gpu.ok().inspect(|adapter| {
         if scene.shaders.is_empty() {
-            scene.shaders = surface_stills(adapter, &scene.doc, &scene.styled, &scene.layout, ratio.max(2.0), scene.screen, Some(scene.region));
+            scene.shaders = surface_stills(adapter, &scene.doc, &scene.styled, &scene.layout, &scene.images, ratio.max(2.0), scene.screen, Some(scene.region));
         }
     });
     let shader_missing = preview::shader_missing(&scene);

@@ -68,6 +68,8 @@ pub struct Job {
     pub size: (f32, f32),
     /// Device pixels per px.
     pub scale: f32,
+    /// The loaded picture `params` name, for a shader that takes one.
+    pub picture: Option<Pixels>,
     /// Draw one still frame even if the shader moves (thumbnails).
     pub still: bool,
 }
@@ -78,10 +80,11 @@ impl Job {
             && self.params == other.params
             && self.size == other.size
             && self.scale == other.scale
+            && self.picture.as_ref().map(Pixels::signature) == other.picture.as_ref().map(Pixels::signature)
     }
 
     fn animated(&self) -> bool {
-        !self.still && self.params.number("speed") != 0.0
+        !self.still && self.shader.animates(&self.params)
     }
 }
 
@@ -361,7 +364,7 @@ fn run(shared: Shared) {
         let draws: Vec<_> = active.clone().map(|slot| {
             let job = &slot.job;
             let at = if slot.animated { t } else { crate::STILL_SECONDS };
-            Draw::new(job.shader, &job.params, job.size, job.scale, at)
+            Draw::new(job.shader, &job.params, job.size, job.scale, at).with_picture(job.picture.as_ref())
         }).collect();
         let mut offset = 0;
         while offset < draws.len() {

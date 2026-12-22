@@ -9,6 +9,11 @@ pub fn id(url: &str) -> Option<&str> {
     (!id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))).then_some(id)
 }
 
+/// The asset a shader's params name as its picture. The editor writes it unescaped.
+fn shader_image(params: &str) -> Option<&str> {
+    id(params.split_once(r#""image":""#)?.1.split_once('"')?.0)
+}
+
 pub fn css_references(value: &str) -> impl Iterator<Item = &str> {
     css_urls(value).map(|(_, id)| id)
 }
@@ -59,6 +64,7 @@ pub fn references(doc: &Document) -> BTreeSet<&str> {
             match key.as_str() {
                 "src" | "href" | "xlink:href" | "poster" => ids.extend(id(value)),
                 "srcset" => ids.extend(value.split(',').filter_map(|item| id(item.split_ascii_whitespace().next()?))),
+                "data-shader-params" => ids.extend(shader_image(value)),
                 _ => {}
             }
         }

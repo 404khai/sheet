@@ -1724,3 +1724,12 @@ fn comment_context_reads_a_comment_on_main_without_a_draft() {
     assert!(!failed, "getCommentContext refused a comment on Main: {context}");
     assert_eq!(context["thread"]["id"], thread);
 }
+
+#[test]
+fn the_insert_shader_tool_lists_every_shader() {
+    let tools: serde_json::Value = serde_json::from_str(include_str!("tools.json")).expect("tools");
+    let list = tools.as_array().or_else(|| tools["tools"].as_array()).expect("list");
+    let tool = list.iter().find(|t| t["name"] == "insertShader").expect("insertShader");
+    let named: Vec<_> = tool["inputSchema"]["properties"]["shader"]["enum"].as_array().expect("enum").iter().filter_map(|v| v.as_str()).collect();
+    assert_eq!(named, sheet_shaders::all().iter().map(|s| s.name.as_str()).collect::<Vec<_>>());
+}

@@ -14,12 +14,13 @@ type Draw = { inputs: Inputs; program: Program; mask: WebGLTexture | null }
 const vertex = registry.vertex.replace('void main()', 'void paperVertex()') + `
 uniform highp vec2 sheetOrigin, sheetX, sheetY;
 uniform highp vec4 sheetBounds;
-out highp vec2 sheetUV;
+out highp vec2 sheetUV, sheetCoord;
 void main() {
   paperVertex();
   highp vec2 uv = a_position.xy * vec2(.5, -.5) + .5;
   highp vec2 p = sheetOrigin + uv.x * sheetX + uv.y * sheetY;
   sheetUV = (p - sheetBounds.xy) / sheetBounds.zw;
+  sheetCoord = (a_position.xy * .5 + .5) * u_resolution;
   gl_Position = vec4(p, 0., 1.);
 }`
 
@@ -51,7 +52,9 @@ function link(gl: WebGL2RenderingContext, name: string): Program | undefined {
     gl.deleteShader(shader)
   }
   attach(gl.VERTEX_SHADER, vertex)
-  attach(gl.FRAGMENT_SHADER, source.fragment.replace('void main()', 'void paperFragment()') + composite)
+  // Patterns made of whole pixels count them from the shader's own corner, not the page's.
+  attach(gl.FRAGMENT_SHADER, source.fragment.replace('out vec4 fragColor;', 'in highp vec2 sheetCoord;\nout vec4 fragColor;')
+    .replaceAll('gl_FragCoord.xy', 'sheetCoord').replace('void main()', 'void paperFragment()') + composite)
   gl.linkProgram(handle)
   if (!gl.getProgramParameter(handle, gl.LINK_STATUS)) {
     console.warn('Could not animate ' + name + '. Showing the rendered still.', gl.getProgramInfoLog(handle))
@@ -100,7 +103,7 @@ function paint(gl: WebGL2RenderingContext, draw: Draw, bounds: Rect, camera: Cam
   const ratio = Math.min(gl.drawingBufferWidth / width * z, Math.sqrt(8_294_400 / (inputs.size[0] * inputs.size[1])))
   gl.uniform2f(loc('u_resolution'), inputs.size[0] * ratio, inputs.size[1] * ratio)
   gl.uniform1f(loc('u_pixelRatio'), ratio)
-  gl.uniform1f(loc('u_time'), time * inputs.speed)
+  gl.uniform1f(loc('u_time'), time * inputs.speed + inputs.frame / 1000)
   for (const [name, value] of Object.entries(inputs.uniforms)) {
     if (name === 'u_edges') gl.uniform1i(loc(name), Number(value))
     else if (typeof value === 'number') gl.uniform1f(loc(name), value)

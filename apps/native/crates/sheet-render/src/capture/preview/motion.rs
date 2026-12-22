@@ -27,7 +27,9 @@ pub(super) fn surfaces(scene: &Scene) -> (Vec<ShaderSurface>, f32) {
         let [x, y, w, h] = b.rect;
         if w <= 0. || h <= 0. { continue; }
         pixels += w * h;
-        if params.number("speed") == 0. || !in_frame(scene, b.styled, b.rect) { continue; }
+        // A guest gets no pictures of its own, so a shader over one stays the still of the page.
+        let pictured = params.image().is_some() || program.placeholder().is_some();
+        if !program.animates(&params) || pictured || !in_frame(scene, b.styled, b.rect) { continue; }
         let mut points = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]];
         for i in std::iter::successors(Some(b.styled), |&i| scene.styled.nodes[i].parent) {
             let ancestor = &scene.styled.nodes[i];

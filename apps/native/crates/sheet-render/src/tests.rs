@@ -1867,3 +1867,31 @@ fn styled_underlines_stop_before_the_space_that_ends_a_line() {
     }).collect();
     assert_eq!(lines, [vec!["Wavy", "underline", "here"], vec!["two three"]]);
 }
+
+/// A shader's picture is loaded, drawn, reported when it can't be, and kept as a use of its asset.
+#[test]
+fn shaders_draw_the_picture_their_params_name() {
+    if sheet_shaders::gpu::cpu_only() || (sheet_shaders::gpu::offscreen_gpu().is_err() && std::env::var_os("RUNE_ALLOW_NO_GPU").is_some()) { return; }
+    let mut doc = Document::empty("shader", "Shader", 0.);
+    let shader = sheet_shaders::get("image-dithering").expect("shader");
+    let mut node = sheet_shaders::node(shader, &sheet_shaders::Options { width: Some(80.), height: Some(80.), at: Some((0., 0.)), ..Default::default() });
+    if let sheet_model::Node::Element(e) = &mut node {
+        e.attributes.insert(sheet_shaders::PARAMS_ATTRIBUTE.into(), r#"{"image":"/api/asset/red","originalColors":true,"colorSteps":7}"#.into());
+    }
+    let id = node.id().to_owned();
+    doc = doc.apply(&sheet_model::Transaction::new("Insert", vec![sheet_model::Operation::NodeInsert { node }])).expect("insert").document;
+    assert_eq!(crate::asset_ids_in(&doc), ["red"]);
+    let doc = Arc::new(doc);
+    let red = crate::capture::encode_png(&rune::Pixels::from_rgba(8, 8, [220, 20, 20, 255].repeat(64))).expect("png");
+    let preview = |images: &Images| {
+        let opts = crate::CaptureOptions { root: Some(&id), width: 1440., pixel_ratio: 1., format: crate::ImageFormat::Png, images };
+        crate::capture::preview(doc.clone(), &opts, crate::capture::PreviewOptions::new(1., None, None).expect("options")).expect("preview")
+    };
+    let drawn = preview(&Images::new(Arc::new(move |asset| (asset == "red").then(|| red.clone())), false));
+    assert!(drawn.skipped_images.is_empty(), "{:?}", drawn.skipped_images.len());
+    let (_, _, rgba) = crate::capture::decode_png(&drawn.image.bytes).expect("decode").to_rgba().expect("pixels");
+    let reds = rgba.as_chunks::<4>().0.iter().filter(|p| p[0] > 180 && p[1] < 90 && p[2] < 90).count();
+    assert!(reds > 1000, "{reds}");
+    let missing = preview(&Images::default());
+    assert_eq!(missing.skipped_images.iter().map(|s| s.node_id.as_str()).collect::<Vec<_>>(), [id.as_str()]);
+}
