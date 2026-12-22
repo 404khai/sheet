@@ -256,6 +256,9 @@ impl<'a> Builder<'a> {
         if kids.is_empty() {
             return;
         }
+        let percent = |i: usize| matches!(self.style(i).height, sheet_css::Length::Calc { pct, .. } if pct != 0.0);
+        let fills = taken.iter().any(|&i| !self.flat_inline(i) && percent(i))
+            && self.flat_children(container).iter().all(|&i| self.inline_level(i) || self.out_of_flow(i));
         let justify = match cs.text_align.logical(cs.direction) {
             TextAlign::Center => AlignContent::CENTER,
             TextAlign::End => AlignContent::FLEX_END,
@@ -267,6 +270,10 @@ impl<'a> Builder<'a> {
             flex_wrap: FlexWrap::Wrap,
             align_items: AlignItems::BASELINE,
             justify_content: justify,
+            // The row is ours, so a percentage height inside it means the container's. Only when
+            // the row is all the container holds: it would push anything below it down.
+            size: Size { width: Dimension::auto(), height: if fills { Dimension::percent(1.0) } else { Dimension::auto() } },
+            align_content: if fills { AlignContent::FLEX_START } else { AlignContent::NORMAL },
             ..Style::default()
         };
         if let Ok(id) = self.taffy.new_with_children(style, &kids) {
