@@ -46,7 +46,7 @@ pub(super) fn section_view(t: &Theme, ed: &Editor, keys: &crate::shortcuts::Bind
         let flow = if style.grid.as_ref().is_some_and(|g| g.auto_flow_column) { "Grid · column flow" } else { "Grid · row flow" };
         body = body.child(source_line(t, ed, "layout/source", "display", flow));
     } else {
-        body = body.child(flex_controls(t, ed, style));
+        body = body.child(flex_controls(t, ed, style).key("layout/flex-controls"));
     }
     let main = distributed(style.justify_content);
     let cross = (grid || style.flex_wrap != Wrap::NoWrap) && distributed(style.align_content);
@@ -59,22 +59,23 @@ pub(super) fn section_view(t: &Theme, ed: &Editor, keys: &crate::shortcuts::Bind
         }
         cell
     };
-    let pair = |a: El, b: El| row().w_full().gap(6.0).child(a).child(b);
+    let pair = |a: El, b: El, key: &'static str| row().key(key).w_full().gap(6.0).child(a).child(b);
     body = body
-        .child(label(if min_row || min_col { "Gaps · distributed space adds to the minimum" } else { "Gaps" }, ty::XS, t.muted_fg).w_full().wrap())
+        .child(label(if min_row || min_col { "Gaps · distributed space adds to the minimum" } else { "Gaps" }, ty::XS, t.muted_fg).key("layout/gaps-label").w_full().wrap())
         .child(pair(
             field("row-gap", if min_row { "Min row" } else { "Row" }, "spacing/row"),
             field("column-gap", if min_col { "Min col" } else { "Column" }, "spacing/column"),
+            "layout/gaps-row",
         ));
     if !grid && main {
         body = body.child(ghost(t, "flex/fixed", "Preview fixed spacing…").w_full()
             .on_press(|s: &mut App| s.with_editor(|e, db| e.align_layout(db, "flex-start", None))));
     }
     body = body
-        .child(label("Padding", ty::XS, t.muted_fg))
-        .child(pair(field("padding-top", "Top", "spacing/top"), field("padding-bottom", "Bottom", "spacing/bottom")))
-        .child(pair(field("padding-left", "Left", "spacing/left"), field("padding-right", "Right", "spacing/right")));
-    section(t, title, true, Some(toggle), Some(body))
+        .child(label("Padding", ty::XS, t.muted_fg).key("layout/padding-label"))
+        .child(pair(field("padding-top", "Top", "spacing/top"), field("padding-bottom", "Bottom", "spacing/bottom"), "layout/padding/top-bottom"))
+        .child(pair(field("padding-left", "Left", "spacing/left"), field("padding-right", "Right", "spacing/right"), "layout/padding/left-right"));
+    section(t, title, true, Some(toggle), Some(body.key("layout/body")))
 }
 
 fn flex_controls(t: &Theme, ed: &Editor, s: &ComputedStyle) -> El {

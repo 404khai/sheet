@@ -290,15 +290,15 @@ pub fn view(t: &Theme, ed: &Editor, keys: &crate::shortcuts::Bindings) -> El {
                 .child(ghost(t, "selection/frame", "Frame selection").on_press(|s: &mut App| s.with_editor(|ed, db| ed.frame_selection(db)))))
             .child(crate::editor::wrap_button(t, keys));
         return col().w_full()
-            .child(section(t, &title, true, None, Some(actions)))
-            .child(selection_styles::common(t, ed))
-            .child(selection_styles::colors(t, ed));
+            .child(section(t, &title, true, None, Some(actions)).key("selection/multi"))
+            .child(selection_styles::common(t, ed).key("selection/shared"))
+            .child(selection_styles::colors(t, ed).key("selection/colors"));
     }
     match ed.selected.clone() {
-        Some(id) => col().key("selection-settings").w_full().child(selection(t, ed, id, keys))
-            .children((!ed.is_text() && !ed.is_svg()).then(|| selection_styles::colors(t, ed)))
-            .child(variables(t, ed)),
-        None => col().key("page-settings").w_full().child(page(t, ed)).child(variables(t, ed)),
+        Some(id) => col().key("selection-settings").w_full().child(selection(t, ed, id, keys).key("selection/body"))
+            .children((!ed.is_text() && !ed.is_svg()).then(|| selection_styles::colors(t, ed).key("selection/colors")))
+            .child(variables(t, ed).key("selection/variables")),
+        None => col().key("page-settings").w_full().child(page(t, ed).key("page/body")).child(variables(t, ed).key("selection/variables")),
     }
 }
 
@@ -887,12 +887,12 @@ fn selection(t: &Theme, ed: &Editor, id: String, keys: &crate::shortcuts::Bindin
     };
     let glyph_name = if text { "type" } else { ed.doc.nodes.get(&id).map(|n| crate::editor_view::layer_glyph(n, 1)).unwrap_or("app-window") };
     let mut body = col().w_full().children(crate::editor_view::navigation::trail(t, ed, &id)).children((!ed.instance_roots.contains(&id)).then(||
-        row().w_full().px(12.0).py(10.0).gap(8.0).items_center().border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+        row().key("selection/name").w_full().px(12.0).py(10.0).gap(8.0).items_center().border_sides([0.0, 0.0, 1.0, 0.0], t.line)
             .child(icon(glyph_name, 16.0, t.ink))
             .child(label(name, ty::MEDIUM, t.ink).truncate().grow(1.0).min_w(0.0))
         .child(row().h(20.0).px(6.0).radius(6.0).items_center().fill(t.well).child(label(if text { "Text".into() } else { tag }, ty::MONO_XS, t.muted_fg)))
     ));
-    if let Some(actions) = crate::editor_view::navigation::restricted(t, ed, &id) { return body.child(actions); }
+    if let Some(actions) = crate::editor_view::navigation::restricted(t, ed, &id) { return body.child(actions.key("selection/restricted")); }
     if let Some(device) = ed.doc.nodes.get(&id).and_then(sheet_model::frames::DeviceFrame::of)
         && let Some(i) = ed.layout.by_node.get(&id)
     {
@@ -904,35 +904,35 @@ fn selection(t: &Theme, ed: &Editor, id: String, keys: &crate::shortcuts::Bindin
         ).key("device-safe-area-info").px(12.0).pt(8.0));
     }
     if let Some(c) = component(t, ed, &id) {
-        body = body.child(c);
+        body = body.child(c.key("selection/component"));
     }
     if let Some(selection) = text_range::selection(t, ed, &id) {
-        return body.child(selection);
+        return body.child(selection.key("selection/text-range"));
     }
-    body = body.child(layout(t, ed, &target, text, svg));
+    body = body.child(layout(t, ed, &target, text, svg).key("selection/layout"));
     if !svg && (!text || ed.target_style().is_some_and(|s| s.display.is_flex() || s.display.is_grid())) {
-        body = body.child(auto_layout::section_view(t, ed, keys));
+        body = body.child(auto_layout::section_view(t, ed, keys).key("selection/auto-layout"));
     }
     if let Some(grids) = crate::frame_grids::controls(t, ed, &id) {
-        body = body.child(grids);
+        body = body.child(grids.key("selection/design-grids"));
     }
-    if !text && !svg { body = body.child(radius(t, ed)); }
-    body = body.child(blending(t, ed));
+    if !text && !svg { body = body.child(radius(t, ed).key("selection/radius")); }
+    body = body.child(blending(t, ed).key("selection/opacity"));
     if svg {
         let (fill, colors) = svg_fill(t, ed);
-        body = body.child(fill);
-        if let Some(colors) = colors { body = body.child(colors); }
+        body = body.child(fill.key("selection/fill"));
+        if let Some(colors) = colors { body = body.child(colors.key("selection/svg-colours")); }
     } else {
-        body = body.child(fill(t, ed, text));
+        body = body.child(fill(t, ed, text).key("selection/fill"));
     }
     if text {
-        body = body.child(type_section(t, ed));
+        body = body.child(type_section(t, ed).key("selection/text"));
     }
     if !text && !svg {
-        body = body.child(border(t, ed));
+        body = body.child(border(t, ed).key("selection/border"));
     }
-    body = body.child(shadow(t, ed, text, svg)).child(effects(t, ed));
-    body = body.child(motion(t, ed)).child(export_section(t, ed, &id)).child(css(t, ed));
+    body = body.child(shadow(t, ed, text, svg).key("selection/shadow")).child(effects(t, ed).key("selection/effects"));
+    body = body.child(motion(t, ed).key("selection/motion")).child(export_section(t, ed, &id).key("selection/export")).child(css(t, ed).key("selection/css"));
     body
 }
 
@@ -1340,16 +1340,16 @@ fn layout(t: &Theme, ed: &Editor, target: &str, text: bool, svg: bool) -> El {
         fields = fields.child(summary);
     }
     if free {
-        fields = fields.child(row().w_full().gap(6.0)
+        fields = fields.child(row().key("layout/position-row").w_full().gap(6.0)
             .child(quick(t, ed, "left", Prefix::Letter("X"), "0"))
             .child(quick(t, ed, "top", Prefix::Letter("Y"), "0"))
             .child(quick(t, ed, "rotation", Prefix::Icon("rotate"), "0°")));
     }
-    fields = fields.child(row().w_full().gap(6.0)
+    fields = fields.child(row().key("layout/size-row").w_full().gap(6.0)
         .child(quick(t, ed, "width", Prefix::Letter("W"), fit))
         .child(quick(t, ed, "height", Prefix::Letter("H"), fit)));
     if let (Some(h), Some(v)) = (ed.constraint(crate::constraints::Axis::X), ed.constraint(crate::constraints::Axis::Y)) {
-        fields = fields.child(row().w_full().gap(6.0)
+        fields = fields.child(row().key("layout/constraints-row").w_full().gap(6.0)
             .child(constraint_picker(t, crate::constraints::Axis::X, h))
             .child(constraint_picker(t, crate::constraints::Axis::Y, v)));
     }
@@ -1357,7 +1357,7 @@ fn layout(t: &Theme, ed: &Editor, target: &str, text: bool, svg: bool) -> El {
         let clipped = ed.style("overflow") == Some("hidden");
         fields = fields.child(checkbox(t, "layout/clip", "Clip content", clipped, move |s: &mut App, v: bool| {
             s.with_editor(|e, db| e.set_style(db, "overflow", v.then(|| "hidden".into())));
-        }));
+        }).key("layout/clip-row"));
     }
     section(t, "Layout", true, trailing, Some(fields))
 }
@@ -1513,21 +1513,22 @@ fn motion(t: &Theme, ed: &Editor) -> El {
                 });
             })
     });
-    let pair = |a: El, b: El| row().w_full().gap(6.0).child(a).child(b);
+    let pair = |a: El, b: El, key: &'static str| row().key(key).w_full().gap(6.0).child(a).child(b);
     let time = |name: &'static str| quick(t, ed, name, Prefix::Letter("ms"), "0");
-    let sub = |title: &str, toggle: El| row().w_full().h(24.0).items_center()
+    let sub = |title: &str, toggle: El, key: &'static str| row().key(key).w_full().h(24.0).items_center()
         .child(label(title.to_owned(), TextStyle { size: 11.0, weight: 600.0, ..ty::MEDIUM }, t.ink.alpha(0.8)).grow(1.0))
         .child(toggle);
 
     let mut body = col().w_full().gap(8.0)
-        .child(sub("Transition", motion_toggle(t, "motion/transition", transition, Motion::Transition)));
+        .child(sub("Transition", motion_toggle(t, "motion/transition", transition, Motion::Transition), "motion/sub/transition"));
     if transition {
         body = body
             .child(pair(
                 captioned(t, "Property", motion_choice(t, ed, "motion/transition/property", Motion::Transition, "property", &crate::motion::PROPERTIES, "All")),
                 captioned(t, "Easing", motion_choice(t, ed, "motion/transition/easing", Motion::Transition, "easing", &crate::motion::EASINGS_MENU, "Ease")),
+                "motion/transition/fields",
             ))
-            .child(pair(captioned(t, "Duration", time("transition/duration")), captioned(t, "Delay", time("transition/delay"))));
+            .child(pair(captioned(t, "Duration", time("transition/duration")), captioned(t, "Delay", time("transition/delay")), "motion/transition/timing"));
     }
     let name = ed.motion_layer(Motion::Animation).map(|l| l.parts[0].clone()).unwrap_or_default();
     let own = own_keyframes(ed);
@@ -1539,7 +1540,7 @@ fn motion(t: &Theme, ed: &Editor) -> El {
         glyph(t, "motion/animation/toggle".into(), "plus", false, "Add animation")
             .on_press(move |s: &mut App| s.open_menu(keyframes_menu("motion/animation/toggle", "", &own)))
     };
-    body = body.child(sub("Animation", animation_toggle).mt(2.0));
+    body = body.child(sub("Animation", animation_toggle, "motion/sub/animation").mt(2.0));
     if animation {
         let current = name.clone();
         let title = crate::motion::PRESETS.iter().find(|p| p.name == name).map_or_else(|| if name.is_empty() { "None".to_owned() } else { name.clone() }, |p| p.title.to_owned());
@@ -1549,9 +1550,10 @@ fn motion(t: &Theme, ed: &Editor) -> El {
                     s.open_menu(keyframes_menu("motion/animation/name", &current, &own));
                 })),
                 captioned(t, "Repeat", motion_choice(t, ed, "motion/animation/iterations", Motion::Animation, "iterations", &crate::motion::REPEATS, "Once")),
+                "motion/animation/fields",
             ))
-            .child(pair(captioned(t, "Duration", time("animation/duration")), captioned(t, "Delay", time("animation/delay"))))
-            .child(pair(captioned(t, "Easing", motion_choice(t, ed, "motion/animation/easing", Motion::Animation, "easing", &crate::motion::EASINGS_MENU, "Ease")), el().grow(1.0)));
+            .child(pair(captioned(t, "Duration", time("animation/duration")), captioned(t, "Delay", time("animation/delay")), "motion/animation/timing"))
+            .child(pair(captioned(t, "Easing", motion_choice(t, ed, "motion/animation/easing", Motion::Animation, "easing", &crate::motion::EASINGS_MENU, "Ease")), el().grow(1.0), "motion/animation/easing-row"));
     }
     section(t, "Motion", present, play, Some(body))
 }
