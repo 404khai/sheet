@@ -1244,3 +1244,21 @@ fn repeating_gradients_with_many_stops_paint_the_whole_line() {
         }
     }
 }
+
+#[test]
+fn a_repeating_radial_layer_shares_one_element_budget_with_its_tiles() {
+    // A 1000px box of 16px tiles is 3,969 tiles; twelve rings of them would be 47,628 elements
+    // from one declaration, so the rings give way to one repeated ramp on the same tile.
+    let s = background_style("background-image:repeating-radial-gradient(circle,#000 0 0.5px,#fff 0.5px 1px);background-size:16px 16px");
+    let layers = painted(&s, 1000., 1000., 0);
+    let side = (1000f32 / 16.).ceil() as usize;
+    let total = layers.len() * side * side;
+    assert!(total <= 4_000, "one image draws at most the tile budget: {} layers of {side}×{side} tiles", layers.len());
+    assert_eq!(layers.len(), 1, "the rings give way instead of warming 3,969 tiles twelve times");
+
+    // A small box still paints its rings, each of them tiled.
+    let small = painted(&background_style("background-image:repeating-radial-gradient(circle,#000 0 2px,#fff 2px 4px);background-size:16px 16px"), 260., 120., 0);
+    let tiles = 17 * 8;
+    assert!(small.len() > 1, "a small box keeps its rings, got {}", small.len());
+    assert!(small.len() * tiles <= 4_000, "{} rings of {tiles} tiles", small.len());
+}

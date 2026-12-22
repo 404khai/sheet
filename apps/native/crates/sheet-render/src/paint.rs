@@ -289,6 +289,16 @@ fn tile_count(w: f32, h: f32, tw: f32, th: f32) -> usize {
     ((w / tw).ceil().max(1.0) as usize).saturating_mul((h / th).ceil().max(1.0) as usize)
 }
 
+/// The elements one layer of `tw`×`th` tiles paints in a `w`×`h` box, counting only the axes
+/// `repeat` tiles. Layers that share an image's tile share this budget.
+fn tile_total(repeat: BackgroundRepeat, w: f32, h: f32, tw: f32, th: f32) -> usize {
+    let (x, y) = repeat.tiles();
+    let count = |on: bool, side: f32, tile: f32| {
+        if !on || tile < 1.0 { 1 } else { (side / tile).ceil().max(1.0) as usize }
+    };
+    count(x, w, tw).saturating_mul(count(y, h, th))
+}
+
 /// `repeating-*` gradients continue their stop pattern instead of clamping the last colour: this
 /// lays the copies one period apart, from `from` to `from + line`, off a ramp resolved over
 /// `natural`.
@@ -369,7 +379,7 @@ fn pattern_tile(angle: f32, list: &[Stop], current: sheet_css::Rgba, w: f32, h: 
 
 /// `repeating-radial-gradient` rings: a gradient carries at most 16 stops, so each period paints as
 /// its own radial layer, transparent inside the ring it covers.
-fn radial_rings(center: [f32; 2], r: [f32; 2], list: &[Stop], current: sheet_css::Rgba, tile: Option<(f32, f32)>, repeat: BackgroundRepeat) -> Vec<Layer> {
+fn radial_rings(center: [f32; 2], r: [f32; 2], list: &[Stop], current: sheet_css::Rgba, tile: Option<(f32, f32)>, repeat: BackgroundRepeat, w: f32, h: f32) -> Vec<Layer> {
     let ramp: Vec<_> = authored_stops(list, current, r[0]).into_iter().map(|(at, rgba)| (at * r[0], rgba)).collect();
     let single = || {
         let st = repeated_stops(list, current, r[0], 0.0, r[0]);
@@ -380,8 +390,11 @@ fn radial_rings(center: [f32; 2], r: [f32; 2], list: &[Stop], current: sheet_css
     // The pattern repeats both ways from its first stop, so the ring at the centre can be partial.
     let first = -(start / period).ceil() as i32;
     let rings = ((r[0] - start) / period).ceil() as i32 - first;
+    // Every ring layer draws the image's whole tile grid, so the rings and the tiles share one
+    // element budget; past it the pattern falls back to a single repeated ramp.
+    let tiles = tile.map_or(1, |(tw, th)| tile_total(repeat, w, h, tw, th));
     // A ring adds up to three stops of its own to the pattern's, and Rune keeps 16.
-    if !(1..=64).contains(&rings) || (tile.is_some() && rings > 16) || ramp.len() > 13 {
+    if !(1..=64).contains(&rings) || rings as usize * tiles > MAX_TILES || ramp.len() > 13 {
         return single();
     }
     // An opaque ring is covered by the next one; a translucent one has to end where that begins.
@@ -419,8 +432,7 @@ pub(crate) fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, s
     // Only an axis that tiles needs a tile wide enough to repeat: a `no-repeat` rule can be 1px.
     let (across, down) = repeat.tiles();
     let sized = tile.filter(|&(tw, th)| {
-        let (cols, rows) = tiles(repeat, w, h, tw, th);
-        tw >= if across { 1.0 } else { 0.0 } && th >= if down { 1.0 } else { 0.0 } && cols * rows <= MAX_TILES as i32
+        tw >= if across { 1.0 } else { 0.0 } && th >= if down { 1.0 } else { 0.0 } && tile_total(repeat, w, h, tw, th) <= MAX_TILES
     });
     match img {
         Image::Linear { angle, stops: st, repeating } => {
@@ -443,7 +455,7 @@ pub(crate) fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, s
             };
             let (tw, th) = tile.unwrap_or((w, h));
             let ramp = repeated(st, s.color, natural, from, line((tw, th)));
-            linear_segments(*angle, &ramp, tile, repeat, MAX_TILES / tile_count(w, h, tw, th).max(1))
+            linear_segments(*angle, &ramp, tile, repeat, MAX_TILES / tile_total(repeat, w, h, tw, th).max(1))
         }
         Image::Radial { center, circle, stops: st, repeating } => {
             // `background-size` shrinks the gradient to its tile, which then repeats (dot grids).
@@ -459,7 +471,7 @@ pub(crate) fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, s
                 [fx * std::f32::consts::SQRT_2, fy * std::f32::consts::SQRT_2]
             };
             if *repeating {
-                return radial_rings(*center, r, st, s.color, sized, repeat);
+                return radial_rings(*center, r, st, s.color, sized, repeat, w, h);
             }
             let st = stops(st, s.color, r[0]);
             if st.is_empty() {
