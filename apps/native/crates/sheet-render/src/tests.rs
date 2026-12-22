@@ -1660,3 +1660,21 @@ fn a_webkit_box_without_a_line_limit_stays_a_flex_container() {
     let xs: Vec<_> = layout.boxes.iter().filter(|b| b.rect[2] == 50.0).map(|b| b.rect[0]).collect();
     assert_eq!(xs[1] - xs[0], 50.0);
 }
+
+#[test]
+fn highlights_follow_the_ellipsis_of_a_centered_line_limit() {
+    use sheet_layout::Content;
+    let doc = Document::empty("cut", "Cut", 0.);
+    let html = "<p style='margin:0;font:16px/20px Inter;text-align:center;overflow:hidden;width:120px;line-clamp:2'>One two three four internationalization and more</p>";
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Cut", import.operations)).expect("insert").document;
+    let (_, layout) = lay_out(&doc, &None, no_images());
+    let (run, w) = layout.boxes.iter().find_map(|b| match &b.content { Content::Text(run) => Some((run, b.rect[2])), _ => None }).expect("text");
+    let four = run.text.find("four").expect("four");
+    let [[x, _, width, _]] = crate::text_host::review_text_boxes(run, w, four, four + 4)[..] else { panic!("one box") };
+    // The second line is "four…", so the room right of the word is wider by the ellipsis.
+    let ellipsis = w - (x + width) - x;
+    assert!(ellipsis > 8.0, "room for the ellipsis: {ellipsis}");
+    // Past the ellipsis is the end of the text that shows.
+    assert_eq!(crate::text_host::review_text_hits(run, w, [x + 1.0, 30.0], [w, 30.0]), Some([four, four + 4]));
+}
