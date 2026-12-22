@@ -300,7 +300,7 @@ mod components {
             define("kit", vec![el("panel", None, "div"), icon, el("path", Some("icon"), "span")]),
             Operation::InstanceCreate { id: Some("outer".into()), root_id: Some("copy".into()), component_id: "kit".into(), parent_id: Some("f".into()), order: 1., props: Default::default(), slots: Default::default() },
         ]).document;
-        let op = doc.plan_layer_link("icon", "symbol").unwrap();
+        let op = crate::relink::LayerIndex::new(&doc).plan(&doc, "icon", "symbol").unwrap();
         let result = run(&doc, vec![op.clone()]);
         let linked = &result.document;
         assert_eq!(linked.nodes, doc.nodes);

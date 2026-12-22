@@ -87,6 +87,7 @@ impl ImportBatch {
         mut progress: impl FnMut(usize, usize),
     ) -> Review {
         let mut report = Review::default();
+        let links = sheet_model::relink::LayerIndex::new(doc);
         let mut candidates: HashMap<&str, Vec<&String>> = HashMap::new();
         for id in &library.definitions {
             if let Some(c) = doc.components.get(id) {
@@ -161,7 +162,7 @@ impl ImportBatch {
                     }
                     doc.plan_relink(&instance.id, std::slice::from_ref(target))?
                 } else {
-                    doc.plan_layer_link(root, target)?
+                    links.plan(doc, root, target)?
                 };
                 if let Operation::InstanceBindLayers { records, .. } = &op {
                     available = available

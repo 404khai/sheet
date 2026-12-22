@@ -141,16 +141,55 @@ pub struct LayerLink {
     pub moved: BTreeMap<NodeId, NodeId>,
 }
 
-impl Document {
-    pub fn plan_layer_link(&self, root: &str, target: &str) -> Result<Operation, String> {
-        let records = self.layer_links(root, target)?;
+/// Index shared by a review or a consecutive sequence of binding operations.
+/// Moving a descendant to a new nested instance does not unbind that node.
+#[derive(Default)]
+pub struct LayerIndex {
+    bound: HashSet<NodeId>,
+    roots: HashSet<NodeId>,
+    nested: HashSet<NodeId>,
+    uses: HashMap<String, Vec<String>>,
+}
+
+impl LayerIndex {
+    pub fn new(doc: &Document) -> Self {
+        let mut index = Self::default();
+        for inst in doc.instances.values() {
+            index.add(inst);
+        }
+        index
+    }
+
+    fn add(&mut self, inst: &Instance) {
+        self.roots.insert(inst.root_id.clone());
+        self.uses
+            .entry(inst.component_id.clone())
+            .or_default()
+            .push(inst.id.clone());
+        for live in inst.bindings.keys() {
+            self.bound.insert(live.clone());
+            if live != &inst.root_id {
+                self.nested.insert(live.clone());
+            }
+        }
+    }
+
+    pub fn plan(&self, doc: &Document, root: &str, target: &str) -> Result<Operation, String> {
+        let records = doc.layer_links(root, target, self)?;
         Ok(Operation::InstanceBindLayers {
             records,
             detach: false,
         })
     }
+}
 
-    fn layer_links(&self, root: &str, target: &str) -> Result<Vec<LayerLink>, String> {
+impl Document {
+    fn layer_links(
+        &self,
+        root: &str,
+        target: &str,
+        links: &LayerIndex,
+    ) -> Result<Vec<LayerLink>, String> {
         let component = self
             .components
             .get(target)
@@ -190,8 +229,8 @@ impl Document {
         let mut has_path = false;
         let mut scaled = false;
         while let Some((id, model)) = pairs.pop() {
-            if self.is_bound(id)
-                || self.is_bound(model)
+            if links.bound.contains(id)
+                || links.bound.contains(model)
                 || instance
                     .bindings
                     .insert(id.to_owned(), model.to_owned())
@@ -273,16 +312,17 @@ impl Document {
             return Err("different layout geometry".into());
         }
         for id in instance.bindings.keys() {
-            if self.render_live(&instance, id)?.as_ref() != self.nodes.get(id) {
+            if self.render_part(&instance, id, &HashMap::new())?.as_ref() != self.nodes.get(id) {
                 return Err("appearance would change".into());
             }
         }
         let mut copies = vec![];
         if let Some(owner) = owner {
-            for outer in self.instances.values().filter(|v| v.component_id == owner) {
+            for outer_id in links.uses.get(&owner).into_iter().flatten() {
+                let outer = self.instances.get(outer_id).ok_or("missing owner")?;
                 if outer.populated
                     || outer.source.is_some()
-                    || self.parent_instance(outer).is_some()
+                    || links.nested.contains(&outer.root_id)
                 {
                     return Err("unsupported nested owner".into());
                 }
@@ -304,8 +344,7 @@ impl Document {
                     let live = *by_template
                         .get(placeholder)
                         .ok_or("incomplete nested copy")?;
-                    if outer.overrides.contains_key(live) || self.instance_rooted_at(live).is_some()
-                    {
+                    if outer.overrides.contains_key(live) || links.roots.contains(live) {
                         return Err("nested copy has independent overrides".into());
                     }
                     if placeholder != root {
@@ -316,7 +355,9 @@ impl Document {
                 let mut resolved = child.clone();
                 resolved.inherit_overrides(&instance);
                 for id in child.bindings.keys() {
-                    if self.render_live(&resolved, id)?.as_ref() != self.nodes.get(id) {
+                    if self.render_part(&resolved, id, &HashMap::new())?.as_ref()
+                        != self.nodes.get(id)
+                    {
                         return Err("nested appearance would change".into());
                     }
                 }
@@ -346,11 +387,15 @@ impl Document {
         records: &[LayerLink],
         detach: bool,
         changed: &mut HashSet<String>,
+        index: &mut Option<LayerIndex>,
     ) -> Result<(), String> {
         let first = records.first().ok_or("empty layer link")?;
         if !detach {
-            let mut plan =
-                self.layer_links(&first.instance.root_id, &first.instance.component_id)?;
+            let mut plan = self.layer_links(
+                &first.instance.root_id,
+                &first.instance.component_id,
+                index.get_or_insert_with(|| LayerIndex::new(self)),
+            )?;
             for (expected, provided) in plan.iter_mut().zip(records) {
                 expected.instance.id.clone_from(&provided.instance.id);
             }
@@ -383,6 +428,9 @@ impl Document {
                         outer.bindings.remove(live);
                     }
                 }
+            }
+            if let Some(index) = index.as_mut() {
+                index.add(inst);
             }
             changed.extend(inst.bindings.keys().cloned());
         }

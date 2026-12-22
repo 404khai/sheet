@@ -317,10 +317,14 @@ impl Document {
             .filter_map(|op| if let Operation::InstanceRestore { instance } = op { Some(instance.bindings.keys().cloned()) } else { None })
             .flatten()
             .collect();
+        let mut link_index = None;
         progress(0, tx.operations.len());
         for (index, op) in tx.operations.iter().enumerate() {
             *operation = Some(index);
             let start = inverse.len();
+            if !matches!(op, Operation::InstanceBindLayers { detach: false, .. }) {
+                link_index = None;
+            }
             match op {
                 Operation::LayerSetState { id, state } => {
                     inverse.push(doc.set_layer_state(id, *state)?);
@@ -910,7 +914,7 @@ impl Document {
                     remove_subtree(&mut doc, &root, &mut inverse, &mut changed);
                 }
                 Operation::InstanceBindLayers { records, detach } => {
-                    doc.bind_layers(records, *detach, &mut changed).map_err(comp)?;
+                    doc.bind_layers(records, *detach, &mut changed, &mut link_index).map_err(comp)?;
                     inverse.push(Operation::InstanceBindLayers { records: records.clone(), detach: !detach });
                 }
                 Operation::InstanceRelink { before, after } => {
