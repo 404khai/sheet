@@ -155,7 +155,15 @@ git tag v1.0.0 && git push origin v1.0.0
 ### Review imported component links
 
 Import the library and the consuming kit into the same design, either together
-or separately in either order. On Main, choose **File → Review Component Links…**
+or separately in either order. After each import job finishes, Sheet scans successful
+new imports against each other and earlier imports in both directions on a worker.
+Nothing opens when there are no matches. A single direction is recommended with
+file names, counts, **Review** and **Link all verified** actions. Multiple directions
+require choosing a direction to review. **Not now** leaves the design untouched;
+links are only applied after explicit consent. Changing the design, tab, branch or
+revision dismisses an outdated review.
+
+On Main, choose **File → Review Component Links…**
 or use the import report in Export. Pick the library first and the import to
 update second. The review counts source locations, including nested template
 layers. One template link can update multiple live copies. Click a component

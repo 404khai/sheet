@@ -61,6 +61,31 @@ pub struct Review {
     pub total: usize,
 }
 
+/// Check both directions, restricted to pairs involving a newly successful import.
+/// Results are separate choices: competing directions are never combined.
+pub fn discover(
+    doc: &Document,
+    batches: &[ImportBatch],
+    revisions: &[i64],
+) -> Vec<(usize, usize, Review)> {
+    let mut found = Vec::new();
+    for (kit, source) in batches.iter().enumerate() {
+        for (lib, library) in batches.iter().enumerate() {
+            if kit == lib
+                || library.definitions.is_empty()
+                || !(revisions.contains(&source.revision) || revisions.contains(&library.revision))
+            {
+                continue;
+            }
+            let report = source.review(doc, library, |_, _| {});
+            if !report.groups.is_empty() {
+                found.push((lib, kit, report));
+            }
+        }
+    }
+    found
+}
+
 fn shared(a: &FigmaMaster, b: &FigmaMaster) -> bool {
     a.key
         .iter()

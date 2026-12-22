@@ -22,6 +22,7 @@ use std::{
 };
 
 pub struct Dialog {
+    automatic: bool,
     design: String,
     revision: i64,
     path: PathBuf,
@@ -34,6 +35,8 @@ pub struct Dialog {
 }
 
 enum Phase {
+    Discovering,
+    Offers(Vec<(usize, usize, Review)>),
     Working(String),
     Choose,
     Ready(Review),
@@ -41,6 +44,7 @@ enum Phase {
     Message(String),
 }
 enum Event {
+    Discovered(Vec<ImportBatch>, Vec<(usize, usize, Review)>),
     Loaded(Vec<ImportBatch>),
     Progress(usize, usize),
     Reviewed(Review),
@@ -49,6 +53,10 @@ enum Event {
 }
 
 pub fn open(app: &mut App, tx: &mut Tx) {
+    open_dialog(app, tx, None);
+}
+
+fn open_dialog(app: &mut App, tx: &mut Tx, revisions: Option<Vec<i64>>) {
     if app.figma_import.review.is_some() || app.figma_import.is_importing() {
         return;
     }
@@ -74,6 +82,7 @@ pub fn open(app: &mut App, tx: &mut Tx) {
         return;
     };
     let mut dialog = Dialog {
+        automatic: revisions.is_some(),
         design: editor.design.id.clone(),
         revision: editor.revision(),
         path,
@@ -81,16 +90,41 @@ pub fn open(app: &mut App, tx: &mut Tx) {
         library: None,
         kit: None,
         excluded: Default::default(),
-        phase: Phase::Working("Finding Figma imports…".into()),
+        phase: if revisions.is_some() {
+            Phase::Discovering
+        } else {
+            Phase::Working("Finding Figma imports…".into())
+        },
         receiver: None,
     };
-    dialog.start(tx, |db, id, rev, _| {
-        db.figma_imports(&id, rev).map(Event::Loaded)
+    dialog.start(tx, move |db, id, rev, _| {
+        let batches = db.figma_imports(&id, rev)?;
+        if let Some(revisions) = revisions {
+            let (head, doc) = db.current_design(&id)?;
+            if head.revision != rev {
+                return Ok(Event::Failed("Design changed".into()));
+            }
+            let offers = sheet_db::figma::discover(&doc, &batches, &revisions);
+            Ok(Event::Discovered(batches, offers))
+        } else {
+            Ok(Event::Loaded(batches))
+        }
     });
     app.figma_import.review = Some(dialog);
 }
 
+pub fn discover(app: &mut App, revisions: Vec<i64>, tx: &mut Tx) {
+    if revisions.is_empty() {
+        return;
+    }
+    open_dialog(app, tx, Some(revisions));
+}
+
 impl Dialog {
+    pub fn visible(&self) -> bool {
+        !matches!(self.phase, Phase::Discovering)
+    }
+
     pub fn saving(&self) -> bool {
         matches!(self.phase, Phase::Saving(..))
     }
@@ -176,6 +210,15 @@ impl Dialog {
 }
 
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
+    if app.figma_import.review.as_ref().is_some_and(|d| {
+        !d.saving()
+            && !app.editor().is_some_and(|ed| {
+                ed.design.id == d.design && ed.branch.is_none() && ed.revision() == d.revision
+            })
+    }) {
+        app.figma_import.review = None;
+        return true;
+    }
     let Some(d) = app.figma_import.review.as_mut() else {
         return false;
     };
@@ -204,7 +247,17 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
     };
     d.receiver = None;
+    if d.automatic && matches!(&event, Event::Discovered(_, offers) if offers.is_empty())
+        || d.automatic && matches!(&event, Event::Failed(_))
+    {
+        app.figma_import.review = None;
+        return true;
+    }
     d.phase = match event {
+        Event::Discovered(batches, offers) => {
+            d.batches = Arc::new(batches);
+            Phase::Offers(offers)
+        }
         Event::Loaded(batches) if batches.len() < 2 => Phase::Message(
             "Import a library and a second Figma file into this design first.".into(),
         ),
@@ -245,6 +298,17 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
+fn current(app: &App) -> bool {
+    app.figma_import.review.as_ref().is_some_and(|d| {
+        app.editor().is_some_and(|ed| {
+            ed.design.id == d.design
+                && ed.branch.is_none()
+                && ed.revision() == d.revision
+                && ed.gesture.is_idle()
+        })
+    })
+}
+
 fn close(app: &mut App) {
     if !app
         .figma_import
@@ -264,10 +328,65 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
     ));
     let mut actions = row().w_full().gap(8.).justify_end();
     if !matches!(d.phase, Phase::Saving(..)) {
-        actions = actions.child(secondary(t, "relink/close", "Close").on_press(close));
+        actions = actions.child(
+            secondary(
+                t,
+                "relink/close",
+                if d.automatic { "Not now" } else { "Close" },
+            )
+            .on_press(close),
+        );
     }
     let mut list = col().w_full().gap(6.);
     match &d.phase {
+        Phase::Discovering => {}
+        Phase::Offers(offers) => {
+            content = content.child(label(if offers.len() == 1 { "Recommended component links".to_string() } else { "Multiple directions found. Choose one to review; directions are applied separately.".to_string() }, ty::SM, t.ink).wrap().w_full());
+            for (i, (lib, kit, report)) in offers.iter().enumerate() {
+                let count: usize = report.groups.values().map(Vec::len).sum();
+                list = list.child(
+                    secondary(
+                        t,
+                        &format!("relink/offer/{i}"),
+                        format!(
+                            "Review {count} links: {} using {}",
+                            d.batches[*kit].title(),
+                            d.batches[*lib].title()
+                        ),
+                    )
+                    .w_full()
+                    .on_press(move |app: &mut App| {
+                        if let Some(d) = &mut app.figma_import.review
+                            && let Phase::Offers(offers) = &mut d.phase
+                        {
+                            let (lib, kit, report) = offers.remove(i);
+                            d.library = Some(lib);
+                            d.kit = Some(kit);
+                            d.phase = Phase::Ready(report);
+                        }
+                    }),
+                );
+            }
+            if offers.len() == 1 {
+                actions =
+                    actions.child(primary(t, "relink/link-all", "Link all verified").on_press(
+                        |app: &mut App, tx: &mut Tx| {
+                            if !current(app) {
+                                return;
+                            }
+                            if let Some(d) = &mut app.figma_import.review
+                                && let Phase::Offers(offers) = &mut d.phase
+                            {
+                                let (lib, kit, report) = offers.remove(0);
+                                d.library = Some(lib);
+                                d.kit = Some(kit);
+                                d.phase = Phase::Ready(report);
+                                d.save(tx);
+                            }
+                        },
+                    ));
+            }
+        }
         Phase::Working(text) | Phase::Message(text) => {
             list = list.child(label(text.clone(), ty::SM, t.ink).wrap().w_full())
         }
@@ -372,6 +491,9 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
                 actions = actions.child(
                     primary(t, "relink/apply", format!("Link {selected}")).on_press(
                         |app: &mut App, tx: &mut Tx| {
+                            if !current(app) {
+                                return;
+                            }
                             if let Some(d) = &mut app.figma_import.review {
                                 d.save(tx);
                             }

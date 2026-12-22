@@ -148,6 +148,7 @@ struct Job {
     receiver: Receiver<(Option<String>, Result<FigmaImport, String>)>,
     received: bool,
     imported: usize,
+    revisions: Vec<i64>,
     failures: usize,
     reports: Vec<String>,
 }
@@ -289,6 +290,7 @@ impl App {
                     receiver,
                     received: false,
                     imported: 0,
+                    revisions: Vec::new(),
                     failures: 0,
                     reports: Vec::new(),
                 });
@@ -353,6 +355,12 @@ impl App {
             }
             Err(TryRecvError::Disconnected) => {
                 if let Some(job) = self.figma_import.job.take() {
+                    if let Some(target) = &job.target
+                        && target.branch.is_none()
+                        && self.editor().is_some_and(|ed| ed.design.id == target.design)
+                    {
+                        crate::relink::discover(self, job.revisions.clone(), tx);
+                    }
                     if !job.received {
                         self.figma_error("The Figma import stopped before it could read any layers. Try importing a saved .fig file.".into());
                     } else if job.imported + job.failures > 1 {
@@ -452,6 +460,7 @@ impl App {
         });
         match result {
             Ok(done) => {
+                job.revisions.push(done.revision);
                 if let (Ok(db), Some(editor)) = (&self.db, editor) {
                     editor.accept_import(db, done.revision, done.document, done.display);
                     editor.record_undo(done.inverse);
@@ -802,7 +811,7 @@ mod tests {
         set_progress(&progress, "Applying layers and components…", 25, 100);
         app.figma_import.job = Some(Job {
             target: Some(target), into: Destination::Pages, receiver, applying: Some(applying),
-            received: true, imported: 0, failures: 0, reports: Vec::new(),
+            received: true, imported: 0, revisions: Vec::new(), failures: 0, reports: Vec::new(),
             progress: progress.clone(), names: vec!["test.fig".into()], started: Instant::now(), new_design: false,
         });
         let mut rt = Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
@@ -857,6 +866,7 @@ mod tests {
             receiver,
             received: false,
             imported: 0,
+            revisions: Vec::new(),
             failures: 0,
             reports: Vec::new(),
         });
@@ -914,7 +924,60 @@ mod tests {
     }
 
     #[test]
-    fn review_links_in_the_editor_and_undo() {
+    fn automatic_discovery_after_batch_and_individual_imports() {
+        for batches in [vec![vec![0, 1]], vec![vec![0], vec![1]], vec![vec![1], vec![0]]] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut app = App::init_at(directory.path().join("sheet.db"), true);
+            app.create();
+            let mut rt = Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
+            let mut time = 0.;
+            for batch in batches {
+                let (sender, receiver) = mpsc::channel();
+                let target = Target::of(rt.state.editor().unwrap());
+                rt.state.figma_import.job = Some(Job {
+                    applying: None, progress: Default::default(), names: vec![],
+                    started: Instant::now(), new_design: false, target: Some(target),
+                    into: Destination::Pages, receiver, received: false, imported: 0,
+                    revisions: vec![], failures: 0, reports: vec![],
+                });
+                for index in batch {
+                    let source = sheet_figma::from_rest(&serde_json::json!({
+                        "name": if index == 0 { "Library" } else { "Kit" },
+                        "document":{"id":format!("{}:1", index + 1),"type":"COMPONENT","name":"Badge","size":{"x":20,"y":20}}
+                    })).unwrap();
+                    sender.send((None, Ok(source))).unwrap();
+                }
+                drop(sender);
+                let start = Instant::now();
+                loop {
+                    time += 0.1;
+                    rt.update(|app, tx| { app.poll_figma_import(tx); crate::relink::poll(app, tx); });
+                    rt.frame(time);
+                    if rt.state.figma_import.job.is_none() && rt.state.figma_import.review.as_ref().is_none_or(|d| d.visible()) { break; }
+                    assert!(start.elapsed().as_secs() < 10);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                let ed = rt.state.editor().unwrap();
+                if ed.revision() == 1 {
+                    assert!(rt.state.figma_import.review.is_none(), "no matches must stay quiet");
+                } else {
+                    assert!(rt.find("relink/offer/0").is_some());
+                    assert_eq!(ed.revision(), 2, "discovery must not apply changes");
+                }
+            }
+            rt.state.create();
+            rt.update(|app, tx| { crate::relink::poll(app, tx); });
+            assert!(rt.state.figma_import.review.is_none(), "switching designs cancels discovery");
+        }
+    }
+
+    #[test]
+    fn review_links_in_the_editor_and_undo() { exercise_links(false); }
+
+    #[test]
+    fn automatic_links_require_consent_and_support_decline() { exercise_links(true); }
+
+    fn exercise_links(automatic: bool) {
         let directory = tempfile::tempdir().unwrap();
         let mut app = App::init_at(directory.path().join("sheet.db"), true);
         app.create();
@@ -926,9 +989,12 @@ mod tests {
         }
         let before = app.editor().unwrap().doc.clone();
         let mut rt = Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
-        rt.update(crate::relink::open);
+        if automatic {
+            rt.update(|app, tx| crate::relink::discover(app, vec![2], tx));
+        } else { rt.update(crate::relink::open); }
         let mut time = 0.;
-        for key in ["relink/import/0", "relink/import/1", "relink/group/0", "relink/group/0", "relink/apply"] {
+        let keys = if automatic { vec!["relink/close"] } else { vec!["relink/import/0", "relink/import/1", "relink/group/0", "relink/group/0", "relink/apply"] };
+        for key in keys {
             let start = std::time::Instant::now();
             loop {
                 time += 0.1;
@@ -943,6 +1009,27 @@ mod tests {
                 }
                 assert!(start.elapsed().as_secs()<5, "missing {key}");
                 std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        if automatic {
+            assert_eq!(rt.state.editor().unwrap().revision(), 2);
+            assert_eq!(rt.state.editor().unwrap().doc.instances, before.instances);
+            assert!(rt.state.figma_import.review.is_none());
+            rt.update(|app, tx| crate::relink::discover(app, vec![1, 2], tx));
+            for key in ["relink/offer/0", "relink/apply"] {
+                let start = Instant::now();
+                loop {
+                    time += 0.1;
+                    rt.update(|app, tx| { crate::relink::poll(app, tx); });
+                    rt.frame(time);
+                    if let Some((x,y)) = rt.find(key) {
+                        assert_eq!(rt.state.editor().unwrap().revision(), 2);
+                        rt.pointer_down(x,y); rt.frame(time + 0.02);
+                        rt.pointer_up(x,y); rt.frame(time + 0.04); break;
+                    }
+                    assert!(start.elapsed().as_secs() < 5, "missing {key}");
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
             }
         }
         for _ in 0..500 {
@@ -982,6 +1069,12 @@ mod tests {
             let batches = db.figma_imports(id, editor.revision()).unwrap();
             assert_eq!(batches.len(), 2);
             let before = &editor.doc;
+            for revisions in [vec![batches[0].revision, batches[1].revision], vec![batches[1].revision], vec![batches[0].revision]] {
+                let offers = sheet_db::figma::discover(before, &batches, &revisions);
+                assert!(offers.iter().any(|(lib, kit, report)| *lib == 0 && *kit == 1 && !report.groups.is_empty()));
+                eprintln!("Automatic discovery {:?}: {} directions", revisions, offers.len());
+            }
+            assert!(sheet_db::figma::discover(before, &batches, &[]).is_empty());
             let report = batches[1].review(before, &batches[0], |i, n| {
                 if i % 1024 == 0 { eprintln!("Reviewed {i}/{n}"); }
             });
