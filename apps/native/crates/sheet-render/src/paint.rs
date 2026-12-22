@@ -151,7 +151,6 @@ pub(crate) fn corners(s: &ComputedStyle, w: f32, h: f32) -> [f32; 4] {
     s.radius.map(|r| radius(r, w, h))
 }
 
-/// Stops resolved to 0..=1 along a gradient line `line` points long.
 /// How many tiles of `tw`×`th` the box draws, on the axes the layer repeats. A tile under a
 /// point wide stops tiling rather than asking for an element grid the box cannot fill.
 fn tiles(repeat: BackgroundRepeat, w: f32, h: f32, tw: f32, th: f32) -> (i32, i32) {
@@ -165,6 +164,7 @@ fn tiles(repeat: BackgroundRepeat, w: f32, h: f32, tw: f32, th: f32) -> (i32, i3
     (count(x, w, tw), count(y, h, th))
 }
 
+/// Stops resolved to 0..=1 along a gradient line `line` points long.
 pub(crate) fn gradient_stops(list: &[Stop], current: sheet_css::Rgba, line: f32) -> Vec<(f32, sheet_css::Rgba)> {
     authored_stops(list, current, line).into_iter().take(16).map(|(at, rgba)| (at.clamp(0.0, 1.0), rgba)).collect()
 }
@@ -444,13 +444,14 @@ pub(crate) fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, s
             }
             // A repeating gradient without a size of its own tiles its pattern. Its line starts at
             // the box's corner the angle points away from, while the tiles start at the top left:
-            // `from` is how far along the line the first tile begins.
-            let (tile, natural, from) = match tile {
-                Some(_) => (sized, line(sized.unwrap_or((w, h))), 0.0),
+            // `from` is how far along the line the first tile begins. Those tiles are the painter's
+            // own, so they cover the box whatever `background-repeat` says.
+            let (tile, natural, from, repeat) = match tile {
+                Some(_) => (sized, line(sized.unwrap_or((w, h))), 0.0, repeat),
                 None => {
                     let tile = pattern_tile(*angle, st, s.color, w, h);
                     let from = tile.map_or(0.0, |(tw, th)| (w - tw) * (-angle.sin()).max(0.0) + (h - th) * angle.cos().max(0.0));
-                    (tile, line((w, h)), from)
+                    (tile, line((w, h)), from, BackgroundRepeat::Repeat)
                 }
             };
             let (tw, th) = tile.unwrap_or((w, h));

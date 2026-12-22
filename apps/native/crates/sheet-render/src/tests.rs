@@ -1262,3 +1262,15 @@ fn a_repeating_radial_layer_shares_one_element_budget_with_its_tiles() {
     assert!(small.len() > 1, "a small box keeps its rings, got {}", small.len());
     assert!(small.len() * tiles <= 4_000, "{} rings of {tiles} tiles", small.len());
 }
+
+#[test]
+fn background_repeat_applies_to_radial_and_repeating_gradients() {
+    let dots = "background-image:radial-gradient(#111,#fff);background-size:40px 40px";
+    assert_eq!(background_tiles(dots, no_images()).len(), 15);
+    assert_eq!(background_tiles(&format!("{dots};background-repeat:repeat-x"), no_images()).len(), 5);
+    assert_eq!(background_tiles(&format!("{dots};background-repeat:no-repeat"), no_images()), vec![[0.0, 0.0, 40.0, 40.0]]);
+
+    let stripes = "background-image:repeating-linear-gradient(90deg,#111 0 10px,#fff 10px 20px);background-repeat:no-repeat";
+    assert_eq!(background_tiles(stripes, no_images()).len(), 10, "without a size the pattern still covers the box");
+    assert_eq!(background_tiles(&format!("{stripes};background-size:40px 40px"), no_images()), vec![[0.0, 0.0, 40.0, 40.0]]);
+}
