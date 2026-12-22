@@ -301,6 +301,22 @@ fn expand_into_matches_expand_for_shorthands_and_longhands() {
 }
 
 #[test]
+fn the_user_agent_sheet_keeps_pre_text_preformatted_and_leaves_other_tags_collapsing() {
+    use crate::style::WhiteSpace;
+    let base = Document::empty("d", "Pre", 0.0);
+    let html = "<pre>a\n  b</pre><p>a\n  b</p><pre style=\"white-space:normal\">a</pre>";
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let d = base.apply(&sheet_model::Transaction::new("Pre", plan.operations)).expect("apply").document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (640., 360.) });
+    let style = |root: &str| tree.nodes[tree.by_id[root]].style.clone();
+    assert_eq!(style(&plan.roots[0]).white_space, WhiteSpace::Pre, "a browser's UA sheet keeps <pre> text on its own lines");
+    assert_eq!(style(&plan.roots[1]).white_space, WhiteSpace::Normal, "<p> still collapses");
+    assert_eq!(style(&plan.roots[2]).white_space, WhiteSpace::Normal, "an author declaration still wins over the UA sheet");
+    let text = d.index().children(&plan.roots[0])[0].clone();
+    assert_eq!(tree.nodes[tree.by_id[&text]].style.white_space, WhiteSpace::Pre, "the text inherits it from the <pre>");
+}
+
+#[test]
 fn transform_and_translate_compose_in_css_order() {
     let mut d = Document::empty("d", "D", 0.0);
     let import = d

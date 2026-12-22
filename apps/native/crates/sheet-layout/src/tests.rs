@@ -125,6 +125,38 @@ fn bidi_scopes_keep_one_collapsed_space_and_a_block_override_reorders_its_text()
 }
 
 #[test]
+fn pre_text_takes_one_line_per_line_break() {
+    /// Every character half the font size wide, and every `\n` a new line.
+    struct Lines;
+
+    impl Host for Lines {
+        fn measure_text(&mut self, run: &TextRun, max_width: Option<f32>) -> (f32, f32) {
+            let w = run.text.chars().count() as f32 * run.base.size * 0.5;
+            let lines = run.text.split('\n').count().max(1) as f32;
+            (max_width.map_or(w, |max| w.min(max)), run.base.line_height * lines)
+        }
+        fn image_size(&mut self, _src: &str) -> Option<(f32, f32)> {
+            None
+        }
+    }
+
+    let base = Document::empty("d", "Pre", 0.0);
+    let html = "<pre>a\nb\nc</pre><pre>a</pre><p>a\nb\nc</p>";
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = base.apply(&sheet_model::Transaction::new("Import", plan.operations)).expect("apply").document;
+    let st = StyledTree::build(&doc, &doc.ordered_roots(), Env { viewport: (1000.0, 800.0) });
+    let l = layout(&st, (1000.0, 800.0), &mut Lines);
+    let pre = &l.boxes[l.by_node[&plan.roots[0]]];
+    let Content::Text(run) = &l.boxes[pre.children[0]].content else { panic!("paragraph leaf") };
+    assert_eq!(run.text, "a\nb\nc");
+    assert!(!run.wrap, "a <pre> does not wrap");
+    let three = pre.rect[3];
+    let one = rect(&l, &plan.roots[1])[3];
+    assert!((three - 3.0 * one).abs() <= 1.0, "one line per line break, so three lines are three lines tall: {three} vs {one}");
+    assert!((rect(&l, &plan.roots[2])[3] - one).abs() <= 1.0, "a <p> still collapses onto one line");
+}
+
+#[test]
 fn order_puts_flex_and_grid_items_in_order_modified_document_order() {
     // A browser lays flex and grid items out, and paints them, in order-modified document
     // order: the lowest `order` first, ties in document order (Flexbox §4.3 and §5.4,

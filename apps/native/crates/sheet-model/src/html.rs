@@ -537,6 +537,25 @@ fn rules_in(s: &str, conditions: &[Condition], out: &mut Vec<(String, crate::Pro
     }
 }
 
+/// Where in a `<pre>` subtree a text sits: inside one its white space is the author's, and
+/// `leading` marks the first text of the element, whose one newline HTML drops.
+#[derive(Clone, Copy, Default)]
+struct Verbatim {
+    inside: bool,
+    leading: bool,
+}
+
+/// A `<pre>` text as written: every space, line break and blank line kept, with the single
+/// newline a browser drops right after the start tag left out. Line endings become `\n`, as an
+/// HTML parser reads them. Empty text is dropped.
+fn verbatim_text(s: &str, leading: bool) -> Option<String> {
+    let text = decode(&s.replace("\r\n", "\n").replace('\r', "\n"));
+    if leading && let Some(rest) = text.strip_prefix('\n') {
+        return (!rest.is_empty()).then(|| rest.to_owned());
+    }
+    (!text.is_empty()).then_some(text)
+}
+
 /// Whitespace runs collapse to one space; indentation (whitespace with a line break) at the
 /// ends of a text, and texts that are only that, go.
 fn clean_text(s: &str) -> Option<String> {
@@ -670,10 +689,10 @@ impl Builder<'_> {
     }
 
     /// Adds `raw` under `parent` at `order`; returns the new node's id.
-    fn node(&mut self, raw: &Raw, parent: Option<NodeId>, order: f64, svg: bool) -> Option<NodeId> {
+    fn node(&mut self, raw: &Raw, parent: Option<NodeId>, order: f64, svg: bool, verbatim: Verbatim) -> Option<NodeId> {
         match raw {
             Raw::Text(t) => {
-                let text = clean_text(t)?;
+                let text = if verbatim.inside { verbatim_text(t, verbatim.leading)? } else { clean_text(t)? };
                 if self.too_many() {
                     return None;
                 }
@@ -700,11 +719,17 @@ impl Builder<'_> {
                 let (attributes, styles) = self.attributes(attrs, svg);
                 let id = new_id("element");
                 let namespace = if svg { Namespace::Svg } else { Namespace::Html };
+                let pre = !svg && tag_name == "pre";
                 self.nodes.push(Node::Element(ElementNode { id: id.clone(), parent_id: parent, order, namespace, tag: tag_name, attributes, styles }));
                 let mut n = 0.0;
-                for child in children {
+                for (i, child) in children.iter().enumerate() {
                     n += 1.0;
-                    self.node(child, Some(id.clone()), n, svg);
+                    let verbatim = if pre {
+                        Verbatim { inside: true, leading: i == 0 }
+                    } else {
+                        Verbatim { inside: verbatim.inside, leading: false }
+                    };
+                    self.node(child, Some(id.clone()), n, svg, verbatim);
                 }
                 Some(id)
             }
@@ -783,7 +808,7 @@ impl Builder<'_> {
             for raw in &raws {
                 n += 1.0;
                 // Direct children are parentless here; instance.create puts them in the slot.
-                self.node(raw, None, n, false);
+                self.node(raw, None, n, false, Verbatim::default());
             }
             slot_nodes.insert(name, std::mem::replace(&mut self.nodes, saved_nodes));
             // An instance directly in a slot goes under the slot's live element, named after
@@ -885,7 +910,7 @@ impl Document {
         let mut order = base_order;
         for raw in raws {
             let len = b.nodes.len() + b.later.len();
-            if let Some(id) = b.node(raw, parent.clone(), order, false) {
+            if let Some(id) = b.node(raw, parent.clone(), order, false, Verbatim::default()) {
                 roots.push(id);
                 order += step;
             } else if b.nodes.len() + b.later.len() != len {

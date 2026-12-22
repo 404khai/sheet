@@ -1260,9 +1260,15 @@ fn ua_defaults(element: &sheet_model::ElementNode, declared: &DeclMap, s: &mut C
                     s.padding.left = Length::px(40.0);
                 }
             }
-            if tag == "pre" && !set("font-family") {
-                s.font_family = crate::style::monospace_font_family();
-                own.push("font-family");
+            if tag == "pre" {
+                if !set("font-family") {
+                    s.font_family = crate::style::monospace_font_family();
+                    own.push("font-family");
+                }
+                if !set("white-space") {
+                    s.white_space = crate::style::WhiteSpace::Pre;
+                    own.push("white-space");
+                }
             }
         }
         "strong" | "b" | "th" if !set("font-weight") => {

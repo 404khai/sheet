@@ -173,8 +173,13 @@ impl Document {
                 if e.namespace == Namespace::Html && VOID.contains(&e.tag.as_str()) {
                     return;
                 }
+                let content = out.len();
                 for c in index.children(id) {
                     self.write_node(index, c, out, html);
+                }
+                // HTML drops one newline right after `<pre>`, so text that opens with one needs a spare.
+                if e.namespace == Namespace::Html && e.tag == "pre" && out[content..].starts_with('\n') {
+                    out.insert(content, '\n');
                 }
                 out.push_str("</");
                 out.push_str(&e.tag);
