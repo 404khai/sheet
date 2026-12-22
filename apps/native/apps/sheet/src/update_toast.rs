@@ -221,9 +221,9 @@ impl App {
                 self.dismiss_update();
             }
             #[cfg(target_os = "macos")]
-            Some(Phase::Offer { .. }) => {
+            Some(Phase::Offer { version, .. }) => {
                 if let Some(updates) = &mut self.updates {
-                    updates.accept();
+                    updates.accept(&version);
                 }
                 self.refresh_update_toast();
             }

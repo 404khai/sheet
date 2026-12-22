@@ -79,8 +79,8 @@ impl Updates {
     }
 
     /// Downloads the offered release. Progress shows until it is ready to restart into.
-    pub fn accept(&mut self) {
-        if self.consent.accept() {
+    pub fn accept(&mut self, version: &str) {
+        if self.consent.accept(version) {
             self.check();
         }
     }
@@ -110,10 +110,16 @@ impl Updates {
                 }
                 // "Update now" landed while an earlier check was still running, and that check
                 // answered before it could know. Ask once more, now that the download is wanted.
-                Answer::Checked(View::UpToDate) if self.consent.offer().is_some() && self.consent.accepted().is_some() => {
+                Answer::Checked(View::UpToDate) if self.consent.covers_offer() => {
                     self.pending = Some(self.service.check());
                 }
-                Answer::Checked(View::UpToDate) => self.outcome = Some(Outcome::Current),
+                Answer::Checked(View::UpToDate) => {
+                    // Another release replaced the accepted one: offer it afresh.
+                    if self.consent.offer().is_some() {
+                        self.consent.withdraw();
+                    }
+                    self.outcome = Some(Outcome::Current);
+                }
                 Answer::Installed(Ok(())) | Answer::Checked(_) => {}
             }
         }

@@ -14,14 +14,26 @@ pub struct Offer {
     pub digest: Option<String>,
 }
 
+impl Offer {
+    /// Whether both are the same build. A rebuild of one version has another digest; where
+    /// either digest is unknown, the version has to do.
+    fn same_build(&self, other: &Offer) -> bool {
+        self.version == other.version
+            && match (&self.digest, &other.digest) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                _ => true,
+            }
+    }
+}
+
 #[derive(Default)]
 struct State {
     offer: Option<Offer>,
-    accepted: Option<String>,
+    accepted: Option<Offer>,
 }
 
 /// Whether the person agreed to download, shared between the app and the updater's thread.
-/// Acceptance lasts until it is withdrawn, so a retry fetches whichever release is latest.
+/// Acceptance covers one build: it can be retried, but another release has to be offered first.
 #[derive(Clone, Default)]
 pub struct Consent(Arc<Mutex<State>>);
 
@@ -34,20 +46,28 @@ impl Consent {
         self.state().offer.clone()
     }
 
-    /// Accepts the offered release. The next check downloads it. False when nothing is offered.
-    pub fn accept(&self) -> bool {
+    /// Accepts the offered release, which the next check then downloads. False when `version`,
+    /// the one the person saw, is no longer on offer.
+    pub fn accept(&self, version: &str) -> bool {
         let mut state = self.state();
-        state.accepted = state.offer.as_ref().map(|offer| offer.version.clone());
-        state.accepted.is_some()
+        let Some(offer) = state.offer.clone().filter(|offer| offer.version == version) else { return false };
+        state.accepted = Some(offer);
+        true
     }
 
-    /// The version that was on offer when the person accepted.
+    /// The version the person accepted.
     pub fn accepted(&self) -> Option<String> {
-        self.state().accepted.clone()
+        self.state().accepted.as_ref().map(|offer| offer.version.clone())
+    }
+
+    /// Whether the release on offer is the accepted one.
+    pub fn covers_offer(&self) -> bool {
+        let state = self.state();
+        state.offer.as_ref().zip(state.accepted.as_ref()).is_some_and(|(offer, accepted)| offer.same_build(accepted))
     }
 
     pub fn withdraw(&self) -> Option<String> {
-        self.state().accepted.take()
+        self.state().accepted.take().map(|offer| offer.version)
     }
 }
 
@@ -70,9 +90,15 @@ impl Platform for AskFirst {
         let digest = self.inner.pending_version_digest();
         let mut state = self.consent.state();
         match found {
-            Some(Target::Restart(version)) if state.accepted.is_none() => {
+            Some(Target::Restart(version)) => {
                 let digest = digest.filter(|(v, _)| *v == version).and_then(|(_, digest)| digest);
-                state.offer = Some(Offer { version, digest });
+                let offer = Offer { version, digest };
+                if state.accepted.as_ref().is_some_and(|accepted| accepted.same_build(&offer)) {
+                    state.offer = None;
+                    return Ok(Some(Target::Restart(offer.version)));
+                }
+                // An update already downloaded stays ready: the updater keeps it on `None`.
+                state.offer = Some(offer);
                 Ok(None)
             }
             found => {

@@ -10,11 +10,17 @@ use sheet_updates::AskFirst;
 
 use super::*;
 
-/// Finds 1.3.0 and downloads it, unless `fails` says the next download should fail.
-#[derive(Default)]
+/// Finds `latest` and downloads it, unless `fails` says the next download should fail.
 struct TestPlatform {
+    latest: Mutex<(&'static str, &'static str)>,
     downloads: AtomicU32,
     fails: Mutex<Option<String>>,
+}
+
+impl Default for TestPlatform {
+    fn default() -> Self {
+        Self { latest: Mutex::new(("1.3.0", "a")), downloads: AtomicU32::new(0), fails: Mutex::new(None) }
+    }
 }
 
 impl Platform for TestPlatform {
@@ -22,7 +28,11 @@ impl Platform for TestPlatform {
         "1.2.0"
     }
     fn check(&self) -> Result<Option<Target>, String> {
-        Ok(Some(Target::Restart("1.3.0".into())))
+        Ok(Some(Target::Restart(self.latest.lock().expect("latest").0.into())))
+    }
+    fn pending_version_digest(&self) -> Option<(String, Option<String>)> {
+        let (version, digest) = *self.latest.lock().expect("latest");
+        Some((version.into(), Some(digest.into())))
     }
     fn stage(&self, _: Report<'_>) -> Result<(), String> {
         self.downloads.fetch_add(1, Ordering::SeqCst);
@@ -200,7 +210,7 @@ fn update_now_during_another_check_still_downloads() {
         while updates.pending.is_some() {
             rig.wakes.recv_timeout(Duration::from_secs(5)).expect("check answers");
             if updates.consent.accepted().is_none() && updates.consent.offer().is_some() {
-                updates.consent.accept();
+                updates.consent.accept("1.3.0");
             }
             updates.poll(tx);
             if updates.staged() {
@@ -210,6 +220,41 @@ fn update_now_during_another_check_still_downloads() {
     });
     rig.poll();
     assert_eq!(rig.shown(), Some(ready()));
+}
+
+#[test]
+fn a_yes_covers_only_the_release_it_was_given_for() {
+    // Another version or a rebuild turns up after 1.3.0 was downloaded.
+    for latest in [("1.4.0", "b"), ("1.3.0", "b")] {
+        let mut rig = Rig::new(true, None);
+        rig.until(&offer());
+        rig.press("updates/accept", 0.0);
+        rig.until(&ready());
+        *rig.platform.latest.lock().expect("latest") = latest;
+        rig.rt.update(|app, tx| {
+            let updates = app.updates.as_mut().expect("updates");
+            let ticket = updates.service.check();
+            while updates.service.take_answer(ticket).is_none() {
+                rig.wakes.recv_timeout(Duration::from_secs(5)).expect("check answers");
+                updates.poll(tx);
+            }
+            assert_eq!(updates.consent.offer().map(|o| o.version).as_deref(), Some(latest.0));
+        });
+        rig.poll();
+        assert_eq!(rig.downloads(), 1, "{latest:?} was never accepted");
+        assert_eq!(rig.shown(), Some(ready()), "the downloaded update stays ready");
+    }
+
+    // It replaces 1.3.0 between the offer and the press.
+    let mut rig = Rig::new(true, None);
+    rig.until(&offer());
+    *rig.platform.latest.lock().expect("latest") = ("1.4.0", "b");
+    rig.press("updates/accept", 0.0);
+    rig.until(&Phase::Offer { version: "1.4.0".into(), page: None });
+    assert_eq!(rig.downloads(), 0);
+    rig.press("updates/accept", 2.0);
+    rig.until(&Phase::Ready { version: "1.4.0".into() });
+    assert_eq!(rig.downloads(), 1);
 }
 
 #[test]
@@ -239,7 +284,7 @@ fn staged_app(failed: Option<&str>) -> rune::Runtime<App> {
     });
     while !rig.rt.state.updates.as_ref().expect("updates").staged() {
         rig.wakes.recv_timeout(Duration::from_secs(5)).expect("updater wake");
-        consent.accept();
+        consent.accept("1.3.0");
         rig.poll();
     }
     rig.rt
