@@ -456,7 +456,10 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
                                 AvailableSpace::MaxContent => None,
                             }
                         };
-                        let (w, h) = host.measure_text(run, max);
+                        let (w, mut h) = host.measure_text(run, max);
+                        if let Some(lines) = run.line_clamp.filter(|&n| run.wrap && n > 0) {
+                            h = h.min(lines as f32 * run.base.line_height);
+                        }
                         Size { width: known.width.unwrap_or(w), height: known.height.unwrap_or(h) }
                     }
                     Some(Ctx::Replaced { w, h }) => {

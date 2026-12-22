@@ -1241,6 +1241,7 @@ fn svg(styled: &StyledTree, b: &LaidBox) -> Leaf {
 }
 
 fn text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
+    let run = text.cut.as_deref().unwrap_or(run);
     let width = if run.wrap { crate::text_host::paint_width(w, scale) } else { w };
     let mut t = rich(run.text.clone(), text.spans).font(text.font).color(text.ink).w(width).h(h)
         .span_styles(text.styles).span_boxes(text.boxes);

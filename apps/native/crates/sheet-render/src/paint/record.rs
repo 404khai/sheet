@@ -159,10 +159,14 @@ pub(super) struct Text {
     pub styles: Vec<SpanStyle>,
     pub boxes: Vec<(std::ops::Range<usize>, SpanBox)>,
     pub rings: Vec<([f32; 4], [f32; 4], Color, f32)>,
+    /// The text as its line limit cuts it, drawn instead of the whole.
+    pub cut: Option<Box<TextRun>>,
 }
 
 impl Text {
     fn new(run: &TextRun, w: f32, tint: Option<Color>) -> Self {
+        let cut = crate::text_host::cut_to_limit(run, w);
+        let run = cut.as_ref().unwrap_or(run);
         let mut spans = spans(run);
         if run.underline {
             let mut span = Span::new(0, run.text.len());
@@ -182,6 +186,7 @@ impl Text {
             styles: crate::text_host::span_styles(run),
             boxes: span_boxes(run, tint.is_none()),
             rings: if tint.is_none() { crate::text_host::nested_borders(run, w) } else { Vec::new() },
+            cut: cut.clone().map(Box::new),
         }
     }
 }

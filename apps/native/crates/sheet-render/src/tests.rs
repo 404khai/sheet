@@ -1609,3 +1609,54 @@ fn the_first_box_shadow_lies_on_top() {
     let p = *decode(&shot).get_pixel(30, 15);
     assert!(near(&p, [0, 0, 255]), "{p:?}");
 }
+
+#[test]
+fn a_line_limit_cuts_its_box_and_puts_the_ellipsis_after_the_last_word_that_fits() {
+    use sheet_layout::{Content, Host};
+    let cut = |css: &str, text: &str| {
+        let doc = Document::empty("cut", "Cut", 0.);
+        let html = format!("<p style='margin:0;font:16px/20px Inter;overflow:hidden;{css}'>{text}</p>");
+        let import = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let doc = doc.apply(&sheet_model::Transaction::new("Cut", import.operations)).expect("insert").document;
+        let (_, layout) = lay_out(&doc, &None, no_images());
+        let runs: Vec<_> = layout.boxes.iter().filter_map(|b| match &b.content { Content::Text(run) => Some((run, b.rect)), _ => None }).collect();
+        let [(run, [_, _, w, h])] = runs[..] else { panic!("one paragraph, not {} runs", runs.len()) };
+        let cut = crate::text_host::cut_to_limit(run, w);
+        if let Some(cut) = &cut {
+            let (cut_w, cut_h) = RuneHost { images: &|_| None }.measure_text(cut, Some(w));
+            assert_eq!(cut_h, h, "{css}: the cut text fills its box");
+            assert!(cut_w <= w + 0.5, "{css}: the ellipsis stays inside: {cut_w}");
+        }
+        (h, cut.map(|run| (run.text, run.spans.iter().map(|s| s.end).max())))
+    };
+    let clamp = |width: u32, lines: u32| format!("display:-webkit-box;-webkit-box-orient:vertical;width:{width}px;-webkit-line-clamp:{lines}");
+    let text = "One two three <b>four internationalization and more</b>";
+    let plain = "One two three four internationalization and more";
+    assert_eq!(cut(&clamp(120, 2), text), (40.0, Some(("One two three four…".to_owned(), Some(18)))));
+    assert_eq!(cut("width:120px;line-clamp:2", text), cut(&clamp(120, 2), text));
+    assert_eq!(cut(&clamp(120, 9), text), (80.0, None));
+    assert_eq!(cut("width:120px;line-clamp:0", text), (80.0, None));
+    // No room for the ellipsis after the word: the line is trimmed for it instead.
+    assert_eq!(cut(&clamp(1, 2), "ab cd ef"), (40.0, None));
+    // At any width the box is at most `lines` tall and shows the start of the text.
+    for width in 20..=400 {
+        for lines in 1..=4 {
+            let (h, cut) = cut(&clamp(width, lines), text);
+            assert!(h <= lines as f32 * 20.0, "{width}px, {lines} lines: {h}");
+            if let Some((cut, _)) = cut {
+                assert!(plain.starts_with(cut.strip_suffix('…').expect("ellipsis")), "{width}px, {lines} lines: {cut}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_webkit_box_without_a_line_limit_stays_a_flex_container() {
+    let doc = Document::empty("box", "Box", 0.);
+    let html = "<div style='display:-webkit-box;width:200px'><div style='width:50px;height:10px'></div><div data-name='second' style='width:50px;height:10px'></div></div>";
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Box", import.operations)).expect("insert").document;
+    let (_, layout) = lay_out(&doc, &None, no_images());
+    let xs: Vec<_> = layout.boxes.iter().filter(|b| b.rect[2] == 50.0).map(|b| b.rect[0]).collect();
+    assert_eq!(xs[1] - xs[0], 50.0);
+}

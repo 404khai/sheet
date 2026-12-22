@@ -329,6 +329,25 @@ fn with_box_layout<T>(
     })
 }
 
+/// `run` as a line limit shows it: up to the end of its last line, then an ellipsis. `None`
+/// when everything fits, or the ellipsis has no room and Rune must trim the line for it.
+pub(crate) fn cut_to_limit(run: &TextRun, width: f32) -> Option<TextRun> {
+    let limit = run.line_clamp.filter(|_| run.wrap && run.boxes.is_empty())? as usize;
+    let end = with_review_text(run, width, |layout, _| {
+        (layout.len() > limit).then(|| layout.get(limit.checked_sub(1)?).map(|line| line.text_range().end))?
+    })?;
+    let mut cut = run.clone();
+    // A line drops the space it breaks at.
+    let end = run.text[..end].trim_end_matches([' ', '\n']).len();
+    cut.text.truncate(end);
+    cut.text.push('…');
+    cut.spans.retain_mut(|span| {
+        span.end = span.end.min(end);
+        span.start < span.end
+    });
+    with_review_text(&cut, width, |layout, _| layout.len() <= limit && layout.width() <= fit_width(width)).then_some(cut)
+}
+
 fn visible_lines(run: &TextRun, count: usize) -> usize {
     if !run.wrap && run.ellipsis { return count.min(1); }
     run.line_clamp.map_or(count, |n| count.min(n as usize))
