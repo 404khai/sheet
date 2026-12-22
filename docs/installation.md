@@ -9,6 +9,7 @@ The release workflow ([.github/workflows/release.yml](../.github/workflows/relea
 | Platform | Target | Native release artifact | Notes |
 | --- | --- | --- | --- |
 | **macOS** | Apple Silicon (`arm64`) | `Sheet.dmg`, `Sheet-macos-arm64.tar.zst`, `sheet-macos.json`, `Sheet_aarch64.app.tar.gz`, `latest.json` | Requires macOS 13.0+. Run `Sheet.app` from a writable Applications folder, not the mounted DMG. |
+| **macOS** | Intel (`x64`) | `Sheet-macos-x64.dmg` | Requires macOS 13.0+. No in-app updates or Homebrew cask; download the new DMG to update. |
 | **Windows** | x64 | `Sheet-windows-x64.zip` | Contains `Sheet.exe`, `sheet-mcp.exe`, and license files. |
 | **Linux** | x64 (built on Ubuntu 22.04) | `Sheet-linux-x64.tar.gz` | Contains `sheet`, `sheet-mcp`, icons, `install-desktop.sh`, and license files. |
 
@@ -109,14 +110,14 @@ In bundled Apple Silicon builds, use **Sheet → Check for Updates…** or **Set
 
 Pushing a stable `vX.Y.Z` tag triggers [.github/workflows/release.yml](../.github/workflows/release.yml):
 
-1. The workflow checks the tag matches the version in `apps/native/Cargo.toml` and `apps/native/Cargo.lock`, then builds `sheet` and `sheet-server` for macOS arm64, Windows x64, and Linux x64 in parallel.
-2. On macOS, it packages `Sheet.app` via `apps/native/scripts/bundle-macos.sh`, verifies its macOS code signature (`codesign --verify --strict --deep`), and signs updates with `crates/sheet-updates/examples/package-macos` using the `TAURI_SIGNING_PRIVATE_KEY` GitHub secret (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if set).
+1. The workflow checks the tag matches the version in `apps/native/Cargo.toml` and `apps/native/Cargo.lock`, then builds `sheet` and `sheet-server` for macOS arm64, macOS x64 (cross-compiled), Windows x64, and Linux x64 in parallel.
+2. On macOS, it packages `Sheet.app` via `apps/native/scripts/bundle-macos.sh`, verifies its macOS code signature (`codesign --verify --strict --deep`), and on arm64 signs updates with `crates/sheet-updates/examples/package-macos` using the `TAURI_SIGNING_PRIVATE_KEY` GitHub secret (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if set).
 3. The private key must match the Minisign public key embedded in [apps/native/crates/sheet-updates/src/lib.rs](../apps/native/crates/sheet-updates/src/lib.rs). This signs updates only — it is not Apple notarization.
 4. Two feeds are uploaded:
    - `sheet-macos.json` + `Sheet-macos-arm64.tar.zst`: Native Rune updater verifies the Ed25519 signature, release sequence, and SHA-256 before replacing the bundle.
    - `latest.json` + `Sheet_aarch64.app.tar.gz`: Legacy updater feed for migrating earlier macOS installations.
    - `Sheet.dmg`: Standalone download. A copy named `Sheet-macos-arm64.dmg` serves the Homebrew cask and Sheet 1.0.0's updater.
-5. Once all three platforms succeed, one job creates the GitHub release with every artifact and generated release notes.
+5. Once all four builds succeed, one job creates the GitHub release with every artifact and generated release notes.
 6. For the latest release, **Update Homebrew cask** commits the version and DMG SHA-256 to `DeepanshuMishraa/homebrew-tap`. The `HOMEBREW_TAP_DEPLOY_KEY` Actions secret holds the private key for a write-enabled deploy key on that repository. If the tap update fails, rerun the failed job. The published release stays intact.
 
 Only tag pushes trigger the workflow; branch pushes and pull requests do not.

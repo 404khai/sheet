@@ -4,6 +4,9 @@ description: >
   cache-warming workflows both use this so their cache keys match exactly.
 
 inputs:
+  target:
+    description: Rust target to cross-compile for. Empty builds for the runner itself.
+    default: ""
   save-cache:
     description: Save the Cargo cache after the job (only the default branch should).
     default: "false"
@@ -26,15 +29,20 @@ runs:
 
     - name: Install the pinned Rust toolchain
       shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
       run: |
         toolchain=$(perl -ne 'print $1 if /^channel = "([^"]+)"/' apps/native/rust-toolchain.toml)
-        rustup toolchain install "$toolchain" --profile minimal --no-self-update
+        rustup toolchain install "$toolchain" --profile minimal --no-self-update ${TARGET:+--target "$TARGET"}
         {
           echo "RUSTUP_TOOLCHAIN=$toolchain"
           echo "CARGO_PROFILE_RELEASE_LTO=false"
           echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
           echo "CARGO_NET_RETRY=10"
           echo "CARGO_TERM_COLOR=always"
+          if [[ -n "$TARGET" ]]; then
+            echo "CARGO_BUILD_TARGET=$TARGET"
+          fi
           if [[ "$RUNNER_OS" == Linux ]]; then
             echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang"
             echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld"
@@ -45,6 +53,6 @@ runs:
       id: cache
       with:
         workspaces: apps/native
-        shared-key: native-release-v2-${{ runner.os }}-${{ runner.arch }}
+        shared-key: native-release-v2-${{ runner.os }}-${{ runner.arch }}${{ inputs.target && format('-{0}', inputs.target) }}
         cache-bin: false
         save-if: ${{ inputs.save-cache }}

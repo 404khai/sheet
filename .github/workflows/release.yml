@@ -2,10 +2,10 @@ name: Release
 
 # Pushing a `vX.Y.Z` tag releases Sheet:
 #   1. verify  - the tag must equal the workspace version in apps/native/Cargo.toml and Cargo.lock
-#   2. build   - macOS arm64, Windows x64 and Linux x64 build and package in parallel
+#   2. build   - macOS arm64, macOS x64, Windows x64 and Linux x64 build and package in parallel
 #   3. publish - one job creates the GitHub release with every artifact at once
 #   4. homebrew - update the Sheet cask for the latest release
-# The release only appears once all three builds succeed, so the website and the updater
+# The release only appears once all four builds succeed, so the website and the updater
 # never see a partial release. Asset names are fixed; the website and updater link to them.
 
 on:
@@ -74,6 +74,11 @@ jobs:
           - name: macOS arm64
             os: macos-latest
             artifact: macos-arm64
+          # Cross-compiled on Apple silicon, so it needs no Intel runner.
+          - name: macOS x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            artifact: macos-x64
           - name: Windows x64
             os: windows-latest
             artifact: windows-x64
@@ -91,6 +96,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-native
+        with:
+          target: ${{ matrix.target }}
 
       - name: Build
         working-directory: apps/native
@@ -99,7 +106,10 @@ jobs:
           # engine. Windows has no exec, so it keeps the standalone server.
           case "$RUNNER_OS" in
             Windows) cargo build --locked --release -p sheet -p sheet-server ;;
-            macOS)   cargo build --locked --release --bin sheet --bin sheet-mcp-launcher --example package-macos ;;
+            macOS)
+              # Only the arm64 job signs updates, so only it needs package-macos.
+              cargo build --locked --release --bin sheet --bin sheet-mcp-launcher \
+                ${{ !matrix.target && '--example package-macos' || '' }} ;;
             Linux)   cargo build --locked --release --bin sheet --bin sheet-mcp-launcher ;;
           esac
 
@@ -108,9 +118,16 @@ jobs:
           mkdir -p out
           case "$RUNNER_OS" in
             macOS)
-              apps/native/scripts/bundle-macos.sh "$VERSION"
+              target="$PWD/apps/native/target/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release"
+              apps/native/scripts/bundle-macos.sh "$VERSION" "$target"
               cd apps/native/target/bundle
               codesign --verify --strict --deep Sheet.app
+              if [[ "${CARGO_BUILD_TARGET:-}" == x86_64-apple-darwin ]]; then
+                lipo Sheet.app/Contents/MacOS/Sheet -verify_arch x86_64
+                lipo Sheet.app/Contents/MacOS/sheet-mcp -verify_arch x86_64
+                mv Sheet.dmg "$GITHUB_WORKSPACE/out/Sheet-macos-x64.dmg"
+                exit 0
+              fi
               COPYFILE_DISABLE=1 tar -cf - Sheet.app | gzip -1 > Sheet_aarch64.app.tar.gz
               ;;
             Windows)
@@ -138,7 +155,7 @@ jobs:
           esac
 
       - name: Sign macOS updates
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && !matrix.target
         working-directory: apps/native/target
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}

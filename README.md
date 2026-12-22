@@ -49,10 +49,11 @@ Or download a release archive from [GitHub Releases](https://github.com/Deepansh
 | Platform | Release artifacts |
 | --- | --- |
 | **macOS (Apple Silicon)** | `Sheet.dmg` + signed in-app updates (`sheet-macos.json`, `Sheet-macos-arm64.tar.zst`) |
+| **macOS (Intel)** | `Sheet-macos-x64.dmg` (update by downloading the new DMG) |
 | **Windows (x64)** | `Sheet-windows-x64.zip` (`Sheet.exe` + `sheet-mcp.exe`) |
 | **Linux (x64)** | `Sheet-linux-x64.tar.gz` (`sheet`, `sheet-mcp`, `install-desktop.sh`) |
 
-- **macOS:** Requires macOS 13.0+ on Apple Silicon. Drag `Sheet.app` into a writable Applications folder (not the mounted DMG) so in-app updates work.
+- **macOS:** Requires macOS 13.0+. Drag `Sheet.app` into a writable Applications folder (not the mounted DMG). In-app updates work on Apple Silicon only.
 - **Linux:** From an extracted native `.tar.gz` release, run `./Sheet/install-desktop.sh` to register Sheet and its icons in your desktop app menu.
 
 See [docs/installation.md](./docs/installation.md) for platform prerequisites, packaging scripts, signed macOS updates, and the optional website build.

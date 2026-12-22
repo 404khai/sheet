@@ -36,6 +36,9 @@ jobs:
         include:
           - name: macOS arm64
             os: macos-latest
+          - name: macOS x64
+            os: macos-latest
+            target: x86_64-apple-darwin
           - name: Windows x64
             os: windows-latest
           - name: Linux x64
@@ -52,6 +55,7 @@ jobs:
         id: setup
         with:
           save-cache: "true"
+          target: ${{ matrix.target }}
 
       - name: Build
         if: steps.setup.outputs.cache-hit != 'true'
@@ -59,6 +63,9 @@ jobs:
         run: |
           case "$RUNNER_OS" in
             Windows) cargo build --locked --release -p sheet -p sheet-server ;;
-            macOS)   cargo build --locked --release --bin sheet --bin sheet-mcp-launcher --example package-macos ;;
+            macOS)
+              # Only the arm64 job signs updates, so only it needs package-macos.
+              cargo build --locked --release --bin sheet --bin sheet-mcp-launcher \
+                ${{ !matrix.target && '--example package-macos' || '' }} ;;
             Linux)   cargo build --locked --release --bin sheet --bin sheet-mcp-launcher ;;
           esac
