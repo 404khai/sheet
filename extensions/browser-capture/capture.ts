@@ -50,9 +50,10 @@ async function preparePage(maxHeight: number) {
   const pageHeight = () => document.documentElement.scrollHeight
   const parentOf = (el: Element) => el.assignedSlot || el.parentElement || (el.getRootNode() as ShadowRoot).host
   function pinnedToViewport(el: Element, position: string) {
-    for (let up = parentOf(el); up && up !== document.body && up !== document.documentElement; up = parentOf(up)) {
+    for (let up = parentOf(el); up; up = parentOf(up)) {
       const s = getComputedStyle(up)
-      if (position === 'sticky' ? /auto|scroll|hidden/.test(s.overflow)
+      const root = up === document.body || up === document.documentElement
+      if (position === 'sticky' ? !root && /auto|scroll|hidden/.test(s.overflow)
         : s.transform !== 'none' || s.filter !== 'none' || s.perspective !== 'none' || /layout|paint|strict|content/.test(s.contain)) return false
     }
     return true
@@ -71,11 +72,14 @@ async function preparePage(maxHeight: number) {
     }
   }
   let timer: ReturnType<typeof setTimeout> | undefined
+  let stopped = false
   const keepAlive = () => {
     clearTimeout(timer)
+    if (stopped) return
     timer = setTimeout(() => window.restoreSheetPage?.(), 8000)
   }
   window.restoreSheetPage = () => {
+    stopped = true
     clearTimeout(timer)
     window.restoreSheetText?.()
     for (const el of marked) el.removeAttribute(marker)
@@ -100,6 +104,7 @@ async function preparePage(maxHeight: number) {
     keepAlive()
     go(0, top)
     await pause(120)
+    if (stopped) return
   }
   go(0, 0)
   keepAlive()

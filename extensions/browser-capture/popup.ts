@@ -56,8 +56,9 @@ async function stitch(page: Snapshot, screen: number, shoot: (top: number) => Pr
   let pending = rasters.map(({ x, y, width, height }) => ({ left: x, right: x + width, top: y, bottom: y + height }))
   while (pending.length) {
     const next = pending.reduce((least, area) => Math.min(least, area.top), Infinity)
-    // Fixed elements show only at the very top.
-    const top = next < screen && !scale ? 0 : Math.floor(next)
+    // Fixed elements show only at the very top, so start there if that screen completes any image.
+    const top = !scale && pending.some(area => area.top < screen && (area.bottom <= screen || area.bottom - area.top > screen - 1))
+      ? 0 : Math.floor(next)
     message.textContent = `Capturing images… ${Math.round(top / page.height * 100)}%. Keep this popup open.`
     const shot = await shoot(top)
     const end = shot.top + screen

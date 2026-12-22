@@ -243,6 +243,24 @@ test('captures the whole page from any scroll position, or only the viewport whe
   assert.equal(await tab.evaluate(() => document.querySelector('header')!.outerHTML), original)
   assert.equal(await tab.evaluate(() => document.adoptedStyleSheets.length), 0)
 
+  await tab.evaluate(() => {
+    document.body.innerHTML = `<canvas style="position:absolute;top:${innerHeight - 100}px;width:200px;height:200px;background:rgb(0,0,255)"></canvas>
+      <canvas id="contained" style="position:fixed;top:2000px;width:200px;height:200px;background:rgb(0,128,0)"></canvas>`
+    document.body.style.transform = 'translateZ(0)'
+  })
+  await run('full')
+  const crossing = posts.pop()!
+  const pixels = await tab.evaluate(async ({ png, width, layers }) => {
+    const image = new Image()
+    image.src = `data:image/png;base64,${png}`
+    await image.decode()
+    const ctx = Object.assign(document.createElement('canvas'), { width: image.width, height: image.height }).getContext('2d')!
+    ctx.drawImage(image, 0, 0)
+    const scale = image.width / width
+    return layers.filter(l => l.raster).map(l => [...ctx.getImageData((l.x + 50) * scale, (l.y + 150) * scale, 1, 1).data])
+  }, { png: crossing.png!, width: crossing.width, layers: crossing.layers })
+  assert.deepEqual(pixels, [blue, green], 'an image across the fold, and a fixed one that scrolls with a transformed body')
+
   assert.equal(await run('viewport'), 'full')
   assert.ok(posts[1].height < 1000)
   assert.ok(!text(posts[1]).includes('Last words'))

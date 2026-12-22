@@ -53,7 +53,8 @@ async function stitch(page, screen, shoot) {
     let pending = rasters.map(({ x, y, width, height }) => ({ left: x, right: x + width, top: y, bottom: y + height }));
     while (pending.length) {
         const next = pending.reduce((least, area) => Math.min(least, area.top), Infinity);
-        const top = next < screen && !scale ? 0 : Math.floor(next);
+        const top = !scale && pending.some(area => area.top < screen && (area.bottom <= screen || area.bottom - area.top > screen - 1))
+            ? 0 : Math.floor(next);
         message.textContent = `Capturing images… ${Math.round(top / page.height * 100)}%. Keep this popup open.`;
         const shot = await shoot(top);
         const end = shot.top + screen;
