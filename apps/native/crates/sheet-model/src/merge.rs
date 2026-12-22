@@ -4,7 +4,7 @@
 //! that takes Main's value unless a resolution picks the branch. Order arrays are re-derived
 //! from `order` fields afterwards, so two independent inserts never conflict.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -132,6 +132,33 @@ fn merge_collection(scope: Scope, base: &Map<String, Value>, left: &Map<String, 
     out
 }
 
+/// A layer follows the parent it was placed in. When one side adds a layer inside a subtree the
+/// other side deleted, the field merge keeps the new layer (the deleting side never changed it)
+/// but its parent is gone, a shape `validate_tree` refuses. Walk the tree from the roots and keep
+/// only what hangs off a branch that survived: the deletion wins, as it already does for every
+/// other layer of the deleted subtree, so a delete-versus-add pair merges instead of failing.
+fn prune_orphans(nodes: Map<String, Value>) -> Map<String, Value> {
+    let parent = |id: &str| nodes.get(id)?.get("parentId")?.as_str().map(str::to_owned);
+    let mut children: HashMap<String, Vec<String>> = HashMap::new();
+    let mut queue: Vec<String> = Vec::new();
+    for id in nodes.keys() {
+        match parent(id) {
+            Some(parent) => children.entry(parent).or_default().push(id.clone()),
+            None => queue.push(id.clone()),
+        }
+    }
+    let is_text = |id: &str| nodes.get(id).and_then(|n| n.get("kind")).and_then(Value::as_str) == Some("text");
+    let mut kept = HashSet::new();
+    while let Some(id) = queue.pop() {
+        // A parent cycle is reachable from no root, so it leaves the document here too.
+        if !kept.insert(id.clone()) || is_text(&id) {
+            continue;
+        }
+        queue.extend(children.remove(&id).unwrap_or_default());
+    }
+    nodes.into_iter().filter(|(id, _)| kept.contains(id.as_str())).collect()
+}
+
 fn strip_sheets(sheets: &Map<String, Value>) -> Map<String, Value> {
     sheets
         .iter()
@@ -185,7 +212,7 @@ pub fn merge(base: &Document, main: &Document, branch: &Document, resolutions: &
             }
         }
     }
-    let nodes = merge_collection(Scope::Node, &obj(&b["nodes"]), &obj(&l["nodes"]), &obj(&r["nodes"]), &mut cx);
+    let nodes = prune_orphans(merge_collection(Scope::Node, &obj(&b["nodes"]), &obj(&l["nodes"]), &obj(&r["nodes"]), &mut cx));
     let mut sheets = merge_collection(Scope::Stylesheet, &strip_sheets(&obj(&b["stylesheets"])), &strip_sheets(&obj(&l["stylesheets"])), &strip_sheets(&obj(&r["stylesheets"])), &mut cx);
     let ids: Vec<String> = sheets.keys().cloned().collect();
     for id in ids {

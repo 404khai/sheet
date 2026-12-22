@@ -1228,6 +1228,22 @@ fn a_pre_keeps_its_line_breaks_indentation_and_blank_lines() {
 }
 
 #[test]
+fn a_pre_reads_windows_line_endings_and_keeps_an_opening_blank_line_through_export() {
+    let import = |html: &str| {
+        let empty = Document::empty("d", "Pre", 0.0);
+        let plan = empty.import_html(html, crate::html::Target::Append { parent: None }).expect("import");
+        empty.apply(&Transaction::new("Import", plan.operations)).expect("apply").document
+    };
+    let text = |doc: &Document| {
+        doc.nodes.values().find_map(|n| match n { Node::Text(t) => Some(t.text.clone()), _ => None }).expect("text")
+    };
+    assert_eq!(text(&import("<pre>\r\na\r\n  b\rc</pre>")), "a\n  b\nc");
+    let doc = import("<pre>\n\nlead</pre>");
+    assert_eq!(text(&doc), "\nlead");
+    assert_eq!(text(&import(&doc.to_html())), "\nlead", "the exported <pre> lost its opening blank line");
+}
+
+#[test]
 fn open_page_exports_keep_the_arrangement_and_ignore_hidden_frames() {
     use crate::frames::{FrameSpec, PageSpec, frame_node, page_node};
     let page = page_node(PageSpec { name: "Cards", order: 1., width: 1440., height: 900., background: None, open: true });
@@ -1394,4 +1410,31 @@ fn comment_markup_caps_freehand_points_and_rejects_invalid_geometry() {
     assert!(!Markup::Freehand { points: vec![[1.0, 1.0]; 513] }.valid());
     assert!(!Markup::Box { rect: [0.0, 0.0, 0.0, 1.0] }.valid());
     assert!(!Markup::Arrow { from: [f32::NAN, 1.0], to: [2.0, 3.0] }.valid());
+}
+
+#[test]
+fn a_layer_added_inside_a_deleted_frame_follows_the_frame_out_of_the_merge() {
+    let base = sample();
+    let deleted = |doc: &Document| {
+        doc.apply(&Transaction::new("Delete", vec![Operation::NodeDelete { id: "b".into() }])).expect("delete").document
+    };
+    let added = |doc: &Document| {
+        doc.apply(&Transaction::new("Add", vec![
+            Operation::NodeInsert { node: Node::Element(ElementNode {
+                id: "n".into(), parent_id: Some("b".into()), order: 2.0, namespace: Namespace::Html,
+                tag: "em".into(), attributes: Default::default(), styles: Default::default(),
+            }) },
+            Operation::NodeInsert { node: Node::Text(TextNode { id: "g".into(), parent_id: Some("n".into()), order: 1.0, text: "new".into() }) },
+        ])).expect("add").document
+    };
+    // Whichever side deletes `b`, a layer added inside it has nowhere to go: it follows `b`
+    // out of the merge instead of stranding the whole draft on a broken parent.
+    for (main, branch) in [(deleted(&base), added(&base)), (added(&base), deleted(&base))] {
+        let merged = merge::merge(&base, &main, &branch, &BTreeMap::new())
+            .expect("a merge never strands a layer on the parent the other side deleted");
+        assert!(merged.unresolved.is_empty(), "{:?}", merged.conflicts);
+        assert_eq!(merged.document.nodes.keys().cloned().collect::<Vec<_>>(), vec!["a"]);
+        assert_eq!(merged.document.roots, vec!["a"]);
+        assert_eq!(Document::parse(&merged.document.to_json()).expect("the merged document reopens").roots, vec!["a"]);
+    }
 }

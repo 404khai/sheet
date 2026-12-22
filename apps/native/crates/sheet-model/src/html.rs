@@ -546,10 +546,11 @@ struct Verbatim {
 }
 
 /// A `<pre>` text as written: every space, line break and blank line kept, with the single
-/// newline a browser drops right after the start tag left out. Empty text is dropped.
+/// newline a browser drops right after the start tag left out. Line endings become `\n`, as an
+/// HTML parser reads them. Empty text is dropped.
 fn verbatim_text(s: &str, leading: bool) -> Option<String> {
-    let text = decode(s);
-    if leading && let Some(rest) = text.strip_prefix('\n').or_else(|| text.strip_prefix("\r\n")) {
+    let text = decode(&s.replace("\r\n", "\n").replace('\r', "\n"));
+    if leading && let Some(rest) = text.strip_prefix('\n') {
         return (!rest.is_empty()).then(|| rest.to_owned());
     }
     (!text.is_empty()).then_some(text)
