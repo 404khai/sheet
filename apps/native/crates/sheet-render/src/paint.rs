@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use rune::{Align, Color, El, LineCap, Shadow, Shape, el, rich};
+use rune::{Align, Color, El, LineCap, Shadow, Shape, StrokeStyle, el, rich};
 use sheet_css::cascade::StyledTree;
 use sheet_css::color::{ColorValue, parse_color};
 use sheet_css::length::Length;
@@ -900,7 +900,7 @@ fn collect_svg_gradients(styled: &StyledTree, root: usize) -> std::collections::
 }
 
 #[derive(Clone, Copy)]
-struct SvgInherit {
+struct SvgInherit<'a> {
     fill: SvgPaint,
     stroke: SvgPaint,
     fill_alpha: f32,
@@ -909,6 +909,19 @@ struct SvgInherit {
     opacity: f32,
     round: bool,
     matrix: [f32; 6],
+    dashes: Option<&'a str>,
+    dash_offset: f32,
+}
+
+/// `stroke-dasharray` lengths. Empty (a solid line) for `none` and for lists that don't parse;
+/// `StrokeStyle` draws the ones with a negative or infinite length solid.
+pub(crate) fn svg_dashes(value: &str) -> Vec<f32> {
+    let value = value.to_ascii_lowercase();
+    if value.split(',').any(|part| part.trim().is_empty()) {
+        return Vec::new();
+    }
+    let lengths = value.split(|c: char| c == ',' || c.is_whitespace()).filter(|v| !v.is_empty());
+    lengths.map(|v| v.strip_suffix("px").unwrap_or(v).parse().ok()).collect::<Option<_>>().unwrap_or_default()
 }
 
 /// An SVG basic shape (`path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`) as
@@ -973,6 +986,10 @@ struct SvgPath<'a> {
     editable_stroke: bool,
     width: f32,
     round: bool,
+    dashes: Option<&'a str>,
+    dash_offset: f32,
+    /// How much larger its transforms draw the path.
+    dash_scale: f32,
     opacity: f32,
     fill_alpha: f32,
     stroke_alpha: f32,
@@ -983,7 +1000,7 @@ fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut impl FnMut(Svg
     fn walk<'a>(
         styled: &'a StyledTree,
         i: usize,
-        inh: SvgInherit,
+        inh: SvgInherit<'a>,
         root: bool,
         gradients: &std::collections::HashMap<String, sheet_css::Rgba>,
         visit: &mut impl FnMut(SvgPath<'a>),
@@ -1011,6 +1028,8 @@ fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut impl FnMut(Svg
             opacity: if root { 1.0 } else { inh.opacity * node.style.opacity },
             round: a("stroke-linecap").map(|c| c == "round").unwrap_or(inh.round),
             matrix,
+            dashes: a("stroke-dasharray").map(String::as_str).or(inh.dashes),
+            dash_offset: a("stroke-dashoffset").and_then(|o| o.trim().trim_end_matches("px").parse().ok()).unwrap_or(inh.dash_offset),
         };
         if node.style.visible && let Some(raw_data) = shape_d(tag, &a) {
             let data = if here.matrix == IDENTITY_MATRIX {
@@ -1021,6 +1040,8 @@ fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut impl FnMut(Svg
             let can_fill = tag != "line";
             visit(SvgPath {
                 id, data, width: here.width, round: here.round, opacity: here.opacity,
+                dashes: here.dashes, dash_offset: here.dash_offset,
+                dash_scale: (here.matrix[0] * here.matrix[3] - here.matrix[1] * here.matrix[2]).abs().sqrt(),
                 fill: here.fill.rgba(node.style.color).filter(|_| can_fill),
                 stroke: here.stroke.rgba(node.style.color).filter(|_| here.width > 0.0),
                 editable_fill: can_fill && !matches!(here.fill, SvgPaint::PaintServer(_)),
@@ -1035,7 +1056,7 @@ fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut impl FnMut(Svg
     walk(styled, root, SvgInherit {
         fill: SvgPaint::Solid(ColorValue::Rgba(sheet_css::Rgba::BLACK)), stroke: SvgPaint::None,
         fill_alpha: 1.0, stroke_alpha: 1.0, width: 1.0, opacity: 1.0, round: false,
-        matrix: IDENTITY_MATRIX,
+        matrix: IDENTITY_MATRIX, dashes: None, dash_offset: 0.0,
     }, true, &gradients, visit);
 }
 
@@ -1079,7 +1100,14 @@ fn svg(styled: &StyledTree, b: &LaidBox) -> Leaf {
             }
             if let Some(stroke) = path.stroke {
                 let cap = if path.round { LineCap::Round } else { LineCap::Butt };
-                shape = shape.stroke_svg(&path.data, path.width, cap, tint(stroke, path.stroke_alpha));
+                let ink = tint(stroke, path.stroke_alpha);
+                shape = if let Some(dashes) = path.dashes {
+                    let lengths: Vec<f32> = svg_dashes(dashes).into_iter().map(|v| v * path.dash_scale).collect();
+                    let style = StrokeStyle::new().with_cap(cap).with_dash_array(lengths).with_dash_offset(path.dash_offset * path.dash_scale);
+                    shape.stroke_svg_styled(&path.data, path.width, &style, ink)
+                } else {
+                    shape.stroke_svg(&path.data, path.width, cap, ink)
+                };
             }
         }
         shape

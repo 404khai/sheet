@@ -714,6 +714,76 @@ fn svg_export_draws_boxes_borders_gradients_and_wrapped_text_as_vectors() {
 }
 
 #[test]
+fn svg_strokes_dash_from_attributes_css_and_ancestors() {
+    let html = "<style>.dash{stroke-dasharray:10px,10px}</style>\
+        <div style='position:absolute;left:0;top:0;width:100px;height:90px;background:#fff'>\
+        <svg viewBox='0 0 100 90' width='100' height='90' stroke='#000' stroke-width='4' style='display:block'>\
+        <path d='M0 5H100' stroke-dasharray='10 10'/>\
+        <path class='dash' d='M0 15H100'/>\
+        <g stroke-dasharray='10'><path d='M0 25H100'/><path d='M0 35H100' stroke-dasharray='none'/>\
+        <line x1='0' y1='45' x2='100' y2='45' stroke-dashoffset='10'/></g>\
+        <path d='M0 55H100' stroke-dasharray='10 -1'/>\
+        <path d='M0 65H100' stroke-dasharray='0 0'/>\
+        <path d='M0 75H100' stroke-dasharray='1e-9' stroke-dashoffset='inf'/>\
+        <g transform='scale(-2 2) translate(-50 0)'><path d='M0 42.5H50' stroke-dasharray='5' stroke-dashoffset='5'/></g></svg></div>";
+    let doc = Document::empty("dash", "Dash", 0.);
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Dash", import.operations)).expect("insert").document;
+    let Some(shot) = capture_or_skip(doc, &opts(None, 1.0)) else { return };
+    let image = decode(&shot);
+    let inked = |x: u32, y: u32| near(image.get_pixel(x, y), [0, 0, 0]);
+    for (y, dash, gap, case) in [
+        (5, true, false, "attribute"),
+        (15, true, false, "stylesheet"),
+        (25, true, false, "inherited, odd list repeats"),
+        (35, true, true, "none is solid"),
+        (45, false, true, "offset starts in the gap"),
+        (55, true, true, "a negative length is invalid, so solid"),
+        (65, true, true, "all zeros is solid"),
+        (75, true, true, "dashes too small to see are solid"),
+        (85, true, false, "a transform scales dashes and offset"),
+    ] {
+        for x in [5, 45, 85] {
+            assert_eq!(inked(x, y), dash, "{case} at {x}");
+        }
+        for x in [15, 55, 95] {
+            assert_eq!(inked(x, y), gap, "{case} at {x}");
+        }
+    }
+}
+
+/// Every list of up to three tokens: right when SVG's grammar takes it, else solid.
+#[test]
+fn dash_lists_parse_by_the_svg_grammar() {
+    use crate::paint::svg_dashes;
+    let good = [("10", 10.0), ("0", 0.0), (".5", 0.5), ("2.5PX", 2.5), ("1e1", 10.0)];
+    let bad = ["none", "10pxpx", "10%", "px", "1-", "x"];
+    let gaps = [" ", ",", " , ", "\n"];
+    let mut lists: Vec<(String, Option<Vec<f32>>)> = vec![(String::new(), Some(Vec::new()))];
+    for _ in 0..3 {
+        let longest = lists.iter().map(|(_, v)| v.as_ref().map_or(0, Vec::len)).max().unwrap_or(0);
+        for (text, values) in lists.clone().into_iter().filter(|(_, v)| v.as_ref().is_some_and(|v| v.len() == longest)) {
+            for gap in if text.is_empty() { &[""][..] } else { &gaps[..] } {
+                for (token, value) in good {
+                    let values = values.iter().flatten().copied().chain([value]).collect();
+                    lists.push((format!("{text}{gap}{token}"), Some(values)));
+                }
+                lists.extend(bad.iter().map(|token| (format!("{text}{gap}{token}"), None)));
+            }
+        }
+    }
+    assert!(lists.len() > 4000);
+    for (text, values) in &lists {
+        assert_eq!(&svg_dashes(text), values.as_ref().unwrap_or(&Vec::new()), "{text:?}");
+        if !text.is_empty() {
+            for stray in [format!("{text},"), format!(",{text}"), format!("{text},,1")] {
+                assert!(svg_dashes(&stray).is_empty(), "{stray:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn css_matrix_reaches_raster_and_vector_exports() {
     let mut d = doc();
     let Some(sheet_model::Node::Element(node)) = d.nodes.get_mut("b") else { panic!("missing child") };

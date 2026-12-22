@@ -872,7 +872,7 @@ impl StyledTree {
                     // (important, origin, specificity, order) → later wins.
                     decls.clear();
                     let mut seq = 0usize;
-                    const SVG_PAINT: &[&str] = &["fill", "stroke", "color", "fill-opacity", "stroke-opacity", "stroke-width", "stroke-linecap", "opacity"];
+                    const SVG_PAINT: &[&str] = &["fill", "stroke", "color", "fill-opacity", "stroke-opacity", "stroke-width", "stroke-linecap", "stroke-dasharray", "stroke-dashoffset", "opacity"];
                     if let Some(Node::Element(e)) = node.filter(|_| svg) {
                         for &property in SVG_PAINT {
                             if let Some(value) = e.attributes.get(property) {
