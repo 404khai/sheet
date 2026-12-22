@@ -116,7 +116,7 @@ The script selects `Desktop` by its canvas label, enters and exits Play twice, p
 
 ## Specialized verification suites
 
-- **Large Figma imports:** `cargo run -p sheet-figma --example check_large_import -- /path/to/library.fig` decodes local files, plans and applies each import in memory, and checks that the resulting document survives a JSON save/reopen. It reports node, component and instance counts and capacity warnings without opening or changing your Sheet library. This does not measure interactive editing or rendering performance.
+- **Large Figma imports:** `cargo run -p sheet-figma --example check_large_import -- /path/to/library.fig` decodes local files, plans and applies each import in memory, and checks that the resulting document survives a JSON save/reopen. It reports node, component and instance counts and every import warning, including any instances flattened into editable layers without opening or changing your Sheet library. This does not measure interactive editing or rendering performance.
 
 - **Figma reference & thumbnail checks:** See [Figma Acceptance Checks](./figma-acceptance.md) for optional Grida corpus clipboard, Auto Layout Playground geometry, and rendered PNG thumbnail tests.
 - **Latency, Play hover, and concurrent MCP benchmarks:** See [Performance & Benchmarks](./performance.md) and the [12 December 2026 report](../apps/native/benchmarks/2026-12-12/README.md).
