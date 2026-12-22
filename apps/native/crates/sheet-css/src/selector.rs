@@ -88,6 +88,22 @@ pub trait Element: Copy {
     fn parent(&self) -> Option<Self>;
     fn prev_sibling(&self) -> Option<Self>;
     fn next_sibling(&self) -> Option<Self>;
+    /// 1-based position among element siblings from the start, if precomputed.
+    fn sibling_index(&self) -> Option<i32> {
+        None
+    }
+    /// 1-based position among element siblings from the end, if precomputed.
+    fn sibling_index_from_end(&self) -> Option<i32> {
+        None
+    }
+    /// Whether this element is the first sibling with its tag (ASCII case-insensitive), if precomputed.
+    fn is_first_of_type(&self) -> Option<bool> {
+        None
+    }
+    /// Whether this element is the last sibling with its tag (ASCII case-insensitive), if precomputed.
+    fn is_last_of_type(&self) -> Option<bool> {
+        None
+    }
     fn is_scope(&self) -> bool;
     fn has_children(&self) -> bool;
     /// Whether the pointer is over this element (or a descendant). A still canvas has none.
@@ -467,10 +483,18 @@ fn pseudo_matches<E: Element>(p: &Pseudo, e: E, budget: &mut usize) -> bool {
         Pseudo::FirstChild => e.prev_sibling().is_none(),
         Pseudo::LastChild => e.next_sibling().is_none(),
         Pseudo::OnlyChild => e.prev_sibling().is_none() && e.next_sibling().is_none(),
-        Pseudo::FirstOfType => position(e, false, true) == 1,
-        Pseudo::LastOfType => position(e, true, true) == 1,
+        Pseudo::FirstOfType => e.is_first_of_type().unwrap_or_else(|| position(e, false, true) == 1),
+        Pseudo::LastOfType => e.is_last_of_type().unwrap_or_else(|| position(e, true, true) == 1),
         Pseudo::Empty => !e.has_children(),
-        Pseudo::NthChild { a, b, from_end, of: None } => nth_matches(*a, *b, position(e, *from_end, false)),
+        Pseudo::NthChild { a, b, from_end, of: None } => {
+            let pos = if *from_end {
+                e.sibling_index_from_end()
+            } else {
+                e.sibling_index()
+            }
+            .unwrap_or_else(|| position(e, *from_end, false));
+            nth_matches(*a, *b, pos)
+        }
         Pseudo::NthChild { a, b, from_end, of: Some(list) } => {
             if !list.iter().any(|sel| match_from(&sel.parts, 0, e, budget)) {
                 return false;

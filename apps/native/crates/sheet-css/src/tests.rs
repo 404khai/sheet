@@ -569,3 +569,58 @@ fn a_background_size_list_cycles_across_extra_layers() {
     let sizes: Vec<_> = (0..3).map(|i| effects.background_size_for(i).map(String::as_str)).collect();
     assert_eq!(sizes, [Some("10px 10px"), Some("30px 30px"), Some("10px 10px")]);
 }
+
+#[test]
+fn attribute_bucketing_and_precomputed_sibling_positions_match_semantics() {
+    let html = r#"<style>
+        [data-variant="primary"] { color: #112233; }
+        [data-variant="secondary"] { color: #445566; }
+        div[data-size="lg"] { padding-top: 24px; }
+        [data-flag] { opacity: 0.5; }
+        [data-prefix^="btn-"] { letter-spacing: 2px; }
+        [data-empty=""] { margin-top: 7px; }
+        .list > li:nth-child(2n+1) { color: #aa0000; }
+        .list > li:nth-last-child(2) { margin-bottom: 13px; }
+        .mixed > :first-of-type { padding-left: 9px; }
+        .mixed > :last-of-type { padding-right: 11px; }
+    </style>
+    <div data-variant="primary" data-size="lg" data-flag="" data-prefix="btn-ok" data-empty=""></div>
+    <div data-variant="other"></div>
+    <ul class="list">loose text<li>1</li>between<li>2</li><li>3</li><li>4</li></ul>
+    <section class="mixed">txt<p>p1</p><span>s1</span><p>p2</p><span>s2</span><p>p3</p></section>"#;
+    let base = Document::empty("d", "Index", 0.0);
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("plan");
+    let d = base.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let style = |id: &str| &tree.nodes[tree.by_id[id]].style;
+
+    let primary = &plan.roots[0];
+    assert_eq!(style(primary).color.to_hex(), "#112233");
+    assert_eq!(style(primary).padding.top, Length::px(24.0));
+    assert!((style(primary).opacity - 0.5).abs() < 1e-6);
+    assert!((style(primary).letter_spacing - 2.0).abs() < 1e-6);
+    assert_eq!(style(primary).margin.top, Length::px(7.0));
+
+    let other = &plan.roots[1];
+    assert_ne!(style(other).color.to_hex(), "#112233");
+    assert_ne!(style(other).color.to_hex(), "#445566");
+    assert_eq!(style(other).padding.top, Length::px(0.0));
+    assert!((style(other).opacity - 1.0).abs() < 1e-6);
+
+    let list_els: Vec<_> = d.index().children(&plan.roots[2]).iter().filter(|id| d.element(id).is_some()).cloned().collect();
+    assert_eq!(list_els.len(), 4);
+    assert_eq!(style(&list_els[0]).color.to_hex(), "#aa0000");
+    assert_ne!(style(&list_els[1]).color.to_hex(), "#aa0000");
+    assert_eq!(style(&list_els[2]).color.to_hex(), "#aa0000");
+    assert_eq!(style(&list_els[2]).margin.bottom, Length::px(13.0));
+    assert_eq!(style(&list_els[3]).margin.bottom, Length::px(0.0));
+
+    let mixed_els: Vec<_> = d.index().children(&plan.roots[3]).iter().filter(|id| d.element(id).is_some()).cloned().collect();
+    assert_eq!(mixed_els.len(), 5);
+    // p1: first-of-type only; s1: first-of-type only; p2: neither; s2: last-of-type only; p3: last-of-type only
+    assert_eq!((style(&mixed_els[0]).padding.left, style(&mixed_els[0]).padding.right), (Length::px(9.0), Length::px(0.0)));
+    assert_eq!((style(&mixed_els[1]).padding.left, style(&mixed_els[1]).padding.right), (Length::px(9.0), Length::px(0.0)));
+    assert_eq!((style(&mixed_els[2]).padding.left, style(&mixed_els[2]).padding.right), (Length::px(0.0), Length::px(0.0)));
+    assert_eq!((style(&mixed_els[3]).padding.left, style(&mixed_els[3]).padding.right), (Length::px(0.0), Length::px(11.0)));
+    assert_eq!((style(&mixed_els[4]).padding.left, style(&mixed_els[4]).padding.right), (Length::px(0.0), Length::px(11.0)));
+}
