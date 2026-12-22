@@ -1,6 +1,6 @@
-# Browser Capture (Capture to Sheet)
+# Browser Capture (Sheet Web Capture)
 
-Sheet can import rendered web pages as editable frames, boxes, text runs, and cropped image assets in two ways: the **Capture to Sheet** Chrome extension (from source) or the `captureWebsite` MCP tool.
+Sheet can import rendered web pages as editable frames, boxes, text runs, and cropped image assets in two ways: the **Sheet Web Capture** Chrome extension (from source) or the `captureWebsite` MCP tool.
 
 ## Capture a browser tab (Chrome extension)
 
@@ -14,8 +14,8 @@ The Chrome Web Store listing is pending, and the Chrome extension row in **Setti
    npm run build
    ```
 
-2. Start Sheet. In Chrome, open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select **`extensions/browser-capture/dist`**, not the source folder. Pin **Capture to Sheet** for quick access.
-3. Open a webpage and click **Capture to Sheet**. Pick what to save, then click **Capture**:
+2. Start Sheet. In Chrome, open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select **`extensions/browser-capture/dist`**, not the source folder. Pin **Sheet Web Capture** for quick access.
+3. Open a webpage and click **Sheet Web Capture**. Pick what to save, then click **Capture**:
    - **Full page** (default) saves everything from top to bottom, wherever you are scrolled. The extension scrolls through the page once to load lazy content and, if the page has images, again to photograph them. It then returns to where you were.
    - **Viewport** saves only what is on screen.
 

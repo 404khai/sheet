@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "Capture to Sheet",
-  "version": "1.2.0",
+  "name": "Sheet Web Capture",
+  "version": "1.2.1",
   "description": "Save a whole webpage as editable layers in a new local Sheet design.",
   "icons": {
     "16": "16.png",
