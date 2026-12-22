@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use grafta_model::{
@@ -196,6 +196,7 @@ pub fn from_rest(file: &Value) -> Result<FigmaImport, String> {
 
 fn scene(file: &Value) -> Result<(FigmaImport, Ids), String> {
     let mut graph = SceneGraph::default();
+    let mut grids = HashSet::new();
     let mut warnings = Vec::new();
     let mut ids = Ids::default();
     if file["document"].is_object() {
@@ -205,6 +206,7 @@ fn scene(file: &Value) -> Result<(FigmaImport, Ids), String> {
             (0.0, 0.0),
             &mut graph,
             &mut ids,
+            &mut grids,
             &mut warnings,
             0,
         )?);
@@ -216,6 +218,7 @@ fn scene(file: &Value) -> Result<(FigmaImport, Ids), String> {
                 (0.0, 0.0),
                 &mut graph,
                 &mut ids,
+                &mut grids,
                 &mut warnings,
                 0,
             )?;
@@ -233,6 +236,7 @@ fn scene(file: &Value) -> Result<(FigmaImport, Ids), String> {
     Ok((
         FigmaImport {
             graph,
+            grids,
             warnings,
             name,
         },
@@ -253,12 +257,14 @@ impl Ids {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add(
     value: &Value,
     parent: Option<Guid>,
     parent_origin: (f32, f32),
     graph: &mut SceneGraph,
     ids: &mut Ids,
+    grids: &mut HashSet<Guid>,
     warnings: &mut Vec<String>,
     depth: usize,
 ) -> Result<Guid, String> {
@@ -358,7 +364,7 @@ fn add(
         Some("HORIZONTAL") => LayoutMode::Horizontal,
         Some("VERTICAL") => LayoutMode::Vertical,
         Some("GRID") => {
-            warnings.push(format!("{}: grid imported with fixed positions", node.name));
+            grids.insert(id);
             LayoutMode::None
         }
         _ => LayoutMode::None,
@@ -442,7 +448,7 @@ fn add(
         graph.pages.push(id);
     }
     for child in values(&value["children"]) {
-        add(child, Some(id), origin, graph, ids, warnings, depth + 1)?;
+        add(child, Some(id), origin, graph, ids, grids, warnings, depth + 1)?;
     }
     Ok(id)
 }
