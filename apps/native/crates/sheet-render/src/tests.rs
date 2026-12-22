@@ -194,6 +194,51 @@ fn recording_culls_only_paint_and_replays_after_the_view_moves() {
 }
 
 #[test]
+fn figure_styles_reach_layout_spans_and_vector_exports() {
+    use sheet_layout::{Content, Host};
+    let run_of = |html: &str| {
+        let doc = Document::empty("figures", "Figures", 0.);
+        let html = format!("<div style='position:absolute;left:0;top:0;width:400px;font:500 32px/40px Inter'>{html}</div>");
+        let import = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let doc = doc.apply(&sheet_model::Transaction::new("Figures", import.operations)).expect("insert").document;
+        let (_, layout) = lay_out(&doc, &None, no_images());
+        let run = layout.boxes.iter().find_map(|b| match &b.content { Content::Text(run) => Some(run.clone()), _ => None }).expect("text");
+        (doc, run)
+    };
+    let width = |html: &str| RuneHost { images: &|_| None }.measure_text(&run_of(html).1, None).0;
+    let styled = |css: &str, text: &str| width(&format!("<p style=\"margin:0;{css}\">{text}</p>"));
+
+    assert!((styled("", "1111") - styled("", "0000")).abs() > 1.0, "Inter's default figures are proportional");
+    for css in ["font-variant-numeric:tabular-nums", "font-feature-settings:'tnum' 1", "font-feature-settings:'tnum'", "font-feature-settings:'zero' +1, 'tnum'+1"] {
+        assert!((styled(css, "1111") - styled(css, "0000")).abs() < 0.1, "{css} gives every figure one width");
+    }
+    let low_level_wins = "font-variant-numeric:tabular-nums;font-feature-settings:'tnum' 0";
+    assert!((styled(low_level_wins, "1111") - styled("", "1111")).abs() < 0.1);
+
+    // Whatever the paragraph sets, a span looks like a paragraph with the same declarations after it.
+    let sets = [
+        "", "font-variant-numeric:normal", "font-variant-numeric:tabular-nums", "font-variant-numeric:proportional-nums",
+        "font-feature-settings:normal", "font-feature-settings:'tnum' 1", "font-feature-settings:'tnum' 0", "font-feature-settings:'zero' 1",
+        "font-variant-numeric:tabular-nums;font-feature-settings:'tnum' 0", "font-feature-settings:'kern' 0",
+    ];
+    for outer in sets {
+        for inner in sets {
+            for text in ["1111", "AVAVA"] {
+                let whole = styled(&format!("{outer};{inner}"), text);
+                let span = styled(outer, &format!("<b style=\"font-weight:500;{inner}\">{text}</b>"));
+                assert!((whole - span).abs() < 0.1, "{text} in [{outer}] [{inner}]: {whole} and {span}");
+            }
+        }
+    }
+    let invalid = styled("font-feature-settings:'tnum' 1", "<b style='font-weight:500;font-feature-settings:tnum'>1111</b>");
+    assert_eq!(invalid, styled("font-feature-settings:'tnum' 1", "1111"), "an invalid list is ignored");
+
+    let (doc, _) = run_of("<p style='margin:0;font-variant-numeric:tabular-nums'>1111</p>");
+    let svg = crate::vector::svg(Arc::new(doc), &opts(None, 1.0)).expect("svg").svg;
+    assert!(svg.contains(r#"style="font-feature-settings:'tnum' 1""#), "{svg}");
+}
+
+#[test]
 fn coupled_frames_fall_back_and_captures_keep_the_same_pixels() {
     let parallel = multi_frame("", "");
     let serial = multi_frame("main + main.never {color:red}", "");
