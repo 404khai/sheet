@@ -102,7 +102,11 @@ fn malformed_inputs_report_recovery() {
 // Our own three-layer document using a schema embedded in the same binary wire
 // format as a Figma canvas. Tags are intentionally distinct from the shipped schema.
 fn design_canvas() -> Vec<u8> {
-    let mut schema = vec![6];
+    canvas_with_stack_mode(None)
+}
+
+fn canvas_with_stack_mode(stack_mode: Option<u8>) -> Vec<u8> {
+    let mut schema = vec![7];
     definition(
         &mut schema,
         "GUID",
@@ -141,9 +145,21 @@ fn design_canvas() -> Vec<u8> {
             ("name", -6, 0, 8),
             ("parentIndex", 1, 0, 9),
             ("size", 3, 0, 10),
+            ("stackMode", 6, 0, 11),
         ],
     );
     definition(&mut schema, "Message", 2, &[("nodeChanges", 4, 1, 1)]);
+    definition(
+        &mut schema,
+        "StackMode",
+        0,
+        &[
+            ("NONE", 0, 0, 0),
+            ("HORIZONTAL", 0, 0, 1),
+            ("VERTICAL", 0, 0, 2),
+            ("GRID", 0, 0, 3),
+        ],
+    );
 
     let mut message = vec![1, 3]; // nodeChanges array, three records
     for (index, name) in ["Document", "Screens", "Landing"].iter().enumerate() {
@@ -158,6 +174,9 @@ fn design_canvas() -> Vec<u8> {
             message.push(10); // vector size as two Kiwi floats
             message.extend(180.0f32.to_bits().rotate_right(23).to_le_bytes());
             message.extend(120.0f32.to_bits().rotate_right(23).to_le_bytes());
+            if let Some(mode) = stack_mode {
+                message.extend([11, mode]);
+            }
         }
         message.push(0);
     }
@@ -284,4 +303,186 @@ fn figma_clipboard_component_reference_fixture() {
     assert_eq!(applied.document.components.len(), 1, "{:?}", plan.warnings);
     assert_eq!(applied.document.instances.len(), 1, "{:?}", plan.warnings);
     assert_eq!(applied.document.ordered_roots().len(), 1);
+}
+
+#[test]
+fn auto_layout_that_stays_fixed_is_reported() {
+    let doc = Document::empty("layout", "Layout", 1.0);
+    let plan = |import: FigmaImport| {
+        import
+            .plan(&doc, Placement::Pages, &BTreeMap::new())
+            .expect("layout plan")
+    };
+    let nested = |mode: &str| {
+        from_rest(&json!({"nodes":{"1:1":{"document":{
+            "id":"1:1","type":"FRAME","name":"Screen","size":{"x":320,"y":240},"layoutMode":mode,
+            "children":[{"id":"1:2","type":"RECTANGLE","name":"Card","size":{"x":100,"y":40}}]
+        }}}}))
+        .expect("layout response")
+    };
+    let hint = |plan: &ImportPlan| plan.warnings.iter().any(|w| w.starts_with("No Auto Layout"));
+    let grid = "grid imported with fixed positions";
+
+    let fixed = plan(nested("NONE"));
+    assert_eq!(fixed.flex_count, 0);
+    assert!(hint(&fixed), "{:?}", fixed.warnings);
+
+    let flex = plan(nested("VERTICAL"));
+    assert_eq!(flex.flex_count, 1);
+    assert!(flex.warnings.is_empty(), "{:?}", flex.warnings);
+
+    let rest_grid = plan(nested("GRID"));
+    assert_eq!(rest_grid.warnings, [format!("Screen: {grid}")]);
+
+    // A single layer has nothing to lay out.
+    let lone = plan(from_fig(&design_canvas()).expect("plain canvas"));
+    assert!(lone.warnings.is_empty(), "{:?}", lone.warnings);
+
+    let file_flex = plan(from_fig(&canvas_with_stack_mode(Some(1))).expect("flex canvas"));
+    assert_eq!(file_flex.flex_count, 1);
+    assert!(file_flex.warnings.is_empty(), "{:?}", file_flex.warnings);
+
+    let file_grid = plan(from_fig(&canvas_with_stack_mode(Some(3))).expect("grid canvas"));
+    assert_eq!(file_grid.flex_count, 0);
+    assert_eq!(file_grid.warnings, [format!("Landing: {grid}")]);
+}
+
+#[test]
+fn component_auto_layout_missing_from_instances_is_reported_once() {
+    let doc = Document::empty("instances", "Instances", 1.0);
+    let import = from_rest(&json!({"nodes":{
+        "1:1":{"document":{
+            "id":"1:1","type":"COMPONENT","name":"Row","size":{"x":100,"y":40},"layoutMode":"HORIZONTAL",
+            "children":[{"id":"1:2","type":"RECTANGLE","name":"Cell","size":{"x":20,"y":20}}]
+        }},
+        "2:1":{"document":{"id":"2:1","type":"INSTANCE","name":"Row one","componentId":"1:1","size":{"x":100,"y":40}}},
+        "2:2":{"document":{"id":"2:2","type":"INSTANCE","name":"Row two","componentId":"1:1","size":{"x":100,"y":40}}}
+    }}))
+    .expect("instances response");
+    let plan = import
+        .plan(&doc, Placement::Pages, &BTreeMap::new())
+        .expect("instances plan");
+    let layout: Vec<_> = plan
+        .warnings
+        .iter()
+        .filter(|w| w.contains("Auto Layout"))
+        .collect();
+    assert_eq!(
+        layout,
+        ["Row one: Auto Layout from its component imported with fixed positions"]
+    );
+}
+
+/// A visible instance with its own layer, and a component kept off the canvas.
+fn instance_of_hidden_component(component: serde_json::Value) -> FigmaImport {
+    let mut import = from_rest(&json!({"nodes":{
+        "1:1":{"document":component},
+        "2:1":{"document":{
+            "id":"2:1","type":"INSTANCE","name":"Row one","componentId":"1:1","size":{"x":100,"y":40},
+            "children":[{"id":"I2:1;1:2","type":"RECTANGLE","name":"Cell","size":{"x":20,"y":20}}]
+        }}
+    }}))
+    .expect("instance response");
+    for node in import.graph.nodes.values_mut() {
+        node.internal_only = node.node_type == grafta_model::NodeType::Component;
+    }
+    import
+}
+
+#[test]
+fn instances_with_their_own_layers_report_component_auto_layout() {
+    let doc = Document::empty("instances", "Instances", 1.0);
+    let plan = instance_of_hidden_component(json!({
+        "id":"1:1","type":"COMPONENT","name":"Row","size":{"x":100,"y":40},"layoutMode":"HORIZONTAL",
+        "children":[{"id":"1:2","type":"RECTANGLE","name":"Cell","size":{"x":20,"y":20}}]
+    }))
+    .plan(&doc, Placement::Pages, &BTreeMap::new())
+    .expect("instance plan");
+    let expected = "Row one: Auto Layout from its component imported with fixed positions";
+    assert!(plan.warnings.iter().any(|w| w == expected), "{:?}", plan.warnings);
+}
+
+#[test]
+fn auto_layout_inside_a_component_template_counts_as_found() {
+    let doc = Document::empty("template", "Template", 1.0);
+    let plan = instance_of_hidden_component(json!({
+        "id":"1:1","type":"COMPONENT","name":"Row","size":{"x":100,"y":40},
+        "children":[{"id":"1:2","type":"FRAME","name":"Cell","size":{"x":20,"y":20},"layoutMode":"VERTICAL"}]
+    }))
+    .plan(&doc, Placement::Pages, &BTreeMap::new())
+    .expect("template plan");
+    assert_eq!(plan.flex_count, 0);
+    assert!(
+        !plan.warnings.iter().any(|w| w.starts_with("No Auto Layout")),
+        "{:?}",
+        plan.warnings
+    );
+}
+
+#[test]
+fn a_component_that_does_not_fit_leaves_the_auto_layout_hint() {
+    let import = instance_of_hidden_component(json!({
+        "id":"1:1","type":"COMPONENT","name":"Row","size":{"x":100,"y":40},
+        "children":[
+            {"id":"1:2","type":"FRAME","name":"Cell","size":{"x":20,"y":20},"layoutMode":"GRID"},
+            {"id":"1:3","type":"RECTANGLE","name":"Last","size":{"x":20,"y":20}}
+        ]
+    }));
+    // Room for the instance, the component and its grid, but not the last layer.
+    let mut doc = Document::empty("full", "Full", 1.0);
+    let filler = sheet_model::frames::page_node(sheet_model::frames::PageSpec {
+        name: "Filler",
+        order: 1024.0,
+        width: 100.0,
+        height: 100.0,
+        background: None,
+        open: true,
+    });
+    for index in 0..sheet_model::MAX_NODES - 4 {
+        doc.nodes.insert(format!("filler-{index}"), filler.clone());
+    }
+    let plan = import
+        .plan(&doc, Placement::Pages, &BTreeMap::new())
+        .expect("full plan");
+    assert!(plan.warnings.iter().any(|w| w.contains("could not fit")), "{:?}", plan.warnings);
+    assert!(plan.warnings[0].starts_with("No Auto Layout"), "{:?}", plan.warnings);
+}
+
+#[test]
+fn auto_layout_in_a_component_the_library_rejects_does_not_count() {
+    // One free slot for two components: only the kept one decides the hint.
+    let mut doc = Document::empty("library", "Library", 1.0);
+    for index in 1..sheet_model::components::MAX_COMPONENTS {
+        let id = format!("component-{index}");
+        let component = serde_json::from_value(json!({
+            "id":id, "name":"Filler", "templateRootIds":[], "props":[]
+        }))
+        .expect("filler component");
+        doc.components.insert(id, component);
+    }
+    let hint = |modes: [&str; 2]| {
+        let mut nodes = serde_json::Map::new();
+        for (index, mode) in modes.iter().enumerate() {
+            let (component, instance) = (format!("1:{index}"), format!("2:{index}"));
+            nodes.insert(component.clone(), json!({"document":{
+                "id":component,"type":"COMPONENT","name":format!("Row {index}"),"size":{"x":100,"y":40},
+                "children":[{"id":format!("3:{index}"),"type":"FRAME","name":"Cell","size":{"x":20,"y":20},"layoutMode":mode}]
+            }}));
+            nodes.insert(instance.clone(), json!({"document":{
+                "id":instance,"type":"INSTANCE","name":"Copy","componentId":component,"size":{"x":100,"y":40},
+                "children":[{"id":format!("4:{index}"),"type":"RECTANGLE","name":"Cell","size":{"x":20,"y":20}}]
+            }}));
+        }
+        let mut import = from_rest(&json!({"nodes":nodes})).expect("library response");
+        for node in import.graph.nodes.values_mut() {
+            node.internal_only = node.node_type == grafta_model::NodeType::Component;
+        }
+        let plan = import
+            .plan(&doc, Placement::Pages, &BTreeMap::new())
+            .expect("library plan");
+        let rejected = plan.warnings.iter().filter(|w| w.contains("library is full")).count();
+        assert_eq!(rejected, 1, "{:?}", plan.warnings);
+        plan.warnings[0].starts_with("No Auto Layout")
+    };
+    assert_ne!(hint(["VERTICAL", "NONE"]), hint(["NONE", "VERTICAL"]));
 }

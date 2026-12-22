@@ -32,8 +32,11 @@ pub struct ImportPlan {
 
 type Styles = sheet_model::Props;
 
+const NO_AUTO_LAYOUT: &str = "No Auto Layout was found in this import, so layers keep fixed positions. To get responsive flex layers in Sheet, turn on Auto Layout for the containers in Figma and import again.";
+
 struct Mapper<'a> {
     graph: &'a SceneGraph,
+    grids: &'a HashSet<Guid>,
     sources: &'a BTreeMap<String, String>,
     tokens: HashMap<Guid, String>,
     operations: Vec<Operation>,
@@ -42,6 +45,9 @@ struct Mapper<'a> {
     limit: usize,
     layer_count: usize,
     flex_count: usize,
+    nested: bool,
+    /// Auto layouts imported with fixed positions, by Figma id.
+    fixed: HashSet<Guid>,
     masters: Vec<(Guid, String, Range<usize>)>,
     instances: Vec<(Guid, String, Range<usize>)>,
     node_count: usize,
@@ -49,6 +55,7 @@ struct Mapper<'a> {
 
 pub fn plan(
     graph: &SceneGraph,
+    grids: &HashSet<Guid>,
     doc: &Document,
     placement: Placement<'_>,
     sources: &BTreeMap<String, String>,
@@ -57,6 +64,7 @@ pub fn plan(
     let (tokens, rules) = tokens(doc, graph);
     let mut map = Mapper {
         graph,
+        grids,
         sources,
         tokens,
         warnings,
@@ -65,6 +73,8 @@ pub fn plan(
         limit: MAX_NODES.saturating_sub(doc.nodes.len()),
         layer_count: 0,
         flex_count: 0,
+        nested: false,
+        fixed: HashSet::new(),
         masters: Vec::new(),
         instances: Vec::new(),
         node_count: 0,
@@ -159,6 +169,10 @@ pub fn plan(
         component_limit,
         sheet_model::components::MAX_INSTANCES.saturating_sub(doc.instances.len()),
     );
+    // A lone layer has no children to flow, so the hint only applies to nested ones.
+    if map.flex_count == 0 && map.fixed.is_empty() && map.nested && !map.flex_in_templates() {
+        map.warnings.insert(0, NO_AUTO_LAYOUT.into());
+    }
     if let Some(stylesheet) = rules {
         map.operations
             .push(Operation::StylesheetInsert { stylesheet });
@@ -243,6 +257,7 @@ impl Mapper<'_> {
             return Err("The Figma file contains too many nested layers. Simplify the layer tree and import again.".into());
         }
         self.layer_count += 1;
+        self.nested |= parent_layer.is_some();
         let start = self.operations.len();
         let mut overridden;
         let node = if let Some(overrides) = overrides {
@@ -304,6 +319,30 @@ impl Mapper<'_> {
             .then(|| self.graph.component_of(node))
             .flatten();
         let children = master.unwrap_or(node);
+        if !node.layout.mode.is_auto() {
+            let grid = "grid imported with fixed positions";
+            let component = (node.node_type == NodeType::Instance)
+                .then(|| self.graph.component_of(node))
+                .flatten();
+            let fixed = if self.grids.contains(&node.id) {
+                Some((node.id, grid))
+            } else {
+                component.and_then(|component| {
+                    if self.grids.contains(&component.id) {
+                        Some((component.id, grid))
+                    } else if component.layout.mode.is_auto() {
+                        Some((component.id, "Auto Layout from its component imported with fixed positions"))
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some((id, message)) = fixed
+                && self.fixed.insert(id)
+            {
+                self.warn(node, message);
+            }
+        }
         // Boolean geometry is already composited into its editable SVG paths.
         if !(vector && node.node_type == NodeType::BooleanOperation) {
             let next_overrides = if master.is_some() {
@@ -357,11 +396,13 @@ impl Mapper<'_> {
             let first = self.instances.len();
             let (operations, masters, warnings) = (self.operations.len(), self.masters.len(), self.warnings.len());
             let counts = (self.node_count, self.layer_count, self.flex_count);
+            let fixed = self.fixed.clone();
             if self.layer(source, None, 0.0, None, [0.0, 0.0], 0, None).is_err() {
                 self.operations.truncate(operations);
                 self.masters.truncate(masters);
                 self.instances.truncate(first);
                 self.warnings.truncate(warnings);
+                self.fixed = fixed;
                 (self.node_count, self.layer_count, self.flex_count) = counts;
                 self.warn(source, "component master could not fit; imported its instances as editable layers");
                 continue;
@@ -370,6 +411,15 @@ impl Mapper<'_> {
         }
         (self.node_count, self.layer_count, self.flex_count) = visible_counts;
         visible_layers
+    }
+
+    /// Whether a component kept by `link_components` has an Auto Layout layer.
+    fn flex_in_templates(&self) -> bool {
+        self.operations.iter().any(|op| {
+            matches!(op, Operation::ComponentDefine { template, .. } if template.iter().any(|node| {
+                node.as_element().is_some_and(|element| element.styles.contains_key("flex-direction"))
+            }))
+        })
     }
 
     fn link_components(

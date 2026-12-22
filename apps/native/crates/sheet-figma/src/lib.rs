@@ -7,12 +7,13 @@
 mod mapping;
 mod rest;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Read};
 use std::path::Path;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use grafta_model::SceneGraph;
+use grafta_schema::{Field, Guid, StackMode, Wire as _};
 
 pub use mapping::{ImportPlan, Placement};
 pub use rest::{FileLink, fetch, file_link, from_rest};
@@ -23,6 +24,8 @@ const MAX_IMAGE: u64 = 64 * 1024 * 1024;
 
 pub struct FigmaImport {
     graph: SceneGraph,
+    /// Grid auto layouts, which the scene graph can only hold as fixed frames.
+    grids: HashSet<Guid>,
     warnings: Vec<String>,
     /// The Figma file's name, when the source carries one.
     name: Option<String>,
@@ -127,8 +130,16 @@ fn decode_canvas(bytes: &[u8], images: Vec<(String, Vec<u8>)>) -> Result<FigmaIm
     let file = figfile::parse_canvas(bytes, Vec::new()).map_err(|err| unreadable(&err))?;
     let mut graph = grafta_model::build_scene_graph(&file).map_err(|err| unreadable(&err))?;
     graph.images = images;
+    let grids = file
+        .node_changes
+        .array(Field::NodeChanges)
+        .iter()
+        .filter(|node| node.is(Field::StackMode, StackMode::Grid))
+        .filter_map(|node| node.guid(Field::Guid))
+        .collect();
     Ok(FigmaImport {
         graph,
+        grids,
         warnings: Vec::new(),
         name: None,
     })
@@ -180,6 +191,7 @@ impl FigmaImport {
     ) -> Result<ImportPlan, String> {
         mapping::plan(
             &self.graph,
+            &self.grids,
             document,
             placement,
             image_sources,
