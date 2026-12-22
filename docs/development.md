@@ -152,30 +152,28 @@ git tag v1.0.0 && git push origin v1.0.0
 
 ### Review imported component links
 
-Use the same design for the library and the consuming kit. Select multiple files
-when importing, or add files to the open design individually in either order.
-Each import has its own revision. From `apps/native`, build the offline tool
-with `cargo build -p sheet-db --bin sheet-relink`. Work on a copy of the library
-(including assets) with Sheet closed. For example, if the library was imported
-at revision 2 and the kit at revision 1, with the design now at revision 5, run
+Import the library and the consuming kit into the same design, either together
+or separately in either order. On Main, choose **File → Review Component Links…**
+or use the import report in Export. Pick the library first and the import to
+update second. The review counts source locations, including nested template
+layers. One template link can update multiple live copies. Click a component
+group to exclude or include it. Apply saves the selection as one undoable edit.
+The original definitions stay in the design.
 
-```sh
-target/debug/sheet-relink ./copy/sheet.db
-target/debug/sheet-relink ./copy/sheet.db DESIGN_ID 2 1 > review.txt
-target/debug/sheet-relink ./copy/sheet.db DESIGN_ID 2 1 --apply 5
-target/debug/sheet-relink ./copy/sheet.db DESIGN_ID --undo 6
-```
+Sheet stores the import name, file-local symbol IDs, available published keys,
+library move history and mapped layer references in the import transaction.
+The review runs off the UI thread against a specific revision. Older imports
+can still compare their existing instances structurally. To recover nested
+references missing from older imports, import both files into a fresh design.
 
-The first command lists revisions with sample names and counts. Review shows
-the current instance IDs, proposed definition changes and skip reasons. Apply
-rechecks all matches and saves the eligible set together only at the specified
-head. Undo accepts only the latest relink revision. Undoing that reversal redoes
-the links. Original definitions stay available.
+Linking editable layers requires a shared published identity and compatible
+structure. The matcher compares ordered elements, attributes, vector paths and
+styles, journals supported differences, and verifies that every bound node
+renders identically. It skips conflicting or ambiguous identities, unsupported
+overrides, slots, code components and incompatible geometry. This workflow
+does not synchronize separate designs.
 
-This operates on main-design transactions with explicit instance IDs. It
-cannot recover flattened layers or share definitions between designs. A
-unique name in the chosen library is only a candidate. Ordered templates,
-interfaces and rendered live nodes must agree. Color and root flex-shrink
-differences become local overrides. Nested bindings, slots, code components,
-ambiguous names and unsupported differences are skipped. The importer itself
-does not automatically switch definitions.
+For an optional local integration test, set `SHEET_TEST_LIBRARY` and
+`SHEET_TEST_KIT` to paths of related Figma exports within the build's capacity.
+Run `cargo test -p sheet imported_library_links_round_trip -- --ignored --nocapture`
+from `apps/native`. The test uses a temporary library.

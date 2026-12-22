@@ -245,6 +245,37 @@ mod components {
     }
 
     #[test]
+    fn linking_a_nested_symbol_rebinds_its_copies_and_replays_library_edits() {
+        let define = |id: &str, nodes: Vec<Node>| Operation::ComponentDefine {
+            component: Component { id: id.into(), name: id.into(), template_root_ids: vec![nodes[0].id().into()], stylesheet_id: None, description: None, props: vec![], program: None },
+            template: nodes, stylesheet: None,
+        };
+        let mut icon = el("icon", Some("panel"), "div");
+        if let Node::Element(e) = &mut icon { e.styles.insert("width".into(), "16px".into()); }
+        let doc = run(&with_button(), vec![
+            define("symbol", vec![el("art", None, "div"), el("shape", Some("art"), "span")]),
+            define("kit", vec![el("panel", None, "div"), icon, el("path", Some("icon"), "span")]),
+            Operation::InstanceCreate { id: Some("outer".into()), root_id: Some("copy".into()), component_id: "kit".into(), parent_id: Some("f".into()), order: 1., props: Default::default(), slots: Default::default() },
+        ]).document;
+        let op = doc.plan_layer_link("icon", "symbol").unwrap();
+        let result = run(&doc, vec![op.clone()]);
+        let linked = &result.document;
+        assert_eq!(linked.nodes, doc.nodes);
+        assert!(linked.instance_rooted_at("icon").unwrap().populated);
+        assert_eq!(linked.instance_rooted_at("copy-icon").unwrap().bindings["copy-path"], "shape");
+        assert!(!linked.instances["outer"].bindings.contains_key("copy-path"));
+        assert!(linked.apply(&Transaction::new("duplicate", vec![op])).is_err());
+        let edit = run(linked, vec![Operation::NodePatch { id:"shape".into(), patch:NodePatch::Element {
+            tag:None, attributes:Default::default(),styles:[("color".into(),Some("red".into()))].into(),
+        }}]);
+        for id in ["path","copy-path"] { assert_eq!(edit.document.element(id).unwrap().styles["color"], "red"); }
+        assert_eq!(edit.document.element("copy-icon").unwrap().styles["width"], "16px");
+        let undo = linked.apply(&result.inverse).unwrap();
+        assert_eq!(undo.document, doc);
+        assert_eq!(undo.document.apply(&undo.inverse).unwrap().document, *linked);
+    }
+
+    #[test]
     fn relink_skips_usage_inside_a_template() {
         let doc = relink_fixture();
         let doc = run(&doc, vec![Operation::InstanceCreate {

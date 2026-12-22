@@ -1100,7 +1100,7 @@ impl Call<'_> {
             return Err(ToolError("Layer locks and visibility are controlled by the designer in Layers. Nothing was changed.".into()));
         }
         if tx.operations.iter().any(|op| matches!(op,
-            Operation::InstanceRestore { .. } | Operation::InstanceRelink { .. } | Operation::ComponentSetProgram { .. } | Operation::InstanceSetSource { .. }
+            Operation::InstanceRestore { .. } | Operation::InstanceRelink { .. } | Operation::InstanceBindLayers { .. } | Operation::ComponentSetProgram { .. } | Operation::InstanceSetSource { .. }
             | Operation::SubtreeInsert { .. } | Operation::SubtreeRestore { .. }
             | Operation::ComponentDefine { component: sheet_model::Component { program: Some(_), .. }, .. }
         )) {

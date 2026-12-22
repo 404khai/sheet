@@ -137,6 +137,8 @@ pub enum Operation {
     InstanceSetOverride { instance_id: String, id: NodeId, #[serde(rename = "override")] value: Override },
     #[serde(rename = "instance.clearOverride", rename_all = "camelCase")]
     InstanceClearOverride { instance_id: String, id: NodeId },
+    #[serde(rename = "instance.bindLayers")]
+    InstanceBindLayers { records: Vec<crate::relink::LayerLink>, detach: bool },
     #[serde(rename = "instance.relink")]
     InstanceRelink { before: Box<Instance>, after: Box<Instance> },
     #[serde(rename = "instance.restore")]
@@ -144,7 +146,28 @@ pub enum Operation {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FigmaMaster {
+    /// File-local symbol ID. Only published keys can be compared across imports.
+    pub guid: String,
+    pub name: String,
+    pub key: Option<String>,
+    pub history: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FigmaSources {
+    pub name: Option<String>,
+    pub masters: BTreeMap<String, FigmaMaster>,
+    /// Sheet definition ID → file-local symbol ID.
+    pub definitions: BTreeMap<String, String>,
+    /// Sheet layer or template layer ID → file-local symbol ID, including editable fallbacks.
+    pub references: BTreeMap<NodeId, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Transaction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figma: Option<Box<FigmaSources>>,
     pub id: String,
     pub label: String,
     pub operations: Vec<Operation>,
@@ -152,7 +175,7 @@ pub struct Transaction {
 
 impl Transaction {
     pub fn new(label: impl Into<String>, operations: Vec<Operation>) -> Transaction {
-        Transaction { id: crate::new_id("tx"), label: label.into(), operations }
+        Transaction { figma: None, id: crate::new_id("tx"), label: label.into(), operations }
     }
 }
 
@@ -879,6 +902,10 @@ impl Document {
                     }
                     remove_subtree(&mut doc, &root, &mut inverse, &mut changed);
                 }
+                Operation::InstanceBindLayers { records, detach } => {
+                    doc.bind_layers(records, *detach, &mut changed).map_err(comp)?;
+                    inverse.push(Operation::InstanceBindLayers { records: records.clone(), detach: !detach });
+                }
                 Operation::InstanceRelink { before, after } => {
                     if doc.instances.get(&before.id) != Some(before.as_ref()) {
                         return Err(comp("The instance changed. Review the matches again."));
@@ -982,7 +1009,7 @@ impl Document {
         inverse.reverse();
         Ok(TransactionResult {
             document: doc,
-            inverse: Transaction { id: crate::new_id("tx"), label: format!("Undo {}", tx.label), operations: inverse },
+            inverse: Transaction { figma: None, id: crate::new_id("tx"), label: format!("Undo {}", tx.label), operations: inverse },
             changed,
         })
     }

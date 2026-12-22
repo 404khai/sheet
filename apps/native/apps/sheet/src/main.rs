@@ -16,6 +16,7 @@ mod agent_motion;
 mod app_icon;
 mod code_clipboard;
 mod figma_import;
+mod relink;
 mod component_props;
 mod comments;
 mod spacing;
@@ -671,6 +672,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let presence = s.presence.clone();
     let mut changed = onboarding::poll(s, tx);
     changed |= s.poll_figma_import(tx);
+    changed |= relink::poll(s, tx);
     changed |= repository::poll(s, tx);
     changed |= repository::picker::poll(s, tx);
     if let Some((_, until)) = &mut s.git_home_error {
@@ -900,6 +902,9 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(m) = &s.menu {
         root = root.child(menu::view(&s.theme(cx), m, s));
     }
+    if let Some(review) = &s.figma_import.review {
+        root = root.child(relink::view(&s.theme(cx), review));
+    }
     if let Some(dialog) = &s.figma_import.link_dialog {
         root = root.child(figma_import::link_dialog(&s.theme(cx), dialog));
     }
@@ -971,7 +976,7 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    if s.palette.is_some() || s.menu.is_some() || s.paint_picker.is_some() || s.figma_import.link_dialog.is_some()
+    if s.palette.is_some() || s.menu.is_some() || s.paint_picker.is_some() || s.figma_import.link_dialog.is_some() || s.figma_import.review.is_some()
         || s.editor().is_some_and(|e| e.property_editor.is_some() || e.layout_preview.is_some() || e.reset_preview.is_some() || e.svg_draft.is_some())
     {
         return false;
@@ -1029,7 +1034,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.editor().is_some_and(|e| e.review.is_some() || e.visual_review.is_some() || e.comment_picture_open()) {
         return false;
     }
-    if s.figma_import.link_dialog.is_some() {
+    if s.figma_import.link_dialog.is_some() || s.figma_import.review.is_some() {
         return false;
     }
     if onboarding::on_key(s, ev, tx) {

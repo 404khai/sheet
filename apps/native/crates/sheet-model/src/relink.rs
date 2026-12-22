@@ -127,3 +127,265 @@ impl Document {
         Ok(next)
     }
 }
+
+use crate::{NodeId, components::MAX_INSTANCES};
+use std::collections::{BTreeMap, HashSet};
+
+/// An editable import fallback can already be part of a component template.
+/// Keep the placeholder bound to its owner, moving its descendants to the
+/// nested instance in every materialized copy, as in clipboard insertion.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LayerLink {
+    pub instance: Instance,
+    pub parent: Option<String>,
+    pub moved: BTreeMap<NodeId, NodeId>,
+}
+
+impl Document {
+    pub fn plan_layer_link(&self, root: &str, target: &str) -> Result<Operation, String> {
+        let records = self.layer_links(root, target)?;
+        Ok(Operation::InstanceBindLayers {
+            records,
+            detach: false,
+        })
+    }
+
+    fn layer_links(&self, root: &str, target: &str) -> Result<Vec<LayerLink>, String> {
+        let component = self
+            .components
+            .get(target)
+            .ok_or("missing library component")?;
+        let [base] = &component.template_root_ids[..] else {
+            return Err("unsupported roots".into());
+        };
+        if !component.props.is_empty()
+            || component.program.is_some()
+            || component.stylesheet_id.is_some()
+        {
+            return Err("unsupported library interface".into());
+        }
+        let owner = self.template_owner(root);
+        if let Some(key) = &owner {
+            let parent = &self.components[key];
+            if key == target
+                || parent.template_root_ids.iter().any(|r| r == root)
+                || parent.program.is_some()
+                || parent.slot_targets().next().is_some()
+            {
+                return Err("recursive or slotted template".into());
+            }
+        }
+        let index = self.index();
+        let mut pairs = vec![(root, base.as_str())];
+        let mut instance = Instance {
+            id: crate::new_id("instance"),
+            root_id: root.into(),
+            component_id: target.into(),
+            bindings: BTreeMap::new(),
+            overrides: BTreeMap::new(),
+            props: BTreeMap::new(),
+            source: None,
+            populated: owner.is_some(),
+        };
+        let mut has_path = false;
+        let mut scaled = false;
+        while let Some((id, model)) = pairs.pop() {
+            if self.is_bound(id)
+                || self.is_bound(model)
+                || instance
+                    .bindings
+                    .insert(id.to_owned(), model.to_owned())
+                    .is_some()
+            {
+                return Err("already bound or nested library definition".into());
+            }
+            let live = self.nodes.get(id).ok_or("missing layer")?;
+            let template = self.nodes.get(model).ok_or("missing template layer")?;
+            let (Node::Element(a), Node::Element(b)) = (live, template) else {
+                return Err("text requires a prop mapping".into());
+            };
+            if a.namespace != b.namespace
+                || a.tag != b.tag
+                || index.children(id).len() != index.children(model).len()
+            {
+                return Err("different layer structure".into());
+            }
+            has_path |= a.tag == "path" && a.attributes.get("d").is_some_and(|d| !d.is_empty());
+            let mut attributes = BTreeMap::new();
+            let mut properties = BTreeMap::new();
+            for key in a.attributes.keys().chain(b.attributes.keys()) {
+                if a.attributes.get(key) != b.attributes.get(key) {
+                    if id != root || key.as_str() != crate::NAME_ATTRIBUTE {
+                        return Err("different attributes or vector path".into());
+                    }
+                    attributes.insert(key.to_string(), a.attributes.get(key).cloned());
+                }
+            }
+            for key in a.styles.keys().chain(b.styles.keys()) {
+                if a.styles.get(key) != b.styles.get(key) {
+                    // Figma converts fixed geometry to percentages of the instance size.
+                    // Preserve that conversion only for identical vector artwork.
+                    if id != root
+                        && matches!(key.as_str(), "width" | "height" | "left" | "top")
+                        && [a, b]
+                            .iter()
+                            .all(|e| e.styles.get(key).is_some_and(|v| v.ends_with('%')))
+                    {
+                        scaled = true;
+                    } else if key.as_str() != "color"
+                        && !(id == root
+                            && matches!(
+                                key.as_str(),
+                                "position"
+                                    | "left"
+                                    | "top"
+                                    | "right"
+                                    | "bottom"
+                                    | "flex-shrink"
+                                    | "display"
+                                    | "width"
+                                    | "height"
+                            ))
+                    {
+                        return Err("different geometry or styling".into());
+                    }
+                    properties.insert(key.to_string(), a.styles.get(key).cloned());
+                }
+            }
+            if !attributes.is_empty() || !properties.is_empty() {
+                instance.overrides.insert(
+                    id.into(),
+                    Override::Attributes {
+                        attributes,
+                        properties,
+                    },
+                );
+            }
+            pairs.extend(
+                index
+                    .children(id)
+                    .iter()
+                    .zip(index.children(model))
+                    .map(|(a, b)| (a.as_str(), b.as_str())),
+            );
+        }
+        if scaled && !has_path {
+            return Err("different layout geometry".into());
+        }
+        for id in instance.bindings.keys() {
+            if self.render_live(&instance, id)?.as_ref() != self.nodes.get(id) {
+                return Err("appearance would change".into());
+            }
+        }
+        let mut copies = vec![];
+        if let Some(owner) = owner {
+            for outer in self.instances.values().filter(|v| v.component_id == owner) {
+                if outer.populated
+                    || outer.source.is_some()
+                    || self.parent_instance(outer).is_some()
+                {
+                    return Err("unsupported nested owner".into());
+                }
+                let by_template: HashMap<_, _> =
+                    outer.bindings.iter().map(|(a, b)| (b, a)).collect();
+                let live_root = by_template
+                    .get(&root.to_string())
+                    .ok_or("missing nested copy")?;
+                let mut child = Instance {
+                    id: crate::new_id("instance"),
+                    root_id: (*live_root).clone(),
+                    populated: false,
+                    bindings: Default::default(),
+                    overrides: Default::default(),
+                    ..instance.clone()
+                };
+                let mut moved = BTreeMap::new();
+                for (placeholder, model) in &instance.bindings {
+                    let live = *by_template
+                        .get(placeholder)
+                        .ok_or("incomplete nested copy")?;
+                    if outer.overrides.contains_key(live) || self.instance_rooted_at(live).is_some()
+                    {
+                        return Err("nested copy has independent overrides".into());
+                    }
+                    if placeholder != root {
+                        moved.insert(live.clone(), placeholder.clone());
+                    }
+                    child.bindings.insert(live.clone(), model.clone());
+                }
+                let mut resolved = child.clone();
+                resolved.inherit_overrides(&instance);
+                for id in child.bindings.keys() {
+                    if self.render_live(&resolved, id)?.as_ref() != self.nodes.get(id) {
+                        return Err("nested appearance would change".into());
+                    }
+                }
+                copies.push(LayerLink {
+                    instance: child,
+                    parent: Some(outer.id.clone()),
+                    moved,
+                });
+            }
+        }
+        copies.insert(
+            0,
+            LayerLink {
+                instance,
+                parent: None,
+                moved: Default::default(),
+            },
+        );
+        if self.instances.len() + copies.len() > MAX_INSTANCES {
+            return Err("instance limit".into());
+        }
+        Ok(copies)
+    }
+
+    pub(crate) fn bind_layers(
+        &mut self,
+        records: &[LayerLink],
+        detach: bool,
+        changed: &mut HashSet<String>,
+    ) -> Result<(), String> {
+        let first = records.first().ok_or("empty layer link")?;
+        if !detach {
+            let mut plan =
+                self.layer_links(&first.instance.root_id, &first.instance.component_id)?;
+            for (expected, provided) in plan.iter_mut().zip(records) {
+                expected.instance.id.clone_from(&provided.instance.id);
+            }
+            if plan != records {
+                return Err("Layers changed. Review links again.".into());
+            }
+        }
+        for record in records {
+            let inst = &record.instance;
+            if detach {
+                if self.instances.remove(&inst.id).as_ref() != Some(inst) {
+                    return Err("The linked instance changed.".into());
+                }
+            } else if self
+                .instances
+                .insert(inst.id.clone(), inst.clone())
+                .is_some()
+            {
+                return Err("Duplicate instance ID.".into());
+            }
+            if let Some(parent) = &record.parent {
+                let outer = self
+                    .instances
+                    .get_mut(parent)
+                    .ok_or("missing parent instance")?;
+                for (live, template) in &record.moved {
+                    if detach {
+                        outer.bindings.insert(live.clone(), template.clone());
+                    } else {
+                        outer.bindings.remove(live);
+                    }
+                }
+            }
+            changed.extend(inst.bindings.keys().cloned());
+        }
+        Ok(())
+    }
+}

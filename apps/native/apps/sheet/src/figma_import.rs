@@ -38,6 +38,7 @@ pub struct Report {
 pub struct ImportState {
     job: Option<Job>,
     pub link_dialog: Option<LinkDialog>,
+    pub review: Option<crate::relink::Dialog>,
 }
 
 pub struct LinkDialog {
@@ -350,7 +351,11 @@ impl App {
             }
         });
         if let Some(ed) = editor {
-            ed.status = Some(format!("{summary} See the import report in Export."));
+            ed.status = Some(if job.imported > 1 {
+                format!("{summary} Use File → Review Component Links to connect libraries.")
+            } else {
+                format!("{summary} See the import report in Export.")
+            });
             ed.figma_report = Some(Report { summary, details: job.reports });
         } else {
             self.figma_error(format!("{summary} {}", job.reports.join(" ")));
@@ -392,7 +397,8 @@ impl Editor {
                 .into_iter()
                 .next()
                 .ok_or("No Figma layers were selected for import.")?;
-            let tx = Transaction::new("Import from Figma", plan.operations);
+            let mut tx = Transaction::new("Import from Figma", plan.operations);
+            tx.figma = Some(Box::new(plan.sources));
             let branch = self.branch.as_ref().map(|branch| branch.id.as_str());
             match db
                 .apply_import(&self.design.id, branch, self.revision(), &tx, &assets)
@@ -537,6 +543,7 @@ pub fn link_dialog(t: &Theme, dialog: &LinkDialog) -> El {
 pub fn controls(t: &Theme, report: Option<&Report>) -> El {
     let mut body = col().w_full().gap(6.0);
     if let Some(report) = report {
+        body = body.child(secondary(t, "figma/review", "Review component links…").on_press(crate::relink::open));
         body = body.child(label("Import", ty::LABEL, t.muted_fg)).child(label(report.summary.clone(), ty::SM, t.ink).wrap().w_full());
         for detail in report.details.iter().take(100) {
             body = body.child(label(detail.clone(), ty::XS, t.muted_fg).wrap().w_full());
@@ -635,6 +642,95 @@ mod tests {
             1
         );
         assert!(rt.state.figma_import.job.is_none());
+    }
+
+    #[test]
+    fn review_links_in_the_editor_and_undo() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = App::init_at(directory.path().join("sheet.db"), true);
+        app.create();
+        for (id, name) in [("7:1", "Library"), ("42:1", "Kit")] {
+            let source = sheet_figma::from_rest(&serde_json::json!({
+                "name":name, "document":{"id":id,"type":"COMPONENT","name":"Badge","size":{"x":20,"y":20}}
+            })).unwrap();
+            app.with_editor(|ed, db| { ed.apply_figma(db, &source, &Destination::Pages).unwrap(); });
+        }
+        let before = app.editor().unwrap().doc.clone();
+        let mut rt = Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
+        rt.update(crate::relink::open);
+        let mut time = 0.;
+        for key in ["relink/import/0", "relink/import/1", "relink/group/0", "relink/group/0", "relink/apply"] {
+            let start = std::time::Instant::now();
+            loop {
+                time += 0.1;
+                rt.update(|app, tx| { crate::relink::poll(app, tx); });
+                rt.frame(time);
+                if let Some((x,y)) = rt.find(key) {
+                    rt.pointer_down(x,y);
+                    rt.frame(time + 0.02);
+                    rt.pointer_up(x,y);
+                    rt.frame(time + 0.04);
+                    break;
+                }
+                assert!(start.elapsed().as_secs()<5, "missing {key}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        for _ in 0..500 {
+            rt.update(|app, tx| { crate::relink::poll(app, tx); });
+            if rt.state.editor().unwrap().revision() == 3 { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let ed = rt.state.editor().unwrap();
+        assert_eq!(ed.revision(), 3);
+        assert_eq!(ed.doc.nodes, before.nodes);
+        let linked = ed.doc.instances.clone();
+        assert_ne!(linked, before.instances);
+        rt.state.with_editor(|ed, db| {
+            ed.undo(db);
+            assert_eq!(ed.doc.instances, before.instances);
+            ed.redo(db);
+            assert_eq!(ed.doc.instances, linked);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires two related Figma exports and capacity for the combined design"]
+    fn imported_library_links_round_trip() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = App::init_at(directory.path().join("sheet.db"), true);
+        app.create();
+        for key in ["SHEET_TEST_LIBRARY", "SHEET_TEST_KIT"] {
+            let path = PathBuf::from(std::env::var_os(key).expect("fixture path"));
+            let source = sheet_figma::from_path(&path).unwrap();
+            app.with_editor(|editor, db| {
+                editor.apply_figma(db, &source, &Destination::Pages).unwrap();
+                eprintln!("{key}: {} nodes, {} definitions, {} instances", editor.doc.nodes.len(), editor.doc.components.len(), editor.doc.instances.len());
+            });
+        }
+        app.with_editor(|editor, db| {
+            let id = &editor.design.id;
+            let batches = db.figma_imports(id, editor.revision()).unwrap();
+            assert_eq!(batches.len(), 2);
+            let before = &editor.doc;
+            let report = batches[1].review(before, &batches[0], |i, n| {
+                if i % 1024 == 0 { eprintln!("Reviewed {i}/{n}"); }
+            });
+            eprintln!("{} references, {} groups, skipped {:?}", report.total, report.groups.len(), report.skipped);
+            let ops: Vec<_> = report.groups.into_values().flatten().collect();
+            eprintln!("{} links", ops.len());
+            assert!(!ops.is_empty());
+            let tx = Transaction::new("Relink components", ops);
+            let Applied::Applied { document, inverse, .. } = db.apply(id, editor.revision(), &tx, "editor").unwrap() else { panic!("stale") };
+            eprintln!("{} instance records after relink", document.instances.len());
+            assert_eq!(document.nodes, before.nodes);
+            assert_eq!(document.components, before.components);
+            assert_eq!(sheet_model::Document::parse(&document.to_json()).unwrap(), *document);
+            let undo = document.apply(&inverse).unwrap();
+            assert_eq!(undo.document.instances, before.instances);
+            assert_eq!(undo.document.nodes, before.nodes);
+            assert_eq!(undo.document.apply(&undo.inverse).unwrap().document, *document);
+        });
     }
 
     #[test]
