@@ -137,6 +137,8 @@ pub enum Operation {
     InstanceSetOverride { instance_id: String, id: NodeId, #[serde(rename = "override")] value: Override },
     #[serde(rename = "instance.clearOverride", rename_all = "camelCase")]
     InstanceClearOverride { instance_id: String, id: NodeId },
+    #[serde(rename = "instance.relink")]
+    InstanceRelink { before: Box<Instance>, after: Box<Instance> },
     #[serde(rename = "instance.restore")]
     InstanceRestore { instance: Instance },
 }
@@ -876,6 +878,20 @@ impl Document {
                         }
                     }
                     remove_subtree(&mut doc, &root, &mut inverse, &mut changed);
+                }
+                Operation::InstanceRelink { before, after } => {
+                    if doc.instances.get(&before.id) != Some(before.as_ref()) {
+                        return Err(comp("The instance changed. Review the matches again."));
+                    }
+                    // The inverse removes any style overrides synthesized during the forward swap.
+                    if doc.relinked(before, &after.component_id).as_ref().ok() != Some(after.as_ref())
+                        && doc.relinked(after, &before.component_id).as_ref().ok() != Some(before.as_ref())
+                    {
+                        return Err(comp("The templates or overrides changed. Review the matches again."));
+                    }
+                    changed.extend(before.bindings.keys().cloned());
+                    doc.instances.insert(before.id.clone(), *after.clone());
+                    inverse.push(Operation::InstanceRelink { before: after.clone(), after: before.clone() });
                 }
                 Operation::InstanceRestore { instance } => {
                     // An upsert: it repairs pruned records alongside the inserts that rebuild them.

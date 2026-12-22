@@ -181,6 +181,78 @@ mod components {
         .document
     }
 
+    fn relink_fixture() -> Document {
+        let mut ops = vec![];
+        for (key, label) in [("library", "Go"), ("other", "Go"), ("near", "No")] {
+            let root = format!("{key}-root");
+            ops.push(Operation::ComponentDefine {
+                component: Component { id: key.into(), name: "Button".into(), template_root_ids: vec![root.clone()], stylesheet_id: None, description: None, props: vec![], program: None },
+                template: vec![el(&root, None, "button"), text(&format!("{key}-text"), &root, label)],
+                stylesheet: None,
+            });
+        }
+        ops.push(Operation::InstanceCreate { id: Some("use".into()), root_id: None, component_id: "c".into(), parent_id: Some("f".into()), order: 1.0, props: Default::default(), slots: Default::default() });
+        run(&with_button(), ops).document
+    }
+
+    #[test]
+    fn relink_preserves_descendant_overrides_and_round_trips() {
+        let doc = relink_fixture();
+        let live = doc.instances["use"].bindings.iter().find(|(_, t)| *t == "tt").unwrap().0.clone();
+        let doc = run(&doc, vec![Operation::InstanceSetOverride {
+            instance_id: "use".into(), id: live.clone(), value: Override::Text { text: "Buy".into() },
+        }]).document;
+        let op = doc.plan_relink("use", &["library".into()]).unwrap();
+        let result = run(&doc, vec![op]);
+        assert_eq!(result.document.nodes, doc.nodes);
+        assert_eq!(result.document.instances["use"].bindings[&live], "library-text");
+        assert_eq!(result.document.instances["use"].overrides, doc.instances["use"].overrides);
+        let undo = result.document.apply(&result.inverse).unwrap();
+        assert_eq!(undo.document, doc);
+        assert_eq!(undo.document.apply(&undo.inverse).unwrap().document, result.document);
+    }
+
+    #[test]
+    fn relink_refuses_ambiguity_near_matches_and_stale_batches() {
+        let doc = relink_fixture();
+        assert!(doc.plan_relink("use", &["library".into(), "other".into()]).unwrap_err().contains("ambiguous"));
+        assert!(doc.plan_relink("use", &["near".into()]).is_err());
+        let op = doc.plan_relink("use", &["library".into()]).unwrap();
+        assert!(doc.apply(&Transaction::new("stale", vec![op.clone(), op])).is_err());
+        assert_eq!(doc.instances["use"].component_id, "c");
+    }
+
+    #[test]
+    fn relink_journals_absent_styles_and_follows_future_library_edits() {
+        let doc = run(&relink_fixture(), vec![Operation::NodePatch {
+            id: "library-root".into(),
+            patch: NodePatch::Element {
+                tag: None, attributes: Default::default(),
+                styles: [("color".into(), Some("blue".into())), ("flex-shrink".into(), Some("0".into()))].into(),
+            },
+        }]).document;
+        let op = doc.plan_relink("use", &["library".into()]).unwrap();
+        let linked = run(&doc, vec![op]);
+        let usage = &linked.document.instances["use"];
+        let Override::Attributes { properties, .. } = &usage.overrides[&usage.root_id] else { panic!("expected style journal") };
+        assert_eq!(properties["color"], None);
+        assert_eq!(properties["flex-shrink"], None);
+        assert_eq!(linked.document.apply(&linked.inverse).unwrap().document, doc);
+        let edited = run(&linked.document, vec![Operation::NodePatch {
+            id: "library-text".into(), patch: NodePatch::Text { text: "Updated".into() },
+        }]);
+        assert_eq!(texts(&edited.document).iter().filter(|s| **s == "Updated").count(), 2);
+    }
+
+    #[test]
+    fn relink_skips_usage_inside_a_template() {
+        let doc = relink_fixture();
+        let doc = run(&doc, vec![Operation::InstanceCreate {
+            id: Some("nested".into()), root_id: None, component_id: "c".into(), parent_id: Some("other-root".into()), order: 2.0, props: Default::default(), slots: Default::default(),
+        }]).document;
+        assert!(doc.plan_relink("nested", &["library".into()]).unwrap_err().contains("nested"));
+    }
+
     #[test]
     fn instances_follow_their_template_and_keep_overrides() {
         let doc = with_button();

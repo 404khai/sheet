@@ -149,3 +149,33 @@ git tag v1.0.0 && git push origin v1.0.0
 ```
 
 [.github/workflows/release-cache.yml](../.github/workflows/release-cache.yml) keeps the Cargo cache warm on `main` (GitHub lets a tag run restore only caches from its own ref or the default branch). It rebuilds when `Cargo.lock` or the toolchain changes and touches the cache weekly so it is not evicted. Both workflows share [.github/actions/setup-native](../.github/actions/setup-native/action.yml) so their cache keys match.
+
+### Review imported component links
+
+Use the same design for the library and the consuming kit. Select multiple files
+when importing, or add files to the open design individually in either order.
+Each import has its own revision. From `apps/native`, build the offline tool
+with `cargo build -p sheet-db --bin sheet-relink`. Work on a copy of the library
+(including assets) with Sheet closed. For example, if the library was imported
+at revision 2 and the kit at revision 1, with the design now at revision 5, run
+
+```sh
+target/debug/sheet-relink ./copy/sheet.db
+target/debug/sheet-relink ./copy/sheet.db DESIGN_ID 2 1 > review.txt
+target/debug/sheet-relink ./copy/sheet.db DESIGN_ID 2 1 --apply 5
+target/debug/sheet-relink ./copy/sheet.db DESIGN_ID --undo 6
+```
+
+The first command lists revisions with sample names and counts. Review shows
+the current instance IDs, proposed definition changes and skip reasons. Apply
+rechecks all matches and saves the eligible set together only at the specified
+head. Undo accepts only the latest relink revision. Undoing that reversal redoes
+the links. Original definitions stay available.
+
+This operates on main-design transactions with explicit instance IDs. It
+cannot recover flattened layers or share definitions between designs. A
+unique name in the chosen library is only a candidate. Ordered templates,
+interfaces and rendered live nodes must agree. Color and root flex-shrink
+differences become local overrides. Nested bindings, slots, code components,
+ambiguous names and unsupported differences are skipped. The importer itself
+does not automatically switch definitions.
