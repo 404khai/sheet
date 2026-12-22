@@ -1436,6 +1436,11 @@ fn layer_background(t: &Theme, ed: &Editor, id: &str) -> Color {
     ed.stage_fill(if cfg!(target_os = "macos") { t.canvas } else { t.surface })
 }
 
+/// Whether a frame `w` points wide on screen has room for the working ribbon beside its name.
+fn ribboned(w: f32) -> bool {
+    w >= 96.0
+}
+
 /// Selection and hover outlines, drawn in screen space over the canvas.
 fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     // Laid out in zoomed page points and shifted by the live pan, so panning moves it
@@ -1508,10 +1513,14 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
         }
         if !busy.is_empty() && let Some(frame) = dither_frame {
             for (id, x, y, w) in candidates.iter().filter(|(id, ..)| busy.contains(id)) {
-                group = group.child(
-                    crate::agent_motion::dither::dots(&format!("frame/{id}"), 9.0, frame)
-                        .absolute(x + (w - 10.0).max(0.0), y + 3.0),
-                );
+                use crate::agent_motion::dither;
+                let key = format!("frame/{id}");
+                group = group.child(if ribboned(*w) {
+                    let [rw, rh] = dither::RIBBON_SIZE;
+                    dither::ribbon(&key, frame).absolute(x + w - rw, y + (15.0 - rh) / 2.0)
+                } else {
+                    dither::dots(&key, 9.0, frame).absolute(x + (w - 10.0).max(0.0), y + 3.0)
+                });
             }
         }
         // Sort by x ascending so each candidate only checks nearby labels in the same 17pt band.
@@ -1526,8 +1535,14 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
             if ed.selected.as_ref() == Some(id) {
                 continue;
             }
+            // The name stops short of the working mark at the frame's right edge.
+            let room = if ribboned(*w) && busy.contains(id) {
+                w - crate::agent_motion::dither::RIBBON_SIZE[0] - 8.0
+            } else {
+                w.max(160.0)
+            };
             let mut width = titles.iter().filter(|[_, top, _]| (y - top).abs() < 17.0)
-                .fold(w.max(160.0), |available, &[left, _, used]| {
+                .fold(room, |available, &[left, _, used]| {
                     if left <= *x && *x < left + used { 0.0 }
                     else if left > *x { available.min(left - *x - 4.0) }
                     else { available }

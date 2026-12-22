@@ -1,6 +1,7 @@
 //! The working mark: a 3×3 grid of dots that flickers in a dither pattern
-//! while an agent works. It appears on the design's tab, its page row and the
-//! frame being edited, so you can see where an agent is from anywhere in the window.
+//! while an agent works. It appears on the design's tab and its page row. The frame
+//! being edited wears a wider ribbon of the same dots, so you can see where an agent
+//! is from anywhere in the window.
 
 use rune::{Color, El, col, el, row};
 use sheet_server::{Activity, presence::Phase};
@@ -11,6 +12,23 @@ pub(super) const LINGER_MS: i64 = 2500;
 /// How long one dither pattern stays on screen.
 pub(crate) const STEP_MS: u64 = 110;
 const PALETTE: [&str; 6] = ["#2ec5f0", "#4d6bfa", "#8b5cf6", "#d946ef", "#f97316", "#facc15"];
+
+/// The ribbon over a frame: its colors run on from the end of one row to the next.
+const RIBBON: [&str; 12] = [
+    "#0dbafb", "#1a99fb", "#2779fb", "#4565fa", "#6754f9", "#9249f4",
+    "#c344ec", "#e64cc2", "#f26a67", "#fb891b", "#fcaa0e", "#fdcb00",
+];
+const RIBBON_COLS: usize = 7;
+const RIBBON_ROWS: usize = 2;
+const RIBBON_DOT: f32 = 3.5;
+const RIBBON_PITCH: f32 = 4.5;
+/// The ribbon's size in points.
+pub(crate) const RIBBON_SIZE: [f32; 2] = [
+    (RIBBON_COLS - 1) as f32 * RIBBON_PITCH + RIBBON_DOT,
+    (RIBBON_ROWS - 1) as f32 * RIBBON_PITCH + RIBBON_DOT,
+];
+/// How many patterns a ribbon dot takes to fade from one strength to the next.
+const FADE_STEPS: u64 = 3;
 
 /// Whether `a` is still at work: running a call, or between calls.
 pub(crate) fn working(a: &Activity, now: i64) -> bool {
@@ -73,6 +91,35 @@ pub(crate) fn dots(key: &str, size: f32, frame: u64) -> El {
     grid
 }
 
+/// How strongly ribbon dot `i` shows at `frame`, from 0 to 1. Dots drift between strengths and
+/// darkness, and of a dot and the one below it one is always lit, so the ribbon never goes dark.
+fn strength(seed: u64, frame: u64, i: usize) -> f32 {
+    let (col, row) = ((i % RIBBON_COLS) as u64, (i / RIBBON_COLS) as u64);
+    // Columns start their fades on different patterns, so they never all turn at once.
+    let at = frame + mix(seed ^ col) % FADE_STEPS;
+    let stop = |n: u64| {
+        let h = mix(seed ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ col << 56);
+        if h % 2 == row { 0. } else { 0.65 + ((h >> 8) % 36) as f32 / 100. }
+    };
+    let (from, to) = (stop(at / FADE_STEPS), stop(at / FADE_STEPS + 1));
+    from + (to - from) * (at % FADE_STEPS) as f32 / FADE_STEPS as f32
+}
+
+/// The mark over a frame an agent is working in.
+pub(crate) fn ribbon(key: &str, frame: u64) -> El {
+    let seed = seed(key);
+    let [w, h] = RIBBON_SIZE;
+    let mut ribbon = el().key(format!("dither/{key}")).size(w, h).inert().a11y_hidden();
+    for i in 0..RIBBON_COLS * RIBBON_ROWS {
+        let ink = rune::color::hex(RIBBON[i % RIBBON.len()]).unwrap_or(Color::WHITE);
+        ribbon = ribbon.child(
+            el().absolute((i % RIBBON_COLS) as f32 * RIBBON_PITCH, (i / RIBBON_COLS) as f32 * RIBBON_PITCH)
+                .size(RIBBON_DOT, RIBBON_DOT).radius(RIBBON_DOT / 2.).fill(ink.alpha(strength(seed, frame, i))),
+        );
+    }
+    ribbon
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +139,21 @@ mod tests {
             previous = Some(lit);
         }
         assert!(changed > 190, "the mark should flicker, it changed {changed} times");
+    }
+
+    #[test]
+    fn the_ribbon_shimmers_without_going_dark_or_jumping() {
+        for name in 0..500 {
+            let seed = seed(&format!("frame/{name}"));
+            let dots = |frame| std::array::from_fn::<f32, { RIBBON_COLS * RIBBON_ROWS }, _>(|i| strength(seed, frame, i));
+            for frame in 0..200 {
+                let (now, next) = (dots(frame), dots(frame + 1));
+                assert!(now.iter().all(|s| (0. ..=1.).contains(s)), "{name}, frame {frame}: {now:?}");
+                assert!((0..RIBBON_COLS).all(|c| now[c].max(now[c + RIBBON_COLS]) > 0.4), "{name}, frame {frame} went dark: {now:?}");
+                assert!(now != next, "{name}, frame {frame} held still");
+                assert!(now.iter().zip(next).all(|(a, b)| (a - b).abs() <= 0.34), "{name}, frame {frame} jumped");
+            }
+        }
     }
 
     #[test]
