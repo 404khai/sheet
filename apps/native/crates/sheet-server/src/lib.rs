@@ -362,7 +362,15 @@ fn handle(shared: &Shared, db: &Db, bound: SocketAddr, mut request: Request) {
         return;
     }
     match (request.method(), path) {
-        (Method::Get, "/ready") => respond(request, 200, json!({ "ready": true }).to_string(), Vec::new()),
+        (Method::Get, "/ready") => {
+            let dir = shared.db_path.parent().unwrap_or(std::path::Path::new("."));
+            let proof = url.split_once("?challenge=").and_then(|(_, challenge)| handoff::proof(&handoff::existing_secret(dir)?, challenge));
+            let body = match proof {
+                Some(proof) => json!({ "ready": true, "proof": proof }),
+                None => json!({ "ready": true }),
+            };
+            respond(request, 200, body.to_string(), Vec::new())
+        }
         (Method::Post, "/mcp") => {
             let mut body = String::new();
             if request.as_reader().take(MAX_BODY as u64 + 1).read_to_string(&mut body).is_err() || body.len() > MAX_BODY {

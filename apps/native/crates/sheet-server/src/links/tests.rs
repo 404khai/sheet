@@ -86,7 +86,8 @@ fn a_stdio_link_is_checked_against_the_running_server() {
     let ctx_url = |server: SocketAddr| {
         let agent = Agent { session: String::new(), kind: AgentKind::Other, name: "Agent".into() };
         let ctx = Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
-        super::check_served(&ctx, server, &url).map_err(|e| e.0)
+        let secret = crate::handoff::secret(_dir.path()).expect("key");
+        super::check_served(&ctx, server, &secret, &url).map_err(|e| e.0)
     };
     assert_eq!(ctx_url(addr), Ok(()));
 
@@ -94,4 +95,36 @@ fn a_stdio_link_is_checked_against_the_running_server() {
     let other = tempfile::tempdir().expect("other data dir");
     let other = crate::spawn("127.0.0.1:0", other.path().join("sheet.db"), crate::Presence::default()).expect("other server");
     assert!(ctx_url(other).expect_err("wrong library").contains("then retry"));
+}
+
+#[test]
+fn a_stdio_link_is_never_sent_to_an_unproven_listener() {
+    let (dir, db, _, design, _) = library();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let server = listener.local_addr().expect("address");
+    // Answers 200 to anything, as an unrelated local server might.
+    let seen = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut request = [0; 2048];
+        let read = stream.read(&mut request).expect("request");
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").expect("reply");
+        String::from_utf8_lossy(&request[..read]).into_owned()
+    });
+    let secret = crate::handoff::secret(dir.path()).expect("key");
+    let agent = Agent { session: String::new(), kind: AgentKind::Other, name: "Agent".into() };
+    let ctx = Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let url = format!("http://{server}/api/handoff/{}", crate::handoff::create(&secret, &design, None).expect("token").0);
+    assert!(super::check_served(&ctx, server, &secret, &url).is_err());
+    let request = seen.join().expect("listener thread");
+    assert!(request.starts_with("GET /ready?challenge=") && !request.contains("/api/"), "{request}");
+}
+
+#[test]
+fn finished_branches_get_no_preview_link() {
+    let (_dir, db, addr, design, frame) = library();
+    let branch = db.create_draft(&design, "Branch").expect("branch");
+    let args = json!({ "designId": design, "draftId": branch.id, "rootId": frame });
+    call(&db, Some(addr), "getPlayUrl", args.clone()).expect("open branch");
+    call(&db, Some(addr), "closeBranch", json!({ "designId": design, "draftId": branch.id, "confirmed": true })).expect("close");
+    assert!(call(&db, Some(addr), "getPlayUrl", args).expect_err("closed").contains("closed"));
 }

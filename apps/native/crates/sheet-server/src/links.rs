@@ -1,7 +1,7 @@
 //! Loopback links an agent can give the person: a hand-off bundle or a browser preview.
 //! Both open only on this computer; neither publishes anything.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
@@ -21,7 +21,7 @@ pub(crate) fn handoff(ctx: &Ctx<'_>, args: &Value) -> Out {
     let secret = crate::handoff::secret(data_dir(ctx)?)?;
     let (token, expires) = crate::handoff::create(&secret, design, draft)?;
     let url = format!("http://{addr}/api/handoff/{token}");
-    check_served(ctx, addr, &url)?;
+    check_served(ctx, addr, &secret, &url)?;
     Ok(json!({ "url": url, "expiresAt": iso(expires), "revision": revision, "localOnly": true }))
 }
 
@@ -42,14 +42,19 @@ pub(crate) fn play(ctx: &Ctx<'_>, args: &Value) -> Out {
         None => false,
         Some(value) => value.as_bool().ok_or_else(|| ToolError("Pass `compare` as true or false. No link was made.".into()))?,
     };
-    let (document, revision) = load(ctx.db, design, draft)?;
+    load(ctx.db, design, draft)?;
+    // The preview refuses archived designs and finished branches, so no link to one.
+    let (revision, document) = ctx.db.live_document(design, draft).map_err(|_| {
+        ToolError("This design is archived, or the branch is applied or closed, so it has no preview. Restore or reopen it first. No link was made.".into())
+    })?;
     if !crate::play::is_frame(&document, root) {
         return Err(ToolError(format!("`rootId` must be a top-level frame, and \"{root}\" is not one. Use getTreeSummary to find frame ids. No link was made.")));
     }
     let addr = address(ctx)?;
     let expires = sheet_db::now_ms() + crate::play::TTL * 1000;
-    let mut url = crate::play::url(addr, data_dir(ctx)?, design, draft, root)?;
-    check_served(ctx, addr, &url)?;
+    let dir = data_dir(ctx)?;
+    let mut url = crate::play::url(addr, dir, design, draft, root)?;
+    check_served(ctx, addr, &crate::handoff::secret(dir)?, &url)?;
     if compare {
         url.push_str("/compare");
     }
@@ -87,28 +92,44 @@ fn address(ctx: &Ctx<'_>) -> Result<SocketAddr, ToolError> {
 }
 
 /// A stdio process serves no HTTP, so the link only works if another Sheet server with the
-/// same library accepts it. Asking it is the only way to know.
-fn check_served(ctx: &Ctx<'_>, addr: SocketAddr, url: &str) -> Result<(), ToolError> {
+/// same library accepts it. A link is a credential: it is sent only after the listener has
+/// proved it holds the signing key.
+fn check_served(ctx: &Ctx<'_>, addr: SocketAddr, secret: &str, url: &str) -> Result<(), ToolError> {
     if ctx.addr.is_some() {
         return Ok(());
     }
-    let path = url.find("/api/").map_or("", |at| &url[at..]);
-    let status = || -> std::io::Result<String> {
-        let mut stream = TcpStream::connect_timeout(&addr, PROBE_TIMEOUT)?;
-        stream.set_read_timeout(Some(PROBE_TIMEOUT))?;
-        stream.set_write_timeout(Some(PROBE_TIMEOUT))?;
-        write!(stream, "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")?;
-        let mut line = String::new();
-        BufReader::new(stream).read_line(&mut line)?;
-        Ok(line)
+    let refused = || {
+        ToolError(format!(
+            "No Sheet server on {addr} can open this library's links. Open an up to date {} on the same library, then retry.",
+            crate::APP_NAME
+        ))
     };
-    if status().is_ok_and(|line| line.split_whitespace().nth(1) == Some("200")) {
-        return Ok(());
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes)?;
+    let challenge = sheet_db::b64::encode_url(&bytes);
+    let proof = crate::handoff::proof(secret, &challenge).ok_or_else(refused)?;
+    let ready = get(addr, &format!("/ready?challenge={challenge}")).map_err(|_| refused())?;
+    if !ready.contains(&proof) {
+        return Err(refused());
     }
-    Err(ToolError(format!(
-        "No Sheet server on {addr} can open this library's links. Open {} on the same library, then retry.",
-        crate::APP_NAME
-    )))
+    // Two libraries can share a configured secret, so also ask for the link itself.
+    let path = url.find("/api/").map_or("", |at| &url[at..]);
+    let served = get(addr, path).map_err(|_| refused())?;
+    if served.split_whitespace().nth(1) != Some("200") {
+        return Err(refused());
+    }
+    Ok(())
+}
+
+/// The start of the response to a GET: enough for the status line and a readiness proof.
+fn get(addr: SocketAddr, path: &str) -> std::io::Result<String> {
+    let mut stream = TcpStream::connect_timeout(&addr, PROBE_TIMEOUT)?;
+    stream.set_read_timeout(Some(PROBE_TIMEOUT))?;
+    stream.set_write_timeout(Some(PROBE_TIMEOUT))?;
+    write!(stream, "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")?;
+    let mut head = Vec::new();
+    stream.take(4096).read_to_end(&mut head)?;
+    Ok(String::from_utf8_lossy(&head).into_owned())
 }
 
 #[cfg(test)]
