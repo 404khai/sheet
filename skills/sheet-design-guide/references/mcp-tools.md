@@ -158,7 +158,7 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 | `proposeFix` | `designId`, `draftId` | `commentId`, `commentIds` |
 | `resolveComment` | `designId`, `commentId` | `resolved`, `transactionIds` |
 | `getWebScreenshot` | `designId` | `draftId`, `rootId`, `width`, `pixelRatio`, `previewScale`, `maxPixels`, `region` |
-| `exportDesign` | `designId`, `format` | `draftId`, `styling`, `path`, `rootId`, `width`, `pixelRatio`, `embedFonts`, `fullCss` |
+| `exportDesign` | `designId`, `format` | `draftId`, `styling`, `path`, `confirmed`, `rootId`, `width`, `pixelRatio`, `embedFonts`, `fullCss` |
 | `exportCode` | `designId` | `draftId`, `rootId`, `format`, `language`, `path`, `fullCss` |
 
 ## Read results before continuing

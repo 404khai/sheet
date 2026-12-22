@@ -147,24 +147,27 @@ fn slug(name: &str) -> String {
 }
 
 pub(crate) fn design_images(db: &Db, doc: &Arc<Document>) -> sheet_render::Images {
-    if let Some(path) = db.database_path().map(std::path::Path::to_path_buf) {
+    let source: sheet_render::AssetSource = if let Some(path) = db.database_path().map(std::path::Path::to_path_buf) {
         // An incremental layout often needs no local assets at all. Resolve
         // the allowlist once, on first use, against exactly this revision.
         let doc = doc.clone();
         let ids = std::sync::OnceLock::<std::collections::HashSet<String>>::new();
-        return sheet_render::Images::new(Arc::new(move |id| {
+        Arc::new(move |id| {
             let allowed = ids.get_or_init(|| sheet_render::asset_ids_in(&doc).into_iter().collect());
             if allowed.contains(id) {
                 Db::read_asset_at(&path, id).ok().flatten().map(|(_, bytes)| bytes)
             } else {
                 None
             }
-        }), false);
-    }
-    // Snapshot the design's asset bytes while this connection is available.
-    let assets: std::collections::HashMap<String, Vec<u8>> =
-        sheet_render::asset_ids_in(doc).into_iter().filter_map(|id| db.asset_bytes(&id).ok().flatten().map(|(_, b)| (id, b))).collect();
-    sheet_render::Images::new(std::sync::Arc::new(move |id: &str| assets.get(id).cloned()), false)
+        })
+    } else {
+        // Snapshot the design's asset bytes while this connection is available.
+        let assets: std::collections::HashMap<String, Vec<u8>> =
+            sheet_render::asset_ids_in(doc).into_iter().filter_map(|id| db.asset_bytes(&id).ok().flatten().map(|(_, b)| (id, b))).collect();
+        Arc::new(move |id| assets.get(id).cloned())
+    };
+    // Both layout and painting must treat paths in authored markup as untrusted.
+    sheet_render::Images::web(source)
 }
 
 /// Renders the capture `args` asks for (rootId, width, pixelRatio).
@@ -243,6 +246,43 @@ pub(super) fn export_path(raw: &str) -> Result<std::path::PathBuf, ToolError> {
         Some(dir) if dir.is_dir() => Ok(path),
         _ => Err(ToolError(format!("The folder for \"{raw}\" does not exist. Create it first, or pick another path. Nothing was exported."))),
     }
+}
+
+fn export_exists_error(path: &std::path::Path) -> ToolError {
+    ToolError(format!(
+        "{} already exists. Choose a new path or ask the user before replacing it with confirmed: true. Nothing was exported.",
+        path.display()
+    ))
+}
+
+fn write_design_export(path: &std::path::Path, bytes: &[u8], confirmed: bool) -> Result<(), ToolError> {
+    use std::io::{ErrorKind, Write};
+
+    let failed = |e| ToolError(format!("Could not write the export to {} ({e}). Choose a file in a writable folder.", path.display()));
+    // Create new files with create_new so we respect the process umask, work on
+    // filesystems without exclusive rename (exFAT/FAT32), and never follow symlinks.
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut file) => {
+            if let Err(e) = file.write_all(bytes) {
+                let _ = std::fs::remove_file(path);
+                return Err(failed(e));
+            }
+            return Ok(());
+        }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists && !confirmed => return Err(export_exists_error(path)),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(failed(e)),
+    }
+    let dir = path.parent().ok_or("Choose a filename in an existing folder. Nothing was exported.")?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && !meta.is_symlink()
+    {
+        let _ = temp.as_file().set_permissions(meta.permissions());
+    }
+    temp.write_all(bytes).map_err(failed)?;
+    temp.persist(path).map_err(|e| failed(e.error))?;
+    Ok(())
 }
 
 fn draft_json(d: &Draft) -> Value {
@@ -727,11 +767,24 @@ impl Call<'_> {
                     "tailwind" => true,
                     other => return Err(ToolError(format!("`styling` must be css or tailwind, not \"{other}\". Nothing was exported."))),
                 };
-                // Checked before rendering so a bad path never costs a capture.
-                let target = match opt_str(args, "path") {
-                    Some(p) => Some(export_path(p)?),
-                    None => None,
+                // Checked before rendering so a bad or unconfirmed path never costs a capture.
+                let confirmed = args["confirmed"] == true;
+                let target = match args.get("path") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(raw)) if raw.trim().is_empty() => {
+                        return Err(ToolError("`path` cannot be empty; omit `path` to return the export inline, or pass an absolute file path. Nothing was exported.".into()));
+                    }
+                    Some(Value::String(raw)) => Some(export_path(raw)?),
+                    Some(_) => {
+                        return Err(ToolError("`path` must be an absolute file path string, or omit it to return the export inline. Nothing was exported.".into()));
+                    }
                 };
+                if let Some(path) = &target
+                    && !confirmed
+                    && path.symlink_metadata().is_ok()
+                {
+                    return Err(export_exists_error(path));
+                }
                 let options = crate::web_export::Options::from_args(args, format).map_err(ToolError)?;
                 let (document, revision) = load(db, design, opt_str(args, "draftId"))?;
                 let filename = format!("{}.{format}", slug(&document.name));
@@ -747,7 +800,7 @@ impl Call<'_> {
                     "json" => ("application/json", serde_json::to_string_pretty(&*document)?.into_bytes(), None),
                     _ => {
                         let image = match format { "png" => ImageFormat::Png, "webp" => ImageFormat::Webp, _ => ImageFormat::Jpeg };
-                        let shot = crate::screenshots::View::from_args(args).render(db, document, image)?;
+                        let shot = crate::screenshots::View::from_args(args).export(db, document, image, &mut meta)?;
                         (image.mime(), shot.bytes, Some((shot.width, shot.height)))
                     }
                 };
@@ -758,7 +811,7 @@ impl Call<'_> {
                     meta["height"] = json!(h);
                 }
                 if let Some(path) = target {
-                    std::fs::write(&path, &bytes).map_err(|e| ToolError(format!("Could not write the export to {} ({e}). The design is unchanged; pass a path in a folder you can write to.", path.display())))?;
+                    write_design_export(&path, &bytes, confirmed)?;
                     meta["path"] = json!(path.display().to_string());
                     return Ok(meta);
                 }
