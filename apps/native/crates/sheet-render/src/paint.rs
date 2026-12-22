@@ -210,20 +210,43 @@ fn tiles(repeat: BackgroundRepeat, w: f32, h: f32, tw: f32, th: f32) -> (i32, i3
     (count(x, w, tw), count(y, h, th))
 }
 
+/// One tile of a layer under `background-size`, or `None` when it names no size the painter
+/// resolves. Percentages are of the box. An `auto` side keeps an image's proportions; a gradient
+/// has none, so it takes the box's side.
+fn tile_size(size: &str, w: f32, h: f32, natural: Option<(f32, f32)>) -> Option<(f32, f32)> {
+    let side = |v: &str, full: f32| -> Option<Option<f32>> {
+        if v.eq_ignore_ascii_case("auto") {
+            return Some(None);
+        }
+        let px = match v.strip_suffix('%') {
+            Some(percent) => percent.parse::<f32>().ok()? / 100.0 * full,
+            None => v.trim_end_matches("px").parse().ok()?,
+        };
+        (px.is_finite() && px >= 0.0).then_some(Some(px))
+    };
+    let mut parts = size.split_whitespace();
+    let (x, y) = (parts.next()?, parts.next().unwrap_or("auto"));
+    if parts.next().is_some() {
+        return None;
+    }
+    let ratio = natural.filter(|(nw, nh)| *nw > 0.0 && *nh > 0.0).map(|(nw, nh)| nw / nh);
+    match (side(x, w)?, side(y, h)?) {
+        (Some(tw), Some(th)) => Some((tw, th)),
+        (Some(tw), None) => Some((tw, ratio.map_or(h, |r| tw / r))),
+        (None, Some(th)) => Some((ratio.map_or(w, |r| th * r), th)),
+        (None, None) => None,
+    }
+}
+
 fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, size: Option<&String>, repeat: BackgroundRepeat, index: usize) -> Option<Layer> {
     // A layer tiled by `background-size` (grid paper, dots) repeats its first tile on the axes
     // `background-repeat` names; `no-repeat` paints that one tile at its position in the box.
-    let tile = size.and_then(|sz| {
-        let parts: Vec<f32> = sz.split_whitespace().filter_map(|p| p.trim_end_matches("px").parse().ok()).collect();
-        match parts.as_slice() {
-            [a] => Some((*a, *a)),
-            [a, b] => Some((*a, *b)),
-            _ => None,
-        }
-    });
+    let tile = size.and_then(|size| tile_size(size, w, h, None));
+    // Only an axis that tiles needs a tile wide enough to repeat: a `no-repeat` rule can be 1px.
+    let (across, down) = repeat.tiles();
     let fills = |(tw, th): &(f32, f32)| {
         let (cols, rows) = tiles(repeat, w, h, *tw, *th);
-        *tw >= 2.0 && *th >= 2.0 && cols * rows <= 4_000
+        *tw >= if across { 2.0 } else { 0.0 } && *th >= if down { 2.0 } else { 0.0 } && cols * rows <= 4_000
     };
     match img {
         Image::Linear { angle, stops: st, .. } => {
@@ -264,7 +287,7 @@ fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, size: Option
             let st = stops(st, s.color, 0.0);
             (!st.is_empty()).then_some(Layer::Conic(*center, *from, st))
         }
-        Image::Url(_) => Some(Layer::Image(index, tile, repeat)),
+        Image::Url(_) => Some(Layer::Image(index, repeat)),
     }
 }
 
@@ -284,7 +307,7 @@ fn draw_layer(layer: Layer, s: &ComputedStyle, w: f32, h: f32, radii: [f32; 4], 
         }
         Layer::Radial(center, r, st) => Some(base.radial_gradient(center, r, st)),
         Layer::Conic(center, from, st) => Some(base.conic_gradient(center, from, st)),
-        Layer::Image(index, tile, repeat) => {
+        Layer::Image(index, repeat) => {
             let fx = s.effects.as_deref()?;
             let Image::Url(src) = fx.background_images.get(index)? else { return None };
             let size = fx.background_size.get(index);
@@ -295,7 +318,7 @@ fn draw_layer(layer: Layer, s: &ComputedStyle, w: f32, h: f32, radii: [f32; 4], 
                 Some("contain") => layer.child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fit)),
                 _ => {
                     // `auto`: the image at its own size, as CSS draws it.
-                    let (tw, th) = tile.unwrap_or(natural);
+                    let (tw, th) = size.and_then(|size| tile_size(size, w, h, Some(natural))).unwrap_or(natural);
                     if repeat == BackgroundRepeat::Repeat {
                         layer.pixels_wrap(&px, [0.0, 0.0, tw, th], rune::PixelsWrap::Repeat)
                     } else {

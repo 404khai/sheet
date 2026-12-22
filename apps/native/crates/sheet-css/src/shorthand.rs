@@ -409,7 +409,7 @@ fn background(v: &str) -> Vec<(String, String)> {
                     size = s.join(" ");
                 }
             } else if is_repeat_keyword(&pl) && repeat.len() < 2 {
-                repeat.push(p.to_owned());
+                repeat.push(pl);
             } else if i + 1 == layers.len() && parse_color(p).is_some() {
                 color = Some(p.to_owned());
             }

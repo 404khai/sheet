@@ -473,6 +473,10 @@ fn background_repeat_reaches_the_computed_style_per_layer() {
     let shorthand = effects("<div style='background:url(/api/asset/logo) no-repeat 40px 40px/40px 40px'>");
     assert_eq!(shorthand.background_repeat, [NoRepeat], "the `background` shorthand carries background-repeat");
 
+    for style in ["background-repeat:No-Repeat", "background:url(/api/asset/logo) No-Repeat"] {
+        assert_eq!(effects(&format!("<div style='{style}'>")).background_repeat, [NoRepeat], "keywords ignore case");
+    }
+
     let tiled = effects("<div style='background-image:linear-gradient(red,blue)'>");
     assert!(tiled.background_repeat.is_empty());
     assert_eq!(tiled.background_repeat_for(0), Repeat, "an unset layer tiles, as CSS does");

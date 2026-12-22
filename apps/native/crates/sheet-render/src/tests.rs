@@ -961,3 +961,22 @@ fn background_repeat_keeps_a_no_repeat_image_on_its_own_tile() {
     assert_eq!(across.len(), 2, "repeat-x tiles a 100px image across 200px");
     assert!(across.iter().all(|t| t[1] == 0.0 && t[3] == 20.0), "repeat-x keeps one row: {across:?}");
 }
+
+#[test]
+fn background_size_resolves_percentages_and_auto_for_a_tile() {
+    use std::sync::Arc;
+    let gradient = |rest: &str| background_tiles(&format!("background-image:linear-gradient(0deg,#ff0000,#0000ff);{rest}"), no_images());
+    assert_eq!(gradient("background-size:50% 100%;background-repeat:no-repeat"), vec![[0.0, 0.0, 100.0, 120.0]]);
+    assert_eq!(gradient("background-size:100% 1px;background-repeat:no-repeat"), vec![[0.0, 0.0, 200.0, 1.0]], "a hairline is one tile, not the whole box");
+    assert_eq!(gradient("background-size:40px;background-repeat:no-repeat"), vec![[0.0, 0.0, 40.0, 120.0]], "a gradient's auto side is the box's");
+
+    let mut png = std::io::Cursor::new(Vec::new());
+    let pixels = image::RgbaImage::from_raw(100, 20, [255, 0, 0, 255].repeat(2_000)).expect("pixels");
+    pixels.write_to(&mut png, image::ImageFormat::Png).expect("png");
+    let png = png.into_inner();
+    let store = Images::new(Arc::new(move |_| Some(png.clone())), false);
+    let image = |size: &str| background_tiles(&format!("background-image:url(/api/asset/logo);background-repeat:no-repeat;background-size:{size}"), &store);
+    assert_eq!(image("100% 100%"), vec![[0.0, 0.0, 200.0, 120.0]]);
+    assert_eq!(image("50px"), vec![[0.0, 0.0, 50.0, 10.0]], "an image's auto side keeps its proportions");
+    assert_eq!(image("auto 40px"), vec![[0.0, 0.0, 200.0, 40.0]]);
+}

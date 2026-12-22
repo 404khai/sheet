@@ -1053,7 +1053,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                 }
             }
             "background-repeat" => {
-                let repeats = crate::tokens::split_top(v, ',').into_iter().map(BackgroundRepeat::parse).collect::<Option<Vec<_>>>();
+                let repeats = crate::tokens::split_top(&lower, ',').into_iter().map(BackgroundRepeat::parse).collect::<Option<Vec<_>>>();
                 if let Some(repeats) = repeats.filter(|r| !r.is_empty()) {
                     s.effects_mut().background_repeat = repeats;
                 }

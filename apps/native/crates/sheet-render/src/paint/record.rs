@@ -148,7 +148,7 @@ pub(super) enum Layer {
     Linear(f32, Vec<(f32, Color)>, Option<(f32, f32)>, BackgroundRepeat),
     Radial([f32; 2], [f32; 2], Vec<(f32, Color)>),
     Conic([f32; 2], f32, Vec<(f32, Color)>),
-    Image(usize, Option<(f32, f32)>, BackgroundRepeat),
+    Image(usize, BackgroundRepeat),
 }
 
 pub(super) struct Text {
