@@ -949,6 +949,14 @@ impl StyledTree {
                         let mut bindings = Vec::new();
                         let Some(v) = substitute_traced(raw, &own_vars, 0, trace.is_some().then_some(&mut bindings)) else { continue };
                         expand_into(k, &v, |lk, lv| {
+                            let invalid = matches!(lk, "font-variant-numeric" | "font-feature-settings") && !supports_declaration(lk, lv);
+                            // CSS drops an invalid declaration, so the one before it still applies.
+                            // One that only its variables make invalid is `unset` instead.
+                            let lv = match invalid {
+                                true if raw.contains("var(") => "unset",
+                                true => return,
+                                false => lv,
+                            };
                             if let Some(t) = &mut trace { t.insert(i, lk, source(), bindings.clone()); }
                             if let Some(captured) = &mut captured {
                                 if matches!(lk, "animation" | "transition") {

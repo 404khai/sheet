@@ -1580,7 +1580,8 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
                 ink = sheet_render::color(run.base.color);
             }
             let (sx, sy) = (x * ed.zoom, y * ed.zoom);
-            let spans = ct.spans(ed);
+            let (spans, span_styles) = (ct.spans(ed), ct.span_styles(ed));
+            let measure = |width| rune::text::measure_styled(&ct.edit.text, &spans, &span_styles, font, width, Default::default());
             let wrap = matches!(&b.content, sheet_layout::Content::Text(run) if run.wrap);
             let style = &ed.styled.nodes[owner].style;
             let grow = ct.changed() && style.width.is_auto() && style.max_width.is_auto()
@@ -1588,10 +1589,10 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
                 && (style.inset.left.is_auto() || style.inset.right.is_auto());
             let (fw, typed_height) = if wrap && !grow && w > 0.0 {
                 let fw = sheet_render::text_host::paint_width(w, scale * ed.zoom) * ed.zoom;
-                let height = if ct.changed() { rune::text::measure(&ct.edit.text, &spans, font, Some(fw)).1 } else { 0.0 };
+                let height = if ct.changed() { measure(Some(fw)).1 } else { 0.0 };
                 (fw, height)
             } else {
-                let (width, height) = rune::text::measure(&ct.edit.text, &spans, font, None);
+                let (width, height) = measure(None);
                 ((w * ed.zoom).max(width + 4.0).max(60.0), height)
             };
             let height = (h * ed.zoom).max(font.line_px()).max(typed_height);
@@ -1600,7 +1601,7 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
             if (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05) < 3.0 {
                 paper = if fg < 0.179 { Color::WHITE } else { Color::BLACK };
             }
-            let input = text_input(&ct.edit, font).spans(spans);
+            let input = text_input(&ct.edit, font).spans(spans).span_styles(span_styles);
             let input = if wrap { input } else { input.nowrap() };
             layer = layer.child(
                 el().key("canvas-text-editor").absolute(sx - 4.0, sy - 2.0).size(fw + 8.0, height + 4.0).radius(6.0).fill(paper).border(1.5, t.selection)

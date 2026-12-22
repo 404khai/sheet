@@ -209,7 +209,7 @@ fn figure_styles_reach_layout_spans_and_vector_exports() {
     let styled = |css: &str, text: &str| width(&format!("<p style=\"margin:0;{css}\">{text}</p>"));
 
     assert!((styled("", "1111") - styled("", "0000")).abs() > 1.0, "Inter's default figures are proportional");
-    for css in ["font-variant-numeric:tabular-nums", "font-feature-settings:'tnum' 1", "font-feature-settings:'tnum'"] {
+    for css in ["font-variant-numeric:tabular-nums", "font-feature-settings:'tnum' 1", "font-feature-settings:'tnum'", "font-feature-settings:'zero' +1, 'tnum'+1"] {
         assert!((styled(css, "1111") - styled(css, "0000")).abs() < 0.1, "{css} gives every figure one width");
     }
     let low_level_wins = "font-variant-numeric:tabular-nums;font-feature-settings:'tnum' 0";

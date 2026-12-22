@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use rune::{TextEdit, text::Span};
+use rune::{TextEdit, text::{Span, SpanStyle}};
 use sheet_css::ComputedStyle;
 use sheet_db::Db;
 use sheet_model::{Document, Node, Transaction, text_range::{InlineText, TextRange}};
@@ -52,6 +52,16 @@ impl CanvasText {
             spans.push(span);
         }
         spans
+    }
+
+    /// OpenType features each run layers over the paragraph's, as the canvas draws them.
+    pub fn span_styles(&self, ed: &Editor) -> Vec<SpanStyle> {
+        let Some(&owner) = ed.styled.by_id.get(&self.owner) else { return Vec::new() };
+        let base = &ed.styled.nodes[owner].style;
+        self.runs.iter().flat_map(|input| &input.runs).filter(|(_, range)| !range.is_empty()).filter_map(|(id, range)| {
+            let features = ed.run_style(id)?.opentype_features_over(base)?;
+            Some(SpanStyle::new(range.start, range.end).features_css(&features))
+        }).collect()
     }
 
     fn transaction(&mut self, doc: &Document, style: Option<(&str, &str)>) -> Result<Transaction, String> {

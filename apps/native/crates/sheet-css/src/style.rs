@@ -205,16 +205,32 @@ impl NumericVariant {
     }
 }
 
-/// The tags a `font-feature-settings` list sets, or `None` for a list CSS rejects.
-pub(crate) fn feature_tags(list: &str) -> Option<Vec<&str>> {
+/// The tags and values a `font-feature-settings` list sets, or `None` for a list CSS rejects.
+pub(crate) fn parse_features(list: &str) -> Option<Vec<(&str, u16)>> {
     crate::tokens::split_top(list, ',').into_iter().map(|feature| {
-        let mut parts = feature.split_whitespace();
-        let quoted = parts.next()?;
-        let tag = quoted.strip_prefix('"').and_then(|t| t.strip_suffix('"')).or_else(|| quoted.strip_prefix('\'')?.strip_suffix('\''))?;
-        let value = parts.next().is_none_or(|v| v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("off") || v.parse::<u16>().is_ok());
-        (tag.len() == 4 && tag.is_ascii() && value && parts.next().is_none()).then_some(tag)
+        let quote = feature.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let (tag, value) = feature[1..].split_once(quote)?;
+        let value = match value.trim() {
+            "" => 1,
+            v if v.eq_ignore_ascii_case("on") => 1,
+            v if v.eq_ignore_ascii_case("off") => 0,
+            v => v.parse().ok()?,
+        };
+        let valid = tag.len() == 4 && tag.bytes().all(|b| matches!(b, b' '..=b'~') && b != b'\\');
+        valid.then_some((tag, value))
     }).collect()
 }
+
+/// One entry of a `font-feature-settings` list, its value in plain digits: the shaper rejects `+1`.
+fn feature_css((tag, value): (&str, u16)) -> String {
+    let quote = if tag.contains('\'') { '"' } else { '\'' };
+    format!("{quote}{tag}{quote} {value}")
+}
+
+/// Features the shaper turns on by itself: `DEFAULT_FEATURES` in the pinned Rune's `rune-font`.
+const SHAPER_DEFAULT_FEATURES: [&str; 16] = [
+    "ccmp", "locl", "liga", "clig", "calt", "kern", "mark", "mkmk", "rclt", "rlig", "abvm", "blwm", "curs", "dist", "rand", "rvrn",
+];
 
 /// CSS `direction`, inherited: the inline base direction of text, flex rows and grid columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
@@ -746,15 +762,10 @@ impl ComputedStyle {
             return None;
         }
         let (own, base) = (self.opentype_features(), base.opentype_features());
-        let tags = |list: &Option<Arc<str>>| -> Vec<String> {
-            list.as_deref().and_then(feature_tags).unwrap_or_default().into_iter().map(str::to_owned).collect()
-        };
-        let kept = tags(&own);
-        let dropped = tags(&base).into_iter().filter(|tag| !kept.contains(tag)).map(|tag| {
-            // Shapers turn these on by themselves.
-            let default = matches!(tag.as_str(), "liga" | "clig" | "calt" | "kern" | "rlig" | "ccmp" | "locl" | "mark" | "mkmk");
-            format!("'{tag}' {}", default as u8)
-        });
+        let kept = own.as_deref().and_then(parse_features).unwrap_or_default();
+        let dropped = base.as_deref().and_then(parse_features).unwrap_or_default().into_iter()
+            .filter(|(tag, _)| !kept.iter().any(|(own, _)| own == tag))
+            .map(|(tag, _)| feature_css((tag, SHAPER_DEFAULT_FEATURES.contains(&tag).into())));
         Some(dropped.chain(own.as_deref().map(str::to_owned)).collect::<Vec<_>>().join(", ").into())
     }
 
@@ -983,6 +994,12 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
         if lower_str == "inherit" {
             apply_inherit(&mut s, parent, name);
             continue;
+        }
+        // These inherit, so `initial` differs from where this element started.
+        match name {
+            "font-variant-numeric" if lower_str == "initial" => s.numeric = NumericVariant::default(),
+            "font-feature-settings" if lower_str == "initial" => s.font_features = None,
+            _ => {}
         }
         if lower_str == "initial" || lower_str == "unset" || lower_str == "revert" {
             // An earlier alias of the same side (`margin-left` before `margin-inline-start`)
@@ -1279,7 +1296,11 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             }
             "font-variant-numeric" => s.numeric = NumericVariant::parse(v).unwrap_or(s.numeric),
             "font-feature-settings" if lower == "normal" => s.font_features = None,
-            "font-feature-settings" if feature_tags(v).is_some() => s.font_features = Some(Arc::from(v)),
+            "font-feature-settings" => {
+                if let Some(features) = parse_features(v) {
+                    s.font_features = Some(features.into_iter().map(feature_css).collect::<Vec<_>>().join(", ").into());
+                }
+            }
             "text-align" => {
                 s.text_align = match lower.as_ref() {
                     "center" | "-webkit-center" => TextAlign::Center,

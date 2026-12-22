@@ -587,3 +587,49 @@ fn numeric_variants_parse_like_css() {
         assert_eq!(css(invalid), None, "{invalid:?}");
     }
 }
+
+#[test]
+fn font_features_reset_parse_and_cascade_like_css() {
+    // The features of a child styled `rule` by a stylesheet and `inline`, in a parent with both properties set.
+    let child = |rule: &str, inline: &str| {
+        let html = format!("<style>.child{{{rule}}}</style><div style=\"--bad:tnum;font-variant-numeric:tabular-nums;font-feature-settings:'kern' 0\">\
+            <p class='child' style=\"{inline}\">1</p></div>");
+        let base = doc();
+        let plan = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("import");
+        let d = base.apply(&sheet_model::Transaction::new("Import", plan.operations)).expect("apply").document;
+        let tree = StyledTree::build(&d, &d.roots, Env { viewport: (640., 360.) });
+        let node = tree.nodes.iter().find(|n| n.attributes.get("class").is_some_and(|c| c == "child")).expect("child");
+        node.style.opentype_features().map(|f| f.to_string()).unwrap_or_default()
+    };
+    let inherited = "'tnum' 1, 'kern' 0";
+    for (rule, inline, want) in [
+        ("", "", inherited),
+        ("", "font-variant-numeric:initial", "'kern' 0"),
+        ("", "font-feature-settings:initial", "'tnum' 1"),
+        ("", "font-variant-numeric:unset;font-feature-settings:unset", inherited),
+        ("", "font-variant-numeric:inherit;font-feature-settings:inherit", inherited),
+        ("", "font:16px Arial", ""),
+        ("", "font:16px Arial;font-variant-numeric:ordinal", "'ordn' 1"),
+        ("", "font-feature-settings:'tnum'0", "'tnum' 1, 'tnum' 0"),
+        ("", "font-feature-settings:'tnum' +1, 'zero' ON,'liga'off", "'tnum' 1, 'tnum' 1, 'zero' 1, 'liga' 0"),
+        ("", "font-feature-settings:'tnum' -1", inherited),
+        ("", "font-feature-settings:'tnum' 1 1", inherited),
+        ("", "font-feature-settings:'tnu", inherited),
+        ("font-feature-settings:'zero' 1", "font-feature-settings:tnum", "'tnum' 1, 'zero' 1"),
+        ("font-variant-numeric:ordinal", "font-variant-numeric:ordinal ordinal", "'ordn' 1, 'kern' 0"),
+        ("font-feature-settings:'zero' 1", "font-feature-settings:var(--bad)", inherited),
+    ] {
+        assert_eq!(child(rule, inline), want, "[{rule}] [{inline}]");
+    }
+}
+
+#[test]
+fn a_span_that_drops_a_feature_gets_the_shapers_default_back() {
+    use crate::style::ComputedStyle;
+    let mut base = ComputedStyle::root();
+    let span = base.clone();
+    for (tag, default) in [("curs", 1), ("rclt", 1), ("rvrn", 1), ("kern", 1), ("tnum", 0), ("zero", 0)] {
+        base.font_features = Some(format!("'{tag}' {}", 1 - default).into());
+        assert_eq!(span.opentype_features_over(&base).as_deref(), Some(format!("'{tag}' {default}").as_str()));
+    }
+}
