@@ -190,6 +190,7 @@ pub struct Editor {
     pub fields: Vec<PropField>,
     pub new_prop: TextEdit,
     pub text_edit: Option<TextEdit>,
+    pub text_field_focused: bool,
     pub name_edit: Option<TextEdit>,
     pub status: Option<String>,
     /// Agents working in this design now, from the server's presence.
@@ -878,6 +879,7 @@ impl Editor {
             fields: Vec::new(),
             new_prop: TextEdit::new(""),
             text_edit: None,
+            text_field_focused: false,
             name_edit: None,
             status: None,
             agents: Vec::new(),
@@ -2282,6 +2284,7 @@ impl Editor {
     /// Parked tabs keep their editable state. The player belongs to the visible
     /// screen, which will produce fresh pixel handles when the tab is restored.
     pub fn park(&mut self) {
+        self.text_field_focused = false;
         self.display_lists.take();
         self.page_layouts.clear();
         self.agent_motion.clear();

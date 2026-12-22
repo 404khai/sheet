@@ -335,7 +335,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
     let head = here == Band::Head;
     let ink = if head || hovered { t.ink } else if generic && glyph == "app-window" { t.muted_fg }
         else { t.ink.alpha(if frame { 0.94 } else { 0.82 }) };
-    let text = label(name.clone(), rune::TextStyle { weight: if head { 540. } else if frame { 480. } else { 400. }, ..ty::SM },
+    let text = label(name.replace(['\r', '\n'], " "), rune::TextStyle { weight: if head { 540. } else if frame { 480. } else { 400. }, ..ty::SM },
         if head && bound { t.ink } else { tint.unwrap_or(ink) });
     let mark_ink = tint.unwrap_or(if head { group_tint } else if frame { t.muted_fg } else { t.muted_fg.alpha(0.78) });
     let mark = el().size(16., 20.).center().child(if has_kids && hovered {
