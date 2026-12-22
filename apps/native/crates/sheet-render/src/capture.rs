@@ -70,6 +70,8 @@ pub enum CaptureError {
     InvalidPreview(&'static str),
     TooLarge { width: u32, height: u32 },
     Gpu(String),
+    /// No adapter, and Rune's software painter cannot draw this frame.
+    Cpu(String),
     Encode(String),
 }
 
@@ -81,6 +83,7 @@ impl std::fmt::Display for CaptureError {
             CaptureError::InvalidPreview(message) => write!(f, "{message} Nothing was rendered."),
             CaptureError::TooLarge { width, height } => write!(f, "The image would be {width}×{height} pixels, over the {MAX_SIDE}px limit per side. Use a smaller width, pixelRatio, or a rootId. Nothing was rendered."),
             CaptureError::Gpu(e) => write!(f, "No GPU was available to render the capture ({e}). The design is untouched; retry, or read it with getWebDocument."),
+            CaptureError::Cpu(e) => write!(f, "This machine has no GPU adapter and its software painter could not draw the capture ({e}). The design is untouched; read it with getWebDocument, or capture it on a machine with a GPU."),
             CaptureError::Encode(e) => write!(f, "The capture rendered but could not be encoded ({e}). The design is untouched."),
         }
     }
@@ -408,13 +411,23 @@ impl Scene {
 }
 
 /// `inspect` sees the scene and what each image drew as in the painted frame.
-fn draw_observed<T>(mut scene: Scene, ratio: f32, format: ImageFormat, transparent: bool, inspect: impl FnOnce(&Scene, &crate::images::Painted) -> T) -> Result<(Captured, T), CaptureError> {
+fn draw_observed<T>(scene: Scene, ratio: f32, format: ImageFormat, transparent: bool, inspect: impl FnOnce(&Scene, &crate::images::Painted) -> T) -> Result<(Captured, T), CaptureError> {
+    draw_with(gpu(), scene, ratio, format, transparent, inspect)
+}
+
+/// Draws `scene` with the adapter [`gpu`] found, or on the CPU when the machine has none, the way
+/// a window without an adapter draws itself. `gpu` is a parameter so a test can hand over the
+/// answer a GPU-less machine gets without needing one.
+pub(crate) fn draw_with<T>(gpu: Result<Arc<Gpu>, CaptureError>, mut scene: Scene, ratio: f32, format: ImageFormat, transparent: bool, inspect: impl FnOnce(&Scene, &crate::images::Painted) -> T) -> Result<(Captured, T), CaptureError> {
     let (pw, ph) = scene.prepare_output(ratio)?;
     let (w, h) = (scene.region[2], scene.region[3]);
-    let gpu = gpu()?;
-    if scene.shaders.is_empty() {
-        scene.shaders = surface_stills(&gpu, &scene.doc, &scene.styled, &scene.layout, ratio.max(2.0), scene.screen, Some(scene.region));
-    }
+    // A shader's still frame is rendered by its GPU player; without one the box paints empty,
+    // as it does in a window without an adapter.
+    let adapter = gpu.ok().inspect(|adapter| {
+        if scene.shaders.is_empty() {
+            scene.shaders = surface_stills(adapter, &scene.doc, &scene.styled, &scene.layout, ratio.max(2.0), scene.screen, Some(scene.region));
+        }
+    });
     let mut rt = Runtime::new(scene, view, (w, h), rune::Env::new(false, ratio));
     rt.set_transparent(transparent);
     // Huge readbacks (48+ MiB RGBA) serialize end-to-end; normal pages overlap
@@ -422,10 +435,45 @@ fn draw_observed<T>(mut scene: Scene, ratio: f32, format: ImageFormat, transpare
     static LARGE: Mutex<()> = Mutex::new(());
     let _large = (pw * ph > 12_000_000).then(|| LARGE.lock().unwrap_or_else(|e| e.into_inner()));
     let opaque_bg = rt.state.background.a >= 1.0;
-    let (mut rgba, painted) = crate::Images::painted(|| draw_pixels(&gpu, pw, ph, &mut rt));
+    let (drawn, painted) = crate::Images::painted(|| match &adapter {
+        Some(gpu) => Ok(draw_pixels(gpu, pw, ph, &mut rt)),
+        None => draw_cpu_pixels(&mut rt, pw, ph, transparent),
+    });
+    let mut rgba = drawn?;
     if transparent && !opaque_bg { straight_alpha(&mut rgba); }
     let evidence = inspect(&rt.state, &painted);
     encode(&rgba, pw, ph, format).map(|bytes| (Captured { bytes, width: pw, height: ph, format }, evidence))
+}
+
+/// The frame's pixels in straight RGBA, painted by Rune's software painter the way a window
+/// without an adapter paints itself: a frame it cannot draw exactly is painted degraded — without
+/// the effect only a GPU can draw — when Rune allows that, so the capture keeps its content.
+fn draw_cpu_pixels<S: 'static>(rt: &mut Runtime<S>, width: u32, height: u32, transparent: bool) -> Result<Vec<u8>, CaptureError> {
+    use rune_host::render::cpu_boot::{CpuPainter, Scene as CpuScene, Target};
+    rt.frame(0.0);
+    let core = rt.core_mut();
+    let mut painter = CpuPainter::new(rune_host::window::cpu_first::painter_threads());
+    painter.fill_masks(&mut core.text.atlas);
+    let mut scene = CpuScene::new(&core.instances, &core.text.atlas, &core.images, (width, height), core.clear_color_for([width as f32, height as f32]))
+        .lcd(!transparent && core.text.atlas.lcd)
+        .srgb_blend(core.srgb_blend())
+        .fade_stops(core.fade_stops())
+        .backdrop_filters(core.backdrop_filters())
+        .native_surfaces(!core.surfaces.is_empty())
+        .font_smoothing(core.font_smoothing());
+    let spatial = core.spatial_nodes();
+    if !spatial.is_empty() { scene = scene.spatial_nodes(spatial); }
+    let stride = width as usize * 4;
+    let mut bgra = vec![0u8; stride * height as usize];
+    match painter.paint(&scene, &mut Target::with_stride(&mut bgra, width, height, stride)) {
+        Ok(_) => {}
+        Err(why) if why.is_degradable() => {
+            painter.paint(&scene.degraded(true), &mut Target::with_stride(&mut bgra, width, height, stride))
+                .map_err(|blocker| CaptureError::Cpu(format!("the frame needs {blocker:?} to draw")))?;
+        }
+        Err(why) => return Err(CaptureError::Cpu(format!("the frame needs {why:?} to draw"))),
+    }
+    Ok(bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect())
 }
 
 // Bound the combined targets, staging buffers and renderers while allowing

@@ -345,6 +345,39 @@ fn independent_draws_read_back_their_own_pixels() {
     });
 }
 
+/// A machine with no adapter draws a capture with Rune's software painter, as its windows draw
+/// themselves, so the page comes out as the image the adapter would have drawn.
+#[test]
+fn a_page_captures_without_an_adapter_by_painting_on_the_cpu() {
+    let page = capture::scene(Arc::new(doc()), &opts(None, 1.0), true).expect("scene");
+    let (shot, ()) = capture::draw_with(Err(CaptureError::Gpu("no adapter".into())), page, 1.0, ImageFormat::Png, false, |_, _| ())
+        .expect("the software painter draws the page");
+    assert_eq!(&shot.bytes[..8], b"\x89PNG\r\n\x1a\n");
+    let page = decode(&shot);
+    assert_eq!(page.dimensions(), (200, 120));
+    assert!(near(page.get_pixel(150, 100), [255, 0, 0]));
+    assert!(near(page.get_pixel(10, 10), [0, 0, 255]));
+    let mut colors: Vec<[u8; 4]> = page.pixels().map(|p| p.0).collect();
+    colors.sort_unstable();
+    colors.dedup();
+    assert_eq!(colors.len(), 2, "two flat boxes, and nothing guessed at: {colors:?}");
+}
+
+/// A blurred layer is a GPU effect Rune lets a frame drop; without an adapter the capture paints
+/// it unblurred, as a window without one shows it, instead of failing.
+#[test]
+fn a_capture_without_an_adapter_paints_a_blurred_layer_degraded_instead_of_failing() {
+    let mut blurred = doc();
+    let Some(sheet_model::Node::Element(frame)) = blurred.nodes.get_mut("f") else { panic!("frame") };
+    frame.styles.insert("filter".into(), "blur(8px)".into());
+    let page = capture::scene(Arc::new(blurred), &opts(None, 1.0), true).expect("scene");
+    let (shot, ()) = capture::draw_with(Err(CaptureError::Gpu("no adapter".into())), page, 1.0, ImageFormat::Png, false, |_, _| ())
+        .expect("the software painter draws the blurred page");
+    let page = decode(&shot);
+    assert_eq!(page.dimensions(), (200, 120));
+    assert!(near(page.get_pixel(150, 100), [255, 0, 0]), "the blurred frame keeps its colour");
+}
+
 #[test]
 fn rotated_images_keep_their_upright_layout_size_when_decoded_at_a_smaller_scale() {
     use image::ImageEncoder;
