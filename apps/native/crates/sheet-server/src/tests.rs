@@ -1738,3 +1738,102 @@ fn the_insert_shader_tool_lists_every_shader() {
     let named: Vec<_> = tool["inputSchema"]["properties"]["shader"]["enum"].as_array().expect("enum").iter().filter_map(|v| v.as_str()).collect();
     assert_eq!(named, sheet_shaders::all().iter().map(|s| s.name.as_str()).collect::<Vec<_>>());
 }
+
+#[test]
+fn list_comments_leaves_subtree_html_out_unless_asked() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    let tool = |name: &str, args: Value| {
+        let (value, failed) = call(addr, &sid, name, args);
+        assert!(!failed, "{name}: {value}");
+        value
+    };
+    let design = tool("createDesign", json!({"name": "Orders"}))["id"].clone();
+    let rows: String = (1..=200).map(|i| format!("<li><span>Order {i}</span><span>Paid</span></li>")).collect();
+    let written = tool("writeHtml", json!({"designId": design, "html": format!("<main><section data-name='Orders'><ul data-name='Rows'>{rows}</ul></section></main>")}));
+    let containers = [&written["rootIds"][0], &written["namedIds"]["Orders"], &written["namedIds"]["Rows"]];
+    for node in containers {
+        tool("createComment", json!({"designId": design, "nodeId": node, "body": "Tighten the rows"}));
+    }
+
+    let compact = tool("listComments", json!({"designId": design}));
+    let threads = compact.as_array().expect("threads");
+    assert_eq!(threads.len(), containers.len());
+    for thread in threads {
+        assert_eq!(thread["html"], Value::Null, "a listing carries no subtree unless asked");
+        assert_eq!(thread["nodeExists"], true);
+        assert_eq!(thread["body"], "Tighten the rows");
+    }
+    assert!(!compact.to_string().contains("Order 200"), "no field repeats the rows");
+    assert_eq!(tool("listComments", json!({"designId": design, "includeHtml": false})), compact);
+
+    let mut full = tool("listComments", json!({"designId": design, "includeHtml": true}));
+    for thread in full.as_array_mut().expect("threads") {
+        let context = tool("getCommentContext", json!({"designId": design, "commentId": thread["id"], "includeImage": false}));
+        let html = thread["html"].take();
+        assert!(html.as_str().is_some_and(|h| h.contains("Order 1<") && h.contains("Order 200<")), "{html}");
+        assert_eq!(html, context["nodes"][0]["html"]);
+    }
+    assert_eq!(full, compact, "HTML is the only difference");
+
+    let listed = crate::TOOLS.as_array().and_then(|tools| tools.iter().find(|t| t["name"] == "listComments")).expect("listComments");
+    assert_eq!(listed["inputSchema"]["properties"]["includeHtml"], json!({"type": "boolean", "default": false}));
+}
+
+#[test]
+fn comment_context_describes_one_revision_while_another_agent_writes() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let (reader, writer) = (client(addr, "codex"), client(addr, "claude"));
+    let tool = |sid: &str, name: &str, args: Value| {
+        let (value, failed) = call(addr, sid, name, args);
+        assert!(!failed, "{name}: {value}");
+        value
+    };
+    let design = tool(&reader, "createDesign", json!({"name": "Review"}))["id"].clone();
+    // Every anchored node holds the whole list, so a read spends its time between the
+    // document it describes and the styles it reports. A commit lands there on most reads.
+    let names: Vec<_> = (0..20).map(|i| format!("Layer {i}")).collect();
+    let open: String = names.iter().map(|name| format!("<div data-name='{name}'>")).collect();
+    let rows: String = (0..200).map(|i| format!("<p>Row {i}</p>")).collect();
+    let written = tool(&reader, "writeHtml", json!({"designId": design, "html": format!("{open}{rows}{}", "</div>".repeat(names.len()))}));
+    let ids: Vec<_> = names.iter().map(|name| written["namedIds"][name].clone()).collect();
+    let outer = ids[0].as_str().expect("outer layer");
+    // Each commit records its own revision as the width.
+    let resize = |revision: i64| tool(&writer, "applyWebTransaction", json!({
+        "designId": design, "expectedRevision": revision,
+        "transaction": {"id": format!("resize-{revision}"), "label": "Resize", "operations": [{
+            "type": "node.patch", "id": outer, "patch": {"kind": "element", "styles": {"width": format!("{}px", 1000 + revision + 1)}}
+        }]},
+    }))["revision"].as_i64().expect("saved revision");
+    let first = resize(written["revision"].as_i64().expect("revision"));
+    let thread = tool(&reader, "createComment", json!({
+        "designId": design, "body": "Too wide", "anchor": {"kind": "region", "pageId": null, "rect": [0, 0, 400, 300], "nodeIds": ids}
+    }))["id"].clone();
+
+    // A fixed number of reads, and a writer that stops with the reader: a failure on
+    // either side ends the test instead of leaving the other one running.
+    let reads = std::thread::scope(|scope| {
+        let reads = scope.spawn(|| (0..24).map(|_| {
+            tool(&reader, "getCommentContext", json!({"designId": design, "commentId": thread, "includeImage": false}))
+        }).collect::<Vec<_>>());
+        let mut revision = first;
+        while !reads.is_finished() { revision = resize(revision); }
+        reads.join().expect("every read succeeds while the design changes")
+    });
+    let mut seen = std::collections::BTreeSet::new();
+    let mut torn = Vec::new();
+    for context in &reads {
+        let revision = context["revision"].as_i64().expect("revision");
+        let width = format!("{}px", 1000 + revision);
+        seen.insert(revision);
+        assert!(context["nodes"][0]["html"].as_str().is_some_and(|h| h.contains(&format!("width:{width}"))), "the HTML is from revision {revision}");
+        let (styled, drawn) = (&context["computed"]["revision"], &context["computed"]["nodes"][outer]["styles"]["width"]);
+        if *styled != revision || *drawn != width {
+            torn.push(format!("revision {revision} ({width}) came with styles from {styled} ({drawn})"));
+        }
+    }
+    assert!(seen.len() > 1, "the other agent committed between reads");
+    assert!(torn.is_empty(), "{} of {} reads mixed two revisions: {torn:#?}", torn.len(), reads.len());
+}

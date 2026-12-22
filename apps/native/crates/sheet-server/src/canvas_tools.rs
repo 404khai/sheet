@@ -430,12 +430,19 @@ impl Ctx<'_> {
         let (doc, revision) = load(self.db, design, discovery::optional_id(args, "draftId")?)?;
         let partial = discovery::flag(args, "partial")?;
         let ids = args["nodeIds"].as_array().filter(|a| (1..=MAX_STYLE_NODES).contains(&a.len()))
-            .ok_or_else(|| ToolError(format!("Pass nodeIds: 1 to {MAX_STYLE_NODES} element ids. Nothing was read.")))?;
+            .ok_or_else(|| ToolError(format!("Pass nodeIds: 1 to {MAX_STYLE_NODES} element ids. Nothing was read.")))?
+            .iter().map(|id| id.as_str().filter(|s| !s.is_empty()).ok_or("Each nodeId must be a non-empty string."))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.computed_styles(&doc, revision, &ids, partial, args["includeSources"] == true)
+    }
+
+    /// Styles of `ids` in a document the caller already loaded, so a larger reply
+    /// can report them beside other facts from the same revision.
+    pub(crate) fn computed_styles(&self, doc: &Arc<Document>, revision: i64, ids: &[&str], partial: bool, include_sources: bool) -> Out {
         let mut by_page: BTreeMap<Option<NodeId>, HashSet<NodeId>> = BTreeMap::new();
         let mut out = serde_json::Map::new();
         let mut errors = serde_json::Map::new();
-        for id in ids {
-            let id = id.as_str().filter(|s| !s.is_empty()).ok_or("Each nodeId must be a non-empty string.")?;
+        for &id in ids {
             if doc.element(id).is_none() {
                 if partial {
                     let error = match doc.nodes.get(id) {
@@ -448,25 +455,25 @@ impl Ctx<'_> {
                 }
                 return Err(ToolError(format!("\"{id}\" is not an element of this design; text takes its parent's styles. Nothing was read.")));
             }
-            by_page.entry(sheet_render::page_of(&doc, id)).or_default().insert(id.to_owned());
+            by_page.entry(sheet_render::page_of(doc, id)).or_default().insert(id.to_owned());
         }
-        let mut boxes = Boxes::new(&doc, self.db, self.pages);
+        let mut boxes = Boxes::new(doc, self.db, self.pages);
         for (page, set) in by_page {
-            let viewport = sheet_render::page_box(&doc, &page);
+            let viewport = sheet_render::page_box(doc, &page);
             let laid = boxes.page(&page);
-            let mut matched = sheet_css::StyledTree::inspect(&doc, &page, sheet_css::Env { viewport }, &set, &laid.sizes, Default::default());
+            let mut matched = sheet_css::StyledTree::inspect(doc, &page, sheet_css::Env { viewport }, &set, &laid.sizes, Default::default());
             for id in set {
                 let inspection = matched.remove(&id).unwrap_or_default();
                 let mut node = json!({ "styles": inspection.declared, "effective": inspection.effective,
                     "box": laid.rect(&id), "inline": doc.element(&id).map(|e| &e.styles) });
-                discovery::layer_state(&doc, &id, &mut node);
-                let fonts = sheet_render::fonts::for_element(&doc, &id, &inspection);
-                if !fonts.is_empty() && (args["includeSources"] == true || fonts.iter().any(|f| f.substituted)) {
+                discovery::layer_state(doc, &id, &mut node);
+                let fonts = sheet_render::fonts::for_element(doc, &id, &inspection);
+                if !fonts.is_empty() && (include_sources || fonts.iter().any(|f| f.substituted)) {
                     node["renderedFonts"] = Value::Array(fonts.iter().map(|f| {
                         json!({ "family": f.family, "weight": f.weight, "substituted": f.substituted })
                     }).collect());
                 }
-                if args["includeSources"] == true {
+                if include_sources {
                     let sources: serde_json::Map<_, _> = inspection.sources.into_iter().map(|(property, source)| {
                         let mut origin = declaration_json(&source.declaration);
                         if source.declaration.node.as_ref() != Some(&id) { origin["inherited"] = json!(true); }

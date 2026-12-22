@@ -147,7 +147,7 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 
 | Tool | Required arguments | Optional arguments |
 |---|---|---|
-| `listComments` | `designId` | `draftId`, `nodeId`, `pageId`, `author`, `status`, `agent` |
+| `listComments` | `designId` | `draftId`, `nodeId`, `pageId`, `author`, `status`, `agent`, `includeHtml` |
 | `waitForComments` | `designId` | `draftId`, `nodeId`, `pageId`, `author`, `timeoutMs`, `agent`, `includeImage` |
 | `getCommentContext` | `designId` | `commentId`, `threadId`, `draftId`, `includeImage`, `includeActivity`, `attachmentId` |
 | `createComment` | `designId`, `body` | `nodeId`, `draftId`, `anchor`, `markup` |
