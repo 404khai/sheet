@@ -1374,6 +1374,16 @@ fn comment_markup_caps_freehand_points_and_rejects_invalid_geometry() {
 }
 
 #[test]
+fn a_page_rename_is_a_change_versions_and_commit_count() {
+    let doc = sample();
+    let renamed = doc.apply(&Transaction::new("Rename", vec![Operation::PageSetName { name: Some("Cover".into()) }]))
+        .expect("rename").document;
+    assert_ne!(renamed.metadata.page_one_name, doc.metadata.page_one_name);
+    assert!(doc.differs(&renamed), "the editor would keep Commit disabled after a page rename");
+    assert!(!doc.diff(&renamed).is_empty(), "commitVersion would answer \"Nothing changed since the last version\"");
+}
+
+#[test]
 fn node_insert_refuses_blank_ids_the_way_subtree_insert_does() {
     let doc = sample();
     let layer = |id: &str| Node::Element(ElementNode {
