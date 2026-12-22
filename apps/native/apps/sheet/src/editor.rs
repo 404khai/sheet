@@ -144,6 +144,11 @@ struct CachedPageLayout {
     frame_gens: HashMap<NodeId, u64>,
 }
 
+pub(crate) struct ImportDisplay {
+    page: PageId,
+    layout: external::PageLayout,
+}
+
 pub struct Editor {
     pub design: DesignSummary,
     pub doc: Arc<Document>,
@@ -2909,6 +2914,26 @@ impl Editor {
         if let Some(inverse) = self.commit_with_assets(db, tx, &[], false) {
             self.record_undo(inverse);
         }
+    }
+
+    /// Prepare the imported destination page without running layout on the UI thread.
+    pub(crate) fn prepare_import_display(doc: &Document, root: &str, images: &sheet_render::Images) -> ImportDisplay {
+        let page = doc.top_of(root).filter(|top| doc.is_page_node(top)).map(str::to_owned);
+        let layout = external::PageLayout::full(doc, &page, images, None);
+        ImportDisplay { page, layout }
+    }
+
+    pub(crate) fn accept_import(&mut self, db: &Db, revision: i64, document: Arc<Document>, display: ImportDisplay) {
+        match &mut self.branch {
+            Some(branch) => branch.revision = revision,
+            None => self.design.revision = revision,
+        }
+        self.status = None;
+        self.stop_motion();
+        self.doc = document;
+        self.reset_page(display.page);
+        self.install_layout(display.layout);
+        self.remember_comment_positions(db);
     }
 
     pub(crate) fn accept_commit(&mut self, db: &Db, revision: i64, document: Arc<Document>) {

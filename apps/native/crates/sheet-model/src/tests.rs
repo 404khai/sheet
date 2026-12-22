@@ -2,6 +2,23 @@ use super::*;
 use crate::ops::NodePatch;
 
 #[test]
+fn operation_progress_counts_successes_without_exposing_partial_failures() {
+    let doc = sample();
+    let patch = |id: &str| Operation::NodePatch { id: id.into(), patch: NodePatch::Text { text: "changed".into() } };
+    let mut seen = Vec::new();
+    let tx = Transaction::new("Two edits", vec![patch("t"), patch("missing")]);
+    let failed = doc.clone().apply_indexed_with_progress(&tx, &mut |done, total| seen.push((done, total)));
+    assert!(matches!(failed, Err((Some(1), ApplyError::MissingNode { .. }))));
+    assert_eq!(seen, vec![(0, 2), (1, 2)]);
+    assert_eq!(doc.nodes["t"], sample().nodes["t"]);
+    seen.clear();
+    let tx = Transaction::new("Edit text", vec![patch("t")]);
+    let done = doc.clone().apply_indexed_with_progress(&tx, &mut |done, total| seen.push((done, total))).expect("apply");
+    assert_eq!(seen, vec![(0, 1), (1, 1)]);
+    assert_eq!(done.document.apply(&done.inverse).expect("undo").document, doc);
+}
+
+#[test]
 fn large_documents_round_trip_and_keep_the_node_ceiling_atomic() {
     let mut doc = Document::empty("large", "Large", 1.0);
     let node = |index: usize| Node::Text(TextNode {

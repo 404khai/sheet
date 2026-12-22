@@ -256,11 +256,17 @@ impl Document {
     }
 
     pub fn apply_indexed(self, tx: &Transaction) -> Result<TransactionResult, (Option<usize>, ApplyError)> {
-        let mut operation = None;
-        self.apply_inner(tx, &mut operation).map_err(|error| (operation, error))
+        self.apply_indexed_with_progress(tx, &mut |_, _| {})
     }
 
-    fn apply_inner(self, tx: &Transaction, operation: &mut Option<usize>) -> Result<TransactionResult, ApplyError> {
+    /// Reports completed operations on the caller's thread. Progress is not a commit:
+    /// validation can still reject the entire working copy after the last operation.
+    pub fn apply_indexed_with_progress(self, tx: &Transaction, progress: &mut dyn FnMut(usize, usize)) -> Result<TransactionResult, (Option<usize>, ApplyError)> {
+        let mut operation = None;
+        self.apply_inner(tx, &mut operation, progress).map_err(|error| (operation, error))
+    }
+
+    fn apply_inner(self, tx: &Transaction, operation: &mut Option<usize>, progress: &mut dyn FnMut(usize, usize)) -> Result<TransactionResult, ApplyError> {
         let has_locks = self.metadata.layer_states.values().any(|s| s.locked);
         // Fast path for single-node patches (live resize, restyle, text edits): check the
         // target's ancestor lock chain directly instead of cloning the whole Document and
@@ -286,6 +292,7 @@ impl Document {
             .filter_map(|op| if let Operation::InstanceRestore { instance } = op { Some(instance.bindings.keys().cloned()) } else { None })
             .flatten()
             .collect();
+        progress(0, tx.operations.len());
         for (index, op) in tx.operations.iter().enumerate() {
             *operation = Some(index);
             let start = inverse.len();
@@ -949,6 +956,7 @@ impl Document {
                 });
                 inverse.splice(start..start, removed);
             }
+            progress(index + 1, tx.operations.len());
         }
 
         *operation = None;
