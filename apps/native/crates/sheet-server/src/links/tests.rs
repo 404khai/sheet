@@ -105,10 +105,17 @@ fn a_stdio_link_is_never_sent_to_an_unproven_listener() {
     // Answers 200 to anything, as an unrelated local server might.
     let seen = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("accept");
-        let mut request = [0; 2048];
-        let read = stream.read(&mut request).expect("request");
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).expect("timeout");
+        // One read can return part of a request, so read to the end of its headers.
+        let mut request = Vec::new();
+        let mut chunk = [0; 512];
+        while !request.ends_with(b"\r\n\r\n") && request.len() < 4096 {
+            let read = stream.read(&mut chunk).expect("request");
+            assert!(read > 0, "the request ended early");
+            request.extend_from_slice(&chunk[..read]);
+        }
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").expect("reply");
-        String::from_utf8_lossy(&request[..read]).into_owned()
+        String::from_utf8_lossy(&request).into_owned()
     });
     let secret = crate::handoff::secret(dir.path()).expect("key");
     let agent = Agent { session: String::new(), kind: AgentKind::Other, name: "Agent".into() };

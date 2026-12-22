@@ -51,9 +51,9 @@ pub(crate) fn play(ctx: &Ctx<'_>, args: &Value) -> Out {
         return Err(ToolError(format!("`rootId` must be a top-level frame, and \"{root}\" is not one. Use getTreeSummary to find frame ids. No link was made.")));
     }
     let addr = address(ctx)?;
-    let expires = sheet_db::now_ms() + crate::play::TTL * 1000;
+    let expires = sheet_db::now_ms() / 1000 + crate::play::TTL;
     let dir = data_dir(ctx)?;
-    let mut url = crate::play::url(addr, dir, design, draft, root)?;
+    let mut url = crate::play::url_until(addr, dir, design, draft, root, expires)?;
     check_served(ctx, addr, &crate::handoff::secret(dir)?, &url)?;
     if compare {
         url.push_str("/compare");
@@ -62,7 +62,7 @@ pub(crate) fn play(ctx: &Ctx<'_>, args: &Value) -> Out {
         url.push_str("?device=");
         url.push_str(device.key());
     }
-    Ok(json!({ "url": url, "expiresAt": iso(expires), "revision": revision, "localOnly": true }))
+    Ok(json!({ "url": url, "expiresAt": iso(expires * 1000), "revision": revision, "localOnly": true }))
 }
 
 fn data_dir<'a>(ctx: &'a Ctx<'_>) -> Result<&'a std::path::Path, ToolError> {

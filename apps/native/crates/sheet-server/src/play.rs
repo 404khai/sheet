@@ -66,6 +66,18 @@ pub fn url(
     draft: Option<&str>,
     root: &str,
 ) -> Result<String, String> {
+    url_until(addr, data_dir, design, draft, root, now_ms() / 1000 + TTL)
+}
+
+/// [`url`] with the signed expiry, in seconds since the epoch, chosen by the caller.
+pub(crate) fn url_until(
+    addr: SocketAddr,
+    data_dir: &Path,
+    design: &str,
+    draft: Option<&str>,
+    root: &str,
+    expires: i64,
+) -> Result<String, String> {
     if !addr.ip().is_loopback() {
         return Err(
             "Play in browser requires Sheet's loopback server. Use 127.0.0.1 for SHEET_MCP_ADDR."
@@ -76,7 +88,7 @@ pub fn url(
         design: design.into(),
         draft: draft.map(str::to_owned),
         root: root.into(),
-        expires: now_ms() / 1000 + TTL,
+        expires,
     };
     let token = sign(&crate::handoff::secret(data_dir)?, &claims)?;
     Ok(format!("http://{addr}/api/play/{token}"))
