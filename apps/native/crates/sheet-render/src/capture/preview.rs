@@ -119,10 +119,10 @@ pub fn page_atlas(doc: Arc<Document>, pages: &[sheet_model::PageId], images: &cr
     }
     let mut rt = rune::Runtime::new(cells, atlas_view, (width as f32, height as f32), rune::Env::new(false, 1.));
     rt.set_transparent(true);
-    let mut rgba = super::draw_pixels(gpu.as_ref(), width, height, &mut rt, true)?;
+    let mut rgba = super::draw_pixels(gpu.as_ref(), width, height, &mut rt, true)?.rgba;
     super::straight_alpha(&mut rgba);
     let bytes = super::webp_bytes(&rgba, width, height, 72., 2)?;
-    Ok((Captured { bytes, width, height, format: ImageFormat::Webp }, metadata))
+    Ok((Captured { bytes, width, height, format: ImageFormat::Webp, approximate: false }, metadata))
 }
 
 impl PagePreview {

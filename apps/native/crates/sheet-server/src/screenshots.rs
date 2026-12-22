@@ -94,11 +94,15 @@ pub(super) fn metadata(shot: &Preview) -> Value {
     let skipped = shot.skipped_images.iter().map(|image| {
         json!({ "nodeId": image.node_id, "reason": image.reason })
     }).collect::<Vec<_>>();
-    json!({
+    let mut metadata = json!({
         "mimeType": "image/png", "width": shot.image.width, "height": shot.image.height,
         "region": { "x": x, "y": y, "width": width, "height": height },
-        "scale": shot.scale, "complete": skipped.is_empty(), "skippedImages": skipped,
-    })
+        "scale": shot.scale, "complete": skipped.is_empty() && !shot.image.approximate, "skippedImages": skipped,
+    });
+    if shot.image.approximate {
+        metadata["limitation"] = json!("Drawn without a usable GPU, so blur, rotation, skew or shaders may be missing from this image. The design is intact; don't edit it to fix them.");
+    }
+    metadata
 }
 
 type Slot = Arc<OnceLock<Result<Arc<Preview>, String>>>;
@@ -222,7 +226,7 @@ impl Screenshots {
                 && !awaiting
                 && result
                     .as_ref()
-                    .is_ok_and(|s| s.skipped_images.is_empty() && s.image.bytes.capacity() <= MAX_BYTES_PER_ITEM)
+                    .is_ok_and(|s| s.skipped_images.is_empty() && !s.image.approximate && s.image.bytes.capacity() <= MAX_BYTES_PER_ITEM)
                 && db.asset_stamp().ok() == Some(stamp);
             publish = Some(reusable);
             result.map(Arc::new).map_err(|e| e.0)

@@ -353,6 +353,7 @@ fn a_page_captures_without_an_adapter_by_painting_on_the_cpu() {
     let (shot, ()) = capture::draw_with(Err(CaptureError::Gpu("no adapter".into())), page, 1.0, ImageFormat::Png, false, |_, _| ())
         .expect("the software painter draws the page");
     assert_eq!(&shot.bytes[..8], b"\x89PNG\r\n\x1a\n");
+    assert!(!shot.approximate, "flat boxes need no GPU");
     let page = decode(&shot);
     assert_eq!(page.dimensions(), (200, 120));
     assert!(near(page.get_pixel(150, 100), [255, 0, 0]));
@@ -391,9 +392,26 @@ fn a_capture_without_an_adapter_paints_a_blurred_layer_degraded_instead_of_faili
     let page = capture::scene(Arc::new(blurred), &opts(None, 1.0), true).expect("scene");
     let (shot, ()) = capture::draw_with(Err(CaptureError::Gpu("no adapter".into())), page, 1.0, ImageFormat::Png, false, |_, _| ())
         .expect("the software painter draws the blurred page");
+    assert!(shot.approximate, "the missing blur is reported");
     let page = decode(&shot);
     assert_eq!(page.dimensions(), (200, 120));
     assert!(near(page.get_pixel(150, 100), [255, 0, 0]), "the blurred frame keeps its colour");
+}
+
+#[test]
+fn a_capture_without_an_adapter_reports_missing_transforms_and_shaders() {
+    let mut skewed = doc();
+    let Some(sheet_model::Node::Element(frame)) = skewed.nodes.get_mut("f") else { panic!("frame") };
+    frame.styles.insert("transform".into(), "skewX(20deg)".into());
+    let mut shader = doc();
+    let Some(sheet_model::Node::Element(frame)) = shader.nodes.get_mut("f") else { panic!("frame") };
+    frame.attributes.insert(sheet_shaders::NAME_ATTRIBUTE.into(), sheet_shaders::all()[0].name.clone());
+    for (name, sample) in [("skew", skewed), ("shader", shader)] {
+        let page = capture::scene(Arc::new(sample), &opts(None, 1.0), true).expect("scene");
+        let (shot, ()) = capture::draw_with(Err(CaptureError::Gpu("no adapter".into())), page, 1.0, ImageFormat::Png, false, |_, _| ())
+            .expect("the software painter draws the page");
+        assert!(shot.approximate, "{name}");
+    }
 }
 
 #[test]
