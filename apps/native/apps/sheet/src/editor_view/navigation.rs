@@ -19,7 +19,7 @@ pub(super) fn layer_controls(t: &Theme, ed: &Editor, id: &str, show: bool) -> Op
     };
     let lock = rune::icon(if state.locked { &LOCK } else { &UNLOCK }, 13.0).color(if state.locked { t.ink } else { t.muted_fg });
     let eye = icon(if state.hidden { "eye-off" } else { "eye" }, 14.0, if state.hidden { t.ink } else { t.muted_fg });
-    Some(row().items_center()
+    Some(row().key(format!("layer-controls/{id}")).items_center()
         .children((show || state.locked).then(|| button(true, lock, if state.locked { "Unlock" } else { "Lock" })))
         .children((show || state.hidden).then(|| button(false, eye, if state.hidden { "Show" } else { "Hide" }))))
 }

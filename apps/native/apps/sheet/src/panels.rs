@@ -208,11 +208,11 @@ pub(crate) fn export_check(t: &Theme, ed: &Editor, root: Option<&str>, web: bool
         rows.push((format!("{} · image {}", ed.doc.layer_name(&issue.node_id), issue.reason), true));
     }
     if rows.is_empty() { return None; }
-    let mut info = col().w_full().gap(5.0).padding(9.0).radius(8.0).fill(t.field)
+    let mut info = col().key("export/check").w_full().gap(5.0).padding(9.0).radius(8.0).fill(t.field)
         .child(label(if issues.is_empty() { "Fonts" } else { "Export checks" }, ty::MEDIUM, t.ink));
     let mut details = col().key("export/requirements").w_full().max_h(125.0).gap(5.0).scroll(ScrollSpec::default());
-    for (message, warning) in rows {
-        details = details.child(label(message, ty::XS, if warning { t.destructive } else { t.muted_fg }).wrap().w_full());
+    for (i, (message, warning)) in rows.into_iter().enumerate() {
+        details = details.child(label(message, ty::XS, if warning { t.destructive } else { t.muted_fg }).key(format!("export/requirement/{i}")).wrap().w_full());
     }
     info = info.child(details);
     if !issues.is_empty() {
@@ -301,14 +301,14 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
             e.export_format = f;
         }
     });
-    let mut body = col().w_full().gap(10.0).px(12.0).py(10.0).child(group).child(formats);
+    let mut body = col().key("export/body").w_full().gap(10.0).px(12.0).py(10.0).child(group).child(formats);
     if matches!(ed.export_format, ExportFormat::Html | ExportFormat::Tsx | ExportFormat::Jsx) {
         let styling = segmented(t, "export/styling", segs(&[("css", "CSS"), ("tailwind", "Tailwind")]), if ed.export_tailwind { "tailwind" } else { "css" }, |s: &mut App, id, _| {
             if let Some(e) = s.editor_mut() {
                 e.export_tailwind = id == "tailwind";
             }
         });
-        body = body.child(label("Styling", ty::LABEL, t.muted_fg)).child(styling);
+        body = body.child(label("Styling", ty::LABEL, t.muted_fg).key("export/styling-label")).child(styling);
     }
     if image || code || ed.export_format == ExportFormat::Html {
         let what = segmented(t, "export/what", segs(&[("page", "Page"), ("selection", "Selection")]), if ed.export_selection { "selection" } else { "page" }, |s: &mut App, id, _| {
@@ -323,15 +323,15 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
                     e.export_scale = scale;
                 }
             });
-            body = body.child(label("Scale", ty::LABEL, t.muted_fg)).child(scales);
+            body = body.child(label("Scale", ty::LABEL, t.muted_fg).key("export/scale-label")).child(scales);
         }
         body = if ed.selected.is_some() {
-            body.child(label("Export area", ty::LABEL, t.muted_fg)).child(what)
+            body.child(label("Export area", ty::LABEL, t.muted_fg).key("export/area-label")).child(what)
         } else {
-            body.child(label("Current page", ty::SM, t.ink))
+            body.child(label("Current page", ty::SM, t.ink).key("export/current-page-label"))
         };
         if ed.export_selection && !ed.additional_selection.is_empty() {
-            body = body.child(label("Group the selected layers to export them together, or choose Page.", ty::SM, t.ink).wrap().w_full())
+            body = body.child(label("Group the selected layers to export them together, or choose Page.", ty::SM, t.ink).key("export/group-note").wrap().w_full())
                 .child(ghost(t, "export/group", "Group selection").on_press(|a: &mut App| a.with_editor(|e, db| e.group(db))));
             return col().key("export").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body);
         }
@@ -342,24 +342,24 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
                 let page = ed.doc.pages().into_iter().find(|p| p.id == ed.page).map(|p| p.name).unwrap_or_default();
                 format!("Only {page}.")
             };
-            body = body.child(label(format!("{scope} Local images are embedded."), ty::XS, t.muted_fg).wrap().w_full());
+            body = body.child(label(format!("{scope} Local images are embedded."), ty::XS, t.muted_fg).key("export/scope-label").wrap().w_full());
             if code {
-                body = body.child(label("React components keep their props. TSX includes types.", ty::XS, t.muted_fg).wrap().w_full());
+                body = body.child(label("React components keep their props. TSX includes types.", ty::XS, t.muted_fg).key("export/code-note").wrap().w_full());
             } else {
                 body = body.child(crate::inspector::checkbox(t, "export/embed-fonts", "Embed licensed fonts", ed.export_embed_fonts, |s, on| {
                     if let Some(e) = s.editor_mut() { e.export_embed_fonts = on; }
-                }).help("Package supported Inter, IBM Plex Mono and Space Mono faces with their licenses. System fonts are never copied."));
+                }).key("export/embed-fonts-row").help("Package supported Inter, IBM Plex Mono and Space Mono faces with their licenses. System fonts are never copied."));
                 if ed.export_tailwind {
-                    body = body.child(label("The Tailwind browser script needs an internet connection.", ty::XS, t.muted_fg).wrap().w_full());
+                    body = body.child(label("The Tailwind browser script needs an internet connection.", ty::XS, t.muted_fg).key("export/tailwind-note").wrap().w_full());
                 }
             }
             if ed.export_selection && ed.selected.as_deref().and_then(|id| ed.doc.nodes.get(id)).and_then(sheet_model::Node::parent_id).is_some() {
-                body = body.child(label("The parent isn’t included. Check inherited styles and layout in the destination.", ty::XS, t.muted_fg).wrap().w_full());
+                body = body.child(label("The parent isn’t included. Check inherited styles and layout in the destination.", ty::XS, t.muted_fg).key("export/parent-note").wrap().w_full());
             }
         }
         body = body.children(export_check(t, ed, export_root(ed).as_deref(), !image));
     } else {
-        body = body.child(label("The full document, including every page. Local assets remain references.", ty::XS, t.muted_fg).wrap().w_full());
+        body = body.child(label("The full document, including every page. Local assets remain references.", ty::XS, t.muted_fg).key("export/full-document-label").wrap().w_full());
     }
     let save = primary(t, "export/save", "Export…").on_press(|s: &mut App, tx: &mut rune::Tx| {
         let Some(e) = s.editor() else { return };
@@ -385,7 +385,7 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
             }
         });
     });
-    let mut actions = row().gap(6.0).flex_wrap().child(save);
+    let mut actions = row().key("export/actions").gap(6.0).flex_wrap().child(save);
     if ed.export_format == ExportFormat::Png {
         actions = actions.child(ghost(t, "export/copy", "Copy PNG").on_press(|s: &mut App, tx: &mut rune::Tx| {
             s.with_editor(|e, db| match e.export_file(db).ok().and_then(|(bytes, _)| rune::ClipboardImage::from_png(bytes)) {
@@ -406,16 +406,16 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
         if let Some(preview) = ed.export_preview.as_ref().filter(|preview| {
             preview.root.as_ref() == root && std::sync::Weak::ptr_eq(&preview.doc, &std::sync::Arc::downgrade(&ed.doc))
         }) {
-            body = body.child(label("Canvas preview", ty::XS, t.muted_fg)).child(el().key("export/image-preview").w_full().h(144.0)
+            body = body.child(label("Canvas preview", ty::XS, t.muted_fg).key("export/preview-label")).child(el().key("export/image-preview").w_full().h(144.0)
                 .fill(t.well).pixels_fit(&preview.pixels, rune::SurfaceFit::Fit));
             if let Some(note) = preview.images.note("Click Canvas preview") {
-                body = body.child(label(note, ty::XS, t.muted_fg).wrap().w_full());
+                body = body.child(label(note, ty::XS, t.muted_fg).key("export/preview-note").wrap().w_full());
             }
         }
         match ed.export_format {
-            ExportFormat::Webp => body = body.child(label("WebP keeps transparency, like PNG. JPG flattens alpha over white.", ty::XS, t.muted_fg).wrap().w_full()),
-            ExportFormat::Svg => body = body.child(label("Vector SVG: boxes, borders, gradients, icons, images and text stay editable. Shaders and blur need PNG.", ty::XS, t.muted_fg).wrap().w_full()),
-            ExportFormat::Pdf => body = body.child(label("One PDF page at the chosen scale, as a flattened image. Use SVG for editable vectors.", ty::XS, t.muted_fg).wrap().w_full()),
+            ExportFormat::Webp => body = body.child(label("WebP keeps transparency, like PNG. JPG flattens alpha over white.", ty::XS, t.muted_fg).key("export/format-note").wrap().w_full()),
+            ExportFormat::Svg => body = body.child(label("Vector SVG: boxes, borders, gradients, icons, images and text stay editable. Shaders and blur need PNG.", ty::XS, t.muted_fg).key("export/format-note").wrap().w_full()),
+            ExportFormat::Pdf => body = body.child(label("One PDF page at the chosen scale, as a flattened image. Use SVG for editable vectors.", ty::XS, t.muted_fg).key("export/format-note").wrap().w_full()),
             _ => {}
         }
     } else {
@@ -434,7 +434,7 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
             );
         }
     }
-    body = body.child(actions).child(crate::figma_import::controls(t, ed.figma_report.as_ref()));
+    body = body.child(actions).child(crate::figma_import::controls(t, ed.figma_report.as_ref()).key("export/import-report"));
     col().key("export").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body)
 }
 

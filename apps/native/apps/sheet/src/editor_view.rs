@@ -353,13 +353,13 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
             .expanded(open)
             .on_press(move |s: &mut App, tx: &mut Tx| s.with_editor(|e, db| e.toggle_collapsed(db, &fold_id, tx.mods().alt)))
     } else {
-        mark
+        mark.key(format!("layer/{id}/mark"))
     };
     // One guide only: under the selected layer's mark, down through what it holds.
     let guide = match here {
         Band::Inside { up } => {
             let x = ROW_PAD + (depth - up).min(7) as f32 * INDENT + 7.5;
-            Some(el().absolute(x, 0.0).size(1.0, LAYER_ROW).fill(group_tint.alpha(0.45)))
+            Some(el().key(format!("layer/{id}/guide")).absolute(x, 0.0).size(1.0, LAYER_ROW).fill(group_tint.alpha(0.45)))
         }
         _ => None,
     };
@@ -463,8 +463,8 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
             }
         })
         .child(mark)
-        .child(text.truncate().grow(1.0).min_w(0.0).opacity(if ed.doc.hidden_by(&id).is_some() { 0.5 } else { 1.0 }))
-        .children(slot.then(|| label(if kids.is_empty() { "Drop here" } else { "Slot" }, ty::XS, t.component)
+        .child(text.key(format!("layer/{id}/name")).truncate().grow(1.0).min_w(0.0).opacity(if ed.doc.hidden_by(&id).is_some() { 0.5 } else { 1.0 }))
+        .children(slot.then(|| label(if kids.is_empty() { "Drop here" } else { "Slot" }, ty::XS, t.component).key(format!("layer/{id}/slot"))
             .px(5.0).h(17.0).radius(5.0).fill(t.component.alpha(0.1))))
         .children(navigation::layer_controls(t, ed, &id, hovered || head))
 }
