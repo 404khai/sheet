@@ -7,6 +7,7 @@
 # crates/sheet-db      the SQLite file the desktop app already keeps
 # crates/sheet-icons   Hugeicons and Lucide: search, svg nodes, restyling
 # crates/sheet-shaders Paper shaders: registry, params, GLSL compiled by naga, GPU frames
+# crates/sheet-paper   layers copied in Paper, as HTML for the importer
 # crates/sheet-render  laid-out boxes drawn as Rune elements; offscreen PNG/JPG/WebP captures
 # crates/sheet-appkit  the few unsafe AppKit calls (macOS), behind safe functions
 # crates/sheet-mcp-launcher  the `sheet-mcp` shipped beside the app: runs `sheet mcp`
@@ -23,6 +24,7 @@ members = [
   "crates/sheet-db",
   "crates/sheet-icons",
   "crates/sheet-figma",
+  "crates/sheet-paper",
   "crates/sheet-render",
   "crates/sheet-shaders",
   "crates/sheet-server",
@@ -46,6 +48,7 @@ sheet-db = { path = "crates/sheet-db" }
 sheet-icons = { path = "crates/sheet-icons" }
 sheet-appkit = { path = "crates/sheet-appkit" }
 sheet-figma = { path = "crates/sheet-figma" }
+sheet-paper = { path = "crates/sheet-paper" }
 sheet-render = { path = "crates/sheet-render" }
 sheet-shaders = { path = "crates/sheet-shaders" }
 sheet-server = { path = "crates/sheet-server" }

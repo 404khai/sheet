@@ -16,6 +16,7 @@ mod agent_motion;
 mod app_icon;
 mod code_clipboard;
 mod figma_import;
+mod paper_import;
 mod component_props;
 mod comments;
 mod spacing;
@@ -152,6 +153,8 @@ pub struct App {
     /// (pasted as layers, losslessly) from markup copied elsewhere (imported).
     pub clipboard_html: String,
     pub figma_import: figma_import::ImportState,
+    /// Paper pastes whose pictures are still on their way.
+    pub paper_imports: Vec<paper_import::Job>,
     /// The theme the last view was built with, for rows a virtual list builds later.
     pub view_theme: std::cell::Cell<Theme>,
     /// Last measured canvas viewport size so newly opened designs cull off-screen frames on frame 1.
@@ -286,6 +289,7 @@ impl App {
             clipboard: Default::default(),
             clipboard_html: String::new(),
             figma_import: figma_import::ImportState::default(),
+            paper_imports: Vec::new(),
             view_theme: std::cell::Cell::new(Theme::dark()),
             last_canvas_size: [0.0, 0.0],
             background: Vec::new(),
@@ -680,6 +684,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     // The import owns the write transaction on a worker. Avoid focus/autosave
     // work waiting for that writer from this UI thread; the modal owns input.
     if s.figma_import.is_importing() { return changed; }
+    changed |= s.poll_paper_imports(tx);
     changed |= repository::poll(s, tx);
     changed |= repository::picker::poll(s, tx);
     if let Some((_, until)) = &mut s.git_home_error {

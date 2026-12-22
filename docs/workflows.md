@@ -83,13 +83,14 @@ Select an interactive layer or frame and click **Play** in the titlebar (or pres
 - **Browser preview & Compare:** While in Play, open **Browser previews** to launch **Open in browser** or **Compare**. Browser Play runs on a signed loopback URL (`/api/play/:token`) and refreshes automatically whenever Sheet or an agent saves edits. Switch between preview sizes (Phone `402 × 874`, Tablet `820 × 1180`, Desktop `1440 × 900`) and use **Compare** to view a native Sheet capture side-by-side with the browser render at the exact same size.
 - **No JavaScript execution:** Imported JSX layers play through Sheet's native interaction records and CSS engine, not a JS runtime.
 
-## Import from Figma or HTML
+## Import from Figma, Paper or HTML
 
 - **Figma clipboard:** Copy layers in Figma Design and paste directly on the Sheet canvas. If image fills are missing from clipboard data, import a local `.fig` file or a Figma link instead.
 - **Local `.fig` file:** Save a local copy in Figma, then drop the `.fig` file onto the canvas or choose **File → Import Figma File…**. Figma pages become Sheet pages, auto layout maps to CSS flexbox, text stays editable, vectors convert to SVG, and supported components/instances and variable modes remain linked.
 - **Figma link:** Choose **File → Import Figma Link…** and paste a Figma design or layer (`node-id`) URL. Enter a Figma personal access token with `file_content:read` scope in the dialog, or leave the field blank to use the `FIGMA_TOKEN` environment variable. Sheet sends the token directly to Figma's API for that import only ([Figma token docs](https://developers.figma.com/docs/rest-api/personal-access-tokens/)).
 - **Import destination:** Importing from Home creates a new design; importing with a design open adds to the active design or branch in a single undo step. Review the import report in the Export panel for layout counts, omissions, or approximations. It says when an import contains no Auto Layout, and names the layers whose Auto Layout (such as grids) was imported with fixed positions.
 - **Import progress:** The import dialog names the current file and stage and shows elapsed time. Applying layers and components shows a percentage of completed design changes for that stage. Reading, preparing, saving, and preparing the page show an indeterminate indicator when no reliable total is available. Imports run in the background so the window keeps responding; editing resumes when the batch finishes. Each file's layers and assets save together, with no partially imported document exposed.
+- **Paper clipboard:** Copy layers in Paper and paste on the Sheet canvas. Layer names, layout, text, SVGs, shaders and tokens come over as editable layers and variables, and pictures are saved in the design. Components become plain layers. The import report in the Export panel lists what was left out.
 - **HTML:** Paste HTML directly on the canvas, choose **File → Import HTML…**, or open `.html` files from Export. Agents can write HTML via `writeHtml`.
 - **Live websites:** See [Browser Capture](./browser-capture.md) for the Chrome extension and `captureWebsite` MCP tool.
 
@@ -180,7 +181,7 @@ On Windows and Linux, substitute `Ctrl` for `⌘` and `Alt` for `⌥`.
 | | `⌘` + right-click | Pick layer under pointer |
 | | `Esc` | Deselect, exit text editing, or exit Play |
 | **Layers** | `⌘Z` / `⇧⌘Z` | Undo / Redo |
-| | `⌘C` / `⌘V` | Copy / Paste layers, Figma clipboard, or HTML |
+| | `⌘C` / `⌘V` | Copy / Paste layers, Figma or Paper clipboard, or HTML |
 | | `⌘D` | Duplicate |
 | | `⌘G` / `⇧⌘G` | Group / Ungroup |
 | | `]` / `[` | Bring forward / Send backward |

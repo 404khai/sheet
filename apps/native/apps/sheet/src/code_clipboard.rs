@@ -1,12 +1,13 @@
 //! Code through the clipboard: HTML pasted from anywhere lands as editable layers, and the
 //! selection copies out as HTML or React.
 
-use sheet_db::Db;
+use sheet_db::{Db, ImportAsset};
 use sheet_model::code::Styling;
 use sheet_model::html::{CssScope, Target};
 use sheet_model::{Node, Transaction};
 
 use crate::editor::Editor;
+use crate::paper_import::Picture;
 
 /// Tags HTML is pasted into when selected; anything else gets it beside.
 const CONTAINERS: &[&str] = &["div", "section", "main", "header", "footer", "nav", "article", "aside", "ul", "ol", "form", "figure", "body"];
@@ -33,35 +34,87 @@ impl Editor {
         self.paste_html_with_scope(db, html, CssScope::Global)
     }
 
-    fn paste_html_with_scope(&mut self, db: &Db, html: &str, scope: CssScope) -> bool {
+    /// Where pasted markup goes: into the selected container, else beside the selection.
+    pub(crate) fn paste_parent(&self) -> Option<String> {
         let selected = self.selected.as_deref().and_then(|s| self.doc.nodes.get(s));
-        let parent = match selected {
+        match selected {
             Some(n) if self.page.as_deref() == Some(n.id()) || self.slots.contains(n.id()) => Some(n.id().to_owned()),
             Some(Node::Element(e)) if CONTAINERS.contains(&e.tag.as_str()) && self.doc.accepts_children(&e.id) => Some(e.id.clone()),
             Some(n) => n.parent_id().map(str::to_owned),
             None => self.page.clone(),
-        };
+        }
+    }
+
+    fn paste_html_with_scope(&mut self, db: &Db, html: &str, scope: CssScope) -> bool {
+        self.paste_markup(db, html, scope, "HTML", self.paste_parent(), None)
+    }
+
+    /// Imports layers copied in Paper, and the pictures fetched for them, as one undo step.
+    pub fn paste_paper(&mut self, db: &Db, html: &str, parent: Option<String>, pictures: &[Picture]) -> bool {
+        let parent = parent.filter(|p| self.doc.nodes.contains_key(p)).or_else(|| self.paste_parent());
+        let on_page = parent.as_deref().is_none_or(|p| self.doc.is_page_node(p));
+        let origin = on_page.then(|| self.doc.free_frame_spot(parent.as_deref()));
+        match sheet_paper::from_clipboard(html, &self.doc.variables(), origin) {
+            Ok(mut import) => {
+                let mut assets = Vec::new();
+                for Picture { src, media, bytes } in pictures {
+                    let name = src.rsplit('/').next().unwrap_or(src);
+                    let asset = ImportAsset::new(format!("Paper {name}"), media, bytes);
+                    import.html = import.html.replace(src.as_str(), &format!("/api/asset/{}", asset.id()));
+                    assets.push(asset);
+                }
+                match import.pictures.len().saturating_sub(assets.len()) {
+                    0 => {}
+                    1 => import.warnings.push("One picture couldn't be saved in the design. It still loads from Paper.".into()),
+                    n => import.warnings.push(format!("{n} pictures couldn't be saved in the design. They still load from Paper.")),
+                }
+                self.paste_markup(db, &import.html, CssScope::Global, "Paper", parent, Some((import.warnings, assets)))
+            }
+            Err(reason) => {
+                self.status = Some(reason);
+                false
+            }
+        }
+    }
+
+    /// Adds `html` as layers. `source` names it in the history and the status. Markup converted
+    /// from another app brings notes and pictures; what it left out goes to the import report.
+    fn paste_markup(&mut self, db: &Db, html: &str, scope: CssScope, source: &str, parent: Option<String>, converted: Option<(Vec<String>, Vec<ImportAsset<'_>>)>) -> bool {
         if parent.as_deref().is_some_and(|p| !self.doc.accepts_children(p)) {
-            self.status = Some("HTML can't be pasted into a component instance outside its slots; paste beside it, or into a slot.".into());
+            self.status = Some(format!("{source} can't be pasted into a component instance outside its slots; paste beside it, or into a slot."));
             return false;
         }
         let plan = match self.doc.import_html_with_scope(html, Target::Append { parent: parent.as_deref() }, scope) {
             Ok(plan) => plan,
             Err(e) => {
-                self.status = Some(format!("The pasted HTML was not added: {e}"));
+                self.status = Some(format!("The pasted {source} was not added: {e}"));
                 return false;
             }
         };
         if plan.operations.is_empty() {
-            self.status = Some("The pasted HTML had no elements or text to add.".into());
+            self.status = Some(format!("The pasted {source} had no elements or text to add."));
             return false;
         }
-        self.transact(db, Transaction::new("Paste HTML", plan.operations));
+        let (notes, assets) = converted.unzip();
+        let assets = assets.unwrap_or_default();
+        if let Some(inverse) = self.commit_with_assets(db, &Transaction::new(format!("Paste {source}"), plan.operations), &assets, true) {
+            self.record_undo(inverse);
+        }
+        if !assets.is_empty() {
+            self.refresh_assets(db);
+        }
         let Some(root) = plan.roots.first().filter(|r| self.doc.nodes.contains_key(*r)).cloned() else { return false };
         self.select(Some(root));
         let skipped = if plan.warnings.is_empty() { String::new() } else { format!(" {}", plan.warnings.join(" ")) };
+        if let Some(mut details) = notes {
+            details.extend(plan.warnings);
+            let summary = format!("Pasted {} layers from {source}.", plan.node_count);
+            self.status = Some(if details.is_empty() { summary.clone() } else { format!("{summary} See the import report in Export.") });
+            self.figma_report = (!details.is_empty()).then_some(crate::figma_import::Report { summary, details });
+            return true;
+        }
         let local = if scope == CssScope::Local && plan.rule_count > 0 { " with local CSS" } else { "" };
-        self.status = Some(format!("Pasted {} layers from HTML{local}.{skipped}", plan.node_count));
+        self.status = Some(format!("Pasted {} layers from {source}{local}.{skipped}", plan.node_count));
         true
     }
 
@@ -97,37 +150,54 @@ impl crate::App {
         }
     }
 
-    /// ⌘V: paste Sheet layers, Figma clipboard data, HTML, or an image.
+    /// ⌘V: paste Sheet layers, layers copied in Figma or Paper, HTML, or an image.
     pub fn paste_layers(&mut self, tx: &mut rune::Tx) {
-        tx.read_clipboard::<crate::App>(|s, content, _tx| {
-            let text = content.text().trim();
-            if let Some(figma) = content.html().into_iter().chain([text]).find(|markup| sheet_figma::is_clipboard(markup)) {
-                s.paste_figma(figma.to_owned());
+        tx.read_clipboard::<crate::App>(|s, content, tx| {
+            let foreign = content.html().is_some_and(|html| !sheet_figma::is_clipboard(html)) && !s.copied_here(content);
+            if !foreign {
+                s.paste_content(content);
                 return;
             }
-            let into_slot = s.editor().is_some_and(|ed| ed.selected.as_ref().is_some_and(|id| ed.slots.contains(id)));
-            let markup = [text].into_iter().chain(content.html()).find(|html| looks_like_html(html) || sheet_icons::svg::looks_like_svg(html));
-            let copied = s.clipboard_html.trim();
-            let ours = !s.clipboard.is_empty() && !copied.is_empty()
-                && (text == copied || content.html().is_some_and(|html| html.trim() == copied));
-            if ours {
-                let clip = s.clipboard.clone();
-                s.with_editor(|e, db| e.paste(db, &clip));
-            } else if !into_slot && let Some(root) = standalone_svg(text).or_else(|| content.html().and_then(standalone_svg)) {
-                s.with_editor(|e, db| { e.insert_svg_root(db, &root, ""); });
-            } else if let Some(markup) = markup {
-                let html = markup.to_owned();
-                s.with_editor(|e, db| {
-                    e.paste_html(db, &html);
-                });
-            } else if let Some(image) = content.image() {
-                s.with_editor(|e, db| e.paste_image(db, image));
-            } else if !text.is_empty() && into_slot {
-                s.with_editor(|e, db| {
-                    e.paste_html(db, &text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"));
-                });
-            }
+            // Paper keeps its layers in an HTML comment, which Rune strips from `html()`.
+            let content = content.clone();
+            tx.read_clipboard_format("text/html", move |s: &mut crate::App, raw, tx| {
+                match raw.as_deref().map(String::from_utf8_lossy).filter(|html| sheet_paper::is_clipboard(html)) {
+                    Some(html) => s.paste_paper(html.into_owned(), tx),
+                    None => s.paste_content(&content),
+                }
+            });
         });
+    }
+
+    /// Whether the clipboard still holds what `copy_layers` put there.
+    fn copied_here(&self, content: &rune::ClipboardContent) -> bool {
+        let copied = self.clipboard_html.trim();
+        !self.clipboard.is_empty() && !copied.is_empty()
+            && (content.text().trim() == copied || content.html().is_some_and(|html| html.trim() == copied))
+    }
+
+    fn paste_content(&mut self, content: &rune::ClipboardContent) {
+        let text = content.text().trim();
+        if let Some(figma) = content.html().into_iter().chain([text]).find(|markup| sheet_figma::is_clipboard(markup)) {
+            self.paste_figma(figma.to_owned());
+            return;
+        }
+        let into_slot = self.editor().is_some_and(|ed| ed.selected.as_ref().is_some_and(|id| ed.slots.contains(id)));
+        let markup = [text].into_iter().chain(content.html()).find(|html| looks_like_html(html) || sheet_icons::svg::looks_like_svg(html));
+        if self.copied_here(content) {
+            let clip = self.clipboard.clone();
+            self.with_editor(|e, db| e.paste(db, &clip));
+        } else if !into_slot && let Some(root) = standalone_svg(text).or_else(|| content.html().and_then(standalone_svg)) {
+            self.with_editor(|e, db| { e.insert_svg_root(db, &root, ""); });
+        } else if let Some(markup) = markup {
+            self.with_editor(|e, db| { e.paste_html(db, markup); });
+        } else if let Some(image) = content.image() {
+            self.with_editor(|e, db| e.paste_image(db, image));
+        } else if !text.is_empty() && into_slot {
+            self.with_editor(|e, db| {
+                e.paste_html(db, &text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"));
+            });
+        }
     }
 
     pub fn paste_local_html(&mut self, tx: &mut rune::Tx) {
@@ -216,6 +286,55 @@ fn local_html_paste_does_not_restyle_existing_layers_and_undo_removes_the_rules(
         ed.undo(db);
         before.metadata.updated_at = ed.doc.metadata.updated_at;
         assert_eq!(ed.doc.as_ref(), &before);
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn layers_copied_in_paper_paste_as_editable_layers_in_one_undo_step() {
+    use rune::{ClipboardContent, Env, Key, KeyEvent, Mods, Runtime};
+
+    let mut app = crate::App::init_at(":memory:".into(), true);
+    app.create();
+    let board = rune::clipboard::memory();
+    // Paper's plain text is only the layer's id; the layers are in the HTML.
+    board.set_content(ClipboardContent::new("Node IDs: A1-0").with_html(include_str!("../../../crates/sheet-paper/fixtures/phone.html")));
+    let mut rt = Runtime::new(app, crate::view, (1100.0, 760.0), Env::default());
+    rt.use_clipboard(&board);
+    rt.frame(0.0);
+    let mut before = (*rt.state.editor().expect("editor").doc).clone();
+    rt.update(|app, tx| {
+        assert!(crate::on_key(app, &KeyEvent { key: Key::Command('v'), mods: Mods { cmd: true, ..Default::default() } }, tx));
+    });
+    for frame in 1..5 {
+        rt.frame(f64::from(frame) * 0.016);
+    }
+    rt.state.with_editor(|ed, db| {
+        let root = ed.selected.clone().expect("pasted artboard");
+        assert_eq!(ed.doc.layer_name(&root), "Phone");
+        assert_eq!(ed.doc.element(&root).and_then(|e| e.styles.get("width")).map(String::as_str), Some("390px"));
+        assert_eq!(ed.doc.variables().get("ink").map(String::as_str), Some("#161917"));
+        assert!(ed.status.as_deref().is_some_and(|s| s.starts_with("Pasted ") && s.contains("from Paper.")), "{:?}", ed.status);
+        ed.undo(db);
+        before.metadata.updated_at = ed.doc.metadata.updated_at;
+        assert_eq!(ed.doc.as_ref(), &before);
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn what_a_paper_paste_leaves_out_goes_to_the_import_report() {
+    let mut app = crate::App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(ed.paste_paper(db, include_str!("../../../crates/sheet-paper/fixtures/sample.html"), None, &[]));
+        let status = ed.status.clone().expect("status");
+        assert!(status.starts_with("Pasted ") && status.ends_with(" layers from Paper. See the import report in Export."), "{status}");
+        assert_eq!(crate::widgets::Notice::of(&status), crate::widgets::Notice::Info);
+        let report = ed.figma_report.as_ref().expect("report");
+        assert!(status.starts_with(&report.summary));
+        assert!(report.details.iter().any(|d| d.contains("still load")), "{:?}", report.details);
+        assert!(report.details.iter().any(|d| d.contains("components came over as plain layers")), "{:?}", report.details);
     });
 }
 

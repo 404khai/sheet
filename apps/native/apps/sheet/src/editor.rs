@@ -2874,7 +2874,7 @@ impl Editor {
         self.commit_with_assets(db, tx, &[], true)
     }
 
-    fn commit_with_assets(&mut self, db: &Db, tx: &Transaction, assets: &[ImportAsset<'_>], allow_rebase: bool) -> Option<Transaction> {
+    pub(crate) fn commit_with_assets(&mut self, db: &Db, tx: &Transaction, assets: &[ImportAsset<'_>], allow_rebase: bool) -> Option<Transaction> {
         for _ in 0..2 {
             let applied = if assets.is_empty() {
                 match &self.branch {
