@@ -437,3 +437,46 @@ fn flow_relative_resets_inheritance_and_auto_direction_follow_the_resolved_side(
     let bidi = |id: &str| tree.nodes[tree.by_id[id]].style.unicode_bidi;
     assert_eq!((bidi(&kids[0]), bidi(&kids[1])), (crate::style::UnicodeBidi::BidiOverride, crate::style::UnicodeBidi::Normal));
 }
+
+#[test]
+fn background_repeat_reaches_the_computed_style_per_layer() {
+    use crate::style::BackgroundRepeat::{self, NoRepeat, Repeat, RepeatX, RepeatY};
+
+    fn effects(html: &str) -> crate::style::EffectsStyle {
+        let base = Document::empty("r", "Repeat", 0.0);
+        let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let d = base.apply(&sheet_model::Transaction::new("Repeat", plan.operations)).expect("insert").document;
+        let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+        let id = d.roots[0].as_str();
+        tree.nodes[tree.by_id[id]].style.effects.as_deref().cloned().unwrap_or_default()
+    }
+
+    let one = effects("<div style='background-image:linear-gradient(red,blue),linear-gradient(blue,red);background-size:40px 40px;background-repeat:no-repeat'>");
+    assert_eq!(one.background_repeat, [NoRepeat]);
+    assert_eq!(one.background_repeat_for(0), NoRepeat);
+    assert_eq!(one.background_repeat_for(1), NoRepeat, "one keyword covers every layer, as `background-size` does");
+
+    let per_layer = effects("<div style='background-image:linear-gradient(red,blue),linear-gradient(blue,red);background-repeat:no-repeat, repeat-y'>");
+    assert_eq!(per_layer.background_repeat, [NoRepeat, RepeatY]);
+    assert_eq!(per_layer.background_repeat_for(2), NoRepeat, "the list cycles across extra layers");
+
+    let across = effects("<div style='background-repeat:repeat-x'>");
+    assert_eq!(across.background_repeat, [RepeatX]);
+    assert_eq!(across.background_repeat_for(0).tiles(), (true, false));
+
+    let two_values = effects("<div style='background-repeat:no-repeat repeat'>");
+    assert_eq!(two_values.background_repeat, [RepeatY], "`no-repeat repeat` is no tile across, tiles down");
+
+    let spaced = effects("<div style='background-repeat:space round'>");
+    assert_eq!(spaced.background_repeat, [Repeat], "space and round tile like repeat rather than dropping the layer");
+
+    let shorthand = effects("<div style='background:url(/api/asset/logo) no-repeat 40px 40px/40px 40px'>");
+    assert_eq!(shorthand.background_repeat, [NoRepeat], "the `background` shorthand carries background-repeat");
+
+    let tiled = effects("<div style='background-image:linear-gradient(red,blue)'>");
+    assert!(tiled.background_repeat.is_empty());
+    assert_eq!(tiled.background_repeat_for(0), Repeat, "an unset layer tiles, as CSS does");
+
+    let invalid = effects("<div style='background-repeat:potato'>");
+    assert_eq!(invalid.background_repeat, [] as [BackgroundRepeat; 0], "an unknown keyword is not a declaration");
+}

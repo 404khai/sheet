@@ -94,6 +94,54 @@ pub enum BorderStyle {
     Double,
 }
 
+/// `background-repeat`: how a background layer fills the box beside one tile of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum BackgroundRepeat {
+    #[default]
+    Repeat,
+    RepeatX,
+    RepeatY,
+    NoRepeat,
+}
+
+impl BackgroundRepeat {
+    /// Whether the layer tiles along `(x, y)`; `repeat-x` is `repeat no-repeat`.
+    pub fn tiles(self) -> (bool, bool) {
+        match self {
+            Self::Repeat => (true, true),
+            Self::RepeatX => (true, false),
+            Self::RepeatY => (false, true),
+            Self::NoRepeat => (false, false),
+        }
+    }
+
+    /// One keyword for both axes, or one per axis. `space` and `round` are not painted with the
+    /// gaps or fitted tiles they name, so they read as `repeat` rather than dropping the layer.
+    pub fn parse(v: &str) -> Option<Self> {
+        let axis = |keyword: &str| match keyword {
+            "repeat" | "space" | "round" => Some(true),
+            "no-repeat" => Some(false),
+            _ => None,
+        };
+        let (x, y) = match split_ws(v).as_slice() {
+            [x, y] => (axis(x)?, axis(y)?),
+            [both] => match axis(both) {
+                Some(tiles) => (tiles, tiles),
+                None if *both == "repeat-x" => (true, false),
+                None if *both == "repeat-y" => (false, true),
+                None => return None,
+            },
+            _ => return None,
+        };
+        Some(match (x, y) {
+            (true, true) => Self::Repeat,
+            (true, false) => Self::RepeatX,
+            (false, true) => Self::RepeatY,
+            (false, false) => Self::NoRepeat,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum TextAlign {
     #[default]
@@ -347,6 +395,8 @@ pub struct EffectsStyle {
     pub background_images: Vec<Image>,
     /// `background-size` per layer, raw (the paint pass resolves it against the box).
     pub background_size: Vec<String>,
+    /// `background-repeat` per layer.
+    pub background_repeat: Vec<BackgroundRepeat>,
     pub shadows: Vec<Shadow>,
     pub text_shadows: Vec<Shadow>,
     /// `filter: drop-shadow(…)` layers, drawn under the shape itself.
@@ -364,6 +414,7 @@ impl Default for EffectsStyle {
         Self {
             background_images: Vec::new(),
             background_size: Vec::new(),
+            background_repeat: Vec::new(),
             shadows: Vec::new(),
             text_shadows: Vec::new(),
             drop_shadows: Vec::new(),
@@ -372,6 +423,18 @@ impl Default for EffectsStyle {
             filter_blur: 0.0,
             brightness: 1.0,
             backdrop_blur: 0.0,
+        }
+    }
+}
+
+impl EffectsStyle {
+    /// The `background-repeat` of the background layer at `index`: CSS repeats the list for any
+    /// layers past its end, so one keyword covers every layer.
+    pub fn background_repeat_for(&self, index: usize) -> BackgroundRepeat {
+        if self.background_repeat.is_empty() {
+            BackgroundRepeat::Repeat
+        } else {
+            self.background_repeat[index % self.background_repeat.len()]
         }
     }
 }
@@ -987,6 +1050,12 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                 let sizes: Vec<String> = crate::tokens::split_top(v, ',').into_iter().map(str::to_owned).collect();
                 if !sizes.is_empty() || s.effects.is_some() {
                     s.effects_mut().background_size = sizes;
+                }
+            }
+            "background-repeat" => {
+                let repeats = crate::tokens::split_top(v, ',').into_iter().map(BackgroundRepeat::parse).collect::<Option<Vec<_>>>();
+                if let Some(repeats) = repeats.filter(|r| !r.is_empty()) {
+                    s.effects_mut().background_repeat = repeats;
                 }
             }
             "box-shadow" => {

@@ -21,6 +21,10 @@ fn is_border_style(s: &str) -> bool {
     matches!(s, "none" | "hidden" | "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset")
 }
 
+fn is_repeat_keyword(s: &str) -> bool {
+    matches!(s, "repeat" | "no-repeat" | "repeat-x" | "repeat-y" | "space" | "round")
+}
+
 fn is_width(s: &str) -> bool {
     matches!(s, "thin" | "medium" | "thick") || s.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == '-') || s.starts_with("calc(")
 }
@@ -381,10 +385,12 @@ fn background(v: &str) -> Vec<(String, String)> {
     let layers = split_top(v, ',');
     let mut images = Vec::new();
     let mut sizes = Vec::new();
+    let mut repeats = Vec::new();
     let mut color: Option<String> = None;
     for (i, layer) in layers.iter().enumerate() {
         let mut image = "none".to_owned();
         let mut size = "auto".to_owned();
+        let mut repeat = Vec::new();
         let parts = split_ws(layer);
         let mut j = 0;
         while j < parts.len() {
@@ -402,6 +408,8 @@ fn background(v: &str) -> Vec<(String, String)> {
                 if !s.is_empty() {
                     size = s.join(" ");
                 }
+            } else if is_repeat_keyword(&pl) && repeat.len() < 2 {
+                repeat.push(p.to_owned());
             } else if i + 1 == layers.len() && parse_color(p).is_some() {
                 color = Some(p.to_owned());
             }
@@ -409,6 +417,7 @@ fn background(v: &str) -> Vec<(String, String)> {
         }
         images.push(image);
         sizes.push(size);
+        repeats.push(if repeat.is_empty() { "repeat".to_owned() } else { repeat.join(" ") });
     }
     let mut out = vec![
         ("background-color".to_owned(), color.unwrap_or_else(|| "transparent".into())),
@@ -416,6 +425,9 @@ fn background(v: &str) -> Vec<(String, String)> {
     ];
     if sizes.iter().any(|s| s != "auto") {
         out.push(("background-size".into(), sizes.join(", ")));
+    }
+    if repeats.iter().any(|r| r != "repeat") {
+        out.push(("background-repeat".into(), repeats.join(", ")));
     }
     out
 }
