@@ -46,8 +46,6 @@ struct Mapper<'a> {
     layer_count: usize,
     flex_count: usize,
     nested: bool,
-    /// Component templates staged off the canvas contain flex layers.
-    staged_flex: bool,
     /// Auto layouts imported with fixed positions, by Figma id.
     fixed: HashSet<Guid>,
     masters: Vec<(Guid, String, Range<usize>)>,
@@ -76,7 +74,6 @@ pub fn plan(
         layer_count: 0,
         flex_count: 0,
         nested: false,
-        staged_flex: false,
         fixed: HashSet::new(),
         masters: Vec::new(),
         instances: Vec::new(),
@@ -173,7 +170,7 @@ pub fn plan(
         sheet_model::components::MAX_INSTANCES.saturating_sub(doc.instances.len()),
     );
     // A lone layer has no children to flow, so the hint only applies to nested ones.
-    if map.flex_count == 0 && !map.staged_flex && map.fixed.is_empty() && map.nested {
+    if map.flex_count == 0 && map.fixed.is_empty() && map.nested && !map.flex_in_templates() {
         map.warnings.insert(0, NO_AUTO_LAYOUT.into());
     }
     if let Some(stylesheet) = rules {
@@ -412,9 +409,17 @@ impl Mapper<'_> {
             }
             needed.extend(self.instances[first..].iter().map(|(id, _, _)| *id));
         }
-        self.staged_flex = self.flex_count > visible_counts.2;
         (self.node_count, self.layer_count, self.flex_count) = visible_counts;
         visible_layers
+    }
+
+    /// Whether a component kept by `link_components` has an Auto Layout layer.
+    fn flex_in_templates(&self) -> bool {
+        self.operations.iter().any(|op| {
+            matches!(op, Operation::ComponentDefine { template, .. } if template.iter().any(|node| {
+                node.as_element().is_some_and(|element| element.styles.contains_key("flex-direction"))
+            }))
+        })
     }
 
     fn link_components(

@@ -447,3 +447,42 @@ fn a_component_that_does_not_fit_leaves_the_auto_layout_hint() {
     assert!(plan.warnings.iter().any(|w| w.contains("could not fit")), "{:?}", plan.warnings);
     assert!(plan.warnings[0].starts_with("No Auto Layout"), "{:?}", plan.warnings);
 }
+
+#[test]
+fn auto_layout_in_a_component_the_library_rejects_does_not_count() {
+    // One free slot for two components: only the kept one decides the hint.
+    let mut doc = Document::empty("library", "Library", 1.0);
+    for index in 1..sheet_model::components::MAX_COMPONENTS {
+        let id = format!("component-{index}");
+        let component = serde_json::from_value(json!({
+            "id":id, "name":"Filler", "templateRootIds":[], "props":[]
+        }))
+        .expect("filler component");
+        doc.components.insert(id, component);
+    }
+    let hint = |modes: [&str; 2]| {
+        let mut nodes = serde_json::Map::new();
+        for (index, mode) in modes.iter().enumerate() {
+            let (component, instance) = (format!("1:{index}"), format!("2:{index}"));
+            nodes.insert(component.clone(), json!({"document":{
+                "id":component,"type":"COMPONENT","name":format!("Row {index}"),"size":{"x":100,"y":40},
+                "children":[{"id":format!("3:{index}"),"type":"FRAME","name":"Cell","size":{"x":20,"y":20},"layoutMode":mode}]
+            }}));
+            nodes.insert(instance.clone(), json!({"document":{
+                "id":instance,"type":"INSTANCE","name":"Copy","componentId":component,"size":{"x":100,"y":40},
+                "children":[{"id":format!("4:{index}"),"type":"RECTANGLE","name":"Cell","size":{"x":20,"y":20}}]
+            }}));
+        }
+        let mut import = from_rest(&json!({"nodes":nodes})).expect("library response");
+        for node in import.graph.nodes.values_mut() {
+            node.internal_only = node.node_type == grafta_model::NodeType::Component;
+        }
+        let plan = import
+            .plan(&doc, Placement::Pages, &BTreeMap::new())
+            .expect("library plan");
+        let rejected = plan.warnings.iter().filter(|w| w.contains("library is full")).count();
+        assert_eq!(rejected, 1, "{:?}", plan.warnings);
+        plan.warnings[0].starts_with("No Auto Layout")
+    };
+    assert_ne!(hint(["VERTICAL", "NONE"]), hint(["NONE", "VERTICAL"]));
+}
