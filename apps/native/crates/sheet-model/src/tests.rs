@@ -1372,3 +1372,30 @@ fn comment_markup_caps_freehand_points_and_rejects_invalid_geometry() {
     assert!(!Markup::Box { rect: [0.0, 0.0, 0.0, 1.0] }.valid());
     assert!(!Markup::Arrow { from: [f32::NAN, 1.0], to: [2.0, 3.0] }.valid());
 }
+
+#[test]
+fn a_layer_added_inside_a_deleted_frame_follows_the_frame_out_of_the_merge() {
+    let base = sample();
+    let deleted = |doc: &Document| {
+        doc.apply(&Transaction::new("Delete", vec![Operation::NodeDelete { id: "b".into() }])).expect("delete").document
+    };
+    let added = |doc: &Document| {
+        doc.apply(&Transaction::new("Add", vec![
+            Operation::NodeInsert { node: Node::Element(ElementNode {
+                id: "n".into(), parent_id: Some("b".into()), order: 2.0, namespace: Namespace::Html,
+                tag: "em".into(), attributes: Default::default(), styles: Default::default(),
+            }) },
+            Operation::NodeInsert { node: Node::Text(TextNode { id: "g".into(), parent_id: Some("n".into()), order: 1.0, text: "new".into() }) },
+        ])).expect("add").document
+    };
+    // Whichever side deletes `b`, a layer added inside it has nowhere to go: it follows `b`
+    // out of the merge instead of stranding the whole draft on a broken parent.
+    for (main, branch) in [(deleted(&base), added(&base)), (added(&base), deleted(&base))] {
+        let merged = merge::merge(&base, &main, &branch, &BTreeMap::new())
+            .expect("a merge never strands a layer on the parent the other side deleted");
+        assert!(merged.unresolved.is_empty(), "{:?}", merged.conflicts);
+        assert_eq!(merged.document.nodes.keys().cloned().collect::<Vec<_>>(), vec!["a"]);
+        assert_eq!(merged.document.roots, vec!["a"]);
+        assert_eq!(Document::parse(&merged.document.to_json()).expect("the merged document reopens").roots, vec!["a"]);
+    }
+}
