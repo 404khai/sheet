@@ -752,6 +752,53 @@ fn svg_strokes_dash_from_attributes_css_and_ancestors() {
     }
 }
 
+/// Dash values that depend on the parent, the path's `pathLength` or an uneven transform. Every
+/// row is 100 wide with 10 on, 10 off, or shifted to start in the gap.
+#[test]
+fn svg_dashes_resolve_keywords_path_length_and_uneven_transforms() {
+    let rows = [
+        ("<path d='M0 5H100' stroke-dasharray='inherit'/>", true, false),
+        ("<path d='M0 5H100' stroke-dasharray='UNSET'/>", true, false),
+        ("<path d='M0 5H100' stroke-dasharray='initial'/>", true, true),
+        ("<path d='M0 5H100' stroke-dashoffset='10PX'/>", false, true),
+        ("<path d='M0 5H100' stroke-dashoffset='10pxpx'/>", true, false),
+        ("<g stroke-dashoffset='10'><path d='M0 5H100' stroke-dashoffset='initial'/></g>", true, false),
+        ("<g stroke-dashoffset='10'><path d='M0 5H100' stroke-dashoffset='inherit'/></g>", false, true),
+        ("<g stroke-dashoffset='10'><path d='M0 5H100' stroke-dashoffset='NaN'/></g>", false, true),
+        ("<path d='M0 5H100' pathLength='10' stroke-dasharray='1'/>", true, false),
+        ("<path d='M0 5H100' pathLength='10' stroke-dasharray='1' stroke-dashoffset='1'/>", false, true),
+        ("<path d='M0 5H100' pathLength='-1'/>", true, false),
+        ("<path d='M0 5H100' pathLength='0'/>", true, true),
+        ("<path d='M0 2.5H50' transform='scale(2)' pathLength='10' stroke-dasharray='1'/>", true, false),
+        ("<path d='M0 5H25' transform='scale(4 1)' stroke-dasharray='2.5'/>", true, false),
+        ("<path d='M0 5H25' transform='scale(4 1)' stroke-dasharray='2.5' stroke-dashoffset='-2.5'/>", false, true),
+        ("<path d='M0 5H25' transform='scale(4 1)' pathLength='10' stroke-dasharray='1'/>", true, false),
+        ("<path d='M5 0V-25' transform='matrix(0 1 -4 0 0 0)' stroke-dasharray='2.5'/>", true, false),
+        ("<path d='M0 5H25' transform='scale(4 1)' stroke-dasharray='1e-9'/>", true, true),
+        // The dash over the start of the closed line carries on from its last edge.
+        ("<path d='M0 5H25V500H0Z' transform='scale(4 1)' stroke-dasharray='2.5'/>", true, false),
+    ];
+    let body: String = rows.iter().enumerate().map(|(i, (row, ..))| format!("<g transform='translate(0 {})'>{row}</g>", i * 10)).collect();
+    let height = rows.len() * 10;
+    let html = format!("<div style='position:absolute;left:0;top:0;width:100px;height:{height}px;background:#fff'>\
+        <svg viewBox='0 0 100 {height}' width='100' height='{height}' fill='none' stroke='#000' stroke-width='4' stroke-dasharray='10' style='display:block'>{body}</svg></div>");
+    let doc = Document::empty("dash", "Dash", 0.);
+    let import = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Dash", import.operations)).expect("insert").document;
+    let Some(shot) = capture_or_skip(doc, &opts(None, 1.0)) else { return };
+    let image = decode(&shot);
+    let inked = |x: u32, y: u32| near(image.get_pixel(x, y), [0, 0, 0]);
+    for (i, (row, dash, gap)) in rows.iter().enumerate() {
+        let y = i as u32 * 10 + 5;
+        for x in [25, 45, 65] {
+            assert_eq!(inked(x, y), *dash, "{row} at {x}");
+        }
+        for x in [35, 55, 75] {
+            assert_eq!(inked(x, y), *gap, "{row} at {x}");
+        }
+    }
+}
+
 /// Every list of up to three tokens: right when SVG's grammar takes it, else solid.
 #[test]
 fn dash_lists_parse_by_the_svg_grammar() {
