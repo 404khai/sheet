@@ -9,7 +9,7 @@ use std::time::Instant;
 use rune::{El, TextEdit, Tx, col, row, text_input};
 use sheet_db::{Applied, Db, ImportAsset};
 use sheet_figma::{FigmaImport, FileLink, Placement};
-use sheet_model::{NodeId, Transaction};
+use sheet_model::{Document, NodeId, Transaction};
 
 use crate::editor::Editor;
 use crate::theme::{Theme, ty};
@@ -34,6 +34,51 @@ enum Source {
 pub struct Report {
     pub summary: String,
     pub details: Vec<String>,
+}
+
+impl Report {
+    /// Walk the committed roots so linked instances and styled runs are included,
+    /// without reporting unrelated fonts already in the destination design.
+    fn check_fonts(&mut self, doc: &Document, roots: &[NodeId]) {
+        use sheet_render::fonts;
+
+        let index = doc.index();
+        let mut pending = roots.iter().rev().collect::<Vec<_>>();
+        let mut families = BTreeMap::new();
+        while let Some(id) = pending.pop() {
+            pending.extend(index.children(id).iter().rev());
+            let Some(stack) = doc.element(id).and_then(|e| e.styles.get("font-family")) else { continue };
+            let Some(first) = sheet_css::tokens::split_top(stack, ',').first().copied() else { continue };
+            let family = first.trim().trim_matches(['"', '\'']).trim();
+            if !family.is_empty() {
+                families.entry(family.to_ascii_lowercase()).or_insert((family, stack));
+            }
+        }
+
+        let mut missing = 0;
+        let mut fallbacks = BTreeMap::<Option<String>, Vec<&str>>::new();
+        for (name, stack) in families.into_values() {
+            if fonts::family_info(name).is_some() { continue; }
+            // Use the same sample as checkFonts. System aliases can resolve
+            // without a catalog entry, and the fallback varies by platform.
+            let face = fonts::sample(stack, 400, false, "Aa09").into_iter().next();
+            if face.as_ref().is_some_and(|f| !f.substituted) { continue; }
+            fallbacks.entry(face.map(|f| f.family)).or_default().push(name);
+            missing += 1;
+        }
+        if missing == 0 { return; }
+        let noun = if missing == 1 { "family" } else { "families" };
+        self.summary.push_str(&format!(" {missing} missing font {noun}."));
+        let notes = fallbacks.into_iter().map(|(fallback, names)| {
+            let names = names.join(", ");
+            match fallback {
+                Some(face) => format!("Sheet uses {face} in place of {names}."),
+                None => format!("Sheet couldn't find {names}."),
+            }
+        });
+        let help = "Install the missing fonts and restart Sheet. Use checkFonts to verify availability.";
+        self.details.splice(..0, notes.chain([help.to_owned()]));
+    }
 }
 
 #[derive(Default)]
@@ -481,8 +526,8 @@ fn apply_figma(db: &Db, target: &Target, import: &FigmaImport, into: &Destinatio
         let plan = import.plan(&doc, placement(), &sources)?;
         let root = plan
             .roots
-            .into_iter()
-            .next()
+            .first()
+            .cloned()
             .ok_or("No Figma layers were selected for import.")?;
         let tx = Transaction::new("Import from Figma", plan.operations);
         match db
@@ -504,8 +549,10 @@ fn apply_figma(db: &Db, target: &Target, import: &FigmaImport, into: &Destinatio
                     plan.layer_count, plan.flex_count
                 );
                 set_progress(progress, "Preparing the imported page…", 0, 0);
+                let mut report = Report { summary, details };
+                report.check_fonts(&document, &plan.roots);
                 let display = Editor::prepare_import_display(&document, &root, images);
-                return Ok(Completed { revision, document, inverse, root, report: Report { summary, details }, assets: !assets.is_empty(), display });
+                return Ok(Completed { revision, document, inverse, root, report, assets: !assets.is_empty(), display });
             }
             Applied::Stale { .. } | Applied::Duplicate { .. } => {
                 // Re-read and remap against the current revision on the worker.
@@ -690,6 +737,35 @@ pub fn controls(t: &Theme, report: Option<&Report>) -> El {
 mod tests {
     use super::*;
     use rune::Runtime;
+
+    #[test]
+    fn figma_text_report_only_names_missing_families_from_this_import() {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        let source = sheet_figma::from_rest(&serde_json::json!({"nodes":{"1:1":{"document":{
+            "id":"1:1", "type":"TEXT", "name":"Headline", "characters":"ABC",
+            "size":{"x":240,"y":48}, "style":{"fontFamily":"Inter"},
+            "characterStyleOverrides":[0,1,2],
+            "styleOverrideTable":{"1":{"fontFamily":"Sheet Missing Test Face"},"2":{"fontFamily":"sheet missing test face"}}
+        }}}})).expect("Figma text");
+        app.with_editor(|ed, db| {
+            ed.drop_text(db, [0., 0.], "Existing text");
+            ed.set_style(db, "font-family", Some("Existing Missing Face".into()));
+            let report = ed.apply_figma(db, &source, &Destination::Pages).expect("import");
+            assert!(report.summary.contains("1 missing font"), "{}", report.summary);
+            let details = report.details.join(" ").to_ascii_lowercase();
+            assert_eq!(details.matches("sheet missing test face").count(), 1);
+            assert!(!details.contains("existing missing face"));
+            assert!(details.contains("checkfonts"));
+            let available = sheet_figma::from_rest(&serde_json::json!({"nodes":{"2:1":{"document":{
+                "id":"2:1", "type":"TEXT", "name":"Body", "characters":"Visible",
+                "size":{"x":240,"y":48}, "style":{"fontFamily":"Inter"}
+            }}}})).expect("bundled text");
+            let report = ed.apply_figma(db, &available, &Destination::Pages).expect("second import");
+            assert!(!report.summary.contains("missing font"));
+            assert!(report.details.is_empty());
+        });
+    }
 
     #[test]
     fn import_progress_stays_responsive_while_the_worker_owns_the_writer() {
