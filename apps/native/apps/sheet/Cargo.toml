@@ -52,4 +52,4 @@ rune-window = { workspace = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 sheet-appkit = { workspace = true }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSHapticFeedback", "NSWindow", "NSVisualEffectView"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSColor", "NSHapticFeedback", "NSWindow", "NSVisualEffectView"] }
