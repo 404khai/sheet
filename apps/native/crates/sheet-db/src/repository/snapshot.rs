@@ -57,7 +57,7 @@ impl Snapshot {
         let mut assets = BTreeMap::new();
         let mut left = MAX_BYTES;
         for id in assets::references(&document) {
-            let data = db.asset_bytes(id)?.ok_or_else(|| error(format!("Missing asset {id}. Restore it before writing the design.")))?;
+            let data = db.asset_bytes(&id)?.ok_or_else(|| error(format!("Missing asset {id}. Restore it before writing the design.")))?;
             left = left.checked_sub(data.1.len() as u64).ok_or_else(too_large)?;
             assets.insert(id.into(), data);
         }
@@ -176,7 +176,7 @@ impl Snapshot {
         }
         doc.sync_orders();
         validate(&doc)?;
-        if assets::references(&doc) != assets.keys().map(String::as_str).collect() {
+        if assets::references(&doc) != assets.keys().map(|id| id.as_str().into()).collect() {
             return Err(error("The referenced assets differ from document.json. Include every required image."));
         }
         Ok(Self { document: doc, assets })

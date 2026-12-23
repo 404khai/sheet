@@ -220,10 +220,11 @@ pub fn spans(run: &TextRun) -> Vec<Span> {
 }
 
 pub(crate) fn span_styles(run: &TextRun) -> Vec<SpanStyle> {
-    // Word spacing is extra room after each space.
-    let words = run.spans.iter().map(|s| (s.start..s.end, s.detail.as_deref(), s.letter_spacing))
-        .chain([(0..run.text.len(), run.detail.as_deref(), None)])
-        .filter(|(_, detail, _)| detail.is_some_and(|d| d.word_spacing != 0.0));
+    // Word spacing is extra room after each space. A span may take away the paragraph's.
+    let words = run.spans.iter().map(|s| (s.start..s.end, s.detail.as_deref().or(run.detail.as_deref()), s.letter_spacing))
+        .chain([(0..run.text.len(), run.detail.as_deref(), None)]);
+    let spaced = words.clone().any(|(_, detail, _)| detail.is_some_and(|d| d.word_spacing != 0.0));
+    let words = words.filter(|_| spaced);
     let mut spaces = std::collections::BTreeMap::new();
     for (range, detail, letters) in words {
         for (at, _) in run.text[range.clone()].match_indices([' ', '\u{a0}']) {
@@ -413,7 +414,7 @@ fn with_box_layout<T>(
         blocks: &[], code_block: text::CodeBlockLayout::DEFAULT, pills: &[], inline_boxes: &[],
         line_widgets: &[], line_layouts: &[], no_wrap_ranges: if run.wrap { &[] } else { &unwrapped }, span_styles: &styles, element_features: &[],
         mono_tab_columns: text::DEFAULT_MONO_TAB_COLUMNS, line_height_mode: if run.base.fixed_lines { text::LineHeightMode::Absolute } else { text::LineHeightMode::Relative },
-        text_indent: run.detail.as_deref().map_or(0.0, |d| d.indent), hanging_indent: text::HangingIndent::None, shape_key: None, wrap_anywhere: run.wrap && run.breaks() != WordBreak::Normal,
+        text_indent: run.detail.as_deref().map_or(0.0, |d| d.indent_in(width.filter(|w| *w < f32::MAX).unwrap_or(0.0))), hanging_indent: text::HangingIndent::None, shape_key: None, wrap_anywhere: run.wrap && run.breaks() != WordBreak::Normal,
         pretty: false, total_fit: false, redacted: false, masked_display: false, by_line: false, by_paragraph: false,
         dir: text_dir(run),
         language: None,
@@ -431,8 +432,9 @@ pub(crate) fn cut_to_limit(run: &TextRun, width: f32) -> Option<TextRun> {
         (layout.len() > limit).then(|| layout.get(limit.checked_sub(1)?).map(|line| line.text_range().end))?
     })?;
     let mut cut = run.clone();
-    // A line drops the space it breaks at.
-    let end = run.text[..end].trim_end_matches([' ', '\n']).len();
+    // A line drops the space or the one break that ends it; blank lines before it stay.
+    let line = &run.text[..end];
+    let end = line.strip_suffix('\n').unwrap_or(line).trim_end_matches(' ').len();
     cut.text.truncate(end);
     cut.text.push('…');
     cut.spans.retain_mut(|span| {
@@ -458,12 +460,16 @@ pub(crate) fn with_review_text<T>(run: &TextRun, width: f32, read: impl FnOnce(&
     })
 }
 
+/// How much of `run` shows once it is `cut`: the ellipsis is not part of the text.
+fn shown(run: &TextRun, cut: Option<&TextRun>) -> usize {
+    cut.map_or(run.text.len(), |cut| cut.text.len() - '…'.len_utf8())
+}
+
 /// UTF-8 cursor offsets in one shaped text run. Dragging can cross wrapped lines in that run.
 pub fn review_text_hits(run: &TextRun, width: f32, from: [f32; 2], to: [f32; 2]) -> Option<[usize; 2]> {
     // Painting centers or ends the last line with its ellipsis.
     let cut = cut_to_limit(run, width);
-    // The ellipsis is not part of the text.
-    let shown = cut.as_ref().map_or(run.text.len(), |cut| cut.text.len() - '…'.len_utf8());
+    let shown = shown(run, cut.as_ref());
     let run = cut.as_ref().unwrap_or(run);
     with_review_text(run, width, |layout, visible| {
         let last_line = layout.get(visible.checked_sub(1)?)?;
@@ -479,6 +485,10 @@ pub fn review_text_boxes(run: &TextRun, width: f32, start: usize, end: usize) ->
     }
     // Painting centers or ends the last line with its ellipsis.
     let cut = cut_to_limit(run, width);
+    let end = end.min(shown(run, cut.as_ref()));
+    if start >= end {
+        return Vec::new();
+    }
     let run = cut.as_ref().unwrap_or(run);
     with_review_text(run, width, |layout, visible| {
         rune::text::range_boxes(layout, start, end, false).into_iter().filter_map(|(b, line)| {
@@ -601,8 +611,9 @@ impl Host for RuneHost<'_> {
     fn balance_text(&mut self, run: &TextRun, width: f32) -> Option<String> {
         // Browsers leave longer paragraphs alone.
         const MOST_LINES: usize = 6;
-        let ends = |width: f32| with_review_text(run, width, |layout, lines| {
-            (0..lines).filter_map(|i| layout.get(i)).map(|line| line.text_range().end).collect::<Vec<_>>()
+        let ends = |width: f32| with_review_text(run, width, |layout, _| {
+            // Lines a limit hides count too, or a narrower box would never have more.
+            (0..layout.len()).filter_map(|i| layout.get(i)).map(|line| line.text_range().end).collect::<Vec<_>>()
         });
         let wrapped = ends(width);
         if !(2..=MOST_LINES).contains(&wrapped.len()) {
@@ -623,6 +634,20 @@ impl Host for RuneHost<'_> {
             }
         }
         Some(text)
+    }
+    fn limit_height(&mut self, run: &TextRun, max_width: Option<f32>, lines: u32, height: f32) -> f32 {
+        let even = lines as f32 * run.base.line_height;
+        // Larger text makes its own line taller.
+        if height <= even || run.spans.iter().all(|s| s.size.is_none()) {
+            return height.min(even);
+        }
+        let boxes: Vec<_> = span_boxes(run, false).into_iter().map(|(range, style)| SpanBoxRun {
+            start: range.start as u32, end: range.end as u32, style,
+        }).collect();
+        let last = with_box_layout(run, &spans(run), style(run), &boxes, max_width, Alignment::Start, |layout| {
+            Some(layout.get((lines as usize).checked_sub(1)?)?.bottom())
+        });
+        last.map_or(height, |bottom| height.min(bottom.max(even)))
     }
     fn image_size(&mut self, src: &str) -> Option<(f32, f32)> {
         (self.images)(src)

@@ -355,3 +355,28 @@ fn bench_player_visibility() {
     assert_eq!(paused, 0);
     println!("visibility,{running},{paused},{restored},{resume_us}");
 }
+
+/// Clear parts of a picture, and the room around it, show the back as much as it covers.
+#[test]
+fn faded_backs_and_the_room_around_a_picture_stay_see_through() {
+    let Some(gpu) = test_gpu() else { return };
+    let mut r = Renderer::new(&gpu);
+    let mut frame = |name: &str, params: serde_json::Value, picture: Option<&rune::Pixels>, size| {
+        let s = get(name).expect("shader");
+        r.render_batch(&[gpu::Draw::new(s, &s.parse_params(&params), size, 1.0, 0.0).with_picture(picture)]).remove(0).unwrap_or_else(|e| panic!("{e}"))
+    };
+    let at = |f: &gpu::Frame, x: u32, y: u32| -> [u8; 4] { f.rgba.as_chunks::<4>().0[(y * f.width + x) as usize] };
+    let near = |got: [u8; 4], want: [u8; 4]| got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 4);
+
+    let missing = frame("heatmap", json!({ "image": "asset:gone", "colorBack": "#ffffff80" }), None, (60.0, 60.0));
+    assert!(near(at(&missing, 30, 30), [255, 255, 255, 128]), "{:?}", at(&missing, 30, 30));
+
+    let faded = rune::Pixels::from_rgba(8, 8, [255, 0, 0, 128].repeat(64));
+    let water = frame("water", json!({ "image": "asset:a", "colorBack": "#0000ff80", "highlights": 0, "waves": 0, "caustic": 0, "scale": 1, "fit": "cover" }), Some(&faded), (60.0, 60.0));
+    assert!(at(&water, 30, 30)[3].abs_diff(191) <= 4, "{:?}", at(&water, 30, 30));
+
+    let wide = rune::Pixels::from_rgba(80, 40, [200, 200, 200, 255].repeat(3200));
+    let dithered = frame("image-dithering", json!({ "image": "asset:a", "originalColors": true, "fit": "contain", "size": 1 }), Some(&wide), (80.0, 80.0));
+    assert_eq!(at(&dithered, 40, 4)[3], 0);
+    assert_eq!(at(&dithered, 40, 40)[3], 255);
+}

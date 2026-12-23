@@ -143,8 +143,8 @@ pub(super) struct Group {
 
 pub(super) enum Leaf {
     Svg(Shape, Vec<(f32, f32, f32, f32, Shape)>),
-    /// An SVG drawn whole.
-    Picture(rune::Pixels),
+    /// An SVG drawn whole, over its shadows: offset, opacity, blur and shape.
+    Picture(rune::Pixels, Vec<(f32, f32, f32, f32, rune::Pixels)>),
     Field([f32; 4], Text),
 }
 

@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 
 use rune::{BlendMode, ColorMatrix, ElementShader, ShaderSpec};
-use sheet_css::paint::{Blend, ClipShape, ColorFilter, Mix};
+use sheet_css::paint::{Blend, ClipRadius, ClipShape, ColorFilter, Mix};
 use sheet_css::style::{BackgroundRepeat, Border, EffectsStyle};
 
 use super::*;
@@ -34,7 +34,7 @@ impl<'a> Placement<'a> {
     }
 
     fn mask(fx: &'a EffectsStyle) -> Self {
-        Self { size: &fx.mask_size, position: &fx.mask_position, repeat: &fx.mask_repeat, layers: &[] }
+        Self { size: &fx.mask_size, position: &fx.mask_position, repeat: &fx.mask_repeat, layers: &fx.mask_layers }
     }
 
     fn layer(&self, k: usize) -> usize {
@@ -489,12 +489,15 @@ pub(crate) fn clip_path(shape: &ClipShape, w: f32, h: f32) -> (String, bool) {
         ClipShape::Ellipse { circle, radii, center } => {
             let [cx, cy] = point(*center);
             let near = [cx.abs().min((w - cx).abs()), cy.abs().min((h - cy).abs())];
-            let [rx, ry] = match radii {
-                Some([r, _]) if *circle => [r.resolve(w.hypot(h) / std::f32::consts::SQRT_2).unwrap_or(0.0); 2],
-                Some(radii) => point(*radii),
-                None if *circle => [near[0].min(near[1]); 2],
-                None => near,
-            }.map(|r| r.max(0.0));
+            let far = [cx.abs().max((w - cx).abs()), cy.abs().max((h - cy).abs())];
+            let radius = |axis: usize| match radii[axis] {
+                ClipRadius::ClosestSide if *circle => near[0].min(near[1]),
+                ClipRadius::ClosestSide => near[axis],
+                ClipRadius::FarthestSide if *circle => far[0].max(far[1]),
+                ClipRadius::FarthestSide => far[axis],
+                ClipRadius::Length(r) => r.resolve(if *circle { w.hypot(h) / std::f32::consts::SQRT_2 } else { [w, h][axis] }).unwrap_or(0.0),
+            }.max(0.0);
+            let (rx, ry) = (radius(0), radius(1));
             (format!("M{} {cy}a{rx} {ry} 0 1 0 {} 0a{rx} {ry} 0 1 0 {} 0Z", cx - rx, rx * 2.0, -rx * 2.0), false)
         }
         ClipShape::Polygon { points, even_odd } => {
@@ -514,7 +517,7 @@ pub(crate) fn clip_path(shape: &ClipShape, w: f32, h: f32) -> (String, bool) {
 /// picture isn't here yet.
 fn mask(s: &ComputedStyle, fx: &EffectsStyle, w: f32, h: f32, images: &crate::Images) -> Option<rune::Pixels> {
     let pictures = pictures(&fx.mask_images, images)?;
-    let key = format!("{w} {h} {:?} {:?} {:?} {:?} {:?} {:?}", fx.clip, fx.mask_images, fx.mask_size, fx.mask_position, fx.mask_repeat, s.color);
+    let key = format!("{w} {h} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}", drawn_from(&pictures), fx.clip, fx.mask_images, fx.mask_layers, fx.mask_size, fx.mask_position, fx.mask_repeat, s.color);
     kept(key, || draw_mask(s, fx, w, h, &pictures))
 }
 
@@ -526,6 +529,11 @@ fn pictures(layers: &[Image], images: &crate::Images) -> Option<Vec<Picture>> {
         Image::Url(src) => images.get(src).map(Some),
         _ => Some(None),
     }).collect()
+}
+
+/// Tells pictures apart that came from the same address at different times.
+fn drawn_from(pictures: &[Picture]) -> Vec<Option<(u64, u64)>> {
+    pictures.iter().map(|picture| picture.as_ref().map(|(pixels, _)| pixels.signature())).collect()
 }
 
 /// The picture last drawn for `key`, or a new one.
@@ -552,6 +560,18 @@ pub(super) fn kept(key: String, draw: impl FnOnce() -> Option<rune::Pixels>) -> 
         drawn.push((key, pixels.clone()));
     });
     Some(pixels)
+}
+
+/// The shape of `picture` in one color, for the shadow it drops.
+pub(super) fn silhouette(picture: &rune::Pixels, ink: sheet_css::Rgba) -> Option<rune::Pixels> {
+    let [r, g, b] = [ink.r, ink.g, ink.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    kept(format!("silhouette {:?} {r} {g} {b}", picture.signature()), || {
+        let (w, h, mut rgba) = picture.to_rgba()?;
+        for pixel in rgba.chunks_exact_mut(4) {
+            pixel[..3].copy_from_slice(&[r, g, b]);
+        }
+        Some(rune::Pixels::from_rgba(w, h, rgba))
+    })
 }
 
 /// Letters filled with a picture of the background behind them.
@@ -600,7 +620,7 @@ pub(super) fn blended(s: &ComputedStyle, w: f32, h: f32, images: &crate::Images)
 }
 
 fn backgrounds(s: &ComputedStyle, fx: &EffectsStyle, w: f32, h: f32, most: f32, pictures: &[Picture]) -> Option<rune::Pixels> {
-    let key = format!("backgrounds {w} {h} {:?} {:?} {:?} {:?} {:?} {:?} {:?}", fx.background_images, fx.background_size, fx.background_position, fx.background_repeat, fx.background_blend, s.background_color, s.color);
+    let key = format!("backgrounds {w} {h} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}", drawn_from(pictures), fx.background_images, fx.background_layers, fx.background_size, fx.background_position, fx.background_repeat, fx.background_blend, s.background_color, s.color);
     kept(key, || {
         let (pw, ph) = raster(w, h, (w.max(h) * 2.0).clamp(64.0, most))?;
         let under = premultiplied(s.background_color);

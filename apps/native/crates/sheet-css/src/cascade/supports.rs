@@ -88,7 +88,8 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
             let words = tokens::split_ws(s);
             (1..=4).contains(&words.len()) && words.into_iter().all(|w| matches!(w, "left" | "right" | "top" | "bottom" | "center") || size(w))
         }),
-        "mix-blend-mode" | "background-blend-mode" => tokens::split_top(v, ',').into_iter()
+        "mix-blend-mode" => v == "normal" || paint::parse_blend(v) != paint::Blend::Normal,
+        "background-blend-mode" => tokens::split_top(v, ',').into_iter()
             .all(|s| s == "normal" || paint::parse_blend(s) != paint::Blend::Normal),
         "clip-path" | "-webkit-clip-path" => v == "none" || paint::parse_clip(v, &units).is_some(),
         "outline-width" => matches!(v, "thin" | "medium" | "thick") || (!v.starts_with('-') && size(v)),

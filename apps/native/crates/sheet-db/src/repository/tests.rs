@@ -548,7 +548,7 @@ fn round_trip_assets_and_review_without_replacing_main() {
     let mut doc = other.get(&id).expect("doc").document;
     assert!(same(&db.version_document(&version).expect("version"), &doc));
     for image in sheet_model::assets::references(&doc) {
-        assert_eq!(other.asset_bytes(image).expect("asset"), Some(("image/png".into(), b"asset".to_vec())));
+        assert_eq!(other.asset_bytes(&image).expect("asset"), Some(("image/png".into(), b"asset".to_vec())));
     }
     let link = other.repository(&id, None).expect("link").expect("connected");
     doc.metadata.updated_at += 25.;

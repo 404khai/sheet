@@ -702,3 +702,47 @@ fn effects_inherit_when_told_to_and_supports_knows_them() {
         assert!(!crate::cascade::supports_declaration(property, bad), "{property}: {bad}");
     }
 }
+
+#[test]
+fn text_details_reset_separately_and_keep_percentages() {
+    use crate::style::WordBreak;
+    let base = Document::empty("d", "D", 0.0);
+    let html = r##"<div style="writing-mode:vertical-rl;word-spacing:3px;word-break:break-all;overflow-wrap:normal;text-indent:calc(10% + 4px)">
+        <p style="writing-mode:initial;word-spacing:initial;word-break:normal;text-indent:initial">a</p><p style="writing-mode:unset;word-spacing:inherit">b</p></div>"##;
+    let import = base.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
+    let d = base.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let text = |id: &str| tree.nodes[tree.by_id[id]].style.text.clone();
+    let parent = text(&d.roots[0]).expect("details");
+    assert_eq!((parent.wrapping(), parent.indent_in(200.0)), (WordBreak::Anywhere, 24.0));
+    let kids = d.index().children(&d.roots[0]).to_vec();
+    assert_eq!(text(&kids[0]), None);
+    assert_eq!(text(&kids[1]), Some(parent));
+}
+
+#[test]
+fn outlines_masks_clips_and_mixed_colors_follow_css_defaults() {
+    use crate::color::parse_color;
+    use crate::paint::{ClipRadius, ClipShape};
+    let base = Document::empty("d", "D", 0.0);
+    let html = r##"<style>.masked{mask-size:10px} p.masked{mask:linear-gradient(red,blue)}</style><p style="color:#ff0000;outline-style:solid"></p>
+        <p style="color:#ff0000;background-image:linear-gradient(red,blue);outline-width:2px;outline-style:solid"></p>
+        <p class="masked"></p>
+        <p style="mask-image:none,linear-gradient(black,black);clip-path:circle(farthest-side at 25% 50%)"></p>"##;
+    let import = base.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
+    let d = base.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let effects = |i: usize| tree.nodes[tree.by_id[&d.roots[i]]].style.effects.clone().expect("effects");
+    let red = Rgba::rgb8(255, 0, 0);
+    assert_eq!((effects(0).outline.used_width(), effects(0).outline.color), (3.0, red));
+    assert_eq!((effects(1).outline.used_width(), effects(1).outline.color), (2.0, red));
+    assert_eq!(effects(2).mask_size, ["auto"]);
+    assert_eq!(effects(3).mask_layers, [1]);
+    assert!(matches!(effects(3).clip, Some(ClipShape::Ellipse { radii: [ClipRadius::FarthestSide, _], .. })));
+    let mix = |css: &str| parse_color(css).map(|c| c.resolve(Rgba::BLACK).to_hex());
+    assert_eq!(mix("color-mix(in srgb-linear, black, white)").as_deref(), Some("#bcbcbc"));
+    assert_eq!(mix("color-mix(in oklch, #ff0000, #0000ff)").as_deref(), Some("#ba00c2"));
+    assert_eq!(mix("color-mix(in hsl, red, blue)"), None);
+    assert!(crate::cascade::supports_declaration("background-blend-mode", "multiply, screen"));
+    assert!(!crate::cascade::supports_declaration("mix-blend-mode", "multiply, screen"));
+}
