@@ -701,6 +701,178 @@ fn branch_conflict_needs_a_resolution_before_it_applies() {
 }
 
 #[test]
+fn mcp_export_design_is_not_read_only() {
+    let input = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    let mut output = Vec::new();
+    crate::serve_stdio(":memory:".into(), Default::default(), &input[..], &mut output).expect("tools/list");
+    let reply: Value = serde_json::from_slice(&output).expect("JSON");
+    let tool = reply["result"]["tools"].as_array().expect("tools").iter()
+        .find(|t| t["name"] == "exportDesign").expect("exportDesign");
+    assert_ne!(tool["annotations"]["readOnlyHint"], true, "path writes a file");
+}
+
+#[test]
+fn mcp_export_design_only_replaces_confirmed_files() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("page.html");
+    std::fs::write(&path, "original").expect("existing file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("set 0644");
+    }
+    let db = sheet_db::Db::in_memory().expect("db");
+    let design = db.create("Page").expect("design").id;
+    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let mut args = json!({"designId":design,"format":"html","path":path});
+    let export = |args: &Value| ctx.call("exportDesign", args).map_err(|e| e.0);
+    assert!(export(&args).expect_err("no automatic overwrite").contains("confirmed"));
+    assert_eq!(std::fs::read_to_string(&path).expect("unchanged"), "original");
+    args["confirmed"] = json!(true);
+    assert_eq!(export(&args).expect("approved export")["path"], json!(path));
+    assert!(std::fs::read_to_string(&path).expect("saved").contains("<html"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).expect("meta").permissions().mode() & 0o777, 0o644, "confirmed overwrite must preserve file mode");
+        let probe = dir.path().join("umask-probe.html");
+        std::fs::write(&probe, "probe").expect("probe");
+        let fresh = dir.path().join("fresh.html");
+        assert_eq!(export(&json!({"designId":design,"format":"html","path":fresh})).expect("fresh export")["path"], json!(fresh));
+        assert_eq!(
+            std::fs::metadata(&fresh).expect("fresh meta").permissions().mode() & 0o777,
+            std::fs::metadata(&probe).expect("probe meta").permissions().mode() & 0o777,
+            "new export should match default umask mode"
+        );
+    }
+    let inline = export(&json!({"designId":design,"format":"html","path":null})).expect("null path returns inline");
+    assert!(inline["data"].as_str().unwrap_or("").contains("<html"));
+    assert!(export(&json!({"designId":design,"format":"html","path":""})).expect_err("empty path").contains("omit `path`"));
+}
+
+#[test]
+fn mcp_export_design_images_reject_host_paths_and_resolve_assets_and_data() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("local.png");
+    image::RgbImage::from_pixel(2, 3, image::Rgb([255, 0, 0])).save(&path).expect("local PNG");
+    let png = std::fs::read(&path).expect("PNG bytes");
+    let data = format!("data:image/png;base64,{}", crate::base64_encode(&png));
+    for db in [sheet_db::Db::in_memory().expect("memory"), sheet_db::Db::open(&dir.path().join("sheet.db")).expect("disk")] {
+        let design = db.create("Photo").expect("design").id;
+        let id = db.create_asset(Some(&design), "Photo", "image/png", &png).expect("asset");
+        let html = format!("<img src='asset:{id}'><img src='{}'><img src='file://{}'>", path.display(), path.display());
+        let doc = db.get(&design).expect("design").document;
+        let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("import");
+        let doc = doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+        let images = crate::tools::design_images(&db, &std::sync::Arc::new(doc));
+        let size = |src: &str| images.get(src).map(|(_, size)| size);
+        assert_eq!(size(&format!("/api/asset/{id}")), Some((2., 3.)));
+        assert_eq!(size(&data), Some((2., 3.)));
+        let path = path.to_str().expect("path");
+        assert_eq!([size(path), size(&format!("file://{path}"))], [None, None]);
+    }
+}
+
+#[test]
+fn mcp_export_and_comment_layout_never_open_host_images() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("local.png");
+    image::RgbImage::new(8, 8).save(&path).expect("local PNG");
+    let db = sheet_db::Db::in_memory().expect("db");
+    let design = db.create("Layout").expect("design").id;
+    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let call = |name, mut args: Value| {
+        args["designId"] = json!(design);
+        ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0))
+    };
+    let html = format!(r#"<style>:root{{--ink:blue}} @container (min-width:20px) {{p{{font-size:16px}}}}</style>
+        <div style="width:100px;container-type:inline-size"><img src="{}"><p data-name="Title">Title</p></div>"#, path.display());
+    let written = call("writeHtml", json!({"html":html}));
+    let title = &written["namedIds"]["Title"];
+    let (comment, anchor) = sheet_render::Images::external(|| call("createComment", json!({"nodeId":title,"body":"Title"})));
+    let (_, crop) = sheet_render::Images::external(|| call("getCommentContext", json!({"threadId":comment["id"]})));
+    let (_, fonts) = sheet_render::Images::external(|| call("exportDesign", json!({"format":"html"})));
+    let (_, text) = sheet_render::Images::external(|| call("styleTextRange", json!({
+        "nodeId":title,"start":0,"end":2,"color":"var(--ink)","idempotencyKey":"color","expectedRevision":written["revision"]
+    })));
+    assert_eq!([anchor, crop, fonts, text], [false; 4]);
+}
+
+#[test]
+fn mcp_export_design_reports_only_visible_omissions_inline_and_on_disk() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("private.png");
+    image::RgbImage::from_pixel(16, 16, image::Rgb([255, 0, 0])).save(&path).expect("local PNG");
+    let db = sheet_db::Db::open(&dir.path().join("sheet.db")).expect("db");
+    let design = db.create("Photo").expect("design").id;
+    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let call = |name, mut args: Value| {
+        args["designId"] = json!(design);
+        ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0))
+    };
+    let html = format!(r#"<div style="width:48px;height:16px;display:flex">
+        <img data-name="Photo" style="width:16px;height:16px" src="{}">
+        <div data-name="Cover" style="width:16px;height:16px;background-image:url('file://{}')"></div>
+        <img data-name="Lost" style="width:16px;height:16px" src="asset:missing?private">
+        <img style="display:none" src="asset:hidden"></div>"#, path.display(), path.display());
+    let written = call("writeHtml", json!({"html":html}));
+    let root = &written["rootIds"][0];
+    let expected = [("Photo", "blocked"), ("Cover", "blocked"), ("Lost", "missing")];
+    for (format, mime) in [("png", "image/png"), ("jpg", "image/jpeg"), ("webp", "image/webp")] {
+        let mut args = json!({"rootId":root,"format":format});
+        let inline = call("exportDesign", args.clone());
+        let blocks = &inline[crate::tools::CONTENT_KEY];
+        let meta: Value = serde_json::from_str(blocks[1]["text"].as_str().expect("metadata")).expect("JSON");
+        if format == "png" {
+            let png = crate::base64_decode(blocks[0]["data"].as_str().expect("image")).expect("base64");
+            let pixels = image::load_from_memory(&png).expect("decode PNG").into_rgb8();
+            assert_ne!(pixels.get_pixel(8, 8).0, [255, 0, 0], "the host PNG must not be painted");
+        }
+        assert_eq!(meta["mimeType"], mime);
+        assert_eq!(meta["complete"], false, "{meta}");
+        assert!(meta.get("limitation").is_none());
+        assert!(!meta.to_string().contains("private"));
+        let skipped = meta["skippedImages"].as_array().expect("diagnostics");
+        assert_eq!(skipped.len(), expected.len(), "{meta}");
+        for (name, reason) in expected {
+            assert!(skipped.contains(&json!({"nodeId":written["namedIds"][name],"reason":reason})), "{meta}");
+        }
+        args["path"] = json!(dir.path().join(format!("out.{format}")));
+        let saved = call("exportDesign", args);
+        assert_eq!(saved["complete"], false);
+        assert_eq!(saved["skippedImages"], meta["skippedImages"]);
+    }
+}
+
+#[test]
+fn mcp_export_design_matches_screenshot_when_blur_needs_a_gpu() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let design = db.create("Blur").expect("design").id;
+    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let written = ctx.call("writeHtml", &json!({"designId":design,
+        "html":"<div style='width:64px;height:64px;background:white'><div style='width:32px;height:32px;background:blue;filter:blur(8px)'></div></div>"
+    })).unwrap_or_else(|e| panic!("{}", e.0));
+    let metadata = |name| {
+        let mut args = json!({"designId":design,"rootId":written["rootIds"][0]});
+        if name == "exportDesign" { args["format"] = json!("png"); }
+        let result = ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0));
+        serde_json::from_str::<Value>(result[crate::tools::CONTENT_KEY][1]["text"].as_str().expect("metadata")).expect("JSON")
+    };
+    let screenshot = metadata("getWebScreenshot");
+    let export = metadata("exportDesign");
+    assert_eq!(export["complete"], screenshot["complete"], "{screenshot}");
+    assert_eq!(export["skippedImages"], json!([]));
+    assert_eq!(export.get("limitation"), screenshot.get("limitation"));
+    if screenshot["complete"] == false {
+        assert!(export["limitation"].is_string());
+    }
+}
+
+#[test]
 fn screenshots_and_image_exports_render_the_design() {
     let dir = tempfile::tempdir().expect("test directory");
     let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), crate::Presence::default()).expect("server starts");

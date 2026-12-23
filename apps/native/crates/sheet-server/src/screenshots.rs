@@ -48,9 +48,11 @@ impl View {
         }
     }
 
-    pub fn render(&self, db: &Db, doc: Arc<Document>, format: ImageFormat) -> Result<Captured, ToolError> {
+    pub fn export(&self, db: &Db, doc: Arc<Document>, format: ImageFormat, meta: &mut Value) -> Result<Captured, ToolError> {
         let images = design_images(db, &doc);
-        Ok(sheet_render::capture(doc, &self.options(format, &images))?)
+        let shot = preview(doc, &self.options(format, &images), PreviewOptions::for_export())?;
+        add_diagnostics(meta, &shot);
+        Ok(shot.image)
     }
 }
 
@@ -91,18 +93,23 @@ impl Request {
 
 pub(super) fn metadata(shot: &Preview) -> Value {
     let [x, y, width, height] = shot.region;
-    let skipped = shot.skipped_images.iter().map(|image| {
-        json!({ "nodeId": image.node_id, "reason": image.reason })
-    }).collect::<Vec<_>>();
     let mut metadata = json!({
-        "mimeType": "image/png", "width": shot.image.width, "height": shot.image.height,
+        "mimeType": shot.image.format.mime(), "width": shot.image.width, "height": shot.image.height,
         "region": { "x": x, "y": y, "width": width, "height": height },
-        "scale": shot.scale, "complete": skipped.is_empty() && !shot.image.approximate, "skippedImages": skipped,
+        "scale": shot.scale,
     });
+    add_diagnostics(&mut metadata, shot);
+    metadata
+}
+
+fn add_diagnostics(metadata: &mut Value, shot: &Preview) {
+    metadata["complete"] = json!(shot.skipped_images.is_empty() && !shot.image.approximate);
+    metadata["skippedImages"] = Value::Array(shot.skipped_images.iter().map(|image| {
+        json!({ "nodeId": image.node_id, "reason": image.reason })
+    }).collect());
     if shot.image.approximate {
         metadata["limitation"] = json!("Drawn without a usable GPU, so blur, rotation, skew or shaders may be missing from this image. The design is intact; don't edit it to fix them.");
     }
-    metadata
 }
 
 type Slot = Arc<OnceLock<Result<Arc<Preview>, String>>>;
@@ -179,7 +186,7 @@ impl Screenshots {
         args: &Value,
     ) -> Result<Arc<Preview>, ToolError> {
         self.get_or_draw(db, doc, Request::from_args(args, revision)?, |request| {
-            let images = Images::web(design_images(db, doc).asset_source());
+            let images = design_images(db, doc);
             let opts = request.view.options(ImageFormat::Png, &images);
             Ok(preview(doc.clone(), &opts, request.preview)?)
         })

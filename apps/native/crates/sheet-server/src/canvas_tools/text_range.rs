@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde_json::{Value, json};
 use sheet_model::{Document, Transaction, text_range::{TextRange, TextRangePlan}};
 
-use crate::tools::{Call, Out, ToolError, str_arg};
+use crate::tools::{Call, Out, ToolError, design_images, str_arg};
 
 impl Call<'_> {
     pub(crate) fn style_text_range(&self, args: &Value) -> Out {
@@ -34,7 +34,7 @@ impl Call<'_> {
         }
         self.edit(args, ("styleTextRange", node, start, end, &style), |doc| {
             let plan = doc.plan_text_range(node, TextRange::Graphemes(start..end), &style)?;
-            if style.get("color").is_some_and(|v| v.starts_with("var(")) && !token_applies(doc, &plan)? {
+            if style.get("color").is_some_and(|v| v.starts_with("var(")) && !token_applies(self.db, doc, &plan)? {
                 return Err(ToolError("Choose a colour variable defined for this text (listVariables), or a variable its ancestors set.".into()));
             }
             Ok((Transaction::new("Format selected text", plan.operations), json!({
@@ -46,8 +46,8 @@ impl Call<'_> {
 
 /// Whether the planned runs resolve their `color` through the cascade, not just the
 /// document's variable list: a token set only on another layer does not reach them.
-fn token_applies(doc: &Document, plan: &TextRangePlan) -> Result<bool, ToolError> {
-    let after = doc.apply(&Transaction::new("Format selected text", plan.operations.clone()))?.document;
+fn token_applies(db: &sheet_db::Db, doc: &Document, plan: &TextRangePlan) -> Result<bool, ToolError> {
+    let after = std::sync::Arc::new(doc.apply(&Transaction::new("Format selected text", plan.operations.clone()))?.document);
     let mut pages = BTreeMap::<_, HashSet<String>>::new();
     for id in &plan.run_ids {
         pages.entry(sheet_render::page_of(&after, id)).or_default().insert(id.clone());
@@ -55,10 +55,11 @@ fn token_applies(doc: &Document, plan: &TextRangePlan) -> Result<bool, ToolError
     let has_container_queries = after.stylesheets.values()
         .flat_map(|s| s.rules.values())
         .any(|r| r.conditions.iter().any(|c| matches!(c, sheet_model::Condition::Container { .. })));
+    let images = has_container_queries.then(|| design_images(db, &after));
     for (page, ids) in pages {
         let env = sheet_css::Env { viewport: sheet_render::page_box(&after, &page) };
-        let containers = if has_container_queries {
-            let (styled, layout) = sheet_render::lay_out(&after, &page, &sheet_render::Images::default());
+        let containers = if let Some(images) = &images {
+            let (styled, layout) = sheet_render::lay_out(&after, &page, images);
             styled.container_sizes(|id| layout.by_node.get(id).map(|&b| layout.boxes[b].content_size))
         } else {
             Default::default()
