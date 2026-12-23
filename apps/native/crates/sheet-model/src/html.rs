@@ -69,7 +69,7 @@ pub(crate) enum Raw {
     Text(String),
 }
 
-const VOID: [&str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
+pub const VOID: [&str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
 const DROPPED: [&str; 6] = ["script", "noscript", "template", "iframe", "object", "title"];
 
 fn expand_icon(attrs: &mut Vec<(String, String)>, children: &mut Vec<Raw>, resolve: IconResolver, remaining: &mut usize) -> Result<(), String> {

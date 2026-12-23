@@ -30,7 +30,7 @@ fn escape_attr(s: &str, out: &mut String) {
 /// Tailwind v3's browser build: its scales match the ones Sheet reads and writes.
 const TAILWIND_CDN: &str = "https://cdn.tailwindcss.com/3.4.17";
 
-const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
+use crate::html::VOID;
 
 fn declarations<K: std::fmt::Display>(map: &std::collections::BTreeMap<K, String>) -> String {
     map.iter().map(|(k, v)| format!("{k}:{v}")).collect::<Vec<_>>().join(";")
