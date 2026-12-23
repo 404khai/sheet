@@ -531,3 +531,25 @@ fn auto_layout_in_a_component_the_library_rejects_does_not_count() {
     };
     assert_ne!(hint(["VERTICAL", "NONE"]), hint(["NONE", "VERTICAL"]));
 }
+
+#[test]
+fn nested_remote_reference_survives_outer_instance_replacement() {
+    let doc = Document::empty("refs", "Refs", 0.);
+    let import = from_rest(&json!({
+        "components":{"42:9":{"key":"published-icon","name":"Bookmark"}},
+        "document":{"id":"1:1","type":"COMPONENT","name":"Row","size":{"x":100,"y":40},
+            "children":[{"id":"1:2","type":"INSTANCE","componentId":"42:9",
+                "name":"Leading icon","size":{"x":20,"y":20}}]}
+    })).unwrap();
+    let plan = import.plan(&doc, Placement::Pages, &BTreeMap::new()).unwrap();
+    let mut tx = Transaction::new("Import from Figma", plan.operations);
+    tx.figma = Some(Box::new(plan.sources));
+    let tx: Transaction = serde_json::from_str(&serde_json::to_string(&tx).unwrap()).unwrap();
+    let after = doc.apply(&tx).unwrap().document;
+    let sources = tx.figma.unwrap();
+    let (root, _) = sources.references.iter().find(|(_, key)| sources.masters[*key].guid == "42:9").unwrap();
+    assert!(after.template_owner(root).is_some());
+    let symbol = &sources.masters[&sources.references[root]];
+    assert_eq!(symbol.name, "Bookmark");
+    assert_eq!(symbol.key.as_deref(), Some("published-icon"));
+}

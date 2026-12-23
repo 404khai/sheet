@@ -87,6 +87,7 @@ impl Report {
 pub struct ImportState {
     job: Option<Job>,
     pub link_dialog: Option<LinkDialog>,
+    pub review: Option<crate::relink::Dialog>,
 }
 
 pub struct LinkDialog {
@@ -111,7 +112,7 @@ impl Target {
 }
 
 impl ImportState {
-    pub fn is_importing(&self) -> bool { self.job.is_some() }
+    pub fn is_importing(&self) -> bool { self.job.is_some() || self.review.as_ref().is_some_and(crate::relink::Dialog::saving) }
 
 }
 
@@ -149,6 +150,7 @@ struct Job {
     receiver: Receiver<(Option<String>, Result<FigmaImport, String>)>,
     received: bool,
     imported: usize,
+    revisions: Vec<i64>,
     failures: usize,
     reports: Vec<String>,
     advisories: Vec<String>,
@@ -156,10 +158,7 @@ struct Job {
 
 impl App {
     pub fn choose_figma_files(&mut self, tx: &mut Tx) {
-        if self.figma_import.job.is_some() {
-            self.figma_error("A Figma import is already running.".into());
-            return;
-        }
+        if self.figma_import_blocked() { return; }
         let options = rune::FileDialogOptions {
             title: "Import Figma Design files".into(),
             ..Default::default()
@@ -195,10 +194,7 @@ impl App {
     }
 
     pub fn show_figma_link_dialog(&mut self, tx: &mut Tx) {
-        if self.figma_import.job.is_some() {
-            self.figma_error("A Figma import is already running.".into());
-            return;
-        }
+        if self.figma_import_blocked() { return; }
         if self.figma_import.link_dialog.is_none() {
             let mut token = TextEdit::new("");
             token.set_secure(true);
@@ -243,10 +239,7 @@ impl App {
     }
 
     fn start_figma_import_at(&mut self, source: Source, into: Destination, target: Option<Target>) {
-        if self.figma_import.job.is_some() {
-            self.figma_error("A Figma import is already running.".into());
-            return;
-        }
+        if self.figma_import_blocked() { return; }
         if self.editor().is_some_and(|editor| !editor.gesture.is_idle()) {
             self.figma_error("Finish the current edit before importing from Figma.".into());
             return;
@@ -291,6 +284,7 @@ impl App {
                     receiver,
                     received: false,
                     imported: 0,
+                    revisions: Vec::new(),
                     failures: 0,
                     reports: Vec::new(),
                     advisories: Vec::new(),
@@ -304,6 +298,18 @@ impl App {
             }
             Err(err) => self.figma_error(format!("Couldn't start the Figma import ({err}).")),
         }
+    }
+
+    fn figma_import_blocked(&mut self) -> bool {
+        let reason = if self.figma_import.job.is_some() {
+            "A Figma import is already running."
+        } else if self.figma_import.is_importing() {
+            "Wait for the component links to finish saving, then import again."
+        } else {
+            return false;
+        };
+        self.figma_error(reason.into());
+        true
     }
 
     fn figma_error(&mut self, reason: String) {
@@ -357,6 +363,12 @@ impl App {
             }
             Err(TryRecvError::Disconnected) => {
                 if let Some(job) = self.figma_import.job.take() {
+                    if let Some(target) = &job.target
+                        && target.branch.is_none()
+                        && self.editor().is_some_and(|ed| ed.design.id == target.design)
+                    {
+                        crate::relink::discover(self, job.revisions.clone(), tx);
+                    }
                     if !job.received {
                         self.figma_error("The Figma import stopped before it could read any layers. Try importing a saved .fig file.".into());
                     } else if job.imported + job.failures > 1 {
@@ -456,6 +468,7 @@ impl App {
         });
         match result {
             Ok(done) => {
+                job.revisions.push(done.revision);
                 if let (Ok(db), Some(editor)) = (&self.db, editor) {
                     editor.accept_import(db, done.revision, done.document, done.display);
                     editor.record_undo(done.inverse);
@@ -494,7 +507,11 @@ impl App {
             }
         });
         if let Some(ed) = editor {
-            ed.status = Some(format!("{summary} See the import report in Export."));
+            ed.status = Some(if job.imported > 1 {
+                format!("{summary} Use File → Review Component Links to connect libraries.")
+            } else {
+                format!("{summary} See the import report in Export.")
+            });
             ed.figma_report = Some(Report { summary, details: job.reports, advisories: job.advisories });
         } else {
             self.figma_error(format!("{summary} {}", job.reports.join(" ")));
@@ -535,7 +552,8 @@ fn apply_figma(db: &Db, target: &Target, import: &FigmaImport, into: &Destinatio
             .first()
             .cloned()
             .ok_or("No Figma layers were selected for import.")?;
-        let tx = Transaction::new("Import from Figma", plan.operations);
+        let mut tx = Transaction::new("Import from Figma", plan.operations);
+        tx.figma = Some(Box::new(plan.sources));
         match db
             .apply_import_with_progress(&target.design, target.branch.as_deref(), revision, &tx, &assets, &mut |completed, total| {
                 if completed == total { set_progress(progress, "Saving design…", 0, 0); }
@@ -724,6 +742,7 @@ pub fn link_dialog(t: &Theme, dialog: &LinkDialog) -> El {
 pub fn controls(t: &Theme, report: Option<&Report>) -> El {
     let mut body = col().w_full().gap(6.0);
     if let Some(report) = report {
+        body = body.child(secondary(t, "figma/review", "Review component links…").on_press(crate::relink::open));
         body = body.child(label("Import", ty::LABEL, t.muted_fg)).child(label(report.summary.clone(), ty::SM, t.ink).wrap().w_full());
         // Advisories survive image notes and earlier files in a batch. Keep the
         // structured priority instead of inferring severity from warning text.
@@ -793,7 +812,7 @@ mod tests {
         reports.push(late.clone());
         app.finish_figma_batch(Job {
             target: Some(target), into: Destination::Pages, receiver, applying: None,
-            received: true, imported: 2, failures: 0, reports,
+            received: true, imported: 2, revisions: vec![], failures: 0, reports,
             advisories: vec![early.clone(), late.clone()], progress: Default::default(),
             names: vec!["first.fig".into(), "second.fig".into()], started: Instant::now(), new_design: false,
         });
@@ -835,7 +854,7 @@ mod tests {
         set_progress(&progress, "Applying layers and components…", 25, 100);
         app.figma_import.job = Some(Job {
             target: Some(target), into: Destination::Pages, receiver, applying: Some(applying),
-            received: true, imported: 0, failures: 0, reports: Vec::new(), advisories: Vec::new(),
+            received: true, imported: 0, revisions: Vec::new(), failures: 0, reports: Vec::new(), advisories: Vec::new(),
             progress: progress.clone(), names: vec!["test.fig".into()], started: Instant::now(), new_design: false,
         });
         let mut rt = Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
@@ -890,6 +909,7 @@ mod tests {
             receiver,
             received: false,
             imported: 0,
+            revisions: Vec::new(),
             failures: 0,
             reports: Vec::new(),
             advisories: Vec::new(),
@@ -945,6 +965,178 @@ mod tests {
             1
         );
         assert!(rt.state.figma_import.job.is_none());
+    }
+
+    #[test]
+    fn automatic_discovery_after_batch_and_individual_imports() {
+        for batches in [vec![vec![0, 1]], vec![vec![0], vec![1]], vec![vec![1], vec![0]]] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut app = App::init_at(directory.path().join("sheet.db"), true);
+            app.create();
+            let mut rt = Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
+            let mut time = 0.;
+            for batch in batches {
+                let (sender, receiver) = mpsc::channel();
+                let target = Target::of(rt.state.editor().unwrap());
+                rt.state.figma_import.job = Some(Job {
+                    applying: None, progress: Default::default(), names: vec![],
+                    started: Instant::now(), new_design: false, target: Some(target),
+                    into: Destination::Pages, receiver, received: false, imported: 0,
+                    revisions: vec![], failures: 0, reports: vec![], advisories: vec![],
+                });
+                for index in batch {
+                    let source = sheet_figma::from_rest(&serde_json::json!({
+                        "name": if index == 0 { "Library" } else { "Kit" },
+                        "document":{"id":format!("{}:1", index + 1),"type":"COMPONENT","name":"Badge","size":{"x":20,"y":20}}
+                    })).unwrap();
+                    sender.send((None, Ok(source))).unwrap();
+                }
+                drop(sender);
+                let start = Instant::now();
+                loop {
+                    time += 0.1;
+                    rt.update(|app, tx| { app.poll_figma_import(tx); crate::relink::poll(app, tx); });
+                    rt.frame(time);
+                    if rt.state.figma_import.job.is_none() && rt.state.figma_import.review.as_ref().is_none_or(|d| d.visible()) { break; }
+                    assert!(start.elapsed().as_secs() < 10);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                let ed = rt.state.editor().unwrap();
+                if ed.revision() == 1 {
+                    assert!(rt.state.figma_import.review.is_none(), "no matches must stay quiet");
+                } else {
+                    assert!(rt.find("relink/offer/0").is_some());
+                    assert_eq!(ed.revision(), 2, "discovery must not apply changes");
+                }
+            }
+            rt.state.create();
+            rt.update(|app, tx| { crate::relink::poll(app, tx); });
+            assert!(rt.state.figma_import.review.is_none(), "switching designs cancels discovery");
+        }
+    }
+
+    #[test]
+    fn review_links_in_the_editor_and_undo() { exercise_links(false); }
+
+    #[test]
+    fn automatic_links_require_consent_and_support_decline() { exercise_links(true); }
+
+    fn exercise_links(automatic: bool) {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = App::init_at(directory.path().join("sheet.db"), true);
+        app.create();
+        for (id, name) in [("7:1", "Library"), ("42:1", "Kit")] {
+            let source = sheet_figma::from_rest(&serde_json::json!({
+                "name":name, "document":{"id":id,"type":"COMPONENT","name":"Badge","size":{"x":20,"y":20}}
+            })).unwrap();
+            app.with_editor(|ed, db| { ed.apply_figma(db, &source, &Destination::Pages).unwrap(); });
+        }
+        let before = app.editor().unwrap().doc.clone();
+        let mut rt = Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
+        if automatic {
+            rt.update(|app, tx| crate::relink::discover(app, vec![2], tx));
+        } else { rt.update(crate::relink::open); }
+        let mut time = 0.;
+        let keys = if automatic { vec!["relink/close"] } else { vec!["relink/import/0", "relink/import/1", "relink/group/0", "relink/group/0", "relink/apply"] };
+        for key in keys {
+            let start = std::time::Instant::now();
+            loop {
+                time += 0.1;
+                rt.update(|app, tx| { crate::relink::poll(app, tx); });
+                rt.frame(time);
+                if let Some((x,y)) = rt.find(key) {
+                    rt.pointer_down(x,y);
+                    rt.frame(time + 0.02);
+                    rt.pointer_up(x,y);
+                    rt.frame(time + 0.04);
+                    break;
+                }
+                assert!(start.elapsed().as_secs()<5, "missing {key}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        if automatic {
+            assert_eq!(rt.state.editor().unwrap().revision(), 2);
+            assert_eq!(rt.state.editor().unwrap().doc.instances, before.instances);
+            assert!(rt.state.figma_import.review.is_none());
+            rt.update(|app, tx| crate::relink::discover(app, vec![1, 2], tx));
+            for key in ["relink/offer/0", "relink/apply"] {
+                let start = Instant::now();
+                loop {
+                    time += 0.1;
+                    rt.update(|app, tx| { crate::relink::poll(app, tx); });
+                    rt.frame(time);
+                    if let Some((x,y)) = rt.find(key) {
+                        assert_eq!(rt.state.editor().unwrap().revision(), 2);
+                        rt.pointer_down(x,y); rt.frame(time + 0.02);
+                        rt.pointer_up(x,y); rt.frame(time + 0.04); break;
+                    }
+                    assert!(start.elapsed().as_secs() < 5, "missing {key}");
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        }
+        for _ in 0..500 {
+            rt.update(|app, tx| { crate::relink::poll(app, tx); });
+            if rt.state.editor().unwrap().revision() == 3 { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let ed = rt.state.editor().unwrap();
+        assert_eq!(ed.revision(), 3);
+        assert_eq!(ed.doc.nodes, before.nodes);
+        let linked = ed.doc.instances.clone();
+        assert_ne!(linked, before.instances);
+        rt.state.with_editor(|ed, db| {
+            ed.undo(db);
+            assert_eq!(ed.doc.instances, before.instances);
+            ed.redo(db);
+            assert_eq!(ed.doc.instances, linked);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires two related Figma exports and capacity for the combined design"]
+    fn imported_library_links_round_trip() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = App::init_at(directory.path().join("sheet.db"), true);
+        app.create();
+        for key in ["SHEET_TEST_LIBRARY", "SHEET_TEST_KIT"] {
+            let path = PathBuf::from(std::env::var_os(key).expect("fixture path"));
+            let source = sheet_figma::from_path(&path).unwrap();
+            app.with_editor(|editor, db| {
+                editor.apply_figma(db, &source, &Destination::Pages).unwrap();
+                eprintln!("{key}: {} nodes, {} definitions, {} instances", editor.doc.nodes.len(), editor.doc.components.len(), editor.doc.instances.len());
+            });
+        }
+        app.with_editor(|editor, db| {
+            let id = &editor.design.id;
+            let batches = db.figma_imports(id, editor.revision()).unwrap();
+            assert_eq!(batches.len(), 2);
+            let before = &editor.doc;
+            for revisions in [vec![batches[0].revision, batches[1].revision], vec![batches[1].revision], vec![batches[0].revision]] {
+                let offers = sheet_db::figma::discover(before, &batches, &revisions);
+                assert!(offers.iter().any(|(lib, kit, report)| *lib == 0 && *kit == 1 && !report.groups.is_empty()));
+                eprintln!("Automatic discovery {:?}: {} directions", revisions, offers.len());
+            }
+            assert!(sheet_db::figma::discover(before, &batches, &[]).is_empty());
+            let report = batches[1].review(before, &batches[0], |i, n| {
+                if i % 1024 == 0 { eprintln!("Reviewed {i}/{n}"); }
+            });
+            eprintln!("{} references, {} groups, skipped {:?}", report.total, report.groups.len(), report.skipped);
+            let ops: Vec<_> = report.groups.into_values().flatten().collect();
+            eprintln!("{} links", ops.len());
+            assert!(!ops.is_empty());
+            let tx = Transaction::new("Relink components", ops);
+            let Applied::Applied { document, inverse, .. } = db.apply(id, editor.revision(), &tx, "editor").unwrap() else { panic!("stale") };
+            eprintln!("{} instance records after relink", document.instances.len());
+            assert_eq!(document.nodes, before.nodes);
+            assert_eq!(document.components, before.components);
+            assert_eq!(sheet_model::Document::parse(&document.to_json()).unwrap(), *document);
+            let undo = document.apply(&inverse).unwrap();
+            assert_eq!(undo.document.instances, before.instances);
+            assert_eq!(undo.document.nodes, before.nodes);
+            assert_eq!(undo.document.apply(&undo.inverse).unwrap().document, *document);
+        });
     }
 
     #[test]

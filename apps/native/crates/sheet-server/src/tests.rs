@@ -586,6 +586,11 @@ fn dry_runs_check_freshness_without_claiming_ids_and_retries_compare_typed_bodie
         args["dryRun"] = json!(true);
         args["expectedRevision"] = json!(rev + 1);
         let send = |args: &Value| call(addr, &sid, "applyWebTransaction", args.clone());
+        for (key, value) in [("label", json!("Import from Figma")), ("figma", json!({"masters":{}, "definitions":{}, "references":{}}))] {
+            let mut forged = args.clone();
+            forged["transaction"][key] = value;
+            assert!(send(&forged).1);
+        }
         let preview = send(&args).0;
         assert!(preview["valid"] == true && preview["fresh"] == false && preview["applied"] == false && preview["revision"] == rev, "{preview}");
         args["dryRun"] = json!(false);

@@ -151,3 +151,39 @@ git tag v1.0.0 && git push origin v1.0.0
 ```
 
 [.github/workflows/release-cache.yml](../.github/workflows/release-cache.yml) keeps the Cargo cache warm on `main` (GitHub lets a tag run restore only caches from its own ref or the default branch). It rebuilds when `Cargo.lock` or the toolchain changes and touches the cache weekly so it is not evicted. Both workflows share [.github/actions/setup-native](../.github/actions/setup-native/action.yml) so their cache keys match.
+
+### Review imported component links
+
+Import the library and the consuming kit into the same design, either together
+or separately in either order. After each import job finishes, Sheet scans successful
+new imports against each other and earlier imports in both directions on a worker.
+Nothing opens when there are no matches. A single direction is recommended with
+file names, counts, **Review** and **Link all verified** actions. Multiple directions
+require choosing a direction to review. **Not now** leaves the design untouched;
+links are only applied after explicit consent. Changing the design, tab, branch or
+revision dismisses an outdated review.
+
+On Main, choose **File → Review Component Links…**
+or use the import report in Export. Pick the library first and the import to
+update second. The review counts source locations, including nested template
+layers. One template link can update multiple live copies. Click a component
+group to exclude or include it. Apply saves the selection as one undoable edit.
+The original definitions stay in the design.
+
+Sheet stores the import name, file-local symbol IDs, available published keys,
+library move history and mapped layer references in the import transaction.
+The review runs off the UI thread against a specific revision. Older imports
+can still compare their existing instances structurally. To recover nested
+references missing from older imports, import both files into a fresh design.
+
+Linking editable layers requires a shared published identity and compatible
+structure. The matcher compares ordered elements, attributes, vector paths and
+styles, journals supported differences, and verifies that every bound node
+renders identically. It skips conflicting or ambiguous identities, unsupported
+overrides, slots, code components and incompatible geometry. This workflow
+does not synchronize separate designs.
+
+For an optional local integration test, set `SHEET_TEST_LIBRARY` and
+`SHEET_TEST_KIT` to paths of related Figma exports within the build's capacity.
+Run `cargo test -p sheet imported_library_links_round_trip -- --ignored --nocapture`
+from `apps/native`. The test uses a temporary library.

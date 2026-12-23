@@ -137,12 +137,37 @@ pub enum Operation {
     InstanceSetOverride { instance_id: String, id: NodeId, #[serde(rename = "override")] value: Override },
     #[serde(rename = "instance.clearOverride", rename_all = "camelCase")]
     InstanceClearOverride { instance_id: String, id: NodeId },
+    #[serde(rename = "instance.bindLayers")]
+    InstanceBindLayers { records: Vec<crate::relink::LayerLink>, detach: bool },
+    #[serde(rename = "instance.relink")]
+    InstanceRelink { before: Box<Instance>, after: Box<Instance> },
     #[serde(rename = "instance.restore")]
     InstanceRestore { instance: Instance },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FigmaMaster {
+    /// File-local symbol ID. Only published keys can be compared across imports.
+    pub guid: String,
+    pub name: String,
+    pub key: Option<String>,
+    pub history: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FigmaSources {
+    pub name: Option<String>,
+    pub masters: BTreeMap<String, FigmaMaster>,
+    /// Sheet definition ID → file-local symbol ID.
+    pub definitions: BTreeMap<String, String>,
+    /// Sheet layer or template layer ID → file-local symbol ID, including editable fallbacks.
+    pub references: BTreeMap<NodeId, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Transaction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figma: Option<Box<FigmaSources>>,
     pub id: String,
     pub label: String,
     pub operations: Vec<Operation>,
@@ -150,7 +175,7 @@ pub struct Transaction {
 
 impl Transaction {
     pub fn new(label: impl Into<String>, operations: Vec<Operation>) -> Transaction {
-        Transaction { id: crate::new_id("tx"), label: label.into(), operations }
+        Transaction { figma: None, id: crate::new_id("tx"), label: label.into(), operations }
     }
 }
 
@@ -292,10 +317,14 @@ impl Document {
             .filter_map(|op| if let Operation::InstanceRestore { instance } = op { Some(instance.bindings.keys().cloned()) } else { None })
             .flatten()
             .collect();
+        let mut link_index = None;
         progress(0, tx.operations.len());
         for (index, op) in tx.operations.iter().enumerate() {
             *operation = Some(index);
             let start = inverse.len();
+            if !matches!(op, Operation::InstanceBindLayers { detach: false, .. }) {
+                link_index = None;
+            }
             match op {
                 Operation::LayerSetState { id, state } => {
                     inverse.push(doc.set_layer_state(id, *state)?);
@@ -884,6 +913,24 @@ impl Document {
                     }
                     remove_subtree(&mut doc, &root, &mut inverse, &mut changed);
                 }
+                Operation::InstanceBindLayers { records, detach } => {
+                    doc.bind_layers(records, *detach, &mut changed, &mut link_index).map_err(comp)?;
+                    inverse.push(Operation::InstanceBindLayers { records: records.clone(), detach: !detach });
+                }
+                Operation::InstanceRelink { before, after } => {
+                    if doc.instances.get(&before.id) != Some(before.as_ref()) {
+                        return Err(comp("The instance changed. Review the matches again."));
+                    }
+                    // The inverse removes any style overrides synthesized during the forward swap.
+                    if doc.relinked(before, &after.component_id).as_ref().ok() != Some(after.as_ref())
+                        && doc.relinked(after, &before.component_id).as_ref().ok() != Some(before.as_ref())
+                    {
+                        return Err(comp("The templates or overrides changed. Review the matches again."));
+                    }
+                    changed.extend(before.bindings.keys().cloned());
+                    doc.instances.insert(before.id.clone(), *after.clone());
+                    inverse.push(Operation::InstanceRelink { before: after.clone(), after: before.clone() });
+                }
                 Operation::InstanceRestore { instance } => {
                     // An upsert: it repairs pruned records alongside the inserts that rebuild them.
                     doc.instances.insert(instance.id.clone(), instance.clone());
@@ -974,7 +1021,7 @@ impl Document {
         inverse.reverse();
         Ok(TransactionResult {
             document: doc,
-            inverse: Transaction { id: crate::new_id("tx"), label: format!("Undo {}", tx.label), operations: inverse },
+            inverse: Transaction { figma: None, id: crate::new_id("tx"), label: format!("Undo {}", tx.label), operations: inverse },
             changed,
         })
     }

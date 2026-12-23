@@ -123,6 +123,7 @@ pub(crate) const NEW_DESIGN: FileAction = ("file/new-design", "New Design", |app
 });
 pub(crate) const FIGMA_LINK: FileAction = ("file/import-figma-link", "Import Figma Link…", App::show_figma_link_dialog);
 pub(crate) const FIGMA_FILE: FileAction = ("file/import-figma-file", "Import Figma File…", App::choose_figma_files);
+const RELINK: FileAction = ("file/relink", "Review Component Links…", crate::relink::open);
 const GIT: FileAction = ("file/open-git", "Open Design from Git…", crate::repository::open);
 
 pub(crate) const HTML: FileAction = ("file/import-html", "Import HTML…", |_, tx| {
@@ -144,7 +145,7 @@ pub(crate) const HTML: FileAction = ("file/import-html", "Import HTML…", |_, t
         });
 });
 #[cfg(not(target_os = "macos"))]
-const IMPORTS: [FileAction; 4] = [FIGMA_LINK, FIGMA_FILE, HTML, GIT];
+const IMPORTS: [FileAction; 5] = [FIGMA_LINK, FIGMA_FILE, RELINK, HTML, GIT];
 
 const FIGMA_IMPORTS: [FileAction; 2] = [FIGMA_LINK, FIGMA_FILE];
 
@@ -181,6 +182,7 @@ pub fn install_file_menu(app: rune::App<App>) -> rune::App<App> {
         .menu_item(rune::MenuItem::separator().menu("File"))
         .menu_item(item(FIGMA_LINK))
         .menu_item(item(FIGMA_FILE))
+        .menu_item(item(RELINK))
         .menu_item(item(HTML))
         .menu_item(item(("file/close-tab", "Close Tab", |s, _| {
             if let Some(id) = s.editor().map(|e| e.design.id.clone()) {
@@ -291,6 +293,7 @@ pub fn file_button(t: &Theme) -> El {
         .separator()
         .item(item(FIGMA_LINK).icon(&solid::LINK).keys(keys, Command::FigmaLink))
         .item(item(FIGMA_FILE).icon(&solid::FILE_IMPORT).keys(keys, Command::FigmaFile))
+        .item(item(RELINK).icon(&solid::LINK))
         .item(item(HTML).icon(&solid::CODE_XML).keys(keys, Command::Html))
         .separator()
         .item(item(RULERS).icon(&solid::RULER).keys(keys, Command::Rulers))

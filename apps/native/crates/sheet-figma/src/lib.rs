@@ -24,6 +24,8 @@ const MAX_IMAGE: u64 = 64 * 1024 * 1024;
 
 pub struct FigmaImport {
     graph: SceneGraph,
+    history: BTreeMap<Guid, Vec<String>>,
+    rest_symbols: BTreeMap<Guid, sheet_model::ops::FigmaMaster>,
     /// Grid auto layouts, which the scene graph can only hold as fixed frames.
     grids: HashSet<Guid>,
     warnings: Vec<String>,
@@ -137,7 +139,22 @@ fn decode_canvas(bytes: &[u8], images: Vec<(String, Vec<u8>)>) -> Result<FigmaIm
         .filter(|node| node.is(Field::StackMode, StackMode::Grid))
         .filter_map(|node| node.guid(Field::Guid))
         .collect();
+    // Published components can move between libraries. The scene graph exposes
+    // componentKey but not the source keys retained in the Kiwi move history.
+    let mut history = BTreeMap::new();
+    for change in file.node_changes.array(Field::NodeChanges) {
+        let Some(id) = change.guid(Field::Guid) else { continue };
+        if let Some(moves) = change.get("libraryMoveHistory").and_then(|v| v.as_array()) {
+            let keys: Vec<_> = moves.iter()
+                .filter_map(|v| v.get("sourceComponentKey")?.as_str())
+                .filter(|key| key.len() == 40 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(str::to_owned).collect();
+            if !keys.is_empty() { history.insert(id, keys); }
+        }
+    }
     Ok(FigmaImport {
+        history,
+        rest_symbols: BTreeMap::new(),
         graph,
         grids,
         warnings: Vec::new(),
@@ -189,14 +206,29 @@ impl FigmaImport {
         placement: Placement<'_>,
         image_sources: &BTreeMap<String, String>,
     ) -> Result<ImportPlan, String> {
-        mapping::plan(
+        let mut plan = mapping::plan(
             &self.graph,
             &self.grids,
             document,
             placement,
             image_sources,
             self.warnings.clone(),
-        )
+        )?;
+        plan.sources.name = self.name.clone();
+        for guid in plan.sources.definitions.values().chain(plan.sources.references.values()) {
+            if plan.sources.masters.contains_key(guid) { continue; }
+            let Ok(id) = guid.parse::<Guid>() else { continue };
+            if let Some(symbol) = self.rest_symbols.get(&id) {
+                plan.sources.masters.insert(guid.clone(), symbol.clone());
+            } else if let Some(master) = self.graph.node(id) {
+                plan.sources.masters.insert(guid.clone(), sheet_model::ops::FigmaMaster {
+                    guid: guid.clone(), name: master.name.clone(),
+                    key: master.component_key.clone().filter(|k| !k.is_empty()),
+                    history: self.history.get(&id).cloned().unwrap_or_default(),
+                });
+            }
+        }
+        Ok(plan)
     }
 }
 
