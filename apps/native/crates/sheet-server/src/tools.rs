@@ -1010,11 +1010,11 @@ impl Call<'_> {
             "applyBranch" => {
                 let design = str_arg(args, "designId")?;
                 let rev = |k: &str| args.get(k).and_then(Value::as_i64).ok_or_else(|| ToolError(format!("`{k}` is required: the revision compareBranch reported. Nothing was changed.")));
-                let choices: BTreeMap<String, String> = args.get("resolutions").and_then(|r| serde_json::from_value(r.clone()).ok()).unwrap_or_default();
+                let picks = args.get("resolutions").map(resolutions).transpose()?.unwrap_or_default();
                 let (before, _) = load(db, design, None)?;
                 let _order = self.presence.committing();
                 let name = args.get("expectedMainName").and_then(Value::as_str);
-                match db.apply_draft(design, str_arg(args, "draftId")?, rev("expectedMainRevision")?, rev("expectedDraftRevision")?, name, &resolutions(&choices))? {
+                match db.apply_draft(design, str_arg(args, "draftId")?, rev("expectedMainRevision")?, rev("expectedDraftRevision")?, name, &picks)? {
                     BranchApply::Applied { revision, version_id, document } => {
                         let mut nodes: Vec<_> = before.nodes.keys().filter(|id| before.nodes.get(id) != document.nodes.get(id)).cloned().collect();
                         nodes.extend(document.nodes.keys().filter(|id| !before.nodes.contains_key(id)).cloned());

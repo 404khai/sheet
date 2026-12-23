@@ -873,6 +873,72 @@ fn mcp_export_design_matches_screenshot_when_blur_needs_a_gpu() {
 }
 
 #[test]
+fn comparing_a_token_only_branch_counts_its_css() {
+    let dir = tempfile::tempdir().expect("branch database");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), crate::Presence::default()).expect("server starts");
+    let (sid, _) = post(addr, None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "codex" } } }));
+    let tool = |name, args| {
+        let (value, err) = call(addr, &sid, name, args);
+        assert!(!err, "{name}: {value}");
+        value
+    };
+    let design = tool("createDesign", json!({ "name": "Tokens" }))["id"].clone();
+    tool("setVariables", json!({ "designId": design, "variables": { "accent": "#f00" }, "modes": { "dark": { "accent": "#a00" } } }));
+    let draft = tool("createBranch", json!({ "designId": design, "name": "Blue" }))["id"].clone();
+    let compare = || tool("compareBranch", json!({ "designId": design, "draftId": draft }));
+    assert_eq!(compare()["summary"], json!({ "added": 0, "removed": 0, "changed": 0 }));
+    tool("setVariables", json!({ "designId": design, "draftId": draft, "variables": { "accent": "#00f" }, "modes": { "dark": { "accent": "#00a" } } }));
+    let review = compare();
+    assert_eq!(review["summary"], json!({ "added": 0, "removed": 0, "changed": 2 }), "one per rule");
+    tool("applyBranch", json!({ "designId": design, "draftId": draft, "expectedMainRevision": review["mainRevision"], "expectedDraftRevision": review["draft"]["revision"] }));
+    assert_eq!(tool("listVersions", json!({ "designId": design }))[0]["changed"], 2);
+}
+
+#[test]
+fn applying_a_branch_refuses_a_pick_it_does_not_understand() {
+    let dir = tempfile::tempdir().expect("branch database");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), crate::Presence::default()).expect("server starts");
+    let (sid, _) = post(addr, None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "codex" } } }));
+    let tool = |name, args| {
+        let (value, err) = call(addr, &sid, name, args);
+        assert!(!err, "{name}: {value}");
+        value
+    };
+    let design = tool("createDesign", json!({ "name": "Picks" }))["id"].clone();
+    tool("setVariables", json!({ "designId": design, "variables": { "accent": "#f00" } }));
+    let draft = tool("createBranch", json!({ "designId": design, "name": "Blue" }))["id"].clone();
+    tool("setVariables", json!({ "designId": design, "draftId": draft, "variables": { "accent": "#00f" } }));
+    tool("setVariables", json!({ "designId": design, "variables": { "accent": "#0f0" } }));
+    let review = tool("compareBranch", json!({ "designId": design, "draftId": draft }));
+    let conflict = review["unresolved"][0].as_str().expect("one conflict");
+    let accent = || tool("listVariables", json!({ "designId": design }))["variables"]["accent"].clone();
+    let apply = |picks: Value| call(addr, &sid, "applyBranch", json!({
+        "designId": design, "draftId": draft, "expectedMainRevision": review["mainRevision"],
+        "expectedDraftRevision": review["draft"]["revision"], "resolutions": picks,
+    }));
+    for side in [json!("branch"), json!("theirs"), json!("ours"), json!("drft"), json!("Draft"), json!(""), json!(true), Value::Null, json!({ "side": "draft" })] {
+        let (message, err) = apply(json!({ conflict: side }));
+        let message = message.to_string().replace('\\', "");
+        assert!(err, "{side} was taken as a pick: {message}");
+        for part in [conflict, &side.to_string(), "\"main\"", "\"draft\"", "Nothing was changed"] {
+            assert!(message.contains(part), "{part} is missing from {message}");
+        }
+    }
+    for picks in [json!("draft"), json!([conflict, "draft"]), json!(json!({ conflict: "draft" }).to_string()), json!(1), Value::Null] {
+        let (message, err) = apply(picks.clone());
+        let message = message.to_string();
+        assert!(err && message.contains("`resolutions`") && message.contains("Nothing was changed"), "{picks}: {message}");
+    }
+    assert_eq!(accent(), "#0f0", "a refused pick must not reach Main");
+    assert_eq!(tool("listBranches", json!({ "designId": design }))[0]["status"], "active");
+    let (blocked, err) = apply(json!({}));
+    assert!(!err && blocked["applied"] == false, "{blocked}");
+    let (done, err) = apply(json!({ conflict: "draft" }));
+    assert!(!err && done["applied"] == true, "{done}");
+    assert_eq!(accent(), "#00f");
+}
+
+#[test]
 fn screenshots_and_image_exports_render_the_design() {
     let dir = tempfile::tempdir().expect("test directory");
     let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), crate::Presence::default()).expect("server starts");
@@ -1795,7 +1861,9 @@ fn browser_capture_accepts_only_the_extension_and_imports_typed_layers() {
         {"name":"label","parent":0,"x":32,"y":45,"width":60,"height":18,"styles":{"color":"red","position":"fixed"},"text":"Hello","raster":false}
     ]});
     for origin in ["https://example.org", "null", "chrome-extension://other", "http://localhost"] {
-        assert_eq!(send(origin, &capture).0, "403");
+        let (status, result) = send(origin, &capture);
+        assert_eq!(status, "403");
+        assert!(result["error"].as_str().expect("error").contains(origin), "{result}");
     }
     capture["layers"][1]["parent"] = json!(1);
     assert_eq!(send(crate::capture::ORIGIN, &capture).0, "400");
@@ -1821,6 +1889,10 @@ fn browser_capture_accepts_only_the_extension_and_imports_typed_layers() {
     assert_eq!(status, "200", "a full-length page: {result}");
     capture["height"] = json!(34_000);
     assert_eq!(send(crate::capture::ORIGIN, &capture).0, "400");
+
+    capture["height"] = json!(200);
+    let (status, result) = send("chrome-extension://icmnokbonindkmpchfhdepkjoeahejjh", &capture);
+    assert_eq!(status, "200", "the Chrome Web Store build: {result}");
 }
 
 #[test]

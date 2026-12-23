@@ -4,7 +4,7 @@ import figma from '../../native/apps/sheet/icons/figma.svg?inline'
 import offset from '../../native/apps/sheet/src/onboarding/offset.svg?inline'
 import forma from '../../native/apps/sheet/src/onboarding/forma.svg?inline'
 import bloom from '../../native/apps/sheet/src/onboarding/bloom.svg?inline'
-import { REPO } from './download'
+import { WEB_CAPTURE } from './download'
 import { Icon } from './icons'
 import { AgentMark, AppTile, type Agent } from './marks'
 import './workflow.css'
@@ -27,7 +27,7 @@ const sources = [
     label: 'Bloom · Web',
     color: '#fff2ce',
     ink: '#271c16',
-    text: <>Give your agent a URL or use <a href={`${REPO}/tree/main/extensions/browser-capture`}>Sheet Web Capture</a> in Chrome. You can rewrite a headline or swap a photo right on the captured page.</>,
+    text: <>Give your agent a URL or use <a href={WEB_CAPTURE}>Sheet Web Capture</a> in Chrome. You can rewrite a headline or swap a photo right on the captured page.</>,
     icon: <svg viewBox="0 0 32 32" aria-hidden="true">
       <path fill="#ea4335" d="M2.14 8A16 16 0 0 1 29.86 8H16a8 8 0 0 0-6.93 12Z" />
       <path fill="#34a853" d="M2.14 8l6.93 12a8 8 0 0 0 13.86 0L16 32A16 16 0 0 1 2.14 8Z" />

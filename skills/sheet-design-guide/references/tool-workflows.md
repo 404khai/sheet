@@ -168,7 +168,9 @@ initialized MCP session throughout:
 4. Make **one draft per batch**, address each thread and verify each crop and
    surrounding frame. Compare, then `proposeFix {designId, draftId, commentIds}`
    with the full set. This freezes the draft and links the review. Leave it
-   for the reviewer. Applying the draft resolves the linked threads.
+   for the reviewer. Applying the draft resolves the threads whose fix reached
+   Main. A thread whose fix lost a conflict reopens, so list comments again
+   after applying with a `"main"` resolution.
 5. Direct fixes require reviewer permission (`allowDirectFix: true`) and a
    live claim. Use `applyWebTransaction` on Main so you know the transaction
    IDs. Verify, then `resolveComment {designId, commentId, transactionIds}`.

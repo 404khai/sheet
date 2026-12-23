@@ -53,12 +53,7 @@ pub struct Conflict {
     pub draft: Option<Value>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct Summary {
-    pub added: usize,
-    pub removed: usize,
-    pub changed: usize,
-}
+pub use crate::diff::Diff as Summary;
 
 #[derive(Debug)]
 pub struct Merged {
@@ -212,18 +207,10 @@ fn reconcile_scoped_rules(document: &mut Document, base: &Document, sides: [&Doc
     }
 }
 
-/// Nodes added, removed and changed from `a` to `b`.
+/// What changed from `a` to `b`, counted as a version counts it, so a review and the version it
+/// becomes agree.
 pub fn summary(a: &Document, b: &Document) -> Summary {
-    let mut s = Summary::default();
-    for (id, node) in b.nodes.iter() {
-        match a.nodes.get(id) {
-            None => s.added += 1,
-            Some(old) if old != node || a.layer_state(id) != b.layer_state(id) => s.changed += 1,
-            Some(_) => {}
-        }
-    }
-    s.removed = a.nodes.keys().filter(|id| !b.nodes.contains_key(*id)).count();
-    s
+    a.diff(b)
 }
 
 pub fn merge(base: &Document, main: &Document, branch: &Document, resolutions: &BTreeMap<String, Side>) -> Result<Merged, ParseError> {
