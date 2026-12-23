@@ -1241,6 +1241,7 @@ fn svg(styled: &StyledTree, b: &LaidBox) -> Leaf {
 }
 
 fn text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
+    let whole = run;
     let run = text.cut.as_deref().unwrap_or(run);
     let width = if run.wrap { crate::text_host::paint_width(w, scale) } else { w };
     let mut t = rich(run.text.clone(), text.spans).font(text.font).color(text.ink).w(width).h(h)
@@ -1256,6 +1257,10 @@ fn text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
         t = if run.ellipsis { t.truncate() } else { t.nowrap() };
     } else if let Some(n) = run.line_clamp {
         t = t.max_lines(n as usize);
+    }
+    if text.cut.is_some() {
+        // Screen readers still get the words the limit hides.
+        t = t.label(whole.text.clone());
     }
     if !text.rings.is_empty() {
         let mut painted = el().size(w, h).child(t.absolute(0.0, 0.0));

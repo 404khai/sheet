@@ -19,6 +19,10 @@ pub trait Host {
     /// `(width, height)` of `run` wrapped at `max_width` (`None`: no wrapping; `Some(0.0)`:
     /// the widest unbreakable piece).
     fn measure_text(&mut self, run: &TextRun, max_width: Option<f32>) -> (f32, f32);
+    /// How tall the first `lines` lines of a run `height` tall are, wrapped at `max_width`.
+    fn limit_height(&mut self, run: &TextRun, _max_width: Option<f32>, lines: u32, height: f32) -> f32 {
+        height.min(lines as f32 * run.base.line_height)
+    }
     fn image_size(&mut self, src: &str) -> Option<(f32, f32)>;
 }
 
@@ -458,7 +462,7 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
                         };
                         let (w, mut h) = host.measure_text(run, max);
                         if let Some(lines) = run.line_clamp.filter(|&n| run.wrap && n > 0) {
-                            h = h.min(lines as f32 * run.base.line_height);
+                            h = host.limit_height(run, max, lines, h);
                         }
                         Size { width: known.width.unwrap_or(w), height: known.height.unwrap_or(h) }
                     }

@@ -1651,6 +1651,42 @@ fn a_line_limit_cuts_its_box_and_puts_the_ellipsis_after_the_last_word_that_fits
 }
 
 #[test]
+fn a_line_limit_keeps_blank_lines_taller_lines_and_the_whole_text_for_screen_readers() {
+    use sheet_layout::Content;
+    let lay = |css: &str, text: &str| {
+        let doc = Document::empty("cut", "Cut", 0.);
+        let html = format!("<p style='margin:0;font:16px/1.25 Inter;overflow:hidden;width:400px;line-clamp:2;{css}'>{text}</p>");
+        let import = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let doc = doc.apply(&sheet_model::Transaction::new("Cut", import.operations)).expect("insert").document;
+        let (styled, layout) = lay_out(&doc, &None, no_images());
+        let (run, rect) = layout.boxes.iter().find_map(|b| match &b.content { Content::Text(run) => Some((run.clone(), b.rect)), _ => None }).expect("text");
+        (doc, styled, layout, run, rect)
+    };
+    let (.., run, [_, _, w, h]) = lay("", "one<br><br>three");
+    assert_eq!(crate::text_host::cut_to_limit(&run, w).expect("cut").text, "one\n…");
+    assert_eq!(h, 40.0);
+    let (.., [_, _, _, one]) = lay("", "<span style='font-size:60px'>Tall</span>");
+    assert_eq!(one, lay("line-clamp:none", "<span style='font-size:60px'>Tall</span>").4[3]);
+    let (.., [_, _, _, two]) = lay("", "<span style='font-size:60px'>Tall</span><br>b<br>c");
+    assert_eq!(two, 95.0, "a 75px line and a 20px one");
+    let (doc, styled, layout, run, _) = lay("width:120px", "One two three four internationalization and more");
+    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1.0 };
+    let painted = paint.boxed_with(paint.roots()[0], [0.0, 0.0], &|_| None, &|_, _, _, e| e).expect("painted");
+    let mut runtime = rune::Runtime::new(painted, |el, _| el.clone(), (400., 100.), rune::Env::default());
+    runtime.frame(0.0);
+    let tree = format!("{:?}", runtime.accessibility_tree());
+    assert!(tree.contains(&run.text), "{tree}");
+}
+
+#[test]
+fn a_large_svg_picture_reports_its_own_size() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="6000.5" height="3000.25"><rect width="100%" height="100%"/></svg>"##;
+    let store = Images::new(Arc::new(move |_| Some(svg.as_bytes().to_vec())), false);
+    let (pixels, size) = store.get("asset:wide").expect("drawn");
+    assert_eq!((size, pixels.size()), ((6000.5, 3000.25), (2048, 1024)));
+}
+
+#[test]
 fn a_webkit_box_without_a_line_limit_stays_a_flex_container() {
     let doc = Document::empty("box", "Box", 0.);
     let html = "<div style='display:-webkit-box;width:200px'><div style='width:50px;height:10px'></div><div data-name='second' style='width:50px;height:10px'></div></div>";

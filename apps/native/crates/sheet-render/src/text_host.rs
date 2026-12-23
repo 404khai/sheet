@@ -337,8 +337,9 @@ pub(crate) fn cut_to_limit(run: &TextRun, width: f32) -> Option<TextRun> {
         (layout.len() > limit).then(|| layout.get(limit.checked_sub(1)?).map(|line| line.text_range().end))?
     })?;
     let mut cut = run.clone();
-    // A line drops the space it breaks at.
-    let end = run.text[..end].trim_end_matches([' ', '\n']).len();
+    // A line drops the space or the one break that ends it; blank lines before it stay.
+    let line = &run.text[..end];
+    let end = line.strip_suffix('\n').unwrap_or(line).trim_end_matches(' ').len();
     cut.text.truncate(end);
     cut.text.push('…');
     cut.spans.retain_mut(|span| {
@@ -499,6 +500,20 @@ impl Host for RuneHost<'_> {
         // A CSS line box is the line height even when the font's own extent is smaller.
         let lines = (h / style.line_px()).round().max(1.0);
         (w, h.max(lines * run.base.line_height))
+    }
+    fn limit_height(&mut self, run: &TextRun, max_width: Option<f32>, lines: u32, height: f32) -> f32 {
+        let even = lines as f32 * run.base.line_height;
+        // Larger text makes its own line taller.
+        if height <= even || run.spans.iter().all(|s| s.size.is_none()) {
+            return height.min(even);
+        }
+        let boxes: Vec<_> = span_boxes(run, false).into_iter().map(|(range, style)| SpanBoxRun {
+            start: range.start as u32, end: range.end as u32, style,
+        }).collect();
+        let last = with_box_layout(run, &spans(run), style(run), &boxes, max_width, Alignment::Start, |layout| {
+            Some(layout.get((lines as usize).checked_sub(1)?)?.bottom())
+        });
+        last.map_or(height, |bottom| height.min(bottom.max(even)))
     }
     fn image_size(&mut self, src: &str) -> Option<(f32, f32)> {
         (self.images)(src)
