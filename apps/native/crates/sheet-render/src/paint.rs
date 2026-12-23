@@ -2,12 +2,12 @@
 
 use std::borrow::Cow;
 
-use rune::{Align, Color, El, LineCap, Path, Shadow, Shape, StrokeStyle, el, rich};
+use rune::{Color, El, LineCap, Path, Shadow, Shape, StrokeStyle, el, rich};
 use sheet_css::cascade::StyledTree;
 use sheet_css::color::{ColorValue, parse_color};
 use sheet_css::length::{Length, Units, parse_length};
 use sheet_css::paint::{Blend, Image, Mix, Space, Stops, Transform};
-use sheet_css::style::{BackgroundRepeat, BorderStyle, ComputedStyle, EffectsStyle, Position, TextAlign, WordBreak, Writing};
+use sheet_css::style::{BackgroundRepeat, BorderStyle, ComputedStyle, EffectsStyle, Position, TextAlign, Writing};
 use sheet_layout::{Content, LaidBox, Layout, TextRun};
 use sheet_model::Document;
 
@@ -128,8 +128,16 @@ pub struct Paint<'a> {
     /// Pixels for shaders, by node ID.
     pub media: &'a dyn Media,
     pub images: &'a crate::Images,
-    /// A subtree drawn separately by the editor during a drag.
-    pub skip: Option<&'a str>,
+    /// What the editor draws itself, over the page.
+    pub skip: Option<Skip<'a>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skip<'a> {
+    /// A layer and everything in it, while it is dragged.
+    Layer(&'a str),
+    /// The text of these laid-out boxes, while it is edited in place.
+    Text(&'a [usize]),
 }
 
 /// The current frame of a box with dedicated rendering.
@@ -1377,6 +1385,9 @@ impl Paint<'_> {
 
     /// A paragraph as box `i` shows it: its text, the backgrounds that fill letters, and its outline.
     fn text(&self, text: Text, run: &TextRun, i: usize, w: f32, h: f32) -> El {
+        if self.skips_text(i) {
+            return el().size(w, h);
+        }
         let cut = text.cut.clone();
         let whole = run;
         let run = cut.as_deref().unwrap_or(run);
@@ -1428,25 +1439,7 @@ fn flat_text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
     let width = if run.wrap { crate::text_host::paint_width(w, scale) } else { w };
     let mut t = rich(run.text.clone(), text.spans).font(text.font).color(text.ink).w(width).h(h)
         .span_styles(text.styles).span_boxes(text.boxes).text_decorations(text.lines);
-    if run.base.fixed_lines {
-        t = t.line_height_mode(rune::text::LineHeightMode::Absolute);
-    }
-    if let Some(detail) = run.detail.as_deref() {
-        let indent = detail.indent_in(w);
-        if indent != 0.0 {
-            t = t.text_indent(indent);
-        }
-        if run.wrap && detail.wrapping() != WordBreak::Normal {
-            t = t.wrap_anywhere();
-        }
-    }
-    t = t.dir(if run.direction.is_rtl() { rune::Direction::Rtl } else { rune::Direction::Ltr });
-    t = match run.logical_align() {
-        TextAlign::Center => t.align(Align::Center),
-        TextAlign::End => t.align(Align::End),
-        TextAlign::Justify => t.justify(),
-        TextAlign::Start | TextAlign::Left | TextAlign::Right => t,
-    };
+    t = crate::text_host::paragraph(t, run, w, 1.0);
     if !run.wrap {
         t = if run.ellipsis { t.truncate() } else { t.nowrap() };
     } else if let Some(n) = run.line_clamp {
@@ -1505,6 +1498,10 @@ fn outside(b: &LaidBox, [left, top, right, bottom]: [f32; 4]) -> bool {
 }
 
 impl Paint<'_> {
+    fn skips_text(&self, i: usize) -> bool {
+        matches!(self.skip, Some(Skip::Text(boxes)) if boxes.contains(&i))
+    }
+
     /// True when box `i` and its entire visual subtree (including overflow-visible
     /// children, shadows, blurs, transforms, and device bezels) lie outside the bounds.
     pub fn clipped_outside(&self, i: usize, bounds: [f32; 4]) -> bool {
@@ -1540,7 +1537,7 @@ impl Paint<'_> {
         let b = &self.layout.boxes[i];
         let node = &self.styled.nodes[b.styled];
         let id = node.node_id().filter(|_| !b.anonymous);
-        if self.skip.is_some() && id == self.skip {
+        if id.is_some_and(|id| self.skip == Some(Skip::Layer(id))) {
             return None;
         }
         let s = &node.style;
@@ -1555,6 +1552,9 @@ impl Paint<'_> {
         }
         let rect = [x - parent[0], y - parent[1], w, h];
         if let Content::Text(run) = &b.content {
+            if self.skips_text(i) {
+                return None;
+            }
             if run.base.size * lod < 3.5 {
                 // Keep the rhythm and ink of small labels without shaping unreadable glyphs.
                 // A block's line box can span the whole card, so estimate the ink width.
@@ -1716,7 +1716,7 @@ impl Paint<'_> {
         let b = &self.layout.boxes[i];
         let node = &self.styled.nodes[b.styled];
         let id = node.node_id().filter(|_| !b.anonymous);
-        if self.skip.is_some() && id == self.skip {
+        if id.is_some_and(|id| self.skip == Some(Skip::Layer(id))) {
             return None;
         }
         let s = &node.style;
@@ -1738,6 +1738,9 @@ impl Paint<'_> {
             Op::Hidden => return None,
             Op::Text(text, shadows) => {
                 let Content::Text(run) = &b.content else { return None };
+                if self.skips_text(i) {
+                    return None;
+                }
                 let text = self.text(text, run, i, w, h);
                 if b.anonymous && shadows.is_empty() {
                     return Some(text.absolute(rect[0], rect[1]));

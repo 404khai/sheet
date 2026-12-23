@@ -71,6 +71,18 @@ Install Google Chrome or Chromium, or export `SHEET_CHROME=/path/to/chrome` befo
 
 On Linux, Snap Chromium uses a private `/tmp`. Sheet creates its disposable profile under `~/snap/chromium/common` for the Snap launcher and Ubuntu's `chromium-browser` wrapper. If the startup error mentions AppArmor, access denied or a missing `DevToolsActivePort`, try `SHEET_CHROME=/usr/bin/google-chrome-stable` with a non-Snap installation. Keep the browser sandbox enabled. The extension can also capture an already-open tab without launching another browser.
 
+### The Chrome extension connects but Sheet refuses the capture
+
+Sheet 1.0.3 and earlier refuse captures from the Chrome Web Store build with **Use the Sheet Chrome extension**. Update Sheet, then capture again.
+
+Newer versions accept the Web Store build and source builds that keep `key` in `manifest.json`. If Sheet still reports an unrecognized extension, reinstall it from the [store listing](https://chromewebstore.google.com/detail/sheet-web-capture/icmnokbonindkmpchfhdepkjoeahejjh) or rebuild it from [source](../extensions/browser-capture/README.md).
+
+### Chrome cannot load the extension because of `_metadata`
+
+Chrome reserves names that start with `_`. Packages downloaded from the Chrome Web Store contain a `_metadata` folder, so an extracted copy triggers this warning when loaded with **Load unpacked**. An extracted copy also gets a different extension ID, which Sheet refuses.
+
+Remove that copy in `chrome://extensions`, then use **Add to Chrome** on the store listing. For a source build, run `npm run build`, which recreates `dist` from scratch, then load or reload `dist`.
+
 ### The Chrome extension reminder disappeared
 
 Open **Settings → About** and click **Install** beside **Sheet Web Capture for Chrome**. The link stays there after you dismiss the reminder. If it opens in another browser, open the [store listing](https://chromewebstore.google.com/detail/sheet-web-capture/icmnokbonindkmpchfhdepkjoeahejjh) in Chrome.

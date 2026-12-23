@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
-use sheet_model::Document;
+use sheet_model::{Document, diff::Diff};
 
 pub const LOCAL_USER: &str = "local";
 /// The `page_key` that stands for Page 1, which has no node id.
@@ -660,15 +660,21 @@ impl Db {
         rows.collect::<Result<Vec<_>, _>>().map_err(sql("read versions"))
     }
 
+    /// Saves `doc` as a version of Main without counting what changed.
     pub fn save_version(&self, design: &str, message: &str, doc: &Document) -> Result<String, DbError> {
+        self.insert_version(design, None, message, doc, Diff::default()).map(|v| v.id)
+    }
+
+    fn insert_version(&self, design: &str, draft: Option<&str>, message: &str, doc: &Document, diff: Diff) -> Result<VersionSummary, DbError> {
         let id = sheet_model::new_id("version");
+        let at = now_ms();
         self.conn
             .execute(
-                "INSERT INTO design_version (id, design_id, draft_id, user_id, message, shapes, pages, canvas_version, canvas_document, added, removed, changed, created_at) VALUES (?1, ?2, NULL, ?3, ?4, '[]', '[]', 3, ?5, 0, 0, 0, ?6)",
-                params![id, design, LOCAL_USER, message, doc.to_json(), now_ms()],
+                "INSERT INTO design_version (id, design_id, draft_id, user_id, message, shapes, pages, canvas_version, canvas_document, added, removed, changed, created_at) VALUES (?1, ?2, ?3, ?4, ?5, '[]', '[]', 3, ?6, ?7, ?8, ?9, ?10)",
+                params![id, design, draft, LOCAL_USER, message, doc.to_json(), diff.added, diff.removed, diff.changed, at],
             )
             .map_err(sql("save version"))?;
-        Ok(id)
+        Ok(VersionSummary { id, message: message.to_owned(), created_at: at, added: diff.added, removed: diff.removed, changed: diff.changed })
     }
 
     /// Saves `doc` as a named version of Main, counting what changed since the last one.
@@ -690,15 +696,7 @@ impl Db {
         if skip_unchanged && diff.is_empty() {
             return Ok(None);
         }
-        let id = sheet_model::new_id("version");
-        let at = now_ms();
-        self.conn
-            .execute(
-                "INSERT INTO design_version (id, design_id, draft_id, user_id, message, shapes, pages, canvas_version, canvas_document, added, removed, changed, created_at) VALUES (?1, ?2, ?3, ?4, ?5, '[]', '[]', 3, ?6, ?7, ?8, ?9, ?10)",
-                params![id, design, draft, LOCAL_USER, message, doc.to_json(), diff.added, diff.removed, diff.changed, at],
-            )
-            .map_err(sql("save version"))?;
-        Ok(Some(VersionSummary { id, message: message.to_owned(), created_at: at, added: diff.added, removed: diff.removed, changed: diff.changed }))
+        self.insert_version(design, draft, message, doc, diff).map(Some)
     }
 
     /// What a commit to Main (`draft` = None) or a branch is counted against: its last commit,

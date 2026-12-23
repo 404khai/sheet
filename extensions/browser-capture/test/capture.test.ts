@@ -197,6 +197,32 @@ test('loads dist as an extension, retries a failed save and posts only needed pi
   assert.equal(await page.evaluate(() => document.adoptedStyleSheets.length), 0)
 })
 
+test('explains how to recover when Sheet does not recognize the extension', async t => {
+  const server = createServer((req, res) => {
+    if (req.url === '/ready') return res.end('{"ready":true}')
+    if (req.url !== '/api/capture') return res.end('<title>Fixture</title><main>Editable</main>')
+    req.resume().on('end', () => res.writeHead(403).end('{"error":"Use the Sheet Chrome extension."}'))
+  })
+  server.listen(4100, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.close(); server.closeAllConnections() })
+  const extension = await browser.installExtension(resolve('dist'))
+  const tab = await browser.newPage()
+  t.after(() => tab.close())
+  await tab.goto('http://localhost:4100/')
+  await tab.bringToFront()
+  await tab.triggerExtensionAction(extension)
+  const target = await browser.waitForTarget(t => t.url() === `chrome-extension://${extension.id}/popup.html`)
+  const popup = await target.asPage()
+  await popup.waitForSelector('button:enabled')
+  await popup.click('button')
+  await popup.waitForSelector('[data-state="error"]')
+  const text = await popup.evaluate(() => document.body.innerText)
+  assert.ok(text.includes(extension.id))
+  assert.match(text, /Update Sheet first\. If captures are still refused, reinstall/)
+  await popup.close()
+})
+
 test('captures the whole page from any scroll position, or only the viewport when switched', async t => {
   const posts: Snapshot[] = []
   const html = `<!doctype html><title>Long</title><style>

@@ -12,6 +12,11 @@ impl CanvasText {
         self.edit.text != self.original
     }
 
+    /// Whether the field holds everything its owner says, not one text among other content.
+    pub fn holds_paragraph(&self) -> bool {
+        self.runs.is_some()
+    }
+
     pub fn has_selection(&self) -> bool {
         !self.edit.is_composing() && !self.edit.has_extra_carets() && !self.edit.selected().is_empty()
     }
@@ -39,7 +44,7 @@ impl CanvasText {
                 let mut span = Span::new(range.start, range.end);
                 span.size = Some(style.font_size * ed.zoom);
                 span.weight = Some(style.font_weight);
-                span.color = Some(sheet_render::color(style.color));
+                span.color = style.color.is_visible().then(|| sheet_render::color(style.color));
                 span.italic = style.italic;
                 span.underline = style.underline.then(|| sheet_render::color(style.color));
                 spans.push(span);
@@ -54,13 +59,22 @@ impl CanvasText {
         spans
     }
 
-    /// OpenType features each run layers over the paragraph's, as the canvas draws them.
+    /// The font, letter spacing and OpenType features each run has unlike the paragraph's, as the
+    /// canvas draws them.
     pub fn span_styles(&self, ed: &Editor) -> Vec<SpanStyle> {
         let Some(&owner) = ed.styled.by_id.get(&self.owner) else { return Vec::new() };
         let base = &ed.styled.nodes[owner].style;
         self.runs.iter().flat_map(|input| &input.runs).filter(|(_, range)| !range.is_empty()).filter_map(|(id, range)| {
-            let features = ed.run_style(id)?.opentype_features_over(base)?;
-            Some(SpanStyle::new(range.start, range.end).features_css(&features))
+            let style = ed.run_style(id)?;
+            let family = (style.font_family != base.font_family).then(|| sheet_render::text_host::family(&style.font_family));
+            let spacing = (style.letter_spacing != base.letter_spacing).then_some(style.letter_spacing * ed.zoom);
+            let features = style.opentype_features_over(base);
+            if family.is_none() && spacing.is_none() && features.is_none() { return None; }
+            let mut span = SpanStyle::new(range.start, range.end);
+            if let Some(family) = family { span = span.family(family); }
+            if let Some(spacing) = spacing { span = span.letter_spacing(spacing); }
+            if let Some(features) = features { span = span.features_css(&features); }
+            Some(span)
         }).collect()
     }
 
