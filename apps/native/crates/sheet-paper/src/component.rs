@@ -333,6 +333,9 @@ impl<'a> Writer<'a> {
             own.merge(placed);
         }
 
+        if tag == "svg" {
+            self.drawings += 1;
+        }
         let mut attrs = self.label(drawn, outer, &edits).map(|name| format!(" data-name=\"{}\"", escape(&name))).unwrap_or_default();
         for (key, value) in props.into_iter().flatten() {
             if matches!(key.as_str(), "style" | "id" | "className" | "class" | "data-name" | "hidden" | "children" | "dangerouslySetInnerHTML") {
@@ -348,6 +351,7 @@ impl<'a> Writer<'a> {
                 own.set(key, format!("{size}px"));
             }
             if let Some(key) = svg_name(key) {
+                let value = if tag == "svg" { self.svg_reference(&key, &value) } else { value };
                 attrs.push_str(&format!(" {key}=\"{}\"", escape(&value)));
             }
         }
@@ -360,6 +364,7 @@ impl<'a> Writer<'a> {
             for edit in &edits {
                 self.restyle(edit, false, &mut styles);
             }
+            self.svg_references(&mut styles);
             place.holder.settle(&mut styles);
             self.html.push_str(&format!("<svg{attrs}{}>", styles.attribute()));
             self.shapes(children, scope)?;
@@ -382,6 +387,13 @@ impl<'a> Writer<'a> {
             return Ok(());
         }
 
+        // The layers inside inherit what the edits leave.
+        let mut edited = own.clone();
+        for edit in &edits {
+            self.restyle(edit, false, &mut edited);
+        }
+        let mut text = place.text.clone();
+        hand_down(&edited, &mut text);
         for (key, value) in own.iter() {
             // Text inside has its styles written on it; `currentcolor` needs one here as well.
             if !inherited(key) || matches!(key, "overflow-wrap" | "text-align") || key == "color" && own.iter().any(|(_, v)| v.to_ascii_lowercase().contains("currentcolor")) {
@@ -471,6 +483,7 @@ impl<'a> Writer<'a> {
             let mut styles = Styles::default();
             self.css(&part["props"]["style"], &mut styles);
             self.restyle(edit, false, &mut styles);
+            self.svg_references(&mut styles);
             let mut attrs = String::new();
             let painted = self.svg_paint(&edit["styleMeta"]);
             let own = part["props"].as_object().into_iter().flatten();
@@ -481,7 +494,7 @@ impl<'a> Writer<'a> {
                     _ => continue,
                 };
                 if let Some(key) = svg_name(key).filter(|key| !painted.contains(&format!(" {key}=\""))) {
-                    attrs.push_str(&format!(" {key}=\"{}\"", escape(&value)));
+                    attrs.push_str(&format!(" {key}=\"{}\"", escape(&self.svg_reference(&key, &value))));
                 }
             }
             self.html.push_str(&format!("<{tag}{attrs}{painted}{}>", styles.attribute()));

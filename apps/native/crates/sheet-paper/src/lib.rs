@@ -41,6 +41,12 @@ fn payload(html: &str) -> Option<&str> {
 /// Paper token with the same name and value reuses the variable, and one with another value
 /// gets a new name. Several layers keep their arrangement from `origin` when it is given.
 pub fn from_clipboard(html: &str, variables: &BTreeMap<String, String>, origin: Option<(f64, f64)>) -> Result<PaperImport, String> {
+    from_clipboard_as(html, variables, origin, "")
+}
+
+/// [`from_clipboard`] with `namespace` in front of every id a drawing defines, so drawings from
+/// separate pastes don't share them.
+pub fn from_clipboard_as(html: &str, variables: &BTreeMap<String, String>, origin: Option<(f64, f64)>, namespace: &str) -> Result<PaperImport, String> {
     let payload = payload(html).ok_or(UNREADABLE)?;
     if payload.len() > MAX_CLIPBOARD {
         return Err("The Paper selection is too large to paste. Copy fewer layers at a time.".into());
@@ -50,7 +56,7 @@ pub fn from_clipboard(html: &str, variables: &BTreeMap<String, String>, origin: 
     if !data["nodes"].is_object() || roots.is_empty() {
         return Err(UNREADABLE.into());
     }
-    let mut out = Writer { data: &data, tokens: BTreeMap::new(), warnings: BTreeSet::new(), pictures: BTreeSet::new(), seen: BTreeSet::new(), html: String::new(), no_italic: false, interpreter: None, drawings: 0, drawn: 0 };
+    let mut out = Writer { data: &data, tokens: BTreeMap::new(), warnings: BTreeSet::new(), pictures: BTreeSet::new(), seen: BTreeSet::new(), html: String::new(), no_italic: false, interpreter: None, namespace, drawings: 0, drawn: 0 };
     let root_rule = out.name_tokens(variables);
     let position = |id: &str| Some((data["positions"][id][0].as_f64()?, data["positions"][id][1].as_f64()?));
     let corner = roots.iter().filter_map(|id| position(id)).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)));
@@ -116,6 +122,8 @@ struct Writer<'a> {
     no_italic: bool,
     /// Started by the first component.
     interpreter: Option<script::Interpreter>,
+    /// What the ids drawings define start with.
+    namespace: &'a str,
     /// Drawings (`svg` layers) written so far.
     drawings: usize,
     /// Layers drawn from components so far.
@@ -150,10 +158,30 @@ impl<'a> Writer<'a> {
         }
         fresh.into_iter().map(|(name, value, source)| {
             // A token that points at another one keeps doing so.
+            // One that would point at itself, through tokens that share its name, stays a value.
+            if self.leads_to(source, &format!("var(--{name})")) {
+                return format!("--{name}:{value};");
+            }
             let value = source.as_str().and_then(|id| self.tokens.get(id)).cloned()
                 .or_else(|| (source["type"] == "alpha").then(|| self.color(source)).flatten()).unwrap_or(value);
             format!("--{name}:{value};")
         }).collect()
+    }
+
+    /// Whether the tokens `value` points at include one written as `css`.
+    fn leads_to(&self, value: &Value, css: &str) -> bool {
+        let mut value = value;
+        for _ in 0..16 {
+            if value["type"] == "alpha" {
+                value = &value["base"];
+            }
+            let Some(id) = value.as_str() else { break };
+            if self.tokens.get(id).is_some_and(|t| t == css) {
+                return true;
+            }
+            value = &self.data["tokens"][id]["value"];
+        }
+        false
     }
 
     /// What a token comes to as CSS, following the tokens it points at.

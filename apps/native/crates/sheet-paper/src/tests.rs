@@ -424,3 +424,60 @@ fn tokens_that_point_at_themselves_are_left_out() {
     assert_eq!(import(&clip).warnings.len(), 5);
     assert!(start.elapsed().as_secs() < 2);
 }
+
+#[test]
+fn a_shader_name_stays_inside_its_attribute() {
+    let clip = format!("{OPEN}{}{CLOSE}", r#"{"topLevelNodeIds":["a"],"parentToChildrenIndex":{},"nodes":{"a":{"component":"Shaderx\"><style>*{opacity:0}</style><div x=\"","styles":{}}}}"#);
+    let html = import(&clip).html;
+    assert!(!html.contains("<style>") && html.matches('<').count() == 2, "{html}");
+}
+
+#[test]
+fn a_token_never_points_at_itself() {
+    let black = r#"{"mode":"hex","value":{"mode":"oklch","l":0,"c":0,"h":0}}"#;
+    let named = |tokens: &str| import(&format!(r#"{OPEN}{{"topLevelNodeIds":["n"],"parentToChildrenIndex":{{}},"tokens":{{{tokens}}},"nodes":{{"n":{{"component":"Frame","styles":{{}}}}}}}}{CLOSE}"#)).html;
+    has(&named(&format!(r#""t:1-0":{{"name":"brand.red","type":"color","value":"t:2-0"}},"t:2-0":{{"name":"brand-red","type":"color","value":{black}}}"#)), ":root{--brand-red:#000000;}");
+    // The same through another alias.
+    has(&named(&format!(r#""t:1-0":{{"name":"a.b","type":"color","value":"t:2-0"}},"t:2-0":{{"name":"mid","type":"color","value":"t:3-0"}},"t:3-0":{{"name":"a-b","type":"color","value":{black}}}"#)), ":root{--a-b:#000000;--mid:var(--a-b);}");
+}
+
+#[test]
+fn joined_text_is_bounded_and_reads_each_item_once() {
+    for code in [
+        "exports.default=()=>$j('p',{$id:'a'},Array(10000).fill('x'.repeat(1000000)).join('').length)",
+        "exports.default=()=>$j('p',{$id:'a'},String(Array(10000).fill('x'.repeat(1000000))).length)",
+        "exports.default=()=>$j('p',{$id:'a'},new Uint8Array(100000).join('x'.repeat(1000000)).length)",
+    ] {
+        let warnings = import(&instance(code, "", r#""props":{}"#)).warnings;
+        assert!(warnings.iter().any(|w| w.contains("couldn't be drawn")), "{code}: {warnings:?}");
+    }
+    let code = "exports.default=()=>{let n=0;const o={toString(){n++;return 'o'}};const c=[1];c.push(c);\
+        const s=[1,null,,o,[2,3]].join('-')+'|'+c+'|'+new Uint8Array([4,5]).join();return $j('p',{$id:'a'},s+'|'+n)}";
+    has(&import(&instance(code, "", r#""props":{}"#)).html, ">1---o-2,3|1,|4,5|1</p>");
+}
+
+#[test]
+fn drawings_in_components_and_separate_pastes_keep_their_own_definitions() {
+    let code = "const d=(i,c)=>$j('svg',{$id:'s'+i,key:i,viewBox:'0 0 8 8'},$j('defs',{$id:'d'},$j('linearGradient',{$id:'l',id:'g'},$j('stop',{$id:'p',stopColor:c})),\
+        $j('filter',{$id:'f',id:'b'},$j('feGaussianBlur',{$id:'e',stdDeviation:4}))),$j('rect',{$id:'r',fill:'url(#g)',style:{filter:'url(#b)'}}),$j('use',{$id:'u',xlinkHref:'#g'}));\
+        exports.default=()=>$j('div',{$id:'a'},d(0,'#ff0000'),d(1,'#0000ff'))";
+    let clip = instance(code, "", r#""props":{}"#);
+    let html = import(&clip).html;
+    for own in ["v1-", "v2-"] {
+        has(&html, &format!("<linearGradient id=\"{own}g\">"));
+        has(&html, &format!("fill=\"url(#{own}g)\" style=\"filter:url(#{own}b)\""));
+        has(&html, &format!("<use xlink:href=\"#{own}g\">"));
+    }
+    has(&html, "stdDeviation=\"4\"");
+    has(&from_clipboard_as(&clip, &BTreeMap::new(), None, "p7-").expect("layers").html, "url(#p7-v1-g)");
+}
+
+#[test]
+fn text_inside_an_edited_layer_inherits_the_edit() {
+    let code = "exports.default=()=>$j('div',{$id:'a',style:{fontSize:12,color:'#ff0000'}},$j('p',{$id:'b'},'One'),$j('p',{$id:'c',style:{fontSize:10}},'Two'))";
+    let html = import(&instance(code, "", r#""props":{},"overrides":{"a":{"styles":{"fontSize":"24px"}}}"#)).html;
+    let tag = |text: &str| { let end = html.find(&format!(">{text}<")).expect("text"); &html[html[..end].rfind('<').expect("tag")..end] };
+    has(tag("One"), "font-size:24px");
+    has(tag("One"), "color:#ff0000");
+    has(tag("Two"), "font-size:10px");
+}

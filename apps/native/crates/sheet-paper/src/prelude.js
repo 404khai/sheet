@@ -250,13 +250,38 @@
       return real.call(this, count, ...rest);
     } });
   }
-  for (const name of ['fill', 'join', 'keys', 'values', 'entries', Symbol.iterator, 'includes', 'indexOf', 'find', 'findIndex', 'toSorted', 'toReversed']) {
+  for (const name of ['fill', 'keys', 'values', 'entries', Symbol.iterator, 'includes', 'indexOf', 'find', 'findIndex', 'toSorted', 'toReversed']) {
     const real = Array.prototype[name];
     Object.defineProperty(Array.prototype, name, { value(...args) {
       within(this.length);
       return real.apply(this, args);
     }, writable: true, configurable: true });
   }
+  // Joining reads each item once, as the built-in does, and stops before the text gets too long.
+  const joinText = Array.prototype.join;
+  const joining = [];
+  function join(separator) {
+    within(this.length);
+    if (joining.includes(this)) return '';
+    joining.push(this);
+    try {
+      const between = separator === undefined ? ',' : `${separator}`;
+      const parts = [];
+      let size = 0;
+      for (let i = 0; i < this.length; i++) {
+        const item = this[i];
+        const text = item === null || item === undefined ? '' : `${item}`;
+        size += text.length + (i ? between.length : 0);
+        within(size);
+        parts.push(text);
+      }
+      return joinText.call(parts, between);
+    } finally {
+      joining.pop();
+    }
+  }
+  hidden(Array.prototype, { join });
+  hidden(Object.getPrototypeOf(Uint8Array.prototype), { join });
   const arrayFrom = Array.from;
   hidden(Array, { from(source, ...rest) {
     within(source?.length ?? 0);

@@ -532,12 +532,19 @@ impl Writer<'_> {
 
     /// `value` with the ids it sets or names made this drawing's own: several drawings may
     /// call their gradients the same.
-    fn svg_reference(&self, name: &str, value: &str) -> String {
-        let own = |id: &str| format!("v{}-{id}", self.drawings);
+    pub fn svg_reference(&self, name: &str, value: &str) -> String {
+        let own = |id: &str| format!("{}v{}-{id}", self.namespace, self.drawings);
         match name {
             "id" => own(value),
             "href" | "xlink:href" => value.strip_prefix('#').map_or_else(|| value.to_owned(), |id| format!("#{}", own(id))),
-            _ => value.replace("url(#", &format!("url(#v{}-", self.drawings)),
+            _ => ["url(#", "url('#", "url(\"#"].iter().fold(value.to_owned(), |value, open| value.replace(open, &format!("{open}{}", own("")))),
+        }
+    }
+
+    /// The same for the styles of a part of the drawing.
+    pub fn svg_references(&self, styles: &mut Styles) {
+        for (key, value) in &mut styles.0 {
+            *value = self.svg_reference(if key == "id" { "" } else { key }, value);
         }
     }
 
@@ -598,9 +605,22 @@ pub fn svg_name(key: &str) -> Option<String> {
     if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || key.to_ascii_lowercase().starts_with("on") {
         return None;
     }
-    Some(match key {
-        "viewBox" | "preserveAspectRatio" | "gradientUnits" | "gradientTransform" | "clipPathUnits" | "maskUnits" | "patternUnits" | "pathLength" | "textLength" => key.to_owned(),
-        _ => kebab(key),
+    // SVG spells these as React does.
+    const SAME: [&str; 57] = ["attributeName", "attributeType", "baseFrequency", "baseProfile", "calcMode", "clipPathUnits", "diffuseConstant", "edgeMode",
+        "filterUnits", "gradientTransform", "gradientUnits", "kernelMatrix", "kernelUnitLength", "keyPoints", "keySplines", "keyTimes", "lengthAdjust",
+        "limitingConeAngle", "markerHeight", "markerUnits", "markerWidth", "maskContentUnits", "maskUnits", "numOctaves", "pathLength", "patternContentUnits",
+        "patternTransform", "patternUnits", "pointsAtX", "pointsAtY", "pointsAtZ", "preserveAlpha", "preserveAspectRatio", "primitiveUnits", "refX", "refY",
+        "repeatCount", "repeatDur", "requiredExtensions", "specularConstant", "specularExponent", "spreadMethod", "startOffset", "stdDeviation", "stitchTiles",
+        "surfaceScale", "systemLanguage", "tableValues", "targetX", "targetY", "textLength", "viewBox", "viewTarget", "xChannelSelector", "yChannelSelector",
+        "zoomAndPan", "externalResourcesRequired"];
+    if SAME.contains(&key) {
+        return Some(key.to_owned());
+    }
+    // `xlinkHref` is `xlink:href`.
+    let spaced = ["xlink", "xmlns", "xml"].iter().find_map(|space| Some((space, key.strip_prefix(space)?.strip_prefix(|c: char| c.is_ascii_uppercase())?)));
+    Some(match spaced {
+        Some((space, _)) => format!("{space}:{}", key[space.len()..].to_ascii_lowercase()),
+        None => kebab(key),
     })
 }
 

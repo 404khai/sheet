@@ -51,10 +51,11 @@ impl Editor {
 
     /// Imports layers copied in Paper, and the pictures fetched for them, as one undo step.
     pub fn paste_paper(&mut self, db: &Db, html: &str, parent: Option<String>, pictures: &[Picture]) -> bool {
-        let parent = parent.filter(|p| self.doc.nodes.contains_key(p)).or_else(|| self.paste_parent());
+        // No parent is Page 1 itself; only a parent that is gone by now needs another place.
+        let parent = if parent.as_ref().is_some_and(|p| !self.doc.nodes.contains_key(p)) { self.paste_parent() } else { parent };
         let on_page = parent.as_deref().is_none_or(|p| self.doc.is_page_node(p));
         let origin = on_page.then(|| self.doc.free_frame_spot(parent.as_deref()));
-        match sheet_paper::from_clipboard(html, &self.doc.variables(), origin) {
+        match sheet_paper::from_clipboard_as(html, &self.doc.variables(), origin, &format!("{}-", sheet_model::new_id("paper"))) {
             Ok(mut import) => {
                 let mut assets = Vec::new();
                 for Picture { src, media, bytes } in pictures {

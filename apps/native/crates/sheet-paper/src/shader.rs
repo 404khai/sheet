@@ -39,7 +39,7 @@ pub fn back(name: &str) -> Option<&'static str> {
 impl Writer<'_> {
     pub(crate) fn shader(&mut self, name: &str, label: &str, params: Map<String, Value>, styles: &Styles) {
         self.html.push_str(&format!("<div data-name=\"{}\" data-shader=\"{}\" data-shader-params=\"{}\"{}></div>",
-            escape(label), slug(name), escape(&Value::Object(params).to_string()), styles.attribute()));
+            escape(label), escape(&slug(name)), escape(&Value::Object(params).to_string()), styles.attribute()));
     }
 
     /// A shader's settings, from the props of a layer or of component code. Paper leaves out

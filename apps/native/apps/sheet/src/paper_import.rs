@@ -125,6 +125,20 @@ mod tests {
     }
 
     #[test]
+    fn layers_pasted_on_page_one_land_there_after_the_selection_moves() {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        app.with_editor(|ed, db| {
+            assert!(ed.paste_html(db, "<div><p>Elsewhere</p></div>"));
+            let elsewhere = ed.selected.clone().expect("selected");
+            let roots = ed.doc.roots.len();
+            assert!(ed.paste_paper(db, SAMPLE, None, &[]));
+            assert!(ed.doc.roots.len() > roots, "on the page, not in the selected layer");
+            assert!(ed.doc.index().children(&elsewhere).len() == 1);
+        });
+    }
+
+    #[test]
     fn layers_wait_for_their_pictures_and_land_with_them_in_one_undo_step() {
         let mut app = App::init_at(":memory:".into(), true);
         app.create();
