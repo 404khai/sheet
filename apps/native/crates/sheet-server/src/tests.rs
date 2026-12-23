@@ -1582,7 +1582,9 @@ fn browser_capture_accepts_only_the_extension_and_imports_typed_layers() {
         {"name":"label","parent":0,"x":32,"y":45,"width":60,"height":18,"styles":{"color":"red","position":"fixed"},"text":"Hello","raster":false}
     ]});
     for origin in ["https://example.org", "null", "chrome-extension://other", "http://localhost"] {
-        assert_eq!(send(origin, &capture).0, "403");
+        let (status, result) = send(origin, &capture);
+        assert_eq!(status, "403");
+        assert!(result["error"].as_str().expect("error").contains(origin), "{result}");
     }
     capture["layers"][1]["parent"] = json!(1);
     assert_eq!(send(crate::capture::ORIGIN, &capture).0, "400");
@@ -1608,6 +1610,10 @@ fn browser_capture_accepts_only_the_extension_and_imports_typed_layers() {
     assert_eq!(status, "200", "a full-length page: {result}");
     capture["height"] = json!(34_000);
     assert_eq!(send(crate::capture::ORIGIN, &capture).0, "400");
+
+    capture["height"] = json!(200);
+    let (status, result) = send("chrome-extension://icmnokbonindkmpchfhdepkjoeahejjh", &capture);
+    assert_eq!(status, "200", "the Chrome Web Store build: {result}");
 }
 
 #[test]
