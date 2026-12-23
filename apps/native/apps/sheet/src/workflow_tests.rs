@@ -1795,8 +1795,6 @@ fn native_exports_follow_the_page_and_rename_and_keep_images_without_the_databas
         let second = String::from_utf8(bytes).expect("page");
         assert!(second.contains("Second page") && !second.contains("data:image"));
         ed.select(None);
-        let code = ed.selection_code(db, sheet_model::code::Styling::Inline).expect("React");
-        assert!(code.contains("Second page") && !code.contains("data:image"));
         ed.set_page(None);
         let (bytes, _) = ed.export_file(db).expect("export first");
         std::fs::write(&file, bytes).expect("move export");

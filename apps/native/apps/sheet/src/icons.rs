@@ -65,7 +65,6 @@ solid_icons! {
     ARROW_DOWN => "arrow-down",
     ARROW_RIGHT => "arrow-right",
     ARROW_UP_RIGHT => "arrow-up-right",
-    ATOM => "atom",
     BOOK_OPEN => "book-open",
     BOT => "bot",
     BRING_FRONT => "bring-front",
@@ -147,7 +146,6 @@ solid_icons! {
     USERS => "users",
     VIEWFINDER => "viewfinder",
     WARNING_TRIANGLE => "warning-triangle",
-    WIND => "wind",
     WINDOW => "window" | "app-window",
     X => "x" | "close",
 }
