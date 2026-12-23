@@ -236,6 +236,8 @@ const SHAPER_DEFAULT_FEATURES: [&str; 16] = [
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct TextDetail {
     pub indent: f32,
+    /// The part of `text-indent` in percent of the width the text wraps in.
+    pub indent_percent: f32,
     pub word_spacing: f32,
     /// `-webkit-text-stroke`: its width, and its color unless that is the text's own.
     pub stroke_width: f32,
@@ -244,7 +246,10 @@ pub struct TextDetail {
     pub stroke_under: bool,
     /// `text-wrap: balance`.
     pub balance: bool,
+    /// `overflow-wrap`.
     pub breaks: WordBreak,
+    /// `word-break: break-all` or `break-word`.
+    pub break_words: bool,
     pub writing: Writing,
     pub line: DecorationLine,
 }
@@ -254,9 +259,19 @@ impl TextDetail {
         self.writing != Writing::Horizontal
     }
 
+    /// Where words may break: `word-break` does what `overflow-wrap` doesn't.
+    pub fn wrapping(&self) -> WordBreak {
+        if self.break_words { WordBreak::Anywhere } else { self.breaks }
+    }
+
+    /// The indent of the first line of text that wraps at `width`.
+    pub fn indent_in(&self, width: f32) -> f32 {
+        self.indent + self.indent_percent / 100.0 * width
+    }
+
     /// Whether the shaper must know about any of this to measure the text.
     pub fn shapes(&self) -> bool {
-        self.indent != 0.0 || self.word_spacing != 0.0
+        self.indent != 0.0 || self.indent_percent != 0.0 || self.word_spacing != 0.0
     }
 }
 
@@ -543,6 +558,8 @@ pub struct EffectsStyle {
     pub color_filters: Vec<ColorFilter>,
     pub clip: Option<ClipShape>,
     pub mask_images: Vec<Image>,
+    /// Which CSS layer each mask picture is, where a `none` still counts as one.
+    pub mask_layers: Vec<usize>,
     pub mask_size: Vec<String>,
     pub mask_position: Vec<[Length; 2]>,
     pub mask_repeat: Vec<BackgroundRepeat>,
@@ -568,12 +585,14 @@ impl Default for EffectsStyle {
             background_position: Vec::new(),
             background_repeat: Vec::new(),
             background_blend: Vec::new(),
-            outline: Border::NONE,
+            // `medium`; its color starts as the text's once that is known.
+            outline: Border { width: 3.0, ..Border::NONE },
             outline_offset: 0.0,
             blend: Blend::Normal,
             color_filters: Vec::new(),
             clip: None,
             mask_images: Vec::new(),
+            mask_layers: Vec::new(),
             mask_size: Vec::new(),
             mask_position: Vec::new(),
             mask_repeat: Vec::new(),
@@ -1108,6 +1127,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
     let ink = |v: &str| parse_color(v).filter(|c| *c != ColorValue::Current).map(|c| c.resolve(current));
     let px = |v: &str| len(v).and_then(|l| l.fixed()).unwrap_or(0.0);
     let fresh = s.clone();
+    let mut outline_color = false;
     let mut prop_transform: Option<Vec<Transform>> = None;
     let mut prop_translate: Option<Vec<Transform>> = None;
     let mut prop_scale: Option<Vec<Transform>> = None;
@@ -1125,6 +1145,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
         let lower_str = lower.as_ref();
         if lower_str == "inherit" {
             apply_inherit(&mut s, parent, name);
+            outline_color |= name == "outline-color";
             continue;
         }
         // These inherit, so `initial` differs from where this element started.
@@ -1137,6 +1158,9 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             // An earlier alias of the same side (`margin-left` before `margin-inline-start`)
             // may have set it: back to where this element started.
             copy_box_property(&mut s, &fresh, name);
+            // Text decorations aren't inherited in CSS, so `unset` is their initial value too.
+            let initial = lower_str == "initial" || name.starts_with("text-decoration-");
+            copy_text_property(&mut s, fresh.text.as_deref().filter(|_| !initial), name);
             continue;
         }
         match name {
@@ -1313,9 +1337,11 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                 }
             }
             "mask-image" | "-webkit-mask-image" => {
-                let images: Vec<_> = parse_image_layers(v).into_iter().map(|(_, image)| image).collect();
+                let (layers, images): (Vec<_>, Vec<_>) = parse_image_layers(v).into_iter().unzip();
                 if !images.is_empty() || s.effects.is_some() {
-                    s.effects_mut().mask_images = images;
+                    let fx = s.effects_mut();
+                    fx.mask_images = images;
+                    fx.mask_layers = layers;
                 }
             }
             "clip-path" | "-webkit-clip-path" => {
@@ -1340,9 +1366,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                 }
             }
             "outline-width" | "outline-style" | "outline-color" | "outline-offset" => {
-                if s.effects.is_none() {
-                    s.effects_mut().outline.color = current;
-                }
+                outline_color |= name == "outline-color";
                 let fx = s.effects_mut();
                 match name {
                     "outline-width" => fx.outline.width = border_width(v, &u).unwrap_or(fx.outline.width),
@@ -1488,13 +1512,16 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     _ => TextTransform::None,
                 }
             }
-            "text-indent" => { let to = px(v); s.set_text(|t| t.indent = to) }
+            "text-indent" => {
+                if let Some(Length::Calc { px, pct }) = len(v) {
+                    s.set_text(|t| (t.indent, t.indent_percent) = (px, pct));
+                }
+            }
             "word-spacing" => { let to = px(v); s.set_text(|t| t.word_spacing = to) }
             "-webkit-text-stroke-width" => { let to = border_width(v, &u).unwrap_or(0.0); s.set_text(|t| t.stroke_width = to) }
             "paint-order" => { let to = lower.starts_with("stroke"); s.set_text(|t| t.stroke_under = to) }
             "-webkit-text-stroke-color" => { let to = ink(v); s.set_text(|t| t.stroke_color = to) }
-            // `normal` says nothing about `overflow-wrap`.
-            "word-break" if matches!(lower.as_ref(), "break-all" | "break-word") => s.set_text(|t| t.breaks = WordBreak::Anywhere),
+            "word-break" => { let to = matches!(lower.as_ref(), "break-all" | "break-word"); s.set_text(|t| t.break_words = to) }
             "overflow-wrap" | "word-wrap" => {
                 let to = match lower.as_ref() {
                     "break-word" => WordBreak::BreakWord,
@@ -1555,6 +1582,9 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             "-webkit-text-fill-color" => text_fill = color(v),
             _ => {}
         }
+    }
+    if !outline_color && let Some(fx) = s.effects.as_deref_mut() {
+        fx.outline.color = current;
     }
     if prop_transform.is_some() || prop_translate.is_some() || prop_scale.is_some() || prop_rotate.is_some() {
         // CSS Transforms Level 2: translate, then rotate, then scale, then transform.
@@ -1628,7 +1658,10 @@ fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
                 "outline-style" => fx.outline.style = from.outline.style,
                 "outline-color" => fx.outline.color = from.outline.color,
                 "outline-offset" => fx.outline_offset = from.outline_offset,
-                "mask-image" => fx.mask_images = from.mask_images.clone(),
+                "mask-image" => {
+                    fx.mask_images = from.mask_images.clone();
+                    fx.mask_layers = from.mask_layers.clone();
+                }
                 "mask-size" => fx.mask_size = from.mask_size.clone(),
                 "mask-position" => fx.mask_position = from.mask_position.clone(),
                 _ => fx.mask_repeat = from.mask_repeat.clone(),
@@ -1637,8 +1670,33 @@ fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
         "display" => s.display = p.display,
         "opacity" => s.opacity = p.opacity,
         "unicode-bidi" => s.unicode_bidi = p.unicode_bidi,
-        _ => copy_box_property(s, p, name),
+        _ => {
+            copy_box_property(s, p, name);
+            copy_text_property(s, p.text.as_deref(), name);
+        }
     }
+}
+
+/// Copies one text property from `from`, or sets its initial value.
+fn copy_text_property(s: &mut ComputedStyle, from: Option<&TextDetail>, name: &str) {
+    let copy: fn(&mut TextDetail, &TextDetail) = match name {
+        "text-indent" => |t, f| (t.indent, t.indent_percent) = (f.indent, f.indent_percent),
+        "word-spacing" => |t, f| t.word_spacing = f.word_spacing,
+        "-webkit-text-stroke-width" => |t, f| t.stroke_width = f.stroke_width,
+        "-webkit-text-stroke-color" => |t, f| t.stroke_color = f.stroke_color,
+        "paint-order" => |t, f| t.stroke_under = f.stroke_under,
+        "text-wrap" | "text-wrap-style" => |t, f| t.balance = f.balance,
+        "word-break" => |t, f| t.break_words = f.break_words,
+        "overflow-wrap" | "word-wrap" => |t, f| t.breaks = f.breaks,
+        "writing-mode" => |t, f| t.writing = f.writing,
+        "text-decoration-style" => |t, f| t.line.style = f.line.style,
+        "text-decoration-color" => |t, f| t.line.color = f.line.color,
+        "text-decoration-thickness" => |t, f| t.line.thickness = f.line.thickness,
+        "text-underline-offset" => |t, f| t.line.offset = f.line.offset,
+        _ => return,
+    };
+    let initial = TextDetail::default();
+    s.set_text(|t| copy(t, from.unwrap_or(&initial)));
 }
 
 /// Copies one sized or sided property (the ones flow-relative names resolve to) from `from`.

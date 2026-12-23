@@ -330,10 +330,16 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
             vec![(format!("{name}-start"), start.into()), (format!("{name}-end"), end.into())]
         }
         "background" => background(v),
-        "mask" | "-webkit-mask" => background(v).into_iter().filter_map(|(k, v)| {
-            let part = k.strip_prefix("background-").filter(|part| *part != "color")?;
-            Some((format!("mask-{part}"), v))
-        }).collect(),
+        "mask" | "-webkit-mask" => {
+            let mut parts: Vec<_> = background(v).into_iter().filter_map(|(k, v)| {
+                let part = k.strip_prefix("background-").filter(|part| *part != "color")?;
+                Some((format!("mask-{part}"), v))
+            }).collect();
+            if parts.iter().all(|(k, _)| k != "mask-size") {
+                parts.push(("mask-size".into(), "auto".into()));
+            }
+            parts
+        }
         "font" => font(v),
         "text-decoration" => {
             let line = split_ws(v).into_iter().filter(|p| matches!(p.to_ascii_lowercase().as_str(), "underline" | "overline" | "line-through" | "none")).collect::<Vec<_>>().join(" ");

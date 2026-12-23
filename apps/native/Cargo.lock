@@ -2696,6 +2696,7 @@ dependencies = [
  "rayon",
  "rune",
  "rune-host",
+ "rune-image",
  "rune-staging",
  "sheet-appkit",
  "sheet-css",

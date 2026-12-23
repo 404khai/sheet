@@ -1649,6 +1649,42 @@ fn a_line_limit_cuts_its_box_and_puts_the_ellipsis_after_the_last_word_that_fits
 }
 
 #[test]
+fn a_line_limit_keeps_blank_lines_taller_lines_and_the_whole_text_for_screen_readers() {
+    use sheet_layout::Content;
+    let lay = |css: &str, text: &str| {
+        let doc = Document::empty("cut", "Cut", 0.);
+        let html = format!("<p style='margin:0;font:16px/1.25 Inter;overflow:hidden;width:400px;line-clamp:2;{css}'>{text}</p>");
+        let import = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let doc = doc.apply(&sheet_model::Transaction::new("Cut", import.operations)).expect("insert").document;
+        let (styled, layout) = lay_out(&doc, &None, no_images());
+        let (run, rect) = layout.boxes.iter().find_map(|b| match &b.content { Content::Text(run) => Some((run.clone(), b.rect)), _ => None }).expect("text");
+        (doc, styled, layout, run, rect)
+    };
+    let (.., run, [_, _, w, h]) = lay("", "one<br><br>three");
+    assert_eq!(crate::text_host::cut_to_limit(&run, w).expect("cut").text, "one\n…");
+    assert_eq!(h, 40.0);
+    let (.., [_, _, _, one]) = lay("", "<span style='font-size:60px'>Tall</span>");
+    assert_eq!(one, lay("line-clamp:none", "<span style='font-size:60px'>Tall</span>").4[3]);
+    let (.., [_, _, _, two]) = lay("", "<span style='font-size:60px'>Tall</span><br>b<br>c");
+    assert_eq!(two, 95.0, "a 75px line and a 20px one");
+    let (doc, styled, layout, run, _) = lay("width:120px", "One two three four internationalization and more");
+    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1.0 };
+    let painted = paint.boxed_with(paint.roots()[0], [0.0, 0.0], &|_| None, &|_, _, _, e| e).expect("painted");
+    let mut runtime = rune::Runtime::new(painted, |el, _| el.clone(), (400., 100.), rune::Env::default());
+    runtime.frame(0.0);
+    let tree = format!("{:?}", runtime.accessibility_tree());
+    assert!(tree.contains(&run.text), "{tree}");
+}
+
+#[test]
+fn a_large_svg_picture_reports_its_own_size() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="6000.5" height="3000.25"><rect width="100%" height="100%"/></svg>"##;
+    let store = Images::new(Arc::new(move |_| Some(svg.as_bytes().to_vec())), false);
+    let (pixels, size) = store.get("asset:wide").expect("drawn");
+    assert_eq!((size, pixels.size()), ((6000.5, 3000.25), (2048, 1024)));
+}
+
+#[test]
 fn a_webkit_box_without_a_line_limit_stays_a_flex_container() {
     let doc = Document::empty("box", "Box", 0.);
     let html = "<div style='display:-webkit-box;width:200px'><div style='width:50px;height:10px'></div><div data-name='second' style='width:50px;height:10px'></div></div>";
@@ -1673,6 +1709,11 @@ fn highlights_follow_the_ellipsis_of_a_centered_line_limit() {
     // The second line is "four…", so the room right of the word is wider by the ellipsis.
     let ellipsis = w - (x + width) - x;
     assert!(ellipsis > 8.0, "room for the ellipsis: {ellipsis}");
+    // Text the limit hides has no highlight, and doesn't light up the ellipsis.
+    let all = crate::text_host::review_text_boxes(run, w, 0, run.text.len());
+    let [_, [last_x, _, last_width, _]] = all[..] else { panic!("one box per line: {all:?}") };
+    assert_eq!([last_x, last_width], [x, width]);
+    assert_eq!(crate::text_host::review_text_boxes(run, w, four + 5, run.text.len()), Vec::<[f32; 4]>::new());
     // Past the ellipsis is the end of the text that shows.
     assert_eq!(crate::text_host::review_text_hits(run, w, [x + 1.0, 30.0], [w, 30.0]), Some([four, four + 4]));
 }
@@ -1866,4 +1907,55 @@ fn styled_underlines_stop_before_the_space_that_ends_a_line() {
         _ => None,
     }).collect();
     assert_eq!(lines, [vec!["Wavy", "underline", "here"], vec!["two three"]]);
+}
+
+#[test]
+fn text_spacing_indents_and_balance_count_what_css_counts() {
+    use sheet_layout::Content;
+    let lay = |html: &str| {
+        let base = Document::empty("text", "Text", 0.);
+        let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let doc = base.apply(&sheet_model::Transaction::new("Text", plan.operations)).expect("insert").document;
+        let (_, layout) = lay_out(&doc, &None, no_images());
+        layout.boxes.iter().find_map(|b| match &b.content { Content::Text(run) => Some((b.rect[2], b.rect[3], run.as_ref().clone())), _ => None }).expect("text")
+    };
+    let fit = |css: &str, text: &str| lay(&format!("<p style='margin:0;font:16px/20px Inter;width:fit-content;{css}'>{text}</p>"));
+    // A part of the paragraph can go back to plain word spacing.
+    assert_eq!(fit("word-spacing:10px", "<span style='word-spacing:0'>A B</span>").0, fit("", "<span>A B</span>").0);
+    // A separator is as large as the text it was written in.
+    let (.., run) = fit("", "<span style='font-size:40px'>A </span><span style='font-size:40px'>B</span>");
+    assert_eq!(run.text, "A B");
+    assert!((0..3).all(|at| run.spans.iter().any(|s| s.size == Some(40.0) && (s.start..s.end).contains(&at))), "{:?}", run.spans);
+    // `text-indent: 50%` leaves half of the first line.
+    assert_eq!(fit("width:200px", "one two three four").1, 20.0);
+    assert_eq!(fit("width:200px;text-indent:50%", "one two three four").1, 40.0);
+    // A limit doesn't make balanced lines shorter.
+    let heading = "a heading that wraps onto three lines when it is this narrow";
+    let free = fit("width:200px;text-wrap:balance", heading).2;
+    let limited = fit("width:200px;text-wrap:balance;overflow:hidden;line-clamp:2", heading).2;
+    assert!(free.text.contains('\n'));
+    assert_eq!(limited.text, free.text);
+}
+
+#[test]
+fn clip_circles_reach_the_side_they_name() {
+    let at = |css: &str| {
+        let u = sheet_css::length::Units { em: 16., rem: 16., vw: 0., vh: 0. };
+        crate::paint::effect::clip_path(&sheet_css::paint::parse_clip(css, &u).expect(css), 200., 100.).0
+    };
+    assert!(at("circle(farthest-side at 25% 50%)").contains("a150 150"));
+    assert!(at("circle(at 25% 50%)").contains("a50 50"));
+    assert!(at("ellipse(farthest-side 10px at 25% 50%)").contains("a150 10"));
+}
+
+#[test]
+fn missing_pictures_keep_the_color_and_svg_pictures_keep_their_shadow() {
+    let Some(at) = tiles_or_skip(&[
+        "<div style='width:40px;height:40px;background-color:#f00;background-image:url(asset:missing);background-blend-mode:multiply'></div>",
+        "<svg width='40' height='40' viewBox='0 0 40 40' style='display:block;filter:drop-shadow(20px 0 #00f)'><defs><linearGradient id='g'><stop stop-color='#f00'/></linearGradient></defs><rect width='10' height='40' fill='url(#g)'/></svg>",
+        "<div style='width:40px;height:40px;background:#f00;mask-image:none,linear-gradient(#000,#000);mask-size:10px 10px,100% 100%;mask-repeat:no-repeat'></div>",
+    ]) else { return };
+    for (tile, x, want) in [(0, 20, [255, 0, 0]), (1, 5, [255, 0, 0]), (1, 15, [255; 3]), (1, 25, [0, 0, 255]), (2, 30, [255, 0, 0])] {
+        assert!(near(&at(tile, x, 20), want), "tile {tile} at {x}: {:?}", at(tile, x, 20));
+    }
 }
