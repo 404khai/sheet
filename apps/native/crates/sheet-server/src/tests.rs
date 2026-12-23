@@ -1913,7 +1913,10 @@ fn browser_capture_fits_substituted_fonts_to_the_measured_width() {
         let px = |key: &str| doc.element(id).expect("element").styles[key].trim_end_matches("px").parse::<f32>().expect("px");
         (px("font-size"), px("letter-spacing"))
     };
-    assert_eq!(import(natural + 20.), (72., -1.), "a line with room is left alone");
+    assert_eq!(import(natural + 0.4), (72., -1.), "a line that fits is left alone");
+    let (size, spacing) = import(natural * 1.03);
+    assert_eq!(size, 72., "a narrower font is spaced out");
+    assert!((line("Inter", size, spacing) - natural * 1.03).abs() < 1.);
     let (size, spacing) = import(natural * 0.96);
     assert_eq!(size, 72., "a small difference only tightens the letters");
     assert!((line("Inter", size, spacing) - natural * 0.96).abs() < 1.);
@@ -1921,6 +1924,31 @@ fn browser_capture_fits_substituted_fonts_to_the_measured_width() {
     assert!(size < 72. && spacing < -1.);
     assert!((line("Inter", size, spacing) - natural * 0.8).abs() < 1.);
     assert_eq!(import(natural * 0.2), (72., -1.), "a transformed line is not a font substitution");
+}
+
+#[test]
+fn browser_capture_names_the_drawn_font_and_keeps_the_line_and_effects() {
+    let db = sheet_db::Db::in_memory().expect("database");
+    let text = |family: &str, baseline: f64| json!({
+        "name":"line","x":10,"y":20,"width":60,"height":24,"raster":false,"text":"Hello","baseline":baseline,
+        "styles":{"font-family":family,"font-size":"20px","font-weight":"400","line-height":"24px",
+            "background-clip":"text","mask-image":"url(https://example.org)","transform":"matrix(1, 0, 0, 1, 0, 0)"}
+    });
+    let import = |layer: Value| {
+        let body = json!({"name":"Text","width":400,"height":200,"layers":[layer]});
+        let result = crate::capture::extension(&db, body.to_string().as_bytes()).unwrap_or_else(|e| panic!("{}", e.0));
+        let doc = db.get(result["designId"].as_str().expect("id")).expect("design").document;
+        let id = doc.nodes.keys().find(|id| doc.layer_name(id) == "line").expect("line").clone();
+        doc.element(&id).expect("element").styles.clone()
+    };
+    let drawn = f64::from(sheet_render::fonts::baseline("Hello", "Inter", 400., 20., 24.).expect("baseline"));
+    let styles = import(text("\"__Inter_d65c78\", sans-serif", drawn));
+    assert_eq!(styles["font-family"], "Inter, \"__Inter_d65c78\", sans-serif");
+    assert_eq!(styles["top"], "20px", "the same baseline does not move the line");
+    assert_eq!(styles["background-clip"], "text");
+    assert!(styles.contains_key("transform") && !styles.contains_key("mask-image"));
+    assert_eq!(import(text("Inter", drawn + 2.))["top"], "22px");
+    assert_eq!(import(text("\"Missing Mono\", monospace", drawn))["font-family"], "monospace, \"Missing Mono\", monospace");
 }
 
 #[test]
