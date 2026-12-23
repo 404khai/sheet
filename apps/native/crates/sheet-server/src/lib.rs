@@ -371,7 +371,7 @@ fn handle(shared: &Shared, db: &Db, bound: SocketAddr, mut request: Request) {
             respond(request, 413, json!({"error":"Capture exceeds 32 MiB. Try a smaller window."}).to_string(), vec![]);
             return;
         }
-        match capture::extension(db, &body) {
+        match capture::extension(db, &body, url.ends_with("?into=open")) {
             Ok(saved) => respond(request, 200, saved.to_string(), vec![]),
             Err(error) => respond(request, 400, json!({"error":error.0}).to_string(), vec![]),
         }
