@@ -1323,7 +1323,8 @@ fn scene_palette(s: &mut App) {
         Ok(db) => db.design_heads(sheet_db::Listing::Active).unwrap_or_default(),
         Err(_) => Vec::new(),
     };
-    s.palette = Some(palette::Palette { query: rune::TextEdit::new(""), at: 0, designs });
+    let projects = s.db.as_ref().ok().and_then(|db| db.project_names().ok()).unwrap_or_default();
+    s.palette = Some(palette::Palette { query: rune::TextEdit::new(""), at: 0, designs, projects });
 }
 
 fn scene_dark(s: &mut App) {
