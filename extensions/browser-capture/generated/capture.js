@@ -1,5 +1,5 @@
 "use strict";
-async function preparePage(maxHeight) {
+async function preparePage(maxHeight, from = 0, to = Infinity) {
     window.restoreSheetPage?.();
     const { scrollX, scrollY } = window;
     const marker = `data-sheet-capture-${crypto.getRandomValues(new Uint32Array(2)).join('-')}`;
@@ -31,6 +31,8 @@ async function preparePage(maxHeight) {
             root.adoptedStyleSheets.push(sheet);
         }
         for (const el of root.querySelectorAll('*')) {
+            if (el === window.sheetPanel?.host)
+                continue;
             if (el.shadowRoot)
                 pin(position, el.shadowRoot);
             if (getComputedStyle(el).position === position && !marked.has(el) && pinnedToViewport(el, position)) {
@@ -69,8 +71,8 @@ async function preparePage(maxHeight) {
         }
     };
     keepAlive();
-    const end = Math.min(maxHeight, pageHeight() + 10 * innerHeight);
-    for (let top = 0; top < Math.min(end, pageHeight()); top += innerHeight) {
+    const end = Math.min(maxHeight, to, pageHeight() + 10 * innerHeight);
+    for (let top = Math.max(0, from - innerHeight); top < Math.min(end, pageHeight()); top += innerHeight) {
         keepAlive();
         go(0, top);
         await pause(120);
@@ -90,19 +92,23 @@ async function preparePage(maxHeight) {
     sheet.insertRule('*, ::before, ::after { animation-play-state: paused !important }');
     keepAlive();
 }
-async function measurePage(fullPage = false, preparePixels = false, maxArea = 16000000, maxHeight = 16000) {
+async function measurePage(fullPage = false, preparePixels = false, maxArea = 16000000, maxHeight = 16000, pickedOnly = false) {
     window.restoreSheetText?.();
     await Promise.race([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 1500))]);
-    const width = innerWidth;
-    const height = fullPage ? Math.max(innerHeight, document.documentElement.scrollHeight) : innerHeight;
     const { scrollX, scrollY } = window;
+    const picked = pickedOnly ? window.sheetPanel?.picked : null;
+    if (pickedOnly && !picked?.isConnected)
+        return { error: 'That part of the page is gone. Pick it again.' };
+    const frame = picked ? pickedArea(picked) : new DOMRect(0, 0, innerWidth, fullPage ? Math.max(innerHeight, document.documentElement.scrollHeight) : innerHeight);
+    const { width, height } = frame;
+    if (width <= 0 || height <= 0)
+        return { error: 'Nothing shows there. Pick something else.' };
     if (width * height > maxArea || height > maxHeight)
         return { error: 'Page too large. Try a smaller viewport.' };
     let layers = [];
     let placed = [];
     let marks = [];
     const faded = new Map();
-    const viewport = new DOMRect(0, 0, width, height);
     const everywhere = { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 };
     const roots = [document];
     const range = document.createRange();
@@ -126,7 +132,9 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
     const rectOf = (a) => new DOMRect(a.left, a.top, a.right - a.left, a.bottom - a.top);
     const px = (value) => parseFloat(value) || 0;
     const label = (value, length) => value.slice(0, length).replace(/[\uD800-\uDBFF]$/, '');
-    const parentOf = (el) => el.assignedSlot || el.parentElement || el.getRootNode().host;
+    function parentOf(el) {
+        return el.assignedSlot || el.parentElement || el.getRootNode().host || null;
+    }
     const media = new Set(['svg', 'img', 'canvas', 'video', 'iframe', 'object', 'embed', 'progress', 'meter']);
     const drawn = new Set(['checkbox', 'radio', 'range', 'color', 'file', 'image']);
     const colors = new Map();
@@ -481,7 +489,23 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
         }
         return true;
     }
+    function pickedArea(el) {
+        const r = el.getBoundingClientRect();
+        let { left, top, right, bottom } = r;
+        for (let up = parentOf(el); up && up !== document.body && up !== document.documentElement; up = parentOf(up)) {
+            const s = getComputedStyle(up), box = up.getBoundingClientRect();
+            if (s.overflowX !== 'visible')
+                [left, right] = [Math.max(left, box.left), Math.min(right, box.right)];
+            if (s.overflowY !== 'visible')
+                [top, bottom] = [Math.max(top, box.top), Math.min(bottom, box.bottom)];
+        }
+        left = Math.floor(Math.max(0, left));
+        top = Math.floor(top);
+        return new DOMRect(left, top, Math.ceil(Math.min(innerWidth, right)) - left, Math.ceil(bottom) - top);
+    }
     function visit(el, context, depth, upright = false) {
+        if (el === window.sheetPanel?.host)
+            return;
         const s = getComputedStyle(el);
         if (s.display === 'none' || s.opacity === '0' || s.contentVisibility === 'hidden')
             return;
@@ -823,7 +847,8 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
         }
         const out = [];
         const write = (i, parent) => {
-            const at = out.push({ ...layers[i], parent }) - 1;
+            const { x, y } = layers[i];
+            const at = out.push({ ...layers[i], x: x - frame.x, y: y - frame.y, parent }) - 1;
             for (const child of children.get(i))
                 write(child, at);
         };
@@ -835,27 +860,44 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
     const plain = (s) => clear(s.backgroundColor) && s.backgroundImage === 'none';
     const painter = !plain(rootStyle) || !document.body ? document.documentElement : document.body;
     try {
-        const page = { parent: null, clip: viewport, clippers: [] };
-        const painted = getComputedStyle(painter);
-        const { styles, complete } = paint(painted, 1);
-        const background = Object.fromEntries(Object.entries(styles).filter(([key]) => key.startsWith('background')));
-        const dark = /dark/.test(rootStyle.colorScheme) && (!/light/.test(rootStyle.colorScheme) || matchMedia('(prefers-color-scheme: dark)').matches);
-        if (dark && !background['background-color'])
-            background['background-color'] = 'rgb(18, 18, 18)';
-        if (Object.keys(background).length)
-            add(page, [], viewport, 'Page background', background);
-        if (!complete && painted.backgroundImage !== 'none')
-            addImage(page, [], viewport, 'Page background');
-        visit(document.documentElement, {
+        const page = { parent: null, clip: frame, clippers: [] };
+        const context = {
             flow: page, absolute: page, fixed: page, block: null, order: [], stack: [], item: false, scale: 1, lines: {}, ink: null, cut: null,
-        }, 0);
+        };
+        if (picked) {
+            const parent = parentOf(picked);
+            let behind = parent;
+            while (behind && clear(getComputedStyle(behind).backgroundColor))
+                behind = parentOf(behind);
+            if (behind)
+                add(page, [], frame, 'Background', { 'background-color': plainColors(getComputedStyle(behind).backgroundColor) });
+            context.item = !!parent && /flex|grid/.test(getComputedStyle(parent).display);
+            context.scale = (parent && scaleOf(parent)?.x) ?? 1;
+            visit(picked, context, 0);
+            if (layers.length === (behind ? 1 : 0))
+                layers.length = placed.length = 0;
+        }
+        else {
+            const painted = getComputedStyle(painter);
+            const { styles, complete } = paint(painted, 1);
+            const background = Object.fromEntries(Object.entries(styles).filter(([key]) => key.startsWith('background')));
+            const dark = /dark/.test(rootStyle.colorScheme) && (!/light/.test(rootStyle.colorScheme) || matchMedia('(prefers-color-scheme: dark)').matches);
+            if (dark && !background['background-color'])
+                background['background-color'] = 'rgb(18, 18, 18)';
+            if (Object.keys(background).length)
+                add(page, [], frame, 'Page background', background);
+            if (!complete && painted.backgroundImage !== 'none')
+                addImage(page, [], frame, 'Page background');
+            visit(document.documentElement, context, 0);
+        }
         mergeTwins();
         settle();
         if (!layers.length)
             return { error: 'No visible layers found. Let the page load and try again.' };
         if (preparePixels)
             await hideOverImages();
-        return { width, height, scrollX, scrollY, name: label(document.title, 120) || location.hostname, layers: arrange() };
+        const title = label(document.title, 120) || location.hostname;
+        return { width, height, left: frame.x + scrollX, top: frame.y + scrollY, scrollX, scrollY, name: title, layers: arrange() };
     }
     catch (error) {
         window.restoreSheetText?.();
