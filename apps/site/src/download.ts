@@ -1,5 +1,6 @@
 export const REPO = 'https://github.com/DeepanshuMishraa/sheet'
 export const RELEASES = `${REPO}/releases`
+export const WEB_CAPTURE = 'https://chromewebstore.google.com/detail/sheet-web-capture/icmnokbonindkmpchfhdepkjoeahejjh'
 export const platforms = ['macOS', 'Windows', 'Linux'] as const
 export type Platform = typeof platforms[number]
 
