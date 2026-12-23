@@ -19,7 +19,7 @@ pub(super) const STORE_ORIGIN: &str = "chrome-extension://icmnokbonindkmpchfhdep
 pub(super) const LIMIT: usize = 32 * 1024 * 1024;
 
 #[derive(Deserialize)]
-struct Snapshot {
+pub(super) struct Snapshot {
     name: String,
     width: u32,
     height: u32,
@@ -210,7 +210,7 @@ impl Snapshot {
         Ok(images)
     }
 
-    fn import(self, db: &Db, target: Option<&str>, draft: Option<&str>, page: Option<&str>) -> Out {
+    pub(super) fn import(self, db: &Db, author: &str, target: Option<&str>, draft: Option<&str>, page: Option<&str>) -> Out {
         self.validate()?;
         let images = self.images()?;
         let assets: BTreeMap<_, _> = images
@@ -327,7 +327,7 @@ impl Snapshot {
         let assets: Vec<_> = assets.into_values().collect();
         let tx = Transaction::new("Capture website", ops);
         let Applied::Applied { revision, .. } =
-            db.apply_import(&design, draft, rev, &tx, &assets)?
+            db.apply_import_as(&design, draft, rev, &tx, author, &assets)?
         else {
             return Err("Design changed during capture. Retry the import.".into());
         };
@@ -338,13 +338,14 @@ impl Snapshot {
     }
 }
 
+/// A person clicked the extension, so the capture is theirs, not an agent's.
 pub(super) fn extension(db: &Db, body: &[u8]) -> Out {
-    serde_json::from_slice::<Snapshot>(body)?.import(db, None, None, None)
+    serde_json::from_slice::<Snapshot>(body)?.import(db, "editor", None, None, None)
 }
 
-pub(super) fn capture(db: &Db, args: &Value) -> Out {
+pub(super) fn capture(db: &Db, author: &str, args: &Value) -> Out {
     let design = str_arg(args, "designId")?;
     let draft = opt_str(args, "draftId");
     load(db, design, draft)?;
-    chrome::capture(args)?.import(db, Some(design), draft, opt_str(args, "pageId"))
+    chrome::capture(args)?.import(db, author, Some(design), draft, opt_str(args, "pageId"))
 }

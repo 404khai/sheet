@@ -1896,6 +1896,27 @@ fn browser_capture_accepts_only_the_extension_and_imports_typed_layers() {
 }
 
 #[test]
+fn browser_capture_is_logged_under_the_agent_or_person_who_made_it() {
+    let db = sheet_db::Db::in_memory().expect("database");
+    let body = json!({"name":"Fixture","width":400,"height":200,"layers":[
+        {"name":"box","x":10,"y":20,"width":300,"height":120,"styles":{},"raster":false}
+    ]});
+    let design = db.create("Canvas").expect("design").id;
+    let draft = db.create_draft(&design, "Draft").expect("draft").id;
+    for branch in [None, Some(draft.as_str())] {
+        let snapshot: crate::capture::Snapshot = serde_json::from_value(body.clone()).expect("snapshot");
+        let result = snapshot.import(&db, "Codex", Some(&design), branch, None).unwrap_or_else(|e| panic!("{}", e.0));
+        let revision = result["revision"].as_i64().expect("revision");
+        assert_eq!(db.recent_agent_edit(&design, branch, revision).expect("recent edit").as_deref(), Some("Codex"));
+    }
+
+    let result = crate::capture::extension(&db, body.to_string().as_bytes()).unwrap_or_else(|e| panic!("{}", e.0));
+    let (design, revision) = (result["designId"].as_str().expect("id"), result["revision"].as_i64().expect("revision"));
+    assert_eq!(db.revision(design).expect("revision"), Some(revision));
+    assert_eq!(db.recent_agent_edit(design, None, revision).expect("recent edit"), None, "a person's capture is not agent activity");
+}
+
+#[test]
 fn browser_capture_fits_substituted_fonts_to_the_measured_width() {
     let line = |family: &str, size: f32, spacing: f32| {
         sheet_render::fonts::line_width("coding agent.", family, 400., size, false, spacing)
@@ -1939,8 +1960,9 @@ fn chrome_captures_a_rendered_page_into_one_frame() {
     let db = sheet_db::Db::in_memory().expect("database");
     let design = db.create("Canvas").expect("design");
     let args = json!({"designId":design.id,"url":url,"width":640,"height":480,"fullPage":true});
-    let result = crate::capture::capture(&db, &args).unwrap_or_else(|e| panic!("{}", e.0));
+    let result = crate::capture::capture(&db, "Codex", &args).unwrap_or_else(|e| panic!("{}", e.0));
     fixture.join().expect("fixture");
+    assert_eq!(db.recent_agent_edit(&design.id, None, design.revision + 1).expect("recent edit").as_deref(), Some("Codex"));
     assert_eq!(result["images"], 1);
     assert_eq!(result["textRuns"], 4);
     assert_eq!(result["revision"], design.revision + 1);
