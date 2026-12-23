@@ -14,7 +14,7 @@ use crate::editor::{Editor, Gesture, IconFilter, LeftTab, RightTab, Tool};
 use crate::icons::{icon, solid};
 use crate::menu::{Item, Menu};
 use crate::theme::{Theme, mo, ty};
-use crate::widgets::{Notice, field_input, ghost, icon_button, label, modal, primary, toast, tool, vdivider};
+use crate::widgets::{Notice, field_input, ghost, icon_button, label, modal, primary, tool, vdivider, toast_with};
 #[cfg(not(target_os = "macos"))]
 use crate::widgets::{Seg, segmented};
 use sheet_render::Paint;
@@ -1097,7 +1097,9 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
         .children(crate::inspector::text_range_bar(t, ed))
         .child(dock
             .child(match &ed.status {
-                Some(msg) => toast(t, "status", msg, Notice::of(msg), |s: &mut App| {
+                Some(msg) => toast_with(t, "status", msg, Notice::of(msg), ed.files.as_ref()
+                    .filter(|f| f.conflicted() && msg.starts_with("Files not synced"))
+                    .map(|_| ghost(t, "status/resolve", "Resolve…").on_press(crate::repository::resolve)), |s: &mut App| {
                     if let Some(e) = s.editor_mut() {
                         e.status = None;
                     }
