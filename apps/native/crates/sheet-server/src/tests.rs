@@ -1713,6 +1713,18 @@ fn write_html_warns_about_css_it_keeps_but_does_not_draw() {
 }
 
 #[test]
+fn write_html_warns_about_background_clip_which_the_canvas_does_not_draw() {
+    let db = sheet_db::Db::in_memory().expect("database");
+    let design = db.create("Clipped").expect("design").id;
+    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let html = "<style>.g{background:linear-gradient(90deg,#c4462b,#1d3f8f);background-clip:text;color:transparent}</style><div class='g'>HHHH</div>";
+    let written = ctx.call("writeHtml", &json!({"designId":design,"html":html})).unwrap_or_else(|e| panic!("{}", e.0));
+    let warning = written["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).find(|w| w.contains("does not draw")).unwrap_or_default();
+    assert!(warning.contains("`background-clip`"), "{written}");
+}
+
+#[test]
 fn comment_context_reads_a_comment_on_main_without_a_draft() {
     let dir = tempfile::tempdir().expect("directory");
     let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");

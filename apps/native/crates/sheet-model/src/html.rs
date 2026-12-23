@@ -486,6 +486,77 @@ pub fn parse_css(css: &str, warnings: &mut Vec<String>) -> Vec<(String, crate::P
     out
 }
 
+/// Warn that a stylesheet's generated content can never paint: the document has no node for a
+/// box a pseudo-element generates. Only rules that would generate one are reported — a pseudo
+/// rule carrying `content`, and `::marker`, which generates without it — so a reset such as
+/// `*, *::before, *::after{box-sizing:border-box}` stays quiet.
+fn warn_pseudo_elements(rules: &[(String, crate::Props, Vec<Condition>)], warnings: &mut Vec<String>) {
+    let mut pseudos: Vec<String> = Vec::new();
+    for (selector, declarations, _) in rules {
+        let generates = declarations.get("content").is_some_and(|value| {
+            let value = value.trim().to_ascii_lowercase();
+            value != "none" && value != "normal"
+        });
+        for pseudo in pseudo_elements(selector) {
+            if (generates || pseudo == "::marker") && !pseudos.contains(&pseudo) {
+                pseudos.push(pseudo);
+            }
+        }
+    }
+    if pseudos.is_empty() {
+        return;
+    }
+    let mut names: Vec<String> = pseudos.iter().map(|p| format!("`{p}`")).collect();
+    let last = names.pop().unwrap_or_default();
+    let names = if names.is_empty() { last } else { format!("{} and {last}", names.join(", ")) };
+    warnings.push(format!("{names} rules are kept in the design and its exports, but Sheet has no layer for generated boxes, so their content is not drawn."));
+}
+
+/// The pseudo-elements a selector names, as written: `::before`, or the legacy single-colon
+/// `:after`. Quotes and attribute selectors are skipped so `[data-x='a::b']` stays quiet.
+fn pseudo_elements(selector: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = selector.char_indices().peekable();
+    let mut quote: Option<char> = None;
+    let mut brackets = 0usize;
+    while let Some((i, c)) = chars.next() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '\'' | '"' => quote = Some(c),
+                '[' => brackets += 1,
+                ']' => brackets = brackets.saturating_sub(1),
+                ':' if brackets == 0 => {
+                    let double = chars.peek().is_some_and(|(_, next)| *next == ':');
+                    if double {
+                        chars.next();
+                    }
+                    let name: String = selector[i + if double { 2 } else { 1 }..]
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                        .collect::<String>()
+                        .to_ascii_lowercase();
+                    let pseudo = match (double, name.as_str()) {
+                        (true, "") => None,
+                        (true, _) => Some(format!("::{name}")),
+                        (false, "before" | "after" | "first-line" | "first-letter") => Some(format!(":{name}")),
+                        (false, _) => None,
+                    };
+                    if let Some(pseudo) = pseudo.filter(|p| !out.contains(p)) {
+                        out.push(pseudo);
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+    out
+}
+
 fn rules_in(s: &str, conditions: &[Condition], out: &mut Vec<(String, crate::Props, Vec<Condition>)>, warnings: &mut Vec<String>) {
     let mut i = 0;
     while i < s.len() {
@@ -904,6 +975,7 @@ impl Document {
             }
         };
         let mut rules = parse_css(css, &mut warnings);
+        warn_pseudo_elements(&rules, &mut warnings);
         let mut b = Builder::new(self);
         let mut roots = Vec::new();
         let step = if replaced.is_some() { 1.0 / (raws.len() as f64 + 1.0) } else { 1024.0 };

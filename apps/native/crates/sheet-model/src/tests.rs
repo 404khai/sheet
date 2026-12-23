@@ -1274,6 +1274,39 @@ fn markup_and_style_blocks_become_nodes_and_rules() {
 }
 
 #[test]
+fn generated_pseudo_element_content_is_reported_and_a_reset_stays_quiet() {
+    use crate::html::Target;
+    let empty = Document::empty("d", "Pseudo", 0.0);
+    let html = "<style>\
+        .tag::before{content:'* ';color:#c4462b}\
+        .tag:after{content:''}\
+        .tag::before{content:none}\
+        .quote > .mark::marker{color:blue}\
+        .pick:hover{color:red}\
+        [data-label='a::b']{color:green}\
+        .plain::first-line{font-weight:700}\
+        .plain:first-letter{font-weight:900}\
+    </style><div class='tag' data-label='a::b'>Tag</div>";
+    let plan = empty.import_html(html, Target::Append { parent: None }).expect("import");
+    assert_eq!(plan.rule_count, 8, "every rule is kept in the design");
+    let advisory = plan.warnings.iter().find(|w| w.contains("generated boxes")).expect("the import names the pseudo-elements");
+    for pseudo in ["`::before`", "`:after`", "`::marker`"] {
+        assert!(advisory.contains(pseudo), "{pseudo} in {advisory}");
+    }
+    assert!(!advisory.contains("first-line") && !advisory.contains("first-letter"), "a pseudo rule that generates no box is not reported: {advisory}");
+    assert!(!advisory.contains("hover") && !advisory.contains("a::b"), "pseudo-classes and attribute values are not pseudo-elements: {advisory}");
+
+    let quiet = Document::empty("d", "Quiet", 0.0);
+    let plan = quiet.import_html("<style>.pick:hover{color:red}[data-x='p::q']{color:green}</style><div class='pick' data-x='p::q'>x</div>", Target::Append { parent: None }).expect("import");
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+
+    let reset = Document::empty("d", "Reset", 0.0);
+    let reset_html = "<style>*, *::before, *::after{box-sizing:border-box}.card::before{color:red}</style><div class='card'>Card</div>";
+    let plan = reset.import_html(reset_html, Target::Append { parent: None }).expect("import");
+    assert!(plan.warnings.is_empty(), "the box-sizing reset generates no box and says nothing: {:?}", plan.warnings);
+}
+
+#[test]
 fn a_pre_keeps_its_line_breaks_indentation_and_blank_lines() {
     let empty = Document::empty("d", "Pre", 0.0);
     let html = "<pre>a\n  b\n\nc</pre><p>one\n  two</p><pre>\nlead</pre><pre>a\n<span>  b</span></pre>";

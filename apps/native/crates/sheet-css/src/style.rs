@@ -276,7 +276,8 @@ pub fn unrendered_property(name: &str) -> bool {
         name.trim().to_ascii_lowercase().as_str(),
         "writing-mode" | "text-orientation" | "float" | "clear" | "vertical-align" | "text-indent" | "word-spacing"
             | "word-break" | "overflow-wrap" | "word-wrap" | "hyphens" | "columns" | "column-count" | "column-width"
-            | "mix-blend-mode" | "background-blend-mode" | "clip-path" | "mask" | "mask-image" | "-webkit-mask-image"
+            | "mix-blend-mode" | "background-blend-mode" | "background-clip" | "-webkit-background-clip"
+            | "clip-path" | "mask" | "mask-image" | "-webkit-mask-image"
             | "background-position" | "table-layout" | "border-collapse" | "border-spacing"
             | "list-style" | "list-style-type" | "font-variant"
             | "text-underline-offset" | "text-decoration-thickness"
