@@ -113,6 +113,7 @@ pub struct App {
     external_edits: editor::ExternalEdits,
     git_job: Option<repository::Job>,
     git_home_error: Option<(String, f64)>,
+    new_branch: Option<repository::NewBranch>,
     save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// Syncs project folders while the app runs.
     _projects: Option<sheet_db::repository::projects::SyncWorker>,
@@ -267,6 +268,7 @@ impl App {
             external_edits: Default::default(),
             git_job: None,
             git_home_error: None,
+            new_branch: None,
             save_wake: None,
             _projects: projects,
             last_press_haptic: None,
@@ -924,6 +926,9 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(dialog) = &s.figma_import.link_dialog {
         root = root.child(figma_import::link_dialog(&s.theme(cx), dialog));
     }
+    if let Some(dialog) = &s.new_branch {
+        root = root.child(repository::new_branch(&s.theme(cx), dialog));
+    }
     if let Some(progress) = figma_import::progress_dialog(&s.theme(cx), &s.figma_import) {
         root = root.child(progress);
     }
@@ -967,7 +972,7 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    if s.palette.is_some() || s.menu.is_some() || s.paint_picker.is_some() || s.figma_import.link_dialog.is_some() || s.figma_import.review.as_ref().is_some_and(relink::Dialog::visible)
+    if s.palette.is_some() || s.menu.is_some() || s.paint_picker.is_some() || s.new_branch.is_some() || s.figma_import.link_dialog.is_some() || s.figma_import.review.as_ref().is_some_and(relink::Dialog::visible)
         || s.editor().is_some_and(|e| e.property_editor.is_some() || e.layout_preview.is_some() || e.reset_preview.is_some() || e.svg_draft.is_some())
     {
         return false;
@@ -1028,7 +1033,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.editor().is_some_and(|e| e.visual_review.is_some() || e.comment_picture_open()) {
         return false;
     }
-    if s.figma_import.link_dialog.is_some() || s.figma_import.review.as_ref().is_some_and(relink::Dialog::visible) {
+    if s.new_branch.is_some() || s.figma_import.link_dialog.is_some() || s.figma_import.review.as_ref().is_some_and(relink::Dialog::visible) {
         return false;
     }
     if onboarding::on_key(s, ev, tx) {

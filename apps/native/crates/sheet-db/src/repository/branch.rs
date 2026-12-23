@@ -1,4 +1,4 @@
-//! Switching branches, the one thing Sheet asks Git to change.
+//! Switching and creating branches, the only things Sheet asks Git to change.
 use std::path::{Path, PathBuf};
 
 use super::projects::{Scope, git_dir};
@@ -33,6 +33,23 @@ pub fn list(root: &Path) -> Result<Vec<String>> {
     }
     names.truncate(LIMIT);
     Ok(names)
+}
+
+pub fn create(root: &Path, name: &str) -> Result<()> {
+    let start = |e| error(format!("Could not start Git ({e}). Install Git to create a branch."));
+    let valid = command(root).args(["check-ref-format", &format!("refs/heads/{name}")]).status().map_err(start)?.success();
+    if !valid || name.starts_with('-') || name == "HEAD" {
+        return Err(error("Git does not allow that name. Use letters, numbers, dashes and slashes."));
+    }
+    let output = command(root).args(["switch", "--quiet", "-c", name]).output().map_err(start)?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(if String::from_utf8_lossy(&output.stderr).contains("already exists") {
+        error(format!("{name} already exists. Choose another name or switch to it."))
+    } else {
+        refused(&output, name)
+    })
 }
 
 fn refused(output: &std::process::Output, name: &str) -> crate::DbError {

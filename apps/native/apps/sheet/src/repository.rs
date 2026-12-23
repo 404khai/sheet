@@ -1,10 +1,11 @@
 //! Work with a project's files and Git off the UI thread: saving and opening
-//! folders, and the commits History shows. Switching branches is all Sheet changes in Git.
+//! folders, and the commits History shows. Switching and creating branches is all Sheet changes in Git.
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
-use rune::{El, Pixels, Tx, col, el, row};
+use rune::{El, Pixels, TextEdit, Tx, col, el, row, text_input};
 use sheet_db::Db;
 use sheet_db::repository::Snapshot;
 use sheet_db::repository::branch;
@@ -19,7 +20,7 @@ use crate::{
     icons::{icon, solid},
     menu::{Item, Menu},
     theme::{Theme, ty},
-    widgets::{icon_button, label, modal, primary},
+    widgets::{field_input, icon_button, label, modal, primary, secondary},
 };
 
 enum Done {
@@ -204,6 +205,16 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     };
     let current = job.design == app.editor().map(|e| e.design.id.clone());
     app.git_job = None;
+    if let Some(dialog) = app.new_branch.as_mut().filter(|d| d.creating) {
+        dialog.creating = false;
+        match &result {
+            Err(message) => {
+                dialog.error = Some(message.clone());
+                return true;
+            }
+            Ok(_) => app.new_branch = None,
+        }
+    }
     if let Ok(Done::Project) = result {
         app.go_home();
         app.with_home(|h, db| h.refresh(db));
@@ -366,7 +377,12 @@ pub fn pick_branch(app: &mut App, anchor: &'static str) {
 fn branch_menu(app: &mut App, root: PathBuf, names: Vec<String>, anchor: &'static str) {
     let (_, current) = crate::breadcrumb::checkout(app);
     let picked = names.clone();
-    let mut menu = Menu::new(anchor, move |app, id, _| {
+    let here = root.clone();
+    let mut menu = Menu::new(anchor, move |app, id, tx| {
+        if id == "new" {
+            app.new_branch = Some(NewBranch { root: here.clone(), name: TextEdit::new(""), error: None, creating: false });
+            return tx.focus("new-branch/name", true);
+        }
         let Some(name) = id.strip_prefix("branch/").and_then(|i| i.parse::<usize>().ok()).and_then(|i| picked.get(i)).cloned() else { return };
         if crate::breadcrumb::checkout(app).1.as_ref() == Some(&name) {
             return;
@@ -382,7 +398,57 @@ fn branch_menu(app: &mut App, root: PathBuf, names: Vec<String>, anchor: &'stati
         let on = current.as_ref() == Some(&name);
         menu = menu.item(Item::new(format!("branch/{i}"), name).icon(&solid::GIT_BRANCH).checked(on));
     }
-    app.open_menu(menu);
+    app.open_menu(menu.separator().item(Item::new("new", "New Branch…").icon(&solid::PLUS)));
+}
+
+pub struct NewBranch {
+    root: PathBuf,
+    pub(crate) name: TextEdit,
+    error: Option<String>,
+    creating: bool,
+}
+
+fn create_branch(app: &mut App) {
+    let Some(dialog) = &mut app.new_branch else { return };
+    // Git has no spaces in branch names; people type them.
+    let name = dialog.name.text.split_whitespace().collect::<Vec<_>>().join("-");
+    if name.is_empty() || app.git_job.is_some() {
+        return;
+    }
+    dialog.error = None;
+    dialog.creating = true;
+    let root = dialog.root.clone();
+    start(app, "", move || branch::create(&root, &name).map(|()| Done::Switched(name)).map_err(|e| e.to_string()));
+}
+
+pub fn new_branch(t: &Theme, dialog: &NewBranch) -> El {
+    let close = |app: &mut App| app.new_branch = None;
+    let name = text_input(&dialog.name, ty::SM)
+        .key("new-branch/name")
+        .w_full()
+        .color(t.ink)
+        .label("Branch name")
+        .on_edit(|s: &mut App| match s.new_branch.as_mut() {
+            Some(dialog) => &mut dialog.name,
+            None => &mut s.scratch,
+        })
+        .on_submit(|app: &mut App, _: &mut Tx| create_branch(app));
+    let content = col()
+        .w(340.)
+        .padding(20.)
+        .gap(14.)
+        .child(label("New Branch", ty::HEADING, t.ink))
+        .child(field_input(t, name, "new-branch/name").h(34.))
+        .children(dialog.error.as_ref().map(|e| label(e.clone(), ty::SM, t.destructive).key("new-branch/error").wrap().w_full()))
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(8.)
+                .child(secondary(t, "new-branch/cancel", "Cancel").on_press(close))
+                .child(primary(t, "new-branch/create", "Create").on_press(create_branch)),
+        );
+    modal(t, "new-branch", content, |_| {}).role("dialog").label("New Branch").modal(false, close)
 }
 
 fn place(app: &App) -> Option<(PathBuf, String, String)> {
