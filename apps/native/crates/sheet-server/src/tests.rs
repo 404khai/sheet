@@ -2192,13 +2192,21 @@ fn reads_stay_lean_unless_more_is_asked_for() {
 
     // A second agent's presence is noted once on reads, and on every write.
     let (other, _) = post(addr, None, &json!({"id":1, "method":"initialize", "params":{"clientInfo":{"name":"claude"}}}));
-    let blocks = |name: &str, args: Value| {
+    let footer = |name: &str, args: Value| {
         let (_, r) = post(addr, Some(&other), &json!({"id":2, "method":"tools/call", "params":{"name":name,"arguments":args}}));
-        r["result"]["content"].as_array().expect("content").len()
+        r["result"]["content"][1]["text"].as_str().map(str::to_owned)
     };
-    assert_eq!(blocks("getWebCSS", json!({"designId":design})), 2);
-    assert_eq!(blocks("getWebCSS", json!({"designId":design})), 1);
-    assert_eq!(blocks("setText", json!({"designId":design,"nodeId":written["rootIds"][0],"text":"Mine"})), 2);
+    let names_codex = |note: Option<String>| note.is_some_and(|n| n.starts_with("Also working in this design: Codex:"));
+    assert!(names_codex(footer("getWebCSS", json!({"designId":design}))));
+    assert_eq!(footer("getWebCSS", json!({"designId":design})), None);
+    assert!(names_codex(footer("setText", json!({"designId":design,"nodeId":written["rootIds"][0],"text":"Mine"}))));
+
+    // Each design keeps its own record of what was said.
+    let second = tool("createDesign", json!({"name":"Second"}))["id"].clone();
+    tool("getWebCSS", json!({"designId":second}));
+    assert!(names_codex(footer("getWebCSS", json!({"designId":second}))));
+    assert_eq!(footer("getWebCSS", json!({"designId":design})), None);
+    assert_eq!(footer("getWebCSS", json!({"designId":second})), None);
 }
 
 #[test]
@@ -2210,7 +2218,9 @@ fn a_replacement_agent_under_a_reused_name_is_noted_on_the_next_read() {
     let design = created["id"].as_str().expect("design").to_owned();
     let notes = |sid: &str| {
         let (_, r) = post(addr, Some(sid), &json!({"id":2, "method":"tools/call", "params":{"name":"getWebCSS","arguments":{"designId":design}}}));
-        r["result"]["content"].as_array().expect("content").len() - 1
+        let footer = r["result"]["content"][1]["text"].as_str();
+        assert!(footer.is_none_or(|n| n.starts_with("Also working in this design: Claude:")) || sid != observer, "{r}");
+        usize::from(footer.is_some())
     };
     let first = client(addr, "claude");
     notes(&first);

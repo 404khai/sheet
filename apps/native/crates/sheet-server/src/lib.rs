@@ -130,8 +130,8 @@ struct Session {
     agent: Arc<Agent>,
     participation: Participation,
     last_seen: i64,
-    /// The design and other agents this session was last told about.
-    told: String,
+    /// For each design, the other agents this session was last told about.
+    told: HashMap<String, String>,
 }
 
 // A script can open a fresh HTTP session for each tool and never DELETE it.
@@ -170,7 +170,7 @@ impl Sessions {
         let name = if number == 1 { kind.label().to_owned() } else { format!("{} {number}", kind.label()) };
         let agent = Arc::new(Agent { session: sid.to_owned(), kind, name });
         let participation = if kind == AgentKind::Other { Participation::New } else { Participation::Established };
-        self.active.insert(sid.to_owned(), Session { number, agent: agent.clone(), participation, last_seen, told: String::new() });
+        self.active.insert(sid.to_owned(), Session { number, agent: agent.clone(), participation, last_seen, told: HashMap::new() });
         agent
     }
 

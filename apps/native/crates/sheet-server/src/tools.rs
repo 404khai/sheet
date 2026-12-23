@@ -315,6 +315,8 @@ fn describe(a: &Activity, now: i64) -> String {
 
 /// What a result says about the other agents in a design.
 pub(crate) struct Company {
+    /// The design the call read or changed, which for a selection may not be the one asked for.
+    pub design: String,
     pub roster: String,
     /// The nodes this call changed that another agent had edited.
     pub crossed: Vec<String>,
@@ -490,14 +492,14 @@ impl crate::Shared {
         // Sessions, not names: a newcomer can take a name another has released.
         let mut present: Vec<_> = others.iter().map(|a| a.agent.session.as_str()).collect();
         present.sort_unstable();
-        let present = format!("{design}: {}", present.join(", "));
+        let present = present.join(", ");
         let told = self.sessions.lock().unwrap_or_else(|e| e.into_inner()).active.get_mut(&agent.session)
-            .is_some_and(|session| std::mem::replace(&mut session.told, present.clone()) == present);
+            .is_some_and(|session| session.told.insert(design.to_owned(), present.clone()) == Some(present));
         if others.is_empty() || (read && told && crossed.is_empty()) {
             return None;
         }
         let roster = others.iter().map(|a| describe(a, now)).collect::<Vec<_>>().join("; ");
-        Some(Company { roster, crossed })
+        Some(Company { design: design.to_owned(), roster, crossed })
     }
 }
 

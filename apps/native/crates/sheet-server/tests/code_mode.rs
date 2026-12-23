@@ -133,15 +133,32 @@ fn post(addr: &str, path: &str, session: &str, body: &str) -> (String, Value) {
     (opened, serde_json::from_str(body).expect("JSON"))
 }
 
+/// The server over HTTP, stopped when dropped.
+struct Server(std::process::Child);
+
+impl Server {
+    fn start(dir: &Path) -> (Server, String) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_sheet-mcp"))
+            .env("SHEET_DATA_DIR", dir).env("SHEET_MCP_ADDR", "127.0.0.1:0")
+            .stderr(Stdio::piped()).spawn().expect("server");
+        let mut ready = String::new();
+        BufReader::new(child.stderr.take().expect("stderr")).read_line(&mut ready).expect("address");
+        let addr = ready.split_once("http://").and_then(|(_, rest)| rest.split_once("/mcp")).expect("address").0.to_owned();
+        (Server(child), addr)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[test]
 fn every_crossing_in_a_script_is_reported() {
     let dir = tempfile::tempdir().expect("directory");
-    let mut server = Command::new(env!("CARGO_BIN_EXE_sheet-mcp"))
-        .env("SHEET_DATA_DIR", dir.path()).env("SHEET_MCP_ADDR", "127.0.0.1:0")
-        .stderr(Stdio::piped()).spawn().expect("server");
-    let mut ready = String::new();
-    BufReader::new(server.stderr.take().expect("stderr")).read_line(&mut ready).expect("address");
-    let addr = ready.split_once("http://").and_then(|(_, rest)| rest.split_once("/mcp")).expect("address").0.to_owned();
+    let (server, addr) = Server::start(dir.path());
     let open = |name: &str| post(&addr, "/mcp", "", &request(1, "initialize", json!({"clientInfo":{"name":name}}))).0;
     let (first, second) = (open("codex"), open("claude"));
     let tool = |name: &str, args: Value| {
@@ -153,12 +170,72 @@ fn every_crossing_in_a_script_is_reported() {
     let texts: Vec<_> = (0..2).map(|i| tool("setText", json!({"designId":design,"nodeId":roots[i],"text":"Mine"}))["textNodeId"].clone()).collect();
     let code = format!("for (const id of {}) sheet.setText({{designId:{design}, nodeId:id, text:'Theirs'}}); return 2", json!(texts));
     let reply = post(&addr, "/mcp?mode=code", &second, &run(3, "execute", &code)).1;
-    server.kill().expect("stop");
-    server.wait().expect("stopped");
+    drop(server);
     let note = reply["result"]["content"][1]["text"].as_str().expect("note");
     // The roster names nodes too, so look only at the warning.
     let warning = note.split_once("crossed another agent's work: ").and_then(|(_, rest)| rest.split_once(". It was applied")).expect("warning").0;
     for id in &texts {
         assert!(warning.contains(id.as_str().expect("id")), "{note}");
     }
+}
+
+#[test]
+fn a_selection_read_is_noted_under_the_design_it_read() {
+    let dir = tempfile::tempdir().expect("directory");
+    let (_server, addr) = Server::start(dir.path());
+    let open = |name: &str| post(&addr, "/mcp", "", &request(1, "initialize", json!({"clientInfo":{"name":name}}))).0;
+    let (first, second) = (open("codex"), open("claude"));
+    let design = |name: &str| {
+        let reply = post(&addr, "/mcp", &first, &request(2, "tools/call", json!({"name":"createDesign","arguments":{"name":name}}))).1;
+        let id = serde_json::from_str::<Value>(reply["result"]["content"][0]["text"].as_str().expect("text")).expect("JSON")["id"].as_str().expect("id").to_owned();
+        post(&addr, "/mcp", &first, &request(3, "tools/call", json!({"name":"getWebCSS","arguments":{"designId":id}})));
+        id
+    };
+    let (shown, asked) = (design("Open in the editor"), design("Asked for"));
+    let db = sheet_db::Db::open(&dir.path().join("sheet.db")).expect("database");
+    db.set_editor_focus(&sheet_db::EditorFocus { design_id: shown.clone(), draft_id: None, page_id: None, selection: vec![] }).expect("focus");
+    let code = format!("sheet.getWebCSS({{designId:'{asked}'}}); return sheet.getSelection({{designId:'{asked}'}}).designId");
+    let reply = post(&addr, "/mcp?mode=code", &second, &run(4, "execute", &code)).1;
+    assert_eq!(reply["result"]["content"][0]["text"], json!(shown).to_string(), "{reply}");
+    let note = reply["result"]["content"][1]["text"].as_str().expect("note");
+    for id in [&shown, &asked] {
+        assert!(note.contains(&format!("Design {id}. Also working")), "{note}");
+    }
+}
+
+#[test]
+fn attachment_labels_count_toward_the_result_limit() {
+    use sheet_db::comments::{Anchor, NewComment, NewImage};
+    let dir = tempfile::tempdir().expect("directory");
+    let db = sheet_db::Db::open(&dir.path().join("sheet.db")).expect("database");
+    let design = db.create("References").expect("design").id;
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(3, 2, image::Rgba([42, 12, 81, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).expect("PNG");
+    let note = NewComment {
+        anchor: Anchor::Node { node_id: "removed".into(), at: None, fallback: None },
+        label: "Card", body: "Match the colors", author: "user", markup: vec![], assign: None,
+    };
+    let picture = NewImage { name: "ref.png".into(), thumbnail: png.clone(), png };
+    let thread = db.create_comment_with_images(&design, note, &[picture]).expect("comment").id;
+    drop(db);
+
+    // One script returns a little less than the limit, one a little more than leaves room for labels.
+    let code = |length: usize| format!("sheet.getCommentContext({{designId:'{design}', threadId:'{thread}'}}); return 'x'.repeat({length})");
+    let replies = serve_in(dir.path(), &[run(1, "execute", &code(40_000)), run(2, "execute", &code(49_150))]);
+    for reply in &replies {
+        let content = reply["result"]["content"].as_array().expect("content");
+        let text: usize = content.iter().filter_map(|b| b["text"].as_str()).map(str::len).sum();
+        assert!(text <= 48 * 1024, "{text}");
+    }
+    let content = replies[0]["result"]["content"].as_array().expect("content");
+    assert!(content.iter().any(|b| b["type"] == "image"));
+}
+
+#[test]
+fn a_huge_operation_name_does_not_crowd_out_the_error() {
+    let replies = serve(&[run(1, "execute", "try { __call('x'.repeat(100000), '{}') } catch (e) {} throw 'boom'")]);
+    let text = replies[0]["result"]["content"][0]["text"].as_str().expect("text");
+    assert!(text.len() <= 48 * 1024, "{}", text.len());
+    assert!(text.contains("boom") && text.contains("Already run"), "{}", &text[..200]);
 }

@@ -28,6 +28,10 @@ const RECURSION: usize = 256;
 const CALLS: usize = 100;
 /// The most text a script may hand back, so one broad read cannot flood the context.
 const RESULT_BYTES: usize = 48 * 1024;
+/// Held back from that for the note about pictures left out.
+const NOTE_BYTES: usize = 256;
+/// The most of an operation name, which a script can make up, that a failure repeats.
+const NAME_BYTES: usize = 64;
 const IMAGES: usize = 4;
 
 pub(crate) fn tools(all: &Value) -> Value {
@@ -161,13 +165,38 @@ fn run_script(prelude: String, body: String, mut call: impl FnMut(&str, &str) ->
     }
 }
 
-fn content(mut blocks: Vec<Value>, value: String) -> Value {
-    let text = if value.len() > RESULT_BYTES {
-        format!("The result is {} bytes, over the {RESULT_BYTES} byte limit. Every call already ran. Return fewer fields, or read with rootId, nodeIds or a query.", value.len())
+/// The value, then as many labelled pictures as the text limit leaves room for.
+fn content(value: String, attached: Vec<Value>, mut dropped: usize) -> Value {
+    let limit = RESULT_BYTES - NOTE_BYTES;
+    let text = if value.len() > limit {
+        format!("The result is {} bytes, over the {limit} byte limit. Every call already ran. Return fewer fields, or read with rootId, nodeIds or a query.", value.len())
     } else {
         value
     };
-    blocks.insert(0, json!({ "type": "text", "text": text }));
+    let mut left = limit - text.len();
+    let mut blocks = vec![json!({ "type": "text", "text": text })];
+    // A label comes just before its picture, and the two are kept or left out together.
+    let mut label: Option<Value> = None;
+    let mut keep = |label: Option<Value>, picture: Option<Value>, blocks: &mut Vec<Value>| {
+        let size = label.as_ref().and_then(|l| l["text"].as_str()).map_or(0, str::len);
+        if size > left {
+            dropped += usize::from(picture.is_some());
+            return;
+        }
+        left -= size;
+        blocks.extend(label.into_iter().chain(picture));
+    };
+    for block in attached {
+        if block["type"] == "image" {
+            keep(label.take(), Some(block), &mut blocks);
+        } else if let Some(earlier) = label.replace(block) {
+            keep(Some(earlier), None, &mut blocks);
+        }
+    }
+    keep(label, None, &mut blocks);
+    if dropped > 0 {
+        blocks.push(json!({ "type": "text", "text": format!("{dropped} more images were left out; a script attaches at most {IMAGES}, with labels inside the text limit.") }));
+    }
     json!({ CONTENT_KEY: blocks })
 }
 
@@ -190,7 +219,7 @@ fn script(args: &Value) -> Result<&str, ToolError> {
 pub(crate) fn search(all: &Value, args: &Value) -> Result<Value, ToolError> {
     let prelude = format!("globalThis.tools = {all};");
     let value = run_script(prelude, script(args)?.to_owned(), |_, _| String::new()).map_err(|e| ToolError(cut(e, RESULT_BYTES)))?;
-    Ok(content(Vec::new(), value))
+    Ok(content(value, Vec::new(), 0))
 }
 
 impl crate::Shared {
@@ -214,15 +243,14 @@ impl crate::Shared {
             let (out, company) = self.call_tool(ctx, name, &input);
             // The latest roster describes each design now; every crossing is kept.
             if let Some(mut company) = company {
-                let design = input["designId"].as_str().unwrap_or_default().to_owned();
-                if let Some(earlier) = companies.remove(&design) {
+                if let Some(earlier) = companies.remove(&company.design) {
                     let mut crossed = earlier.crossed;
                     crossed.extend(company.crossed.into_iter().filter(|c| !crossed.contains(c)).collect::<Vec<_>>());
                     company.crossed = crossed;
                 }
-                companies.insert(design, company);
+                companies.insert(company.design.clone(), company);
             }
-            ran.push(format!("{name} {}", if out.is_ok() { "ran" } else { "failed" }));
+            ran.push(format!("{} {}", cut(name.to_owned(), NAME_BYTES), if out.is_ok() { "ran" } else { "failed" }));
             match out {
                 Ok(mut value) => {
                     if let Some(Value::Array(blocks)) = value.get_mut(CONTENT_KEY).map(Value::take) {
@@ -245,10 +273,7 @@ impl crate::Shared {
                 Err(e) => json!({ "error": e.0 }).to_string(),
             }
         });
-        if dropped > 0 {
-            attached.push(json!({ "type": "text", "text": format!("{dropped} more images were left out; a script attaches at most {IMAGES}.") }));
-        }
-        let result = result.map(|value| content(attached, value)).map_err(|e| {
+        let result = result.map(|value| content(value, attached, dropped)).map_err(|e| {
             // Calls before the failure stay committed; say so, or a retry repeats them.
             let done = if ran.is_empty() { "No operation ran.".into() } else { format!("Already run, not rolled back: {}.", ran.join(", ")) };
             ToolError(format!("{}\n{done}", cut(e, RESULT_BYTES.saturating_sub(done.len() + 1))))
