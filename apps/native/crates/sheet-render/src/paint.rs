@@ -1256,8 +1256,12 @@ fn text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
     } else if let Some(n) = run.line_clamp {
         t = t.max_lines(n as usize);
     }
-    if !text.rings.is_empty() {
-        let mut painted = el().size(w, h).child(t.absolute(0.0, 0.0));
+    if !text.rings.is_empty() || !text.fills.is_empty() {
+        let mut painted = el().size(w, h);
+        for ([x, y, w, h], radius, ink) in text.fills {
+            painted = painted.child(el().absolute(x, y).size(w, h).corners(radius).fill(ink));
+        }
+        painted = painted.child(t.absolute(0.0, 0.0));
         for ([x, y, w, h], radius, ink, stroke) in text.rings {
             painted = painted.child(el().absolute(x, y).size(w, h).corners(radius).border(stroke, ink));
         }

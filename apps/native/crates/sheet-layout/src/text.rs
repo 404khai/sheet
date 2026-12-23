@@ -53,14 +53,17 @@ pub struct TextSpan {
 }
 
 /// An inline element drawn as a box around its text: a badge, a chip, `<code>` with padding.
-/// Horizontal padding takes room in the line, as CSS gives it; vertical padding and margins
-/// take none and are not drawn, so the box is as tall as the text.
+/// Horizontal padding and margins take room in the line, as CSS gives it; vertical padding and
+/// margins take none and are not drawn, so the box is as tall as the text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InlineBox {
     pub start: usize,
     pub end: usize,
     pub pad_left: f32,
     pub pad_right: f32,
+    /// Room outside the box, kept apart from the padding so nothing fills it.
+    pub margin_left: f32,
+    pub margin_right: f32,
     pub background: Option<Rgba>,
     /// The left border's colour and width, drawn on every side.
     pub border: Option<(Rgba, f32)>,
@@ -71,15 +74,17 @@ pub struct InlineBox {
 
 impl InlineBox {
     /// The box an inline element's style draws, or `None` when it draws none (no padding,
-    /// border or rounded background), so plain `<b>` and `<em>` stay plain spans.
+    /// margin, border or rounded background), so plain `<b>` and `<em>` stay plain spans.
     pub fn from_style(s: &ComputedStyle) -> Option<InlineBox> {
         let px = |l: &sheet_css::Length| l.fixed().unwrap_or(0.0).max(0.0);
         let (pad_left, pad_right) = (px(&s.padding.left), px(&s.padding.right));
+        let (margin_left, margin_right) = (px(&s.margin.left), px(&s.margin.right));
         let border = (s.border.left.width > 0.0 && s.border.left.style != sheet_css::style::BorderStyle::None && s.border.left.color.is_visible()).then_some((s.border.left.color, s.border.left.width));
         let radius = s.radius.map(|r| px(&r));
         let background = s.background_color.is_visible().then_some(s.background_color);
         let rounded = background.is_some() && radius.iter().any(|r| *r > 0.0);
-        (pad_left > 0.0 || pad_right > 0.0 || border.is_some() || rounded).then_some(InlineBox { start: 0, end: 0, pad_left, pad_right, background, border, radius, node: None })
+        (pad_left > 0.0 || pad_right > 0.0 || margin_left > 0.0 || margin_right > 0.0 || border.is_some() || rounded)
+            .then_some(InlineBox { start: 0, end: 0, pad_left, pad_right, margin_left, margin_right, background, border, radius, node: None })
     }
 }
 

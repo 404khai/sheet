@@ -159,7 +159,7 @@ pub(crate) fn span_styles(run: &TextRun) -> Vec<SpanStyle> {
 }
 
 /// Rune renders one box per byte range. Flatten nested boxes into nonoverlapping runs,
-/// keeping each box's padding at its original edges for both layout and painting.
+/// keeping each box's padding and margin at its original edges for both layout and painting.
 fn box_runs(run: &TextRun) -> Cow<'_, [sheet_layout::text::InlineBox]> {
     if run.boxes.windows(2).all(|pair| pair[0].end <= pair[1].start) {
         return Cow::Borrowed(&run.boxes);
@@ -167,7 +167,7 @@ fn box_runs(run: &TextRun) -> Cow<'_, [sheet_layout::text::InlineBox]> {
     let mut edges = BTreeMap::<_, (Vec<_>, f32)>::new();
     for b in &run.boxes {
         edges.entry(b.start).or_default().0.push(b);
-        edges.entry(b.end).or_default().1 += b.pad_right;
+        edges.entry(b.end).or_default().1 += b.pad_right + b.margin_right;
     }
     let mut active = Vec::new();
     let mut boxes = Vec::new();
@@ -175,7 +175,7 @@ fn box_runs(run: &TextRun) -> Cow<'_, [sheet_layout::text::InlineBox]> {
     while let Some((start, (opening, _))) = edges.next() {
         let Some((end, (_, trailing))) = edges.peek() else { break };
         active.retain(|b: &&sheet_layout::text::InlineBox| b.end > start);
-        let leading = opening.iter().map(|b| b.pad_left).sum();
+        let leading = opening.iter().map(|b| b.pad_left + b.margin_left).sum();
         active.extend(opening);
         let Some(inner) = active.last() else { continue };
         let mut b = (*inner).clone();
@@ -183,6 +183,8 @@ fn box_runs(run: &TextRun) -> Cow<'_, [sheet_layout::text::InlineBox]> {
         b.end = *end;
         b.pad_left = leading;
         b.pad_right = *trailing;
+        b.margin_left = 0.0;
+        b.margin_right = 0.0;
         b.background = active.iter().rev().find_map(|b| b.background);
         // All rings in an overlapping run use their original box and padding.
         b.border = None;
@@ -199,16 +201,24 @@ fn box_runs(run: &TextRun) -> Cow<'_, [sheet_layout::text::InlineBox]> {
     Cow::Owned(boxes)
 }
 
-/// The boxed inline elements as Rune draws them, by byte range.
+/// Whether the box keeps a margin outside its padding. Rune fills and strokes a span box's
+/// padding, so such a box paints its own background and ring instead (see `inline_fills`).
+fn keeps_margin(b: &sheet_layout::text::InlineBox) -> bool {
+    b.margin_left > 0.0 || b.margin_right > 0.0
+}
+
+/// The boxed inline elements as Rune draws them, by byte range. A margin rides in the span
+/// box's padding to reserve its room in the line.
 pub fn span_boxes(run: &TextRun, decorations: bool) -> Vec<(std::ops::Range<usize>, rune::text::SpanBox)> {
     box_runs(run)
         .iter()
         .map(|b| {
-            let mut sb = rune::text::SpanBox::new().pad_x(b.pad_left, b.pad_right).corners(b.radius);
-            if decorations && let Some(bg) = b.background {
+            let mut sb = rune::text::SpanBox::new().pad_x(b.pad_left + b.margin_left, b.pad_right + b.margin_right).corners(b.radius);
+            let painted = decorations && !keeps_margin(b);
+            if painted && let Some(bg) = b.background {
                 sb = sb.bg(color(bg));
             }
-            if decorations && let Some((c, w)) = b.border {
+            if painted && let Some((c, w)) = b.border {
                 sb = sb.border(color(c), w);
             }
             (b.start..b.end, sb)
@@ -216,37 +226,42 @@ pub fn span_boxes(run: &TextRun, decorations: bool) -> Vec<(std::ops::Range<usiz
         .collect()
 }
 
-/// Borders that enclose split runs, in the coordinates of the shaped text. Rune
-/// accepts nonoverlapping span boxes, so these rings paint over the flattened runs.
-pub(crate) fn nested_borders(run: &TextRun, width: f32) -> Vec<([f32; 4], [f32; 4], Color, f32)> {
-    let Cow::Owned(flat) = box_runs(run) else { return Vec::new() };
-    let bordered: Vec<_> = run.boxes.iter().enumerate().filter_map(|(i, b)| {
-        let border = b.border?;
-        // Inline boxes are ordered outermost first at a shared start. Shaping uses
-        // their combined padding; an inner ring begins after its ancestors' padding.
+/// The boxes that paint themselves, as `(rect, radius, index into run.boxes)`: rects in the
+/// coordinates of the shaped text, inset by the ancestors' padding and by the box's own margin,
+/// so a ring sits on the padding box and a fill never runs across a margin.
+fn self_painted(
+    run: &TextRun,
+    width: f32,
+    flat: &[sheet_layout::text::InlineBox],
+    wants: impl Fn(&sheet_layout::text::InlineBox) -> bool,
+) -> Vec<([f32; 4], [f32; 4], usize)> {
+    let wanted: Vec<(usize, &sheet_layout::text::InlineBox, f32, f32)> = run.boxes.iter().enumerate().filter_map(|(i, b)| {
+        if !wants(b) { return None; }
+        // Inline boxes are ordered outermost first at a shared start. Shaping uses their
+        // combined padding and margin; an inner edge begins after its ancestors' room.
         let ancestors = || run.boxes[..i].iter().filter(|outer| outer.start <= b.start && outer.end >= b.end);
-        let leading = ancestors().filter(|outer| outer.start == b.start).map(|outer| outer.pad_left).sum::<f32>();
-        let trailing = ancestors().filter(|outer| outer.end == b.end).map(|outer| outer.pad_right).sum::<f32>();
-        Some((b, border, leading, trailing))
+        let leading = ancestors().filter(|outer| outer.start == b.start).map(|outer| outer.pad_left + outer.margin_left).sum::<f32>();
+        let trailing = ancestors().filter(|outer| outer.end == b.end).map(|outer| outer.pad_right + outer.margin_right).sum::<f32>();
+        Some((i, b, leading + b.margin_left, trailing + b.margin_right))
     }).collect();
-    if bordered.is_empty() { return Vec::new(); }
+    if wanted.is_empty() { return Vec::new(); }
 
     let probe: Vec<_> = flat.iter().map(|b| SpanBoxRun {
         start: b.start as u32,
         end: b.end as u32,
-        style: SpanBox::new().pad_x(b.pad_left, b.pad_right).bg(Color::WHITE),
+        style: SpanBox::new().pad_x(b.pad_left + b.margin_left, b.pad_right + b.margin_right).bg(Color::WHITE),
     }).collect();
     let align = alignment(run);
     let style = style(run);
     with_box_layout(run, &spans(run), style, &probe, Some(width), align, |layout| {
         let limit = visible_lines(run, layout.len());
-        let mut rings = Vec::new();
+        let mut out = Vec::new();
         for line in 0..layout.len().min(limit) {
             let mut pieces = Vec::new();
             rune::text::span_box_decorations_in_lines(layout, line..line + 1, &probe, style.size, 1.0, [0.0, 0.0], &mut pieces);
             let Some(shaped_line) = layout.get(line) else { continue };
             let bytes = shaped_line.text_range();
-            for &(b, (ink, stroke), leading, trailing) in &bordered {
+            for &(i, b, leading, trailing) in &wanted {
                 let mut rect: Option<[f32; 4]> = None;
                 for piece in pieces.iter().filter(|p| (b.start..b.end).contains(&(p.byte as usize))) {
                     let [x, y, w, h] = piece.rect;
@@ -258,22 +273,45 @@ pub(crate) fn nested_borders(run: &TextRun, width: f32) -> Vec<([f32; 4], [f32; 
                 let Some([mut x, y, mut right, bottom]) = rect else { continue };
                 let mut left_edge = bytes.contains(&b.start);
                 let mut right_edge = bytes.contains(&b.end.saturating_sub(1));
-                let mut padding = [if left_edge { leading } else { 0.0 }, if right_edge { trailing } else { 0.0 }];
+                let mut inset = [if left_edge { leading } else { 0.0 }, if right_edge { trailing } else { 0.0 }];
                 if layout.is_rtl() {
                     std::mem::swap(&mut left_edge, &mut right_edge);
-                    padding.swap(0, 1);
+                    inset.swap(0, 1);
                 }
-                x += padding[0];
-                right -= padding[1];
+                x += inset[0];
+                right -= inset[1];
                 if right <= x { continue; }
                 let mut radius = b.radius;
                 if !left_edge { radius[0] = 0.0; radius[3] = 0.0; }
                 if !right_edge { radius[1] = 0.0; radius[2] = 0.0; }
-                rings.push(([x, y, right - x, bottom - y], radius, color(ink), stroke));
+                out.push(([x, y, right - x, bottom - y], radius, i));
             }
         }
-        rings
+        out
     })
+}
+
+/// Borders that enclose split runs, in the coordinates of the shaped text. Rune
+/// accepts nonoverlapping span boxes, so these rings paint over the flattened runs.
+pub(crate) fn nested_borders(run: &TextRun, width: f32) -> Vec<([f32; 4], [f32; 4], Color, f32)> {
+    let Cow::Owned(flat) = box_runs(run) else { return Vec::new() };
+    self_painted(run, width, &flat, |b| b.border.is_some())
+        .into_iter()
+        .filter_map(|(rect, radius, i)| {
+            let (ink, stroke) = run.boxes[i].border?;
+            Some((rect, radius, color(ink), stroke))
+        })
+        .collect()
+}
+
+/// Backgrounds of the boxes that keep a margin, which Rune's span box would otherwise fill
+/// across the margin itself.
+pub(crate) fn inline_fills(run: &TextRun, width: f32) -> Vec<([f32; 4], [f32; 4], Color)> {
+    let flat = box_runs(run);
+    self_painted(run, width, &flat, |b| keeps_margin(b) && b.background.is_some())
+        .into_iter()
+        .filter_map(|(rect, radius, i)| Some((rect, radius, color(run.boxes[i].background?))))
+        .collect()
 }
 
 /// Measure the same span boxes used in painting. Rune's ordinary inline slots do not

@@ -1582,3 +1582,50 @@ fn svg_gradients_resolve_stop_color_and_transforms_flip_shapes() {
     assert!(left[0] > 240 && left[1] > 240 && left[2] > 240, "left half should stay white: {left:?}");
     assert!(right[0] > 200 && right[1] > 80 && right[2] < 40, "right half should paint warm orange, not black: {right:?}");
 }
+
+/// Report item 7: horizontal margins on inline elements take room in the line, so spaced chips
+/// keep their gap.
+#[test]
+fn inline_margins_take_room_in_the_line() {
+    let width = |margin: &str| {
+        let doc = Document::empty("margins", "Margins", 0.);
+        let html = format!(
+            "<style>.m {{ {margin} background: #eee; padding: 4px 8px }}</style><div style=\"display:flex\"><div><span class=\"m\">One</span><span class=\"m\">Two</span></div></div>"
+        );
+        let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let doc = doc.apply(&sheet_model::Transaction::new("Margins", plan.operations)).expect("insert").document;
+        let (_styled, layout) = lay_out_in(&doc, &Default::default(), (800.0, 200.0), no_images());
+        let row = doc.index().children(&doc.roots[0])[0].clone();
+        let index = layout.by_node.get(&row).copied().expect("the row has a box");
+        layout.boxes[index].rect[2]
+    };
+    assert_eq!(width("margin-left: 24px;") - width(""), 48.0, "each chip reserves its 24px margin");
+}
+
+/// Report item 7, painted: the margin is a gap, not part of the chip's fill.
+#[test]
+fn an_inline_margin_stays_clear_of_the_background() {
+    let doc = Document::empty("gap", "Gap", 0.);
+    let html = "<style>.m { margin-left: 24px; background: #eee; padding: 4px 8px }</style>\
+        <div style=\"width:400px;background:#fff;font:16px Inter\"><span class=\"m\">One</span><span class=\"m\">Two</span></div>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Gap", plan.operations)).expect("insert").document;
+    let Some(cap) = capture_or_skip(doc, &opts(None, 1.0)) else { return };
+    let image = decode(&cap);
+    let (w, h) = image.dimensions();
+    let grey = |x: u32, y: u32| {
+        let p = image.get_pixel(x, y).0;
+        p[0].abs_diff(238) < 12 && p[1].abs_diff(238) < 12 && p[2].abs_diff(238) < 12
+    };
+    let mut widest = 0;
+    for y in 0..h {
+        let columns: Vec<bool> = (0..w).map(|x| grey(x, y)).collect();
+        let (Some(first), Some(last)) = (columns.iter().position(|g| *g), columns.iter().rposition(|g| *g)) else { continue };
+        let mut run = 0;
+        for g in &columns[first..last] {
+            run = if *g { 0 } else { run + 1 };
+            widest = widest.max(run);
+        }
+    }
+    assert!(widest >= 20, "the 24px inline margin shows as a gap between the chips (widest {widest}px)");
+}

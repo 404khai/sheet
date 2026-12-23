@@ -158,6 +158,8 @@ pub(super) struct Text {
     pub spans: Vec<Span>,
     pub styles: Vec<SpanStyle>,
     pub boxes: Vec<(std::ops::Range<usize>, SpanBox)>,
+    /// Backgrounds of inline boxes that keep a margin, painted behind the text.
+    pub fills: Vec<([f32; 4], [f32; 4], Color)>,
     pub rings: Vec<([f32; 4], [f32; 4], Color, f32)>,
 }
 
@@ -181,6 +183,7 @@ impl Text {
             spans,
             styles: crate::text_host::span_styles(run),
             boxes: span_boxes(run, tint.is_none()),
+            fills: if tint.is_none() { crate::text_host::inline_fills(run, w) } else { Vec::new() },
             rings: if tint.is_none() { crate::text_host::nested_borders(run, w) } else { Vec::new() },
         }
     }
