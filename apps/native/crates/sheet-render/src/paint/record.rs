@@ -159,10 +159,14 @@ pub(super) struct Text {
     pub styles: Vec<SpanStyle>,
     pub boxes: Vec<(std::ops::Range<usize>, SpanBox)>,
     pub rings: Vec<([f32; 4], [f32; 4], Color, f32)>,
+    /// The text as its line limit cuts it, drawn instead of the whole.
+    pub cut: Option<Box<TextRun>>,
 }
 
 impl Text {
     fn new(run: &TextRun, w: f32, tint: Option<Color>) -> Self {
+        let cut = crate::text_host::cut_to_limit(run, w);
+        let run = cut.as_ref().unwrap_or(run);
         let mut spans = spans(run);
         if run.underline {
             let mut span = Span::new(0, run.text.len());
@@ -182,6 +186,7 @@ impl Text {
             styles: crate::text_host::span_styles(run),
             boxes: span_boxes(run, tint.is_none()),
             rings: if tint.is_none() { crate::text_host::nested_borders(run, w) } else { Vec::new() },
+            cut: cut.clone().map(Box::new),
         }
     }
 }
@@ -234,7 +239,7 @@ impl Op {
         let mut shadows = Vec::new();
         let mut layers = Vec::new();
         if !b.anonymous && let Some(fx) = s.effects.as_deref() {
-            shadows.extend(fx.shadows.iter().map(|sh| Shadow {
+            shadows.extend(fx.shadows.iter().rev().map(|sh| Shadow {
                 x: sh.x, y: sh.y, blur: sh.blur, spread: sh.spread, color: color(sh.color.resolve(s.color)), inset: sh.inset,
             }));
             layers.extend(fx.background_images.iter().enumerate().rev().flat_map(|(k, img)| {

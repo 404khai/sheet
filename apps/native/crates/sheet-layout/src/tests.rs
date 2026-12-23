@@ -219,3 +219,28 @@ fn an_rtl_flex_container_lays_items_out_by_order_first_then_direction() {
     assert_eq!(rect(&l, "a"), [190.0, 0.0, 50.0, 20.0]);
     assert_eq!(rect(&l, "b"), [130.0, 0.0, 50.0, 20.0]);
 }
+
+#[test]
+fn an_inline_block_takes_a_percentage_of_its_containers_height() {
+    let base = Document::empty("d", "D", 0.0);
+    let html = r#"<div data-name="photo" style="width:200px;height:120px"><div data-name="full" style="display:inline-block;width:100%;height:100%"><div data-name="fill" style="height:100%"></div></div></div>
+        <div data-name="auto" style="width:200px"><div data-name="content" style="display:inline-block;width:50px;height:100%"><div style="height:30px"></div></div></div>
+        <div data-name="mixed" style="width:200px;height:120px"><div data-name="half" style="display:inline-block;width:50px;height:100%"><div style="height:30px"></div></div><div data-name="below" style="height:10px"></div></div>"#;
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = base.apply(&sheet_model::Transaction::new("T", plan.operations)).expect("apply").document;
+    let st = StyledTree::build(&doc, &doc.ordered_roots(), Env { viewport: (1000.0, 800.0) });
+    let l = layout(&st, (1000.0, 800.0), &mut Fixed);
+    let named = |name: &str| {
+        let id = doc.nodes.iter().find_map(|(id, n)| match n {
+            sheet_model::Node::Element(e) if e.attributes.get("data-name").is_some_and(|v| v == name) => Some(id),
+            _ => None,
+        }).expect("layer");
+        l.boxes[l.by_node[id]].rect
+    };
+    assert_eq!((named("full")[2], named("full")[3]), (200.0, 120.0));
+    assert_eq!(named("fill")[3], 120.0);
+    // Without a height to take a share of, it stays as tall as its content.
+    assert_eq!((named("content")[3], named("auto")[3]), (30.0, 30.0));
+    // A block below the inline content keeps its place.
+    assert_eq!(named("below")[1] - named("mixed")[1], named("half")[3]);
+}

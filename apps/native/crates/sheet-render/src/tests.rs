@@ -1582,3 +1582,176 @@ fn svg_gradients_resolve_stop_color_and_transforms_flip_shapes() {
     assert!(left[0] > 240 && left[1] > 240 && left[2] > 240, "left half should stay white: {left:?}");
     assert!(right[0] > 200 && right[1] > 80 && right[2] < 40, "right half should paint warm orange, not black: {right:?}");
 }
+
+#[test]
+fn svg_pictures_draw_at_their_own_size_and_keep_outside_references_out() {
+    let svg = r##"<?xml version="1.0"?>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="10 10 40 20"><style>.a{fill:#ff0000}</style>
+        <path class="a" d="M10 10h20v20H10z"/><image href="file:///etc/hosts" x="30" y="10" width="20" height="20"/></svg>"##;
+    let store = Images::new(Arc::new(move |id| Some(if id == "broken" { b"<svg><path".to_vec() } else { svg.as_bytes().to_vec() })), false);
+    let (pixels, size) = store.get("asset:city").expect("drawn");
+    assert_eq!((size, pixels.size()), ((40.0, 20.0), (512, 256)));
+    let rgba = pixels.rgba();
+    let at = |x: usize, y: usize| &rgba[(y * 512 + x) * 4..][..4];
+    assert_eq!(at(100, 128), [255, 0, 0, 255]);
+    assert_eq!(at(400, 128)[3], 0);
+    assert_eq!(store.thumb("asset:city", 64).expect("preview").size(), (64, 32));
+    assert!(store.get("asset:broken").is_none());
+}
+
+#[test]
+fn the_first_box_shadow_lies_on_top() {
+    let base = Document::empty("shadows", "Shadows", 0.);
+    let html = "<main style='position:relative;width:60px;height:40px;background:#fff'><div style='position:absolute;left:5px;top:5px;width:20px;height:20px;box-shadow:10px 0 0 #00f,10px 0 0 #f00'></div></main>";
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = base.apply(&sheet_model::Transaction::new("Shadows", plan.operations)).expect("insert").document;
+    let Some(shot) = capture_or_skip(doc, &opts(None, 1.0)) else { return };
+    let p = *decode(&shot).get_pixel(30, 15);
+    assert!(near(&p, [0, 0, 255]), "{p:?}");
+}
+
+#[test]
+fn a_line_limit_cuts_its_box_and_puts_the_ellipsis_after_the_last_word_that_fits() {
+    use sheet_layout::{Content, Host};
+    let cut = |css: &str, text: &str| {
+        let doc = Document::empty("cut", "Cut", 0.);
+        let html = format!("<p style='margin:0;font:16px/20px Inter;overflow:hidden;{css}'>{text}</p>");
+        let import = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let doc = doc.apply(&sheet_model::Transaction::new("Cut", import.operations)).expect("insert").document;
+        let (_, layout) = lay_out(&doc, &None, no_images());
+        let runs: Vec<_> = layout.boxes.iter().filter_map(|b| match &b.content { Content::Text(run) => Some((run, b.rect)), _ => None }).collect();
+        let [(run, [_, _, w, h])] = runs[..] else { panic!("one paragraph, not {} runs", runs.len()) };
+        let cut = crate::text_host::cut_to_limit(run, w);
+        if let Some(cut) = &cut {
+            let (cut_w, cut_h) = RuneHost { images: &|_| None }.measure_text(cut, Some(w));
+            assert_eq!(cut_h, h, "{css}: the cut text fills its box");
+            assert!(cut_w <= w + 0.5, "{css}: the ellipsis stays inside: {cut_w}");
+        }
+        (h, cut.map(|run| (run.text, run.spans.iter().map(|s| s.end).max())))
+    };
+    let clamp = |width: u32, lines: u32| format!("display:-webkit-box;-webkit-box-orient:vertical;width:{width}px;-webkit-line-clamp:{lines}");
+    let text = "One two three <b>four internationalization and more</b>";
+    let plain = "One two three four internationalization and more";
+    assert_eq!(cut(&clamp(120, 2), text), (40.0, Some(("One two three four…".to_owned(), Some(18)))));
+    assert_eq!(cut("width:120px;line-clamp:2", text), cut(&clamp(120, 2), text));
+    assert_eq!(cut(&clamp(120, 9), text), (80.0, None));
+    assert_eq!(cut("width:120px;line-clamp:0", text), (80.0, None));
+    // No room for the ellipsis after the word: the line is trimmed for it instead.
+    assert_eq!(cut(&clamp(1, 2), "ab cd ef"), (40.0, None));
+    // At any width the box is at most `lines` tall and shows the start of the text.
+    for width in 20..=400 {
+        for lines in 1..=4 {
+            let (h, cut) = cut(&clamp(width, lines), text);
+            assert!(h <= lines as f32 * 20.0, "{width}px, {lines} lines: {h}");
+            if let Some((cut, _)) = cut {
+                assert!(plain.starts_with(cut.strip_suffix('…').expect("ellipsis")), "{width}px, {lines} lines: {cut}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_line_limit_keeps_blank_lines_taller_lines_and_the_whole_text_for_screen_readers() {
+    use sheet_layout::Content;
+    let lay = |css: &str, text: &str| {
+        let doc = Document::empty("cut", "Cut", 0.);
+        let html = format!("<p style='margin:0;font:16px/1.25 Inter;overflow:hidden;width:400px;line-clamp:2;{css}'>{text}</p>");
+        let import = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let doc = doc.apply(&sheet_model::Transaction::new("Cut", import.operations)).expect("insert").document;
+        let (styled, layout) = lay_out(&doc, &None, no_images());
+        let (run, rect) = layout.boxes.iter().find_map(|b| match &b.content { Content::Text(run) => Some((run.clone(), b.rect)), _ => None }).expect("text");
+        (doc, styled, layout, run, rect)
+    };
+    let (.., run, [_, _, w, h]) = lay("", "one<br><br>three");
+    assert_eq!(crate::text_host::cut_to_limit(&run, w).expect("cut").text, "one\n…");
+    assert_eq!(h, 40.0);
+    let (.., [_, _, _, one]) = lay("", "<span style='font-size:60px'>Tall</span>");
+    assert_eq!(one, lay("line-clamp:none", "<span style='font-size:60px'>Tall</span>").4[3]);
+    let (.., [_, _, _, two]) = lay("", "<span style='font-size:60px'>Tall</span><br>b<br>c");
+    assert_eq!(two, 95.0, "a 75px line and a 20px one");
+    let (doc, styled, layout, run, _) = lay("width:120px", "One two three four internationalization and more");
+    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1.0 };
+    let painted = paint.boxed_with(paint.roots()[0], [0.0, 0.0], &|_| None, &|_, _, _, e| e).expect("painted");
+    let mut runtime = rune::Runtime::new(painted, |el, _| el.clone(), (400., 100.), rune::Env::default());
+    runtime.frame(0.0);
+    let tree = format!("{:?}", runtime.accessibility_tree());
+    assert!(tree.contains(&run.text), "{tree}");
+}
+
+#[test]
+fn a_large_svg_picture_reports_its_own_size() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="6000.5" height="3000.25"><rect width="100%" height="100%"/></svg>"##;
+    let store = Images::new(Arc::new(move |_| Some(svg.as_bytes().to_vec())), false);
+    let (pixels, size) = store.get("asset:wide").expect("drawn");
+    assert_eq!((size, pixels.size()), ((6000.5, 3000.25), (2048, 1024)));
+}
+
+#[test]
+fn a_webkit_box_without_a_line_limit_stays_a_flex_container() {
+    let doc = Document::empty("box", "Box", 0.);
+    let html = "<div style='display:-webkit-box;width:200px'><div style='width:50px;height:10px'></div><div data-name='second' style='width:50px;height:10px'></div></div>";
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Box", import.operations)).expect("insert").document;
+    let (_, layout) = lay_out(&doc, &None, no_images());
+    let xs: Vec<_> = layout.boxes.iter().filter(|b| b.rect[2] == 50.0).map(|b| b.rect[0]).collect();
+    assert_eq!(xs[1] - xs[0], 50.0);
+}
+
+#[test]
+fn highlights_follow_the_ellipsis_of_a_centered_line_limit() {
+    use sheet_layout::Content;
+    let doc = Document::empty("cut", "Cut", 0.);
+    let html = "<p style='margin:0;font:16px/20px Inter;text-align:center;overflow:hidden;width:120px;line-clamp:2'>One two three four internationalization and more</p>";
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Cut", import.operations)).expect("insert").document;
+    let (_, layout) = lay_out(&doc, &None, no_images());
+    let (run, w) = layout.boxes.iter().find_map(|b| match &b.content { Content::Text(run) => Some((run, b.rect[2])), _ => None }).expect("text");
+    let four = run.text.find("four").expect("four");
+    let [[x, _, width, _]] = crate::text_host::review_text_boxes(run, w, four, four + 4)[..] else { panic!("one box") };
+    // The second line is "four…", so the room right of the word is wider by the ellipsis.
+    let ellipsis = w - (x + width) - x;
+    assert!(ellipsis > 8.0, "room for the ellipsis: {ellipsis}");
+    // Text the limit hides has no highlight, and doesn't light up the ellipsis.
+    let all = crate::text_host::review_text_boxes(run, w, 0, run.text.len());
+    let [_, [last_x, _, last_width, _]] = all[..] else { panic!("one box per line: {all:?}") };
+    assert_eq!([last_x, last_width], [x, width]);
+    assert_eq!(crate::text_host::review_text_boxes(run, w, four + 5, run.text.len()), Vec::<[f32; 4]>::new());
+    // Past the ellipsis is the end of the text that shows.
+    assert_eq!(crate::text_host::review_text_hits(run, w, [x + 1.0, 30.0], [w, 30.0]), Some([four, four + 4]));
+}
+
+#[test]
+fn a_line_limit_is_shared_by_all_the_lines_of_a_block() {
+    use sheet_layout::Content;
+    let lay = |css: &str, inner: &str| {
+        let base = Document::empty("limit", "Limit", 0.);
+        let html = format!("<div style='width:100px;font:16px/20px Inter;overflow:hidden;{css}'>{inner}</div>");
+        let import = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let doc = base.apply(&sheet_model::Transaction::new("Limit", import.operations)).expect("insert").document;
+        let (_, layout) = lay_out(&doc, &None, no_images());
+        let texts = layout.boxes.iter().filter(|b| matches!(b.content, Content::Text(_))).count();
+        (layout.boxes[layout.by_node[&import.roots[0]]].rect[3], texts, layout.by_node.len())
+    };
+    let plain = "unicode-bidi:plaintext;white-space:pre-line";
+    let three = "one<br>two<br>three";
+    assert_eq!(lay(plain, three).0, 60.0);
+    assert_eq!(lay(&format!("{plain};line-clamp:1"), three), (20.0, 1, 1));
+    // The second paragraph takes the lines the first leaves.
+    assert_eq!(lay(&format!("{plain};line-clamp:3"), "one<br>two three four five six seven eight nine<br>ten").0, 60.0);
+    // Three boxes, each on a line of its own, and a paragraph after them.
+    let boxes = "<b style='display:inline-block;width:80px;height:20px;vertical-align:top'></b>".repeat(3);
+    let free = lay("", &boxes);
+    assert_eq!((free.0, free.2), (60.0, 4));
+    let limited = lay("line-clamp:2", &boxes);
+    assert_eq!((limited.0, limited.2), (40.0, 3));
+}
+
+#[test]
+fn an_svg_picture_is_known_past_its_header() {
+    let svg = |header: &str| format!("{header}<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'><rect width='30' height='20' fill='red'/></svg>");
+    for header in ["".to_owned(), format!("<?xml version='1.0'?>\n<!--{}-->\n", "x > ".repeat(2000)), "<!DOCTYPE svg [<!ENTITY a 'b'>]>\n".to_owned()] {
+        let file = svg(&header).into_bytes();
+        let images = Images::new(Arc::new(move |_| Some(file.clone())), false);
+        assert_eq!(images.get("asset:a").map(|(_, size)| size), Some((30.0, 20.0)), "{}", &header[..header.len().min(30)]);
+    }
+}

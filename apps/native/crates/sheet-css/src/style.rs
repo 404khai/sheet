@@ -1365,6 +1365,11 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             s.effects_mut().transforms = combined;
         }
     }
+    // The usual way to write a line limit. Browsers lay its text out as in a block.
+    let is = |name: &str, value: &str| get(name).is_some_and(|v| v.trim().eq_ignore_ascii_case(value));
+    if s.line_clamp.is_some_and(|n| n > 0) && is("display", "-webkit-box") && is("-webkit-box-orient", "vertical") {
+        s.display = Display::Block;
+    }
     // Absolute and floated boxes are blockified, as CSS does.
     if matches!(s.position, Position::Absolute | Position::Fixed) {
         s.display = match s.display {

@@ -329,6 +329,26 @@ fn with_box_layout<T>(
     })
 }
 
+/// `run` as a line limit shows it: up to the end of its last line, then an ellipsis. `None`
+/// when everything fits, or the ellipsis has no room and Rune must trim the line for it.
+pub(crate) fn cut_to_limit(run: &TextRun, width: f32) -> Option<TextRun> {
+    let limit = run.line_clamp.filter(|_| run.wrap && run.boxes.is_empty())? as usize;
+    let end = with_review_text(run, width, |layout, _| {
+        (layout.len() > limit).then(|| layout.get(limit.checked_sub(1)?).map(|line| line.text_range().end))?
+    })?;
+    let mut cut = run.clone();
+    // A line drops the space or the one break that ends it; blank lines before it stay.
+    let line = &run.text[..end];
+    let end = line.strip_suffix('\n').unwrap_or(line).trim_end_matches(' ').len();
+    cut.text.truncate(end);
+    cut.text.push('…');
+    cut.spans.retain_mut(|span| {
+        span.end = span.end.min(end);
+        span.start < span.end
+    });
+    with_review_text(&cut, width, |layout, _| layout.len() <= limit && layout.width() <= fit_width(width)).then_some(cut)
+}
+
 fn visible_lines(run: &TextRun, count: usize) -> usize {
     if !run.wrap && run.ellipsis { return count.min(1); }
     run.line_clamp.map_or(count, |n| count.min(n as usize))
@@ -345,11 +365,20 @@ pub(crate) fn with_review_text<T>(run: &TextRun, width: f32, read: impl FnOnce(&
     })
 }
 
+/// How much of `run` shows once it is `cut`: the ellipsis is not part of the text.
+fn shown(run: &TextRun, cut: Option<&TextRun>) -> usize {
+    cut.map_or(run.text.len(), |cut| cut.text.len() - '…'.len_utf8())
+}
+
 /// UTF-8 cursor offsets in one shaped text run. Dragging can cross wrapped lines in that run.
 pub fn review_text_hits(run: &TextRun, width: f32, from: [f32; 2], to: [f32; 2]) -> Option<[usize; 2]> {
+    // Painting centers or ends the last line with its ellipsis.
+    let cut = cut_to_limit(run, width);
+    let shown = shown(run, cut.as_ref());
+    let run = cut.as_ref().unwrap_or(run);
     with_review_text(run, width, |layout, visible| {
         let last_line = layout.get(visible.checked_sub(1)?)?;
-        let end = last_line.text_range().end;
+        let end = last_line.text_range().end.min(shown);
         let at = |[x, y]: [f32; 2]| rune::text::cursor_from_point(layout, x, y).index().min(end);
         Some([at(from), at(to)])
     })
@@ -359,6 +388,13 @@ pub fn review_text_boxes(run: &TextRun, width: f32, start: usize, end: usize) ->
     if run.text.get(start..end).is_none_or(str::is_empty) {
         return Vec::new();
     }
+    // Painting centers or ends the last line with its ellipsis.
+    let cut = cut_to_limit(run, width);
+    let end = end.min(shown(run, cut.as_ref()));
+    if start >= end {
+        return Vec::new();
+    }
+    let run = cut.as_ref().unwrap_or(run);
     with_review_text(run, width, |layout, visible| {
         rune::text::range_boxes(layout, start, end, false).into_iter().filter_map(|(b, line)| {
             let left = b.x0.max(0.0) as f32;
@@ -464,6 +500,23 @@ impl Host for RuneHost<'_> {
         // A CSS line box is the line height even when the font's own extent is smaller.
         let lines = (h / style.line_px()).round().max(1.0);
         (w, h.max(lines * run.base.line_height))
+    }
+    fn limit_height(&mut self, run: &TextRun, max_width: Option<f32>, lines: u32, height: f32) -> f32 {
+        let even = lines as f32 * run.base.line_height;
+        // Larger text makes its own line taller.
+        if height <= even || run.spans.iter().all(|s| s.size.is_none()) {
+            return height.min(even);
+        }
+        let boxes: Vec<_> = span_boxes(run, false).into_iter().map(|(range, style)| SpanBoxRun {
+            start: range.start as u32, end: range.end as u32, style,
+        }).collect();
+        let last = with_box_layout(run, &spans(run), style(run), &boxes, max_width, Alignment::Start, |layout| {
+            Some(layout.get((lines as usize).checked_sub(1)?)?.bottom())
+        });
+        last.map_or(height, |bottom| height.min(bottom.max(even)))
+    }
+    fn line_count(&mut self, run: &TextRun, width: f32) -> u32 {
+        with_review_text(run, width, |layout, _| layout.len().max(1) as u32)
     }
     fn image_size(&mut self, src: &str) -> Option<(f32, f32)> {
         (self.images)(src)

@@ -1241,6 +1241,8 @@ fn svg(styled: &StyledTree, b: &LaidBox) -> Leaf {
 }
 
 fn text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
+    let whole = run;
+    let run = text.cut.as_deref().unwrap_or(run);
     let width = if run.wrap { crate::text_host::paint_width(w, scale) } else { w };
     let mut t = rich(run.text.clone(), text.spans).font(text.font).color(text.ink).w(width).h(h)
         .span_styles(text.styles).span_boxes(text.boxes);
@@ -1255,6 +1257,10 @@ fn text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
         t = if run.ellipsis { t.truncate() } else { t.nowrap() };
     } else if let Some(n) = run.line_clamp {
         t = t.max_lines(n as usize);
+    }
+    if text.cut.is_some() {
+        // Screen readers still get the words the limit hides.
+        t = t.label(whole.text.clone());
     }
     if !text.rings.is_empty() {
         let mut painted = el().size(w, h).child(t.absolute(0.0, 0.0));
@@ -1427,7 +1433,8 @@ impl Paint<'_> {
                 e = if children.is_empty() && !has_svg { e.opacity(s.opacity) } else { e.layer_opacity(s.opacity) };
             }
             if depth == 0 && lod > 0.15 && let Some(fx) = s.effects.as_deref() {
-                for sh in &fx.shadows {
+                // CSS puts the first shadow on top, Rune the last.
+                for sh in fx.shadows.iter().rev() {
                     e = e.box_shadow(Shadow {
                         x: sh.x, y: sh.y, blur: sh.blur, spread: sh.spread,
                         color: color(sh.color.resolve(s.color)), inset: sh.inset,
