@@ -89,7 +89,7 @@ export function Handoff() {
           <h2 id="export-title">Copy a layer<br />as code.</h2>
           <CopyButton key={text} text={text} label="Copy code" keycap />
         </div>
-        <p className="description">Export a selection or a whole page as React or HTML, with CSS or Tailwind. Change the button’s label, fill, or corners to see the code update.</p>
+        <p className="description">Export a selection or a whole page as HTML, or ask your agent for React or Tailwind. Change the button’s label, fill, or corners to see the code update.</p>
       </div>
       <div className="handoff-stage">
         <div className="button-canvas">

@@ -37,7 +37,7 @@ const questions = [
   {
     id: 'formats',
     title: 'Which formats can I export?',
-    answer: 'Export a page or a selection as React (JSX or TSX) or HTML with CSS or Tailwind. Choose PNG or JPG for a still image, or JSON for the whole document. Your original stays editable in Sheet.',
+    answer: 'Export a page or a selection as HTML, or ask your agent for React (JSX or TSX) or Tailwind. Choose PNG or JPG for a still image, or JSON for the whole document. Your original stays editable in Sheet.',
   },
   {
     id: 'install',

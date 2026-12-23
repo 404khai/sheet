@@ -254,8 +254,6 @@ pub struct Editor {
     pub figma_report: Option<crate::figma_import::Report>,
     /// Export the selection alone (else the page).
     pub export_selection: bool,
-    /// HTML, TSX and JSX exports use Tailwind classes instead of inline styles.
-    pub export_tailwind: bool,
     pub export_embed_fonts: bool,
     /// Text being edited in place on the canvas.
     pub canvas_text: Option<CanvasText>,
@@ -591,21 +589,17 @@ pub enum ExportFormat {
     Svg,
     Pdf,
     Html,
-    Tsx,
-    Jsx,
     Json,
 }
 
 impl ExportFormat {
-    pub const ALL: [ExportFormat; 9] = [
+    pub const ALL: [ExportFormat; 7] = [
         ExportFormat::Png,
         ExportFormat::Jpg,
         ExportFormat::Webp,
         ExportFormat::Svg,
         ExportFormat::Pdf,
         ExportFormat::Html,
-        ExportFormat::Tsx,
-        ExportFormat::Jsx,
         ExportFormat::Json,
     ];
 
@@ -617,8 +611,6 @@ impl ExportFormat {
             ExportFormat::Svg => "svg",
             ExportFormat::Pdf => "pdf",
             ExportFormat::Html => "html",
-            ExportFormat::Tsx => "tsx",
-            ExportFormat::Jsx => "jsx",
             ExportFormat::Json => "json",
         }
     }
@@ -900,7 +892,6 @@ impl Editor {
             export_check: Default::default(),
             figma_report: None,
             export_selection: true,
-            export_tailwind: false,
             export_embed_fonts: false,
             canvas_text: None,
             parked: false,
@@ -1163,17 +1154,12 @@ impl Editor {
         let root = selected.or_else(|| self.page.clone());
         let name = |ext: &str| format!("{base}.{ext}");
         match self.export_format {
-            f @ (ExportFormat::Html | ExportFormat::Tsx | ExportFormat::Jsx) => {
-                use sheet_model::code::{Lang, Styling};
-                let styling = if self.export_tailwind { Styling::Tailwind } else { Styling::Inline };
-                let lang = match f { ExportFormat::Tsx => Some(Lang::Tsx), ExportFormat::Jsx => Some(Lang::Jsx), _ => None };
-                let file = if lang.is_some() { format!("{}.{}", sheet_model::code::pascal(&current_name), f.ext()) } else { name("html") };
+            ExportFormat::Html => {
                 let mut doc = self.doc.clone();
                 if doc.name != current_name { Arc::make_mut(&mut doc).name = current_name; }
-                let embed_fonts = lang.is_none() && self.export_embed_fonts;
-                let options = sheet_server::web_export::Options { embed_fonts, full_css: false };
-                let export = sheet_server::web_export::export(db, &doc, root.as_deref(), styling, lang, options)?;
-                Ok((export.code.into_bytes(), file))
+                let options = sheet_server::web_export::Options { embed_fonts: self.export_embed_fonts, full_css: false };
+                let export = sheet_server::web_export::export(db, &doc, root.as_deref(), sheet_model::code::Styling::Inline, None, options)?;
+                Ok((export.code.into_bytes(), name("html")))
             }
             ExportFormat::Json => {
                 let base = slug(&current_name);

@@ -120,7 +120,6 @@ pub struct CodePreview {
     doc: std::sync::Weak<sheet_model::Document>,
     root: Option<String>,
     format: ExportFormat,
-    tailwind: bool,
     embed_fonts: bool,
     text: String,
 }
@@ -151,13 +150,12 @@ impl CodePreview {
         }
         Ok(CodePreview {
             doc: std::sync::Arc::downgrade(&ed.doc), root: export_root(ed), format: ed.export_format,
-            tailwind: ed.export_tailwind, embed_fonts: ed.export_embed_fonts, text: shown,
+            embed_fonts: ed.export_embed_fonts, text: shown,
         })
     }
 
     fn current(&self, ed: &Editor) -> bool {
         self.format == ed.export_format
-            && self.tailwind == ed.export_tailwind
             && self.embed_fonts == ed.export_embed_fonts
             && self.root == export_root(ed)
             && std::sync::Weak::ptr_eq(&self.doc, &std::sync::Arc::downgrade(&ed.doc))
@@ -316,7 +314,6 @@ fn save_export(s: &mut App, tx: &mut rune::Tx) {
 
 pub fn export(t: &Theme, ed: &Editor) -> El {
     let image = ed.export_format.is_image();
-    let code = matches!(ed.export_format, ExportFormat::Tsx | ExportFormat::Jsx);
     let group = segmented(t, "export/group", segs(&[("image", "Image"), ("code", "Code")]),
         if image { "image" } else { "code" }, |s: &mut App, id, _| {
             if let Some(e) = s.editor_mut() {
@@ -336,15 +333,7 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
         }
     });
     let mut body = col().key("export/body").w_full().gap(10.0).px(12.0).py(10.0).child(group).child(formats);
-    if matches!(ed.export_format, ExportFormat::Html | ExportFormat::Tsx | ExportFormat::Jsx) {
-        let styling = segmented(t, "export/styling", segs(&[("css", "CSS"), ("tailwind", "Tailwind")]), if ed.export_tailwind { "tailwind" } else { "css" }, |s: &mut App, id, _| {
-            if let Some(e) = s.editor_mut() {
-                e.export_tailwind = id == "tailwind";
-            }
-        });
-        body = body.child(label("Styling", ty::LABEL, t.muted_fg).key("export/styling-label")).child(styling);
-    }
-    if image || code || ed.export_format == ExportFormat::Html {
+    if image || ed.export_format == ExportFormat::Html {
         let what = segmented(t, "export/what", segs(&[("page", "Page"), ("selection", "Selection")]), if ed.export_selection { "selection" } else { "page" }, |s: &mut App, id, _| {
             if let Some(e) = s.editor_mut() {
                 e.export_selection = id == "selection";
@@ -377,16 +366,9 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
                 format!("Only {page}.")
             };
             body = body.child(label(format!("{scope} Local images are embedded."), ty::XS, t.muted_fg).key("export/scope-label").wrap().w_full());
-            if code {
-                body = body.child(label("React components keep their props. TSX includes types.", ty::XS, t.muted_fg).key("export/code-note").wrap().w_full());
-            } else {
-                body = body.child(crate::inspector::checkbox(t, "export/embed-fonts", "Embed licensed fonts", ed.export_embed_fonts, |s, on| {
-                    if let Some(e) = s.editor_mut() { e.export_embed_fonts = on; }
-                }).key("export/embed-fonts-row").help("Package supported Inter, IBM Plex Mono and Space Mono faces with their licenses. System fonts are never copied."));
-                if ed.export_tailwind {
-                    body = body.child(label("The Tailwind browser script needs an internet connection.", ty::XS, t.muted_fg).key("export/tailwind-note").wrap().w_full());
-                }
-            }
+            body = body.child(crate::inspector::checkbox(t, "export/embed-fonts", "Embed licensed fonts", ed.export_embed_fonts, |s, on| {
+                if let Some(e) = s.editor_mut() { e.export_embed_fonts = on; }
+            }).key("export/embed-fonts-row").help("Package supported Inter, IBM Plex Mono and Space Mono faces with their licenses. System fonts are never copied."));
             if ed.export_selection && ed.selected.as_deref().and_then(|id| ed.doc.nodes.get(id)).and_then(sheet_model::Node::parent_id).is_some() {
                 body = body.child(label("The parent isn’t included. Check inherited styles and layout in the destination.", ty::XS, t.muted_fg).key("export/parent-note").wrap().w_full());
             }
