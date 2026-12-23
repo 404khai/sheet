@@ -5,7 +5,9 @@ const maxPageHeight = 32_000
 const local: RequestInit = { credentials: 'omit', redirect: 'error', cache: 'no-store' }
 
 class Cancelled extends Error {}
-let running: { tab: number; cancelled: boolean } | undefined
+// Once sent, Sheet may save the capture even if the person stops it.
+interface Job { tab: number; cancelled: boolean; sent: boolean }
+let running: Job | undefined
 
 async function findSheet() {
   for (const port of [4100, 4101]) {
@@ -108,7 +110,7 @@ async function stitch(page: Snapshot, screen: number, shoot: (top: number) => Pr
   return encode(png)
 }
 
-async function capture(tab: { id: number; windowId: number; url: string }, documentId: string, area: Area, job: { cancelled: boolean }) {
+async function capture(tab: { id: number; windowId: number; url: string }, documentId: string, area: Area, job: Job) {
   const target = { tabId: tab.id, documentIds: [documentId] }
   async function run<A extends unknown[], R>(func: (...args: A) => R, ...args: A) {
     if (job.cancelled) throw new Cancelled()
@@ -181,6 +183,7 @@ async function capture(tab: { id: number; windowId: number; url: string }, docum
   if (job.cancelled) throw new Cancelled()
   const body = JSON.stringify(result)
   if (new Blob([body]).size > 32 * 1024 * 1024) throw Error('This is too large to save. Pick a smaller part of the page.')
+  job.sent = true
   // Part of a page joins the design open in Sheet. A page becomes a design of its own.
   const response = await fetch(`${address}/api/capture${area === 'element' ? '?into=open' : ''}`, {
     ...local, method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(29000),
@@ -217,18 +220,22 @@ chrome.runtime.onMessage.addListener(async (message: { capture?: Area; cancel?: 
     return
   }
   if (!message.capture) return
-  const answer = (outcome: 'done' | 'fail', text: string) => chrome.scripting.executeScript({
+  const answer = (outcome: 'done' | 'fail', text: string, sent = false) => chrome.scripting.executeScript({
     target: { tabId: tab.id!, documentIds: [documentId] },
-    func: (outcome: 'done' | 'fail', text: string) => window.sheetPanel?.[outcome](text),
-    args: [outcome, text],
+    func: (outcome: 'done' | 'fail', text: string, sent: boolean) => {
+      if (window.sheetPanel) window.sheetPanel[outcome](text)
+      // The panel was closed too late to stop the save, so say how it ended when it next opens.
+      else if (sent) window.sheetLastSave = text
+    },
+    args: [outcome, text, sent],
   }).catch(() => {})
   if (running) return void answer('fail', 'Another tab is being saved. Try again when it is done.')
-  const job = running = { tab: tab.id, cancelled: false }
+  const job = running = { tab: tab.id, cancelled: false, sent: false }
   try {
     const saved = await capture({ id: tab.id, windowId: tab.windowId, url: tab.url }, documentId, message.capture, job)
-    await answer('done', saved)
+    await answer('done', saved, job.sent)
   } catch (error) {
-    if (!(error instanceof Cancelled)) await answer('fail', error instanceof Error ? error.message : 'Could not save this page. Try again.')
+    if (!(error instanceof Cancelled)) await answer('fail', error instanceof Error ? error.message : 'Could not save this page. Try again.', job.sent)
   } finally {
     running = undefined
   }

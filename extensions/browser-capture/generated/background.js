@@ -185,6 +185,7 @@ async function capture(tab, documentId, area, job) {
     const body = JSON.stringify(result);
     if (new Blob([body]).size > 32 * 1024 * 1024)
         throw Error('This is too large to save. Pick a smaller part of the page.');
+    job.sent = true;
     const response = await fetch(`${address}/api/capture${area === 'element' ? '?into=open' : ''}`, {
         ...local, method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(29000),
     }).catch(() => { throw Error('Lost contact with Sheet. Check whether it was saved before trying again.'); });
@@ -222,21 +223,26 @@ chrome.runtime.onMessage.addListener(async (message, sender) => {
     }
     if (!message.capture)
         return;
-    const answer = (outcome, text) => chrome.scripting.executeScript({
+    const answer = (outcome, text, sent = false) => chrome.scripting.executeScript({
         target: { tabId: tab.id, documentIds: [documentId] },
-        func: (outcome, text) => window.sheetPanel?.[outcome](text),
-        args: [outcome, text],
+        func: (outcome, text, sent) => {
+            if (window.sheetPanel)
+                window.sheetPanel[outcome](text);
+            else if (sent)
+                window.sheetLastSave = text;
+        },
+        args: [outcome, text, sent],
     }).catch(() => { });
     if (running)
         return void answer('fail', 'Another tab is being saved. Try again when it is done.');
-    const job = running = { tab: tab.id, cancelled: false };
+    const job = running = { tab: tab.id, cancelled: false, sent: false };
     try {
         const saved = await capture({ id: tab.id, windowId: tab.windowId, url: tab.url }, documentId, message.capture, job);
-        await answer('done', saved);
+        await answer('done', saved, job.sent);
     }
     catch (error) {
         if (!(error instanceof Cancelled))
-            await answer('fail', error instanceof Error ? error.message : 'Could not save this page. Try again.');
+            await answer('fail', error instanceof Error ? error.message : 'Could not save this page. Try again.', job.sent);
     }
     finally {
         running = undefined;

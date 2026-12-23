@@ -234,7 +234,8 @@ function openPicker() {
     addEventListener('resize', track);
     ([...document.querySelectorAll(':modal')].pop() ?? document.documentElement).append(host);
     host.showPopover();
-    set('pick', 'Click what to save');
+    set('pick', window.sheetLastSave ? `Last save: ${window.sheetLastSave} · Click what to save` : 'Click what to save');
+    delete window.sheetLastSave;
     cover.focus({ preventScroll: true });
     window.sheetPanel = panel;
 }

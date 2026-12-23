@@ -229,6 +229,35 @@ test('keeps outlined text, generated scales, uneven rings, rounded clips and fad
   assert.deepEqual([corner.x, corner.y], [holder.x, holder.y])
 })
 
+test('never photographs typed text that a background is cut to', async () => {
+  const cut = 'background:linear-gradient(black,black);background-clip:text;color:transparent'
+  await page.setContent(`<style>body{margin:0;background:white} * {font:20px/40px Arial} body>div{position:absolute;left:0;width:300px;height:40px}</style>
+    <div style="top:0;transform:rotateY(10deg)"><p contenteditable style="margin:0;${cut}">private</p></div>
+    <div style="top:60px;transform:rotateY(10deg)"><div contenteditable><b style="${cut}">private</b></div></div>
+    <div style="top:120px;transform:rotateY(10deg);${cut}"><span contenteditable>private</span></div>
+    <div style="top:180px;transform:rotateY(10deg)"><input value="private" style="border:0;${cut}"></div>
+    <div style="top:240px;background:url(data:,x) black;background-clip:text;color:transparent" contenteditable>private</div>
+    <div style="top:300px;transform:rotateY(10deg);${cut}">Public</div>`)
+  const before = await page.content()
+  const ink = async () => {
+    const png = await page.screenshot({ encoding: 'base64', clip: { x: 0, y: 0, width: 300, height: 360 } })
+    return page.evaluate(async data => {
+      const image = new Image()
+      image.src = `data:image/png;base64,${data}`
+      await image.decode()
+      const ctx = Object.assign(document.createElement('canvas'), { width: 300, height: 360 }).getContext('2d')!
+      ctx.drawImage(image, 0, 0, 300, 360)
+      return [0, 60, 120, 180, 240, 300].map(y => ctx.getImageData(0, y, 300, 40).data.some(c => c < 100))
+    }, png)
+  }
+  assert.deepEqual(await ink(), Array(6).fill(true))
+  const { layers } = await measure(page, false, true)
+  assert.doesNotMatch(JSON.stringify(layers), /private/)
+  assert.deepEqual(await ink(), [false, false, false, false, false, true])
+  await page.evaluate(() => window.restoreSheetText?.())
+  assert.equal(await page.content(), before)
+})
+
 test('never photographs what was typed or chosen', async () => {
   await page.setContent(`<style>body{margin:0;background:white} * {font:20px Arial} canvas{position:absolute;left:0;width:600px;height:50px;background:white}
       input,textarea,p{position:absolute;left:0;box-sizing:border-box;width:300px;height:40px;margin:0;border:0;background:white;color:black;outline:0}</style>
@@ -276,6 +305,9 @@ async function openPanel(tab: Page, extension: Extension) {
 const settled = (tab: Page) => tab.waitForSelector('sheet-capture[data-state=done], sheet-capture[data-state=error]', { timeout: 20000 })
 async function message(tab: Page) {
   await settled(tab)
+  return words(tab)
+}
+async function words(tab: Page) {
   const { nodes } = await tab.createCDPSession().then(session => session.send('Accessibility.getFullAXTree'))
   return nodes.map(node => String(node.name?.value ?? '')).join('\n')
 }
@@ -289,7 +321,7 @@ async function press(tab: Page, name: string) {
   const [x1, y1, , , x2, y2] = model.border
   await tab.mouse.click((x1! + x2!) / 2, (y1! + y2!) / 2)
 }
-async function receiver(t: TestContext, html: string, reply: (posts: Post[]) => [number, object] = () => [200, { layers: 1 }]) {
+async function receiver(t: TestContext, html: string, reply: (posts: Post[]) => [number, object] | Promise<[number, object]> = () => [200, { layers: 1 }]) {
   const posts: Post[] = []
   const server = createServer(async (req, res) => {
     if (req.url === '/ready') return res.end('{"ready":true}')
@@ -297,7 +329,7 @@ async function receiver(t: TestContext, html: string, reply: (posts: Post[]) => 
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     posts.push({ url: req.url!, origin: req.headers.origin, body: JSON.parse(Buffer.concat(chunks).toString()) })
-    const [status, body] = reply(posts)
+    const [status, body] = await reply(posts)
     res.writeHead(status).end(JSON.stringify(body))
   })
   server.listen(4100, '127.0.0.1')
@@ -418,6 +450,29 @@ test('leaves nothing behind when it is closed', async t => {
   assert.equal(posts.length, 0, 'closing it stops the save')
   assert.equal(await tab.evaluate(() => document.documentElement.outerHTML), original)
   assert.equal(await tab.evaluate(() => document.adoptedStyleSheets.length), 0)
+})
+
+test('says how a save ended when it was closed too late to stop it', async t => {
+  let finish = () => {}
+  const held = new Promise<void>(done => { finish = done })
+  const { posts, extension, tab } = await receiver(t, '<main>Editable</main>', async () => {
+    await held
+    return [200, { layers: 1, addedTo: 'Moodboard' }]
+  })
+  t.after(finish)
+  await openPanel(tab, extension)
+  await press(tab, 'Viewport')
+  for (let i = 0; !posts.length && i < 100; i++) await new Promise(done => setTimeout(done, 50))
+  assert.equal(posts.length, 1)
+  await tab.keyboard.press('Escape')
+  await tab.waitForSelector('sheet-capture', { hidden: true })
+  finish()
+  await new Promise(done => setTimeout(done, 500))
+  await openPanel(tab, extension)
+  assert.match(await words(tab), /Last save: Added to Moodboard/)
+  await tab.keyboard.press('Escape')
+  await openPanel(tab, extension)
+  assert.doesNotMatch(await words(tab), /Last save/, 'it is said once')
 })
 
 test('gives focus back once, then leaves it alone', async t => {

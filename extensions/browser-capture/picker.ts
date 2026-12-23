@@ -14,6 +14,8 @@ interface Panel {
 
 interface Window {
   sheetPanel?: Panel
+  // How a save ended after its panel was closed.
+  sheetLastSave?: string
 }
 
 // Lets a person point at part of the page. Runs in the extension's isolated world; the page cannot reach
@@ -235,7 +237,8 @@ function openPicker() {
   // An open modal dialog makes everything outside it inert, including this.
   ;([...document.querySelectorAll(':modal')].pop() ?? document.documentElement).append(host)
   host.showPopover()
-  set('pick', 'Click what to save')
+  set('pick', window.sheetLastSave ? `Last save: ${window.sheetLastSave} · Click what to save` : 'Click what to save')
+  delete window.sheetLastSave
   cover.focus({ preventScroll: true })
   window.sheetPanel = panel
 }

@@ -603,7 +603,7 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
                     ink = { rect: r, styles: fill, el };
                 }
                 else
-                    return addImage(place, order, r, el.textContent?.trim() || name);
+                    return addImage(place, order, r, (!field && !el.querySelector('[contenteditable]') && el.textContent?.trim()) || name);
             }
             const bitmap = media.has(tag) || (input && drawn.has(el.type)) || (tag === 'textarea' && el.matches(':placeholder-shown')) ||
                 (leaf && !root && !complete);
@@ -1062,8 +1062,16 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
             else
                 mark(source, kind);
         }
-        for (const el of typed)
+        for (const el of typed) {
             mark(el, 'text');
+            const around = [];
+            for (let up = parentOf(el); up; up = parentOf(up))
+                around.push(up);
+            for (const part of [el, ...el.querySelectorAll('*'), ...around]) {
+                if (getComputedStyle(part).backgroundClip.includes('text'))
+                    mark(part, 'cutout');
+            }
+        }
         for (const el of veiled)
             mark(el, 'fade');
         const mask = new CSSStyleSheet();
@@ -1085,6 +1093,7 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
         background-color: transparent !important; background-image: none !important; border-color: transparent !important;
         box-shadow: none !important; outline-color: transparent !important; backdrop-filter: none !important;
       }
+      ${on('cutout')} { background-color: transparent !important; background-image: none !important }
       ${on('before')}::before, ${on('after')}::after { opacity: 0 !important; transition: none !important }
       ${on('fade')} { mask-image: none !important }
       [${marker}] { transition: none !important }`);

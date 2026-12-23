@@ -10,7 +10,7 @@ Use the **Sheet Web Capture** Chrome extension or the `captureWebsite` MCP tool 
    - **Full page** (`⌘Enter` or `Ctrl+Enter`) saves everything from top to bottom as a new design, wherever you are scrolled. The extension scrolls through the page once to load lazy content and, if the page has images, again to photograph them. It then returns to where you were.
    - **Viewport** saves only what is on screen as a new design.
 
-   Stay on the tab until the panel says it is saved. `Esc` closes the panel, and stops a save that is still running.
+   Stay on the tab until the panel says it is saved. `Esc` closes the panel, and stops a save that is still running. If the capture had already reached Sheet, the panel says how that save ended the next time you open it on that page.
 
 **Not now** hides the reminder until you restart Sheet. Once you open the store from Sheet, the reminder stops. The link in **Settings → About** stays available if you need it again.
 
