@@ -63,6 +63,26 @@ impl Rgba {
         let (r, g, b) = oklab_to_rgb(l, a, b);
         Rgba { r, g, b, a: alpha }
     }
+    /// Lightness, green–red and blue–yellow in CIE Lab, whose white is D50.
+    pub(crate) fn to_lab(self) -> [f32; 3] {
+        let Rgba { r, g, b, .. } = self.to_linear();
+        let f = |v: f32| if v > LAB_E { v.cbrt() } else { (LAB_K * v + 16.0) / 116.0 };
+        let x = f((0.436_074_7 * r + 0.385_064_9 * g + 0.143_080_4 * b) / D50[0]);
+        let y = f((0.222_504_5 * r + 0.716_878_6 * g + 0.060_616_9 * b) / D50[1]);
+        let z = f((0.013_932_2 * r + 0.097_104_5 * g + 0.714_173_3 * b) / D50[2]);
+        [116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z)]
+    }
+    pub(crate) fn from_lab([l, a, b]: [f32; 3], alpha: f32) -> Rgba {
+        let f = |v: f32| if v * v * v > LAB_E { v * v * v } else { (116.0 * v - 16.0) / LAB_K };
+        let y = (l + 16.0) / 116.0;
+        let [x, y, z] = [f(y + a / 500.0) * D50[0], f(y) * D50[1], f(y - b / 200.0) * D50[2]];
+        Rgba {
+            r: 3.133_856_1 * x - 1.616_866_7 * y - 0.490_614_6 * z,
+            g: -0.978_768_4 * x + 1.916_141_5 * y + 0.033_454 * z,
+            b: 0.071_945_3 * x - 0.228_991_4 * y + 1.405_242_7 * z,
+            a: alpha,
+        }.to_encoded()
+    }
     pub fn to_hex(self) -> String {
         let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         if self.a >= 0.999 {
@@ -72,6 +92,11 @@ impl Rgba {
         }
     }
 }
+
+const D50: [f32; 3] = [0.964_22, 1.0, 0.825_21];
+/// Where CIE Lab turns from a line into a cube root, and how steep that line is.
+const LAB_E: f32 = 216.0 / 24_389.0;
+const LAB_K: f32 = 24_389.0 / 27.0;
 
 /// What a colour value resolves to before `currentColor` is known.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -169,11 +194,8 @@ fn color_mix(body: &str) -> Option<Rgba> {
     let parts = split_top(body, ',');
     let [space, first, second] = parts.as_slice() else { return None };
     let space = match split_ws(space)[..] {
-        ["in", "srgb"] => Space::Srgb,
-        ["in", "srgb-linear"] => Space::SrgbLinear,
-        ["in", "oklab"] => Space::Oklab,
-        ["in", "oklch"] => Space::Oklch(HueArc::Shorter),
-        ["in", "oklch", arc, "hue"] => Space::Oklch(HueArc::parse(arc)?),
+        ["in", name] => Space::parse(name, None)?,
+        ["in", name @ ("lch" | "oklch"), arc, "hue"] => Space::parse(name, Some(HueArc::parse(arc)?))?,
         _ => return None,
     };
     let side = |part: &str| {

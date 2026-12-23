@@ -81,9 +81,8 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "display" => style::display(v).is_some(),
         "position" => matches!(v, "absolute" | "fixed" | "sticky" | "relative" | "static" | "-webkit-sticky"),
         "color" | "background-color" | "-webkit-text-fill-color" | "fill" | "stroke" => parse_color(v).is_some(),
-        "background" | "background-image" => v == "none" || name == "background" && parse_color(v).is_some()
-            || tokens::split_top(v, ',').iter().all(|s| paint::parse_image(s).is_some()),
-        "mask-image" | "-webkit-mask-image" => v == "none" || tokens::split_top(v, ',').iter().all(|s| paint::parse_image(s).is_some()),
+        "background" | "background-image" | "mask-image" | "-webkit-mask-image" => name == "background" && parse_color(v).is_some()
+            || tokens::split_top(v, ',').iter().all(|s| *s == "none" || paint::parse_image(s).is_some()),
         "background-position" | "mask-position" | "-webkit-mask-position" => tokens::split_top(v, ',').into_iter().all(|s| {
             let words = tokens::split_ws(s);
             (1..=4).contains(&words.len()) && words.into_iter().all(|w| matches!(w, "left" | "right" | "top" | "bottom" | "center") || size(w))

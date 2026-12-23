@@ -169,11 +169,11 @@ fn crop(doc: &Document, anchor: &Anchor, images: &sheet_render::Images) -> Optio
                             let sheet_layout::Content::Text(run) = &b.content else {
                                 return None;
                             };
-                            let [x, y, width, _] = b.rect;
+                            let [x, y, width, height] = b.rect;
                             (run.text == text.text)
                                 .then(|| {
                                     sheet_render::text_host::review_text_boxes(
-                                        run, width, *start, *end,
+                                        run, [width, height], *start, *end,
                                     )
                                 })?
                                 .into_iter()
@@ -307,10 +307,10 @@ fn word_at(text: &str, byte: usize) -> Option<std::ops::Range<usize>> {
 }
 
 fn text_rects(ed: &Editor, node: &str, start: usize, end: usize) -> Vec<[f32; 4]> {
-    let Some((_, run, [x, y, w, _])) = text_box(ed, node) else {
+    let Some((_, run, [x, y, w, h])) = text_box(ed, node) else {
         return Vec::new();
     };
-    sheet_render::text_host::review_text_boxes(run, w, start, end)
+    sheet_render::text_host::review_text_boxes(run, [w, h], start, end)
         .into_iter()
         .map(|[left, top, width, height]| [x + left, y + top, width, height])
         .collect()
@@ -318,9 +318,9 @@ fn text_rects(ed: &Editor, node: &str, start: usize, end: usize) -> Vec<[f32; 4]
 
 fn text_anchor(ed: &Editor, from: Point, to: Point) -> Option<Anchor> {
     let (node_id, _) = ed.text_target(&ed.hit(from)?)?;
-    let (text, run, [x, y, w, _]) = text_box(ed, &node_id)?;
+    let (text, run, [x, y, w, h]) = text_box(ed, &node_id)?;
     let local = |point: Point| [point[0] - x, point[1] - y];
-    let [a, b] = sheet_render::text_host::review_text_hits(run, w, local(from), local(to))?;
+    let [a, b] = sheet_render::text_host::review_text_hits(run, [w, h], local(from), local(to))?;
     let range = if a == b {
         word_at(text, a)?
     } else {

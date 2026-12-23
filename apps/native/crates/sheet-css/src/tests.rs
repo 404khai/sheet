@@ -746,3 +746,62 @@ fn outlines_masks_clips_and_mixed_colors_follow_css_defaults() {
     assert!(crate::cascade::supports_declaration("background-blend-mode", "multiply, screen"));
     assert!(!crate::cascade::supports_declaration("mix-blend-mode", "multiply, screen"));
 }
+
+#[test]
+fn gradients_mix_in_lab_and_lch_themselves() {
+    use crate::color::{ColorValue, Rgba};
+    use crate::paint::{HueArc, Image, Space, parse_image};
+    let space = |css: &str| match parse_image(css) {
+        Some(Image::Linear { stops, .. }) => stops.space,
+        other => panic!("{css}: {other:?}"),
+    };
+    assert_eq!(space("linear-gradient(in lab, red, blue)"), Space::Lab);
+    assert_eq!(space("linear-gradient(in lch longer hue, red, blue)"), Space::Lch(HueArc::Longer));
+    let near = |c: Rgba, want: [f32; 3]| [c.r, c.g, c.b].iter().zip(want).all(|(a, b)| (a * 255.0 - b).abs() < 2.0);
+    // As Chromium mixes them.
+    let mixed = |css: &str| match crate::color::parse_color(css) {
+        Some(ColorValue::Rgba(c)) => c,
+        other => panic!("{css}: {other:?}"),
+    };
+    let gray = mixed("color-mix(in lab, black, white)");
+    assert!(near(gray, [119.0; 3]), "{gray:?}");
+    let same = mixed("color-mix(in lch, #4080c0, #4080c0)");
+    assert!(near(same, [64.0, 128.0, 192.0]), "{same:?}");
+    assert_ne!(mixed("color-mix(in lab, red, blue)").to_hex(), mixed("color-mix(in oklab, red, blue)").to_hex());
+}
+
+#[test]
+fn svg_lengths_without_a_unit_are_pixels_and_children_measure_from_them() {
+    let doc = Document::empty("svg", "Svg", 0.);
+    let html = "<svg><text font-size='60' letter-spacing='4'><tspan font-size='2em'>X</tspan></text><text font-size='60' style='font-size:20px'>Y</text></svg><p style='font-size:60'>Z</p>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Svg", plan.operations)).expect("insert").document;
+    let tree = StyledTree::build(&doc, &doc.roots, Env { viewport: (640., 360.) });
+    let sizes: Vec<_> = tree.nodes.iter().filter(|n| matches!(n.tag(), Some("text" | "tspan" | "p"))).map(|n| (n.style.font_size, n.style.letter_spacing)).collect();
+    assert_eq!(sizes, [(60.0, 4.0), (120.0, 4.0), (20.0, 0.0), (16.0, 0.0)]);
+}
+
+#[test]
+fn new_shorthands_and_longhands_keep_to_what_they_set() {
+    use crate::ComputedStyle;
+    use crate::cascade::supports_declaration;
+    use crate::style::WhiteSpace;
+    assert!(supports_declaration("mask-image", "none, linear-gradient(black, black)"));
+    assert!(supports_declaration("-webkit-mask-image", "none"));
+    assert!(!supports_declaration("mask-image", "none, nonsense"));
+    let doc = Document::empty("css", "Css", 0.);
+    let html = "<div style='color:red;mask:linear-gradient(black,black) 0 0/10px 10px;-webkit-text-stroke:2px blue'>\
+        <div style='color:lime;mask:inherit;-webkit-text-stroke:inherit'>A</div></div>\
+        <p style='white-space:nowrap;text-wrap-style:balance'>B</p><p style='white-space:pre-wrap;text-wrap-style:balance'>C</p>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Css", plan.operations)).expect("insert").document;
+    let tree = StyledTree::build(&doc, &doc.roots, Env { viewport: (640., 360.) });
+    let styles: Vec<_> = tree.nodes.iter().filter(|n| matches!(n.tag(), Some("div" | "p"))).map(|n| n.style.clone()).collect();
+    let [outer, inner, line, kept] = &styles[..] else { panic!("four elements") };
+    let mask = |s: &ComputedStyle| s.effects.as_deref().map(|fx| (fx.mask_images.clone(), fx.mask_size.clone()));
+    assert_eq!(mask(inner), mask(outer));
+    assert_eq!(mask(inner).map(|(images, _)| images.len()), Some(1));
+    assert_eq!(inner.text, outer.text);
+    assert_eq!((line.white_space, kept.white_space), (WhiteSpace::NoWrap, WhiteSpace::PreWrap));
+    assert!([line, kept].iter().all(|s| s.text.as_deref().is_some_and(|t| t.balance)));
+}

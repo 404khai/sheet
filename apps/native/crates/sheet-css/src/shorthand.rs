@@ -330,6 +330,8 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
             vec![(format!("{name}-start"), start.into()), (format!("{name}-end"), end.into())]
         }
         "background" => background(v),
+        "mask" | "-webkit-mask" if global => ["image", "position", "size", "repeat"].map(|part| (format!("mask-{part}"), v.to_owned())).to_vec(),
+        "-webkit-text-stroke" if global => ["width", "color"].map(|part| (format!("-webkit-text-stroke-{part}"), v.to_owned())).to_vec(),
         "mask" | "-webkit-mask" => {
             let mut parts: Vec<_> = background(v).into_iter().filter_map(|(k, v)| {
                 let part = k.strip_prefix("background-").filter(|part| *part != "color")?;

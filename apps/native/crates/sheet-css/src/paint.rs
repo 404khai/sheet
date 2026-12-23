@@ -19,11 +19,13 @@ pub enum Space {
     #[default]
     Srgb,
     SrgbLinear,
+    Lab,
+    Lch(HueArc),
     Oklab,
     Oklch(HueArc),
 }
 
-/// Which way around the hue circle an `oklch` gradient goes.
+/// Which way around the hue circle an `lch` or `oklch` gradient goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HueArc {
     #[default]
@@ -46,22 +48,45 @@ impl HueArc {
 }
 
 impl Space {
+    pub(crate) fn parse(name: &str, arc: Option<HueArc>) -> Option<Space> {
+        let arc = arc.unwrap_or_default();
+        Some(match name {
+            "srgb" => Self::Srgb,
+            "srgb-linear" => Self::SrgbLinear,
+            "lab" => Self::Lab,
+            "lch" => Self::Lch(arc),
+            "oklab" => Self::Oklab,
+            "oklch" => Self::Oklch(arc),
+            _ => return None,
+        })
+    }
+
     /// The color `t` of the way from `a` to `b`, faded colors counting for less.
     pub fn mix(self, a: Rgba, b: Rgba, t: f32) -> Rgba {
         let arc = match self {
             Space::Srgb => return a.mix(b, t, false),
             Space::Oklab => return a.mix(b, t, true),
             Space::SrgbLinear => return a.to_linear().mix(b.to_linear(), t, false).to_encoded(),
-            Space::Oklch(arc) => arc,
+            Space::Lab => {
+                let (from, to) = (a.to_lab(), b.to_lab());
+                let alpha = a.a + (b.a - a.a) * t;
+                if alpha <= 0.0 {
+                    return Rgba::TRANSPARENT;
+                }
+                return Rgba::from_lab(std::array::from_fn(|i| (from[i] * a.a * (1.0 - t) + to[i] * b.a * t) / alpha), alpha);
+            }
+            Space::Lch(arc) | Space::Oklch(arc) => arc,
         };
+        let ok = matches!(self, Space::Oklch(_));
+        let gray = if ok { 0.002 } else { 0.1 };
         let polar = |c: Rgba| {
-            let [l, x, y] = c.to_oklab();
+            let [l, x, y] = if ok { c.to_oklab() } else { c.to_lab() };
             (l, x.hypot(y), y.atan2(x).to_degrees().rem_euclid(360.0))
         };
         let ((l0, c0, mut h0), (l1, c1, mut h1)) = (polar(a), polar(b));
         // A gray has no hue of its own, and a transparent color has none to give.
-        if c0 < 0.002 || a.a <= 0.0 { h0 = h1 }
-        if c1 < 0.002 || b.a <= 0.0 { h1 = h0 }
+        if c0 < gray || a.a <= 0.0 { h0 = h1 }
+        if c1 < gray || b.a <= 0.0 { h1 = h0 }
         let mut turn = h1 - h0;
         match arc {
             HueArc::Shorter if turn > 180.0 => turn -= 360.0,
@@ -78,7 +103,8 @@ impl Space {
         }
         let part = |x: f32, y: f32| (x * a.a * (1.0 - t) + y * b.a * t) / alpha;
         let (c, h) = (part(c0, c1), (h0 + turn * t).to_radians());
-        Rgba::from_oklab([part(l0, l1), c * h.cos(), c * h.sin()], alpha)
+        let mixed = [part(l0, l1), c * h.cos(), c * h.sin()];
+        if ok { Rgba::from_oklab(mixed, alpha) } else { Rgba::from_lab(mixed, alpha) }
     }
 }
 
@@ -263,14 +289,7 @@ fn take_space(first: &str) -> (String, Option<Space>) {
     let arc = words.get(at + 2).and_then(|w| HueArc::parse(&w.to_ascii_lowercase()));
     let end = (at + if arc.is_some() { 4 } else { 2 }).min(words.len());
     words.drain(at..end);
-    let space = match name.as_str() {
-        "oklab" | "lab" => Some(Space::Oklab),
-        "oklch" | "lch" => Some(Space::Oklch(arc.unwrap_or_default())),
-        "srgb" => Some(Space::Srgb),
-        "srgb-linear" => Some(Space::SrgbLinear),
-        _ => None,
-    };
-    (words.join(" "), space)
+    (words.join(" "), Space::parse(&name, arc))
 }
 
 /// A gradient mixes in sRGB unless one of its colors is written in a newer space.

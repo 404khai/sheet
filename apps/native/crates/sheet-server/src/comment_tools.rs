@@ -145,8 +145,8 @@ fn crop_area(
                 && let Some(b) = layout.boxes.iter().find(|b| b.styled == *owner && matches!(&b.content, sheet_layout::Content::Text(run) if run.text == node.text))
                 && let sheet_layout::Content::Text(run) = &b.content
             {
-                let [x, y, w, _] = b.rect;
-                let rects: Vec<_> = sheet_render::text_host::review_text_boxes(run, w, *start, *end)
+                let [x, y, w, h] = b.rect;
+                let rects: Vec<_> = sheet_render::text_host::review_text_boxes(run, [w, h], *start, *end)
                     .into_iter().map(|[left, top, w, h]| [x + left, y + top, w, h]).collect();
                 if let Some([left, top, right, bottom]) = rects.iter().map(|[x, y, w, h]| [*x, *y, x + w, y + h])
                     .reduce(|[x, y, r, b], [nx, ny, nr, nb]| [x.min(nx), y.min(ny), r.max(nr), b.max(nb)])

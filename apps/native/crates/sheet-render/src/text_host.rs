@@ -140,8 +140,8 @@ pub(crate) fn decorations(run: &TextRun, w: f32, tint: Option<Color>) -> Vec<Tex
             layout.shaped.font_metrics.first().map_or(2.0, |m| if m.underline_offset < 0.0 { (-m.underline_offset).max(1.0) } else { 2.0 })
         })
     };
-    let draw = |range: std::ops::Range<usize>, kind: TextDecoration, detail: &Option<Arc<TextDetail>>, ink: Rgba| {
-        let line = detail.as_deref().map(|d| d.line).unwrap_or_default();
+    let draw = |range: std::ops::Range<usize>, kind: TextDecoration, detail: Option<&Arc<TextDetail>>, ink: Rgba| {
+        let line = detail.map(|d| d.line).unwrap_or_default();
         let ink = color(line.color.unwrap_or(ink));
         let mut out = kind.with_range(range).color(tint.map_or(ink, |t| t.alpha(t.a * ink.a)));
         out = match line.style {
@@ -160,13 +160,13 @@ pub(crate) fn decorations(run: &TextRun, w: f32, tint: Option<Color>) -> Vec<Tex
         }
     };
     let mut breaks: Vec<usize> = run.text.match_indices('\n').map(|(at, _)| at + 1).collect();
-    if run.wrap && !run.is_vertical() {
+    if run.wrap {
         with_review_text(run, w, |layout, _| breaks.extend((0..layout.len()).filter_map(|i| Some(layout.get(i)?.text_range().end))));
         breaks.sort_unstable();
         breaks.dedup();
     }
     let mut out = Vec::new();
-    let mut add = |range: std::ops::Range<usize>, under: bool, through: bool, detail: &Option<Arc<TextDetail>>, ink: Rgba| {
+    let mut add = |range: std::ops::Range<usize>, under: bool, through: bool, detail: Option<&Arc<TextDetail>>, ink: Rgba| {
         // Line by line, or a line would run on under the space or break that ends it.
         let mut start = range.start;
         for end in breaks.iter().copied().filter(|&at| at > range.start && at < range.end).chain([range.end]) {
@@ -185,11 +185,19 @@ pub(crate) fn decorations(run: &TextRun, w: f32, tint: Option<Color>) -> Vec<Tex
             }
         }
     };
-    add(0..run.text.len(), run.underline, run.line_through, &run.detail, run.base.color);
+    add(0..run.text.len(), run.underline, run.line_through, run.detail.as_ref(), run.base.color);
     for s in &run.spans {
-        add(s.start..s.end, s.underline.is_some(), s.line_through, &s.detail, s.underline.or(s.color).unwrap_or(run.base.color));
+        add(s.start..s.end, s.underline.is_some(), s.line_through, s.detail.as_ref().or(run.detail.as_ref()), s.underline.or(s.color).unwrap_or(run.base.color));
     }
     out
+}
+
+/// How far vertical text stands from the right edge of its `w`×`h` box.
+pub(crate) fn slack(run: &TextRun, [w, h]: [f32; 2]) -> f32 {
+    match run.detail.as_deref().map(|d| d.writing) {
+        Some(sheet_css::style::Writing::VerticalLr) => w - depth(run, h),
+        _ => 0.0,
+    }
 }
 
 /// How much room the run's lines take across them when they are `length` long.
@@ -465,8 +473,38 @@ fn shown(run: &TextRun, cut: Option<&TextRun>) -> usize {
     cut.map_or(run.text.len(), |cut| cut.text.len() - '…'.len_utf8())
 }
 
-/// UTF-8 cursor offsets in one shaped text run. Dragging can cross wrapped lines in that run.
-pub fn review_text_hits(run: &TextRun, width: f32, from: [f32; 2], to: [f32; 2]) -> Option<[usize; 2]> {
+/// How a `w`×`h` box turns the lines of its text: `None` when they run across it.
+struct Turned {
+    left: bool,
+    slack: f32,
+    size: [f32; 2],
+}
+
+impl Turned {
+    fn of(run: &TextRun, size: [f32; 2]) -> Option<Self> {
+        let detail = run.detail.as_deref().filter(|d| d.is_vertical())?;
+        Some(Self { left: detail.writing == sheet_css::style::Writing::SidewaysLr, slack: slack(run, size), size })
+    }
+
+    /// Where a point of the box is along and across its lines.
+    fn to_lines(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let [w, h] = self.size;
+        if self.left { [h - y, x] } else { [y, w - self.slack - x] }
+    }
+
+    /// Where a rectangle of the lines is in the box.
+    fn to_box(&self, [x, y, along, across]: [f32; 4]) -> [f32; 4] {
+        let [w, h] = self.size;
+        if self.left { [y, h - x - along, across, along] } else { [w - self.slack - y - across, x, across, along] }
+    }
+}
+
+/// UTF-8 cursor offsets in one shaped text run, between two points of its `size` box. Dragging
+/// can cross wrapped lines in that run.
+pub fn review_text_hits(run: &TextRun, size: [f32; 2], from: [f32; 2], to: [f32; 2]) -> Option<[usize; 2]> {
+    let turned = Turned::of(run, size);
+    let width = if turned.is_some() { size[1] } else { size[0] };
+    let [from, to] = [from, to].map(|p| turned.as_ref().map_or(p, |t| t.to_lines(p)));
     // Painting centers or ends the last line with its ellipsis.
     let cut = cut_to_limit(run, width);
     let shown = shown(run, cut.as_ref());
@@ -479,10 +517,13 @@ pub fn review_text_hits(run: &TextRun, width: f32, from: [f32; 2], to: [f32; 2])
     })
 }
 
-pub fn review_text_boxes(run: &TextRun, width: f32, start: usize, end: usize) -> Vec<[f32; 4]> {
+/// The rectangles of `start..end` in the run's `size` box, one for each line.
+pub fn review_text_boxes(run: &TextRun, size: [f32; 2], start: usize, end: usize) -> Vec<[f32; 4]> {
     if run.text.get(start..end).is_none_or(str::is_empty) {
         return Vec::new();
     }
+    let turned = Turned::of(run, size);
+    let width = if turned.is_some() { size[1] } else { size[0] };
     // Painting centers or ends the last line with its ellipsis.
     let cut = cut_to_limit(run, width);
     let end = end.min(shown(run, cut.as_ref()));
@@ -494,7 +535,8 @@ pub fn review_text_boxes(run: &TextRun, width: f32, start: usize, end: usize) ->
         rune::text::range_boxes(layout, start, end, false).into_iter().filter_map(|(b, line)| {
             let left = b.x0.max(0.0) as f32;
             let right = (b.x1 as f32).min(width);
-            (line < visible && right > left).then_some([left, b.y0 as f32, right - left, (b.y1 - b.y0) as f32])
+            let rect = [left, b.y0 as f32, right - left, (b.y1 - b.y0) as f32];
+            (line < visible && right > left).then(|| turned.as_ref().map_or(rect, |t| t.to_box(rect)))
         }).collect()
     })
 }

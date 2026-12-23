@@ -19,7 +19,7 @@ pub(super) fn draw(doc: &Document, styled: &StyledTree, b: &LaidBox) -> Option<r
     let [_, _, w, h] = b.rect;
     let mut svg = String::new();
     let mut fonts = Vec::new();
-    write(doc, styled, b.styled, Some((w, h)), styled.nodes[b.styled].style.font_size, &mut svg, &mut fonts);
+    write(doc, styled, b.styled, Some((w, h)), [false; 2], &mut svg, &mut fonts);
     let side = (w.max(h) * SHARPNESS).clamp(64.0, SIDE) as u32;
     effect::kept(format!("{side} {svg}"), || {
         let options = fonts.into_iter().fold(rune::SvgRasterOptions::new(side), rune::SvgRasterOptions::font_bytes);
@@ -61,8 +61,9 @@ fn is_rich(styled: &StyledTree, i: usize, root: bool, dashed: bool) -> bool {
 }
 
 /// Writes node `i` with its styles resolved to attributes. The root takes the size of its box.
-/// `inherited` is its parent's font size, which SVG may set as a bare number CSS doesn't take.
-fn write(doc: &Document, styled: &StyledTree, i: usize, size: Option<(f32, f32)>, inherited: f32, out: &mut String, fonts: &mut Vec<Vec<u8>>) {
+/// `current` says whether its parent's fill and stroke follow the text color, which each element
+/// inside reads anew.
+fn write(doc: &Document, styled: &StyledTree, i: usize, size: Option<(f32, f32)>, mut current: [bool; 2], out: &mut String, fonts: &mut Vec<Vec<u8>>) {
     use std::fmt::Write;
     let node: &Styled = &styled.nodes[i];
     let tag = match &node.source {
@@ -78,9 +79,15 @@ fn write(doc: &Document, styled: &StyledTree, i: usize, size: Option<(f32, f32)>
     if s.display == Display::None {
         return;
     }
-    let above = node.parent.map_or(s.font_size, |p| styled.nodes[p].style.font_size);
-    let font_size = node.attributes.get("font-size").and_then(|v| v.trim().parse().ok())
-        .unwrap_or(if size.is_none() && s.font_size == above { inherited } else { s.font_size });
+    let above = node.parent.filter(|_| size.is_none()).map(|p| &styled.nodes[p].style);
+    let mut inherits = [true; 2];
+    for (k, name) in ["fill", "stroke"].into_iter().enumerate() {
+        let Some(value) = node.attributes.get(name).map(|v| v.trim()) else { continue };
+        let paint = parse_color(value);
+        if paint.is_some() || value == "none" || value.starts_with("url(") {
+            (inherits[k], current[k]) = (false, paint == Some(ColorValue::Current));
+        }
+    }
     let _ = write!(out, "<{tag}");
     let mut set = |name: &str, value: &str| {
         let _ = write!(out, " {name}=\"");
@@ -92,13 +99,18 @@ fn write(doc: &Document, styled: &StyledTree, i: usize, size: Option<(f32, f32)>
         let sized = size.is_some() && matches!(name.as_str(), "width" | "height" | "xmlns" | "opacity" | "x" | "y");
         let typed = text && matches!(name.as_str(), "font-family" | "font-size" | "font-weight" | "font-style" | "letter-spacing");
         // An event handler or a style could only be ignored, or repeat what is resolved here.
-        if sized || typed || matches!(name.as_str(), "style" | "class") || name.starts_with("on") || name.starts_with("data-") {
+        if sized || typed || matches!(name.as_str(), "style" | "class" | "visibility") || inherits[0] && name == "fill" || inherits[1] && name == "stroke" || name.starts_with("on") || name.starts_with("data-") {
             continue;
         }
         if value.trim().eq_ignore_ascii_case("currentcolor") {
             set(name, &hex(s.color));
         } else {
             set(name, value);
+        }
+    }
+    for (k, name) in ["fill", "stroke"].into_iter().enumerate() {
+        if inherits[k] && current[k] && above.is_some_and(|above| above.color != s.color) {
+            set(name, &hex(s.color));
         }
     }
     if let Some((w, h)) = size {
@@ -117,22 +129,22 @@ fn write(doc: &Document, styled: &StyledTree, i: usize, size: Option<(f32, f32)>
         }).collect();
         let face = crate::fonts::face(&words, s);
         set("font-family", face.as_ref().map_or(&s.font_family, |(family, _)| family));
-        set("font-size", &font_size.to_string());
+        set("font-size", &s.font_size.to_string());
         set("font-weight", &s.font_weight.to_string());
         set("font-style", if s.italic { "italic" } else { "normal" });
-        if s.letter_spacing != 0.0 {
+        if s.letter_spacing != 0.0 || above.is_some_and(|above| above.letter_spacing != 0.0) {
             set("letter-spacing", &s.letter_spacing.to_string());
         }
         if let Some((_, bytes)) = face && !fonts.contains(&bytes) {
             fonts.push(bytes);
         }
     }
-    if !s.visible {
-        set("visibility", "hidden");
+    if s.visible != above.is_none_or(|above| above.visible) {
+        set("visibility", if s.visible { "visible" } else { "hidden" });
     }
     out.push('>');
     for &child in &node.children {
-        write(doc, styled, child, None, font_size, out, fonts);
+        write(doc, styled, child, None, current, out, fonts);
     }
     let _ = write!(out, "</{tag}>");
 }

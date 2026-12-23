@@ -142,6 +142,59 @@ pub(crate) fn face(text: &str, s: &sheet_css::ComputedStyle) -> Option<(String, 
     })
 }
 
+/// The fonts an SVG file's text may be drawn with. The first also stands in for the families
+/// Sheet doesn't have.
+pub(crate) fn for_svg(svg: &str) -> Vec<Vec<u8>> {
+    const MOST: usize = 32;
+    const MOST_BYTES: usize = 48 << 20;
+    if !svg.contains("<text") {
+        return Vec::new();
+    }
+    let svg = svg.replace("&quot;", "'");
+    // Every value `name` has, as an attribute or in a style.
+    let values = |name: &str| -> Vec<String> {
+        svg.match_indices(name).filter_map(|(at, _)| {
+            let value = svg[at + name.len()..].trim_start().strip_prefix(['=', ':'])?.trim_start();
+            let value = value.strip_prefix(['"', '\'']).unwrap_or(value).trim_start_matches(['"', '\'']);
+            Some(value.split(['"', '\'', ';', ',', '}', '<', '>', '!']).next()?.trim().to_owned())
+        }).collect()
+    };
+    let mut families = vec!["sans-serif".to_owned()];
+    families.extend(values("font-family"));
+    let mut weights = vec![400.0];
+    weights.extend(values("font-weight").iter().filter_map(|v| if v == "bold" { Some(700.0) } else { v.parse::<f32>().ok() }));
+    let mut words = String::new();
+    for part in svg.split('<').filter_map(|part| part.split_once('>')) {
+        words.push_str(part.1);
+    }
+    let scripts: String = words.chars().filter(|c| c.is_alphabetic() && !c.is_ascii()).collect();
+    // Each family, weight and slant once, however many elements ask for it.
+    let mut seen = std::collections::HashSet::new();
+    families.retain(|family| seen.insert(family.clone()));
+    weights.sort_by(f32::total_cmp);
+    weights.dedup();
+    families.truncate(MOST);
+    weights.truncate(9);
+    let italics = if svg.contains("italic") || svg.contains("oblique") { &[false, true][..] } else { &[false] };
+    let mut fonts: Vec<Vec<u8>> = Vec::new();
+    let mut bytes = 0;
+    for family in &families {
+        for &font_weight in &weights {
+            for &italic in italics {
+                let style = sheet_css::ComputedStyle { font_family: family.as_str().into(), font_weight, italic, ..sheet_css::ComputedStyle::root() };
+                for text in ["x", &scripts] {
+                    let Some((_, font)) = face(text, &style) else { continue };
+                    if fonts.len() < MOST && bytes + font.len() <= MOST_BYTES && !fonts.contains(&font) {
+                        bytes += font.len();
+                        fonts.push(font);
+                    }
+                }
+            }
+        }
+    }
+    fonts
+}
+
 pub fn sample(family: &str, weight: u16, italic: bool, text: &str) -> Vec<ResolvedFont> {
     register();
     resolve([text], family, weight.into(), 16., italic)

@@ -602,9 +602,9 @@ fn intrinsic_text_width_fits_in_layout_review_and_raster_at_both_scales() {
         let (natural, height) = host.measure_text(run, None);
         assert_eq!(host.measure_text(run, Some(natural)).1, height, "{label}");
         assert_eq!(text_host::with_review_text(run, rect[2], |_, n| n), lines, "{label}");
-        let hits = text_host::review_text_hits(run, rect[2], [0., 5.], [rect[2], rect[3] - 5.]).expect("hits");
+        let hits = text_host::review_text_hits(run, [rect[2], rect[3]], [0., 5.], [rect[2], rect[3] - 5.]).expect("hits");
         assert_eq!(hits, [0, run.text.len()], "{label}");
-        let boxes = text_host::review_text_boxes(run, rect[2], 0, run.text.len());
+        let boxes = text_host::review_text_boxes(run, [rect[2], rect[3]], 0, run.text.len());
         assert!(!boxes.is_empty() && boxes.iter().all(|b| b[0] + b[2] <= rect[2] + 0.0001), "{label}: {boxes:?}");
         assert_eq!(boxes.iter().any(|b| b[1] >= 19.), lines == 2, "{label}: {boxes:?}");
     }
@@ -1059,7 +1059,7 @@ fn right_to_left_rows_grids_alignment_and_isolates_match_the_browser() {
     // Ink of a paragraph, from the shaped glyphs, inside its box.
     let ink = |s: &str| {
         let (run, rect) = text(s);
-        let boxes = text_host::review_text_boxes(run, rect[2], 0, run.text.len());
+        let boxes = text_host::review_text_boxes(run, [rect[2], rect[3]], 0, run.text.len());
         let left = boxes.iter().map(|b| b[0]).fold(f32::MAX, f32::min);
         let right = boxes.iter().map(|b| b[0] + b[2]).fold(f32::MIN, f32::max);
         (left, right, rect[2])
@@ -1078,7 +1078,7 @@ fn right_to_left_rows_grids_alignment_and_isolates_match_the_browser() {
     assert!(run.text.contains('\u{2066}') && run.text.contains('\u{2069}'), "{:?}", run.text);
     let at = |needle: &str| {
         let start = run.text.find(needle).expect("needle");
-        text_host::review_text_boxes(run, rect[2], start, start + needle.len())[0][0]
+        text_host::review_text_boxes(run, [rect[2], rect[3]], start, start + needle.len())[0][0]
     };
     assert!(at("+") < at("72"), "+ at {} and 72 at {}", at("+"), at("72"));
     // The Hebrew word before the span is at the right, the one after it at the left.
@@ -1703,19 +1703,20 @@ fn highlights_follow_the_ellipsis_of_a_centered_line_limit() {
     let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
     let doc = doc.apply(&sheet_model::Transaction::new("Cut", import.operations)).expect("insert").document;
     let (_, layout) = lay_out(&doc, &None, no_images());
-    let (run, w) = layout.boxes.iter().find_map(|b| match &b.content { Content::Text(run) => Some((run, b.rect[2])), _ => None }).expect("text");
+    let (run, size) = layout.boxes.iter().find_map(|b| match &b.content { Content::Text(run) => Some((run, b.rect)), _ => None }).expect("text");
+    let (w, size) = (size[2], [size[2], size[3]]);
     let four = run.text.find("four").expect("four");
-    let [[x, _, width, _]] = crate::text_host::review_text_boxes(run, w, four, four + 4)[..] else { panic!("one box") };
+    let [[x, _, width, _]] = crate::text_host::review_text_boxes(run, size, four, four + 4)[..] else { panic!("one box") };
     // The second line is "four…", so the room right of the word is wider by the ellipsis.
     let ellipsis = w - (x + width) - x;
     assert!(ellipsis > 8.0, "room for the ellipsis: {ellipsis}");
     // Text the limit hides has no highlight, and doesn't light up the ellipsis.
-    let all = crate::text_host::review_text_boxes(run, w, 0, run.text.len());
+    let all = crate::text_host::review_text_boxes(run, size, 0, run.text.len());
     let [_, [last_x, _, last_width, _]] = all[..] else { panic!("one box per line: {all:?}") };
     assert_eq!([last_x, last_width], [x, width]);
-    assert_eq!(crate::text_host::review_text_boxes(run, w, four + 5, run.text.len()), Vec::<[f32; 4]>::new());
+    assert_eq!(crate::text_host::review_text_boxes(run, size, four + 5, run.text.len()), Vec::<[f32; 4]>::new());
     // Past the ellipsis is the end of the text that shows.
-    assert_eq!(crate::text_host::review_text_hits(run, w, [x + 1.0, 30.0], [w, 30.0]), Some([four, four + 4]));
+    assert_eq!(crate::text_host::review_text_hits(run, size, [x + 1.0, 30.0], [w, 30.0]), Some([four, four + 4]));
 }
 
 /// Draws `tiles` as 40×40 boxes in one row, and reads pixels at (tile, x, y).
@@ -1958,4 +1959,145 @@ fn missing_pictures_keep_the_color_and_svg_pictures_keep_their_shadow() {
     for (tile, x, want) in [(0, 20, [255, 0, 0]), (1, 5, [255, 0, 0]), (1, 15, [255; 3]), (1, 25, [0, 0, 255]), (2, 30, [255, 0, 0])] {
         assert!(near(&at(tile, x, 20), want), "tile {tile} at {x}: {:?}", at(tile, x, 20));
     }
+}
+
+#[test]
+fn svg_pictures_inherit_colors_visibility_and_sizes_at_each_shape() {
+    let svg = |attributes: &str, body: &str| format!("<svg width='40' height='40' viewBox='0 0 40 40' style='display:block' {attributes}>{body}</svg>");
+    let file = |body: &str| format!("<img style='display:block;width:40px;height:40px' src=\"data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2740%27 height=%2740%27%3E{body}%3C/svg%3E\">");
+    let tiles = [
+        svg("fill='currentColor' color='red'", "<g color='blue'><rect width='40' height='40' fill-rule='evenodd'/></g>"),
+        svg("", "<g style='visibility:hidden'><rect style='visibility:visible' width='20' height='40' fill='#00f' fill-rule='evenodd'/><rect x='20' width='20' height='40' fill='#f00'/></g>"),
+        svg("", "<text x='2' y='38' font-size='30' font-family='Inter' font-weight='900' fill='#00f'><tspan font-size='2em'>I</tspan></text>"),
+        file("%3Ctext x=%272%27 y=%2738%27 font-size=%2760%27 font-weight=%27900%27 fill=%27%2300f%27%3EI%3C/text%3E"),
+    ];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    for (tile, x, want) in [(0, 20, [0, 0, 255]), (1, 10, [0, 0, 255]), (1, 30, [255; 3])] {
+        assert!(near(&at(tile, x, 20), want), "tile {tile} at {x}: {:?}", at(tile, x, 20));
+    }
+    // Letters as tall as the box.
+    for tile in [2, 3] {
+        assert!((0..40).any(|x| near(&at(tile, x, 5), [0, 0, 255]) && near(&at(tile, x, 30), [0, 0, 255])), "tile {tile}");
+    }
+}
+
+#[test]
+fn missing_pictures_are_clear_layers_that_keep_the_rest() {
+    let Some(at) = tiles_or_skip(&[
+        "<div style='width:40px;height:40px;background-color:#f00;background-image:linear-gradient(90deg,#0f0 50%,transparent 50%),url(asset:missing);background-blend-mode:normal,multiply'></div>",
+        "<div style='width:40px;height:40px;background:#f00;clip-path:circle(25%);mask-image:url(asset:missing)'></div>",
+        "<div style='width:40px;height:40px;background:#f00;clip-path:circle(25%);mask-image:url(asset:missing),linear-gradient(#000,#000)'></div>",
+    ]) else { return };
+    for (tile, x, want) in [(0, 10, [0, 255, 0]), (0, 30, [255, 0, 0]), (1, 20, [255; 3]), (1, 2, [255; 3]), (2, 20, [255, 0, 0]), (2, 2, [255; 3])] {
+        assert!(near(&at(tile, x, 20), want), "tile {tile} at {x}: {:?}", at(tile, x, 20));
+    }
+}
+
+#[test]
+fn color_filters_clamp_one_after_another() {
+    let tile = |filter: &str| format!("<div style='width:40px;height:40px;background:#fff;filter:{filter}'></div>");
+    let filters = [
+        ("brightness(2) brightness(.5)", [128; 3]), ("brightness(.5) brightness(2)", [255; 3]), ("invert(1) brightness(.5)", [0; 3]),
+        ("brightness(2) opacity(.5) brightness(.5) contrast(3) brightness(2) contrast(2) brightness(.5)", [192; 3]),
+    ];
+    let html: Vec<_> = filters.iter().map(|(filter, _)| tile(filter)).collect();
+    let Some(at) = tiles_or_skip(&html.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    for (i, (filter, want)) in filters.iter().enumerate() {
+        assert!(near(&at(i, 20, 20), *want), "{filter}: {:?}", at(i, 20, 20));
+    }
+}
+
+#[test]
+fn rounded_borders_keep_the_style_of_each_side() {
+    let Some(at) = tiles_or_skip(&[
+        "<div style='box-sizing:border-box;width:40px;height:40px;border:6px dashed #f00;border-right-color:#00f;border-radius:8px'></div>",
+        "<div style='box-sizing:border-box;width:40px;height:40px;border:9px double #f00;border-right-color:#00f;border-radius:12px'></div>",
+        "<div style='box-sizing:border-box;width:40px;height:40px;border:6px solid #f00;border-right-color:#00f;border-radius:12px'></div>",
+    ]) else { return };
+    let red = |tile, x, y| near(&at(tile, x, y), [255, 0, 0]);
+    let blue = |tile, x, y| near(&at(tile, x, y), [0, 0, 255]);
+    let white = |tile, x, y| near(&at(tile, x, y), [255; 3]);
+    assert!((8..32).any(|x| red(0, x, 3)) && (8..32).any(|x| white(0, x, 3)), "dashes along the top");
+    assert!((8..32).any(|y| blue(0, 37, y)) && (8..32).any(|y| white(0, 37, y)), "dashes along the right");
+    assert!(red(1, 20, 1) && white(1, 20, 4) && red(1, 20, 7) && blue(1, 38, 20) && white(1, 35, 20) && blue(1, 32, 20), "two lines");
+    // The colors meet in the middle of the corner, and the line is as wide there.
+    assert!(red(2, 20, 3) && blue(2, 37, 20) && red(2, 3, 20) && red(2, 30, 3) && blue(2, 36, 10) && white(2, 38, 1), "a solid ring");
+    assert!((0..40).all(|x| !blue(2, x, 1)));
+}
+
+#[test]
+fn a_layer_mixes_with_what_lies_behind_clear_boxes_around_it() {
+    let layer = "<div style='position:absolute;inset:0;background:#fff;mix-blend-mode:difference'></div>";
+    let behind = "<div style='position:absolute;left:0;top:0;width:20px;height:40px;background:#000'></div>";
+    let tile = |wrapper: &str| format!("<div style='position:relative;width:40px;height:40px;background:#fff'>{behind}<div style='position:absolute;inset:0;{wrapper}'>{layer}</div></div>");
+    let Some(at) = tiles_or_skip(&[&tile(""), &tile("background:rgba(0,0,0,.5)"), &tile("background:#fff")]) else { return };
+    for (i, x, want) in [(0, 10, [255; 3]), (0, 30, [0; 3]), (1, 10, [255; 3]), (1, 30, [127; 3]), (2, 10, [0; 3]), (2, 30, [0; 3])] {
+        assert!(near(&at(i, x, 20), want), "tile {i} at {x}: {:?}", at(i, x, 20));
+    }
+}
+
+#[test]
+fn inline_text_has_its_own_outline_fill_and_underline() {
+    let text = |css: &str, span: &str| format!("<p style='margin:0;width:40px;height:40px;font:900 40px/40px Inter;{css}'><span style='{span}'>H</span></p>");
+    let tiles = [
+        text("", "color:transparent;-webkit-text-stroke:4px #00f"),
+        text("color:#ff0;-webkit-text-stroke:4px #00f", "-webkit-text-stroke:0"),
+        text("color:transparent;background:#f00;background-clip:text", "background:#00f;background-clip:text"),
+    ];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let count = |tile: usize, color: [u8; 3]| (0..40).flat_map(|x| (0..40).map(move |y| (x, y))).filter(|&(x, y)| near(&at(tile, x, y), color)).count();
+    assert!(count(0, [0, 0, 255]) > 60, "an outline of its own");
+    assert_eq!(count(1, [0, 0, 255]), 0, "or none");
+    assert!(count(1, [255, 255, 0]) > 40);
+    assert!(count(2, [0, 0, 255]) > 40 && count(2, [255, 0, 0]) == 0, "its own background");
+    let html = "<p style='margin:0;font:16px/20px Inter;text-decoration-style:wavy'>One <span style='text-decoration-line:underline;text-decoration-style:wavy'>two</span></p>";
+    let doc = Document::empty("line", "Line", 0.);
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Line", plan.operations)).expect("insert").document;
+    let (_, layout) = lay_out(&doc, &None, no_images());
+    let run = layout.boxes.iter().find_map(|b| match &b.content { sheet_layout::Content::Text(run) => Some(run), _ => None }).expect("text");
+    let lines = crate::text_host::decorations(run, 400.0, None);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0], rune::text::TextDecoration::underline(4..7).color(rune::Color::BLACK).wavy());
+}
+
+#[test]
+fn vertical_text_is_hit_highlighted_and_limited_where_it_is_painted() {
+    let lay = |css: &str| {
+        let base = Document::empty("text", "Text", 0.);
+        let html = format!("<p style='margin:0;font:16px/20px Inter;{css}'>one two three four five six</p>");
+        let plan = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let doc = base.apply(&sheet_model::Transaction::new("Text", plan.operations)).expect("insert").document;
+        let (_, layout) = lay_out(&doc, &None, no_images());
+        layout.boxes.iter().find_map(|b| match &b.content { sheet_layout::Content::Text(run) => Some(([b.rect[2], b.rect[3]], run.as_ref().clone())), _ => None }).expect("text")
+    };
+    for (writing, first) in [("vertical-rl", [50.0, 0.0]), ("vertical-lr", [50.0, 0.0]), ("sideways-lr", [10.0, 100.0])] {
+        let (size, run) = lay(&format!("width:60px;height:100px;writing-mode:{writing}"));
+        let boxes = crate::text_host::review_text_boxes(&run, size, 0, 3);
+        let [[x, y, w, h]] = boxes[..] else { panic!("{writing}: {boxes:?}") };
+        assert!(h > w * 1.2, "{writing}: the word runs down the box: {boxes:?}");
+        if writing != "vertical-lr" {
+            assert!((x..x + w).contains(&first[0]) && (y - 1.0..=y + h + 1.0).contains(&first[1]), "{writing}: {boxes:?}");
+        }
+        // Between the middle of the word's two ends, whichever way it runs.
+        let (top, bottom) = ([x + w / 2.0, y + 0.5], [x + w / 2.0, y + h - 0.5]);
+        let hits = crate::text_host::review_text_hits(&run, size, top, bottom).expect("hits");
+        assert_eq!(hits, if writing == "sideways-lr" { [3, 0] } else { [0, 3] }, "{writing}");
+    }
+    let free = lay("width:fit-content;height:100px;writing-mode:vertical-rl").0;
+    let limited = lay("width:fit-content;height:100px;writing-mode:vertical-rl;overflow:hidden;line-clamp:1").0;
+    assert!(free[0] >= 40.0, "{free:?}");
+    assert_eq!(limited[0], 20.0);
+}
+
+#[test]
+fn a_tile_counts_the_stops_its_gradient_has_at_its_real_length() {
+    let css = "background-image:repeating-linear-gradient(45deg in oklab, red 0px, blue 10px)";
+    let layers = layers_of(css, 1000.0, 1000.0);
+    let end = layers.iter().map(|layer| match layer {
+        crate::paint::Layer::Linear(_, stops, ..) => stops.last().map_or(0.0, |(at, _)| *at),
+        other => panic!("not a linear layer: {other:?}"),
+    }).fold(0.0, f32::max);
+    // A ramp cut short ends before its line does.
+    assert!(end > 0.99, "{end} after {} layers", layers.len());
 }
