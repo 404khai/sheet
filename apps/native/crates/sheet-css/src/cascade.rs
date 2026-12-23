@@ -9,7 +9,7 @@ use std::sync::Arc;
 use sheet_model::{Condition, Document, Node, NodeId};
 
 use crate::container::{Container, ContainerQuery, ContainerSizes};
-use crate::selector::{AttrOp, Element, Selector, Specificity, matches, parse_list};
+use crate::selector::{AttrOp, Element, Selector, Specificity, matches, parse_for_matching};
 use crate::shorthand::expand_into;
 use crate::style::{ComputedStyle, compute_slice};
 
@@ -400,7 +400,10 @@ impl Sheets {
                     Condition::Container { query } => Some(ContainerQuery::parse(query)),
                     _ => None,
                 }).collect();
-                let Some(selectors) = parse_list(&rule.selector) else { continue };
+                let selectors = parse_for_matching(&rule.selector).selectors;
+                if selectors.is_empty() {
+                    continue;
+                }
                 let declarations = rule
                     .declarations
                     .iter()

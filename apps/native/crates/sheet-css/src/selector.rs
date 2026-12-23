@@ -121,12 +121,32 @@ pub trait Element: Copy {
     }
 }
 
-pub fn parse_list(s: &str) -> Option<Vec<Selector>> {
-    let mut out = Vec::new();
+/// A selector list read for matching, where a member the matcher cannot represent costs only
+/// itself: `*, *::before` is valid CSS whose second member styles a box no document node stands
+/// for, so the `*` still reaches every element.
+pub struct ParsedList {
+    pub selectors: Vec<Selector>,
+    /// Members left out, so a caller that keeps an unparsed selector verbatim can tell a whole
+    /// list from a partial one.
+    pub skipped: usize,
+}
+
+pub fn parse_for_matching(s: &str) -> ParsedList {
+    let mut out = ParsedList { selectors: Vec::new(), skipped: 0 };
     for part in crate::tokens::split_top(s, ',') {
-        out.push(parse_complex(part)?);
+        match parse_complex(part) {
+            Some(selector) => out.selectors.push(selector),
+            None => out.skipped += 1,
+        }
     }
-    if out.is_empty() { None } else { Some(out) }
+    out
+}
+
+/// The whole list, or `None` when any member does not parse. The web export keeps such a
+/// selector verbatim, so a partial list would lose rules it must keep.
+pub fn parse_list(s: &str) -> Option<Vec<Selector>> {
+    let parsed = parse_for_matching(s);
+    (parsed.skipped == 0 && !parsed.selectors.is_empty()).then_some(parsed.selectors)
 }
 
 struct Cursor<'a> {

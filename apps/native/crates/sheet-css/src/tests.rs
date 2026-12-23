@@ -688,3 +688,17 @@ fn a_span_that_drops_a_feature_gets_the_shapers_default_back() {
         assert_eq!(span.opentype_features_over(&base).as_deref(), Some(format!("'{tag}' {default}").as_str()));
     }
 }
+
+#[test]
+fn selector_list_keeps_the_members_the_matcher_can_use() {
+    let page = |reset: &str| {
+        let mut d = Document::empty("d", "Reset", 0.0);
+        let html = format!("<style>{reset} .a {{ width: 300px; padding: 20px }}</style><div class=\"a\">box</div>");
+        let import = d.import_html(&html, sheet_model::html::Target::Append { parent: None }).unwrap();
+        d = d.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+        let tree = StyledTree::build(&d, &d.roots, Env { viewport: (1440.0, 900.0) });
+        tree.nodes[tree.by_id[&d.roots[0]]].style.box_sizing_border
+    };
+    assert!(page("* { box-sizing: border-box }"), "a bare `*` reset reaches the element");
+    assert!(page("*, *::before, *::after { box-sizing: border-box }"), "the `*` member of a selector list still reaches the element");
+}

@@ -1582,3 +1582,39 @@ fn svg_gradients_resolve_stop_color_and_transforms_flip_shapes() {
     assert!(left[0] > 240 && left[1] > 240 && left[2] > 240, "left half should stay white: {left:?}");
     assert!(right[0] > 200 && right[1] > 80 && right[2] < 40, "right half should paint warm orange, not black: {right:?}");
 }
+
+/// Report item 13, from the reporter's own two pages: the bare `*` reset (17) has always sized
+/// the border box, while `*, *::before, *::after` (18) lost the whole list to its pseudo-element
+/// members, so `.a` grew past the 300px it asks for.
+#[test]
+fn a_universal_reset_sizes_the_border_box_with_and_without_pseudo_members() {
+    let page = |reset: &str| {
+        let doc = Document::empty("box", "BoxSizing", 0.);
+        let html = format!(
+            "<style>{reset} .page {{ width: 600px; padding: 16px }} .row {{ margin: 0 0 12px }}\
+             .a {{ width: 300px; padding: 20px; background: #eee; border: 1px solid #999 }}\
+             .b {{ width: 300px; padding: 20px; box-sizing: border-box; background: #dfe; border: 1px solid #999 }}</style>\
+             <div class=\"page\"><div class=\"row\">A</div><div class=\"a\">A</div>\
+             <div class=\"row\">B</div><div class=\"b\">B</div></div>"
+        );
+        let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        doc.apply(&sheet_model::Transaction::new("BoxSizing", plan.operations)).expect("insert").document
+    };
+    let width = |doc: &Document, class: &str| {
+        let id = doc
+            .nodes
+            .iter()
+            .find(|(_, node)| matches!(node, Node::Element(e) if e.attributes.get("class").is_some_and(|c| c == class)))
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| panic!("no element carries {class}"));
+        let (_styled, layout) = lay_out_in(doc, &Default::default(), (1440.0, 900.0), no_images());
+        let index = layout.by_node.get(&id).copied().unwrap_or_else(|| panic!("{class} has no box"));
+        layout.boxes[index].rect[2]
+    };
+    let star = page("* { box-sizing: border-box; }");
+    assert_eq!(width(&star, "a"), 300.0, "the bare `*` reset sizes the border box");
+    assert_eq!(width(&star, "b"), 300.0, "the control keeps its own border box");
+    let list = page("*, *::before, *::after { box-sizing: border-box; }");
+    assert_eq!(width(&list, "a"), 300.0, "the list keeps the `*` member it can match");
+    assert_eq!(width(&list, "b"), 300.0, "the control keeps its own border box");
+}
