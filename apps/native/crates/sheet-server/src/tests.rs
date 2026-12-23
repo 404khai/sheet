@@ -1693,6 +1693,46 @@ fn write_html_returns_named_ids_for_data_name_elements() {
 }
 
 #[test]
+fn write_html_keeps_the_layer_when_a_replacement_holds_no_markup() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    let design = call(addr, &sid, "createDesign", json!({"name":"Replace"})).0["id"].clone();
+    let written = call(addr, &sid, "writeHtml", json!({"designId":design,"html":"<main style='width:200px;height:100px'><p>Keep me</p></main>"})).0;
+    let frame = &written["rootIds"][0];
+    let read = || call(addr, &sid, "getWebDocument", json!({"designId":design})).0;
+    let before = read();
+    let css = "<style>main{color:red}</style>";
+    for html in [css, " <style>main{color:red}</style> ", "<!-- later -->", " <!-- later --> ", "   ", "\t", " \n "] {
+        for extra in [json!({}), json!({"cssScope":"local"}), json!({"preview":"final"})] {
+            let mut args = json!({"designId":design,"replaceId":frame,"html":html,"idempotencyKey":"swap","expectedRevision":1});
+            args.as_object_mut().expect("arguments").extend(extra.as_object().cloned().expect("options"));
+            let (reply, failed) = call(addr, &sid, "writeHtml", args);
+            let kept = read()["document"]["nodes"].get(frame.as_str().expect("frame")).is_some();
+            assert!(failed && kept, "{html:?} {extra}: failed={failed} kept={kept} {reply}");
+            assert!(reply.as_str().is_some_and(|e| e.contains("replacement markup") && e.contains("nothing was changed")), "{reply}");
+        }
+    }
+    assert_eq!(read(), before);
+
+    // The refusals left the retry key free, and CSS alone still appends.
+    let (swap, failed) = call(addr, &sid, "writeHtml", json!({"designId":design,"replaceId":frame,"html":"<main>New</main>","idempotencyKey":"swap","expectedRevision":1}));
+    assert!(!failed && swap["revision"] == 2, "{swap}");
+    let (styles, failed) = call(addr, &sid, "writeHtml", json!({"designId":design,"html":css}));
+    assert!(!failed && styles["applied"] == true && styles["rules"] == 1, "{styles}");
+    disconnect(addr, &sid);
+}
+
+#[test]
+fn agent_guidance_does_not_take_revision_zero_for_a_blank_design() {
+    for text in [crate::INSTRUCTIONS, crate::TOOLS_JSON] {
+        let line = text.lines().find(|line| line.contains("revision 0"));
+        assert!(line.is_none(), "Git imports hold layers at revision 0, but agents are told: {line:?}");
+        assert!(text.contains("blank:true"));
+    }
+}
+
+#[test]
 fn write_html_warns_about_css_it_keeps_but_does_not_draw() {
     let db = sheet_db::Db::in_memory().expect("database");
     let design = db.create("Unrendered").expect("design").id;

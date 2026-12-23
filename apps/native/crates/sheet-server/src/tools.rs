@@ -646,7 +646,12 @@ impl Call<'_> {
                     list.into_iter()
                         .map(|d| {
                             let agents: Vec<String> = self.presence.in_design(&d.id, now).into_iter().filter(|a| a.agent.session != self.agent.session).map(|a| a.agent.name.clone()).collect();
-                            with_open_info(&d.id, json!({ "id": d.id, "name": d.name, "revision": d.revision, "updatedAt": iso(d.updated_at), "agents": agents }))
+                            let mut row = json!({ "id": d.id, "name": d.name, "revision": d.revision, "updatedAt": iso(d.updated_at), "agents": agents });
+                            // Git imports start at revision 0 with layers, so check the document without evicting active snapshots.
+                            if d.revision == 0 && db.get(&d.id).is_ok_and(|r| !r.document.differs(&Document::empty("", &d.name, 0.))) {
+                                row["blank"] = json!(true);
+                            }
+                            with_open_info(&d.id, row)
                         })
                         .collect(),
                 ))

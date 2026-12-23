@@ -115,3 +115,34 @@ fn agents_publish_only_the_requested_version_and_branch_to_a_configured_remote()
     assert!(opened["draftId"].is_string());
     assert_eq!(call("gitStatus", &opened)["branch"], "review");
 }
+
+#[test]
+fn a_design_opened_from_git_at_revision_zero_is_not_listed_as_blank() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    git(tmp.path(), &["init", "-q", "-b", "main"]);
+    let author = sheet_db::Db::in_memory().expect("author");
+    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let id = author.create("Imported").expect("design").id;
+    let ctx = crate::tools::Ctx { db: &author, addr: None, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &Default::default() };
+    let frame = ctx.call("createFrame", &json!({"designId":id, "name":"Details", "width":320, "height":480})).unwrap_or_else(|e| panic!("{}", e.0));
+    let version = author.save_version(&id, "First", &author.get(&id).expect("design").document).expect("version");
+    let link = author.connect_repository(&id, None, tmp.path()).expect("connect");
+    author.publish_version(&id, None, &version, &link).expect("write");
+
+    let db = sheet_db::Db::in_memory().expect("reader");
+    db.open_repository(tmp.path()).expect("open");
+    let scratch = db.create("Scratch").expect("design").id;
+    let ctx = crate::tools::Ctx { db: &db, ..ctx };
+    let list = || {
+        let rows = ctx.call("listDesigns", &json!({})).unwrap_or_else(|e| panic!("{}", e.0));
+        let row = |id: &str| rows.as_array().expect("designs").iter().find(|d| d["id"] == id).expect("listed").clone();
+        (row(&id), row(&scratch))
+    };
+    let (imported, blank) = list();
+    assert!(db.get(&id).expect("imported").document.nodes.contains_key(frame["frameId"].as_str().expect("frame")));
+    assert_eq!((&imported["revision"], &blank["revision"]), (&json!(0), &json!(0)));
+    assert!(imported.get("blank").is_none(), "{imported}");
+    assert_eq!(blank["blank"], true, "{blank}");
+    ctx.call("writeHtml", &json!({"designId":scratch, "html":"<main/>"})).unwrap_or_else(|e| panic!("{}", e.0));
+    assert!(list().1.get("blank").is_none());
+}
