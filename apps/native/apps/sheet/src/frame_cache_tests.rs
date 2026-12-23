@@ -20,11 +20,25 @@ fn fixture(root_style: &str, content: &str, media: bool) -> bool {
 
 #[test]
 fn backdrop_requires_an_opaque_clipped_root() {
-    let glass = "<aside style='backdrop-filter:blur(16px)'>Glass</aside>";
+    let glass = "<aside style='margin:16px;width:305px;height:172px;backdrop-filter:blur(16px)'>Glass</aside>";
     assert!(fixture("background:#d8e4f8", glass, false));
     assert!(!fixture("background:#d8e4f880", glass, false));
     assert!(!fixture("background:#d8e4f8;overflow:visible", glass, false));
     assert!(!fixture("background:#d8e4f8;backdrop-filter:blur(16px)", "", false));
+}
+
+#[test]
+fn backdrop_must_be_inset_from_every_frame_edge() {
+    let inset = |left, top, right, bottom| {
+        let glass = format!("<aside style='position:absolute;left:{left}px;top:{top}px;right:{right}px;bottom:{bottom}px;backdrop-filter:blur(16px)'>Glass</aside>");
+        fixture("position:relative;background:#d8e4f8", &glass, false)
+    };
+    assert!(inset(16, 16, 16, 16));
+    assert!(inset(24, 35, 31, 23));
+    assert!(!inset(0, 16, 16, 16));
+    assert!(!inset(16, 15, 16, 16));
+    assert!(!inset(16, 16, 15, 16));
+    assert!(!inset(16, 16, 16, 15));
 }
 
 #[test]

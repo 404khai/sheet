@@ -178,6 +178,7 @@ pub(crate) fn eligible(paint: &Paint<'_>, root: usize) -> bool {
     if !style.transforms().is_empty() || style.backdrop_blur() > 0.0 {
         return false;
     }
+    let [rx, ry, rw, rh] = b.rect;
     let opaque_backdrop = clips(style) && style.background_color.a >= 0.999 && style.opacity >= 0.999
         && style.radius.iter().all(|r| r.fixed() == Some(0.0));
     let (mut backdrop, mut blur, mut image) = (false, false, false);
@@ -193,14 +194,22 @@ pub(crate) fn eligible(paint: &Paint<'_>, root: usize) -> bool {
                 return false;
             }
             if let Some(fx) = &node.style.effects {
-                backdrop |= fx.backdrop_blur > 0.0;
+                if fx.backdrop_blur > 0.0 {
+                    let [bx, by, bw, bh] = b.rect;
+                    if !opaque_backdrop || [bx - rx, by - ry, (rx + rw) - (bx + bw), (ry + rh) - (by + bh)]
+                        .into_iter().any(|inset| inset < fx.backdrop_blur)
+                    {
+                        return false;
+                    }
+                    backdrop = true;
+                }
                 blur |= fx.filter_blur > 0.0;
             }
         }
         image |= matches!(b.content, Content::Image { .. });
         stack.extend(&b.children);
     }
-    if backdrop { opaque_backdrop } else { blur && image }
+    backdrop || (blur && image)
 }
 
 #[cfg(test)]
