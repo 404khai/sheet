@@ -7,18 +7,16 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use rune::{Color, Easing, El, LiveRegion, LoopSpec, Transition, Tx, col, el, row};
+use rune::{Color, Easing, El, LoopSpec, Transition, Tx, col, el, row};
 use serde_json::Value;
 
 use crate::App;
 use crate::icons::icon;
 use crate::theme::{Theme, gloss, mo, ty};
-use crate::widgets::{Felt, accent_shell, frosted_sheet, ghost, label};
+use crate::widgets::{ACTION_TOAST_CONTENT, Felt, accent_shell, action_toast, ghost, label};
 
 const RELEASES_API: &str = "https://api.github.com/repos/DeepanshuMishraa/sheet/releases/latest";
 const RELEASES_PAGE: &str = "https://github.com/DeepanshuMishraa/sheet/releases/latest";
-const WIDTH: f32 = 348.0;
-const PAD: f32 = 14.0;
 /// How long "You're up to date" stays before it leaves on its own.
 const CURRENT_FOR: f64 = 4.0;
 
@@ -333,7 +331,7 @@ fn fraction(work: Work) -> Option<f32> {
 /// segment sweeping across while there is nothing to count.
 fn progress(t: &Theme, work: Work) -> El {
     const H: f32 = 6.0;
-    let width = WIDTH - 2.0 * PAD;
+    let width = ACTION_TOAST_CONTENT;
     let track = el().key("updates/progress").w(width).h(H).radius(H / 2.0).clip_rounded(H / 2.0)
         .fill(t.ink.alpha(if t.dark { 0.10 } else { 0.08 })).role("progressbar").label("Update progress");
     let strength = if t.accent_fg == Color::WHITE { 0.5 } else { 0.9 };
@@ -414,22 +412,7 @@ pub fn view(app: &App, t: &Theme) -> Option<El> {
             shiny(t, "updates/retry", "Try again").on_press(App::retry_update),
         ])),
     };
-    let lift = |y: f32, blur: f32, alpha: f32| rune::Shadow { x: 0.0, y, blur, spread: -blur / 4.0, color: Color::BLACK.alpha(alpha), inset: false };
-    let card = frosted_sheet(t, col().key("updates/toast"), 18.0, 0.9)
-        .fill(if t.dark { t.float } else { t.surface }.alpha(if t.vibrancy { 0.92 } else { 1.0 }))
-        .shadow_outside()
-        .box_shadow(lift(2.0, 8.0, if t.dark { 0.4 } else { 0.1 }))
-        .box_shadow(lift(18.0, 48.0, if t.dark { 0.6 } else { 0.24 }))
-        .w(WIDTH).padding(PAD).gap(13.0)
-        .role("status").live_region(LiveRegion::Polite)
-        // A press on the card itself never reaches the canvas or closes Settings under it.
-        .on_press(|_: &mut App| {})
-        .child(head)
-        .children(foot)
-        .animated_changes()
-        .transition(Transition::offset(0.0, 18.0).combined(Transition::scale(0.95)).combined(Transition::opacity()))
-        .transition_motion(rune::Spring::new(0.42, 0.18), mo::EXIT);
-    Some(card)
+    Some(action_toast(t, col().key("updates/toast")).child(head).children(foot))
 }
 
 #[cfg(test)]

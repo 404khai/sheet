@@ -35,8 +35,6 @@ pub(crate) fn mcp_url(server: &Result<std::net::SocketAddr, String>) -> Option<S
 pub struct Settings {
     pub section: Section,
     pub shortcuts: shortcuts::Editor,
-    #[cfg(debug_assertions)]
-    extension_setup: Option<String>,
     /// One line per agent or skill folder after the last action.
     pub messages: Vec<String>,
     /// Whether each of `Agent::ALL` points at Sheet, read from their config files on a thread
@@ -55,8 +53,6 @@ pub struct Settings {
 impl Settings {
     pub fn open(url: Option<String>) -> Settings {
         Settings {
-            #[cfg(debug_assertions)]
-            extension_setup: None,
             section: Section::Appearance,
             shortcuts: Default::default(),
             messages: Vec::new(),
@@ -110,6 +106,8 @@ pub struct Prefs {
     pub inspector_w: f32,
     /// Whether the welcome overlay has been seen (or skipped), so it shows once.
     pub onboarded: bool,
+    /// The store opened from Sheet. Installation itself happens in Chrome.
+    pub web_capture_opened: bool,
     /// The interface size, as a page zoom: 1 is 100%, within [`UI_SCALE`].
     pub ui_scale: f32,
 }
@@ -158,13 +156,9 @@ impl Default for Prefs {
             shortcuts: Default::default(),
             theme: ThemeChoice::System, accent: Accent::Mono, app_icon: AppIcon::default(), automatic_updates: true, vibrancy: true,
             liquid_glass: true, always_show_title_bar: true, global_assets: false, components_h: COMPONENTS_H, layers_w: LAYERS_W,
-            inspector_w: INSPECTOR_W, onboarded: false, ui_scale: 1.0,
+            inspector_w: INSPECTOR_W, onboarded: false, web_capture_opened: false, ui_scale: 1.0,
         }
     }
-}
-
-pub fn prefs_path() -> PathBuf {
-    sheet_db::default_path().with_file_name("settings.json")
 }
 
 impl Prefs {
@@ -192,6 +186,7 @@ impl Prefs {
             layers_w: dimension("layersWidth", LAYERS_W),
             inspector_w: dimension("inspectorWidth", INSPECTOR_W),
             onboarded: v["onboarded"].as_bool().unwrap_or(false),
+            web_capture_opened: v["webCaptureOpened"].as_bool().unwrap_or(false),
             ui_scale: v["uiScale"].as_f64().map_or(1.0, |k| ui_scale(k as f32)),
         }
     }
@@ -210,6 +205,7 @@ impl Prefs {
             "alwaysShowTitleBar": self.always_show_title_bar,
             "componentsHeight": self.components_h.round(), "layersWidth": self.layers_w.round(),
             "inspectorWidth": self.inspector_w.round(), "onboarded": self.onboarded, "uiScale": self.ui_scale,
+            "webCaptureOpened": self.web_capture_opened,
         })).map_err(|e| e.to_string())?;
         sheet_setup::write_atomic(path, &format!("{text}\n")).map_err(|e| format!("Settings could not be saved ({e}); they apply until Sheet quits."))
     }
@@ -237,11 +233,7 @@ impl App {
         }
         let Some(path) = &self.prefs_file else { return };
         if let Err(e) = self.prefs.save_at(path) {
-            match (self.settings.as_mut(), &mut self.screen) {
-                (Some(s), _) => s.messages = vec![e],
-                (None, crate::Screen::Editor(ed)) => ed.status = Some(e),
-                (None, crate::Screen::Home(_)) => {}
-            }
+            self.show_error(e);
         }
     }
 
@@ -287,47 +279,6 @@ impl App {
             })
             .collect();
     }
-}
-
-#[cfg(debug_assertions)]
-fn unpack_extension(dir: &std::path::Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    macro_rules! bundle {
-        ($base:literal, $($file:literal),*) => {
-            $(std::fs::write(dir.join($file), include_bytes!(concat!($base, $file)))?;)*
-        };
-    }
-    bundle!("../../../../../extensions/browser-capture/", "manifest.json", "popup.html");
-    bundle!("../../../../../extensions/browser-capture/generated/", "capture.js", "popup.js");
-    bundle!("../../../../site/public/fonts/", "Allo-Latin.woff2", "allo-license.txt");
-    bundle!("../icons/linux/", "16.png", "32.png", "48.png", "128.png");
-    Ok(())
-}
-
-#[cfg(debug_assertions)]
-fn show_extension(app: &mut App) {
-    let Some(settings) = app.settings.as_mut() else { return };
-    let dir = prefs_path().with_file_name("Sheet Capture");
-    if let Err(error) = unpack_extension(&dir) {
-        settings.extension_setup = Some(format!("Could not unpack the extension ({error}). Check the Sheet data folder."));
-        return;
-    }
-    let reveal = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
-    let _ = std::process::Command::new(reveal).arg(&dir).spawn();
-    settings.extension_setup = Some(format!("Open chrome://extensions, turn on Developer mode and choose Load unpacked. Select {}.", dir.display()));
-}
-
-fn chrome_extension(t: &Theme, _app: &App) -> El {
-    #[cfg(debug_assertions)]
-    let control = secondary(t, "settings/chrome", "Load unpacked…").on_press(show_extension);
-    #[cfg(not(debug_assertions))]
-    let control = label("Coming soon", ty::SM, t.muted_fg);
-    let extension = setting(t, "Chrome extension", "Capture a webpage as editable layers.", control);
-    #[cfg(debug_assertions)]
-    if let Some(hint) = _app.settings.as_ref().and_then(|s| s.extension_setup.as_ref()) {
-        return col().w_full().child(extension).child(label(hint.clone(), ty::SM, t.muted_fg).wrap().w_full());
-    }
-    extension
 }
 
 fn rule(t: &Theme) -> El {
@@ -425,22 +376,24 @@ fn update_settings(t: &Theme, app: &App) -> El {
 fn about(t: &Theme, app: &App) -> El {
     let path = sheet_db::default_path();
     let display = path.strip_prefix(home()).map(|tail| PathBuf::from("~").join(tail)).unwrap_or_else(|_| path.clone());
-    let mut artwork = el().size(92.0, 92.0).center().border(1.0, t.selection).a11y_hidden()
-        .child(app.prefs.app_icon.view(104.0));
-    for (x, y) in [(-3.0, -3.0), (89.0, -3.0), (-3.0, 89.0), (89.0, 89.0)] {
+    let mut artwork = el().size(68.0, 68.0).center().border(1.0, t.selection).a11y_hidden()
+        .child(app.prefs.app_icon.view(76.0));
+    for (x, y) in [(-3.0, -3.0), (65.0, -3.0), (-3.0, 65.0), (65.0, 65.0)] {
         artwork = artwork.child(el().absolute(x, y).size(6.0, 6.0).fill(t.surface).border(1.0, t.selection));
     }
-    let identity = icon_canvas(t, 202.0)
+    let identity = icon_canvas(t, 146.0)
         .child(col().items_center()
-            .child(artwork.child(crate::icons::cursor_mark(22.0, t.selection).absolute(83.0, 79.0)))
-            .child(label("Sheet", ty::HEADING, t.ink).role("heading").mt(14.0))
+            .child(artwork.child(crate::icons::cursor_mark(18.0, t.selection).absolute(61.0, 58.0)))
+            .child(label("Sheet", ty::HEADING, t.ink).role("heading").mt(8.0))
             .child(label(concat!("Version ", env!("CARGO_PKG_VERSION")), ty::SM, t.muted_fg).mt(2.0)));
     let data = col().w_full().gap(5.0).pt(16.0)
         .child(label("Local data", ty::MEDIUM, t.ink))
         .child(label("Your designs live in one SQLite file on this device.", ty::SM, t.muted_fg).wrap().w_full())
         .child(copy_field(t, "settings/path/copy", "Copy database path", &display.display().to_string(), path.display().to_string())
             .w_full().mt(6.0));
-    col().w_full().child(identity.mb(8.0)).child(update_settings(t, app)).child(rule(t)).child(data)
+    col().w_full().child(identity.mb(8.0))
+        .child(crate::web_capture::setting(t)).child(rule(t))
+        .child(update_settings(t, app)).child(rule(t)).child(data)
 }
 
 impl Section {

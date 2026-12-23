@@ -2,14 +2,12 @@
 
 use rune::{Color, El, Key, KeyEvent, Shadow, Tx, col, el, row};
 
-use super::{LIQUID_GLASS_SETTING, Prefs, UI_SCALE, chrome_extension, rule, setting, ui_scale};
+use super::{LIQUID_GLASS_SETTING, Prefs, UI_SCALE, rule, setting, ui_scale};
 use crate::app_icon::AppIcon;
 use crate::icons::icon;
 use crate::theme::{Accent, Theme, mo, ty};
 use crate::widgets::{Felt, Slide, label, slider_track, switch};
 use crate::{App, ThemeChoice};
-
-const CHROME_EXTENSION_SETTING: bool = false;
 
 /// A cropped editor, including the actual selection color for this accent and theme.
 /// Drawing both halves from the same coordinates keeps the System preview seamless.
@@ -211,10 +209,6 @@ pub(super) fn general(t: &Theme, app: &App, width: f32) -> El {
         let glass = switch(t, "settings/liquid-glass", "Liquid Glass", prefs.liquid_glass, |s, on, _| s.set_prefs(|p| p.liquid_glass = on));
         body = body.child(rule(t)).child(setting(t, "Liquid Glass", "Use glass for tabs, toolbars and controls.", glass));
     }
-    body = body.child(rule(t))
-        .child(setting(t, "Shared assets", "Use uploads from any design in the Assets tab.", shared));
-    if CHROME_EXTENSION_SETTING {
-        body = body.child(rule(t)).child(chrome_extension(t, app));
-    }
-    body
+    body.child(rule(t))
+        .child(setting(t, "Shared assets", "Use uploads from any design in the Assets tab.", shared))
 }

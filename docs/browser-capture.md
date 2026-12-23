@@ -1,27 +1,24 @@
 # Browser Capture (Sheet Web Capture)
 
-Sheet can import rendered web pages as editable frames, boxes, text runs, and cropped image assets in two ways: the **Sheet Web Capture** Chrome extension (from source) or the `captureWebsite` MCP tool.
+Use the **Sheet Web Capture** Chrome extension or the `captureWebsite` MCP tool to turn rendered web pages into editable frames, boxes, text runs, and cropped image assets.
 
 ## Capture a browser tab (Chrome extension)
 
-The Chrome Web Store listing is pending, and the Chrome extension row in **Settings → General** is currently hidden on `main`. To use the extension from a source checkout:
-
-1. On macOS, Windows or Linux, install Node.js 22.18 or newer. From the repository root, run:
-
-   ```sh
-   cd extensions/browser-capture
-   npm ci
-   npm run build
-   ```
-
-2. Start Sheet. In Chrome, open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select **`extensions/browser-capture/dist`**, not the source folder. Pin **Sheet Web Capture** for quick access.
-3. Open a webpage and click **Sheet Web Capture**. Pick what to save, then click **Capture**:
+1. In Sheet, click **Install** on Home or in **Settings → About**. This opens [Sheet Web Capture in the Chrome Web Store](https://chromewebstore.google.com/detail/sheet-web-capture/icmnokbonindkmpchfhdepkjoeahejjh). In Chrome, choose **Add to Chrome** and confirm.
+2. Keep Sheet running. Open a webpage in Chrome and click **Sheet Web Capture**. Pick what to save, then click **Capture**.
    - **Full page** (default) saves everything from top to bottom, wherever you are scrolled. The extension scrolls through the page once to load lazy content and, if the page has images, again to photograph them. It then returns to where you were.
    - **Viewport** saves only what is on screen.
 
    The popup remembers your choice. Keep it open and stay on the tab until the new design appears in Sheet Home.
 
-After updating the source, run `npm run build` again and reload the extension on `chrome://extensions`.
+**Not now** hides the reminder until you restart Sheet. Once you open the store from Sheet, the reminder stops. The link in **Settings → About** stays available if you need it again.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./images/web-capture-about-dark.png" />
+  <img src="./images/web-capture-about-light.png" alt="Settings on the About tab with Install beside Sheet Web Capture for Chrome" />
+</picture>
+
+To build and load the extension from source, see the [extension README](../extensions/browser-capture/README.md).
 
 ### Privacy and permissions
 
