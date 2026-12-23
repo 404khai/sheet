@@ -354,7 +354,7 @@ fn agents(t: &Theme, app: &App, settings: &Settings) -> El {
         .child(rule(t))
         .children(app.editor().map(|ed| agents::starter(t, ed)))
         .child(list).child(rule(t))
-        .child(setting(t, "Design skill", "Add Sheet’s design guide to your local agents.",
+        .child(setting(t, "Design skill", "",
             secondary(t, "settings/skill", skill).on_press(|s: &mut App| s.install_skill())))
 }
 
@@ -369,8 +369,8 @@ fn update_settings(t: &Theme, app: &App) -> El {
         }
     });
     col().w_full()
-        .child(setting(t, "Updates", "See whether a newer version of Sheet is out.", check))
-        .child(setting(t, "Check automatically", "Look for a new version when Sheet starts. You choose when to download.", toggle))
+        .child(setting(t, "Updates", "", check))
+        .child(setting(t, "Check for updates when Sheet starts", "", toggle))
 }
 
 fn about(t: &Theme, app: &App) -> El {
@@ -388,7 +388,6 @@ fn about(t: &Theme, app: &App) -> El {
             .child(label(concat!("Version ", env!("CARGO_PKG_VERSION")), ty::SM, t.muted_fg).mt(2.0)));
     let data = col().w_full().gap(5.0).pt(16.0)
         .child(label("Local data", ty::MEDIUM, t.ink))
-        .child(label("Your designs live in one SQLite file on this device.", ty::SM, t.muted_fg).wrap().w_full())
         .child(copy_field(t, "settings/path/copy", "Copy database path", &display.display().to_string(), path.display().to_string())
             .w_full().mt(6.0));
     col().w_full().child(identity.mb(8.0))

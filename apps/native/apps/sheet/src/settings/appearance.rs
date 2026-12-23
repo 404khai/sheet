@@ -198,17 +198,17 @@ pub(super) fn general(t: &Theme, app: &App, width: f32) -> El {
         let title = "Always show editor title bar";
         let toggle = switch(t, "settings/title-bar", title, prefs.always_show_title_bar,
             |s, on, _| s.set_prefs(|p| p.always_show_title_bar = on));
-        body = body.child(rule(t)).child(setting(t, title, "Keep window controls, Layers and the file switcher visible.", toggle));
+        body = body.child(rule(t)).child(setting(t, title, "", toggle));
     }
     #[cfg(not(target_os = "macos"))]
     {
         let vibrancy = switch(t, "settings/vibrancy", "Vibrancy", prefs.vibrancy, set_vibrancy);
-        body = body.child(rule(t)).child(setting(t, "Vibrancy", "Let the desktop show through panels and toolbars.", vibrancy));
+        body = body.child(rule(t)).child(setting(t, "Vibrancy", "", vibrancy));
     }
     if LIQUID_GLASS_SETTING {
         let glass = switch(t, "settings/liquid-glass", "Liquid Glass", prefs.liquid_glass, |s, on, _| s.set_prefs(|p| p.liquid_glass = on));
-        body = body.child(rule(t)).child(setting(t, "Liquid Glass", "Use glass for tabs, toolbars and controls.", glass));
+        body = body.child(rule(t)).child(setting(t, "Liquid Glass", "", glass));
     }
     body.child(rule(t))
-        .child(setting(t, "Shared assets", "Use uploads from any design in the Assets tab.", shared))
+        .child(setting(t, "Show uploads from every design in Assets", "", shared))
 }
