@@ -146,7 +146,11 @@ pub(crate) fn node_targets<'a>(doc: &Document, revision: i64, args: &'a Value) -
         }
         return Ok(NodeTargets::Exact(exact));
     }
-    let root = root.ok_or("Pass `rootId` with `nodesOnly`, or request exact `nodeIds`.")?;
+    let Some(root) = root else {
+        let frames: Vec<_> = doc.ordered_roots().into_iter().take(8).collect();
+        let hint = if frames.is_empty() { String::new() } else { format!(" Top-level ids: {}.", frames.join(", ")) };
+        return Err(ToolError(format!("Pass `rootId` with `nodesOnly`, or request exact `nodeIds`.{hint}")));
+    };
     let page = Page::new(args, ("getWebDocument", revision))?;
     if !doc.nodes.contains_key(root) { return Err(ToolError(format!("Node \"{root}\" is missing. Check getTreeSummary."))); }
     Ok(NodeTargets::Subtree(root, page))

@@ -49,6 +49,14 @@ If any managed guide file was modified locally, Sheet shows the changed paths an
 
 ## MCP tool catalog (72 tools)
 
+### Code mode (opt-in)
+
+Code mode lists two tools, `search` and `execute`, in place of all 72, so a session starts with about 2,000 characters of tool schemas rather than 30,000. The agent looks up the operations it needs, then writes JavaScript that calls them as `sheet.<name>(args)`. Turn it on with `sheet mcp --stdio --code` (or `sheet-mcp --stdio --code`), or point an HTTP client at `http://127.0.0.1:4100/mcp?mode=code`.
+
+- Scripts run in a separate process with no filesystem or network access of their own. It is stopped after 5 seconds of computing, and on Linux and macOS above 512 MB.
+- A script may make 100 calls, return 48 KB of text and attach four images. Calls made before a failure stay committed; the error lists them.
+- The client sees one `execute` call, so **per-tool approval rules cannot tell a read from a delete**. Operations that need `confirmed:true` still require it. Stay on the full list if you rely on per-tool prompts.
+
 The live server's `tools/list` response (backed by [apps/native/crates/sheet-server/src/tools.json](../apps/native/crates/sheet-server/src/tools.json)) provides the authoritative JSON Schema for every tool. See [skills/sheet-design-guide/references/mcp-tools.md](../skills/sheet-design-guide/references/mcp-tools.md) for argument tables and usage patterns.
 
 | Category | Tools |
@@ -78,7 +86,7 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 - With `getSelection` use `strict:true` and the intended design and draft, plus `compact:true` for IDs without markup. Search with `getTreeSummary` and `query`, then use `getWebDocument` with `nodeIds` for exact records. Continue with the returned cursor and the same scope, filters and revision.
 - `editLayer` clones or moves a layer. Use `mapIds` to identify descendants of a copy. `styleTextRange` applies a color or weight to `[start,end)` in grapheme clusters, not bytes. Both require `expectedRevision`. For range edits `idempotencyKey` is also required.
 - `getComponent` with `instanceId` and `includeCode:false` shows prop values, visible text and local overrides. `resetInstance` with `dryRun:true` previews the reset without confirmation. Ask before committing it with `confirmed:true` at the reviewed revision.
-- Check a sample with `checkFonts`. `getWebScreenshot` supports `previewScale`, `maxPixels` and a root-local `region` without changing layout. Inspect `complete` and `skippedImages`. Without a usable GPU, a capture that had to leave out blur, rotation, skew or shaders is not `complete` and says so in `limitation`. HTML can embed supported bundled faces with `embedFonts:true`; system fonts are never copied.
+- Check a sample with `checkFonts`. `getWebScreenshot` returns at most 1.6 MP unless you pass `previewScale`, `maxPixels` or `pixelRatio`, and takes a root-local `region` without changing layout; `width` sets the Page 1 layout viewport. Inspect `complete` and `skippedImages`. Without a usable GPU, a capture that had to leave out blur, rotation, skew or shaders is not `complete` and says so in `limitation`. HTML can embed supported bundled faces with `embedFonts:true`; system fonts are never copied.
 - The designer controls lock and visibility in Layers. `lockedBy` identifies the lock that must be removed before editing a layer. `hiddenBy` identifies content omitted from rendering and visual exports, not from authored data.
 
 ### Concurrency and safety invariants
