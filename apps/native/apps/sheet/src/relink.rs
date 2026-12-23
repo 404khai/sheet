@@ -314,7 +314,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
 }
 
 fn current(app: &App) -> bool {
-    app.figma_import.review.as_ref().is_some_and(|d| {
+    !app.figma_import.is_importing() && app.figma_import.review.as_ref().is_some_and(|d| {
         app.editor().is_some_and(|ed| {
             ed.design.id == d.design
                 && ed.branch.is_none()
@@ -572,6 +572,9 @@ mod tests {
             let (send, recv) = mpsc::channel();
             dialog.receiver = Some(recv);
             dialog.phase = Phase::Saving(0, 1);
+            app.open_figma_files(vec!["blocked.fig".into()]);
+            assert!(crate::figma_import::progress_dialog(&Theme::light(), &app.figma_import).is_none());
+            assert!(app.editor().unwrap().status.as_deref().unwrap().contains("finish saving"));
             send.send(Event::Failed("Save failed".into())).unwrap();
             assert!(poll(app, tx));
             let mut dialog = app.figma_import.review.take().unwrap();

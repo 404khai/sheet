@@ -319,6 +319,19 @@ mod components {
     }
 
     #[test]
+    fn relink_skips_locked_instances_and_rejects_stale_plans() {
+        let doc = relink_fixture();
+        let op = doc.plan_relink("use", &["library".into()]).unwrap();
+        for id in [doc.instances["use"].root_id.clone(), "f".into()] {
+            let locked = run(&doc, vec![Operation::LayerSetState {
+                id: id.clone(), state: LayerState { locked: true, hidden: false },
+            }]).document;
+            assert!(locked.plan_relink("use", &["library".into()]).unwrap_err().contains("unlock"), "{id}");
+            assert!(matches!(locked.apply(&Transaction::new("stale link", vec![op.clone()])), Err(ApplyError::Locked { .. })));
+        }
+    }
+
+    #[test]
     fn relink_journals_absent_styles_and_follows_future_library_edits() {
         let doc = run(&relink_fixture(), vec![Operation::NodePatch {
             id: "library-root".into(),

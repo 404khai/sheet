@@ -6,6 +6,9 @@ impl Document {
     /// Restrict candidates to a library selected by the caller. Never break ties by order.
     pub fn plan_relink(&self, id: &str, library: &[String]) -> Result<Operation, String> {
         let old = self.instances.get(id).ok_or("missing instance")?;
+        if self.locked_by(&old.root_id).is_some() {
+            return Err("unlock the affected layers before linking".into());
+        }
         let source = self
             .components
             .get(&old.component_id)

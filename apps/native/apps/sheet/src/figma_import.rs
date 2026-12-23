@@ -158,10 +158,7 @@ struct Job {
 
 impl App {
     pub fn choose_figma_files(&mut self, tx: &mut Tx) {
-        if self.figma_import.job.is_some() {
-            self.figma_error("A Figma import is already running.".into());
-            return;
-        }
+        if self.figma_import_blocked() { return; }
         let options = rune::FileDialogOptions {
             title: "Import Figma Design files".into(),
             ..Default::default()
@@ -197,10 +194,7 @@ impl App {
     }
 
     pub fn show_figma_link_dialog(&mut self, tx: &mut Tx) {
-        if self.figma_import.job.is_some() {
-            self.figma_error("A Figma import is already running.".into());
-            return;
-        }
+        if self.figma_import_blocked() { return; }
         if self.figma_import.link_dialog.is_none() {
             let mut token = TextEdit::new("");
             token.set_secure(true);
@@ -245,10 +239,7 @@ impl App {
     }
 
     fn start_figma_import_at(&mut self, source: Source, into: Destination, target: Option<Target>) {
-        if self.figma_import.job.is_some() {
-            self.figma_error("A Figma import is already running.".into());
-            return;
-        }
+        if self.figma_import_blocked() { return; }
         if self.editor().is_some_and(|editor| !editor.gesture.is_idle()) {
             self.figma_error("Finish the current edit before importing from Figma.".into());
             return;
@@ -307,6 +298,18 @@ impl App {
             }
             Err(err) => self.figma_error(format!("Couldn't start the Figma import ({err}).")),
         }
+    }
+
+    fn figma_import_blocked(&mut self) -> bool {
+        let reason = if self.figma_import.job.is_some() {
+            "A Figma import is already running."
+        } else if self.figma_import.is_importing() {
+            "Wait for the component links to finish saving, then import again."
+        } else {
+            return false;
+        };
+        self.figma_error(reason.into());
+        true
     }
 
     fn figma_error(&mut self, reason: String) {
