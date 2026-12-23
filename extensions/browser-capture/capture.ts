@@ -121,6 +121,41 @@ async function preparePage(maxHeight: number) {
   keepAlive()
 }
 
+// A fixed background is placed against the screen, so a full-page screenshot leaves it blank further
+// down. Redraw each as it looks with its element on screen. Only for the agent's disposable browser,
+// as nothing restores this; the extension scrolls to each image instead.
+async function placeFixedBackgrounds() {
+  const root = document.documentElement
+  for (const el of document.querySelectorAll<HTMLElement>('body *')) {
+    const s = getComputedStyle(el)
+    if (!s.backgroundAttachment.includes('fixed') || !s.backgroundImage.includes('url(')) continue
+    const { backgroundImage, backgroundSize: fit, backgroundPosition } = s
+    el.style.setProperty('background-attachment', 'scroll', 'important')
+    // Several layers or other sizing keep their own values, measured against the element.
+    const url = /^url\("(.*)"\)$/.exec(backgroundImage)?.[1]
+    const position = backgroundPosition.split(' ')
+    if (!url || (fit !== 'cover' && fit !== 'contain') || position.length !== 2) continue
+    const image = new Image()
+    image.src = url
+    await Promise.race([image.decode().catch(() => {}), new Promise(resolve => setTimeout(resolve, 1500))])
+    if (!image.naturalWidth || !image.naturalHeight) continue
+    const scale = (fit === 'cover' ? Math.max : Math.min)(root.clientWidth / image.naturalWidth, innerHeight / image.naturalHeight)
+    const size = [image.naturalWidth * scale, image.naturalHeight * scale]
+    const box = el.getBoundingClientRect()
+    const top = box.top + scrollY
+    // The first screen as it loads; anything lower as it looks scrolled to the middle.
+    const scroll = top + box.height <= innerHeight ? 0
+      : Math.max(0, Math.min(root.scrollHeight - innerHeight, top - (innerHeight - box.height) / 2))
+    const corner = [box.left + el.clientLeft, top - scroll + el.clientTop]
+    const offset = [root.clientWidth, innerHeight].map((screen, axis) => {
+      const value = parseFloat(position[axis]!)
+      return (position[axis]!.endsWith('%') ? (screen - size[axis]!) * value / 100 : value) - corner[axis]!
+    })
+    el.style.setProperty('background-size', `${size[0]}px ${size[1]}px`, 'important')
+    el.style.setProperty('background-position', `${offset[0]}px ${offset[1]}px`, 'important')
+  }
+}
+
 // Runs in an isolated world, both via activeTab and the agent's temporary Chrome profile.
 async function measurePage(fullPage = false, preparePixels = false, maxArea = 16000000, maxHeight = 16000): Promise<Snapshot | { error: string }> {
   window.restoreSheetText?.()
