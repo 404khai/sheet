@@ -343,6 +343,8 @@ const POINT_KEY: &str = "menu/point";
 const RADIUS: f32 = 15.0;
 const INSET: f32 = 6.0;
 const ROW_PAD: f32 = 9.0;
+const MAX_WIDTH: f32 = 320.0;
+const LABEL: rune::TextStyle = rune::TextStyle { weight: 475.0, ..ty::MEDIUM };
 
 /// Menus can sit over detailed artwork. Blur the canvas under the panel once,
 /// keeping the type and glyphs fully opaque even on a vibrant window.
@@ -373,16 +375,19 @@ pub fn view(t: &Theme, menu: &Menu, app: &App) -> El {
             Entry::Heading(title) => row().w_full().h(24.0).px(ROW_PAD).items_center()
                 .child(label(title.clone(), ty::LABEL, t.muted_fg)),
             Entry::Item(item) => {
+                let mut width = rune::text::measure(&item.label, &[], LABEL, None).0 + 2.0 * (INSET + ROW_PAD) + 4.0;
+                // A glyph and the check each take 16 points and a gap of 9.
+                if item.mark.is_some() { width += 25.0; }
+                if matches!(item.tone, Tone::Choice(_)) { width += 25.0; }
                 if let Some(detail) = &item.detail {
-                    let text = rune::text::measure(&item.label, &[], ty::SM, None).0 + rune::text::measure(detail, &[], ty::XS, None).0;
-                    let space = if item.mark.is_some() { 80.0 } else { 58.0 };
-                    min_width = min_width.max((text + space).ceil().min(320.0));
+                    width += rune::text::measure(detail, &[], ty::SM, None).0 + 24.0;
                 }
+                min_width = min_width.max(width.ceil().min(MAX_WIDTH));
                 item_row(t, item, n, menu.pick.clone(), app)
             }
         });
     }
-    let panel = surface(t, col().key("menu/panel").role("menu").min_w(min_width).max_w(320.0))
+    let panel = surface(t, col().key("menu/panel").role("menu").min_w(min_width).max_w(MAX_WIDTH))
         .child(col().key("menu/scroll").w_full().shrink().min_h(0.0).max_h(440.0).scroll(rune::ScrollSpec::default()).child(list))
         .anchored_fit(anchor_key, Side::Bottom, Align::Start, 6.0)
         .animated_changes()
@@ -424,8 +429,7 @@ fn item_row(t: &Theme, item: &Item, n: usize, pick: Pick, _app: &App) -> El {
         };
         r = r.child(glyph.opacity(if danger { 1.0 } else { 0.76 }));
     }
-    let style = rune::TextStyle { weight: 475.0, ..ty::MEDIUM };
-    r = r.child(label(item.label.clone(), style, ink)
+    r = r.child(label(item.label.clone(), LABEL, ink)
         .truncate().help_when_truncated(item.label.clone()).grow(1.0).min_w(0.0));
     r = if let Some(detail) = &item.detail {
         let style = match item.tone {
