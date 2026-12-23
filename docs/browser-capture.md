@@ -5,11 +5,12 @@ Use the **Sheet Web Capture** Chrome extension or the `captureWebsite` MCP tool 
 ## Capture a browser tab (Chrome extension)
 
 1. In Sheet, click **Install** on Home or in **Settings → About**. This opens [Sheet Web Capture in the Chrome Web Store](https://chromewebstore.google.com/detail/sheet-web-capture/icmnokbonindkmpchfhdepkjoeahejjh). In Chrome, choose **Add to Chrome** and confirm.
-2. Keep Sheet running. Open a webpage in Chrome and click **Sheet Web Capture**. Pick what to save, then click **Capture**.
-   - **Full page** (default) saves everything from top to bottom, wherever you are scrolled. The extension scrolls through the page once to load lazy content and, if the page has images, again to photograph them. It then returns to where you were.
-   - **Viewport** saves only what is on screen.
+2. Keep Sheet running. Open a webpage in Chrome and click **Sheet Web Capture**, or press `⌘⇧P` (`Ctrl+Shift+P` on Windows and Linux). Change the shortcut at `chrome://extensions/shortcuts`.
+3. Point at part of the page and click it. `↑` selects what is around it, `↓` goes back in, and `Enter` saves the outlined part. It is added to the design open in Sheet, or becomes a new design if none is open.
+   - **Full page** (`⌘Enter` or `Ctrl+Enter`) saves everything from top to bottom as a new design, wherever you are scrolled. The extension scrolls through the page once to load lazy content and, if the page has images, again to photograph them. It then returns to where you were.
+   - **Viewport** saves only what is on screen as a new design.
 
-   The popup remembers your choice. Keep it open and stay on the tab until the new design appears in Sheet Home.
+   Stay on the tab until the panel says it is saved. `Esc` closes the panel, and stops a save that is still running. If the capture had already reached Sheet, the panel says how that save ended the next time you open it on that page.
 
 **Not now** hides the reminder until you restart Sheet. Once you open the store from Sheet, the reminder stops. The link in **Settings → About** stays available if you need it again.
 
@@ -22,11 +23,11 @@ To build and load the extension from source, see the [extension README](../exten
 
 ### Privacy and permissions
 
-The popup uses `activeTab` and `scripting` on demand. It checks `/ready` on `127.0.0.1:4100` (release), then `127.0.0.1:4101` (development) if needed. Clicking capture sends measured layers and, only when needed, one PNG of the captured area to `/api/capture` on the connected local server. Sheet keeps only the cropped images used by imported layers.
+The extension uses `activeTab` and `scripting` only on a tab where you open it. It checks `/ready` on `127.0.0.1:4100` (release), then `127.0.0.1:4101` (development) if needed. Saving sends measured layers and, only when needed, one PNG of the captured area to `/api/capture` on the connected local server. Sheet keeps only the cropped images used by imported layers.
 
-The extension briefly hides editable text that overlaps image crops while taking screenshots. This keeps a second copy of the words out of the background without erasing icons drawn with CSS. During a full-page capture it also stops sticky elements from sticking and hides fixed elements after the first screen, so they are not repeated in image crops. It restores the page afterwards, with a fallback timer if the popup closes.
+The extension briefly hides editable text that overlaps image crops while taking screenshots. This keeps a second copy of the words out of the background without erasing icons drawn with CSS. During a full-page capture it also stops sticky elements from sticking and hides fixed elements after the first screen, so they are not repeated in image crops, and keeps the page’s scroll listeners from resizing it between screenshots. It restores the page afterwards, with a fallback timer if the extension stops midway.
 
-Visible personal information on the tab can appear in captured text and pixels (including overlays on images) — check the tab before capturing it. The extension has no background worker and no permission to browse your history.
+Visible personal information on the tab can appear in captured text and pixels (including overlays on images) — check the tab before capturing it. The extension's worker runs only while you use it. It has no permission to browse your history.
 
 ## Capture a URL with an AI agent (`captureWebsite`)
 

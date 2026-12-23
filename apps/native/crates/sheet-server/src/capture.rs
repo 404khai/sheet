@@ -517,8 +517,22 @@ impl Snapshot {
     }
 }
 
-pub(super) fn extension(db: &Db, body: &[u8]) -> Out {
-    serde_json::from_slice::<Snapshot>(body)?.import(db, None).map(|(reply, _)| reply)
+/// `into_open` adds the capture to the design open in the editor, if there is one.
+pub(super) fn extension(db: &Db, body: &[u8], into_open: bool) -> Out {
+    let snapshot = serde_json::from_slice::<Snapshot>(body)?;
+    let Some((focus, _)) = into_open.then(|| db.editor_focus()).transpose()?.flatten() else {
+        return snapshot.import(db, None).map(|(reply, _)| reply);
+    };
+    let target = Target {
+        design: &focus.design_id,
+        draft: focus.draft_id.as_deref(),
+        page: focus.page_id.as_deref(),
+        replace: None,
+        base: None,
+    };
+    let (mut saved, _) = snapshot.import(db, Some(target))?;
+    saved["addedTo"] = json!(db.design_name(&focus.design_id)?);
+    Ok(saved)
 }
 
 pub(super) fn capture(db: &Db, args: &Value) -> Saved {

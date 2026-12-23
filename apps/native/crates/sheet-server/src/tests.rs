@@ -1896,6 +1896,22 @@ fn browser_capture_accepts_only_the_extension_and_imports_typed_layers() {
 }
 
 #[test]
+fn browser_capture_joins_the_open_design_only_when_asked() {
+    let db = sheet_db::Db::in_memory().expect("database");
+    let body = json!({"name":"Card","width":40,"height":20,"layers":[
+        {"name":"box","x":0,"y":0,"width":40,"height":20,"styles":{"background-color":"red"},"raster":false}
+    ]}).to_string();
+    let import = |open: bool| crate::capture::extension(&db, body.as_bytes(), open).unwrap_or_else(|e| panic!("{}", e.0));
+    let alone = import(true);
+    assert!(alone["addedTo"].is_null(), "nothing is open, so it becomes a design");
+    let design = db.create("Moodboard").expect("design");
+    db.set_editor_focus(&sheet_db::EditorFocus { design_id: design.id.clone(), draft_id: None, page_id: None, selection: Vec::new() }).expect("focus");
+    let added = import(true);
+    assert_eq!((added["designId"].as_str(), added["addedTo"].as_str()), (Some(design.id.as_str()), Some("Moodboard")));
+    assert_ne!(import(false)["designId"], added["designId"]);
+}
+
+#[test]
 fn browser_capture_fits_substituted_fonts_to_the_measured_width() {
     let line = |family: &str, size: f32, spacing: f32| {
         sheet_render::fonts::line_width("coding agent.", family, 400., size, false, spacing)
@@ -1907,7 +1923,7 @@ fn browser_capture_fits_substituted_fonts_to_the_measured_width() {
             {"name":"line","x":10,"y":20,"width":width,"height":84,"raster":false,"text":"coding agent.",
              "styles":{"font-family":"\"Missing Web Font\", Inter","font-size":"72px","font-weight":"400","letter-spacing":"-1px","word-spacing":words}}
         ]});
-        let result = crate::capture::extension(&db, body.to_string().as_bytes()).unwrap_or_else(|e| panic!("{}", e.0));
+        let result = crate::capture::extension(&db, body.to_string().as_bytes(), false).unwrap_or_else(|e| panic!("{}", e.0));
         let doc = db.get(result["designId"].as_str().expect("id")).expect("design").document;
         let id = doc.nodes.keys().find(|id| doc.layer_name(id) == "line").expect("line");
         let px = |key: &str| doc.element(id).expect("element").styles[key].trim_end_matches("px").parse::<f32>().expect("px");
@@ -1938,7 +1954,7 @@ fn browser_capture_names_the_drawn_font_and_keeps_the_line_and_effects() {
     });
     let import = |layer: Value| {
         let body = json!({"name":"Text","width":400,"height":200,"layers":[layer]});
-        let result = crate::capture::extension(&db, body.to_string().as_bytes()).unwrap_or_else(|e| panic!("{}", e.0));
+        let result = crate::capture::extension(&db, body.to_string().as_bytes(), false).unwrap_or_else(|e| panic!("{}", e.0));
         let doc = db.get(result["designId"].as_str().expect("id")).expect("design").document;
         let id = doc.nodes.keys().find(|id| doc.layer_name(id) == "line").expect("line").clone();
         doc.element(&id).expect("element").styles.clone()

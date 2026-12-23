@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Sheet Web Capture</title>
+  <style>
+    @font-face {
+      font-family: Allo;
+      src: url("Allo-Latin.woff2") format("woff2");
+      font-weight: 100 900;
+    }
+    :root {
+      color-scheme: light dark;
+      --ink: light-dark(#171717, #e5e5e5);
+      --muted: light-dark(#5c5c59, #a1a1a1);
+      --surface: light-dark(#fff, #212121);
+    }
+    body {
+      width: 264px;
+      margin: 0;
+      padding: 16px;
+      background: var(--surface);
+      color: var(--ink);
+      font: 13px/18px Allo, system-ui, sans-serif;
+      letter-spacing: -.15px;
+    }
+    strong { font-weight: 600 }
+    p { color: var(--muted); margin: 3px 0 0 }
+  </style>
+</head>
+<body>
+  <strong>This page can’t be saved</strong>
+  <p>Chrome doesn’t let extensions read its own pages or the Web Store. Open a website and try again.</p>
+</body>
+</html>
