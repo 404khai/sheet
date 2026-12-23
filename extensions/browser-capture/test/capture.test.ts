@@ -219,7 +219,7 @@ test('explains how to recover when Sheet does not recognize the extension', asyn
   await popup.waitForSelector('[data-state="error"]')
   const text = await popup.evaluate(() => document.body.innerText)
   assert.ok(text.includes(extension.id))
-  assert.match(text, /Update Sheet, or reinstall/)
+  assert.match(text, /Update Sheet first\. If captures are still refused, reinstall/)
   await popup.close()
 })
 
