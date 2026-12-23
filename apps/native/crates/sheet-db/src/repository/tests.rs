@@ -13,7 +13,7 @@ pub(super) fn git(path: &Path, args: &[&str]) {
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
 }
 
-pub(super) fn frame(name: &str) -> Node {
+pub(crate) fn frame(name: &str) -> Node {
     frame_node(FrameSpec { parent: None, order: 1., name, width: 300., height: 100., left: 0., top: 0. })
 }
 

@@ -66,4 +66,4 @@ fn same(left: &Document, right: &Document) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

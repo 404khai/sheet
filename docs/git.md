@@ -59,4 +59,4 @@ mkdir -p designs
 git mv design/design_8ca5 designs/checkout
 ```
 
-Versions and drafts saved inside earlier releases no longer appear in Sheet. Their data stays untouched in `sheet.db`.
+Open drafts from earlier releases become designs in your **Library**, such as "Checkout (draft: Dark)". Versions saved inside earlier releases no longer appear. The old data stays untouched in `sheet.db`.

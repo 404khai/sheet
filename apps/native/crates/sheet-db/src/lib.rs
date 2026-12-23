@@ -7,6 +7,7 @@
 
 pub mod b64;
 mod asset_files;
+mod drafts;
 mod snapshots;
 pub mod comments;
 pub mod frame_grids;
@@ -349,6 +350,7 @@ impl Db {
             params![LOCAL_USER, now],
         )
         .map_err(sql("create the local user"))?;
+        drafts::migrate(&conn)?;
         let shared = snapshots::Shared::for_file(conn.path());
         Ok(Db { conn, asset_dir, shared, focus_stamp: Default::default() })
     }
