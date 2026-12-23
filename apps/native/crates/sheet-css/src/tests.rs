@@ -805,3 +805,25 @@ fn new_shorthands_and_longhands_keep_to_what_they_set() {
     assert_eq!((line.white_space, kept.white_space), (WhiteSpace::NoWrap, WhiteSpace::PreWrap));
     assert!([line, kept].iter().all(|s| s.text.as_deref().is_some_and(|t| t.balance)));
 }
+
+#[test]
+fn initial_wrapping_inherited_outlines_and_clear_hues_resolve() {
+    use crate::color::{ColorValue, parse_color};
+    use crate::style::WhiteSpace;
+    let doc = Document::empty("css", "Css", 0.);
+    let html = "<div style='white-space:nowrap;color:red'><p style='text-wrap:initial'>A</p><p style='text-wrap-mode:initial'>B</p><p>C</p>\
+        <p style='color:blue;outline-color:inherit;outline-width:2px;outline-style:solid'>D</p></div>\
+        <div style='outline:1px solid lime'><p style='outline-color:inherit;outline-width:2px;outline-style:solid'>E</p></div>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Css", plan.operations)).expect("insert").document;
+    let tree = StyledTree::build(&doc, &doc.roots, Env { viewport: (640., 360.) });
+    let styles: Vec<_> = tree.nodes.iter().filter(|n| n.tag() == Some("p")).map(|n| n.style.clone()).collect();
+    assert_eq!(styles.iter().map(|s| s.white_space).collect::<Vec<_>>()[..4], [WhiteSpace::Normal, WhiteSpace::Normal, WhiteSpace::NoWrap, WhiteSpace::NoWrap]);
+    let outline = |i: usize| styles[i].effects.as_deref().map(|fx| fx.outline.color.to_hex());
+    assert_eq!((outline(3).as_deref(), outline(4).as_deref()), (Some("#ff0000"), Some("#00ff00")));
+    let Some(ColorValue::Rgba(mixed)) = parse_color("color-mix(in oklch, red, #0000ff00)") else { panic!("a color") };
+    let Some(ColorValue::Rgba(solid)) = parse_color("color-mix(in oklch, red, blue)") else { panic!("a color") };
+    let hue = |c: Rgba| { let [_, a, b] = c.to_oklab(); b.atan2(a).to_degrees() };
+    assert!((hue(mixed) - hue(solid)).abs() < 3.0, "{} and {}", hue(mixed), hue(solid));
+    assert_eq!(mixed.a, 0.5);
+}
