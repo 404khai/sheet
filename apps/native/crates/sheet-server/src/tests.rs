@@ -1901,11 +1901,11 @@ fn browser_capture_fits_substituted_fonts_to_the_measured_width() {
         sheet_render::fonts::line_width("coding agent.", family, 400., size, false, spacing)
     };
     let natural = line("Inter", 72., -1.);
-    let import = |width: f32| {
+    let spaced = |width: f32, words: &str| {
         let db = sheet_db::Db::in_memory().expect("database");
         let body = json!({"name":"Hero","width":1280,"height":200,"layers":[
             {"name":"line","x":10,"y":20,"width":width,"height":84,"raster":false,"text":"coding agent.",
-             "styles":{"font-family":"\"Missing Web Font\", Inter","font-size":"72px","font-weight":"400","letter-spacing":"-1px"}}
+             "styles":{"font-family":"\"Missing Web Font\", Inter","font-size":"72px","font-weight":"400","letter-spacing":"-1px","word-spacing":words}}
         ]});
         let result = crate::capture::extension(&db, body.to_string().as_bytes()).unwrap_or_else(|e| panic!("{}", e.0));
         let doc = db.get(result["designId"].as_str().expect("id")).expect("design").document;
@@ -1913,6 +1913,8 @@ fn browser_capture_fits_substituted_fonts_to_the_measured_width() {
         let px = |key: &str| doc.element(id).expect("element").styles[key].trim_end_matches("px").parse::<f32>().expect("px");
         (px("font-size"), px("letter-spacing"))
     };
+    let import = |width: f32| spaced(width, "0px");
+    assert_eq!(spaced(natural + 20., "20px"), (72., -1.), "room between words is not a font difference");
     assert_eq!(import(natural + 0.4), (72., -1.), "a line that fits is left alone");
     let (size, spacing) = import(natural * 1.03);
     assert_eq!(size, 72., "a narrower font is spaced out");

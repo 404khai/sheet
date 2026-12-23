@@ -150,7 +150,9 @@ fn fit_text(styles: &mut sheet_model::Props, text: &str, width: f64) {
     let weight = get("font-weight").parse().unwrap_or(400.);
     let italic = get("font-style") == "italic";
     let width = width as f32;
-    let natural = sheet_render::fonts::line_width(&text, get("font-family"), weight, size, italic, spacing);
+    let words = px("word-spacing").unwrap_or(0.);
+    let natural = sheet_render::fonts::line_width(&text, get("font-family"), weight, size, italic, spacing)
+        + words * text.matches([' ', '\u{a0}']).count() as f32;
     if natural <= 0. || (natural - width).abs() <= 0.5 { return; }
     let count = text.chars().count() as f32;
     let limit = if text.chars().any(joins) { 0. } else { size * LIMIT_EM };
@@ -161,6 +163,7 @@ fn fit_text(styles: &mut sheet_model::Props, text: &str, width: f64) {
     styles.insert("letter-spacing".into(), format!("{:.3}px", (spacing - tighten) * scale));
     if scale < 0.999 {
         styles.insert("font-size".into(), format!("{:.3}px", size * scale));
+        if words != 0. { styles.insert("word-spacing".into(), format!("{:.3}px", words * scale)); }
     }
 }
 

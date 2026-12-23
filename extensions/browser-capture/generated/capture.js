@@ -312,7 +312,10 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
         return { scale: 1, flat, matrix: m };
     }
     function lines(node, style, context) {
-        if (!node.data.trim() || (clear(style.getPropertyValue('-webkit-text-fill-color')) && !context.ink))
+        if (!node.data.trim())
+            return;
+        const outlined = px(style.getPropertyValue('-webkit-text-stroke-width')) && !clear(style.getPropertyValue('-webkit-text-stroke-color'));
+        if (clear(style.getPropertyValue('-webkit-text-fill-color')) && !context.ink && !outlined && style.textShadow === 'none')
             return;
         const { flow, scale, ink, cut } = context;
         const { clip } = flow;
@@ -434,17 +437,19 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
         const [ox = 0, oy = 0] = s.transformOrigin.split(' ').map(px);
         const boxWidth = w + extra('padding-left', 'padding-right', 'border-left-width', 'border-right-width');
         const boxHeight = h + extra('padding-top', 'padding-bottom', 'border-top-width', 'border-bottom-width');
-        const [sx, sy] = m.a === 1 && m.d === 1 ? [own.scale, own.scale] : [m.a, m.d];
+        const [ownX = 1, ownY = ownX] = s.scale === 'none' ? [] : s.scale.split(' ').map(Number);
+        const sx = ownX * m.a, sy = ownY * m.d;
         const scrolls = block.el === el || block.style.overflow !== 'visible' ? block.el : null;
-        const x = px(block.style.borderLeftWidth) - (scrolls?.scrollLeft || 0) + left + px(s.marginLeft) + tx + m.e + ox * (1 - sx);
-        const y = px(block.style.borderTopWidth) - (scrolls?.scrollTop || 0) + top + px(s.marginTop) + ty + m.f + oy * (1 - sy);
+        const x = px(block.style.borderLeftWidth) - (scrolls?.scrollLeft || 0) + left + px(s.marginLeft) + tx + ownX * m.e + ox * (1 - sx);
+        const y = px(block.style.borderTopWidth) - (scrolls?.scrollTop || 0) + top + px(s.marginTop) + ty + ownY * m.f + oy * (1 - sy);
         const corner = block.style.display === 'inline' ? block.el.getClientRects()[0] ?? block.rect : block.rect;
         return new DOMRect(corner.left + x * scale, corner.top + y * scale, boxWidth * sx * scale, boxHeight * sy * scale);
     }
     function addRing(place, order, rect, name, s, scale) {
         if (!s.maskComposite.includes('exclude') || !s.maskClip.includes('content-box'))
             return false;
-        const edge = Math.max(px(s.paddingTop), px(s.paddingLeft)) + Math.min(px(s.borderTopLeftRadius), px(s.width) / 2, px(s.height) / 2) * .3;
+        const sides = ['Top', 'Right', 'Bottom', 'Left'].map(side => px(s[`padding${side}`]) + px(s[`border${side}Width`]));
+        const edge = Math.max(...sides) + Math.min(px(s.borderTopLeftRadius), px(s.width) / 2, px(s.height) / 2) * .3;
         const deep = Math.ceil(edge * scale) + 1;
         if (deep * 2 >= Math.min(rect.width, rect.height))
             return false;
@@ -640,15 +645,13 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
                     caption(choice, choice, s);
                 return;
             }
-            if (Object.keys(styles).length || el.childElementCount > 1 || s.position === 'fixed' || s.position === 'sticky' || ['header', 'main', 'section', 'article', 'nav', 'footer', 'button'].includes(tag)) {
+            if (upright || Object.keys(styles).length || el.childElementCount > 1 || s.position === 'fixed' || s.position === 'sticky' || ['header', 'main', 'section', 'article', 'nav', 'footer', 'button'].includes(tag)) {
                 parent = layer(styles);
                 if (clipX || clipY)
                     clippers = [...clippers, parent];
                 if (styles['mask-image'])
                     faded.set(parent, el);
             }
-            if (field)
-                marks.push({ layer: -1, rect: r, order: [1e9], source: el, kind: 'text' });
         }
         const block = positioned || holds || root ? { rect: root ? new DOMRect(-scrollX, -scrollY, width, height) : r, style: s, el } : context.block;
         const flow = { parent, clip, clippers };
@@ -680,8 +683,6 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
         };
         if (field || el instanceof SVGSVGElement)
             return;
-        if (el.shadowRoot)
-            roots.push(el.shadowRoot);
         if (visible && s.display === 'list-item' && (s.listStyleType !== 'none' || s.listStyleImage !== 'none')) {
             if (s.listStylePosition === 'inside')
                 photograph = true;
@@ -719,8 +720,9 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
             return;
         if (own.flat && own.matrix && el instanceof HTMLElement && !media.has(el.localName)) {
             const before = el.getAttribute('style');
-            for (const key of ['transform', 'rotate', 'scale', 'transition'])
+            for (const key of ['rotate', 'scale', 'transition'])
                 el.style.setProperty(key, 'none', 'important');
+            el.style.setProperty('transform', 'translate(0)', 'important');
             const style = getComputedStyle(el);
             const origin = style.transformOrigin.split(' ').map(px);
             const size = [el.offsetWidth, el.offsetHeight];
@@ -810,7 +812,10 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
             const { x, y, width, height } = layers[i];
             for (const clipper of left.reverse()) {
                 const c = layers[clipper];
-                if (!clippers.includes(clipper) || (x >= c.x && y >= c.y && x + width <= c.x + c.width && y + height <= c.y + c.height))
+                const radius = Math.max(0, ...Object.entries(c.styles).filter(([key]) => key.endsWith('radius')).map(([, value]) => value.includes('%') ? Infinity : px(value)));
+                const inset = Math.min(radius, c.width / 2, c.height / 2) * .3;
+                if (!clippers.includes(clipper) || (x >= c.x + inset && y >= c.y + inset &&
+                    x + width <= c.x + c.width - inset && y + height <= c.y + c.height - inset))
                     continue;
                 const styles = Object.fromEntries(Object.entries(c.styles).filter(([key]) => /^overflow|radius$/.test(key)));
                 const wrapper = layers.push({ ...c, parent, styles, name: c.name }) - 1;
@@ -896,13 +901,50 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
                 delete l.styles.filter;
                 delete l.styles['mix-blend-mode'];
                 inherited.set(i, opacity);
+                if (opacity < 1)
+                    fade(i, opacity);
             }
             else if (opacity < 1)
                 l.styles.opacity = String(+opacity.toFixed(4));
         });
     }
+    function fade(i, opacity) {
+        const l = layers[i];
+        const own = Object.entries(l.styles).filter(([key]) => /^(?:background|border|box-shadow|outline|backdrop-filter)/.test(key));
+        if (own.every(([key]) => key.endsWith('radius')) || layers.length >= 6000)
+            return;
+        for (const [key] of own)
+            if (!key.endsWith('radius'))
+                delete l.styles[key];
+        const layer = layers.push({ ...l, parent: i, styles: { ...Object.fromEntries(own), opacity: String(+opacity.toFixed(4)) } }) - 1;
+        placed.push({ ...placed[i], order: [...placed[i].order, -1e9, -1] });
+        for (const mark of marks)
+            if (mark.layer === i)
+                mark.layer = layer;
+    }
+    function typedFields(root = document) {
+        const found = [];
+        for (const el of root.querySelectorAll('*')) {
+            if (el.shadowRoot) {
+                roots.push(el.shadowRoot);
+                found.push(...typedFields(el.shadowRoot));
+            }
+            if (el instanceof HTMLInputElement) {
+                const typed = drawn.has(el.type) ? el.type === 'file' && !!el.files?.length : !['submit', 'button', 'reset'].includes(el.type) && !el.matches(':placeholder-shown');
+                if (typed)
+                    found.push(el);
+            }
+            else if (el instanceof HTMLTextAreaElement ? !el.matches(':placeholder-shown') : el instanceof HTMLSelectElement ? el.multiple || el.size > 1
+                : el.hasAttribute('contenteditable') && el.isContentEditable)
+                found.push(el);
+        }
+        return found;
+    }
     async function hideOverImages() {
         const images = placed.filter((_, i) => layers[i].raster);
+        if (!images.length)
+            return;
+        const typed = typedFields();
         const above = (a, b) => {
             for (let i = 0; i < Math.min(a.length, b.length); i++)
                 if (a[i] !== b[i])
@@ -913,8 +955,15 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
         const solid = /^(?:rgb\([^/]*\)|okl\w+\([^/]*\)|#\w{3}|#\w{6})$/;
         const seeThrough = (styles) => ['background-image', 'box-shadow', 'backdrop-filter', 'mix-blend-mode', 'opacity'].some(key => styles[key]) ||
             Object.entries(styles).some(([key, value]) => key.endsWith('color') && !solid.test(value));
+        const faint = (i) => {
+            for (let up = i; up !== null; up = layers[up].parent) {
+                if (['opacity', 'filter', 'mix-blend-mode', 'mask-image'].some(key => layers[up].styles[key]))
+                    return true;
+            }
+            return false;
+        };
         const inside = (a, b) => a.left >= b.left - 1 && a.top >= b.top - 1 && a.right <= b.right + 1 && a.bottom <= b.bottom + 1;
-        const opaque = placed.filter((_, i) => !layers[i].raster && solid.test(layers[i].styles['background-color'] ?? '') && !layers[i].styles.opacity);
+        const opaque = placed.filter((_, i) => !layers[i].raster && solid.test(layers[i].styles['background-color'] ?? '') && !faint(i));
         const hidden = marks.filter(({ layer, rect, order, kind }) => {
             const below = images.filter(image => intersects(rect, image.shown) && above(order, image.order) &&
                 !opaque.some(box => inside(rect, box.shown) && above(order, box.order) && above(box.order, image.order)));
@@ -923,7 +972,7 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
             if (kind === 'text')
                 return !under(order, rect);
             const styles = layers[layer].styles;
-            if (!seeThrough(styles))
+            if (!seeThrough(styles) && !faint(layer))
                 return false;
             if (!under(order, rect))
                 return true;
@@ -946,7 +995,7 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
             else
                 veiled.push(el);
         }
-        if (!hidden.length && !veiled.length)
+        if (!hidden.length && !veiled.length && !typed.length)
             return;
         const id = `sheet-capture-${crypto.getRandomValues(new Uint32Array(2)).join('-')}`;
         const marker = `data-${id}`;
@@ -967,6 +1016,8 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
             else
                 mark(source, kind);
         }
+        for (const el of typed)
+            mark(el, 'text');
         for (const el of veiled)
             mark(el, 'fade');
         const mask = new CSSStyleSheet();
@@ -979,7 +1030,11 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
       ${on('text')}, ${on('text')}::placeholder, ${on('lines')} {
         text-shadow: none !important; text-decoration-color: transparent !important;
       }
-      ${on('text')} * { -webkit-text-fill-color: transparent !important }
+      ${on('text')} * {
+        -webkit-text-fill-color: transparent !important; -webkit-text-stroke-color: transparent !important;
+        text-shadow: none !important; text-decoration-color: transparent !important;
+      }
+      ${on('text')}::file-selector-button { -webkit-text-fill-color: currentcolor !important }
       ${on('box')} {
         background-color: transparent !important; background-image: none !important; border-color: transparent !important;
         box-shadow: none !important; outline-color: transparent !important; backdrop-filter: none !important;
