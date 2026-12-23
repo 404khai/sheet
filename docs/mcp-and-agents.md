@@ -2,7 +2,7 @@
 
 Sheet runs a loopback [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that shares the exact same SQLite database and transaction engine as the desktop editor. Multiple agents can read and edit designs concurrently while you watch live avatars, dithered working marks, and cursors update on the canvas.
 
-For a code pull request, an agent can [open a Git checkpoint in an isolated library](./git.md#work-with-an-agent), edit it with the same tools and write a named version back to the checkout.
+Designs in a [project folder](./projects.md) are files. Agents version them [with Git](./git.md#work-with-an-agent), like code.
 
 ## Starting the MCP server
 
@@ -47,7 +47,7 @@ Connecting the MCP server and installing the design skill are separate steps. Cl
 
 If any managed guide file was modified locally, Sheet shows the changed paths and backs them up outside skill discovery before updating.
 
-## MCP tool catalog (72 tools)
+## MCP tool catalog (56 tools)
 
 The live server's `tools/list` response (backed by [apps/native/crates/sheet-server/src/tools.json](../apps/native/crates/sheet-server/src/tools.json)) provides the authoritative JSON Schema for every tool. See [skills/sheet-design-guide/references/mcp-tools.md](../skills/sheet-design-guide/references/mcp-tools.md) for argument tables and usage patterns.
 
@@ -58,9 +58,7 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 | **Variables & prototypes** | `listVariables`, `setVariables`, `setInteractions`, `getPlayState` |
 | **Components & code sync** | `listComponents`, `getComponent`, `importComponent`, `linkComponentUsage`, `previewComponentSync`, `confirmComponentSync`, `resetInstance` |
 | **Icons, shaders & assets** | `searchIcons`, `insertIcon`, `insertSvg`, `styleIcon`, `listShaders`, `insertShader`, `styleShader`, `listAssets` |
-| **Versions & branches** | `listVersions`, `commitVersion`, `listBranches`, `createBranch`, `proposeBranch`, `reopenBranch`, `compareBranch`, `applyBranch`, `closeBranch` |
-| **[Git & pull requests](./git.md#publish-through-mcp)** | `gitStatus`, `openGitChanges`, `writeGitVersion`, `commitGitVersion`, `pushGitBranch`, `createGitPullRequest` |
-| **Comments & multi-agent** | `listComments`, `waitForComments`, `getCommentContext`, `createComment`, `replyToComment`, `editCommentMessage`, `reactToComment`, `claimComment`, `proposeFix`, `resolveComment`, `listAgents`, `finishWork` |
+| **Comments & multi-agent** | `listComments`, `waitForComments`, `getCommentContext`, `createComment`, `replyToComment`, `editCommentMessage`, `reactToComment`, `claimComment`, `resolveComment`, `listAgents`, `finishWork` |
 | **Screenshots & exports** | `getWebScreenshot`, `exportDesign`, `exportCode` |
 | **Local links** | `createHandOffLink`, `getPlayUrl` |
 
@@ -75,7 +73,7 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 
 ### Working on an existing design
 
-- With `getSelection` use `strict:true` and the intended design and draft, plus `compact:true` for IDs without markup. Search with `getTreeSummary` and `query`, then use `getWebDocument` with `nodeIds` for exact records. Continue with the returned cursor and the same scope, filters and revision.
+- With `getSelection` use `strict:true` and the intended design, plus `compact:true` for IDs without markup. Search with `getTreeSummary` and `query`, then use `getWebDocument` with `nodeIds` for exact records. Continue with the returned cursor and the same scope, filters and revision.
 - `editLayer` clones or moves a layer. Use `mapIds` to identify descendants of a copy. `styleTextRange` applies a color or weight to `[start,end)` in grapheme clusters, not bytes. Both require `expectedRevision`. For range edits `idempotencyKey` is also required.
 - `getComponent` with `instanceId` and `includeCode:false` shows prop values, visible text and local overrides. `resetInstance` with `dryRun:true` previews the reset without confirmation. Ask before committing it with `confirmed:true` at the reviewed revision.
 - Check a sample with `checkFonts`. `getWebScreenshot` supports `previewScale`, `maxPixels` and a root-local `region` without changing layout. Inspect `complete` and `skippedImages`. Without a usable GPU, a capture that had to leave out blur, rotation, skew or shaders is not `complete` and says so in `limitation`. HTML can embed supported bundled faces with `embedFonts:true`; system fonts are never copied.
@@ -84,11 +82,10 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 ### Concurrency and safety invariants
 
 - **Revision guards:** `applyWebTransaction` requires `expectedRevision`. `writeHtml`, `setText` and `setInteractions` accept it; omit it only to edit the latest state. A stale guard rejects the edit. For a dry run, `valid` checks the current document and `fresh` checks the requested revision. Neither reserves it.
-- If `compareBranch` returns `expectedMainName`, include it unchanged in `applyBranch`. A rename on Main during review requires a fresh comparison.
-- **Retries:** Use a new `transaction.id` for each transaction, or `idempotencyKey` for `writeHtml`, `editLayer`, `setText` or `styleTextRange`. A committed key can only replay the same intent on the same design and target. A duplicate reports `originalRevision`, `currentRevision` and the original result IDs. Unkeyed appends always create new layers. Check `tools/list` before sending guards to other tools.
+- **Retries:** Use a new `transaction.id` for each transaction, or `idempotencyKey` for `writeHtml`, `editLayer`, `setText` or `styleTextRange`. A committed key can only replay the same intent on the same design. A duplicate reports `originalRevision`, `currentRevision` and the original result IDs. Unkeyed appends always create new layers. Check `tools/list` before sending guards to other tools.
 - **Targeting:** Supply at most one of `parentId`, `pageId` and `replaceId`. Element placement does not scope CSS: `writeHtml` defaults to global rules. Use `cssScope:"local"` to limit imported styles to the new roots and their descendants. `getComputedStyles` with `includeSources:true` shows where effective values came from.
-- Destructive MCP calls require explicit confirmation (`confirmed: true`). `deleteDesign` permanently removes the design, its versions, drafts and comments. Ask the user before calling it. The action can’t be undone.
-- **Live presence:** Avatars and cursors show activity, not locks. A crossing warning means two sessions edited the same nodes on Main or the same draft within 30 seconds. Reads, rejected edits, previews and retries don't renew that window. Call `finishWork` unless the last call already returned a complete final preview.
+- Destructive MCP calls require explicit confirmation (`confirmed: true`). `deleteDesign` permanently removes the design, its comments and the project files Sheet wrote. Ask the user before calling it. The action can’t be undone.
+- **Live presence:** Avatars and cursors show activity, not locks. A crossing warning means two sessions edited the same nodes within 30 seconds. Reads, rejected edits, previews and retries don't renew that window. Call `finishWork` unless the last call already returned a complete final preview.
 
 ## Local HTTP endpoints
 
@@ -117,7 +114,7 @@ Everything Sheet saves lives in your OS application-data folder:
 
 ### Files in the data directory
 
-- `sheet.db` — SQLite database holding designs, drafts, version history, canvas transactions, comments, inline assets (≤ 8 MiB), and layer/view state.
+- `sheet.db` — SQLite database holding designs, canvas transactions, comments, inline assets (≤ 8 MiB), and layer/view state.
 - `assets/` — Content-addressed (SHA-256) files for binary assets larger than 8 MiB (up to 1 GiB each). **Always back up both `sheet.db` and `assets/` together.**
 - `settings.json` — UI preferences (theme, accent, interface size, vibrancy, shared assets, onboarding state).
 - `handoff.key` — Random 32-byte local secret created on demand to sign hand-off and browser Play tokens.

@@ -2,8 +2,8 @@
 
 Sheet is an infinite-canvas design tool. People arrange web-native nodes (real
 elements and authored CSS) on a canvas; local MCP clients and hand-off consumers
-mutate the same document through typed transactions. Designs have version
-history, branches, and one-way exports.
+mutate the same document through typed transactions. Designs have their
+history in Git and one-way exports.
 
 It is one native app in Rust on [Rune](https://github.com/anomalyco/rune): no
 webview, no Node, no accounts, no hosted services. One SQLite file, one
@@ -17,11 +17,11 @@ loopback MCP server the app starts.
 
 ```
 apps/native/apps/sheet          The Rune app: design browser, editor, panels, settings
-apps/native/crates/sheet-model  Web document, pages, frames, components, typed transactions + inverses, merge, diff, export
+apps/native/crates/sheet-model  Web document, pages, frames, components, typed transactions + inverses, diff, export
 apps/native/crates/sheet-css    CSS values, selectors, cascade, computed styles
 apps/native/crates/sheet-layout CSS layout on Taffy; inline formatting
 apps/native/crates/sheet-render Painting laid-out boxes as Rune elements; offscreen PNG/JPG/WebP captures
-apps/native/crates/sheet-db     SQLite schema, designs, branches (drafts), versions, comments, assets, transaction log
+apps/native/crates/sheet-db     SQLite schema, designs, project files, Git history (read only), comments, assets, transaction log
 apps/native/crates/sheet-server MCP over Streamable HTTP (127.0.0.1:4100) and stdio; presence; /ready, /api/asset/:id, /api/handoff/:token
 apps/native/crates/sheet-icons  Hugeicons and Lucide data, search, svg nodes
 apps/native/crates/sheet-shaders Paper shaders: GLSL → WGSL via naga, GPU renderer, live player
@@ -63,13 +63,14 @@ the tag equals the workspace version, builds macOS (DMG), Windows (zip) and Linu
 
 1. **The `Document` in `sheet-model` is the only writable source of truth**, normalized by node id, with the JSON shape the database stores.
 2. **No code-node escape hatch.** HTML is an interchange format, never the stored model.
-3. **All mutations are `Transaction`s of `Operation`s** with stable ids, applied by the same engine for the editor, MCP tools and branches. Every apply yields an inverse (undo).
+3. **All mutations are `Transaction`s of `Operation`s** with stable ids, applied by the same engine for the editor and MCP tools. Every apply yields an inverse (undo).
 4. **Saves are compare-and-swap on revision** and logged idempotently in `canvas_transaction`.
 5. **Pointer previews are live-only**; commit one transaction on release.
 6. **Exports are one-way** (HTML, JSON, PNG, JPG, WebP).
-7. **Branches are drafts** (`active` → `proposed` → `applied` | `closed`). Pull requests are not a Sheet feature.
+7. **Git is the only versioning.** Sheet has no versions, drafts or branches of its own. It reads Git for History and switches branches when asked (`repository/branch.rs`). It never stages, commits or pushes.
 8. **Archive is the soft way out.** A hard delete always asks for confirmation first (grid menu or Archived view); the store deletes only archived designs, so the app archives first.
 9. **Destructive MCP actions need confirmation** (`confirmed: true`).
+10. **A project design mirrors `designs/<name>/`, and files win.** Edits the files never had are kept as a separate library design; unreadable files are never overwritten. See `docs/projects.md`.
 
 ### Pages and frames
 
@@ -97,11 +98,12 @@ Conventional Commits with scopes: `feat(native): …`, `fix(server): …`, `chor
 |------|------------|
 | Node types, document shape | `apps/native/crates/sheet-model/src/lib.rs` |
 | Transactions, inverses | `apps/native/crates/sheet-model/src/ops.rs` |
-| Branch merge | `apps/native/crates/sheet-model/src/merge.rs`, `apps/native/crates/sheet-db/src/branches.rs` |
+| Git history, restore | `apps/native/crates/sheet-db/src/repository/history.rs`, `apps/native/apps/sheet/src/repository.rs` |
 | Pages, frames | `apps/native/crates/sheet-model/src/pages.rs`, `frames.rs` |
 | Editor state and actions | `apps/native/apps/sheet/src/editor.rs` |
 | Editor views | `apps/native/apps/sheet/src/editor_view.rs`, `panels.rs` |
 | Settings | `apps/native/apps/sheet/src/settings.rs` |
 | MCP tools | `apps/native/crates/sheet-server/src/tools.rs` (+ `tools.json`) |
 | Hand-off links | `apps/native/crates/sheet-server/src/handoff.rs` |
+| Project folders, file sync | `apps/native/crates/sheet-db/src/repository/projects.rs`, `apps/native/apps/sheet/src/projects.rs` |
 | Schema | `apps/native/crates/sheet-db/src/lib.rs` |
