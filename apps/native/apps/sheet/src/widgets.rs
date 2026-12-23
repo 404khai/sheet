@@ -201,6 +201,11 @@ pub fn field_input(t: &Theme, input: El, key: &str) -> El {
     row().key(format!("{key}/well")).h(28.0).w_full().px(8.0).radius(6.0).items_center().fill(t.field).border(1.0, t.field_edge).child(input)
 }
 
+/// Beside a design's name: Git has changes to commit.
+pub fn uncommitted_dot(t: &Theme) -> El {
+    el().size(6.0, 6.0).radius(3.0).fill(t.accent).label("Uncommitted changes").help("Uncommitted changes")
+}
+
 /// A key as a keycap.
 pub fn kbd(t: &Theme, keys: &str) -> El {
     row().h(18.0).px(5.0).radius(5.0).items_center().fill(t.field).border(1.0, t.field_edge).child(label(keys, ty::MONO_XS, t.muted_fg))

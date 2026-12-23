@@ -192,6 +192,7 @@ pub fn view(t: &Theme, app: &App, ed: &Editor, pill: El, fit: &Fit) -> El {
 #[cfg(target_os = "macos")]
 pub(crate) fn pick_design(app: &mut App, hidden_project: bool, hidden_branch: bool) {
     use crate::shortcuts::Command;
+    crate::repository::uncommitted_now(app);
     let keys = &app.prefs.shortcuts;
     let Some(active) = app.editor() else { return };
     let here = root(active);
@@ -200,7 +201,7 @@ pub(crate) fn pick_design(app: &mut App, hidden_project: bool, hidden_branch: bo
         Err(e) => return app.show_error(e),
     };
     let tab = |n: usize, id: &str, name: &str| {
-        let item = Item::new(format!("switch/{id}"), name).tab(id, id == active.design.id);
+        let item = Item::new(format!("switch/{id}"), name).tab(id, id == active.design.id).uncommitted(app.uncommitted.ids.contains(id));
         if n < 8 { item.keys(keys, Command::TABS[n]) }
         else if n + 1 == app.tab_order.len() { item.keys(keys, Command::LastTab) }
         else { item }
@@ -246,7 +247,7 @@ pub(crate) fn pick_design(app: &mut App, hidden_project: bool, hidden_branch: bo
     }
     let closed: Vec<_> = heads.iter().filter(|h| !app.tab_order.contains(&h.id)).collect();
     for head in closed.iter().take(RECENT) {
-        menu = menu.item(Item::new(format!("switch/{}", head.id), head.name.clone()).tab(&head.id, false));
+        menu = menu.item(Item::new(format!("switch/{}", head.id), head.name.clone()).tab(&head.id, false).uncommitted(app.uncommitted.ids.contains(&head.id)));
     }
     if closed.len() > RECENT {
         menu = menu.item(Item::new("all", format!("Show All {}…", heads.len())).icon(&solid::FILE));

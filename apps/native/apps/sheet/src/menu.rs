@@ -59,13 +59,14 @@ pub struct Item {
     pub label: String,
     mark: Option<Mark>,
     detail: Option<String>,
+    uncommitted: bool,
     pub enabled: bool,
     pub tone: Tone,
 }
 
 impl Item {
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Item {
-        Item { id: id.into(), label: label.into(), mark: None, detail: None, enabled: true, tone: Tone::Plain }
+        Item { id: id.into(), label: label.into(), mark: None, detail: None, uncommitted: false, enabled: true, tone: Tone::Plain }
     }
     pub fn icon(mut self, glyph: &'static rune::Icon) -> Item {
         self.mark = Some(Mark::Glyph(glyph));
@@ -78,6 +79,11 @@ impl Item {
     }
     pub fn detail(mut self, text: impl Into<String>) -> Item {
         self.detail = Some(text.into());
+        self
+    }
+    #[cfg(target_os = "macos")]
+    pub fn uncommitted(mut self, on: bool) -> Item {
+        self.uncommitted = on;
         self
     }
     pub fn keys(self, bindings: &Bindings, command: Command) -> Item {
@@ -360,6 +366,7 @@ pub fn view(t: &Theme, menu: &Menu, app: &App, window: f32) -> El {
                 // A glyph and the check each take 16 points and a gap of 9.
                 if item.mark.is_some() { width += 25.0; }
                 if matches!(item.tone, Tone::Choice(_)) { width += 25.0; }
+                if item.uncommitted { width += 15.0; }
                 if let Some(detail) = &item.detail {
                     width += rune::text::measure(detail, &[], ty::SM, None).0 + 24.0;
                 }
@@ -412,6 +419,9 @@ fn item_row(t: &Theme, item: &Item, n: usize, pick: Pick, _app: &App) -> El {
     }
     r = r.child(label(item.label.clone(), LABEL, ink)
         .truncate().help_when_truncated(item.label.clone()).grow(1.0).min_w(0.0));
+    if item.uncommitted {
+        r = r.child(crate::widgets::uncommitted_dot(t));
+    }
     r = if let Some(detail) = &item.detail {
         let style = match item.tone {
             #[cfg(target_os = "macos")]

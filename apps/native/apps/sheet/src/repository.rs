@@ -71,6 +71,77 @@ pub fn follow_branch(ed: &mut crate::editor::Editor) -> bool {
     follow(ed.files.as_ref().map(|f| f.root.as_path()), &mut ed.git.branch, &mut ed.git.branch_checked)
 }
 
+/// Which designs of a project have uncommitted changes, for the dots beside their names.
+#[derive(Default)]
+pub struct Uncommitted {
+    root: Option<PathBuf>,
+    pub ids: BTreeSet<String>,
+    pub stale: bool,
+    reading: Option<mpsc::Receiver<BTreeSet<String>>>,
+}
+
+/// Asks Git about the project on screen. Without an answer there are no dots.
+fn read_uncommitted(app: &mut App) {
+    let (root, _) = crate::breadcrumb::checkout(app);
+    let state = &mut app.uncommitted;
+    state.stale = false;
+    if state.root != root {
+        state.ids.clear();
+    }
+    state.root.clone_from(&root);
+    state.reading = None;
+    let (Some(root), Some(path)) = (root, app.db.as_ref().ok().and_then(Db::database_path).map(PathBuf::from)) else { return };
+    let (send, reading) = mpsc::channel();
+    let wake = app.save_wake.clone();
+    if sheet_render::workers::spawn_background(move || {
+        let ids = Db::open_worker(&path).and_then(|db| db.uncommitted(&root)).unwrap_or_default();
+        let _ = send.send(ids);
+        if let Some(wake) = wake {
+            wake();
+        }
+    }).is_ok() {
+        state.reading = Some(reading);
+    }
+}
+
+/// Keeps Home's dots current. It asks again when the library, the project or the window's focus changed.
+pub fn poll_uncommitted(app: &mut App, tx: &mut Tx) -> bool {
+    let Screen::Home(_) = &app.screen else {
+        app.uncommitted.stale = true;
+        return false;
+    };
+    if let Some(reading) = &app.uncommitted.reading {
+        match reading.try_recv() {
+            Ok(ids) => {
+                app.uncommitted.reading = None;
+                if app.uncommitted.ids != ids {
+                    app.uncommitted.ids = ids;
+                    app.with_home(|h, _| h.redraw_rows());
+                    return true;
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(100)),
+            Err(mpsc::TryRecvError::Disconnected) => app.uncommitted.reading = None,
+        }
+        return false;
+    }
+    if app.uncommitted.stale || app.uncommitted.root != crate::breadcrumb::checkout(app).0 {
+        read_uncommitted(app);
+        tx.wake_after(Duration::from_millis(100));
+    }
+    false
+}
+
+/// The dots for a menu about to open: Git's answer if it comes at once, else the last one.
+#[cfg(target_os = "macos")]
+pub fn uncommitted_now(app: &mut App) {
+    read_uncommitted(app);
+    if let Some(ids) = app.uncommitted.reading.as_ref().and_then(|r| r.recv_timeout(MENU_WAIT).ok()) {
+        app.uncommitted.ids = ids;
+        app.uncommitted.reading = None;
+    }
+}
+
 /// Commits, staging and switching branches each touch one of these.
 fn stamps(git_dir: &Path) -> Stamps {
     ["HEAD", "index", "logs/HEAD"].map(|f| std::fs::metadata(git_dir.join(f)).and_then(|m| m.modified()).ok())
@@ -205,6 +276,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     };
     let current = job.design == app.editor().map(|e| e.design.id.clone());
     app.git_job = None;
+    app.uncommitted.stale = true;
     if let Some(dialog) = app.new_branch.as_mut().filter(|d| d.creating) {
         dialog.creating = false;
         match &result {

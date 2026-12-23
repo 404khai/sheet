@@ -156,13 +156,18 @@ impl Home {
         crate::repository::follow(root, &mut self.branch, &mut self.branch_checked)
     }
 
+    /// Rows of the virtual grid are kept until its version moves.
+    pub fn redraw_rows(&mut self) {
+        self.grid_version = self.grid_version.wrapping_add(1);
+    }
+
     pub fn replace_designs(&mut self, db: &sheet_db::Db, designs: Vec<DesignHead>) {
         if self.designs != designs {
             self.viewport_changed();
         }
         self.designs = designs;
         self.by_name_order.take();
-        self.grid_version = self.grid_version.wrapping_add(1);
+        self.redraw_rows();
         self.error = None;
         // Drop stale thumbnails, including designs deleted by another client.
         if !self.previews.is_empty() && let Ok(revisions) = db.design_revisions() {
@@ -380,9 +385,11 @@ fn cover(t: &Theme, thumb: Option<&Thumb>, lifted: bool) -> El {
         .motion(mo::HOVER)
 }
 
-fn filename(t: &Theme, d: &DesignHead) -> El {
+fn filename(t: &Theme, d: &DesignHead, uncommitted: bool) -> El {
     let style = rune::TextStyle { weight: 550.0, tracking: -0.2, ..ty::MEDIUM };
-    label(d.name.clone(), style, t.ink).truncate_fade().min_w(0.0).help_when_truncated(&d.name)
+    row().min_w(0.0).gap(6.0).items_center()
+        .child(label(d.name.clone(), style, t.ink).truncate_fade().min_w(0.0).shrink().help_when_truncated(&d.name))
+        .children(uncommitted.then(|| crate::widgets::uncommitted_dot(t).key(format!("uncommitted/{}", d.id))))
 }
 
 fn detail(t: &Theme, d: &DesignHead) -> El {
@@ -399,9 +406,9 @@ fn more_button(t: &Theme, d: &DesignHead, open: bool) -> El {
         .on_press(move |s: &mut App| s.open_file_menu(id.clone(), Anchor::Key(key.clone())))
 }
 
-fn tile(t: &Theme, d: &DesignHead, thumb: Option<&Thumb>, lifted: bool, more: El, order: usize) -> El {
+fn tile(t: &Theme, d: &DesignHead, thumb: Option<&Thumb>, lifted: bool, uncommitted: bool, more: El, order: usize) -> El {
     let footer = row().w_full().h(CAPTION_H).pl(2.0).pt(5.0).gap(6.0).items_center()
-        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(filename(t, d)).child(detail(t, d)))
+        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(filename(t, d, uncommitted)).child(detail(t, d)))
         .child(more);
     // Move the artwork and caption together, leaving the pointer target in place.
     col().w_full().min_w(0.0).radius(RADIUS)
@@ -505,12 +512,12 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
 /// built, so tiles keep their arrival and reorder animations.
 const VIRTUAL_FROM: usize = 20;
 
-fn file_row(t: &Theme, d: &DesignHead) -> El {
+fn file_row(t: &Theme, d: &DesignHead, uncommitted: bool) -> El {
     row().w_full().h(ROW_H).px(8.0).gap(12.0).items_center().radius(14.0)
         .continuous_corners().hover(t.hover).motion(mo::HOVER)
         .child(el().size(32.0, 32.0).center().radius(6.0).continuous_corners().fill(t.field)
             .child(icon("file", 17.0, t.muted_fg)))
-        .child(filename(t, d).grow(1.0))
+        .child(filename(t, d, uncommitted).grow(1.0))
 }
 
 /// Grid and list offer the same actions, including the right-click menu.
@@ -518,12 +525,13 @@ fn design_cell(t: &Theme, s: &App, home: &Home, d: &DesignHead, order: usize) ->
     let key = format!("tile/{}", d.id);
     let open = matches!(s.menu.as_ref().map(|m| &m.anchor), Some(Anchor::Key(k)) if k.strip_prefix("more/") == Some(d.id.as_str()));
     let more = more_button(t, d, open);
+    let uncommitted = s.uncommitted.ids.contains(&d.id);
     let entry = if home.list_view {
-        file_row(t, d).child(detail(t, d)).child(more)
+        file_row(t, d, uncommitted).child(detail(t, d)).child(more)
     } else {
         let lifted = open || home.hovered.as_ref() == Some(&key);
         let hover_key = key.clone();
-        tile(t, d, home.previews.get(&d.id), lifted, more, order)
+        tile(t, d, home.previews.get(&d.id), lifted, uncommitted, more, order)
             .on_hover_change(move |s: &mut App, on: bool, _tx: &mut rune::Tx| s.hover_tile(&hover_key, on))
     };
     let (id, menu_id) = (d.id.clone(), d.id.clone());

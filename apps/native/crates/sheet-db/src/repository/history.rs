@@ -1,5 +1,6 @@
 //! A design's history is the Git log of its folder. Sheet reads it and never
 //! writes to Git: putting a commit back only edits the design.
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use rusqlite::TransactionBehavior;
@@ -147,6 +148,27 @@ pub fn at(root: &Path, folder: &str, id: &str, hash: &str) -> Result<Option<Snap
 }
 
 impl Db {
+    /// The designs in the project at `root` with changes Git has not committed.
+    pub fn uncommitted(&self, root: &Path) -> Result<BTreeSet<String>> {
+        if !is_repository(root)? {
+            return Ok(BTreeSet::new());
+        }
+        // Status paths start at the top of the repository, not at `root`.
+        let prefix = format!("{}{FOLDER}/", git(root, &["rev-parse", "--show-prefix"])?);
+        let status = git(root, &["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--", FOLDER])?;
+        let folders: BTreeSet<_> = status.split('\0').filter_map(|entry| entry.get(3..)?.strip_prefix(&prefix)?.split_once('/')).map(|(folder, _)| folder).collect();
+        let root = root.to_str().ok_or_else(|| error("Choose a project folder with a UTF-8 path."))?;
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT design_id, folder FROM project_design WHERE user_id = ?1 AND root = ?2 AND folder IS NOT NULL")
+            .map_err(sql("list design folders"))?;
+        let designs = stmt
+            .query_map([crate::LOCAL_USER, root], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .and_then(Iterator::collect::<std::result::Result<Vec<_>, _>>)
+            .map_err(sql("read design folders"))?;
+        Ok(designs.into_iter().filter(|(_, folder)| folders.contains(folder.as_str())).map(|(id, _)| id).collect())
+    }
+
     /// Makes the design look like commit `hash`. The next sync writes its files,
     /// so it shows up in Git as an uncommitted change.
     pub fn restore_commit(&self, id: &str, hash: &str, expected: i64) -> Result<Restored> {

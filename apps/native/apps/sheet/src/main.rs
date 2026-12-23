@@ -113,6 +113,7 @@ pub struct App {
     external_edits: editor::ExternalEdits,
     git_job: Option<repository::Job>,
     git_home_error: Option<(String, f64)>,
+    uncommitted: repository::Uncommitted,
     new_branch: Option<repository::NewBranch>,
     save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// Syncs project folders while the app runs.
@@ -268,6 +269,7 @@ impl App {
             external_edits: Default::default(),
             git_job: None,
             git_home_error: None,
+            uncommitted: Default::default(),
             new_branch: None,
             save_wake: None,
             _projects: projects,
@@ -707,6 +709,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         Screen::Editor(e) => repository::follow_branch(e),
         Screen::Home(h) => h.follow_branch(),
     };
+    changed |= repository::poll_uncommitted(s, tx);
     if let Some((_, until)) = &mut s.git_home_error {
         if *until == 0.0 { *until = clock + 6.0; }
         if *until <= clock || !matches!(s.screen, Screen::Home(_)) {
@@ -830,6 +833,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                 tx.wake_after(Duration::from_millis(100));
             }
             if pending_stamp.is_some() {
+                s.uncommitted.stale = true;
                 if let (Ok(heads), Ok(projects)) = (db.project_heads(), db.projects()) {
                     if heads != h.designs || projects != h.projects {
                         h.projects = projects;
@@ -1012,6 +1016,7 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
                 s.with_editor(|e, _| e.cancel_zoom_marquee());
                 if let Some(st) = &mut s.settings { st.shortcuts.cancel(); }
             } else {
+                s.uncommitted.stale = true;
                 s.with_editor(|e, db| {
                     e.reactivated();
                     e.publish_focus(db);

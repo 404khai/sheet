@@ -13,6 +13,101 @@ pub(crate) fn show_layers(rt: &mut rune::Runtime<App>) {
 }
 
 #[test]
+fn a_new_branch_marks_uncommitted_designs_and_a_conflicted_merge_asks_for_a_side() {
+    use sheet_db::repository::projects::Scope;
+    let tmp = tempfile::tempdir().expect("project");
+    let library = tempfile::tempdir().expect("library");
+    let git = |args: &[&str]| {
+        std::process::Command::new("git").current_dir(tmp.path())
+            .args(["-c", "user.name=Sheet Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+            .args(args).output().expect("git").status.success()
+    };
+    let commit = |message: &str| assert!(git(&["add", "-A"]) && git(&["commit", "-qm", message]));
+    assert!(git(&["init", "-q", "-b", "main"]));
+    let mut app = App::init_at(library.path().join("sheet.db"), true);
+    app.create_named("Checkout");
+    let id = app.editor().expect("editor").design.id.clone();
+    app.with_editor(|ed, db| {
+        let project = db.open_project(tmp.path()).expect("open");
+        db.add_to_project(&id, &project.root).expect("add");
+        ed.add_frame(db, 300., 200., "Hero");
+        db.sync_projects(Scope::Edits).expect("sync");
+        ed.refresh_files(db);
+    });
+    commit("Add checkout");
+    let paint = |app: &mut App, colour: &str| app.with_editor(|ed, db| {
+        let frame = ed.doc.roots[0].clone();
+        ed.patch_styles(db, &frame, [("background-color".into(), Some(colour.into()))].into(), "Fill");
+        db.sync_projects(Scope::Edits).expect("sync");
+    });
+    let fill = |app: &App| {
+        let doc = &app.editor().expect("editor").doc;
+        doc.element(&doc.roots[0]).and_then(|e| e.styles.get("background-color")).map(ToString::to_string)
+    };
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    let settle = |rt: &mut rune::Runtime<App>, done: &dyn Fn(&App) -> bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !done(&rt.state) {
+            assert!(std::time::Instant::now() < end, "{:?}", rt.state.editor().and_then(|e| e.status.clone()));
+            crate::repository::poll(&mut rt.state, &mut rune::Tx::default());
+            crate::repository::poll_uncommitted(&mut rt.state, &mut rune::Tx::default());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    rt.state.prefs.always_show_title_bar = true;
+    crate::repository::follow_branch(rt.state.editor_mut().expect("editor"));
+    rt.frame(0.);
+    let mut clock = 0.;
+    let mut frame = |rt: &mut rune::Runtime<App>| { clock += 0.4; rt.frame(clock); };
+    rt.click(crate::breadcrumb::BRANCH);
+    settle(&mut rt, &|a| a.git_job.is_none() && a.menu.is_some());
+    frame(&mut rt);
+    rt.click("menu/item/2/new");
+    frame(&mut rt);
+    rt.state.new_branch.as_mut().expect("dialog").name = rune::TextEdit::new("main");
+    rt.click("new-branch/create");
+    settle(&mut rt, &|a| a.git_job.is_none());
+    assert!(rt.state.new_branch.is_some(), "a taken name can be corrected");
+    rt.state.new_branch.as_mut().expect("dialog").name = rune::TextEdit::new("try red");
+    frame(&mut rt);
+    rt.click("new-branch/create");
+    settle(&mut rt, &|a| a.git_job.is_none());
+    assert_eq!(rt.state.editor().and_then(|e| e.git.branch.clone()).as_deref(), Some("try-red"));
+    assert!(rt.state.new_branch.is_none());
+
+    paint(&mut rt.state, "red");
+    rt.state.go_home();
+    settle(&mut rt, &|a| a.uncommitted.ids.contains(&id));
+    commit("Red");
+    rt.state.uncommitted.stale = true;
+    settle(&mut rt, &|a| a.uncommitted.ids.is_empty());
+
+    assert!(git(&["switch", "-q", "main"]));
+    let sync = |app: &App| app.db.as_ref().expect("db").sync_projects(Scope::Everything).expect("sync");
+    sync(&rt.state);
+    rt.state.open(&id);
+    paint(&mut rt.state, "blue");
+    commit("Blue");
+    assert!(!git(&["merge", "-q", "try-red"]), "Git leaves a conflict");
+    sync(&rt.state);
+    rt.state.with_editor(|ed, db| {
+        ed.refresh_files(db);
+        ed.set_right(db, crate::editor::RightTab::History);
+    });
+    frame(&mut rt);
+    rt.click("files/resolve");
+    settle(&mut rt, &|a| a.git_job.is_none());
+    assert!(rt.state.editor().is_some_and(|e| e.visual_review.is_some()), "{:?}", rt.state.editor().and_then(|e| e.status.clone()));
+    frame(&mut rt);
+    rt.click("conflict/theirs");
+    settle(&mut rt, &|a| a.git_job.is_none());
+    assert_eq!(fill(&rt.state).as_deref(), Some("red"));
+    let ed = rt.state.editor().expect("editor");
+    assert!(ed.visual_review.is_none() && ed.files.as_ref().is_some_and(|f| f.error.is_none()));
+    assert!(matches!(crate::widgets::Notice::of(ed.status.as_deref().unwrap_or_default()), crate::widgets::Notice::Success));
+}
+
+#[test]
 fn history_follows_git_and_puts_a_commit_back_after_confirming() {
     use sheet_db::repository::{history::Changes, projects::Scope};
     let tmp = tempfile::tempdir().expect("project");

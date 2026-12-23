@@ -35,6 +35,7 @@ pub fn list(root: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// Starts branch `name` here and switches to it. Files and uncommitted changes stay as they are.
 pub fn create(root: &Path, name: &str) -> Result<()> {
     let start = |e| error(format!("Could not start Git ({e}). Install Git to create a branch."));
     let valid = command(root).args(["check-ref-format", &format!("refs/heads/{name}")]).status().map_err(start)?.success();
@@ -120,6 +121,22 @@ mod tests {
         insert(&db, &id, frame("Unwritten"));
         db.switch_branch(&root, "try").expect("new files do not conflict");
         assert_eq!(nodes(&db), 3, "uncommitted work follows, as in Git");
+    }
+
+    #[test]
+    fn a_new_branch_starts_here_with_uncommitted_work() {
+        let (_tmp, root, db, id) = fixture();
+        insert(&db, &id, frame("Idea"));
+        db.sync_projects(Scope::Edits).expect("sync");
+        create(&root, "try/idea").expect("create");
+        assert_eq!(current(&root).as_deref(), Some("try/idea"));
+        assert_eq!(db.uncommitted(&root).expect("status"), [id.clone()].into());
+        assert!(create(&root, "main").expect_err("taken").to_string().contains("already exists"));
+        for name in ["", "-f", "a b", "a..b", "HEAD"] {
+            assert!(create(&root, name).expect_err(name).to_string().contains("does not allow"));
+        }
+        commit(&root, "Idea");
+        assert!(db.uncommitted(&root).expect("status").is_empty());
     }
 
     #[test]
