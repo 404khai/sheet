@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -139,6 +140,46 @@ test('measures clips through transforms, reference boxes and fixed descendants',
     turned: [0, 0, 100, 100],
     fixed: [100, 0, 100, 100],
   })
+})
+
+test('redraws fixed backgrounds where they showed, without waiting on each slow image', async t => {
+  // Images that never answer.
+  const server = createServer((req, res) => {
+    if (req.url === '/') res.end('<!doctype html>')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.close(); server.closeAllConnections() })
+  const tab = await browser.newPage()
+  await tab.setViewport({ width: 640, height: 480 })
+  await tab.goto(`http://127.0.0.1:${(server.address() as { port: number }).port}/`, { waitUntil: 'domcontentloaded' })
+  const svg = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22100%22 height=%22100%22/%3E'
+  await tab.evaluate(svg => {
+    const box = (id: string, css: string, image = svg) => {
+      const el = document.body.appendChild(document.createElement('div'))
+      el.id = id
+      el.style.cssText = `height:100px;background:url("${image}") center/cover fixed;${css}`
+    }
+    document.body.style.margin = '0'
+    box('sized', 'background-size:50px')
+    box('tall', 'height:1000px;padding:20px;border:5px solid;background-origin:content-box')
+    box('below', 'background-size:50px')
+    for (let i = 0; i < 20; i++) box(`slow${i}`, '', `/slow${i}.png`)
+  }, svg)
+  const script = readFileSync('dist/capture.js', 'utf8')
+  const result = await tab.evaluate(`${script}
+    (async () => {
+      const start = performance.now()
+      await placeFixedBackgrounds()
+      const of = id => { const s = getComputedStyle(document.getElementById(id)); return [s.backgroundAttachment, s.backgroundOrigin, s.backgroundPosition] }
+      return { seconds: (performance.now() - start) / 1000, tall: of('tall'), sized: of('sized')[0], below: of('below')[0] }
+    })()`) as { seconds: number, tall: string[], sized: string, below: string }
+  await tab.close()
+  assert.ok(result.seconds < 4, `waited ${result.seconds}s`)
+  // A 640 pixel cover of the screen, centred on it, measured from the padding box's corner at (5, 105).
+  assert.deepEqual(result.tall, ['scroll', 'padding-box', '-5px -185px'])
+  assert.equal(result.sized, 'fixed')
+  assert.equal(result.below, 'scroll')
 })
 
 test('loads dist as an extension, retries a failed save and posts only needed pixels', async t => {

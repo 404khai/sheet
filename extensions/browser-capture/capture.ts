@@ -126,34 +126,44 @@ async function preparePage(maxHeight: number) {
 // as nothing restores this; the extension scrolls to each image instead.
 async function placeFixedBackgrounds() {
   const root = document.documentElement
-  for (const el of document.querySelectorAll<HTMLElement>('body *')) {
+  // One wait for every image together, so slow ones cannot use up the capture.
+  const deadline = new Promise(resolve => setTimeout(resolve, 1500))
+  await Promise.all([...document.querySelectorAll<HTMLElement>('body *')].map(async el => {
     const s = getComputedStyle(el)
-    if (!s.backgroundAttachment.includes('fixed') || !s.backgroundImage.includes('url(')) continue
+    if (!s.backgroundAttachment.includes('fixed') || !s.backgroundImage.includes('url(')) return
+    const shown = el.getBoundingClientRect()
+    if (!shown.width || !shown.height || s.visibility !== 'visible') return
     const { backgroundImage, backgroundSize: fit, backgroundPosition } = s
-    el.style.setProperty('background-attachment', 'scroll', 'important')
     // Several layers or other sizing keep their own values, measured against the element.
     const url = /^url\("(.*)"\)$/.exec(backgroundImage)?.[1]
     const position = backgroundPosition.split(' ')
-    if (!url || (fit !== 'cover' && fit !== 'contain') || position.length !== 2) continue
+    if (!url || (fit !== 'cover' && fit !== 'contain') || position.length !== 2) {
+      // Those already on the first screen show as they are.
+      if (shown.top + scrollY >= innerHeight) el.style.setProperty('background-attachment', 'scroll', 'important')
+      return
+    }
     const image = new Image()
     image.src = url
-    await Promise.race([image.decode().catch(() => {}), new Promise(resolve => setTimeout(resolve, 1500))])
-    if (!image.naturalWidth || !image.naturalHeight) continue
+    await Promise.race([image.decode().catch(() => {}), deadline])
+    if (!image.naturalWidth || !image.naturalHeight) return
     const scale = (fit === 'cover' ? Math.max : Math.min)(root.clientWidth / image.naturalWidth, innerHeight / image.naturalHeight)
     const size = [image.naturalWidth * scale, image.naturalHeight * scale]
     const box = el.getBoundingClientRect()
     const top = box.top + scrollY
-    // The first screen as it loads; anything lower as it looks scrolled to the middle.
-    const scroll = top + box.height <= innerHeight ? 0
+    // Anything on the first screen as it loads; lower down as it looks scrolled to the middle.
+    const scroll = top < innerHeight ? 0
       : Math.max(0, Math.min(root.scrollHeight - innerHeight, top - (innerHeight - box.height) / 2))
     const corner = [box.left + el.clientLeft, top - scroll + el.clientTop]
     const offset = [root.clientWidth, innerHeight].map((screen, axis) => {
       const value = parseFloat(position[axis]!)
       return (position[axis]!.endsWith('%') ? (screen - size[axis]!) * value / 100 : value) - corner[axis]!
     })
+    el.style.setProperty('background-attachment', 'scroll', 'important')
+    // Fixed backgrounds ignore the origin; scrolling ones measure from it.
+    el.style.setProperty('background-origin', 'padding-box', 'important')
     el.style.setProperty('background-size', `${size[0]}px ${size[1]}px`, 'important')
     el.style.setProperty('background-position', `${offset[0]}px ${offset[1]}px`, 'important')
-  }
+  }))
 }
 
 // Runs in an isolated world, both via activeTab and the agent's temporary Chrome profile.
