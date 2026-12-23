@@ -334,3 +334,30 @@ fn text_over_artwork_is_edited_in_place_without_a_box_behind_it() {
         assert_eq!(shown(&rt), painted, "{layout}");
     }
 }
+
+#[test]
+fn every_paragraph_in_the_field_leaves_the_canvas() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(ed.paste_html(db, "<p style='position:absolute;left:60px;top:50px;margin:0;white-space:pre-wrap;unicode-bidi:plaintext'>First line</p>"));
+        let id = ed.doc.roots[0].clone();
+        assert!(ed.begin_canvas_text(&id));
+        ed.canvas_text.as_mut().expect("field").edit = rune::TextEdit::new("First line\nSecond line");
+        ed.commit_canvas_text(db);
+        ed.fitted = true;
+        ed.set_camera([40., 40.], 1.);
+    });
+    let mut rt = Runtime::new(app, crate::view, (1440., 900.), Env::default());
+    rt.frame(0.);
+    rt.frame(0.016);
+    let shown = |rt: &Runtime<App>| rt.elements().into_iter().filter(|e| e.path.contains("/camera/") && e.text.as_deref().is_some_and(|t| t.contains("line"))).count();
+    assert_eq!(shown(&rt), 2);
+    rt.state.with_editor(|ed, _| {
+        let id = ed.doc.roots[0].clone();
+        assert!(ed.begin_canvas_text(&id));
+    });
+    rt.update(|_, _| {});
+    rt.frame(0.032);
+    assert_eq!(shown(&rt), 0);
+}

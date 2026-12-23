@@ -136,8 +136,8 @@ pub struct Paint<'a> {
 pub enum Skip<'a> {
     /// A layer and everything in it, while it is dragged.
     Layer(&'a str),
-    /// The text of one laid-out box, while it is edited in place.
-    Text(usize),
+    /// The text of these laid-out boxes, while it is edited in place.
+    Text(&'a [usize]),
 }
 
 /// The current frame of a box with dedicated rendering.
@@ -1385,7 +1385,7 @@ impl Paint<'_> {
 
     /// A paragraph as box `i` shows it: its text, the backgrounds that fill letters, and its outline.
     fn text(&self, text: Text, run: &TextRun, i: usize, w: f32, h: f32) -> El {
-        if self.skip == Some(Skip::Text(i)) {
+        if self.skips_text(i) {
             return el().size(w, h);
         }
         let cut = text.cut.clone();
@@ -1498,6 +1498,10 @@ fn outside(b: &LaidBox, [left, top, right, bottom]: [f32; 4]) -> bool {
 }
 
 impl Paint<'_> {
+    fn skips_text(&self, i: usize) -> bool {
+        matches!(self.skip, Some(Skip::Text(boxes)) if boxes.contains(&i))
+    }
+
     /// True when box `i` and its entire visual subtree (including overflow-visible
     /// children, shadows, blurs, transforms, and device bezels) lie outside the bounds.
     pub fn clipped_outside(&self, i: usize, bounds: [f32; 4]) -> bool {
@@ -1548,7 +1552,7 @@ impl Paint<'_> {
         }
         let rect = [x - parent[0], y - parent[1], w, h];
         if let Content::Text(run) = &b.content {
-            if self.skip == Some(Skip::Text(i)) {
+            if self.skips_text(i) {
                 return None;
             }
             if run.base.size * lod < 3.5 {
@@ -1734,7 +1738,7 @@ impl Paint<'_> {
             Op::Hidden => return None,
             Op::Text(text, shadows) => {
                 let Content::Text(run) = &b.content else { return None };
-                if self.skip == Some(Skip::Text(i)) {
+                if self.skips_text(i) {
                     return None;
                 }
                 let text = self.text(text, run, i, w, h);

@@ -84,6 +84,8 @@ pub struct FlowDrop {
     pub order: f64,
     /// How far orders can go past `order` before the next sibling's, for dropping several layers.
     pub room: f64,
+    /// The sibling it lands before, or `None` after the last.
+    pub before: Option<NodeId>,
     pub line: [f32; 4],
 }
 
@@ -3730,7 +3732,7 @@ impl Editor {
             self.slots.contains(n) || !self.in_instance.contains(n) && self.doc.element(n).is_some_and(|e| {
                 e.namespace == sheet_model::Namespace::Html
                     && !matches!(e.tag.as_str(), "img" | "input" | "textarea" | "video" | "canvas" | "br" | "hr")
-                    && index.children(n).iter().any(|c| !skip.contains(c) && matches!(self.doc.nodes.get(c), Some(Node::Element(_))))
+                    && index.children(n).iter().any(|c| (!skip.contains(c) || ids.contains(c)) && matches!(self.doc.nodes.get(c), Some(Node::Element(_))))
             })
         };
         let parent = match target.as_deref() {
@@ -3739,6 +3741,12 @@ impl Editor {
             None => self.page.clone(),
         };
         if parent.as_ref().is_some_and(|id| (self.in_instance.contains(id) && !self.slots.contains(id)) || self.doc.element(id).is_none()) {
+            return None;
+        }
+        // A slot takes one new layer. Layers already in it can still reorder together.
+        if ids.len() > 1 && parent.as_ref().is_some_and(|slot| self.slots.contains(slot)
+            && ids.iter().any(|id| self.doc.nodes.get(id).and_then(Node::parent_id) != Some(slot)))
+        {
             return None;
         }
         let parent_box = parent.as_ref().and_then(|id| self.layout.by_node.get(id)).copied().unwrap_or(0);
@@ -3791,7 +3799,7 @@ impl Editor {
                 [r[0], r[1], r[2], 2.0]
             }
         };
-        Some(FlowDrop { parent, order, room, line })
+        Some(FlowDrop { parent, order, room, before: kids.get(k).map(|kid| kid.0.clone()), line })
     }
 
     /// Moves flow layer `id` to `drop` as one undo step.

@@ -12,6 +12,11 @@ impl CanvasText {
         self.edit.text != self.original
     }
 
+    /// Whether the field holds everything its owner says, not one text among other content.
+    pub fn holds_paragraph(&self) -> bool {
+        self.runs.is_some()
+    }
+
     pub fn has_selection(&self) -> bool {
         !self.edit.is_composing() && !self.edit.has_extra_carets() && !self.edit.selected().is_empty()
     }

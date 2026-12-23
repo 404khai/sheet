@@ -51,11 +51,16 @@ impl Editor {
         }
     }
 
-    /// Moves free-positioned layers, each given with its left and top, as one undo step.
-    pub fn commit_move(&mut self, db: &Db, layers: &[(NodeId, f32, f32)]) {
+    /// Moves free-positioned layers, each given with its left and top at the press, `by` page
+    /// points as one undo step.
+    pub fn commit_move(&mut self, db: &Db, layers: &[(NodeId, f32, f32)], by: [f32; 2]) {
         let patches = layers.iter().map(|(id, left, top)| {
-            let mut styles = BTreeMap::from([("left".into(), Some(fmt_px(*left))), ("top".into(), Some(fmt_px(*top)))]);
-            self.keep_constraints(id, &mut styles);
+            let mut styles = BTreeMap::from([("left".into(), Some(fmt_px(left + by[0]))), ("top".into(), Some(fmt_px(top + by[1])))]);
+            if layers.len() == 1 {
+                self.keep_constraints(id, &mut styles);
+            } else {
+                self.shift_constraints(id, by, &mut styles);
+            }
             (id.clone(), styles)
         }).collect();
         self.patch_layers(db, patches, "Move");
@@ -66,15 +71,20 @@ impl Editor {
         let mut ids: Vec<_> = ids.iter().filter(|id| self.can_move(id)).filter_map(|id| Some((id, self.doc.nodes.get(id)?.order()))).collect();
         ids.sort_by(|a, b| a.1.total_cmp(&b.1));
         let step = drop.room / ids.len().max(1) as f64;
-        let ops: Vec<_> = ids.iter().enumerate().map(|(i, (id, _))| Operation::NodeMove {
-            id: (*id).clone(), parent_id: drop.parent.clone(), order: drop.order + step * i as f64,
-        }).collect();
-        if !ops.is_empty() {
-            let before = self.revision();
-            let moved = ops.len();
-            self.transact(db, Transaction::new("Move layer", ops));
-            self.note_left_behind(before, moved);
+        let mut orders: Vec<_> = ids.iter().enumerate().map(|(i, (id, _))| ((*id).clone(), drop.order + step * i as f64)).collect();
+        let moved = orders.len();
+        let siblings = drop.parent.as_ref().map_or_else(|| self.doc.visible_roots(&None), |id| self.index.children(id).to_vec());
+        let mut line: Vec<_> = siblings.into_iter().filter(|id| !orders.iter().any(|(moved, _)| moved == id)).collect();
+        let at = drop.before.as_ref().and_then(|next| line.iter().position(|id| id == next)).unwrap_or(line.len());
+        let order = |id: &NodeId| self.doc.nodes.get(id).map(Node::order);
+        let around = line[..at].last().and_then(order).into_iter().chain(orders.iter().map(|(_, order)| *order)).chain(line.get(at).and_then(order));
+        if !around.is_sorted_by(|a, b| a < b) {
+            // Repeated drops in one place used up the orders there: space every sibling out again.
+            line.splice(at..at, orders.into_iter().map(|(id, _)| id));
+            orders = line.into_iter().enumerate().map(|(i, id)| (id, (i + 1) as f64 * 1024.0)).collect();
         }
+        let ops = orders.into_iter().map(|(id, order)| Operation::NodeMove { id, parent_id: drop.parent.clone(), order }).collect();
+        self.commit_drag(db, "Move layer", ops, moved);
     }
 
     /// Takes flow layers out of the flow (⌥-drag): `position: absolute` where they were
@@ -91,17 +101,19 @@ impl Editor {
             self.status = Some("This part of the instance already has a different override. Clear it before restyling.".into());
             return;
         };
-        if !ops.is_empty() {
-            let before = self.revision();
-            self.transact(db, Transaction::new(label, ops));
-            self.note_left_behind(before, moved);
-        }
+        self.commit_drag(db, label, ops, moved);
     }
 
-    /// Says why part of the selection did not follow a drag that saved.
-    fn note_left_behind(&mut self, before: i64, moved: usize) {
+    /// Saves a drag of `moved` layers, and says why the rest of the selection did not follow.
+    fn commit_drag(&mut self, db: &Db, label: &str, ops: Vec<Operation>, moved: usize) {
+        if moved == 0 {
+            return;
+        }
+        // Layers left in another container leave the selection once this saves.
         let left = self.selection().count().saturating_sub(moved);
-        if left > 0 && !self.additional_selection.is_empty() && self.revision() != before {
+        let Some(inverse) = self.commit(db, &Transaction::new(label, ops)) else { return };
+        self.record_undo(inverse);
+        if left > 0 {
             let layers = if left == 1 { "1 selected layer".to_owned() } else { format!("{left} selected layers") };
             self.status = Some(format!("{layers} stayed put. Locked layers don't move, and layers in a layout move separately from free-positioned ones."));
         }

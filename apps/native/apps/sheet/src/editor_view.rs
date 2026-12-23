@@ -1422,12 +1422,21 @@ fn shaders(t: &Theme, ed: &Editor) -> El {
     col().key("shaders").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(grid)
 }
 
-/// The box of the text being edited in place: its paragraph's, or its element's when that is empty.
-fn edited_text(ed: &Editor) -> Option<usize> {
-    let ct = ed.canvas_text.as_ref()?;
-    let owner = *ed.styled.by_id.get(&ct.owner)?;
-    ed.layout.boxes.iter().position(|b| b.anonymous && b.styled == owner && matches!(b.content, sheet_layout::Content::Text(_)))
-        .or_else(|| ed.layout.by_node.get(&ct.owner).copied())
+/// The boxes of the text being edited in place: its paragraphs', or its element's when it is empty.
+fn edited_text(ed: &Editor) -> Vec<usize> {
+    let Some(ct) = &ed.canvas_text else { return Vec::new() };
+    let Some(&owner) = ed.styled.by_id.get(&ct.owner) else { return Vec::new() };
+    let mut boxes: Vec<_> = ed.layout.boxes.iter().enumerate()
+        .filter(|(_, b)| b.anonymous && b.styled == owner && matches!(b.content, sheet_layout::Content::Text(_)))
+        .map(|(i, _)| i).collect();
+    // Beside other elements the field holds one text of several.
+    if !ct.holds_paragraph() && ed.text_target(&ct.owner).is_none() {
+        boxes.truncate(1);
+    }
+    if boxes.is_empty() {
+        boxes.extend(ed.layout.by_node.get(&ct.owner));
+    }
+    boxes
 }
 
 /// The colour behind a page's frames, for fields drawn over the canvas.
@@ -1627,8 +1636,10 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     if let Some(ct) = &ed.canvas_text
         && let Some(&owner) = ed.styled.by_id.get(&ct.owner)
     {
-        if let Some(b) = edited_text(ed).map(|i| &ed.layout.boxes[i]) {
-            let [x, y, w, h] = b.rect;
+        let boxes = edited_text(ed);
+        if let Some(b) = boxes.first().map(|&i| &ed.layout.boxes[i]) {
+            let [x, y, w, _] = b.rect;
+            let h = boxes.iter().map(|&i| ed.layout.boxes[i].rect).map(|[_, top, _, h]| top + h - y).fold(0.0, f32::max);
             let mut font = rune::TextStyle::new(14.0 * ed.zoom, 400.0);
             let mut ink = t.ink;
             if let sheet_layout::Content::Text(run) = &b.content {
@@ -2060,9 +2071,9 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
     };
     let dragged = if ed.prototype.is_some() { Vec::new() } else { ed.dragged() };
     // The text being edited is drawn by its field, over whatever is behind it.
-    let edited = if ed.prototype.is_some() || ed.motion_frame.is_some() { None } else { edited_text(ed) };
-    let edited_root = edited.and(ed.canvas_text.as_ref()).and_then(|ct| ed.top_root(&layout, &ct.owner));
-    let skip = lifted.map(Skip::Layer).or(edited.map(Skip::Text));
+    let edited = if ed.prototype.is_some() || ed.motion_frame.is_some() { Vec::new() } else { edited_text(ed) };
+    let edited_root = ed.canvas_text.as_ref().filter(|_| !edited.is_empty()).and_then(|ct| ed.top_root(&layout, &ct.owner));
+    let skip = lifted.map(Skip::Layer).or((!edited.is_empty()).then_some(Skip::Text(&edited)));
     let paint = Paint { layout: &layout, styled: &styled, doc: &doc, media: &ed.shader_frames, images: &ed.images, skip, scale };
     let dragged_roots: Vec<NodeId> = dragged.iter().filter_map(|id| ed.top_root(&layout, id)).collect();
     let lifted_root = lifted.and_then(|id| ed.top_root(&layout, id));
@@ -2107,7 +2118,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
     let world_version = (
         (&ed.design.id, &ed.page, ed.canvas_gen, frame_gens_sum),
         (ed.live_root.as_deref(), ed.live_gen, ed.motion_root.as_deref(), ed.motion_gen),
-        (selected.as_deref(), &dragged, lifted, edited, playing.as_ref().and_then(|p| p.as_deref())),
+        (selected.as_deref(), &dragged, lifted, &edited, playing.as_ref().and_then(|p| p.as_deref())),
         (lod.map(f32::to_bits), allow_cache, visible_hash, visible.len(), t.dark, scale.to_bits(), ed.agent_motion.has_reveal()),
     );
     let world = memo("canvas/world", world_version, || {
@@ -2132,7 +2143,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
         for &(n, r) in &visible {
             let id = styled.nodes[layout.boxes[r].styled].node_id();
             let holds_selection = id.is_some_and(|id| dragged_roots.iter().any(|root| root == id));
-            let editing = edited.filter(|_| id.is_some() && id == edited_root.as_deref());
+            let editing = (id.is_some() && id == edited_root.as_deref()).then_some(&edited);
             let lifting = if id.is_some() && id == lifted_root.as_deref() { lifted } else { None };
             let live_gen = if id.is_some() && id == ed.live_root.as_deref() { ed.live_gen } else { 0 };
             let motion_gen = if id.is_some() && id == ed.motion_root.as_deref() { ed.motion_gen } else { 0 };
@@ -2559,9 +2570,8 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
                     } else {
                         // The held layer lands on whole points and the rest keep their distance.
                         let by = [(left + moved[0]).round() - left, (top + moved[1]).round() - top];
-                        let moves: Vec<_> = std::iter::once((id, left, top)).chain(rest)
-                            .map(|(id, left, top)| (id, left + by[0], top + by[1])).collect();
-                        ed.commit_move(db, &moves);
+                        let layers: Vec<_> = std::iter::once((id, left, top)).chain(rest).collect();
+                        ed.commit_move(db, &layers, by);
                     }
                 }
                 Gesture::Reordering { id, moved, drop, .. } if !d.cancelled() && (moved[0].abs() > 2.0 || moved[1].abs() > 2.0) => {

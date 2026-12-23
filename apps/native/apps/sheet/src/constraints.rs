@@ -156,6 +156,31 @@ impl Editor {
         self.patch_styles(db, &id, styles, "Constraint");
     }
 
+    /// The styles that keep free-positioned layer `id` pinned as it is, `by` page points from
+    /// where it is laid out, for the axes not pinned to the start. Unlike [`Self::keep_constraints`]
+    /// nothing is rounded, so layers moved together keep their distances.
+    pub fn shift_constraints(&self, id: &str, by: [f32; 2], styles: &mut BTreeMap<String, Option<String>>) {
+        let (Some(e), Some(frame), Some(&b)) = (self.doc.element(id), self.containing_box(id), self.layout.by_node.get(id)) else { return };
+        let r = self.layout.boxes[b].rect;
+        for (i, axis) in [Axis::X, Axis::Y].into_iter().enumerate() {
+            let pin = read(&e.styles, axis);
+            if pin == Pin::Start {
+                continue;
+            }
+            styles.extend(place(axis, pin, r[i] - frame[i] + by[i], r[i + 2], frame[i + 2]));
+            if matches!(pin, Pin::End | Pin::Both) {
+                // Layout rounds boxes, so an authored offset shifts by itself.
+                let (start, end, _) = axis.keys();
+                for (key, by) in [(start, by[i]), (end, -by[i])] {
+                    let authored = e.styles.get(key).and_then(|v| v.trim().strip_suffix("px")).and_then(|v| v.trim().parse::<f32>().ok());
+                    if let Some(at) = authored {
+                        styles.insert(key.into(), Some(fmt_px(at + by)));
+                    }
+                }
+            }
+        }
+    }
+
     /// Rewrites a move or resize of `id` (raw `left`/`top`/`width`/`height` px in `styles`)
     /// so each axis keeps the pin the layer has. Start-pinned axes stay as they are.
     pub fn keep_constraints(&self, id: &str, styles: &mut BTreeMap<String, Option<String>>) {

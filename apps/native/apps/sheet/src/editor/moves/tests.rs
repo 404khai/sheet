@@ -156,3 +156,78 @@ fn selected_flow_layers_reorder_together_and_keep_their_order() {
     rt.frame(0.4);
     assert_eq!(order(&rt), [0, 1, 2, 3]);
 }
+
+fn kids(rt: &Runtime<App>) -> (NodeId, Vec<NodeId>) {
+    let ed = rt.state.editor().expect("editor");
+    let frame = ed.doc.roots[0].clone();
+    let kids = ed.index.children(&frame).to_vec();
+    (frame, kids)
+}
+
+#[test]
+fn every_child_of_a_container_can_be_dragged_inside_it() {
+    let mut rt = canvas(|ed, db| {
+        let child = "<div style='width:100px;height:50px'></div>".repeat(2);
+        assert!(ed.paste_html(db, &format!("<main style='position:absolute;left:60px;top:40px;width:300px;height:400px'><section style='height:300px'>{child}</section></main>")));
+    });
+    let (frame, _) = kids(&rt);
+    let ed = rt.state.editor().expect("editor");
+    let section = ed.index.children(&frame)[0].clone();
+    let children = ed.index.children(&section).to_vec();
+    select(&mut rt, &children);
+    drag(&mut rt, &children[0], [40., 150.], Mods::default());
+    assert_eq!(rt.state.editor().expect("editor").index.children(&section), children);
+}
+
+#[test]
+fn a_drop_between_siblings_with_no_orders_left_spaces_them_out() {
+    use sheet_model::{Node, Operation, Transaction};
+    let mut rt = canvas(stack);
+    let (frame, ids) = kids(&rt);
+    rt.state.with_editor(|ed, db| {
+        // The last two orders are next to each other: no number lies between them.
+        let tight = [(0, 1.0), (1, 2.0), (2, 3.0), (3, 3.0f64.next_up())];
+        let ops = tight.map(|(i, order)| Operation::NodeMove { id: ids[i].clone(), parent_id: Some(frame.clone()), order }).to_vec();
+        ed.transact(db, Transaction::new("Tight", ops));
+        let [x, y, _, h] = ed.layout.boxes[ed.layout.by_node[&ids[2]]].rect;
+        let drop = ed.plan_flow_drops(&ids[..2], [x + 10., y + h - 5.]).expect("between the last two");
+        ed.commit_flow_drops(db, &ids[..2], drop);
+        assert_eq!(ed.index.children(&frame)[..4], [ids[2].clone(), ids[0].clone(), ids[1].clone(), ids[3].clone()]);
+        let orders: Vec<_> = ed.index.children(&frame).iter().map(|id| ed.doc.nodes.get(id).map(Node::order)).collect();
+        assert!(orders.is_sorted_by(|a, b| a < b), "{orders:?}");
+        ed.undo(db);
+        assert_eq!(ed.index.children(&frame), ids);
+    });
+}
+
+#[test]
+fn layers_left_in_another_container_are_still_reported() {
+    let mut rt = canvas(|ed, db| {
+        let child = "<div style='width:100px;height:50px'></div>";
+        assert!(ed.paste_html(db, &format!("<main style='position:absolute;left:60px;top:40px;width:300px;height:400px'>{child}<div style='position:absolute;left:200px;top:300px;width:40px;height:40px'></div><section style='height:120px'>{child}</section></main>")));
+    });
+    let (_, ids) = kids(&rt);
+    select(&mut rt, &ids[..2]);
+    drag(&mut rt, &ids[0], [0., 60.], Mods::default());
+    let ed = rt.state.editor().expect("editor");
+    assert_eq!(ed.doc.nodes[&ids[0]].parent_id(), Some(ids[2].as_str()));
+    assert!(ed.status.as_deref().is_some_and(|s| s.starts_with("1 selected layer stayed put")), "{:?}", ed.status);
+}
+
+#[test]
+fn a_pinned_layer_keeps_its_distance_from_the_rest_of_the_group() {
+    let mut rt = canvas(|ed, db| {
+        assert!(ed.paste_html(db, "<main style='position:absolute;left:60px;top:40px;width:400px;height:400px'>\
+            <div style='position:absolute;left:10.4px;top:20px;width:50px;height:50px'></div>\
+            <div style='position:absolute;right:200.4px;top:120px;width:50px;height:50px'></div></main>"));
+    });
+    let (_, ids) = kids(&rt);
+    select(&mut rt, &ids);
+    drag(&mut rt, &ids[0], [5., 0.], FREE);
+    let ed = rt.state.editor().expect("editor");
+    let style = |id: &str, key: &str| ed.doc.element(id).expect("layer").styles.get(key).cloned();
+    // The held layer lands on a whole point, 4.6 further on, and the other goes exactly as far.
+    assert_eq!(style(&ids[0], "left").as_deref(), Some("15px"));
+    assert_eq!(style(&ids[1], "right").as_deref(), Some("195.8px"));
+    assert_eq!(style(&ids[1], "left"), None);
+}
