@@ -10,7 +10,7 @@ Welcome to Sheet's documentation. Start with the root [README](../README.md) for
 | [Editor Workflows](./workflows.md) | Designers & developers | Canvas & CSS layout, pages, frames, variables, icons, shaders, components & JSX/TSX code sync, Play & motion, Figma/HTML import, reviews, drafts, exports, settings, and keyboard shortcuts |
 | [Git & visual review](./git.md) | Designers, developers & agents | Share a checkpoint, open another branch as a draft, and compare changed frames in a pull request |
 | [MCP Server & Agents](./mcp-and-agents.md) | AI-assisted users & integrators | Streamable HTTP and stdio MCP server, connecting all 7 supported agents, installing the design skill, 72-tool overview, local endpoints, data files, environment variables, and backups |
-| [Browser Capture](./browser-capture.md) | Designers & agents | Using the Sheet Web Capture Chrome extension (from source) and the `captureWebsite` MCP tool, plus fidelity limits |
+| [Browser Capture](./browser-capture.md) | Designers & agents | Using the Sheet Web Capture Chrome extension and the `captureWebsite` MCP tool, plus fidelity limits |
 | [Developer & Testing Guide](./development.md) | Contributors | Native Rust + Rune workspace architecture, crate map, rendering & compositor behavior, test suites, headless snapshot tooling, Play smoke replay, and CI release workflow |
 | [Figma Acceptance Checks](./figma-acceptance.md) | Contributors | Optional external corpus checks for Figma clipboard paste, `.fig` Auto Layout geometry, and PNG thumbnail comparison |
 | [Performance & Benchmarks](./performance.md) | Contributors | Agent design benchmarks (time, tokens, environment) plus native Rune latency, concurrent MCP, Play hover, and GPU shader suites |

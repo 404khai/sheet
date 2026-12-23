@@ -71,9 +71,9 @@ Install Google Chrome or Chromium, or export `SHEET_CHROME=/path/to/chrome` befo
 
 On Linux, Snap Chromium uses a private `/tmp`. Sheet creates its disposable profile under `~/snap/chromium/common` for the Snap launcher and Ubuntu's `chromium-browser` wrapper. If the startup error mentions AppArmor, access denied or a missing `DevToolsActivePort`, try `SHEET_CHROME=/usr/bin/google-chrome-stable` with a non-Snap installation. Keep the browser sandbox enabled. The extension can also capture an already-open tab without launching another browser.
 
-### Chrome extension doesn't show up in Settings → General
+### The Chrome extension reminder disappeared
 
-The Chrome Web Store listing is pending and the in-app extension row is hidden on `main`. Build and load `extensions/browser-capture/dist` unpacked via `chrome://extensions` as described in [docs/browser-capture.md](./browser-capture.md).
+Open **Settings → About** and click **Install** beside **Sheet Web Capture for Chrome**. The link stays there after you dismiss the reminder. If it opens in another browser, open the [store listing](https://chromewebstore.google.com/detail/sheet-web-capture/icmnokbonindkmpchfhdepkjoeahejjh) in Chrome.
 
 ### Figma clipboard paste is missing image fills
 

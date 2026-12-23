@@ -59,6 +59,7 @@ mod sound;
 mod lens;
 mod theme;
 mod variables;
+mod web_capture;
 mod widgets;
 #[cfg(target_os = "macos")]
 mod window_haptics;
@@ -149,6 +150,9 @@ pub struct App {
     #[cfg(target_os = "macos")]
     updates: Option<updates::Updates>,
     update_toast: update_toast::UpdateToast,
+    /// “Not now” lasts only until the next launch.
+    web_capture_snoozed: bool,
+    web_capture_store: web_capture::Store,
     /// Layers copied with ⌘C, as their subtrees (parents first).
     pub clipboard: sheet_model::clipboard::Layers,
     /// The HTML that copy also put on the system clipboard, so paste can tell its own copy
@@ -288,6 +292,8 @@ impl App {
             #[cfg(target_os = "macos")]
             updates: None,
             update_toast: Default::default(),
+            web_capture_snoozed: headless,
+            web_capture_store: Default::default(),
             clipboard: Default::default(),
             clipboard_html: String::new(),
             figma_import: figma_import::ImportState::default(),
@@ -575,11 +581,11 @@ impl App {
             }
         }
         if !failures.is_empty() {
-            self.show_save_error(failures.join(" "));
+            self.show_error(failures.join(" "));
         }
     }
 
-    fn show_save_error(&mut self, message: String) {
+    fn show_error(&mut self, message: String) {
         if let Some(settings) = &mut self.settings {
             settings.messages = vec![message];
             return;
@@ -700,6 +706,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= update_toast::poll(s, clock, tx);
+    changed |= web_capture::poll(s, tx);
     // The agent status answers from a thread: look often while it is pending, and redraw
     // only when the answer lands.
     if let Some(st) = s.settings.as_mut() {
@@ -892,6 +899,11 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     // Rune's default springs and fades. Menus, dialogs and toasts opt back in.
     let mut root = el().key("root").w_full().h_full().instant_changes().child(screen);
     let update = update_toast::view(s, &s.theme(cx));
+    if update.is_none() && s.git_home_error.is_none()
+        && let Some(card) = web_capture::prompt(s, &s.theme(cx), cx.window_size().1)
+    {
+        root = root.child(card.pin(None, None, Some(20.), Some(20.)));
+    }
     if let Some((message, _)) = &s.git_home_error {
         let toast = widgets::toast(&s.theme(cx), "git/error", message, widgets::Notice::Error, |s| s.git_home_error = None);
         // The top corner while the update card has the bottom one.
@@ -1409,6 +1421,10 @@ fn scene_update_failed(s: &mut App) {
 
 fn scene_update_settings(s: &mut App) {
     scene_update_offer(s);
+    scene_about(s);
+}
+
+fn scene_about(s: &mut App) {
     s.open_settings();
     if let Some(st) = &mut s.settings { st.section = settings::Section::Updates; }
 }
@@ -1466,7 +1482,7 @@ fn main() {
     let maximize = cfg!(any(target_os = "linux", target_os = "windows")) && !rune::is_headless();
     let size = if maximize { (1120., 660.) } else { (1440., 900.) };
     let spec = AppSpec::<App> {
-        scenes: &[("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("update-checking", scene_update_checking), ("update-offer", scene_update_offer), ("update-progress", scene_update_progress), ("update-ready", scene_update_ready), ("update-current", scene_update_current), ("update-failed", scene_update_failed), ("update-settings", scene_update_settings), ("update-offer-dark", scene_update_offer_dark), ("update-progress-dark", scene_update_progress_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
+        scenes: &[("web-capture", |s| s.web_capture_snoozed = false), ("about", scene_about), ("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("update-checking", scene_update_checking), ("update-offer", scene_update_offer), ("update-progress", scene_update_progress), ("update-ready", scene_update_ready), ("update-current", scene_update_current), ("update-failed", scene_update_failed), ("update-settings", scene_update_settings), ("update-offer-dark", scene_update_offer_dark), ("update-progress-dark", scene_update_progress_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
         min_size: Some((960.0, 620.0)),
         on_key: Some(on_key),
         poll: Some(poll),
@@ -1581,7 +1597,7 @@ fn check_versions_on_quit(app: &mut App, tx: &mut Tx) -> rune::QuitResponse {
     if failures.is_empty() {
         return rune::QuitResponse::Quit;
     }
-    app.show_save_error(format!("{} Retry the save or quit again without the failed version.", failures.join(" ")));
+    app.show_error(format!("{} Retry the save or quit again without the failed version.", failures.join(" ")));
     tx.cancel_quit();
     rune::QuitResponse::Defer
 }

@@ -146,7 +146,7 @@ Back up both `sheet.db` and the adjacent `assets/` directory (which stores conte
 | [Installation & Packaging](./docs/installation.md) | OS prerequisites, building from source, macOS DMG/updates, Linux desktop install, optional website |
 | [Editor Workflows](./docs/workflows.md) | Canvas, CSS/Taffy layout, components & JSX/TSX sync, Play & motion, Figma/HTML import, comments, branches, exports, shortcuts |
 | [MCP Server & Agents](./docs/mcp-and-agents.md) | HTTP & stdio MCP setup, all 7 agent configs, skill installation, tool catalog, data storage, environment variables |
-| [Browser Capture](./docs/browser-capture.md) | Sheet Web Capture Chrome extension (unpacked from source) and `captureWebsite` MCP tool |
+| [Browser Capture](./docs/browser-capture.md) | [Sheet Web Capture](https://chromewebstore.google.com/detail/sheet-web-capture/icmnokbonindkmpchfhdepkjoeahejjh) Chrome extension and `captureWebsite` MCP tool |
 | [Developer & Testing Guide](./docs/development.md) | Rust + Rune workspace, crate map, rendering & compositor notes, tests, headless snapshots, Play smoke replay |
 | [Figma Acceptance Checks](./docs/figma-acceptance.md) | Optional Figma corpus compatibility, geometry, and rendered-thumbnail verification |
 | [Performance & Benchmarks](./docs/performance.md) | Agent design benchmarks (speed, tokens, environment) plus native Rune latency, Play, and MCP load suites |

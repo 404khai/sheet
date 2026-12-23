@@ -510,6 +510,26 @@ fn dimmed(t: &Theme, key: &str, sheet: El, dismiss: impl Fn(&mut App) + 'static)
         .child(sheet.on_press(|_: &mut App| {}))
 }
 
+pub const ACTION_TOAST_CONTENT: f32 = 320.0;
+
+/// A corner card with room for a message and a row of buttons.
+pub fn action_toast(t: &Theme, card: El) -> El {
+    const PAD: f32 = 14.0;
+    let lift = |y: f32, blur: f32, alpha: f32| rune::Shadow { x: 0.0, y, blur, spread: -blur / 4.0, color: Color::BLACK.alpha(alpha), inset: false };
+    frosted_sheet(t, card, 18.0, 0.9)
+        .fill(if t.dark { t.float } else { t.surface }.alpha(if t.vibrancy { 0.92 } else { 1.0 }))
+        .shadow_outside()
+        .box_shadow(lift(2.0, 8.0, if t.dark { 0.4 } else { 0.1 }))
+        .box_shadow(lift(18.0, 48.0, if t.dark { 0.6 } else { 0.24 }))
+        .w(ACTION_TOAST_CONTENT + 2.0 * PAD).padding(PAD).gap(13.0)
+        .role("status").live_region(rune::LiveRegion::Polite)
+        // A press on the card itself never reaches the canvas or closes Settings under it.
+        .on_press(|_: &mut App| {})
+        .animated_changes()
+        .transition(Transition::offset(0.0, 18.0).combined(Transition::scale(0.95)).combined(Transition::opacity()))
+        .transition_motion(Spring::new(0.42, 0.18), mo::EXIT)
+}
+
 /// What a notice reports, which sets its mark and tint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Notice {
