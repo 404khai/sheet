@@ -58,7 +58,7 @@ else's work to recover your own.
 | Where is it? | `getTreeSummary` with `depth: 3` or `4`. Without `rootId` it shows Page 1. For another page, pass its ID as `rootId`, then zoom into a frame or group. If `truncated` or `(+… children)`, narrow the root or increase depth. |
 | Why does it look this way? | `getComputedStyles` for **1–20 element IDs**. Compare `effective`, `styles` (matched CSS), `inline` and `box`. Use `includeSources:true` for bindings and rendered fonts. Text takes its parent's styles. |
 | Which rule or binding do I edit? | `getWebDocument {designId, rootId}` → `document.nodes`, `stylesheets`, `components`, `instances`. A subtree can omit ancestors and other users of the same rule. Inspect other frames before a global change. |
-| What is authored across the design? | `getWebCSS` for selectors and conditions, `getWebHTML` for serialized markup. These reads don't take `rootId`; avoid them on a large canvas unless needed. |
+| What is authored across the design? | `getWebCSS` for selectors and conditions, `getWebHTML` for serialized markup. `getWebHTML` takes `rootId`; `getWebCSS` doesn't. Scope reads on a large canvas. |
 
 Use `setText` for one copy change. For mixed content, find the exact text
 node rather than removing its sibling icon or span. Use `writeHtml` to **add**,

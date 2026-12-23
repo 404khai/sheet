@@ -1,0 +1,235 @@
+//! Code mode: two tools, `search` and `execute`, in place of the whole catalog. The model
+//! writes JavaScript against `sheet.<tool>(args)`, so the schemas it never needs are never
+//! loaded. Each call goes through the same dispatch as a direct one.
+//!
+//! The script runs in a child process with no files, network or database: parsing deeply
+//! nested source or a huge allocation aborts an interpreter, and a long built-in call cannot
+//! be interrupted, so only a process can be stopped without taking the server with it.
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
+
+use boa_engine::{Context, JsArgs, JsResult, JsValue, NativeFunction, Source, js_string};
+use serde_json::{Value, json};
+
+use crate::tools::{CONTENT_KEY, Ctx, ToolError};
+
+/// The argument that makes this program a script worker.
+pub(crate) const WORKER: &str = "--code-worker";
+/// How long a script may compute, not counting the time its calls take.
+const TIME: Duration = Duration::from_secs(5);
+const POLL: Duration = Duration::from_millis(20);
+const MEMORY_KB: u64 = 512 * 1024;
+const LOOPS: u64 = 1_000_000;
+const RECURSION: usize = 256;
+const CALLS: usize = 100;
+/// The largest value a script may hand back, so one broad read cannot flood the context.
+const RESULT_BYTES: usize = 48 * 1024;
+const IMAGES: usize = 4;
+
+pub(crate) fn tools(all: &Value) -> Value {
+    let names: Vec<_> = all.as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).collect();
+    let code = |description: &str| json!({ "type": "object", "properties": { "code": { "type": "string", "description": description } }, "required": ["code"] });
+    json!([
+        {
+            "name": "search",
+            "description": format!("Look up Sheet operations before using them. Your JavaScript sees `tools`: [{{name, description, inputSchema, annotations}}]. Operations: {}.", names.join(", ")),
+            "inputSchema": code("Function body, e.g. return tools.filter(t => ['writeHtml','createFrame'].includes(t.name))"),
+            "annotations": { "readOnlyHint": true },
+        },
+        {
+            "name": "execute",
+            "description": "Run JavaScript that calls Sheet operations as sheet.<name>(args). Calls are synchronous (no await) and throw on failure. Chain them and return only what you need. Preview and screenshot images are attached automatically.",
+            "inputSchema": code("Function body, e.g. const d = sheet.createDesign({name:'Demo'}); return sheet.writeHtml({designId:d.id, html:'<div>Hi</div>', preview:'final'})"),
+            "annotations": { "destructiveHint": true },
+        },
+    ])
+}
+
+fn read_line() -> Option<Value> {
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line).ok().filter(|n| *n > 0)?;
+    serde_json::from_str(&line).ok()
+}
+
+fn write_line(value: &Value) -> Option<()> {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{value}").and_then(|_| out.flush()).ok()
+}
+
+fn host_call(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let name = args.get_or_undefined(0).to_string(context)?.to_std_string_escaped();
+    let input = args.get_or_undefined(1).to_string(context)?.to_std_string_escaped();
+    let reply = write_line(&json!({ "call": name, "args": input })).and_then(|()| read_line());
+    Ok(reply.map_or_else(JsValue::undefined, |r| js_string!(r.to_string().as_str()).into()))
+}
+
+fn evaluate(prelude: &str, body: &str) -> Result<String, String> {
+    let mut context = Context::default();
+    let limits = context.runtime_limits_mut();
+    limits.set_loop_iteration_limit(LOOPS);
+    limits.set_recursion_limit(RECURSION);
+    context.register_global_builtin_callable(js_string!("__call"), 2, NativeFunction::from_fn_ptr(host_call)).map_err(|e| e.to_string())?;
+    context.eval(Source::from_bytes(prelude)).map_err(|e| e.to_string())?;
+    // Promise jobs are never run: a script is one synchronous function.
+    let source = format!("JSON.stringify((function () {{\n{body}\n}})() ?? null)");
+    let value = context.eval(Source::from_bytes(&source)).map_err(|e| e.to_string())?;
+    Ok(value.as_string().map_or_else(|| "null".into(), |s| s.to_std_string_escaped()))
+}
+
+/// The child's side: one script from stdin, its calls and result on stdout.
+pub(crate) fn worker() -> i32 {
+    let Some(job) = read_line() else { return 1 };
+    let done = match evaluate(job["prelude"].as_str().unwrap_or(""), job["body"].as_str().unwrap_or("")) {
+        Ok(value) => json!({ "done": value }),
+        Err(error) => json!({ "error": error }),
+    };
+    i32::from(write_line(&done).is_none())
+}
+
+/// Resident memory of the worker. Windows has no cheap way to ask, so only time limits it there.
+fn memory_kb(pid: u32) -> Option<u64> {
+    if cfg!(target_os = "linux") {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?.split_whitespace().next()?.parse().ok()
+    } else if cfg!(unix) {
+        let out = Command::new("ps").args(["-o", "rss=", "-p", &pid.to_string()]).output().ok()?;
+        String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+    } else {
+        None
+    }
+}
+
+struct Worker(Child);
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Runs `body` in a worker and serves its calls here, where `call` can borrow the request.
+fn run_script(prelude: String, body: String, mut call: impl FnMut(&str, &str) -> String) -> Result<String, String> {
+    let start_error = |e: std::io::Error| format!("the script engine could not start ({e})");
+    let program = std::env::current_exe().map_err(start_error)?;
+    // Both `sheet-mcp` and the app (`sheet mcp`) reach the server's arguments this way.
+    let mut worker = Worker(Command::new(program).args(["mcp", WORKER]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(start_error)?);
+    let pid = worker.0.id();
+    let (Some(mut input), Some(output)) = (worker.0.stdin.take(), worker.0.stdout.take()) else {
+        return Err("the script engine could not start".into());
+    };
+    let (lines, inbox) = channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines() {
+            let Ok(line) = line else { break };
+            if lines.send(line).is_err() { break }
+        }
+    });
+    writeln!(input, "{}", json!({ "prelude": prelude, "body": body })).map_err(start_error)?;
+    let (start, mut serving, mut checked) = (Instant::now(), Duration::ZERO, Instant::now());
+    loop {
+        let message = inbox.recv_timeout(POLL);
+        if start.elapsed().saturating_sub(serving) > TIME {
+            return Err("the script ran too long".into());
+        }
+        if checked.elapsed() >= POLL {
+            checked = Instant::now();
+            if memory_kb(pid).is_some_and(|kb| kb > MEMORY_KB) {
+                return Err("the script used too much memory".into());
+            }
+        }
+        let line = match message {
+            Ok(line) => line,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return Err("the script engine crashed: the code is nested too deeply or needs too much memory".into()),
+        };
+        let message: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+        if let Some(name) = message["call"].as_str() {
+            let served = Instant::now();
+            let reply = call(name, message["args"].as_str().unwrap_or("{}"));
+            serving += served.elapsed();
+            writeln!(input, "{reply}").map_err(|e| e.to_string())?;
+        } else if let Some(value) = message["done"].as_str() {
+            return Ok(value.to_owned());
+        } else {
+            return Err(message["error"].as_str().unwrap_or("the script failed").to_owned());
+        }
+    }
+}
+
+fn content(mut blocks: Vec<Value>, value: String) -> Value {
+    let text = if value.len() > RESULT_BYTES {
+        format!("The result is {} bytes, over the {RESULT_BYTES} byte limit. Every call already ran. Return fewer fields, or read with rootId, nodeIds or a query.", value.len())
+    } else {
+        value
+    };
+    blocks.insert(0, json!({ "type": "text", "text": text }));
+    json!({ CONTENT_KEY: blocks })
+}
+
+fn script(args: &Value) -> Result<&str, ToolError> {
+    crate::tools::str_arg(args, "code")
+}
+
+pub(crate) fn search(all: &Value, args: &Value) -> Result<Value, ToolError> {
+    let prelude = format!("globalThis.tools = {all};");
+    let value = run_script(prelude, script(args)?.to_owned(), |_, _| String::new()).map_err(ToolError)?;
+    Ok(content(Vec::new(), value))
+}
+
+impl crate::Shared {
+    pub(super) fn execute_code(&self, ctx: &Ctx<'_>, all: &Value, args: &Value) -> (Result<Value, ToolError>, Option<String>) {
+        let body = match script(args) {
+            Ok(body) => body.to_owned(),
+            Err(e) => return (Err(e), None),
+        };
+        let names: Vec<_> = all.as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).collect();
+        let prelude = format!(
+            "globalThis.sheet = {{}}; for (const name of {}) sheet[name] = (args) => {{ const r = JSON.parse(__call(name, JSON.stringify(args ?? {{}}))); if (r.error !== undefined) throw new Error(name + ': ' + r.error); return r.value; }};",
+            json!(names)
+        );
+        let (mut images, mut ran, mut note, mut dropped) = (Vec::new(), Vec::new(), None, 0);
+        let result = run_script(prelude, body, |name, input| {
+            if ran.len() >= CALLS {
+                return json!({ "error": format!("a script may make {CALLS} calls; split the work.") }).to_string();
+            }
+            let input: Value = serde_json::from_str(input).unwrap_or_default();
+            let (out, company) = self.call_tool(ctx, name, &input);
+            // The latest note describes the design now; a crossing must not be lost to it.
+            if let Some(company) = company
+                && !note.as_ref().is_some_and(|n: &String| n.contains("crossed"))
+            {
+                note = Some(company);
+            }
+            ran.push(format!("{name} {}", if out.is_ok() { "ran" } else { "failed" }));
+            match out {
+                Ok(mut value) => {
+                    if let Some(Value::Array(blocks)) = value.get_mut(CONTENT_KEY).map(Value::take) {
+                        value = Value::Null;
+                        for block in blocks {
+                            if block["type"] == "image" {
+                                if images.len() < IMAGES { images.push(block); } else { dropped += 1; }
+                            } else if let Some(text) = block["text"].as_str() {
+                                value = serde_json::from_str(text).unwrap_or_else(|_| json!(text));
+                            }
+                        }
+                    }
+                    json!({ "value": value }).to_string()
+                }
+                Err(e) => json!({ "error": e.0 }).to_string(),
+            }
+        });
+        if dropped > 0 {
+            images.push(json!({ "type": "text", "text": format!("{dropped} more images were left out; a script attaches at most {IMAGES}.") }));
+        }
+        let result = result.map(|value| content(images, value)).map_err(|e| {
+            // Calls before the failure stay committed; say so, or a retry repeats them.
+            let done = if ran.is_empty() { "No operation ran.".into() } else { format!("Already run, not rolled back: {}.", ran.join(", ")) };
+            ToolError(format!("{e}\n{done}"))
+        });
+        (result, note)
+    }
+}
