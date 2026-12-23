@@ -33,7 +33,8 @@ test('keeps wrapped lines, preformatted text, and shadow slots editable in paint
   assert.equal(text[7].styles.direction, 'rtl')
   assert.equal(layers[text[6].parent!].name, 'section')
   assert.match(layers[text[0].parent!].styles['background-image'], /^radial-gradient/)
-  assert.ok(layers.every((l, i) => !l.raster && (l.parent === null || l.parent < i)))
+  assert.deepEqual(layers.filter(l => l.raster).map(l => l.name), ['summary'], 'only the disclosure triangle is a picture')
+  assert.ok(layers.every((l, i) => (l.parent === null || l.parent < i)))
 })
 
 test('clips media, ignores hidden text and field values, and respects viewport versus full page', async () => {
@@ -73,7 +74,7 @@ test('preserves image-replacement sprites and positions fixed overlays above lat
   assert.doesNotMatch(JSON.stringify(layers), /Hidden label|data:,sprite/)
   const notice = layers.find(l => l.name === 'notice')!
   assert.equal(notice.parent, layers.find(l => l.name === 'footer')!.parent)
-  assert.equal(notice.styles['z-index'], '1')
+  assert.ok(layers.indexOf(notice) > layers.findIndex(l => l.text === 'Footer'))
   assert.equal(layers.find(l => l.text === 'Editable notice')?.parent, layers.indexOf(notice))
 })
 
@@ -139,6 +140,129 @@ test('measures clips through transforms, reference boxes and fixed descendants',
     turned: [0, 0, 100, 100],
     fixed: [100, 0, 100, 100],
   })
+})
+
+test('hangs lifted boxes above what they cover and keeps the document order elsewhere', async () => {
+  await page.setContent(`<style>body{margin:0} div{width:100px;height:20px} [id]{background:red}</style>
+    <section><div id="menu" style="position:absolute;top:10px;height:60px;z-index:2">Menu</div><div id="first"></div></section>
+    <section><div id="second" style="position:relative"></div><div id="third"></div></section>
+    <section style="overflow:hidden;height:20px"><div id="escapes" style="position:absolute;left:200px;top:50px;height:90px"></div>
+      <div id="clipped" style="position:relative;height:90px"></div></section>
+    <section><div id="behind" style="position:relative;top:-20px;z-index:-1"></div></section>`)
+  const { layers } = await measure(page)
+  const at = (name: string) => layers.findIndex(l => l.name === name)
+  assert.ok(at('menu') > at('third'), 'the menu covers the next section')
+  assert.ok(at('first') < at('second') && at('second') < at('third'))
+  assert.ok(at('behind') >= 0 && at('escapes') >= 0)
+  assert.ok(at('behind') < at('clipped'), 'a negative z-index goes underneath')
+  const clips = (i: number): boolean => i >= 0 && (/overflow/.test(Object.keys(layers[i].styles).join()) || clips(layers[i].parent ?? -1))
+  assert.ok(clips(at('clipped')))
+  assert.ok(!clips(at('escapes')), 'overflow does not clip what is positioned against the page')
+})
+
+test('rebuilds gradient text, turned boxes, generated boxes, markers, controls and ellipses', async () => {
+  await page.setContent(`<style>
+      body { margin: 0; font: 20px/30px Arial }
+      h1 { margin: 0; background: linear-gradient(90deg, red, blue); background-clip: text; color: transparent }
+      #tag { width: 100px; background: gold; transform: rotate(-6deg) }
+      #tab { position: relative } #tab::after { content: ''; position: absolute; left: 0; bottom: 0; width: 40px; height: 3px; background: red }
+      #star::before { content: '★ ' } #tab::before { content: ''; display: table }
+      #cut { width: 100px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+      #pill { border-radius: calc(infinity * 1px); background: lab(50 40 20) }
+      #group { opacity: .5 }
+    </style><h1>Gradient</h1><div id="tag">Turned</div><div id="tab">Tab</div><div id="star">Star</div>
+    <ul><li>Item</li></ul><input type="checkbox" checked><div id="cut">A label that does not fit</div><div id="pill">Pill</div>
+    <a href="#"><span>Linked</span></a><div id="group"><canvas width="10" height="10"></canvas><b>Faded</b></div>`)
+  const { layers } = await measure(page)
+  const text = (value: string) => layers.find(l => l.text === value)!
+  assert.equal(text('Gradient').styles['background-clip'], 'text')
+  assert.match(text('Gradient').styles['background-image'], /^linear-gradient/)
+  const tag = layers.find(l => l.name === 'tag')!
+  assert.match(tag.styles.transform, /^matrix\(0\.9945/)
+  assert.deepEqual([tag.width, tag.height, tag.styles['transform-origin']], [100, 30, '50% 50%'])
+  const tab = layers.find(l => l.name === '::after')!, holder = layers.find(l => l.name === 'tab')
+  assert.deepEqual([tab.x, tab.width, tab.height, tab.raster], [0, 40, 3, false])
+  assert.equal(holder, undefined)
+  assert.deepEqual(layers.filter(l => l.raster).map(l => l.name), ['star', 'Marker', 'input', 'canvas'])
+  assert.ok(layers.some(l => l.text && /^A la.*…$/.test(l.text) && l.width <= 100))
+  const pill = layers.find(l => l.name === 'pill')!
+  assert.equal(pill.styles['border-top-left-radius'], '9999px')
+  assert.match(pill.styles['background-color'], /^rgba\(\d+, \d+, \d+, 1\)$/)
+  assert.equal(text('Linked').styles['text-decoration-line'], 'underline')
+  assert.equal(layers.find(l => l.name === 'group')?.styles.opacity, undefined, 'the picture already shows the opacity')
+  assert.equal(text('Faded').styles.opacity, '0.5')
+  assert.ok(text('Star').baseline! > 10)
+  assert.equal(await page.evaluate(() => document.querySelector('#tag')!.getAttribute('style')), null)
+})
+
+test('keeps outlined text, generated scales, uneven rings, rounded clips and faded paint', async () => {
+  await page.setContent(`<style>body{margin:0;font:20px/30px Arial}</style>
+    <div id="hollow" style="-webkit-text-fill-color:transparent;-webkit-text-stroke:1px black">Outlined</div>
+    <div style="-webkit-text-fill-color:transparent">Invisible</div>
+    <style>#dot{position:relative;height:80px} #dot::before{content:'';position:absolute;left:0;top:0;width:10px;height:10px;background:red;scale:2;transform:scale(3);transform-origin:0 0}</style>
+    <div id="dot"></div>
+    <div id="ring" style="width:100px;height:100px;padding:1px 10px 10px 1px;background:linear-gradient(red,blue);
+      mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)"></div>
+    <div id="round" style="width:100px;height:100px;overflow:hidden;border-radius:50px"><div id="lift" style="position:relative;z-index:1;height:100px;background:red"></div></div>
+    <div id="over" style="margin-top:-50px;height:60px;background:blue"></div>
+    <div id="half" style="opacity:.5;background:red;border-radius:4px"><canvas width="10" height="10"></canvas></div>
+    <div id="wide" style="width:200px;transform:rotate(20deg)">X</div>
+    <div id="holder" style="width:200px;height:50px;margin-left:300px;transform:rotate(20deg)"><i id="corner" style="position:absolute;left:0;top:0;width:9px;height:9px;background:red"></i></div>`)
+  const { layers } = await measure(page)
+  const find = (name: string) => layers.find(l => l.name === name)!
+  assert.ok(find('Outlined').styles['-webkit-text-stroke-width'])
+  assert.ok(!layers.some(l => l.text === 'Invisible'))
+  assert.deepEqual([find('::before').width, find('::before').height], [60, 60])
+  const ring = layers.filter(l => l.name === 'ring')
+  assert.ok(ring.length === 4 && ring.every(l => Math.min(l.width, l.height) >= 10))
+  const lift = find('lift')
+  assert.ok(layers.indexOf(lift) > layers.indexOf(find('over')), 'it covers what follows')
+  assert.equal(layers[lift.parent!].styles['border-top-left-radius'], '50px')
+  const half = layers.filter(l => l.name === 'half')
+  assert.deepEqual(half.map(l => [l.styles['background-color'], l.styles.opacity]), [[undefined, undefined], ['rgb(255, 0, 0)', '0.5']])
+  assert.ok(layers.indexOf(half[1]) < layers.findIndex(l => l.name === 'canvas'))
+  assert.equal(find('wide').width, 200)
+  assert.match(find('wide').styles.transform, /^matrix/)
+  const holder = find('holder'), corner = find('corner')
+  assert.deepEqual([corner.x, corner.y], [holder.x, holder.y])
+})
+
+test('never photographs what was typed or chosen', async () => {
+  await page.setContent(`<style>body{margin:0;background:white} * {font:20px Arial} canvas{position:absolute;left:0;width:600px;height:50px;background:white}
+      input,textarea,p{position:absolute;left:0;box-sizing:border-box;width:300px;height:40px;margin:0;border:0;background:white;color:black;outline:0}</style>
+    <div style="transform:rotateY(10deg);position:absolute;top:0;width:400px;height:50px"><input value="private"></div>
+    <div style="transform:rotate(1deg);position:absolute;top:60px;width:400px;height:50px"><canvas></canvas><input value="private"></div>
+    <div id="host" style="position:absolute;top:120px"></div>
+    <div style="position:absolute;top:180px"><canvas></canvas><p contenteditable style="text-shadow:0 0 black"><b>private</b></p></div>
+    <div style="position:absolute;top:240px"><canvas></canvas><textarea>private</textarea></div>
+    <div style="position:absolute;top:300px"><input type="file"></div>
+    <div style="position:absolute;top:360px"><canvas></canvas><div style="position:absolute;width:400px;height:50px;background:white"><input value="private"></div></div>`)
+  await page.evaluate(() => {
+    document.querySelector('#host')!.attachShadow({ mode: 'open' }).innerHTML =
+      '<canvas style="position:absolute;width:600px;height:50px;background:white"></canvas><input value="private" style="position:absolute;border:0;color:black;background:white;height:40px">'
+    const files = new DataTransfer()
+    files.items.add(new File([''], 'private-name.txt'))
+    document.querySelector<HTMLInputElement>('[type=file]')!.files = files.files
+  })
+  const before = await page.content()
+  const ink = async () => {
+    const png = await page.screenshot({ encoding: 'base64', clip: { x: 0, y: 0, width: 600, height: 420 } })
+    return page.evaluate(async data => {
+      const image = new Image()
+      image.src = `data:image/png;base64,${data}`
+      await image.decode()
+      const ctx = Object.assign(document.createElement('canvas'), { width: 600, height: 420 }).getContext('2d')!
+      ctx.drawImage(image, 0, 0, 600, 420)
+      // The file button's own label stays, so look only at the name beside it.
+      return [0, 60, 120, 180, 240, 300, 360].map(y => ctx.getImageData(y === 300 ? 130 : 0, y, 170, 40).data.some(c => c < 100))
+    }, png)
+  }
+  assert.deepEqual(await ink(), Array(7).fill(true))
+  const { layers } = await measure(page, false, true)
+  assert.doesNotMatch(JSON.stringify(layers), /private/)
+  assert.deepEqual(await ink(), Array(7).fill(false))
+  await page.evaluate(() => window.restoreSheetText?.())
+  assert.equal(await page.content(), before)
 })
 
 test('loads dist as an extension, retries a failed save and posts only needed pixels', async t => {
