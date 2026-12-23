@@ -132,7 +132,7 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 
 | Tool | Required arguments | Optional arguments |
 |---|---|---|
-| `listComments` | `designId` | `nodeId`, `pageId`, `author`, `status`, `agent` |
+| `listComments` | `designId` | `nodeId`, `pageId`, `author`, `status`, `agent`, `includeHtml` |
 | `waitForComments` | `designId` | `nodeId`, `pageId`, `author`, `timeoutMs`, `agent`, `includeImage` |
 | `getCommentContext` | `designId` | `commentId`, `threadId`, `includeImage`, `includeActivity`, `attachmentId` |
 | `createComment` | `designId`, `body` | `nodeId`, `anchor`, `markup` |
@@ -142,13 +142,14 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 | `claimComment` | `designId` | `commentId`, `commentIds` |
 | `resolveComment` | `designId`, `commentId` | `resolved`, `transactionIds` |
 | `getWebScreenshot` | `designId` | `rootId`, `width`, `pixelRatio`, `previewScale`, `maxPixels`, `region` |
-| `exportDesign` | `designId`, `format` | `styling`, `path`, `rootId`, `width`, `pixelRatio`, `embedFonts`, `fullCss` |
+| `exportDesign` | `designId`, `format` | `styling`, `path`, `confirmed`, `rootId`, `width`, `pixelRatio`, `embedFonts`, `fullCss` |
 | `exportCode` | `designId` | `rootId`, `format`, `language`, `path`, `fullCss` |
 
 ## Read results before continuing
 
 - `listDesigns` returns an array with each design’s `id`, `name`, `revision`,
-  `openHint`, and agents. The macOS app bundle also returns a local `openUrl`
+  `openHint`, and agents. `blank: true` marks an empty canvas.
+  The macOS app bundle also returns a local `openUrl`
   for the design. You can always open a design by pasting its ID into Sheet’s
   search palette (⌘K on macOS, Ctrl+K elsewhere). `getWebDocument` returns `status: "ready"`,
   `designId`, `name`, `revision`, and `document`.

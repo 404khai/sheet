@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { motion, useReducedMotion, useSpring } from 'motion/react'
+import chromeStore from '../../native/apps/sheet/icons/chrome-web-store.svg?inline'
+import { WEB_CAPTURE } from './download'
 import { Editor } from './editor'
 import { Icon, type IconName } from './icons'
 import { HomebrewInstall } from './install-command'
@@ -126,10 +128,10 @@ export function Showcase({ download, agent }: { download: ReactNode; agent: Agen
       <div className="sky" aria-hidden="true" />
       <Hero>
         {download}
-        <button className="button secondary" onClick={watch}>
-          <Icon name={playing ? 'stop' : 'play'} />
-          {playing ? 'Stop tour' : reduce ? 'Try the editor' : <>Play tour <span className="tour-length">0:24</span></>}
-        </button>
+        <a className="button secondary" href={WEB_CAPTURE}>
+          <img src={chromeStore} width="22" height="22" alt="" />
+          Install Chrome extension
+        </a>
       </Hero>
       <figure
         id="demo"

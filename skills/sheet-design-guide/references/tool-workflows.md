@@ -108,7 +108,10 @@ initialized MCP session throughout:
 1. `listComments {designId}` for unresolved threads. Filter by `status`,
    `pageId` (`null` for Page 1), `author`, `agent` or `nodeId`. `status: "all"`
    includes closed work. Inspect `status.kind`: `open`, `assigned`, `working`,
-   `resolved` or `dismissed`. When asked to wait, `waitForComments`
+   `resolved` or `dismissed`. `html` is null unless you pass
+   `includeHtml: true`, which repeats the whole subtree of each thread's first
+   anchored node, if present; prefer `getCommentContext` for one thread. When
+   asked to wait, `waitForComments`
    checks assignments for this session (100–20,000 ms, default 15,000).
 2. `claimComment {designId, commentId}` for one thread. For a shared
    `status.batchId`, claim **every** ID together using `commentIds` (up to 100).

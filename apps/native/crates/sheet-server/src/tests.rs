@@ -665,6 +665,178 @@ fn drafts_and_versions_are_gone_and_a_named_draft_never_reaches_the_design() {
 }
 
 #[test]
+fn mcp_export_design_is_not_read_only() {
+    let input = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    let mut output = Vec::new();
+    crate::serve_stdio(":memory:".into(), Default::default(), &input[..], &mut output).expect("tools/list");
+    let reply: Value = serde_json::from_slice(&output).expect("JSON");
+    let tool = reply["result"]["tools"].as_array().expect("tools").iter()
+        .find(|t| t["name"] == "exportDesign").expect("exportDesign");
+    assert_ne!(tool["annotations"]["readOnlyHint"], true, "path writes a file");
+}
+
+#[test]
+fn mcp_export_design_only_replaces_confirmed_files() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("page.html");
+    std::fs::write(&path, "original").expect("existing file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("set 0644");
+    }
+    let db = sheet_db::Db::in_memory().expect("db");
+    let design = db.create("Page").expect("design").id;
+    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let mut args = json!({"designId":design,"format":"html","path":path});
+    let export = |args: &Value| ctx.call("exportDesign", args).map_err(|e| e.0);
+    assert!(export(&args).expect_err("no automatic overwrite").contains("confirmed"));
+    assert_eq!(std::fs::read_to_string(&path).expect("unchanged"), "original");
+    args["confirmed"] = json!(true);
+    assert_eq!(export(&args).expect("approved export")["path"], json!(path));
+    assert!(std::fs::read_to_string(&path).expect("saved").contains("<html"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).expect("meta").permissions().mode() & 0o777, 0o644, "confirmed overwrite must preserve file mode");
+        let probe = dir.path().join("umask-probe.html");
+        std::fs::write(&probe, "probe").expect("probe");
+        let fresh = dir.path().join("fresh.html");
+        assert_eq!(export(&json!({"designId":design,"format":"html","path":fresh})).expect("fresh export")["path"], json!(fresh));
+        assert_eq!(
+            std::fs::metadata(&fresh).expect("fresh meta").permissions().mode() & 0o777,
+            std::fs::metadata(&probe).expect("probe meta").permissions().mode() & 0o777,
+            "new export should match default umask mode"
+        );
+    }
+    let inline = export(&json!({"designId":design,"format":"html","path":null})).expect("null path returns inline");
+    assert!(inline["data"].as_str().unwrap_or("").contains("<html"));
+    assert!(export(&json!({"designId":design,"format":"html","path":""})).expect_err("empty path").contains("omit `path`"));
+}
+
+#[test]
+fn mcp_export_design_images_reject_host_paths_and_resolve_assets_and_data() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("local.png");
+    image::RgbImage::from_pixel(2, 3, image::Rgb([255, 0, 0])).save(&path).expect("local PNG");
+    let png = std::fs::read(&path).expect("PNG bytes");
+    let data = format!("data:image/png;base64,{}", crate::base64_encode(&png));
+    for db in [sheet_db::Db::in_memory().expect("memory"), sheet_db::Db::open(&dir.path().join("sheet.db")).expect("disk")] {
+        let design = db.create("Photo").expect("design").id;
+        let id = db.create_asset(Some(&design), "Photo", "image/png", &png).expect("asset");
+        let html = format!("<img src='asset:{id}'><img src='{}'><img src='file://{}'>", path.display(), path.display());
+        let doc = db.get(&design).expect("design").document;
+        let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("import");
+        let doc = doc.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+        let images = crate::tools::design_images(&db, &std::sync::Arc::new(doc));
+        let size = |src: &str| images.get(src).map(|(_, size)| size);
+        assert_eq!(size(&format!("/api/asset/{id}")), Some((2., 3.)));
+        assert_eq!(size(&data), Some((2., 3.)));
+        let path = path.to_str().expect("path");
+        assert_eq!([size(path), size(&format!("file://{path}"))], [None, None]);
+    }
+}
+
+#[test]
+fn mcp_export_and_comment_layout_never_open_host_images() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("local.png");
+    image::RgbImage::new(8, 8).save(&path).expect("local PNG");
+    let db = sheet_db::Db::in_memory().expect("db");
+    let design = db.create("Layout").expect("design").id;
+    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let call = |name, mut args: Value| {
+        args["designId"] = json!(design);
+        ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0))
+    };
+    let html = format!(r#"<style>:root{{--ink:blue}} @container (min-width:20px) {{p{{font-size:16px}}}}</style>
+        <div style="width:100px;container-type:inline-size"><img src="{}"><p data-name="Title">Title</p></div>"#, path.display());
+    let written = call("writeHtml", json!({"html":html}));
+    let title = &written["namedIds"]["Title"];
+    let (comment, anchor) = sheet_render::Images::external(|| call("createComment", json!({"nodeId":title,"body":"Title"})));
+    let (_, crop) = sheet_render::Images::external(|| call("getCommentContext", json!({"threadId":comment["id"]})));
+    let (_, fonts) = sheet_render::Images::external(|| call("exportDesign", json!({"format":"html"})));
+    let (_, text) = sheet_render::Images::external(|| call("styleTextRange", json!({
+        "nodeId":title,"start":0,"end":2,"color":"var(--ink)","idempotencyKey":"color","expectedRevision":written["revision"]
+    })));
+    assert_eq!([anchor, crop, fonts, text], [false; 4]);
+}
+
+#[test]
+fn mcp_export_design_reports_only_visible_omissions_inline_and_on_disk() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("private.png");
+    image::RgbImage::from_pixel(16, 16, image::Rgb([255, 0, 0])).save(&path).expect("local PNG");
+    let db = sheet_db::Db::open(&dir.path().join("sheet.db")).expect("db");
+    let design = db.create("Photo").expect("design").id;
+    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let call = |name, mut args: Value| {
+        args["designId"] = json!(design);
+        ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0))
+    };
+    let html = format!(r#"<div style="width:48px;height:16px;display:flex">
+        <img data-name="Photo" style="width:16px;height:16px" src="{}">
+        <div data-name="Cover" style="width:16px;height:16px;background-image:url('file://{}')"></div>
+        <img data-name="Lost" style="width:16px;height:16px" src="asset:missing?private">
+        <img style="display:none" src="asset:hidden"></div>"#, path.display(), path.display());
+    let written = call("writeHtml", json!({"html":html}));
+    let root = &written["rootIds"][0];
+    let expected = [("Photo", "blocked"), ("Cover", "blocked"), ("Lost", "missing")];
+    for (format, mime) in [("png", "image/png"), ("jpg", "image/jpeg"), ("webp", "image/webp")] {
+        let mut args = json!({"rootId":root,"format":format});
+        let inline = call("exportDesign", args.clone());
+        let blocks = &inline[crate::tools::CONTENT_KEY];
+        let meta: Value = serde_json::from_str(blocks[1]["text"].as_str().expect("metadata")).expect("JSON");
+        if format == "png" {
+            let png = crate::base64_decode(blocks[0]["data"].as_str().expect("image")).expect("base64");
+            let pixels = image::load_from_memory(&png).expect("decode PNG").into_rgb8();
+            assert_ne!(pixels.get_pixel(8, 8).0, [255, 0, 0], "the host PNG must not be painted");
+        }
+        assert_eq!(meta["mimeType"], mime);
+        assert_eq!(meta["complete"], false, "{meta}");
+        assert!(meta.get("limitation").is_none());
+        assert!(!meta.to_string().contains("private"));
+        let skipped = meta["skippedImages"].as_array().expect("diagnostics");
+        assert_eq!(skipped.len(), expected.len(), "{meta}");
+        for (name, reason) in expected {
+            assert!(skipped.contains(&json!({"nodeId":written["namedIds"][name],"reason":reason})), "{meta}");
+        }
+        args["path"] = json!(dir.path().join(format!("out.{format}")));
+        let saved = call("exportDesign", args);
+        assert_eq!(saved["complete"], false);
+        assert_eq!(saved["skippedImages"], meta["skippedImages"]);
+    }
+}
+
+#[test]
+fn mcp_export_design_matches_screenshot_when_blur_needs_a_gpu() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let design = db.create("Blur").expect("design").id;
+    let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let written = ctx.call("writeHtml", &json!({"designId":design,
+        "html":"<div style='width:64px;height:64px;background:white'><div style='width:32px;height:32px;background:blue;filter:blur(8px)'></div></div>"
+    })).unwrap_or_else(|e| panic!("{}", e.0));
+    let metadata = |name| {
+        let mut args = json!({"designId":design,"rootId":written["rootIds"][0]});
+        if name == "exportDesign" { args["format"] = json!("png"); }
+        let result = ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0));
+        serde_json::from_str::<Value>(result[crate::tools::CONTENT_KEY][1]["text"].as_str().expect("metadata")).expect("JSON")
+    };
+    let screenshot = metadata("getWebScreenshot");
+    let export = metadata("exportDesign");
+    assert_eq!(export["complete"], screenshot["complete"], "{screenshot}");
+    assert_eq!(export["skippedImages"], json!([]));
+    assert_eq!(export.get("limitation"), screenshot.get("limitation"));
+    if screenshot["complete"] == false {
+        assert!(export["limitation"].is_string());
+    }
+}
+
+#[test]
 fn screenshots_and_image_exports_render_the_design() {
     let dir = tempfile::tempdir().expect("test directory");
     let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), crate::Presence::default()).expect("server starts");
@@ -1211,6 +1383,47 @@ fn code_components_are_linked_reviewed_and_synced_over_mcp() {
 }
 
 #[test]
+fn renaming_a_variable_updates_overridden_component_instances() {
+    let dir = tempfile::tempdir().expect("catalog");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    let design = call(addr, &sid, "createDesign", json!({"name":"Tokens"})).0["id"].clone();
+    let tool = |name: &str, mut args: Value| {
+        args["designId"] = design.clone();
+        let (reply, error) = call(addr, &sid, name, args);
+        assert!(!error, "{name}: {reply}");
+        reply
+    };
+    tool("setVariables", json!({"variables":{"accent":"#2248e8", "accent-2":"#111"}}));
+    let imported = tool("importComponent", json!({"expectedRevision":1, "symbol":"Tag", "path":"src/Tag.tsx",
+        "code":"function Tag({label = 'x'}){return <b style={{color:'var(--accent)'}}>{label}</b>}"}));
+    let placed = tool("writeHtml", json!({"expectedRevision":imported["revision"], "html":
+        "<main><Tag label=\"One\" style=\"background:var(--accent, blue);border-color:var(--accent-2);--accent:gold\"/></main>"}));
+    assert_eq!(placed["applied"], true);
+    let read = || tool("getWebDocument", json!({}))["document"].clone();
+    let instance = |doc: &Value| doc["instances"].as_object().expect("instances").values().next().expect("instance").clone();
+    let before = instance(&read());
+    let root = before["rootId"].as_str().expect("instance root");
+    let overrides = |doc: &Value| instance(doc)["overrides"][root]["properties"].clone();
+    assert_eq!(overrides(&read()), json!({"background":"var(--accent, blue)", "border-color":"var(--accent-2)", "--accent":"gold"}));
+
+    let renamed = tool("setVariables", json!({"rename":{"accent":"brand"}}));
+    assert_eq!(renamed["applied"], true);
+    assert_eq!(renamed["variables"], json!({"brand":"#2248e8", "accent-2":"#111"}));
+    let after = read();
+    let expected = json!({"background":"var(--brand, blue)", "border-color":"var(--accent-2)", "--brand":"gold"});
+    assert_eq!(overrides(&after), expected);
+    let styles = &after["nodes"][root]["styles"];
+    assert_eq!(styles["color"], "var(--brand)");
+    for (key, value) in expected.as_object().expect("properties") {
+        assert_eq!(&styles[key], value, "the live layer follows its override");
+    }
+    assert!(!after.to_string().contains("var(--accent)") && !after.to_string().contains("var(--accent,"));
+    let computed = tool("getComputedStyles", json!({"nodeIds":[root]}));
+    assert_eq!(computed["nodes"][root]["styles"]["color"], json!("gold"), "{computed}");
+}
+
+#[test]
 fn agent_builds_with_html_reads_the_tree_edits_text_and_exports_react() {
     let dir = tempfile::tempdir().expect("data dir");
     let path = dir.path().join("sheet.db");
@@ -1535,7 +1748,9 @@ fn browser_capture_accepts_only_the_extension_and_imports_typed_layers() {
         {"name":"label","parent":0,"x":32,"y":45,"width":60,"height":18,"styles":{"color":"red","position":"fixed"},"text":"Hello","raster":false}
     ]});
     for origin in ["https://example.org", "null", "chrome-extension://other", "http://localhost"] {
-        assert_eq!(send(origin, &capture).0, "403");
+        let (status, result) = send(origin, &capture);
+        assert_eq!(status, "403");
+        assert!(result["error"].as_str().expect("error").contains(origin), "{result}");
     }
     capture["layers"][1]["parent"] = json!(1);
     assert_eq!(send(crate::capture::ORIGIN, &capture).0, "400");
@@ -1561,6 +1776,10 @@ fn browser_capture_accepts_only_the_extension_and_imports_typed_layers() {
     assert_eq!(status, "200", "a full-length page: {result}");
     capture["height"] = json!(34_000);
     assert_eq!(send(crate::capture::ORIGIN, &capture).0, "400");
+
+    capture["height"] = json!(200);
+    let (status, result) = send("chrome-extension://icmnokbonindkmpchfhdepkjoeahejjh", &capture);
+    assert_eq!(status, "200", "the Chrome Web Store build: {result}");
 }
 
 #[test]
@@ -1646,6 +1865,46 @@ fn write_html_returns_named_ids_for_data_name_elements() {
 }
 
 #[test]
+fn write_html_keeps_the_layer_when_a_replacement_holds_no_markup() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    let design = call(addr, &sid, "createDesign", json!({"name":"Replace"})).0["id"].clone();
+    let written = call(addr, &sid, "writeHtml", json!({"designId":design,"html":"<main style='width:200px;height:100px'><p>Keep me</p></main>"})).0;
+    let frame = &written["rootIds"][0];
+    let read = || call(addr, &sid, "getWebDocument", json!({"designId":design})).0;
+    let before = read();
+    let css = "<style>main{color:red}</style>";
+    for html in [css, " <style>main{color:red}</style> ", "<!-- later -->", " <!-- later --> ", "   ", "\t", " \n "] {
+        for extra in [json!({}), json!({"cssScope":"local"}), json!({"preview":"final"})] {
+            let mut args = json!({"designId":design,"replaceId":frame,"html":html,"idempotencyKey":"swap","expectedRevision":1});
+            args.as_object_mut().expect("arguments").extend(extra.as_object().cloned().expect("options"));
+            let (reply, failed) = call(addr, &sid, "writeHtml", args);
+            let kept = read()["document"]["nodes"].get(frame.as_str().expect("frame")).is_some();
+            assert!(failed && kept, "{html:?} {extra}: failed={failed} kept={kept} {reply}");
+            assert!(reply.as_str().is_some_and(|e| e.contains("replacement markup") && e.contains("nothing was changed")), "{reply}");
+        }
+    }
+    assert_eq!(read(), before);
+
+    // The refusals left the retry key free, and CSS alone still appends.
+    let (swap, failed) = call(addr, &sid, "writeHtml", json!({"designId":design,"replaceId":frame,"html":"<main>New</main>","idempotencyKey":"swap","expectedRevision":1}));
+    assert!(!failed && swap["revision"] == 2, "{swap}");
+    let (styles, failed) = call(addr, &sid, "writeHtml", json!({"designId":design,"html":css}));
+    assert!(!failed && styles["applied"] == true && styles["rules"] == 1, "{styles}");
+    disconnect(addr, &sid);
+}
+
+#[test]
+fn agent_guidance_does_not_take_revision_zero_for_a_blank_design() {
+    for text in [crate::INSTRUCTIONS, crate::TOOLS_JSON] {
+        let line = text.lines().find(|line| line.contains("revision 0"));
+        assert!(line.is_none(), "Git imports hold layers at revision 0, but agents are told: {line:?}");
+        assert!(text.contains("blank:true"));
+    }
+}
+
+#[test]
 fn write_html_warns_about_css_it_keeps_but_does_not_draw() {
     let db = sheet_db::Db::in_memory().expect("database");
     let design = db.create("Unrendered").expect("design").id;
@@ -1690,4 +1949,103 @@ fn the_insert_shader_tool_lists_every_shader() {
     let tool = list.iter().find(|t| t["name"] == "insertShader").expect("insertShader");
     let named: Vec<_> = tool["inputSchema"]["properties"]["shader"]["enum"].as_array().expect("enum").iter().filter_map(|v| v.as_str()).collect();
     assert_eq!(named, sheet_shaders::all().iter().map(|s| s.name.as_str()).collect::<Vec<_>>());
+}
+
+#[test]
+fn list_comments_leaves_subtree_html_out_unless_asked() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    let tool = |name: &str, args: Value| {
+        let (value, failed) = call(addr, &sid, name, args);
+        assert!(!failed, "{name}: {value}");
+        value
+    };
+    let design = tool("createDesign", json!({"name": "Orders"}))["id"].clone();
+    let rows: String = (1..=200).map(|i| format!("<li><span>Order {i}</span><span>Paid</span></li>")).collect();
+    let written = tool("writeHtml", json!({"designId": design, "html": format!("<main><section data-name='Orders'><ul data-name='Rows'>{rows}</ul></section></main>")}));
+    let containers = [&written["rootIds"][0], &written["namedIds"]["Orders"], &written["namedIds"]["Rows"]];
+    for node in containers {
+        tool("createComment", json!({"designId": design, "nodeId": node, "body": "Tighten the rows"}));
+    }
+
+    let compact = tool("listComments", json!({"designId": design}));
+    let threads = compact.as_array().expect("threads");
+    assert_eq!(threads.len(), containers.len());
+    for thread in threads {
+        assert_eq!(thread["html"], Value::Null, "a listing carries no subtree unless asked");
+        assert_eq!(thread["nodeExists"], true);
+        assert_eq!(thread["body"], "Tighten the rows");
+    }
+    assert!(!compact.to_string().contains("Order 200"), "no field repeats the rows");
+    assert_eq!(tool("listComments", json!({"designId": design, "includeHtml": false})), compact);
+
+    let mut full = tool("listComments", json!({"designId": design, "includeHtml": true}));
+    for thread in full.as_array_mut().expect("threads") {
+        let context = tool("getCommentContext", json!({"designId": design, "commentId": thread["id"], "includeImage": false}));
+        let html = thread["html"].take();
+        assert!(html.as_str().is_some_and(|h| h.contains("Order 1<") && h.contains("Order 200<")), "{html}");
+        assert_eq!(html, context["nodes"][0]["html"]);
+    }
+    assert_eq!(full, compact, "HTML is the only difference");
+
+    let listed = crate::TOOLS.as_array().and_then(|tools| tools.iter().find(|t| t["name"] == "listComments")).expect("listComments");
+    assert_eq!(listed["inputSchema"]["properties"]["includeHtml"], json!({"type": "boolean", "default": false}));
+}
+
+#[test]
+fn comment_context_describes_one_revision_while_another_agent_writes() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let (reader, writer) = (client(addr, "codex"), client(addr, "claude"));
+    let tool = |sid: &str, name: &str, args: Value| {
+        let (value, failed) = call(addr, sid, name, args);
+        assert!(!failed, "{name}: {value}");
+        value
+    };
+    let design = tool(&reader, "createDesign", json!({"name": "Review"}))["id"].clone();
+    // Every anchored node holds the whole list, so a read spends its time between the
+    // document it describes and the styles it reports. A commit lands there on most reads.
+    let names: Vec<_> = (0..20).map(|i| format!("Layer {i}")).collect();
+    let open: String = names.iter().map(|name| format!("<div data-name='{name}'>")).collect();
+    let rows: String = (0..200).map(|i| format!("<p>Row {i}</p>")).collect();
+    let written = tool(&reader, "writeHtml", json!({"designId": design, "html": format!("{open}{rows}{}", "</div>".repeat(names.len()))}));
+    let ids: Vec<_> = names.iter().map(|name| written["namedIds"][name].clone()).collect();
+    let outer = ids[0].as_str().expect("outer layer");
+    // Each commit records its own revision as the width.
+    let resize = |revision: i64| tool(&writer, "applyWebTransaction", json!({
+        "designId": design, "expectedRevision": revision,
+        "transaction": {"id": format!("resize-{revision}"), "label": "Resize", "operations": [{
+            "type": "node.patch", "id": outer, "patch": {"kind": "element", "styles": {"width": format!("{}px", 1000 + revision + 1)}}
+        }]},
+    }))["revision"].as_i64().expect("saved revision");
+    let first = resize(written["revision"].as_i64().expect("revision"));
+    let thread = tool(&reader, "createComment", json!({
+        "designId": design, "body": "Too wide", "anchor": {"kind": "region", "pageId": null, "rect": [0, 0, 400, 300], "nodeIds": ids}
+    }))["id"].clone();
+
+    // A fixed number of reads, and a writer that stops with the reader: a failure on
+    // either side ends the test instead of leaving the other one running.
+    let reads = std::thread::scope(|scope| {
+        let reads = scope.spawn(|| (0..24).map(|_| {
+            tool(&reader, "getCommentContext", json!({"designId": design, "commentId": thread, "includeImage": false}))
+        }).collect::<Vec<_>>());
+        let mut revision = first;
+        while !reads.is_finished() { revision = resize(revision); }
+        reads.join().expect("every read succeeds while the design changes")
+    });
+    let mut seen = std::collections::BTreeSet::new();
+    let mut torn = Vec::new();
+    for context in &reads {
+        let revision = context["revision"].as_i64().expect("revision");
+        let width = format!("{}px", 1000 + revision);
+        seen.insert(revision);
+        assert!(context["nodes"][0]["html"].as_str().is_some_and(|h| h.contains(&format!("width:{width}"))), "the HTML is from revision {revision}");
+        let (styled, drawn) = (&context["computed"]["revision"], &context["computed"]["nodes"][outer]["styles"]["width"]);
+        if *styled != revision || *drawn != width {
+            torn.push(format!("revision {revision} ({width}) came with styles from {styled} ({drawn})"));
+        }
+    }
+    assert!(seen.len() > 1, "the other agent committed between reads");
+    assert!(torn.is_empty(), "{} of {} reads mixed two revisions: {torn:#?}", torn.len(), reads.len());
 }

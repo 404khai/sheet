@@ -859,6 +859,26 @@ mod linked {
     }
 
     #[test]
+    fn an_instance_is_replaced_by_another_instance_but_never_by_nothing() {
+        use crate::html::Target;
+        let (doc, id) = import(&Document::empty("d", "Tags", 0.), &source("Tag", "Tag.tsx", "const Tag = () => <b>Tag</b>"));
+        let placed = doc.import_html("<Tag/>", Target::Append { parent: None }).unwrap();
+        let doc = edit(&doc, placed.operations);
+        let target = Target::Replace { id: &placed.roots[0] };
+        assert!(doc.import_html("<style>b{color:red}</style>", target).is_err());
+        // An instance adds no plain nodes, only its root.
+        let swap = doc.import_html("<Tag/>", target).unwrap();
+        assert_eq!(swap.node_count, 0);
+        assert_eq!(edit(&doc, swap.operations).roots, swap.roots);
+        // A tag that matches two components is skipped. Say so instead of deleting the instance.
+        let mut ambiguous = doc.clone();
+        let twin = Component { id: "twin".into(), ..doc.components[&id].clone() };
+        ambiguous.components.insert("twin".into(), twin);
+        let refused = ambiguous.import_html("<Tag/>", target).unwrap_err();
+        assert!(refused.contains("Several components match <Tag>"), "{refused}");
+    }
+
+    #[test]
     fn repeated_siblings_need_stable_keys_before_transferring_local_edits() {
         for key in ["", " key=\"first\""] {
             let original = format!("function Row(){{return <div><span{key}>First</span></div>}}");
@@ -1253,6 +1273,7 @@ fn layer_moves_nest_reorder_and_refuse_cycles() {
 mod variables {
     use super::*;
     use crate::variables::{VariableError, rename_references};
+    use crate::{Component, Override};
     use std::collections::BTreeMap;
 
     fn apply(doc: &Document, ops: Vec<Operation>) -> (Document, crate::Transaction) {
@@ -1313,6 +1334,217 @@ mod variables {
         assert_eq!(back.variables(), doc.variables());
         assert_eq!(doc.rename_variable_ops("ink", "ink-2"), Err(VariableError::Exists { name: "ink-2".into() }));
         assert_eq!(rename_references("calc(var(--ink) + var(--inkwell))", "ink", "fg").as_deref(), Some("calc(var(--fg) + var(--inkwell))"));
+    }
+
+    fn el(id: &str, parent: Option<&str>, tag: &str, styles: &[(&str, &str)]) -> Node {
+        Node::Element(ElementNode {
+            id: id.into(), parent_id: parent.map(Into::into), order: 1., namespace: Namespace::Html, tag: tag.into(),
+            attributes: Default::default(), styles: styles.iter().map(|(k, v)| ((*k).into(), (*v).to_owned())).collect(),
+        })
+    }
+    fn define(id: &str, template: Vec<Node>) -> Operation {
+        let component = Component {
+            id: id.into(), name: id.into(), template_root_ids: vec![template[0].id().into()], stylesheet_id: None,
+            description: None, props: Vec::new(), program: None,
+        };
+        Operation::ComponentDefine { component, template, stylesheet: None }
+    }
+    fn place(id: &str, root: &str, component: &str, parent: &str) -> Operation {
+        Operation::InstanceCreate {
+            id: Some(id.into()), root_id: Some(root.into()), component_id: component.into(), parent_id: Some(parent.into()),
+            order: 1., props: Default::default(), slots: Default::default(),
+        }
+    }
+    fn restyle(instance: &str, id: &str, properties: &[(&str, Option<&str>)]) -> Operation {
+        Operation::InstanceSetOverride { instance_id: instance.into(), id: id.into(), value: Override::CustomProperties { properties: set(properties) } }
+    }
+    fn styles(doc: &Document, id: &str) -> BTreeMap<String, String> {
+        doc.element(id).map(|e| e.styles.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()).unwrap_or_default()
+    }
+    fn pairs(of: &[(&str, &str)]) -> BTreeMap<String, String> {
+        of.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+    }
+    /// `--ink: #111` and `--ink-2: #222`, and a `button` component (`btn` holding `label`, both drawn in `--ink`).
+    fn inked() -> Document {
+        let doc = sample();
+        let mut ops = doc.variable_ops(&set(&[("ink", Some("#111")), ("ink-2", Some("#222"))])).expect("declare variables");
+        ops.push(define("button", vec![
+            el("btn", None, "button", &[("color", "var(--ink)"), ("--ink", "navy")]),
+            el("label", Some("btn"), "span", &[("color", "var(--ink)")]),
+        ]));
+        apply(&doc, ops).0
+    }
+    /// Renames `--ink` to `--fg`, checking that undo and redo reproduce both documents whole.
+    fn rename(doc: &Document) -> Document {
+        let (renamed, inverse) = apply(doc, doc.rename_variable_ops("ink", "fg").expect("rename"));
+        let (undone, redo) = apply(&renamed, inverse.operations);
+        assert_eq!(undone, *doc, "undo restores the overrides and the live layers");
+        assert_eq!(apply(&undone, redo.operations).0, renamed);
+        renamed
+    }
+
+    #[test]
+    fn renaming_reaches_instance_overrides_and_keeps_their_other_entries() {
+        let (doc, _) = apply(&inked(), vec![
+            place("i2", "r2", "button", "a"),
+            place("i1", "r1", "button", "a"),
+            place("i3", "r3", "button", "a"),
+            restyle("i1", "r1", &[
+                ("--ink", Some("#fff")), ("background", Some("var(--ink, black)")), ("border-color", Some("var(--ink-2)")),
+                ("padding", Some("4px")), ("color", None),
+            ]),
+            Operation::InstanceSetOverride { instance_id: "i1".into(), id: "r1-label".into(), value: Override::Attributes {
+                attributes: set(&[("title", Some("var(--ink)")), ("hidden", None)]),
+                properties: set(&[("color", Some("color-mix(in srgb, var(--ink), var(--ink-2))")), ("font-size", Some("12px"))]),
+            } },
+            restyle("i2", "r2", &[("outline", Some("1px solid var(--ink)"))]),
+            restyle("i3", "r3", &[("border-color", Some("var(--ink-2)"))]),
+        ]);
+        let ops = doc.rename_variable_ops("ink", "fg").expect("rename");
+        let touched: Vec<_> = ops.iter().filter_map(|op| match op {
+            Operation::InstanceSetOverride { instance_id, id, .. } => Some((instance_id.as_str(), id.as_str())),
+            _ => None,
+        }).collect();
+        assert_eq!(touched, [("i1", "r1"), ("i1", "r1-label"), ("i2", "r2")], "only overrides naming --ink change, in id order");
+
+        let renamed = rename(&doc);
+        assert_eq!(renamed.instances["i1"].overrides["r1"], Override::CustomProperties { properties: set(&[
+            ("--fg", Some("#fff")), ("background", Some("var(--fg, black)")), ("border-color", Some("var(--ink-2)")),
+            ("padding", Some("4px")), ("color", None),
+        ]) });
+        assert_eq!(renamed.instances["i1"].overrides["r1-label"], Override::Attributes {
+            attributes: set(&[("title", Some("var(--ink)")), ("hidden", None)]),
+            properties: set(&[("color", Some("color-mix(in srgb, var(--fg), var(--ink-2))")), ("font-size", Some("12px"))]),
+        });
+        assert_eq!(renamed.instances["i3"], doc.instances["i3"]);
+        assert_eq!(styles(&renamed, "r1"), pairs(&[
+            ("--fg", "#fff"), ("background", "var(--fg, black)"), ("border-color", "var(--ink-2)"), ("padding", "4px"),
+        ]));
+        assert_eq!(styles(&renamed, "r1-label"), pairs(&[("color", "color-mix(in srgb, var(--fg), var(--ink-2))"), ("font-size", "12px")]));
+        assert_eq!(styles(&renamed, "r2"), pairs(&[("--fg", "navy"), ("color", "var(--fg)"), ("outline", "1px solid var(--fg)")]));
+        assert_eq!(styles(&renamed, "btn"), pairs(&[("--fg", "navy"), ("color", "var(--fg)")]), "the template is an ordinary layer");
+    }
+
+    #[test]
+    fn renaming_reaches_instances_nested_in_a_template_and_in_its_copies() {
+        let (doc, _) = apply(&inked(), vec![
+            define("card", vec![el("ct", None, "section", &[])]),
+            place("nested", "slot", "button", "ct"),
+            restyle("nested", "slot", &[("background", Some("var(--ink)"))]),
+            place("outer", "r", "card", "a"),
+        ]);
+        let copy = doc.instances.values().find(|i| doc.parent_instance(i).is_some_and(|p| p.id == "outer")).expect("live copy").clone();
+        let (doc, _) = apply(&doc, vec![restyle(&copy.id, &copy.root_id, &[("outline-color", Some("var(--ink)")), ("--ink", None)])]);
+        assert_eq!(styles(&doc, &copy.root_id), pairs(&[("background", "var(--ink)"), ("color", "var(--ink)"), ("outline-color", "var(--ink)")]));
+
+        let renamed = rename(&doc);
+        assert_eq!(styles(&renamed, "slot"), pairs(&[("--fg", "navy"), ("background", "var(--fg)"), ("color", "var(--fg)")]));
+        assert_eq!(renamed.instances[&copy.id].overrides[&copy.root_id], Override::CustomProperties {
+            properties: set(&[("outline-color", Some("var(--fg)")), ("--fg", None)]),
+        }, "removing the template's own value still removes it under the new name");
+        assert_eq!(styles(&renamed, &copy.root_id), pairs(&[("background", "var(--fg)"), ("color", "var(--fg)"), ("outline-color", "var(--fg)")]));
+    }
+
+    #[test]
+    fn renaming_never_overwrites_a_value_a_layer_already_holds() {
+        let exists = Err(VariableError::Exists { name: "fg".into() });
+        let (doc, _) = apply(&inked(), vec![place("i1", "r1", "button", "a")]);
+        // The template sets `--ink` and the instance sets `--fg`: the live layer has both.
+        let (both, _) = apply(&doc, vec![restyle("i1", "r1", &[("--fg", Some("gold"))])]);
+        assert_eq!(both.rename_variable_ops("ink", "fg"), exists);
+        let (plain, _) = apply(&doc, vec![Operation::NodeInsert { node: el("p", Some("a"), "p", &[("--ink", "red"), ("--fg", "gold")]) }]);
+        assert_eq!(plain.rename_variable_ops("ink", "fg"), exists);
+        // Here the instance drops the template's `--ink`, so `--fg` is its only value.
+        let (one, _) = apply(&doc, vec![restyle("i1", "r1", &[("--ink", None), ("--fg", Some("gold"))])]);
+        assert_eq!(styles(&rename(&one), "r1"), pairs(&[("--fg", "gold"), ("color", "var(--fg)")]));
+    }
+
+    #[test]
+    fn renaming_reaches_svg_paint_in_layers_and_overrides_but_not_labels() {
+        let mut path = ElementNode {
+            id: "path".into(), parent_id: Some("icon".into()), order: 1., namespace: Namespace::Svg, tag: "path".into(),
+            attributes: Default::default(), styles: Default::default(),
+        };
+        for key in ["fill", "stroke", "aria-label", "data-name", "title", "href"] {
+            path.attributes.insert(key.into(), "var(--ink)".into());
+        }
+        let icon = Node::Element(ElementNode { id: "icon".into(), parent_id: None, tag: "svg".into(), attributes: Default::default(), ..path.clone() });
+        let (doc, _) = apply(&inked(), vec![
+            define("icon", vec![icon, Node::Element(path)]),
+            place("i1", "r1", "icon", "a"),
+            Operation::InstanceSetOverride { instance_id: "i1".into(), id: "r1-path".into(), value: Override::Attributes {
+                attributes: set(&[
+                    ("fill", Some("var( --ink, red)")),
+                    ("aria-label", Some("The var(--ink) token")),
+                    ("title", Some("Use var(--ink)")),
+                    ("href", Some("https://example.com/var(--ink)")),
+                ]),
+                properties: Default::default(),
+            } },
+        ]);
+        let renamed = rename(&doc);
+        let attributes = |id: &str| -> BTreeMap<String, String> {
+            renamed.element(id).map(|e| e.attributes.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()).unwrap_or_default()
+        };
+        assert_eq!(attributes("path"), pairs(&[
+            ("fill", "var(--fg)"), ("stroke", "var(--fg)"),
+            ("aria-label", "var(--ink)"), ("data-name", "var(--ink)"),
+            ("title", "var(--ink)"), ("href", "var(--ink)"),
+        ]));
+        assert_eq!(attributes("r1-path"), pairs(&[
+            ("fill", "var( --fg, red)"), ("stroke", "var(--fg)"),
+            ("aria-label", "The var(--ink) token"), ("data-name", "var(--ink)"),
+            ("title", "Use var(--ink)"), ("href", "https://example.com/var(--ink)"),
+        ]));
+    }
+
+    #[test]
+    fn renaming_reaches_the_computed_styles_of_a_code_component() {
+        let doc = inked();
+        let input = crate::jsx::Import {
+            symbol: "Tag".into(), path: Some("src/Tag.tsx".into()),
+            code: r#"function Tag({ label = 'x', on = true, size = 1, tone = 'var(--ink)' }) {
+              return <div title={on ? 'var(--ink)' : 'off'} style={{
+                '--ink': on ? 'gold' : undefined,
+                color: on ? 'var(--ink)' : 'gray',
+                border: `${size}px solid var(--ink)`,
+                outlineColor: tone === 'var(--ink)' ? 'var(--ink-2)' : 'red',
+                backgroundColor: `var(--ink${on ? '-2' : ''})`,
+              }}>{label}</div>
+            }"#.into(),
+            ..Default::default()
+        };
+        let plan = doc.import_component(&input).expect("compile");
+        let label = [("label".to_owned(), Some(crate::PropValue::Text("var(--ink)".into())))].into();
+        let (doc, _) = apply(&apply(&doc, plan.operations).0, vec![
+            place("i1", "r1", &plan.component_id, "a"),
+            Operation::InstanceSetProps { instance_id: "i1".into(), props: label },
+        ]);
+        let root = "r1";
+        assert_eq!(styles(&doc, root), pairs(&[
+            ("--ink", "gold"), ("color", "var(--ink)"), ("border", "1px solid var(--ink)"), ("outline-color", "var(--ink-2)"),
+            ("background-color", "var(--ink-2)"),
+        ]));
+        let renamed = rename(&doc);
+        assert_eq!(styles(&renamed, root), pairs(&[
+            ("--fg", "gold"), ("color", "var(--fg)"), ("border", "1px solid var(--fg)"), ("outline-color", "var(--ink-2)"),
+            ("background-color", "var(--ink-2)"),
+        ]));
+        assert_eq!(renamed.element(root).and_then(|e| e.attributes.get("title")).map(String::as_str), Some("var(--ink)"));
+        assert!(texts(&renamed).contains(&"var(--ink)".to_owned()), "a prop holding copy keeps its words");
+
+        // Collision split between static and computed styles on the same template layer is refused
+        // even when the computed branch currently evaluates to undefined.
+        let split = crate::jsx::Import {
+            symbol: "Split".into(), path: Some("src/Split.tsx".into()),
+            code: r#"function Split({ on = false }) {
+              return <div style={{ '--ink': 'navy', '--fg': on ? 'gold' : undefined, color: 'var(--ink)' }}>Split</div>
+            }"#.into(),
+            ..Default::default()
+        };
+        let split_plan = doc.import_component(&split).expect("compile split");
+        let (split_doc, _) = apply(&apply(&doc, split_plan.operations).0, vec![place("i2", "r2", &split_plan.component_id, "a")]);
+        assert_eq!(split_doc.rename_variable_ops("ink", "fg"), Err(VariableError::Exists { name: "fg".into() }));
     }
 }
 
@@ -1421,6 +1653,42 @@ fn local_css_binds_root_references_inside_selectors_to_the_new_roots() {
     ];
     expected.sort();
     assert_eq!(selectors, expected);
+}
+
+#[test]
+fn replacing_a_layer_without_replacement_markup_is_refused() {
+    use crate::html::{CssScope, Target};
+    let blank = Document::empty("d", "Replace", 0.);
+    let append = Target::Append { parent: None };
+    let plan = blank.import_html("<main><section><p>Keep me</p></section></main>", append).expect("frame");
+    let doc = blank.apply(&Transaction::new("Frame", plan.operations)).expect("apply").document;
+    let frame = &plan.roots[0];
+    let index = doc.index();
+    let section = &index.children(frame)[0];
+    let css = "<style>main{color:red}</style>";
+    let mut wrong = Vec::new();
+    for html in ["", "   ", "\t", " \n\t ", "<!-- later -->", " <!-- later --> ", css, " <style>main{color:red}</style> ", "<!-- a --><style>main{color:red}</style>\n", "<script>go()</script>"] {
+        for id in [frame, section] {
+            for scope in [CssScope::Global, CssScope::Local] {
+                let planned = doc.import_html_with_scope(html, Target::Replace { id }, scope).map(|plan| plan.operations);
+                if !matches!(&planned, Err(e) if e.contains(id.as_str()) && e.contains("nothing was changed")) {
+                    wrong.push((html, scope, planned));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "not refused as a replacement without markup: {wrong:#?}");
+
+    // CSS alone is still an import, and anything drawable is still a replacement.
+    let styles = doc.import_html(css, append).expect("css-only append");
+    assert_eq!((styles.roots.len(), styles.rule_count), (0, 1));
+    let styled = doc.apply(&Transaction::new("CSS", styles.operations)).expect("apply").document;
+    assert_eq!(styled.nodes, doc.nodes);
+    for html in ["<article/>", "Just text", "<style>article{color:red}</style><article/>"] {
+        let plan = doc.import_html(html, Target::Replace { id: section }).expect(html);
+        let after = doc.apply(&Transaction::new("Replace", plan.operations)).expect("apply").document;
+        assert_eq!(after.index().children(frame), plan.roots, "{html}");
+    }
 }
 
 #[test]
@@ -1672,6 +1940,64 @@ fn a_page_rename_is_a_change_versions_and_commit_count() {
     assert_ne!(renamed.metadata.page_one_name, doc.metadata.page_one_name);
     assert!(doc.differs(&renamed), "the editor would keep Commit disabled after a page rename");
     assert!(!doc.diff(&renamed).is_empty(), "commitVersion would answer \"Nothing changed since the last version\"");
+}
+
+#[test]
+fn a_branch_summary_counts_css_and_page_settings() {
+    let run = |doc: &Document, ops| doc.apply(&Transaction::new("Edit", ops)).expect("edit").document;
+    let rule = |id: &str, selector: &str, color: &str| StyleRule {
+        id: id.into(), selector: selector.into(), order: 1.0, conditions: Vec::new(),
+        declarations: Props::from_iter([("--accent".into(), color.to_owned())]),
+    };
+    let sheet = |id: &str, rules: Vec<StyleRule>| StyleSheet {
+        id: id.into(), name: id.into(), order: 1.0,
+        rule_order: rules.iter().map(|r| r.id.clone()).collect(),
+        rules: rules.into_iter().map(|r| (r.id.clone(), r)).collect(),
+    };
+    let base = run(&sample(), vec![Operation::StylesheetInsert { stylesheet: sheet("theme", vec![
+        rule("root", ":root", "#111"), rule("dark", "[data-theme=\"dark\"]", "#eee"),
+    ]) }]);
+    let recolor = |id: &str| Operation::RulePatch { stylesheet_id: "theme".into(), id: id.into(), patch: crate::ops::RulePatch {
+        declarations: Some([("--accent".to_owned(), Some("#2248e8".to_owned()))].into()), ..Default::default()
+    } };
+    for (what, ops, counts) in [
+        ("tokens in two modes", vec![recolor("root"), recolor("dark")], (0, 0, 2)),
+        ("new rule", vec![Operation::RuleInsert { stylesheet_id: "theme".into(), rule: rule("card", ".card", "#222") }], (1, 0, 0)),
+        ("deleted rule", vec![Operation::RuleDelete { stylesheet_id: "theme".into(), id: "dark".into() }], (0, 1, 0)),
+        ("empty stylesheet", vec![Operation::StylesheetInsert { stylesheet: sheet("print", Vec::new()) }], (1, 0, 0)),
+        ("renamed stylesheet", vec![Operation::StylesheetPatch { id: "theme".into(), patch: crate::ops::StylesheetPatch { name: Some("Brand".into()), order: None } }], (0, 0, 1)),
+        ("deleted stylesheet", vec![Operation::StylesheetDelete { id: "theme".into() }], (0, 1, 0)),
+        ("page name", vec![Operation::PageSetName { name: Some("Cover".into()) }], (0, 0, 1)),
+        ("layer beside a token", vec![Operation::NodeDelete { id: "t".into() }, recolor("root")], (0, 1, 1)),
+        ("nothing", Vec::new(), (0, 0, 0)),
+    ] {
+        let branch = run(&base, ops);
+        let summary = merge::summary(&base, &branch);
+        assert_eq!((summary.added, summary.removed, summary.changed), counts, "{what}");
+        assert_eq!(merge::merge(&base, &base, &branch, &BTreeMap::new()).expect("merge").summary, summary, "{what}");
+    }
+}
+
+#[test]
+fn a_branch_summary_and_differs_count_instance_root_moves() {
+    let run = |doc: &Document, ops| doc.apply(&Transaction::new("Edit", ops)).expect("edit").document;
+    let base = run(&sample(), vec![
+        Operation::NodeInsert { node: Node::Element(ElementNode { id: "home".into(), parent_id: None, order: 2.0, namespace: Namespace::Html, tag: "div".into(), attributes: Default::default(), styles: Default::default() }) },
+        Operation::NodeInsert { node: Node::Element(ElementNode { id: "other".into(), parent_id: None, order: 3.0, namespace: Namespace::Html, tag: "div".into(), attributes: Default::default(), styles: Default::default() }) },
+        Operation::ComponentDefine {
+            component: Component { id: "c".into(), name: "Chip".into(), template_root_ids: vec!["ct".into()], stylesheet_id: None, description: None, props: Vec::new(), program: None },
+            template: vec![Node::Element(ElementNode { id: "ct".into(), parent_id: None, order: 1.0, namespace: Namespace::Html, tag: "div".into(), attributes: Default::default(), styles: Default::default() })],
+            stylesheet: None,
+        },
+        Operation::InstanceCreate { id: Some("i".into()), root_id: Some("live".into()), component_id: "c".into(), parent_id: Some("home".into()), order: 1.0, props: Default::default(), slots: Default::default() },
+    ]);
+    let reparented = run(&base, vec![Operation::NodeMove { id: "live".into(), parent_id: Some("other".into()), order: 1.0 }]);
+    let reordered = run(&base, vec![Operation::NodeMove { id: "live".into(), parent_id: Some("home".into()), order: 9.0 }]);
+    for (label, moved) in [("reparented", &reparented), ("reordered", &reordered)] {
+        assert!(base.differs(moved), "{label} instance root must register in differs()");
+        let summary = merge::summary(&base, moved);
+        assert_eq!((summary.added, summary.removed, summary.changed), (0, 0, 1), "{label} instance root must count in summary");
+    }
 }
 
 #[test]

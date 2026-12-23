@@ -28,7 +28,8 @@ pub(super) fn requirements(doc: &Document, embed: bool) -> Vec<FontRequirement> 
     let page = doc.roots.first().filter(|id| doc.is_page_node(id)).cloned();
     let viewport = sheet_render::page_box(doc, &page);
     // Lay out so `@container` rules apply where their containers match, as in a capture.
-    let (tree, _) = sheet_render::lay_out_roots(doc, &doc.roots, viewport, &Default::default());
+    let images = sheet_render::Images::web(std::sync::Arc::new(|_| None));
+    let (tree, _) = sheet_render::lay_out_roots(doc, &doc.roots, viewport, &images);
     let mut requirements = BTreeMap::new();
     for node in &tree.nodes {
         let text = match &node.source {

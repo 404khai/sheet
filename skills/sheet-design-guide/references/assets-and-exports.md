@@ -28,9 +28,16 @@ Large library files live alongside the database, so backups need both
 
 An absolute `path` in an existing folder on **Sheet's machine** lets file
 exports return metadata instead of embedding content in the MCP response.
-Use a new filename unless overwrite was requested. Check the returned path,
-bytes and revision. Deliver the actual file, not a path the recipient can't
-access. With no `path`, raster exports arrive as image blocks.
+Use a new filename. To replace a file with `exportDesign`, get the user's
+approval first, then pass `confirmed: true`. Check the returned path, bytes
+and revision. Deliver the file, not a path the recipient can't access.
+With no `path`, raster exports arrive as image blocks.
+
+Check `complete` on PNG, JPG and WebP exports, even when the file was saved.
+`skippedImages` lists affected node IDs and reasons. Host paths and `file:`
+URLs are blocked. Use Sheet assets, data URLs or accessible web images instead.
+If `limitation` reports missing effects, retry on a machine with a usable GPU
+rather than changing the design.
 
 React exports also embed local images. A missing local image stops the export.
 Restore or replace the asset before retrying.

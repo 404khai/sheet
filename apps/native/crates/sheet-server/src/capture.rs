@@ -12,7 +12,10 @@ use sheet_model::{
 };
 use std::collections::BTreeMap;
 
+/// Source builds: Chrome derives this ID from `key` in the extension manifest.
 pub(super) const ORIGIN: &str = "chrome-extension://ajploeopenkcmndaloiimakhbmdcbceg";
+/// The Chrome Web Store signs its package with its own key, so its ID differs.
+pub(super) const STORE_ORIGIN: &str = "chrome-extension://icmnokbonindkmpchfhdepkjoeahejjh";
 pub(super) const LIMIT: usize = 32 * 1024 * 1024;
 
 #[derive(Deserialize)]

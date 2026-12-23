@@ -15,6 +15,7 @@ pub struct PreviewOptions {
     scale: f32,
     max_pixels: Option<u32>,
     region: Option<[f32; 4]>,
+    preserve_alpha: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -205,11 +206,22 @@ pub fn preview(doc: Arc<Document>, opts: &CaptureOptions<'_>, request: PreviewOp
     let [left, top, w, h] = scene.region;
     let (region, scale) = request.fit(w, h, opts.pixel_ratio)?;
     scene.region = [left + region[0], top + region[1], region[2], region[3]];
-    let (image, skipped_images) = draw_observed(scene, scale, opts.format, false, skipped_images)?;
+    let transparent = request.preserve_alpha && opts.format != ImageFormat::Jpeg && opts.root.is_some_and(|id| {
+        let page = super::page_of(&scene.doc, id);
+        page.as_deref() != Some(id) && scene.doc.stage_color(&page).is_none()
+    });
+    if transparent { scene.background = rune::Color::TRANSPARENT; }
+    let (image, skipped_images) = draw_observed(scene, scale, opts.format, transparent, skipped_images)?;
     Ok(Preview { image, scale, region, skipped_images })
 }
 
 impl PreviewOptions {
+    /// Full-size capture with the same layer transparency as `capture`, plus
+    /// diagnostics from the frame that produced the exported bytes.
+    pub fn for_export() -> Self {
+        Self { scale: 1., max_pixels: None, region: None, preserve_alpha: true }
+    }
+
     pub fn new(scale: f32, max_pixels: Option<u32>, region: Option<[f32; 4]>) -> Result<Self, CaptureError> {
         if !(0.01..=1.0).contains(&scale) {
             return Err(CaptureError::InvalidPreview("Use a previewScale between 0.01 and 1."));
@@ -220,7 +232,7 @@ impl PreviewOptions {
         if region.is_some_and(|r| r.iter().any(|n| !n.is_finite()) || r[2] <= 0. || r[3] <= 0.) {
             return Err(CaptureError::InvalidPreview("Use finite region coordinates and positive width and height in CSS pixels."));
         }
-        Ok(Self { scale, max_pixels, region })
+        Ok(Self { scale, max_pixels, region, preserve_alpha: false })
     }
 
     fn fit(self, width: f32, height: f32, ratio: f32) -> Result<([f32; 4], f32), CaptureError> {

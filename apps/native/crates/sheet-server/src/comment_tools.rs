@@ -262,6 +262,8 @@ impl Ctx<'_> {
 
     fn comments_list(&self, name: &str, design: &str, args: &Value) -> Out {
         let wait = name == "waitForComments";
+        // A container's HTML repeats every layer inside it. getCommentContext reads one thread's.
+        let include_html = !wait && args.get("includeHtml").and_then(Value::as_bool).unwrap_or(false);
         let _slot = wait.then(WaitSlot::take).transpose()?;
         let (mut doc, mut revision) = load(self.db, design)?;
         let timeout = args
@@ -320,7 +322,7 @@ impl Ctx<'_> {
                 })
                 .collect();
             if !threads.is_empty() || Instant::now() >= deadline {
-                let records = Value::Array(threads.iter().map(|c| record(&doc, c, !wait)).collect());
+                let records = Value::Array(threads.iter().map(|c| record(&doc, c, include_html)).collect());
                 return if wait && args["includeImage"] != false {
                     self.with_pictures(design, &threads, records, Vec::new(), None)
                 } else {
@@ -421,8 +423,7 @@ impl Ctx<'_> {
         let computed = if ids.is_empty() {
             Value::Null
         } else {
-            let styles = json!({ "designId": design, "nodeIds": ids });
-            self.get_computed_styles(&styles)?
+            self.computed_styles(&doc, revision, &ids, false, false)?
         };
         let page_id = page(&doc, &c);
         let mut result = json!({ "thread": record(&doc, &c, false), "revision": revision, "nodes": nodes, "computed": computed });

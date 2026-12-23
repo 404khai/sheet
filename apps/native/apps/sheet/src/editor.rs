@@ -5,6 +5,7 @@ mod auto_layout;
 mod external;
 mod saves;
 mod media;
+mod moves;
 mod navigation;
 mod selection_styles;
 mod text_range;
@@ -47,11 +48,13 @@ fn bound_instance<'a>(doc: &'a Document, id: &str) -> Option<&'a sheet_model::In
 pub enum Gesture {
     Idle,
     Panning { pan_at_press: [f32; 2] },
-    /// Moving a free-positioned box; `left`/`top` are its authored values at the press.
-    Moving { id: NodeId, left: f32, top: f32, moved: [f32; 2], snap: crate::snapping::Snapping },
+    /// Moving a free-positioned box; `left`/`top` are its authored values at the press, and
+    /// `rest` the other selected boxes that go with it, with theirs.
+    Moving { id: NodeId, left: f32, top: f32, rest: Vec<(NodeId, f32, f32)>, moved: [f32; 2], snap: crate::snapping::Snapping },
     /// Moving a layer laid out in the flow: it reorders (or changes container) where it is
-    /// dropped, or with ⌥ held is placed freely. `drop` is the slot under the pointer now.
-    Reordering { id: NodeId, moved: [f32; 2], drop: Option<FlowDrop> },
+    /// dropped, or with ⌥ held is placed freely. `drop` is the slot under the pointer now, and
+    /// `rest` the other selected layers that go with it.
+    Reordering { id: NodeId, rest: Vec<NodeId>, moved: [f32; 2], drop: Option<FlowDrop> },
     /// A drag that started on nothing movable: a no-op until release.
     Inert,
     /// Resizing from a handle. `handle` is -1, 0 or 1 per axis (left/none/right, top/none/bottom);
@@ -78,6 +81,10 @@ pub enum Gesture {
 pub struct FlowDrop {
     pub parent: Option<NodeId>,
     pub order: f64,
+    /// How far orders can go past `order` before the next sibling's, for dropping several layers.
+    pub room: f64,
+    /// The sibling it lands before, or `None` after the last.
+    pub before: Option<NodeId>,
     pub line: [f32; 4],
 }
 
@@ -3434,17 +3441,23 @@ impl Editor {
     /// puts it: into the container under the pointer, at the slot the pointer is in along that
     /// container's flow (flex direction, grid reading order, or top to bottom). `None` over
     /// nothing it can go in, or where it already is.
+    #[cfg(test)]
     pub fn plan_flow_drop(&self, id: &str, p: [f32; 2]) -> Option<FlowDrop> {
-        if !self.can_move(id) { return None; }
+        self.plan_flow_drops(&[id.to_owned()], p)
+    }
+
+    /// [`Self::plan_flow_drop`] for sibling layers dropped together.
+    pub fn plan_flow_drops(&self, ids: &[NodeId], p: [f32; 2]) -> Option<FlowDrop> {
+        if !ids.iter().all(|id| self.can_move(id)) { return None; }
         let index = self.index.clone();
-        let mut skip: std::collections::HashSet<NodeId> = self.doc.descendants(&index, id).into_iter().collect();
-        skip.insert(id.to_owned());
+        let mut skip: std::collections::HashSet<NodeId> = ids.iter().flat_map(|id| self.doc.descendants(&index, id)).collect();
+        skip.extend(ids.iter().cloned());
         let target = self.slot_at(p, &skip).or_else(|| self.hit_outside(p, &skip).map(|id| self.drop_target(&id).to_owned()));
         let holds = |n: &str| {
             self.slots.contains(n) || !self.in_instance.contains(n) && self.doc.element(n).is_some_and(|e| {
                 e.namespace == sheet_model::Namespace::Html
                     && !matches!(e.tag.as_str(), "img" | "input" | "textarea" | "video" | "canvas" | "br" | "hr")
-                    && index.children(n).iter().any(|c| !skip.contains(c) && matches!(self.doc.nodes.get(c), Some(Node::Element(_))))
+                    && index.children(n).iter().any(|c| (!skip.contains(c) || ids.contains(c)) && matches!(self.doc.nodes.get(c), Some(Node::Element(_))))
             })
         };
         let parent = match target.as_deref() {
@@ -3453,6 +3466,12 @@ impl Editor {
             None => self.page.clone(),
         };
         if parent.as_ref().is_some_and(|id| (self.in_instance.contains(id) && !self.slots.contains(id)) || self.doc.element(id).is_none()) {
+            return None;
+        }
+        // A slot takes one new layer. Layers already in it can still reorder together.
+        if ids.len() > 1 && parent.as_ref().is_some_and(|slot| self.slots.contains(slot)
+            && ids.iter().any(|id| self.doc.nodes.get(id).and_then(Node::parent_id) != Some(slot)))
+        {
             return None;
         }
         let parent_box = parent.as_ref().and_then(|id| self.layout.by_node.get(id)).copied().unwrap_or(0);
@@ -3477,19 +3496,20 @@ impl Editor {
             Flow::Grid => r[1] + r[3] < p[1] || (r[1] <= p[1] && r[0] + r[2] / 2.0 < p[0]),
         };
         let k = kids.iter().take_while(|(_, _, r)| before(r)).count();
-        let order = match (k.checked_sub(1).and_then(|i| kids.get(i)), kids.get(k)) {
-            (Some(a), Some(b)) => (a.1 + b.1) / 2.0,
-            (Some(a), None) => a.1 + 1024.0,
-            (None, Some(b)) => b.1 - 1024.0,
-            (None, None) => 1024.0,
+        let several = 1024.0 * ids.len() as f64;
+        let (order, room) = match (k.checked_sub(1).and_then(|i| kids.get(i)), kids.get(k)) {
+            (Some(a), Some(b)) => ((a.1 + b.1) / 2.0, (b.1 - a.1) / 2.0),
+            (Some(a), None) => (a.1 + 1024.0, several),
+            (None, Some(b)) => (b.1 - several, several),
+            (None, None) => (1024.0, several),
         };
         // Already there: same parent, between the same neighbours.
-        let node = self.doc.nodes.get(id)?;
-        if node.parent_id() == parent.as_deref() {
-            let now = siblings.iter().filter(|c| *c != id).take_while(|c| self.doc.nodes.get(*c).is_some_and(|n| n.order() < node.order())).count();
-            if now == k {
-                return None;
-            }
+        let stays = |id: &NodeId| self.doc.nodes.get(id).is_some_and(|node| {
+            node.parent_id() == parent.as_deref()
+                && siblings.iter().filter(|c| !ids.contains(c)).take_while(|c| self.doc.nodes.get(*c).is_some_and(|n| n.order() < node.order())).count() == k
+        });
+        if ids.iter().all(stays) {
+            return None;
         }
         // The drop line: the leading edge of the slot's next sibling, else after the last one,
         // else along the top of the empty container.
@@ -3504,14 +3524,13 @@ impl Editor {
                 [r[0], r[1], r[2], 2.0]
             }
         };
-        Some(FlowDrop { parent, order, line })
+        Some(FlowDrop { parent, order, room, before: kids.get(k).map(|kid| kid.0.clone()), line })
     }
 
     /// Moves flow layer `id` to `drop` as one undo step.
+    #[cfg(test)]
     pub fn commit_flow_drop(&mut self, db: &Db, id: &str, drop: FlowDrop) {
-        if self.can_move(id) {
-            self.transact(db, Transaction::new("Move layer", vec![Operation::NodeMove { id: id.to_owned(), parent_id: drop.parent, order: drop.order }]));
-        }
+        self.commit_flow_drops(db, &[id.to_owned()], drop);
     }
 
     pub fn nested_instance(&self, id: &str) -> bool {
@@ -3595,14 +3614,18 @@ impl Editor {
         self.transact(db, tx);
     }
 
-    /// Takes flow layer `id` out of the flow (⌥-drag): `position: absolute` where it was
-    /// dropped, `moved` page points from where it was laid out, measured from its containing
-    /// block (the nearest positioned ancestor).
+    #[cfg(test)]
     pub fn commit_free_drop(&mut self, db: &Db, id: &str, moved: [f32; 2]) {
+        self.commit_free_drops(db, &[id.to_owned()], moved);
+    }
+
+    /// The styles that place flow layer `id` freely, `moved` page points from where it was laid
+    /// out, measured from its containing block (the nearest positioned ancestor).
+    fn free_drop_styles(&self, id: &str, moved: [f32; 2]) -> Option<BTreeMap<String, Option<String>>> {
         if !self.can_move(id) {
-            return;
+            return None;
         }
-        let Some(&b) = self.layout.by_node.get(id) else { return };
+        let &b = self.layout.by_node.get(id)?;
         let [x, y, ..] = self.layout.boxes[b].rect;
         let mut origin = [0.0, 0.0];
         let mut cur = self.doc.nodes.get(id).and_then(Node::parent_id).map(str::to_owned);
@@ -3621,7 +3644,7 @@ impl Editor {
         styles.insert("position".into(), Some("absolute".to_owned()));
         styles.insert("left".into(), Some(fmt_px((x + moved[0] - origin[0]).round())));
         styles.insert("top".into(), Some(fmt_px((y + moved[1] - origin[1]).round())));
-        self.patch_styles(db, id, styles, "Place freely");
+        Some(styles)
     }
 
     pub fn nudge(&mut self, db: &Db, dx: f32, dy: f32) {
@@ -3638,14 +3661,6 @@ impl Editor {
         if !ops.is_empty() {
             self.transact(db, Transaction::new("Nudge", ops));
         }
-    }
-
-    pub fn commit_move(&mut self, db: &Db, id: &str, left: f32, top: f32) {
-        let mut styles = BTreeMap::new();
-        styles.insert("left".into(), Some(fmt_px(left)));
-        styles.insert("top".into(), Some(fmt_px(top)));
-        self.keep_constraints(id, &mut styles);
-        self.patch_styles(db, id, styles, "Move");
     }
 
     pub fn begin_resize(&mut self, handle: [i8; 2]) {

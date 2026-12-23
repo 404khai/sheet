@@ -22,7 +22,7 @@ use sheet_model::{Document, Node, PageId};
 pub use capture::{CaptureError, CaptureOptions, Captured, Frames, ImageFormat, capture, thumbnail};
 pub mod vector;
 pub use images::{AssetSource, Images, asset_ids_in};
-pub use paint::{DisplayLists, Media, NoMedia, Paint, SvgPaintKind, content_bounds, icon_el, icon_el_in, shape_d, svg_paints};
+pub use paint::{DisplayLists, Media, NoMedia, Paint, Skip, SvgPaintKind, content_bounds, icon_el, icon_el_in, shape_d, svg_paints};
 pub use restyle::{paint_only, restyle_paint_only};
 pub use text_host::{RuneHost, color};
 

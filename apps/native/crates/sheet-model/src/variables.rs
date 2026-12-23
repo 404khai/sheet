@@ -3,10 +3,14 @@
 //! is shared by the editor's Variables panel and the MCP tools, so both write the same shape:
 //! new variables land in an unconditioned `:root` rule, in a `theme` stylesheet made first.
 
-use std::collections::{BTreeMap, HashSet};
+use std::borrow::Borrow;
+use std::collections::BTreeMap;
 
+use sheet_jsx::{Expr, Value};
+
+use crate::jsx::Part;
 use crate::ops::{NodePatch, Operation, RulePatch};
-use crate::{Document, Node, StyleRule, StyleSheet, new_id};
+use crate::{Document, ElementNode, Namespace, Node, Override, Props, StyleRule, StyleSheet, new_id};
 
 /// The stylesheet created for variables when the design has no `:root` rule yet.
 pub const THEME_STYLESHEET: &str = "theme";
@@ -48,27 +52,144 @@ fn valid_value(value: &str) -> bool {
     !v.is_empty() && v.chars().count() <= 500 && !v.contains([';', '{', '}'])
 }
 
+/// SVG presentation attributes that the CSS cascade resolves as CSS values.
+pub const SVG_PAINT_ATTRIBUTES: &[&str] = &[
+    "fill",
+    "stroke",
+    "color",
+    "fill-opacity",
+    "stroke-opacity",
+    "stroke-width",
+    "stroke-linecap",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "opacity",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "letter-spacing",
+    "visibility",
+];
+
 /// `value` with every `var(--from…)` reference pointed at `--to`; `None` when it names none.
 pub fn rename_references(value: &str, from: &str, to: &str) -> Option<String> {
-    let needle = format!("var(--{from}");
+    let old_name = format!("--{from}");
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
     let mut hit = false;
-    while let Some(at) = rest.find(&needle) {
-        let after = &rest[at + needle.len()..];
-        // `var(--ink)` and `var(--ink, red)` match; `var(--ink-2)` is another variable.
-        let whole = after.chars().next().is_none_or(|c| c == ')' || c == ',' || c.is_whitespace());
-        out.push_str(&rest[..at]);
-        if whole {
-            out.push_str(&format!("var(--{to}"));
+    while let Some(at) = rest.find("var(") {
+        out.push_str(&rest[..at + 4]);
+        let after_open = &rest[at + 4..];
+        let ws_len = after_open.bytes().take_while(|b| b.is_ascii_whitespace()).count();
+        let ws = &after_open[..ws_len];
+        let body = &after_open[ws_len..];
+        // `var(--ink)`, `var( --ink, red)` match; `var(--ink-2)` is another variable, and
+        // `var(--ink` cut short by a template expression may go on to name one.
+        if let Some(after_name) = body.strip_prefix(&old_name)
+            && after_name.chars().next().is_some_and(|c| c == ')' || c == ',' || c.is_whitespace())
+        {
+            out.push_str(ws);
+            out.push_str("--");
+            out.push_str(to);
+            rest = after_name;
             hit = true;
         } else {
-            out.push_str(&needle);
+            rest = after_open;
         }
-        rest = after;
     }
     out.push_str(rest);
     hit.then_some(out)
+}
+
+/// Whether an attribute of `e` is a CSS presentation attribute resolved by the cascade.
+fn holds_css(e: &ElementNode, attribute: &str) -> bool {
+    e.namespace == Namespace::Svg && SVG_PAINT_ATTRIBUTES.contains(&attribute)
+}
+
+/// One variable's rename, applied to each shape a design stores CSS in. The `bool`s say
+/// whether anything changed.
+struct Rename<'a> {
+    from: &'a str,
+    to: &'a str,
+    old_key: String,
+    new_key: String,
+}
+
+impl Rename<'_> {
+    /// Whether one place declares both names, so the rename would lose a value.
+    fn clashes<K: Borrow<str> + Ord, V>(&self, declarations: &BTreeMap<K, V>) -> bool {
+        declarations.contains_key(self.old_key.as_str()) && declarations.contains_key(self.new_key.as_str())
+    }
+
+    fn patch(&self, declarations: &Props) -> BTreeMap<String, Option<String>> {
+        let mut patch = BTreeMap::new();
+        for (k, v) in declarations {
+            let next = rename_references(v, self.from, self.to);
+            if **k == *self.old_key {
+                patch.insert(self.old_key.clone(), None);
+                patch.insert(self.new_key.clone(), Some(next.unwrap_or_else(|| v.clone())));
+            } else if let Some(next) = next {
+                patch.insert(k.to_string(), Some(next));
+            }
+        }
+        patch
+    }
+
+    fn value(&self, value: &mut String) -> bool {
+        let Some(next) = rename_references(value, self.from, self.to) else { return false };
+        *value = next;
+        true
+    }
+
+    /// The override of live layer `e`. `instance.setOverride` replaces the whole record, so
+    /// every other entry stays in `value`.
+    fn in_override(&self, value: &mut Override, e: &ElementNode) -> bool {
+        let mut hit = false;
+        if let Override::Attributes { attributes, .. } = value {
+            for (_, v) in attributes.iter_mut().filter(|(k, _)| holds_css(e, k)) {
+                hit |= v.as_mut().is_some_and(|v| self.value(v));
+            }
+        }
+        if let Override::Attributes { properties, .. } | Override::CustomProperties { properties } = value {
+            for v in properties.values_mut().flatten() {
+                hit |= self.value(v);
+            }
+            if let Some(v) = properties.remove(&self.old_key) {
+                // `null` removes the template's value, so it gives way to one set here.
+                let kept = properties.remove(&self.new_key).flatten();
+                properties.insert(self.new_key.clone(), v.or(kept));
+                hit = true;
+            }
+        }
+        hit
+    }
+
+    /// The styles a code component computes for template layer `e`.
+    fn in_part(&self, part: &mut Part, e: &ElementNode) -> bool {
+        let mut hit = false;
+        for (_, expr) in part.attrs.iter_mut().filter(|(k, _)| holds_css(e, k)) {
+            hit |= self.in_expr(expr);
+        }
+        for expr in part.styles.values_mut() {
+            hit |= self.in_expr(expr);
+        }
+        if let Some(expr) = part.styles.remove(&self.old_key) {
+            part.styles.insert(self.new_key.clone(), expr);
+            hit = true;
+        }
+        hit
+    }
+
+    /// The literals `expr` can evaluate to. Those it only compares with stay as they are.
+    fn in_expr(&self, expr: &mut Expr) -> bool {
+        match expr {
+            Expr::Literal(Value::Text(text)) => self.value(text),
+            Expr::If(_, a, b) | Expr::Coalesce(a, b) => self.in_expr(a) | self.in_expr(b),
+            Expr::Concat(items) => items.iter_mut().fold(false, |hit, item| self.in_expr(item) | hit),
+            Expr::Literal(_) | Expr::Prop(_) | Expr::Not(_) | Expr::Equal(..) => false,
+        }
+    }
 }
 
 /// One rule's place: its stylesheet and id.
@@ -149,8 +270,9 @@ impl Document {
     }
 
     /// The operations that rename `--from` to `--to`: every declaration moves, and every
-    /// `var(--from)` in rules and in element styles points at `--to`. Nodes bound to a
-    /// component instance are left alone; their template carries the change to them.
+    /// `var(--from)` in rules, layers, instance overrides and a code component's computed
+    /// styles points at `--to`. Layers bound to an instance follow their template and
+    /// override. Prop values stay: they are a component's inputs, and may be copy.
     pub fn rename_variable_ops(&self, from: &str, to: &str) -> Result<Vec<Operation>, VariableError> {
         if !valid_name(to) {
             return Err(VariableError::BadName { name: to.to_owned() });
@@ -162,37 +284,64 @@ impl Document {
         if from == to {
             return Ok(Vec::new());
         }
-        if vars.contains_key(to) {
+        let rename = Rename { from, to, old_key: format!("--{from}"), new_key: format!("--{to}") };
+        let part_clashes = self
+            .components
+            .values()
+            .filter_map(|c| c.program.as_ref())
+            .flat_map(|p| p.parts.iter())
+            .any(|(id, part)| {
+                let static_styles = self.element(id).map(|e| &e.styles);
+                let has_old = part.styles.contains_key(rename.old_key.as_str())
+                    || static_styles.is_some_and(|s| s.contains_key(rename.old_key.as_str()));
+                let has_new = part.styles.contains_key(rename.new_key.as_str())
+                    || static_styles.is_some_and(|s| s.contains_key(rename.new_key.as_str()));
+                has_old && has_new
+            });
+        // Live layers hold their template's and override's declarations together; template parts
+        // also check static and computed keys together in case a computed branch evaluates to undefined.
+        if vars.contains_key(to)
+            || self.rules_in_order().iter().any(|(_, rule)| rename.clashes(&rule.declarations))
+            || self.nodes.values().filter_map(Node::as_element).any(|e| rename.clashes(&e.styles))
+            || part_clashes
+        {
             return Err(VariableError::Exists { name: to.to_owned() });
         }
-        let (old_key, new_key) = (format!("--{from}"), format!("--{to}"));
         let mut ops = Vec::new();
         for (sheet, rule) in self.rules_in_order() {
-            let mut d: BTreeMap<String, Option<String>> = BTreeMap::new();
-            for (k, v) in &rule.declarations {
-                let v2 = rename_references(v, from, to);
-                if **k == *old_key {
-                    d.insert(old_key.clone(), None);
-                    d.insert(new_key.clone(), Some(v2.unwrap_or_else(|| v.clone())));
-                } else if let Some(v2) = v2 {
-                    d.insert(k.to_string(), Some(v2));
-                }
-            }
-            if !d.is_empty() {
-                ops.push(Operation::RulePatch { stylesheet_id: sheet.id.clone(), id: rule.id.clone(), patch: RulePatch { selector: None, declarations: Some(d), conditions: None } });
+            let declarations = rename.patch(&rule.declarations);
+            if !declarations.is_empty() {
+                ops.push(Operation::RulePatch { stylesheet_id: sheet.id.clone(), id: rule.id.clone(), patch: RulePatch { selector: None, declarations: Some(declarations), conditions: None } });
             }
         }
-        let bound: HashSet<String> = self.bound_index().into_keys().collect();
-        let mut nodes: Vec<&Node> = self.nodes.values().collect();
-        nodes.sort_by(|a, b| a.id().cmp(b.id()));
-        for node in nodes {
-            let Node::Element(e) = node else { continue };
-            if bound.contains(&e.id) {
-                continue;
+        let bound = self.bound_index();
+        let mut elements: Vec<&ElementNode> = self.nodes.values().filter_map(Node::as_element).filter(|e| !bound.contains_key(&e.id)).collect();
+        elements.sort_by(|a, b| a.id.cmp(&b.id));
+        for e in elements {
+            let styles = rename.patch(&e.styles);
+            let attributes: BTreeMap<_, _> = e.attributes.iter().filter(|(k, _)| holds_css(e, k)).filter_map(|(k, v)| Some((k.to_string(), Some(rename_references(v, from, to)?)))).collect();
+            if !styles.is_empty() || !attributes.is_empty() {
+                ops.push(Operation::NodePatch { id: e.id.clone(), patch: NodePatch::Element { tag: None, attributes, styles } });
             }
-            let styles: BTreeMap<String, Option<String>> = e.styles.iter().filter_map(|(k, v)| rename_references(v, from, to).map(|v| (k.to_string(), Some(v)))).collect();
-            if !styles.is_empty() {
-                ops.push(Operation::NodePatch { id: e.id.clone(), patch: NodePatch::Element { tag: None, attributes: BTreeMap::new(), styles } });
+        }
+        for component in self.components.values() {
+            let Some(mut program) = component.program.clone() else { continue };
+            let mut hit = false;
+            for (id, part) in &mut program.parts {
+                hit |= self.element(id).is_some_and(|e| rename.in_part(part, e));
+            }
+            if hit {
+                ops.push(Operation::ComponentSetProgram { id: component.id.clone(), program: Some(program) });
+            }
+        }
+        for instance in self.instances.values() {
+            for (live, value) in &instance.overrides {
+                // A nested instance's root takes its overrides from the nested record.
+                let Some(e) = self.element(live).filter(|_| bound.get(live).is_some_and(|b| b.instance == instance.id)) else { continue };
+                let mut value = value.clone();
+                if rename.in_override(&mut value, e) {
+                    ops.push(Operation::InstanceSetOverride { instance_id: instance.id.clone(), id: live.clone(), value });
+                }
             }
         }
         Ok(ops)

@@ -921,6 +921,17 @@ impl Document {
         if b.count > MAX_IMPORT_NODES {
             return Err(format!("The markup has more than {MAX_IMPORT_NODES} nodes; import it in parts (one section at a time). Nothing was imported."));
         }
+        // Without a new root (beyond collapsed whitespace text) the plan would only delete or blank the old layer.
+        let has_replacement = roots.iter().any(|id| {
+            !matches!(
+                b.nodes.iter().find(|n| n.id() == id),
+                Some(Node::Text(t)) if t.text.trim().is_empty()
+            )
+        });
+        if let Some(old) = &replaced && !has_replacement {
+            let skipped: String = warnings.iter().map(|w| format!(" {w}")).collect();
+            return Err(format!("Replacing `{}` needs replacement markup: an element, text or component. This has none, so nothing was changed. To add only CSS, import it without a replace target.{skipped}", old.id()));
+        }
         let node_count = b.nodes.len();
         let mut nodes = b.nodes;
         remap_imported_interactions(&mut nodes, &mut b.later, self, &mut warnings);

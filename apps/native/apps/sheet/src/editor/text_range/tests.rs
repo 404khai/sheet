@@ -292,3 +292,72 @@ fn a_run_can_be_selected_in_the_inspector_and_colour_preview_cancels_cleanly() {
     assert_eq!(ed.selected_run_style().expect("style").font_weight, 500.);
     assert_eq!(ed.selected_run_style().expect("style").color.to_hex(), "#2248e8");
 }
+
+#[test]
+fn text_over_artwork_is_edited_in_place_without_a_box_behind_it() {
+    let copy = "Some more random text, on the real one more and more and more nonsense";
+    for (layout, zoom) in [("width:220px;text-align:center", 1.), ("width:220px;text-align:right;line-height:30px;letter-spacing:1px", 1.5), ("white-space:nowrap;text-align:center", 1.)] {
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        app.with_editor(|ed, db| {
+            assert!(ed.paste_html(db, &format!("<main style='position:absolute;left:0px;top:0px;width:600px;height:300px;background:#fff'>\
+                <div style='position:absolute;left:0px;top:0px;width:600px;height:300px;background:linear-gradient(#d03060,#702040)'></div>\
+                <p style='position:absolute;left:60px;top:50px;margin:0;color:#fff;font-size:18px;{layout}'>{copy}</p></main>")), "{:?}", ed.status);
+            ed.fitted = true;
+            ed.set_camera([40., 40.], zoom);
+            ed.select(None);
+        });
+        let mut rt = Runtime::new(app, crate::view, (1440., 900.), Env::default());
+        rt.frame(0.);
+        rt.frame(0.016);
+        let shown = |rt: &Runtime<App>| rt.elements().into_iter().filter(|e| e.path.contains("/camera/") && e.text.as_deref() == Some(copy)).map(|e| e.rect).collect::<Vec<_>>();
+        let painted = shown(&rt);
+        assert_eq!(painted.len(), 1, "{layout}");
+        let (x, y) = (painted[0][0] + painted[0][2] / 2., painted[0][1] + 8.);
+        for _ in 0..2 {
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+        }
+        rt.frame(0.032);
+        rt.settle_all();
+        assert!(rt.state.editor().expect("editor").canvas_text.is_some(), "{layout}");
+        assert!(shown(&rt).is_empty(), "the canvas stops drawing the text its field draws: {layout}");
+        let find = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).expect("field");
+        assert_eq!(find("canvas-text-editor").fill.a, 0., "{layout}");
+        let (field, text) = (find("canvas-text").rect, painted[0]);
+        assert!((field[1] - text[1]).abs() < 0.1, "{layout}: {text:?} -> {field:?}");
+        // The room added for the caret is shared by both sides of centred text.
+        assert!((field[0] + field[2] / 2. - text[0] - text[2] / 2.).abs() < 0.6, "{layout}: {text:?} -> {field:?}");
+        rt.update(|s, _| s.with_editor(|ed, db| ed.commit_canvas_text(db)));
+        rt.frame(0.048);
+        assert_eq!(shown(&rt), painted, "{layout}");
+    }
+}
+
+#[test]
+fn every_paragraph_in_the_field_leaves_the_canvas() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        assert!(ed.paste_html(db, "<p style='position:absolute;left:60px;top:50px;margin:0;white-space:pre-wrap;unicode-bidi:plaintext'>First line</p>"));
+        let id = ed.doc.roots[0].clone();
+        assert!(ed.begin_canvas_text(&id));
+        ed.canvas_text.as_mut().expect("field").edit = rune::TextEdit::new("First line\nSecond line");
+        ed.commit_canvas_text(db);
+        ed.fitted = true;
+        ed.set_camera([40., 40.], 1.);
+    });
+    let mut rt = Runtime::new(app, crate::view, (1440., 900.), Env::default());
+    rt.frame(0.);
+    rt.frame(0.016);
+    let shown = |rt: &Runtime<App>| rt.elements().into_iter().filter(|e| e.path.contains("/camera/") && e.text.as_deref().is_some_and(|t| t.contains("line"))).count();
+    assert_eq!(shown(&rt), 2);
+    rt.state.with_editor(|ed, _| {
+        let id = ed.doc.roots[0].clone();
+        assert!(ed.begin_canvas_text(&id));
+    });
+    rt.update(|_, _| {});
+    rt.frame(0.032);
+    assert_eq!(shown(&rt), 0);
+}

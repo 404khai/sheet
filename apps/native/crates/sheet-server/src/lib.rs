@@ -90,7 +90,7 @@ Design craft first:
 - Budget exact frame width and height with zero dead voids, clipping, or unlabeled charts. Give original artwork and covers multi-tone depth (light/mid/dark tones, consistent light direction, detail across silhouette, parts and fine marks) so nothing reads flat.
 
 Fast, low-token builds:
-- When listDesigns shows revision 0 (blank), skip all other discovery tools (getTreeSummary, checkFonts for system fonts) and go straight to writeHtml.
+- For a design you just created, or when listDesigns shows blank:true, skip all other discovery tools (getTreeSummary, checkFonts for system fonts) and go straight to writeHtml.
 - On a blank desktop canvas for a single-screen frame, write ONE complete sized root (<div data-name="…" style="width:1200px;height:800px">) with <style> (:root variables + shared classes) in a single writeHtml call with preview:"final".
 - For mobile presets (createFrame, respecting device.safeArea) or multi-section pages, call createFrame first (omit left/top for free space), then 1-2 cohesive writeHtml calls inside frameId with preview:"final" on the last call. Add data-name on major containers; writeHtml returns namedIds and stylesheetIds.
 - Keep HTML/CSS lean without sacrificing craft: put shared styles in <style> classes instead of repeating inline styles, use <sheet-icon name='search'/> for bundled icons, and ALWAYS use <i class='bar' data-sheet-repeat='height:14 28 20 ...'/> for waveforms, bars, or repeated marks instead of hand-writing dozens of elements. Use CSS linear-gradient/radial-gradient on <div> layers for gradients and crisp inline <svg> with solid fills/strokes (10-30 intentional shapes, not hundreds of micro-paths; avoid <defs>/url(#...), clip-path, and border-triangle hacks).
@@ -350,8 +350,11 @@ fn handle(shared: &Shared, db: &Db, bound: SocketAddr, mut request: Request) {
     let url = request.url().to_owned();
     let path = url.split('?').next().unwrap_or("");
     if path == "/api/capture" && request.method() == &Method::Post {
-        if !request.headers().iter().any(|h| h.field.equiv("Origin") && h.value.as_str() == capture::ORIGIN) {
-            respond(request, 403, json!({"error":"Use the Sheet Chrome extension."}).to_string(), vec![]);
+        let origin = request.headers().iter().find(|h| h.field.equiv("Origin")).map_or("none", |h| h.value.as_str());
+        if ![capture::ORIGIN, capture::STORE_ORIGIN].contains(&origin) {
+            eprintln!("[sheet-mcp] refused a capture from unrecognized origin {origin:?}");
+            let error = format!("Unrecognized extension origin ({origin}). Install Sheet Web Capture from the Chrome Web Store, or rebuild it from source with the manifest key unchanged.");
+            respond(request, 403, json!({ "error": error }).to_string(), vec![]);
             return;
         }
         let mut body = Vec::new();
