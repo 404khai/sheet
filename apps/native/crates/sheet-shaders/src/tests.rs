@@ -375,6 +375,14 @@ fn faded_backs_and_the_room_around_a_picture_stay_see_through() {
     let water = frame("water", json!({ "image": "asset:a", "colorBack": "#0000ff80", "highlights": 0, "waves": 0, "caustic": 0, "scale": 1, "fit": "cover" }), Some(&faded), (60.0, 60.0));
     assert!(at(&water, 30, 30)[3].abs_diff(191) <= 4, "{:?}", at(&water, 30, 30));
 
+    let mut dots = |alpha: u8| {
+        let picture = rune::Pixels::from_rgba(8, 8, [20, 20, 20, alpha].repeat(64));
+        let f = frame("halftone-dots", json!({ "image": "asset:a", "originalColors": true, "size": 1, "colorBack": "#00000000", "grainMixer": 0, "grainOverlay": 0, "fit": "cover" }), Some(&picture), (60.0, 60.0));
+        f.rgba.as_chunks::<4>().0.iter().map(|p| p[3]).max().unwrap_or(0)
+    };
+    let (solid, faded) = (dots(255), dots(128));
+    assert!(solid > 250 && faded.abs_diff(128) <= 8, "{solid} and {faded}");
+
     let wide = rune::Pixels::from_rgba(80, 40, [200, 200, 200, 255].repeat(3200));
     let dithered = frame("image-dithering", json!({ "image": "asset:a", "originalColors": true, "fit": "contain", "size": 1 }), Some(&wide), (80.0, 80.0));
     assert_eq!(at(&dithered, 40, 4)[3], 0);

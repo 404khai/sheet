@@ -411,7 +411,7 @@ fn linear_segments(angle: f32, ramp: &[(f32, sheet_css::Rgba)], tile: Option<(f3
 fn pattern_tile(angle: f32, list: &Stops, current: sheet_css::Rgba, w: f32, h: f32) -> Option<(f32, f32)> {
     let (sin, cos) = (angle.sin().abs(), angle.cos().abs());
     let period = period(list, current, w * sin + h * cos)?;
-    let each = authored_stops(list, current, 0.0, MAX_PERIOD).len();
+    let each = authored_stops(list, current, w * sin + h * cos, MAX_PERIOD).len();
     let mut periods = 1.0;
     loop {
         let tw = if sin > 0.001 { (periods * period / sin).min(w) } else { w };
@@ -1268,6 +1268,11 @@ fn svg(doc: &Document, styled: &StyledTree, b: &LaidBox) -> Leaf {
     Leaf::Svg(paths(None), shadows)
 }
 
+thread_local! {
+    /// Set while a layer's backdrop is drawn again.
+    static BEHIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Paint<'_> {
     /// How box `c` mixes with what its parent drew before it, when only a shader can.
     fn mix(&self, c: usize) -> Option<Mix> {
@@ -1278,8 +1283,21 @@ impl Paint<'_> {
         }
     }
 
+    /// Whether what lies behind box `i` shows through it and mixes with its layers: it has no
+    /// solid color, and no effect or place in the stack that makes a group of them.
+    fn see_through(&self, i: usize) -> bool {
+        let b = &self.layout.boxes[i];
+        let s = &self.styled.nodes[b.styled].style;
+        b.anonymous || s.background_color.a < 1.0 && s.opacity >= 1.0 && s.transforms().is_empty()
+            && (s.position == Position::Static || s.z_index.is_none())
+            && s.effects.as_deref().is_none_or(|fx| {
+                fx.blend == Blend::Normal && fx.clip.is_none() && fx.mask_images.is_empty() && fx.color_filters.is_empty()
+                    && fx.filter_blur == 0.0 && fx.backdrop_blur == 0.0 && fx.brightness == 1.0 && fx.drop_shadows.is_empty()
+            })
+    }
+
     /// Adds child `c` of box `i` to the children drawn before it.
-    fn stack(&self, i: usize, c: usize, child: El, drawn: &mut Vec<El>) {
+    fn stack(&self, i: usize, c: usize, child: El, live: &dyn Fn(&str) -> Option<El>, drawn: &mut Vec<El>) {
         let Some(mix) = self.mix(c) else { return drawn.push(child) };
         let b = &self.layout.boxes[i];
         let s = &self.styled.nodes[b.styled].style;
@@ -1289,14 +1307,56 @@ impl Paint<'_> {
         if b.children.iter().filter(|&&k| self.mix(k).is_some()).position(|&k| k == c).is_none_or(|n| n >= MOST) {
             return drawn.push(child);
         }
-        let mut behind = Vec::new();
-        if let Some(fx) = s.effects.as_deref().filter(|fx| !b.anonymous && !fx.clip_text) {
-            behind.extend(background_layers(s, w, h, fx).into_iter().filter_map(|layer| draw_layer(layer, s, w, h, corners(s, w, h), self.images)));
+        let [x0, y0, x1, y1] = self.layout.boxes[c].paint_bounds;
+        let inside = [x0.max(x), y0.max(y), x1.min(x + w), y1.min(y + h)];
+        let whole = [x0, y0, x1, y1] == inside || s.overflow_x != sheet_css::style::Overflow::Visible;
+        let area = if whole { inside } else { [x0, y0, x1, y1] };
+        let [x0, y0, x1, y1] = area;
+        if x1 <= x0 || y1 <= y0 {
+            return;
         }
-        behind.extend(drawn.iter().cloned());
-        // The color this box stands on, through any clear boxes around it.
+        // Through clear boxes the layer also mixes with what their parents drew before them.
+        let mut under = vec![(i, c)];
+        while let Some(&(at, _)) = under.last()
+            && self.see_through(at)
+            && !BEHIND.get()
+            && let Some(parent) = self.layout.boxes.iter().position(|b| b.children.contains(&at)).filter(|&parent| parent != 0)
+        {
+            under.push((parent, at));
+        }
+        let lowest = under[under.len() - 1].0;
+        let mut behind = Vec::new();
+        for &(at, next) in under.iter().rev() {
+            let b = &self.layout.boxes[at];
+            let s = &self.styled.nodes[b.styled].style;
+            let [bx, by, w, h] = b.rect;
+            let mut parts = Vec::new();
+            if !b.anonymous && at != lowest && let Some(fill) = own_fill(s) {
+                parts.push(el().absolute(0.0, 0.0).size(w, h).corners(corners(s, w, h)).fill(color(fill)));
+            }
+            if let Some(fx) = s.effects.as_deref().filter(|fx| !b.anonymous && !fx.clip_text) {
+                parts.extend(background_layers(s, w, h, fx).into_iter().filter_map(|layer| draw_layer(layer, s, w, h, corners(s, w, h), self.images)));
+            }
+            if at == i {
+                parts.extend(drawn.iter().cloned());
+                behind.append(&mut parts);
+                continue;
+            }
+            // Drawing those again doesn't look further back, or a row of them would never end.
+            BEHIND.set(true);
+            for &k in in_paint_order(self.layout, self.styled, &b.children).iter().take_while(|&&k| k != next) {
+                if !outside(&self.layout.boxes[k], area) && let Some(child) = self.boxed(k, [bx, by], live) {
+                    self.stack(at, k, child, live, &mut parts);
+                }
+            }
+            BEHIND.set(false);
+            if !parts.is_empty() {
+                behind.push(el().absolute(bx - x, by - y).size(w, h).children(parts));
+            }
+        }
+        // The color all that stands on, through any clear boxes around it.
         let mut ground = sheet_css::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
-        for i in std::iter::successors(Some(b.styled), |&i| self.styled.nodes[i].parent) {
+        for i in std::iter::successors(Some(self.layout.boxes[lowest].styled), |&i| self.styled.nodes[i].parent) {
             let under = self.styled.nodes[i].style.background_color;
             let a = ground.a + under.a * (1.0 - ground.a);
             if a > 0.0 {
@@ -1306,13 +1366,6 @@ impl Paint<'_> {
             if a >= 1.0 {
                 break;
             }
-        }
-        let [x0, y0, x1, y1] = self.layout.boxes[c].paint_bounds;
-        let inside = [x0.max(x), y0.max(y), x1.min(x + w), y1.min(y + h)];
-        let whole = [x0, y0, x1, y1] == inside || s.overflow_x != sheet_css::style::Overflow::Visible;
-        let [x0, y0, x1, y1] = if whole { inside } else { [x0, y0, x1, y1] };
-        if x1 <= x0 || y1 <= y0 {
-            return;
         }
         let mixed = effect::Mixed { mix, behind, layer: child, ground, area: [x0 - x, y0 - y, x1 - x0, y1 - y0] };
         let own = !b.anonymous && s.background_color.a >= 1.0;
@@ -1327,19 +1380,20 @@ impl Paint<'_> {
         let cut = text.cut.clone();
         let whole = run;
         let run = cut.as_deref().unwrap_or(run);
-        let stroke = run.detail.as_deref().filter(|d| d.stroke_width > 0.0);
-        if text.fills.is_empty() && !text.filled && stroke.is_none() {
+        let strokes = record::strokes(run);
+        if text.fills.is_empty() && !text.filled && strokes.is_empty() {
             return text_el(text, whole, w, h, self.scale);
         }
         let ink = || text_el(record::Text::plain(run), run, w, h, self.scale);
         let mut out = el().size(w, h);
-        let outline = |detail: &sheet_css::style::TextDetail| {
-            let pad = detail.stroke_width.ceil() + 1.0;
+        let outline = |stroke: &record::Stroke| {
+            let pad = stroke.width.ceil() + 1.0;
             let (pw, ph) = (w + pad * 2.0, h + pad * 2.0);
-            let letters = el().absolute(-pad, -pad).size(pw, ph).child(ink().absolute(pad, pad));
-            effect::stroke_text(letters, detail.stroke_width, detail.stroke_color.unwrap_or(run.base.color), pw, ph)
+            let ink = text_el(record::Text::part(run, &stroke.ranges), run, w, h, self.scale);
+            let letters = el().absolute(-pad, -pad).size(pw, ph).child(ink.absolute(pad, pad));
+            effect::stroke_text(letters, stroke.width, stroke.ink, pw, ph)
         };
-        out = out.children(stroke.filter(|d| d.stroke_under).map(outline));
+        out = out.children(strokes.iter().filter(|s| s.under).map(outline));
         if text.filled {
             let b = &self.layout.boxes[i];
             let owner = &self.styled.nodes[b.styled];
@@ -1353,18 +1407,15 @@ impl Paint<'_> {
             out = out.children(effect::fill_text(letters, &self.styled.nodes[node].style, fw, fh, self.images));
         }
         out = out.child(text_el(text, whole, w, h, self.scale).absolute(0.0, 0.0));
-        out.children(stroke.filter(|d| !d.stroke_under).map(outline))
+        out.children(strokes.iter().filter(|s| !s.under).map(outline))
     }
 }
 
 fn text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
     if let Some(detail) = run.detail.as_deref().filter(|d| d.is_vertical()) {
         // Lay the lines out along the box's height, then turn them on their side.
-        let (turn, slack) = match detail.writing {
-            Writing::SidewaysLr => (-std::f32::consts::FRAC_PI_2, 0.0),
-            Writing::VerticalLr => (std::f32::consts::FRAC_PI_2, w - crate::text_host::depth(run, h)),
-            _ => (std::f32::consts::FRAC_PI_2, 0.0),
-        };
+        let turn = if detail.writing == Writing::SidewaysLr { -std::f32::consts::FRAC_PI_2 } else { std::f32::consts::FRAC_PI_2 };
+        let slack = crate::text_host::slack(run, [w, h]);
         let line = flat_text_el(text, run, h, w, scale);
         return el().size(w, h).child(line.absolute((w - h) / 2.0 - slack, (h - w) / 2.0).rotate(turn));
     }
@@ -1557,7 +1608,7 @@ impl Paint<'_> {
         if recurse && !b.children.is_empty() {
             for &c in in_paint_order(self.layout, self.styled, &b.children).iter() {
                 if let Some(child) = self.draw_lod(c, [x, y], lod, depth + 1, live, wrap) {
-                    self.stack(i, c, child, &mut children);
+                    self.stack(i, c, child, live, &mut children);
                 }
             }
         }
@@ -1783,13 +1834,13 @@ impl Paint<'_> {
             for _ in &b.children {
                 let c = frame.next_index()?;
                 if let Some(child) = self.draw(c, [x, y], live, wrap, Some(frame)) {
-                    self.stack(i, c, child, &mut drawn);
+                    self.stack(i, c, child, live, &mut drawn);
                 }
             }
         } else {
             for &c in in_paint_order(self.layout, self.styled, &b.children).iter() {
                 if let Some(child) = self.boxed_with(c, [x, y], live, wrap) {
-                    self.stack(i, c, child, &mut drawn);
+                    self.stack(i, c, child, live, &mut drawn);
                 }
             }
         }

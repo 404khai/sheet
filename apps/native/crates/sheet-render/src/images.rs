@@ -663,7 +663,8 @@ fn is_svg(bytes: &[u8]) -> bool {
 /// Draws an SVG picture with its own size. Its shapes stay sharp when zoomed in, up to four
 /// times that size, without holding a full-size bitmap for a small drawing.
 fn drawn_svg(bytes: &[u8], side: u32) -> Result<(Pixels, (f32, f32)), ImageError> {
-    let draw = |side| rune::svg_rgba_with_options(bytes, &rune::SvgRasterOptions::new(side));
+    let fonts = crate::fonts::for_svg(&String::from_utf8_lossy(bytes));
+    let draw = |side| rune::svg_rgba_with_options(bytes, &fonts.iter().cloned().fold(rune::SvgRasterOptions::new(side), rune::SvgRasterOptions::font_bytes));
     // One px is enough to read the size, before anything larger is drawn.
     let (_, _, [w, h], _) = rune_image::native_svg::svg_rgba_with_size_and_limits(bytes, 1, IMAGE_LIMITS)?;
     let (pw, ph, rgba) = draw(((w.max(h) * 4.0).ceil() as u32).clamp(512, 2048).min(side))?;

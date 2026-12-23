@@ -436,11 +436,12 @@ pub(crate) fn draw_with<T>(gpu: Result<Arc<Gpu>, CaptureError>, mut scene: Scene
     let (w, h) = (scene.region[2], scene.region[3]);
     // A shader's still frame is rendered by its GPU player; without one the box paints empty,
     // as it does in a window without an adapter.
-    let adapter = gpu.ok().inspect(|adapter| {
+    // The pictures it samples are read here, not in the frame, so what they gave is kept too.
+    let (adapter, sampled) = crate::Images::painted(|| gpu.ok().inspect(|adapter| {
         if scene.shaders.is_empty() {
             scene.shaders = surface_stills(adapter, &scene.doc, &scene.styled, &scene.layout, &scene.images, ratio.max(2.0), scene.screen, Some(scene.region));
         }
-    });
+    }));
     let shader_missing = preview::shader_missing(&scene);
     let mut rt = Runtime::new(scene, view, (w, h), rune::Env::new(false, ratio));
     rt.set_transparent(transparent);
@@ -449,7 +450,11 @@ pub(crate) fn draw_with<T>(gpu: Result<Arc<Gpu>, CaptureError>, mut scene: Scene
     static LARGE: Mutex<()> = Mutex::new(());
     let _large = (pw * ph > 12_000_000).then(|| LARGE.lock().unwrap_or_else(|e| e.into_inner()));
     let opaque_bg = rt.state.background.a >= 1.0;
-    let (drawn, painted) = crate::Images::painted(|| draw_pixels(adapter.as_ref(), pw, ph, &mut rt, transparent));
+    let (drawn, mut painted) = crate::Images::painted(|| draw_pixels(adapter.as_ref(), pw, ph, &mut rt, transparent));
+    for (src, reason) in sampled {
+        let slot = painted.entry(src).or_insert(reason);
+        if reason.is_some() { *slot = reason; }
+    }
     let Drawn { mut rgba, approximate, .. } = drawn?;
     let approximate = approximate || shader_missing;
     if transparent && !opaque_bg { straight_alpha(&mut rgba); }

@@ -1558,8 +1558,9 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     s.effects_mut().clip_text = clip;
                 }
             }
-            "white-space" | "text-wrap" | "text-wrap-mode" | "text-wrap-style" => {
-                if name != "white-space" {
+            "text-wrap-style" => { let to = lower == "balance"; s.set_text(|t| t.balance = to) }
+            "white-space" | "text-wrap" | "text-wrap-mode" => {
+                if name == "text-wrap" {
                     let to = lower.contains("balance");
                     s.set_text(|t| t.balance = to);
                 }
