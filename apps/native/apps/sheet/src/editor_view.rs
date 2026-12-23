@@ -1084,6 +1084,7 @@ fn layer_menu(ed: &Editor, keys: &Bindings, at: rune::PointerPress) -> Menu {
         .item(item(Command::Component, "Create component").icon(&solid::COMPONENT).enabled(ed.can_define_component()))
         .item(item(Command::Detach, "Detach instance").icon(&solid::INSTANCE_DETACH).enabled(ed.selected_instance().is_some_and(|(i, _)| ed.can_move(&i.root_id))))
         .item(item(Command::CommentSelection, "Comment").icon(&solid::MESSAGE_SQUARE).enabled(any))
+        .item(item(Command::ExportPng, "Export as PNG…").icon(&solid::IMAGE).enabled(any && ed.additional_selection.is_empty()))
         .separator()
         .item(item(Command::Delete, "Delete").icon(&solid::TRASH).enabled(movable).destructive())
 }

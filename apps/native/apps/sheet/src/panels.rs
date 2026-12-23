@@ -280,6 +280,43 @@ fn image_preview(ed: &Editor, root: Option<&str>) -> Result<rune::Pixels, String
     Ok(rune::Pixels::from_rgba(rgba.width(), rgba.height(), rgba.into_raw()))
 }
 
+/// Exports the selection, or the page when nothing is selected, as a PNG.
+pub fn export_png(s: &mut App, tx: &mut rune::Tx) {
+    let Some(e) = s.editor_mut() else { return };
+    let before = (e.export_format, e.export_selection);
+    (e.export_format, e.export_selection) = (ExportFormat::Png, true);
+    save_export(s, tx);
+    if let Some(e) = s.editor_mut() { (e.export_format, e.export_selection) = before; }
+}
+
+fn save_export(s: &mut App, tx: &mut rune::Tx) {
+    let Some(e) = s.editor() else { return };
+    let Ok(db) = &s.db else { return };
+    let (bytes, name) = match e.export_file(db) {
+        Ok(export) => export,
+        Err(err) => {
+            if let Some(e) = s.editor_mut() {
+                e.status = Some(format!("The export could not be made ({err}). The design is unchanged."));
+            }
+            return;
+        }
+    };
+    let options = rune::FileDialogOptions { title: "Export".into(), file_name: Some(name), ..Default::default() };
+    tx.save_file(options, move |s: &mut App, result, _| {
+        let message = match result {
+            Ok(Some(path)) => Some(match std::fs::write(&path, &bytes) {
+                Ok(()) => format!("Exported {}.", path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()),
+                Err(e) => format!("Could not write {} ({e}).", path.display()),
+            }),
+            Ok(None) => None,
+            Err(err) => Some(format!("The save dialog could not open ({err}).")),
+        };
+        if let Some(e) = s.editor_mut() {
+            e.status = message;
+        }
+    });
+}
+
 pub fn export(t: &Theme, ed: &Editor) -> El {
     let image = ed.export_format.is_image();
     let code = matches!(ed.export_format, ExportFormat::Tsx | ExportFormat::Jsx);
@@ -332,7 +369,7 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
         };
         if ed.export_selection && !ed.additional_selection.is_empty() {
             body = body.child(label("Group the selected layers to export them together, or choose Page.", ty::SM, t.ink).key("export/group-note").wrap().w_full())
-                .child(ghost(t, "export/group", "Group selection").on_press(|a: &mut App| a.with_editor(|e, db| e.group(db))));
+                .child(ghost(t, "export/group-layers", "Group selection").on_press(|a: &mut App| a.with_editor(|e, db| e.group(db))));
             return col().key("export").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body);
         }
         if !image {
@@ -361,30 +398,7 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
     } else {
         body = body.child(label("The full document, including every page. Local assets remain references.", ty::XS, t.muted_fg).key("export/full-document-label").wrap().w_full());
     }
-    let save = primary(t, "export/save", "Export…").on_press(|s: &mut App, tx: &mut rune::Tx| {
-        let Some(e) = s.editor() else { return };
-        let Ok(db) = &s.db else { return };
-        let (bytes, name) = match e.export_file(db) {
-            Ok(export) => export,
-            Err(err) => {
-                if let Some(e) = s.editor_mut() {
-                    e.status = Some(format!("The export could not be made ({err}). The design is unchanged."));
-                }
-                return;
-            }
-        };
-        let options = rune::FileDialogOptions { title: "Export".into(), file_name: Some(name), ..Default::default() };
-        tx.save_file(options, move |s: &mut App, result, _| {
-            let message = match result {
-                Ok(Some(path)) => std::fs::write(&path, &bytes).map_err(|e| format!("Could not write {} ({e}).", path.display())).err(),
-                Ok(None) => None,
-                Err(err) => Some(format!("The save dialog could not open ({err}).")),
-            };
-            if let Some(e) = s.editor_mut() {
-                e.status = message;
-            }
-        });
-    });
+    let save = primary(t, "export/save", "Export…").on_press(save_export);
     let mut actions = row().key("export/actions").gap(6.0).flex_wrap().child(save);
     if ed.export_format == ExportFormat::Png {
         actions = actions.child(ghost(t, "export/copy", "Copy PNG").on_press(|s: &mut App, tx: &mut rune::Tx| {

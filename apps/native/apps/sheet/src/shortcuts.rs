@@ -140,6 +140,7 @@ commands! {
         Comments "comments" "Show comments";
         History "history" "Show version history";
         Export "export" "Show export options";
+        ExportPng "export-png" "Export as PNG" "mod+shift+e";
         NewPage "new-page" "Add a page";
         NextPage "next-page" "Next page";
         PreviousPage "previous-page" "Previous page";

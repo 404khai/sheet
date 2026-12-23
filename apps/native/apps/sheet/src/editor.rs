@@ -926,7 +926,7 @@ impl Editor {
             export_code_preview: None,
             export_check: Default::default(),
             figma_report: None,
-            export_selection: false,
+            export_selection: true,
             export_tailwind: false,
             export_embed_fonts: false,
             canvas_text: None,
@@ -1250,8 +1250,9 @@ impl Editor {
         // Exports need every image now; the shared store would leave decoding ones out.
         let images = self.images.synchronous();
         let current_name = db.design_name(&self.design.id).map_err(|e| say(&e))?;
-        let base = slug(&current_name);
-        let root = if self.export_selection { self.selected.clone().or_else(|| self.page.clone()) } else { self.page.clone() };
+        let selected = self.selected.clone().filter(|_| self.export_selection);
+        let base = selected.as_deref().map_or_else(|| slug(&current_name), |id| self.layer_file_base(id));
+        let root = selected.or_else(|| self.page.clone());
         let name = |ext: &str| format!("{base}.{ext}");
         match self.export_format {
             f @ (ExportFormat::Html | ExportFormat::Tsx | ExportFormat::Jsx) => {
@@ -1267,9 +1268,10 @@ impl Editor {
                 Ok((export.code.into_bytes(), file))
             }
             ExportFormat::Json => {
+                let base = slug(&current_name);
                 let mut doc = self.doc.clone();
                 if doc.name != current_name { Arc::make_mut(&mut doc).name = current_name; }
-                serde_json::to_vec_pretty(&*doc).map(|b| (b, name("json"))).map_err(|e| e.to_string())
+                serde_json::to_vec_pretty(&*doc).map(|b| (b, format!("{base}.json"))).map_err(|e| e.to_string())
             }
             ExportFormat::Svg => {
                 let opts = sheet_render::CaptureOptions { root: root.as_deref(), width: 1440.0, pixel_ratio: self.export_scale, format: sheet_render::ImageFormat::Png, images: &images };

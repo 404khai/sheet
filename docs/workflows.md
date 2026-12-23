@@ -136,7 +136,7 @@ All exports are **one-way** (they do not create a two-way synced file).
 
 Export a frame or card on its own to make it fill the browser viewport in HTML, JSX, or TSX. The same applies to an open page with one visible frame. Nested components keep their own layout. Add responsive rules to the design for changes such as stacking columns on phones.
 
-Image and PDF exports use the artwork’s bounds on open pages. A bounded page keeps its own edges. To export one frame from a group, choose **Selection** or pass its `rootId`.
+Image and PDF exports use the artwork’s bounds on open pages. A bounded page keeps its own edges. Export starts with the selected frame or layer and names the file after it; choose **Page** for everything. Right-click a frame and pick **Export as PNG…** to skip the panel. Agents pass a `rootId`.
 
 | Format | Where to use it | Behavior |
 | --- | --- | --- |
@@ -172,6 +172,7 @@ On Windows and Linux, substitute `Ctrl` for `⌘` and `Alt` for `⌥`.
 | **Workspace** | `⌘K` | Search designs |
 | | `⌘S` | Save version commit |
 | | `⌘W` | Close design tab |
+| | `⇧⌘E` | Export the selected layer as PNG (the page when nothing is selected) |
 | | `⌘,` | Open Settings |
 | | `⌘↩` | Toggle Play (when an interactive layer or frame is selected) |
 | **Tools & canvas** | `V` / `H` / `F` / `R` / `P` / `T` / `C` | Select / Hand / Frame / Rectangle / Pen / Text / Comment |

@@ -1789,6 +1789,7 @@ fn native_exports_follow_the_page_and_rename_and_keep_images_without_the_databas
         ed.add_page(db);
         ed.drop_text(db, [80., 80.], "Second page");
         db.rename(&ed.design.id, "Offprint").expect("rename");
+        ed.export_selection = false;
         ed.export_format = ExportFormat::Html;
         let (bytes, name) = ed.export_file(db).expect("export second");
         assert_eq!(name, "offprint.html");
@@ -1871,6 +1872,7 @@ fn export_file_webp_writes_a_riff_webp_when_gpu_is_available() {
     let mut app = editor_with_text();
     app.with_editor(|ed, db| {
         ed.export_format = ExportFormat::Webp;
+        ed.export_selection = false;
         ed.export_scale = 1.0;
         match ed.export_file(db) {
             Ok((bytes, name)) => {
@@ -1978,4 +1980,25 @@ fn a_layer_snapped_to_an_odd_centre_stays_where_the_preview_showed_it() {
     rt.frame(1.5);
     let ed = rt.state.editor().expect("editor");
     assert_eq!(ed.layout.boxes[ed.layout.by_node[&ids[1]]].rect[0], shown);
+}
+
+#[test]
+fn export_starts_with_the_selected_layer_and_its_name() {
+    use crate::editor::ExportFormat;
+    let mut app = editor_with_text();
+    app.with_editor(|ed, db| {
+        ed.export_format = ExportFormat::Html;
+        let id = ed.doc.roots[0].clone();
+        ed.select(Some(id.clone()));
+        let layer = ed.layer_file_base(&id);
+        assert_eq!(ed.export_file(db).expect("selection").1, format!("{layer}.html"));
+        ed.export_format = ExportFormat::Json;
+        assert_eq!(ed.export_file(db).expect("document").1, "untitled.json");
+        ed.export_format = ExportFormat::Html;
+        ed.export_selection = false;
+        assert_eq!(ed.export_file(db).expect("page").1, "untitled.html");
+        ed.export_selection = true;
+        ed.select(None);
+        assert_eq!(ed.export_file(db).expect("no selection").1, "untitled.html");
+    });
 }
