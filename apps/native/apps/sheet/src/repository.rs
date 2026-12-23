@@ -120,14 +120,18 @@ pub fn poll_uncommitted(app: &mut App, tx: &mut Tx) -> bool {
                     return true;
                 }
             }
-            Err(mpsc::TryRecvError::Empty) => tx.wake_after(Duration::from_millis(100)),
+            Err(mpsc::TryRecvError::Empty) if app.save_wake.is_none() => tx.wake_after(Duration::from_millis(100)),
+            Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => app.uncommitted.reading = None,
         }
         return false;
     }
     if app.uncommitted.stale || app.uncommitted.root != crate::breadcrumb::checkout(app).0 {
         read_uncommitted(app);
-        tx.wake_after(Duration::from_millis(100));
+        // The reader wakes a window itself; headless runs have to look.
+        if app.uncommitted.reading.is_some() && app.save_wake.is_none() {
+            tx.wake_after(Duration::from_millis(100));
+        }
     }
     false
 }

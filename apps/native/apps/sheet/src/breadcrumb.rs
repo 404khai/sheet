@@ -371,7 +371,7 @@ mod tests {
             crate::menu::Entry::Item(i) => Some(i.label.as_str()),
             _ => None,
         }).collect();
-        assert_eq!(labels, ["main", "try"]);
+        assert_eq!(labels, ["main", "try", "New Branch…"]);
     }
 
     #[cfg(target_os = "macos")]
