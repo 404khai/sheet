@@ -101,19 +101,145 @@ fn every_shader_draws() {
     }
 }
 
+/// Every colour of the list has a panel, not only the first.
+#[test]
+fn color_panels_use_every_color() {
+    let Some(gpu) = test_gpu() else { return };
+    let s = get("color-panels").expect("shader");
+    let params = s.parse_params(&json!({ "colors": ["#f00", "#0f0", "#00f"], "fadeIn": 0 }));
+    let frame = Renderer::new(&gpu).render(s, &params, (240.0, 180.0), 1.0, 4.0).unwrap_or_else(|e| panic!("{e}"));
+    for channel in 0..3 {
+        assert!(frame.rgba.as_chunks::<4>().0.iter().any(|p| p[channel] > 120), "no panel in color {channel}");
+    }
+}
+
+/// A shader follows the picture it is given, and leaves it out until it has loaded.
+#[test]
+fn pictures_reach_every_shader_that_takes_one() {
+    let Some(gpu) = test_gpu() else { return };
+    let mut r = Renderer::new(&gpu);
+    // A disc and a bar on nothing, so both the colours and the shape differ.
+    let drawn = |ink: [u8; 4], inside: fn(f32, f32) -> bool| {
+        let img = image::RgbaImage::from_fn(96, 64, |x, y| image::Rgba(if inside(x as f32 - 47.5, y as f32 - 31.5) { ink } else { [0; 4] }));
+        rune::Pixels::from_rgba(96, 64, img.into_raw())
+    };
+    let disc = drawn([230, 40, 90, 255], |x, y| x.hypot(y) < 26.0);
+    let bar = drawn([20, 120, 240, 255], |x, y| x.abs() < 40.0 && y.abs() < 10.0);
+    let takers: Vec<_> = all().iter().filter(|s| s.takes_image()).collect();
+    assert_eq!(takers.len(), 10);
+    for s in takers {
+        let params = s.parse_params(&json!({ "image": "asset:logo" }));
+        assert_eq!(params.image(), Some("asset:logo"));
+        let mut frame = |picture| r.render_batch(&[gpu::Draw::new(s, &params, (120.0, 90.0), 1.0, 4.0).with_picture(picture)])
+            .remove(0).unwrap_or_else(|e| panic!("{e}")).rgba;
+        let (first, second, none, again) = (frame(Some(&disc)), frame(Some(&bar)), frame(None), frame(Some(&disc)));
+        assert!(first != second, "{} drew both pictures alike", s.name);
+        assert!(first != none, "{} drew the same without its picture", s.name);
+        assert!(first == again, "{} did not return to its first picture", s.name);
+    }
+}
+
+#[test]
+fn image_toggle_and_frame_params_are_kept() {
+    let s = get("halftone-dots").expect("shader");
+    let p = s.parse_params(&json!({ "image": " https://a.test/b.png ", "inverted": true, "originalColors": "yes", "frame": 1500, "speed": 2 }));
+    assert_eq!(p.image(), Some("https://a.test/b.png"));
+    assert_eq!(p.get("inverted"), Some(&ParamValue::Toggle(true)));
+    assert_eq!(p.get("originalColors"), Some(&ParamValue::Toggle(false)));
+    assert_eq!(p.time(1.0), 3.5);
+    assert_eq!(s.uniforms(&p)["u_inverted"], Uniform::Float(1.0));
+    assert_eq!(s.parse_params(&serde_json::from_str(&p.to_json_string()).expect("json")), p);
+    assert!(get("waves").expect("shader").placeholder().is_none());
+    assert!(s.defaults().image().is_none() && s.placeholder().is_some());
+}
+
+#[test]
+fn only_shaders_that_use_the_time_animate() {
+    let moves = |name: &str, speed: f64| {
+        let s = get(name).expect("shader");
+        s.animates(&s.parse_params(&json!({ "speed": speed })))
+    };
+    assert!(moves("dithering", 0.5) && !moves("dithering", 0.0));
+    assert!(!moves("paper-texture", 1.0) && !moves("static-mesh-gradient", 1.0));
+}
+
+#[test]
+fn a_box_blur_is_the_mean_of_the_square_around_each_pixel() {
+    for (w, h) in [(1, 1), (1, 9), (7, 1), (5, 8), (13, 11)] {
+        let picture: Vec<u8> = (0..w * h).map(|i| (i * 97 % 251) as u8).collect();
+        for radius in [0, 1, 2, 5, 12, 40] {
+            let blurred = crate::picture::box_blur(&picture, w, h, radius);
+            for (i, value) in blurred.iter().enumerate() {
+                let near = |at: usize, middle: usize| at.abs_diff(middle) <= radius;
+                let square: Vec<u32> = (0..w * h).filter(|j| near(j % w, i % w) && near(j / w, i / w)).map(|j| u32::from(picture[j])).collect();
+                let count = square.len() as u32;
+                assert_eq!(u32::from(*value), (square.iter().sum::<u32>() + count / 2) / count, "{w}×{h}, radius {radius}, px {i}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_glow_over_nothing_keeps_its_light() {
+    let mut pixels = [40, 80, 120, 0, 40, 80, 120, 60, 40, 80, 120, 240];
+    gpu::unpremultiply(&mut pixels);
+    assert_eq!(pixels, [85, 170, 255, 120, 85, 170, 255, 120, 43, 85, 128, 240]);
+}
+
+#[test]
+fn an_on_off_choice_reads_true_and_false() {
+    let s = get("color-panels").expect("shader");
+    let edges = |raw| s.parse_params(&json!({ "edges": raw })).get("edges").cloned();
+    assert_eq!(edges(json!(true)), Some(ParamValue::Choice("on".into())));
+    assert_eq!(edges(json!(false)), Some(ParamValue::Choice("off".into())));
+    assert_eq!(edges(json!("on")), edges(json!(true)));
+}
+
+#[test]
+fn edge_and_heat_maps_have_the_right_shape() {
+    use crate::picture::Treatment;
+    let disc = image::RgbaImage::from_fn(200, 100, |x, y| {
+        image::Rgba(if (x as f32 - 99.5).hypot(y as f32 - 49.5) < 40.0 { [0, 0, 0, 255] } else { [0; 4] })
+    });
+    let edge = Treatment::LiquidMetal.apply(disc.clone());
+    assert_eq!(edge.dimensions(), (200, 100));
+    assert_eq!(edge.get_pixel(2, 2).0, [255, 0, 255, 255]);
+    let [middle, half, rim] = [100, 132, 138].map(|x| edge.get_pixel(x, 50)[0]);
+    assert!(middle < 10 && middle < half && half < rim, "{middle} {half} {rim}");
+    let heat = Treatment::Heatmap.apply(disc);
+    assert_eq!(heat.dimensions(), (1750, 1250));
+    assert_eq!(heat.get_pixel(0, 0).0, [255, 255, 255, 255]);
+    assert_eq!(heat.get_pixel(875, 625).0[0], 0);
+    assert!(heat.get_pixel(875, 625)[1] > 60);
+}
+
 /// `SHEET_SHADER_SHEET=out.png cargo test -p sheet-shaders contact_sheet -- --ignored` draws
-/// every shader at its defaults, five to a row, for checking them by eye.
+/// every shader at its defaults, five to a row, for checking them by eye. The ones that take
+/// a picture get the PNG at `SHEET_SHADER_PICTURE` when it is set.
 #[test]
 #[ignore]
 fn contact_sheet() {
     let Ok(path) = std::env::var("SHEET_SHADER_SHEET") else { return };
     let Ok(gpu) = gpu::offscreen_gpu() else { return };
     let mut r = Renderer::new(&gpu);
+    let picture = std::env::var("SHEET_SHADER_PICTURE").ok().map(|path| {
+        let img = image::open(path).expect("picture").to_rgba8();
+        rune::Pixels::from_rgba(img.width(), img.height(), img.into_raw())
+    });
+    let given = json!({ "image": if picture.is_some() { "asset:picture" } else { "" } });
     let (w, h, cols) = (240u32, 180u32, 5u32);
     let rows = (all().len() as u32).div_ceil(cols);
     let mut sheet = image::RgbaImage::from_pixel(w * cols, h * rows, image::Rgba([255, 255, 255, 255]));
     for (i, s) in all().iter().enumerate() {
-        let Ok(f) = r.render(s, &s.defaults(), (w as f32, h as f32), 1.0, 4.0) else { continue };
+        let params = s.parse_params(&given);
+        let draw = gpu::Draw::new(s, &params, (w as f32, h as f32), 1.0, 4.0).with_picture(picture.as_ref());
+        let f = match r.render_batch(&[draw]).remove(0) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("{e}");
+                continue;
+            }
+        };
         let Some(img) = image::RgbaImage::from_raw(f.width, f.height, f.rgba) else { continue };
         image::imageops::overlay(&mut sheet, &img, ((i as u32 % cols) * w) as i64, ((i as u32 / cols) * h) as i64);
     }
@@ -141,7 +267,7 @@ fn hiding_releases_the_renderer_and_restore_retries_without_a_new_plan() {
     let frames = player.set_jobs(vec![Job {
         key: JobKey::Node("live".into()), shader,
         params: shader.parse_params(&json!({"speed": 1.0})),
-        size: (40.0, 30.0), scale: 1.0, still: false,
+        size: (40.0, 30.0), scale: 1.0, picture: None, still: false,
     }]);
     let generation = || frames.nodes["live"].signature().1;
     wait_for("initial frame", || generation() > 0);
@@ -196,6 +322,7 @@ fn bench_player_visibility() {
         params: shader.parse_params(&json!({ "speed": 1.0 })),
         size: (640.0, 360.0),
         scale: 1.0,
+        picture: None,
         still: false,
     }]);
     let generation = || frames.nodes["live"].signature().1;
@@ -227,4 +354,37 @@ fn bench_player_visibility() {
     assert!(running > 0 && restored > 0);
     assert_eq!(paused, 0);
     println!("visibility,{running},{paused},{restored},{resume_us}");
+}
+
+/// Clear parts of a picture, and the room around it, show the back as much as it covers.
+#[test]
+fn faded_backs_and_the_room_around_a_picture_stay_see_through() {
+    let Some(gpu) = test_gpu() else { return };
+    let mut r = Renderer::new(&gpu);
+    let mut frame = |name: &str, params: serde_json::Value, picture: Option<&rune::Pixels>, size| {
+        let s = get(name).expect("shader");
+        r.render_batch(&[gpu::Draw::new(s, &s.parse_params(&params), size, 1.0, 0.0).with_picture(picture)]).remove(0).unwrap_or_else(|e| panic!("{e}"))
+    };
+    let at = |f: &gpu::Frame, x: u32, y: u32| -> [u8; 4] { f.rgba.as_chunks::<4>().0[(y * f.width + x) as usize] };
+    let near = |got: [u8; 4], want: [u8; 4]| got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 4);
+
+    let missing = frame("heatmap", json!({ "image": "asset:gone", "colorBack": "#ffffff80" }), None, (60.0, 60.0));
+    assert!(near(at(&missing, 30, 30), [255, 255, 255, 128]), "{:?}", at(&missing, 30, 30));
+
+    let faded = rune::Pixels::from_rgba(8, 8, [255, 0, 0, 128].repeat(64));
+    let water = frame("water", json!({ "image": "asset:a", "colorBack": "#0000ff80", "highlights": 0, "waves": 0, "caustic": 0, "scale": 1, "fit": "cover" }), Some(&faded), (60.0, 60.0));
+    assert!(at(&water, 30, 30)[3].abs_diff(191) <= 4, "{:?}", at(&water, 30, 30));
+
+    let mut dots = |alpha: u8| {
+        let picture = rune::Pixels::from_rgba(8, 8, [20, 20, 20, alpha].repeat(64));
+        let f = frame("halftone-dots", json!({ "image": "asset:a", "originalColors": true, "size": 1, "colorBack": "#00000000", "grainMixer": 0, "grainOverlay": 0, "fit": "cover" }), Some(&picture), (60.0, 60.0));
+        f.rgba.as_chunks::<4>().0.iter().map(|p| p[3]).max().unwrap_or(0)
+    };
+    let (solid, faded) = (dots(255), dots(128));
+    assert!(solid > 250 && faded.abs_diff(128) <= 8, "{solid} and {faded}");
+
+    let wide = rune::Pixels::from_rgba(80, 40, [200, 200, 200, 255].repeat(3200));
+    let dithered = frame("image-dithering", json!({ "image": "asset:a", "originalColors": true, "fit": "contain", "size": 1 }), Some(&wide), (80.0, 80.0));
+    assert_eq!(at(&dithered, 40, 4)[3], 0);
+    assert_eq!(at(&dithered, 40, 40)[3], 255);
 }

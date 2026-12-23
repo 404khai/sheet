@@ -117,7 +117,7 @@ fn page_atlas_with(gpu: Option<Arc<rune::render::Gpu>>, doc: Arc<Document>, page
         let crop = [i as u32 % cols * side + 2, i as u32 / cols * side + 2,
             (w * scale).ceil().max(1.) as u32, (h * scale).ceil().max(1.) as u32];
         if let Some(gpu) = &gpu {
-            scene.shaders = super::surface_stills(gpu, &doc, &scene.styled, &scene.layout, scale, None, Some(scene.region));
+            scene.shaders = super::surface_stills(gpu, &doc, &scene.styled, &scene.layout, &images, scale, None, Some(scene.region));
         }
         shaders_missing |= shader_missing(&scene);
         metadata.push(AtlasPage { region: scene.region, crop, layers });
@@ -142,7 +142,7 @@ impl PagePreview {
         let shaders = if self.shader_pixels > 0. && let Ok(gpu) = super::gpu() {
             self.stills.get_or_init(|| {
                 let scale = (2_500_000. / self.shader_pixels).sqrt().min(2.);
-                super::surface_stills(&gpu, &s.doc, &s.styled, &s.layout, scale, None, Some(s.region))
+                super::surface_stills(&gpu, &s.doc, &s.styled, &s.layout, &s.images, scale, None, Some(s.region))
             }).clone()
         } else {
             super::Frames::default()
@@ -321,7 +321,8 @@ fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout, r
             Image::Url(src) => Some(src),
             _ => None,
         });
-        for src in image.into_iter().chain(backgrounds) {
+        let shader = sheet_shaders::read(&node.attributes).and_then(|(_, params)| params.image().map(str::to_owned));
+        for src in image.into_iter().chain(backgrounds).chain(&shader) {
             if let Some(reason) = reason_for(src)
                 && visible(b.styled, b.rect)
             {

@@ -713,5 +713,5 @@ fn short(src: &str) -> String {
 
 /// Every local asset id `doc` refers to in attributes, styles and rules.
 pub fn asset_ids_in(doc: &sheet_model::Document) -> Vec<String> {
-    sheet_model::assets::references(doc).into_iter().map(str::to_owned).collect()
+    sheet_model::assets::references(doc).into_iter().map(std::borrow::Cow::into_owned).collect()
 }

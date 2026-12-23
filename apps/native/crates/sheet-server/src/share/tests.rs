@@ -141,9 +141,11 @@ fn animated_shader_respects_occlusion_and_exposes_only_versioned_render_inputs()
     let tx = serde_json::from_value(json!({
         "id":"motion", "label":"Add shader", "operations":[
             node("private-moving", 1, 0, 100, json!({"data-shader":"simplex-noise",
-                "data-shader-params":r##"{"speed":0.6,"unused":"private-attr","colors":["#ff0000","#0000ff"]}"##})),
+                "data-shader-params":r##"{"speed":0.6,"frame":1500,"unused":"private-attr","colors":["#ff0000","#0000ff"]}"##})),
             node("private-still", 2, 110, 100, json!({"data-shader":"mesh-gradient", "data-shader-params": r#"{"speed":0}"#})),
-            node("private-cover", 3, 50, 50, json!({"title":"private-overlay"}))
+            node("private-cover", 3, 50, 50, json!({"title":"private-overlay"})),
+            node("private-shape", 4, 220, 100, json!({"data-shader":"liquid-metal", "data-shader-params": r#"{"speed":1}"#})),
+            node("private-picture", 5, 330, 100, json!({"data-shader":"liquid-metal", "data-shader-params": r#"{"speed":1,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="}"#}))
         ]
     })).expect("transaction");
     db.apply(&design, 0, &tx, "test").expect("apply");
@@ -153,17 +155,17 @@ fn animated_shader_respects_occlusion_and_exposes_only_versioned_render_inputs()
     let image = request(Artwork::FastOverview, None).into_reader().into_inner();
     let split = image.iter().position(|&b| b == b'\n').expect("header");
     let meta: serde_json::Value = serde_json::from_slice(&image[..split]).expect("metadata");
-    assert_eq!(meta["motion"], json!([[0., 0., 100., 60.]]));
+    assert_eq!(meta["motion"], json!([[0., 0., 100., 60.], [220., 0., 100., 60.]]), "a shape moves, a picture does not");
     let version = meta["version"].as_str();
     assert_eq!(request(Artwork::Shader(0), Some("old")).status_code().0, 409);
-    assert_eq!(request(Artwork::Shader(1), version).status_code().0, 404);
+    assert_eq!(request(Artwork::Shader(2), version).status_code().0, 404);
     let data = request(Artwork::Shader(0), version).into_reader().into_inner();
     let split = data.iter().position(|&b| b == b'\n').expect("shader header");
     let header = std::str::from_utf8(&data[..split]).expect("utf8");
     assert!(!header.contains("private-") && !header.contains("#ff0000") && !header.contains("void main"));
     let inputs: serde_json::Value = serde_json::from_str(header).expect("uniforms");
     assert_eq!(inputs["program"], "simplex-noise");
-    assert_eq!(inputs["speed"], 0.6);
+    assert_eq!((&inputs["speed"], &inputs["frame"]), (&json!(0.6), &json!(1500.)));
     assert_eq!(inputs["uniforms"]["u_colorsCount"], 2.);
     let mask = image::load_from_memory(&data[split + 1..]).expect("coverage mask").into_rgba8();
     assert_eq!(mask.get_pixel(30, 50).0, [0, 0, 0, 255], "shader animates");

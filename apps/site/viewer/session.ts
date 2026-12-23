@@ -112,13 +112,13 @@ async function packet(response: Response) {
 
 type Pair = [number, number]
 type ShaderInputs = {
-  program: string; speed: number; size: Pair; corners: [Pair, Pair, Pair]
+  program: string; speed: number; frame: number; size: Pair; corners: [Pair, Pair, Pair]
   uniforms: Record<string, number | number[]>
 }
 
 function shaderInputs(value: unknown): value is ShaderInputs {
   const pair = (v: unknown): v is Pair => Array.isArray(v) && v.length === 2 && v.every(Number.isFinite)
-  return record(value) && typeof value.program === 'string' && Number.isFinite(value.speed)
+  return record(value) && typeof value.program === 'string' && Number.isFinite(value.speed) && Number.isFinite(value.frame)
     && pair(value.size) && value.size.every(n => n > 0)
     && Array.isArray(value.corners) && value.corners.length === 3 && value.corners.every(pair)
     && record(value.uniforms) && Object.entries(value.uniforms).every(([key, v]) =>
