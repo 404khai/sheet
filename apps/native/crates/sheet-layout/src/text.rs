@@ -423,7 +423,7 @@ impl RunBuilder {
         }
         if s.clips_to_text() {
             // Text right inside the block is filled along with the whole paragraph.
-            span.clip_text = s.effects != b.effects;
+            span.clip_text = s.effects != b.effects || s.background_color != b.background_color;
             differs |= span.clip_text;
         } else if s.background_color.is_visible() {
             span.background = Some(s.background_color);

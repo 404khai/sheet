@@ -462,7 +462,10 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
                                 AvailableSpace::Definite(h) => Some(h.max(0.0)),
                                 _ => None,
                             }).filter(|_| run.wrap);
-                            let (length, depth) = host.measure_text(run, max);
+                            let (length, mut depth) = host.measure_text(run, max);
+                            if let Some(lines) = run.line_clamp.filter(|&n| run.wrap && n > 0) {
+                                depth = host.limit_height(run, max, lines, depth);
+                            }
                             return Size { width: known.width.unwrap_or(depth), height: known.height.unwrap_or(length) };
                         }
                         let max = if !run.wrap {

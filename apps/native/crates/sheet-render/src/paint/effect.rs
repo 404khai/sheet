@@ -126,9 +126,8 @@ pub(super) fn border_layers(sides: &[Border; 4], radii: [f32; 4], w: f32, h: f32
         let ink = color(sides[i].color);
         let base = el().absolute(0.0, 0.0).size(w, h);
         if rounded {
-            let mut only = [0.0; 4];
-            only[i] = widths[i];
-            return base.corners(radii).border_sides(only, ink);
+            let d = RoundSide::new(i, widths, radii, w, h).path(&sides[i]);
+            return base.shape(Shape::new().view_box(w.max(1.0), h.max(1.0)).fill_svg(&d, ink));
         }
         // Across the side from its outer to its inner edge, meeting its neighbors on a diagonal.
         let point = |along: f32, depth: f32| match i {
@@ -148,15 +147,9 @@ pub(super) fn border_layers(sides: &[Border; 4], radii: [f32; 4], w: f32, h: f32
             d.push('Z');
         };
         match dash(&sides[i]) {
-            Some([dash, gap]) => {
-                // A whole number of dashes, starting and ending with one.
-                let count = ((length + gap) / (dash + gap)).round().max(1.0);
-                let gap = if count > 1.0 { (length - dash * count) / (count - 1.0) } else { 0.0 };
-                for k in 0..count.min(4_000.0) as usize {
-                    let at = k as f32 * (dash + gap);
-                    quad([point(at, 0.0), point(at + dash, 0.0), point(at + dash, width), point(at, width)]);
-                }
-            }
+            Some([dash, gap]) => dashes(length, dash, gap, |from, to| {
+                quad([point(from, 0.0), point(to, 0.0), point(to, width), point(from, width)]);
+            }),
             None => {
                 let mut band = |from: f32, to: f32| {
                     let edge = |depth: f32| (before * depth / width, length - after * depth / width);
@@ -173,6 +166,100 @@ pub(super) fn border_layers(sides: &[Border; 4], radii: [f32; 4], w: f32, h: f32
         }
         base.shape(Shape::new().view_box(w.max(1.0), h.max(1.0)).fill_svg(&d, ink))
     }).collect()
+}
+
+/// One side of a rounded border, from the middle of one corner to the middle of the next.
+struct RoundSide {
+    /// Points on the outer and inner edge, and how far along the middle of the line they are.
+    points: Vec<([f32; 2], [f32; 2], f32)>,
+}
+
+impl RoundSide {
+    /// Side `i` of a `w`×`h` box: the top, right, bottom or left.
+    fn new(i: usize, widths: [f32; 4], radii: [f32; 4], w: f32, h: f32) -> Self {
+        /// How many straight pieces half a corner is drawn with.
+        const PIECES: usize = 12;
+        let width = widths[i];
+        // The corners it runs between, going right or down, and the sides it meets there.
+        let ([from, to], [before, after]) = [([0, 1], [3, 1]), ([1, 2], [0, 2]), ([3, 2], [3, 1]), ([0, 3], [0, 2])][i];
+        let length = if i % 2 == 0 { w } else { h };
+        let place = |[along, depth]: [f32; 2]| match i {
+            0 => [along, depth],
+            1 => [w - depth, along],
+            2 => [along, h - depth],
+            _ => [depth, along],
+        };
+        // Half a corner at the start of the side, from its middle to where the side is straight.
+        let corner = |radius: f32, next: f32| {
+            let inner = [radius - next, radius - width];
+            let inner = if inner[0] > 0.0 && inner[1] > 0.0 { inner } else { [0.0; 2] };
+            // Both edges are straight from here on, so what crosses the line stays square to it.
+            let straight = radius.max(next + inner[0]).min(length / 2.0);
+            let turn = (0..=PIECES).map(move |k| {
+                let (sin, cos) = (std::f32::consts::FRAC_PI_4 * (1.0 - k as f32 / PIECES as f32)).sin_cos();
+                (
+                    [radius * (1.0 - sin), radius * (1.0 - cos)],
+                    [next + inner[0] * (1.0 - sin), width + inner[1] * (1.0 - cos)],
+                )
+            });
+            turn.chain([([straight, 0.0], [straight, width])])
+        };
+        let flip = |[along, depth]: [f32; 2]| [length - along, depth];
+        let edges = corner(radii[from], widths[before]).chain(corner(radii[to], widths[after]).rev().map(|(outer, inner)| (flip(outer), flip(inner))));
+        let mut points: Vec<([f32; 2], [f32; 2], f32)> = Vec::with_capacity(PIECES * 2 + 4);
+        for (outer, inner) in edges {
+            let middle = |(a, b): ([f32; 2], [f32; 2])| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+            let (outer, inner) = (place(outer), place(inner));
+            let at = points.last().map_or(0.0, |&(a, b, at)| {
+                let ([x0, y0], [x1, y1]) = (middle((a, b)), middle((outer, inner)));
+                at + (x1 - x0).hypot(y1 - y0)
+            });
+            points.push((outer, inner, at));
+        }
+        Self { points }
+    }
+
+    /// The part between two distances along the side and two depths, from 0 outside to 1 inside.
+    fn strip(&self, [start, end]: [f32; 2], [top, bottom]: [f32; 2], d: &mut String) {
+        use std::fmt::Write;
+        let mix = |a: [f32; 2], b: [f32; 2], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        let cut = |at: f32| self.points.windows(2).find(|pair| at <= pair[1].2).or(self.points.windows(2).last()).map(|pair| {
+            let ((a, b, from), (c, e, to)) = (pair[0], pair[1]);
+            let t = ((at - from) / (to - from).max(f32::EPSILON)).clamp(0.0, 1.0);
+            (mix(a, c, t), mix(b, e, t))
+        });
+        let between = self.points.iter().filter(|(.., at)| *at > start && *at < end).map(|&(outer, inner, _)| (outer, inner));
+        let edges: Vec<_> = cut(start).into_iter().chain(between).chain(cut(end)).collect();
+        let outline = edges.iter().map(|&(outer, inner)| mix(outer, inner, top)).chain(edges.iter().rev().map(|&(outer, inner)| mix(outer, inner, bottom)));
+        for (k, [x, y]) in outline.enumerate() {
+            let _ = write!(d, "{}{x} {y}", if k == 0 { "M" } else { "L" });
+        }
+        d.push('Z');
+    }
+
+    fn path(&self, side: &Border) -> String {
+        let length = self.points.last().map_or(0.0, |(.., at)| *at);
+        let mut d = String::new();
+        match dash(side) {
+            Some([dash, gap]) => dashes(length, dash, gap, |from, to| self.strip([from, to], [0.0, 1.0], &mut d)),
+            None if side.style == BorderStyle::Double && side.width >= 3.0 => {
+                self.strip([0.0, length], [0.0, 1.0 / 3.0], &mut d);
+                self.strip([0.0, length], [2.0 / 3.0, 1.0], &mut d);
+            }
+            None => self.strip([0.0, length], [0.0, 1.0], &mut d),
+        }
+        d
+    }
+}
+
+/// Where the dashes of a line go: a whole number of them, starting and ending with one.
+fn dashes(length: f32, dash: f32, gap: f32, mut draw: impl FnMut(f32, f32)) {
+    let count = ((length + gap) / (dash + gap)).round().max(1.0);
+    let gap = if count > 1.0 { (length - dash * count) / (count - 1.0) } else { 0.0 };
+    for k in 0..count.min(4_000.0) as usize {
+        let at = k as f32 * (dash + gap);
+        draw(at, at + dash);
+    }
 }
 
 /// The outline as a ring outside the box: `Err` for one Rune draws itself.
@@ -416,17 +503,35 @@ impl Mixed {
     }
 }
 
-fn color_matrix(filters: &[ColorFilter]) -> ColorMatrix {
-    filters.iter().fold(ColorMatrix::IDENTITY, |all, filter| all.then(match *filter {
-        ColorFilter::Brightness(v) => ColorMatrix::brightness(v),
-        ColorFilter::Contrast(v) => ColorMatrix::contrast(v),
-        ColorFilter::Saturate(v) => ColorMatrix::saturate(v),
-        ColorFilter::Grayscale(v) => ColorMatrix::grayscale(v),
-        ColorFilter::Sepia(v) => ColorMatrix::sepia(v),
-        ColorFilter::Invert(v) => ColorMatrix::invert(v),
-        ColorFilter::Opacity(v) => ColorMatrix::opacity(v),
-        ColorFilter::HueRotate(v) => ColorMatrix::hue_rotate(v),
-    }))
+/// The most color steps the shader takes, three rows each.
+const MOST_STEPS: usize = 5;
+
+/// The color filters as matrices to apply in turn. CSS clamps the colors after each filter, so
+/// two become one only when the first can't leave the range.
+fn color_steps(filters: &[ColorFilter]) -> Vec<ColorMatrix> {
+    let clamps = |m: &ColorMatrix| m.to_rows()[..3].iter().any(|[r, g, b, _, offset]| {
+        let sum = |pick: fn(f32, f32) -> f32| offset + pick(*r, 0.0) + pick(*g, 0.0) + pick(*b, 0.0);
+        sum(f32::min) < -1e-4 || sum(f32::max) > 1.0 + 1e-4
+    });
+    let mut steps: Vec<ColorMatrix> = Vec::new();
+    for filter in filters {
+        let next = match *filter {
+            ColorFilter::Brightness(v) => ColorMatrix::brightness(v),
+            ColorFilter::Contrast(v) => ColorMatrix::contrast(v),
+            ColorFilter::Saturate(v) => ColorMatrix::saturate(v),
+            ColorFilter::Grayscale(v) => ColorMatrix::grayscale(v),
+            ColorFilter::Sepia(v) => ColorMatrix::sepia(v),
+            ColorFilter::Invert(v) => ColorMatrix::invert(v),
+            ColorFilter::Opacity(v) => ColorMatrix::opacity(v),
+            ColorFilter::HueRotate(v) => ColorMatrix::hue_rotate(v),
+        };
+        let full = steps.len() == MOST_STEPS;
+        match steps.last_mut() {
+            Some(last) if full || !clamps(last) => *last = last.then(next),
+            _ => steps.push(next),
+        }
+    }
+    steps
 }
 
 /// Recolors a finished subtree, then keeps what the mask covers. Rune's own color filter leaves
@@ -434,19 +539,24 @@ fn color_matrix(filters: &[ColorFilter]) -> ColorMatrix {
 const SUBTREE: &str = r#"
 @fragment
 fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
-    var c = rune_sample_srgb(in.uv);
-    let v = vec4<f32>(c.rgb, c.a);
-    c = clamp(vec4<f32>(
-        dot(u_rune.params[0], v) + u_rune.params[4].x,
-        dot(u_rune.params[1], v) + u_rune.params[4].y,
-        dot(u_rune.params[2], v) + u_rune.params[4].z,
-        dot(u_rune.params[3], v) + u_rune.params[4].w,
-    ), vec4<f32>(0.0), vec4<f32>(1.0));
-    var keep = 1.0;
-    if (u_rune.params[5].x > 0.5) {
-        keep = rune_tex0(in.uv).a;
+    let from = rune_sample_srgb(in.uv);
+    let settings = u_rune.params[0];
+    var c = from.rgb;
+    let steps = i32(settings.y + 0.5);
+    for (var i = 0; i < steps; i++) {
+        let v = vec4<f32>(c, 1.0);
+        let at = 1 + i * 3;
+        c = clamp(vec3<f32>(
+            dot(u_rune.params[at], v),
+            dot(u_rune.params[at + 1], v),
+            dot(u_rune.params[at + 2], v),
+        ), vec3<f32>(0.0), vec3<f32>(1.0));
     }
-    return rune_from_srgb(vec4<f32>(c.rgb, c.a * keep));
+    var keep = settings.z;
+    if (settings.x > 0.5) {
+        keep *= rune_tex0(in.uv).a;
+    }
+    return rune_from_srgb(vec4<f32>(c, from.a * keep));
 }
 "#;
 
@@ -461,14 +571,15 @@ pub(super) fn apply(e: El, s: &ComputedStyle, w: f32, h: f32, images: &crate::Im
     thread_local! {
         static SPEC: ShaderSpec = ShaderSpec::new(SUBTREE);
     }
-    let mut shader = ElementShader::new(&SPEC.with(ShaderSpec::clone));
-    let rows = color_matrix(&fx.color_filters).to_rows();
-    for [r, g, b, a, _] in rows {
-        shader = shader.uniform_vec4([r, g, b, a]);
-    }
-    shader = shader.uniform_vec4(rows.map(|row| row[4]));
     let mask = if masked { mask(s, fx, w, h, images) } else { None };
-    shader = shader.uniform_vec4([if mask.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]);
+    let steps = color_steps(&fx.color_filters);
+    // Opacity is the one filter that changes alpha, and it changes nothing else.
+    let alpha = steps.iter().map(|step| step.to_rows()[3][3]).product::<f32>();
+    let mut shader = ElementShader::new(&SPEC.with(ShaderSpec::clone))
+        .uniform_vec4([if mask.is_some() { 1.0 } else { 0.0 }, steps.len() as f32, alpha, 0.0]);
+    for [r, g, b, _, offset] in steps.iter().flat_map(|step| step.to_rows().into_iter().take(3)) {
+        shader = shader.uniform_vec4([r, g, b, offset]);
+    }
     if let Some(mask) = &mask {
         shader = shader.texture(mask);
     }
@@ -513,21 +624,21 @@ pub(crate) fn clip_path(shape: &ClipShape, w: f32, h: f32) -> (String, bool) {
     }
 }
 
-/// What shows of a box, as the alpha of a picture stretched over it. `None` when a mask
-/// picture isn't here yet.
+/// What shows of a box, as the alpha of a picture stretched over it. `None` for a
+/// box with no size.
 fn mask(s: &ComputedStyle, fx: &EffectsStyle, w: f32, h: f32, images: &crate::Images) -> Option<rune::Pixels> {
-    let pictures = pictures(&fx.mask_images, images)?;
+    let pictures = pictures(&fx.mask_images, images);
     let key = format!("{w} {h} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}", drawn_from(&pictures), fx.clip, fx.mask_images, fx.mask_layers, fx.mask_size, fx.mask_position, fx.mask_repeat, s.color);
     kept(key, || draw_mask(s, fx, w, h, &pictures))
 }
 
 type Picture = Option<(rune::Pixels, (f32, f32))>;
 
-/// The pictures among `layers`, or `None` while one is still loading.
-fn pictures(layers: &[Image], images: &crate::Images) -> Option<Vec<Picture>> {
+/// The pictures among `layers`. One that is loading or missing is a clear layer, as in CSS.
+fn pictures(layers: &[Image], images: &crate::Images) -> Vec<Picture> {
     layers.iter().map(|image| match image {
-        Image::Url(src) => images.get(src).map(Some),
-        _ => Some(None),
+        Image::Url(src) => images.get(src),
+        _ => None,
     }).collect()
 }
 
@@ -606,7 +717,7 @@ pub(super) fn fill_text(e: El, s: &ComputedStyle, w: f32, h: f32, images: &crate
         static SPEC: ShaderSpec = ShaderSpec::new(FILL);
     }
     let fx = s.effects.as_deref()?;
-    let pictures = pictures(&fx.background_images, images)?;
+    let pictures = pictures(&fx.background_images, images);
     let fill = backgrounds(s, fx, w, h, 1_024.0, &pictures)?;
     Some(e.shader(ElementShader::new(&SPEC.with(ShaderSpec::clone)).texture(&fill)))
 }
@@ -614,7 +725,7 @@ pub(super) fn fill_text(e: El, s: &ComputedStyle, w: f32, h: f32, images: &crate
 /// A box's backgrounds and their color mixed by `background-blend-mode`, as one picture.
 pub(super) fn blended(s: &ComputedStyle, w: f32, h: f32, images: &crate::Images) -> Option<rune::Pixels> {
     let fx = s.effects.as_deref()?;
-    let pictures = pictures(&fx.background_images, images)?;
+    let pictures = pictures(&fx.background_images, images);
     let most = if pictures.iter().any(Option::is_some) { MASK_SIDE } else { 1_024.0 };
     backgrounds(s, fx, w, h, most, &pictures)
 }
