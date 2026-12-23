@@ -185,6 +185,34 @@ pub fn thumbnail_prepared(doc: Arc<Document>, prepared: (StyledTree, Layout, Dis
     Ok(Some(rune::Pixels::from_rgba(pw, ph, pixels)))
 }
 
+/// Renders one laid-out box and its descendants to straight-alpha pixels, without a window
+/// or a stage backdrop. Returns `None` for an undrawable box, unsettled images or GPU failure.
+pub fn box_pixels(
+    doc: &Document, styled: &StyledTree, layout: &Layout, images: &crate::Images,
+    root: usize, dark: bool, scale: f32,
+) -> Option<rune::Pixels> {
+    let [x, y, w, h] = layout.boxes.get(root)?.rect;
+    let (pw, ph) = ((w * scale).ceil(), (h * scale).ceil());
+    if !scale.is_finite() || scale <= 0.0 || !(1.0..=4096.0).contains(&pw)
+        || !(1.0..=4096.0).contains(&ph) || pw * ph > 4_194_304.0
+    {
+        return None;
+    }
+    let media = Frames::default();
+    let paint = Paint { doc, styled, layout, images, media: &media, skip: None, scale };
+    let ((content, awaits), failed) = crate::Images::failing(|| {
+        crate::Images::awaiting(|| paint.boxed(root, [x, y], &|_| None))
+    });
+    if awaits || failed { return None; }
+    let mut rt = Runtime::new(content?, |content, _| content.clone(), (w, h), rune::Env::new(dark, scale));
+    rt.set_transparent(true);
+    let gpu = gpu().ok()?;
+    let (pw, ph) = (pw as u32, ph as u32);
+    let mut rgba = draw_gpu_pixels(&gpu, pw, ph, &mut rt)?;
+    straight_alpha(&mut rgba);
+    Some(rune::Pixels::from_rgba(pw, ph, rgba))
+}
+
 fn straight_alpha(pixels: &mut [u8]) {
     // Rune blends into RGBA8 with premultiplied sRGB. Pixels and the saved PNG
     // expect straight alpha, including at the edges of text and soft shadows.
