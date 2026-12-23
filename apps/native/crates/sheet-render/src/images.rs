@@ -653,11 +653,33 @@ pub fn natural_size(bytes: &[u8]) -> Result<(u32, u32), ImageError> {
     Ok((w, h))
 }
 
-/// Whether a file is an SVG document, which starts with a tag and has its root early on.
+/// Whether a file is an SVG document: its first tag, past any declarations and comments, is `svg`.
 fn is_svg(bytes: &[u8]) -> bool {
-    let head = &bytes[..bytes.len().min(4096)];
-    let head = head.strip_prefix(b"\xef\xbb\xbf").unwrap_or(head).trim_ascii_start();
-    head.starts_with(b"<") && head.windows(4).any(|w| w == b"<svg")
+    let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes).trim_ascii_start();
+    loop {
+        let end: &[u8] = match rest {
+            [b'<', b'?', ..] => b"?>",
+            [b'<', b'!', b'-', b'-', ..] => b"-->",
+            // A document type may hold declarations of its own in brackets.
+            [b'<', b'!', ..] => {
+                let bracket = rest.iter().position(|&b| b == b'[');
+                let close = rest.iter().position(|&b| b == b'>');
+                if bracket.is_some_and(|bracket| close.is_none_or(|close| bracket < close)) { b"]" } else { b">" }
+            }
+            [b'<', name @ ..] => {
+                let name = &name[..name.iter().position(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/')).unwrap_or(name.len())];
+                return name == b"svg" || name.ends_with(b":svg");
+            }
+            // What is left of a document type after its brackets.
+            [b'>', after @ ..] => {
+                rest = after.trim_ascii_start();
+                continue;
+            }
+            _ => return false,
+        };
+        let Some(at) = rest.windows(end.len()).position(|w| w == end) else { return false };
+        rest = rest[at + end.len()..].trim_ascii_start();
+    }
 }
 
 /// Draws an SVG picture with its own size. Its shapes stay sharp when zoomed in, up to four
