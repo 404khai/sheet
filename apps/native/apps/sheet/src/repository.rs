@@ -8,6 +8,7 @@ use rune::{El, Pixels, Tx, col, el, row};
 use sheet_db::Db;
 use sheet_db::repository::Snapshot;
 use sheet_db::repository::branch;
+use sheet_db::repository::conflict::Conflict;
 use sheet_db::repository::history::{self, Commit, History, Restored};
 use sheet_model::Document;
 use sheet_render::capture::{decode_png, review};
@@ -18,7 +19,7 @@ use crate::{
     icons::{icon, solid},
     menu::{Item, Menu},
     theme::{Theme, ty},
-    widgets::{icon_button, label, modal},
+    widgets::{icon_button, label, modal, primary},
 };
 
 enum Done {
@@ -26,6 +27,7 @@ enum Done {
     Restored { subject: String, restored: Restored },
     Branches { root: PathBuf, names: Vec<String>, anchor: &'static str },
     Switched(String),
+    Resolved,
     Project,
     Saved,
 }
@@ -241,6 +243,14 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             });
             ed.status_seen = None;
         }),
+        Ok(Done::Resolved) => app.with_editor(|ed, db| {
+            ed.reload(db);
+            ed.refresh_files(db);
+            ed.git.stale = true;
+            ed.visual_review = None;
+            ed.status = Some("Resolved the conflict. Commit to finish the merge.".into());
+            ed.status_seen = None;
+        }),
         Ok(Done::Saved) => app.with_editor(|ed, db| {
             ed.refresh_files(db);
             ed.status = Some(crate::projects::saved_message(ed));
@@ -305,6 +315,29 @@ pub fn restore(app: &mut App, commit: Commit) {
         let restored = db.restore_commit(&id, &commit.hash, revision).map_err(|e| e.to_string())?;
         Ok(Done::Restored { subject: commit.subject, restored })
     });
+}
+
+/// Shows how the design looks with either side of a merge, or settles it when they agree.
+pub fn resolve(app: &mut App) {
+    let Some(id) = app.editor().map(|e| e.design.id.clone()) else { return };
+    run(app, "Reading both sides…", move |db| {
+        let conflict = db.conflict(&id).map_err(|e| e.to_string())?;
+        if conflict.settled {
+            return db.resolve_conflict(&id, &conflict, 0).map(|()| Done::Resolved).map_err(|e| e.to_string());
+        }
+        let [ours, theirs] = conflict.outcomes.clone().map(|s| side(Some(s)));
+        let mut done = compare(conflict.names.clone(), ours, theirs)?;
+        if let Done::Compare(view) = &mut done {
+            view.conflict = Some(Arc::new(conflict));
+        }
+        Ok(done)
+    });
+}
+
+fn keep(app: &mut App, side: usize) {
+    app.with_editor(|ed, db| ed.commit_canvas_text(db));
+    let Some((id, conflict)) = app.editor().and_then(|e| Some((e.design.id.clone(), e.visual_review.as_ref()?.conflict.clone()?))) else { return };
+    run(app, "Resolving…", move |db| db.resolve_conflict(&id, &conflict, side).map(|()| Done::Resolved).map_err(|e| e.to_string()));
 }
 
 /// Git usually answers within a frame or two; past this the menu opens when it does.
@@ -373,7 +406,7 @@ fn compare(names: [String; 2], (a, old_images): Side, (b, new_images): Side) -> 
     let result = review::compare(a, &old_images, b, &new_images).map_err(|e| e.to_string())?;
     let frames = result.changes.len();
     let summary = format!("{records} {} · {frames} {}", if records == 1 { "change" } else { "changes" }, if frames == 1 { "frame" } else { "frames" });
-    let mut view = VisualReview { names, summary, result, at: 0, pictures: [None, None] };
+    let mut view = VisualReview { names, summary, result, at: 0, pictures: [None, None], conflict: None };
     view.show(0)?;
     Ok(Done::Compare(view))
 }
@@ -384,6 +417,8 @@ pub struct VisualReview {
     result: review::Comparison,
     at: usize,
     pictures: [Option<Pixels>; 2],
+    /// Set when the two sides are the ways to finish a merge.
+    conflict: Option<Arc<Conflict>>,
 }
 
 impl VisualReview {
@@ -411,8 +446,14 @@ pub fn step(app: &mut App, by: isize) {
     }
 }
 
+fn keep_button(t: &Theme, view: &VisualReview, side: usize) -> El {
+    let name = format!("Keep {}", view.names[side]);
+    primary(t, if side == 0 { "conflict/ours" } else { "conflict/theirs" }, name).max_w(260.).on_press(move |app: &mut App| keep(app, side))
+}
+
 pub fn dialog(t: &Theme, view: &VisualReview, window: (f32, f32)) -> El {
     let total = view.result.changes.len();
+    let title = if view.conflict.is_some() { "Resolve Conflict" } else { "Compare" };
     let mut panel = col()
         .key("visual/content")
         .role("dialog")
@@ -426,7 +467,7 @@ pub fn dialog(t: &Theme, view: &VisualReview, window: (f32, f32)) -> El {
         .items_center()
         .gap(8.)
         .child(icon("split-diff", 17., t.muted_fg))
-        .child(label("Compare", ty::TITLE, t.ink))
+        .child(label(title, ty::TITLE, t.ink))
         .child(label(view.summary.clone(), ty::SM, t.muted_fg).truncate().min_w(0.).grow(1.));
     if total > 1 {
         let start = view.at == 0;
@@ -466,10 +507,11 @@ pub fn dialog(t: &Theme, view: &VisualReview, window: (f32, f32)) -> El {
                             .w_full()
                             .gap(6.)
                             .items_center()
-                            .child(label(side, ty::SM, t.muted_fg))
+                            .children(view.conflict.is_none().then(|| label(side, ty::SM, t.muted_fg)))
                             .child(label(view.names[i].clone(), ty::MEDIUM, t.ink).truncate().min_w(0.).grow(1.)),
                     )
-                    .child(canvas),
+                    .child(canvas)
+                    .children(view.conflict.is_some().then(|| row().w_full().justify_center().child(keep_button(t, view, i)))),
             );
         }
         panel = panel.child(pair).child(
@@ -488,7 +530,8 @@ pub fn dialog(t: &Theme, view: &VisualReview, window: (f32, f32)) -> El {
                 .center()
                 .gap(6.)
                 .child(label("No visible frame changes", ty::MEDIUM, t.ink))
-                .child(label(format!("{}  →  {}", view.names[0], view.names[1]), ty::SM, t.muted_fg).truncate().max_w(window.0 * 0.6)),
+                .child(label(format!("{}  →  {}", view.names[0], view.names[1]), ty::SM, t.muted_fg).truncate().max_w(window.0 * 0.6))
+                .children(view.conflict.is_some().then(|| row().pt(8.).gap(8.).child(keep_button(t, view, 0)).child(keep_button(t, view, 1)))),
         );
     }
     if view.result.incomplete {

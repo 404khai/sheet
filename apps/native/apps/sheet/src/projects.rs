@@ -105,6 +105,7 @@ pub fn connection(t: &Theme, ed: &Editor, files: &DesignFiles) -> El {
             }));
     }
     group.children(files.error.as_ref().map(|error| label(error.clone(), ty::XS, t.destructive).wrap().w_full()))
+        .children(files.conflicted().then(|| ghost(t, "files/resolve", "Resolve…").on_press(crate::repository::resolve)))
 }
 
 /// A design outside any project, with the way in.

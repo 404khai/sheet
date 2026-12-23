@@ -23,6 +23,7 @@ struct Header {
     assets: BTreeMap<String, String>,
 }
 
+#[derive(Clone)]
 pub struct Snapshot {
     pub document: Document,
     pub assets: BTreeMap<String, (String, Vec<u8>)>,
