@@ -19,6 +19,7 @@ mod figma_import;
 mod relink;
 mod component_props;
 mod comments;
+mod snapping;
 mod spacing;
 mod constraints;
 #[cfg(windows)]

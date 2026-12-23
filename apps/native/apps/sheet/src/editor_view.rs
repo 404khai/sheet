@@ -1691,6 +1691,19 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
                 .child(label(c.name.clone(), ty::SM, Color::WHITE).truncate().max_w(180.0)));
         }
     }
+    // What a dragged layer has caught on.
+    if let Gesture::Moving { snap, .. } = &ed.gesture {
+        let z = ed.zoom;
+        for (i, guide) in snap.guides.iter().enumerate() {
+            let (at, from, length) = (guide.at * z, guide.from * z, ((guide.to - guide.from) * z).max(1.0));
+            let line = el().key(format!("snap-guide/{i}")).fill(Color::srgb(0xff3b7f));
+            layer = layer.child(if guide.vertical {
+                line.absolute(at - 0.5, from).size(1.0, length)
+            } else {
+                line.absolute(from, at - 0.5).size(length, 1.0)
+            });
+        }
+    }
     // Where a dragged flow layer will land: a line in the gap it will take.
     if let Gesture::Reordering { drop: Some(drop), .. } = &ed.gesture {
         let [x, y, w, h] = drop.line;
@@ -2411,7 +2424,7 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
             }
             ed.gesture = match hit.as_deref() {
                 Some(id) => match ed.movable(id) {
-                    Some((left, top)) => Gesture::Moving { id: id.to_owned(), left, top, moved: [0.0, 0.0] },
+                    Some((left, top)) => Gesture::Moving { id: id.to_owned(), left, top, moved: [0.0, 0.0], snap: ed.snapping(id) },
                     // Laid out in the flow: drag to reorder (⌥ to place freely). Pages and
                     // content bound to a component instance stay put.
                     None if matches!(ed.doc.nodes.get(id), Some(Node::Element(_))) && ed.can_move(id) => {
@@ -2451,12 +2464,22 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
                     tx.live_only();
                 }
             }
-            Gesture::Moving { id, moved, .. } => {
+            Gesture::Moving { id, moved, snap, .. } => {
+                let guided = !snap.guides.is_empty();
                 *moved = [d.dx / ed.zoom, d.dy / ed.zoom];
+                // ⌘ or Ctrl moves freely.
+                let mods = tx.mods();
+                if !(mods.cmd || mods.ctrl) && d.dx.hypot(d.dy) > crate::snapping::SLOP {
+                    *moved = snap.apply(*moved, crate::snapping::REACH / ed.zoom);
+                } else {
+                    snap.release();
+                }
+                // Guides are part of the view, so it rebuilds while any are showing or leaving.
+                let guided = guided || !snap.guides.is_empty();
                 ed.drag_live.set(*moved);
-                ed.drag_screen.set([d.dx, d.dy]);
+                ed.drag_screen.set([moved[0] * ed.zoom, moved[1] * ed.zoom]);
                 let id = id.clone();
-                if !ed.preview_slot_drop(&id, at) {
+                if !ed.preview_slot_drop(&id, at) && !guided {
                     tx.live_only();
                 }
             }
@@ -2469,14 +2492,16 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
             ed.drag_live.set([0.0, 0.0]);
             ed.drag_screen.set([0.0, 0.0]);
             match gesture {
-                Gesture::Moving { id, left, top, moved } if !d.cancelled() && (moved[0].abs() > 0.01 || moved[1].abs() > 0.01) => {
+                Gesture::Moving { id, left, top, moved, snap } if !d.cancelled() && (moved[0].abs() > 0.01 || moved[1].abs() > 0.01) => {
                     crate::widgets::thud(tx);
                     if let Some(slot) = slot_drop {
                         ed.move_to_slot(db, &id, &slot);
                     } else if ed.instance_leaves_frame(&id, at) {
                         ed.commit_instance_canvas_drop(db, &id, moved);
                     } else {
-                        ed.commit_move(db, &id, (left + moved[0]).round(), (top + moved[1]).round());
+                        // Rounding a caught axis would pull it off its guide by up to half a point.
+                        let place = |at: f32, caught: bool| if caught { at } else { at.round() };
+                        ed.commit_move(db, &id, place(left + moved[0], snap.caught[0]), place(top + moved[1], snap.caught[1]));
                     }
                 }
                 Gesture::Reordering { id, moved, drop } if !d.cancelled() && (moved[0].abs() > 2.0 || moved[1].abs() > 2.0) => {

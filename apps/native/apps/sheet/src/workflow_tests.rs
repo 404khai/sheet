@@ -1890,3 +1890,51 @@ fn export_file_webp_writes_a_riff_webp_when_gpu_is_available() {
         }
     });
 }
+
+#[test]
+fn dragging_a_layer_snaps_it_to_a_sibling_and_command_moves_it_freely() {
+    use rune::{Mods, PhysicalInput};
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        ed.add_rect(db, [60., 40., 100., 80.]);
+        ed.add_rect(db, [300., 260., 120., 60.]);
+        ed.fitted = true;
+        ed.set_camera([60., 60.], 1.);
+        ed.select(None);
+    });
+    let ids = app.editor().expect("editor").doc.roots.clone();
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.frame(0.);
+    rt.frame(0.001);
+    let rect = |rt: &rune::Runtime<App>| {
+        let ed = rt.state.editor().expect("editor");
+        ed.layout.boxes[ed.layout.by_node[&ids[1]]].rect
+    };
+    // Presses the second rectangle and drags it, returning whether a guide is showing.
+    let drag = |rt: &mut rune::Runtime<App>, by: [f32; 2], mods: Mods, at: f64| {
+        let [x, y, w, h] = rect(rt);
+        let ed = rt.state.editor().expect("editor");
+        let from = [ed.viewport[0] + ed.pan[0] + x + w / 2., ed.viewport[1] + ed.pan[1] + y + h / 2.];
+        rt.pointer_move(from[0], from[1]);
+        rt.pointer_down(from[0], from[1]);
+        rt.physical_input(PhysicalInput::Modifiers(mods));
+        rt.pointer_move(from[0] + by[0], from[1] + by[1]);
+        rt.frame(at);
+        let guided = rt.find("snap-guide/0").is_some();
+        rt.pointer_up(from[0] + by[0], from[1] + by[1]);
+        rt.physical_input(PhysicalInput::Modifiers(Mods::default()));
+        rt.frame(at + 0.5);
+        assert!(rt.find("snap-guide/0").is_none(), "guides leave with the drag");
+        guided
+    };
+    // 4 points short of the first rectangle's left edge.
+    assert!(drag(&mut rt, [-236., 0.], Mods::default(), 1.));
+    assert_eq!(rect(&rt), [60., 260., 120., 60.]);
+    // With ⌘ held it stays where it is put.
+    assert!(!drag(&mut rt, [4., 0.], Mods { cmd: true, ..Mods::default() }, 3.));
+    assert_eq!(rect(&rt), [64., 260., 120., 60.]);
+    // A click that barely travels does not jump back onto the edge.
+    assert!(!drag(&mut rt, [1., 0.], Mods::default(), 5.));
+    assert_eq!(rect(&rt), [65., 260., 120., 60.]);
+}
