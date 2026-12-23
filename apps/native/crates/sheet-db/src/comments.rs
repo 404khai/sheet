@@ -562,16 +562,26 @@ impl<'a> Landing<'a> {
                 }
             }
         }
+        let dropped_stylesheet = draft.stylesheets.iter().any(|(id, after)| {
+            !merged.document.stylesheets.contains_key(id)
+                && base.stylesheets.get(id).is_none_or(|before| {
+                    before.name != after.name
+                        || before.order != after.order
+                        || before.rules != after.rules
+                })
+        });
+        let lost_css = dropped_stylesheet
+            || lost
+                .iter()
+                .any(|c| matches!(c.scope, Scope::Stylesheet | Scope::Rule));
         let mut landing = Self {
             base,
             draft,
             merged: &merged.document,
             kept_main,
             bound,
-            lost_css: lost
-                .iter()
-                .any(|c| matches!(c.scope, Scope::Stylesheet | Scope::Rule)),
-            lost_any: lost.iter().any(|c| c.scope != Scope::Node),
+            lost_css,
+            lost_any: dropped_stylesheet || lost.iter().any(|c| c.scope != Scope::Node),
         };
         landing.lost_any |= base
             .nodes

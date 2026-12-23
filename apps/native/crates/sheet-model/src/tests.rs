@@ -1979,6 +1979,28 @@ fn a_branch_summary_counts_css_and_page_settings() {
 }
 
 #[test]
+fn a_branch_summary_and_differs_count_instance_root_moves() {
+    let run = |doc: &Document, ops| doc.apply(&Transaction::new("Edit", ops)).expect("edit").document;
+    let base = run(&sample(), vec![
+        Operation::NodeInsert { node: Node::Element(ElementNode { id: "home".into(), parent_id: None, order: 2.0, namespace: Namespace::Html, tag: "div".into(), attributes: Default::default(), styles: Default::default() }) },
+        Operation::NodeInsert { node: Node::Element(ElementNode { id: "other".into(), parent_id: None, order: 3.0, namespace: Namespace::Html, tag: "div".into(), attributes: Default::default(), styles: Default::default() }) },
+        Operation::ComponentDefine {
+            component: Component { id: "c".into(), name: "Chip".into(), template_root_ids: vec!["ct".into()], stylesheet_id: None, description: None, props: Vec::new(), program: None },
+            template: vec![Node::Element(ElementNode { id: "ct".into(), parent_id: None, order: 1.0, namespace: Namespace::Html, tag: "div".into(), attributes: Default::default(), styles: Default::default() })],
+            stylesheet: None,
+        },
+        Operation::InstanceCreate { id: Some("i".into()), root_id: Some("live".into()), component_id: "c".into(), parent_id: Some("home".into()), order: 1.0, props: Default::default(), slots: Default::default() },
+    ]);
+    let reparented = run(&base, vec![Operation::NodeMove { id: "live".into(), parent_id: Some("other".into()), order: 1.0 }]);
+    let reordered = run(&base, vec![Operation::NodeMove { id: "live".into(), parent_id: Some("home".into()), order: 9.0 }]);
+    for (label, moved) in [("reparented", &reparented), ("reordered", &reordered)] {
+        assert!(base.differs(moved), "{label} instance root must register in differs()");
+        let summary = merge::summary(&base, moved);
+        assert_eq!((summary.added, summary.removed, summary.changed), (0, 0, 1), "{label} instance root must count in summary");
+    }
+}
+
+#[test]
 fn node_insert_refuses_blank_ids_the_way_subtree_insert_does() {
     let doc = sample();
     let layer = |id: &str| Node::Element(ElementNode {

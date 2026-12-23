@@ -33,6 +33,13 @@ impl Diff {
 }
 
 impl Document {
+    /// Whether `id` is an instance root whose canvas/slot `parent_id` and `order` are authored
+    /// directly (rather than derived from an enclosing component template).
+    fn has_authored_placement(&self, id: &str) -> bool {
+        self.instances.values().any(|i| i.root_id == id)
+            && !self.instances.values().any(|other| other.root_id != id && other.bindings.contains_key(id))
+    }
+
     /// The editor only needs to know whether Commit should be enabled. Match
     /// `diff`'s treatment of derived bindings and ordering, stopping at the first change.
     pub fn differs(&self, next: &Document) -> bool {
@@ -50,7 +57,11 @@ impl Document {
             }))
             || self.nodes.iter().any(|(id, before)| next.nodes.get(id).is_none_or(|after| {
                 // Equal instance records above imply equal binding sets.
-                !std::ptr::eq(before, after) && before != after && !self.is_bound(id)
+                !std::ptr::eq(before, after) && before != after && (
+                    !self.is_bound(id)
+                        || (self.has_authored_placement(id)
+                            && (before.parent_id() != after.parent_id() || before.order() != after.order()))
+                )
             }))
     }
 
@@ -62,11 +73,25 @@ impl Document {
         d.changed += i64::from(self.metadata.page_one_name != next.metadata.page_one_name);
         let bound_before: HashSet<String> = self.bound_index().into_keys().collect();
         let bound_after: HashSet<String> = next.bound_index().into_keys().collect();
+        let mut authored_roots: HashSet<&str> = next.instances.values().map(|i| i.root_id.as_str()).collect();
+        for inst in next.instances.values() {
+            for live in inst.bindings.keys() {
+                if live != &inst.root_id {
+                    authored_roots.remove(live.as_str());
+                }
+            }
+        }
         for (id, after) in next.nodes.iter() {
             match self.nodes.get(id) {
                 None => d.added += 1,
                 Some(_) if self.layer_state(id) != next.layer_state(id) => d.changed += 1,
-                Some(_) if bound_before.contains(id) && bound_after.contains(id) => {}
+                Some(before) if bound_before.contains(id) && bound_after.contains(id) => {
+                    if authored_roots.contains(id.as_str())
+                        && (before.parent_id() != after.parent_id() || before.order() != after.order())
+                    {
+                        d.changed += 1;
+                    }
+                }
                 Some(before) if before != after => d.changed += 1,
                 Some(_) => {}
             }

@@ -602,6 +602,29 @@ mod tests {
         assert_eq!(kinds(&kept_main), ["open"; 3], "a rule can restyle any layer");
         let (kept_draft, _) = review(page(), vec![token("red")], edits("blue"), &anchors, Side::Branch);
         assert_eq!(kinds(&kept_draft), ["resolved"; 3]);
+
+        // Main deletes the stylesheet while the draft edits one of its rules: merge drops the
+        // rule edit without emitting a conflict, so the proposed comment must reopen.
+        let (deleted_on_main, doc) = review(
+            page(),
+            vec![Operation::StylesheetDelete { id: "theme".into() }],
+            vec![token("blue")],
+            &[Some("card")],
+            Side::Main,
+        );
+        assert!(!doc.stylesheets.contains_key("theme"));
+        assert_eq!(kinds(&deleted_on_main), ["open"]);
+
+        // Conversely, when the draft itself deletes the stylesheet cleanly, the comment resolves.
+        let (deleted_by_draft, doc) = review(
+            page(),
+            Vec::new(),
+            vec![Operation::StylesheetDelete { id: "theme".into() }],
+            &[Some("card")],
+            Side::Main,
+        );
+        assert!(!doc.stylesheets.contains_key("theme"));
+        assert_eq!(kinds(&deleted_by_draft), ["resolved"]);
     }
 
     #[test]
@@ -634,7 +657,7 @@ mod tests {
 
         // An unrelated conflict elsewhere must not reopen a component instance whose template
         // merged cleanly with a non-conflicting Main edit on a different property.
-        let mut with_footer = base;
+        let mut with_footer = base.clone();
         with_footer.push(layer("footer", None));
         let (independent, _) = review(
             with_footer,
@@ -644,6 +667,17 @@ mod tests {
             Side::Main,
         );
         assert_eq!(kinds(&independent), ["resolved", "open"]);
+
+        // A clean move-only fix on an instance root must resolve its proposed comment.
+        let (moved, doc) = review(
+            base,
+            Vec::new(),
+            vec![Operation::NodeMove { id: "live".into(), parent_id: Some("card".into()), order: 5.0 }],
+            &[Some("live")],
+            Side::Main,
+        );
+        assert_eq!(doc.nodes["live"].parent_id(), Some("card"));
+        assert_eq!(kinds(&moved), ["resolved"]);
     }
 
     #[test]
