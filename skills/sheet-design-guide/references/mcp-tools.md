@@ -56,7 +56,7 @@ For payloads that the advertised schema describes as generic objects, read
 | `getWebDocument` | `designId` | `draftId`, `rootId`, `nodesOnly`, `nodeIds`, `ifChangedSince`, `limit`, `maxBytes`, `cursor` |
 | `getWebHTML` | `designId` | `draftId` |
 | `getWebCSS` | `designId` | `draftId` |
-| `getComputedStyles` | `designId`, `nodeIds` | `draftId`, `includeSources`, `partial` |
+| `getComputedStyles` | `designId`, `nodeIds` | `draftId`, `width`, `includeSources`, `partial` |
 | `checkFonts` | `families` | `weight`, `style`, `sample` |
 | `listAgents` | `designId` | — |
 | `getPlayState` | `designId` | — |
@@ -185,7 +185,9 @@ The table lists unconditional schema requirements. Choose the other inputs by in
   to identify the declaring node, rule, shorthand, priority and active tokens.
   For direct text, `renderedFonts` reports selected families and weights.
   A substitution is reported even without `includeSources`; don't assume
-  a CSS request means the corresponding font is available.
+  a CSS request means the corresponding font is available. Pass `width` to
+  resolve `@media` rules and lay boxes out at the width `getWebScreenshot`
+  renders; without it the page box is the viewport.
 - Writers can return revision fields directly or inside `result`. Use the
   returned revision for that target or refresh it with `getWebDocument`.
 - `listAssets` returns asset IDs, URLs, media types, names, and sizes. The

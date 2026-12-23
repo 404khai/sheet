@@ -92,7 +92,7 @@ fn style_hits(
     let token = format!("--{}", query.strip_prefix("--").unwrap_or(query));
     let mut hits = HashMap::new();
     for (page, ids) in pages {
-        let env = sheet_css::Env { viewport: sheet_render::page_box(doc, &page) };
+        let env = sheet_css::Env { viewport: boxes.viewport(&page) };
         let geometry = boxes.page(&page);
         let styles = sheet_css::StyledTree::inspect(doc, &page, env, &ids, &geometry.sizes, Default::default());
         let mut uninspected = ids;

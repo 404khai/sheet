@@ -451,8 +451,13 @@ impl Ctx<'_> {
             by_page.entry(sheet_render::page_of(&doc, id)).or_default().insert(id.to_owned());
         }
         let mut boxes = Boxes::new(&doc, self.db, self.pages);
+        if let Some(width) = args.get("width") {
+            let width = width.as_f64().filter(|w| (200.0..=3840.0).contains(w))
+                .ok_or_else(|| ToolError("Pass width as a number from 200 to 3840, or leave it out to read at the page box. Nothing was read.".into()))? as f32;
+            boxes = boxes.at_width(width);
+        }
         for (page, set) in by_page {
-            let viewport = sheet_render::page_box(&doc, &page);
+            let viewport = boxes.viewport(&page);
             let laid = boxes.page(&page);
             let mut matched = sheet_css::StyledTree::inspect(&doc, &page, sheet_css::Env { viewport }, &set, &laid.sizes, Default::default());
             for id in set {

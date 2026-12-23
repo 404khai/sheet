@@ -163,6 +163,7 @@ pub(super) struct Boxes<'d> {
     cache: &'d PageCache,
     images: Option<(Option<i64>, Images)>,
     pages: HashMap<PageId, Arc<Geometry>>,
+    width: Option<f32>,
 }
 
 impl<'d> Boxes<'d> {
@@ -173,7 +174,22 @@ impl<'d> Boxes<'d> {
             cache,
             images: None,
             pages: HashMap::new(),
+            width: None,
         }
+    }
+
+    /// Lay every page out `width` wide instead of at its page box, the way a capture at
+    /// that width does. `@media` rules resolve against this viewport, so a reader gets
+    /// the numbers the paint used. A chosen width has no cache: the geometry is its own.
+    pub fn at_width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// The viewport `page` is laid out and `@media` rules are resolved in.
+    pub fn viewport(&self, page: &PageId) -> (f32, f32) {
+        let (width, height) = sheet_render::page_box(self.doc, page);
+        (self.width.unwrap_or(width), height)
     }
 
     pub fn rect(&mut self, id: &str) -> Option<[f32; 4]> {
@@ -187,14 +203,22 @@ impl<'d> Boxes<'d> {
             cache,
             images,
             pages,
+            width,
         } = self;
         pages.entry(page.clone()).or_insert_with(|| {
             let stamp = db.asset_stamp().ok();
+            if images.as_ref().is_some_and(|(s, _)| *s != stamp) {
+                *images = None;
+            }
+            if let Some(width) = *width {
+                let (_, images) = images.get_or_insert_with(|| (stamp, design_images(db, doc)));
+                let (styled, layout) = sheet_render::lay_out_in(doc, page, (width, sheet_render::page_box(doc, page).1), images);
+                let mut geometry = fresh(&styled, &layout);
+                realize(&mut geometry, &styled, &layout);
+                return Arc::new(geometry);
+            }
             let cell = stamp.map_or_else(Slot::default, |s| cache.slot(doc, page, s));
             let (geometry, reusable) = cell.get_or_init(|| {
-                if images.as_ref().is_some_and(|(s, _)| *s != stamp) {
-                    *images = None;
-                }
                 let (_, images) = images.get_or_insert_with(|| (stamp, design_images(db, doc)));
                 let mut previous = cache
                     .recent
@@ -246,7 +270,7 @@ impl<'d> Boxes<'d> {
                         g
                     }
                     None => {
-                        let mut free = HashSet::new();
+                        let mut geometry = fresh(&styled, &layout);
                         // An in-flow sibling can grow the containing block beyond
                         // the page box. Isolating a bottom-anchored root would move it.
                         if page.is_none()
@@ -263,40 +287,14 @@ impl<'d> Boxes<'d> {
                                     && sheet_render::anchored_root(&node.style)
                                     && let Some(id) = node.node_id()
                                 {
-                                    free.insert(id.to_owned());
+                                    geometry.independent.insert(id.to_owned());
                                 }
                             }
                         }
-                        Geometry {
-                            #[cfg(test)]
-                            patched: false,
-                            independent: free,
-                            rects: HashMap::with_capacity(layout.by_node.len()),
-                            flows: HashMap::new(),
-                            sizes: sheet_render::container_sizes(&styled, &layout),
-                        }
+                        geometry
                     }
                 };
-                for node in &styled.nodes {
-                    use sheet_css::style::FlexDirection;
-                    let Some(id) = node.node_id() else { continue };
-                    let flow = if node.style.display.is_grid() {
-                        " grid"
-                    } else if node.style.display.is_flex() {
-                        match node.style.flex_direction {
-                            FlexDirection::Row => " flex-row",
-                            FlexDirection::RowReverse => " flex-row-reverse",
-                            FlexDirection::Column => " flex-col",
-                            FlexDirection::ColumnReverse => " flex-col-reverse",
-                        }
-                    } else { continue };
-                    geometry.flows.insert(id.to_owned(), flow);
-                }
-                let ids = Arc::unwrap_or_clone(layout.by_node);
-                geometry.rects.extend(
-                    ids.into_iter()
-                        .map(|(id, i)| (id, layout.boxes[i].rect.map(f32::round))),
-                );
+                realize(&mut geometry, &styled, &layout);
                 let reusable =
                     !external && !failed && stamp.is_some() && stamp == db.asset_stamp().ok();
                 (Arc::new(geometry), reusable)
@@ -313,4 +311,38 @@ impl<'d> Boxes<'d> {
             geometry.clone()
         })
     }
+}
+
+/// A geometry with nothing to reuse from an earlier revision.
+fn fresh(styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout) -> Geometry {
+    Geometry {
+        #[cfg(test)]
+        patched: false,
+        independent: HashSet::new(),
+        rects: HashMap::with_capacity(layout.by_node.len()),
+        flows: HashMap::new(),
+        sizes: sheet_render::container_sizes(styled, layout),
+    }
+}
+
+/// The laid-out rects and the flex or grid direction of every element in `layout`.
+fn realize(geometry: &mut Geometry, styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout) {
+    for node in &styled.nodes {
+        use sheet_css::style::FlexDirection;
+        let Some(id) = node.node_id() else { continue };
+        let flow = if node.style.display.is_grid() {
+            " grid"
+        } else if node.style.display.is_flex() {
+            match node.style.flex_direction {
+                FlexDirection::Row => " flex-row",
+                FlexDirection::RowReverse => " flex-row-reverse",
+                FlexDirection::Column => " flex-col",
+                FlexDirection::ColumnReverse => " flex-col-reverse",
+            }
+        } else { continue };
+        geometry.flows.insert(id.to_owned(), flow);
+    }
+    geometry.rects.extend(
+        layout.by_node.iter().map(|(id, &i)| (id.clone(), layout.boxes[i].rect.map(f32::round))),
+    );
 }

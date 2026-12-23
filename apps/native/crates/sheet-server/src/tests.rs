@@ -654,6 +654,54 @@ fn computed_styles_and_exports_distinguish_local_global_and_inherited_type() {
 }
 
 #[test]
+fn computed_styles_answer_media_queries_at_the_width_the_paint_used() {
+    use std::sync::Arc;
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "read".into(), kind: crate::AgentKind::Codex, name: "Reader".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &Default::default() };
+    let design = db.create("Responsive").expect("design").id;
+    let tool = |name, mut args: Value| {
+        args["designId"] = json!(design);
+        ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0))
+    };
+    // The reporter's 21-media-padding-override.html, as shipped.
+    let markup = "<div class='mob'><style>.mob{width:390px;position:relative;font-family:Helvetica;font-size:12px;background:#faf8f3}\
+.pad{padding-left:120px;padding-right:120px}.nav{height:68px;background:#dfe;display:flex;align-items:center}\
+.links{display:flex;gap:12px}@media (max-width:760px){.pad{padding-left:20px;padding-right:20px}.nav{height:56px}.links{display:none}}\
+</style><div class='pad'><div class='nav'><span>brand</span><span class='links'><a>A</a></span></div>\
+<div style='background:#eee'>This paragraph shows the resolved padding of .pad: if the media query applied, its left edge is 20px from the frame; if not, 120px.</div></div></div>";
+    let root = tool("writeHtml", json!({ "html": markup }))["rootIds"][0].as_str().expect("root").to_owned();
+    let doc = Arc::new(db.get(&design).expect("read").document);
+    let pad = doc.index().children(&root)[0].clone();
+    let nav = doc.index().children(&pad)[0].clone();
+    // What a capture lays out at a width, through the path getWebScreenshot renders from.
+    let painted = |width: f32| {
+        let images = crate::tools::design_images(&db, &doc);
+        let (_, layout) = sheet_render::lay_out_in(&doc, &None, (width, sheet_render::page_box(&doc, &None).1), &images);
+        let left = |id: &str| layout.boxes[layout.by_node[id]].rect[0];
+        (left(&pad), left(&nav))
+    };
+    let at = |width: Option<f64>| {
+        let mut args = json!({ "nodeIds": [pad, nav] });
+        if let Some(width) = width { args["width"] = json!(width); }
+        let read = tool("getComputedStyles", args);
+        (read["nodes"][&pad]["styles"]["padding-left"].as_str().unwrap_or("").to_owned(),
+            read["nodes"][&pad]["box"][0].as_f64().unwrap_or(f64::NAN),
+            read["nodes"][&nav]["box"][0].as_f64().unwrap_or(f64::NAN))
+    };
+    let (padding, _, nav_left) = at(None);
+    assert_eq!((padding.as_str(), nav_left), ("120px", f64::from(painted(1440.).1)),
+        "the page box stays the default viewport, so a caller that passes no width reads 120px");
+    let (pad_left, nav_left) = painted(390.);
+    assert_eq!(nav_left - pad_left, 20., "at 390 the paint applies the media override");
+    let (padding, read_pad, read_nav) = at(Some(390.));
+    assert_eq!(padding, format!("{}px", nav_left - pad_left), "the reported padding is the room the paint left");
+    assert_eq!((read_pad, read_nav), (f64::from(pad_left), f64::from(nav_left)), "boxes use the requested width");
+    assert!(ctx.call("getComputedStyles", &json!({ "designId": design, "nodeIds": [pad], "width": 100 })).is_err(),
+        "a width outside 200 to 3840 is refused");
+}
+
+#[test]
 fn branch_conflict_needs_a_resolution_before_it_applies() {
     let dir = tempfile::tempdir().expect("branch database");
     let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), crate::Presence::default()).expect("server starts");
