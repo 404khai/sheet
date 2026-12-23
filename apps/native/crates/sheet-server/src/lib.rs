@@ -15,6 +15,7 @@ pub mod handoff;
 mod links;
 pub mod play;
 pub mod presence;
+pub mod projects;
 pub mod share;
 mod screenshots;
 pub mod tools;
@@ -43,6 +44,9 @@ pub fn cli_main(args: impl IntoIterator<Item = String>) -> i32 {
     let mut args = args.into_iter().peekable();
     if args.peek().is_some_and(|a| a == "git") {
         return git::run(args.skip(1));
+    }
+    if args.peek().is_some_and(|a| a == "project") {
+        return projects::run(args.skip(1));
     }
     let path = sheet_db::default_path();
     // Opening first creates the library a new installation does not have yet.

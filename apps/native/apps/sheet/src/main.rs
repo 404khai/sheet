@@ -1441,6 +1441,7 @@ fn main() {
     match args.next().as_deref() {
         Some("mcp") => std::process::exit(sheet_server::cli_main(args)),
         Some("git") => std::process::exit(sheet_server::git::run(args)),
+        Some("project") => std::process::exit(sheet_server::projects::run(args)),
         _ => {}
     }
     #[cfg(windows)]
