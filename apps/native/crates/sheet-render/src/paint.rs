@@ -1869,13 +1869,19 @@ impl Paint<'_> {
             }
         }
         e = e.children(drawn);
+        let wrapper = id.and_then(live);
+        if !b.anonymous && wrapper.is_none()
+            && s.effects.as_deref().is_some_and(|fx| fx.filter_blur > 0.0 && fx.backdrop_blur <= 0.0)
+        {
+            e = e.cache();
+        }
         if let Some(id) = id {
             e = wrap(id, rect, group.clips, e);
         }
         if !b.anonymous && let Some(transform) = group.transform {
             e = transform.apply(e, s.transform_origin());
         }
-        if let Some(wrapper) = id.and_then(live) {
+        if let Some(wrapper) = wrapper {
             e = wrapper.child(e);
         }
         Some(e)
