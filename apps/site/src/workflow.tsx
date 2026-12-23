@@ -215,7 +215,7 @@ export function Review({ agent }: { agent: Agent }) {
           ))}
         </div>
         <div className="compare-toggle" role="group" aria-label="Review version">
-          {applied ? <span className="applied"><Icon name="check" /> Draft applied</span> : (
+          {applied ? <span className="applied"><Icon name="check" /> Resolved</span> : (
             <>
               <motion.span
                 className="toggle-track"
@@ -224,14 +224,14 @@ export function Review({ agent }: { agent: Agent }) {
                 transition={reduce ? { duration: 0 } : { type: 'spring', duration: 0.28, bounce: 0.05 }}
               />
               <button aria-pressed={!draft} onClick={() => setVersion('original')}>Original</button>
-              <button aria-pressed={draft} onClick={() => setVersion('draft')}>Draft</button>
+              <button aria-pressed={draft} onClick={() => setVersion('draft')}>Edited</button>
             </>
           )}
         </div>
       </div>
       <div className="review-copy">
         <h2 id="review-heading">Review edits<br />on the canvas.</h2>
-        <p className="description">Pin a comment to the layer you mean. Assign it to your agent, then compare the draft with your original before you apply it.</p>
+        <p className="description">Pin a comment to the layer you mean. Assign it to your agent, then compare before and after and resolve the thread.</p>
         <div className="notes" aria-live="polite">
           <div className="review-note" key={note}>
             <div>
@@ -247,9 +247,9 @@ export function Review({ agent }: { agent: Agent }) {
           </div>
           <div className="resolve">
             <button className="button primary" onClick={() => setVersion(applied ? 'original' : 'applied')}>
-              <Icon name={applied ? 'reset' : 'check'} /> {applied ? 'Undo' : 'Apply draft'}
+              <Icon name={applied ? 'reset' : 'check'} /> {applied ? 'Reopen' : 'Resolve'}
             </button>
-            <span>{applied ? '3 changes applied' : '3 changes'}</span>
+            <span>{applied ? '3 comments resolved' : '3 comments'}</span>
           </div>
         </div>
       </div>

@@ -14,11 +14,11 @@ const scenes = [
   },
   {
     id: 'Review', icon: 'comment',
-    text: 'Drag the divider to compare the summer cover with the winter draft.',
+    text: 'Drag the divider to compare the summer cover with the winter one.',
   },
   {
     id: 'History', icon: 'history',
-    text: 'Pick a saved cover to revisit it without losing your later edits.',
+    text: 'Pick a commit to see the cover as it was.',
   },
   {
     id: 'Play', icon: 'play',

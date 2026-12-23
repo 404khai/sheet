@@ -231,9 +231,9 @@ function Discussion({ agent, onApply }: { agent: Agent; onApply: () => void }) {
         <strong>You</strong>
         <p>Can we try the winter photo for the cover?</p>
         <strong><AgentMark name={agent} /> {agent}</strong>
-        <p>I swapped the photo in a draft. Slide across to compare.</p>
-        <img src="/art/winter.webp" alt="Winter draft" />
-        <button className="mini-primary" onClick={onApply}>Apply draft</button>
+        <p>I swapped the photo. Slide across to compare.</p>
+        <img src="/art/winter.webp" alt="Winter cover" />
+        <button className="mini-primary" onClick={onApply}>Resolve</button>
       </div>
     </div>
   )
@@ -242,7 +242,7 @@ function Discussion({ agent, onApply }: { agent: Agent; onApply: () => void }) {
 function History({ cover, change }: { cover: number; change: (index: number) => void }) {
   return (
     <div className="versions">
-      <strong className="panel-heading">Version history</strong>
+      <strong className="panel-heading">History</strong>
       {covers.map((label, index) => (
         <button key={label} aria-pressed={index === cover} onClick={() => change(index)}>
           <Icon name="history" />

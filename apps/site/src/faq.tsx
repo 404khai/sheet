@@ -27,7 +27,7 @@ const questions = [
   {
     id: 'undo',
     title: 'Can I undo an agent’s changes?',
-    answer: <>Yes. Undo an agent’s edits just as you would your own. To keep a version you can return to, choose <strong>Commit</strong> and give it a name. You’ll find it in <strong>History</strong>.</>,
+    answer: <>Yes. Undo an agent’s edits just as you would your own. Keep designs in your repository and every Git commit is a version you can return to from <strong>History</strong>.</>,
   },
   {
     id: 'components',
