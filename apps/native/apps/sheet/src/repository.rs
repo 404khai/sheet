@@ -1,5 +1,5 @@
 //! Work with a project's files and Git off the UI thread: saving and opening
-//! folders, and the commits History shows.
+//! folders, and the commits History shows. Switching branches is all Sheet changes in Git.
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
@@ -15,7 +15,8 @@ use sheet_render::capture::{decode_png, review};
 use crate::{
     App, Screen,
     editor::RightTab,
-    icons::icon,
+    icons::{icon, solid},
+    menu::{Item, Menu},
     theme::{Theme, ty},
     widgets::{icon_button, label, modal},
 };
@@ -23,6 +24,8 @@ use crate::{
 enum Done {
     Compare(VisualReview),
     Restored { subject: String, restored: Restored },
+    Branches { root: PathBuf, names: Vec<String>, anchor: &'static str },
+    Switched(String),
     Project,
     Saved,
 }
@@ -212,6 +215,21 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     }
     match result {
         Ok(Done::Project) => {}
+        Ok(Done::Branches { root, names, anchor }) => branch_menu(app, root, names, anchor),
+        Ok(Done::Switched(_)) if app.editor().is_none() => app.with_home(|h, db| h.refresh(db)),
+        Ok(Done::Switched(name)) => app.with_editor(|ed, db| {
+            ed.reload(db);
+            ed.refresh_files(db);
+            ed.git.stale = true;
+            ed.git.branch_checked = None;
+            follow_branch(ed);
+            ed.status = Some(if ed.files.as_ref().is_some_and(|f| f.missing) {
+                format!("On {name}. This design is not on that branch.")
+            } else {
+                format!("Switched to {name}.")
+            });
+            ed.status_seen = None;
+        }),
         Ok(Done::Restored { subject, restored }) => app.with_editor(|ed, db| {
             if ed.revision() < restored.revision {
                 ed.reload(db);
@@ -287,6 +305,51 @@ pub fn restore(app: &mut App, commit: Commit) {
         let restored = db.restore_commit(&id, &commit.hash, revision).map_err(|e| e.to_string())?;
         Ok(Done::Restored { subject: commit.subject, restored })
     });
+}
+
+/// Git usually answers within a frame or two; past this the menu opens when it does.
+const MENU_WAIT: Duration = Duration::from_millis(60);
+
+/// Opens the branch menu at `anchor` once Git has listed the branches.
+pub fn pick_branch(app: &mut App, anchor: &'static str) {
+    let (Some(root), _) = crate::breadcrumb::checkout(app) else { return };
+    if app.git_job.is_some() {
+        return status(app, "Wait for the current action to finish.".into());
+    }
+    start(app, "", move || {
+        sheet_render::workers::interactive_thread();
+        let names = branch::list(&root).map_err(|e| e.to_string())?;
+        Ok(Done::Branches { root, names, anchor })
+    });
+    let Some(answer) = app.git_job.as_ref().and_then(|job| job.done.recv_timeout(MENU_WAIT).ok()) else { return };
+    app.git_job = None;
+    match answer {
+        Ok(Done::Branches { root, names, anchor }) => branch_menu(app, root, names, anchor),
+        Ok(_) => {}
+        Err(message) => status(app, message),
+    }
+}
+
+fn branch_menu(app: &mut App, root: PathBuf, names: Vec<String>, anchor: &'static str) {
+    let (_, current) = crate::breadcrumb::checkout(app);
+    let picked = names.clone();
+    let mut menu = Menu::new(anchor, move |app, id, _| {
+        let Some(name) = id.strip_prefix("branch/").and_then(|i| i.parse::<usize>().ok()).and_then(|i| picked.get(i)).cloned() else { return };
+        if crate::breadcrumb::checkout(app).1.as_ref() == Some(&name) {
+            return;
+        }
+        app.with_editor(|ed, db| ed.commit_canvas_text(db));
+        let root = root.clone();
+        run(app, "Switching branch…", move |db| {
+            db.switch_branch(&root, &name).map_err(|e| e.to_string())?;
+            Ok(Done::Switched(name))
+        });
+    });
+    for (i, name) in names.into_iter().enumerate() {
+        let on = current.as_ref() == Some(&name);
+        menu = menu.item(Item::new(format!("branch/{i}"), name).icon(&solid::GIT_BRANCH).checked(on));
+    }
+    app.open_menu(menu);
 }
 
 fn place(app: &App) -> Option<(PathBuf, String, String)> {

@@ -45,6 +45,15 @@ fn current(app: &App) -> Option<PathBuf> {
     }
 }
 
+/// The project and branch on screen.
+pub fn checkout(app: &App) -> (Option<PathBuf>, Option<String>) {
+    let branch = match &app.screen {
+        Screen::Editor(ed) => ed.git.branch.clone(),
+        Screen::Home(h) => h.branch.clone(),
+    };
+    (current(app), branch)
+}
+
 pub fn project(t: &Theme, root: Option<&PathBuf>, max_width: f32) -> El {
     let title = name(root);
     let help = root.map_or_else(|| "Designs outside a project. Switch project".to_owned(), |r| r.display().to_string());
@@ -54,10 +63,12 @@ pub fn project(t: &Theme, root: Option<&PathBuf>, max_width: f32) -> El {
 }
 
 pub fn branch(t: &Theme, name: &str, max_width: f32) -> El {
-    row().key(BRANCH).h(24.).max_w(max_width).min_w(0.).px(8.).gap(5.).items_center()
-        .label(format!("Branch {name}")).help(format!("On {name}"))
-        .child(icon("branch", 13., t.muted_fg))
-        .child(label(name.to_owned(), ty::MEDIUM, t.muted_fg).shrink().min_w(0.).truncate())
+    part(t, BRANCH, max_width, [
+        icon("branch", 13., t.muted_fg),
+        label(name.to_owned(), ty::MEDIUM, t.muted_fg).shrink().min_w(0.).truncate(),
+    ])
+        .label(format!("Branch {name}")).help(format!("On {name}. Switch branch"))
+        .on_press(|app: &mut App| crate::repository::pick_branch(app, BRANCH))
 }
 
 pub fn slash(t: &Theme) -> El {
@@ -179,7 +190,7 @@ pub fn view(t: &Theme, app: &App, ed: &Editor, pill: El, fit: &Fit) -> El {
 
 /// The designs beside the open one: tabs in tab order, then the latest others.
 #[cfg(target_os = "macos")]
-pub(crate) fn pick_design(app: &mut App, hidden_project: bool, _hidden_branch: bool) {
+pub(crate) fn pick_design(app: &mut App, hidden_project: bool, hidden_branch: bool) {
     use crate::shortcuts::Command;
     let keys = &app.prefs.shortcuts;
     let Some(active) = app.editor() else { return };
@@ -207,6 +218,7 @@ pub(crate) fn pick_design(app: &mut App, hidden_project: bool, _hidden_branch: b
             if id == "files/show" { crate::projects::show(s, path) } else { crate::projects::copy_path(tx, &path) }
         }
         "project" => pick_project(s, DESIGN),
+        "branch" => crate::repository::pick_branch(s, DESIGN),
         "new" => s.create(),
         "all" => {
             let chosen = s.db.as_ref().map_err(Clone::clone).and_then(|db| db.set_current_project(project.as_deref()).map_err(|e| e.to_string()));
@@ -253,8 +265,15 @@ pub(crate) fn pick_design(app: &mut App, hidden_project: bool, _hidden_branch: b
             .item(Item::new("files/show", "Show in Finder").icon(&solid::FOLDER_OPEN))
             .item(Item::new("files/copy", "Copy Folder Path").icon(&solid::COPY));
     }
+    let hidden_branch = hidden_branch && active.git.branch.is_some();
+    if hidden_project || hidden_branch {
+        menu = menu.separator();
+    }
     if hidden_project {
-        menu = menu.separator().item(Item::new("project", "Switch Project…").icon(&solid::FOLDER));
+        menu = menu.item(Item::new("project", "Switch Project…").icon(&solid::FOLDER));
+    }
+    if hidden_branch {
+        menu = menu.item(Item::new("branch", "Switch Branch…").icon(&solid::GIT_BRANCH));
     }
     app.open_menu(menu);
 }
@@ -328,6 +347,30 @@ mod tests {
             let needed = rune::text::measure(text, &[], rune::TextStyle { weight: 475., ..ty::MEDIUM }, None).0;
             assert!(shown + 0.5 >= needed, "{text}: {shown} < {needed}");
         }
+    }
+
+    #[test]
+    fn the_branch_menu_lists_branches_and_leaves_no_job_behind() {
+        let folder = tempfile::tempdir().expect("folder");
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(folder.path())
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]).args(args).status().expect("git").success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "Start"]);
+        git(&["branch", "try"]);
+        let mut app = App::init_at(":memory:".into(), true);
+        app.db.as_ref().expect("db").open_project(folder.path()).expect("open");
+        app.with_home(|h, db| h.refresh(db));
+        let pressed = std::time::Instant::now();
+        crate::repository::pick_branch(&mut app, BRANCH);
+        while app.menu.is_none() && pressed.elapsed().as_secs() < 10 {
+            crate::repository::poll(&mut app, &mut Tx::default());
+        }
+        assert!(app.git_job.is_none());
+        let labels: Vec<_> = app.menu.as_ref().expect("menu").entries.iter().filter_map(|e| match e {
+            crate::menu::Entry::Item(i) => Some(i.label.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(labels, ["main", "try"]);
     }
 
     #[cfg(target_os = "macos")]

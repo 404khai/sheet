@@ -75,6 +75,34 @@ fn history_follows_git_and_puts_a_commit_back_after_confirming() {
     settle(&mut rt.state, &|a| a.git_job.is_none());
     let ed = rt.state.editor().expect("editor");
     assert!(ed.visual_review.is_some(), "{:?}", ed.status);
+
+    git(&["branch", "try"]);
+    rt.state.with_editor(|ed, _| ed.visual_review = None);
+    assert!(crate::repository::follow_branch(rt.state.editor_mut().expect("editor")));
+    rt.state.prefs.always_show_title_bar = true;
+    rt.frame(0.04);
+    rt.click(crate::breadcrumb::BRANCH);
+    settle(&mut rt.state, &|a| a.git_job.is_none() && a.menu.is_some());
+    rt.frame(0.048);
+    rt.click("menu/item/1/branch/1");
+    settle(&mut rt.state, &|a| a.git_job.is_none() && a.editor().is_some_and(|e| e.git.branch.as_deref() == Some("try")));
+    assert_eq!(rt.state.editor().and_then(|e| e.status.clone()).as_deref(), Some("Switched to try."));
+
+    rt.state.go_home();
+    rt.state.with_home(|h, db| h.refresh(db));
+    rt.frame(0.064);
+    rt.click(crate::breadcrumb::BRANCH);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let wait = |app: &mut App| while app.git_job.is_some() {
+        assert!(std::time::Instant::now() < end, "Git finishes");
+        crate::repository::poll(app, &mut rune::Tx::default());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    wait(&mut rt.state);
+    rt.frame(0.08);
+    rt.click("menu/item/1/branch/1");
+    wait(&mut rt.state);
+    assert_eq!(crate::breadcrumb::checkout(&rt.state).1.as_deref(), Some("main"), "Home switches too");
 }
 
 #[test]
