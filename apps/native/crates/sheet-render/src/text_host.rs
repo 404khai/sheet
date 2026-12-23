@@ -515,6 +515,9 @@ impl Host for RuneHost<'_> {
         });
         last.map_or(height, |bottom| height.min(bottom.max(even)))
     }
+    fn line_count(&mut self, run: &TextRun, width: f32) -> u32 {
+        with_review_text(run, width, |layout, _| layout.len().max(1) as u32)
+    }
     fn image_size(&mut self, src: &str) -> Option<(f32, f32)> {
         (self.images)(src)
     }
