@@ -392,7 +392,7 @@ fn about(t: &Theme, app: &App) -> El {
         .child(copy_field(t, "settings/path/copy", "Copy database path", &display.display().to_string(), path.display().to_string())
             .w_full().mt(6.0));
     col().w_full().child(identity.mb(8.0))
-        .child(crate::web_capture::setting(t)).child(rule(t))
+        .child(crate::web_capture::setting(t, &app.web_capture_store)).child(rule(t))
         .child(update_settings(t, app)).child(rule(t)).child(data)
 }
 

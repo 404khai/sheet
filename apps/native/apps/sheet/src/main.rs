@@ -150,6 +150,7 @@ pub struct App {
     update_toast: update_toast::UpdateToast,
     /// “Not now” lasts only until the next launch.
     web_capture_snoozed: bool,
+    web_capture_store: web_capture::Store,
     /// Layers copied with ⌘C, as their subtrees (parents first).
     pub clipboard: sheet_model::clipboard::Layers,
     /// The HTML that copy also put on the system clipboard, so paste can tell its own copy
@@ -288,6 +289,7 @@ impl App {
             updates: None,
             update_toast: Default::default(),
             web_capture_snoozed: headless,
+            web_capture_store: Default::default(),
             clipboard: Default::default(),
             clipboard_html: String::new(),
             figma_import: figma_import::ImportState::default(),
@@ -698,6 +700,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= update_toast::poll(s, clock, tx);
+    changed |= web_capture::poll(s, tx);
     // The agent status answers from a thread: look often while it is pending, and redraw
     // only when the answer lands.
     if let Some(st) = s.settings.as_mut() {
