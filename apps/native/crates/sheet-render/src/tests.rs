@@ -2101,3 +2101,39 @@ fn a_tile_counts_the_stops_its_gradient_has_at_its_real_length() {
     // A ramp cut short ends before its line does.
     assert!(end > 0.99, "{end} after {} layers", layers.len());
 }
+
+#[test]
+fn a_line_limit_is_shared_by_all_the_lines_of_a_block() {
+    use sheet_layout::Content;
+    let lay = |css: &str, inner: &str| {
+        let base = Document::empty("limit", "Limit", 0.);
+        let html = format!("<div style='width:100px;font:16px/20px Inter;overflow:hidden;{css}'>{inner}</div>");
+        let import = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+        let doc = base.apply(&sheet_model::Transaction::new("Limit", import.operations)).expect("insert").document;
+        let (_, layout) = lay_out(&doc, &None, no_images());
+        let texts = layout.boxes.iter().filter(|b| matches!(b.content, Content::Text(_))).count();
+        (layout.boxes[layout.by_node[&import.roots[0]]].rect[3], texts, layout.by_node.len())
+    };
+    let plain = "unicode-bidi:plaintext;white-space:pre-line";
+    let three = "one<br>two<br>three";
+    assert_eq!(lay(plain, three).0, 60.0);
+    assert_eq!(lay(&format!("{plain};line-clamp:1"), three), (20.0, 1, 1));
+    // The second paragraph takes the lines the first leaves.
+    assert_eq!(lay(&format!("{plain};line-clamp:3"), "one<br>two three four five six seven eight nine<br>ten").0, 60.0);
+    // Three boxes, each on a line of its own, and a paragraph after them.
+    let boxes = "<b style='display:inline-block;width:80px;height:20px;vertical-align:top'></b>".repeat(3);
+    let free = lay("", &boxes);
+    assert_eq!((free.0, free.2), (60.0, 4));
+    let limited = lay("line-clamp:2", &boxes);
+    assert_eq!((limited.0, limited.2), (40.0, 3));
+}
+
+#[test]
+fn an_svg_picture_is_known_past_its_header() {
+    let svg = |header: &str| format!("{header}<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'><rect width='30' height='20' fill='red'/></svg>");
+    for header in ["".to_owned(), format!("<?xml version='1.0'?>\n<!--{}-->\n", "x > ".repeat(2000)), "<!DOCTYPE svg [<!ENTITY a 'b'>]>\n".to_owned()] {
+        let file = svg(&header).into_bytes();
+        let images = Images::new(Arc::new(move |_| Some(file.clone())), false);
+        assert_eq!(images.get("asset:a").map(|(_, size)| size), Some((30.0, 20.0)), "{}", &header[..header.len().min(30)]);
+    }
+}

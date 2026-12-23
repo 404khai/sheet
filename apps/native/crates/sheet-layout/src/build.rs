@@ -27,6 +27,10 @@ pub trait Host {
     fn limit_height(&mut self, run: &TextRun, _max_width: Option<f32>, lines: u32, height: f32) -> f32 {
         height.min(lines as f32 * run.base.line_height)
     }
+    /// How many lines `run` takes, wrapped at `width`.
+    fn line_count(&mut self, run: &TextRun, width: f32) -> u32 {
+        (self.measure_text(run, Some(width)).1 / run.base.line_height.max(1.0)).round().max(1.0) as u32
+    }
     fn image_size(&mut self, src: &str) -> Option<(f32, f32)>;
 }
 
@@ -92,6 +96,8 @@ struct Builder<'a> {
     runs: Vec<TextRun>,
     meta: HashMap<NodeId, Meta>,
     calcs: Vec<(NodeId, CalcField, f32, f32)>,
+    /// The texts and rows of each block whose line limit they share.
+    limits: Vec<(Vec<NodeId>, u32)>,
     host: &'a mut dyn Host,
 }
 
@@ -339,6 +345,13 @@ impl<'a> Builder<'a> {
             }
         }
         self.flush_run(i, &mut run, &mut out);
+        if let Some(limit) = s.line_clamp.filter(|&n| n > 0) {
+            let parts: Vec<_> = out.iter().copied().filter(|id| self.meta.get(id).is_some_and(|m| m.anonymous)).collect();
+            // One text alone keeps to the limit as it is measured.
+            if parts.len() > 1 || parts.iter().any(|id| self.meta.get(id).is_some_and(|m| matches!(m.content, Content::Box))) {
+                self.limits.push((parts, limit));
+            }
+        }
         out
     }
 
@@ -432,7 +445,7 @@ fn relative_offset(s: &ComputedStyle) -> (f32, f32) {
 /// Lays out `styled` (built for one page) in a page box of `page` points.
 pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Layout {
     let cap = styled.nodes.len();
-    let mut b = Builder { st: styled, taffy: TaffyTree::with_capacity(cap), runs: Vec::new(), meta: HashMap::with_capacity(cap), calcs: Vec::new(), host };
+    let mut b = Builder { st: styled, taffy: TaffyTree::with_capacity(cap), runs: Vec::new(), meta: HashMap::with_capacity(cap), calcs: Vec::new(), limits: Vec::new(), host };
     let kids = b.children(0);
     let root_style = Style {
         display: taffy::style::Display::Block,
@@ -446,9 +459,9 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
     b.meta.insert(root, Meta { styled: 0, anonymous: false, content: Content::Box });
 
     let avail = Size { width: AvailableSpace::Definite(page.0), height: AvailableSpace::Definite(page.1) };
-    let runs = std::mem::take(&mut b.runs);
+    let mut runs = std::mem::take(&mut b.runs);
     let host = &mut *b.host;
-    let mut run_layout = |taffy: &mut TaffyTree<Ctx>| {
+    let run_layout = |taffy: &mut TaffyTree<Ctx>, runs: &[TextRun], host: &mut dyn Host| {
         let _ = taffy.compute_layout_with_measure(root, avail, |inputs, _id, ctx, style| {
             taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, space| {
                 if let Size { width: Some(w), height: Some(h) } = known {
@@ -498,7 +511,7 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
             })
         });
     };
-    run_layout(&mut b.taffy);
+    run_layout(&mut b.taffy, &runs, host);
 
     // Pass two: calc() sums against what pass one measured for each parent.
     if !b.calcs.is_empty() {
@@ -513,7 +526,17 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
             fix_calc(&mut style, field, px + pct / 100.0 * reference.max(0.0));
             let _ = b.taffy.set_style(id, style);
         }
-        run_layout(&mut b.taffy);
+        run_layout(&mut b.taffy, &runs, host);
+    }
+
+    // A line limit counts every line of its block, wherever they come from. How many there are
+    // is known only now.
+    let limits = std::mem::take(&mut b.limits);
+    for (parts, limit) in &limits {
+        spend_lines(&mut b.taffy, &mut b.meta, &mut runs, styled, host, parts, *limit);
+    }
+    if !limits.is_empty() {
+        run_layout(&mut b.taffy, &runs, host);
     }
 
     let mut boxes = Vec::with_capacity(cap);
@@ -537,6 +560,48 @@ pub fn layout(styled: &StyledTree, page: (f32, f32), host: &mut dyn Host) -> Lay
         by_node: Arc::new(by_node),
         size,
         page_size: page,
+    }
+}
+
+/// Shares `limit` lines among the texts and rows of one block, and drops what is past it.
+fn spend_lines(taffy: &mut TaffyTree<Ctx>, meta: &mut HashMap<NodeId, Meta>, runs: &mut [TextRun], styled: &StyledTree, host: &mut dyn Host, parts: &[NodeId], limit: u32) {
+    let mut left = limit;
+    let drop_node = |taffy: &mut TaffyTree<Ctx>, id: NodeId| {
+        if let Some(parent) = taffy.parent(id) {
+            let _ = taffy.remove_child(parent, id);
+        }
+    };
+    for &part in parts {
+        if left == 0 {
+            drop_node(taffy, part);
+            continue;
+        }
+        if let Some(&Ctx::Text(i)) = taffy.get_node_context(part) {
+            let Ok(size) = taffy.layout(part).map(|l| l.size) else { continue };
+            let lines = host.line_count(&runs[i], size.width);
+            runs[i].line_clamp = Some(left);
+            if let Some(Meta { content: Content::Text(run), .. }) = meta.get_mut(&part) {
+                run.line_clamp = Some(left);
+            }
+            let _ = taffy.mark_dirty(part);
+            left -= lines.min(left);
+            continue;
+        }
+        let rtl = meta.get(&part).is_some_and(|m| styled.nodes[m.styled].style.direction.is_rtl());
+        let mut last: Option<(f32, f32)> = None;
+        let mut lines = 1;
+        for kid in taffy.children(part).unwrap_or_default() {
+            let Ok((x, w)) = taffy.layout(kid).map(|l| (l.location.x, l.size.width)) else { continue };
+            // A row goes on along its line, and goes back to start the next one.
+            if last.is_some_and(|(at, width)| if rtl { x + w > at + 0.5 } else { x < at + width - 0.5 }) {
+                lines += 1;
+            }
+            last = Some((x, w));
+            if lines > left {
+                drop_node(taffy, kid);
+            }
+        }
+        left -= lines.min(left);
     }
 }
 
