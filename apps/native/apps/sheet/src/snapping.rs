@@ -140,9 +140,14 @@ impl Editor {
         }
     }
 
-    /// What moving `id` can catch on: its parent box and the siblings on screen.
-    pub fn snapping(&self, id: &str) -> Snapping {
-        let Some(rect) = self.displayed_rect(id) else { return Snapping::default() };
+    /// What moving sibling layers `ids` by their shared bounds can catch on: their parent box and
+    /// the other siblings on screen.
+    pub fn snapping(&self, ids: &[&str]) -> Snapping {
+        let bounds = ids.iter().filter_map(|id| self.displayed_rect(id)).reduce(|a, b| {
+            let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+            [x, y, (a[0] + a[2]).max(b[0] + b[2]) - x, (a[1] + a[3]).max(b[1] + b[3]) - y]
+        });
+        let (Some(rect), Some(&id)) = (bounds, ids.first()) else { return Snapping::default() };
         let parent = self
             .doc
             .nodes
@@ -157,7 +162,7 @@ impl Editor {
         let targets = siblings
             .iter()
             .map(String::as_str)
-            .filter(|&other| other != id && self.shows(other))
+            .filter(|other| !ids.contains(other) && self.shows(other))
             .filter_map(|other| self.displayed_rect(other))
             .filter(|&[x, y, w, h]| {
                 view.is_none_or(|[left, top, right, bottom]| x <= right && x + w >= left && y <= bottom && y + h >= top)

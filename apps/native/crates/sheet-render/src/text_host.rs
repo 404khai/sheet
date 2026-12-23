@@ -126,6 +126,31 @@ pub fn style(run: &TextRun) -> TextStyle {
     s
 }
 
+/// Sets text drawing `run` in a box `w` wide, `zoom` times its size, to break and align its lines as
+/// the run does.
+pub fn paragraph(mut t: rune::El, run: &TextRun, w: f32, zoom: f32) -> rune::El {
+    use sheet_css::style::TextAlign;
+    if run.base.fixed_lines {
+        t = t.line_height_mode(rune::text::LineHeightMode::Absolute);
+    }
+    if let Some(detail) = run.detail.as_deref() {
+        let indent = detail.indent_in(w) * zoom;
+        if indent != 0.0 {
+            t = t.text_indent(indent);
+        }
+        if run.wrap && detail.wrapping() != WordBreak::Normal {
+            t = t.wrap_anywhere();
+        }
+    }
+    t = t.dir(if run.direction.is_rtl() { rune::Direction::Rtl } else { rune::Direction::Ltr });
+    match run.logical_align() {
+        TextAlign::Center => t.align(rune::Align::Center),
+        TextAlign::End => t.align(rune::Align::End),
+        TextAlign::Justify => t.justify(),
+        TextAlign::Start | TextAlign::Left | TextAlign::Right => t,
+    }
+}
+
 /// Lines under and through the text, when plain underlines can't show them.
 pub(crate) fn decorations(run: &TextRun, w: f32, tint: Option<Color>) -> Vec<TextDecoration> {
     use sheet_css::style::LineStyle;
