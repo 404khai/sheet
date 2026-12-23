@@ -352,3 +352,49 @@ test('holds a page that resizes on scroll still while its images are photographe
   // Unchanged while captured; the page hears its own scrolling again afterwards.
   assert.deepEqual(heights, [2750, [900, 2750], 2600])
 })
+
+const resizes = `<style>body{margin:0}section{height:600px}</style>
+  <section></section><div id="hero" style="height:350px"></div><section></section><section></section><section></section>
+  <script>addEventListener('scroll', () => { hero.style.height = 350 - Math.max(0, scrollY - 300) / 4 + 'px' })</script>`
+
+test('lets the page catch up when capture ends where the person already was', async () => {
+  // A fresh tab: one left scrolled by an earlier test would not fire the scroll events.
+  const tab = await browser.newPage()
+  await tab.setContent(resizes)
+  const script = readFileSync('dist/capture.js', 'utf8')
+  const heights = await tab.evaluate(`${script}
+    (async () => {
+      const height = () => document.documentElement.scrollHeight
+      const frames = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+      window.scrollTo(0, 900)
+      await frames()
+      const before = height()
+      await preparePage(32000)
+      await window.showSheetTile(900)
+      window.restoreSheetPage()
+      await frames()
+      return [before, height()]
+    })()`)
+  await tab.close()
+  assert.deepEqual(heights, [2600, 2600])
+})
+
+test('leaves no scroll hold behind when restored while the page is still settling', async () => {
+  // A fresh tab: one left scrolled by an earlier test would not fire the scroll events.
+  const tab = await browser.newPage()
+  // A long animation keeps preparePage waiting after its walk down the page.
+  await tab.setContent(resizes + '<style>@keyframes fade { to { opacity: .5 } } section { animation: fade 60s }</style>')
+  const script = readFileSync('dist/capture.js', 'utf8')
+  const height = await tab.evaluate(`${script}
+    (async () => {
+      const run = preparePage(32000)
+      await new Promise(done => setTimeout(done, 2000))
+      window.restoreSheetPage()
+      await run
+      window.scrollTo(0, 900)
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+      return document.documentElement.scrollHeight
+    })()`)
+  await tab.close()
+  assert.equal(height, 2600)
+})

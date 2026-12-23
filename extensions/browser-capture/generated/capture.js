@@ -59,6 +59,7 @@ async function preparePage(maxHeight) {
         for (const root of roots)
             root.adoptedStyleSheets = root.adoptedStyleSheets.filter(s => s !== sheet);
         go(scrollX, scrollY);
+        document.dispatchEvent(new Event('scroll', { bubbles: true }));
         delete window.restoreSheetPage;
         delete window.showSheetTile;
     };
@@ -91,6 +92,8 @@ async function preparePage(maxHeight) {
     ]);
     await pause(300);
     sheet.insertRule('*, ::before, ::after { animation-play-state: paused !important }');
+    if (stopped)
+        return;
     addEventListener('scroll', hold, true);
     keepAlive();
 }

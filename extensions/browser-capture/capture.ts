@@ -88,6 +88,8 @@ async function preparePage(maxHeight: number) {
     for (const el of marked) el.removeAttribute(marker)
     for (const root of roots) root.adoptedStyleSheets = root.adoptedStyleSheets.filter(s => s !== sheet)
     go(scrollX, scrollY)
+    // The page did not hear the tile scrolls, and returning to where it already is fires nothing.
+    document.dispatchEvent(new Event('scroll', { bubbles: true }))
     delete window.restoreSheetPage
     delete window.showSheetTile
   }
@@ -121,6 +123,8 @@ async function preparePage(maxHeight: number) {
   await pause(300)
   // Freeze what still moves, such as logo marquees, so image crops match the measured boxes.
   sheet.insertRule('*, ::before, ::after { animation-play-state: paused !important }')
+  // A newer capture may have restored the page during that wait; nothing would remove the hold.
+  if (stopped) return
   // The page has settled at the top. Scrolling for screenshots must not change it.
   addEventListener('scroll', hold, true)
   keepAlive()
