@@ -5,16 +5,19 @@ use std::borrow::Cow;
 use rune::{Align, Color, El, LineCap, Path, Shadow, Shape, StrokeStyle, el, rich};
 use sheet_css::cascade::StyledTree;
 use sheet_css::color::{ColorValue, parse_color};
-use sheet_css::length::Length;
-use sheet_css::paint::{Image, Stop, Transform};
-use sheet_css::style::{BackgroundRepeat, BorderStyle, ComputedStyle, Position, TextAlign};
+use sheet_css::length::{Length, Units, parse_length};
+use sheet_css::paint::{Blend, Image, Mix, Space, Stops, Transform};
+use sheet_css::style::{BackgroundRepeat, BorderStyle, ComputedStyle, EffectsStyle, Position, TextAlign, WordBreak, Writing};
 use sheet_layout::{Content, LaidBox, Layout, TextRun};
 use sheet_model::Document;
 
 use crate::text_host::{color, span_boxes, spans, style};
 
+pub(crate) mod effect;
+mod picture;
 mod record;
 pub use record::DisplayLists;
+use effect::{Placement, Tiles};
 pub(crate) use record::Layer;
 use record::{Frame, Leaf, Op, Text};
 
@@ -151,26 +154,33 @@ pub(crate) fn corners(s: &ComputedStyle, w: f32, h: f32) -> [f32; 4] {
     s.radius.map(|r| radius(r, w, h))
 }
 
-/// How many tiles of `tw`×`th` the box draws, on the axes the layer repeats. A tile under a
-/// point wide stops tiling rather than asking for an element grid the box cannot fill.
-fn tiles(repeat: BackgroundRepeat, w: f32, h: f32, tw: f32, th: f32) -> (i32, i32) {
-    let (x, y) = repeat.tiles();
-    let count = |on: bool, side: f32, tile: f32| {
-        if !on || tile < 1.0 {
-            return 1;
-        }
-        ((side / tile).ceil() as i32).clamp(1, 4_000)
-    };
-    (count(x, w, tw), count(y, h, th))
-}
+/// Rune draws at most this many stops, mixing between them in sRGB.
+const MAX_STOPS: usize = 16;
 
 /// Stops resolved to 0..=1 along a gradient line `line` points long.
-pub(crate) fn gradient_stops(list: &[Stop], current: sheet_css::Rgba, line: f32) -> Vec<(f32, sheet_css::Rgba)> {
-    authored_stops(list, current, line).into_iter().take(16).map(|(at, rgba)| (at.clamp(0.0, 1.0), rgba)).collect()
+pub(crate) fn gradient_stops(stops: &Stops, current: sheet_css::Rgba, line: f32) -> Vec<(f32, sheet_css::Rgba)> {
+    let mut out = authored_stops(stops, current, line, MAX_STOPS);
+    out.truncate(MAX_STOPS);
+    let (Some(&first), Some(&last)) = (out.first(), out.last()) else { return out };
+    // The part of the line inside the box, keeping the colors where it is cut.
+    let cut = |edge: f32| {
+        let i = out.iter().rposition(|(t, _)| *t <= edge)?;
+        let (&(t0, a), &(t1, b)) = (&out[i], out.get(i + 1)?);
+        Some((edge, a.mix(b, (edge - t0) / (t1 - t0).max(f32::EPSILON), false)))
+    };
+    let start = (first.0 < 0.0).then(|| cut(0.0).unwrap_or((0.0, last.1)));
+    let end = (last.0 > 1.0).then(|| cut(1.0).unwrap_or((1.0, first.1)));
+    let inside = out.iter().copied().filter(|(t, _)| (0.0..=1.0).contains(t));
+    let mut cut: Vec<_> = start.into_iter().chain(inside).chain(end).collect();
+    cut.truncate(MAX_STOPS);
+    cut
 }
 
-/// Every stop at the fraction of `line` it was authored at, which can lie outside 0 to 1.
-fn authored_stops(list: &[Stop], current: sheet_css::Rgba, line: f32) -> Vec<(f32, sheet_css::Rgba)> {
+/// Every stop at the fraction of `line` it was authored at, which can lie outside 0 to 1. Colors
+/// mixed in a space Rune doesn't draw, and uneven halfway points, are followed with stops in
+/// between, up to `most` in all.
+pub(crate) fn authored_stops(stops: &Stops, current: sheet_css::Rgba, line: f32, most: usize) -> Vec<(f32, sheet_css::Rgba)> {
+    let list = &stops.list;
     let n = list.len();
     if n == 0 {
         return Vec::new();
@@ -201,17 +211,38 @@ fn authored_stops(list: &[Stop], current: sheet_css::Rgba, line: f32) -> Vec<(f3
         i = end;
     }
     let mut last = f32::NEG_INFINITY;
-    list.iter()
-        .zip(at)
-        .map(|(s, t)| {
-            let t = t.unwrap_or(0.0).max(last);
-            last = t;
-            (t, s.color.resolve(current))
-        })
-        .collect()
+    let at: Vec<f32> = at.into_iter().map(|t| {
+        last = t.unwrap_or(0.0).max(last);
+        last
+    }).collect();
+    let colors: Vec<sheet_css::Rgba> = list.iter().map(|s| s.color.resolve(current)).collect();
+    // The color between stops `i` and `i + 1` at `t`.
+    let between = |i: usize, t: f32| {
+        let span = at[i + 1] - at[i];
+        let mut k = if span > 0.0 { ((t - at[i]) / span).clamp(0.0, 1.0) } else { 1.0 };
+        if let Some(hint) = list[i].hint {
+            let half = ((hint.resolve(line) - at[i]) / span.max(f32::EPSILON)).clamp(0.0, 1.0);
+            k = if half <= 0.0 { 1.0 } else if half >= 1.0 { 0.0 } else { k.powf(0.5f32.ln() / half.ln()) };
+        }
+        stops.space.mix(colors[i], colors[i + 1], k)
+    };
+    let curved = |i: usize| at[i + 1] > at[i] && colors[i] != colors[i + 1] && (stops.space != Space::Srgb || list[i].hint.is_some());
+    let bends = (0..n - 1).filter(|&i| curved(i)).count();
+    let extra = if bends == 0 { 0 } else { most.saturating_sub(n) / bends };
+    let mut out = Vec::with_capacity(n.max(most));
+    for i in 0..n {
+        out.push((at[i], colors[i]));
+        if i + 1 < n && curved(i) {
+            for k in 1..=extra {
+                let t = at[i] + (at[i + 1] - at[i]) * k as f32 / (extra + 1) as f32;
+                out.push((t, between(i, t)));
+            }
+        }
+    }
+    out
 }
 
-fn stops(list: &[Stop], current: sheet_css::Rgba, line: f32) -> Vec<(f32, Color)> {
+fn stops(list: &Stops, current: sheet_css::Rgba, line: f32) -> Vec<(f32, Color)> {
     gradient_stops(list, current, line).into_iter().map(|(at, rgba)| (at, color(rgba))).collect()
 }
 
@@ -223,10 +254,7 @@ fn tile_size(size: &str, w: f32, h: f32, natural: Option<(f32, f32)>) -> Option<
         if v.eq_ignore_ascii_case("auto") {
             return Some(None);
         }
-        let px = match v.strip_suffix('%') {
-            Some(percent) => percent.parse::<f32>().ok()? / 100.0 * full,
-            None => v.trim_end_matches("px").parse().ok()?,
-        };
+        let px = parse_length(v, &Units { em: 16.0, rem: 16.0, vw: 0.0, vh: 0.0 })?.resolve(full)?;
         (px.is_finite() && px >= 0.0).then_some(Some(px))
     };
     let mut parts = size.split_whitespace();
@@ -243,10 +271,28 @@ fn tile_size(size: &str, w: f32, h: f32, natural: Option<(f32, f32)>) -> Option<
     }
 }
 
+/// The color drawn as the box's own fill, unless its backgrounds need it.
+fn own_fill(s: &ComputedStyle) -> Option<sheet_css::Rgba> {
+    let blended = s.effects.as_deref().is_some_and(blends);
+    (!s.clips_to_text() && !blended && s.background_color.is_visible()).then_some(s.background_color)
+}
+
+fn blends(fx: &EffectsStyle) -> bool {
+    !fx.background_blend.is_empty() && !fx.background_images.is_empty()
+}
+
+/// The backgrounds of a `w`×`h` box, the lowest first.
+fn background_layers(s: &ComputedStyle, w: f32, h: f32, fx: &EffectsStyle) -> Vec<Layer> {
+    if blends(fx) {
+        return vec![Layer::Blended];
+    }
+    fx.background_images.iter().enumerate().rev().flat_map(|(k, img)| background_layer(img, s, w, h, fx, k)).collect()
+}
+
 /// The period, along a gradient line `natural` points long, that a `repeating-*` gradient's stops
 /// repeat over.
-pub(crate) fn period(list: &[Stop], current: sheet_css::Rgba, natural: f32) -> Option<f32> {
-    let base = authored_stops(list, current, natural);
+pub(crate) fn period(list: &Stops, current: sheet_css::Rgba, natural: f32) -> Option<f32> {
+    let base = authored_stops(list, current, natural, MAX_PERIOD);
     let (first, last) = (base.first()?, base.last()?);
     let period = (last.0 - first.0) * natural;
     (period.is_finite() && period > 0.01).then_some(period)
@@ -281,6 +327,10 @@ const MAX_COPIES: f32 = 8_000.0;
 /// The most elements the tiles of one background image paint.
 const MAX_TILES: usize = 4_000;
 
+/// The most stops one period of a repeating gradient grows to: a ring adds up to three of its
+/// own, and Rune keeps 16.
+const MAX_PERIOD: usize = 13;
+
 /// The stops of one linear segment, leaving room in Rune's 16 for the edges that hide the rest.
 const SEGMENT: usize = 12;
 
@@ -302,11 +352,11 @@ fn tile_total(repeat: BackgroundRepeat, w: f32, h: f32, tw: f32, th: f32) -> usi
 /// `repeating-*` gradients continue their stop pattern instead of clamping the last colour: this
 /// lays the copies one period apart, from `from` to `from + line`, off a ramp resolved over
 /// `natural`.
-pub(crate) fn repeated(list: &[Stop], current: sheet_css::Rgba, natural: f32, from: f32, line: f32) -> Vec<(f32, sheet_css::Rgba)> {
+pub(crate) fn repeated(list: &Stops, current: sheet_css::Rgba, natural: f32, from: f32, line: f32) -> Vec<(f32, sheet_css::Rgba)> {
     // A pattern too fine to see repeated keeps its plain ramp.
     let fits = |period: &f32| line.is_finite() && line > 0.0 && line / period <= MAX_COPIES;
     let Some(period) = period(list, current, natural).filter(fits) else { return gradient_stops(list, current, natural) };
-    let base = authored_stops(list, current, natural);
+    let base = authored_stops(list, current, natural, MAX_PERIOD);
     let ramp: Vec<_> = base.iter().map(|&(at, rgba)| (at * natural - from, rgba)).collect();
     let start = ramp[0].0;
     let mut out = Vec::new();
@@ -322,16 +372,16 @@ pub(crate) fn repeated(list: &[Stop], current: sheet_css::Rgba, natural: f32, fr
     if out.is_empty() { gradient_stops(list, current, natural) } else { out }
 }
 
-fn repeated_stops(list: &[Stop], current: sheet_css::Rgba, natural: f32, from: f32, line: f32) -> Vec<(f32, Color)> {
+fn repeated_stops(list: &Stops, current: sheet_css::Rgba, natural: f32, from: f32, line: f32) -> Vec<(f32, Color)> {
     repeated(list, current, natural, from, line).into_iter().take(16).map(|(at, rgba)| (at, color(rgba))).collect()
 }
 
 /// A repeating linear gradient over `tile`, or the whole box: one layer while its stops fit in one
 /// Rune gradient, else one per stretch of the line, each transparent outside its own.
-fn linear_segments(angle: f32, ramp: &[(f32, sheet_css::Rgba)], tile: Option<(f32, f32)>, repeat: BackgroundRepeat, most: usize) -> Vec<Layer> {
+fn linear_segments(angle: f32, ramp: &[(f32, sheet_css::Rgba)], tile: Option<(f32, f32)>, spot: Spot, most: usize) -> Vec<Layer> {
     let paint = |st: &[(f32, sheet_css::Rgba)]| st.iter().map(|&(at, rgba)| (at, color(rgba))).collect::<Vec<_>>();
     if ramp.len() <= 16 || ramp.len().div_ceil(SEGMENT - 1) > most {
-        return if ramp.is_empty() { Vec::new() } else { vec![Layer::Linear(angle, paint(&ramp[..ramp.len().min(16)]), tile, repeat)] };
+        return if ramp.is_empty() { Vec::new() } else { vec![Layer::Linear(angle, paint(&ramp[..ramp.len().min(16)]), tile, spot)] };
     }
     let translucent = ramp.iter().any(|(_, rgba)| rgba.a < 1.0);
     let mut out = Vec::new();
@@ -349,7 +399,7 @@ fn linear_segments(angle: f32, ramp: &[(f32, sheet_css::Rgba)], tile: Option<(f3
         if translucent && end < ramp.len() {
             st.push((last.0, color(last.1).alpha(0.0)));
         }
-        out.push(Layer::Linear(angle, st, tile, repeat));
+        out.push(Layer::Linear(angle, st, tile, spot));
         at = end - 1;
     }
     out
@@ -358,14 +408,15 @@ fn linear_segments(angle: f32, ramp: &[(f32, sheet_css::Rgba)], tile: Option<(f3
 /// The tile a `repeating-*` gradient paints when `background-size` leaves it `auto`: whole periods
 /// of its pattern along the gradient line, grown to the box's edges so the tiles join seamlessly.
 /// One period, or as many as keep a fine pattern's tiles few enough to paint.
-fn pattern_tile(angle: f32, list: &[Stop], current: sheet_css::Rgba, w: f32, h: f32) -> Option<(f32, f32)> {
+fn pattern_tile(angle: f32, list: &Stops, current: sheet_css::Rgba, w: f32, h: f32) -> Option<(f32, f32)> {
     let (sin, cos) = (angle.sin().abs(), angle.cos().abs());
     let period = period(list, current, w * sin + h * cos)?;
+    let each = authored_stops(list, current, w * sin + h * cos, MAX_PERIOD).len();
     let mut periods = 1.0;
     loop {
         let tw = if sin > 0.001 { (periods * period / sin).min(w) } else { w };
         let th = if cos > 0.001 { (periods * period / cos).min(h) } else { h };
-        let stops = ((tw * sin + th * cos) / period).ceil() as usize * (list.len() + 1);
+        let stops = ((tw * sin + th * cos) / period).ceil() as usize * (each + 1);
         let segments = if stops <= 16 { 1 } else { stops.div_ceil(SEGMENT - 1) };
         if tw >= 2.0 && th >= 2.0 && tile_count(w, h, tw, th).saturating_mul(segments) <= MAX_TILES {
             return Some((tw, th));
@@ -379,11 +430,11 @@ fn pattern_tile(angle: f32, list: &[Stop], current: sheet_css::Rgba, w: f32, h: 
 
 /// `repeating-radial-gradient` rings: a gradient carries at most 16 stops, so each period paints as
 /// its own radial layer, transparent inside the ring it covers.
-fn radial_rings(center: [f32; 2], r: [f32; 2], list: &[Stop], current: sheet_css::Rgba, tile: Option<(f32, f32)>, repeat: BackgroundRepeat, w: f32, h: f32) -> Vec<Layer> {
-    let ramp: Vec<_> = authored_stops(list, current, r[0]).into_iter().map(|(at, rgba)| (at * r[0], rgba)).collect();
+fn radial_rings(center: [f32; 2], r: [f32; 2], list: &Stops, current: sheet_css::Rgba, tile: Option<(f32, f32)>, spot: Spot, w: f32, h: f32) -> Vec<Layer> {
+    let ramp: Vec<_> = authored_stops(list, current, r[0], MAX_PERIOD).into_iter().map(|(at, rgba)| (at * r[0], rgba)).collect();
     let single = || {
         let st = repeated_stops(list, current, r[0], 0.0, r[0]);
-        if st.is_empty() { Vec::new() } else { vec![Layer::Radial(center, r, st, tile, repeat)] }
+        if st.is_empty() { Vec::new() } else { vec![Layer::Radial(center, r, st, tile, spot)] }
     };
     let Some(period) = period(list, current, r[0]) else { return single() };
     let start = ramp[0].0;
@@ -392,9 +443,9 @@ fn radial_rings(center: [f32; 2], r: [f32; 2], list: &[Stop], current: sheet_css
     let rings = ((r[0] - start) / period).ceil() as i32 - first;
     // Every ring layer draws the image's whole tile grid, so the rings and the tiles share one
     // element budget; past it the pattern falls back to a single repeated ramp.
-    let tiles = tile.map_or(1, |(tw, th)| tile_total(repeat, w, h, tw, th));
+    let tiles = tile.map_or(1, |(tw, th)| tile_total(spot.1, w, h, tw, th));
     // A ring adds up to three stops of its own to the pattern's, and Rune keeps 16.
-    if !(1..=64).contains(&rings) || rings as usize * tiles > MAX_TILES || ramp.len() > 13 {
+    if !(1..=64).contains(&rings) || rings as usize * tiles > MAX_TILES || ramp.len() > MAX_PERIOD {
         return single();
     }
     // An opaque ring is covered by the next one; a translucent one has to end where that begins.
@@ -420,15 +471,21 @@ fn radial_rings(center: [f32; 2], r: [f32; 2], list: &[Stop], current: sheet_css
             } else if translucent {
                 st.push((1.0, color(outer).alpha(0.0)));
             }
-            Some(Layer::Radial(center, [hi, r[1] * hi / r[0]], st, tile, repeat))
+            Some(Layer::Radial(center, [hi, r[1] * hi / r[0]], st, tile, spot))
         })
         .collect()
 }
 
-pub(crate) fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, size: Option<&String>, repeat: BackgroundRepeat, index: usize) -> Vec<Layer> {
+/// Where a tiled layer starts in its box, and the axes it repeats on.
+pub(crate) type Spot = ([f32; 2], BackgroundRepeat);
+
+pub(crate) fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, fx: &EffectsStyle, index: usize) -> Vec<Layer> {
     // A layer tiled by `background-size` (grid paper, dots) repeats its first tile on the axes
     // `background-repeat` names; `no-repeat` paints that one tile at its position in the box.
-    let tile = size.and_then(|size| tile_size(size, w, h, None));
+    let Tiles { rect: [x, y, ..], repeat } = Placement::background(fx).tiles(index, w, h, None);
+    let moved = x.abs() > 0.01 || y.abs() > 0.01;
+    let tile = fx.background_size_for(index).and_then(|size| tile_size(size, w, h, None)).or_else(|| moved.then_some((w, h)));
+    let spot = ([x, y], repeat);
     // Only an axis that tiles needs a tile wide enough to repeat: a `no-repeat` rule can be 1px.
     let (across, down) = repeat.tiles();
     let sized = tile.filter(|&(tw, th)| {
@@ -440,114 +497,77 @@ pub(crate) fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, s
             let line = |(bw, bh): (f32, f32)| (bw * angle.sin()).abs() + (bh * angle.cos()).abs();
             if !*repeating {
                 let st = stops(st, s.color, line(sized.unwrap_or((w, h))));
-                return if st.is_empty() { Vec::new() } else { vec![Layer::Linear(*angle, st, sized, repeat)] };
+                return if st.is_empty() { Vec::new() } else { vec![Layer::Linear(*angle, st, sized, spot)] };
             }
             // A repeating gradient without a size of its own tiles its pattern. Its line starts at
             // the box's corner the angle points away from, while the tiles start at the top left:
             // `from` is how far along the line the first tile begins. Those tiles are the painter's
             // own, so they cover the box whatever `background-repeat` says.
-            let (tile, natural, from, repeat) = match tile {
-                Some(_) => (sized, line(sized.unwrap_or((w, h))), 0.0, repeat),
+            let (tile, natural, from, spot) = match tile {
+                Some(_) => (sized, line(sized.unwrap_or((w, h))), 0.0, spot),
                 None => {
                     let tile = pattern_tile(*angle, st, s.color, w, h);
                     let from = tile.map_or(0.0, |(tw, th)| (w - tw) * (-angle.sin()).max(0.0) + (h - th) * angle.cos().max(0.0));
-                    (tile, line((w, h)), from, BackgroundRepeat::Repeat)
+                    (tile, line((w, h)), from, ([0.0; 2], BackgroundRepeat::Repeat))
                 }
             };
             let (tw, th) = tile.unwrap_or((w, h));
             let ramp = repeated(st, s.color, natural, from, line((tw, th)));
-            linear_segments(*angle, &ramp, tile, repeat, MAX_TILES / tile_total(repeat, w, h, tw, th).max(1))
+            linear_segments(*angle, &ramp, tile, spot, MAX_TILES / tile_total(spot.1, w, h, tw, th).max(1))
         }
-        Image::Radial { center, circle, stops: st, repeating } => {
+        Image::Radial { center, circle, reach, stops: st, repeating } => {
             // `background-size` shrinks the gradient to its tile, which then repeats (dot grids).
             let (bw, bh) = sized.unwrap_or((w, h));
-            // `farthest-corner`, as CSS defaults.
-            let (cx, cy) = (center[0] * bw, center[1] * bh);
-            let fx = cx.max(bw - cx);
-            let fy = cy.max(bh - cy);
-            let r: [f32; 2] = if *circle {
-                let d = (fx * fx + fy * fy).sqrt();
-                [d, d]
-            } else {
-                [fx * std::f32::consts::SQRT_2, fy * std::f32::consts::SQRT_2]
-            };
+            let r = reach.radii(*center, *circle, bw, bh);
             if *repeating {
-                return radial_rings(*center, r, st, s.color, sized, repeat, w, h);
+                return radial_rings(*center, r, st, s.color, sized, spot, w, h);
             }
             let st = stops(st, s.color, r[0]);
             if st.is_empty() {
                 return Vec::new();
             }
-            vec![Layer::Radial(*center, r, st, sized, repeat)]
+            vec![Layer::Radial(*center, r, st, sized, spot)]
         }
         Image::Conic { from, center, stops: st } => {
             let st = stops(st, s.color, 0.0);
-            if st.is_empty() {
-                return Vec::new();
-            }
-            vec![Layer::Conic(*center, *from, st)]
+            if st.is_empty() { Vec::new() } else { vec![Layer::Conic(*center, *from, st, sized, spot)] }
         }
-        Image::Url(_) => vec![Layer::Image(index, repeat)],
+        Image::Url(_) => vec![Layer::Image(index)],
     }
 }
 
+/// `paint` over the whole box, or over each `tile` that shows in it.
+fn tiled(base: El, tile: Option<(f32, f32)>, (at, repeat): Spot, w: f32, h: f32, radii: [f32; 4], paint: impl Fn(El) -> El) -> El {
+    let Some((tw, th)) = tile else { return paint(base.corners(radii)) };
+    let tiles = Tiles { rect: [at[0], at[1], tw, th], repeat };
+    base.clip_corners(radii).children(tiles.corners(w, h).into_iter().map(|[x, y]| paint(el().absolute(x, y).size(tw, th))))
+}
+
 fn draw_layer(layer: Layer, s: &ComputedStyle, w: f32, h: f32, radii: [f32; 4], images: &crate::Images) -> Option<El> {
-    let base = el().absolute(0.0, 0.0).size(w, h).corners(radii);
+    let base = el().absolute(0.0, 0.0).size(w, h);
     match layer {
-        Layer::Linear(angle, st, None, _) => Some(base.linear_gradient(angle, st)),
-        Layer::Linear(angle, st, Some((tw, th)), repeat) => {
-            let mut layer = base.clip_corners(radii);
-            let (cols, rows) = tiles(repeat, w, h, tw, th);
-            for r in 0..rows {
-                for c in 0..cols {
-                    layer = layer.child(el().absolute(c as f32 * tw, r as f32 * th).size(tw, th).linear_gradient(angle, &st));
-                }
+        Layer::Blended => {
+            let base = base.corners(radii);
+            match effect::blended(s, w, h, images) {
+                Some(mixed) => Some(base.pixels(&mixed)),
+                // A picture is missing: the color below still shows.
+                None => s.background_color.is_visible().then(|| base.fill(color(s.background_color))),
             }
-            Some(layer)
         }
-        Layer::Radial(center, r, st, None, _) => Some(base.radial_gradient(center, r, st)),
-        Layer::Radial(center, r, st, Some((tw, th)), repeat) => {
-            let mut layer = base.clip_corners(radii);
-            let (cols, rows) = tiles(repeat, w, h, tw, th);
-            for row in 0..rows {
-                for col in 0..cols {
-                    layer = layer.child(el().absolute(col as f32 * tw, row as f32 * th).size(tw, th).radial_gradient(center, r, &st));
-                }
-            }
-            Some(layer)
-        }
-        Layer::Conic(center, from, st) => Some(base.conic_gradient(center, from, st)),
-        Layer::Image(index, repeat) => {
+        Layer::Linear(angle, st, tile, spot) => Some(tiled(base, tile, spot, w, h, radii, |e| e.linear_gradient(angle, &st))),
+        Layer::Radial(center, r, st, tile, spot) => Some(tiled(base, tile, spot, w, h, radii, |e| e.radial_gradient(center, r, &st))),
+        Layer::Conic(center, from, st, tile, spot) => Some(tiled(base, tile, spot, w, h, radii, |e| e.conic_gradient(center, from, &st))),
+        Layer::Image(index) => {
             let fx = s.effects.as_deref()?;
             let Image::Url(src) = fx.background_images.get(index)? else { return None };
-            let size = fx.background_size_for(index);
             let (px, natural) = images.get(src)?;
+            let tiles = Placement::background(fx).tiles(index, w, h, Some(natural));
+            let Tiles { rect: [x, y, tw, th], repeat } = tiles;
             let layer = base.clip_corners(radii);
-            Some(match size.map(|z| z.trim()) {
-                Some("cover") => layer.child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill)),
-                Some("contain") if repeat == BackgroundRepeat::NoRepeat => layer.child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fit)),
-                _ => {
-                    // `auto`: the image at its own size, as CSS draws it.
-                    let (tw, th) = if size.is_some_and(|size| size.trim() == "contain") {
-                        let [_, _, tw, th] = fitted(sheet_css::style::ObjectFit::Contain, natural, w, h);
-                        (tw, th)
-                    } else {
-                        size.and_then(|size| tile_size(size, w, h, Some(natural))).unwrap_or(natural)
-                    };
-                    if repeat == BackgroundRepeat::Repeat {
-                        layer.pixels_wrap(&px, [0.0, 0.0, tw, th], rune::PixelsWrap::Repeat)
-                    } else {
-                        let (cols, rows) = tiles(repeat, w, h, tw, th);
-                        let mut grid = layer;
-                        for r in 0..rows {
-                            for c in 0..cols {
-                                grid = grid.child(el().absolute(c as f32 * tw, r as f32 * th).size(tw, th).pixels(&px));
-                            }
-                        }
-                        grid
-                    }
-                }
-            })
+            if repeat == BackgroundRepeat::Repeat {
+                return Some(layer.pixels_wrap(&px, [x, y, tw, th], rune::PixelsWrap::Repeat));
+            }
+            Some(layer.children(tiles.corners(w, h).into_iter().map(|[x, y]| el().absolute(x, y).size(tw, th).pixels(&px))))
         }
     }
 }
@@ -1200,7 +1220,15 @@ pub fn svg_paints(styled: &StyledTree, id: &str) -> Vec<(String, SvgPaintKind, O
     paints
 }
 
-fn svg(styled: &StyledTree, b: &LaidBox) -> Leaf {
+fn svg(doc: &Document, styled: &StyledTree, b: &LaidBox) -> Leaf {
+    if let Some(px) = picture::draw(doc, styled, b) {
+        let s = &styled.nodes[b.styled].style;
+        let shadows = s.drop_shadows().iter().rev().filter_map(|shadow| {
+            let ink = shadow.color.resolve(s.color);
+            Some((shadow.x, shadow.y, ink.a, shadow.blur, effect::silhouette(&px, ink)?))
+        }).collect();
+        return Leaf::Picture(px, shadows);
+    }
     let node = &styled.nodes[b.styled];
     let (w, h) = (b.rect[2], b.rect[3]);
     let vb: Vec<f32> = node
@@ -1240,12 +1268,178 @@ fn svg(styled: &StyledTree, b: &LaidBox) -> Leaf {
     Leaf::Svg(paths(None), shadows)
 }
 
+thread_local! {
+    /// Set while a layer's backdrop is drawn again.
+    static BEHIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl Paint<'_> {
+    /// How box `c` mixes with what its parent drew before it, when only a shader can.
+    fn mix(&self, c: usize) -> Option<Mix> {
+        let b = &self.layout.boxes[c];
+        match self.styled.nodes[b.styled].style.effects.as_deref()?.blend {
+            Blend::Mixed(mix) if !b.anonymous => Some(mix),
+            _ => None,
+        }
+    }
+
+    /// Whether what lies behind box `i` shows through it and mixes with its layers: it has no
+    /// solid color, and no effect or place in the stack that makes a group of them.
+    fn see_through(&self, i: usize) -> bool {
+        let b = &self.layout.boxes[i];
+        let s = &self.styled.nodes[b.styled].style;
+        b.anonymous || s.background_color.a < 1.0 && s.opacity >= 1.0 && s.transforms().is_empty()
+            && (s.position == Position::Static || s.z_index.is_none())
+            && s.effects.as_deref().is_none_or(|fx| {
+                fx.blend == Blend::Normal && fx.clip.is_none() && fx.mask_images.is_empty() && fx.color_filters.is_empty()
+                    && fx.filter_blur == 0.0 && fx.backdrop_blur == 0.0 && fx.brightness == 1.0 && fx.drop_shadows.is_empty()
+            })
+    }
+
+    /// Adds child `c` of box `i` to the children drawn before it.
+    fn stack(&self, i: usize, c: usize, child: El, live: &dyn Fn(&str) -> Option<El>, drawn: &mut Vec<El>) {
+        let Some(mix) = self.mix(c) else { return drawn.push(child) };
+        let b = &self.layout.boxes[i];
+        let s = &self.styled.nodes[b.styled].style;
+        let [x, y, w, h] = b.rect;
+        // Each such layer draws what is behind it again, so a deep stack would grow without end.
+        const MOST: usize = 4;
+        if b.children.iter().filter(|&&k| self.mix(k).is_some()).position(|&k| k == c).is_none_or(|n| n >= MOST) {
+            return drawn.push(child);
+        }
+        let [x0, y0, x1, y1] = self.layout.boxes[c].paint_bounds;
+        let inside = [x0.max(x), y0.max(y), x1.min(x + w), y1.min(y + h)];
+        let whole = [x0, y0, x1, y1] == inside || s.overflow_x != sheet_css::style::Overflow::Visible;
+        let area = if whole { inside } else { [x0, y0, x1, y1] };
+        let [x0, y0, x1, y1] = area;
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        // Through clear boxes the layer also mixes with what their parents drew before them.
+        let mut under = vec![(i, c)];
+        while let Some(&(at, _)) = under.last()
+            && self.see_through(at)
+            && !BEHIND.get()
+            && let Some(parent) = self.layout.boxes.iter().position(|b| b.children.contains(&at)).filter(|&parent| parent != 0)
+        {
+            under.push((parent, at));
+        }
+        let lowest = under[under.len() - 1].0;
+        let mut behind = Vec::new();
+        for &(at, next) in under.iter().rev() {
+            let b = &self.layout.boxes[at];
+            let s = &self.styled.nodes[b.styled].style;
+            let [bx, by, w, h] = b.rect;
+            let mut parts = Vec::new();
+            if !b.anonymous && at != lowest && let Some(fill) = own_fill(s) {
+                parts.push(el().absolute(0.0, 0.0).size(w, h).corners(corners(s, w, h)).fill(color(fill)));
+            }
+            if let Some(fx) = s.effects.as_deref().filter(|fx| !b.anonymous && !fx.clip_text) {
+                parts.extend(background_layers(s, w, h, fx).into_iter().filter_map(|layer| draw_layer(layer, s, w, h, corners(s, w, h), self.images)));
+            }
+            if at == i {
+                parts.extend(drawn.iter().cloned());
+                behind.append(&mut parts);
+                continue;
+            }
+            // Drawing those again doesn't look further back, or a row of them would never end.
+            BEHIND.set(true);
+            for &k in in_paint_order(self.layout, self.styled, &b.children).iter().take_while(|&&k| k != next) {
+                if !outside(&self.layout.boxes[k], area) && let Some(child) = self.boxed(k, [bx, by], live) {
+                    self.stack(at, k, child, live, &mut parts);
+                }
+            }
+            BEHIND.set(false);
+            if !parts.is_empty() {
+                behind.push(el().absolute(bx - x, by - y).size(w, h).children(parts));
+            }
+        }
+        // The color all that stands on, through any clear boxes around it.
+        let mut ground = sheet_css::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+        for i in std::iter::successors(Some(self.layout.boxes[lowest].styled), |&i| self.styled.nodes[i].parent) {
+            let under = self.styled.nodes[i].style.background_color;
+            let a = ground.a + under.a * (1.0 - ground.a);
+            if a > 0.0 {
+                let over = |top: f32, below: f32| (top * ground.a + below * under.a * (1.0 - ground.a)) / a;
+                ground = sheet_css::Rgba { r: over(ground.r, under.r), g: over(ground.g, under.g), b: over(ground.b, under.b), a };
+            }
+            if a >= 1.0 {
+                break;
+            }
+        }
+        let mixed = effect::Mixed { mix, behind, layer: child, ground, area: [x0 - x, y0 - y, x1 - x0, y1 - y0] };
+        let own = !b.anonymous && s.background_color.a >= 1.0;
+        drawn.push(match mixed.exact().filter(|_| own && whole) {
+            Some(layer) => el().absolute(0.0, 0.0).size(w, h).clip_corners(corners(s, w, h)).child(layer),
+            None => mixed.packed(),
+        });
+    }
+
+    /// A paragraph as box `i` shows it: its text, the backgrounds that fill letters, and its outline.
+    fn text(&self, text: Text, run: &TextRun, i: usize, w: f32, h: f32) -> El {
+        let cut = text.cut.clone();
+        let whole = run;
+        let run = cut.as_deref().unwrap_or(run);
+        let strokes = record::strokes(run);
+        if text.fills.is_empty() && !text.filled && strokes.is_empty() {
+            return text_el(text, whole, w, h, self.scale);
+        }
+        let ink = || text_el(record::Text::plain(run), run, w, h, self.scale);
+        let mut out = el().size(w, h);
+        let outline = |stroke: &record::Stroke| {
+            let pad = stroke.width.ceil() + 1.0;
+            let (pw, ph) = (w + pad * 2.0, h + pad * 2.0);
+            let ink = text_el(record::Text::part(run, &stroke.ranges), run, w, h, self.scale);
+            let letters = el().absolute(-pad, -pad).size(pw, ph).child(ink.absolute(pad, pad));
+            effect::stroke_text(letters, stroke.width, stroke.ink, pw, ph)
+        };
+        out = out.children(strokes.iter().filter(|s| s.under).map(outline));
+        if text.filled {
+            let b = &self.layout.boxes[i];
+            let owner = &self.styled.nodes[b.styled];
+            let rect = owner.node_id().and_then(|id| self.layout.by_node.get(id)).map_or(b.rect, |&o| self.layout.boxes[o].rect);
+            let [x, y] = [rect[0] - b.rect[0], rect[1] - b.rect[1]];
+            let letters = el().absolute(x, y).size(rect[2], rect[3]).child(ink().absolute(-x, -y));
+            out = out.children(effect::fill_text(letters, &owner.style, rect[2], rect[3], self.images));
+        }
+        for &([x, y, fw, fh], node) in &text.fills {
+            let letters = el().absolute(x, y).size(fw, fh).clip_corners([0.0; 4]).child(ink().absolute(-x, -y));
+            out = out.children(effect::fill_text(letters, &self.styled.nodes[node].style, fw, fh, self.images));
+        }
+        out = out.child(text_el(text, whole, w, h, self.scale).absolute(0.0, 0.0));
+        out.children(strokes.iter().filter(|s| !s.under).map(outline))
+    }
+}
+
 fn text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
+    if let Some(detail) = run.detail.as_deref().filter(|d| d.is_vertical()) {
+        // Lay the lines out along the box's height, then turn them on their side.
+        let turn = if detail.writing == Writing::SidewaysLr { -std::f32::consts::FRAC_PI_2 } else { std::f32::consts::FRAC_PI_2 };
+        let slack = crate::text_host::slack(run, [w, h]);
+        let line = flat_text_el(text, run, h, w, scale);
+        return el().size(w, h).child(line.absolute((w - h) / 2.0 - slack, (h - w) / 2.0).rotate(turn));
+    }
+    flat_text_el(text, run, w, h, scale)
+}
+
+fn flat_text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
     let whole = run;
     let run = text.cut.as_deref().unwrap_or(run);
     let width = if run.wrap { crate::text_host::paint_width(w, scale) } else { w };
     let mut t = rich(run.text.clone(), text.spans).font(text.font).color(text.ink).w(width).h(h)
-        .span_styles(text.styles).span_boxes(text.boxes);
+        .span_styles(text.styles).span_boxes(text.boxes).text_decorations(text.lines);
+    if run.base.fixed_lines {
+        t = t.line_height_mode(rune::text::LineHeightMode::Absolute);
+    }
+    if let Some(detail) = run.detail.as_deref() {
+        let indent = detail.indent_in(w);
+        if indent != 0.0 {
+            t = t.text_indent(indent);
+        }
+        if run.wrap && detail.wrapping() != WordBreak::Normal {
+            t = t.wrap_anywhere();
+        }
+    }
     t = t.dir(if run.direction.is_rtl() { rune::Direction::Rtl } else { rune::Direction::Ltr });
     t = match run.logical_align() {
         TextAlign::Center => t.align(Align::Center),
@@ -1291,6 +1485,14 @@ pub fn in_paint_order<'a>(layout: &Layout, styled: &StyledTree, kids: &'a [usize
     let mut sorted = kids.to_vec();
     sorted.sort_by_key(layer);
     Cow::Owned(sorted)
+}
+
+fn outlined(e: El, s: &ComputedStyle, radii: [f32; 4], w: f32, h: f32) -> El {
+    match s.effects.as_deref().and_then(|fx| effect::outline(fx, radii, w, h)) {
+        Some(Ok(ring)) => e.child(ring),
+        Some(Err((width, offset, ink))) => e.outline(width, offset, ink),
+        None => e,
+    }
 }
 
 fn media_layer(px: rune::Pixels, w: f32, h: f32, radii: [f32; 4]) -> El {
@@ -1357,7 +1559,7 @@ impl Paint<'_> {
             }
             let op = Op::new(self.doc, self.styled, self.layout, i);
             let Op::Text(text, _) = op else { return None };
-            let text = text_el(text, run, w, h, self.scale);
+            let text = self.text(text, run, i, w, h);
             return Some(match id {
                 Some(id) if !b.anonymous => text.key(id.to_owned()).absolute(rect[0], rect[1]),
                 _ => text.absolute(rect[0], rect[1]),
@@ -1388,7 +1590,8 @@ impl Paint<'_> {
             || legible_text_wrapper
             || (sw >= 10.0 && sh >= 10.0 && (depth < 2 || lod > 0.15 || (sw >= 18.0 && sh >= 18.0)));
         let media = id.and_then(|id| self.media.frame(id));
-        let fill = (!b.anonymous && s.background_color.is_visible()).then(|| color(s.background_color));
+        let fills_text = s.clips_to_text();
+        let fill = own_fill(s).filter(|_| !b.anonymous).map(color);
         let sides = [s.border.top, s.border.right, s.border.bottom, s.border.left];
         let widths = sides.map(|side| side.used_width());
         let border = (!b.anonymous).then(|| {
@@ -1396,7 +1599,7 @@ impl Paint<'_> {
         }).flatten();
         let has_image = matches!(b.content, Content::Image { .. });
         let has_svg = matches!(b.content, Content::Svg);
-        let has_bg_layers = !b.anonymous && s.effects.as_deref().is_some_and(|fx| !fx.background_images.is_empty());
+        let has_bg_layers = !b.anonymous && !fills_text && s.effects.as_deref().is_some_and(|fx| !fx.background_images.is_empty());
         let has_visual = fill.is_some() || border.is_some() || media.is_some() || has_image || has_svg || has_bg_layers;
         if depth > 0 && !recurse && !has_visual {
             return None;
@@ -1405,7 +1608,7 @@ impl Paint<'_> {
         if recurse && !b.children.is_empty() {
             for &c in in_paint_order(self.layout, self.styled, &b.children).iter() {
                 if let Some(child) = self.draw_lod(c, [x, y], lod, depth + 1, live, wrap) {
-                    children.push(child);
+                    self.stack(i, c, child, live, &mut children);
                 }
             }
         }
@@ -1435,34 +1638,30 @@ impl Paint<'_> {
             if depth == 0 && lod > 0.15 && let Some(fx) = s.effects.as_deref() {
                 // CSS puts the first shadow on top, Rune the last.
                 for sh in fx.shadows.iter().rev() {
-                    e = e.box_shadow(Shadow {
+                    e = e.shadow_outside().box_shadow(Shadow {
                         x: sh.x, y: sh.y, blur: sh.blur, spread: sh.spread,
                         color: color(sh.color.resolve(s.color)), inset: sh.inset,
                     });
                 }
             }
+            e = outlined(effect::apply(e, s, w, h, self.images), s, radii, w, h);
             if clips && !children.is_empty() {
                 e = e.clip_corners(radii);
             }
             if has_bg_layers && let Some(fx) = s.effects.as_deref() {
-                for (k, img) in fx.background_images.iter().enumerate().rev() {
-                    let size = fx.background_size_for(k);
-                    let repeat = fx.background_repeat_for(k);
-                    let layers = background_layer(img, s, w, h, size, repeat, k)
-                        .into_iter()
-                        .filter_map(|layer| draw_layer(layer, s, w, h, radii, self.images));
-                    for layer in layers {
-                        e = e.child(layer);
-                    }
-                }
+                e = e.children(background_layers(s, w, h, fx).into_iter().filter_map(|layer| draw_layer(layer, s, w, h, radii, self.images)));
             }
         }
         if let Some(px) = media {
             e = e.child(media_layer(px, w, h, radii));
         }
         if has_svg {
-            let Leaf::Svg(shape, _) = svg(self.styled, b) else { unreachable!() };
-            e = e.child(el().absolute(0.0, 0.0).size(w, h).shape(shape));
+            let layer = el().absolute(0.0, 0.0).size(w, h);
+            e = e.child(match svg(self.doc, self.styled, b) {
+                Leaf::Svg(shape, _) => layer.shape(shape),
+                Leaf::Picture(px, _) => layer.pixels_fit(&px, rune::SurfaceFit::Fill),
+                Leaf::Field(..) => layer,
+            });
         } else if let Content::Image { src } = &b.content {
             let frame = el().absolute(0.0, 0.0).size(w, h).clip_corners(radii);
             e = e.child(match self.images.get(src) {
@@ -1518,7 +1717,7 @@ impl Paint<'_> {
             Op::Hidden => return None,
             Op::Text(text, shadows) => {
                 let Content::Text(run) = &b.content else { return None };
-                let text = text_el(text, run, w, h, self.scale);
+                let text = self.text(text, run, i, w, h);
                 if b.anonymous && shadows.is_empty() {
                     return Some(text.absolute(rect[0], rect[1]));
                 }
@@ -1534,7 +1733,7 @@ impl Paint<'_> {
                 let child = &self.layout.boxes[b.children[0]];
                 let Content::Text(run) = &child.content else { return None };
                 let [tx, ty, tw, th] = child.rect;
-                let text = text_el(text, run, tw, th, self.scale);
+                let text = self.text(text, run, b.children[0], tw, th);
                 let text = if let Some(px) = media {
                     let radii = corners(s, w, h);
                     let e = if radii.iter().any(|r| *r > 0.0) { base().corners(radii) } else { base() };
@@ -1561,13 +1760,14 @@ impl Paint<'_> {
             }
             if let Some((widths, ink, dash)) = group.border {
                 e = e.border_sides(widths, ink);
-                if let Some(d) = dash {
-                    e = e.border_dash(d, d);
+                if let Some([on, off]) = dash {
+                    e = e.border_dash(on, off);
                 }
             }
             for shadow in group.shadows {
-                e = e.box_shadow(shadow);
+                e = e.shadow_outside().box_shadow(shadow);
             }
+            e = effect::apply(e, s, w, h, self.images);
             if s.opacity < 0.999 {
                 e = if b.children.is_empty() && !matches!(b.content, Content::Svg) { e.opacity(s.opacity) } else { e.layer_opacity(s.opacity) };
             }
@@ -1590,6 +1790,10 @@ impl Paint<'_> {
                     e = e.child(layer);
                 }
             }
+            if group.sides {
+                e = effect::border_layers(&[s.border.top, s.border.right, s.border.bottom, s.border.left], radii, w, h).into_iter().fold(e, El::child);
+            }
+            e = outlined(e, s, radii, w, h);
         }
         if let Some(px) = media {
             e = e.child(media_layer(px, w, h, radii));
@@ -1603,9 +1807,15 @@ impl Paint<'_> {
                     }
                     e = e.child(svg.child(el().absolute(0.0, 0.0).size(w, h).shape(shape)).absolute(0.0, 0.0));
                 }
+                Leaf::Picture(px, shadows) => {
+                    for (x, y, alpha, blur, shape) in shadows {
+                        e = e.child(el().absolute(x, y).size(w, h).pixels_fit(&shape, rune::SurfaceFit::Fill).layer_opacity(alpha).blur(blur));
+                    }
+                    e = e.child(el().absolute(0.0, 0.0).size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill));
+                }
                 Leaf::Field([left, top, inner, line], text) => {
                     let Content::Field(run) = &b.content else { return None };
-                    e = e.child(text_el(text, run, inner, line, self.scale).absolute(left, top));
+                    e = e.child(self.text(text, run, i, inner, line).absolute(left, top));
                 }
             }
         } else if let Content::Image { src } = &b.content {
@@ -1619,19 +1829,22 @@ impl Paint<'_> {
                 None => frame.fill(Color::BLACK.alpha(0.06)),
             });
         }
+        let mut drawn = Vec::with_capacity(b.children.len());
         if let Some(frame) = frame {
             for _ in &b.children {
-                if let Some(child) = self.draw(frame.next_index()?, [x, y], live, wrap, Some(frame)) {
-                    e = e.child(child);
+                let c = frame.next_index()?;
+                if let Some(child) = self.draw(c, [x, y], live, wrap, Some(frame)) {
+                    self.stack(i, c, child, live, &mut drawn);
                 }
             }
         } else {
             for &c in in_paint_order(self.layout, self.styled, &b.children).iter() {
                 if let Some(child) = self.boxed_with(c, [x, y], live, wrap) {
-                    e = e.child(child);
+                    self.stack(i, c, child, live, &mut drawn);
                 }
             }
         }
+        e = e.children(drawn);
         if let Some(id) = id {
             e = wrap(id, rect, group.clips, e);
         }

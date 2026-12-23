@@ -62,11 +62,16 @@ impl Reveal {
             {
                 // A short heading can occupy a full-width box. Use the actual
                 // shaped lines so their alignment and wrapping survive the fade.
-                let [x, y, width, _] = ed.layout.boxes[*child].rect;
-                let lines = sheet_render::text_host::review_text_boxes(run, width, 0, run.text.len())
+                let [x, y, width, height] = ed.layout.boxes[*child].rect;
+                let lines = sheet_render::text_host::review_text_boxes(run, [width, height], 0, run.text.len())
                     .into_iter().take(6).map(|[l, t, width, height]| {
-                        let line = (style.font_size * 0.7).min(height);
-                        [x - b.rect[0] + l, y - b.rect[1] + t + (height - line) * 0.5, width, line]
+                        let (l, t) = (x - b.rect[0] + l, y - b.rect[1] + t);
+                        let line = |across: f32| (style.font_size * 0.7).min(across);
+                        if run.is_vertical() {
+                            [l + (width - line(width)) * 0.5, t, line(width), height]
+                        } else {
+                            [l, t + (height - line(height)) * 0.5, width, line(height)]
+                        }
                     }).collect();
                 Shape::Text(lines)
             } else {

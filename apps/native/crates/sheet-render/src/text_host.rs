@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
-use rune::text::{Alignment, BrokenParagraph, Span, SpanBox, SpanBoxRun, SpanStyle};
+use rune::text::{Alignment, BrokenParagraph, Span, SpanBox, SpanBoxRun, SpanStyle, TextDecoration};
 use rune::{Color, Family, TextStyle};
 use sheet_css::Rgba;
+use sheet_css::style::{DecorationLine, TextDetail, WordBreak};
 use sheet_layout::{Host, TextRun};
 
 const FIT_SLACK: f32 = 1.0 / 256.0;
@@ -125,6 +126,85 @@ pub fn style(run: &TextRun) -> TextStyle {
     s
 }
 
+/// Lines under and through the text, when plain underlines can't show them.
+pub(crate) fn decorations(run: &TextRun, w: f32, tint: Option<Color>) -> Vec<TextDecoration> {
+    use sheet_css::style::LineStyle;
+    let plain = |detail: &Option<Arc<TextDetail>>| detail.as_deref().is_none_or(|d| d.line == DecorationLine::default());
+    let struck = run.line_through || run.spans.iter().any(|s| s.line_through);
+    if !struck && plain(&run.detail) && run.spans.iter().all(|s| plain(&s.detail)) {
+        return Vec::new();
+    }
+    // Rune shifts a line from where the font puts it; CSS measures from the baseline.
+    let shift = |by: f32| {
+        by - with_review_text(run, f32::MAX, |layout, _| {
+            layout.shaped.font_metrics.first().map_or(2.0, |m| if m.underline_offset < 0.0 { (-m.underline_offset).max(1.0) } else { 2.0 })
+        })
+    };
+    let draw = |range: std::ops::Range<usize>, kind: TextDecoration, detail: Option<&Arc<TextDetail>>, ink: Rgba| {
+        let line = detail.map(|d| d.line).unwrap_or_default();
+        let ink = color(line.color.unwrap_or(ink));
+        let mut out = kind.with_range(range).color(tint.map_or(ink, |t| t.alpha(t.a * ink.a)));
+        out = match line.style {
+            LineStyle::Solid => out,
+            LineStyle::Double => out.double(),
+            LineStyle::Dotted => out.dotted(),
+            LineStyle::Dashed => out.dashed(),
+            LineStyle::Wavy => out.wavy(),
+        };
+        if let Some(thickness) = line.thickness {
+            out = out.thickness(thickness);
+        }
+        match line.offset {
+            Some(offset) if out.decoration_line() == rune::text::DecorationLine::Underline => out.offset(shift(offset)),
+            _ => out,
+        }
+    };
+    let mut breaks: Vec<usize> = run.text.match_indices('\n').map(|(at, _)| at + 1).collect();
+    if run.wrap {
+        with_review_text(run, w, |layout, _| breaks.extend((0..layout.len()).filter_map(|i| Some(layout.get(i)?.text_range().end))));
+        breaks.sort_unstable();
+        breaks.dedup();
+    }
+    let mut out = Vec::new();
+    let mut add = |range: std::ops::Range<usize>, under: bool, through: bool, detail: Option<&Arc<TextDetail>>, ink: Rgba| {
+        // Line by line, or a line would run on under the space or break that ends it.
+        let mut start = range.start;
+        for end in breaks.iter().copied().filter(|&at| at > range.start && at < range.end).chain([range.end]) {
+            let line = run.text.get(start..end).unwrap_or_default();
+            let kept = if breaks.contains(&end) { line.trim_end_matches([' ', '\n']) } else { line };
+            let range = start..start + kept.len();
+            start = end;
+            if range.is_empty() {
+                continue;
+            }
+            if under {
+                out.push(draw(range.clone(), TextDecoration::underline(0..0), detail, ink));
+            }
+            if through {
+                out.push(draw(range, TextDecoration::strikethrough(0..0), detail, ink));
+            }
+        }
+    };
+    add(0..run.text.len(), run.underline, run.line_through, run.detail.as_ref(), run.base.color);
+    for s in &run.spans {
+        add(s.start..s.end, s.underline.is_some(), s.line_through, s.detail.as_ref().or(run.detail.as_ref()), s.underline.or(s.color).unwrap_or(run.base.color));
+    }
+    out
+}
+
+/// How far vertical text stands from the right edge of its `w`×`h` box.
+pub(crate) fn slack(run: &TextRun, [w, h]: [f32; 2]) -> f32 {
+    match run.detail.as_deref().map(|d| d.writing) {
+        Some(sheet_css::style::Writing::VerticalLr) => w - depth(run, h),
+        _ => 0.0,
+    }
+}
+
+/// How much room the run's lines take across them when they are `length` long.
+pub(crate) fn depth(run: &TextRun, length: f32) -> f32 {
+    with_review_text(run, length, |_, lines| lines.max(1) as f32 * run.base.line_height)
+}
+
 pub fn spans(run: &TextRun) -> Vec<Span> {
     run.spans
         .iter()
@@ -148,6 +228,21 @@ pub fn spans(run: &TextRun) -> Vec<Span> {
 }
 
 pub(crate) fn span_styles(run: &TextRun) -> Vec<SpanStyle> {
+    // Word spacing is extra room after each space. A span may take away the paragraph's.
+    let words = run.spans.iter().map(|s| (s.start..s.end, s.detail.as_deref().or(run.detail.as_deref()), s.letter_spacing))
+        .chain([(0..run.text.len(), run.detail.as_deref(), None)]);
+    let spaced = words.clone().any(|(_, detail, _)| detail.is_some_and(|d| d.word_spacing != 0.0));
+    let words = words.filter(|_| spaced);
+    let mut spaces = std::collections::BTreeMap::new();
+    for (range, detail, letters) in words {
+        for (at, _) in run.text[range.clone()].match_indices([' ', '\u{a0}']) {
+            spaces.entry(range.start + at).or_insert(letters.unwrap_or(run.base.letter_spacing) + detail.map_or(0.0, |d| d.word_spacing));
+        }
+    }
+    let spaces = spaces.into_iter().map(|(at, room)| {
+        let len = run.text[at..].chars().next().map_or(1, char::len_utf8);
+        SpanStyle::new(at, at + len).letter_spacing(room)
+    });
     run.spans.iter().filter_map(|span| {
         if span.family.is_none() && span.letter_spacing.is_none() && span.features.is_none() { return None; }
         let mut style = SpanStyle::new(span.start, span.end);
@@ -155,7 +250,7 @@ pub(crate) fn span_styles(run: &TextRun) -> Vec<SpanStyle> {
         if let Some(spacing) = span.letter_spacing { style = style.letter_spacing(spacing); }
         if let Some(features) = &span.features { style = style.features_css(features); }
         Some(style)
-    }).collect()
+    }).chain(spaces).collect()
 }
 
 /// Rune renders one box per byte range. Flatten nested boxes into nonoverlapping runs,
@@ -276,13 +371,21 @@ pub(crate) fn nested_borders(run: &TextRun, width: f32) -> Vec<([f32; 4], [f32; 
     })
 }
 
-/// Measure the same span boxes used in painting. Rune's ordinary inline slots do not
+/// Whether text measured `width` wide holds a word its box must break.
+fn breaks_words(run: &TextRun, room: Option<f32>, width: f32) -> bool {
+    match (run.breaks(), room) {
+        (WordBreak::Normal, _) | (_, None) => false,
+        // The narrowest a box may get counts its longest word, except under `anywhere`.
+        (WordBreak::BreakWord, Some(room)) => room > 0.0 && width > room + FIT_SLACK * 2.0,
+        (WordBreak::Anywhere, Some(room)) => width > room + FIT_SLACK * 2.0,
+    }
+}
+
+/// Measures with the same span boxes used in painting. Rune's ordinary inline slots do not
 /// keep a leading pad with its next glyph or a trailing pad with its previous glyph.
-fn measure_span_boxes(run: &TextRun, spans: &[Span], style: TextStyle, width: Option<f32>) -> (f32, f32) {
+fn measure_layout(run: &TextRun, spans: &[Span], style: TextStyle, width: Option<f32>) -> (f32, f32) {
     let boxes: Vec<_> = span_boxes(run, false).into_iter().map(|(range, style)| SpanBoxRun {
-        start: range.start as u32,
-        end: range.end as u32,
-        style,
+        start: range.start as u32, end: range.end as u32, style,
     }).collect();
     with_box_layout(run, spans, style, &boxes, width, Alignment::Start, |layout| {
         let w = if width.is_some() { layout.width() } else { layout.full_width() };
@@ -318,8 +421,8 @@ fn with_box_layout<T>(
         content: &run.text, spans, span_boxes: boxes, style,
         blocks: &[], code_block: text::CodeBlockLayout::DEFAULT, pills: &[], inline_boxes: &[],
         line_widgets: &[], line_layouts: &[], no_wrap_ranges: if run.wrap { &[] } else { &unwrapped }, span_styles: &styles, element_features: &[],
-        mono_tab_columns: text::DEFAULT_MONO_TAB_COLUMNS, line_height_mode: text::LineHeightMode::Relative,
-        text_indent: 0.0, hanging_indent: text::HangingIndent::None, shape_key: None, wrap_anywhere: false,
+        mono_tab_columns: text::DEFAULT_MONO_TAB_COLUMNS, line_height_mode: if run.base.fixed_lines { text::LineHeightMode::Absolute } else { text::LineHeightMode::Relative },
+        text_indent: run.detail.as_deref().map_or(0.0, |d| d.indent_in(width.filter(|w| *w < f32::MAX).unwrap_or(0.0))), hanging_indent: text::HangingIndent::None, shape_key: None, wrap_anywhere: run.wrap && run.breaks() != WordBreak::Normal,
         pretty: false, total_fit: false, redacted: false, masked_display: false, by_line: false, by_paragraph: false,
         dir: text_dir(run),
         language: None,
@@ -332,7 +435,7 @@ fn with_box_layout<T>(
 /// `run` as a line limit shows it: up to the end of its last line, then an ellipsis. `None`
 /// when everything fits, or the ellipsis has no room and Rune must trim the line for it.
 pub(crate) fn cut_to_limit(run: &TextRun, width: f32) -> Option<TextRun> {
-    let limit = run.line_clamp.filter(|_| run.wrap && run.boxes.is_empty())? as usize;
+    let limit = run.line_clamp.filter(|_| run.wrap && run.boxes.is_empty() && !run.is_vertical())? as usize;
     let end = with_review_text(run, width, |layout, _| {
         (layout.len() > limit).then(|| layout.get(limit.checked_sub(1)?).map(|line| line.text_range().end))?
     })?;
@@ -370,8 +473,38 @@ fn shown(run: &TextRun, cut: Option<&TextRun>) -> usize {
     cut.map_or(run.text.len(), |cut| cut.text.len() - '…'.len_utf8())
 }
 
-/// UTF-8 cursor offsets in one shaped text run. Dragging can cross wrapped lines in that run.
-pub fn review_text_hits(run: &TextRun, width: f32, from: [f32; 2], to: [f32; 2]) -> Option<[usize; 2]> {
+/// How a `w`×`h` box turns the lines of its text: `None` when they run across it.
+struct Turned {
+    left: bool,
+    slack: f32,
+    size: [f32; 2],
+}
+
+impl Turned {
+    fn of(run: &TextRun, size: [f32; 2]) -> Option<Self> {
+        let detail = run.detail.as_deref().filter(|d| d.is_vertical())?;
+        Some(Self { left: detail.writing == sheet_css::style::Writing::SidewaysLr, slack: slack(run, size), size })
+    }
+
+    /// Where a point of the box is along and across its lines.
+    fn to_lines(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let [w, h] = self.size;
+        if self.left { [h - y, x] } else { [y, w - self.slack - x] }
+    }
+
+    /// Where a rectangle of the lines is in the box.
+    fn to_box(&self, [x, y, along, across]: [f32; 4]) -> [f32; 4] {
+        let [w, h] = self.size;
+        if self.left { [y, h - x - along, across, along] } else { [w - self.slack - y - across, x, across, along] }
+    }
+}
+
+/// UTF-8 cursor offsets in one shaped text run, between two points of its `size` box. Dragging
+/// can cross wrapped lines in that run.
+pub fn review_text_hits(run: &TextRun, size: [f32; 2], from: [f32; 2], to: [f32; 2]) -> Option<[usize; 2]> {
+    let turned = Turned::of(run, size);
+    let width = if turned.is_some() { size[1] } else { size[0] };
+    let [from, to] = [from, to].map(|p| turned.as_ref().map_or(p, |t| t.to_lines(p)));
     // Painting centers or ends the last line with its ellipsis.
     let cut = cut_to_limit(run, width);
     let shown = shown(run, cut.as_ref());
@@ -384,10 +517,13 @@ pub fn review_text_hits(run: &TextRun, width: f32, from: [f32; 2], to: [f32; 2])
     })
 }
 
-pub fn review_text_boxes(run: &TextRun, width: f32, start: usize, end: usize) -> Vec<[f32; 4]> {
+/// The rectangles of `start..end` in the run's `size` box, one for each line.
+pub fn review_text_boxes(run: &TextRun, size: [f32; 2], start: usize, end: usize) -> Vec<[f32; 4]> {
     if run.text.get(start..end).is_none_or(str::is_empty) {
         return Vec::new();
     }
+    let turned = Turned::of(run, size);
+    let width = if turned.is_some() { size[1] } else { size[0] };
     // Painting centers or ends the last line with its ellipsis.
     let cut = cut_to_limit(run, width);
     let end = end.min(shown(run, cut.as_ref()));
@@ -399,7 +535,8 @@ pub fn review_text_boxes(run: &TextRun, width: f32, start: usize, end: usize) ->
         rune::text::range_boxes(layout, start, end, false).into_iter().filter_map(|(b, line)| {
             let left = b.x0.max(0.0) as f32;
             let right = (b.x1 as f32).min(width);
-            (line < visible && right > left).then_some([left, b.y0 as f32, right - left, (b.y1 - b.y0) as f32])
+            let rect = [left, b.y0 as f32, right - left, (b.y1 - b.y0) as f32];
+            (line < visible && right > left).then(|| turned.as_ref().map_or(rect, |t| t.to_box(rect)))
         }).collect()
     })
 }
@@ -420,6 +557,7 @@ struct MeasureEntry {
     letter_spacing: u32,
     features: Option<Arc<str>>,
     italic: bool,
+    breaks: WordBreak,
     max_width: Option<u32>,
     result: (f32, f32),
 }
@@ -434,6 +572,7 @@ fn measure_slot(run: &TextRun, max_width: Option<u32>) -> usize {
     run.base.letter_spacing.to_bits().hash(&mut h);
     run.base.features.hash(&mut h);
     run.base.italic.hash(&mut h);
+    run.breaks().hash(&mut h);
     max_width.hash(&mut h);
     (h.finish() as usize) & (MEASURE_CACHE_LEN - 1)
 }
@@ -441,8 +580,8 @@ fn measure_slot(run: &TextRun, max_width: Option<u32>) -> usize {
 impl Host for RuneHost<'_> {
     fn measure_text(&mut self, run: &TextRun, max_width: Option<f32>) -> (f32, f32) {
         let max_width = max_width.filter(|_| run.wrap);
-        let metric_plain = run.boxes.is_empty()
-            && run.spans.iter().all(|s| s.size.is_none() && s.weight.is_none() && !s.italic && s.family.is_none() && s.letter_spacing.is_none() && s.features.is_none());
+        let metric_plain = run.boxes.is_empty() && !run.detail.as_deref().is_some_and(TextDetail::shapes)
+            && run.spans.iter().all(|s| s.size.is_none() && s.weight.is_none() && !s.italic && s.family.is_none() && s.letter_spacing.is_none() && s.features.is_none() && s.detail == run.detail);
         if metric_plain {
             let max_bits = max_width.map(f32::to_bits);
             let slot = measure_slot(run, max_bits);
@@ -461,6 +600,7 @@ impl Host for RuneHost<'_> {
                         && e.letter_spacing == tracking_bits
                         && e.features == run.base.features
                         && e.italic == run.base.italic
+                        && e.breaks == run.breaks()
                         && e.max_width == max_bits
                         && &*e.text == run.text.as_str()
                         && e.family == run.base.family)
@@ -471,7 +611,10 @@ impl Host for RuneHost<'_> {
                 return res;
             }
             let style = style(run);
-            let (w, h) = rune::text::measure(&run.text, &[], style, max_width.map(fit_width));
+            let (mut w, mut h) = rune::text::measure(&run.text, &[], style, max_width.map(fit_width));
+            if breaks_words(run, max_width, w) {
+                (w, h) = measure_layout(run, &[], style, max_width);
+            }
             let lines = (h / style.line_px()).round().max(1.0);
             let result = (w, h.max(lines * run.base.line_height));
             CACHE.with_borrow_mut(|cache| {
@@ -484,6 +627,7 @@ impl Host for RuneHost<'_> {
                     letter_spacing: tracking_bits,
                     features: run.base.features.clone(),
                     italic: run.base.italic,
+                    breaks: run.breaks(),
                     max_width: max_bits,
                     result,
                 });
@@ -492,14 +636,46 @@ impl Host for RuneHost<'_> {
         }
         let style = style(run);
         let spans = spans(run);
-        let (w, h) = if run.boxes.is_empty() {
-            rune::text::measure_styled(&run.text, &spans, &span_styles(run), style, max_width.map(fit_width), Default::default())
+        let (w, h) = if run.detail.as_deref().is_some_and(TextDetail::shapes) {
+            measure_layout(run, &spans, style, max_width)
+        } else if run.boxes.is_empty() {
+            let mode = if run.base.fixed_lines { rune::text::LineHeightMode::Absolute } else { rune::text::LineHeightMode::Relative };
+            let options = rune::text::RichLayoutOptions::new().line_height_mode(mode);
+            let size = rune::text::measure_styled(&run.text, &spans, &span_styles(run), style, max_width.map(fit_width), options);
+            if breaks_words(run, max_width, size.0) { measure_layout(run, &spans, style, max_width) } else { size }
         } else {
-            measure_span_boxes(run, &spans, style, max_width)
+            measure_layout(run, &spans, style, max_width)
         };
         // A CSS line box is the line height even when the font's own extent is smaller.
         let lines = (h / style.line_px()).round().max(1.0);
         (w, h.max(lines * run.base.line_height))
+    }
+    fn balance_text(&mut self, run: &TextRun, width: f32) -> Option<String> {
+        // Browsers leave longer paragraphs alone.
+        const MOST_LINES: usize = 6;
+        let ends = |width: f32| with_review_text(run, width, |layout, _| {
+            // Lines a limit hides count too, or a narrower box would never have more.
+            (0..layout.len()).filter_map(|i| layout.get(i)).map(|line| line.text_range().end).collect::<Vec<_>>()
+        });
+        let wrapped = ends(width);
+        if !(2..=MOST_LINES).contains(&wrapped.len()) {
+            return None;
+        }
+        let (mut low, mut high) = (width / wrapped.len() as f32 / 2.0, width);
+        while high - low > 1.0 {
+            let mid = (low + high) / 2.0;
+            if ends(mid).len() > wrapped.len() { low = mid } else { high = mid }
+        }
+        let mut text = run.text.clone();
+        let mut lines = ends(high);
+        lines.pop();
+        for end in lines {
+            // A space hangs at the end of its line, so a break in its place moves nothing.
+            if text[..end].ends_with(' ') {
+                text.replace_range(end - 1..end, "\n");
+            }
+        }
+        Some(text)
     }
     fn limit_height(&mut self, run: &TextRun, max_width: Option<f32>, lines: u32, height: f32) -> f32 {
         let even = lines as f32 * run.base.line_height;

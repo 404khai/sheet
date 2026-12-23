@@ -316,7 +316,8 @@ fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout, r
             Content::Image { src } => Some(src),
             _ => None,
         };
-        let backgrounds = node.style.background_images().iter().filter_map(|layer| match layer {
+        let masks = node.style.effects.as_deref().map_or(&[][..], |fx| &fx.mask_images);
+        let backgrounds = node.style.background_images().iter().chain(masks).filter_map(|layer| match layer {
             Image::Url(src) => Some(src),
             _ => None,
         });

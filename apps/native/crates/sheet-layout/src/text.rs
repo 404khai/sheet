@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use sheet_css::color::Rgba;
-use sheet_css::style::{ComputedStyle, Direction, TextAlign, TextTransform, UnicodeBidi, WhiteSpace};
+use sheet_css::style::{ComputedStyle, Direction, LineHeight, TextAlign, TextDetail, TextTransform, UnicodeBidi, WhiteSpace, WordBreak};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextBase {
@@ -11,6 +11,8 @@ pub struct TextBase {
     pub weight: f32,
     pub family: Arc<str>,
     pub line_height: f32,
+    /// The line height is a length, which text of another size on the line shares.
+    pub fixed_lines: bool,
     pub letter_spacing: f32,
     /// OpenType features as a `font-feature-settings` list.
     pub features: Option<Arc<str>>,
@@ -25,6 +27,7 @@ impl TextBase {
             weight: s.font_weight,
             family: s.font_family.clone(),
             line_height: s.line_height_px(),
+            fixed_lines: matches!(s.line_height, LineHeight::Px(_)),
             letter_spacing: s.letter_spacing,
             features: s.opentype_features(),
             italic: s.italic,
@@ -48,6 +51,10 @@ pub struct TextSpan {
     pub letter_spacing: Option<f32>,
     /// Features layered over the paragraph's, as a `font-feature-settings` list.
     pub features: Option<Arc<str>>,
+    pub line_through: bool,
+    /// The background fills the letters: its style is `node`'s.
+    pub clip_text: bool,
+    pub detail: Option<Arc<TextDetail>>,
     /// The node the range came from, for hit testing text back to its layer.
     pub node: Option<String>,
 }
@@ -98,9 +105,18 @@ pub struct TextRun {
     pub line_clamp: Option<u32>,
     pub underline: bool,
     pub line_through: bool,
+    pub detail: Option<Arc<TextDetail>>,
 }
 
 impl TextRun {
+    pub fn is_vertical(&self) -> bool {
+        self.detail.as_deref().is_some_and(TextDetail::is_vertical)
+    }
+
+    pub fn breaks(&self) -> WordBreak {
+        self.detail.as_deref().map_or(WordBreak::Normal, TextDetail::wrapping)
+    }
+
     pub fn is_blank(&self) -> bool {
         self.text.chars().all(|c| c.is_whitespace() || is_bidi_control(c))
     }
@@ -174,6 +190,8 @@ pub fn transform(text: &str, t: TextTransform) -> String {
 pub struct RunBuilder {
     run: TextRun,
     pending_space: bool,
+    /// The styles of the text that wrote the pending space, unless they are the paragraph's.
+    space: Option<TextSpan>,
     base_style: ComputedStyle,
     /// What closes the container's own `unicode-bidi: bidi-override` at the end of the run.
     closer: &'static str,
@@ -197,8 +215,10 @@ impl RunBuilder {
                 line_clamp: container.line_clamp,
                 underline: container.underline,
                 line_through: container.line_through,
+                detail: container.text.clone(),
             },
             pending_space: false,
+            space: None,
             base_style: container.clone(),
             closer: "",
             open: Vec::new(),
@@ -227,6 +247,25 @@ impl RunBuilder {
         }
     }
 
+    /// Writes the pending space, styled as the text it came from.
+    fn flush_space(&mut self) {
+        if !std::mem::take(&mut self.pending_space) {
+            return;
+        }
+        let start = self.run.text.len();
+        self.run.text.push(' ');
+        let Some(space) = self.space.take() else { return };
+        match self.run.spans.last_mut() {
+            Some(last) if last.end == start && *last == (TextSpan { start: last.start, end: last.end, ..space.clone() }) => last.end = start + 1,
+            _ => self.run.spans.push(TextSpan { start, end: start + 1, ..space }),
+        }
+    }
+
+    fn drop_space(&mut self) {
+        self.pending_space = false;
+        self.space = None;
+    }
+
     /// Whether collapsible space here would follow a break or another space: the last
     /// character that isn't a bidi control is a newline or a space, or there is none.
     fn at_break(&self) -> bool {
@@ -236,13 +275,12 @@ impl RunBuilder {
     /// Appends `text` as styled by `style` (the text's parent element), from `node`.
     pub fn push(&mut self, text: &str, style: &ComputedStyle, node: Option<&str>) {
         let text = transform(text, style.text_transform);
-        let start = self.run.text.len();
+        let mut start = self.run.text.len();
+        let before = self.pending_space;
+        let opened = start;
         match style.white_space {
             WhiteSpace::Pre | WhiteSpace::PreWrap => {
-                if self.pending_space {
-                    self.run.text.push(' ');
-                    self.pending_space = false;
-                }
+                self.flush_space();
                 for c in text.chars() {
                     if c == '\n' { self.newline() } else { self.run.text.push(c) }
                 }
@@ -251,25 +289,29 @@ impl RunBuilder {
                 let keep_newlines = ws == WhiteSpace::PreLine;
                 for c in text.chars() {
                     if keep_newlines && c == '\n' {
-                        self.pending_space = false;
+                        self.drop_space();
                         self.newline();
                     } else if c.is_whitespace() {
                         if !self.at_break() {
                             self.pending_space = true;
                         }
                     } else {
-                        if self.pending_space {
-                            self.run.text.push(' ');
-                            self.pending_space = false;
-                        }
+                        self.flush_space();
                         self.run.text.push(c);
                     }
                 }
             }
         }
         let end = self.run.text.len();
+        // The collapsed space before this text belongs to the element that wrote it.
+        if before && end > start && self.run.text[start..].starts_with(' ') {
+            start += 1;
+        }
         if end > start {
             self.span(start, end, style, node);
+        }
+        if self.pending_space && !(before && end == opened) {
+            self.space = self.styled(end, end, style, node);
         }
     }
 
@@ -291,6 +333,9 @@ impl RunBuilder {
             return;
         }
         // The box paints the element's background; its text needs no highlight as well.
+        if let Some(space) = self.space.as_mut().filter(|s| s.node.as_deref() == node) {
+            space.background = None;
+        }
         for s in &mut self.run.spans {
             // A span can begin one byte early, at the collapsed space the box leaves out.
             if s.start < end && s.end > start && s.node.as_deref() == node {
@@ -316,10 +361,7 @@ impl RunBuilder {
             UnicodeBidi::IsolateOverride => (if rtl { "\u{2067}\u{202E}" } else { "\u{2066}\u{202D}" }, "\u{202C}\u{2069}"),
             UnicodeBidi::Plaintext => ("\u{2068}", "\u{2069}"),
         };
-        if self.pending_space {
-            self.run.text.push(' ');
-            self.pending_space = false;
-        }
+        self.flush_space();
         self.run.text.push_str(open);
         self.open.push(open);
         close
@@ -336,11 +378,17 @@ impl RunBuilder {
 
     /// A forced break (`<br>`).
     pub fn line_break(&mut self) {
-        self.pending_space = false;
+        self.drop_space();
         self.newline();
     }
 
     fn span(&mut self, start: usize, end: usize, s: &ComputedStyle, node: Option<&str>) {
+        let span = self.styled(start, end, s, node);
+        self.run.spans.extend(span);
+    }
+
+    /// The span of text styled by `s`, or `None` when the paragraph's own styles are the same.
+    fn styled(&self, start: usize, end: usize, s: &ComputedStyle, node: Option<&str>) -> Option<TextSpan> {
         let b = &self.base_style;
         let mut span = TextSpan { start, end, node: node.map(str::to_owned), ..Default::default() };
         let mut differs = node.is_some();
@@ -364,7 +412,20 @@ impl RunBuilder {
             span.underline = Some(s.color);
             differs = true;
         }
-        if s.background_color.is_visible() {
+        if s.line_through && !b.line_through {
+            span.line_through = true;
+            differs = true;
+        }
+        if s.text != b.text {
+            // Details back at their initial values still differ from the paragraph's.
+            span.detail = Some(s.text.clone().unwrap_or_default());
+            differs = true;
+        }
+        if s.clips_to_text() {
+            // Text right inside the block is filled along with the whole paragraph.
+            span.clip_text = s.effects != b.effects || s.background_color != b.background_color;
+            differs |= span.clip_text;
+        } else if s.background_color.is_visible() {
             span.background = Some(s.background_color);
             differs = true;
         }
@@ -380,9 +441,7 @@ impl RunBuilder {
             span.features = Some(features);
             differs = true;
         }
-        if differs {
-            self.run.spans.push(span);
-        }
+        differs.then_some(span)
     }
 
     pub fn finish(mut self) -> TextRun {

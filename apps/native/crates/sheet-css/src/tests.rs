@@ -688,3 +688,197 @@ fn a_span_that_drops_a_feature_gets_the_shapers_default_back() {
         assert_eq!(span.opentype_features_over(&base).as_deref(), Some(format!("'{tag}' {default}").as_str()));
     }
 }
+
+#[test]
+fn gradients_mix_in_the_space_they_name_and_colors_mix_with_clear() {
+    use crate::paint::{HueArc, Image, Reach, Space, parse_image};
+    let space = |css: &str| match parse_image(css) {
+        Some(Image::Linear { stops, .. } | Image::Radial { stops, .. } | Image::Conic { stops, .. }) => stops.space,
+        other => panic!("{css}: {other:?}"),
+    };
+    assert_eq!(space("linear-gradient(90deg, red, blue)"), Space::Srgb);
+    assert_eq!(space("linear-gradient(in oklab 90deg, red, blue)"), Space::Oklab);
+    assert_eq!(space("linear-gradient(90deg in oklch longer hue, red, blue)"), Space::Oklch(HueArc::Longer));
+    assert_eq!(space("conic-gradient(in oklab from 45deg at 50% 50%, red, blue)"), Space::Oklab);
+    let Some(Image::Radial { reach, circle, center, .. }) = parse_image("radial-gradient(circle farthest-corner at 20% 30% in oklab, red, blue)") else { panic!("radial") };
+    assert_eq!((circle, center, reach), (true, [0.2, 0.3], Reach::FarthestCorner));
+    let color = |css: &str| crate::color::parse_color(css).expect(css).resolve(Rgba::BLACK);
+    let faded = color("color-mix(in oklab, #ff8000 40%, transparent)");
+    assert_eq!((faded.to_hex()[..7].to_owned(), (faded.a * 100.0).round()), ("#ff8000".to_owned(), 40.0));
+}
+
+#[test]
+fn text_details_inherit_and_plain_text_carries_none() {
+    use crate::style::{LineStyle, WordBreak, Writing};
+    let base = Document::empty("d", "D", 0.0);
+    let html = r##"<div style="text-indent:2em;word-spacing:3px;overflow-wrap:anywhere;writing-mode:vertical-rl;-webkit-text-stroke:2px #ff0000;text-wrap:balance">
+        <p style="text-decoration:underline wavy #0000ff 3px;text-underline-offset:4px">a</p></div>
+        <p style="text-decoration:underline">b</p>
+        <p style="color:#123456;-webkit-text-fill-color:transparent">c</p>
+        <p style="color:#123456;-webkit-text-fill-color:transparent;background:linear-gradient(red,blue);-webkit-background-clip:text">d</p>"##;
+    let import = base.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
+    let d = base.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let style = |id: &str| tree.nodes[tree.by_id[id]].style.clone();
+    let child = d.index().children(&d.roots[0])[0].clone();
+    let child = style(&child);
+    let text = child.text.as_deref().expect("details");
+    assert_eq!((text.indent, text.word_spacing, text.stroke_width), (32.0, 3.0, 2.0));
+    assert_eq!((text.breaks, text.writing, text.balance), (WordBreak::Anywhere, Writing::VerticalRl, true));
+    assert_eq!((text.line.style, text.line.thickness, text.line.offset), (LineStyle::Wavy, Some(3.0), Some(4.0)));
+    assert!(style(&d.roots[1]).text.is_none() && style(&d.roots[1]).underline);
+    // Clear text shows only when a background fills it.
+    assert!(style(&d.roots[2]).color.is_visible());
+    assert!(!style(&d.roots[3]).color.is_visible() && style(&d.roots[3]).clips_to_text());
+}
+
+#[test]
+fn effects_inherit_when_told_to_and_supports_knows_them() {
+    use crate::paint::{Blend, Mix};
+    let base = Document::empty("d", "D", 0.0);
+    let html = r##"<div style="mix-blend-mode:hue;outline:2px solid red;clip-path:circle(40%);background-position:right 4px top 2px">
+        <p style="mix-blend-mode:inherit;outline-width:inherit;clip-path:inherit;background-position:inherit"></p><p></p></div>"##;
+    let import = base.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
+    let d = base.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let effects = |id: &str| tree.nodes[tree.by_id[id]].style.effects.clone();
+    let parent = effects(&d.roots[0]).expect("effects");
+    let kids = d.index().children(&d.roots[0]).to_vec();
+    let child = effects(&kids[0]).expect("inherited");
+    assert_eq!((child.blend, child.outline.width), (Blend::Mixed(Mix::Hue), 2.0));
+    assert!(child.clip.is_some() && child.clip == parent.clip && child.background_position == parent.background_position);
+    assert!(effects(&kids[1]).is_none(), "nothing is inherited by itself");
+    for (property, good, bad) in [
+        ("mix-blend-mode", "hue", "blur"), ("clip-path", "circle(40%)", "circle"), ("mask-image", "linear-gradient(red, blue)", "red"),
+        ("background-position", "right 4px top 2px", "middle"), ("mask-repeat", "no-repeat", "never"), ("outline-style", "dashed", "red"),
+        ("outline-offset", "-2px", "far"), ("writing-mode", "vertical-rl", "down"), ("overflow-wrap", "anywhere", "always"),
+    ] {
+        assert!(crate::cascade::supports_declaration(property, good), "{property}: {good}");
+        assert!(!crate::cascade::supports_declaration(property, bad), "{property}: {bad}");
+    }
+}
+
+#[test]
+fn text_details_reset_separately_and_keep_percentages() {
+    use crate::style::WordBreak;
+    let base = Document::empty("d", "D", 0.0);
+    let html = r##"<div style="writing-mode:vertical-rl;word-spacing:3px;word-break:break-all;overflow-wrap:normal;text-indent:calc(10% + 4px)">
+        <p style="writing-mode:initial;word-spacing:initial;word-break:normal;text-indent:initial">a</p><p style="writing-mode:unset;word-spacing:inherit">b</p></div>"##;
+    let import = base.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
+    let d = base.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let text = |id: &str| tree.nodes[tree.by_id[id]].style.text.clone();
+    let parent = text(&d.roots[0]).expect("details");
+    assert_eq!((parent.wrapping(), parent.indent_in(200.0)), (WordBreak::Anywhere, 24.0));
+    let kids = d.index().children(&d.roots[0]).to_vec();
+    assert_eq!(text(&kids[0]), None);
+    assert_eq!(text(&kids[1]), Some(parent));
+}
+
+#[test]
+fn outlines_masks_clips_and_mixed_colors_follow_css_defaults() {
+    use crate::color::parse_color;
+    use crate::paint::{ClipRadius, ClipShape};
+    let base = Document::empty("d", "D", 0.0);
+    let html = r##"<style>.masked{mask-size:10px} p.masked{mask:linear-gradient(red,blue)}</style><p style="color:#ff0000;outline-style:solid"></p>
+        <p style="color:#ff0000;background-image:linear-gradient(red,blue);outline-width:2px;outline-style:solid"></p>
+        <p class="masked"></p>
+        <p style="mask-image:none,linear-gradient(black,black);clip-path:circle(farthest-side at 25% 50%)"></p>"##;
+    let import = base.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
+    let d = base.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let effects = |i: usize| tree.nodes[tree.by_id[&d.roots[i]]].style.effects.clone().expect("effects");
+    let red = Rgba::rgb8(255, 0, 0);
+    assert_eq!((effects(0).outline.used_width(), effects(0).outline.color), (3.0, red));
+    assert_eq!((effects(1).outline.used_width(), effects(1).outline.color), (2.0, red));
+    assert_eq!(effects(2).mask_size, ["auto"]);
+    assert_eq!(effects(3).mask_layers, [1]);
+    assert!(matches!(effects(3).clip, Some(ClipShape::Ellipse { radii: [ClipRadius::FarthestSide, _], .. })));
+    let mix = |css: &str| parse_color(css).map(|c| c.resolve(Rgba::BLACK).to_hex());
+    assert_eq!(mix("color-mix(in srgb-linear, black, white)").as_deref(), Some("#bcbcbc"));
+    assert_eq!(mix("color-mix(in oklch, #ff0000, #0000ff)").as_deref(), Some("#ba00c2"));
+    assert_eq!(mix("color-mix(in hsl, red, blue)"), None);
+    assert!(crate::cascade::supports_declaration("background-blend-mode", "multiply, screen"));
+    assert!(!crate::cascade::supports_declaration("mix-blend-mode", "multiply, screen"));
+}
+
+#[test]
+fn gradients_mix_in_lab_and_lch_themselves() {
+    use crate::color::{ColorValue, Rgba};
+    use crate::paint::{HueArc, Image, Space, parse_image};
+    let space = |css: &str| match parse_image(css) {
+        Some(Image::Linear { stops, .. }) => stops.space,
+        other => panic!("{css}: {other:?}"),
+    };
+    assert_eq!(space("linear-gradient(in lab, red, blue)"), Space::Lab);
+    assert_eq!(space("linear-gradient(in lch longer hue, red, blue)"), Space::Lch(HueArc::Longer));
+    let near = |c: Rgba, want: [f32; 3]| [c.r, c.g, c.b].iter().zip(want).all(|(a, b)| (a * 255.0 - b).abs() < 2.0);
+    // As Chromium mixes them.
+    let mixed = |css: &str| match crate::color::parse_color(css) {
+        Some(ColorValue::Rgba(c)) => c,
+        other => panic!("{css}: {other:?}"),
+    };
+    let gray = mixed("color-mix(in lab, black, white)");
+    assert!(near(gray, [119.0; 3]), "{gray:?}");
+    let same = mixed("color-mix(in lch, #4080c0, #4080c0)");
+    assert!(near(same, [64.0, 128.0, 192.0]), "{same:?}");
+    assert_ne!(mixed("color-mix(in lab, red, blue)").to_hex(), mixed("color-mix(in oklab, red, blue)").to_hex());
+}
+
+#[test]
+fn svg_lengths_without_a_unit_are_pixels_and_children_measure_from_them() {
+    let doc = Document::empty("svg", "Svg", 0.);
+    let html = "<svg><text font-size='60' letter-spacing='4'><tspan font-size='2em'>X</tspan></text><text font-size='60' style='font-size:20px'>Y</text></svg><p style='font-size:60'>Z</p>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Svg", plan.operations)).expect("insert").document;
+    let tree = StyledTree::build(&doc, &doc.roots, Env { viewport: (640., 360.) });
+    let sizes: Vec<_> = tree.nodes.iter().filter(|n| matches!(n.tag(), Some("text" | "tspan" | "p"))).map(|n| (n.style.font_size, n.style.letter_spacing)).collect();
+    assert_eq!(sizes, [(60.0, 4.0), (120.0, 4.0), (20.0, 0.0), (16.0, 0.0)]);
+}
+
+#[test]
+fn new_shorthands_and_longhands_keep_to_what_they_set() {
+    use crate::ComputedStyle;
+    use crate::cascade::supports_declaration;
+    use crate::style::WhiteSpace;
+    assert!(supports_declaration("mask-image", "none, linear-gradient(black, black)"));
+    assert!(supports_declaration("-webkit-mask-image", "none"));
+    assert!(!supports_declaration("mask-image", "none, nonsense"));
+    let doc = Document::empty("css", "Css", 0.);
+    let html = "<div style='color:red;mask:linear-gradient(black,black) 0 0/10px 10px;-webkit-text-stroke:2px blue'>\
+        <div style='color:lime;mask:inherit;-webkit-text-stroke:inherit'>A</div></div>\
+        <p style='white-space:nowrap;text-wrap-style:balance'>B</p><p style='white-space:pre-wrap;text-wrap-style:balance'>C</p>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Css", plan.operations)).expect("insert").document;
+    let tree = StyledTree::build(&doc, &doc.roots, Env { viewport: (640., 360.) });
+    let styles: Vec<_> = tree.nodes.iter().filter(|n| matches!(n.tag(), Some("div" | "p"))).map(|n| n.style.clone()).collect();
+    let [outer, inner, line, kept] = &styles[..] else { panic!("four elements") };
+    let mask = |s: &ComputedStyle| s.effects.as_deref().map(|fx| (fx.mask_images.clone(), fx.mask_size.clone()));
+    assert_eq!(mask(inner), mask(outer));
+    assert_eq!(mask(inner).map(|(images, _)| images.len()), Some(1));
+    assert_eq!(inner.text, outer.text);
+    assert_eq!((line.white_space, kept.white_space), (WhiteSpace::NoWrap, WhiteSpace::PreWrap));
+    assert!([line, kept].iter().all(|s| s.text.as_deref().is_some_and(|t| t.balance)));
+}
+
+#[test]
+fn initial_wrapping_inherited_outlines_and_clear_hues_resolve() {
+    use crate::color::{ColorValue, parse_color};
+    use crate::style::WhiteSpace;
+    let doc = Document::empty("css", "Css", 0.);
+    let html = "<div style='white-space:nowrap;color:red'><p style='text-wrap:initial'>A</p><p style='text-wrap-mode:initial'>B</p><p>C</p>\
+        <p style='color:blue;outline-color:inherit;outline-width:2px;outline-style:solid'>D</p></div>\
+        <div style='outline:1px solid lime'><p style='outline-color:inherit;outline-width:2px;outline-style:solid'>E</p></div>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Css", plan.operations)).expect("insert").document;
+    let tree = StyledTree::build(&doc, &doc.roots, Env { viewport: (640., 360.) });
+    let styles: Vec<_> = tree.nodes.iter().filter(|n| n.tag() == Some("p")).map(|n| n.style.clone()).collect();
+    assert_eq!(styles.iter().map(|s| s.white_space).collect::<Vec<_>>()[..4], [WhiteSpace::Normal, WhiteSpace::Normal, WhiteSpace::NoWrap, WhiteSpace::NoWrap]);
+    let outline = |i: usize| styles[i].effects.as_deref().map(|fx| fx.outline.color.to_hex());
+    assert_eq!((outline(3).as_deref(), outline(4).as_deref()), (Some("#ff0000"), Some("#00ff00")));
+    let Some(ColorValue::Rgba(mixed)) = parse_color("color-mix(in oklch, red, #0000ff00)") else { panic!("a color") };
+    let Some(ColorValue::Rgba(solid)) = parse_color("color-mix(in oklch, red, blue)") else { panic!("a color") };
+    let hue = |c: Rgba| { let [_, a, b] = c.to_oklab(); b.atan2(a).to_degrees() };
+    assert!((hue(mixed) - hue(solid)).abs() < 3.0, "{} and {}", hue(mixed), hue(solid));
+    assert_eq!(mixed.a, 0.5);
+}

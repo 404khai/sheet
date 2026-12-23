@@ -935,7 +935,7 @@ impl StyledTree {
                     // (important, origin, specificity, order) → later wins.
                     decls.clear();
                     let mut seq = 0usize;
-                    const SVG_PAINT: &[&str] = &["fill", "stroke", "color", "fill-opacity", "stroke-opacity", "stroke-width", "stroke-linecap", "stroke-dasharray", "stroke-dashoffset", "opacity"];
+                    const SVG_PAINT: &[&str] = &["fill", "stroke", "color", "fill-opacity", "stroke-opacity", "stroke-width", "stroke-linecap", "stroke-dasharray", "stroke-dashoffset", "opacity", "font-family", "font-size", "font-weight", "font-style", "letter-spacing", "visibility"];
                     if let Some(Node::Element(e)) = node.filter(|_| svg) {
                         for &property in SVG_PAINT {
                             if let Some(value) = e.attributes.get(property) {
@@ -1011,6 +1011,13 @@ impl StyledTree {
                         }
                         let mut bindings = Vec::new();
                         let Some(v) = substitute_traced(raw, &own_vars, 0, trace.is_some().then_some(&mut bindings)) else { continue };
+                        // An SVG attribute may leave out the unit CSS asks for.
+                        let attribute = svg && *inline == 0 && rule.is_none();
+                        let v = if attribute && matches!(k, "font-size" | "letter-spacing") && v.trim().parse::<f32>().is_ok_and(f32::is_finite) {
+                            Cow::Owned(format!("{}px", v.trim()))
+                        } else {
+                            v
+                        };
                         expand_into(k, &v, |lk, lv| {
                             let invalid = matches!(lk, "font-variant-numeric" | "font-feature-settings") && !supports_declaration(lk, lv);
                             // CSS drops an invalid declaration, so the one before it still applies.

@@ -1,6 +1,7 @@
 //! CSS colours, as straight (non-premultiplied) sRGB with alpha in 0..=1.
 
-use crate::tokens::{function, split_ws};
+use crate::paint::{HueArc, Space};
+use crate::tokens::{function, split_top, split_ws};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgba {
@@ -24,6 +25,64 @@ impl Rgba {
     pub fn is_visible(&self) -> bool {
         self.a > 0.001
     }
+    /// The same color with its channels proportional to light.
+    pub(crate) fn to_linear(self) -> Rgba {
+        let linear = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        Rgba { r: linear(self.r), g: linear(self.g), b: linear(self.b), a: self.a }
+    }
+    /// Undoes [`Rgba::to_linear`].
+    pub(crate) fn to_encoded(self) -> Rgba {
+        Rgba { r: encoded(self.r), g: encoded(self.g), b: encoded(self.b), a: self.a }
+    }
+    /// Lightness, green–red and blue–yellow in OKLab.
+    pub fn to_oklab(self) -> [f32; 3] {
+        let Rgba { r, g, b, .. } = self.to_linear();
+        let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+        let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+        let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+        [
+            0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+            1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+            0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+        ]
+    }
+    /// This color `t` of the way to `other`, faded colors counting for less, as CSS mixes them.
+    pub fn mix(self, other: Rgba, t: f32, oklab: bool) -> Rgba {
+        let a = self.a + (other.a - self.a) * t;
+        if a <= 0.0 {
+            return Rgba { a: 0.0, ..if t < 0.5 { self } else { other } };
+        }
+        let blend = |x: [f32; 3], y: [f32; 3]| [0, 1, 2].map(|i| (x[i] * self.a * (1.0 - t) + y[i] * other.a * t) / a);
+        if oklab {
+            return Self::from_oklab(blend(self.to_oklab(), other.to_oklab()), a);
+        }
+        let [r, g, b] = blend([self.r, self.g, self.b], [other.r, other.g, other.b]);
+        Rgba { r, g, b, a }
+    }
+    pub fn from_oklab([l, a, b]: [f32; 3], alpha: f32) -> Rgba {
+        let (r, g, b) = oklab_to_rgb(l, a, b);
+        Rgba { r, g, b, a: alpha }
+    }
+    /// Lightness, green–red and blue–yellow in CIE Lab, whose white is D50.
+    pub(crate) fn to_lab(self) -> [f32; 3] {
+        let Rgba { r, g, b, .. } = self.to_linear();
+        let f = |v: f32| if v > LAB_E { v.cbrt() } else { (LAB_K * v + 16.0) / 116.0 };
+        let x = f((0.436_074_7 * r + 0.385_064_9 * g + 0.143_080_4 * b) / D50[0]);
+        let y = f((0.222_504_5 * r + 0.716_878_6 * g + 0.060_616_9 * b) / D50[1]);
+        let z = f((0.013_932_2 * r + 0.097_104_5 * g + 0.714_173_3 * b) / D50[2]);
+        [116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z)]
+    }
+    pub(crate) fn from_lab([l, a, b]: [f32; 3], alpha: f32) -> Rgba {
+        let f = |v: f32| if v * v * v > LAB_E { v * v * v } else { (116.0 * v - 16.0) / LAB_K };
+        let y = (l + 16.0) / 116.0;
+        let [x, y, z] = [f(y + a / 500.0) * D50[0], f(y) * D50[1], f(y - b / 200.0) * D50[2]];
+        Rgba {
+            r: 3.133_856_1 * x - 1.616_866_7 * y - 0.490_614_6 * z,
+            g: -0.978_768_4 * x + 1.916_141_5 * y + 0.033_454 * z,
+            b: 0.071_945_3 * x - 0.228_991_4 * y + 1.405_242_7 * z,
+            a: alpha,
+        }.to_encoded()
+    }
     pub fn to_hex(self) -> String {
         let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         if self.a >= 0.999 {
@@ -33,6 +92,11 @@ impl Rgba {
         }
     }
 }
+
+const D50: [f32; 3] = [0.964_22, 1.0, 0.825_21];
+/// Where CIE Lab turns from a line into a cube root, and how steep that line is.
+const LAB_E: f32 = 216.0 / 24_389.0;
+const LAB_K: f32 = 24_389.0 / 27.0;
 
 /// What a colour value resolves to before `currentColor` is known.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -104,7 +168,15 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
 }
 
 fn oklch_to_rgb(l: f32, c: f32, h: f32) -> (f32, f32, f32) {
-    let (a, b) = (c * h.to_radians().cos(), c * h.to_radians().sin());
+    oklab_to_rgb(l, c * h.to_radians().cos(), c * h.to_radians().sin())
+}
+
+fn encoded(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    if x <= 0.003_130_8 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
+}
+
+fn oklab_to_rgb(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
     let l_ = l + 0.396_337_78 * a + 0.215_803_76 * b;
     let m_ = l - 0.105_561_346 * a - 0.063_854_17 * b;
     let s_ = l - 0.089_484_18 * a - 1.291_485_5 * b;
@@ -114,11 +186,38 @@ fn oklch_to_rgb(l: f32, c: f32, h: f32) -> (f32, f32, f32) {
         -1.268_438 * l3 + 2.609_757_4 * m3 - 0.341_319_38 * s3,
         -0.004_196_086_3 * l3 - 0.703_418_6 * m3 + 1.707_614_7 * s3,
     );
-    let enc = |x: f32| {
-        let x = x.clamp(0.0, 1.0);
-        if x <= 0.003_130_8 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
+    (encoded(lin.0), encoded(lin.1), encoded(lin.2))
+}
+
+/// `color-mix(in oklab, red 40%, transparent)`. `None` for a space Sheet doesn't mix in.
+fn color_mix(body: &str) -> Option<Rgba> {
+    let parts = split_top(body, ',');
+    let [space, first, second] = parts.as_slice() else { return None };
+    let space = match split_ws(space)[..] {
+        ["in", name] => Space::parse(name, None)?,
+        ["in", name @ ("lch" | "oklch"), arc, "hue"] => Space::parse(name, Some(HueArc::parse(arc)?))?,
+        _ => return None,
     };
-    (enc(lin.0), enc(lin.1), enc(lin.2))
+    let side = |part: &str| {
+        let words = split_ws(part);
+        let share = words.iter().find_map(|w| w.strip_suffix('%')?.parse::<f32>().ok()).map(|p| (p / 100.0).clamp(0.0, 1.0));
+        let color = words.iter().find(|w| !w.ends_with('%')).and_then(|w| parse_color(w))?;
+        let ColorValue::Rgba(color) = color else { return None };
+        Some((color, share))
+    };
+    let ((a, p), (b, q)) = (side(first)?, side(second)?);
+    let (p, q) = match (p, q) {
+        (None, None) => (0.5, 0.5),
+        (Some(p), None) => (p, 1.0 - p),
+        (None, Some(q)) => (1.0 - q, q),
+        (Some(p), Some(q)) => (p, q),
+    };
+    let sum = p + q;
+    if sum <= 0.0 {
+        return None;
+    }
+    let mixed = space.mix(a, b, q / sum);
+    Some(mixed.with_alpha(mixed.a * sum.min(1.0)))
 }
 
 pub fn parse_color(s: &str) -> Option<ColorValue> {
@@ -134,6 +233,9 @@ pub fn parse_color(s: &str) -> Option<ColorValue> {
         return parse_hex(hex).map(ColorValue::Rgba);
     }
     if let Some((name, body)) = function(&lower) {
+        if name == "color-mix" {
+            return color_mix(body).map(ColorValue::Rgba);
+        }
         let a = args(body);
         let get = |i: usize| a.get(i).map(String::as_str);
         let rgba = match name.as_str() {
@@ -152,6 +254,10 @@ pub fn parse_color(s: &str) -> Option<ColorValue> {
                 let c = if get(1)?.ends_with('%') { c / 100.0 * 0.4 } else { c };
                 let (r, g, b) = oklch_to_rgb(l, c, hue(get(2)?)?);
                 Rgba { r, g, b, a: alpha(get(3))? }
+            }
+            "oklab" => {
+                let axis = |s: &str| s.strip_suffix('%').map_or_else(|| s.parse::<f32>().ok(), |p| p.parse::<f32>().ok().map(|v| v / 100.0 * 0.4));
+                Rgba::from_oklab([channel(get(0)?, 1.0)?, axis(get(1)?)?, axis(get(2)?)?], alpha(get(3))?)
             }
             _ => return None,
         };

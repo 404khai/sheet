@@ -76,8 +76,11 @@ fn is_shorthand(name: &str) -> bool {
             | "grid-column"
             | "grid-row"
             | "background"
+            | "mask"
+            | "-webkit-mask"
             | "font"
             | "text-decoration"
+            | "-webkit-text-stroke"
             | "outline"
             | "margin-inline"
             | "margin-block"
@@ -327,15 +330,40 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
             vec![(format!("{name}-start"), start.into()), (format!("{name}-end"), end.into())]
         }
         "background" => background(v),
+        "mask" | "-webkit-mask" if global => ["image", "position", "size", "repeat"].map(|part| (format!("mask-{part}"), v.to_owned())).to_vec(),
+        "-webkit-text-stroke" if global => ["width", "color"].map(|part| (format!("-webkit-text-stroke-{part}"), v.to_owned())).to_vec(),
+        "mask" | "-webkit-mask" => {
+            let mut parts: Vec<_> = background(v).into_iter().filter_map(|(k, v)| {
+                let part = k.strip_prefix("background-").filter(|part| *part != "color")?;
+                Some((format!("mask-{part}"), v))
+            }).collect();
+            if parts.iter().all(|(k, _)| k != "mask-size") {
+                parts.push(("mask-size".into(), "auto".into()));
+            }
+            parts
+        }
         "font" => font(v),
         "text-decoration" => {
             let line = split_ws(v).into_iter().filter(|p| matches!(p.to_ascii_lowercase().as_str(), "underline" | "overline" | "line-through" | "none")).collect::<Vec<_>>().join(" ");
             let color = split_ws(v).into_iter().find(|p| parse_color(p).is_some() && !matches!(p.to_ascii_lowercase().as_str(), "none"));
-            let mut out = vec![("text-decoration-line".to_owned(), if line.is_empty() { "none".into() } else { line })];
-            if let Some(c) = color {
-                out.push(("text-decoration-color".into(), c.into()));
-            }
-            out
+            let parts = split_ws(v);
+            let style = parts.iter().find(|p| matches!(p.to_ascii_lowercase().as_str(), "solid" | "double" | "dotted" | "dashed" | "wavy"));
+            let thickness = parts.iter().find(|p| p.starts_with(|c: char| c.is_ascii_digit() || c == '.') || p.starts_with("calc("));
+            vec![
+                ("text-decoration-line".to_owned(), if line.is_empty() { "none".into() } else { line }),
+                ("text-decoration-style".into(), style.copied().unwrap_or("solid").into()),
+                ("text-decoration-color".into(), color.unwrap_or("currentcolor").into()),
+                ("text-decoration-thickness".into(), thickness.copied().unwrap_or("auto").into()),
+            ]
+        }
+        "-webkit-text-stroke" => {
+            let parts = split_ws(v);
+            let color = parts.iter().find(|p| parse_color(p).is_some());
+            let width = parts.iter().find(|p| Some(*p) != color);
+            vec![
+                ("-webkit-text-stroke-width".into(), width.copied().unwrap_or("0").into()),
+                ("-webkit-text-stroke-color".into(), color.copied().unwrap_or("currentcolor").into()),
+            ]
         }
         "outline" => {
             let (w, s, c) = border_parts(v);
@@ -383,19 +411,29 @@ fn background(v: &str) -> Vec<(String, String)> {
         return vec![
             ("background-color".into(), "transparent".into()),
             ("background-image".into(), "none".into()),
+            ("background-position".into(), "0% 0%".into()),
             ("background-repeat".into(), "repeat".into()),
         ];
     }
     let layers = split_top(v, ',');
     let mut images = Vec::new();
     let mut sizes = Vec::new();
+    let mut positions = Vec::new();
     let mut repeats = Vec::new();
     let mut color: Option<String> = None;
     for (i, layer) in layers.iter().enumerate() {
         let mut image = "none".to_owned();
         let mut size = "auto".to_owned();
+        let mut position = Vec::new();
         let mut repeat = Vec::new();
-        let parts = split_ws(layer);
+        // `0 0/20px` needs no spaces around its slash.
+        let mut parts = Vec::new();
+        for part in split_ws(layer) {
+            for (k, piece) in split_top(part, '/').into_iter().enumerate() {
+                parts.extend((k > 0).then_some("/"));
+                parts.extend((!piece.is_empty()).then_some(piece));
+            }
+        }
         let mut j = 0;
         while j < parts.len() {
             let p = parts[j];
@@ -412,6 +450,8 @@ fn background(v: &str) -> Vec<(String, String)> {
                 if !s.is_empty() {
                     size = s.join(" ");
                 }
+            } else if matches!(pl.as_str(), "left" | "right" | "top" | "bottom" | "center") || is_width(p) || p.ends_with('%') {
+                position.push(p);
             } else if is_repeat_keyword(&pl) && repeat.len() < 2 {
                 repeat.push(pl);
             } else if i + 1 == layers.len() && parse_color(p).is_some() {
@@ -421,11 +461,13 @@ fn background(v: &str) -> Vec<(String, String)> {
         }
         images.push(image);
         sizes.push(size);
+        positions.push(if position.is_empty() { "0% 0%".to_owned() } else { position.join(" ") });
         repeats.push(if repeat.is_empty() { "repeat".to_owned() } else { repeat.join(" ") });
     }
     let mut out = vec![
         ("background-color".to_owned(), color.unwrap_or_else(|| "transparent".into())),
         ("background-image".to_owned(), images.join(", ")),
+        ("background-position".to_owned(), positions.join(", ")),
         ("background-repeat".to_owned(), repeats.join(", ")),
     ];
     if sizes.iter().any(|s| s != "auto") {

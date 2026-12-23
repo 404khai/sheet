@@ -81,9 +81,24 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "display" => style::display(v).is_some(),
         "position" => matches!(v, "absolute" | "fixed" | "sticky" | "relative" | "static" | "-webkit-sticky"),
         "color" | "background-color" | "-webkit-text-fill-color" | "fill" | "stroke" => parse_color(v).is_some(),
-        "background" | "background-image" => v == "none" || name == "background" && parse_color(v).is_some()
-            || tokens::split_top(v, ',').iter().all(|s| paint::parse_image(s).is_some()),
-        "background-repeat" => tokens::split_top(v, ',').into_iter().all(|s| style::BackgroundRepeat::parse(s).is_some()),
+        "background" | "background-image" | "mask-image" | "-webkit-mask-image" => name == "background" && parse_color(v).is_some()
+            || tokens::split_top(v, ',').iter().all(|s| *s == "none" || paint::parse_image(s).is_some()),
+        "background-position" | "mask-position" | "-webkit-mask-position" => tokens::split_top(v, ',').into_iter().all(|s| {
+            let words = tokens::split_ws(s);
+            (1..=4).contains(&words.len()) && words.into_iter().all(|w| matches!(w, "left" | "right" | "top" | "bottom" | "center") || size(w))
+        }),
+        "mix-blend-mode" => v == "normal" || paint::parse_blend(v) != paint::Blend::Normal,
+        "background-blend-mode" => tokens::split_top(v, ',').into_iter()
+            .all(|s| s == "normal" || paint::parse_blend(s) != paint::Blend::Normal),
+        "clip-path" | "-webkit-clip-path" => v == "none" || paint::parse_clip(v, &units).is_some(),
+        "outline-width" => matches!(v, "thin" | "medium" | "thick") || (!v.starts_with('-') && size(v)),
+        "outline-style" => matches!(v, "none" | "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset" | "auto"),
+        "outline-color" => parse_color(v).is_some(),
+        "outline-offset" | "text-indent" => size(v),
+        "word-spacing" => v == "normal" || size(v),
+        "writing-mode" => matches!(v, "horizontal-tb" | "vertical-rl" | "vertical-lr" | "sideways-rl" | "sideways-lr"),
+        "overflow-wrap" | "word-wrap" => matches!(v, "normal" | "break-word" | "anywhere"),
+        "background-repeat" | "mask-repeat" | "-webkit-mask-repeat" => tokens::split_top(v, ',').into_iter().all(|s| style::BackgroundRepeat::parse(s).is_some()),
         "box-sizing" => matches!(v, "border-box" | "content-box"),
         "box-shadow" | "text-shadow" => v == "none" || !paint::parse_shadows(v, &units).is_empty(),
         "transform" => v == "none" || !paint::parse_transforms(v, &units).is_empty(),
