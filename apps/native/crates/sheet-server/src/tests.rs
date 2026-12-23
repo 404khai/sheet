@@ -2200,3 +2200,25 @@ fn reads_stay_lean_unless_more_is_asked_for() {
     assert_eq!(blocks("getWebCSS", json!({"designId":design})), 1);
     assert_eq!(blocks("setText", json!({"designId":design,"nodeId":written["rootIds"][0],"text":"Mine"})), 2);
 }
+
+#[test]
+fn a_replacement_agent_under_a_reused_name_is_noted_on_the_next_read() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let observer = client(addr, "codex");
+    let (created, _) = call(addr, &observer, "createDesign", json!({"name":"Roster"}));
+    let design = created["id"].as_str().expect("design").to_owned();
+    let notes = |sid: &str| {
+        let (_, r) = post(addr, Some(sid), &json!({"id":2, "method":"tools/call", "params":{"name":"getWebCSS","arguments":{"designId":design}}}));
+        r["result"]["content"].as_array().expect("content").len() - 1
+    };
+    let first = client(addr, "claude");
+    notes(&first);
+    assert_eq!(notes(&observer), 1);
+    assert_eq!(notes(&observer), 0, "the same company is not repeated");
+    disconnect(addr, &first);
+    let second = client(addr, "claude");
+    notes(&second);
+    assert_eq!(notes(&observer), 1, "a new session took the released name");
+    assert_eq!(notes(&observer), 0);
+}

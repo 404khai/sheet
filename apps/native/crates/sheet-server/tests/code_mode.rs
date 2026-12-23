@@ -1,6 +1,8 @@
 //! Code mode end to end: the server binary, which starts its own script workers.
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
@@ -14,9 +16,12 @@ fn run(id: usize, name: &str, code: &str) -> String {
 }
 
 fn serve(input: &[String]) -> Vec<Value> {
-    let dir = tempfile::tempdir().expect("directory");
+    serve_in(tempfile::tempdir().expect("directory").path(), input)
+}
+
+fn serve_in(dir: &Path, input: &[String]) -> Vec<Value> {
     let mut server = Command::new(env!("CARGO_BIN_EXE_sheet-mcp")).args(["--stdio", "--code"])
-        .env("SHEET_DATA_DIR", dir.path()).env_remove("SHEET_SQLITE_PATH")
+        .env("SHEET_DATA_DIR", dir).env_remove("SHEET_SQLITE_PATH")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("server");
     server.stdin.take().expect("stdin").write_all(input.join("\n").as_bytes()).expect("requests");
     let out = server.wait_with_output().expect("replies");
@@ -72,4 +77,88 @@ fn hostile_scripts_fail_without_taking_the_server_down() {
         assert_eq!(reply["result"]["isError"], true, "{shown}");
     }
     assert_eq!(replies[scripts.len()]["result"]["content"][0]["text"], "\"alive\"");
+}
+
+#[test]
+fn a_record_keeps_its_value_beside_attachment_labels() {
+    use sheet_db::comments::{Anchor, NewComment, NewImage};
+    let dir = tempfile::tempdir().expect("directory");
+    let db = sheet_db::Db::open(&dir.path().join("sheet.db")).expect("database");
+    let design = db.create("References").expect("design").id;
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(3, 2, image::Rgba([42, 12, 81, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).expect("PNG");
+    let note = NewComment {
+        anchor: Anchor::Node { node_id: "removed".into(), at: None, fallback: None },
+        label: "Card", body: "Match the colors", author: "user", markup: vec![], assign: Some("codex"),
+    };
+    let picture = NewImage { name: "ref.png".into(), thumbnail: png.clone(), png };
+    let thread = db.create_comment_with_images(&design, note, &[picture]).expect("comment").id;
+    drop(db);
+
+    let code = format!(
+        "const c = sheet.getCommentContext({{designId:'{design}', threadId:'{thread}'}}); const w = sheet.waitForComments({{designId:'{design}', timeoutMs:100}}); return [c.thread.id, w[0].id]"
+    );
+    let replies = serve_in(dir.path(), &[request(1, "initialize", json!({"clientInfo":{"name":"codex"}})), run(2, "execute", &code)]);
+    let content = replies[1]["result"]["content"].as_array().expect("content");
+    assert_eq!(content[0]["text"], json!([thread, thread]).to_string(), "{}", replies[1]);
+    let labels = content.iter().skip(1).filter(|b| b["text"].as_str().is_some_and(|t| t.contains("ref.png"))).count();
+    assert!(labels >= 1 && content.iter().any(|b| b["type"] == "image"), "{}", replies[1]);
+}
+
+#[test]
+fn a_huge_thrown_error_is_cut_to_the_result_limit() {
+    let replies = serve(&[
+        run(1, "execute", "sheet.createDesign({name:'Kept'}); throw 'é'.repeat(100000)"),
+        run(2, "search", "throw 'é'.repeat(100000)"),
+    ]);
+    for reply in &replies {
+        let text = reply["result"]["content"][0]["text"].as_str().expect("text");
+        assert_eq!(reply["result"]["isError"], true);
+        assert!(text.len() <= 48 * 1024, "{}", text.len());
+        assert!(text.contains("cut off"));
+    }
+    assert!(replies[0].to_string().contains("createDesign ran"));
+}
+
+/// One request to a running server; returns the session it opened and the reply.
+fn post(addr: &str, path: &str, session: &str, body: &str) -> (String, Value) {
+    let mut stream = TcpStream::connect(addr).expect("connect");
+    let header = if session.is_empty() { String::new() } else { format!("Mcp-Session-Id: {session}\r\n") };
+    write!(stream, "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).expect("send");
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).expect("reply");
+    let (head, body) = reply.split_once("\r\n\r\n").expect("response");
+    let opened = head.lines().find_map(|l| l.strip_prefix("Mcp-Session-Id: ")).unwrap_or_default().to_owned();
+    (opened, serde_json::from_str(body).expect("JSON"))
+}
+
+#[test]
+fn every_crossing_in_a_script_is_reported() {
+    let dir = tempfile::tempdir().expect("directory");
+    let mut server = Command::new(env!("CARGO_BIN_EXE_sheet-mcp"))
+        .env("SHEET_DATA_DIR", dir.path()).env("SHEET_MCP_ADDR", "127.0.0.1:0")
+        .stderr(Stdio::piped()).spawn().expect("server");
+    let mut ready = String::new();
+    BufReader::new(server.stderr.take().expect("stderr")).read_line(&mut ready).expect("address");
+    let addr = ready.split_once("http://").and_then(|(_, rest)| rest.split_once("/mcp")).expect("address").0.to_owned();
+    let open = |name: &str| post(&addr, "/mcp", "", &request(1, "initialize", json!({"clientInfo":{"name":name}}))).0;
+    let (first, second) = (open("codex"), open("claude"));
+    let tool = |name: &str, args: Value| {
+        let reply = post(&addr, "/mcp", &first, &request(2, "tools/call", json!({"name":name,"arguments":args}))).1;
+        serde_json::from_str::<Value>(reply["result"]["content"][0]["text"].as_str().expect("text")).expect("JSON")
+    };
+    let design = tool("createDesign", json!({"name":"Two writers"}))["id"].clone();
+    let roots = tool("writeHtml", json!({"designId":design,"html":"<div>One</div><div>Two</div>"}))["rootIds"].clone();
+    let texts: Vec<_> = (0..2).map(|i| tool("setText", json!({"designId":design,"nodeId":roots[i],"text":"Mine"}))["textNodeId"].clone()).collect();
+    let code = format!("for (const id of {}) sheet.setText({{designId:{design}, nodeId:id, text:'Theirs'}}); return 2", json!(texts));
+    let reply = post(&addr, "/mcp?mode=code", &second, &run(3, "execute", &code)).1;
+    server.kill().expect("stop");
+    server.wait().expect("stopped");
+    let note = reply["result"]["content"][1]["text"].as_str().expect("note");
+    // The roster names nodes too, so look only at the warning.
+    let warning = note.split_once("crossed another agent's work: ").and_then(|(_, rest)| rest.split_once(". It was applied")).expect("warning").0;
+    for id in &texts {
+        assert!(warning.contains(id.as_str().expect("id")), "{note}");
+    }
 }

@@ -313,6 +313,27 @@ fn describe(a: &Activity, now: i64) -> String {
     format!("{}: {state}{target}{nodes}", a.agent.name)
 }
 
+/// What a result says about the other agents in a design.
+pub(crate) struct Company {
+    pub roster: String,
+    /// The nodes this call changed that another agent had edited.
+    pub crossed: Vec<String>,
+}
+
+impl std::fmt::Display for Company {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Also working in this design: {}.", self.roster)?;
+        if !self.crossed.is_empty() {
+            write!(
+                f,
+                " This change crossed another agent's work: {}. It was applied. Re-read those nodes with getWebDocument, check you did not overwrite its work, and ask the user before editing them again.",
+                self.crossed.join("; ")
+            )?;
+        }
+        Ok(())
+    }
+}
+
 pub struct Ctx<'a> {
     pub(super) pages: &'a crate::canvas_layout::PageCache,
     pub(super) screenshots: &'a crate::screenshots::Screenshots,
@@ -387,7 +408,7 @@ fn ops_outcome(applied: Applied) -> Result<(i64, Vec<String>), ToolError> {
 }
 
 impl crate::Shared {
-    pub(super) fn call_tool(&self, ctx: &Ctx<'_>, name: &str, args: &Value) -> (Out, Option<String>) {
+    pub(super) fn call_tool(&self, ctx: &Ctx<'_>, name: &str, args: &Value) -> (Out, Option<Company>) {
         if ctx.agent.session.is_empty() || name == "finishWork" {
             return (ctx.call(name, args), None);
         }
@@ -435,7 +456,7 @@ impl crate::Shared {
         {
             self.presence.finish_if_current(design, id);
         }
-        (result, self.company(ctx.agent, design, is_read_only(name), &crossed))
+        (result, self.company(ctx.agent, design, is_read_only(name), crossed))
     }
 
     pub(super) fn begin_call(&self, agent: &Agent, design: &str, tool: &str, nodes: &[String], intent: Option<Intent>) -> Option<u64> {
@@ -462,26 +483,21 @@ impl crate::Shared {
 
     /// The note appended to a design-scoped result while another agent is there.
     /// Reads repeat it only when the company changed: the roster costs context.
-    fn company(&self, agent: &Agent, design: &str, read: bool, crossed: &[String]) -> Option<String> {
+    fn company(&self, agent: &Agent, design: &str, read: bool, crossed: Vec<String>) -> Option<Company> {
         let now = now_ms();
         let mut others = self.presence.in_design(design, now);
         others.retain(|other| other.agent.session != agent.session);
-        let mut names: Vec<_> = others.iter().map(|a| a.agent.name.as_str()).collect();
-        names.sort_unstable();
-        let roster = format!("{design}: {}", names.join(", "));
+        // Sessions, not names: a newcomer can take a name another has released.
+        let mut present: Vec<_> = others.iter().map(|a| a.agent.session.as_str()).collect();
+        present.sort_unstable();
+        let present = format!("{design}: {}", present.join(", "));
         let told = self.sessions.lock().unwrap_or_else(|e| e.into_inner()).active.get_mut(&agent.session)
-            .is_some_and(|session| std::mem::replace(&mut session.told, roster.clone()) == roster);
+            .is_some_and(|session| std::mem::replace(&mut session.told, present.clone()) == present);
         if others.is_empty() || (read && told && crossed.is_empty()) {
             return None;
         }
-        let mut note = format!("Also working in this design: {}.", others.iter().map(|a| describe(a, now)).collect::<Vec<_>>().join("; "));
-        if !crossed.is_empty() {
-            note.push_str(&format!(
-                " This change crossed another agent's work: {}. It was applied. Re-read those nodes with getWebDocument, check you did not overwrite its work, and ask the user before editing them again.",
-                crossed.join("; ")
-            ));
-        }
-        Some(note)
+        let roster = others.iter().map(|a| describe(a, now)).collect::<Vec<_>>().join("; ");
+        Some(Company { roster, crossed })
     }
 }
 

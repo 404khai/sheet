@@ -544,7 +544,10 @@ fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>, code:
                 let (result, company) = match name {
                     "search" if code => (code_mode::search(&TOOLS, args), None),
                     "execute" if code => shared.execute_code(&ctx, &TOOLS, args),
-                    _ => shared.call_tool(&ctx, name, args),
+                    _ => {
+                        let (result, company) = shared.call_tool(&ctx, name, args);
+                        (result, company.map(|c| c.to_string()))
+                    }
                 };
                 let is_error = result.is_err();
                 let text_block = |text: String| {

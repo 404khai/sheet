@@ -6,6 +6,7 @@
 //! nested source or a huge allocation aborts an interpreter, and a long built-in call cannot
 //! be interrupted, so only a process can be stopped without taking the server with it.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 use boa_engine::{Context, JsArgs, JsResult, JsValue, NativeFunction, Source, js_string};
 use serde_json::{Value, json};
 
-use crate::tools::{CONTENT_KEY, Ctx, ToolError};
+use crate::tools::{CONTENT_KEY, Company, Ctx, ToolError};
 
 /// The argument that makes this program a script worker.
 pub(crate) const WORKER: &str = "--code-worker";
@@ -25,7 +26,7 @@ const MEMORY_KB: u64 = 512 * 1024;
 const LOOPS: u64 = 1_000_000;
 const RECURSION: usize = 256;
 const CALLS: usize = 100;
-/// The largest value a script may hand back, so one broad read cannot flood the context.
+/// The most text a script may hand back, so one broad read cannot flood the context.
 const RESULT_BYTES: usize = 48 * 1024;
 const IMAGES: usize = 4;
 
@@ -170,13 +171,25 @@ fn content(mut blocks: Vec<Value>, value: String) -> Value {
     json!({ CONTENT_KEY: blocks })
 }
 
+/// Error text is the script's to choose, so it is held to the same limit as a value.
+fn cut(mut text: String, limit: usize) -> String {
+    const MARK: &str = " … (cut off)";
+    if text.len() > limit {
+        let mut end = limit.saturating_sub(MARK.len());
+        while !text.is_char_boundary(end) { end -= 1; }
+        text.truncate(end);
+        text.push_str(MARK);
+    }
+    text
+}
+
 fn script(args: &Value) -> Result<&str, ToolError> {
     crate::tools::str_arg(args, "code")
 }
 
 pub(crate) fn search(all: &Value, args: &Value) -> Result<Value, ToolError> {
     let prelude = format!("globalThis.tools = {all};");
-    let value = run_script(prelude, script(args)?.to_owned(), |_, _| String::new()).map_err(ToolError)?;
+    let value = run_script(prelude, script(args)?.to_owned(), |_, _| String::new()).map_err(|e| ToolError(cut(e, RESULT_BYTES)))?;
     Ok(content(Vec::new(), value))
 }
 
@@ -191,29 +204,39 @@ impl crate::Shared {
             "globalThis.sheet = {{}}; for (const name of {}) sheet[name] = (args) => {{ const r = JSON.parse(__call(name, JSON.stringify(args ?? {{}}))); if (r.error !== undefined) throw new Error(name + ': ' + r.error); return r.value; }};",
             json!(names)
         );
-        let (mut images, mut ran, mut note, mut dropped) = (Vec::new(), Vec::new(), None, 0);
+        let (mut attached, mut ran, mut pictures, mut dropped) = (Vec::new(), Vec::new(), 0, 0);
+        let mut companies = BTreeMap::<String, Company>::new();
         let result = run_script(prelude, body, |name, input| {
             if ran.len() >= CALLS {
                 return json!({ "error": format!("a script may make {CALLS} calls; split the work.") }).to_string();
             }
             let input: Value = serde_json::from_str(input).unwrap_or_default();
             let (out, company) = self.call_tool(ctx, name, &input);
-            // The latest note describes the design now; a crossing must not be lost to it.
-            if let Some(company) = company
-                && !note.as_ref().is_some_and(|n: &String| n.contains("crossed"))
-            {
-                note = Some(company);
+            // The latest roster describes each design now; every crossing is kept.
+            if let Some(mut company) = company {
+                let design = input["designId"].as_str().unwrap_or_default().to_owned();
+                if let Some(earlier) = companies.remove(&design) {
+                    let mut crossed = earlier.crossed;
+                    crossed.extend(company.crossed.into_iter().filter(|c| !crossed.contains(c)).collect::<Vec<_>>());
+                    company.crossed = crossed;
+                }
+                companies.insert(design, company);
             }
             ran.push(format!("{name} {}", if out.is_ok() { "ran" } else { "failed" }));
             match out {
                 Ok(mut value) => {
                     if let Some(Value::Array(blocks)) = value.get_mut(CONTENT_KEY).map(Value::take) {
                         value = Value::Null;
+                        // The first text is the record; later ones label the pictures.
                         for block in blocks {
                             if block["type"] == "image" {
-                                if images.len() < IMAGES { images.push(block); } else { dropped += 1; }
+                                if pictures < IMAGES { attached.push(block); pictures += 1; } else { dropped += 1; }
                             } else if let Some(text) = block["text"].as_str() {
-                                value = serde_json::from_str(text).unwrap_or_else(|_| json!(text));
+                                if value.is_null() {
+                                    value = serde_json::from_str(text).unwrap_or_else(|_| json!(text));
+                                } else if pictures < IMAGES {
+                                    attached.push(block);
+                                }
                             }
                         }
                     }
@@ -223,13 +246,15 @@ impl crate::Shared {
             }
         });
         if dropped > 0 {
-            images.push(json!({ "type": "text", "text": format!("{dropped} more images were left out; a script attaches at most {IMAGES}.") }));
+            attached.push(json!({ "type": "text", "text": format!("{dropped} more images were left out; a script attaches at most {IMAGES}.") }));
         }
-        let result = result.map(|value| content(images, value)).map_err(|e| {
+        let result = result.map(|value| content(attached, value)).map_err(|e| {
             // Calls before the failure stay committed; say so, or a retry repeats them.
             let done = if ran.is_empty() { "No operation ran.".into() } else { format!("Already run, not rolled back: {}.", ran.join(", ")) };
-            ToolError(format!("{e}\n{done}"))
+            ToolError(format!("{}\n{done}", cut(e, RESULT_BYTES.saturating_sub(done.len() + 1))))
         });
-        (result, note)
+        let many = companies.len() > 1;
+        let note: Vec<_> = companies.iter().map(|(design, c)| if many { format!("Design {design}. {c}") } else { c.to_string() }).collect();
+        (result, (!note.is_empty()).then(|| note.join("\n")))
     }
 }
