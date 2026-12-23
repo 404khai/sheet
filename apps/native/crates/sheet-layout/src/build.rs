@@ -27,7 +27,7 @@ pub trait Host {
     fn limit_height(&mut self, run: &TextRun, _max_width: Option<f32>, lines: u32, height: f32) -> f32 {
         height.min(lines as f32 * run.base.line_height)
     }
-    /// How many lines `run` takes, wrapped at `width`.
+    /// How many lines `run` takes, wrapped at `width` along them.
     fn line_count(&mut self, run: &TextRun, width: f32) -> u32 {
         (self.measure_text(run, Some(width)).1 / run.base.line_height.max(1.0)).round().max(1.0) as u32
     }
@@ -578,7 +578,7 @@ fn spend_lines(taffy: &mut TaffyTree<Ctx>, meta: &mut HashMap<NodeId, Meta>, run
         }
         if let Some(&Ctx::Text(i)) = taffy.get_node_context(part) {
             let Ok(size) = taffy.layout(part).map(|l| l.size) else { continue };
-            let lines = host.line_count(&runs[i], size.width);
+            let lines = host.line_count(&runs[i], if runs[i].is_vertical() { size.height } else { size.width });
             runs[i].line_clamp = Some(left);
             if let Some(Meta { content: Content::Text(run), .. }) = meta.get_mut(&part) {
                 run.line_clamp = Some(left);

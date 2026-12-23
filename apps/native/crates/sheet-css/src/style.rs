@@ -1128,6 +1128,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
     let px = |v: &str| len(v).and_then(|l| l.fixed()).unwrap_or(0.0);
     let fresh = s.clone();
     let mut outline_color = false;
+    let mut inherited_outline = None;
     let mut prop_transform: Option<Vec<Transform>> = None;
     let mut prop_translate: Option<Vec<Transform>> = None;
     let mut prop_scale: Option<Vec<Transform>> = None;
@@ -1145,7 +1146,10 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
         let lower_str = lower.as_ref();
         if lower_str == "inherit" {
             apply_inherit(&mut s, parent, name);
-            outline_color |= name == "outline-color";
+            if name == "outline-color" {
+                // A parent with no outline has one in its text's color, as every element does.
+                inherited_outline = Some(parent.effects.as_deref().map_or(parent.color, |fx| fx.outline.color));
+            }
             continue;
         }
         // These inherit, so `initial` differs from where this element started.
@@ -1161,6 +1165,9 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             // Text decorations aren't inherited in CSS, so `unset` is their initial value too.
             let initial = lower_str == "initial" || name.starts_with("text-decoration-");
             copy_text_property(&mut s, fresh.text.as_deref().filter(|_| !initial), name);
+            if initial && matches!(name, "text-wrap" | "text-wrap-mode") && s.white_space == WhiteSpace::NoWrap {
+                s.white_space = WhiteSpace::Normal;
+            }
             continue;
         }
         match name {
@@ -1585,7 +1592,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
         }
     }
     if !outline_color && let Some(fx) = s.effects.as_deref_mut() {
-        fx.outline.color = current;
+        fx.outline.color = inherited_outline.unwrap_or(current);
     }
     if prop_transform.is_some() || prop_translate.is_some() || prop_scale.is_some() || prop_rotate.is_some() {
         // CSS Transforms Level 2: translate, then rotate, then scale, then transform.

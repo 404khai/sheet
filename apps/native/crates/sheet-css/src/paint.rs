@@ -84,9 +84,9 @@ impl Space {
             (l, x.hypot(y), y.atan2(x).to_degrees().rem_euclid(360.0))
         };
         let ((l0, c0, mut h0), (l1, c1, mut h1)) = (polar(a), polar(b));
-        // A gray has no hue of its own, and a transparent color has none to give.
-        if c0 < gray || a.a <= 0.0 { h0 = h1 }
-        if c1 < gray || b.a <= 0.0 { h1 = h0 }
+        // A gray has no hue of its own. A clear color still does.
+        if c0 < gray { h0 = h1 }
+        if c1 < gray { h1 = h0 }
         let mut turn = h1 - h0;
         match arc {
             HueArc::Shorter if turn > 180.0 => turn -= 360.0,
