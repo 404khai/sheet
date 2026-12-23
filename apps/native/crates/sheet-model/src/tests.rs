@@ -354,6 +354,20 @@ mod components {
             Operation::InstanceCreate { id: Some("outer".into()), root_id: Some("copy".into()), component_id: "kit".into(), parent_id: Some("f".into()), order: 1., props: Default::default(), slots: Default::default() },
         ]).document;
         let op = crate::relink::LayerIndex::new(&doc).plan(&doc, "icon", "symbol").unwrap();
+        for target in ["icon", "path", "panel"] {
+            let controlled = run(&doc, vec![Operation::ComponentSetProps {
+                id: "kit".into(),
+                props: vec![PropDef { name: "visible".into(), kind: PropKind::Boolean {
+                    default: true, target: Some(target.into()),
+                }}],
+            }]).document;
+            let plan = crate::relink::LayerIndex::new(&controlled).plan(&controlled, "icon", "symbol");
+            assert_eq!(plan.is_ok(), target == "panel", "{target}: {plan:?}");
+        }
+        let locked = run(&doc, vec![Operation::LayerSetState {
+            id: "copy-path".into(), state: LayerState { locked: true, hidden: false },
+        }]).document;
+        assert!(locked.apply(&Transaction::new("stale link", vec![op.clone()])).is_err());
         let result = run(&doc, vec![op.clone()]);
         let linked = &result.document;
         assert_eq!(linked.nodes, doc.nodes);

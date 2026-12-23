@@ -327,6 +327,19 @@ impl Document {
                     .map(|(a, b)| (a.as_str(), b.as_str())),
             );
         }
+        if let Some(owner) = &owner {
+            use crate::components::PropKind;
+            for prop in &self.components[owner].props {
+                let target = match &prop.kind {
+                    PropKind::Text { target } | PropKind::Attribute { target, .. }
+                    | PropKind::Boolean { target: Some(target), .. } => target,
+                    _ => continue,
+                };
+                if instance.bindings.contains_key(target) {
+                    return Err("owner property controls this subtree".into());
+                }
+            }
+        }
         if scaled && !has_path {
             return Err("different layout geometry".into());
         }
@@ -395,6 +408,9 @@ impl Document {
                 moved: Default::default(),
             },
         );
+        if copies.iter().any(|record| record.instance.bindings.keys().any(|id| self.locked_by(id).is_some())) {
+            return Err("unlock the affected layers before linking".into());
+        }
         if self.instances.len() + copies.len() > MAX_INSTANCES {
             return Err("instance limit".into());
         }

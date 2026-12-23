@@ -1094,6 +1094,9 @@ impl Call<'_> {
             .ok_or_else(|| ToolError("`expectedRevision` is required: the revision getWebDocument returned. Nothing was changed.".into()))?;
         let tx: Transaction = serde_json::from_value(args.get("transaction").cloned().unwrap_or(Value::Null))
             .map_err(|e| ToolError(format!("The transaction is not a valid WebTransaction ({e}); nothing was applied. Common shapes: {{\"type\":\"node.patch\",\"id\":\"…\",\"patch\":{{\"kind\":\"element\",\"styles\":{{\"…\":\"…\"}}}}}}, {{\"type\":\"rule.patch\",\"stylesheetId\":\"…\",\"id\":\"…\",\"patch\":{{\"declarations\":{{\"…\":\"…\"}}}}}}, {{\"type\":\"node.delete\",\"id\":\"…\"}}. For section edits, writeHtml with replaceId is often simpler.")))?;
+        if tx.figma.is_some() || tx.label == "Import from Figma" {
+            return Err(ToolError("Figma import records are reserved for the native importer. Nothing was applied.".into()));
+        }
         if tx.id.trim().is_empty() {
             return Err(ToolError("Use a non-blank transaction id. Nothing was applied.".into()));
         }

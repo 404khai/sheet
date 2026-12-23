@@ -5,7 +5,7 @@ use sheet_model::{
     Document, Operation, Transaction,
     ops::{FigmaMaster, FigmaSources},
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub struct ImportBatch {
     pub revision: i64,
@@ -20,7 +20,7 @@ impl Db {
             .conn
             .prepare(
                 r#"SELECT revision, "transaction" FROM canvas_transaction
-            WHERE user_id=? AND design_id=? AND target_key='main' AND revision<=?
+            WHERE user_id=? AND design_id=? AND target_key='main' AND revision<=? AND author_user_id='editor'
             AND json_extract("transaction",'$.label')='Import from Figma' ORDER BY revision"#,
             )
             .map_err(sql("find Figma imports"))?;
@@ -59,6 +59,43 @@ pub struct Review {
     pub groups: BTreeMap<String, Vec<Operation>>,
     pub skipped: BTreeMap<String, usize>,
     pub total: usize,
+    pub conflicts: BTreeSet<(String, String)>,
+}
+
+impl Review {
+    // A parent swap replaces the bindings needed to link a nested copy.
+    // Keep both options available, but require a choice before applying.
+    fn check_overlap(&mut self) {
+        let mut claimed: HashMap<String, Vec<&String>> = HashMap::new();
+        for (name, ops) in &self.groups {
+            for op in ops {
+                let mut claim = |instance: &sheet_model::Instance| {
+                    for node in instance.bindings.keys() {
+                        let owners = claimed.entry(node.clone()).or_default();
+                        for &previous in owners.iter() {
+                            self.conflicts.insert((previous.clone(), name.clone()));
+                        }
+                        owners.push(name);
+                    }
+                };
+                match op {
+                    Operation::InstanceRelink { before, .. } => claim(before),
+                    Operation::InstanceBindLayers { records, .. } => {
+                        for record in records {
+                            claim(&record.instance);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    pub fn conflict(&self, excluded: &BTreeSet<String>) -> Option<&(String, String)> {
+        self.conflicts
+            .iter()
+            .find(|(a, b)| !excluded.contains(a) && !excluded.contains(b))
+    }
 }
 
 /// Check both directions, restricted to pairs involving a newly successful import.
@@ -67,6 +104,15 @@ pub fn discover(
     doc: &Document,
     batches: &[ImportBatch],
     revisions: &[i64],
+) -> Vec<(usize, usize, Review)> {
+    discover_while(doc, batches, revisions, || true)
+}
+
+pub fn discover_while(
+    doc: &Document,
+    batches: &[ImportBatch],
+    revisions: &[i64],
+    mut active: impl FnMut() -> bool,
 ) -> Vec<(usize, usize, Review)> {
     let mut found = Vec::new();
     for (kit, source) in batches.iter().enumerate() {
@@ -77,7 +123,10 @@ pub fn discover(
             {
                 continue;
             }
-            let report = source.review(doc, library, |_, _| {});
+            if !active() {
+                return Vec::new();
+            }
+            let report = source.review_while(doc, library, |_, _| active());
             if !report.groups.is_empty() {
                 found.push((lib, kit, report));
             }
@@ -111,6 +160,18 @@ impl ImportBatch {
         library: &Self,
         mut progress: impl FnMut(usize, usize),
     ) -> Review {
+        self.review_while(doc, library, |i, n| {
+            progress(i, n);
+            true
+        })
+    }
+
+    pub fn review_while(
+        &self,
+        doc: &Document,
+        library: &Self,
+        mut progress: impl FnMut(usize, usize) -> bool,
+    ) -> Review {
         let mut report = Review::default();
         let links = sheet_model::relink::LayerIndex::new(doc);
         let mut candidates: HashMap<&str, Vec<&String>> = HashMap::new();
@@ -137,8 +198,8 @@ impl ImportBatch {
         let mut available =
             sheet_model::components::MAX_INSTANCES.saturating_sub(doc.instances.len());
         for (index, (root, source)) in refs.into_iter().enumerate() {
-            if index % 32 == 0 {
-                progress(index, report.total);
+            if index % 32 == 0 && !progress(index, report.total) {
+                return Review::default();
             }
             let old = roots.get(root);
             let result = (|| -> Result<_, String> {
@@ -201,6 +262,7 @@ impl ImportBatch {
                 Err(reason) => *report.skipped.entry(reason).or_default() += 1,
             }
         }
+        report.check_overlap();
         progress(report.total, report.total);
         report
     }
@@ -209,6 +271,44 @@ impl ImportBatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_parent_and_child_require_a_choice() {
+        let instance = |root: &str| sheet_model::Instance {
+            id: root.into(),
+            root_id: root.into(),
+            component_id: "component".into(),
+            bindings: [("icon".into(), "template".into())].into(),
+            overrides: Default::default(),
+            props: Default::default(),
+            source: None,
+            populated: false,
+        };
+        let mut review = Review::default();
+        review.groups.insert(
+            "Row".into(),
+            vec![Operation::InstanceRelink {
+                before: Box::new(instance("row")),
+                after: Box::new(instance("row")),
+            }],
+        );
+        review.groups.insert(
+            "Icon".into(),
+            vec![Operation::InstanceBindLayers {
+                records: vec![sheet_model::relink::LayerLink {
+                    instance: instance("icon"),
+                    parent: Some("row".into()),
+                    moved: Default::default(),
+                }],
+                detach: false,
+            }],
+        );
+        review.check_overlap();
+        assert!(review.conflict(&BTreeSet::new()).is_some());
+        for name in ["Row", "Icon"] {
+            assert!(review.conflict(&[name.to_owned()].into()).is_none());
+        }
+    }
 
     #[test]
     fn local_ids_do_not_establish_identity_and_move_history_does() {

@@ -97,6 +97,8 @@ fn open_dialog(app: &mut App, tx: &mut Tx, revisions: Option<Vec<i64>>) {
         },
         receiver: None,
     };
+    // The dialog owns the only strong reference until discovery finishes.
+    let lifetime = Arc::downgrade(&dialog.batches);
     dialog.start(tx, move |db, id, rev, _| {
         let batches = db.figma_imports(&id, rev)?;
         if let Some(revisions) = revisions {
@@ -104,7 +106,9 @@ fn open_dialog(app: &mut App, tx: &mut Tx, revisions: Option<Vec<i64>>) {
             if head.revision != rev {
                 return Ok(Event::Failed("Design changed".into()));
             }
-            let offers = sheet_db::figma::discover(&doc, &batches, &revisions);
+            let offers = sheet_db::figma::discover_while(&doc, &batches, &revisions, || {
+                lifetime.strong_count() > 0
+            });
             Ok(Event::Discovered(batches, offers))
         } else {
             Ok(Event::Loaded(batches))
@@ -171,12 +175,10 @@ impl Dialog {
                     "The design changed. Reopen the review.".into(),
                 ));
             }
-            Ok(Event::Reviewed(batches[index].review(
+            Ok(Event::Reviewed(batches[index].review_while(
                 &doc,
                 &batches[lib],
-                |i, n| {
-                    let _ = send.send(Event::Progress(i, n));
-                },
+                |i, n| send.send(Event::Progress(i, n)).is_ok(),
             )))
         });
     }
@@ -184,6 +186,9 @@ impl Dialog {
         let Phase::Ready(review) = &mut self.phase else {
             return;
         };
+        if review.conflict(&self.excluded).is_some() {
+            return;
+        }
         let operations: Vec<_> = std::mem::take(&mut review.groups)
             .into_iter()
             .filter(|(name, _)| !self.excluded.contains(name))
@@ -248,7 +253,9 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     };
     d.receiver = None;
     if d.automatic && matches!(&event, Event::Discovered(_, offers) if offers.is_empty())
-        || d.automatic && matches!(&event, Event::Failed(_))
+        || d.automatic
+            && matches!(d.phase, Phase::Discovering)
+            && matches!(&event, Event::Failed(_))
     {
         app.figma_import.review = None;
         return true;
@@ -277,13 +284,21 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             } else {
                 0
             };
-            if let (Ok(db), crate::Screen::Editor(ed)) = (&app.db, &mut app.screen)
-                && ed.design.id == d.design
+            let owner = match &mut app.screen {
+                crate::Screen::Editor(ed) if ed.design.id == d.design => Some(ed.as_mut()),
+                _ => app
+                    .background
+                    .iter_mut()
+                    .find(|ed| ed.design.id == d.design)
+                    .map(Box::as_mut),
+            };
+            if let (Ok(db), Some(ed)) = (&app.db, owner)
                 && ed.branch.is_none()
                 && ed.revision() <= revision
             {
                 ed.accept_commit(db, revision, document);
                 ed.record_undo(inverse);
+                d.revision = revision;
             }
             Phase::Message(format!(
                 "Linked {count} references. All original definitions are still available."
@@ -367,7 +382,7 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
                     }),
                 );
             }
-            if offers.len() == 1 {
+            if offers.len() == 1 && offers[0].2.conflicts.is_empty() {
                 actions =
                     actions.child(primary(t, "relink/link-all", "Link all verified").on_press(
                         |app: &mut App, tx: &mut Tx| {
@@ -487,7 +502,14 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
                         .w_full(),
                 );
             }
-            if selected > 0 {
+            if let Some((a, b)) = report.conflict(&d.excluded) {
+                let message = if a == b {
+                    format!("Exclude {a} because its links overlap.")
+                } else {
+                    format!("Choose either {a} or {b}. Both change the same layers.")
+                };
+                content = content.child(label(message, ty::SM, t.ink).wrap().w_full());
+            } else if selected > 0 {
                 actions = actions.child(
                     primary(t, "relink/apply", format!("Link {selected}")).on_press(
                         |app: &mut App, tx: &mut Tx| {
@@ -530,4 +552,53 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
         .role("dialog")
         .label("Review component links")
         .modal(false, close)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_review_shows_save_errors_and_delivers_undo_to_the_parked_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::init_at(dir.path().join("sheet.db"), true);
+        app.create();
+        let id = app.editor().unwrap().design.id.clone();
+        let mut rt = rune::Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
+        rt.update(|app, tx| {
+            discover(app, vec![1], tx);
+            let dialog = app.figma_import.review.as_mut().unwrap();
+            assert!(!dialog.visible());
+            let (send, recv) = mpsc::channel();
+            dialog.receiver = Some(recv);
+            dialog.phase = Phase::Saving(0, 1);
+            send.send(Event::Failed("Save failed".into())).unwrap();
+            assert!(poll(app, tx));
+            let mut dialog = app.figma_import.review.take().unwrap();
+            assert!(matches!(&dialog.phase, Phase::Message(reason) if reason == "Save failed"));
+            app.create();
+            let db = app.db.as_ref().unwrap();
+            let edit = Transaction::new(
+                "Test",
+                vec![sheet_model::Operation::PageSetName {
+                    name: Some("Linked".into()),
+                }],
+            );
+            let saved = db.apply(&id, dialog.revision, &edit, "editor").unwrap();
+            let (send, recv) = mpsc::channel();
+            dialog.receiver = Some(recv);
+            dialog.phase = Phase::Saving(0, 1);
+            send.send(Event::Saved(saved)).unwrap();
+            app.figma_import.review = Some(dialog);
+            assert!(poll(app, tx));
+            let ed = app
+                .background
+                .iter_mut()
+                .find(|ed| ed.design.id == id)
+                .unwrap();
+            assert_eq!(ed.doc.metadata.page_one_name.as_deref(), Some("Linked"));
+            ed.undo(app.db.as_ref().unwrap());
+            assert_eq!(ed.doc.metadata.page_one_name, None);
+        });
+    }
 }
