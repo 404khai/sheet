@@ -2129,3 +2129,22 @@ fn a_tile_counts_the_stops_its_gradient_has_at_its_real_length() {
     // A ramp cut short ends before its line does.
     assert!(end > 0.99, "{end} after {} layers", layers.len());
 }
+
+/// Whatever the cache says by the time the frame is inspected, it reports what its still got.
+#[test]
+fn a_frame_records_the_pictures_its_shaders_sampled() {
+    if sheet_shaders::gpu::cpu_only() { return; }
+    let gpu = match sheet_shaders::gpu::offscreen_gpu() {
+        Ok(gpu) => Arc::new(gpu),
+        Err(e) if std::env::var_os("RUNE_ALLOW_NO_GPU").is_some() => return eprintln!("skipping: no GPU ({e})"),
+        Err(e) => panic!("gpu: {e}"),
+    };
+    let mut sample = shader_doc("f");
+    let Some(sheet_model::Node::Element(frame)) = sample.nodes.get_mut("f") else { panic!("frame") };
+    frame.attributes.insert(sheet_shaders::NAME_ATTRIBUTE.into(), "water".into());
+    frame.attributes.insert(sheet_shaders::PARAMS_ATTRIBUTE.into(), r#"{"image":"asset:missing"}"#.into());
+    let page = capture::scene(Arc::new(sample), &opts(None, 1.0), true).expect("scene");
+    let (_, reason) = capture::draw_with(Ok(gpu), page, 1.0, ImageFormat::Png, false, |_, painted| painted.get("asset:missing").copied())
+        .expect("a frame");
+    assert!(matches!(reason, Some(Some(_))), "{reason:?}");
+}
