@@ -259,13 +259,19 @@ pub fn frosted(t: &Theme, e: rune::El) -> rune::El {
         .box_shadow(ambient)
 }
 
+/// A lit one-point edge. Inset shadows, not `border_linear_gradient`: Rune triangulates
+/// that ring again on every frame, which was most of the interface's paint time.
+fn lit_edge(e: rune::El, top: Color, ring: Color, bottom: Color) -> rune::El {
+    let line = |y, spread, color| rune::Shadow { x: 0., y, blur: 0., spread, color, inset: true };
+    e.box_shadow(line(0., 1., ring)).box_shadow(line(1., 0., top)).box_shadow(line(-1., 0., bottom))
+}
+
 pub fn rim(t: &Theme, e: rune::El) -> rune::El {
-    let edge = if t.dark {
-        [Color::WHITE.alpha(0.16), Color::WHITE.alpha(0.075), Color::WHITE.alpha(0.045)]
+    if t.dark {
+        lit_edge(e, Color::WHITE.alpha(0.09), Color::WHITE.alpha(0.07), Color::TRANSPARENT)
     } else {
-        [Color::WHITE, Color::BLACK.alpha(0.055), Color::BLACK.alpha(0.11)]
-    };
-    e.border_linear_gradient(1., std::f32::consts::PI, [(0., edge[0]), (0.45, edge[1]), (1., edge[2])])
+        lit_edge(e, Color::WHITE, Color::BLACK.alpha(0.06), Color::BLACK.alpha(0.05))
+    }
 }
 
 pub fn control(t: &Theme, e: rune::El, radius: f32) -> rune::El {
@@ -276,14 +282,10 @@ pub fn control(t: &Theme, e: rune::El, radius: f32) -> rune::El {
 }
 
 pub fn gloss(t: &Theme, base: Color, e: rune::El) -> rune::El {
-    e.fill(base)
+    lit_edge(e, Color::WHITE.alpha(0.46), Color::WHITE.alpha(0.09), Color::BLACK.alpha(0.24)).fill(base)
         .linear_gradient(std::f32::consts::PI, [
             (0., base.mix(Color::WHITE, 0.10)), (0.18, base.mix(Color::WHITE, 0.012)),
             (0.44, base), (1., base.mix(Color::BLACK, 0.18)),
-        ])
-        .border_linear_gradient(1., std::f32::consts::PI, [
-            (0., Color::WHITE.alpha(0.52)), (0.24, Color::WHITE.alpha(0.18)),
-            (0.64, Color::WHITE.alpha(0.045)), (1., Color::BLACK.alpha(0.19)),
         ])
         .box_shadow(rune::Shadow { x: 0., y: 1., blur: 2., spread: 0., color: Color::BLACK.alpha(if t.dark { 0.32 } else { 0.12 }), inset: false })
         .box_shadow(rune::Shadow { x: 0., y: 2., blur: 6., spread: -1., color: base.alpha(0.32), inset: false })
