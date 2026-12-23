@@ -8,6 +8,7 @@ use rusqlite::{OptionalExtension, params};
 use sheet_model::merge::{Conflict, Side, Summary, merge};
 use sheet_model::{Document, Transaction};
 
+use crate::comments::Landing;
 use crate::{Applied, Db, DbError, LOCAL_USER, now_ms, sql};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -395,7 +396,7 @@ impl Db {
         if merged.document.name != main.summary.name {
             self.rename(design, &merged.document.name)?;
         }
-        let version_id = self.save_version(design, &format!("Applied branch: {}", draft.name), &merged.document)?;
+        let version_id = self.insert_version(design, None, &format!("Applied branch: {}", draft.name), &merged.document, main.document.diff(&merged.document))?.id;
         let now = now_ms();
         self.conn
             .execute(
@@ -404,7 +405,7 @@ impl Db {
                 params![now, version_id, id, design, LOCAL_USER, expected_main_name],
             )
             .map_err(sql("mark branch applied"))?;
-        self.finish_branch_comments(design, id, Some(&version_id))?;
+        self.finish_branch_comments(design, id, Some((version_id.as_str(), &Landing::new(&base, &doc, &merged, resolutions))))?;
         self.accept_checkpoint(design, id, &version_id, &merged.document)?;
         tx.commit().map_err(sql("commit branch apply"))?;
         self.shared.signal();
@@ -412,16 +413,27 @@ impl Db {
     }
 }
 
-/// `"main"` / `"draft"` choices keyed by conflict id, as the tools take them.
-pub fn resolutions(choices: &BTreeMap<String, String>) -> BTreeMap<String, Side> {
-    choices.iter().map(|(k, v)| (k.clone(), if v == "draft" { Side::Branch } else { Side::Main })).collect()
+/// `"main"` / `"draft"` choices keyed by conflict id, as the tools take them. Anything else is
+/// refused: a misspelt side must never pick a winner.
+pub fn resolutions(choices: &serde_json::Value) -> Result<BTreeMap<String, Side>, DbError> {
+    let Some(choices) = choices.as_object() else {
+        return Err(DbError::Invalid(format!("`resolutions` must be an object that maps each conflict id to \"main\" or \"draft\", not {choices}. Nothing was changed.")));
+    };
+    let side = |(id, choice): (&String, &serde_json::Value)| match choice.as_str() {
+        Some("main") => Ok((id.clone(), Side::Main)),
+        Some("draft") => Ok((id.clone(), Side::Branch)),
+        _ => Err(DbError::Invalid(format!("`resolutions` picks {choice} for \"{id}\"; pass \"main\" to keep Main or \"draft\" to take the branch. Nothing was changed."))),
+    };
+    choices.iter().map(side).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sheet_model::Operation;
+    use crate::comments;
     use sheet_model::frames::{FrameSpec, frame_node};
+    use sheet_model::ops::{NodePatch, RulePatch};
+    use sheet_model::{Component, ElementNode, Namespace, Node, Operation, StyleRule, StyleSheet, TextNode};
 
     #[test]
     fn branch_edit_propose_and_apply() {
@@ -471,5 +483,244 @@ mod tests {
         let Ok((rev, back)) = db.restore_draft_version(&d.id, &a.id, &c1.id, 2) else { panic!("checkout") };
         assert_eq!((rev, back.node_count()), (3, 1));
         assert!(db.restore_draft_version(&d.id, &a.id, &c1.id, 2).is_err(), "a stale revision is refused");
+    }
+
+    fn layer(id: &str, parent: Option<&str>) -> Operation {
+        Operation::NodeInsert { node: Node::Element(ElementNode { id: id.into(), parent_id: parent.map(str::to_owned), order: 1.0, namespace: Namespace::Html, tag: "div".into(), attributes: Default::default(), styles: Default::default() }) }
+    }
+
+    fn words(id: &str, parent: &str) -> Node {
+        Node::Text(TextNode { id: id.into(), parent_id: Some(parent.into()), order: 1.0, text: "Go".into() })
+    }
+
+    fn style(id: &str, property: &str, value: &str) -> Operation {
+        Operation::NodePatch { id: id.into(), patch: NodePatch::Element { tag: None, attributes: BTreeMap::new(), styles: [(property.to_owned(), Some(value.to_owned()))].into() } }
+    }
+
+    fn tint(id: &str, color: &str) -> Operation {
+        style(id, "background", color)
+    }
+
+    fn write(id: &str, text: &str) -> Operation {
+        Operation::NodePatch { id: id.into(), patch: NodePatch::Text { text: text.into() } }
+    }
+
+    fn token(color: &str) -> Operation {
+        Operation::RulePatch { stylesheet_id: "theme".into(), id: "root".into(), patch: RulePatch { declarations: Some([("--accent".to_owned(), Some(color.to_owned()))].into()), ..Default::default() } }
+    }
+
+    /// Two frames on Main, `card` (holding the text `title`) and `hero`, and an `--accent` token.
+    fn page() -> Vec<Operation> {
+        let root = StyleRule { id: "root".into(), selector: ":root".into(), declarations: sheet_model::Props::from_iter([("--accent".into(), "#111".to_owned())]), conditions: Vec::new(), order: 1.0 };
+        let theme = StyleSheet { id: "theme".into(), name: "theme".into(), order: 1.0, rules: [("root".to_owned(), root)].into(), rule_order: vec!["root".into()] };
+        vec![layer("card", None), Operation::NodeInsert { node: words("title", "card") }, layer("hero", None), Operation::StylesheetInsert { stylesheet: theme }]
+    }
+
+    /// Proposes `draft` as the fix for a comment on each of `anchors` (`None` is a pin on empty
+    /// canvas), edits Main meanwhile, then applies the draft with `side` winning every conflict.
+    /// Returns what became of each comment, and Main.
+    fn review(base: Vec<Operation>, main: Vec<Operation>, draft: Vec<Operation>, anchors: &[Option<&str>], side: Side) -> (Vec<comments::Status>, Document) {
+        let db = Db::in_memory().expect("db");
+        let design = db.create("Review").expect("design").id;
+        let edit = |rev, ops| db.apply(&design, rev, &Transaction::new("Main", ops), "editor").expect("edit Main");
+        edit(0, base);
+        let branch = db.create_draft(&design, "Fix").expect("draft").id;
+        if !draft.is_empty() {
+            db.apply_draft_tx(&design, &branch, 0, &Transaction { id: "fix".into(), ..Transaction::new("Fix", draft) }).expect("edit draft");
+        }
+        let ids: Vec<String> = anchors.iter().map(|anchor| {
+            let anchor = match anchor {
+                Some(id) => comments::Anchor::Node { node_id: (*id).into(), at: None, fallback: None },
+                None => comments::Anchor::Canvas { page_id: None, at: [900.0, 900.0] },
+            };
+            db.create_comment_thread(&design, comments::NewComment { anchor, label: "Layer", body: "Fix this", author: "user", assign: None, markup: Vec::new() }).expect("comment").id
+        }).collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        db.claim_comments(&design, &refs, "Codex", "session", "Codex", 30_000).expect("claim");
+        db.propose_comment_fix(&design, &refs, &branch, "session").expect("propose");
+        if !main.is_empty() {
+            edit(1, main);
+        }
+        let review = db.compare_draft(&design, &branch).expect("compare");
+        let picks = review.unresolved.iter().map(|id| (id.clone(), side)).collect();
+        let applied = db.apply_draft(&design, &branch, review.main_revision, review.draft.revision, None, &picks).expect("apply");
+        assert!(matches!(applied, BranchApply::Applied { .. }), "every conflict had a pick");
+        (refs.iter().map(|id| db.comment(&design, id).expect("comment").status).collect(), db.get(&design).expect("Main").document)
+    }
+
+    fn kinds(statuses: &[comments::Status]) -> Vec<&'static str> {
+        statuses.iter().map(comments::Status::kind).collect()
+    }
+
+    #[test]
+    fn a_comment_stays_open_when_its_fix_lost_the_conflict() {
+        let anchors = [Some("card"), Some("title"), Some("hero"), None];
+        let main = || vec![write("title", "Buy")];
+        let draft = || vec![write("title", "Order"), tint("hero", "blue")];
+        // The frame around the lost edit is as unanswered as the text itself. Nobody can say which
+        // edit was for the pin on empty canvas, so it waits for the reviewer.
+        let (kept_main, doc) = review(page(), main(), draft(), &anchors, Side::Main);
+        assert!(matches!(doc.nodes.get("title"), Some(Node::Text(t)) if t.text == "Buy"));
+        assert_eq!(kinds(&kept_main), ["open", "open", "resolved", "open"]);
+        let (kept_draft, doc) = review(page(), main(), draft(), &anchors, Side::Branch);
+        assert!(matches!(doc.nodes.get("title"), Some(Node::Text(t)) if t.text == "Order"));
+        for status in kept_main.iter().skip(2).take(1).chain(&kept_draft) {
+            let comments::Status::Resolved { by, transaction_ids, version_id: Some(_), .. } = status else { panic!("{status:?}") };
+            assert_eq!((by.as_str(), transaction_ids.as_slice()), ("user", ["fix".to_owned()].as_slice()));
+        }
+        // Main moved on, but nothing clashed.
+        let (clean, _) = review(page(), vec![tint("card", "red")], draft(), &anchors, Side::Main);
+        assert_eq!(kinds(&clean), ["resolved"; 4]);
+        // Main already made the same edit, so the fix is there.
+        let (same, _) = review(page(), draft(), draft(), &anchors, Side::Main);
+        assert_eq!(kinds(&same), ["resolved"; 4]);
+    }
+
+    #[test]
+    fn a_comment_resolves_when_its_own_fix_landed_beside_a_lost_one() {
+        let base = [page(), vec![layer("footer", None)]].concat();
+        // The footer clashes. The card's title does not, and Main sized the hero the draft tinted.
+        let main = vec![tint("footer", "red"), style("hero", "width", "320px")];
+        let draft = vec![tint("footer", "blue"), write("title", "Order"), tint("hero", "blue")];
+        let (statuses, _) = review(base, main, draft, &[Some("footer"), Some("card"), Some("hero")], Side::Main);
+        assert_eq!(kinds(&statuses), ["open", "resolved", "resolved"]);
+    }
+
+    #[test]
+    fn a_comment_stays_open_when_the_draft_changed_nothing_on_main() {
+        let (lost, _) = review(page(), vec![tint("card", "red")], vec![tint("card", "blue")], &[Some("card"), Some("hero"), None], Side::Main);
+        assert_eq!(kinds(&lost), ["open"; 3]);
+        let (empty, _) = review(page(), Vec::new(), Vec::new(), &[Some("card"), None], Side::Main);
+        assert_eq!(kinds(&empty), ["open"; 2]);
+    }
+
+    #[test]
+    fn a_lost_css_edit_leaves_the_comments_it_could_answer_open() {
+        let anchors = [Some("card"), Some("hero"), None];
+        let edits = |color| vec![token(color), tint("hero", color)];
+        let (kept_main, _) = review(page(), vec![token("red")], edits("blue"), &anchors, Side::Main);
+        assert_eq!(kinds(&kept_main), ["open"; 3], "a rule can restyle any layer");
+        let (kept_draft, _) = review(page(), vec![token("red")], edits("blue"), &anchors, Side::Branch);
+        assert_eq!(kinds(&kept_draft), ["resolved"; 3]);
+
+        // Main deletes the stylesheet while the draft edits one of its rules: merge drops the
+        // rule edit without emitting a conflict, so the proposed comment must reopen.
+        let (deleted_on_main, doc) = review(
+            page(),
+            vec![Operation::StylesheetDelete { id: "theme".into() }],
+            vec![token("blue")],
+            &[Some("card")],
+            Side::Main,
+        );
+        assert!(!doc.stylesheets.contains_key("theme"));
+        assert_eq!(kinds(&deleted_on_main), ["open"]);
+
+        // Conversely, when the draft itself deletes the stylesheet cleanly, the comment resolves.
+        let (deleted_by_draft, doc) = review(
+            page(),
+            Vec::new(),
+            vec![Operation::StylesheetDelete { id: "theme".into() }],
+            &[Some("card")],
+            Side::Main,
+        );
+        assert!(!doc.stylesheets.contains_key("theme"));
+        assert_eq!(kinds(&deleted_by_draft), ["resolved"]);
+    }
+
+    #[test]
+    fn a_comment_follows_what_happened_to_its_deleted_frame() {
+        // Main threw the frame away with the layer the draft added to it.
+        let (gone, doc) = review(page(), vec![Operation::NodeDelete { id: "card".into() }], vec![layer("badge", Some("card")), tint("hero", "blue")], &[Some("card"), Some("hero")], Side::Main);
+        assert!(!doc.nodes.contains_key("badge"));
+        assert_eq!(kinds(&gone), ["open", "resolved"]);
+        // The draft deletes the frame while Main rewords its title: the comment is answered
+        // exactly when the frame left Main, whatever became of the title.
+        let (deleted, doc) = review(page(), vec![write("title", "Buy")], vec![Operation::NodeDelete { id: "card".into() }], &[Some("card")], Side::Main);
+        assert_eq!(kinds(&deleted), [if doc.nodes.contains_key("card") { "open" } else { "resolved" }]);
+    }
+
+    #[test]
+    fn a_comment_on_an_instance_follows_its_component() {
+        let mut base = page();
+        base.push(Operation::ComponentDefine {
+            component: Component { id: "button".into(), name: "Button".into(), template_root_ids: vec!["template".into()], stylesheet_id: None, description: None, props: Vec::new(), program: None },
+            template: vec![Node::Element(ElementNode { id: "template".into(), parent_id: None, order: 9.0, namespace: Namespace::Html, tag: "button".into(), attributes: Default::default(), styles: Default::default() }), words("label", "template")],
+            stylesheet: None,
+        });
+        base.push(Operation::InstanceCreate { id: Some("use".into()), root_id: Some("live".into()), component_id: "button".into(), parent_id: Some("hero".into()), order: 1.0, props: Default::default(), slots: Default::default() });
+        let anchors = [Some("live"), Some("card")];
+        let draft = || vec![write("label", "Order"), tint("card", "blue")];
+        let (kept_main, _) = review(base.clone(), vec![write("label", "Buy")], draft(), &anchors, Side::Main);
+        assert_eq!(kinds(&kept_main), ["open", "resolved"]);
+        let (kept_draft, _) = review(base.clone(), vec![write("label", "Buy")], draft(), &anchors, Side::Branch);
+        assert_eq!(kinds(&kept_draft), ["resolved"; 2]);
+
+        // An unrelated conflict elsewhere must not reopen a component instance whose template
+        // merged cleanly with a non-conflicting Main edit on a different property.
+        let mut with_footer = base.clone();
+        with_footer.push(layer("footer", None));
+        let (independent, _) = review(
+            with_footer,
+            vec![style("template", "width", "160px"), tint("footer", "red")],
+            vec![tint("template", "blue"), tint("footer", "blue")],
+            &[Some("live"), Some("footer")],
+            Side::Main,
+        );
+        assert_eq!(kinds(&independent), ["resolved", "open"]);
+
+        // A clean move-only fix on an instance root must resolve its proposed comment.
+        let (moved, doc) = review(
+            base,
+            Vec::new(),
+            vec![Operation::NodeMove { id: "live".into(), parent_id: Some("card".into()), order: 5.0 }],
+            &[Some("live")],
+            Side::Main,
+        );
+        assert_eq!(doc.nodes["live"].parent_id(), Some("card"));
+        assert_eq!(kinds(&moved), ["resolved"]);
+    }
+
+    #[test]
+    fn a_lost_ancestor_style_conflict_keeps_a_child_comment_open() {
+        // Comment on `title` asked for new wording and blue text; the draft rewrote `title` and
+        // set `color: blue` on its parent `card`, while Main set `color: red` on `card` and won.
+        let (kept_main, _) = review(
+            page(),
+            vec![style("card", "color", "red")],
+            vec![write("title", "Updated"), style("card", "color", "blue")],
+            &[Some("title")],
+            Side::Main,
+        );
+        assert_eq!(kinds(&kept_main), ["open"]);
+
+        // Reparenting `card` under `hero` in the draft must still inspect `hero`'s lost conflict
+        // even though `card` was already visited as `title`'s parent in `base`.
+        let (reparented, _) = review(
+            page(),
+            vec![style("hero", "color", "red")],
+            vec![
+                Operation::NodeMove { id: "card".into(), parent_id: Some("hero".into()), order: 1.0 },
+                write("title", "Updated"),
+                style("hero", "color", "blue"),
+            ],
+            &[Some("title")],
+            Side::Main,
+        );
+        assert_eq!(kinds(&reparented), ["open"]);
+    }
+
+    #[test]
+    fn an_applied_branch_records_what_it_changed_on_main() {
+        let db = Db::in_memory().expect("db");
+        let design = db.create("Tokens").expect("design").id;
+        db.apply(&design, 0, &Transaction::new("Page", page()), "editor").expect("page");
+        let branch = db.create_draft(&design, "Blue").expect("draft").id;
+        db.apply_draft_tx(&design, &branch, 0, &Transaction::new("Token", vec![token("blue")])).expect("edit draft");
+        db.apply(&design, 1, &Transaction::new("Main", vec![tint("hero", "red")]), "editor").expect("edit Main");
+        let review = db.compare_draft(&design, &branch).expect("compare");
+        assert_eq!((review.summary.added, review.summary.removed, review.summary.changed), (0, 0, 1));
+        assert!(matches!(db.apply_draft(&design, &branch, review.main_revision, 1, None, &BTreeMap::new()), Ok(BranchApply::Applied { .. })));
+        let applied = &db.versions(&design).expect("versions")[0];
+        assert_eq!((applied.message.as_str(), applied.added, applied.removed, applied.changed), ("Applied branch: Blue", 0, 0, 1));
     }
 }

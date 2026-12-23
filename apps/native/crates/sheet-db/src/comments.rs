@@ -1,7 +1,10 @@
 //! Review threads are stored separately from the authored document and its undo history.
 
+use std::collections::{BTreeMap, HashSet};
+
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sheet_model::merge::{Merged, Scope, Side};
 use sheet_model::{Document, Node, NodeId, new_id, pages::PageId};
 
 use crate::{Db, DbError, LOCAL_USER, branches::Status as BranchStatus, now_ms, sql};
@@ -500,6 +503,146 @@ pub fn mention(body: &str) -> Option<&'static str> {
                         .is_some_and(|word| word.eq_ignore_ascii_case(agent))
                 })
         })
+}
+
+/// Which of a draft's edits an apply put on Main, to tell the comments it answered from those
+/// whose fix was turned down.
+pub(crate) struct Landing<'a> {
+    base: &'a Document,
+    draft: &'a Document,
+    merged: &'a Document,
+    /// Layers with a conflict that kept Main.
+    kept_main: HashSet<&'a str>,
+    /// Layers that copy a component. A conflict over one is filed under the template or the
+    /// instance record, so what they hold is compared instead. Empty when no conflict kept Main.
+    bound: HashSet<NodeId>,
+    lost_css: bool,
+    lost_any: bool,
+}
+
+impl<'a> Landing<'a> {
+    pub(crate) fn new(
+        base: &'a Document,
+        draft: &'a Document,
+        merged: &'a Merged,
+        picks: &BTreeMap<String, Side>,
+    ) -> Self {
+        let lost: Vec<_> = merged
+            .conflicts
+            .iter()
+            .filter(|c| picks.get(&c.id) != Some(&Side::Branch))
+            .collect();
+        let kept_main: HashSet<&str> = lost
+            .iter()
+            .filter(|c| c.scope == Scope::Node)
+            .map(|c| c.target_id.as_str())
+            .collect();
+        let lost_components: HashSet<&str> = lost
+            .iter()
+            .filter(|c| c.scope == Scope::Component)
+            .map(|c| c.target_id.as_str())
+            .collect();
+        let lost_instances: HashSet<&str> = lost
+            .iter()
+            .filter(|c| c.scope == Scope::Instance)
+            .map(|c| c.target_id.as_str())
+            .collect();
+        let mut bound = HashSet::new();
+        for doc in [base, draft] {
+            for (live, binding) in doc.bound_index() {
+                let comp_lost = doc
+                    .instances
+                    .get(&binding.instance)
+                    .is_some_and(|inst| lost_components.contains(inst.component_id.as_str()));
+                if kept_main.contains(binding.template.as_str())
+                    || lost_instances.contains(binding.instance.as_str())
+                    || comp_lost
+                {
+                    bound.insert(live);
+                }
+            }
+        }
+        let dropped_stylesheet = draft.stylesheets.iter().any(|(id, after)| {
+            !merged.document.stylesheets.contains_key(id)
+                && base.stylesheets.get(id).is_none_or(|before| {
+                    before.name != after.name
+                        || before.order != after.order
+                        || before.rules != after.rules
+                })
+        });
+        let lost_css = dropped_stylesheet
+            || lost
+                .iter()
+                .any(|c| matches!(c.scope, Scope::Stylesheet | Scope::Rule));
+        let mut landing = Self {
+            base,
+            draft,
+            merged: &merged.document,
+            kept_main,
+            bound,
+            lost_css,
+            lost_any: dropped_stylesheet || lost.iter().any(|c| c.scope != Scope::Node),
+        };
+        landing.lost_any |= base
+            .nodes
+            .keys()
+            .chain(draft.nodes.keys())
+            .any(|id| landing.edited(id) && landing.lost(id));
+        landing
+    }
+
+    fn edited(&self, id: &str) -> bool {
+        self.base.nodes.get(id) != self.draft.nodes.get(id)
+            || self.base.layer_state(id) != self.draft.layer_state(id)
+    }
+
+    /// Whether Main went without the draft's edit to layer `id`.
+    fn lost(&self, id: &str) -> bool {
+        match (self.draft.nodes.get(id), self.merged.nodes.get(id)) {
+            (None, None) => false,
+            (Some(draft), Some(merged)) => {
+                draft != merged && (self.kept_main.contains(id) || self.bound.contains(id))
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether the fix for a comment at `anchor` is on Main. The draft's edits to the layers it
+    /// points at decide. When there are none the fix is somewhere else in the draft, and only a
+    /// draft that landed whole is sure to include it. A lost CSS edit or lost ancestor edit could
+    /// have carried inherited styling for this layer. When in doubt the comment stays open:
+    /// closing it again takes a click, and nobody reads a resolved one again.
+    fn answers(&self, anchor: &Anchor) -> bool {
+        if !self.lost_any {
+            return self.base.differs(self.draft);
+        }
+        let mut edits = HashSet::new();
+        let mut ancestors = HashSet::new();
+        for doc in [self.base, self.draft] {
+            for id in anchor.node_ids().iter().filter(|id| doc.nodes.contains_key(id)) {
+                edits.insert(id.clone());
+                edits.extend(doc.descendants(&doc.index(), id));
+            }
+        }
+        for doc in [self.base, self.draft, self.merged] {
+            let mut seen = HashSet::new();
+            for id in anchor.node_ids().iter().filter(|id| doc.nodes.contains_key(id)) {
+                let mut cur = doc.nodes.get(id).and_then(sheet_model::Node::parent_id);
+                while let Some(parent) = cur {
+                    if !seen.insert(parent) {
+                        break;
+                    }
+                    ancestors.insert(parent.to_owned());
+                    cur = doc.nodes.get(parent).and_then(sheet_model::Node::parent_id);
+                }
+            }
+        }
+        edits.retain(|id| self.edited(id));
+        !self.lost_css
+            && !edits.is_empty()
+            && !edits.iter().any(|id| self.lost(id))
+            && !ancestors.iter().any(|id| self.edited(id) && self.lost(id))
+    }
 }
 
 pub struct NewComment<'a> {
@@ -1248,27 +1391,30 @@ impl Db {
         })
     }
 
+    /// Settles the comments proposed on `branch`. The ones answered by `applied`, a version of Main
+    /// and what the branch landed in it, are resolved. The rest reopen, as they all do when the
+    /// branch was reopened or closed instead.
     pub(crate) fn finish_branch_comments(
         &self,
         design: &str,
         branch: &str,
-        version_id: Option<&str>,
+        applied: Option<(&str, &Landing<'_>)>,
     ) -> Result<(), DbError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id FROM comment_thread WHERE design_id = ?1 AND user_id = ?2
+            "SELECT id, anchor FROM comment_thread WHERE design_id = ?1 AND user_id = ?2
              AND CASE WHEN json_valid(status) THEN CASE WHEN json_extract(status, '$.kind') = 'proposed' THEN json_extract(status, '$.branchId') END END = ?3"
         ).map_err(sql("find branch comments"))?;
-        let ids = stmt
+        let threads = stmt
             .query_map(params![design, LOCAL_USER, branch], |r| {
-                r.get::<_, String>(0)
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })
             .map_err(sql("find branch comments"))?
             .collect::<Result<Vec<_>, _>>()
             .map_err(sql("read branch comments"))?;
-        if ids.is_empty() {
+        if threads.is_empty() {
             return Ok(());
         }
-        let status = if let Some(version_id) = version_id {
+        let resolved = if let Some((version_id, landing)) = applied {
             let mut stmt = self.conn.prepare(
                 "SELECT transaction_id FROM canvas_transaction WHERE design_id = ?1 AND user_id = ?2 AND target_key = ?3 ORDER BY revision"
             ).map_err(sql("read proposed transactions"))?;
@@ -1280,17 +1426,22 @@ impl Db {
                 .map_err(sql("read proposed transactions"))?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(sql("read proposed transactions"))?;
-            Status::Resolved {
+            let status = Status::Resolved {
                 by: "user".into(),
                 at: now_ms(),
                 transaction_ids,
                 version_id: Some(version_id.into()),
-            }
+            };
+            Some((status, landing))
         } else {
-            Status::Open
+            None
         };
-        for id in ids {
-            self.write_comment_status(design, &id, &status)?;
+        for (id, anchor) in threads {
+            let status = match &resolved {
+                Some((status, landing)) if landing.answers(&decode(&anchor, &id)?) => status,
+                _ => &Status::Open,
+            };
+            self.write_comment_status(design, &id, status)?;
         }
         Ok(())
     }
