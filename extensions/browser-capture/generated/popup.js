@@ -157,6 +157,9 @@ async function capture(tab, address, fullPage) {
     const response = await fetch(`${address}/api/capture`, {
         ...local, method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(30000),
     }).catch(() => { throw Error('Lost contact with Sheet. Check Sheet Home before retrying.'); });
+    if (response.status === 403) {
+        throw Error(`Sheet did not recognize this extension (ID ${chrome.runtime.id}). Update Sheet first. If captures are still refused, reinstall Sheet Web Capture from the Chrome Web Store.`);
+    }
     const saved = await response.json().catch(() => null);
     if (!response.ok || typeof saved?.layers !== 'number')
         throw Error(saved?.error || 'Update Sheet and try again.');
