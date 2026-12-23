@@ -2340,9 +2340,31 @@ fn a_merge_keeps_scoped_rules_a_duplicated_section_still_needs() {
     }
     // A rule someone deleted while its layers were still there stays deleted.
     let (sheet, rule) = base.stylesheets.values().find_map(|s| Some((s.id.clone(), s.rules.keys().next()?.clone()))).expect("rule");
-    let deleted = base.apply(&Transaction::new("Delete rule", vec![Operation::RuleDelete { stylesheet_id: sheet, id: rule }])).expect("delete").document;
+    let deleted = base.apply(&Transaction::new("Delete rule", vec![Operation::RuleDelete { stylesheet_id: sheet.clone(), id: rule }])).expect("delete").document;
     let merged = merge::merge(&base, &duplicated, &deleted, &BTreeMap::new()).expect("merge");
     assert!(scoped_rules(&merged.document, ".card").is_empty());
+
+    // A mixed global+scoped rule explicitly deleted when its carrier was replaced stays deleted
+    // even if the other side duplicated the carrier, because `dead_rules` never removes it.
+    let marker = base.element(root).expect("section").attributes.keys().find(|k| k.starts_with("data-scope_")).expect("marker").clone();
+    let mixed_base = base.apply(&Transaction::new("Add mixed rule", vec![Operation::RuleInsert {
+        stylesheet_id: sheet.clone(),
+        rule: StyleRule {
+            id: "mixed_notice".into(),
+            selector: format!(".notice, [{marker}] .card"),
+            declarations: [("color".into(), "navy".to_owned())].into(),
+            conditions: Vec::new(),
+            order: 20.0,
+        },
+    }])).expect("mixed").document;
+    let mixed_copy = crate::clipboard::Layers::capture(&mixed_base, std::slice::from_ref(root)).fresh_copy().expect("mixed copy");
+    let mixed_dup = mixed_base.apply(&Transaction::new("Duplicate", vec![mixed_copy.into_operation()])).expect("mixed dup").document;
+    let mixed_main = replaced(&mixed_base, root, "<p>Plain</p>").0.document
+        .apply(&Transaction::new("Delete mixed rule", vec![Operation::RuleDelete { stylesheet_id: sheet, id: "mixed_notice".into() }]))
+        .expect("delete mixed").document;
+    let mixed_merged = merge::merge(&mixed_base, &mixed_main, &mixed_dup, &BTreeMap::new()).expect("mixed merge");
+    assert!(mixed_merged.conflicts.is_empty(), "{:?}", mixed_merged.conflicts);
+    assert!(scoped_rules(&mixed_merged.document, ".notice").is_empty(), "explicitly deleted mixed global+scoped rule must stay deleted");
 
     // When two roots share a scope marker and Main replaces one while the draft replaces the
     // other, each side kept the rule for the remaining root, yet the merge has neither carrier.

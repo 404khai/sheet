@@ -181,6 +181,9 @@ fn reconcile_scoped_rules(document: &mut Document, base: &Document, sides: [&Doc
     let base_markers = markers(base);
     let gone: HashSet<&str> = base_markers.iter().filter(|m| !live.contains(m.as_str())).map(String::as_str).collect();
     let carried = sides.map(markers);
+    let lost_on: [HashSet<&str>; 2] = carried.each_ref().map(|side| {
+        base_markers.iter().filter(|m| !side.contains(m.as_str())).map(String::as_str).collect()
+    });
     for (id, sheet) in &base.stylesheets {
         let Some(merged) = document.stylesheets.get_mut(id) else { continue };
         for (key, rule) in &sheet.rules {
@@ -199,6 +202,7 @@ fn reconcile_scoped_rules(document: &mut Document, base: &Document, sides: [&Doc
             let found = sides.map(|side| side.stylesheets.get(id).and_then(|s| s.rules.get(key)));
             let mut named = live.iter().filter(|marker| rule.selector.contains(marker.as_str())).peekable();
             let left_with_layers = named.peek().is_some()
+                && found.iter().zip(&lost_on).all(|(r, lost)| r.is_some() || crate::html::needs_marker(&rule.selector, lost))
                 && named.all(|marker| found.iter().zip(&carried).all(|(rule, carried)| rule.is_some() || !carried.contains(marker)));
             if left_with_layers && found.contains(&Some(rule)) {
                 merged.rules.insert(key.clone(), rule.clone());
