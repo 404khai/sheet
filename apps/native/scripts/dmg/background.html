@@ -1,0 +1,50 @@
+<!doctype html>
+<!-- Source of background.png and background@2x.png. After an edit, screenshot this page at
+     1440x900 with a device scale of 1 and 2. The window shows the top-left 720x440; the dots
+     continue past it so a resized window has no blank edge. Finder draws the icons and their
+     labels, always in black over a picture, so keep the space behind them light. -->
+<html lang="en">
+<meta charset="utf-8">
+<title>Sheet disk image background</title>
+<style>
+  @font-face { font-family: 'Geist Mono'; font-weight: 400 500; src: url('../../../site/public/fonts/GeistMono-Variable.woff2') format('woff2'); }
+  body { margin: 0; width: 1440px; height: 900px; overflow: hidden; background: #f4f4f2 radial-gradient(circle, #1c1c1c2b 1px, #0000 1.2px) 0 0 / 20px 20px; font: 500 12px/1 'Geist Mono', monospace; letter-spacing: -.02em; }
+  body > * { position: absolute; }
+  svg { inset: 0; }
+  .sheet { left: 78px; top: 100px; width: 200px; height: 232px; background: #fff; box-shadow: 0 14px 34px -18px #0004; }
+  .drop { left: 442px; top: 100px; width: 200px; height: 232px; border-radius: 14px; background: #eaf0ff; }
+  .name { left: 78px; top: 80px; color: #2457cf; }
+  .hint { left: 442px; top: 80px; color: #616161; }
+  .chip { left: 153px; top: 342px; width: 50px; padding: 5px 0; border-radius: 5px; background: #2457cf; color: #fff; font-size: 11px; text-align: center; }
+  .pointer { left: 262px; top: 300px; width: 52px; filter: drop-shadow(0 6px 6px #12203c40); }
+  .chat { left: 602px; top: 58px; width: 76px; height: 70px; filter: drop-shadow(0 6px 6px #12203c30); }
+  .chat img { position: absolute; width: 100%; }
+  .chat .eye { top: 31%; left: 23%; width: 12.6%; }
+  .chat .eye + .eye { left: 54%; }
+</style>
+<div class="sheet"></div>
+<div class="drop"></div>
+<div class="name">Sheet</div>
+<div class="hint">Drop here</div>
+<svg width="720" height="440" fill="none" stroke="#2457cf" stroke-width="1.5">
+  <rect x="442.75" y="100.75" width="198.5" height="230.5" rx="14" stroke-dasharray="6 6"/>
+  <rect x="78" y="100" width="200" height="232"/>
+  <g fill="#fff">
+    <rect x="74" y="96" width="8" height="8" rx="1.5"/>
+    <rect x="274" y="96" width="8" height="8" rx="1.5"/>
+    <rect x="74" y="328" width="8" height="8" rx="1.5"/>
+    <rect x="274" y="328" width="8" height="8" rx="1.5"/>
+  </g>
+  <g stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M278 216C350 216 366 164 432 164m-7-8 9 8-9 8"/>
+    <circle cx="278" cy="216" r="6" fill="#fff"/>
+  </g>
+</svg>
+<div class="chip">Drag</div>
+<img class="pointer" src="../../../site/public/art/stickers/pointer.webp" alt="">
+<div class="chat">
+  <img src="../../../site/public/art/stickers/chat.webp" alt="">
+  <img class="eye" src="../../../site/public/art/stickers/eye.webp" alt="">
+  <img class="eye" src="../../../site/public/art/stickers/eye.webp" alt="">
+</div>
+</html>
