@@ -17,7 +17,7 @@ use sheet_model::interactions::{Action, PreviewDevice};
 use sheet_model::{Document, Node};
 use tiny_http::{Request, Response};
 
-const TTL: i64 = 8 * 60 * 60;
+pub(crate) const TTL: i64 = 8 * 60 * 60;
 const MAX_FRAMES: usize = 128;
 const MAX_STREAMS: usize = 8;
 static STREAMS: AtomicUsize = AtomicUsize::new(0);
@@ -66,6 +66,18 @@ pub fn url(
     draft: Option<&str>,
     root: &str,
 ) -> Result<String, String> {
+    url_until(addr, data_dir, design, draft, root, now_ms() / 1000 + TTL)
+}
+
+/// [`url`] with the signed expiry, in seconds since the epoch, chosen by the caller.
+pub(crate) fn url_until(
+    addr: SocketAddr,
+    data_dir: &Path,
+    design: &str,
+    draft: Option<&str>,
+    root: &str,
+    expires: i64,
+) -> Result<String, String> {
     if !addr.ip().is_loopback() {
         return Err(
             "Play in browser requires Sheet's loopback server. Use 127.0.0.1 for SHEET_MCP_ADDR."
@@ -76,13 +88,13 @@ pub fn url(
         design: design.into(),
         draft: draft.map(str::to_owned),
         root: root.into(),
-        expires: now_ms() / 1000 + TTL,
+        expires,
     };
     let token = sign(&crate::handoff::secret(data_dir)?, &claims)?;
     Ok(format!("http://{addr}/api/play/{token}"))
 }
 
-fn is_frame(doc: &Document, id: &str) -> bool {
+pub(crate) fn is_frame(doc: &Document, id: &str) -> bool {
     doc.element(id).is_some_and(|element| {
         !doc.is_page_node(id)
             && element

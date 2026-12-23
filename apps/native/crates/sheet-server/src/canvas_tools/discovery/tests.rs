@@ -26,7 +26,7 @@ impl Fixture {
     fn request(&self, name: &str, mut args: Value) -> Out {
         if !matches!(name, "getSelection" | "listShaders") { args["designId"] = json!(self.design); }
         let ctx = Ctx {
-            db: &self.db, pages: &self.shared.pages, screenshots: &self.shared.screenshots,
+            db: &self.db, addr: None, pages: &self.shared.pages, screenshots: &self.shared.screenshots,
             presence: &self.shared.presence, agent: &self.agent,
         };
         let (reply, note) = self.shared.call_tool(&ctx, name, &args);

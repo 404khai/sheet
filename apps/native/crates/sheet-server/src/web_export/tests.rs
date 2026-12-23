@@ -58,7 +58,7 @@ fn hidden_content_does_not_load_assets_or_escape_through_a_direct_export() {
 fn small_frame_stays_small_after_adding_a_catalog_of_unrelated_styles() {
     let db = Db::in_memory().expect("db");
     let agent = crate::Agent { session: "test".into(), kind: crate::AgentKind::Other, name: "Test".into() };
-    let ctx = crate::tools::Ctx { db: &db, screenshots: &Default::default(), pages: &Default::default(), agent: &agent, presence: &Default::default() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, screenshots: &Default::default(), pages: &Default::default(), agent: &agent, presence: &Default::default() };
     let design = db.create("Small").expect("create").id;
     let call = |name, mut args: Value| {
         args["designId"] = json!(design);
@@ -137,7 +137,7 @@ fn fragments_keep_inherited_custom_properties_for_descendants() {
 fn react_keeps_nested_templates_slots_toggle_classes_and_animation_actions() {
     let db = Db::in_memory().expect("db");
     let agent = crate::Agent { session: "test".into(), kind: crate::AgentKind::Other, name: "Test".into() };
-    let ctx = crate::tools::Ctx { db: &db, screenshots: &Default::default(), pages: &Default::default(), agent: &agent, presence: &Default::default() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, screenshots: &Default::default(), pages: &Default::default(), agent: &agent, presence: &Default::default() };
     let design = db.create("Component").expect("create").id;
     let call = |name, mut args: Value| {
         args["designId"] = json!(design);
@@ -170,7 +170,7 @@ fn mcp(db: &Db) -> (String, impl Fn(&str, Value) -> Value + '_) {
     let id = design.clone();
     let call = move |name: &str, mut args: Value| {
         let agent = crate::Agent { session: "test".into(), kind: crate::AgentKind::Other, name: "Test".into() };
-        let ctx = crate::tools::Ctx { db, screenshots: &Default::default(), pages: &Default::default(), agent: &agent, presence: &Default::default() };
+        let ctx = crate::tools::Ctx { db, addr: None, screenshots: &Default::default(), pages: &Default::default(), agent: &agent, presence: &Default::default() };
         args["designId"] = json!(id);
         ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0))
     };

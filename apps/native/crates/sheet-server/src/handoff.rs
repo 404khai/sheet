@@ -70,6 +70,18 @@ fn read_key(path: &Path) -> io::Result<String> {
     Ok(key.to_owned())
 }
 
+/// Shows that a server holds `secret` without either side sending it or a token. The prefix
+/// keeps a proof from ever passing as a link signature.
+pub(crate) fn proof(secret: &str, challenge: &str) -> Option<String> {
+    if challenge.is_empty() || challenge.len() > 64 || !challenge.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
+        return None;
+    }
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).ok()?;
+    mac.update(b"sheet-ready:");
+    mac.update(challenge.as_bytes());
+    Some(b64::encode_url(&mac.finalize().into_bytes()))
+}
+
 /// A link token for `design` (and branch `draft`), and when it expires (ms).
 pub fn create(secret: &str, design: &str, draft: Option<&str>) -> Result<(String, i64), String> {
     let mut nonce = [0u8; 16];

@@ -269,6 +269,8 @@ pub struct Ctx<'a> {
     pub(super) pages: &'a crate::canvas_layout::PageCache,
     pub(super) screenshots: &'a crate::screenshots::Screenshots,
     pub db: &'a Db,
+    /// Where this process serves HTTP, for links; `None` over stdio.
+    pub addr: Option<std::net::SocketAddr>,
     pub agent: &'a Agent,
     pub presence: &'a Presence,
 }
@@ -712,6 +714,8 @@ impl Call<'_> {
                 Ok(json!({ "playing": state.is_some(), "state": state }))
             }
             "setInteractions" => self.set_interactions(args),
+            "createHandOffLink" => crate::links::handoff(self, args),
+            "getPlayUrl" => crate::links::play(self, args),
             "exportDesign" => {
                 let design = str_arg(args, "designId")?;
                 let format = str_arg(args, "format")?;
