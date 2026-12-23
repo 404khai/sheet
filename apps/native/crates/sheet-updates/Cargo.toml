@@ -7,7 +7,7 @@ version.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 base64 = "0.22"
 rune-update = { workspace = true }
-ureq = "2.12"
+ureq = { version = "3.5.2", default-features = false, features = ["rustls", "platform-verifier"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 minisign = "0.11"
