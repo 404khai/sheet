@@ -329,6 +329,9 @@ def run_window(binary, scenario, data, meter, trace=False):
                     raise RuntimeError("The benchmark design did not open in the editor")
             if not trace:
                 result = dict(active=summarize(rows, active), idle=summarize(rows, idle))
+                if scenario == "live-shaders-idle" and (not result["active"]["frames"]
+                                                        or not result["idle"]["frames"]):
+                    raise RuntimeError("Live shaders did not draw; check that Sheet is visible")
                 if events and (not result["active"]["frames"]
                                or rows[-1]["t"] - base < (events[-1]["t"] - .2) * NS):
                     raise RuntimeError("The replay did not draw to the end; check that Sheet is visible")
