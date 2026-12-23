@@ -30,7 +30,7 @@ fn incremental_geometry_matches_a_cold_read_and_falls_back_when_frames_interact(
         assert!(matches!(doc.nodes.get(text), Some(Node::Text(_))));
         let pages = PageCache::default();
         let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Agent".into() };
-        let ctx = crate::tools::Ctx { db: &db, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &pages };
+        let ctx = crate::tools::Ctx { db: &db, addr: None, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &pages };
         let initial = Boxes::new(&doc, &db, &pages).page(&None).clone();
         let patch = |id: &str, key: &str, value: &str| Operation::NodePatch {
             id: id.to_owned(),
@@ -456,7 +456,7 @@ fn keyed_no_op_replays_its_original_result_instead_of_overwriting_newer_text() {
     let db = sheet_db::Db::in_memory().expect("database");
     let design = db.create("Retry").expect("design").id;
     let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
-    let ctx = crate::tools::Ctx { db: &db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let call = |name, args: Value| ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0));
     let written = call("writeHtml", json!({"designId":design,"html":"<p>A</p>"}));
     let node = &written["rootIds"][0];
@@ -613,7 +613,7 @@ fn dry_runs_check_freshness_without_claiming_ids_and_retries_compare_typed_bodie
 fn computed_styles_and_exports_distinguish_local_global_and_inherited_type() {
     let db = sheet_db::Db::in_memory().expect("db");
     let agent = crate::Agent { session: "read".into(), kind: crate::AgentKind::Codex, name: "Reader".into() };
-    let ctx = crate::tools::Ctx { db: &db, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &Default::default() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &Default::default() };
     let design = db.create("CSS").expect("design").id;
     let tool = |name, mut args: Value| {
         args["designId"] = json!(design);
@@ -758,7 +758,7 @@ fn screenshots_and_image_exports_render_the_design() {
 fn new_frames_clear_a_css_sized_card_and_each_other() {
     let db = sheet_db::Db::in_memory().expect("db");
     let agent = crate::Agent { session: "frames".into(), kind: crate::AgentKind::Other, name: "Test".into() };
-    let ctx = crate::tools::Ctx { db: &db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let design = db.create("Card").expect("design").id;
     let tool = |name, mut args: Value| {
         args["designId"] = json!(design);
@@ -795,7 +795,7 @@ fn new_frames_clear_a_css_sized_card_and_each_other() {
 fn automatically_placed_html_clears_existing_in_flow_content() {
     let db = sheet_db::Db::in_memory().expect("db");
     let agent = crate::Agent { session: "frames".into(), kind: crate::AgentKind::Other, name: "Test".into() };
-    let ctx = crate::tools::Ctx { db: &db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let design = db.create("Card").expect("design").id;
     for html in [
         "<article style='position:static;width:420px;height:250px'>Card</article>",
@@ -814,7 +814,7 @@ fn automatically_placed_html_clears_existing_in_flow_content() {
 fn frame_coordinates_can_pin_either_axis_or_both_on_an_open_page() {
     let db = sheet_db::Db::in_memory().expect("db");
     let agent = crate::Agent { session: "frames".into(), kind: crate::AgentKind::Other, name: "Test".into() };
-    let ctx = crate::tools::Ctx { db: &db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let design = db.create("Grid").expect("design").id;
     assert!(ctx.call("createFrame", &json!({"designId":design,"top":"120px"})).is_err());
     assert_eq!(db.revision(&design).expect("unchanged"), Some(0));
@@ -852,7 +852,7 @@ fn frame_coordinates_can_pin_either_axis_or_both_on_an_open_page() {
 fn multi_root_writes_use_free_rows_on_a_bounded_page_or_fail_atomically() {
     let db = sheet_db::Db::in_memory().expect("db");
     let agent = crate::Agent { session: "frames".into(), kind: crate::AgentKind::Other, name: "Test".into() };
-    let ctx = crate::tools::Ctx { db: &db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let design = db.create("Variants").expect("design").id;
     let page = ctx.call("createPage", &json!({"designId":design,"width":500,"height":400})).unwrap_or_else(|e| panic!("{}", e.0));
     let write = |html| ctx.call("writeHtml", &json!({"designId":design,"pageId":page["pageId"],"html":html}));
@@ -873,7 +873,7 @@ fn multi_root_writes_use_free_rows_on_a_bounded_page_or_fail_atomically() {
 fn write_html_resolves_bundled_icons_and_rejects_invalid_requests_atomically() {
     let db = sheet_db::Db::in_memory().expect("db");
     let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
-    let ctx = crate::tools::Ctx { db: &db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let design = db.create("Toolbar").expect("design").id;
     let write = |html, preview| ctx.call("writeHtml", &json!({"designId":design,"html":html,"preview":preview,"expectedRevision":0}));
     for (html, preview) in [
@@ -1013,7 +1013,7 @@ fn every_listed_tool_is_served() {
     let db = sheet_db::Db::in_memory().unwrap_or_else(|e| panic!("db: {e}"));
     let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Agent".into() };
     let presence = crate::Presence::default();
-    let ctx = crate::tools::Ctx { db: &db, screenshots: &Default::default(), pages: &Default::default(), agent: &agent, presence: &presence };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, screenshots: &Default::default(), pages: &Default::default(), agent: &agent, presence: &presence };
     for tool in &tools {
         let name = tool["name"].as_str().unwrap_or("");
         assert!(tool["inputSchema"]["type"] == json!("object"), "{name} has an object schema");
@@ -1194,7 +1194,7 @@ fn web_exports_keep_the_selected_page_and_embed_assets_across_formats() {
 fn code_components_are_linked_reviewed_and_synced_over_mcp() {
     let db = sheet_db::Db::in_memory().expect("database");
     let agent = crate::Agent { session: "components".into(), kind: crate::AgentKind::Other, name: "Test".into() };
-    let ctx = crate::tools::Ctx { db: &db, screenshots: &Default::default(), pages: &Default::default(), agent: &agent, presence: &Default::default() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, screenshots: &Default::default(), pages: &Default::default(), agent: &agent, presence: &Default::default() };
     let design = db.create("Linked").expect("design").id;
     let call = |name: &str, mut args: Value| {
         args["designId"] = json!(design);
@@ -1667,7 +1667,7 @@ fn write_html_returns_named_ids_for_data_name_elements() {
     let design = db.create("Named").expect("design");
     let pages = crate::canvas_layout::PageCache::default();
     let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Agent".into() };
-    let ctx = crate::tools::Ctx { db: &db, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &pages };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, screenshots: &Default::default(), agent: &agent, presence: &Default::default(), pages: &pages };
     let written = ctx.call("writeHtml", &json!({
         "designId": design.id,
         "html": "<style>.s{color:#fff}</style><div data-name='Shell' class='s'><main data-name='Stage'></main><aside data-name='Queue'></aside><p>Plain</p></div>",
@@ -1692,7 +1692,7 @@ fn write_html_warns_about_css_it_keeps_but_does_not_draw() {
     let db = sheet_db::Db::in_memory().expect("database");
     let design = db.create("Unrendered").expect("design").id;
     let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
-    let ctx = crate::tools::Ctx { db: &db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
     let call = |name, args: Value| ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0));
     let html = "<style>.a{float:left;direction:rtl;margin-inline-start:auto}</style><div class='a' style='writing-mode:vertical-rl;unicode-bidi:isolate'>A</div>";
     let written = call("writeHtml", json!({"designId":design,"html":html}));

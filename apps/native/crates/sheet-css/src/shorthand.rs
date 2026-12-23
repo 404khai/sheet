@@ -449,6 +449,9 @@ fn font(v: &str) -> Vec<(String, String)> {
         ("font-style".to_owned(), "normal".to_owned()),
         ("font-weight".to_owned(), "normal".to_owned()),
         ("line-height".to_owned(), "normal".to_owned()),
+        // Reset by the shorthand, which has no syntax to set them.
+        ("font-variant-numeric".to_owned(), "normal".to_owned()),
+        ("font-feature-settings".to_owned(), "normal".to_owned()),
     ];
     for p in &parts[..size_at] {
         let l = p.to_ascii_lowercase();

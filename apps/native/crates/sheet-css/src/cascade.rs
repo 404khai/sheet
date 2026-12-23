@@ -9,7 +9,7 @@ use std::sync::Arc;
 use sheet_model::{Condition, Document, Node, NodeId};
 
 use crate::container::{Container, ContainerQuery, ContainerSizes};
-use crate::selector::{Element, Selector, Specificity, matches, parse_list};
+use crate::selector::{AttrOp, Element, Selector, Specificity, matches, parse_list};
 use crate::shorthand::expand_into;
 use crate::style::{ComputedStyle, compute_slice};
 
@@ -158,13 +158,18 @@ pub struct Sheets {
 }
 
 /// Rules by the key a non-scope element must have for their subject compound to match it
-/// (its id, else its first class, else its tag), as browsers bucket them. An element tests
-/// only the rules under its own id, classes and tag, and the rules with no key, instead of
-/// every rule in the document. Each list is in rule order.
+/// (its id, else its first class, else an exact `[attr="val"]` match, else its first attribute
+/// name, else its tag), as browsers bucket them. An element tests only the rules under its own
+/// keys and the rules with no key, instead of every rule in the document. Each list is in rule
+/// order.
 #[derive(Default)]
 struct RuleIndex {
     by_id: HashMap<String, Vec<usize>>,
     by_class: HashMap<String, Vec<usize>>,
+    /// Exact attribute value matches (`[attr="val"]`), keyed by attribute name then value.
+    by_attr_eq: HashMap<String, HashMap<String, Vec<usize>>>,
+    /// Non-exact attribute matches (`[attr]`, `[attr^="..."]`, etc.), keyed by attribute name.
+    by_attr: HashMap<String, Vec<usize>>,
     /// Lowercase: tags match without regard to ASCII case.
     by_tag: HashMap<String, Vec<usize>>,
     rest: Vec<usize>,
@@ -180,6 +185,13 @@ impl RuleIndex {
                     index.by_id.entry(id.clone()).or_default()
                 } else if let Some(class) = subject.classes.first() {
                     index.by_class.entry(class.clone()).or_default()
+                } else if let Some((name, val)) = subject.attrs.iter().find_map(|(name, op)| match op {
+                    AttrOp::Equals(val) => Some((name, val)),
+                    _ => None,
+                }) {
+                    index.by_attr_eq.entry(name.clone()).or_default().entry(val.clone()).or_default()
+                } else if let Some((name, _)) = subject.attrs.first() {
+                    index.by_attr.entry(name.clone()).or_default()
                 } else if let Some(tag) = subject.tag.as_deref().filter(|t| *t != "*") {
                     index.by_tag.entry(tag.to_ascii_lowercase()).or_default()
                 } else {
@@ -216,6 +228,16 @@ impl RuleIndex {
                             add(self.by_class.get(class));
                         }
                     }
+                }
+            }
+        }
+        if (!self.by_attr_eq.is_empty() || !self.by_attr.is_empty())
+            && let Some(attrs) = e.shape.attrs[e.i]
+        {
+            for (name, val) in attrs {
+                add(self.by_attr.get(name.as_str()));
+                if let Some(vals) = self.by_attr_eq.get(name.as_str()) {
+                    add(vals.get(val.as_str()));
                 }
             }
         }
@@ -467,6 +489,10 @@ struct Shape<'a> {
     parent: Vec<Option<usize>>,
     prev: Vec<Option<usize>>,
     next: Vec<Option<usize>>,
+    sibling_index: Vec<i32>,
+    sibling_from_end: Vec<i32>,
+    first_of_type: Vec<bool>,
+    last_of_type: Vec<bool>,
     has_children: Vec<bool>,
     /// The hovered node and its ancestors, for `:hover`.
     hovered: Vec<bool>,
@@ -513,6 +539,18 @@ impl Element for El<'_, '_> {
     }
     fn next_sibling(&self) -> Option<Self> {
         self.shape.next[self.i].map(|i| El { shape: self.shape, i })
+    }
+    fn sibling_index(&self) -> Option<i32> {
+        Some(self.shape.sibling_index[self.i])
+    }
+    fn sibling_index_from_end(&self) -> Option<i32> {
+        Some(self.shape.sibling_from_end[self.i])
+    }
+    fn is_first_of_type(&self) -> Option<bool> {
+        Some(self.shape.first_of_type[self.i])
+    }
+    fn is_last_of_type(&self) -> Option<bool> {
+        Some(self.shape.last_of_type[self.i])
     }
     fn is_scope(&self) -> bool {
         self.i == 0
@@ -750,6 +788,10 @@ impl StyledTree {
             parent: Vec::with_capacity(n),
             prev: vec![None; n],
             next: vec![None; n],
+            sibling_index: vec![1; n],
+            sibling_from_end: vec![1; n],
+            first_of_type: vec![true; n],
+            last_of_type: vec![true; n],
             has_children: vec![false; n],
             hovered: vec![false; n],
             active: vec![false; n],
@@ -791,6 +833,7 @@ impl StyledTree {
                 at = shape.parent[i];
             }
         }
+        let mut last_seen_tag: HashMap<Cow<'_, str>, usize> = HashMap::new();
         for (i, kids) in children_of.iter().enumerate() {
             shape.has_children[i] = if paths.is_some() {
                 let children = order[i].0.map_or(roots, |node| index.children(node.id()));
@@ -799,13 +842,33 @@ impl StyledTree {
                 !kids.is_empty()
             };
             let mut prev = None;
+            let mut count = 0i32;
             for &child in kids {
                 if !matches!(order[child].0, Some(Node::Element(_))) { continue; }
+                count = count.saturating_add(1);
+                shape.sibling_index[child] = count;
                 if let Some(p) = prev {
                     shape.next[p] = Some(child);
                     shape.prev[child] = Some(p);
                 }
                 prev = Some(child);
+            }
+            if uses_siblings && count > 1 {
+                last_seen_tag.clear();
+                for &child in kids {
+                    if !matches!(order[child].0, Some(Node::Element(_))) { continue; }
+                    shape.sibling_from_end[child] = count - shape.sibling_index[child] + 1;
+                    let tag = shape.tags[child];
+                    let key = if tag.bytes().any(|b| b.is_ascii_uppercase()) {
+                        Cow::Owned(tag.to_ascii_lowercase())
+                    } else {
+                        Cow::Borrowed(tag)
+                    };
+                    if let Some(prev_same) = last_seen_tag.insert(key, child) {
+                        shape.first_of_type[child] = false;
+                        shape.last_of_type[prev_same] = false;
+                    }
+                }
             }
         }
 
@@ -872,7 +935,7 @@ impl StyledTree {
                     // (important, origin, specificity, order) → later wins.
                     decls.clear();
                     let mut seq = 0usize;
-                    const SVG_PAINT: &[&str] = &["fill", "stroke", "color", "fill-opacity", "stroke-opacity", "stroke-width", "stroke-linecap", "opacity"];
+                    const SVG_PAINT: &[&str] = &["fill", "stroke", "color", "fill-opacity", "stroke-opacity", "stroke-width", "stroke-linecap", "stroke-dasharray", "stroke-dashoffset", "opacity"];
                     if let Some(Node::Element(e)) = node.filter(|_| svg) {
                         for &property in SVG_PAINT {
                             if let Some(value) = e.attributes.get(property) {
@@ -949,6 +1012,14 @@ impl StyledTree {
                         let mut bindings = Vec::new();
                         let Some(v) = substitute_traced(raw, &own_vars, 0, trace.is_some().then_some(&mut bindings)) else { continue };
                         expand_into(k, &v, |lk, lv| {
+                            let invalid = matches!(lk, "font-variant-numeric" | "font-feature-settings") && !supports_declaration(lk, lv);
+                            // CSS drops an invalid declaration, so the one before it still applies.
+                            // One that only its variables make invalid is `unset` instead.
+                            let lv = match invalid {
+                                true if raw.contains("var(") => "unset",
+                                true => return,
+                                false => lv,
+                            };
                             if let Some(t) = &mut trace { t.insert(i, lk, source(), bindings.clone()); }
                             if let Some(captured) = &mut captured {
                                 if matches!(lk, "animation" | "transition") {
@@ -1119,6 +1190,8 @@ fn capture_inherited_text(style: &ComputedStyle, values: &mut BTreeMap<String, S
         ("font-style", if style.italic { "italic".into() } else { "normal".into() }),
         ("line-height", line_height),
         ("letter-spacing", format!("{}px", style.letter_spacing)),
+        ("font-variant-numeric", style.numeric.css()),
+        ("font-feature-settings", style.font_features.as_deref().unwrap_or("normal").to_owned()),
         ("color", style.color.to_hex()),
         ("text-align", align.into()),
         ("direction", if style.direction.is_rtl() { "rtl".into() } else { "ltr".into() }),

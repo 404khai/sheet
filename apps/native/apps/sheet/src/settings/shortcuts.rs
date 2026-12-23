@@ -196,8 +196,9 @@ fn categories(t: &Theme, state: &Editor, count: usize) -> El {
                 .radius(9.).continuous_corners().fill(t.ink.alpha(0.085));
             item = item.paint_order(-1).child(marker);
         } else { item = item.hover(t.hover); }
-        item.child(icon(glyph, 14., color).group_color(t.ink))
-            .child(label(name, ty::SM, color).group_color(t.ink).grow(1.))
+        // Keyed so the marker joining as the first child doesn't replace them.
+        item.child(icon(glyph, 14., color).key(format!("shortcuts/filter/{name}/icon")).group_color(t.ink))
+            .child(label(name, ty::SM, color).key(format!("shortcuts/filter/{name}/name")).group_color(t.ink).grow(1.))
             .children((filter == Filter::Custom && count > 0).then(|| label(count.to_string(), ty::LABEL, color)))
     };
     let mut list = col().w_full().px(10.).py(15.).gap(2.).role("tablist").label("Shortcut categories")

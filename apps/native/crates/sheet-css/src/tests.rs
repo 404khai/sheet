@@ -569,3 +569,122 @@ fn a_background_size_list_cycles_across_extra_layers() {
     let sizes: Vec<_> = (0..3).map(|i| effects.background_size_for(i).map(String::as_str)).collect();
     assert_eq!(sizes, [Some("10px 10px"), Some("30px 30px"), Some("10px 10px")]);
 }
+
+#[test]
+fn attribute_bucketing_and_precomputed_sibling_positions_match_semantics() {
+    let html = r#"<style>
+        [data-variant="primary"] { color: #112233; }
+        [data-variant="secondary"] { color: #445566; }
+        div[data-size="lg"] { padding-top: 24px; }
+        [data-flag] { opacity: 0.5; }
+        [data-prefix^="btn-"] { letter-spacing: 2px; }
+        [data-empty=""] { margin-top: 7px; }
+        .list > li:nth-child(2n+1) { color: #aa0000; }
+        .list > li:nth-last-child(2) { margin-bottom: 13px; }
+        .mixed > :first-of-type { padding-left: 9px; }
+        .mixed > :last-of-type { padding-right: 11px; }
+    </style>
+    <div data-variant="primary" data-size="lg" data-flag="" data-prefix="btn-ok" data-empty=""></div>
+    <div data-variant="other"></div>
+    <ul class="list">loose text<li>1</li>between<li>2</li><li>3</li><li>4</li></ul>
+    <section class="mixed">txt<p>p1</p><span>s1</span><p>p2</p><span>s2</span><p>p3</p></section>"#;
+    let base = Document::empty("d", "Index", 0.0);
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("plan");
+    let d = base.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let style = |id: &str| &tree.nodes[tree.by_id[id]].style;
+
+    let primary = &plan.roots[0];
+    assert_eq!(style(primary).color.to_hex(), "#112233");
+    assert_eq!(style(primary).padding.top, Length::px(24.0));
+    assert!((style(primary).opacity - 0.5).abs() < 1e-6);
+    assert!((style(primary).letter_spacing - 2.0).abs() < 1e-6);
+    assert_eq!(style(primary).margin.top, Length::px(7.0));
+
+    let other = &plan.roots[1];
+    assert_ne!(style(other).color.to_hex(), "#112233");
+    assert_ne!(style(other).color.to_hex(), "#445566");
+    assert_eq!(style(other).padding.top, Length::px(0.0));
+    assert!((style(other).opacity - 1.0).abs() < 1e-6);
+
+    let list_els: Vec<_> = d.index().children(&plan.roots[2]).iter().filter(|id| d.element(id).is_some()).cloned().collect();
+    assert_eq!(list_els.len(), 4);
+    assert_eq!(style(&list_els[0]).color.to_hex(), "#aa0000");
+    assert_ne!(style(&list_els[1]).color.to_hex(), "#aa0000");
+    assert_eq!(style(&list_els[2]).color.to_hex(), "#aa0000");
+    assert_eq!(style(&list_els[2]).margin.bottom, Length::px(13.0));
+    assert_eq!(style(&list_els[3]).margin.bottom, Length::px(0.0));
+
+    let mixed_els: Vec<_> = d.index().children(&plan.roots[3]).iter().filter(|id| d.element(id).is_some()).cloned().collect();
+    assert_eq!(mixed_els.len(), 5);
+    // p1: first-of-type only; s1: first-of-type only; p2: neither; s2: last-of-type only; p3: last-of-type only
+    assert_eq!((style(&mixed_els[0]).padding.left, style(&mixed_els[0]).padding.right), (Length::px(9.0), Length::px(0.0)));
+    assert_eq!((style(&mixed_els[1]).padding.left, style(&mixed_els[1]).padding.right), (Length::px(9.0), Length::px(0.0)));
+    assert_eq!((style(&mixed_els[2]).padding.left, style(&mixed_els[2]).padding.right), (Length::px(0.0), Length::px(0.0)));
+    assert_eq!((style(&mixed_els[3]).padding.left, style(&mixed_els[3]).padding.right), (Length::px(0.0), Length::px(11.0)));
+    assert_eq!((style(&mixed_els[4]).padding.left, style(&mixed_els[4]).padding.right), (Length::px(0.0), Length::px(11.0)));
+}
+
+#[test]
+fn numeric_variants_parse_like_css() {
+    use crate::style::NumericVariant;
+    let css = |v: &str| NumericVariant::parse(v).map(NumericVariant::css);
+    assert_eq!(css("slashed-zero Tabular-Nums").as_deref(), Some("tabular-nums slashed-zero"));
+    assert_eq!(css("normal").as_deref(), Some("normal"));
+    // Every set of the eight keywords: it reads back as itself, or holds both of a pair and is rejected.
+    let words = ["lining-nums", "oldstyle-nums", "proportional-nums", "tabular-nums", "diagonal-fractions", "stacked-fractions", "ordinal", "slashed-zero"];
+    for set in 1..256usize {
+        let value = (0..8).filter(|i| set >> i & 1 == 1).map(|i| words[i]).collect::<Vec<_>>().join(" ");
+        let clash = (0..3).any(|pair| set >> (2 * pair) & 3 == 3);
+        assert_eq!(css(&value), (!clash).then_some(value));
+    }
+    for invalid in ["", "tabular-nums proportional-nums", "ordinal ordinal", "normal ordinal", "tnum"] {
+        assert_eq!(css(invalid), None, "{invalid:?}");
+    }
+}
+
+#[test]
+fn font_features_reset_parse_and_cascade_like_css() {
+    // The features of a child styled `rule` by a stylesheet and `inline`, in a parent with both properties set.
+    let child = |rule: &str, inline: &str| {
+        let html = format!("<style>.child{{{rule}}}</style><div style=\"--bad:tnum;font-variant-numeric:tabular-nums;font-feature-settings:'kern' 0\">\
+            <p class='child' style=\"{inline}\">1</p></div>");
+        let base = doc();
+        let plan = base.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("import");
+        let d = base.apply(&sheet_model::Transaction::new("Import", plan.operations)).expect("apply").document;
+        let tree = StyledTree::build(&d, &d.roots, Env { viewport: (640., 360.) });
+        let node = tree.nodes.iter().find(|n| n.attributes.get("class").is_some_and(|c| c == "child")).expect("child");
+        node.style.opentype_features().map(|f| f.to_string()).unwrap_or_default()
+    };
+    let inherited = "'tnum' 1, 'kern' 0";
+    for (rule, inline, want) in [
+        ("", "", inherited),
+        ("", "font-variant-numeric:initial", "'kern' 0"),
+        ("", "font-feature-settings:initial", "'tnum' 1"),
+        ("", "font-variant-numeric:unset;font-feature-settings:unset", inherited),
+        ("", "font-variant-numeric:inherit;font-feature-settings:inherit", inherited),
+        ("", "font:16px Arial", ""),
+        ("", "font:16px Arial;font-variant-numeric:ordinal", "'ordn' 1"),
+        ("", "font-feature-settings:'tnum'0", "'tnum' 1, 'tnum' 0"),
+        ("", "font-feature-settings:'tnum' +1, 'zero' ON,'liga'off", "'tnum' 1, 'tnum' 1, 'zero' 1, 'liga' 0"),
+        ("", "font-feature-settings:'tnum' -1", inherited),
+        ("", "font-feature-settings:'tnum' 1 1", inherited),
+        ("", "font-feature-settings:'tnu", inherited),
+        ("font-feature-settings:'zero' 1", "font-feature-settings:tnum", "'tnum' 1, 'zero' 1"),
+        ("font-variant-numeric:ordinal", "font-variant-numeric:ordinal ordinal", "'ordn' 1, 'kern' 0"),
+        ("font-feature-settings:'zero' 1", "font-feature-settings:var(--bad)", inherited),
+    ] {
+        assert_eq!(child(rule, inline), want, "[{rule}] [{inline}]");
+    }
+}
+
+#[test]
+fn a_span_that_drops_a_feature_gets_the_shapers_default_back() {
+    use crate::style::ComputedStyle;
+    let mut base = ComputedStyle::root();
+    let span = base.clone();
+    for (tag, default) in [("curs", 1), ("rclt", 1), ("rvrn", 1), ("kern", 1), ("tnum", 0), ("zero", 0)] {
+        base.font_features = Some(format!("'{tag}' {}", 1 - default).into());
+        assert_eq!(span.opentype_features_over(&base).as_deref(), Some(format!("'{tag}' {default}").as_str()));
+    }
+}

@@ -1436,6 +1436,11 @@ fn layer_background(t: &Theme, ed: &Editor, id: &str) -> Color {
     ed.stage_fill(if cfg!(target_os = "macos") { t.canvas } else { t.surface })
 }
 
+/// Whether a frame `w` points wide on screen has room for the working ribbon beside its name.
+fn ribboned(w: f32) -> bool {
+    w >= 96.0
+}
+
 /// Selection and hover outlines, drawn in screen space over the canvas.
 fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     // Laid out in zoomed page points and shifted by the live pan, so panning moves it
@@ -1508,10 +1513,14 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
         }
         if !busy.is_empty() && let Some(frame) = dither_frame {
             for (id, x, y, w) in candidates.iter().filter(|(id, ..)| busy.contains(id)) {
-                group = group.child(
-                    crate::agent_motion::dither::dots(&format!("frame/{id}"), 9.0, frame)
-                        .absolute(x + (w - 10.0).max(0.0), y + 3.0),
-                );
+                use crate::agent_motion::dither;
+                let key = format!("frame/{id}");
+                group = group.child(if ribboned(*w) {
+                    let [rw, rh] = dither::RIBBON_SIZE;
+                    dither::ribbon(&key, frame).absolute(x + w - rw, y + (15.0 - rh) / 2.0)
+                } else {
+                    dither::dots(&key, 9.0, frame).absolute(x + (w - 10.0).max(0.0), y + 3.0)
+                });
             }
         }
         // Sort by x ascending so each candidate only checks nearby labels in the same 17pt band.
@@ -1526,8 +1535,14 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
             if ed.selected.as_ref() == Some(id) {
                 continue;
             }
+            // The name stops short of the working mark at the frame's right edge.
+            let room = if ribboned(*w) && busy.contains(id) {
+                w - crate::agent_motion::dither::RIBBON_SIZE[0] - 8.0
+            } else {
+                w.max(160.0)
+            };
             let mut width = titles.iter().filter(|[_, top, _]| (y - top).abs() < 17.0)
-                .fold(w.max(160.0), |available, &[left, _, used]| {
+                .fold(room, |available, &[left, _, used]| {
                     if left <= *x && *x < left + used { 0.0 }
                     else if left > *x { available.min(left - *x - 4.0) }
                     else { available }
@@ -1580,7 +1595,8 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
                 ink = sheet_render::color(run.base.color);
             }
             let (sx, sy) = (x * ed.zoom, y * ed.zoom);
-            let spans = ct.spans(ed);
+            let (spans, span_styles) = (ct.spans(ed), ct.span_styles(ed));
+            let measure = |width| rune::text::measure_styled(&ct.edit.text, &spans, &span_styles, font, width, Default::default());
             let wrap = matches!(&b.content, sheet_layout::Content::Text(run) if run.wrap);
             let style = &ed.styled.nodes[owner].style;
             let grow = ct.changed() && style.width.is_auto() && style.max_width.is_auto()
@@ -1588,10 +1604,10 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
                 && (style.inset.left.is_auto() || style.inset.right.is_auto());
             let (fw, typed_height) = if wrap && !grow && w > 0.0 {
                 let fw = sheet_render::text_host::paint_width(w, scale * ed.zoom) * ed.zoom;
-                let height = if ct.changed() { rune::text::measure(&ct.edit.text, &spans, font, Some(fw)).1 } else { 0.0 };
+                let height = if ct.changed() { measure(Some(fw)).1 } else { 0.0 };
                 (fw, height)
             } else {
-                let (width, height) = rune::text::measure(&ct.edit.text, &spans, font, None);
+                let (width, height) = measure(None);
                 ((w * ed.zoom).max(width + 4.0).max(60.0), height)
             };
             let height = (h * ed.zoom).max(font.line_px()).max(typed_height);
@@ -1600,7 +1616,7 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
             if (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05) < 3.0 {
                 paper = if fg < 0.179 { Color::WHITE } else { Color::BLACK };
             }
-            let input = text_input(&ct.edit, font).spans(spans);
+            let input = text_input(&ct.edit, font).spans(spans).span_styles(span_styles);
             let input = if wrap { input } else { input.nowrap() };
             layer = layer.child(
                 el().key("canvas-text-editor").absolute(sx - 4.0, sy - 2.0).size(fw + 8.0, height + 4.0).radius(6.0).fill(paper).border(1.5, t.selection)

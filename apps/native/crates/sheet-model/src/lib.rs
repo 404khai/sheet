@@ -31,7 +31,7 @@ pub mod tailwind;
 pub mod text_range;
 pub mod variables;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -173,12 +173,22 @@ pub struct StyleSheet {
     pub rule_order: Vec<String>,
 }
 
+// Avoid a quadratic scan for imported CSS while keeping small lists allocation-free.
+fn order_contains(order: &[String]) -> impl Fn(&String) -> bool {
+    let index = (order.len() > 16).then(|| order.iter().collect::<HashSet<_>>());
+    move |id| match &index {
+        Some(ids) => ids.contains(id),
+        None => order.contains(id),
+    }
+}
+
 impl StyleSheet {
     /// Rules in cascade order: `ruleOrder` first, then any rule it misses by `order`.
     pub fn ordered_rules(&self) -> Vec<&StyleRule> {
         let mut out: Vec<&StyleRule> = self.rule_order.iter().filter_map(|id| self.rules.get(id)).collect();
+        let listed = order_contains(&self.rule_order);
         let mut rest: Vec<&StyleRule> =
-            self.rules.values().filter(|r| !self.rule_order.contains(&r.id)).collect();
+            self.rules.values().filter(|r| !listed(&r.id)).collect();
         rest.sort_by(|a, b| a.order.total_cmp(&b.order));
         out.extend(rest);
         if self.name == tailwind::STYLESHEET {
@@ -344,8 +354,9 @@ impl Document {
     pub fn ordered_stylesheets(&self) -> Vec<&StyleSheet> {
         let mut out: Vec<&StyleSheet> =
             self.stylesheet_order.iter().filter_map(|id| self.stylesheets.get(id)).collect();
+        let listed = order_contains(&self.stylesheet_order);
         let mut rest: Vec<&StyleSheet> =
-            self.stylesheets.values().filter(|s| !self.stylesheet_order.contains(&s.id)).collect();
+            self.stylesheets.values().filter(|s| !listed(&s.id)).collect();
         rest.sort_by(|a, b| a.order.total_cmp(&b.order));
         out.extend(rest);
         out

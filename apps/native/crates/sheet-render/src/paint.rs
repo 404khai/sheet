@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use rune::{Align, Color, El, LineCap, Shadow, Shape, el, rich};
+use rune::{Align, Color, El, LineCap, Path, Shadow, Shape, StrokeStyle, el, rich};
 use sheet_css::cascade::StyledTree;
 use sheet_css::color::{ColorValue, parse_color};
 use sheet_css::length::Length;
@@ -900,7 +900,7 @@ fn collect_svg_gradients(styled: &StyledTree, root: usize) -> std::collections::
 }
 
 #[derive(Clone, Copy)]
-struct SvgInherit {
+struct SvgInherit<'a> {
     fill: SvgPaint,
     stroke: SvgPaint,
     fill_alpha: f32,
@@ -909,6 +909,139 @@ struct SvgInherit {
     opacity: f32,
     round: bool,
     matrix: [f32; 6],
+    dashes: Option<&'a str>,
+    dash_offset: f32,
+}
+
+/// A finite SVG length in user units, its `px` optional and in any case.
+fn svg_length(value: &str) -> Option<f32> {
+    let value = value.trim().to_ascii_lowercase();
+    value.strip_suffix("px").unwrap_or(&value).parse().ok().filter(|v: &f32| v.is_finite())
+}
+
+/// `stroke-dasharray` lengths. Empty (a solid line) for `none` and for lists that don't parse;
+/// `StrokeStyle` draws the ones with a negative length solid.
+pub(crate) fn svg_dashes(value: &str) -> Vec<f32> {
+    if value.split(',').any(|part| part.trim().is_empty()) {
+        return Vec::new();
+    }
+    let lengths = value.split(|c: char| c == ',' || c.is_whitespace()).filter(|v| !v.is_empty());
+    lengths.map(svg_length).collect::<Option<_>>().unwrap_or_default()
+}
+
+/// The `stroke-dasharray` an element draws with, given its own value and its parent's.
+fn inherit_dashes<'a>(own: Option<&'a String>, parent: Option<&'a str>) -> Option<&'a str> {
+    match own.map(|v| v.trim()) {
+        None => parent,
+        Some(v) if v.eq_ignore_ascii_case("inherit") || v.eq_ignore_ascii_case("unset") => parent,
+        Some(v) if v.eq_ignore_ascii_case("initial") => None,
+        own => own,
+    }
+}
+
+/// The `stroke-dashoffset` an element draws with. `inherit`, `unset` and values that don't parse
+/// take the parent's.
+fn inherit_dash_offset(own: Option<&String>, parent: f32) -> f32 {
+    match own {
+        Some(v) if v.trim().eq_ignore_ascii_case("initial") => 0.0,
+        own => own.and_then(|v| svg_length(v)).unwrap_or(parent),
+    }
+}
+
+/// Past this many dashes and gaps a line draws solid, as in `StrokeStyle` (2048 dashes).
+const MAX_SVG_DASHES: f32 = 4096.0;
+
+/// The drawn parts of a line dashed by `dash` (on, off, …), its edges measured by `length`.
+/// `None` when it has too many dashes to draw, or no length that can be measured.
+fn cut_dashes(points: &[[f32; 2]], closed: bool, dash: &[f32], offset: f32, length: &impl Fn([f32; 2], [f32; 2]) -> f32) -> Option<Path> {
+    let edges = || points.iter().zip(points.iter().skip(1).chain(points.first().filter(|_| closed))).map(|(&a, &b)| (a, b, length(a, b)));
+    let (total, period) = (edges().map(|(.., l)| l).sum::<f32>(), dash.iter().sum::<f32>());
+    let count = total / period * dash.len() as f32;
+    if !count.is_finite() || count > MAX_SVG_DASHES {
+        return None;
+    }
+    let (mut k, mut phase) = (0, offset.rem_euclid(period));
+    while phase > 0.0 && phase >= dash[k] {
+        phase -= dash[k];
+        k = (k + 1) % dash.len();
+    }
+    let mut left = dash[k] - phase;
+    let starts_on = k % 2 == 0;
+    let mut open = points.first().filter(|_| starts_on).map(|&p| vec![p]);
+    let mut pieces: Vec<Vec<[f32; 2]>> = Vec::new();
+    for (a, b, len) in edges() {
+        let mut at = 0.0;
+        while len - at > left {
+            at += left;
+            let t = at / len;
+            let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            if let Some(mut piece) = open.take() {
+                piece.push(p);
+                pieces.push(piece);
+            }
+            k = (k + 1) % dash.len();
+            left = dash[k];
+            if k % 2 == 0 {
+                open = Some(vec![p]);
+            }
+        }
+        left -= len - at;
+        if let Some(piece) = &mut open {
+            piece.push(b);
+        }
+    }
+    if let Some(mut last) = open {
+        // A dash that crosses the start of a closed line is one piece, joined there.
+        if closed && starts_on {
+            if pieces.is_empty() {
+                return Some(Path::new().polygon(points));
+            }
+            last.extend(pieces.remove(0).into_iter().skip(1));
+        }
+        pieces.push(last);
+    }
+    Some(pieces.into_iter().fold(Path::new(), |path, piece| {
+        let mut points = piece.into_iter();
+        let path = points.next().into_iter().fold(path, Path::move_to);
+        points.fold(path, Path::line_to)
+    }))
+}
+
+/// Strokes `path` with `dashes`, which measure it before its transforms, in `pathLength` units
+/// when it has one.
+fn stroke_dashed(shape: Shape, path: &SvgPath, dashes: &str, cap: LineCap, ink: Color) -> Shape {
+    let line = Path::from_svg(&path.data);
+    let [a, b, c, d, ..] = path.matrix;
+    let det = a * d - b * c;
+    // The length of a drawn edge before the transforms.
+    let length = |p: [f32; 2], q: [f32; 2]| {
+        let (x, y) = (q[0] - p[0], q[1] - p[1]);
+        ((d * x - c * y) / det).hypot((a * y - b * x) / det)
+    };
+    let unit = path.path_length.map_or(1.0, |declared| {
+        let edges = line.subpaths.iter().flat_map(|s| s.points.iter().zip(s.points.iter().skip(1).chain(s.points.first().filter(|_| s.closed))));
+        edges.map(|(&p, &q)| length(p, q)).sum::<f32>() / declared
+    });
+    let style = |scale: f32| {
+        let lengths: Vec<f32> = svg_dashes(dashes).into_iter().map(|v| v * scale).collect();
+        StrokeStyle::new().with_cap(cap).with_dash_array(lengths).with_dash_offset(path.dash_offset * scale)
+    };
+    // Scaled alike in every direction, or flattened to nothing: the dashes scale with the line.
+    let skew = (a * a + b * b - c * c - d * d).abs().max((a * c + b * d).abs());
+    if det == 0.0 || skew <= det.abs() * 1e-3 {
+        return shape.stroke_path_styled(&line, path.width, &style(unit * det.abs().sqrt()), ink);
+    }
+    let style = style(unit);
+    let solid = StrokeStyle::new().with_cap(cap);
+    if !style.is_dashed() {
+        return shape.stroke_path_styled(&line, path.width, &solid, ink);
+    }
+    line.subpaths.iter().fold(shape, |shape, s| {
+        match cut_dashes(&s.points, s.closed, style.dash_array(), style.dash_offset(), &length) {
+            Some(dashed) => shape.stroke_path_styled(&dashed, path.width, &solid, ink),
+            None => shape.stroke_styled(s.points.clone(), s.closed, path.width, solid.clone(), ink),
+        }
+    })
 }
 
 /// An SVG basic shape (`path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`) as
@@ -973,6 +1106,12 @@ struct SvgPath<'a> {
     editable_stroke: bool,
     width: f32,
     round: bool,
+    dashes: Option<&'a str>,
+    dash_offset: f32,
+    /// The length its author gave it, which dashes are measured against.
+    path_length: Option<f32>,
+    /// The transforms `data` is drawn through.
+    matrix: [f32; 6],
     opacity: f32,
     fill_alpha: f32,
     stroke_alpha: f32,
@@ -983,7 +1122,7 @@ fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut impl FnMut(Svg
     fn walk<'a>(
         styled: &'a StyledTree,
         i: usize,
-        inh: SvgInherit,
+        inh: SvgInherit<'a>,
         root: bool,
         gradients: &std::collections::HashMap<String, sheet_css::Rgba>,
         visit: &mut impl FnMut(SvgPath<'a>),
@@ -1011,6 +1150,8 @@ fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut impl FnMut(Svg
             opacity: if root { 1.0 } else { inh.opacity * node.style.opacity },
             round: a("stroke-linecap").map(|c| c == "round").unwrap_or(inh.round),
             matrix,
+            dashes: inherit_dashes(a("stroke-dasharray"), inh.dashes),
+            dash_offset: inherit_dash_offset(a("stroke-dashoffset"), inh.dash_offset),
         };
         if node.style.visible && let Some(raw_data) = shape_d(tag, &a) {
             let data = if here.matrix == IDENTITY_MATRIX {
@@ -1021,6 +1162,9 @@ fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut impl FnMut(Svg
             let can_fill = tag != "line";
             visit(SvgPath {
                 id, data, width: here.width, round: here.round, opacity: here.opacity,
+                dashes: here.dashes, dash_offset: here.dash_offset,
+                path_length: a("pathLength").and_then(|v| v.trim().parse().ok()).filter(|v: &f32| v.is_finite() && *v >= 0.0),
+                matrix: here.matrix,
                 fill: here.fill.rgba(node.style.color).filter(|_| can_fill),
                 stroke: here.stroke.rgba(node.style.color).filter(|_| here.width > 0.0),
                 editable_fill: can_fill && !matches!(here.fill, SvgPaint::PaintServer(_)),
@@ -1035,7 +1179,7 @@ fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut impl FnMut(Svg
     walk(styled, root, SvgInherit {
         fill: SvgPaint::Solid(ColorValue::Rgba(sheet_css::Rgba::BLACK)), stroke: SvgPaint::None,
         fill_alpha: 1.0, stroke_alpha: 1.0, width: 1.0, opacity: 1.0, round: false,
-        matrix: IDENTITY_MATRIX,
+        matrix: IDENTITY_MATRIX, dashes: None, dash_offset: 0.0,
     }, true, &gradients, visit);
 }
 
@@ -1079,7 +1223,12 @@ fn svg(styled: &StyledTree, b: &LaidBox) -> Leaf {
             }
             if let Some(stroke) = path.stroke {
                 let cap = if path.round { LineCap::Round } else { LineCap::Butt };
-                shape = shape.stroke_svg(&path.data, path.width, cap, tint(stroke, path.stroke_alpha));
+                let ink = tint(stroke, path.stroke_alpha);
+                shape = if let Some(dashes) = path.dashes {
+                    stroke_dashed(shape, path, dashes, cap, ink)
+                } else {
+                    shape.stroke_svg(&path.data, path.width, cap, ink)
+                };
             }
         }
         shape

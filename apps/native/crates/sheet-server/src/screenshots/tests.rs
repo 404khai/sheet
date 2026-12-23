@@ -104,7 +104,7 @@ fn preview_is_a_scaled_root_local_crop_not_a_new_viewport() {
 fn screenshot_reports_visible_nodes_not_image_sources_and_a_repair_clears_the_warning() {
     let db = Db::in_memory().expect("db");
     let agent = crate::Agent { session: "test".into(), kind: crate::AgentKind::Other, name: "Test".into() };
-    let ctx = crate::tools::Ctx { db: &db, screenshots: &Default::default(), pages: &Default::default(), agent: &agent, presence: &Default::default() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, screenshots: &Default::default(), pages: &Default::default(), agent: &agent, presence: &Default::default() };
     let design = db.create("Cover").expect("create").id;
     let call = |name, mut args: Value| {
         args["designId"] = json!(design);

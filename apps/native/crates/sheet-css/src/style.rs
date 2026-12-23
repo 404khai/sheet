@@ -166,6 +166,72 @@ impl TextAlign {
     }
 }
 
+/// `font-variant-numeric`, inherited: the figure styles it turns on, one bit per entry of `FEATURES`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NumericVariant(u8);
+
+impl NumericVariant {
+    /// CSS keyword and OpenType tag. The first three pairs each exclude one another.
+    const FEATURES: [(&str, &str); 8] = [
+        ("lining-nums", "lnum"), ("oldstyle-nums", "onum"),
+        ("proportional-nums", "pnum"), ("tabular-nums", "tnum"),
+        ("diagonal-fractions", "frac"), ("stacked-fractions", "afrc"),
+        ("ordinal", "ordn"), ("slashed-zero", "zero"),
+    ];
+
+    /// `None` for a value CSS rejects: an unknown or repeated keyword, or both of a pair.
+    pub fn parse(value: &str) -> Option<Self> {
+        if value.eq_ignore_ascii_case("normal") {
+            return Some(Self::default());
+        }
+        let mut bits = 0u8;
+        for word in value.split_whitespace() {
+            let i = Self::FEATURES.iter().position(|(keyword, _)| word.eq_ignore_ascii_case(keyword))?;
+            let taken = if i < 6 { 0b11 << (i & !1) } else { 1 << i };
+            if bits & taken != 0 {
+                return None;
+            }
+            bits |= 1 << i;
+        }
+        (bits != 0).then_some(Self(bits))
+    }
+
+    fn tags(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::FEATURES.into_iter().enumerate().filter(move |(i, _)| self.0 & (1 << i) != 0).map(|(_, names)| names)
+    }
+
+    pub fn css(self) -> String {
+        if self.0 == 0 { "normal".into() } else { self.tags().map(|(keyword, _)| keyword).collect::<Vec<_>>().join(" ") }
+    }
+}
+
+/// The tags and values a `font-feature-settings` list sets, or `None` for a list CSS rejects.
+pub(crate) fn parse_features(list: &str) -> Option<Vec<(&str, u16)>> {
+    crate::tokens::split_top(list, ',').into_iter().map(|feature| {
+        let quote = feature.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let (tag, value) = feature[1..].split_once(quote)?;
+        let value = match value.trim() {
+            "" => 1,
+            v if v.eq_ignore_ascii_case("on") => 1,
+            v if v.eq_ignore_ascii_case("off") => 0,
+            v => v.parse().ok()?,
+        };
+        let valid = tag.len() == 4 && tag.bytes().all(|b| matches!(b, b' '..=b'~') && b != b'\\');
+        valid.then_some((tag, value))
+    }).collect()
+}
+
+/// One entry of a `font-feature-settings` list, its value in plain digits: the shaper rejects `+1`.
+fn feature_css((tag, value): (&str, u16)) -> String {
+    let quote = if tag.contains('\'') { '"' } else { '\'' };
+    format!("{quote}{tag}{quote} {value}")
+}
+
+/// Features the shaper turns on by itself: `DEFAULT_FEATURES` in the pinned Rune's `rune-font`.
+const SHAPER_DEFAULT_FEATURES: [&str; 16] = [
+    "ccmp", "locl", "liga", "clig", "calt", "kern", "mark", "mkmk", "rclt", "rlig", "abvm", "blwm", "curs", "dist", "rand", "rvrn",
+];
+
 /// CSS `direction`, inherited: the inline base direction of text, flex rows and grid columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
 pub enum Direction {
@@ -212,7 +278,7 @@ pub fn unrendered_property(name: &str) -> bool {
             | "word-break" | "overflow-wrap" | "word-wrap" | "hyphens" | "columns" | "column-count" | "column-width"
             | "mix-blend-mode" | "background-blend-mode" | "clip-path" | "mask" | "mask-image" | "-webkit-mask-image"
             | "background-position" | "table-layout" | "border-collapse" | "border-spacing"
-            | "list-style" | "list-style-type" | "font-variant" | "font-variant-numeric" | "font-feature-settings"
+            | "list-style" | "list-style-type" | "font-variant"
             | "text-underline-offset" | "text-decoration-thickness"
     )
 }
@@ -507,6 +573,9 @@ pub struct ComputedStyle {
     pub italic: bool,
     pub line_height: LineHeight,
     pub letter_spacing: f32,
+    pub numeric: NumericVariant,
+    /// `font-feature-settings`; `None` is `normal`.
+    pub font_features: Option<Arc<str>>,
     pub text_align: TextAlign,
     pub direction: Direction,
     pub text_transform: TextTransform,
@@ -578,6 +647,8 @@ impl ComputedStyle {
             italic: false,
             line_height: LineHeight::Normal,
             letter_spacing: 0.0,
+            numeric: NumericVariant::default(),
+            font_features: None,
             text_align: TextAlign::Start,
             direction: Direction::Ltr,
             text_transform: TextTransform::None,
@@ -661,6 +732,8 @@ impl ComputedStyle {
         s.italic = self.italic;
         s.line_height = self.line_height;
         s.letter_spacing = self.letter_spacing;
+        s.numeric = self.numeric;
+        s.font_features = self.font_features.clone();
         s.text_align = self.text_align;
         s.direction = self.direction;
         s.text_transform = self.text_transform;
@@ -670,6 +743,30 @@ impl ComputedStyle {
         s.underline = self.underline;
         s.line_through = self.line_through;
         s
+    }
+
+    /// OpenType features for this text as a `font-feature-settings` list. The low-level property
+    /// comes last, so it wins over `font-variant-numeric` as in a browser.
+    pub fn opentype_features(&self) -> Option<Arc<str>> {
+        if self.numeric == NumericVariant::default() {
+            return self.font_features.clone();
+        }
+        let tags = self.numeric.tags().map(|(_, tag)| format!("'{tag}' 1"));
+        Some(tags.chain(self.font_features.as_deref().map(str::to_owned)).collect::<Vec<_>>().join(", ").into())
+    }
+
+    /// `opentype_features` for a span inside a paragraph styled `base`, whose features the shaper
+    /// has already turned on: the ones the span drops go back to their defaults.
+    pub fn opentype_features_over(&self, base: &ComputedStyle) -> Option<Arc<str>> {
+        if self.numeric == base.numeric && self.font_features == base.font_features {
+            return None;
+        }
+        let (own, base) = (self.opentype_features(), base.opentype_features());
+        let kept = own.as_deref().and_then(parse_features).unwrap_or_default();
+        let dropped = base.as_deref().and_then(parse_features).unwrap_or_default().into_iter()
+            .filter(|(tag, _)| !kept.iter().any(|(own, _)| own == tag))
+            .map(|(tag, _)| feature_css((tag, SHAPER_DEFAULT_FEATURES.contains(&tag).into())));
+        Some(dropped.chain(own.as_deref().map(str::to_owned)).collect::<Vec<_>>().join(", ").into())
     }
 
     pub fn line_height_px(&self) -> f32 {
@@ -897,6 +994,12 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
         if lower_str == "inherit" {
             apply_inherit(&mut s, parent, name);
             continue;
+        }
+        // These inherit, so `initial` differs from where this element started.
+        match name {
+            "font-variant-numeric" if lower_str == "initial" => s.numeric = NumericVariant::default(),
+            "font-feature-settings" if lower_str == "initial" => s.font_features = None,
+            _ => {}
         }
         if lower_str == "initial" || lower_str == "unset" || lower_str == "revert" {
             // An earlier alias of the same side (`margin-left` before `margin-inline-start`)
@@ -1190,6 +1293,13 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             }
             "letter-spacing" => {
                 s.letter_spacing = if lower == "normal" { 0.0 } else { len(v).and_then(|l| l.resolve(s.font_size)).unwrap_or(s.letter_spacing) }
+            }
+            "font-variant-numeric" => s.numeric = NumericVariant::parse(v).unwrap_or(s.numeric),
+            "font-feature-settings" if lower == "normal" => s.font_features = None,
+            "font-feature-settings" => {
+                if let Some(features) = parse_features(v) {
+                    s.font_features = Some(features.into_iter().map(feature_css).collect::<Vec<_>>().join(", ").into());
+                }
             }
             "text-align" => {
                 s.text_align = match lower.as_ref() {
