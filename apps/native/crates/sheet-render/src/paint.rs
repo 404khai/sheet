@@ -1536,6 +1536,7 @@ impl Paint<'_> {
         &self, i: usize, parent: [f32; 2], lod: f32, depth: usize, live: &dyn Fn(&str) -> Option<El>,
         wrap: &impl Fn(&str, [f32; 4], bool, El) -> El,
     ) -> Option<El> {
+        const MIN_TEXT_HINT: f32 = 1.5;
         let b = &self.layout.boxes[i];
         let node = &self.styled.nodes[b.styled];
         let id = node.node_id().filter(|_| !b.anonymous);
@@ -1555,7 +1556,21 @@ impl Paint<'_> {
         let rect = [x - parent[0], y - parent[1], w, h];
         if let Content::Text(run) = &b.content {
             if run.base.size * lod < 3.5 {
-                return None;
+                // Keep the rhythm and ink of small labels without shaping unreadable glyphs.
+                // A block's line box can span the whole card, so estimate the ink width.
+                if run.base.size * lod < MIN_TEXT_HINT || run.is_blank() || !run.base.color.is_visible() {
+                    return None;
+                }
+                let width = w.min(run.text.chars().count() as f32 * run.base.size * 0.5);
+                let height = h.min(run.base.size * 0.5);
+                let offset = match run.logical_align() {
+                    TextAlign::Center => (w - width) / 2.,
+                    align if (align == TextAlign::End) != run.direction.is_rtl() => w - width,
+                    _ => 0.,
+                };
+                let ink = color(run.base.color);
+                return Some(el().absolute(rect[0] + offset, rect[1] + (h - height) / 2.)
+                    .size(width, height).radius(height / 2.).fill(ink.alpha(ink.a * 0.45)));
             }
             let op = Op::new(self.doc, self.styled, self.layout, i);
             let Op::Text(text, _) = op else { return None };
@@ -1568,32 +1583,34 @@ impl Paint<'_> {
         if matches!(b.content, Content::Svg) && depth > 0 && (sw < 3.0 || sh < 3.0) {
             return None;
         }
-        // Collapse single-text-child label wrappers early without building Op::Group,
-        // and keep large legible headings even when their line box is shorter than 10pt.
-        let mut legible_text_wrapper = false;
-        if let [only] = b.children.as_slice()
+        let media = id.and_then(|id| self.media.frame(id));
+        let clips = s.overflow_x != sheet_css::style::Overflow::Visible
+            || s.overflow_y != sheet_css::style::Overflow::Visible;
+        let sides = [s.border.top, s.border.right, s.border.bottom, s.border.left];
+        let widths = sides.map(|side| side.used_width());
+        // A line of text can survive even in a box shorter than a control.
+        let text_wrapper = if let [only] = b.children.as_slice()
             && !b.anonymous && matches!(b.content, Content::Box)
             && let child = &self.layout.boxes[*only]
             && child.anonymous && child.styled == b.styled
             && let Content::Text(run) = &child.content
         {
-            if run.base.size * lod >= 3.5 {
-                legible_text_wrapper = true;
-            } else if !s.background_color.is_visible()
-                && s.border.top.used_width() == 0.0 && s.border.right.used_width() == 0.0
-                && s.border.bottom.used_width() == 0.0 && s.border.left.used_width() == 0.0
-            {
-                return None;
+            if let Some(id) = id && media.is_none() && record::plain_label(self.doc, id, s, clips, widths) {
+                let text = self.draw_lod(*only, parent, lod, depth + 1, live, wrap)?.key(id.to_owned());
+                let text = wrap(id, rect, false, text);
+                return Some(match live(id) {
+                    Some(wrapper) => wrapper.child(text),
+                    None => text,
+                });
             }
-        }
-        let recurse = depth == 0
-            || legible_text_wrapper
-            || (sw >= 10.0 && sh >= 10.0 && (depth < 2 || lod > 0.15 || (sw >= 18.0 && sh >= 18.0)));
-        let media = id.and_then(|id| self.media.frame(id));
+            run.base.size * lod >= MIN_TEXT_HINT
+        } else {
+            false
+        };
+        // Short rows and narrow rails often contain the most distinctive controls.
+        let recurse = depth == 0 || text_wrapper || (sw.max(sh) >= 10.0 && sw.min(sh) >= 4.0);
         let fills_text = s.clips_to_text();
         let fill = own_fill(s).filter(|_| !b.anonymous).map(color);
-        let sides = [s.border.top, s.border.right, s.border.bottom, s.border.left];
-        let widths = sides.map(|side| side.used_width());
         let border = (!b.anonymous).then(|| {
             sides.iter().find(|side| side.used_width() > 0.0 && side.color.is_visible()).map(|side| (widths, color(side.color)))
         }).flatten();
@@ -1620,8 +1637,6 @@ impl Paint<'_> {
             e = e.key(id.to_owned());
         }
         let radii = corners(s, w, h);
-        let clips = s.overflow_x != sheet_css::style::Overflow::Visible
-            || s.overflow_y != sheet_css::style::Overflow::Visible;
         if !b.anonymous {
             if radii.iter().any(|r| *r > 0.0) {
                 e = e.corners(radii);
@@ -1674,6 +1689,12 @@ impl Paint<'_> {
         }
         for child in children {
             e = e.child(child);
+        }
+        // Separate near-black previews from the dark stage without tinting the artwork.
+        if depth == 0 && sw.min(sh) >= 12. && border.is_none()
+            && fill.is_some_and(|ink| ink.a > 0.95 && ink.luminance() < 0.025)
+        {
+            e = e.child(el().absolute(0., 0.).size(w, h).corners(radii).border(0.6 / lod, Color::WHITE.alpha(0.15)));
         }
         if let Some(id) = id {
             e = wrap(id, rect, clips, e);

@@ -1441,6 +1441,19 @@ fn ribboned(w: f32) -> bool {
     w >= 96.0
 }
 
+const DETAIL_ZOOM: f32 = 0.45;
+
+/// Prefer a complete screen name over a row of identical "Mobile - …" prefixes.
+fn overview_title(name: &str, width: f32) -> Option<String> {
+    if let Some((_, screen)) = name.rsplit_once(" / ").or_else(|| name.rsplit_once(" - ")) {
+        let short = format!("… {screen}");
+        if rune::text::measure(&short, &[], ty::XS, None).0 <= width {
+            return Some(short);
+        }
+    }
+    (width >= 80.).then(|| name.to_owned())
+}
+
 /// Selection and hover outlines, drawn in screen space over the canvas.
 fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     // Laid out in zoomed page points and shifted by the live pan, so panning moves it
@@ -1468,11 +1481,20 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     let busy = ed.agent_frames(sheet_db::now_ms());
     let dither_frame = (!busy.is_empty()).then(|| crate::agent_motion::dither::frame(ed.agent_motion.reduced.get()));
     let view_key = view.map(|v| v.map(|c| (c * 0.25).round() as i32));
+    let overview = ed.zoom < DETAIL_ZOOM;
+    // A page can override the stage independently of the app's light or dark theme.
+    let stage = ed.stage_fill(t.canvas);
+    let bg = t.canvas.mix(stage, stage.a).luminance();
+    let title_ink = |ink: Color| {
+        let fg = ink.luminance();
+        if (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05) >= 4.5 { ink }
+        else if bg < 0.179 { Color::WHITE } else { Color::BLACK }
+    };
     let labels_frame_gens = ed.frame_gens.values().copied().fold(0u64, u64::wrapping_add);
     let labels_version = (
         (&ed.design.id, &ed.page, ed.canvas_gen, labels_frame_gens),
         (ed.zoom.to_bits(), &ed.selected, ed.tool == Tool::Select, resizing),
-        (t.dark, view_key, dither_frame, &busy),
+        (t.dark, bg.to_bits(), view_key, dither_frame, &busy),
     );
     let paint_bounds = &ed.paint_bounds;
     layer = layer.child(memo("overlay/frame-labels", labels_version, || {
@@ -1529,7 +1551,11 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
         if let Some(sel) = &ed.selected
             && let Some([x, y, w, h]) = rect_of(sel)
         {
-            titles.push([x, y - 17.0 - device_outset(sel, w.into(), h.into()), w.max(80.0)]);
+            let outset = device_outset(sel, w.into(), h.into());
+            titles.push([x, y - 17.0 - outset, w.max(80.0)]);
+            if !(outset > 0.0 && w >= 150.0) {
+                titles.push([x + w / 2.0 - 40.0, y + h + 6.0 + outset, 80.0]);
+            }
         }
         for (idx, (id, x, y, w)) in candidates.iter().enumerate() {
             if ed.selected.as_ref() == Some(id) {
@@ -1538,12 +1564,16 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
             // The name stops short of the working mark at the frame's right edge.
             let room = if ribboned(*w) && busy.contains(id) {
                 w - crate::agent_motion::dither::RIBBON_SIZE[0] - 8.0
+            } else if busy.contains(id) {
+                w - 14.0
+            } else if overview {
+                *w
             } else {
                 w.max(160.0)
             };
             let mut width = titles.iter().filter(|[_, top, _]| (y - top).abs() < 17.0)
                 .fold(room, |available, &[left, _, used]| {
-                    if left <= *x && *x < left + used { 0.0 }
+                    if left <= *x && *x < left + used + 4.0 { 0.0 }
                     else if left > *x { available.min(left - *x - 4.0) }
                     else { available }
                 });
@@ -1561,11 +1591,17 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
             if width < 24.0 {
                 continue;
             }
-            let name = layer_title(ed, id);
+            let name = layer_title(ed, id).replace(['\r', '\n'], " ");
             let measured = rune::text::measure(&name, &[], ty::XS, None).0;
+            let shown = if overview && measured > width {
+                let Some(short) = overview_title(&name, width) else { continue };
+                short
+            } else {
+                name.clone()
+            };
             titles.push([*x, *y, width.min(measured)]);
             let id = id.clone();
-            let title = label(name.clone(), ty::XS, t.muted_fg)
+            let title = label(shown, ty::XS, title_ink(t.muted_fg))
                 .truncate().max_w(width).absolute(*x, *y).key(format!("frame-label/{id}"));
             group = group.child(if ed.tool == Tool::Select {
                 title.hit().label(name).on_press(move |s: &mut App, tx: &mut Tx| {
@@ -1772,7 +1808,8 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
         layer = layer
             // Above the box, as frame titles sit: these are page coordinates before the pan, so
             // clamping to the layer's top would push a frame at y = 0's label inside it.
-            .child(label(name, ty::XS, tint).truncate().max_w(title_w).absolute(x, title_y).live_offset(&ed.drag_screen))
+            .child(label(name.replace(['\r', '\n'], " "), ty::XS, if overview { title_ink(tint) } else { tint })
+                .truncate().max_w(title_w).absolute(x, title_y).live_offset(&ed.drag_screen))
             .child(el().absolute(size_x, size_y).w(80.0).center().child(
                 el().px(6.0).py(2.0).radius(6.0).fill(tint).child(label(size, ty::MONO_XS, Color::WHITE)),
             ).live_offset(&ed.drag_screen));
@@ -1968,11 +2005,11 @@ fn can_live_zoom(ed: &Editor, prev_zoom: f32) -> bool {
 /// Quantize camera zoom into coarse LOD tiers so `memo` keys only invalidate when
 /// crossing a detail threshold, never on every continuous pinch/wheel tick.
 fn canvas_lod(zoom: f32, visible_roots: usize) -> Option<f32> {
-    if zoom >= 0.45 || visible_roots <= 8 {
+    if zoom >= DETAIL_ZOOM || visible_roots <= 8 {
         None
     } else if zoom >= 0.22 {
         Some(0.25)
-    } else if zoom >= 0.11 {
+    } else if zoom >= 0.09 {
         Some(0.12)
     } else {
         Some(0.06)
@@ -2521,6 +2558,38 @@ fn drag_rect(a: [f32; 2], b: [f32; 2]) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn zoomed_out_titles_fit_their_frames_and_follow_the_stage_colour() {
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        let mut keys = Vec::new();
+        app.with_editor(|ed, db| {
+            for (width, name) in [(800., "Desktop - Project preferences and permissions"), (390., "Mobile - Inbox"), (390., "Mobile - Notifications")] {
+                ed.add_frame(db, width, 840., name);
+                keys.push(format!("frame-label/{}", ed.selected.as_deref().expect("frame")));
+            }
+            ed.select(None);
+            ed.fitted = true;
+            ed.set_camera([80., 100.], 0.15);
+        });
+        let mut rt = rune::Runtime::new(app, crate::view, (1180., 800.), rune::Env::default());
+        for (i, stage) in [sheet_css::Rgba::BLACK, sheet_css::Rgba::WHITE].into_iter().enumerate() {
+            rt.update(|app, _| app.editor_mut().expect("editor").preview_stage(stage));
+            rt.frame(i as f64);
+            let elements = rt.elements();
+            let title = elements.iter().find(|e| e.key.as_ref() == Some(&keys[0])).expect("desktop title");
+            assert!(title.rect[2] <= 800. * 0.15 && !title.wrap);
+            let ink = title.text_color.expect("title colour").luminance();
+            let bg = sheet_render::color(stage).luminance();
+            assert!((ink.max(bg) + 0.05) / (ink.min(bg) + 0.05) >= 4.5);
+            let phone = elements.iter().find(|e| e.key.as_ref() == Some(&keys[1])).expect("phone title");
+            assert_eq!(phone.text.as_deref(), Some("… Inbox"));
+            assert_eq!(phone.label.as_deref(), Some("Mobile - Inbox"));
+            assert!(title.rect[0] + title.rect[2] < phone.rect[0]);
+            assert!(rt.presented(&keys[2]).is_none(), "hide a sliver of a long name");
+        }
+    }
+
     #[test]
     fn open_page_keeps_distant_artwork_visible_across_zoom_levels() {
         let mut app = crate::App::init_at(":memory:".into(), true);

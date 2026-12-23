@@ -292,6 +292,13 @@ pub(super) fn strokes(run: &TextRun) -> Vec<Stroke> {
     out
 }
 
+/// A plain label can paint its text directly without a separate container.
+pub(super) fn plain_label(doc: &Document, id: &str, s: &ComputedStyle, clips: bool, widths: [f32; 4]) -> bool {
+    !clips && s.opacity == 1.0 && !s.background_color.is_visible() && widths == [0.0; 4]
+        && s.effects.as_deref().is_none_or(|fx| *fx == EffectsStyle::default())
+        && doc.nodes.get(id).and_then(sheet_model::frames::DeviceFrame::of).is_none()
+}
+
 impl Op {
     pub(super) fn new(doc: &Document, styled: &StyledTree, layout: &Layout, i: usize) -> Self {
         let b = &layout.boxes[i];
@@ -320,10 +327,7 @@ impl Op {
             && child.anonymous && child.styled == b.styled
             && let Content::Text(run) = &child.content
             && let Some(id) = node.node_id()
-            && !clips && s.opacity == 1.0 && !s.background_color.is_visible()
-            && s.effects.as_deref().is_none_or(|fx| *fx == EffectsStyle::default())
-            && widths == [0.0; 4]
-            && doc.nodes.get(id).and_then(sheet_model::frames::DeviceFrame::of).is_none()
+            && plain_label(doc, id, s, clips, widths)
         {
             return Self::Label(Text::new(run, styled, [child.rect[2], child.rect[3]], None));
         }

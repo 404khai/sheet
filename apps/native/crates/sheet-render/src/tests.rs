@@ -988,6 +988,30 @@ fn paint_only_edits_restyle_without_moving_boxes() {
 }
 
 #[test]
+fn zoomed_out_rows_keep_controls_and_a_hint_of_their_text() {
+    let html = r#"<main style="width:900px;height:600px;background:#101010">
+        <section style="width:600px;height:400px;background:#181818">
+            <div style="display:flex;align-items:center;height:56px">
+                <span style="width:200px;font-size:16px;color:white">Notifications</span>
+                <div style="width:44px;height:24px;background:#00ff00"></div>
+            </div>
+        </section>
+    </main>"#;
+    let doc = Document::empty("rows", "Rows", 0.);
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Rows", plan.operations)).expect("insert").document;
+    let (styled, layout) = lay_out(&doc, &None, no_images());
+    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, media: &NoMedia, images: no_images(), skip: None, scale: 1.0 };
+    let frame = paint.boxed_lod(paint.roots()[0], [0., 0.], 0.12, &|_| None, &|_, _, _, e| e).expect("preview");
+    let mut rt = rune::Runtime::new(frame, |el, _| el.clone(), (900., 600.), rune::Env::default());
+    rt.frame(0.);
+    let elements = rt.elements();
+    assert!(elements.iter().any(|e| e.fill == rune::Color::srgb(0x00ff00)), "the switch should still be visible");
+    assert!(elements.iter().any(|e| e.fill.r == 1. && e.fill.a > 0. && e.fill.a < 1. && e.rect[2] < 200.), "a faint line in the text colour");
+    assert!(!elements.iter().any(|e| e.text.as_deref() == Some("Notifications")));
+}
+
+#[test]
 fn lod_paint_prunes_subpixel_text_and_keeps_frame_structure() {
     let html = r#"<main style="position:absolute;left:0;top:0;width:400px;height:320px;background:#ffffff;padding:12px">
         <article style="width:180px;height:90px;background:#f1f5f9">
