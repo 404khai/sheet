@@ -301,8 +301,8 @@ Prefer dedicated tools over hand-built nodes.
   `insertIcon { designId, draftId?, library, name, parentId?, color?, size?, strokeWidth? }`
   inserts a validated `svg` node tagged `data-icon-library` / `data-icon-name`.
   Restyle with `styleIcon { designId, nodeId, color?, size?, strokeWidth? }`.
-- `listShaders` returns every Paper shader with each param's type, range or
-  options, and default. `insertShader { designId, draftId?, shader, parentId?,
+- `listShaders` returns every Paper shader's name; `listShaders {shader}` adds
+  its params' type, range or options, and default. `insertShader { designId, draftId?, shader, parentId?,
   left?, top?, width?, height?, params? }` inserts a `div` tagged `data-shader` /
   `data-shader-params`; with no `parentId` it is a free-positioned top-level object. `styleShader { designId, nodeId, width?, height?, params? }`
   merges params over the current ones. Out-of-range numbers are clamped and

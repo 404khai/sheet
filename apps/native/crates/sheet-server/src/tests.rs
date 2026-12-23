@@ -873,6 +873,72 @@ fn mcp_export_design_matches_screenshot_when_blur_needs_a_gpu() {
 }
 
 #[test]
+fn comparing_a_token_only_branch_counts_its_css() {
+    let dir = tempfile::tempdir().expect("branch database");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), crate::Presence::default()).expect("server starts");
+    let (sid, _) = post(addr, None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "codex" } } }));
+    let tool = |name, args| {
+        let (value, err) = call(addr, &sid, name, args);
+        assert!(!err, "{name}: {value}");
+        value
+    };
+    let design = tool("createDesign", json!({ "name": "Tokens" }))["id"].clone();
+    tool("setVariables", json!({ "designId": design, "variables": { "accent": "#f00" }, "modes": { "dark": { "accent": "#a00" } } }));
+    let draft = tool("createBranch", json!({ "designId": design, "name": "Blue" }))["id"].clone();
+    let compare = || tool("compareBranch", json!({ "designId": design, "draftId": draft }));
+    assert_eq!(compare()["summary"], json!({ "added": 0, "removed": 0, "changed": 0 }));
+    tool("setVariables", json!({ "designId": design, "draftId": draft, "variables": { "accent": "#00f" }, "modes": { "dark": { "accent": "#00a" } } }));
+    let review = compare();
+    assert_eq!(review["summary"], json!({ "added": 0, "removed": 0, "changed": 2 }), "one per rule");
+    tool("applyBranch", json!({ "designId": design, "draftId": draft, "expectedMainRevision": review["mainRevision"], "expectedDraftRevision": review["draft"]["revision"] }));
+    assert_eq!(tool("listVersions", json!({ "designId": design }))[0]["changed"], 2);
+}
+
+#[test]
+fn applying_a_branch_refuses_a_pick_it_does_not_understand() {
+    let dir = tempfile::tempdir().expect("branch database");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), crate::Presence::default()).expect("server starts");
+    let (sid, _) = post(addr, None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "codex" } } }));
+    let tool = |name, args| {
+        let (value, err) = call(addr, &sid, name, args);
+        assert!(!err, "{name}: {value}");
+        value
+    };
+    let design = tool("createDesign", json!({ "name": "Picks" }))["id"].clone();
+    tool("setVariables", json!({ "designId": design, "variables": { "accent": "#f00" } }));
+    let draft = tool("createBranch", json!({ "designId": design, "name": "Blue" }))["id"].clone();
+    tool("setVariables", json!({ "designId": design, "draftId": draft, "variables": { "accent": "#00f" } }));
+    tool("setVariables", json!({ "designId": design, "variables": { "accent": "#0f0" } }));
+    let review = tool("compareBranch", json!({ "designId": design, "draftId": draft }));
+    let conflict = review["unresolved"][0].as_str().expect("one conflict");
+    let accent = || tool("listVariables", json!({ "designId": design }))["variables"]["accent"].clone();
+    let apply = |picks: Value| call(addr, &sid, "applyBranch", json!({
+        "designId": design, "draftId": draft, "expectedMainRevision": review["mainRevision"],
+        "expectedDraftRevision": review["draft"]["revision"], "resolutions": picks,
+    }));
+    for side in [json!("branch"), json!("theirs"), json!("ours"), json!("drft"), json!("Draft"), json!(""), json!(true), Value::Null, json!({ "side": "draft" })] {
+        let (message, err) = apply(json!({ conflict: side }));
+        let message = message.to_string().replace('\\', "");
+        assert!(err, "{side} was taken as a pick: {message}");
+        for part in [conflict, &side.to_string(), "\"main\"", "\"draft\"", "Nothing was changed"] {
+            assert!(message.contains(part), "{part} is missing from {message}");
+        }
+    }
+    for picks in [json!("draft"), json!([conflict, "draft"]), json!(json!({ conflict: "draft" }).to_string()), json!(1), Value::Null] {
+        let (message, err) = apply(picks.clone());
+        let message = message.to_string();
+        assert!(err && message.contains("`resolutions`") && message.contains("Nothing was changed"), "{picks}: {message}");
+    }
+    assert_eq!(accent(), "#0f0", "a refused pick must not reach Main");
+    assert_eq!(tool("listBranches", json!({ "designId": design }))[0]["status"], "active");
+    let (blocked, err) = apply(json!({}));
+    assert!(!err && blocked["applied"] == false, "{blocked}");
+    let (done, err) = apply(json!({ conflict: "draft" }));
+    assert!(!err && done["applied"] == true, "{done}");
+    assert_eq!(accent(), "#00f");
+}
+
+#[test]
 fn screenshots_and_image_exports_render_the_design() {
     let dir = tempfile::tempdir().expect("test directory");
     let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), crate::Presence::default()).expect("server starts");
@@ -1830,24 +1896,45 @@ fn browser_capture_accepts_only_the_extension_and_imports_typed_layers() {
 }
 
 #[test]
+fn browser_capture_joins_the_open_design_only_when_asked() {
+    let db = sheet_db::Db::in_memory().expect("database");
+    let body = json!({"name":"Card","width":40,"height":20,"layers":[
+        {"name":"box","x":0,"y":0,"width":40,"height":20,"styles":{"background-color":"red"},"raster":false}
+    ]}).to_string();
+    let import = |open: bool| crate::capture::extension(&db, body.as_bytes(), open).unwrap_or_else(|e| panic!("{}", e.0));
+    let alone = import(true);
+    assert!(alone["addedTo"].is_null(), "nothing is open, so it becomes a design");
+    let design = db.create("Moodboard").expect("design");
+    db.set_editor_focus(&sheet_db::EditorFocus { design_id: design.id.clone(), draft_id: None, page_id: None, selection: Vec::new() }).expect("focus");
+    let added = import(true);
+    assert_eq!((added["designId"].as_str(), added["addedTo"].as_str()), (Some(design.id.as_str()), Some("Moodboard")));
+    assert_ne!(import(false)["designId"], added["designId"]);
+}
+
+#[test]
 fn browser_capture_fits_substituted_fonts_to_the_measured_width() {
     let line = |family: &str, size: f32, spacing: f32| {
         sheet_render::fonts::line_width("coding agent.", family, 400., size, false, spacing)
     };
     let natural = line("Inter", 72., -1.);
-    let import = |width: f32| {
+    let spaced = |width: f32, words: &str| {
         let db = sheet_db::Db::in_memory().expect("database");
         let body = json!({"name":"Hero","width":1280,"height":200,"layers":[
             {"name":"line","x":10,"y":20,"width":width,"height":84,"raster":false,"text":"coding agent.",
-             "styles":{"font-family":"\"Missing Web Font\", Inter","font-size":"72px","font-weight":"400","letter-spacing":"-1px"}}
+             "styles":{"font-family":"\"Missing Web Font\", Inter","font-size":"72px","font-weight":"400","letter-spacing":"-1px","word-spacing":words}}
         ]});
-        let result = crate::capture::extension(&db, body.to_string().as_bytes()).unwrap_or_else(|e| panic!("{}", e.0));
+        let result = crate::capture::extension(&db, body.to_string().as_bytes(), false).unwrap_or_else(|e| panic!("{}", e.0));
         let doc = db.get(result["designId"].as_str().expect("id")).expect("design").document;
         let id = doc.nodes.keys().find(|id| doc.layer_name(id) == "line").expect("line");
         let px = |key: &str| doc.element(id).expect("element").styles[key].trim_end_matches("px").parse::<f32>().expect("px");
         (px("font-size"), px("letter-spacing"))
     };
-    assert_eq!(import(natural + 20.), (72., -1.), "a line with room is left alone");
+    let import = |width: f32| spaced(width, "0px");
+    assert_eq!(spaced(natural + 20., "20px"), (72., -1.), "room between words is not a font difference");
+    assert_eq!(import(natural + 0.4), (72., -1.), "a line that fits is left alone");
+    let (size, spacing) = import(natural * 1.03);
+    assert_eq!(size, 72., "a narrower font is spaced out");
+    assert!((line("Inter", size, spacing) - natural * 1.03).abs() < 1.);
     let (size, spacing) = import(natural * 0.96);
     assert_eq!(size, 72., "a small difference only tightens the letters");
     assert!((line("Inter", size, spacing) - natural * 0.96).abs() < 1.);
@@ -1855,6 +1942,31 @@ fn browser_capture_fits_substituted_fonts_to_the_measured_width() {
     assert!(size < 72. && spacing < -1.);
     assert!((line("Inter", size, spacing) - natural * 0.8).abs() < 1.);
     assert_eq!(import(natural * 0.2), (72., -1.), "a transformed line is not a font substitution");
+}
+
+#[test]
+fn browser_capture_names_the_drawn_font_and_keeps_the_line_and_effects() {
+    let db = sheet_db::Db::in_memory().expect("database");
+    let text = |family: &str, baseline: f64| json!({
+        "name":"line","x":10,"y":20,"width":60,"height":24,"raster":false,"text":"Hello","baseline":baseline,
+        "styles":{"font-family":family,"font-size":"20px","font-weight":"400","line-height":"24px",
+            "background-clip":"text","mask-image":"url(https://example.org)","transform":"matrix(1, 0, 0, 1, 0, 0)"}
+    });
+    let import = |layer: Value| {
+        let body = json!({"name":"Text","width":400,"height":200,"layers":[layer]});
+        let result = crate::capture::extension(&db, body.to_string().as_bytes(), false).unwrap_or_else(|e| panic!("{}", e.0));
+        let doc = db.get(result["designId"].as_str().expect("id")).expect("design").document;
+        let id = doc.nodes.keys().find(|id| doc.layer_name(id) == "line").expect("line").clone();
+        doc.element(&id).expect("element").styles.clone()
+    };
+    let drawn = f64::from(sheet_render::fonts::baseline("Hello", "Inter", 400., 20., 24.).expect("baseline"));
+    let styles = import(text("\"__Inter_d65c78\", sans-serif", drawn));
+    assert_eq!(styles["font-family"], "Inter, \"__Inter_d65c78\", sans-serif");
+    assert_eq!(styles["top"], "20px", "the same baseline does not move the line");
+    assert_eq!(styles["background-clip"], "text");
+    assert!(styles.contains_key("transform") && !styles.contains_key("mask-image"));
+    assert_eq!(import(text("Inter", drawn + 2.))["top"], "22px");
+    assert_eq!(import(text("\"Missing Mono\", monospace", drawn))["font-family"], "monospace, \"Missing Mono\", monospace");
 }
 
 #[test]
@@ -2095,4 +2207,74 @@ fn comment_context_describes_one_revision_while_another_agent_writes() {
     }
     assert!(seen.len() > 1, "the other agent committed between reads");
     assert!(torn.is_empty(), "{} of {} reads mixed two revisions: {torn:#?}", torn.len(), reads.len());
+}
+
+#[test]
+fn reads_stay_lean_unless_more_is_asked_for() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let (sid, _) = post(addr, None, &json!({"id":1, "method":"initialize", "params":{"clientInfo":{"name":"codex"}}}));
+    let tool = |name: &str, args: Value| {
+        let (value, err) = call(addr, &sid, name, args);
+        assert!(!err, "{name}: {value}");
+        value
+    };
+    let design = tool("createDesign", json!({"name":"Lean"}))["id"].clone();
+    let written = tool("writeHtml", json!({"designId":design,"html":"<div>First</div><div>Second</div>"}));
+    let html = tool("getWebHTML", json!({"designId":design,"rootId":written["rootIds"][0]}))["html"].to_string();
+    assert!(html.contains("First") && !html.contains("Second"), "{html}");
+    assert!(call(addr, &sid, "getWebHTML", json!({"designId":design,"rootId":"nope"})).1);
+    assert!(tool("listDesigns", json!({}))[0].get("openHint").is_none());
+
+    let presets = tool("listFramePresets", json!({}));
+    let paper = presets.as_array().expect("groups").iter().find(|g| g["id"] == "paper").expect("paper");
+    assert!(paper.get("presets").is_none() && paper["omitted"].as_u64() > Some(0), "{paper}");
+    let paper = tool("listFramePresets", json!({"group":"paper"}));
+    assert_eq!(paper[0]["presets"][0]["name"], "A4");
+    assert!(call(addr, &sid, "listFramePresets", json!({"group":"poster"})).1);
+
+    let (message, err) = call(addr, &sid, "getWebDocument", json!({"designId":design,"nodesOnly":true}));
+    assert!(err && message.to_string().contains(written["rootIds"][0].as_str().expect("root")), "{message}");
+
+    // A second agent's presence is noted once on reads, and on every write.
+    let (other, _) = post(addr, None, &json!({"id":1, "method":"initialize", "params":{"clientInfo":{"name":"claude"}}}));
+    let footer = |name: &str, args: Value| {
+        let (_, r) = post(addr, Some(&other), &json!({"id":2, "method":"tools/call", "params":{"name":name,"arguments":args}}));
+        r["result"]["content"][1]["text"].as_str().map(str::to_owned)
+    };
+    let names_codex = |note: Option<String>| note.is_some_and(|n| n.starts_with("Also working in this design: Codex:"));
+    assert!(names_codex(footer("getWebCSS", json!({"designId":design}))));
+    assert_eq!(footer("getWebCSS", json!({"designId":design})), None);
+    assert!(names_codex(footer("setText", json!({"designId":design,"nodeId":written["rootIds"][0],"text":"Mine"}))));
+
+    // Each design keeps its own record of what was said.
+    let second = tool("createDesign", json!({"name":"Second"}))["id"].clone();
+    tool("getWebCSS", json!({"designId":second}));
+    assert!(names_codex(footer("getWebCSS", json!({"designId":second}))));
+    assert_eq!(footer("getWebCSS", json!({"designId":design})), None);
+    assert_eq!(footer("getWebCSS", json!({"designId":second})), None);
+}
+
+#[test]
+fn a_replacement_agent_under_a_reused_name_is_noted_on_the_next_read() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let observer = client(addr, "codex");
+    let (created, _) = call(addr, &observer, "createDesign", json!({"name":"Roster"}));
+    let design = created["id"].as_str().expect("design").to_owned();
+    let notes = |sid: &str| {
+        let (_, r) = post(addr, Some(sid), &json!({"id":2, "method":"tools/call", "params":{"name":"getWebCSS","arguments":{"designId":design}}}));
+        let footer = r["result"]["content"][1]["text"].as_str();
+        assert!(footer.is_none_or(|n| n.starts_with("Also working in this design: Claude:")) || sid != observer, "{r}");
+        usize::from(footer.is_some())
+    };
+    let first = client(addr, "claude");
+    notes(&first);
+    assert_eq!(notes(&observer), 1);
+    assert_eq!(notes(&observer), 0, "the same company is not repeated");
+    disconnect(addr, &first);
+    let second = client(addr, "claude");
+    notes(&second);
+    assert_eq!(notes(&observer), 1, "a new session took the released name");
+    assert_eq!(notes(&observer), 0);
 }
