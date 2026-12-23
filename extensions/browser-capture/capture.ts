@@ -71,6 +71,8 @@ async function preparePage(maxHeight: number) {
       }
     }
   }
+  // Pages that resize on scroll would move away from the measured layout between screenshots.
+  const hold = (event: Event) => { if (event.target === document) event.stopImmediatePropagation() }
   let timer: ReturnType<typeof setTimeout> | undefined
   let stopped = false
   const keepAlive = () => {
@@ -82,6 +84,7 @@ async function preparePage(maxHeight: number) {
     stopped = true
     clearTimeout(timer)
     window.restoreSheetText?.()
+    removeEventListener('scroll', hold, true)
     for (const el of marked) el.removeAttribute(marker)
     for (const root of roots) root.adoptedStyleSheets = root.adoptedStyleSheets.filter(s => s !== sheet)
     go(scrollX, scrollY)
@@ -118,6 +121,8 @@ async function preparePage(maxHeight: number) {
   await pause(300)
   // Freeze what still moves, such as logo marquees, so image crops match the measured boxes.
   sheet.insertRule('*, ::before, ::after { animation-play-state: paused !important }')
+  // The page has settled at the top. Scrolling for screenshots must not change it.
+  addEventListener('scroll', hold, true)
   keepAlive()
 }
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -327,4 +328,27 @@ test('captures the whole page from any scroll position, or only the viewport whe
   assert.ok(posts[1].height < 1000)
   assert.ok(!text(posts[1]).includes('Last words'))
   assert.equal(await run('viewport'), 'viewport')
+})
+
+test('holds a page that resizes on scroll still while its images are photographed', async () => {
+  // Earlier tests leave other tabs in front, and a background tab paints no frames.
+  await page.bringToFront()
+  await page.setContent(`<style>body{margin:0}section{height:600px}</style>
+    <section></section><div id="hero" style="height:350px"></div><section></section><section></section><section></section>
+    <script>addEventListener('scroll', () => { hero.style.height = 350 - Math.max(0, scrollY - 300) / 4 + 'px' })</script>`)
+  const script = readFileSync('dist/capture.js', 'utf8')
+  const heights = await page.evaluate(`${script}
+    (async () => {
+      const height = () => document.documentElement.scrollHeight
+      await preparePage(32000)
+      const measured = height()
+      await window.showSheetTile(900)
+      const shown = [scrollY, height()]
+      window.restoreSheetPage()
+      window.scrollTo(0, 900)
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+      return [measured, shown, height()]
+    })()`)
+  // Unchanged while captured; the page hears its own scrolling again afterwards.
+  assert.deepEqual(heights, [2750, [900, 2750], 2600])
 })

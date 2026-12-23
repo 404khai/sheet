@@ -39,6 +39,8 @@ async function preparePage(maxHeight) {
             }
         }
     }
+    const hold = (event) => { if (event.target === document)
+        event.stopImmediatePropagation(); };
     let timer;
     let stopped = false;
     const keepAlive = () => {
@@ -51,6 +53,7 @@ async function preparePage(maxHeight) {
         stopped = true;
         clearTimeout(timer);
         window.restoreSheetText?.();
+        removeEventListener('scroll', hold, true);
         for (const el of marked)
             el.removeAttribute(marker);
         for (const root of roots)
@@ -88,6 +91,7 @@ async function preparePage(maxHeight) {
     ]);
     await pause(300);
     sheet.insertRule('*, ::before, ::after { animation-play-state: paused !important }');
+    addEventListener('scroll', hold, true);
     keepAlive();
 }
 async function measurePage(fullPage = false, preparePixels = false, maxArea = 16000000, maxHeight = 16000) {
