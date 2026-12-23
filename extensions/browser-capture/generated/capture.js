@@ -103,6 +103,46 @@ async function preparePage(maxHeight, from = 0, to = Infinity) {
     addEventListener('scroll', hold, true);
     keepAlive();
 }
+async function placeFixedBackgrounds() {
+    const root = document.documentElement;
+    const deadline = new Promise(resolve => setTimeout(resolve, 1500));
+    await Promise.all([...document.querySelectorAll('body *')].map(async (el) => {
+        const s = getComputedStyle(el);
+        if (!s.backgroundAttachment.includes('fixed') || !s.backgroundImage.includes('url('))
+            return;
+        const shown = el.getBoundingClientRect();
+        if (!shown.width || !shown.height || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+            return;
+        const { backgroundImage, backgroundSize: fit, backgroundPosition } = s;
+        const url = /^url\("(.*)"\)$/.exec(backgroundImage)?.[1];
+        const position = backgroundPosition.split(' ');
+        if (!url || (fit !== 'cover' && fit !== 'contain') || position.length !== 2) {
+            if (shown.top + scrollY >= innerHeight)
+                el.style.setProperty('background-attachment', 'scroll', 'important');
+            return;
+        }
+        const image = new Image();
+        image.src = url;
+        await Promise.race([image.decode().catch(() => { }), deadline]);
+        if (!image.naturalWidth || !image.naturalHeight)
+            return;
+        const scale = (fit === 'cover' ? Math.max : Math.min)(root.clientWidth / image.naturalWidth, innerHeight / image.naturalHeight);
+        const size = [image.naturalWidth * scale, image.naturalHeight * scale];
+        const box = el.getBoundingClientRect();
+        const top = box.top + scrollY;
+        const scroll = top < innerHeight ? 0
+            : Math.max(0, Math.min(root.scrollHeight - innerHeight, top - (innerHeight - box.height) / 2));
+        const corner = [box.left + el.clientLeft, top - scroll + el.clientTop];
+        const offset = [root.clientWidth, innerHeight].map((screen, axis) => {
+            const value = parseFloat(position[axis]);
+            return (position[axis].endsWith('%') ? (screen - size[axis]) * value / 100 : value) - corner[axis];
+        });
+        el.style.setProperty('background-attachment', 'scroll', 'important');
+        el.style.setProperty('background-origin', 'padding-box', 'important');
+        el.style.setProperty('background-size', `${size[0]}px ${size[1]}px`, 'important');
+        el.style.setProperty('background-position', `${offset[0]}px ${offset[1]}px`, 'important');
+    }));
+}
 async function measurePage(fullPage = false, preparePixels = false, maxArea = 16000000, maxHeight = 16000, pickedOnly = false) {
     window.restoreSheetText?.();
     await Promise.race([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 1500))]);

@@ -96,8 +96,10 @@ IDs from HTML. Respect locks: ask the designer to unlock the layer in Layers.
 - **Duplicate or move:** use `editLayer`, not reconstructed HTML. Request
   `mapIds` when you need specific IDs in the clone.
 - **One layer / shared styling:** use `node.patch` / `rule.patch` inside
-  `applyWebTransaction`. Check who else matches first. `replaceId` removes
-  the old subtree; don't use it for routine edits.
+  `applyWebTransaction`. Check who else matches first. `replaceId` drops
+  every descendant whose `data-sheet-node` the new markup doesn't repeat
+  (only a single plain root keeps the target ID automatically unless it names
+  a descendant or wraps the target); don't use it for routine edits.
 - **Component:** change one instance with props or `instance.setOverride`;
   change the template only for all instances. See [transaction shapes](references/web-schema.md).
 - **Existing React component:** follow the [source-link workflow](references/web-authoring.md#linked-code-components).

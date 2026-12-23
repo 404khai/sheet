@@ -145,6 +145,54 @@ test('measures clips through transforms, reference boxes and fixed descendants',
   })
 })
 
+test('redraws fixed backgrounds where they showed, without waiting on each slow image', async t => {
+  // Images that never answer.
+  const server = createServer((req, res) => {
+    if (req.url === '/') res.end('<!doctype html>')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.close(); server.closeAllConnections() })
+  const tab = await browser.newPage()
+  await tab.setViewport({ width: 640, height: 480 })
+  await tab.goto(`http://127.0.0.1:${(server.address() as { port: number }).port}/`, { waitUntil: 'domcontentloaded' })
+  const svg = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22100%22 height=%22100%22/%3E'
+  await tab.evaluate(svg => {
+    const box = (id: string, css: string, image = svg) => {
+      const el = document.body.appendChild(document.createElement('div'))
+      el.id = id
+      el.style.cssText = `height:100px;background:url("${image}") center/cover fixed;${css}`
+    }
+    document.body.style.margin = '0'
+    box('sized', 'background-size:50px')
+    box('tall', 'height:1000px;padding:20px;border:5px solid;background-origin:content-box')
+    box('below', 'background-size:50px')
+    for (let i = 0; i < 20; i++) box(`slow${i}`, '', `/slow${i}.png`)
+  }, svg)
+  const script = readFileSync('dist/capture.js', 'utf8')
+  const result = await tab.evaluate(`${script}
+    (async () => {
+      const start = performance.now()
+      await placeFixedBackgrounds()
+      const of = id => { const s = getComputedStyle(document.getElementById(id)); return [s.backgroundAttachment, s.backgroundOrigin, s.backgroundPosition] }
+      return { seconds: (performance.now() - start) / 1000, tall: of('tall'), sized: of('sized')[0], below: of('below')[0] }
+    })()`) as { seconds: number, tall: string[], sized: string, below: string }
+  const hidden = await tab.evaluate(`${script}
+    (async () => {
+      document.body.innerHTML = '<div style="opacity:0"><div style="height:100px;background:url(/hidden.png) center/cover fixed"></div></div>'
+      const start = performance.now()
+      await placeFixedBackgrounds()
+      return (performance.now() - start) / 1000
+    })()`) as number
+  await tab.close()
+  assert.ok(hidden < 1, `waited ${hidden}s for a hidden image`)
+  assert.ok(result.seconds < 4, `waited ${result.seconds}s`)
+  // A 640 pixel cover of the screen, centred on it, measured from the padding box's corner at (5, 105).
+  assert.deepEqual(result.tall, ['scroll', 'padding-box', '-5px -185px'])
+  assert.equal(result.sized, 'fixed')
+  assert.equal(result.below, 'scroll')
+})
+
 test('hangs lifted boxes above what they cover and keeps the document order elsewhere', async () => {
   await page.setContent(`<style>body{margin:0} div{width:100px;height:20px} [id]{background:red}</style>
     <section><div id="menu" style="position:absolute;top:10px;height:60px;z-index:2">Menu</div><div id="first"></div></section>

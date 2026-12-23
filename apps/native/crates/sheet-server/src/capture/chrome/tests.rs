@@ -58,3 +58,26 @@ fn captures_the_settled_headline_without_baking_it_into_the_background() {
     let pixels = image::load_from_memory(crop).expect("image").to_rgb8();
     assert!(pixels.as_raw().iter().all(|&channel| channel == 255));
 }
+
+#[test]
+#[ignore = "requires Chrome or SHEET_CHROME"]
+fn a_fixed_background_below_the_first_screen_is_in_the_full_page_image() {
+    let server = tiny_http::Server::http("127.0.0.1:0").expect("fixture");
+    let url = format!("http://{}/", server.server_addr());
+    let fixture = std::thread::spawn(move || {
+        let request = server.recv_timeout(Duration::from_secs(12)).expect("request").expect("navigation");
+        // A solid blue image, far below the 480 pixel screen.
+        let html = r#"<style>body { margin: 0 } main { height: 2000px }
+            footer { height: 100px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Crect width='10' height='10' fill='blue'/%3E%3C/svg%3E") center/cover fixed }
+            </style><main></main><footer></footer>"#;
+        let header = tiny_http::Header::from_bytes("Content-Type", "text/html").expect("header");
+        request.respond(tiny_http::Response::from_string(html).with_header(header)).expect("fixture");
+    });
+    let page = capture(&json!({"url":url,"width":640,"height":480,"waitMs":0,"fullPage":true}))
+        .unwrap_or_else(|err| panic!("{}", err.0));
+    fixture.join().expect("fixture");
+    let images = page.images().unwrap_or_else(|err| panic!("{}", err.0));
+    let crop = images.values().next().expect("footer image");
+    let pixels = image::load_from_memory(crop).expect("image").to_rgb8();
+    assert!(pixels.pixels().all(|pixel| pixel.0 == [0, 0, 255]));
+}
