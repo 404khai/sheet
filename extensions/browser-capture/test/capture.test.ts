@@ -3,9 +3,11 @@ import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
-import { after, before, test } from 'node:test'
-import type { Browser, Page } from 'puppeteer-core'
+import { after, before, test, type TestContext } from 'node:test'
+import type { Browser, Extension, Page } from 'puppeteer-core'
 import { launch, measure } from './chrome.ts'
+
+interface Post { url: string; origin?: string | undefined; body: Snapshot }
 
 let browser: Browser
 let page: Page
@@ -228,6 +230,35 @@ test('keeps outlined text, generated scales, uneven rings, rounded clips and fad
   assert.deepEqual([corner.x, corner.y], [holder.x, holder.y])
 })
 
+test('never photographs typed text that a background is cut to', async () => {
+  const cut = 'background:linear-gradient(black,black);background-clip:text;color:transparent'
+  await page.setContent(`<style>body{margin:0;background:white} * {font:20px/40px Arial} body>div{position:absolute;left:0;width:300px;height:40px}</style>
+    <div style="top:0;transform:rotateY(10deg)"><p contenteditable style="margin:0;${cut}">private</p></div>
+    <div style="top:60px;transform:rotateY(10deg)"><div contenteditable><b style="${cut}">private</b></div></div>
+    <div style="top:120px;transform:rotateY(10deg);${cut}"><span contenteditable>private</span></div>
+    <div style="top:180px;transform:rotateY(10deg)"><input value="private" style="border:0;${cut}"></div>
+    <div style="top:240px;background:url(data:,x) black;background-clip:text;color:transparent" contenteditable>private</div>
+    <div style="top:300px;transform:rotateY(10deg);${cut}">Public</div>`)
+  const before = await page.content()
+  const ink = async () => {
+    const png = await page.screenshot({ encoding: 'base64', clip: { x: 0, y: 0, width: 300, height: 360 } })
+    return page.evaluate(async data => {
+      const image = new Image()
+      image.src = `data:image/png;base64,${data}`
+      await image.decode()
+      const ctx = Object.assign(document.createElement('canvas'), { width: 300, height: 360 }).getContext('2d')!
+      ctx.drawImage(image, 0, 0, 300, 360)
+      return [0, 60, 120, 180, 240, 300].map(y => ctx.getImageData(0, y, 300, 40).data.some(c => c < 100))
+    }, png)
+  }
+  assert.deepEqual(await ink(), Array(6).fill(true))
+  const { layers } = await measure(page, false, true)
+  assert.doesNotMatch(JSON.stringify(layers), /private/)
+  assert.deepEqual(await ink(), [false, false, false, false, false, true])
+  await page.evaluate(() => window.restoreSheetText?.())
+  assert.equal(await page.content(), before)
+})
+
 test('never photographs what was typed or chosen', async () => {
   await page.setContent(`<style>body{margin:0;background:white} * {font:20px Arial} canvas{position:absolute;left:0;width:600px;height:50px;background:white}
       input,textarea,p{position:absolute;left:0;box-sizing:border-box;width:300px;height:40px;margin:0;border:0;background:white;color:black;outline:0}</style>
@@ -266,90 +297,208 @@ test('never photographs what was typed or chosen', async () => {
   assert.equal(await page.content(), before)
 })
 
-test('loads dist as an extension, retries a failed save and posts only needed pixels', async t => {
-  const origin = 'chrome-extension://ajploeopenkcmndaloiimakhbmdcbceg'
-  const posts: { origin?: string, body: Snapshot }[] = []
+// The panel lives in a closed shadow root, so read it from the extension's own world.
+async function openPanel(tab: Page, extension: Extension) {
+  await tab.bringToFront()
+  await tab.triggerExtensionAction(extension)
+  await tab.waitForSelector('sheet-capture[data-state=pick]', { timeout: 5000 })
+}
+const settled = (tab: Page) => tab.waitForSelector('sheet-capture[data-state=done], sheet-capture[data-state=error]', { timeout: 20000 })
+async function message(tab: Page) {
+  await settled(tab)
+  return words(tab)
+}
+async function words(tab: Page) {
+  const { nodes } = await tab.createCDPSession().then(session => session.send('Accessibility.getFullAXTree'))
+  return nodes.map(node => String(node.name?.value ?? '')).join('\n')
+}
+// Buttons sit at the end of a bar in the middle of the screen's lower edge.
+async function press(tab: Page, name: string) {
+  const session = await tab.createCDPSession()
+  const { nodes } = await session.send('Accessibility.getFullAXTree')
+  const node = nodes.find(node => node.role?.value === 'button' && node.name?.value === name)
+  assert.ok(node, `no ${name} button`)
+  const { model } = await session.send('DOM.getBoxModel', { backendNodeId: node.backendDOMNodeId! })
+  const [x1, y1, , , x2, y2] = model.border
+  await tab.mouse.click((x1! + x2!) / 2, (y1! + y2!) / 2)
+}
+async function receiver(t: TestContext, html: string, reply: (posts: Post[]) => [number, object] | Promise<[number, object]> = () => [200, { layers: 1 }]) {
+  const posts: Post[] = []
   const server = createServer(async (req, res) => {
     if (req.url === '/ready') return res.end('{"ready":true}')
-    if (req.url !== '/api/capture') return res.end('<title>Fixture</title><main>Editable</main>')
+    if (!req.url!.startsWith('/api/capture')) return res.writeHead(200, { 'Content-Type': 'text/html' }).end(html)
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
-    const body: Snapshot = JSON.parse(Buffer.concat(chunks).toString())
-    posts.push({ origin: req.headers.origin, body })
-    if (posts.length === 1) return res.writeHead(400).end('{"error":"Test rejection"}')
-    res.end(JSON.stringify({
-      layers: body.layers.length,
-      textRuns: body.layers.filter(l => l.text).length,
-      images: body.layers.filter(l => l.raster).length,
-    }))
+    posts.push({ url: req.url!, origin: req.headers.origin, body: JSON.parse(Buffer.concat(chunks).toString()) })
+    const [status, body] = await reply(posts)
+    res.writeHead(status).end(JSON.stringify(body))
   })
   server.listen(4100, '127.0.0.1')
   await once(server, 'listening')
   t.after(() => { server.close(); server.closeAllConnections() })
   const extension = await browser.installExtension(resolve('dist'))
+  // Its toolbar button does nothing until the worker runs.
+  await (await browser.waitForTarget(target => target.type() === 'service_worker')).worker()
+  const tab = await browser.newPage()
+  t.after(() => tab.close())
+  await tab.goto('http://localhost:4100/')
+  return { posts, extension, tab }
+}
+
+test('saves the viewport, retries a failed save and posts only needed pixels', async t => {
+  const { posts, extension, tab } = await receiver(t, '<title>Fixture</title><main>Editable</main>',
+    posts => posts.length === 1 ? [400, { error: 'Test rejection' }] : [200, { layers: 2 }])
+  const origin = 'chrome-extension://ajploeopenkcmndaloiimakhbmdcbceg'
   assert.equal(`chrome-extension://${extension.id}`, origin)
-  await page.goto('http://localhost:4100/')
-  await page.bringToFront()
-  await page.triggerExtensionAction(extension)
-  const target = await browser.waitForTarget(t => t.url() === `${origin}/popup.html`)
-  const popup = await target.asPage()
-  await popup.waitForSelector('button:enabled')
-  await popup.click('button')
-  await popup.waitForSelector('[data-state="error"]')
-  assert.match(await popup.evaluate(() => document.body.innerText), /Test rejection/)
-  assert.equal(posts[0].origin, origin)
-  assert.equal(posts[0].body.png, undefined)
-  assert.ok(posts[0].body.layers.some(l => l.text === 'Editable'))
-  await page.evaluate(() => {
+  await openPanel(tab, extension)
+  await press(tab, 'Viewport')
+  assert.match(await message(tab), /Test rejection/)
+  assert.deepEqual([posts[0].origin, posts[0].url, posts[0].body.png], [origin, '/api/capture', undefined])
+  assert.deepEqual(posts[0].body.layers.flatMap(l => l.text ?? []), ['Editable'], 'the panel itself is not saved')
+  await tab.evaluate(() => {
     const canvas = document.createElement('canvas')
     canvas.style.cssText = 'position:absolute;top:0;left:0;z-index:-1;background:white'
     document.body.append(canvas)
   })
-  await popup.click('button')
-  await popup.waitForSelector('[data-state="saved"]')
-  assert.match(await popup.evaluate(() => document.body.innerText), /1 text run, 1 image\./)
-  assert.equal(posts.length, 2)
+  await press(tab, 'Try again')
+  assert.match(await message(tab), /Saved as a new design in Sheet/)
   assert.match(posts[1].body.png ?? '', /^iVBORw0KGgo/)
-  const clean = await popup.evaluate(async png => {
+  const marks = await tab.evaluate(async png => {
     const image = new Image()
     image.src = `data:image/png;base64,${png}`
     await image.decode()
     const ctx = document.createElement('canvas').getContext('2d')!
     ctx.drawImage(image, 0, 0)
-    return ctx.getImageData(0, 0, 100, 50).data.every(channel => channel === 255)
+    const { data } = ctx.getImageData(0, 0, 100, 50)
+    // Smoothed letters tint the pixel beside them, which hiding the text leaves behind.
+    return Array.from({ length: 5000 }, (_, i) => [i % 100, Math.floor(i / 100), ...data.slice(i * 4, i * 4 + 4)])
+      .filter(([, , ...channels]) => channels.some(channel => channel < 230)).slice(0, 5)
   }, posts[1].body.png)
-  assert.ok(clean, 'the background crop must not contain another copy of the editable text')
-  assert.equal(await page.evaluate(() => document.adoptedStyleSheets.length), 0)
+  assert.deepEqual(marks, [], 'the background crop must not contain another copy of the editable text')
+  assert.equal(await tab.evaluate(() => document.adoptedStyleSheets.length), 0)
+})
+
+test('saves the part that was picked, with the page around it left alone', async t => {
+  const { posts, extension, tab } = await receiver(t, `<!doctype html><style>
+      body { margin: 0; background: rgb(10, 20, 30); color: white } section { height: 120px }
+      #card { position: absolute; left: 50px; top: 200px; width: 300px; height: 100px }
+      canvas { position: absolute; left: 10px; top: 20px; width: 40px; height: 40px; background: rgb(0, 128, 0) }
+      #far { position: absolute; top: 1500px; left: 20px; width: 200px; height: 1400px; background: rgb(0, 0, 255) }
+      #far canvas { top: 1300px; background: rgb(255, 0, 0) }
+    </style><section>Before</section><button id="card" onclick="document.title = 'clicked'"><canvas></canvas><b>Card</b></button><div id="far"><canvas></canvas></div>`,
+  () => [200, { layers: 1, addedTo: 'Moodboard' }])
+  await openPanel(tab, extension)
+  await tab.mouse.move(200, 250)
+  await tab.mouse.click(70, 230)
+  assert.match(await message(tab), /Added to Moodboard/)
+  assert.equal(posts[0].url, '/api/capture?into=open')
+  assert.deepEqual([posts[0].body.width, posts[0].body.height, posts[0].body.layers.at(-1)!.name], [40, 40, 'canvas'])
+  assert.equal(await tab.title(), '', 'the page never sees the click')
+
+  await tab.keyboard.press('Escape')
+  await openPanel(tab, extension)
+  await tab.mouse.move(70, 230)
+  await tab.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+  await tab.keyboard.press('ArrowUp')
+  await tab.keyboard.press('Enter')
+  await message(tab)
+  const card = posts[1].body
+  assert.deepEqual([card.width, card.height], [300, 100])
+  assert.deepEqual(card.layers.flatMap(l => l.text ?? []), ['Card'])
+  assert.equal(card.layers[0].styles['background-color'], 'rgb(10, 20, 30)', 'the page behind it comes along')
+  const image = card.layers.find(l => l.raster)!
+  const colour = (png: string, x: number, y: number) => tab.evaluate(async (png, x, y) => {
+    const image = new Image()
+    image.src = `data:image/png;base64,${png}`
+    await image.decode()
+    const ctx = Object.assign(document.createElement('canvas'), { width: image.width, height: image.height }).getContext('2d')!
+    ctx.drawImage(image, 0, 0)
+    return [...ctx.getImageData(x * image.width, y * image.height, 1, 1).data]
+  }, png, x, y)
+  assert.deepEqual(await colour(card.png!, (image.x + 20) / 300, (image.y + 20) / 100), [0, 128, 0, 255])
+
+  // Taller than the screen and below the fold.
+  await tab.keyboard.press('Escape')
+  await tab.evaluate(() => window.scrollTo(0, 1500))
+  await openPanel(tab, extension)
+  await tab.mouse.click(100, 200)
+  await message(tab)
+  const far = posts[2].body
+  assert.deepEqual([far.width, far.height, far.left, far.top], [200, 1400, 20, 1500])
+  assert.deepEqual(await colour(far.png!, 30 / 200, 1320 / 1400), [255, 0, 0, 255])
+  assert.equal(await tab.evaluate(() => scrollY), 1500)
+})
+
+test('leaves nothing behind when it is closed', async t => {
+  const { posts, extension, tab } = await receiver(t, '<!doctype html><body style="height:9000px"><input autofocus><canvas></canvas>')
+  await tab.waitForFunction(() => document.activeElement?.localName === 'input')
+  const original = await tab.evaluate(() => document.documentElement.outerHTML)
+  await openPanel(tab, extension)
+  await tab.keyboard.press('Escape')
+  await tab.waitForSelector('sheet-capture', { hidden: true })
+  assert.equal(await tab.evaluate(() => document.activeElement?.localName), 'input')
+  await openPanel(tab, extension)
+  await tab.triggerExtensionAction(extension)
+  await tab.waitForSelector('sheet-capture', { hidden: true })
+  await openPanel(tab, extension)
+  await press(tab, 'Full page')
+  await tab.waitForSelector('sheet-capture[data-state=busy]')
+  await tab.waitForFunction(() => scrollY > 0)
+  await tab.keyboard.press('Escape')
+  await new Promise(done => setTimeout(done, 400))
+  assert.equal(await tab.evaluate(() => scrollY), 0, 'closing it stops the scrolling at once')
+  await new Promise(done => setTimeout(done, 3000))
+  assert.equal(posts.length, 0, 'closing it stops the save')
+  assert.equal(await tab.evaluate(() => document.documentElement.outerHTML), original)
+  assert.equal(await tab.evaluate(() => document.adoptedStyleSheets.length), 0)
+})
+
+test('says how a save ended when it was closed too late to stop it', async t => {
+  let finish = () => {}
+  const held = new Promise<void>(done => { finish = done })
+  const { posts, extension, tab } = await receiver(t, '<main>Editable</main>', async () => {
+    await held
+    return [200, { layers: 1, addedTo: 'Moodboard' }]
+  })
+  t.after(finish)
+  await openPanel(tab, extension)
+  await press(tab, 'Viewport')
+  for (let i = 0; !posts.length && i < 100; i++) await new Promise(done => setTimeout(done, 50))
+  assert.equal(posts.length, 1)
+  await tab.keyboard.press('Escape')
+  await tab.waitForSelector('sheet-capture', { hidden: true })
+  finish()
+  await new Promise(done => setTimeout(done, 500))
+  await openPanel(tab, extension)
+  assert.match(await words(tab), /Last save: Added to Moodboard/)
+  await tab.keyboard.press('Escape')
+  await openPanel(tab, extension)
+  assert.doesNotMatch(await words(tab), /Last save/, 'it is said once')
+})
+
+test('gives focus back once, then leaves it alone', async t => {
+  const { extension, tab } = await receiver(t, '<!doctype html><input id="first" autofocus><input id="second">')
+  const active = () => tab.evaluate(() => document.activeElement?.id)
+  await tab.waitForFunction(() => document.activeElement?.id === 'first')
+  await openPanel(tab, extension)
+  await press(tab, 'Viewport')
+  await message(tab)
+  assert.equal(await active(), 'first')
+  await tab.focus('#second')
+  await tab.waitForSelector('sheet-capture', { hidden: true })
+  assert.equal(await active(), 'second')
 })
 
 test('explains how to recover when Sheet does not recognize the extension', async t => {
-  const server = createServer((req, res) => {
-    if (req.url === '/ready') return res.end('{"ready":true}')
-    if (req.url !== '/api/capture') return res.end('<title>Fixture</title><main>Editable</main>')
-    req.resume().on('end', () => res.writeHead(403).end('{"error":"Use the Sheet Chrome extension."}'))
-  })
-  server.listen(4100, '127.0.0.1')
-  await once(server, 'listening')
-  t.after(() => { server.close(); server.closeAllConnections() })
-  const extension = await browser.installExtension(resolve('dist'))
-  const tab = await browser.newPage()
-  t.after(() => tab.close())
-  await tab.goto('http://localhost:4100/')
-  await tab.bringToFront()
-  await tab.triggerExtensionAction(extension)
-  const target = await browser.waitForTarget(t => t.url() === `chrome-extension://${extension.id}/popup.html`)
-  const popup = await target.asPage()
-  await popup.waitForSelector('button:enabled')
-  await popup.click('button')
-  await popup.waitForSelector('[data-state="error"]')
-  const text = await popup.evaluate(() => document.body.innerText)
+  const { extension, tab } = await receiver(t, '<title>Fixture</title><main>Editable</main>', () => [403, { error: 'Use the Sheet Chrome extension.' }])
+  await openPanel(tab, extension)
+  await press(tab, 'Viewport')
+  const text = await message(tab)
   assert.ok(text.includes(extension.id))
   assert.match(text, /Update Sheet first\. If captures are still refused, reinstall/)
-  await popup.close()
 })
 
-test('captures the whole page from any scroll position, or only the viewport when switched', async t => {
-  const posts: Snapshot[] = []
+test('captures the whole page from any scroll position, or only the viewport', async t => {
   const html = `<!doctype html><title>Long</title><style>
       body { margin: 0; height: 3000px; position: relative }
       canvas { position: absolute; left: 0; width: 200px; height: 100px }
@@ -366,40 +515,24 @@ test('captures the whole page from any scroll position, or only the viewport whe
       if (e.isIntersecting) { lazy.textContent = 'Lazy section'; o.disconnect() }
     }).observe(lazy)
     setInterval(() => { moving.style.background = 'rgb(' + (Date.now() / 100 % 256 | 0) + ',9,9)' }, 100)</script>`
-  const server = createServer(async (req, res) => {
-    if (req.url === '/ready') return res.end('{"ready":true}')
-    if (req.url !== '/api/capture') return res.writeHead(200, { 'Content-Type': 'text/html' }).end(html)
-    const chunks = []
-    for await (const chunk of req) chunks.push(chunk)
-    posts.push(JSON.parse(Buffer.concat(chunks).toString()))
-    res.end('{"layers":1,"textRuns":1,"images":1}')
-  })
-  server.listen(4100, '127.0.0.1')
-  await once(server, 'listening')
-  t.after(() => { server.close(); server.closeAllConnections() })
-  const extension = await browser.installExtension(resolve('dist'))
-  const tab = await browser.newPage()
-  await tab.goto('http://localhost:4100/')
+  const { posts: saved, extension, tab } = await receiver(t, html)
   const original = await tab.evaluate(() => document.querySelector('header')!.outerHTML)
-  const run = async (area: string) => {
-    await tab.bringToFront()
-    await tab.triggerExtensionAction(extension)
-    const target = await browser.waitForTarget(t => t.url().endsWith('/popup.html'))
-    const popup = await target.asPage()
-    await popup.waitForSelector('button:enabled')
-    const remembered = await popup.$eval('input:checked', input => (input as HTMLInputElement).value)
-    await popup.click(`label:has([value=${area}])`)
-    await popup.click('button')
-    await popup.waitForSelector('[data-state="saved"], [data-state="error"]')
-    assert.match(await popup.evaluate(() => document.body.innerText), /Saved to Sheet Home/)
-    await popup.close()
-    return remembered
+  const run = async (area: 'Full page' | 'Viewport') => {
+    await openPanel(tab, extension)
+    if (area === 'Viewport') await press(tab, area)
+    else {
+      await tab.keyboard.down('Control')
+      await tab.keyboard.press('Enter')
+      await tab.keyboard.up('Control')
+    }
+    assert.match(await message(tab), /Saved as a new design in Sheet/)
+    await tab.keyboard.press('Escape')
+    return saved.at(-1)!.body
   }
   const text = (page: Snapshot) => page.layers.flatMap(l => l.text ?? [])
 
   await tab.evaluate(() => window.scrollTo(0, 700))
-  assert.equal(await run('full'), 'full')
-  const [full] = posts
+  const full = await run('Full page')
   assert.equal(full.height, 3000)
   assert.deepEqual(text(full).sort(), ['Header', 'Last words', 'Lazy section', 'Sticky'])
   assert.equal(full.layers.find(l => l.name === 'header')?.y, 0)
@@ -435,8 +568,7 @@ test('captures the whole page from any scroll position, or only the viewport whe
       <canvas id="contained" style="position:fixed;top:2000px;width:200px;height:200px;background:rgb(0,128,0)"></canvas>`
     document.body.style.transform = 'translateZ(0)'
   })
-  await run('full')
-  const crossing = posts.pop()!
+  const crossing = await run('Full page')
   const pixels = await tab.evaluate(async ({ png, width, layers }) => {
     const image = new Image()
     image.src = `data:image/png;base64,${png}`
@@ -448,10 +580,9 @@ test('captures the whole page from any scroll position, or only the viewport whe
   }, { png: crossing.png!, width: crossing.width, layers: crossing.layers })
   assert.deepEqual(pixels, [blue, green], 'an image across the fold, and a fixed one that scrolls with a transformed body')
 
-  assert.equal(await run('viewport'), 'full')
-  assert.ok(posts[1].height < 1000)
-  assert.ok(!text(posts[1]).includes('Last words'))
-  assert.equal(await run('viewport'), 'viewport')
+  const viewport = await run('Viewport')
+  assert.ok(viewport.height < 1000)
+  assert.ok(!text(viewport).includes('Last words'))
 })
 
 test('holds a page that resizes on scroll still while its images are photographed', async () => {
