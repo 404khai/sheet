@@ -8,16 +8,15 @@ fn snapping(rect: [f32; 4], targets: &[[f32; 4]]) -> Snapping {
 fn an_edge_within_reach_catches_and_draws_one_guide_across_both_boxes() {
     let mut snap = snapping([0., 200., 50., 50.], &[[100., 0., 80., 40.]]);
     assert_eq!(snap.apply([96., 0.], 6.), [100., 0.]);
-    assert_eq!(snap.caught, [true, false]);
     assert_eq!(snap.guides, [Guide { vertical: true, at: 100., from: 0., to: 250. }]);
 }
 
 #[test]
-fn centres_catch_each_other_and_keep_half_points() {
+fn centres_catch_each_other_on_whole_points() {
     let mut snap = snapping([0., 0., 51., 20.], &[[100., 100., 100., 100.]]);
     let moved = snap.apply([123., 138.], 3.);
-    assert_eq!(moved, [124.5, 140.]);
-    assert_eq!(snap.caught, [true, true]);
+    // Exactly centred would be x = 124.5, which layout cannot draw.
+    assert_eq!(moved, [125., 140.]);
     assert_eq!(snap.guides.len(), 2);
 }
 
@@ -37,7 +36,6 @@ fn the_nearest_line_wins_and_nothing_catches_out_of_reach() {
     let mut snap = snapping([0., 500., 10., 10.], &[[100., 0., 50., 50.], [103., 60., 50., 50.]]);
     assert_eq!(snap.apply([102., 0.], 6.)[0], 103.);
     assert_eq!(snap.apply([30., 0.], 6.), [30., 0.]);
-    assert_eq!(snap.caught, [false, false]);
 }
 
 #[test]

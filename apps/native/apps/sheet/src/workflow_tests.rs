@@ -1905,6 +1905,7 @@ fn dragging_a_layer_snaps_it_to_a_sibling_and_command_moves_it_freely() {
     });
     let ids = app.editor().expect("editor").doc.roots.clone();
     let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.hooks.on_mods = Some(crate::on_modifiers);
     rt.frame(0.);
     rt.frame(0.001);
     let rect = |rt: &rune::Runtime<App>| {
@@ -1922,6 +1923,15 @@ fn dragging_a_layer_snaps_it_to_a_sibling_and_command_moves_it_freely() {
         rt.pointer_move(from[0] + by[0], from[1] + by[1]);
         rt.frame(at);
         let guided = rt.find("snap-guide/0").is_some();
+        if guided {
+            // ⌘ pressed with the pointer still lets go of the guide, and releasing it catches again.
+            let command = Mods { cmd: true, ..Mods::default() };
+            for (held, showing) in [(command, false), (mods, true)] {
+                rt.physical_input(PhysicalInput::Modifiers(held));
+                rt.frame(at + 0.1);
+                assert_eq!(rt.find("snap-guide/0").is_some(), showing, "{held:?}");
+            }
+        }
         rt.pointer_up(from[0] + by[0], from[1] + by[1]);
         rt.physical_input(PhysicalInput::Modifiers(Mods::default()));
         rt.frame(at + 0.5);
@@ -1937,4 +1947,36 @@ fn dragging_a_layer_snaps_it_to_a_sibling_and_command_moves_it_freely() {
     // A click that barely travels does not jump back onto the edge.
     assert!(!drag(&mut rt, [1., 0.], Mods::default(), 5.));
     assert_eq!(rect(&rt), [65., 260., 120., 60.]);
+}
+
+#[test]
+fn a_layer_snapped_to_an_odd_centre_stays_where_the_preview_showed_it() {
+    let mut app = App::init_at(":memory:".into(), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        ed.add_rect(db, [100., 40., 100., 80.]);
+        // An odd width puts its centre half a point off the sibling's.
+        ed.add_rect(db, [300., 260., 51., 60.]);
+        ed.fitted = true;
+        ed.set_camera([60., 60.], 1.);
+        ed.select(None);
+    });
+    let ids = app.editor().expect("editor").doc.roots.clone();
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.frame(0.);
+    rt.frame(0.001);
+    let ed = rt.state.editor().expect("editor");
+    let from = [ed.viewport[0] + ed.pan[0] + 325., ed.viewport[1] + ed.pan[1] + 290.];
+    rt.pointer_move(from[0], from[1]);
+    rt.pointer_down(from[0], from[1]);
+    // Its centre stops 2 points short of the sibling's.
+    rt.pointer_move(from[0] - 177., from[1]);
+    rt.frame(1.);
+    let ed = rt.state.editor().expect("editor");
+    let crate::editor::Gesture::Moving { moved, .. } = &ed.gesture else { panic!("moving") };
+    let shown = 300. + moved[0];
+    rt.pointer_up(from[0] - 177., from[1]);
+    rt.frame(1.5);
+    let ed = rt.state.editor().expect("editor");
+    assert_eq!(ed.layout.boxes[ed.layout.by_node[&ids[1]]].rect[0], shown);
 }

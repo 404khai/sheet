@@ -3,7 +3,7 @@
 
 use sheet_model::Node;
 
-use crate::editor::Editor;
+use crate::editor::{Editor, Gesture};
 
 /// How close, in screen points, an edge has to come to catch. Dividing by the zoom keeps the
 /// pull the same under the pointer: fine detail zoomed in, whole frames zoomed out.
@@ -23,14 +23,17 @@ pub struct Guide {
     pub to: f32,
 }
 
+/// Layout puts boxes on whole points, so a centre can come to rest this far off its line.
+const OFF: f32 = 0.5;
+
 /// One move's snapping: what was there at the press, and what the layer caught on last.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapping {
     rect: Rect,
     targets: Vec<Rect>,
+    /// How far the pointer has travelled since the press, in screen points.
+    travel: [f32; 2],
     pub guides: Vec<Guide>,
-    /// Whether x and y are resting on a guide, so their positions must not be rounded off it.
-    pub caught: [bool; 2],
 }
 
 impl Snapping {
@@ -42,13 +45,14 @@ impl Snapping {
         let nudge = [0, 1].map(|axis| nearest(rect, &self.targets, axis, reach));
         let mut out = moved;
         for axis in [0, 1] {
-            self.caught[axis] = nudge[axis].is_some();
-            out[axis] += nudge[axis].unwrap_or(0.0);
-            rect[axis] += nudge[axis].unwrap_or(0.0);
+            let Some(nudge) = nudge[axis] else { continue };
+            // A whole move, so the preview is exactly what layout will draw once saved.
+            out[axis] = (moved[axis] + nudge).round();
+            rect[axis] = self.rect[axis] + out[axis];
         }
         self.guides.clear();
         for axis in [0, 1] {
-            if self.caught[axis] {
+            if nudge[axis].is_some() {
                 guides(rect, &self.targets, axis, &mut self.guides);
             }
         }
@@ -57,7 +61,6 @@ impl Snapping {
 
     pub fn release(&mut self) {
         self.guides.clear();
-        self.caught = [false; 2];
     }
 }
 
@@ -89,7 +92,7 @@ fn guides(rect: Rect, targets: &[Rect], axis: usize, out: &mut Vec<Guide>) {
     for &target in targets {
         let theirs = lines(target, axis);
         for (a, b) in PAIRS {
-            if (theirs[b] - mine[a]).abs() > 0.01 {
+            if (theirs[b] - mine[a]).abs() > OFF {
                 continue;
             }
             let (from, to) = (
@@ -105,6 +108,33 @@ fn guides(rect: Rect, targets: &[Rect], axis: usize, out: &mut Vec<Guide>) {
 }
 
 impl Editor {
+    /// Moves the dragged layer for the pointer's `travel` since the press, snapping unless
+    /// `free`. Returns whether guides are showing or just left, so the view must rebuild.
+    pub fn steer_move(&mut self, travel: [f32; 2], free: bool) -> bool {
+        let zoom = self.zoom;
+        let Gesture::Moving { moved, snap, .. } = &mut self.gesture else { return false };
+        let guided = !snap.guides.is_empty();
+        snap.travel = travel;
+        *moved = [travel[0] / zoom, travel[1] / zoom];
+        if !free && travel[0].hypot(travel[1]) > SLOP {
+            *moved = snap.apply(*moved, REACH / zoom);
+        } else {
+            snap.release();
+        }
+        let (moved, guided) = (*moved, guided || !snap.guides.is_empty());
+        self.drag_live.set(moved);
+        self.drag_screen.set([moved[0] * zoom, moved[1] * zoom]);
+        guided
+    }
+
+    /// ⌘ or Ctrl went down or came up while the pointer was still.
+    pub fn free_move(&mut self, free: bool) {
+        if let Gesture::Moving { snap, .. } = &self.gesture {
+            let travel = snap.travel;
+            self.steer_move(travel, free);
+        }
+    }
+
     /// What moving `id` can catch on: its parent box and the siblings on screen.
     pub fn snapping(&self, id: &str) -> Snapping {
         let Some(rect) = self.displayed_rect(id) else { return Snapping::default() };
