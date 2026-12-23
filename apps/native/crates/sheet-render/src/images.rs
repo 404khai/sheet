@@ -580,6 +580,28 @@ pub fn asset_id(src: &str) -> Option<&str> {
     src.strip_prefix("/api/asset/").or_else(|| src.strip_prefix("asset:")).map(|id| id.split(['?', '#']).next().unwrap_or(id)).filter(|id| !id.is_empty())
 }
 
+/// The bytes at a web address, unless it can't be reached or holds more than a picture should.
+pub fn download(src: &str) -> Option<Vec<u8>> {
+    fetch_remote(src).ok().filter(|bytes| (bytes.len() as u64) < MAX_REMOTE_BYTES)
+}
+
+fn fetch_remote(src: &str) -> Result<Vec<u8>, Failure> {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    let agent = AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).max_idle_connections_per_host(8).build());
+    let response = agent.get(src).call().map_err(|e| Failure {
+        reason: match &e {
+            ureq::Error::Status(401 | 403, _) => "blocked",
+            ureq::Error::Status(404 | 410, _) => "missing",
+            _ => "unavailable",
+        },
+        detail: format!("could not fetch {src}: {e}"),
+    })?;
+    let mut buf = Vec::new();
+    response.into_reader().take(MAX_REMOTE_BYTES).read_to_end(&mut buf)
+        .map_err(|e| Failure { reason: "unavailable", detail: format!("could not read {src}: {e}") })?;
+    Ok(buf)
+}
+
 fn bytes_of(src: &str, assets: &AssetSource) -> Result<Vec<u8>, Failure> {
     if let Some(id) = asset_id(src) {
         return assets(id).ok_or_else(|| Failure { reason: "missing", detail: format!("asset {id} is not in this database") });
@@ -593,19 +615,7 @@ fn bytes_of(src: &str, assets: &AssetSource) -> Result<Vec<u8>, Failure> {
         };
     }
     if src.starts_with("http://") || src.starts_with("https://") {
-        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).build();
-        let response = agent.get(src).call().map_err(|e| Failure {
-            reason: match &e {
-                ureq::Error::Status(401 | 403, _) => "blocked",
-                ureq::Error::Status(404 | 410, _) => "missing",
-                _ => "unavailable",
-            },
-            detail: format!("could not fetch {src}: {e}"),
-        })?;
-        let mut buf = Vec::new();
-        response.into_reader().take(MAX_REMOTE_BYTES).read_to_end(&mut buf)
-            .map_err(|e| Failure { reason: "unavailable", detail: format!("could not read {src}: {e}") })?;
-        return Ok(buf);
+        return fetch_remote(src);
     }
     let path = src.strip_prefix("file://").unwrap_or(src);
     std::fs::read(path).map_err(|e| Failure {

@@ -15,6 +15,7 @@ sheet-layout = { workspace = true }
 sheet-db = { workspace = true }
 sheet-icons = { workspace = true }
 sheet-figma = { workspace = true }
+sheet-paper = { workspace = true }
 sheet-render = { workspace = true }
 sheet-shaders = { workspace = true }
 sheet-setup = { workspace = true }

@@ -97,17 +97,21 @@ pub struct LinkDialog {
 }
 
 #[derive(Clone)]
-struct Target {
+pub(crate) struct Target {
     design: String,
     branch: Option<String>,
 }
 
 impl Target {
-    fn of(editor: &Editor) -> Self {
+    pub(crate) fn of(editor: &Editor) -> Self {
         Self {
             design: editor.design.id.clone(),
             branch: editor.branch.as_ref().map(|branch| branch.id.clone()),
         }
+    }
+
+    pub(crate) fn is(&self, editor: &Editor) -> bool {
+        editor.design.id == self.design && editor.branch.as_ref().map(|branch| &branch.id) == self.branch.as_ref()
     }
 }
 
