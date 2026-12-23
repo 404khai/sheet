@@ -16,7 +16,7 @@ use crate::App;
 use crate::icons::{icon, solid};
 use crate::menu::{Anchor, Item, Menu};
 use crate::theme::{Theme, mo, ty};
-use crate::widgets::{Felt, blank_canvas, chrome_glass, icon_button, label, theme_toggle};
+use crate::widgets::{Felt, blank_canvas, icon_button, label};
 use crate::window_material::{GUTTER, HEADER};
 
 /// A file's thumbnail, drawn once into an image: one element per tile instead of the
@@ -56,8 +56,8 @@ const THUMB_PAD: f32 = 16.0;
 const RADIUS: f32 = 14.0;
 const CAPTION_H: f32 = 50.0;
 const ROW_H: f32 = 56.0;
-/// The header and the library share a measure.
-const MAX_W: f32 = 1320.0;
+/// Past this width the grid stays centred.
+const MAX_W: f32 = 1760.0;
 /// Space between tiles, and the narrowest a column gets.
 const GAP: f32 = 20.0;
 const MIN_COL: f32 = 236.0;
@@ -386,33 +386,6 @@ fn tile(t: &Theme, d: &DesignHead, thumb: Option<&Thumb>, lifted: bool, more: El
         .child(col().w_full().min_w(0.0).offset(0.0, if lifted { -2.0 } else { 0.0 }).offset_motion(mo::LIFT)
             .child(cover(t, thumb, lifted)).child(footer))
 }
-/// "Good evening, Deepanshu.": the part of the day on this computer's clock and the first
-/// name on its account. Without a name it is just the greeting.
-fn greeting() -> String {
-    greet(jiff::ZonedDateTime::now().hour(), first_name())
-}
-
-fn greet(hour: i8, name: Option<&str>) -> String {
-    let part = match hour {
-        5..=11 => "Good morning",
-        12..=16 => "Good afternoon",
-        17..=21 => "Good evening",
-        _ => "Up late",
-    };
-    match name {
-        Some(n) => format!("{part}, {n}."),
-        None => format!("{part}."),
-    }
-}
-
-/// The first word of the account's full name (macOS, Windows and Linux all keep one), read
-/// once. `None` when the account has no full name.
-fn first_name() -> Option<&'static str> {
-    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    NAME.get_or_init(|| whoami::realname().ok().and_then(|n| n.split_whitespace().next().map(str::to_owned)))
-        .as_deref()
-}
-
 fn library(t: &Theme, s: &App, home: &Home, width: f32) -> El {
     let columns = (((width + GAP) / (MIN_COL + GAP)).floor() as usize).clamp(1, 6);
     if home.designs.len() > VIRTUAL_FROM {
@@ -439,12 +412,11 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     let leading = cx.chrome_insets().leading;
     let window_w = cx.window_width();
 
-    // Search opens the ⌘K palette: a matching glass icon button beside the theme and settings group.
-    let search = chrome_glass(t, row().h(32.0).px(2.0).radius(10.0).continuous_corners().items_center(), 10.0)
-        .child(icon_button(t, "search", "search", &s.prefs.shortcuts.hint(crate::Command::Search, "Search designs")).on_press(|s: &mut App, tx: &mut rune::Tx| s.open_palette(tx)));
-    let tools = chrome_glass(t, row().h(32.0).px(2.0).gap(0.0).radius(10.0).continuous_corners().items_center(), 10.0)
-        .child(theme_toggle(t, "theme"))
-        .child(icon_button(t, "settings", "settings", &s.prefs.shortcuts.hint(crate::Command::Settings, "Settings")).on_press(|s: &mut App| s.open_settings()));
+    let compact = window_w < 800.0 || cx.window_size().1 < 540.0;
+    let tools = row().h(32.0).gap(2.0).items_center()
+        .child(icon_button(t, "search", "search", &s.prefs.shortcuts.hint(crate::Command::Search, "Search designs")).on_press(|s: &mut App, tx: &mut rune::Tx| s.open_palette(tx)))
+        .child(icon_button(t, "settings", "settings", &s.prefs.shortcuts.hint(crate::Command::Settings, "Settings")).on_press(|s: &mut App| s.open_settings()))
+        .child(header::options(t, home));
     let bar = row().w_full().h(HEADER).items_center().gap(10.0).window_drag();
     #[cfg(not(target_os = "macos"))]
     let bar = bar.pl(leading + 12.).pr(cx.chrome_insets().trailing + 12.);
@@ -454,13 +426,11 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     let bar = bar.child(crate::menu::file_button(t));
     let bar = bar
         .child(row().grow(1.0).min_w(0.0).items_center().child(crate::tabs::strip(t, s, None, cx.is_reduced_motion())))
-        .child(row().gap(6.0).items_center().child(search).child(tools));
+        .child(row().gap(8.0).items_center().child(tools).child(header::new_design(t, s, compact)));
 
-    let compact = window_w < 800.0 || cx.window_size().1 < 540.0;
-    let pad = if compact { 24.0 } else { (window_w * 0.05).min(64.0) };
+    let pad = if compact { 16.0 } else { 24.0 };
     let width = (window_w - 2.0 * (GUTTER + pad)).min(MAX_W);
     let empty = home.designs.is_empty();
-    let toolbar = (!empty).then(|| header::bar(t, s, home, compact).w(width).self_center());
     let mut main = col().w(width).self_center();
     if empty {
         main = main.grow(1.0).justify_center().pb(HEADER);
@@ -472,7 +442,7 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
             .child(label(err.clone(), ty::SM, t.destructive).wrap().grow(1.0).min_w(0.0)));
     }
     main = main.child(if empty {
-        header::welcome(t, s, compact)
+        header::empty(t, compact)
     } else {
         library(t, s, home, width)
     });
@@ -481,7 +451,6 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     #[cfg(not(target_os = "macos"))]
     let content = crate::widgets::card(t, content.h_full());
     let content = content
-        .children(toolbar)
         .child(col().key("home/scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(main));
     #[cfg(target_os = "macos")]
     let root = {
@@ -636,9 +605,9 @@ mod tests {
         rt.frame(0.048);
         assert!(rt.state.db.as_ref().expect("db").get(&id).expect("cancel keeps the file").summary.archived_at.is_none());
 
-        rt.update(|_, tx| tx.focus("home/layout/grid", true));
+        rt.click("home/options");
         rt.frame(0.064);
-        rt.key(rune::KeyEvent { key: rune::Key::Right, mods: Default::default() });
+        rt.click("menu/item/4/list");
         rt.frame(0.080);
         assert!(matches!(&rt.state.screen, crate::Screen::Home(h) if h.list_view));
         rt.click(&more);

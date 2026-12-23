@@ -147,29 +147,6 @@ pub(crate) const HTML: FileAction = ("file/import-html", "Import HTML…", |_, t
 #[cfg(not(target_os = "macos"))]
 const IMPORTS: [FileAction; 5] = [FIGMA_LINK, FIGMA_FILE, RELINK, HTML, GIT];
 
-const FIGMA_IMPORTS: [FileAction; 2] = [FIGMA_LINK, FIGMA_FILE];
-
-/// The home screen's one import: Figma, by link or `.fig` file.
-pub fn import_button(t: &Theme) -> El {
-    crate::widgets::chip_shell(t, row().key("home/import").h(36.0).px(13.0).gap(7.0).radius(11.0).continuous_corners().items_center(), 11.0)
-        .label("Import from Figma")
-        .child(crate::icons::figma_logo(16.0))
-        .child(label("Import from Figma", ty::MEDIUM, t.ink))
-        .child(crate::icons::icon("chevron-down", 12.0, t.muted_fg))
-        .on_press(|s: &mut App| {
-            let mut menu = Menu::new("home/import", |s, id, tx| {
-                if let Some((_, _, action)) = FIGMA_IMPORTS.into_iter().find(|(key, _, _)| *key == id) {
-                    action(s, tx);
-                }
-            });
-            for ((id, title, _), glyph) in FIGMA_IMPORTS.into_iter().zip([&solid::LINK, &solid::FILE_IMPORT]) {
-                let cmd = if id == FIGMA_LINK.0 { Command::FigmaLink } else { Command::FigmaFile };
-                menu = menu.item(Item::new(id, title).icon(glyph).keys(&s.prefs.shortcuts, cmd));
-            }
-            s.open_menu(menu);
-        })
-}
-
 #[cfg(target_os = "macos")]
 pub fn install_file_menu(app: rune::App<App>) -> rune::App<App> {
     let item = |(id, title, action): FileAction| rune::MenuItem::new(title, action).id(id).menu("File");

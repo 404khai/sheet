@@ -424,15 +424,6 @@ fn segments(t: &Theme, key: &str, segs: Vec<Seg>, chosen: &str, commit_on_releas
     bar
 }
 
-/// The light/dark switch beside Settings: shows where a press goes.
-pub fn theme_toggle(t: &Theme, key: &str) -> El {
-    let dark = t.dark;
-    let (glyph, help) = if dark { ("sun", "Light appearance") } else { ("moon", "Dark appearance") };
-    icon_button(t, key, glyph, help).on_press(move |s: &mut App, tx: &mut Tx| {
-        s.toggle_theme(dark, tx);
-    })
-}
-
 /// The raised content card on platforms without a native window rim.
 #[cfg(not(target_os = "macos"))]
 pub fn card(t: &Theme, e: El) -> El {

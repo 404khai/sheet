@@ -379,10 +379,6 @@ pub mod ty {
     pub const TITLE: TextStyle = TextStyle::new(17.0, 600.0).family(UI).tracking(-0.3);
     /// A screen's one headline (the file browser's "Recent").
     pub const HEADING: TextStyle = TextStyle::new(24.0, 600.0).family(UI).tracking(-0.6);
-    /// The home screen's title: large Allo Variable, set tight.
-    pub const DISPLAY: TextStyle = TextStyle::new(30.0, 600.0).family(UI).tracking(-1.1);
-    /// Small Geist Mono in capitals, tracked out: an eyebrow or a quiet line of facts.
-    pub const MONO_CAPS: TextStyle = TextStyle::new(10.5, 450.0).family(CODE).tracking(0.7);
     pub const MONO_XS: TextStyle = TextStyle::new(11.0, 400.0).family(CODE).tracking(TRACK);
     pub const MONO_SM: TextStyle = TextStyle::new(12.0, 400.0).family(CODE).tracking(TRACK);
 }
