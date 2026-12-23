@@ -1435,6 +1435,7 @@ fn canvas_shift_click_toggles_siblings_even_over_nested_content() {
     let children = ids.iter().map(|id| ed.index.children(id)[0].clone()).collect::<Vec<_>>();
     let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
     rt.frame(0.);
+    rt.frame(0.016);
     let mut click = |x: f32, shift: bool, expected: &[String]| {
         let ed = rt.state.editor().expect("editor");
         let x = ed.viewport[0] + ed.pan[0] + x * ed.zoom;
