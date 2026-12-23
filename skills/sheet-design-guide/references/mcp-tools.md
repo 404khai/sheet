@@ -54,7 +54,7 @@ For payloads that the advertised schema describes as generic objects, read
 | `getSelection` | — | `designId`, `strict`, `compact`, `limit`, `maxBytes`, `cursor` |
 | `getTreeSummary` | `designId` | `rootId`, `depth`, `pageId`, `query`, `field`, `property`, `limit`, `maxBytes`, `cursor` |
 | `getWebDocument` | `designId` | `rootId`, `nodesOnly`, `nodeIds`, `ifChangedSince`, `limit`, `maxBytes`, `cursor` |
-| `getWebHTML` | `designId` | — |
+| `getWebHTML` | `designId` | `rootId` |
 | `getWebCSS` | `designId` | — |
 | `getComputedStyles` | `designId`, `nodeIds` | `includeSources`, `partial` |
 | `checkFonts` | `families` | `weight`, `style`, `sample` |
@@ -110,7 +110,7 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 | `deleteDesign` | `designId`, `confirmed` | — |
 | `listPages` | `designId` | — |
 | `createPage` | `designId` | `name`, `width`, `height`, `background`, `open` |
-| `listFramePresets` | — | — |
+| `listFramePresets` | — | `group` |
 | `captureWebsite` | `designId`, `url` | `pageId`, `width`, `height`, `fullPage`, `waitMs` |
 | `createFrame` | `designId` | `preset`, `width`, `height`, `name`, `pageId`, `left`, `top` |
 | `finishWork` | `designId` | — |
@@ -148,7 +148,7 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 ## Read results before continuing
 
 - `listDesigns` returns an array with each design’s `id`, `name`, `revision`,
-  `openHint`, and agents. `blank: true` marks an empty canvas.
+  and agents. `blank: true` marks an empty canvas.
   The macOS app bundle also returns a local `openUrl`
   for the design. You can always open a design by pasting its ID into Sheet’s
   search palette (⌘K on macOS, Ctrl+K elsewhere). `getWebDocument` returns `status: "ready"`,

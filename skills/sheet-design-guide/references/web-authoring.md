@@ -345,7 +345,8 @@ use simple shapes and `currentColor`. Inspect the actual render.
 
 Paper shaders give animated gradients and textures for backdrops and accents.
 
-1. `listShaders` to see names, params, ranges, and defaults.
+1. `listShaders` for names, then `listShaders {shader}` for one shader's params,
+   ranges, and defaults.
 2. `insertShader { designId, shader, parentId?, left?, top?, width?, height?, params? }`.
    It inserts a `div` with `data-shader` and `data-shader-params`. With no
    `parentId` it is its own free-positioned object on the page, set beside the

@@ -179,3 +179,17 @@ fn web_images_still_render_and_http_failures_do_not_expose_the_request() {
     let image = image::load_from_memory(&capture.image.bytes).expect("PNG").to_rgb8();
     assert_eq!(image.get_pixel(40, 40).0, [0, 0, 255]);
 }
+
+#[test]
+fn an_unsized_screenshot_stays_within_the_preview_budget() {
+    let db = Db::in_memory().expect("db");
+    let cache = Screenshots::default();
+    let (doc, root) = sample(r#"<div style="width:2000px;height:1600px;background:white"></div>"#);
+    let shot = |mut args: Value| {
+        args["rootId"] = json!(root);
+        let shot = cache.png(&db, &doc, 1, &args).unwrap_or_else(|e| panic!("{}", e.0));
+        shot.image.width * shot.image.height
+    };
+    assert!(shot(json!({})) <= super::PREVIEW_PIXELS);
+    assert_eq!(shot(json!({"previewScale":1})), 3_200_000);
+}

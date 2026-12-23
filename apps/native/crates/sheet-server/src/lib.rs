@@ -7,6 +7,7 @@
 mod canvas_layout;
 pub mod canvas_tools;
 mod comment_tools;
+mod code_mode;
 mod component_tools;
 mod capture;
 mod frame_placement;
@@ -48,14 +49,19 @@ pub fn cli_main(args: impl IntoIterator<Item = String>) -> i32 {
     if args.peek().is_some_and(|a| a == "project") {
         return projects::run(args.skip(1));
     }
+    let flags: Vec<String> = args.collect();
+    if flags.iter().any(|a| a == code_mode::WORKER) {
+        return code_mode::worker();
+    }
     let path = sheet_db::default_path();
     // Opening first creates the library a new installation does not have yet.
     let _projects = Db::open(&path)
         .and_then(|_| sheet_db::repository::projects::SyncWorker::start(&path))
         .inspect_err(|e| eprintln!("[sheet-mcp] project folders are not syncing ({e})"));
-    if args.any(|a| a == "--stdio") {
+    if flags.iter().any(|a| a == "--stdio") {
+        let code = flags.iter().any(|a| a == "--code");
         eprintln!("[sheet-mcp] stdio ready, database {}", path.display());
-        return match serve_stdio(path, Presence::default(), std::io::stdin().lock(), std::io::stdout().lock()) {
+        return match serve_stdio_as(path, Presence::default(), std::io::stdin().lock(), std::io::stdout().lock(), code) {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("[sheet-mcp] {e}");
@@ -84,22 +90,18 @@ const WORKERS: usize = 16;
 
 pub const INSTRUCTIONS: &str = r#"Use getSelection for the current editor or selection, listDesigns for a named design.
 
-Design craft first:
-- Let one subject or typographic idea dominate so the purpose and next action read in 3 seconds. Take color from material or light: 2-3 restrained grounds (main, stepped surface, optional deep contrast rail) + one purposeful accent; avoid preset purple, neon, heavy glow, and pure-white cards on cream.
-- Organize with space, aligned grid baselines, nested radii, 1px low-alpha borders, and one-color icons. Skip decorative pills/badges, eyebrow clutter, card trios, routine arrows, and boxed-every-section layouts. Set clear type hierarchy (display scale, quiet labels, tabular numerals for times/metrics using system fonts) with >=4.5:1 body contrast.
-- Budget exact frame width and height with zero dead voids, clipping, or unlabeled charts. Give original artwork and covers multi-tone depth (light/mid/dark tones, consistent light direction, detail across silhouette, parts and fine marks) so nothing reads flat.
+Design: one dominant idea, 2-3 restrained grounds plus one accent, aligned spacing, clear type hierarchy, >=4.5:1 body contrast, no decorative clutter. Size frames with no dead space or clipping.
 
-Fast, low-token builds:
-- For a design you just created, or when listDesigns shows blank:true, skip all other discovery tools (getTreeSummary, checkFonts for system fonts) and go straight to writeHtml.
-- On a blank desktop canvas for a single-screen frame, write ONE complete sized root (<div data-name="…" style="width:1200px;height:800px">) with <style> (:root variables + shared classes) in a single writeHtml call with preview:"final".
-- For mobile presets (createFrame, respecting device.safeArea) or multi-section pages, call createFrame first (omit left/top for free space), then 1-2 cohesive writeHtml calls inside frameId with preview:"final" on the last call. Add data-name on major containers; writeHtml returns namedIds and stylesheetIds.
-- Keep HTML/CSS lean without sacrificing craft: put shared styles in <style> classes instead of repeating inline styles, use <sheet-icon name='search'/> for bundled icons, and ALWAYS use <i class='bar' data-sheet-repeat='height:14 28 20 ...'/> for waveforms, bars, or repeated marks instead of hand-writing dozens of elements. Use CSS linear-gradient/radial-gradient on <div> layers for gradients and crisp inline <svg> with solid fills/strokes (10-30 intentional shapes, not hundreds of micro-paths; avoid <defs>/url(#...), clip-path, and border-triangle hacks).
+Build in few calls:
+- New design, or blank:true: skip discovery and go straight to writeHtml.
+- Desktop screen: one writeHtml with a sized root (<div data-name="…" style="width:1200px;height:800px">), shared <style> classes and preview:"final".
+- Mobile or multi-section: createFrame (omit left/top; respect device.safeArea), then 1-2 writeHtml calls inside frameId, preview:"final" on the last.
+- Keep markup lean: <sheet-icon name='search'/> for icons, <i class='bar' data-sheet-repeat='height:14 28 20'/> for repeated marks, CSS gradients, and simple inline <svg> (no <defs>, url(#...) or clip-path).
+- A separate screen or variant: omit parentId and replaceId, use cssScope:"local".
 
-For a separate screen, variant or design system, omit parentId, replaceId and root insets on writeHtml (or createFrame omitting left/top) and use cssScope:"local".
+Inspect the returned PNG once and fix a real defect in at most one targeted call. When preview:"final" returns finished:true, stop; do not call finishWork.
 
-Inspect the returned PNG once for dead voids, alignment, contrast, clipping, or missing details. Fix a real defect in at most ONE targeted call (writeHtml replaceId on the affected namedIds container + preview:"final", or setText/setVariables). When preview:"final" returns finished:true and the frame looks sharp, stop immediately—do NOT call finishWork.
-
-Reuse variables/components (setVariables for tokens). Use expectedRevision for dependent writes; reuse transaction.id/idempotencyKey only on identical retries. For website copies use captureWebsite; for code sync review previewComponentSync first; for review comments claim, fix, and resolveComment. Sheet keeps no versions: designs in a project are files in its Git repository (listDesigns shows the folder), so commit or branch there with Git when the user asks."#;
+Read narrowly (getTreeSummary, or rootId/nodeIds). Use expectedRevision for dependent writes; reuse idempotency keys only on identical retries. Website copies: captureWebsite. Code sync: previewComponentSync first. Review comments: claim, fix, resolveComment. Sheet keeps no versions: designs in a project are files in its Git repository (listDesigns shows the folder), so commit or branch there with Git when the user asks."#;
 
 #[derive(Debug)]
 pub enum ServeError {
@@ -136,6 +138,8 @@ struct Session {
     agent: Arc<Agent>,
     participation: Participation,
     last_seen: i64,
+    /// For each design, the other agents this session was last told about.
+    told: HashMap<String, String>,
 }
 
 // A script can open a fresh HTTP session for each tool and never DELETE it.
@@ -174,7 +178,7 @@ impl Sessions {
         let name = if number == 1 { kind.label().to_owned() } else { format!("{} {number}", kind.label()) };
         let agent = Arc::new(Agent { session: sid.to_owned(), kind, name });
         let participation = if kind == AgentKind::Other { Participation::New } else { Participation::Established };
-        self.active.insert(sid.to_owned(), Session { number, agent: agent.clone(), participation, last_seen });
+        self.active.insert(sid.to_owned(), Session { number, agent: agent.clone(), participation, last_seen, told: HashMap::new() });
         agent
     }
 
@@ -230,7 +234,12 @@ impl Shared {
 
 /// MCP over stdio: one JSON-RPC message per line in, one reply per line out. One process
 /// serves one client, so the session `initialize` opens is the process's for good.
-pub fn serve_stdio(db_path: PathBuf, presence: Presence, input: impl std::io::BufRead, mut output: impl std::io::Write) -> Result<(), ServeError> {
+pub fn serve_stdio(db_path: PathBuf, presence: Presence, input: impl std::io::BufRead, output: impl std::io::Write) -> Result<(), ServeError> {
+    serve_stdio_as(db_path, presence, input, output, false)
+}
+
+/// [`serve_stdio`], with `code` offering `search` and `execute` in place of every tool.
+fn serve_stdio_as(db_path: PathBuf, presence: Presence, input: impl std::io::BufRead, mut output: impl std::io::Write, code: bool) -> Result<(), ServeError> {
     let db = Db::open(&db_path).map_err(ServeError::Db)?;
     let shared = Shared::new(db_path, presence);
     let mut session = None;
@@ -239,7 +248,7 @@ pub fn serve_stdio(db_path: PathBuf, presence: Presence, input: impl std::io::Bu
         if line.trim().is_empty() {
             continue;
         }
-        let (_, reply, opened) = mcp(&shared, &db, &line, session.as_ref());
+        let (_, reply, opened) = mcp(&shared, &db, &line, session.as_ref(), code);
         if opened.is_some() {
             session = opened;
         }
@@ -397,7 +406,9 @@ fn handle(shared: &Shared, db: &Db, bound: SocketAddr, mut request: Request) {
                     Some(agent)
                 }
             };
-            let (status, out, opened) = mcp(shared, db, &body, session.as_ref());
+            // `/mcp?mode=code` offers `search` and `execute` in place of every tool.
+            let code = url.split_once('?').is_some_and(|(_, query)| query.split('&').any(|p| p == "mode=code"));
+            let (status, out, opened) = mcp(shared, db, &body, session.as_ref(), code);
             let extra = opened.and_then(|a| header("Mcp-Session-Id", &a.session)).into_iter().collect();
             match out {
                 Some(v) => respond(request, status, v.to_string(), extra),
@@ -484,7 +495,7 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 
 /// One JSON-RPC message (or batch). Returns the HTTP status, the response (none for
 /// notifications), and the new session after `initialize`.
-fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>) -> (u16, Option<Value>, Option<Arc<Agent>>) {
+fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>, code: bool) -> (u16, Option<Value>, Option<Arc<Agent>>) {
     static ANONYMOUS: std::sync::LazyLock<Agent> = std::sync::LazyLock::new(|| Agent {
         session: String::new(), kind: AgentKind::Other, name: "Agent".into(),
     });
@@ -518,7 +529,7 @@ fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>) -> (u
                     "protocolVersion": version,
                     "capabilities": { "tools": { "listChanged": false } },
                     "serverInfo": { "name": "sheet", "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": INSTRUCTIONS,
+                    "instructions": if code { format!("{INSTRUCTIONS}\n\nOperations named here are called inside execute as sheet.<name>(args); search returns their arguments.") } else { INSTRUCTIONS.to_owned() },
                 } })
             }
             "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
@@ -528,7 +539,8 @@ fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>) -> (u
                 {
                     s.participation = Participation::Established;
                 }
-                json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": &*TOOLS } })
+                let tools = if code { code_mode::tools(&TOOLS) } else { TOOLS.clone() };
+                json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": tools } })
             }
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -537,7 +549,14 @@ fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>) -> (u
                 let agent = session.or(new_session.as_ref()).map(Arc::as_ref).unwrap_or_else(|| &ANONYMOUS);
                 let ctx = tools::Ctx { db, addr: shared.addr, pages: &shared.pages, screenshots: &shared.screenshots, agent, presence: &shared.presence };
                 let started = std::time::Instant::now();
-                let (result, company) = shared.call_tool(&ctx, name, args);
+                let (result, company) = match name {
+                    "search" if code => (code_mode::search(&TOOLS, args), None),
+                    "execute" if code => shared.execute_code(&ctx, &TOOLS, args),
+                    _ => {
+                        let (result, company) = shared.call_tool(&ctx, name, args);
+                        (result, company.map(|c| c.to_string()))
+                    }
+                };
                 let is_error = result.is_err();
                 let text_block = |text: String| {
                     let mut block = json!({ "type": "text" });

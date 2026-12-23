@@ -279,7 +279,8 @@ fn component_outline_exposes_prop_and_painted_override_without_losing_slots() {
 fn shader_names_and_labels_expand_individually() {
     let f = Fixture::new();
     let compact = f.call("listShaders", json!({"compact":true}));
-    let full = f.call("listShaders", json!({}));
+    let full = f.call("listShaders", json!({"compact":false}));
+    assert_eq!(f.call("listShaders", json!({})), compact, "names are the default");
     assert_eq!(compact.as_array().expect("names").len(), full.as_array().expect("specs").len());
     assert!(compact[0].get("params").is_none());
     assert!(compact[0]["label"].is_string());
