@@ -67,7 +67,7 @@ the tag equals the workspace version, builds macOS (DMG), Windows (zip) and Linu
 4. **Saves are compare-and-swap on revision** and logged idempotently in `canvas_transaction`.
 5. **Pointer previews are live-only**; commit one transaction on release.
 6. **Exports are one-way** (HTML, JSON, PNG, JPG, WebP).
-7. **Git is the only versioning.** Sheet has no versions, drafts or branches of its own. It reads Git for History and switches branches when asked (`repository/branch.rs`). It never stages, commits or pushes.
+7. **Git is the only versioning.** Sheet has no versions, drafts or branches of its own. It reads Git for History, and creates and switches branches when asked (`repository/branch.rs`). Resolving a merge conflict writes only the design's files (`repository/conflict.rs`). It never stages, commits or pushes.
 8. **Archive is the soft way out.** A hard delete always asks for confirmation first (grid menu or Archived view); the store deletes only archived designs, so the app archives first.
 9. **Destructive MCP actions need confirmation** (`confirmed: true`).
 10. **A project design mirrors `designs/<name>/`, and files win.** Edits the files never had are kept as a separate library design; unreadable files are never overwritten. See `docs/projects.md`.

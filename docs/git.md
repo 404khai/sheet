@@ -1,6 +1,6 @@
 # Git and visual review
 
-Git is the version history for your designs. Open your repository as a [project folder](./projects.md) and Sheet keeps each design in `designs/<name>/` as readable files. You commit, branch, merge and push them the way you do code. Sheet can switch branches for you and otherwise only reads Git.
+Git is the version history for your designs. Open your repository as a [project folder](./projects.md) and Sheet keeps each design in `designs/<name>/` as readable files. You commit, branch, merge and push them the way you do code. Sheet can create and switch branches for you and otherwise only reads Git.
 
 Designs outside a project save in your library and have undo, but no history.
 
@@ -10,6 +10,7 @@ Open **History** in a design.
 
 - The first row says whether the design has uncommitted changes and which branch is checked out. Use the split view icon to see what changed since the last commit.
 - Below it are the commits that touched this design, newest first, up to 200. The split view icon shows what a commit changed. Use the arrow keys to move between affected frames and Escape to close.
+- A dot beside a design's name, on Home and in the design picker, means it has uncommitted changes.
 - **Restore** puts the design back as it was in that commit. Git shows the result as an uncommitted change, so you can commit it or discard it. If you had uncommitted edits, Sheet first keeps them as a separate design named "\<name> (unsaved edits)" in the **Library**.
 
 History follows a design when its folder is renamed. The design keeps its current name after a restore.
@@ -20,9 +21,15 @@ History follows a design when its folder is renamed. The design keeps its curren
 
 Click the branch at the top of the editor to switch, or use your Git client. Sheet lists the 20 most recent branches, writes pending edits to the files first, and shows Git's reason if a switch would overwrite uncommitted changes. The switch applies to the whole checkout, code included. The canvas follows the files. If the other branch doesn't have a design, the project hides it until the files return.
 
-To try an idea, commit first or start a branch. To drop it, discard the changes in Git.
+To try an idea, choose **New Branch…** in the same menu. It starts from where you are and takes uncommitted changes along. To drop it, discard the changes in Git.
 
-Each top-level frame is its own file and shared styles are in one place, so two branches that changed different frames usually merge without a conflict. When Git reports a conflict, resolve it in the files. Sheet leaves files it can't read alone and resumes syncing once they are fixed.
+Each top-level frame is its own file and shared styles are in one place, so two branches that changed different frames usually merge without a conflict.
+
+### Resolve a conflict
+
+When a merge, rebase or cherry-pick leaves a conflict in a design, open **History** and choose **Resolve…**. Sheet merges the two versions layer by layer, so changes to different properties both stay. If both sides changed the same thing, you see the design each way and keep one. If the versions can't be combined, the side you keep replaces the whole design.
+
+Sheet writes the result to the design's files. Stage and commit it in Git to finish the merge. Conflicts from `git stash pop` need to be resolved in the files.
 
 ## Work with an agent
 

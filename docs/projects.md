@@ -37,7 +37,7 @@ On macOS, the design menu also shows the folder in Finder or copies its path. In
 - **Files win.** When files change outside Sheet, the canvas loads them. Edits that had not reached the files yet are kept as a separate design named "\<name> (unsaved edits)" in the **Library**.
 - Renaming a design renames its folder. A folder you rename by hand keeps your name until the design is next renamed.
 - If a branch doesn't have a design, the project hides it until the files return. Its copy shows in the **Library** meanwhile, and **History → Write files again** puts it on the current branch.
-- Files Sheet can't read, such as ones with conflict markers, are never overwritten. History shows the problem and syncing resumes once it is fixed.
+- Files Sheet can't read are never overwritten while syncing. History shows the problem and syncing resumes once it is fixed. After a merge conflict, [**Resolve…**](./git.md#resolve-a-conflict) in History replaces them with the side you keep.
 - Sheet waits while Git holds its index lock.
 - **Delete forever** also deletes the files Sheet wrote. Other files in the folder stay.
 
