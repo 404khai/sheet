@@ -233,8 +233,26 @@ fn scene(file: &Value) -> Result<(FigmaImport, Ids), String> {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(str::to_owned);
+    // REST may describe a remote symbol in components without a local master
+    // node. Preserve its original ID, not the temporary scene-graph GUID.
+    let mut rest_symbols = std::collections::BTreeMap::new();
+    for scope in std::iter::once(file).chain(file["nodes"].as_object().into_iter().flat_map(|nodes| nodes.values())) {
+        if let Some(components) = scope["components"].as_object() {
+            for (guid, meta) in components {
+                let Some(id) = ids.0.get(guid) else { continue };
+                rest_symbols.insert(*id, sheet_model::ops::FigmaMaster {
+                    guid: guid.clone(),
+                    name: string(&meta["name"]).or_else(|| graph.node(*id).map(|n|n.name.as_str())).unwrap_or_default().into(),
+                    key: string(&meta["key"]).filter(|s| !s.is_empty()).map(str::to_owned),
+                    history: vec![],
+                });
+            }
+        }
+    }
     Ok((
         FigmaImport {
+            rest_symbols,
+            history: Default::default(),
             graph,
             grids,
             warnings,

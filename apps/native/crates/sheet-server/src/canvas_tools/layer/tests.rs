@@ -5,7 +5,7 @@ use sheet_model::interactions::Action;
 
 fn call(db: &Db, name: &str, args: &Value) -> Out {
     let agent = crate::Agent { session: "s".into(), kind: crate::AgentKind::Other, name: "Agent".into() };
-    Ctx { db, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() }.call(name, args)
+    Ctx { db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() }.call(name, args)
 }
 
 fn tool(db: &Db, name: &str, args: Value) -> Value {

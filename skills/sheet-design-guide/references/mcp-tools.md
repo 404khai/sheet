@@ -60,6 +60,12 @@ For payloads that the advertised schema describes as generic objects, read
 | `checkFonts` | `families` | `weight`, `style`, `sample` |
 | `listAgents` | `designId` | — |
 | `getPlayState` | `designId` | — |
+| `getPlayUrl` | `designId`, `rootId` | `draftId`, `device`, `compare` |
+| `createHandOffLink` | `designId` | `draftId` |
+
+`getPlayUrl` (top-level frame, 8 hours) and `createHandOffLink` (7 days, cannot be
+revoked) return links that open only on this computer. Do not present them as web
+share links, and create a hand-off link only when the person asks for one.
 
 ## Edit and author
 

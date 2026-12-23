@@ -12,6 +12,7 @@ pub mod clipboard;
 pub mod code;
 mod component_edits;
 pub mod components;
+pub mod relink;
 pub mod diff;
 mod export;
 pub mod export_presets;

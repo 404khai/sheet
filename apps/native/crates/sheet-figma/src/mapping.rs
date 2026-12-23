@@ -23,11 +23,15 @@ pub enum Placement<'a> {
 }
 
 pub struct ImportPlan {
+    pub sources: sheet_model::ops::FigmaSources,
     pub operations: Vec<Operation>,
     pub roots: Vec<NodeId>,
     pub layer_count: usize,
     pub flex_count: usize,
     pub warnings: Vec<String>,
+    /// Important document advisories, also present in `warnings` for plain-text consumers.
+    /// UIs should keep these visible separately from any truncated detail list.
+    pub advisories: Vec<String>,
 }
 
 type Styles = sheet_model::Props;
@@ -37,6 +41,7 @@ const NO_AUTO_LAYOUT: &str = "No Auto Layout was found in this import, so layers
 const LARGE_DOCUMENT_NODES: usize = 25_000;
 
 struct Mapper<'a> {
+    provenance: sheet_model::ops::FigmaSources,
     graph: &'a SceneGraph,
     grids: &'a HashSet<Guid>,
     sources: &'a BTreeMap<String, String>,
@@ -65,6 +70,7 @@ pub fn plan(
 ) -> Result<ImportPlan, String> {
     let (tokens, rules) = tokens(doc, graph);
     let mut map = Mapper {
+        provenance: Default::default(),
         graph,
         grids,
         sources,
@@ -172,10 +178,13 @@ pub fn plan(
         sheet_model::components::MAX_INSTANCES.saturating_sub(doc.instances.len()),
     );
     let total_nodes = doc.nodes.len() + map.node_count;
+    let mut advisories = Vec::new();
     if total_nodes > LARGE_DOCUMENT_NODES {
-        map.warnings.insert(0, format!(
+        let advisory = format!(
             "This import brings the design to {total_nodes} nodes. Designs above {LARGE_DOCUMENT_NODES} nodes may be slower to edit and render."
-        ));
+        );
+        map.warnings.insert(0, advisory.clone());
+        advisories.push(advisory);
     }
     // A lone layer has no children to flow, so the hint only applies to nested ones.
     if map.flex_count == 0 && map.fixed.is_empty() && map.nested && !map.flex_in_templates() {
@@ -186,9 +195,11 @@ pub fn plan(
             .push(Operation::StylesheetInsert { stylesheet });
     }
     Ok(ImportPlan {
+        sources: map.provenance,
         operations: map.operations,
         roots: map.roots,
         warnings: map.warnings,
+        advisories,
         layer_count: map.layer_count,
         flex_count: map.flex_count,
     })
@@ -440,6 +451,9 @@ impl Mapper<'_> {
         component_limit: usize,
         instance_limit: usize,
     ) {
+        // Keep references before replacement consumes nested ranges. A nested
+        // usage belongs to its template, not to one generated live copy.
+        let symbols: HashMap<_, _> = self.instances.iter().map(|(master, _, range)| (range.start, *master)).collect();
         let mut components = Vec::new();
         let mut templates = HashMap::new();
         for (figma_id, name, range) in std::mem::take(&mut self.masters) {
@@ -450,7 +464,7 @@ impl Mapper<'_> {
                 ));
                 continue;
             }
-            let nodes: Vec<_> = self.operations[range]
+            let nodes: Vec<_> = self.operations[range.clone()]
                 .iter()
                 .filter_map(|op| match op {
                     Operation::NodeInsert { node } => Some(node),
@@ -459,7 +473,7 @@ impl Mapper<'_> {
                 .collect();
             let mut copies = HashMap::new();
             let mut template = Vec::with_capacity(nodes.len());
-            for original in nodes {
+            for (offset, original) in nodes.into_iter().enumerate() {
                 let parent = original.parent_id().and_then(|id| copies.get(id).cloned());
                 let mut node = original.clone();
                 let id = match &mut node {
@@ -479,6 +493,9 @@ impl Mapper<'_> {
                         &text.id
                     }
                 };
+                if offset > 0 && let Some(master) = symbols.get(&(range.start + offset)) {
+                    self.provenance.references.insert(id.clone(), master.to_string());
+                }
                 copies.insert(original.id(), id.clone());
                 template.push(node);
             }
@@ -500,6 +517,7 @@ impl Mapper<'_> {
                 program: None,
             };
             self.node_count += template.len();
+            self.provenance.definitions.insert(component.id.clone(), figma_id.to_string());
             templates.insert(figma_id, components.len());
             components.push(Operation::ComponentDefine {
                 component,
@@ -516,6 +534,9 @@ impl Mapper<'_> {
         for (master, name, range) in instances {
             if range.start < consumed {
                 continue;
+            }
+            if let Operation::NodeInsert { node } = &self.operations[range.start] {
+                self.provenance.references.insert(node.id().to_owned(), master.to_string());
             }
             let linked = templates
                 .get(&master)

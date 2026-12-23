@@ -269,6 +269,8 @@ pub struct Ctx<'a> {
     pub(super) pages: &'a crate::canvas_layout::PageCache,
     pub(super) screenshots: &'a crate::screenshots::Screenshots,
     pub db: &'a Db,
+    /// Where this process serves HTTP, for links; `None` over stdio.
+    pub addr: Option<std::net::SocketAddr>,
     pub agent: &'a Agent,
     pub presence: &'a Presence,
 }
@@ -712,6 +714,8 @@ impl Call<'_> {
                 Ok(json!({ "playing": state.is_some(), "state": state }))
             }
             "setInteractions" => self.set_interactions(args),
+            "createHandOffLink" => crate::links::handoff(self, args),
+            "getPlayUrl" => crate::links::play(self, args),
             "exportDesign" => {
                 let design = str_arg(args, "designId")?;
                 let format = str_arg(args, "format")?;
@@ -1090,6 +1094,9 @@ impl Call<'_> {
             .ok_or_else(|| ToolError("`expectedRevision` is required: the revision getWebDocument returned. Nothing was changed.".into()))?;
         let tx: Transaction = serde_json::from_value(args.get("transaction").cloned().unwrap_or(Value::Null))
             .map_err(|e| ToolError(format!("The transaction is not a valid WebTransaction ({e}); nothing was applied. Common shapes: {{\"type\":\"node.patch\",\"id\":\"…\",\"patch\":{{\"kind\":\"element\",\"styles\":{{\"…\":\"…\"}}}}}}, {{\"type\":\"rule.patch\",\"stylesheetId\":\"…\",\"id\":\"…\",\"patch\":{{\"declarations\":{{\"…\":\"…\"}}}}}}, {{\"type\":\"node.delete\",\"id\":\"…\"}}. For section edits, writeHtml with replaceId is often simpler.")))?;
+        if tx.figma.is_some() || tx.label == "Import from Figma" {
+            return Err(ToolError("Figma import records are reserved for the native importer. Nothing was applied.".into()));
+        }
         if tx.id.trim().is_empty() {
             return Err(ToolError("Use a non-blank transaction id. Nothing was applied.".into()));
         }
@@ -1100,7 +1107,7 @@ impl Call<'_> {
             return Err(ToolError("Layer locks and visibility are controlled by the designer in Layers. Nothing was changed.".into()));
         }
         if tx.operations.iter().any(|op| matches!(op,
-            Operation::InstanceRestore { .. } | Operation::ComponentSetProgram { .. } | Operation::InstanceSetSource { .. }
+            Operation::InstanceRestore { .. } | Operation::InstanceRelink { .. } | Operation::InstanceBindLayers { .. } | Operation::ComponentSetProgram { .. } | Operation::InstanceSetSource { .. }
             | Operation::SubtreeInsert { .. } | Operation::SubtreeRestore { .. }
             | Operation::ComponentDefine { component: sheet_model::Component { program: Some(_), .. }, .. }
         )) {

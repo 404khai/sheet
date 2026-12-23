@@ -47,7 +47,7 @@ Connecting the MCP server and installing the design skill are separate steps. Cl
 
 If any managed guide file was modified locally, Sheet shows the changed paths and backs them up outside skill discovery before updating.
 
-## MCP tool catalog (70 tools)
+## MCP tool catalog (72 tools)
 
 The live server's `tools/list` response (backed by [apps/native/crates/sheet-server/src/tools.json](../apps/native/crates/sheet-server/src/tools.json)) provides the authoritative JSON Schema for every tool. See [skills/sheet-design-guide/references/mcp-tools.md](../skills/sheet-design-guide/references/mcp-tools.md) for argument tables and usage patterns.
 
@@ -62,6 +62,7 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 | **[Git & pull requests](./git.md#publish-through-mcp)** | `gitStatus`, `openGitChanges`, `writeGitVersion`, `commitGitVersion`, `pushGitBranch`, `createGitPullRequest` |
 | **Comments & multi-agent** | `listComments`, `waitForComments`, `getCommentContext`, `createComment`, `replyToComment`, `editCommentMessage`, `reactToComment`, `claimComment`, `proposeFix`, `resolveComment`, `listAgents`, `finishWork` |
 | **Screenshots & exports** | `getWebScreenshot`, `exportDesign`, `exportCode` |
+| **Local links** | `createHandOffLink`, `getPlayUrl` |
 
 ### Building a frame
 

@@ -224,6 +224,189 @@ mod components {
         .document
     }
 
+    fn relink_fixture() -> Document {
+        let mut ops = vec![];
+        for (key, label) in [("library", "Go"), ("other", "Go"), ("near", "No")] {
+            let root = format!("{key}-root");
+            ops.push(Operation::ComponentDefine {
+                component: Component { id: key.into(), name: "Button".into(), template_root_ids: vec![root.clone()], stylesheet_id: None, description: None, props: vec![], program: None },
+                template: vec![el(&root, None, "button"), text(&format!("{key}-text"), &root, label)],
+                stylesheet: None,
+            });
+        }
+        ops.push(Operation::InstanceCreate { id: Some("use".into()), root_id: None, component_id: "c".into(), parent_id: Some("f".into()), order: 1.0, props: Default::default(), slots: Default::default() });
+        run(&with_button(), ops).document
+    }
+
+    #[test]
+    fn relink_preserves_descendant_overrides_and_round_trips() {
+        let doc = relink_fixture();
+        let live = doc.instances["use"].bindings.iter().find(|(_, t)| *t == "tt").unwrap().0.clone();
+        let doc = run(&doc, vec![Operation::InstanceSetOverride {
+            instance_id: "use".into(), id: live.clone(), value: Override::Text { text: "Buy".into() },
+        }]).document;
+        let op = doc.plan_relink("use", &["library".into()]).unwrap();
+        let result = run(&doc, vec![op]);
+        assert_eq!(result.document.nodes, doc.nodes);
+        assert_eq!(result.document.instances["use"].bindings[&live], "library-text");
+        assert_eq!(result.document.instances["use"].overrides, doc.instances["use"].overrides);
+        let undo = result.document.apply(&result.inverse).unwrap();
+        assert_eq!(undo.document, doc);
+        assert_eq!(undo.document.apply(&undo.inverse).unwrap().document, result.document);
+    }
+
+    #[test]
+    fn relink_maps_prop_targets_and_preserves_existing_values() {
+        use crate::components::{PropDef, PropKind, PropValue};
+        let mut doc = relink_fixture();
+        for (component, root, text) in [("c", "t", "tt"), ("library", "library-root", "library-text")] {
+            doc = run(&doc, vec![Operation::ComponentSetProps {
+                id: component.into(),
+                props: vec![
+                    PropDef { name: "label".into(), kind: PropKind::Text { target: text.into() } },
+                    PropDef { name: "hint".into(), kind: PropKind::Attribute { target: root.into(), attribute: "title".into() } },
+                    PropDef { name: "visible".into(), kind: PropKind::Boolean { default: true, target: Some(root.into()) } },
+                    PropDef { name: "size".into(), kind: PropKind::Variant { options: vec!["sm".into(), "lg".into()], default: "sm".into() } },
+                ],
+            }]).document;
+        }
+        doc = run(&doc, vec![Operation::InstanceSetProps {
+            instance_id: "use".into(),
+            props: [
+                ("label".into(), Some(PropValue::Text("Buy".into()))),
+                ("hint".into(), Some(PropValue::Text("Purchase".into()))),
+                ("visible".into(), Some(PropValue::Bool(true))),
+            ].into(),
+        }]).document;
+        let op = doc.plan_relink("use", &["library".into()]).expect("independent template IDs");
+        let result = run(&doc, vec![op]);
+        assert_eq!(result.document.nodes, doc.nodes);
+        assert_eq!(result.document.instances["use"].props, doc.instances["use"].props);
+        assert_eq!(result.document.instances["use"].component_id, "library");
+        assert!(result.document.instances["use"].bindings.values().any(|id| id == "library-text"));
+        assert_eq!(result.document.apply(&result.inverse).unwrap().document, doc);
+
+        // Even a valid target is incompatible if it points to a different corresponding node.
+        let mut wrong = doc.clone();
+        wrong.components.get_mut("library").unwrap().props[2].kind =
+            PropKind::Boolean { default: true, target: Some("library-text".into()) };
+        assert!(wrong.plan_relink("use", &["library".into()]).is_err());
+        let mut wrong = doc.clone();
+        wrong.components.get_mut("library").unwrap().props[2].kind =
+            PropKind::Boolean { default: false, target: Some("library-root".into()) };
+        assert!(wrong.plan_relink("use", &["library".into()]).is_err());
+        let mut wrong = doc.clone();
+        wrong.components.get_mut("library").unwrap().props[1].kind =
+            PropKind::Attribute { target: "library-root".into(), attribute: "aria-label".into() };
+        assert!(wrong.plan_relink("use", &["library".into()]).is_err());
+        let mut wrong = doc.clone();
+        wrong.components.get_mut("library").unwrap().props[0].name = "caption".into();
+        assert!(wrong.plan_relink("use", &["library".into()]).is_err());
+        let mut wrong = doc.clone();
+        wrong.components.get_mut("library").unwrap().props[1].kind =
+            PropKind::Slot { target: "library-root".into() };
+        assert!(wrong.plan_relink("use", &["library".into()]).is_err());
+    }
+
+    #[test]
+    fn relink_refuses_ambiguity_near_matches_and_stale_batches() {
+        let doc = relink_fixture();
+        assert!(doc.plan_relink("use", &["library".into(), "other".into()]).unwrap_err().contains("ambiguous"));
+        assert!(doc.plan_relink("use", &["near".into()]).is_err());
+        let op = doc.plan_relink("use", &["library".into()]).unwrap();
+        assert!(doc.apply(&Transaction::new("stale", vec![op.clone(), op])).is_err());
+        assert_eq!(doc.instances["use"].component_id, "c");
+    }
+
+    #[test]
+    fn relink_skips_locked_instances_and_rejects_stale_plans() {
+        let doc = relink_fixture();
+        let op = doc.plan_relink("use", &["library".into()]).unwrap();
+        for id in [doc.instances["use"].root_id.clone(), "f".into()] {
+            let locked = run(&doc, vec![Operation::LayerSetState {
+                id: id.clone(), state: LayerState { locked: true, hidden: false },
+            }]).document;
+            assert!(locked.plan_relink("use", &["library".into()]).unwrap_err().contains("unlock"), "{id}");
+            assert!(matches!(locked.apply(&Transaction::new("stale link", vec![op.clone()])), Err(ApplyError::Locked { .. })));
+        }
+    }
+
+    #[test]
+    fn relink_journals_absent_styles_and_follows_future_library_edits() {
+        let doc = run(&relink_fixture(), vec![Operation::NodePatch {
+            id: "library-root".into(),
+            patch: NodePatch::Element {
+                tag: None, attributes: Default::default(),
+                styles: [("color".into(), Some("blue".into())), ("flex-shrink".into(), Some("0".into()))].into(),
+            },
+        }]).document;
+        let op = doc.plan_relink("use", &["library".into()]).unwrap();
+        let linked = run(&doc, vec![op]);
+        let usage = &linked.document.instances["use"];
+        let Override::Attributes { properties, .. } = &usage.overrides[&usage.root_id] else { panic!("expected style journal") };
+        assert_eq!(properties["color"], None);
+        assert_eq!(properties["flex-shrink"], None);
+        assert_eq!(linked.document.apply(&linked.inverse).unwrap().document, doc);
+        let edited = run(&linked.document, vec![Operation::NodePatch {
+            id: "library-text".into(), patch: NodePatch::Text { text: "Updated".into() },
+        }]);
+        assert_eq!(texts(&edited.document).iter().filter(|s| **s == "Updated").count(), 2);
+    }
+
+    #[test]
+    fn linking_a_nested_symbol_rebinds_its_copies_and_replays_library_edits() {
+        let define = |id: &str, nodes: Vec<Node>| Operation::ComponentDefine {
+            component: Component { id: id.into(), name: id.into(), template_root_ids: vec![nodes[0].id().into()], stylesheet_id: None, description: None, props: vec![], program: None },
+            template: nodes, stylesheet: None,
+        };
+        let mut icon = el("icon", Some("panel"), "div");
+        if let Node::Element(e) = &mut icon { e.styles.insert("width".into(), "16px".into()); }
+        let doc = run(&with_button(), vec![
+            define("symbol", vec![el("art", None, "div"), el("shape", Some("art"), "span")]),
+            define("kit", vec![el("panel", None, "div"), icon, el("path", Some("icon"), "span")]),
+            Operation::InstanceCreate { id: Some("outer".into()), root_id: Some("copy".into()), component_id: "kit".into(), parent_id: Some("f".into()), order: 1., props: Default::default(), slots: Default::default() },
+        ]).document;
+        let op = crate::relink::LayerIndex::new(&doc).plan(&doc, "icon", "symbol").unwrap();
+        for target in ["icon", "path", "panel"] {
+            let controlled = run(&doc, vec![Operation::ComponentSetProps {
+                id: "kit".into(),
+                props: vec![PropDef { name: "visible".into(), kind: PropKind::Boolean {
+                    default: true, target: Some(target.into()),
+                }}],
+            }]).document;
+            let plan = crate::relink::LayerIndex::new(&controlled).plan(&controlled, "icon", "symbol");
+            assert_eq!(plan.is_ok(), target == "panel", "{target}: {plan:?}");
+        }
+        let locked = run(&doc, vec![Operation::LayerSetState {
+            id: "copy-path".into(), state: LayerState { locked: true, hidden: false },
+        }]).document;
+        assert!(locked.apply(&Transaction::new("stale link", vec![op.clone()])).is_err());
+        let result = run(&doc, vec![op.clone()]);
+        let linked = &result.document;
+        assert_eq!(linked.nodes, doc.nodes);
+        assert!(linked.instance_rooted_at("icon").unwrap().populated);
+        assert_eq!(linked.instance_rooted_at("copy-icon").unwrap().bindings["copy-path"], "shape");
+        assert!(!linked.instances["outer"].bindings.contains_key("copy-path"));
+        assert!(linked.apply(&Transaction::new("duplicate", vec![op])).is_err());
+        let edit = run(linked, vec![Operation::NodePatch { id:"shape".into(), patch:NodePatch::Element {
+            tag:None, attributes:Default::default(),styles:[("color".into(),Some("red".into()))].into(),
+        }}]);
+        for id in ["path","copy-path"] { assert_eq!(edit.document.element(id).unwrap().styles["color"], "red"); }
+        assert_eq!(edit.document.element("copy-icon").unwrap().styles["width"], "16px");
+        let undo = linked.apply(&result.inverse).unwrap();
+        assert_eq!(undo.document, doc);
+        assert_eq!(undo.document.apply(&undo.inverse).unwrap().document, *linked);
+    }
+
+    #[test]
+    fn relink_skips_usage_inside_a_template() {
+        let doc = relink_fixture();
+        let doc = run(&doc, vec![Operation::InstanceCreate {
+            id: Some("nested".into()), root_id: None, component_id: "c".into(), parent_id: Some("other-root".into()), order: 2.0, props: Default::default(), slots: Default::default(),
+        }]).document;
+        assert!(doc.plan_relink("nested", &["library".into()]).unwrap_err().contains("nested"));
+    }
+
     #[test]
     fn enterprise_libraries_exceed_the_old_component_and_instance_caps() {
         let doc = with_button();

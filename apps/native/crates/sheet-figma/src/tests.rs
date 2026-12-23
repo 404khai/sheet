@@ -20,6 +20,9 @@ fn large_imports_warn_and_remain_editable_above_the_old_limit() {
     let doc = Document::empty("large", "Large", 1.0);
     let plan = import.plan(&doc, Placement::Pages, &BTreeMap::new()).expect("large import");
     assert_eq!(plan.layer_count, 25_001);
+    assert_eq!(plan.advisories.len(), 1);
+    assert!(plan.advisories[0].contains("25001 nodes"));
+    assert!(plan.warnings.contains(&plan.advisories[0]));
     // The report displays only its first 100 notes; keep capacity advice visible.
     assert!(plan.warnings.first().is_some_and(|warning| warning.contains("25001 nodes") && warning.contains("slower")));
     let applied = doc.apply(&Transaction::new("Import library", plan.operations)).expect("apply large import");
@@ -527,4 +530,26 @@ fn auto_layout_in_a_component_the_library_rejects_does_not_count() {
         plan.warnings[0].starts_with("No Auto Layout")
     };
     assert_ne!(hint(["VERTICAL", "NONE"]), hint(["NONE", "VERTICAL"]));
+}
+
+#[test]
+fn nested_remote_reference_survives_outer_instance_replacement() {
+    let doc = Document::empty("refs", "Refs", 0.);
+    let import = from_rest(&json!({
+        "components":{"42:9":{"key":"published-icon","name":"Bookmark"}},
+        "document":{"id":"1:1","type":"COMPONENT","name":"Row","size":{"x":100,"y":40},
+            "children":[{"id":"1:2","type":"INSTANCE","componentId":"42:9",
+                "name":"Leading icon","size":{"x":20,"y":20}}]}
+    })).unwrap();
+    let plan = import.plan(&doc, Placement::Pages, &BTreeMap::new()).unwrap();
+    let mut tx = Transaction::new("Import from Figma", plan.operations);
+    tx.figma = Some(Box::new(plan.sources));
+    let tx: Transaction = serde_json::from_str(&serde_json::to_string(&tx).unwrap()).unwrap();
+    let after = doc.apply(&tx).unwrap().document;
+    let sources = tx.figma.unwrap();
+    let (root, _) = sources.references.iter().find(|(_, key)| sources.masters[*key].guid == "42:9").unwrap();
+    assert!(after.template_owner(root).is_some());
+    let symbol = &sources.masters[&sources.references[root]];
+    assert_eq!(symbol.name, "Bookmark");
+    assert_eq!(symbol.key.as_deref(), Some("published-icon"));
 }

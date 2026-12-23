@@ -111,7 +111,7 @@ impl Editor {
             details.extend(plan.warnings);
             let summary = format!("Pasted {} layers from {source}.", plan.node_count);
             self.status = Some(if details.is_empty() { summary.clone() } else { format!("{summary} See the import report in Export.") });
-            self.figma_report = (!details.is_empty()).then_some(crate::figma_import::Report { summary, details });
+            self.figma_report = (!details.is_empty()).then_some(crate::figma_import::Report { summary, details, ..Default::default() });
             return true;
         }
         let local = if scope == CssScope::Local && plan.rule_count > 0 { " with local CSS" } else { "" };

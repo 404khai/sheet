@@ -11,6 +11,7 @@ mod snapshots;
 pub mod branches;
 pub mod comments;
 pub mod frame_grids;
+pub mod figma;
 pub mod repository;
 
 use std::path::{Path, PathBuf};
