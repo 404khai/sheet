@@ -40,7 +40,7 @@ fn json(value: &impl Serialize) -> Result<Vec<u8>> {
 pub(super) const CONFLICT: &str = "A merge left conflicts in this design’s files.";
 
 fn parse<T: serde::de::DeserializeOwned>(path: &str, bytes: &[u8]) -> Result<T> {
-    serde_json::from_slice(bytes).map_err(|e| if bytes.split(|&b| b == b'\n').any(|line| line.starts_with(b"<<<<<<< ")) { error(CONFLICT) } else { error(format!("Invalid {path} ({e}). Resolve the file in Git and retry.")) })
+    serde_json::from_slice(bytes).map_err(|e| if bytes.split(|&b| b == b'\n').any(|line| line.starts_with(b"<<<<<<<")) { error(CONFLICT) } else { error(format!("Invalid {path} ({e}). Resolve the file in Git and retry.")) })
 }
 
 fn file_key(id: &str) -> String {

@@ -114,6 +114,7 @@ fn renames_and_images_from_both_sides_survive_a_conflicted_header() {
     let dir = files.path().expect("folder");
     let header = fs::read_to_string(dir.join("document.json")).expect("header");
     assert!(header.contains("Payment") && !header.contains("<<<<<<<"));
+    assert_eq!(fs::read_dir(root.join("designs")).expect("designs").count(), 1, "the other name's folder is gone");
     assert_eq!(fs::read_dir(dir.join("assets")).expect("assets").count(), 2);
 }
 
@@ -141,4 +142,22 @@ fn a_rebase_conflict_names_the_commit_and_keeps_edits_made_meanwhile() {
     assert_eq!(styled(&db, &id, "color").as_deref(), Some("red"));
     let names: Vec<_> = db.design_heads(crate::Listing::Active).expect("list").into_iter().map(|d| d.name).collect();
     assert!(names.contains(&"Checkout (unsaved edits)".into()), "{names:?}");
+}
+
+#[test]
+fn a_project_opened_mid_merge_shows_our_side_and_can_be_resolved() {
+    let (_tmp, root, _db, id) = diverged();
+    fails(&root, &["merge", "-q", "try"]);
+    let db = Db::in_memory().expect("db");
+    db.open_project(&root).expect("open");
+    assert!(db.design_files(&id).expect("files").expect("listed").conflicted());
+    let (summary, _) = db.current_design(&id).expect("design");
+    assert_eq!((summary.name.as_str(), styled(&db, &id, "color").as_deref()), ("Checkout page", Some("blue")));
+    let conflict = db.conflict(&id).expect("conflict");
+    db.resolve_conflict(&id, &conflict, 0).expect("resolve");
+    sync(&db);
+    assert_eq!((error_of(&db, &id), styled(&db, &id, "opacity").as_deref()), (None, Some("0.5")));
+    for asset in sheet_model::assets::references(&db.current_design(&id).expect("design").1) {
+        assert!(db.asset_bytes(&asset).expect("asset").is_some());
+    }
 }

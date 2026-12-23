@@ -235,6 +235,17 @@ fn interrupted(disk: &Files, base: &Files, pending: &Files) -> bool {
     paths.into_iter().all(|p| disk.get(p) == base.get(p) || disk.get(p) == pending.get(p))
 }
 
+fn remove_files<'a>(dir: &Path, files: impl Iterator<Item = &'a String>) -> Result<()> {
+    for path in files {
+        fs::remove_file(dir.join(path)).map_err(io(dir))?;
+    }
+    // Only empty folders go; anything the user added keeps them.
+    for folder in [dir.join("frames"), dir.join("assets"), dir.to_owned()] {
+        let _ = fs::remove_dir(folder);
+    }
+    Ok(())
+}
+
 fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or_else(|| error("Invalid design path."))?;
     fs::create_dir_all(parent).map_err(io(parent))?;
@@ -432,14 +443,7 @@ impl Db {
         if scan(&dir)?.as_ref() != Some(&link.files) {
             return Ok(());
         }
-        for path in link.files.keys() {
-            fs::remove_file(dir.join(path)).map_err(io(&dir))?;
-        }
-        // Only empty folders go; anything the user added keeps them.
-        for folder in [dir.join("frames"), dir.join("assets"), dir] {
-            let _ = fs::remove_dir(folder);
-        }
-        Ok(())
+        remove_files(&dir, link.files.keys())
     }
 
     fn links(&self, id: Option<&str>) -> Result<Vec<Link>> {
@@ -576,7 +580,7 @@ impl Db {
                 if e.is_busy() {
                     return Err(e);
                 }
-                eprintln!("Sheet could not load {} ({e}).", dir.display());
+                eprintln!("Sheet could not load {}: {e}", dir.display());
             }
             known.push(link);
         }
@@ -594,15 +598,24 @@ impl Db {
             return Ok(());
         }
         let dir = link.root.join(FOLDER).join(link.folder.as_deref().unwrap_or_default());
-        let doc = read(&dir)?.0;
+        let (doc, conflicted) = match read(&dir) {
+            Ok((doc, _)) => (doc, false),
+            // Show the checked-out branch's version until the conflict is resolved.
+            Err(e) if e.to_string() == snapshot::CONFLICT => match super::conflict::find(&link.root, "HEAD", link.folder.as_deref().unwrap_or_default(), &link.id)? {
+                Some((_, ours)) => (ours.document, true),
+                None => return Err(e),
+            },
+            Err(e) => return Err(e),
+        };
         let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(sql("begin loading design"))?;
         if archived.is_none() {
             let now = now_ms();
             // Revision 0 is the blank design; the files arrive as its first edit.
+            let first = if conflicted { doc.clone() } else { Document::empty(link.id.clone(), doc.name.clone(), now as f64) };
             tx.execute(
                 "INSERT INTO design (id, user_id, name, shapes, pages, canvas_version, canvas_document, revision, created_at, updated_at)
                  VALUES (?1, ?2, ?3, '[]', '[]', 3, ?4, 0, ?5, ?5)",
-                params![link.id, LOCAL_USER, doc.name, Document::empty(link.id.clone(), doc.name.clone(), now as f64).to_json(), now],
+                params![link.id, LOCAL_USER, doc.name, first.to_json(), now],
             )
             .map_err(sql("add project design"))?;
         } else if archived == Some(true) {
@@ -853,8 +866,8 @@ impl Db {
         result
     }
 
-    /// Replaces a design's conflicted files with `outcome`.
-    pub(super) fn settle_files(&self, id: &str, outcome: &Snapshot) -> Result<()> {
+    /// Replaces a design's conflicted files with `outcome`. Of `folders`, only the linked one stays.
+    pub(super) fn settle_files(&self, id: &str, outcome: &Snapshot, folders: &[String]) -> Result<()> {
         let _lock = self.project_lock()?;
         let mut link = self.links(Some(id))?.pop().ok_or_else(|| error("This design is not in a project."))?;
         if git_busy(&link.root) {
@@ -875,7 +888,20 @@ impl Db {
         let used = assets::references(&outcome.document);
         let images: Vec<_> = outcome.assets.iter().filter(|(id, _)| used.contains(id.as_str())).map(|(id, (mime, bytes))| (id.clone(), mime.clone(), bytes.clone())).collect();
         self.install(&mut link, outcome.document.clone(), &images, disk.clone(), false)?;
-        self.write_design(link, disk).map(|_| ())
+        let kept = link.folder.clone();
+        let parent = link.root.join(FOLDER);
+        self.write_design(link, disk)?;
+        for dir in folders.iter().filter(|f| Some(*f) != kept.as_ref()).map(|f| parent.join(f)) {
+            if header_id(&dir).as_deref() != Some(id) {
+                continue;
+            }
+            let mut files: BTreeSet<_> = scan(&dir)?.unwrap_or_default().into_keys().collect();
+            for id in outcome.assets.keys() {
+                files.insert(asset_path(id)?);
+            }
+            remove_files(&dir, files.iter().filter(|f| is_file(&dir.join(f))))?;
+        }
+        Ok(())
     }
 
     fn asset_exists(&self, id: &str) -> Result<bool> {

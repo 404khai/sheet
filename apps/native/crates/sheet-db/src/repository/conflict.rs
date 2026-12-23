@@ -18,6 +18,8 @@ pub struct Conflict {
     /// The lines collided but the changes do not, so both outcomes are the same.
     pub settled: bool,
     commits: Commits,
+    /// Where each side has the design. After two renames Git leaves both folders.
+    folders: [String; 2],
 }
 
 #[derive(PartialEq, Eq)]
@@ -45,13 +47,14 @@ fn name(root: &Path, commit: &str) -> Result<String> {
 }
 
 /// Design `id` as `rev` has it, in `folder` or wherever it was then.
-fn find(root: &Path, rev: &str, folder: &str, id: &str) -> Result<Option<Snapshot>> {
+pub(super) fn find(root: &Path, rev: &str, folder: &str, id: &str) -> Result<Option<(String, Snapshot)>> {
     let here = format!("{FOLDER}/{folder}");
     let output = command(root).args(["ls-tree", "-dz", "--name-only", rev, "--", &format!("{FOLDER}/")]).output().map_err(error)?;
     let listing = String::from_utf8_lossy(&output.stdout);
     for path in std::iter::once(here.as_str()).chain(listing.split('\0').filter(|p| !p.is_empty() && *p != here)) {
         if revisions::header_id(root, rev, path)?.as_deref() == Some(id) {
-            return revisions::read(root, rev, path);
+            let folder = path.rsplit('/').next().unwrap_or_default().to_owned();
+            return Ok(revisions::read(root, rev, path)?.map(|s| (folder, s)));
         }
     }
     Ok(None)
@@ -78,12 +81,12 @@ impl Db {
         let root = &files.root;
         let commits = commits(root)?.ok_or_else(|| error("Git is not in the middle of a merge. Remove the conflict markers from the files."))?;
         let side = |rev: &str| find(root, rev, folder, id)?.ok_or_else(|| error("One side does not have this design. Resolve its files in Git."));
-        let (ours, theirs) = (side(&commits.ours)?, side(&commits.theirs)?);
+        let ((our_folder, ours), (their_folder, theirs)) = (side(&commits.ours)?, side(&commits.theirs)?);
         let base = commits.base.as_deref().map(|rev| find(root, rev, folder, id)).transpose()?.flatten();
-        let base = base.map_or_else(|| Document::empty(id, "", 0.), |s| s.document);
+        let base = base.map_or_else(|| Document::empty(id, "", 0.), |(_, s)| s.document);
         let (main, settled) = outcome(&base, [&ours, &theirs], Side::Main)?;
         let (branch, _) = outcome(&base, [&ours, &theirs], Side::Branch)?;
-        Ok(Conflict { names: [name(root, &commits.ours)?, name(root, &commits.theirs)?], outcomes: [main, branch], settled, commits })
+        Ok(Conflict { names: [name(root, &commits.ours)?, name(root, &commits.theirs)?], outcomes: [main, branch], settled, commits, folders: [our_folder, their_folder] })
     }
 
     /// Writes one outcome to the design's files. Committing the merge stays with Git.
@@ -93,7 +96,7 @@ impl Db {
         if commits(&root)?.as_ref() != Some(&conflict.commits) {
             return Err(error("The merge changed meanwhile. Open the conflict again."));
         }
-        self.settle_files(id, outcome)
+        self.settle_files(id, outcome, &conflict.folders)
     }
 }
 
