@@ -36,7 +36,7 @@ fn pressable(t: &Theme, e: El) -> El {
 /// A secondary button: a small chip of clear glass (a solid lit chip with Liquid Glass off),
 /// ink on top.
 pub fn ghost(t: &Theme, key: &str, s: impl rune::IntoTextStr) -> El {
-    chip_shell(t, row().key(key.to_owned()).h(28.0).px(11.0).radius(9.0).continuous_corners().items_center().justify_center(), 9.0)
+    chip_shell(t, row().key(key.to_owned()).h(28.0).px(11.0).radius(10.0).continuous_corners().items_center().justify_center(), 10.0)
         .child(label(s, ty::SM, t.ink))
 }
 
@@ -514,9 +514,11 @@ pub const ACTION_TOAST_CONTENT: f32 = 320.0;
 
 /// A corner card with room for a message and a row of buttons.
 pub fn action_toast(t: &Theme, card: El) -> El {
-    const PAD: f32 = 14.0;
+    const PAD: f32 = 10.0;
+    // The buttons in its corners are rounded by 10.
+    const RADIUS: f32 = 10.0 + PAD;
     let lift = |y: f32, blur: f32, alpha: f32| rune::Shadow { x: 0.0, y, blur, spread: -blur / 4.0, color: Color::BLACK.alpha(alpha), inset: false };
-    frosted_sheet(t, card, 18.0, 0.9)
+    frosted_sheet(t, card, RADIUS, 0.9)
         .fill(if t.dark { t.float } else { t.surface }.alpha(if t.vibrancy { 0.92 } else { 1.0 }))
         .shadow_outside()
         .box_shadow(lift(2.0, 8.0, if t.dark { 0.4 } else { 0.1 }))
@@ -600,7 +602,7 @@ pub fn toast_with(t: &Theme, key: &str, message: &str, notice: Notice, action: O
         .max_w(520.0)
         .min_w(0.0)
         .pl(10.0).pr(6.0).py(8.0).gap(10.0)
-        .radius(14.0)
+        .radius(16.0)
         .continuous_corners()
         .items_center();
     // Lens glass on macOS (first, under the content), with no box shadows: Rune fills them
@@ -608,7 +610,7 @@ pub fn toast_with(t: &Theme, key: &str, message: &str, notice: Notice, action: O
     let shell = if !t.vibrancy {
         crate::theme::solid(t, shell)
     } else if t.lens() {
-        shell.child(crate::lens::glass_layer(crate::lens::Glass::panel(t.dark), 14.0))
+        shell.child(crate::lens::glass_layer(crate::lens::Glass::panel(t.dark), 16.0))
     } else if cfg!(target_os = "macos") {
         // The window's vibrancy, as the toolbar and the zoom pill wear it, edged by a hairline.
         // No box shadows: Rune fills them under the box, a haze through a translucent toast.

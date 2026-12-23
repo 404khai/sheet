@@ -304,7 +304,7 @@ fn shiny(t: &Theme, key: &str, text: &str) -> El {
 
 /// The glossy accent tile at the card's left, or a spinning ring while work is under way.
 fn badge(t: &Theme, phase: &Phase) -> El {
-    let tile = el().key(format!("updates/badge/{}", phase.step())).size(36.0, 36.0).radius(11.0).continuous_corners().center().a11y_hidden();
+    let tile = el().key(format!("updates/badge/{}", phase.step())).size(36.0, 36.0).radius(10.0).continuous_corners().center().a11y_hidden();
     let ring = || icon("loader-ring", 18.0, t.accent).looping(LoopSpec::rotation(0.85).essential(true));
     let soft = |tint: Color| tint.alpha(if t.dark { 0.16 } else { 0.09 });
     match phase {

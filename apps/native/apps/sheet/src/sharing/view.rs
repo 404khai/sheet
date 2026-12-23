@@ -121,7 +121,7 @@ fn details(t: &Theme, ed: &Editor, session: &Session, compact: bool) -> El {
     let copied = matches!(session.copy, Some((_, Ok(()))));
     let copy_button = primary_icon(t, "share/copy", if copied { "check" } else { "copy" }, if copied { "Copied" } else { "Copy link" })
         .w(100.).on_press(copy);
-    let mut panel = col().key("share/details").w_full().shrink().min_h(0.).px(14.).pt(14.).pb(11.).gap(12.)
+    let mut panel = col().key("share/details").w_full().shrink().min_h(0.).px(14.).py(14.).gap(12.)
         .child(title(t, ed, "View-only link"))
         .child(row().w_full().gap(8.).items_center()
             .child(address(t, session.connection.viewer.host(), true)).child(copy_button))
@@ -146,7 +146,7 @@ fn details(t: &Theme, ed: &Editor, session: &Session, compact: bool) -> El {
 }
 
 fn stop(t: &Theme) -> El {
-    row().key("share/stop").h(28.).px(9.).radius(9.).items_center().gap(6.).focusable(true).felt()
+    row().key("share/stop").h(28.).px(9.).radius(10.).items_center().gap(6.).focusable(true).felt()
         .fill(t.destructive.alpha(0.07)).hover(t.destructive.alpha(0.13)).label("Stop sharing")
         .press_scale(mo::PRESS).motion(mo::HOVER)
         .child(icon("stop", 12., t.destructive)).child(label("Stop sharing", ty::SM, t.destructive))
@@ -343,7 +343,7 @@ pub fn panel(t: &Theme, ed: &Editor, available: f32, height: f32, right: f32, bo
     let [highlight, contact, ambient] = elevation(t);
     let shell = col().key("share/panel").pin(None, None, Some(right), Some(bottom))
         .w(width.min(available)).max_h(height).min_h(0.).hit().role("group").label("Share design")
-        .radius(16.).continuous_corners().shadow_outside()
+        .radius(24.).continuous_corners().shadow_outside()
         .box_shadow(contact).box_shadow(ambient).box_shadow(highlight)
         .box_shadow(rune::Shadow { x: 0., y: 16., blur: 42., spread: -12.,
             color: Color::BLACK.alpha(if t.dark { 0.46 } else { 0.13 }), inset: false });
@@ -357,7 +357,7 @@ pub fn panel(t: &Theme, ed: &Editor, available: f32, height: f32, right: f32, bo
             shell.gradient(top, t.background)
         }
     };
-    let shell = rim(t, shell).child(col().w_full().shrink().min_h(0.).clip_rounded(16.).child(body));
+    let shell = rim(t, shell).child(col().w_full().shrink().min_h(0.).clip_rounded(24.).child(body));
     Some(if ed.agent_motion.reduced.get() {
         shell.instant_changes().instant_entrances()
     } else {

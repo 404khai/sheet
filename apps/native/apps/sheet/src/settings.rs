@@ -290,7 +290,7 @@ fn heading(t: &Theme, title: &str) -> El {
 }
 
 fn icon_canvas(t: &Theme, height: f32) -> El {
-    crate::widgets::blank_canvas(t).h(height).radius(17.0).continuous_corners()
+    crate::widgets::blank_canvas(t).h(height).radius(18.0).continuous_corners()
         .fill(if t.dark { t.well } else { t.surface_2 }).pixels_tint(t.ink.alpha(0.095))
 }
 

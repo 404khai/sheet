@@ -65,7 +65,7 @@ fn theme_choices(t: &Theme, prefs: &Prefs, width: f32) -> El {
         let option = row().key(format!("settings/theme/{name}")).role("radio").label(name)
             .checked(selected).focus_selected(selected).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
             .w(0.0).grow(1.0).min_w(0.0).h(h + 16.0).pl(8.0).pr(12.0).gap(10.0).items_center()
-            .radius(13.0).continuous_corners().hover_group_pointer()
+            .radius(15.0).continuous_corners().hover_group_pointer()
             .child(preview.child(el().absolute(0.0, 0.0).size(w, h).radius(7.0).continuous_corners().border(0.75, t.edge)))
             .child(label(name, ty::MEDIUM, t.ink).grow(1.0));
         let option = if selected {

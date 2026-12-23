@@ -228,7 +228,7 @@ fn appear(e: El) -> El {
 fn cap(t: &Theme, text: String, active: bool) -> El {
     let edge = if active { t.selection.alpha(0.45) } else { t.ink.alpha(0.13) };
     let face = if t.dark { t.input } else { t.surface };
-    el().h(22.).min_w(24.).px(5.).center().radius(6.).continuous_corners()
+    el().h(22.).min_w(24.).px(5.).center().radius(4.).continuous_corners()
         .fill(face).border(0.75, edge)
         .box_shadow(rune::Shadow { x: 0., y: 1., blur: 0., spread: 0., color: edge, inset: false })
         .child(label(text, ty::MEDIUM, if active { t.selection } else { t.ink }))
@@ -306,7 +306,7 @@ fn action(t: &Theme, bindings: &Bindings, state: &Editor, cmd: Command) -> El {
     let keys = bindings.keys(cmd);
     let active = matches!(state.mode, Mode::Recording { cmd: target, .. } | Mode::Conflict { cmd: target, .. } if target == cmd);
     let mut line = row().key(format!("shortcuts/row/{}", cmd.id())).w_full().min_h(38.).px(10.).py(4.)
-        .radius(9.).continuous_corners().items_center().gap(4.).hover_group_pointer().motion(mo::HOVER)
+        .radius(12.).continuous_corners().items_center().gap(4.).hover_group_pointer().motion(mo::HOVER)
         .role("group").label(cmd.title())
         .on_focus_within_change(move |s: &mut App, within, _| {
             if !within && let Some(state) = editor(s)

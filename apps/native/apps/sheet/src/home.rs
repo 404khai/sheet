@@ -503,9 +503,9 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
 const VIRTUAL_FROM: usize = 20;
 
 fn file_row(t: &Theme, d: &DesignHead) -> El {
-    row().w_full().h(ROW_H).px(8.0).gap(12.0).items_center().radius(10.0)
+    row().w_full().h(ROW_H).px(8.0).gap(12.0).items_center().radius(14.0)
         .continuous_corners().hover(t.hover).motion(mo::HOVER)
-        .child(el().size(32.0, 32.0).center().radius(9.0).fill(t.field)
+        .child(el().size(32.0, 32.0).center().radius(6.0).continuous_corners().fill(t.field)
             .child(icon("file", 17.0, t.muted_fg)))
         .child(filename(t, d).grow(1.0))
 }

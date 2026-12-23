@@ -170,15 +170,15 @@ fn inspector_tabs(t: &Theme, ed: &Editor) -> El {
 }
 
 fn inspector_card(t: &Theme, s: &App, ed: &Editor, width: f32, canvas: f32, top: f32) -> El {
-    let card = col().key("right-island").w_full().shrink().min_h(0.).pt(9.).pb(5.).hit().clip_rounded(17.)
+    let card = col().key("right-island").w_full().shrink().min_h(0.).pt(9.).pb(5.).hit().clip_rounded(24.)
         .animated_changes().motion(rune::Spring::NONE).frame_motion(sidebars::SWITCH)
         .transition(rune::Transition::offset(0., -5.).combined(rune::Transition::opacity()))
         .transition_motion(sidebars::SWITCH, mo::FADE_OUT).enter_in_instant()
-        .child(inspector_tabs(t, ed).w_full().px(10.))
+        .child(inspector_tabs(t, ed).w_full().px(9.))
         .child(super::right_content(t, ed, &s.prefs.shortcuts))
         .child(Sidebar::Inspector.divider(t, width, canvas - width).absolute(0., 0.));
     col().key("inspector-card").pin(None, Some(top), Some(INSET), Some(76.)).w(width)
-        .child(control(t, card, 17.).fill(t.float.mix(t.canvas, 0.42)))
+        .child(control(t, card, 24.).fill(t.float.mix(t.canvas, 0.42)))
 }
 
 pub(super) fn inspector(t: &Theme, ed: &Editor, width: f32, content: El) -> El {
