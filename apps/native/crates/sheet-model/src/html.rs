@@ -593,6 +593,43 @@ fn squash(s: &str) -> String {
     s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
 }
 
+/// Paint servers the canvas cannot draw. `fill="url(#…)"` pointing at one paints nothing, as
+/// SVG 1.1 §11.1 leaves an unresolvable reference unpainted, so the import says which shapes
+/// that happens to rather than leaving them silently empty.
+fn note_unresolved_paint_servers(nodes: &[Node], warnings: &mut Vec<String>) {
+    let tags: HashMap<&str, &str> = nodes
+        .iter()
+        .filter_map(|node| match node {
+            Node::Element(e) => Some((e.attributes.get("id")?.as_str(), e.tag.as_str())),
+            Node::Text(_) => None,
+        })
+        .collect();
+    let mut patterns = false;
+    let mut missing: Vec<&str> = Vec::new();
+    for node in nodes {
+        let Node::Element(e) = node else { continue };
+        if e.namespace != Namespace::Svg {
+            continue;
+        }
+        for property in ["fill", "stroke"] {
+            let Some(rest) = e.attributes.get(property).and_then(|v| v.trim().strip_prefix("url(")) else { continue };
+            let Some(id) = rest.split(')').next().map(|id| id.trim().trim_matches(|c| c == '"' || c == '\'')).and_then(|id| id.strip_prefix('#')) else { continue };
+            match tags.get(id) {
+                Some(tag) if tag.eq_ignore_ascii_case("lineargradient") || tag.eq_ignore_ascii_case("radialgradient") => {}
+                Some(tag) if tag.eq_ignore_ascii_case("pattern") => patterns = true,
+                _ if !missing.contains(&id) => missing.push(id),
+                _ => {}
+            }
+        }
+    }
+    if patterns {
+        warnings.push("`<pattern>` fills are not drawn: a shape that paints with `url(#…)` stays empty. Draw the hatching as paths instead.".into());
+    }
+    for id in missing {
+        warnings.push(format!("`url(#{id})` names no gradient here, so the shapes that paint with it paint nothing."));
+    }
+}
+
 fn remap_imported_interactions(nodes: &mut [Node], operations: &mut [Operation], doc: &Document, warnings: &mut Vec<String>) {
     let slot_nodes = operations.iter_mut().filter_map(|op| match op {
         Operation::InstanceCreate { slots, .. } => Some(slots.values_mut().flatten()),
@@ -923,6 +960,7 @@ impl Document {
         }
         let node_count = b.nodes.len();
         let mut nodes = b.nodes;
+        note_unresolved_paint_servers(&nodes, &mut warnings);
         remap_imported_interactions(&mut nodes, &mut b.later, self, &mut warnings);
         let marker = if scope == CssScope::Local && !rules.is_empty() {
             if roots.is_empty() || nodes.iter().any(|node| matches!(node, Node::Text(_)) && roots.contains(&node.id().to_owned())) {

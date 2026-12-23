@@ -1582,3 +1582,69 @@ fn svg_gradients_resolve_stop_color_and_transforms_flip_shapes() {
     assert!(left[0] > 240 && left[1] > 240 && left[2] > 240, "left half should stay white: {left:?}");
     assert!(right[0] > 200 && right[1] > 80 && right[2] < 40, "right half should paint warm orange, not black: {right:?}");
 }
+
+/// An SVG `<text>` paints its glyphs, in the ink, size and anchor it declares, wherever an
+/// ancestor's transform puts them.
+#[test]
+fn svg_text_paints_its_glyphs_where_the_attributes_place_them() {
+    let html = r##"<div style="position:absolute;left:0;top:0;width:200px;height:120px;background:#ffffff">
+        <svg viewBox="0 0 200 120" width="200" height="120" fill="#000000">
+            <text x="10" y="30" font-size="20">LEFT</text>
+            <text x="190" y="60" font-size="20" text-anchor="end">RIGHT</text>
+            <g transform="translate(0 60)"><text x="10" y="30" font-size="20" fill="#c4462b">MOVED</text></g>
+            <text x="10" y="115" font-size="20" fill="none">CLEAR</text>
+        </svg>
+    </div>"##;
+    let doc = Document::empty("svg-text", "SvgText", 0.);
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("svg-text", plan.operations)).expect("insert").document;
+    let Some(cap) = capture_or_skip(doc, &opts(None, 1.0)) else { return };
+    let image = decode(&cap);
+    let inked = |x: u32, y: u32| image.get_pixel(x, y).0[..3].iter().all(|c| *c < 80);
+    let drawn = |x: u32, y: u32| image.get_pixel(x, y).0[..3].iter().any(|c| *c < 240);
+    let any_in = |x0: u32, x1: u32, y0: u32, y1: u32, ink: &dyn Fn(u32, u32) -> bool| {
+        (x0..x1).any(|x| (y0..y1).any(|y| ink(x, y)))
+    };
+    assert!(any_in(10, 90, 10, 32, &inked), "the left-anchored line draws from x=10");
+    assert!(!any_in(100, 199, 10, 32, &inked), "the left-anchored line ends before x=100");
+    assert!(any_in(120, 191, 42, 62, &inked), "the end-anchored line ends at x=190");
+    assert!(!any_in(0, 100, 42, 62, &inked), "the end-anchored line starts after x=100");
+    assert!(any_in(10, 90, 72, 92, &drawn), "a translated group moves its text by 60");
+    let red = (10..90).any(|x| (72..92).any(|y| {
+        let p = image.get_pixel(x, y).0;
+        p[0] > 150 && p[1] < 110 && p[2] < 90
+    }));
+    assert!(red, "the moved line paints in its own fill");
+    assert!(!any_in(0, 199, 98, 119, &drawn), "`fill=none` text paints nothing");
+}
+
+/// A paint server the canvas cannot resolve paints nothing, as SVG 1.1 §11.1 leaves an
+/// unresolvable reference unpainted, and a fallback colour after it is used when it paints.
+#[test]
+fn svg_paint_servers_that_do_not_resolve_paint_nothing() {
+    let html = r##"<div style="position:absolute;left:0;top:0;width:200px;height:120px;background:#ffffff">
+        <svg viewBox="0 0 200 120" width="200" height="120">
+            <defs>
+                <pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse"><line x1="0" y1="0" x2="0" y2="4" stroke="#15171a"/></pattern>
+                <linearGradient id="ink"><stop offset="0" stop-color="#15171a"/></linearGradient>
+            </defs>
+            <rect x="10" y="10" width="80" height="30" fill="url(#hatch)"/>
+            <rect x="10" y="50" width="80" height="30" fill="url(#hatch) #c4462b"/>
+            <rect x="10" y="90" width="80" height="30" fill="url(#ink)"/>
+            <rect x="110" y="10" width="80" height="30" fill="url(#nowhere)"/>
+        </svg>
+    </div>"##;
+    let doc = Document::empty("svg-paint", "SvgPaint", 0.);
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("svg-paint", plan.operations)).expect("insert").document;
+    let Some(cap) = capture_or_skip(doc, &opts(None, 1.0)) else { return };
+    let image = decode(&cap);
+    let white = (12..88).all(|x| (12..38).all(|y| near(image.get_pixel(x, y), [255, 255, 255])));
+    assert!(white, "an unresolved `<pattern>` leaves the shape empty, not black");
+    let nowhere = (112..188).all(|x| (12..38).all(|y| near(image.get_pixel(x, y), [255, 255, 255])));
+    assert!(nowhere, "a reference to nothing leaves the shape empty");
+    let fallback = near(image.get_pixel(50, 65), [196, 70, 43]);
+    assert!(fallback, "the fallback colour after an unresolved reference paints");
+    let gradient = near(image.get_pixel(50, 105), [21, 23, 26]);
+    assert!(gradient, "a gradient the canvas resolves still paints");
+}

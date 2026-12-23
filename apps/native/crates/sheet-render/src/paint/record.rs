@@ -140,8 +140,35 @@ pub(super) struct Group {
 }
 
 pub(super) enum Leaf {
-    Svg(Shape, Vec<(f32, f32, f32, f32, Shape)>),
+    Svg(Drawn),
     Field([f32; 4], Text),
+}
+
+/// An inline SVG's paint: its shapes, the `<text>` lines their author placed, and the drop
+/// shadows drawn from the shapes.
+pub(super) struct Drawn {
+    pub shape: Shape,
+    pub labels: Vec<SvgLabel>,
+    pub shadows: Vec<(f32, f32, f32, f32, Shape)>,
+    /// The `viewBox` the shapes' coordinates span, which stretches them to the element's size.
+    pub view_box: [f32; 2],
+}
+
+/// One `<text>` line, its coordinates in the SVG's user units like the shapes'.
+pub(super) struct SvgLabel {
+    pub text: String,
+    /// The baseline's start and the top of its line box, in user units.
+    pub x: f32,
+    pub top: f32,
+    /// The width Rune shapes it to, which the line box must hold without wrapping.
+    pub width: f32,
+    pub size: f32,
+    pub family: String,
+    pub weight: f32,
+    pub italic: bool,
+    pub ink: Color,
+    /// The transforms between the text's own coordinates and the SVG's.
+    pub matrix: [f32; 6],
 }
 
 #[derive(Debug)]
@@ -242,7 +269,7 @@ impl Op {
             }));
         }
         let leaf = match &b.content {
-            Content::Svg => Some(Box::new(svg(styled, b))),
+            Content::Svg => Some(Box::new(svg(doc, styled, b))),
             Content::Field(run) => {
                 let pl = s.padding.left.fixed().unwrap_or(0.0) + widths[3];
                 let pt = s.padding.top.fixed().unwrap_or(0.0) + widths[0];

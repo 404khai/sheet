@@ -2437,7 +2437,7 @@ impl Editor {
     }
 
     pub fn svg_paints(&self) -> Vec<(NodeId, sheet_render::SvgPaintKind, Option<sheet_css::Rgba>)> {
-        self.style_target().map_or_else(Vec::new, |id| sheet_render::svg_paints(&self.styled, &id))
+        self.style_target().map_or_else(Vec::new, |id| sheet_render::svg_paints(&self.styled, &self.doc, &id))
     }
 
     pub fn svg_fill_kind(&self, paints: &[(NodeId, sheet_render::SvgPaintKind, Option<sheet_css::Rgba>)]) -> sheet_render::SvgPaintKind {
@@ -2483,7 +2483,7 @@ impl Editor {
             _ => return,
         };
         let styled = self.live_base.as_ref().map_or(&self.styled, |(styled, _)| styled);
-        let paints = sheet_render::svg_paints(styled, &id);
+        let paints = sheet_render::svg_paints(styled, &base, &id);
         let Some(operations) = Self::svg_paint_operations(&base, &paints, kind, replace, value) else { return };
         self.preview_operations(id, base, operations);
     }
@@ -4193,7 +4193,7 @@ impl Editor {
             let Some(hex) = self.quick.iter().find(|f| f.name == "fill").map(|f| f.original.clone()) else { return };
             if let Some(css) = (crate::props::Paint { hex, alpha: v as u8 }).css() {
                 let styled = self.live_base.as_ref().map_or(&self.styled, |(styled, _)| styled);
-                let paints = self.style_target().map_or_else(Vec::new, |id| sheet_render::svg_paints(styled, &id));
+                let paints = self.style_target().map_or_else(Vec::new, |id| sheet_render::svg_paints(styled, &self.doc, &id));
                 self.preview_svg_paint(self.svg_fill_kind(&paints), None, &css);
             }
             return;

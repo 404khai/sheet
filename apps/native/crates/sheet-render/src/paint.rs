@@ -16,7 +16,7 @@ use crate::text_host::{color, span_boxes, spans, style};
 mod record;
 pub use record::DisplayLists;
 pub(crate) use record::Layer;
-use record::{Frame, Leaf, Op, Text};
+use record::{Drawn, Frame, Leaf, Op, SvgLabel, Text};
 
 /// The transform the canvas painter applies to a laid-out box and its subtree: the CSS
 /// `transform` list composed into one 2×3 matrix about `transform-origin`.
@@ -586,9 +586,12 @@ impl SvgPaint {
                     .and_then(|ref_str| ref_str.strip_prefix('#'))
                     .and_then(|id| gradients.get(id).copied())
                     .map(ColorValue::Rgba);
+                // A paint server this renderer cannot resolve, with no fallback colour after it,
+                // paints nothing: SVG 1.1 §11.1 does not fall back to the inherited colour, so a
+                // `<pattern>` fill never becomes an opaque solid the author did not ask for.
                 let paint = resolved.or_else(|| {
                     let fallback = v.rsplit_once(')').map(|(_, fallback)| fallback.trim()).unwrap_or("");
-                    if fallback.is_empty() { inherited.color() } else { parse_color(fallback) }
+                    parse_color(fallback)
                 });
                 Self::PaintServer(paint)
             }
@@ -1117,15 +1120,72 @@ struct SvgPath<'a> {
     stroke_alpha: f32,
 }
 
-fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut impl FnMut(SvgPath<'a>)) {
+/// A `<text>`'s glyphs as Rune shapes them: the line's width, and the baseline's distance below
+/// its top, for a `style` already carrying the size and family the text draws in.
+fn shaped_text(text: &str, style: rune::TextStyle) -> (f32, f32) {
+    crate::text_host::with_system(|system| {
+        let layout = system.layout_rich(text, &[], style, 1.0, None);
+        (layout.full_width(), layout.get(0).map_or(0.0, |line| line.metrics().baseline))
+    })
+}
+
+/// The text a `<text>` (or a `<tspan>` inside it) draws: its descendants' characters, with runs
+/// of whitespace collapsed to one space as `xml:space="default"` asks.
+fn svg_text_content(doc: &Document, id: &str) -> String {
+    fn collect(doc: &Document, id: &str, out: &mut String) {
+        for child in doc.index().children(id) {
+            match doc.nodes.get(child) {
+                Some(sheet_model::Node::Text(t)) => out.push_str(&t.text),
+                Some(sheet_model::Node::Element(_)) => collect(doc, child, out),
+                None => {}
+            }
+        }
+    }
+    let mut raw = String::new();
+    collect(doc, id, &mut raw);
+    let mut text = String::new();
+    for word in raw.split_whitespace() {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(word);
+    }
+    text
+}
+
+/// One line of SVG text, placed where its baseline starts and drawn in the ink it inherits.
+struct SvgText<'a> {
+    text: String,
+    /// The baseline's start in user units, after `text-anchor`.
+    x: f32,
+    /// The top of the line box `x` sits on, `baseline` above its bottom.
+    top: f32,
+    /// The width Rune shapes the line to.
+    width: f32,
+    size: f32,
+    family: &'a str,
+    weight: f32,
+    italic: bool,
+    /// The `fill` resolved through `currentColor` and scaled by the opacities above it.
+    ink: sheet_css::Rgba,
+    matrix: [f32; 6],
+}
+
+enum SvgItem<'a> {
+    Shape(SvgPath<'a>),
+    Text(SvgText<'a>),
+}
+
+fn svg_paths<'a>(styled: &'a StyledTree, doc: &Document, root: usize, visit: &mut impl FnMut(SvgItem<'a>)) {
     let gradients = collect_svg_gradients(styled, root);
     fn walk<'a>(
         styled: &'a StyledTree,
+        doc: &Document,
         i: usize,
         inh: SvgInherit<'a>,
         root: bool,
         gradients: &std::collections::HashMap<String, sheet_css::Rgba>,
-        visit: &mut impl FnMut(SvgPath<'a>),
+        visit: &mut impl FnMut(SvgItem<'a>),
     ) {
         let node = &styled.nodes[i];
         let (Some(tag), Some(id)) = (node.tag(), node.node_id()) else { return };
@@ -1153,42 +1213,88 @@ fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut impl FnMut(Svg
             dashes: inherit_dashes(a("stroke-dasharray"), inh.dashes),
             dash_offset: inherit_dash_offset(a("stroke-dashoffset"), inh.dash_offset),
         };
-        if node.style.visible && let Some(raw_data) = shape_d(tag, &a) {
-            let data = if here.matrix == IDENTITY_MATRIX {
-                raw_data
-            } else {
-                transform_svg_path(&raw_data, here.matrix)
-            };
-            let can_fill = tag != "line";
-            visit(SvgPath {
-                id, data, width: here.width, round: here.round, opacity: here.opacity,
-                dashes: here.dashes, dash_offset: here.dash_offset,
-                path_length: a("pathLength").and_then(|v| v.trim().parse().ok()).filter(|v: &f32| v.is_finite() && *v >= 0.0),
-                matrix: here.matrix,
-                fill: here.fill.rgba(node.style.color).filter(|_| can_fill),
-                stroke: here.stroke.rgba(node.style.color).filter(|_| here.width > 0.0),
-                editable_fill: can_fill && !matches!(here.fill, SvgPaint::PaintServer(_)),
-                editable_stroke: here.width > 0.0 && !matches!(here.stroke, SvgPaint::PaintServer(_)),
-                fill_alpha: here.fill_alpha, stroke_alpha: here.stroke_alpha,
-            });
+        if node.style.visible {
+            if let Some(raw_data) = shape_d(tag, &a) {
+                let data = if here.matrix == IDENTITY_MATRIX {
+                    raw_data
+                } else {
+                    transform_svg_path(&raw_data, here.matrix)
+                };
+                let can_fill = tag != "line";
+                visit(SvgItem::Shape(SvgPath {
+                    id, data, width: here.width, round: here.round, opacity: here.opacity,
+                    dashes: here.dashes, dash_offset: here.dash_offset,
+                    path_length: a("pathLength").and_then(|v| v.trim().parse().ok()).filter(|v: &f32| v.is_finite() && *v >= 0.0),
+                    matrix: here.matrix,
+                    fill: here.fill.rgba(node.style.color).filter(|_| can_fill),
+                    stroke: here.stroke.rgba(node.style.color).filter(|_| here.width > 0.0),
+                    editable_fill: can_fill && !matches!(here.fill, SvgPaint::PaintServer(_)),
+                    editable_stroke: here.width > 0.0 && !matches!(here.stroke, SvgPaint::PaintServer(_)),
+                    fill_alpha: here.fill_alpha, stroke_alpha: here.stroke_alpha,
+                }));
+            } else if tag.eq_ignore_ascii_case("text")
+                && let Some(text) = svg_text_line(doc, styled, i, here)
+            {
+                visit(SvgItem::Text(text));
+            }
         }
         for &child in &node.children {
-            walk(styled, child, here, false, gradients, visit);
+            walk(styled, doc, child, here, false, gradients, visit);
         }
     }
-    walk(styled, root, SvgInherit {
+    walk(styled, doc, root, SvgInherit {
         fill: SvgPaint::Solid(ColorValue::Rgba(sheet_css::Rgba::BLACK)), stroke: SvgPaint::None,
         fill_alpha: 1.0, stroke_alpha: 1.0, width: 1.0, opacity: 1.0, round: false,
         matrix: IDENTITY_MATRIX, dashes: None, dash_offset: 0.0,
     }, true, &gradients, visit);
 }
 
+/// The first length of an SVG attribute that may list one per glyph, such as `x="10 20"`.
+fn svg_number(value: Option<&String>) -> f32 {
+    value.and_then(|v| v.split(|c: char| c == ',' || c.is_whitespace()).find_map(svg_length)).unwrap_or(0.0)
+}
+
+/// A `<text>` element as the line of glyphs it draws: the baseline its `x` and `y` place, shifted
+/// by `text-anchor`, and the ink, size and family it inherits. `None` when it holds no text.
+fn svg_text_line<'a>(doc: &Document, styled: &'a StyledTree, i: usize, inh: SvgInherit<'a>) -> Option<SvgText<'a>> {
+    let node = &styled.nodes[i];
+    let text = svg_text_content(doc, node.node_id()?);
+    if text.is_empty() {
+        return None;
+    }
+    let a = |k: &str| node.attributes.get(k);
+    let size = a("font-size").and_then(|v| svg_length(v)).unwrap_or(node.style.font_size).max(1.0);
+    let family: &str = a("font-family").map_or_else(|| node.style.font_family.as_ref(), |v| v.as_str());
+    let weight = a("font-weight").and_then(|v| v.trim().parse().ok()).unwrap_or(node.style.font_weight);
+    let italic = a("font-style").map_or(node.style.italic, |v| v.trim().eq_ignore_ascii_case("italic"));
+    let mut style = rune::TextStyle::new(size, weight).family(crate::text_host::family(family)).lh(size);
+    if italic {
+        style = style.italic();
+    }
+    let (width, baseline) = shaped_text(&text, style);
+    let anchor = a("text-anchor").map(|v| v.trim().to_ascii_lowercase());
+    let shift = match anchor.as_deref() {
+        Some("middle") => width / 2.0,
+        Some("end") => width,
+        _ => 0.0,
+    };
+    let ink = inh.fill.rgba(node.style.color)?;
+    Some(SvgText {
+        text, size, width, family, weight, italic,
+        x: svg_number(a("x")) - shift,
+        top: svg_number(a("y")) - baseline,
+        ink: ink.with_alpha(ink.a * inh.fill_alpha * inh.opacity),
+        matrix: inh.matrix,
+    })
+}
+
 /// Paint on drawable SVG shapes, including inherited colours and resolved currentColor.
 /// Empty paints are included so the inspector can add them back to a shape.
-pub fn svg_paints(styled: &StyledTree, id: &str) -> Vec<(String, SvgPaintKind, Option<sheet_css::Rgba>)> {
+pub fn svg_paints(styled: &StyledTree, doc: &Document, id: &str) -> Vec<(String, SvgPaintKind, Option<sheet_css::Rgba>)> {
     let mut paints = Vec::new();
     if let Some(&root) = styled.by_id.get(id) {
-        svg_paths(styled, root, &mut |p| {
+        svg_paths(styled, doc, root, &mut |item| {
+            let SvgItem::Shape(p) = item else { return };
             if p.editable_fill {
                 paints.push((p.id.to_owned(), SvgPaintKind::Fill, p.fill));
             }
@@ -1200,7 +1306,7 @@ pub fn svg_paints(styled: &StyledTree, id: &str) -> Vec<(String, SvgPaintKind, O
     paints
 }
 
-fn svg(styled: &StyledTree, b: &LaidBox) -> Leaf {
+fn svg(doc: &Document, styled: &StyledTree, b: &LaidBox) -> Leaf {
     let node = &styled.nodes[b.styled];
     let (w, h) = (b.rect[2], b.rect[3]);
     let vb: Vec<f32> = node
@@ -1210,7 +1316,15 @@ fn svg(styled: &StyledTree, b: &LaidBox) -> Leaf {
         .unwrap_or_default();
     let (vw, vh) = if vb.len() == 4 && vb[2] > 0.0 && vb[3] > 0.0 { (vb[2], vb[3]) } else { (w.max(1.0), h.max(1.0)) };
     let mut geometry = Vec::new();
-    svg_paths(styled, b.styled, &mut |path| geometry.push(path));
+    let mut labels = Vec::new();
+    svg_paths(styled, doc, b.styled, &mut |item| match item {
+        SvgItem::Shape(path) => geometry.push(path),
+        SvgItem::Text(text) => labels.push(SvgLabel {
+            text: text.text, x: text.x, top: text.top, width: text.width, size: text.size,
+            family: text.family.to_owned(), weight: text.weight, italic: text.italic,
+            ink: color(text.ink), matrix: text.matrix,
+        }),
+    });
     let paths = |ink: Option<Color>| {
         let mut shape = Shape::new().view_box(vw, vh);
         for path in &geometry {
@@ -1237,7 +1351,35 @@ fn svg(styled: &StyledTree, b: &LaidBox) -> Leaf {
         let ink = color(shadow.color.resolve(node.style.color));
         (shadow.x, shadow.y, ink.a, shadow.blur, paths(Some(ink)))
     }).collect();
-    Leaf::Svg(paths(None), shadows)
+    Leaf::Svg(Drawn { shape: paths(None), labels, shadows, view_box: [vw, vh] })
+}
+
+/// An SVG's `<text>` lines as Rune text, each placed in the SVG's user units and stretched with
+/// the shapes into the element's `w` × `h`.
+fn svg_labels_el(labels: &[SvgLabel], view_box: [f32; 2], w: f32, h: f32) -> Vec<El> {
+    let [vw, vh] = view_box;
+    let stretch = [w / vw, 0.0, 0.0, h / vh, 0.0, 0.0];
+    let mut out = Vec::with_capacity(labels.len());
+    for label in labels {
+        let mut style = rune::TextStyle::new(label.size.max(1.0), label.weight)
+            .family(crate::text_host::family(&label.family)).lh(label.size.max(1.0));
+        if label.italic {
+            style = style.italic();
+        }
+        let line = label.size.max(1.0);
+        let text = rich(label.text.clone(), Vec::new()).font(style).color(label.ink)
+            .nowrap().absolute(label.x, label.top).size(label.width.max(1.0), line);
+        let mut e = if label.matrix == IDENTITY_MATRIX {
+            text
+        } else {
+            el().absolute(0.0, 0.0).size(vw, vh).origin(0.0, 0.0).transform_matrix(label.matrix).child(text)
+        };
+        if stretch != IDENTITY_MATRIX {
+            e = el().absolute(0.0, 0.0).size(w, h).origin(0.0, 0.0).transform_matrix(stretch).child(e);
+        }
+        out.push(e);
+    }
+    out
 }
 
 fn text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
@@ -1454,8 +1596,12 @@ impl Paint<'_> {
             e = e.child(media_layer(px, w, h, radii));
         }
         if has_svg {
-            let Leaf::Svg(shape, _) = svg(self.styled, b) else { unreachable!() };
-            e = e.child(el().absolute(0.0, 0.0).size(w, h).shape(shape));
+            let Leaf::Svg(drawn) = svg(self.doc, self.styled, b) else { unreachable!() };
+            let mut svg = el().absolute(0.0, 0.0).size(w, h).shape(drawn.shape);
+            for label in svg_labels_el(&drawn.labels, drawn.view_box, w, h) {
+                svg = svg.child(label);
+            }
+            e = e.child(svg);
         } else if let Content::Image { src } = &b.content {
             let frame = el().absolute(0.0, 0.0).size(w, h).clip_corners(radii);
             e = e.child(match self.images.get(src) {
@@ -1589,12 +1735,17 @@ impl Paint<'_> {
         }
         if let Some(leaf) = group.leaf {
             match *leaf {
-                Leaf::Svg(shape, shadows) => {
+                Leaf::Svg(drawn) => {
+                    let Drawn { shape, labels, shadows, view_box } = drawn;
                     let mut svg = el().size(w, h);
                     for (x, y, alpha, blur, path) in shadows {
                         svg = svg.child(el().absolute(x, y).size(w, h).shape(path).layer_opacity(alpha).blur(blur));
                     }
-                    e = e.child(svg.child(el().absolute(0.0, 0.0).size(w, h).shape(shape)).absolute(0.0, 0.0));
+                    svg = svg.child(el().absolute(0.0, 0.0).size(w, h).shape(shape));
+                    for label in svg_labels_el(&labels, view_box, w, h) {
+                        svg = svg.child(label);
+                    }
+                    e = e.child(svg.absolute(0.0, 0.0));
                 }
                 Leaf::Field([left, top, inner, line], text) => {
                     let Content::Field(run) = &b.content else { return None };

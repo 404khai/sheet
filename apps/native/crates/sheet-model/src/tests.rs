@@ -1273,6 +1273,22 @@ fn markup_and_style_blocks_become_nodes_and_rules() {
     assert_eq!(doc.ordered_roots(), plan.roots);
 }
 
+/// A paint server the canvas cannot draw is named at import, once per kind, instead of leaving
+/// the shapes that paint with it silently empty.
+#[test]
+fn an_unresolved_svg_paint_server_warns_once_at_import() {
+    let empty = Document::empty("d", "Svg", 0.0);
+    let html = "<svg viewBox='0 0 10 10'>\
+        <defs><pattern id='hatch'><rect width='2' height='2'/></pattern></defs>\
+        <rect width='5' height='5' fill='url(#hatch)'/><rect width='4' height='4' fill='url(#hatch)'/>\
+        <rect width='3' height='3' fill='url(#gone)'/><rect width='2' height='2' fill='#c4462b'/></svg>";
+    let plan = empty.import_html(html, crate::html::Target::Append { parent: None }).expect("import");
+    let patterns: Vec<_> = plan.warnings.iter().filter(|w| w.contains("<pattern>")).collect();
+    assert_eq!(patterns.len(), 1, "one warning for both shapes the pattern fills: {:?}", plan.warnings);
+    assert!(plan.warnings.iter().any(|w| w.contains("url(#gone)")), "{:?}", plan.warnings);
+    assert!(!plan.warnings.iter().any(|w| w.contains("#c4462b")), "a plain fill is not reported");
+}
+
 #[test]
 fn a_pre_keeps_its_line_breaks_indentation_and_blank_lines() {
     let empty = Document::empty("d", "Pre", 0.0);
