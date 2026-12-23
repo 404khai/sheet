@@ -3423,6 +3423,7 @@ dependencies = [
 name = "sheet-server"
 version = "1.0.4"
 dependencies = [
+ "boa_engine",
  "getrandom 0.2.17",
  "hmac 0.12.1",
  "image",
