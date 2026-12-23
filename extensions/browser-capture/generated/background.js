@@ -135,11 +135,14 @@ async function capture(tab, documentId, area, job) {
             throw Error('Could not read this page. Try a smaller window.');
         if ('error' in result)
             throw Error(result.error);
+        const masked = await run(() => !!window.restoreSheetText);
         const unchanged = async (expected) => {
             const now = await view();
             const [current] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
             if (current?.id !== tab.id || current.url !== tab.url || !start || !now || String(now) !== String(expected) ||
                 now[0] !== start[0] || now[1] !== start[1])
+                throw Error(changed);
+            if (masked && !await run(() => !!window.restoreSheetText))
                 throw Error(changed);
             return now;
         };

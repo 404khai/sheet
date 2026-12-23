@@ -1069,7 +1069,8 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
       }
       delete window.restoreSheetText
     }
-    const timer = window.restoreSheetPage ? undefined : setTimeout(restore, 1500)
+    // Only a fallback, so leave room for a screenshot that has to wait its turn.
+    const timer = window.restoreSheetPage ? undefined : setTimeout(restore, 8000)
     window.restoreSheetText = restore
     CSS.highlights.set(id, ranges)
     for (const [el, kinds] of marked) el.setAttribute(marker, [...kinds].join(' '))

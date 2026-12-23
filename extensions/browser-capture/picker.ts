@@ -196,7 +196,8 @@ function openPicker() {
     fail: message => set('error', message),
     show: visible => {
       host.toggleAttribute('data-hidden', !visible)
-      return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      // The screen can trail the page by a few frames on a slow computer.
+      return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, visible ? 0 : 100))))
     },
     close() {
       if (state === 'busy') chrome.runtime.sendMessage({ cancel: true })

@@ -330,15 +330,17 @@ test('saves the viewport, retries a failed save and posts only needed pixels', a
   await press(tab, 'Try again')
   assert.match(await message(tab), /Saved as a new design in Sheet/)
   assert.match(posts[1].body.png ?? '', /^iVBORw0KGgo/)
-  const clean = await tab.evaluate(async png => {
+  const marks = await tab.evaluate(async png => {
     const image = new Image()
     image.src = `data:image/png;base64,${png}`
     await image.decode()
     const ctx = document.createElement('canvas').getContext('2d')!
     ctx.drawImage(image, 0, 0)
-    return ctx.getImageData(0, 0, 100, 50).data.every(channel => channel === 255)
+    const { data } = ctx.getImageData(0, 0, 100, 50)
+    return Array.from({ length: 5000 }, (_, i) => [i % 100, Math.floor(i / 100), ...data.slice(i * 4, i * 4 + 4)])
+      .filter(([, , ...channels]) => channels.some(channel => channel !== 255)).slice(0, 5)
   }, posts[1].body.png)
-  assert.ok(clean, 'the background crop must not contain another copy of the editable text')
+  assert.deepEqual(marks, [], 'the background crop must not contain another copy of the editable text')
   assert.equal(await tab.evaluate(() => document.adoptedStyleSheets.length), 0)
 })
 
@@ -395,6 +397,7 @@ test('saves the part that was picked, with the page around it left alone', async
 
 test('leaves nothing behind when it is closed', async t => {
   const { posts, extension, tab } = await receiver(t, '<!doctype html><body style="height:9000px"><input autofocus><canvas></canvas>')
+  await tab.waitForFunction(() => document.activeElement?.localName === 'input')
   const original = await tab.evaluate(() => document.documentElement.outerHTML)
   await openPanel(tab, extension)
   await tab.keyboard.press('Escape')
@@ -419,6 +422,7 @@ test('leaves nothing behind when it is closed', async t => {
 test('gives focus back once, then leaves it alone', async t => {
   const { extension, tab } = await receiver(t, '<!doctype html><input id="first" autofocus><input id="second">')
   const active = () => tab.evaluate(() => document.activeElement?.id)
+  await tab.waitForFunction(() => document.activeElement?.id === 'first')
   await openPanel(tab, extension)
   await press(tab, 'Viewport')
   await message(tab)

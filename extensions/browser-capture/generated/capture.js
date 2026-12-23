@@ -1100,7 +1100,7 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
             }
             delete window.restoreSheetText;
         };
-        const timer = window.restoreSheetPage ? undefined : setTimeout(restore, 1500);
+        const timer = window.restoreSheetPage ? undefined : setTimeout(restore, 8000);
         window.restoreSheetText = restore;
         CSS.highlights.set(id, ranges);
         for (const [el, kinds] of marked)
