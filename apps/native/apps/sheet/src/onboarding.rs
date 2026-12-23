@@ -13,7 +13,7 @@ use crate::{App, Screen, ThemeChoice};
 /// Replay the welcome once per interactive launch while testing the flow.
 pub const ALWAYS: bool = false;
 
-const TEXT: rune::Family = rune::Family::Named("Allo Variable, Stack Sans Text, Geist, SF Pro Text");
+const TEXT: rune::Family = rune::Family::Named("Allo Variable, Stack Sans Text, Geist");
 const HEAD: rune::Family = rune::Family::Named("Allo Variable, Stack Sans Headline, Stack Sans Text, Geist");
 const MEDIUM: TextStyle = TextStyle::new(13.0, 500.0).family(TEXT).tracking(-0.1);
 const BODY: TextStyle = TextStyle::new(16.0, 400.0).family(TEXT).tracking(-0.16);

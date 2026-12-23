@@ -367,8 +367,9 @@ impl Accent {
 pub mod ty {
     use super::TextStyle;
     use rune::Family;
-    const UI: Family = Family::Named("Allo Variable, Geist, SF Pro Text, Helvetica Neue");
-    const CODE: Family = Family::Named("Geist Mono, SF Mono, Menlo");
+    // Every listed family is loaded whole: installed SF Pro Text alone is 18 files, 112 MB.
+    const UI: Family = Family::Named("Allo Variable, Geist, Helvetica Neue");
+    const CODE: Family = Family::Named("Geist Mono, Menlo");
     const TRACK: f32 = -0.15;
     pub const XS: TextStyle = TextStyle::new(11.0, 400.0).family(UI).tracking(TRACK);
     pub const SM: TextStyle = TextStyle::new(12.0, 400.0).family(UI).tracking(TRACK);
