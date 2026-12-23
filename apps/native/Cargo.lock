@@ -3323,6 +3323,7 @@ dependencies = [
  "rune-update",
  "serde_json",
  "tempfile",
+ "ureq",
  "zeroize",
 ]
 
