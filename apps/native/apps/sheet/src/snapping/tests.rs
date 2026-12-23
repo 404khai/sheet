@@ -44,3 +44,15 @@ fn targets_on_one_line_share_a_guide() {
     snap.apply([49., 0.], 6.);
     assert_eq!(snap.guides, [Guide { vertical: true, at: 50., from: 0., to: 220. }]);
 }
+
+#[test]
+fn zoomed_in_a_centre_that_cannot_be_drawn_is_not_claimed() {
+    // At 16x, half a point is 8 screen points: far enough to see the guide miss.
+    let reach = super::REACH / 16.;
+    let mut snap = snapping([0., 0., 51., 20.], &[[100., 100., 100., 100.]]);
+    assert_eq!(snap.apply([124.4, 0.], reach), [124.4, 0.]);
+    assert!(snap.guides.is_empty());
+    // An edge that whole points can meet still catches.
+    assert_eq!(snap.apply([99.8, 0.], reach), [100., 0.]);
+    assert_eq!(snap.guides.len(), 1);
+}

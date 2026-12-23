@@ -42,18 +42,19 @@ impl Snapping {
         let mut rect = self.rect;
         rect[0] += moved[0];
         rect[1] += moved[1];
-        let nudge = [0, 1].map(|axis| nearest(rect, &self.targets, axis, reach));
+        // One screen point, in page points: the most a guide may miss by without showing it.
+        let slack = (reach / REACH).min(OFF);
+        let caught = [0, 1].map(|axis| nearest(rect, &self.targets, moved[axis], axis, reach, slack));
         let mut out = moved;
         for axis in [0, 1] {
-            let Some(nudge) = nudge[axis] else { continue };
-            // A whole move, so the preview is exactly what layout will draw once saved.
-            out[axis] = (moved[axis] + nudge).round();
-            rect[axis] = self.rect[axis] + out[axis];
+            let Some(whole) = caught[axis] else { continue };
+            out[axis] = whole;
+            rect[axis] = self.rect[axis] + whole;
         }
         self.guides.clear();
         for axis in [0, 1] {
-            if nudge[axis].is_some() {
-                guides(rect, &self.targets, axis, &mut self.guides);
+            if caught[axis].is_some() {
+                guides(rect, &self.targets, axis, slack, &mut self.guides);
             }
         }
         out
@@ -72,7 +73,10 @@ fn lines(r: Rect, axis: usize) -> [f32; 3] {
 /// Edges pair with either edge; a centre only with a centre.
 const PAIRS: [(usize, usize); 5] = [(0, 0), (0, 2), (1, 1), (2, 0), (2, 2)];
 
-fn nearest(rect: Rect, targets: &[Rect], axis: usize, reach: f32) -> Option<f32> {
+/// The move that catches `rect` on the nearest line, if any. It is a whole number of points,
+/// so the preview is exactly what layout draws once saved. A line that no whole move gets
+/// within `slack` of (a half-point centre, zoomed in) is passed over.
+fn nearest(rect: Rect, targets: &[Rect], moved: f32, axis: usize, reach: f32, slack: f32) -> Option<f32> {
     let mine = lines(rect, axis);
     targets
         .iter()
@@ -80,19 +84,20 @@ fn nearest(rect: Rect, targets: &[Rect], axis: usize, reach: f32) -> Option<f32>
             let theirs = lines(target, axis);
             PAIRS.map(|(a, b)| theirs[b] - mine[a])
         })
-        .filter(|d| d.abs() <= reach)
+        .filter(|d| d.abs() <= reach && ((moved + d).round() - (moved + d)).abs() <= slack)
         .min_by(|a, b| a.abs().total_cmp(&b.abs()))
+        .map(|d| (moved + d).round())
 }
 
 /// One guide for each line `rect` now shares with a target, long enough to join them.
-fn guides(rect: Rect, targets: &[Rect], axis: usize, out: &mut Vec<Guide>) {
+fn guides(rect: Rect, targets: &[Rect], axis: usize, slack: f32, out: &mut Vec<Guide>) {
     let cross = 1 - axis;
     let mine = lines(rect, axis);
     let first = out.len();
     for &target in targets {
         let theirs = lines(target, axis);
         for (a, b) in PAIRS {
-            if (theirs[b] - mine[a]).abs() > OFF {
+            if (theirs[b] - mine[a]).abs() > slack {
                 continue;
             }
             let (from, to) = (
