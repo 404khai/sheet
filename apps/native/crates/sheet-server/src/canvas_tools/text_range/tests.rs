@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use crate::{Agent, AgentKind, tools::Ctx};
 
 #[test]
-fn guarded_edits_and_retries_keep_run_ids_and_respect_the_draft() {
+fn guarded_edits_and_retries_keep_run_ids() {
     let db = sheet_db::Db::in_memory().expect("database");
     let design = db.create("Poster").expect("design").id;
     let ctx = Ctx {
@@ -18,7 +18,6 @@ fn guarded_edits_and_retries_keep_run_ids_and_respect_the_draft() {
         "html":"<style>:root{--blue:#2248e8;--signal:var(--blue);--gap:4px}</style><p>Radio Hall</p>"
     })).expect("write");
     let title = &first["rootIds"][0];
-    let draft = db.create_draft(&design, "Experiment").expect("draft");
     let tool = "styleTextRange";
     let request = json!({
         "nodeId":title, "start":6, "end":10, "color":"var(--signal)", "expectedRevision":1, "idempotencyKey":"signal"
@@ -60,12 +59,6 @@ fn guarded_edits_and_retries_keep_run_ids_and_respect_the_draft() {
     assert_eq!(duplicate["duplicate"], true);
     assert_eq!(duplicate["currentRevision"], 3);
     assert_eq!(duplicate["changedNodeIds"], json!([]));
-    let mut branch = request;
-    branch["draftId"] = json!(draft.id);
-    branch["expectedRevision"] = json!(draft.revision);
-    let own = call(tool, branch).expect("draft edit");
-    assert_eq!(own["revision"], 1);
-    assert_ne!(own["runIds"], formatted["runIds"]);
     let (head, doc) = db.current_design(&design).expect("main");
     let run = run.as_str().expect("run id");
     assert_eq!(head.revision, 3);

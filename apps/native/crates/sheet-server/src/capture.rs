@@ -207,7 +207,7 @@ impl Snapshot {
         Ok(images)
     }
 
-    fn import(self, db: &Db, target: Option<&str>, draft: Option<&str>, page: Option<&str>) -> Out {
+    fn import(self, db: &Db, target: Option<&str>, page: Option<&str>) -> Out {
         self.validate()?;
         let images = self.images()?;
         let assets: BTreeMap<_, _> = images
@@ -221,9 +221,9 @@ impl Snapshot {
             .collect();
         let design = match target {
             Some(id) => id.to_owned(),
-            None => db.create(&self.name)?.id,
+            None => db.create_in_project(&self.name, db.current_project()?.as_ref().map(|p| p.root.as_path()))?.id,
         };
-        let (doc, rev) = load(db, &design, draft)?;
+        let (doc, rev) = load(db, &design)?;
         if page.is_some_and(|id| !doc.is_page_node(id)) {
             return Err("Choose an existing page with listPages.".into());
         }
@@ -324,7 +324,7 @@ impl Snapshot {
         let assets: Vec<_> = assets.into_values().collect();
         let tx = Transaction::new("Capture website", ops);
         let Applied::Applied { revision, .. } =
-            db.apply_import(&design, draft, rev, &tx, &assets)?
+            db.apply_import(&design, rev, &tx, &assets)?
         else {
             return Err("Design changed during capture. Retry the import.".into());
         };
@@ -336,12 +336,11 @@ impl Snapshot {
 }
 
 pub(super) fn extension(db: &Db, body: &[u8]) -> Out {
-    serde_json::from_slice::<Snapshot>(body)?.import(db, None, None, None)
+    serde_json::from_slice::<Snapshot>(body)?.import(db, None, None)
 }
 
 pub(super) fn capture(db: &Db, args: &Value) -> Out {
     let design = str_arg(args, "designId")?;
-    let draft = opt_str(args, "draftId");
-    load(db, design, draft)?;
-    chrome::capture(args)?.import(db, Some(design), draft, opt_str(args, "pageId"))
+    load(db, design)?;
+    chrome::capture(args)?.import(db, Some(design), opt_str(args, "pageId"))
 }

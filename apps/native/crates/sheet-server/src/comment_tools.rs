@@ -1,4 +1,4 @@
-//! MCP review tools. A claim is a short lease, and fixes wait on Sheet's existing branch review.
+//! MCP review tools. A claim is a short lease.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -83,7 +83,6 @@ fn record(doc: &Document, c: &Comment, include_html: bool) -> Value {
         "body": c.body, "author": c.author, "resolved": c.resolved_at.is_some(), "createdAt": iso(c.created_at),
         "nodeExists": exists, "html": (exists && include_html).then(|| doc.node_html(&c.node_id)),
         "anchor": c.anchor, "status": status_json(&c.status), "messages": c.messages, "markup": c.markup,
-        "allowDirectFix": c.allow_direct,
         "pageId": page(doc, c),
     });
     let count: usize = c.messages.iter().map(|m| m.attachments.len()).sum();
@@ -194,14 +193,6 @@ impl Ctx<'_> {
                     json!({ "claimed": ids.into_iter().zip(statuses).map(|(id, status)| json!({ "commentId": id, "status": status_json(&status) })).collect::<Vec<_>>() }),
                 );
             }
-            "proposeFix" => {
-                let ids = ids(args, "commentIds", "commentId")?;
-                let refs: Vec<_> = ids.iter().map(String::as_str).collect();
-                let branch = str_arg(args, "draftId")?;
-                self.db
-                    .propose_comment_fix(design, &refs, branch, &self.agent.session)?;
-                return Ok(json!({ "commentIds": ids, "draftId": branch, "status": "proposed" }));
-            }
             _ => {}
         }
         let id = opt_str(args, "threadId").map_or_else(|| str_arg(args, "commentId"), Ok)?;
@@ -272,8 +263,7 @@ impl Ctx<'_> {
     fn comments_list(&self, name: &str, design: &str, args: &Value) -> Out {
         let wait = name == "waitForComments";
         let _slot = wait.then(WaitSlot::take).transpose()?;
-        let draft = opt_str(args, "draftId");
-        let (mut doc, mut revision) = load(self.db, design, draft)?;
+        let (mut doc, mut revision) = load(self.db, design)?;
         let timeout = args
             .get("timeoutMs")
             .and_then(Value::as_u64)
@@ -288,12 +278,9 @@ impl Ctx<'_> {
         let kind = self.agent.kind.label();
         loop {
             if wait && page_id.is_some() {
-                let stored = match draft {
-                    Some(id) => self.db.draft_revision(design, id)?,
-                    None => self.db.revision(design)?,
-                };
+                let stored = self.db.revision(design)?;
                 if stored != Some(revision) {
-                    (doc, revision) = load(self.db, design, draft)?;
+                    (doc, revision) = load(self.db, design)?;
                 }
             }
             let threads: Vec<_> = self
@@ -349,7 +336,7 @@ impl Ctx<'_> {
     }
 
     fn create_comment(&self, design: &str, args: &Value) -> Out {
-        let (doc, _) = load(self.db, design, opt_str(args, "draftId"))?;
+        let (doc, _) = load(self.db, design)?;
         let mut anchor: Anchor = match args.get("anchor") {
             Some(value) => serde_json::from_value(value.clone())
                 .map_err(|e| ToolError(format!("Invalid comment anchor ({e}).")))?,
@@ -407,8 +394,7 @@ impl Ctx<'_> {
     }
 
     fn comment_context(&self, design: &str, id: &str, args: &Value) -> Out {
-        let draft = opt_str(args, "draftId");
-        let (doc, revision) = load(self.db, design, draft)?;
+        let (doc, revision) = load(self.db, design)?;
         let c = self.db.comment(design, id)?;
         let mut nodes = Vec::new();
         let mut ids = Vec::new();
@@ -435,11 +421,7 @@ impl Ctx<'_> {
         let computed = if ids.is_empty() {
             Value::Null
         } else {
-            // A comment on Main has no draft; naming one as null is not the same as leaving it out.
-            let mut styles = json!({ "designId": design, "nodeIds": ids });
-            if let Some(draft) = draft {
-                styles["draftId"] = json!(draft);
-            }
+            let styles = json!({ "designId": design, "nodeIds": ids });
             self.get_computed_styles(&styles)?
         };
         let page_id = page(&doc, &c);

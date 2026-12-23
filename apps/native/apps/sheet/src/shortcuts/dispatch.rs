@@ -60,8 +60,6 @@ impl Command {
             }
             _ if s.editor().is_none() => return false,
             Home => s.go_home(),
-            NewDraft => s.with_editor(|e, db| e.create_branch(db)),
-            Main => s.with_editor(|e, db| { if e.branch.is_some() { e.switch_branch(db, None); } }),
             Close => {
                 if let Some(id) = s.editor().map(|e| e.design.id.clone()) { s.close_tab(&id); }
             }
@@ -71,10 +69,7 @@ impl Command {
                     tx.focus("design-name", true);
                 }
             }
-            Save => {
-                s.with_editor(|e, db| { if !e.committing { e.toggle_commit(db); } });
-                tx.focus("version-name", false);
-            }
+            Save => crate::projects::save(s),
             Play => {
                 s.toggle_play(tx);
                 tx.wake_after(std::time::Duration::ZERO);
@@ -131,7 +126,7 @@ impl Command {
             Undo => s.with_editor(|e, db| e.undo(db)),
             Redo => s.with_editor(|e, db| e.redo(db)),
             FrameSelection => (menu::FRAME_SELECTION.2)(s, tx),
-            Wrap if s.editor().is_some_and(|e| e.canvas_text.is_some() || e.committing) => return false,
+            Wrap if s.editor().is_some_and(|e| e.canvas_text.is_some()) => return false,
             Copy => s.copy_layers(tx),
             Paste => s.paste_layers(tx),
             PasteLocal => s.paste_local_html(tx),

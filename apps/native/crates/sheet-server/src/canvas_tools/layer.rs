@@ -23,7 +23,7 @@ impl Call<'_> {
             return Err(ToolError("Pass the target's expectedRevision. Nothing was changed.".into()));
         }
         let allowed = |key: &str| {
-            matches!(key, "designId" | "draftId" | "expectedRevision" | "idempotencyKey" | "nodeId" | "action")
+            matches!(key, "designId" | "expectedRevision" | "idempotencyKey" | "nodeId" | "action")
                 || matches!((action, key), ("clone", "mapIds") | ("move", "targetId" | "position"))
         };
         if let Some(key) = args.as_object().and_then(|a| a.keys().find(|k| !allowed(k))) {

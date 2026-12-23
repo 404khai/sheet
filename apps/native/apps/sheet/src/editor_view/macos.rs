@@ -195,8 +195,7 @@ fn layers(t: &Theme, s: &App, ed: &Editor, width: f32, layout: &Layout) -> El {
         .child(super::home_button(t));
     let footer = row().w_full().px(6.).py(8.).items_center()
         .child(crate::sharing::button(t, ed))
-        .children(super::branch_button(t, ed))
-        .child(el().grow(1.)).child(super::commit_button(t, ed, &s.prefs.shortcuts));
+        .child(el().grow(1.));
     let page = super::page_button(t, ed, layout.floating.is_none())
         .unwrap_or_else(|| el().size(28., 28.).center().child(crate::icons::icon("file", 14., t.muted_fg)));
     let body = col()
@@ -228,7 +227,7 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     let fullscreen = cx.is_full_screen();
     let top = GUTTER + (HEADER - PILL) * 0.5;
     let top = if open { top } else { top.max(cx.full_screen_top_inset() + GAP) };
-    let picking = s.prefs.always_show_title_bar || s.editor_corner_hovered || crate::tabs::picking(s) || ed.name_edit.is_some();
+    let picking = s.prefs.always_show_title_bar || s.editor_corner_hovered || crate::breadcrumb::picking(s) || ed.name_edit.is_some();
     let show = open || picking || playing;
     let width = PILL + 2. * rune::Chrome::TRAFFIC_PITCH / scale;
     cx.set_titlebar(window_material::titlebar(scale, top + PILL / 2.).controls(show || fullscreen));
@@ -245,7 +244,7 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     let wrap = available < 156.;
     let tab_x = if wrap { canvas_x + GAP } else { leading };
     let tab_y = if wrap { top + PILL + GAP + 4. } else { top };
-    let tab_width = if wrap { 176. } else { available.min(220.) };
+    let path = crate::breadcrumb::Fit::new(ed, if wrap { 176. } else { available });
     // Cover the entire top-left control strip (traffic lights, sidebar button, and tab picker)
     // so hovering any control's resting position reveals the strip without reaching deep into
     // the canvas. When narrow windows wrap the tab picker onto a second row, keep the resting
@@ -253,9 +252,9 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     let (hot_w, hot_h) = if playing {
         (origin + width, top + PILL)
     } else if wrap && !picking {
-        ((button_x + CONTROL).max(tab_x + tab_width), button_y + CONTROL)
+        ((button_x + CONTROL).max(tab_x + path.width), button_y + CONTROL)
     } else {
-        (tab_x + tab_width, (tab_y + PILL).max(button_y + CONTROL))
+        (tab_x + path.width, (tab_y + PILL).max(button_y + CONTROL))
     };
     let mut corner = el().key("editor/corner").absolute(0., 0.)
         .size(hot_w + GAP, hot_h + 12.)
@@ -288,7 +287,7 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
                 .animated_changes().frame_motion(SLIDE)
                 .transition(rune::Transition::offset(0., -4.).combined(rune::Transition::opacity()))
                 .transition_motion(mo::ENTER, mo::FADE_OUT).enter_in_instant();
-            crate::tabs::picker(t, s, ed, control(t, pill, PILL / 2.), tab_width)
+            crate::breadcrumb::view(t, s, ed, control(t, pill, PILL / 2.), &path)
         }))
 }
 
@@ -350,7 +349,7 @@ mod tests {
         let presence = rt.state.presence.clone();
         let agent = Agent { session: "c".into(), kind: AgentKind::Claude, name: "Claude".into() };
         presence.begin(&current, &agent, "writeHtml", &[], Some(Intent {
-            draft: None, page: Some(page.clone()), target: Target::Canvas,
+            page: Some(page.clone()), target: Target::Canvas,
         }));
         rt.frame(0.016);
         rt.frame(0.25);

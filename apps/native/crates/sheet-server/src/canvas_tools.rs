@@ -92,15 +92,9 @@ fn instance_json(doc: &Document, id: &str, compact: bool) -> Value {
 pub(crate) fn check_selection_args(args: &Value) -> Result<bool, ToolError> {
     let strict = discovery::flag(args, "strict")?;
     if !strict {
-        if args.get("draftId").is_some() {
-            return Err(ToolError("To check a draft, pass `strict:true` and `designId`.".into()));
-        }
         return Ok(false);
     }
     str_arg(args, "designId")?;
-    if !args["draftId"].is_null() && opt_str(args, "draftId").is_none() {
-        return Err(ToolError("Pass a draft ID or null for Main.".into()));
-    }
     Ok(true)
 }
 
@@ -111,14 +105,10 @@ pub(crate) fn selection_guard(args: &Value, focus: &sheet_db::EditorFocus) -> Op
         Err(error) => return Some(Err(error)),
     }
     let design = opt_str(args, "designId").unwrap_or_default();
-    let reason = if design != focus.design_id {
-        "design"
-    } else if args.get("draftId").is_some_and(|draft| *draft != json!(focus.draft_id)) {
-        "draft"
-    } else {
+    if design == focus.design_id {
         return None;
-    };
-    Some(Ok(json!({"open":true,"status":"mismatch","reason":reason,"selection":[]})))
+    }
+    Some(Ok(json!({"open":true,"status":"mismatch","reason":"design","selection":[]})))
 }
 
 fn declaration_json(d: &sheet_css::cascade::Declaration) -> Value {
@@ -140,13 +130,12 @@ fn declaration_json(d: &sheet_css::cascade::Declaration) -> Value {
 impl Call<'_> {
     fn edit(&self, args: &Value, intent: impl serde::Serialize, plan: impl FnOnce(&Arc<Document>) -> Result<(Transaction, Value), ToolError>) -> Out {
         let design = str_arg(args, "designId")?;
-        let draft = opt_str(args, "draftId");
-        let (doc, read_at) = load(self.db, design, draft)?;
+        let (doc, read_at) = load(self.db, design)?;
         let key = opt_str(args, "idempotencyKey");
         let fingerprint = if let Some(key) = key {
             let hash: [u8; 32] = Sha256::digest(serde_json::to_vec(&intent)?).into();
-            if let Some((revision, result)) = self.db.receipt(design, draft, key, &hash)? {
-                return self.duplicate(design, draft, revision, result);
+            if let Some((revision, result)) = self.db.receipt(design, key, &hash)? {
+                return self.duplicate(design, revision, result);
             }
             Some(hash)
         } else { None };
@@ -159,19 +148,19 @@ impl Call<'_> {
             result["reason"] = json!("Nothing changed.");
             result["revision"] = json!(read_at);
             let (Some(key), Some(fingerprint)) = (key, fingerprint.as_ref()) else { return Ok(result) };
-            return match self.db.record_noop(design, draft, read_at, key, Receipt { fingerprint, result: &result })? {
+            return match self.db.record_noop(design, read_at, key, Receipt { fingerprint, result: &result })? {
                 None => Ok(result),
                 Some(Applied::Stale { revision }) => Ok(json!({ "applied": false, "reason": "stale", "revision": revision })),
                 Some(_) => {
                     let missing = || ToolError("Could not recover the original receipt. Read the design before retrying.".into());
-                    let (revision, result) = self.db.receipt(design, draft, key, fingerprint)?.ok_or_else(missing)?;
-                    self.duplicate(design, draft, revision, result)
+                    let (revision, result) = self.db.receipt(design, key, fingerprint)?.ok_or_else(missing)?;
+                    self.duplicate(design, revision, result)
                 }
             };
         }
         if let Some(key) = key { tx.id = key.to_owned(); }
         let receipt = fingerprint.as_ref().map(|fingerprint| Receipt { fingerprint, result: &result });
-        match self.apply_target(design, draft, read_at, &tx, receipt)?.0 {
+        match self.apply_target(design, read_at, &tx, receipt)?.0 {
             Applied::Applied { revision, changed, .. } => {
                 result["applied"] = json!(true);
                 result["revision"] = json!(revision);
@@ -185,8 +174,8 @@ impl Call<'_> {
             Applied::Stale { revision } => Ok(json!({ "applied": false, "reason": "stale", "revision": revision })),
             Applied::Duplicate { revision } => {
                 let missing = || ToolError("Could not recover the original receipt. Read the design before retrying.".into());
-                let (_, result) = self.db.receipt(design, draft, &tx.id, &fingerprint.ok_or_else(missing)?)?.ok_or_else(missing)?;
-                self.duplicate(design, draft, revision, result)
+                let (_, result) = self.db.receipt(design, &tx.id, &fingerprint.ok_or_else(missing)?)?.ok_or_else(missing)?;
+                self.duplicate(design, revision, result)
             }
         }
     }
@@ -377,10 +366,9 @@ impl Ctx<'_> {
         {
             note = Some(format!("The person has design {} open, not {asked}; this is their selection there.", focus.design_id));
         }
-        let draft = &focus.draft_id;
-        let (revision, doc) = match self.db.live_document(&focus.design_id, draft.as_deref()) {
+        let (revision, doc) = match self.db.live_document(&focus.design_id) {
             Ok(current) => current,
-            Err(sheet_db::DbError::NotFound { .. }) => return Ok(json!({ "open": false, "note": "The selected design or draft is no longer available. Reopen it in Sheet." })),
+            Err(sheet_db::DbError::NotFound { .. }) => return Ok(json!({ "open": false, "note": "The selected design is no longer available. Reopen it in Sheet." })),
             Err(e) => return Err(e.into()),
         };
         let compact = discovery::flag(args, "compact")?;
@@ -407,9 +395,9 @@ impl Ctx<'_> {
         let ids: Vec<_> = focus.selection.iter().filter(|id| doc.nodes.contains_key(id)).collect();
         let secs = (now_ms() - at).max(0) / 1000;
         if compact {
-            let page = discovery::Page::new(args, ("getSelection", &focus.design_id, draft, &focus.page_id, revision, &ids))?;
+            let page = discovery::Page::new(args, ("getSelection", &focus.design_id, &focus.page_id, revision, &ids))?;
             let mut result = json!({
-                "open":true, "designId":focus.design_id, "name":clip(&doc.name, 60), "draftId":draft,
+                "open":true, "designId":focus.design_id, "name":clip(&doc.name, 60),
                 "pageId":focus.page_id, "revision":revision, "secondsAgo":secs, "selection":[],
             });
             if let Some(note) = note { result["note"] = json!(note); }
@@ -420,14 +408,14 @@ impl Ctx<'_> {
         }
         let nodes: Vec<_> = ids.into_iter().map(|id| describe(id)).collect();
         Ok(json!({
-            "open": true, "designId": focus.design_id, "name": doc.name, "draftId": draft, "pageId": focus.page_id,
+            "open": true, "designId": focus.design_id, "name": doc.name, "pageId": focus.page_id,
             "revision": revision, "selection": nodes, "updatedAt": iso(*at), "secondsAgo": secs, "note": note,
         }))
     }
 
     pub fn get_computed_styles(&self, args: &Value) -> Out {
         let design = str_arg(args, "designId")?;
-        let (doc, revision) = load(self.db, design, discovery::optional_id(args, "draftId")?)?;
+        let (doc, revision) = load(self.db, design)?;
         let partial = discovery::flag(args, "partial")?;
         let ids = args["nodeIds"].as_array().filter(|a| (1..=MAX_STYLE_NODES).contains(&a.len()))
             .ok_or_else(|| ToolError(format!("Pass nodeIds: 1 to {MAX_STYLE_NODES} element ids. Nothing was read.")))?;
@@ -485,7 +473,7 @@ impl Ctx<'_> {
 
     pub fn list_components(&self, args: &Value) -> Out {
         let design = str_arg(args, "designId")?;
-        let (doc, revision) = load(self.db, design, opt_str(args, "draftId"))?;
+        let (doc, revision) = load(self.db, design)?;
         let components: Vec<Value> = doc
             .components
             .values()
@@ -504,7 +492,7 @@ impl Ctx<'_> {
 
     pub fn export_code(&self, args: &Value) -> Out {
         let design = str_arg(args, "designId")?;
-        let (doc, revision) = load(self.db, design, opt_str(args, "draftId"))?;
+        let (doc, revision) = load(self.db, design)?;
         let styling = match opt_str(args, "format").unwrap_or("react") {
             "react" => Styling::Inline,
             "tailwind" => Styling::Tailwind,

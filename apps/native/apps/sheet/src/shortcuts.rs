@@ -44,15 +44,13 @@ commands! {
     "Workspace" "window" {
         Search "search" "Search designs" "mod+k";
         New "new" "New design" "mod+n";
-        Save "save" "Save version" "mod+s";
+        Save "save" "Save" "mod+s";
         Rename "rename" "Rename design";
         Close "close" "Close design tab" "mod+w";
         Home "home" "All files";
         Settings "settings" "Settings" "mod+comma";
         Shortcuts "shortcuts" "Keyboard shortcuts";
         Theme "theme" "Toggle light and dark mode";
-        NewDraft "new-draft" "New draft";
-        Main "return-main" "Return to Main";
         Welcome "welcome" "Show welcome";
     }
     "Canvas" "viewfinder" {
@@ -138,7 +136,7 @@ commands! {
         Shaders "shaders" "Show shaders";
         Design "design" "Show design inspector";
         Comments "comments" "Show comments";
-        History "history" "Show version history";
+        History "history" "Show history";
         Export "export" "Show export options";
         ExportPng "export-png" "Export as PNG" "mod+shift+e";
         NewPage "new-page" "Add a page";

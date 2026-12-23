@@ -89,7 +89,7 @@ fn actions(t: &Theme, submit: El) -> El {
 fn access(t: &Theme) -> El {
     row().key("share/access").w_full().gap(9.)
         .child(icon("eye", 15., t.muted_fg))
-        .child(label("Anyone with the link can view every page and live edit on this branch. Closing the tab ends sharing.", ty::SM, t.muted_fg)
+        .child(label("Anyone with the link can view every page and live edit in this design. Closing the tab ends sharing.", ty::SM, t.muted_fg)
             .grow(1.).min_w(0.).wrap())
 }
 
@@ -102,7 +102,6 @@ fn address(t: &Theme, host: &str, live: bool) -> El {
 
 fn title(t: &Theme, ed: &Editor, heading: &str) -> El {
     let share = &ed.sharing;
-    let branch = if share.branch.is_none() { "Main" } else { &share.title };
     let mark = if share.live() { "link" } else { "share" };
     row().key("share/title").w_full().gap(10.).items_center()
         .child(el().size(34., 34.).radius(11.).continuous_corners().center()
@@ -111,9 +110,7 @@ fn title(t: &Theme, ed: &Editor, heading: &str) -> El {
         .child(col().grow(1.).min_w(0.).gap(3.)
             .child(label(heading.to_owned(), TextStyle { size: 15., ..ty::TITLE }, t.ink).truncate())
             .child(row().w_full().items_center().gap(5.)
-                .child(label(ed.design.name.clone(), ty::SM, t.muted_fg).help(ed.design.name.clone()).shrink().min_w(0.).truncate())
-                .child(icon("branch", 12., t.muted_fg))
-                .child(label(branch.to_owned(), ty::SM, t.muted_fg).help(branch.to_owned()).max_w(96.).truncate())))
+                .child(label(ed.design.name.clone(), ty::SM, t.muted_fg).help(ed.design.name.clone()).shrink().min_w(0.).truncate())))
         .children((!share.live()).then(|| icon_button(t, "share/close", "close", "Close").on_press(dismiss)))
 }
 

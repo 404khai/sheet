@@ -38,7 +38,7 @@ fn cache_requires_same_crop_scale_budget_target_revision_and_assets() {
     for (args, revision) in [
         (json!({"previewScale":0.5}), 1), (json!({"maxPixels":10}), 1),
         (json!({"region":{"x":1,"y":2,"width":3,"height":4}}), 1),
-        (json!({"rootId":"other"}), 1), (json!({"draftId":"draft"}), 1), (json!({}), 2),
+        (json!({"rootId":"other"}), 1), (json!({}), 2),
     ] {
         let first = capture(json!({}), 1, false);
         assert!(Arc::ptr_eq(&first, &capture(json!({}), 1, false)));

@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rune::{Color, Cx, El, ScrollSpec, Shadow, col, el, row};
-use sheet_db::{DesignHead, Listing};
+use sheet_db::DesignHead;
 
 use crate::App;
 use crate::icons::{icon, solid};
@@ -68,6 +68,10 @@ fn tile_height(width: f32) -> f32 {
 
 pub struct Home {
     pub designs: Vec<DesignHead>,
+    pub projects: Vec<sheet_db::repository::projects::Project>,
+    /// The current project's checked-out branch.
+    pub branch: Option<String>,
+    pub branch_checked: Option<std::time::Instant>,
     pub by_name: bool,
     pub list_view: bool,
     /// Thumbnails by design id.
@@ -91,7 +95,7 @@ pub struct Home {
 
 impl Home {
     pub fn new(images: sheet_render::Images, player: sheet_shaders::Player, thumbs: Option<PathBuf>) -> Home {
-        Home { designs: Vec::new(), by_name: false, list_view: false, previews: HashMap::new(), error: None, images, player, hovered: None, confirm_delete: None, thumbs, by_name_order: Default::default(), preview_range: 0..0, grid_version: 0, loader: Default::default() }
+        Home { designs: Vec::new(), projects: Vec::new(), branch: None, branch_checked: None, by_name: false, list_view: false, previews: HashMap::new(), error: None, images, player, hovered: None, confirm_delete: None, thumbs, by_name_order: Default::default(), preview_range: 0..0, grid_version: 0, loader: Default::default() }
     }
 
     fn design_at(&self, i: usize) -> Option<&DesignHead> {
@@ -136,10 +140,20 @@ impl Home {
 
     /// Lists active files again and drops previews that are out of date.
     pub fn refresh(&mut self, db: &sheet_db::Db) {
-        match db.design_heads(Listing::Active) {
-            Ok(list) => self.replace_designs(db, list),
+        match db.projects().and_then(|projects| Ok((projects, db.project_heads()?))) {
+            Ok((projects, list)) => {
+                self.projects = projects;
+                self.branch_checked = None;
+                self.follow_branch();
+                self.replace_designs(db, list);
+            }
             Err(e) => self.error = Some(format!("Your designs could not be listed: {e}. Nothing was changed. Reopen Sheet to try again.")),
         }
+    }
+
+    pub fn follow_branch(&mut self) -> bool {
+        let root = self.projects.iter().find(|p| p.current).map(|p| p.root.as_path());
+        crate::repository::follow(root, &mut self.branch, &mut self.branch_checked)
     }
 
     pub fn replace_designs(&mut self, db: &sheet_db::Db, designs: Vec<DesignHead>) {
@@ -158,7 +172,7 @@ impl Home {
 
     /// Drop the preview only after the confirmed deletion commits.
     fn delete_forever(&mut self, db: &sheet_db::Db, id: &str) -> Result<(), sheet_db::DbError> {
-        db.delete_confirmed(id)?;
+        db.delete_with_files(id)?;
         self.previews.remove(id);
         if let Some(dir) = &self.thumbs {
             remove_thumbs(dir, id, None);
@@ -265,9 +279,13 @@ fn ago(ms: i64) -> String {
     }
 }
 
-fn file_menu(anchor: Anchor, id: String) -> Menu {
-    Menu::new(anchor, move |s: &mut App, action, _| s.file_action(&id, action))
-        .item(Item::new("open", "Open").icon(&solid::FOLDER_OPEN))
+fn file_menu(anchor: Anchor, id: String, projects: &[sheet_db::repository::projects::Project]) -> Menu {
+    let mut menu = Menu::new(anchor, move |s: &mut App, action, _| s.file_action(&id, action))
+        .item(Item::new("open", "Open").icon(&solid::FOLDER_OPEN));
+    for (i, project) in projects.iter().enumerate() {
+        menu = menu.item(Item::new(format!("add/{i}"), format!("Add to {}", project.name())).icon(&solid::FILE_IMPORT));
+    }
+    menu
         .separator()
         .item(Item::new("delete", "Delete forever…").icon(&solid::TRASH).destructive())
 }
@@ -277,12 +295,24 @@ impl App {
         match action {
             "open" => self.open(id),
             "delete" => self.ask_delete(id),
-            _ => {}
+            _ => {
+                let Some(at) = action.strip_prefix("add/").and_then(|i| i.parse::<usize>().ok()) else { return };
+                self.with_home(|h, db| {
+                    let Some(root) = h.projects.get(at).map(|p| p.root.clone()) else { return };
+                    let result = db.add_to_project(id, &root);
+                    h.refresh(db);
+                    h.error = result.err().map(|e| e.to_string());
+                });
+            }
         }
     }
 
     fn open_file_menu(&mut self, id: String, anchor: Anchor) {
-        self.open_menu(file_menu(anchor, id));
+        let projects = match (&self.screen, &self.db) {
+            (crate::Screen::Home(h), Ok(db)) if matches!(db.design_files(&id), Ok(None)) => h.projects.clone(),
+            _ => Vec::new(),
+        };
+        self.open_menu(file_menu(anchor, id, &projects));
     }
 
     /// Asks before deleting design `id` for good.
@@ -356,12 +386,7 @@ fn filename(t: &Theme, d: &DesignHead) -> El {
 }
 
 fn detail(t: &Theme, d: &DesignHead) -> El {
-    if d.has_proposal {
-        return row().items_center().gap(4.0)
-            .child(icon("branch", 12.0, t.accent))
-            .child(label("Review draft in History", ty::SM, t.accent));
-    }
-    label(format!("Edited {}", ago(d.updated_at)), ty::SM, t.muted_fg)
+    label(ago(d.updated_at), ty::SM, t.muted_fg)
 }
 
 fn more_button(t: &Theme, d: &DesignHead, open: bool) -> El {
@@ -413,6 +438,11 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     let window_w = cx.window_width();
 
     let compact = window_w < 800.0 || cx.window_size().1 < 540.0;
+    let current = home.projects.iter().find(|p| p.current).map(|p| &p.root);
+    let place = row().h(30.0).min_w(0.0).shrink().gap(2.0).items_center()
+        .child(crate::breadcrumb::project(t, current, 200.0))
+        .children(home.branch.as_deref().map(|name| row().min_w(0.0).shrink().gap(2.0).items_center()
+            .child(crate::breadcrumb::slash(t)).child(crate::breadcrumb::branch(t, name, 180.0))));
     let tools = row().h(32.0).gap(2.0).items_center()
         .child(icon_button(t, "search", "search", &s.prefs.shortcuts.hint(crate::Command::Search, "Search designs")).on_press(|s: &mut App, tx: &mut rune::Tx| s.open_palette(tx)))
         .child(icon_button(t, "settings", "settings", &s.prefs.shortcuts.hint(crate::Command::Settings, "Settings")).on_press(|s: &mut App| s.open_settings()))
@@ -424,8 +454,12 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     let bar = bar.pl(leading.max(12.) + 14.).pr(12.);
     #[cfg(not(target_os = "macos"))]
     let bar = bar.child(crate::menu::file_button(t));
+    #[cfg(target_os = "macos")]
+    let open_tabs = None::<El>;
+    #[cfg(not(target_os = "macos"))]
+    let open_tabs = Some(crate::tabs::strip(t, s, None, cx.is_reduced_motion()));
     let bar = bar
-        .child(row().grow(1.0).min_w(0.0).items_center().child(crate::tabs::strip(t, s, None, cx.is_reduced_motion())))
+        .child(row().grow(1.0).min_w(0.0).gap(10.0).items_center().child(place).children(open_tabs))
         .child(row().gap(8.0).items_center().child(tools).child(header::new_design(t, s, compact)));
 
     let pad = if compact { 16.0 } else { 24.0 };
@@ -442,7 +476,7 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
             .child(label(err.clone(), ty::SM, t.destructive).wrap().grow(1.0).min_w(0.0)));
     }
     main = main.child(if empty {
-        header::empty(t, compact)
+        header::empty(t, home, compact)
     } else {
         library(t, s, home, width)
     });
@@ -546,7 +580,7 @@ fn delete_dialog(t: &Theme, name: &str) -> El {
         .modal(true, |s: &mut App| s.with_home(|h, _| h.confirm_delete = None))
         .child(label("Delete design forever?", ty::TITLE, t.ink).role("heading"))
         .child(file)
-        .child(label("All pages, versions, drafts and comments will be deleted. You can’t undo this.", ty::SM, t.muted_fg).wrap().w_full())
+        .child(label("All pages, comments and synced design files will be deleted. You can’t undo this.", ty::SM, t.muted_fg).wrap().w_full())
         .child(row().w_full().gap(8.0).pt(4.0)
             .child(el().grow(1.0))
             .child(crate::widgets::ghost(t, "home/confirm-delete/cancel", "Cancel").h(32.0).px(14.0)

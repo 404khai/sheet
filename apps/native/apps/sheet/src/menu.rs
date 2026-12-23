@@ -124,7 +124,7 @@ pub(crate) const NEW_DESIGN: FileAction = ("file/new-design", "New Design", |app
 pub(crate) const FIGMA_LINK: FileAction = ("file/import-figma-link", "Import Figma Link…", App::show_figma_link_dialog);
 pub(crate) const FIGMA_FILE: FileAction = ("file/import-figma-file", "Import Figma File…", App::choose_figma_files);
 const RELINK: FileAction = ("file/relink", "Review Component Links…", crate::relink::open);
-const GIT: FileAction = ("file/open-git", "Open Design from Git…", crate::repository::open);
+const PROJECT: FileAction = ("file/open-project", "Open Folder…", crate::projects::open);
 
 pub(crate) const HTML: FileAction = ("file/import-html", "Import HTML…", |_, tx| {
     tx.open_files(rune::FileDialogOptions { title: "Import HTML".into(), ..Default::default() }.filter("HTML", &["html", "htm"]),
@@ -145,7 +145,7 @@ pub(crate) const HTML: FileAction = ("file/import-html", "Import HTML…", |_, t
         });
 });
 #[cfg(not(target_os = "macos"))]
-const IMPORTS: [FileAction; 5] = [FIGMA_LINK, FIGMA_FILE, RELINK, HTML, GIT];
+const IMPORTS: [FileAction; 5] = [PROJECT, FIGMA_LINK, FIGMA_FILE, RELINK, HTML];
 
 #[cfg(target_os = "macos")]
 pub fn install_file_menu(app: rune::App<App>) -> rune::App<App> {
@@ -155,7 +155,7 @@ pub fn install_file_menu(app: rune::App<App>) -> rune::App<App> {
         tx.animated();
     }).id("app/updates").after("orderFrontStandardAboutPanel:"))
         .menu_item(item(NEW_DESIGN))
-        .menu_item(item(GIT))
+        .menu_item(item(PROJECT))
         .menu_item(rune::MenuItem::separator().menu("File"))
         .menu_item(item(FIGMA_LINK))
         .menu_item(item(FIGMA_FILE))
@@ -166,12 +166,7 @@ pub fn install_file_menu(app: rune::App<App>) -> rune::App<App> {
                 s.close_tab(&id);
             }
         })))
-        .menu_item(item(("file/save-version", "Save Version…", |s, tx| {
-            s.with_editor(|e, db| e.toggle_commit(db));
-            if s.editor().is_some_and(|e| e.committing) {
-                tx.focus("version-name", false);
-            }
-        })))
+        .menu_item(item(("file/save", "Save", |s, _| crate::projects::save(s))))
         .menu_item(item(("file/export", "Export…", |s, _| {
             s.with_editor(|e, db| e.set_right(db, crate::editor::RightTab::Export));
         })))
@@ -266,7 +261,6 @@ pub fn file_button(t: &Theme) -> El {
             }
         })
         .item(item(NEW_DESIGN).icon(&solid::FILE_PLUS).keys(keys, Command::New))
-        .item(item(GIT).icon(&solid::FOLDER_BRANCH))
         .separator()
         .item(item(FIGMA_LINK).icon(&solid::LINK).keys(keys, Command::FigmaLink))
         .item(item(FIGMA_FILE).icon(&solid::FILE_IMPORT).keys(keys, Command::FigmaFile))

@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sheet_model::{Document, Node, NodeId, new_id, pages::PageId};
 
-use crate::{Db, DbError, LOCAL_USER, branches::Status as BranchStatus, now_ms, sql};
+use crate::{Db, DbError, LOCAL_USER, now_ms, sql};
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS comment_thread (
@@ -85,15 +85,9 @@ WHEN json_valid(OLD.status) AND json_valid(NEW.status)
     INSERT INTO comment_activity(design_id, user_id, thread_id, author, event, created_at)
     VALUES (NEW.design_id, NEW.user_id, NEW.id, CASE json_extract(NEW.status, '$.kind')
                 WHEN 'working' THEN coalesce(json_extract(NEW.status, '$.agent'), 'Agent')
-                WHEN 'proposed' THEN coalesce(json_extract(NEW.status, '$.agent'), 'Agent')
                 ELSE coalesce(json_extract(NEW.status, '$.by'), 'user') END,
             json_object('kind', 'status', 'previous', json_remove(OLD.status, '$.session', '$.since', '$.expires'),
                         'current', json_remove(NEW.status, '$.session', '$.since', '$.expires')), NEW.updated_at);
-END;
-CREATE TRIGGER IF NOT EXISTS comment_direct_changed AFTER UPDATE OF allow_direct ON comment_thread
-WHEN OLD.allow_direct <> NEW.allow_direct BEGIN
-    INSERT INTO comment_activity(design_id, user_id, thread_id, author, event, created_at)
-    VALUES (NEW.design_id, NEW.user_id, NEW.id, 'user', json_object('kind', 'directFix', 'allowed', json(iif(NEW.allow_direct, 'true', 'false'))), NEW.updated_at);
 END;
 CREATE TRIGGER IF NOT EXISTS comment_thread_deleted BEFORE DELETE ON comment_thread
 WHEN EXISTS(SELECT 1 FROM design WHERE id = OLD.design_id AND user_id = OLD.user_id) BEGIN
@@ -304,6 +298,8 @@ pub use sheet_model::annotations::Markup;
     rename_all_fields = "camelCase"
 )]
 pub enum Status {
+    /// Older releases linked a proposed fix to a draft. Those threads are open again.
+    #[serde(alias = "proposed")]
     Open,
     Assigned {
         agent: String,
@@ -320,18 +316,11 @@ pub enum Status {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         batch_id: Option<String>,
     },
-    Proposed {
-        branch_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        agent: Option<String>,
-    },
     Resolved {
         by: String,
         at: i64,
         #[serde(default)]
         transaction_ids: Vec<String>,
-        #[serde(default)]
-        version_id: Option<String>,
     },
     Dismissed {
         by: String,
@@ -343,7 +332,6 @@ impl Status {
     pub fn agent(&self) -> Option<&str> {
         match self {
             Self::Assigned { agent, .. } | Self::Working { agent, .. } => Some(agent),
-            Self::Proposed { agent, .. } => agent.as_deref(),
             _ => None,
         }
     }
@@ -360,7 +348,6 @@ impl Status {
             Self::Open => "open",
             Self::Assigned { .. } => "assigned",
             Self::Working { .. } => "working",
-            Self::Proposed { .. } => "proposed",
             Self::Resolved { .. } => "resolved",
             Self::Dismissed { .. } => "dismissed",
         }
@@ -460,7 +447,6 @@ pub struct Comment {
     pub status: Status,
     pub messages: Vec<Message>,
     pub markup: Vec<Markup>,
-    pub allow_direct: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -511,7 +497,7 @@ pub struct NewComment<'a> {
     pub assign: Option<&'a str>,
 }
 
-type ThreadRow = (String, String, String, String, String, i64, bool);
+type ThreadRow = (String, String, String, String, String, i64);
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadRow> {
     Ok((
@@ -521,7 +507,6 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadRow> {
         r.get(3)?,
         r.get(4)?,
         r.get(5)?,
-        r.get(6)?,
     ))
 }
 
@@ -566,7 +551,7 @@ fn assigned(agent: &str) -> Result<Status, DbError> {
 }
 
 impl Db {
-    /// The assigned or working members of a job. A proposal links them to one branch.
+    /// The assigned or working members of a job. They are claimed together.
     pub fn comment_batch(&self, design: &str, batch: &str) -> Result<Vec<String>, DbError> {
         let mut stmt = self.conn.prepare(
             "SELECT id FROM comment_thread WHERE design_id = ?1 AND user_id = ?2
@@ -745,7 +730,7 @@ impl Db {
 
     pub fn comments(&self, design: &str) -> Result<Vec<Comment>, DbError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, anchor, label, status, markup, created_at, allow_direct FROM comment_thread WHERE design_id = ?1 AND user_id = ?2 ORDER BY created_at, rowid"
+            "SELECT id, anchor, label, status, markup, created_at FROM comment_thread WHERE design_id = ?1 AND user_id = ?2 ORDER BY created_at, rowid"
         ).map_err(sql("list comments"))?;
         let rows = stmt
             .query_map(params![design, LOCAL_USER], row)
@@ -768,7 +753,7 @@ impl Db {
 
     pub fn comment(&self, design: &str, id: &str) -> Result<Comment, DbError> {
         let thread = self.conn.query_row(
-            "SELECT id, anchor, label, status, markup, created_at, allow_direct FROM comment_thread WHERE design_id = ?1 AND user_id = ?2 AND id = ?3",
+            "SELECT id, anchor, label, status, markup, created_at FROM comment_thread WHERE design_id = ?1 AND user_id = ?2 AND id = ?3",
             params![design, LOCAL_USER, id], row,
         ).optional().map_err(sql("read comment thread"))?;
         match thread {
@@ -781,7 +766,7 @@ impl Db {
 
     fn read_thread(
         &self,
-        (id, anchor, node_label, status, markup, created_at, allow_direct): ThreadRow,
+        (id, anchor, node_label, status, markup, created_at): ThreadRow,
     ) -> Result<Comment, DbError> {
         let anchor: Anchor = decode(&anchor, &id)?;
         let status: Status = decode(&status, &id)?;
@@ -833,26 +818,7 @@ impl Db {
             status,
             messages,
             markup,
-            allow_direct,
         })
-    }
-
-    pub fn set_comment_direct_fix(
-        &self,
-        design: &str,
-        id: &str,
-        allow: bool,
-    ) -> Result<(), DbError> {
-        let written = self.conn.execute(
-            "UPDATE comment_thread SET allow_direct = ?1, updated_at = ?2 WHERE design_id = ?3 AND user_id = ?4 AND id = ?5",
-            params![allow, now_ms(), design, LOCAL_USER, id],
-        ).map_err(sql("save direct fix preference"))?;
-        if written == 0 {
-            return Err(DbError::Invalid(format!(
-                "Comment {id} is no longer in this design."
-            )));
-        }
-        Ok(())
     }
 
     fn insert_message(
@@ -1120,67 +1086,6 @@ impl Db {
         Ok(claimed)
     }
 
-    pub fn propose_comment_fix(
-        &self,
-        design: &str,
-        ids: &[&str],
-        branch: &str,
-        session: &str,
-    ) -> Result<(), DbError> {
-        if !(1..=100).contains(&ids.len()) {
-            return Err(DbError::Invalid(
-                "Propose a fix for between 1 and 100 comments.".into(),
-            ));
-        }
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
-            .map_err(sql("begin comment proposal"))?;
-        let threads = ids
-            .iter()
-            .map(|id| self.comment(design, id))
-            .collect::<Result<Vec<_>, _>>()?;
-        self.require_comment_batches(design, ids, &threads)?;
-        let (draft, _, _) = self.draft(design, branch)?;
-        if !matches!(draft.status, BranchStatus::Active | BranchStatus::Proposed) {
-            return Err(DbError::Invalid(
-                "Choose a branch that is still open.".into(),
-            ));
-        }
-        for Comment { id, status, .. } in threads {
-            let agent = match status {
-                Status::Working {
-                    session: owner,
-                    expires,
-                    agent,
-                    ..
-                } if owner == session && expires > now_ms() => agent,
-                Status::Proposed { branch_id, .. } if branch_id == branch => continue,
-                _ => {
-                    return Err(DbError::Invalid(format!(
-                        "Claim comment {id} before proposing a fix."
-                    )));
-                }
-            };
-            self.write_comment_status(
-                design,
-                &id,
-                &Status::Proposed {
-                    branch_id: branch.into(),
-                    agent: Some(agent),
-                },
-            )?;
-        }
-        if draft.status == BranchStatus::Active {
-            self.set_draft_status(
-                design,
-                branch,
-                &[BranchStatus::Active],
-                BranchStatus::Proposed,
-                None,
-            )?;
-        }
-        tx.commit().map_err(sql("commit comment proposal"))
-    }
-
     pub fn set_comment_resolved(
         &self,
         design: &str,
@@ -1192,12 +1097,7 @@ impl Db {
     }
 
     pub fn dismiss_comment(&self, design: &str, id: &str) -> Result<(), DbError> {
-        self.change_comment(design, id, |prior| {
-            if matches!(prior, Status::Proposed { .. }) {
-                return Err(DbError::Invalid(
-                    "Discard the proposed branch before dismissing this comment.".into(),
-                ));
-            }
+        self.change_comment(design, id, |_| {
             Ok(Status::Dismissed {
                 by: "user".into(),
                 at: now_ms(),
@@ -1216,9 +1116,6 @@ impl Db {
         transaction_ids: &[String],
     ) -> Result<Status, DbError> {
         self.change_comment(design, id, |prior| {
-            if matches!(prior, Status::Proposed { .. }) {
-                return Err(DbError::Invalid("Apply or discard the proposed branch first.".into()));
-            }
             if session.is_some_and(|session| matches!(&prior, Status::Working { session: owner, expires, .. } if owner != session && *expires > now_ms())) {
                 return Err(DbError::Invalid("Another agent is working on this comment.".into()));
             }
@@ -1232,66 +1129,16 @@ impl Db {
                 if !matches!(&prior, Status::Working { session: owner, expires, .. } if owner == session && *expires > now_ms()) {
                     return Err(DbError::Invalid("Claim the comment before resolving it.".into()));
                 }
-                if !self.comment(design, id)?.allow_direct || transaction_ids.is_empty() {
-                    return Err(DbError::Invalid("Propose a draft fix. Direct resolution requires the reviewer's permission and the Main transaction IDs.".into()));
-                }
             }
             for txn in transaction_ids {
                 if !self.conn.query_row(
                     "SELECT EXISTS(SELECT 1 FROM canvas_transaction WHERE design_id = ?1 AND user_id = ?2 AND target_key = 'main' AND transaction_id = ?3)",
                     params![design, LOCAL_USER, txn], |r| r.get::<_, bool>(0),
                 ).map_err(sql("check comment transaction"))? {
-                    return Err(DbError::Invalid(format!("Transaction {txn} is not on Main in this design.")));
+                    return Err(DbError::Invalid(format!("Transaction {txn} is not in this design.")));
                 }
             }
-            Ok(Status::Resolved { by: by.into(), at: now_ms(), transaction_ids: transaction_ids.to_vec(), version_id: None })
+            Ok(Status::Resolved { by: by.into(), at: now_ms(), transaction_ids: transaction_ids.to_vec() })
         })
-    }
-
-    pub(crate) fn finish_branch_comments(
-        &self,
-        design: &str,
-        branch: &str,
-        version_id: Option<&str>,
-    ) -> Result<(), DbError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id FROM comment_thread WHERE design_id = ?1 AND user_id = ?2
-             AND CASE WHEN json_valid(status) THEN CASE WHEN json_extract(status, '$.kind') = 'proposed' THEN json_extract(status, '$.branchId') END END = ?3"
-        ).map_err(sql("find branch comments"))?;
-        let ids = stmt
-            .query_map(params![design, LOCAL_USER, branch], |r| {
-                r.get::<_, String>(0)
-            })
-            .map_err(sql("find branch comments"))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sql("read branch comments"))?;
-        if ids.is_empty() {
-            return Ok(());
-        }
-        let status = if let Some(version_id) = version_id {
-            let mut stmt = self.conn.prepare(
-                "SELECT transaction_id FROM canvas_transaction WHERE design_id = ?1 AND user_id = ?2 AND target_key = ?3 ORDER BY revision"
-            ).map_err(sql("read proposed transactions"))?;
-            let transaction_ids = stmt
-                .query_map(
-                    params![design, LOCAL_USER, format!("draft:{branch}")],
-                    |r| r.get::<_, String>(0),
-                )
-                .map_err(sql("read proposed transactions"))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(sql("read proposed transactions"))?;
-            Status::Resolved {
-                by: "user".into(),
-                at: now_ms(),
-                transaction_ids,
-                version_id: Some(version_id.into()),
-            }
-        } else {
-            Status::Open
-        };
-        for id in ids {
-            self.write_comment_status(design, &id, &status)?;
-        }
-        Ok(())
     }
 }

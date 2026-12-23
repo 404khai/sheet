@@ -40,8 +40,7 @@ const INDENT: f32 = 14.0;
 
 #[cfg(not(target_os = "macos"))]
 fn titlebar(t: &Theme, s: &App, ed: &Editor, chrome: rune::ChromeInsets, layers: bool, single_panel: bool) -> El {
-    // Flat chrome: plain icon buttons, flat tabs, and two 28pt actions on the right. Only
-    // Commit, when there is something to commit, takes colour.
+    // Flat chrome: plain icon buttons, flat tabs, and two 28pt actions on the right.
     let bar = row()
         .w_full()
         .h(BAR)
@@ -61,13 +60,13 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, chrome: rune::ChromeInsets, layers:
         }))
         .child(home_button(t))
         .child(el().w(1.0).h(16.0).mx(6.0).fill(t.line))
+        .child(crate::breadcrumb::project(t, ed.files.as_ref().map(|f| &f.root), 140.0))
+        .children(ed.git.branch.as_deref().map(|name| row().shrink().min_w(0.0).items_center().gap(2.0).child(crate::breadcrumb::slash(t)).child(crate::breadcrumb::branch(t, name, 140.0))))
         .child(crate::tabs::strip(t, s, Some(new_button(t)), ed.agent_motion.reduced.get()))
         .child(el().w(12.0))
         .children(page_button(t, ed, single_panel && layers))
-        .children(branch_button(t, ed))
         .children(play_button(t, ed, &s.prefs.shortcuts))
         .child(crate::sharing::button(t, ed))
-        .child(commit_button(t, ed, &s.prefs.shortcuts).ml(2.0))
 }
 
 fn home_button(t: &Theme) -> El {
@@ -96,16 +95,6 @@ fn page_button(t: &Theme, ed: &Editor, obscured: bool) -> Option<El> {
         }))
 }
 
-fn branch_button(t: &Theme, ed: &Editor) -> Option<El> {
-    ed.branch.as_ref().map(|branch| {
-        #[cfg(target_os = "macos")]
-        let button = bar_icon(t, "titlebar/main", "branch", true, &format!("Editing {} · Return to Main", branch.name));
-        #[cfg(not(target_os = "macos"))]
-        let button = ghost(t, "titlebar/main", "Return to Main").help(format!("Editing {}", branch.name));
-        button.on_press(|s: &mut App| s.with_editor(|ed, db| ed.switch_branch(db, None)))
-    })
-}
-
 /// A 28pt titlebar icon: muted at rest, ink on hover or while `on`.
 fn bar_icon(t: &Theme, key: &str, glyph: &'static str, on: bool, help: &str) -> El {
     el().key(key.to_owned()).size(28.0, 28.0).radius(7.0).continuous_corners().center()
@@ -130,68 +119,6 @@ fn play_button(t: &Theme, ed: &Editor, keys: &Bindings) -> Option<El> {
         .child(label(if playing { "Stop" } else { "Play" }, ty::SM, tint).group_color(t.ink));
     let button = if playing { button.fill(t.hover) } else { button };
     Some(button.on_press(|s: &mut App, tx: &mut Tx| s.toggle_play(tx)))
-}
-
-/// The titlebar's Commit button: records what is open (Main or the branch) in its history.
-fn commit_button(t: &Theme, ed: &Editor, keys: &Bindings) -> El {
-    let shape = row().key("commit/open").h(28.0).px(12.0).gap(5.0).radius(7.0).continuous_corners().items_center();
-    if !ed.dirty {
-        // Nothing to commit: quiet text, no slab.
-        return shape
-            .help("No changes since the last commit")
-            .child(icon("check", 12.0, t.muted_fg.alpha(0.55)))
-            .child(label("Committed", ty::SM, t.muted_fg.alpha(0.55)));
-    }
-    // The same glossy accent slab as every other primary action.
-    crate::widgets::accent_shell(t, shape)
-        .help(keys.hint(Command::Save, "Commit the design"))
-        .child(label("Commit", ty::SM, t.accent_fg))
-        .on_press(|s: &mut App, tx: &mut Tx| {
-            s.with_editor(|e, db| e.toggle_commit(db));
-            if s.editor().is_some_and(|e| e.committing) {
-                tx.focus("version-name", false);
-            }
-        })
-}
-
-/// The commit dialog: a message, what it goes to, and the last few commits there.
-fn commit_dialog(t: &Theme, ed: &Editor) -> El {
-    let input = text_input(&ed.version_name, ty::MEDIUM)
-        .key("version-name")
-        .w_full()
-        .color(t.ink)
-        .placeholder(format!("Version {}", ed.versions.len() + 1), t.muted_fg)
-        .label("Version name")
-        .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.version_name)))
-        .on_submit(|s: &mut App, _| s.with_editor(|e, db| e.save_version(db)));
-    let mut recent = col().w_full().gap(2.0);
-    for v in ed.versions.iter().take(4) {
-        recent = recent.child(
-            row().key(format!("commit/recent/{}", v.id)).w_full().h(26.0).gap(8.0).items_center()
-                .child(el().size(6.0, 6.0).radius(3.0).fill(t.muted_fg.alpha(0.6)))
-                .child(label(v.message.clone(), ty::SM, t.ink).truncate().grow(1.0).min_w(0.0))
-                .child(label(crate::panels::ago(v.created_at), ty::XS, t.muted_fg)),
-        );
-    }
-    if ed.versions.is_empty() {
-        recent = recent.child(label("No commits yet.", ty::XS, t.muted_fg));
-    }
-    col().w(420.0).padding(18.0).gap(12.0)
-        .child(label("Commit", ty::TITLE, t.ink))
-        .child(label("Records the design as it is now. Go back to any commit from History.", ty::SM, t.muted_fg).wrap().w_full())
-        .child(field_input(t, input, "version-name").h(34.0))
-        .child(col().w_full().gap(4.0).child(label("Recent", ty::LABEL, t.muted_fg)).child(recent))
-        .child(row().w_full().gap(6.0).pt(4.0)
-            .child(el().grow(1.0))
-            .child(ghost(t, "commit/cancel", "Cancel").on_press(|s: &mut App| {
-                if let Some(e) = s.editor_mut() {
-                    e.committing = false;
-                }
-            }))
-            .child(primary(t, "commit/save", "Commit").on_press(|s: &mut App, tx: &mut Tx| {
-                crate::widgets::bump(tx);
-                s.with_editor(|e, db| e.save_version(db));
-            })))
 }
 
 
@@ -1215,23 +1142,9 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     if let Some(preview) = &ed.reset_preview {
         root = root.child(crate::component_props::reset_dialog(t, preview));
     }
-    if ed.committing {
-        root = root.child(modal(t, "commit", commit_dialog(t, ed), |s: &mut App| {
-            if let Some(e) = s.editor_mut() {
-                e.committing = false;
-            }
-        }));
-    }
     if let Some(d) = &ed.svg_draft {
         // No dismiss on the backdrop: a stray click must not throw away pasted markup.
         root = root.child(modal(t, "svg", crate::inspector::svg_dialog(t, d), |_: &mut App| {}));
-    }
-    if ed.review.is_some() && let Some(r) = crate::panels::review(t, ed, cx.window_size()) {
-        root = root.child(modal(t, "review", r, |s: &mut App| {
-            if let Some(e) = s.editor_mut() {
-                e.review = None;
-            }
-        }));
     }
     if let Some(review) = &ed.visual_review {
         root = root.child(crate::repository::dialog(t, review, cx.window_size()));
@@ -2648,7 +2561,6 @@ mod tests {
             rt.frame(0.064);
             let ed = rt.state.editor().expect("editor");
             assert!(ed.gesture.is_idle());
-            assert_eq!(ed.dirty, apply);
             assert_eq!(ed.revision(), revision + i64::from(apply));
             assert_eq!(ed.stage_rgba().map(|c| c.to_hex()), apply.then(|| preview.to_hex()));
         }

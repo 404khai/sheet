@@ -1,0 +1,109 @@
+use super::super::tests::{commit, fixture, frame, git, insert};
+use super::*;
+use crate::Listing;
+use crate::repository::projects::Scope;
+
+fn sync(db: &Db) {
+    db.sync_projects(Scope::Everything).expect("sync");
+}
+
+fn log(root: &Path, folder: &str) -> History {
+    let header = std::fs::read(root.join(FOLDER).join(folder).join("document.json")).expect("header");
+    let header: serde_json::Value = serde_json::from_slice(&header).expect("JSON");
+    read(root, folder, header["id"].as_str().unwrap_or_default()).expect("read").expect("repository")
+}
+
+fn subjects(history: &History) -> Vec<&str> {
+    history.commits.iter().map(|c| c.subject.as_str()).collect()
+}
+
+#[test]
+fn lists_the_commits_of_one_design_and_whether_its_files_are_committed() {
+    let (_tmp, root, db, id) = fixture();
+    std::fs::write(root.join("app.js"), "code").expect("code");
+    commit(&root, "Only code");
+    let history = log(&root, "checkout");
+    assert_eq!(subjects(&history), ["Add checkout"]);
+    assert_eq!((history.branch.as_deref(), history.changes), (Some("main"), Changes::None));
+    assert_eq!(history.commits[0].author, "Sheet Test");
+    insert(&db, &id, frame("Help"));
+    sync(&db);
+    assert_eq!(log(&root, "checkout").changes, Changes::Uncommitted);
+    commit(&root, "Add help");
+    git(&root, &["switch", "-q", "--detach"]);
+    let history = log(&root, "checkout");
+    assert_eq!(subjects(&history), ["Add help", "Add checkout"]);
+    assert_eq!((history.branch, history.changes), (None, Changes::None));
+}
+
+#[test]
+fn a_renamed_design_keeps_its_history() {
+    let (_tmp, root, db, id) = fixture();
+    let first = log(&root, "checkout").commits[0].hash.clone();
+    db.rename(&id, "Payment").expect("rename");
+    sync(&db);
+    commit(&root, "Rename");
+    assert_eq!(subjects(&log(&root, "payment")), ["Rename", "Add checkout"]);
+    let old = at(&root, "payment", &id, &first).expect("read").expect("design");
+    assert_eq!(old.document.name, "Checkout");
+    assert_eq!(old.assets.len(), 1);
+}
+
+#[test]
+fn folders_without_git_commits_or_tracked_files_are_not_errors() {
+    let tmp = tempfile::tempdir().expect("folder");
+    std::fs::create_dir_all(tmp.path().join("designs/home")).expect("folder");
+    std::fs::write(tmp.path().join("designs/home/document.json"), "{}").expect("file");
+    assert_eq!(read(tmp.path(), "home", "").expect("read"), None);
+    git(tmp.path(), &["init", "-q", "-b", "main"]);
+    let history = log(tmp.path(), "home");
+    assert!(history.commits.is_empty());
+    assert_eq!(history.changes, Changes::Uncommitted);
+    std::fs::write(tmp.path().join(".gitignore"), "designs/\n").expect("ignore");
+    assert_eq!(log(tmp.path(), "home").changes, Changes::Ignored);
+}
+
+#[test]
+fn restoring_a_commit_is_an_uncommitted_change_and_keeps_uncommitted_edits() {
+    let (_tmp, root, db, id) = fixture();
+    let first = log(&root, "checkout").commits[0].hash.clone();
+    insert(&db, &id, frame("Committed"));
+    sync(&db);
+    commit(&root, "Second");
+    let revision = || db.revision(&id).expect("revision").expect("design");
+
+    let restored = db.restore_commit(&id, &first, revision()).expect("restore");
+    assert_eq!((restored.document.nodes.len(), restored.kept), (1, None));
+    sync(&db);
+    let history = log(&root, "checkout");
+    assert_eq!((history.commits.len(), history.changes), (2, Changes::Uncommitted));
+
+    insert(&db, &id, frame("Never committed"));
+    assert!(db.restore_commit(&id, &first, revision() - 1).is_err(), "a stale revision is refused");
+    let second = history.commits[0].hash.clone();
+    let restored = db.restore_commit(&id, &second, revision()).expect("restore");
+    let kept = restored.kept.expect("copy");
+    let copy = db.list(Listing::Active).expect("designs").into_iter().find(|d| d.name == kept).expect("in the library");
+    assert!(db.get(&copy.id).expect("copy").document.to_json().contains("Never committed"));
+    assert!(db.design_files(&copy.id).expect("files").is_none(), "the copy stays out of the project");
+    sync(&db);
+    assert_eq!(log(&root, "checkout").changes, Changes::None);
+}
+
+#[test]
+fn a_design_does_not_inherit_the_history_of_one_it_resembles() {
+    let (_tmp, root, db, _) = fixture();
+    let twin = db.create_in_project("Checkous", Some(&root)).expect("design").id;
+    insert(&db, &twin, frame("Checkout"));
+    sync(&db);
+    commit(&root, "Add twin");
+    let blank = db.create_in_project("Blank", Some(&root)).expect("design").id;
+    insert(&db, &blank, frame("Checkout"));
+    sync(&db);
+    commit(&root, "Add blank");
+    db.rename(&blank, "Plain").expect("rename");
+    sync(&db);
+    commit(&root, "Rename blank");
+    assert_eq!(subjects(&log(&root, "checkous")), ["Add twin"]);
+    assert_eq!(subjects(&log(&root, "plain")), ["Rename blank", "Add blank"]);
+}

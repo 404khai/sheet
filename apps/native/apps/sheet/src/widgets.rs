@@ -539,7 +539,8 @@ impl Notice {
     /// message that says what went wrong is never shown as a success), then completions,
     /// else a plain note.
     pub fn of(message: &str) -> Notice {
-        if message.starts_with("Saved “") && message.contains("” as a version of ") {
+        // The name of a design or folder must not colour its own confirmation.
+        if ["Saved to ", "Restored “", "Exported "].iter().any(|done| message.starts_with(done)) {
             return Notice::Success;
         }
         let m = format!(" {} ", message.to_ascii_lowercase());

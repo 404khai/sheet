@@ -45,6 +45,10 @@ pub fn cli_main(args: impl IntoIterator<Item = String>) -> i32 {
         return git::run(args.skip(1));
     }
     let path = sheet_db::default_path();
+    // Opening first creates the library a new installation does not have yet.
+    let _projects = Db::open(&path)
+        .and_then(|_| sheet_db::repository::projects::SyncWorker::start(&path))
+        .inspect_err(|e| eprintln!("[sheet-mcp] project folders are not syncing ({e})"));
     if args.any(|a| a == "--stdio") {
         eprintln!("[sheet-mcp] stdio ready, database {}", path.display());
         return match serve_stdio(path, Presence::default(), std::io::stdin().lock(), std::io::stdout().lock()) {
@@ -74,7 +78,7 @@ static TOOLS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_jso
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const WORKERS: usize = 16;
 
-pub const INSTRUCTIONS: &str = r#"Use getSelection for the current editor or selection, listDesigns for a named design. Keep draftId on every call for a branch, omit for Main.
+pub const INSTRUCTIONS: &str = r#"Use getSelection for the current editor or selection, listDesigns for a named design.
 
 Design craft first:
 - Let one subject or typographic idea dominate so the purpose and next action read in 3 seconds. Take color from material or light: 2-3 restrained grounds (main, stepped surface, optional deep contrast rail) + one purposeful accent; avoid preset purple, neon, heavy glow, and pure-white cards on cream.
@@ -82,7 +86,7 @@ Design craft first:
 - Budget exact frame width and height with zero dead voids, clipping, or unlabeled charts. Give original artwork and covers multi-tone depth (light/mid/dark tones, consistent light direction, detail across silhouette, parts and fine marks) so nothing reads flat.
 
 Fast, low-token builds:
-- When listDesigns shows revision 0 (blank), skip all other discovery tools (getTreeSummary, checkFonts for system fonts, gitStatus) and go straight to writeHtml.
+- When listDesigns shows revision 0 (blank), skip all other discovery tools (getTreeSummary, checkFonts for system fonts) and go straight to writeHtml.
 - On a blank desktop canvas for a single-screen frame, write ONE complete sized root (<div data-name="…" style="width:1200px;height:800px">) with <style> (:root variables + shared classes) in a single writeHtml call with preview:"final".
 - For mobile presets (createFrame, respecting device.safeArea) or multi-section pages, call createFrame first (omit left/top for free space), then 1-2 cohesive writeHtml calls inside frameId with preview:"final" on the last call. Add data-name on major containers; writeHtml returns namedIds and stylesheetIds.
 - Keep HTML/CSS lean without sacrificing craft: put shared styles in <style> classes instead of repeating inline styles, use <sheet-icon name='search'/> for bundled icons, and ALWAYS use <i class='bar' data-sheet-repeat='height:14 28 20 ...'/> for waveforms, bars, or repeated marks instead of hand-writing dozens of elements. Use CSS linear-gradient/radial-gradient on <div> layers for gradients and crisp inline <svg> with solid fills/strokes (10-30 intentional shapes, not hundreds of micro-paths; avoid <defs>/url(#...), clip-path, and border-triangle hacks).
@@ -91,7 +95,7 @@ For a separate screen, variant or design system, omit parentId, replaceId and ro
 
 Inspect the returned PNG once for dead voids, alignment, contrast, clipping, or missing details. Fix a real defect in at most ONE targeted call (writeHtml replaceId on the affected namedIds container + preview:"final", or setText/setVariables). When preview:"final" returns finished:true and the frame looks sharp, stop immediately—do NOT call finishWork.
 
-Reuse variables/components (setVariables for tokens). Use expectedRevision for dependent writes; reuse transaction.id/idempotencyKey only on identical retries. For website copies use captureWebsite; for code sync review previewComponentSync first; for review comments claim, fix on a branch, and proposeFix."#;
+Reuse variables/components (setVariables for tokens). Use expectedRevision for dependent writes; reuse transaction.id/idempotencyKey only on identical retries. For website copies use captureWebsite; for code sync review previewComponentSync first; for review comments claim, fix, and resolveComment. Sheet keeps no versions: designs in a project are files in its Git repository (listDesigns shows the folder), so commit or branch there with Git when the user asks."#;
 
 #[derive(Debug)]
 pub enum ServeError {

@@ -59,7 +59,6 @@ struct Request {
     view: View,
     preview: PreviewOptions,
     revision: i64,
-    draft: Option<String>,
 }
 
 impl Request {
@@ -84,7 +83,6 @@ impl Request {
             view: View::from_args(args),
             preview: PreviewOptions::new(scale, limit, region)?,
             revision,
-            draft: opt_str(args, "draftId").map(str::to_owned),
         })
     }
 }
@@ -152,8 +150,7 @@ impl Screenshots {
 
     fn written_frame(&self, db: &Db, args: &Value, result: &Value) -> Result<(String, Arc<Preview>), ToolError> {
         let design = str_arg(args, "designId")?;
-        let draft = opt_str(args, "draftId");
-        let (doc, revision) = load(db, design, draft)?;
+        let (doc, revision) = load(db, design)?;
         if result["revision"] != revision {
             return Err(ToolError(format!("the design is now at revision {revision}")));
         }
@@ -167,7 +164,7 @@ impl Screenshots {
         if root == first && result["rootIds"].as_array().is_some_and(|ids| ids.len() > 1) {
             return Err(ToolError("the original edit spans multiple frames".into()));
         }
-        let request = json!({ "rootId":root, "draftId":draft, "maxPixels":1_600_000 });
+        let request = json!({ "rootId":root, "maxPixels":1_600_000 });
         Ok((root.to_owned(), self.png(db, &doc, revision, &request)?))
     }
 

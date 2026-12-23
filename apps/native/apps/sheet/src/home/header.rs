@@ -53,8 +53,13 @@ pub(super) fn options(t: &Theme, h: &Home) -> El {
     })
 }
 
-pub(super) fn empty(t: &Theme, compact: bool) -> El {
+pub(super) fn empty(t: &Theme, h: &Home, compact: bool) -> El {
+    let title = match h.projects.iter().find(|p| p.current) {
+        Some(project) => format!("No designs in {} yet", project.name()),
+        None => "No designs yet".into(),
+    };
     col().w_full().items_center()
         .child(crate::onboarding::library_art(t, if compact { 0.36 } else { 0.60 }))
-        .child(label("No designs yet", ty::TITLE, t.ink).role("heading").mt(if compact { 8.0 } else { 18.0 }).truncate_fade())
+        .child(label(title, ty::TITLE, t.ink).role("heading").mt(if compact { 8.0 } else { 18.0 }).truncate_fade())
+        .children(h.projects.is_empty().then(|| crate::projects::open_button(t).mt(16.0)))
 }

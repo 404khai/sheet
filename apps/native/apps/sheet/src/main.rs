@@ -14,6 +14,7 @@ mod benchmarks;
 mod workflow_tests;
 mod agent_motion;
 mod app_icon;
+mod breadcrumb;
 mod code_clipboard;
 mod figma_import;
 mod paper_import;
@@ -30,7 +31,6 @@ mod variable_modes;
 mod editor;
 mod history;
 mod repository;
-mod review;
 mod editor_view;
 mod device_preview;
 mod frame_grids;
@@ -40,6 +40,7 @@ mod menu;
 mod onboarding;
 mod motion;
 mod playback;
+mod projects;
 mod prototype;
 mod inspector;
 mod palette;
@@ -111,11 +112,10 @@ pub struct App {
     last_db_stamp: Option<(u64, i64)>,
     external_edits: editor::ExternalEdits,
     git_job: Option<repository::Job>,
-    git_picker: repository::picker::Picker,
-    git_review: Option<sheet_db::repository::PublicationReview>,
-    git_notice_since: i64,
     git_home_error: Option<(String, f64)>,
     save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// Syncs project folders while the app runs.
+    _projects: Option<sheet_db::repository::projects::SyncWorker>,
     last_press_haptic: Option<f64>,
     pan_key: Option<rune::PhysicalKeyCode>,
     zoom_key: Option<rune::PhysicalKeyCode>,
@@ -241,6 +241,9 @@ impl App {
             Err(e) => home.error = Some(e.clone()),
         }
         let presence = sheet_server::Presence::default();
+        let projects = (!headless && db.is_ok()).then(|| sheet_db::repository::projects::SyncWorker::start(&path)).and_then(|started| {
+            started.inspect_err(|e| home.error = Some(format!("Project folders are not syncing ({e}). Reopen Sheet to try again."))).ok()
+        });
         let server = if headless || db.is_err() {
             Err("not started".into())
         } else {
@@ -263,11 +266,9 @@ impl App {
             last_db_stamp: None,
             external_edits: Default::default(),
             git_job: None,
-            git_picker: Default::default(),
-            git_review: None,
-            git_notice_since: sheet_db::now_ms(),
             git_home_error: None,
             save_wake: None,
+            _projects: projects,
             last_press_haptic: None,
             pan_key: None,
             zoom_key: None,
@@ -371,7 +372,6 @@ impl App {
             let play = ed.prototype.as_ref()?;
             Some(sheet_server::presence::PlayState {
                 design_id: ed.design.id.clone(),
-                draft_id: ed.branch.as_ref().map(|draft| draft.id.clone()),
                 frame_id: play.current.clone(),
                 hovered_node_id: play.hovered.clone(),
                 focused_node_id: play.focused.clone(),
@@ -437,7 +437,7 @@ impl App {
                 ed.reload_external(db);
                 // The player drew another screen meanwhile: hand it this one's plan again.
                 ed.sync_shaders();
-                if !(ed.refresh_branches(db) & ed.refresh_comments(db)) {
+                if !ed.refresh_comments(db) {
                     *last_db_stamp = None;
                 }
                 Ok(ed)
@@ -454,10 +454,10 @@ impl App {
                 if let Some(msg) = collapsed_err {
                     ed.status = Some(msg);
                 }
-                if !(ed.refresh_branches(db) & ed.refresh_comments(db)) {
+                if !ed.refresh_comments(db) {
                     *last_db_stamp = None;
                 }
-                ed.refresh_versions(db);
+                ed.refresh_files(db);
                 ed.load_cameras(db);
                 ed.load_frame_grids(db);
                 if self.last_canvas_size[0] > 0.0 && self.last_canvas_size[1] > 0.0 {
@@ -585,7 +585,7 @@ impl App {
         }
     }
 
-    fn show_error(&mut self, message: String) {
+    pub(crate) fn show_error(&mut self, message: String) {
         if let Some(settings) = &mut self.settings {
             settings.messages = vec![message];
             return;
@@ -607,7 +607,13 @@ impl App {
     fn create_named(&mut self, name: &str) {
         if self.figma_import.is_importing() { return; }
         let created = match &self.db {
-            Ok(db) => db.create(name).map_err(|e| e.to_string()),
+            Ok(db) => match self.editor() {
+                // A new design joins the project on screen, whichever Home last showed.
+                Some(ed) => Ok(ed.files.as_ref().map(|f| f.root.clone())),
+                None => db.current_project().map(|p| p.map(|p| p.root)),
+            }
+                .and_then(|root| db.create_in_project(name, root.as_deref()))
+                .map_err(|e| e.to_string()),
             Err(e) => Err(e.clone()),
         };
         match created {
@@ -695,7 +701,10 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if s.figma_import.is_importing() { return changed; }
     changed |= s.poll_paper_imports(tx);
     changed |= repository::poll(s, tx);
-    changed |= repository::picker::poll(s, tx);
+    changed |= match &mut s.screen {
+        Screen::Editor(e) => repository::follow_branch(e),
+        Screen::Home(h) => h.follow_branch(),
+    };
     if let Some((_, until)) = &mut s.git_home_error {
         if *until == 0.0 { *until = clock + 6.0; }
         if *until <= clock || !matches!(s.screen, Screen::Home(_)) {
@@ -746,19 +755,6 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         None
     };
     let mut refresh_ok = true;
-    if pending_stamp.is_some() || s.git_review.as_ref().is_some_and(|review| review.expires <= now) {
-        match db.pending_publication() {
-            Ok(review) if review != s.git_review => {
-                s.git_review = review;
-                changed = true;
-            }
-            Ok(_) => {}
-            Err(_) => refresh_ok = false,
-        }
-    }
-    if let Some(review) = &s.git_review {
-        tx.wake_after(Duration::from_millis((review.expires - now).max(100) as u64));
-    }
     if pending_stamp.is_some() {
         for ed in background.iter_mut() {
             refresh_ok &= ed.refresh_name(db, &mut changed);
@@ -781,7 +777,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             }
             changed |= external_edits.poll(e, db, clock, event.is_some(), tx);
             if !navigating && e.images_arrived() {
-                e.refresh_awaiting_previews(db);
+                panels::refresh_awaiting_export_preview(e);
                 changed = true;
             }
             if !navigating {
@@ -802,21 +798,11 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             // Agents resolve comments over MCP; pick that up when the database has moved.
             if pending_stamp.is_some() {
                 refresh_ok &= e.refresh_name(db, &mut changed);
-                let previous = e.branches.clone();
-                refresh_ok &= e.refresh_branches(db);
-                changed |= previous != e.branches;
                 let before = e.comments.clone();
                 refresh_ok &= e.refresh_comments(db);
                 changed |= before != e.comments;
-                match repository::agent_notice(e, db, &mut s.git_notice_since) {
-                    Ok(true) => {
-                        changed = true;
-                        tx.wake_after(Duration::ZERO);
-                    }
-                    Ok(false) => {}
-                    Err(error) if error.is_busy() => refresh_ok = false,
-                    Err(error) => eprintln!("Could not read Git notifications ({error})."),
-                }
+                changed |= e.refresh_files(db);
+                e.git.stale = true;
             }
             // A notice leaves on its own after six seconds.
             match (&e.status, &e.status_seen) {
@@ -842,8 +828,11 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                 tx.wake_after(Duration::from_millis(100));
             }
             if pending_stamp.is_some() {
-                if let Ok(heads) = db.design_heads(sheet_db::Listing::Active) {
-                    if heads != h.designs {
+                if let (Ok(heads), Ok(projects)) = (db.project_heads(), db.projects()) {
+                    if heads != h.designs || projects != h.projects {
+                        h.projects = projects;
+                        h.branch_checked = None;
+                        h.follow_branch();
                         h.replace_designs(db, heads);
                         changed = true;
                     }
@@ -938,12 +927,6 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(progress) = figma_import::progress_dialog(&s.theme(cx), &s.figma_import) {
         root = root.child(progress);
     }
-    if let Some(dialog) = s.git_picker.view(&s.theme(cx)) {
-        root = root.child(dialog);
-    }
-    if let Some(review) = &s.git_review {
-        root = root.child(repository::approval::view(&s.theme(cx), review));
-    }
     // Last, and live over dialogs: a check started in Settings answers here.
     if let Some(card) = update {
         root = root.child(card.pin(None, None, Some(20.), Some(20.)).modal_exempt(true));
@@ -954,20 +937,6 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
 /// Tab navigation precedes focused controls. A recording owns the whole window.
 fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.figma_import.is_importing() { return true; }
-    if s.git_review.is_some() {
-        if ev.key == Key::Escape {
-            repository::approval::decline(s);
-            return true;
-        }
-        return false;
-    }
-    if s.git_picker.visible() {
-        if ev.key == Key::Escape {
-            repository::picker::dismiss(s);
-            return true;
-        }
-        return false;
-    }
     if s.settings.is_some() {
         return settings::shortcuts::capture(s, ev, tx);
     }
@@ -997,15 +966,6 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             _ => return false,
         }
         return true;
-    }
-    if s.editor().is_some_and(|e| e.review.is_some()) {
-        if ev.key == Key::Escape {
-            if let Some(e) = s.editor_mut() {
-                e.review = None;
-            }
-            return true;
-        }
-        return false;
     }
     if s.palette.is_some() || s.menu.is_some() || s.paint_picker.is_some() || s.figma_import.link_dialog.is_some() || s.figma_import.review.as_ref().is_some_and(relink::Dialog::visible)
         || s.editor().is_some_and(|e| e.property_editor.is_some() || e.layout_preview.is_some() || e.reset_preview.is_some() || e.svg_draft.is_some())
@@ -1057,7 +1017,6 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
 
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.figma_import.is_importing() { return true; }
-    if s.git_review.is_some() || s.git_picker.visible() { return false; }
     if s.settings.is_some() {
         if settings::shortcuts::capture(s, ev, tx) { return true; }
         if ev.key == Key::Escape { s.settings = None; return true; }
@@ -1066,7 +1025,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(&s.screen, Screen::Home(h) if h.confirm_delete.is_some()) {
         return false;
     }
-    if s.editor().is_some_and(|e| e.review.is_some() || e.visual_review.is_some() || e.comment_picture_open()) {
+    if s.editor().is_some_and(|e| e.visual_review.is_some() || e.comment_picture_open()) {
         return false;
     }
     if s.figma_import.link_dialog.is_some() || s.figma_import.review.as_ref().is_some_and(relink::Dialog::visible) {
@@ -1158,13 +1117,6 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if command == Some(Command::Play) { return Command::Play.run(s, tx); }
         return s.editor_mut().is_some_and(|e| e.prototype_key(ev, tx));
-    }
-    if ev.key == Key::Escape
-        && let Some(e) = s.editor_mut()
-        && e.committing
-    {
-        e.committing = false;
-        return true;
     }
     if ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl)
         && tx.focused().is_some_and(|k| matches!(k, "comment-draft" | "comment-pin-draft"))
@@ -1305,6 +1257,28 @@ fn scene_layers(s: &mut App) {
         let pick = e.rows.iter().find(|(id, depth)| *depth == 2 && e.index.children(id).len() > 1).map(|(id, _)| id.clone());
         e.select(pick);
     }
+}
+
+fn scene_history(s: &mut App) {
+    scene_editor(s);
+    s.prefs.always_show_title_bar = true;
+    s.with_editor(|e, db| {
+        e.left_open = true;
+        e.right_open = true;
+        e.set_right(db, editor::RightTab::History);
+    });
+    // A snapshot does not wait for background reads.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while s.editor().is_some_and(|e| e.files.is_some() && e.git.read.is_none()) && std::time::Instant::now() < end {
+        repository::poll(s, &mut Tx::default());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn scene_history_menu(s: &mut App) {
+    scene_history(s);
+    #[cfg(target_os = "macos")]
+    breadcrumb::pick_design(s, false, false);
 }
 
 fn scene_layers_light(s: &mut App) {
@@ -1482,7 +1456,7 @@ fn main() {
     let maximize = cfg!(any(target_os = "linux", target_os = "windows")) && !rune::is_headless();
     let size = if maximize { (1120., 660.) } else { (1440., 900.) };
     let spec = AppSpec::<App> {
-        scenes: &[("web-capture", |s| s.web_capture_snoozed = false), ("about", scene_about), ("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("update-checking", scene_update_checking), ("update-offer", scene_update_offer), ("update-progress", scene_update_progress), ("update-ready", scene_update_ready), ("update-current", scene_update_current), ("update-failed", scene_update_failed), ("update-settings", scene_update_settings), ("update-offer-dark", scene_update_offer_dark), ("update-progress-dark", scene_update_progress_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
+        scenes: &[("web-capture", |s| s.web_capture_snoozed = false), ("about", scene_about), ("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("history", scene_history), ("history-menu", scene_history_menu), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("update-checking", scene_update_checking), ("update-offer", scene_update_offer), ("update-progress", scene_update_progress), ("update-ready", scene_update_ready), ("update-current", scene_update_current), ("update-failed", scene_update_failed), ("update-settings", scene_update_settings), ("update-offer-dark", scene_update_offer_dark), ("update-progress-dark", scene_update_progress_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("project-menu", |s| breadcrumb::pick_project(s, breadcrumb::PROJECT)), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
         min_size: Some((960.0, 620.0)),
         on_key: Some(on_key),
         poll: Some(poll),
@@ -1509,7 +1483,6 @@ fn main() {
         .color_scheme(prefs.theme.scheme())
         .titlebar(titlebar)
         .window_backdrop(prefs.window_backdrop())
-        .on_quit_request(check_versions_on_quit)
         .on_quit(save_cameras_on_quit)
         // The window's vibrancy and the titlebar capsules.
         .max_native_materials(12);
@@ -1582,26 +1555,6 @@ fn main() {
     app.run();
 }
 
-fn check_versions_on_quit(app: &mut App, tx: &mut Tx) -> rune::QuitResponse {
-    let App { db: Ok(db), screen, background, .. } = app else { return rune::QuitResponse::Quit };
-    let active = match screen {
-        Screen::Editor(ed) => Some(ed),
-        Screen::Home(_) => None,
-    };
-    let mut failures = Vec::new();
-    for ed in active.into_iter().chain(background) {
-        if let Some(error) = ed.finish_version(db) {
-            failures.push(format!("{}: {error}", ed.design.name));
-        }
-    }
-    if failures.is_empty() {
-        return rune::QuitResponse::Quit;
-    }
-    app.show_error(format!("{} Retry the save or quit again without the failed version.", failures.join(" ")));
-    tx.cancel_quit();
-    rune::QuitResponse::Defer
-}
-
 /// Remembers where each open design's camera was, so the next launch reopens there.
 fn save_cameras_on_quit(app: &mut App, _: &mut Tx) {
     if let Some(ed) = app.editor_mut() { ed.sharing = Default::default(); }
@@ -1632,6 +1585,9 @@ fn save_cameras_on_quit(app: &mut App, _: &mut Tx) {
     for ed in background.iter_mut() {
         ed.finish_saves(db);
     }
+    if let Err(e) = db.sync_projects(sheet_db::repository::projects::Scope::Edits) {
+        eprintln!("sheet: could not write project files on quit ({e}). They sync at the next launch.");
+    }
 }
 
 #[cfg(test)]
@@ -1642,29 +1598,22 @@ fn navigation_preserves_work_even_when_the_tab_looks_empty() {
     let first = app.editor().expect("new").design.id.clone();
     app.with_editor(|e, db| {
         e.add_frame(db, 240.0, 180.0, "Ticket");
-        db.save_version(&first, "Ticket", &e.doc).expect("save version");
         e.undo(db);
         assert!(e.doc.nodes.is_empty());
     });
     app.go_home();
     let db = app.db.as_ref().expect("db");
     assert!(db.get(&first).expect("kept design").summary.archived_at.is_none());
-    assert_eq!(db.versions(&first).expect("history").len(), 1);
 
     app.create();
     let background = app.editor().expect("new").design.id.clone();
-    app.create();
-    let draft_only = app.editor().expect("new").design.id.clone();
     let db = app.db.as_ref().expect("db");
-    db.create_draft(&draft_only, "Proposal").expect("draft");
     let tx = sheet_model::Transaction::new("Agent", vec![sheet_model::Operation::PageSetName { name: Some("Poster".into()) }]);
     db.apply(&background, 0, &tx, "agent").expect("external write");
     app.close_tab(&background);
     app.go_home();
     let db = app.db.as_ref().expect("db");
     assert_eq!(db.get(&background).expect("agent work").document.metadata.page_one_name.as_deref(), Some("Poster"));
-    assert!(db.get(&draft_only).expect("draft parent").summary.archived_at.is_none());
-    assert_eq!(db.drafts(&draft_only).expect("drafts").len(), 1);
 
     app.create();
     let scratch = app.editor().expect("new").design.id.clone();
@@ -1681,16 +1630,16 @@ fn closing_a_tab_releases_snapshots_and_the_last_one_retires_image_loads() {
     let b = db.create("Two").expect("two").id;
     app.open(&a);
     app.open(&b);
-    let held_by_reader = app.db.as_ref().expect("db").snapshot_at(&a, None, 0).expect("shared");
+    let held_by_reader = app.db.as_ref().expect("db").snapshot_at(&a, 0).expect("shared");
     app.images.get("asset:absent");
     assert!(!app.images.is_empty());
     app.close_tab(&a);
-    assert!(app.db.as_ref().expect("db").snapshot_at(&a, None, 0).is_none());
+    assert!(app.db.as_ref().expect("db").snapshot_at(&a, 0).is_none());
     assert_eq!(held_by_reader.name, "One");
     assert!(!app.images.is_empty(), "keep the active tab's images");
     app.close_tab(&b);
     assert!(app.images.is_empty());
-    assert!(app.db.as_ref().expect("db").snapshot_at(&b, None, 0).is_none());
+    assert!(app.db.as_ref().expect("db").snapshot_at(&b, 0).is_none());
     app.open(&a);
     assert_eq!(app.editor().expect("reopen").design.id, a);
 }

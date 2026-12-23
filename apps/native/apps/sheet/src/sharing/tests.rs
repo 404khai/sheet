@@ -124,14 +124,13 @@ fn dismiss_keeps_a_live_link_and_stop_revokes_it_without_changing_the_design() {
     app.create();
     let ed = app.editor_mut().expect("editor");
     let design = ed.design.id.clone();
-    let target = Target { design: design.clone(), branch: None, branch_name: ed.target_name(), page: None };
+    let target = Target { design: design.clone(), page: None };
     let viewer = Viewer::start(&path, "example.org".into(), 0).expect("viewer");
     let link = viewer.share(target).expect("link");
     let url = link.url();
     let connection = Arc::new(Connection { connector: None, viewer });
     let weak = Arc::downgrade(&connection);
     ed.sharing = Sharing {
-        title: ed.target_name(),
         phase: Phase::Live(Box::new(Session {
             connection, link,
             guests: vec![Guest { name: "Sunny Fox".into(), color: 0 }],
