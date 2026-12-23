@@ -283,6 +283,15 @@ pub fn unrendered_property(name: &str) -> bool {
     )
 }
 
+/// A `filter` amount: `<number> | <percentage>`, percentages as fractions of one.
+fn factor(body: &str) -> Option<f32> {
+    let body = body.trim();
+    match body.strip_suffix('%') {
+        Some(p) => p.trim().parse::<f32>().ok().map(|p| p / 100.0),
+        None => body.parse::<f32>().ok(),
+    }
+}
+
 /// The physical longhand a flow-relative one names in `direction` (horizontal writing mode):
 /// `margin-inline-start` is `margin-right` right to left. `None` for other properties.
 pub fn physical_property(name: &str, direction: Direction) -> Option<Cow<'static, str>> {
@@ -456,6 +465,19 @@ impl Default for GridStyle {
     }
 }
 
+/// A `filter` colour-matrix function, in the order the author wrote it. The paint pass hands
+/// these to Rune's `El` colour matrix, which `brightness` scales before they run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ColorFilter {
+    Grayscale(f32),
+    Saturate(f32),
+    Contrast(f32),
+    Sepia(f32),
+    Invert(f32),
+    /// The angle, in radians.
+    HueRotate(f32),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectsStyle {
     pub background_images: Vec<Image>,
@@ -474,6 +496,8 @@ pub struct EffectsStyle {
     pub filter_blur: f32,
     /// `filter: brightness(…)` as a factor; 1 leaves colours unchanged.
     pub brightness: f32,
+    /// `filter` colour-matrix functions (`grayscale`, `saturate`, …), in source order.
+    pub color_filters: Vec<ColorFilter>,
     pub backdrop_blur: f32,
 }
 
@@ -491,6 +515,7 @@ impl Default for EffectsStyle {
             transform_origin: [0.5, 0.5],
             filter_blur: 0.0,
             brightness: 1.0,
+            color_filters: Vec::new(),
             backdrop_blur: 0.0,
         }
     }
@@ -704,6 +729,11 @@ impl ComputedStyle {
     #[inline]
     pub fn filter_blur(&self) -> f32 {
         self.effects.as_deref().map_or(0.0, |e| e.filter_blur)
+    }
+
+    /// Whether a colour-matrix `filter` function (`grayscale`, `saturate`, …) applies.
+    pub fn has_color_filters(&self) -> bool {
+        self.effects.as_deref().is_some_and(|e| !e.color_filters.is_empty())
     }
 
     #[inline]
@@ -1232,31 +1262,35 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     if n == "blur" { len(body).and_then(|l| l.fixed()) } else { None }
                 });
                 if name == "filter" {
+                    let functions: Vec<(String, &str)> = split_ws(v).into_iter().filter_map(crate::tokens::function).collect();
                     let fb = blur.unwrap_or(0.0);
-                    let br = split_ws(v)
-                        .into_iter()
-                        .filter_map(crate::tokens::function)
+                    let br = functions.iter()
                         .find(|(n, _)| n == "brightness")
-                        .and_then(|(_, body)| {
-                            let b = body.trim();
-                            match b.strip_suffix('%') {
-                                Some(p) => p.trim().parse::<f32>().ok().map(|p| p / 100.0),
-                                None => b.parse::<f32>().ok(),
-                            }
-                        })
+                        .and_then(|(_, body)| factor(body))
                         .filter(|b| b.is_finite())
                         .map_or(1.0, |b| b.max(0.0));
-                    let ds: Vec<Shadow> = split_ws(v)
-                        .into_iter()
-                        .filter_map(crate::tokens::function)
+                    let ds: Vec<Shadow> = functions.iter()
                         .filter(|(name, _)| name == "drop-shadow")
                         .filter_map(|(_, body)| crate::paint::parse_drop_shadow(body, &u))
                         .collect();
-                    if fb != 0.0 || br != 1.0 || !ds.is_empty() || s.effects.is_some() {
+                    let cf: Vec<ColorFilter> = functions.iter().filter_map(|(name, body)| {
+                        let amount = || factor(body).filter(|a| a.is_finite());
+                        Some(match name.as_str() {
+                            "grayscale" => ColorFilter::Grayscale(amount()?.max(0.0)),
+                            "saturate" => ColorFilter::Saturate(amount()?.max(0.0)),
+                            "contrast" => ColorFilter::Contrast(amount()?.max(0.0)),
+                            "sepia" => ColorFilter::Sepia(amount()?.max(0.0)),
+                            "invert" => ColorFilter::Invert(amount()?.max(0.0)),
+                            "hue-rotate" => ColorFilter::HueRotate(crate::paint::angle(body)?),
+                            _ => return None,
+                        })
+                    }).collect();
+                    if fb != 0.0 || br != 1.0 || !ds.is_empty() || !cf.is_empty() || s.effects.is_some() {
                         let fx = s.effects_mut();
                         fx.filter_blur = fb;
                         fx.brightness = br;
                         fx.drop_shadows = ds;
+                        fx.color_filters = cf;
                     }
                 } else {
                     let bb = blur.unwrap_or(0.0);

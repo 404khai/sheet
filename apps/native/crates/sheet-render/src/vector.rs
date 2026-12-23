@@ -177,8 +177,8 @@ impl Writer<'_> {
                     num(px), num(py), num(a), num(b), num(c), num(d), num(e), num(f), num(-px), num(-py)
                 );
             }
-            if s.filter_blur() > 0.0 || s.backdrop_blur() > 0.0 || (s.brightness() - 1.0).abs() > 0.001 {
-                self.notes.push("Blur and brightness filters were left out (SVG viewers draw them differently).".into());
+            if s.filter_blur() > 0.0 || s.backdrop_blur() > 0.0 || (s.brightness() - 1.0).abs() > 0.001 || s.has_color_filters() {
+                self.notes.push("Blur, brightness and colour filters were left out (SVG viewers draw them differently).".into());
             }
         }
         group.push('>');

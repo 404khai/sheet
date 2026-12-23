@@ -63,7 +63,7 @@ pub enum Transform {
     Matrix([f32; 6]),
 }
 
-fn angle(s: &str) -> Option<f32> {
+pub(crate) fn angle(s: &str) -> Option<f32> {
     let (v, unit) = split_number(s)?;
     Some(match unit.to_ascii_lowercase().as_str() {
         "deg" | "" => v.to_radians(),

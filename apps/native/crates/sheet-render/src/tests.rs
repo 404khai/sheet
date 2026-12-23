@@ -744,6 +744,20 @@ fn open_page_exports_crop_to_the_artwork_but_bounded_pages_keep_their_edges() {
 }
 
 #[test]
+fn filter_grayscale_paints_the_box_grey() {
+    let doc = Document::empty("d", "Grey", 0.0);
+    let html = "<div style='width:200px;height:40px;background:linear-gradient(90deg,#c4462b,#2b6bc4);filter:grayscale(1)'></div>";
+    let import = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Grey", import.operations)).expect("insert").document;
+    let root = doc.roots[0].clone();
+    let options = CaptureOptions { root: Some(&root), width: 200.0, pixel_ratio: 1.0, format: ImageFormat::Png, images: no_images() };
+    let Some(shot) = capture_or_skip(doc, &options) else { return };
+    let image = decode(&shot);
+    let p = image.get_pixel(100, 20).0;
+    assert!(p[0].abs_diff(p[1]) < 24 && p[1].abs_diff(p[2]) < 24, "grayscale paints grey, got {p:?}");
+}
+
+#[test]
 fn svg_export_draws_boxes_borders_gradients_and_wrapped_text_as_vectors() {
     let doc = Document::empty("d", "D", 0.0);
     let html = r#"<div style="position:absolute;left:0;top:0;width:240px;padding:12px;background:linear-gradient(90deg,#ff0000,#0000ff);border:2px solid #00ff00;border-radius:8px"><p style="margin:0;font-size:16px;color:#111111">A headline long enough to wrap onto a second line &amp; more</p></div>"#;

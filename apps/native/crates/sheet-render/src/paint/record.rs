@@ -216,7 +216,7 @@ impl Op {
             && s.effects.as_deref().is_none_or(|fx| {
                 fx.background_images.is_empty() && fx.transforms.is_empty() && fx.shadows.is_empty()
                     && fx.drop_shadows.is_empty() && fx.text_shadows.is_empty() && fx.brightness == 1.0
-                    && fx.filter_blur == 0.0 && fx.backdrop_blur == 0.0
+                    && fx.color_filters.is_empty() && fx.filter_blur == 0.0 && fx.backdrop_blur == 0.0
             })
             && widths == [0.0; 4]
             && doc.nodes.get(id).and_then(sheet_model::frames::DeviceFrame::of).is_none()

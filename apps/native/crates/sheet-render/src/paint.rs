@@ -7,7 +7,7 @@ use sheet_css::cascade::StyledTree;
 use sheet_css::color::{ColorValue, parse_color};
 use sheet_css::length::Length;
 use sheet_css::paint::{Image, Stop, Transform};
-use sheet_css::style::{BackgroundRepeat, BorderStyle, ComputedStyle, Position, TextAlign};
+use sheet_css::style::{BackgroundRepeat, BorderStyle, ColorFilter, ComputedStyle, Position, TextAlign};
 use sheet_layout::{Content, LaidBox, Layout, TextRun};
 use sheet_model::Document;
 
@@ -1570,6 +1570,16 @@ impl Paint<'_> {
                 }
                 if (fx.brightness - 1.0).abs() > 0.001 {
                     e = e.brightness(fx.brightness);
+                }
+                for filter in &fx.color_filters {
+                    e = match *filter {
+                        ColorFilter::Grayscale(amount) => e.grayscale(amount),
+                        ColorFilter::Saturate(amount) => e.saturate(amount),
+                        ColorFilter::Contrast(amount) => e.contrast(amount),
+                        ColorFilter::Sepia(amount) => e.sepia(amount),
+                        ColorFilter::Invert(amount) => e.invert(amount),
+                        ColorFilter::HueRotate(radians) => e.hue_rotate(radians),
+                    };
                 }
                 if fx.backdrop_blur > 0.0 {
                     e = e.backdrop_blur(fx.backdrop_blur);

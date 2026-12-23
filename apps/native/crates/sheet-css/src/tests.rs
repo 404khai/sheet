@@ -571,6 +571,26 @@ fn a_background_size_list_cycles_across_extra_layers() {
 }
 
 #[test]
+fn colour_matrix_filter_functions_parse_in_source_order_and_reset() {
+    use crate::style::ColorFilter;
+    let fx = |html: &str| style_of(html).effects.as_deref().cloned();
+    let grey = fx("<div style='filter:grayscale(50%) saturate(2) hue-rotate(90deg)'></div>").expect("filter");
+    assert_eq!(grey.color_filters.len(), 3);
+    assert_eq!(grey.color_filters[0], ColorFilter::Grayscale(0.5));
+    assert_eq!(grey.color_filters[1], ColorFilter::Saturate(2.0));
+    assert!(matches!(grey.color_filters[2], ColorFilter::HueRotate(r) if (r - std::f32::consts::FRAC_PI_2).abs() < 1e-5));
+
+    let mixed = fx("<div style='filter:blur(4px) brightness(120%) drop-shadow(0 1px 2px #000) contrast(.5)'></div>").expect("filter");
+    assert_eq!(mixed.filter_blur, 4.0);
+    assert!((mixed.brightness - 1.2).abs() < 1e-6);
+    assert_eq!(mixed.drop_shadows.len(), 1);
+    assert_eq!(mixed.color_filters, [ColorFilter::Contrast(0.5)], "blur, brightness and drop-shadow keep their own fields");
+
+    let reset = fx("<style>.f{filter:invert(1)}.f{filter:none}</style><div class='f'>x</div>");
+    assert!(reset.as_ref().is_none_or(|fx| fx.color_filters.is_empty()), "`filter: none` clears the colour matrix");
+}
+
+#[test]
 fn attribute_bucketing_and_precomputed_sibling_positions_match_semantics() {
     let html = r#"<style>
         [data-variant="primary"] { color: #112233; }
