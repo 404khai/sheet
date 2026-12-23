@@ -134,6 +134,10 @@ function openPicker() {
         set('busy', 'Saving to Sheet');
         chrome.runtime.sendMessage({ capture: area });
     }
+    function release() {
+        if (focused instanceof HTMLElement && [host, document.body, null].includes(document.activeElement))
+            focused.focus({ preventScroll: true });
+    }
     const stop = (event) => {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -178,6 +182,7 @@ function openPicker() {
         busy: message => set('busy', message),
         done(message) {
             set('done', message);
+            release();
             timer = setTimeout(() => panel.close(), 4000);
         },
         fail: message => set('error', message),
@@ -193,10 +198,11 @@ function openPicker() {
             removeEventListener('keydown', key, true);
             removeEventListener('scroll', track, true);
             removeEventListener('resize', track);
+            const held = state !== 'done' || document.activeElement === host;
             host.remove();
             delete window.sheetPanel;
-            if (focused instanceof HTMLElement)
-                focused.focus({ preventScroll: true });
+            if (held)
+                release();
         },
     };
     cover.addEventListener('pointermove', event => {

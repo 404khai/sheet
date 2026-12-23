@@ -22,11 +22,30 @@ async function findSheet() {
 
 // Chrome allows two screenshots a second.
 let lastShot = 0
-async function screenshot(windowId: number) {
+async function screenshot(tab: { id: number; windowId: number }) {
   await new Promise(resolve => setTimeout(resolve, Math.max(0, lastShot + 550 - Date.now())))
-  lastShot = Date.now()
-  const url = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' })
-  return (await fetch(url)).blob()
+  // Chrome photographs whichever tab is in front, so throw the picture away if another one was, even briefly.
+  let switched = false
+  const watch = ({ windowId }: { windowId: number }) => { switched ||= windowId === tab.windowId }
+  chrome.tabs.onActivated.addListener(watch)
+  try {
+    const [current] = await chrome.tabs.query({ active: true, windowId: tab.windowId })
+    if (current?.id !== tab.id) throw Error(changed)
+    const shoot = () => {
+      lastShot = Date.now()
+      return chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' })
+    }
+    // A worker that was restarted has forgotten its last screenshot.
+    const url = await shoot().catch(async error => {
+      if (!/quota/i.test(String(error))) throw error
+      await new Promise(resolve => setTimeout(resolve, 1000))
+      return shoot()
+    })
+    if (switched) throw Error(changed)
+    return await (await fetch(url)).blob()
+  } finally {
+    chrome.tabs.onActivated.removeListener(watch)
+  }
 }
 
 async function encode(blob: Blob) {
@@ -129,7 +148,7 @@ async function capture(tab: { id: number; windowId: number; url: string }, docum
       const page = result
       await run(() => window.sheetPanel?.show(false))
       if (area === 'viewport') {
-        result.png = await encode(await screenshot(tab.windowId))
+        result.png = await encode(await screenshot(tab))
         await unchanged(start)
       } else {
         result.png = await stitch(result, start![1]!, async top => {
@@ -141,7 +160,7 @@ async function capture(tab: { id: number; windowId: number; url: string }, docum
             await window.showSheetTile?.(top)
             return [innerWidth, innerHeight, scrollX, scrollY]
           }, top) : start
-          const png = await screenshot(tab.windowId)
+          const png = await screenshot(tab)
           const now = await unchanged(shown)
           return { png, left: now[2]!, top: now[3]! }
         })
@@ -188,7 +207,10 @@ chrome.runtime.onMessage.addListener(async (message: { capture?: Area; cancel?: 
   const { tab, documentId } = sender
   if (tab?.id == null || !tab.url || !documentId) return
   if (message.cancel) {
-    if (running?.tab === tab.id) running.cancelled = true
+    if (running?.tab !== tab.id) return
+    running.cancelled = true
+    // Stops the scrolling at once and puts the page back.
+    await chrome.scripting.executeScript({ target: { tabId: tab.id, documentIds: [documentId] }, func: () => window.restoreSheetPage?.() }).catch(() => {})
     return
   }
   if (!message.capture) return

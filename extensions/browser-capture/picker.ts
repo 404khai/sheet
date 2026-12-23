@@ -150,6 +150,10 @@ function openPicker() {
     set('busy', 'Saving to Sheet')
     chrome.runtime.sendMessage({ capture: area })
   }
+  // Give focus back to the page, unless the person has already moved it.
+  function release() {
+    if (focused instanceof HTMLElement && [host, document.body, null].includes(document.activeElement as HTMLElement | null)) focused.focus({ preventScroll: true })
+  }
   const stop = (event: Event) => {
     event.preventDefault()
     event.stopImmediatePropagation()
@@ -186,6 +190,7 @@ function openPicker() {
     busy: message => set('busy', message),
     done(message) {
       set('done', message)
+      release()
       timer = setTimeout(() => panel.close(), 4000)
     },
     fail: message => set('error', message),
@@ -200,9 +205,10 @@ function openPicker() {
       removeEventListener('keydown', key, true)
       removeEventListener('scroll', track, true)
       removeEventListener('resize', track)
+      const held = state !== 'done' || document.activeElement === host
       host.remove()
       delete window.sheetPanel
-      if (focused instanceof HTMLElement) focused.focus({ preventScroll: true })
+      if (held) release()
     },
   }
   cover.addEventListener('pointermove', event => {

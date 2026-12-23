@@ -22,11 +22,32 @@ async function findSheet() {
     throw Error(offline);
 }
 let lastShot = 0;
-async function screenshot(windowId) {
+async function screenshot(tab) {
     await new Promise(resolve => setTimeout(resolve, Math.max(0, lastShot + 550 - Date.now())));
-    lastShot = Date.now();
-    const url = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
-    return (await fetch(url)).blob();
+    let switched = false;
+    const watch = ({ windowId }) => { switched ||= windowId === tab.windowId; };
+    chrome.tabs.onActivated.addListener(watch);
+    try {
+        const [current] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+        if (current?.id !== tab.id)
+            throw Error(changed);
+        const shoot = () => {
+            lastShot = Date.now();
+            return chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+        };
+        const url = await shoot().catch(async (error) => {
+            if (!/quota/i.test(String(error)))
+                throw error;
+            await new Promise(resolve => setTimeout(resolve, 1000));
+            return shoot();
+        });
+        if (switched)
+            throw Error(changed);
+        return await (await fetch(url)).blob();
+    }
+    finally {
+        chrome.tabs.onActivated.removeListener(watch);
+    }
 }
 async function encode(blob) {
     const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -126,7 +147,7 @@ async function capture(tab, documentId, area, job) {
             const page = result;
             await run(() => window.sheetPanel?.show(false));
             if (area === 'viewport') {
-                result.png = await encode(await screenshot(tab.windowId));
+                result.png = await encode(await screenshot(tab));
                 await unchanged(start);
             }
             else {
@@ -139,7 +160,7 @@ async function capture(tab, documentId, area, job) {
                         await window.showSheetTile?.(top);
                         return [innerWidth, innerHeight, scrollX, scrollY];
                     }, top) : start;
-                    const png = await screenshot(tab.windowId);
+                    const png = await screenshot(tab);
                     const now = await unchanged(shown);
                     return { png, left: now[2], top: now[3] };
                 });
@@ -190,8 +211,10 @@ chrome.runtime.onMessage.addListener(async (message, sender) => {
     if (tab?.id == null || !tab.url || !documentId)
         return;
     if (message.cancel) {
-        if (running?.tab === tab.id)
-            running.cancelled = true;
+        if (running?.tab !== tab.id)
+            return;
+        running.cancelled = true;
+        await chrome.scripting.executeScript({ target: { tabId: tab.id, documentIds: [documentId] }, func: () => window.restoreSheetPage?.() }).catch(() => { });
         return;
     }
     if (!message.capture)

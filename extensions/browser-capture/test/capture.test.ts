@@ -155,6 +155,7 @@ test('hangs lifted boxes above what they cover and keeps the document order else
   const at = (name: string) => layers.findIndex(l => l.name === name)
   assert.ok(at('menu') > at('third'), 'the menu covers the next section')
   assert.ok(at('first') < at('second') && at('second') < at('third'))
+  assert.ok(at('behind') >= 0 && at('escapes') >= 0)
   assert.ok(at('behind') < at('clipped'), 'a negative z-index goes underneath')
   const clips = (i: number): boolean => i >= 0 && (/overflow/.test(Object.keys(layers[i].styles).join()) || clips(layers[i].parent ?? -1))
   assert.ok(clips(at('clipped')))
@@ -194,6 +195,76 @@ test('rebuilds gradient text, turned boxes, generated boxes, markers, controls a
   assert.equal(text('Faded').styles.opacity, '0.5')
   assert.ok(text('Star').baseline! > 10)
   assert.equal(await page.evaluate(() => document.querySelector('#tag')!.getAttribute('style')), null)
+})
+
+test('keeps outlined text, generated scales, uneven rings, rounded clips and faded paint', async () => {
+  await page.setContent(`<style>body{margin:0;font:20px/30px Arial}</style>
+    <div id="hollow" style="-webkit-text-fill-color:transparent;-webkit-text-stroke:1px black">Outlined</div>
+    <div style="-webkit-text-fill-color:transparent">Invisible</div>
+    <style>#dot{position:relative;height:80px} #dot::before{content:'';position:absolute;left:0;top:0;width:10px;height:10px;background:red;scale:2;transform:scale(3);transform-origin:0 0}</style>
+    <div id="dot"></div>
+    <div id="ring" style="width:100px;height:100px;padding:1px 10px 10px 1px;background:linear-gradient(red,blue);
+      mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)"></div>
+    <div id="round" style="width:100px;height:100px;overflow:hidden;border-radius:50px"><div id="lift" style="position:relative;z-index:1;height:100px;background:red"></div></div>
+    <div id="over" style="margin-top:-50px;height:60px;background:blue"></div>
+    <div id="half" style="opacity:.5;background:red;border-radius:4px"><canvas width="10" height="10"></canvas></div>
+    <div id="wide" style="width:200px;transform:rotate(20deg)">X</div>
+    <div id="holder" style="width:200px;height:50px;margin-left:300px;transform:rotate(20deg)"><i id="corner" style="position:absolute;left:0;top:0;width:9px;height:9px;background:red"></i></div>`)
+  const { layers } = await measure(page)
+  const find = (name: string) => layers.find(l => l.name === name)!
+  assert.ok(find('Outlined').styles['-webkit-text-stroke-width'])
+  assert.ok(!layers.some(l => l.text === 'Invisible'))
+  assert.deepEqual([find('::before').width, find('::before').height], [60, 60])
+  const ring = layers.filter(l => l.name === 'ring')
+  assert.ok(ring.length === 4 && ring.every(l => Math.min(l.width, l.height) >= 10))
+  const lift = find('lift')
+  assert.ok(layers.indexOf(lift) > layers.indexOf(find('over')), 'it covers what follows')
+  assert.equal(layers[lift.parent!].styles['border-top-left-radius'], '50px')
+  const half = layers.filter(l => l.name === 'half')
+  assert.deepEqual(half.map(l => [l.styles['background-color'], l.styles.opacity]), [[undefined, undefined], ['rgb(255, 0, 0)', '0.5']])
+  assert.ok(layers.indexOf(half[1]) < layers.findIndex(l => l.name === 'canvas'))
+  assert.equal(find('wide').width, 200)
+  assert.match(find('wide').styles.transform, /^matrix/)
+  const holder = find('holder'), corner = find('corner')
+  assert.deepEqual([corner.x, corner.y], [holder.x, holder.y])
+})
+
+test('never photographs what was typed or chosen', async () => {
+  await page.setContent(`<style>body{margin:0;background:white} * {font:20px Arial} canvas{position:absolute;left:0;width:600px;height:50px;background:white}
+      input,textarea,p{position:absolute;left:0;box-sizing:border-box;width:300px;height:40px;margin:0;border:0;background:white;color:black;outline:0}</style>
+    <div style="transform:rotateY(10deg);position:absolute;top:0;width:400px;height:50px"><input value="private"></div>
+    <div style="transform:rotate(1deg);position:absolute;top:60px;width:400px;height:50px"><canvas></canvas><input value="private"></div>
+    <div id="host" style="position:absolute;top:120px"></div>
+    <div style="position:absolute;top:180px"><canvas></canvas><p contenteditable style="text-shadow:0 0 black"><b>private</b></p></div>
+    <div style="position:absolute;top:240px"><canvas></canvas><textarea>private</textarea></div>
+    <div style="position:absolute;top:300px"><input type="file"></div>
+    <div style="position:absolute;top:360px"><canvas></canvas><div style="position:absolute;width:400px;height:50px;background:white"><input value="private"></div></div>`)
+  await page.evaluate(() => {
+    document.querySelector('#host')!.attachShadow({ mode: 'open' }).innerHTML =
+      '<canvas style="position:absolute;width:600px;height:50px;background:white"></canvas><input value="private" style="position:absolute;border:0;color:black;background:white;height:40px">'
+    const files = new DataTransfer()
+    files.items.add(new File([''], 'private-name.txt'))
+    document.querySelector<HTMLInputElement>('[type=file]')!.files = files.files
+  })
+  const before = await page.content()
+  const ink = async () => {
+    const png = await page.screenshot({ encoding: 'base64', clip: { x: 0, y: 0, width: 600, height: 420 } })
+    return page.evaluate(async data => {
+      const image = new Image()
+      image.src = `data:image/png;base64,${data}`
+      await image.decode()
+      const ctx = Object.assign(document.createElement('canvas'), { width: 600, height: 420 }).getContext('2d')!
+      ctx.drawImage(image, 0, 0, 600, 420)
+      // The file button's own label stays, so look only at the name beside it.
+      return [0, 60, 120, 180, 240, 300, 360].map(y => ctx.getImageData(y === 300 ? 130 : 0, y, 170, 40).data.some(c => c < 100))
+    }, png)
+  }
+  assert.deepEqual(await ink(), Array(7).fill(true))
+  const { layers } = await measure(page, false, true)
+  assert.doesNotMatch(JSON.stringify(layers), /private/)
+  assert.deepEqual(await ink(), Array(7).fill(false))
+  await page.evaluate(() => window.restoreSheetText?.())
+  assert.equal(await page.content(), before)
 })
 
 // The panel lives in a closed shadow root, so read it from the extension's own world.
@@ -335,11 +406,26 @@ test('leaves nothing behind when it is closed', async t => {
   await openPanel(tab, extension)
   await press(tab, 'Full page')
   await tab.waitForSelector('sheet-capture[data-state=busy]')
+  await tab.waitForFunction(() => scrollY > 0)
   await tab.keyboard.press('Escape')
+  await new Promise(done => setTimeout(done, 400))
+  assert.equal(await tab.evaluate(() => scrollY), 0, 'closing it stops the scrolling at once')
   await new Promise(done => setTimeout(done, 3000))
   assert.equal(posts.length, 0, 'closing it stops the save')
   assert.equal(await tab.evaluate(() => document.documentElement.outerHTML), original)
   assert.equal(await tab.evaluate(() => document.adoptedStyleSheets.length), 0)
+})
+
+test('gives focus back once, then leaves it alone', async t => {
+  const { extension, tab } = await receiver(t, '<!doctype html><input id="first" autofocus><input id="second">')
+  const active = () => tab.evaluate(() => document.activeElement?.id)
+  await openPanel(tab, extension)
+  await press(tab, 'Viewport')
+  await message(tab)
+  assert.equal(await active(), 'first')
+  await tab.focus('#second')
+  await tab.waitForSelector('sheet-capture', { hidden: true })
+  assert.equal(await active(), 'second')
 })
 
 test('explains how to recover when Sheet does not recognize the extension', async t => {
