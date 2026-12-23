@@ -5,7 +5,7 @@ Use the **Sheet Web Capture** Chrome extension or the `captureWebsite` MCP tool 
 ## Capture a browser tab (Chrome extension)
 
 1. In Sheet, click **Install** on Home or in **Settings → About**. This opens [Sheet Web Capture in the Chrome Web Store](https://chromewebstore.google.com/detail/sheet-web-capture/icmnokbonindkmpchfhdepkjoeahejjh). In Chrome, choose **Add to Chrome** and confirm.
-2. Keep Sheet running. Open a webpage in Chrome and click **Sheet Web Capture**, or press `⌘⇧E` (`Ctrl+Shift+E` on Windows and Linux). Change the shortcut at `chrome://extensions/shortcuts`.
+2. Keep Sheet running. Open a webpage in Chrome and click **Sheet Web Capture**, or press `⌘⇧P` (`Ctrl+Shift+P` on Windows and Linux). Change the shortcut at `chrome://extensions/shortcuts`.
 3. Point at part of the page and click it. `↑` selects what is around it, `↓` goes back in, and `Enter` saves the outlined part. It is added to the design open in Sheet, or becomes a new design if none is open.
    - **Full page** (`⌘Enter` or `Ctrl+Enter`) saves everything from top to bottom as a new design, wherever you are scrolled. The extension scrolls through the page once to load lazy content and, if the page has images, again to photograph them. It then returns to where you were.
    - **Viewport** saves only what is on screen as a new design.
