@@ -17,7 +17,7 @@ use crate::theme::{Theme, mo, ty};
 use crate::widgets::{Notice, field_input, ghost, icon_button, label, modal, primary, toast, tool, vdivider};
 #[cfg(not(target_os = "macos"))]
 use crate::widgets::{Seg, segmented};
-use sheet_render::Paint;
+use sheet_render::{Paint, Skip};
 
 pub(crate) mod navigation;
 #[cfg(target_os = "macos")]
@@ -1422,6 +1422,14 @@ fn shaders(t: &Theme, ed: &Editor) -> El {
     col().key("shaders").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(grid)
 }
 
+/// The box of the text being edited in place: its paragraph's, or its element's when that is empty.
+fn edited_text(ed: &Editor) -> Option<usize> {
+    let ct = ed.canvas_text.as_ref()?;
+    let owner = *ed.styled.by_id.get(&ct.owner)?;
+    ed.layout.boxes.iter().position(|b| b.anonymous && b.styled == owner && matches!(b.content, sheet_layout::Content::Text(_)))
+        .or_else(|| ed.layout.by_node.get(&ct.owner).copied())
+}
+
 /// The colour behind a page's frames, for fields drawn over the canvas.
 fn layer_background(t: &Theme, ed: &Editor, id: &str) -> Color {
     let mut at = ed.styled.by_id.get(id).copied();
@@ -1619,18 +1627,23 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     if let Some(ct) = &ed.canvas_text
         && let Some(&owner) = ed.styled.by_id.get(&ct.owner)
     {
-        let run_box = ed.layout.boxes.iter().find(|b| b.anonymous && b.styled == owner && matches!(b.content, sheet_layout::Content::Text(_)));
-        let el_box = ed.layout.by_node.get(&ct.owner).map(|&i| &ed.layout.boxes[i]);
-        if let Some(b) = run_box.or(el_box) {
+        if let Some(b) = edited_text(ed).map(|i| &ed.layout.boxes[i]) {
             let [x, y, w, h] = b.rect;
             let mut font = rune::TextStyle::new(14.0 * ed.zoom, 400.0);
             let mut ink = t.ink;
             if let sheet_layout::Content::Text(run) = &b.content {
                 let s = sheet_render::text_host::style(run);
                 font = rune::TextStyle { size: s.size * ed.zoom, line_height: s.line_px() * ed.zoom, tracking: s.tracking * ed.zoom, ..s };
-                ink = sheet_render::color(run.base.color);
+                ink = if run.base.color.is_visible() {
+                    sheet_render::color(run.base.color)
+                } else if layer_background(t, ed, &ct.owner).luminance() < 0.179 {
+                    // Letters filled by their box's background have no colour of their own.
+                    Color::WHITE
+                } else {
+                    Color::BLACK
+                };
             }
-            let (sx, sy) = (x * ed.zoom, y * ed.zoom);
+            let (mut sx, sy) = (x * ed.zoom, y * ed.zoom);
             let (spans, span_styles) = (ct.spans(ed), ct.span_styles(ed));
             let measure = |width| rune::text::measure_styled(&ct.edit.text, &spans, &span_styles, font, width, Default::default());
             let wrap = matches!(&b.content, sheet_layout::Content::Text(run) if run.wrap);
@@ -1644,18 +1657,25 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
                 (fw, height)
             } else {
                 let (width, height) = measure(None);
-                ((w * ed.zoom).max(width + 4.0).max(60.0), height)
+                let line = if grow { width } else { width.max(w * ed.zoom) };
+                let fw = (w * ed.zoom).max(width + 4.0).max(60.0);
+                // Room for the caret must not move centred or right-aligned text.
+                if let sheet_layout::Content::Text(run) = &b.content {
+                    use sheet_css::style::TextAlign;
+                    sx -= match run.logical_align() {
+                        TextAlign::Center => (fw - line) / 2.0,
+                        align if (align == TextAlign::End) != run.direction.is_rtl() => fw - line,
+                        _ => 0.0,
+                    };
+                }
+                (fw, height)
             };
             let height = (h * ed.zoom).max(font.line_px()).max(typed_height);
-            let mut paper = layer_background(t, ed, &ct.owner);
-            let (fg, bg) = (ink.luminance(), paper.luminance());
-            if (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05) < 3.0 {
-                paper = if fg < 0.179 { Color::WHITE } else { Color::BLACK };
-            }
             let input = text_input(&ct.edit, font).spans(spans).span_styles(span_styles);
+            let input = if let sheet_layout::Content::Text(run) = &b.content { sheet_render::text_host::paragraph(input, run, w, ed.zoom) } else { input };
             let input = if wrap { input } else { input.nowrap() };
             layer = layer.child(
-                el().key("canvas-text-editor").absolute(sx - 4.0, sy - 2.0).size(fw + 8.0, height + 4.0).radius(6.0).fill(paper).border(1.5, t.selection)
+                el().key("canvas-text-editor").absolute(sx - 4.0, sy - 2.0).size(fw + 8.0, height + 4.0).radius(6.0).border(1.5, t.selection)
                     .child(
                         input
                             .key("canvas-text")
@@ -1746,10 +1766,12 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
         let z = ed.zoom;
         layer = layer.child(el().absolute(x * z, y * z).size((w * z).max(2.0), (h * z).max(2.0)).radius(1.0).fill(t.selection));
     }
+    let dragged = ed.dragged();
+    let follow = |id: &NodeId, outline: El| if dragged.contains(id) { outline.live_offset(&ed.drag_screen) } else { outline };
     for id in &ed.additional_selection {
         if let Some([x, y, w, h]) = rect_of(id) {
             let tint = if ed.in_instance.contains(id) { t.component } else { t.selection };
-            layer = layer.child(el().absolute(x, y).size(w.max(1.0), h.max(1.0)).border(1.5, tint));
+            layer = layer.child(follow(id, el().absolute(x, y).size(w.max(1.0), h.max(1.0)).border(1.5, tint)));
         }
     }
     if let Some(h) = &ed.hovered
@@ -1767,7 +1789,7 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
         let tint = if ed.in_instance.contains(sel) { t.component } else { t.selection };
         let name = layer_title(ed, sel);
         let size = ed.displayed_rect(sel).map(|r| format!("{} × {}", r[2].round(), r[3].round())).unwrap_or_default();
-        let outline = el().absolute(x, y).size(w.max(1.0), h.max(1.0)).border(1.5, tint).live_offset(&ed.drag_screen);
+        let outline = follow(sel, el().absolute(x, y).size(w.max(1.0), h.max(1.0)).border(1.5, tint));
         layer = layer.child(outline);
         if ed.playing.is_none() && ed.tool != Tool::Comment && ed.additional_selection.is_empty() && ed.can_move(sel) {
             // Edges first (thin strips), corners over them (the squares people grab).
@@ -1808,11 +1830,11 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
         layer = layer
             // Above the box, as frame titles sit: these are page coordinates before the pan, so
             // clamping to the layer's top would push a frame at y = 0's label inside it.
-            .child(label(name.replace(['\r', '\n'], " "), ty::XS, if overview { title_ink(tint) } else { tint })
-                .truncate().max_w(title_w).absolute(x, title_y).live_offset(&ed.drag_screen))
-            .child(el().absolute(size_x, size_y).w(80.0).center().child(
+            .child(follow(sel, label(name.replace(['\r', '\n'], " "), ty::XS, if overview { title_ink(tint) } else { tint })
+                .truncate().max_w(title_w).absolute(x, title_y)))
+            .child(follow(sel, el().absolute(size_x, size_y).w(80.0).center().child(
                 el().px(6.0).py(2.0).radius(6.0).fill(tint).child(label(size, ty::MONO_XS, Color::WHITE)),
-            ).live_offset(&ed.drag_screen));
+            )));
     }
     if let Gesture::Drawing { start, now } = &ed.gesture {
         let [x, y, w, h] = drag_rect(*start, *now);
@@ -2036,8 +2058,13 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
         Gesture::Moving { id, .. } | Gesture::Reordering { id, .. } if ed.nested_instance(id) => Some(id.as_str()),
         _ => None,
     };
-    let paint = Paint { layout: &layout, styled: &styled, doc: &doc, media: &ed.shader_frames, images: &ed.images, skip: lifted, scale };
-    let selected_root = selected.as_deref().and_then(|s| ed.top_root(&layout, s));
+    let dragged = if ed.prototype.is_some() { Vec::new() } else { ed.dragged() };
+    // The text being edited is drawn by its field, over whatever is behind it.
+    let edited = if ed.prototype.is_some() || ed.motion_frame.is_some() { None } else { edited_text(ed) };
+    let edited_root = edited.and(ed.canvas_text.as_ref()).and_then(|ct| ed.top_root(&layout, &ct.owner));
+    let skip = lifted.map(Skip::Layer).or(edited.map(Skip::Text));
+    let paint = Paint { layout: &layout, styled: &styled, doc: &doc, media: &ed.shader_frames, images: &ed.images, skip, scale };
+    let dragged_roots: Vec<NodeId> = dragged.iter().filter_map(|id| ed.top_root(&layout, id)).collect();
     let lifted_root = lifted.and_then(|id| ed.top_root(&layout, id));
     let playing = ed.prototype.as_ref().map(|play| ed.top_root(&layout, &play.current));
     // Keep selected and lifted subtrees mounted throughout live drags. Prototype and
@@ -2052,7 +2079,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
         if playing.as_ref().is_some_and(|root| root.as_deref() != id) {
             continue;
         }
-        let holds_selection = id.is_some() && id == selected_root.as_deref();
+        let holds_selection = id.is_some_and(|id| dragged_roots.iter().any(|root| root == id));
         let lifting = id.is_some() && id == lifted_root.as_deref();
         if !holds_selection && !lifting && view.is_some_and(|bounds| paint.clipped_outside(r, bounds)) {
             culled = true;
@@ -2080,13 +2107,13 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
     let world_version = (
         (&ed.design.id, &ed.page, ed.canvas_gen, frame_gens_sum),
         (ed.live_root.as_deref(), ed.live_gen, ed.motion_root.as_deref(), ed.motion_gen),
-        (selected.as_deref(), lifted, playing.as_ref().and_then(|p| p.as_deref())),
+        (selected.as_deref(), &dragged, lifted, edited, playing.as_ref().and_then(|p| p.as_deref())),
         (lod.map(f32::to_bits), allow_cache, visible_hash, visible.len(), t.dark, scale.to_bits(), ed.agent_motion.has_reveal()),
     );
     let world = memo("canvas/world", world_version, || {
         let mut lists = ed.take_display_lists(&paint);
         let live = |id: &str| -> Option<El> {
-            let dragging = selected.as_deref() == Some(id);
+            let dragging = dragged.iter().any(|layer| layer == id);
             let reveal = ed.agent_motion.reveal(id);
             if !dragging && reveal.is_none() { return None; }
             let mut wrapper = el().absolute(0., 0.);
@@ -2104,11 +2131,12 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
         let mut world = el().key("canvas/world").size(layout.size.0, layout.size.1);
         for &(n, r) in &visible {
             let id = styled.nodes[layout.boxes[r].styled].node_id();
-            let holds_selection = id.is_some() && id == selected_root.as_deref();
+            let holds_selection = id.is_some_and(|id| dragged_roots.iter().any(|root| root == id));
+            let editing = edited.filter(|_| id.is_some() && id == edited_root.as_deref());
             let lifting = if id.is_some() && id == lifted_root.as_deref() { lifted } else { None };
             let live_gen = if id.is_some() && id == ed.live_root.as_deref() { ed.live_gen } else { 0 };
             let motion_gen = if id.is_some() && id == ed.motion_root.as_deref() { ed.motion_gen } else { 0 };
-            let holds_selection = if holds_selection { selected.as_deref() } else { None };
+            let holds_selection = holds_selection.then_some((selected.as_deref(), &dragged));
             let key = match id {
                 Some(id) => format!("root/{id}"),
                 None => format!("root/{n}"),
@@ -2119,7 +2147,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
             let frame_gen = id.and_then(|id| ed.frame_gens.get(id)).copied().unwrap_or(0);
             // A cached texture would freeze its children's live reveal opacity.
             let cache_frame = allow_cache && !id.is_some_and(|id| ed.agent_motion.revealing_frame(id));
-            let version = (&ed.design.id, ed.canvas_gen, frame_gen, live_gen, motion_gen, holds_selection, t.dark, lifting, scale.to_bits(), lod.map(f32::to_bits), cache_frame);
+            let version = (&ed.design.id, ed.canvas_gen, frame_gen, live_gen, motion_gen, holds_selection, t.dark, (lifting, editing), scale.to_bits(), lod.map(f32::to_bits), cache_frame);
             let paint_awaits = &ed.paint_awaits;
             let lists = &mut lists;
             world = world.child(memo(key.clone(), version, move || {
@@ -2454,41 +2482,41 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
                 tx.focus("canvas-text", false);
                 return;
             }
+            // Pressing one of several selected layers keeps them all, to drag them together.
+            // Released without a drag, it selects that layer alone.
+            if !(mods.cmd || mods.ctrl)
+                && let Some(id) = deepest.as_deref().and_then(|id| ed.held_layer(id))
+            {
+                let gesture = ed.begin_move(&id);
+                if gesture != Gesture::Inert {
+                    ed.gesture = gesture;
+                    return;
+                }
+            }
             ed.select(hit.clone());
             // The layers panel follows: unfold down to the layer and bring its row into view.
             if (!cfg!(target_os = "macos") || ed.left_open) && let Some(id) = hit.as_deref() {
                 navigation::reveal_row(ed, id, tx);
             }
-            ed.gesture = match hit.as_deref() {
-                Some(id) => match ed.movable(id) {
-                    Some((left, top)) => Gesture::Moving { id: id.to_owned(), left, top, moved: [0.0, 0.0], snap: ed.snapping(id) },
-                    // Laid out in the flow: drag to reorder (⌥ to place freely). Pages and
-                    // content bound to a component instance stay put.
-                    None if matches!(ed.doc.nodes.get(id), Some(Node::Element(_))) && ed.can_move(id) => {
-                        Gesture::Reordering { id: id.to_owned(), moved: [0.0, 0.0], drop: None }
-                    }
-                    None => Gesture::Inert,
-                },
-                None => Gesture::Inert,
-            };
+            ed.gesture = hit.as_deref().map_or(Gesture::Inert, |id| ed.begin_move(id));
         }
         Phase::Move if matches!(ed.gesture, Gesture::Reordering { .. }) => {
             let moved = [d.dx / ed.zoom, d.dy / ed.zoom];
             let free = tx.mods().alt;
-            let (id, before) = match &ed.gesture {
-                Gesture::Reordering { id, drop, .. } => (id.clone(), drop.as_ref().map(|d| (d.parent.clone(), d.order))),
+            let (id, rest, before) = match &ed.gesture {
+                Gesture::Reordering { id, rest, drop, .. } => (id.clone(), rest.clone(), drop.as_ref().map(|d| (d.parent.clone(), d.order))),
                 _ => return,
             };
             let plan = if free {
                 None
             } else {
-                ed.plan_flow_drop(&id, at).filter(|drop| drop.parent != ed.page || !ed.instance_leaves_frame(&id, at))
+                ed.plan_flow_drops(&ed.dragged(), at).filter(|drop| drop.parent != ed.page || !ed.instance_leaves_frame(&id, at))
             };
             // Each new slot the layer would land in ticks, like a detent.
             if plan.as_ref().map(|d| (d.parent.clone(), d.order)) != before && plan.is_some() {
                 crate::widgets::tick(tx);
             }
-            ed.gesture = Gesture::Reordering { id, moved, drop: plan };
+            ed.gesture = Gesture::Reordering { id, rest, moved, drop: plan };
             ed.drag_live.set(moved);
             ed.drag_screen.set([d.dx, d.dy]);
         }
@@ -2501,13 +2529,14 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
                     tx.live_only();
                 }
             }
-            Gesture::Moving { id, .. } => {
-                let id = id.clone();
+            Gesture::Moving { id, rest, .. } => {
+                // A slot takes one layer.
+                let id = rest.is_empty().then(|| id.clone());
                 // ⌘ or Ctrl moves freely.
                 let mods = tx.mods();
                 // Guides are part of the view, so it rebuilds while any are showing or leaving.
                 let guided = ed.steer_move([d.dx, d.dy], mods.cmd || mods.ctrl);
-                if !ed.preview_slot_drop(&id, at) && !guided {
+                if !id.is_some_and(|id| ed.preview_slot_drop(&id, at)) && !guided {
                     tx.live_only();
                 }
             }
@@ -2515,31 +2544,41 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
             _ => {}
         },
         Phase::Up => {
+            let layers = ed.dragged();
             let gesture = std::mem::replace(&mut ed.gesture, Gesture::Idle);
             let slot_drop = ed.slot_drop.take();
             ed.drag_live.set([0.0, 0.0]);
             ed.drag_screen.set([0.0, 0.0]);
             match gesture {
-                Gesture::Moving { id, left, top, moved, .. } if !d.cancelled() && (moved[0].abs() > 0.01 || moved[1].abs() > 0.01) => {
+                Gesture::Moving { id, left, top, rest, moved, .. } if !d.cancelled() && (moved[0].abs() > 0.01 || moved[1].abs() > 0.01) => {
                     crate::widgets::thud(tx);
                     if let Some(slot) = slot_drop {
                         ed.move_to_slot(db, &id, &slot);
-                    } else if ed.instance_leaves_frame(&id, at) {
+                    } else if rest.is_empty() && ed.instance_leaves_frame(&id, at) {
                         ed.commit_instance_canvas_drop(db, &id, moved);
                     } else {
-                        ed.commit_move(db, &id, (left + moved[0]).round(), (top + moved[1]).round());
+                        // The held layer lands on whole points and the rest keep their distance.
+                        let by = [(left + moved[0]).round() - left, (top + moved[1]).round() - top];
+                        let moves: Vec<_> = std::iter::once((id, left, top)).chain(rest)
+                            .map(|(id, left, top)| (id, left + by[0], top + by[1])).collect();
+                        ed.commit_move(db, &moves);
                     }
                 }
-                Gesture::Reordering { id, moved, drop } if !d.cancelled() && (moved[0].abs() > 2.0 || moved[1].abs() > 2.0) => {
+                Gesture::Reordering { id, moved, drop, .. } if !d.cancelled() && (moved[0].abs() > 2.0 || moved[1].abs() > 2.0) => {
                     let free = tx.mods().alt;
                     crate::widgets::thud(tx);
-                    if (free || drop.as_ref().is_none_or(|drop| drop.parent == ed.page)) && ed.instance_leaves_frame(&id, at) {
+                    if layers.len() == 1 && (free || drop.as_ref().is_none_or(|drop| drop.parent == ed.page)) && ed.instance_leaves_frame(&id, at) {
                         ed.commit_instance_canvas_drop(db, &id, moved);
                     } else if free {
-                        ed.commit_free_drop(db, &id, moved);
+                        ed.commit_free_drops(db, &layers, moved);
                     } else if let Some(drop) = drop {
-                        ed.commit_flow_drop(db, &id, drop);
+                        ed.commit_flow_drops(db, &layers, drop);
                     }
+                }
+                Gesture::Moving { id, .. } | Gesture::Reordering { id, .. }
+                    if !d.cancelled() && !ed.additional_selection.is_empty() && d.dx.hypot(d.dy) <= crate::snapping::SLOP =>
+                {
+                    ed.select(Some(id));
                 }
                 Gesture::Drawing { start, now } if !d.cancelled() => {
                     crate::widgets::thud(tx);
