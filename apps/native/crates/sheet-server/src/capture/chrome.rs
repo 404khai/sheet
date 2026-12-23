@@ -249,7 +249,7 @@ pub(super) fn capture(args: &Value) -> Result<Snapshot, ToolError> {
     let mut result = c.call(
         "Runtime.evaluate",
         json!({
-            "expression":format!("{MEASURE}\nmeasurePage({full}, true)"),
+            "expression":format!("{MEASURE}\n(async () => {{ if ({full}) await placeFixedBackgrounds(); return measurePage({full}, true) }})()"),
             "contextId":world["executionContextId"], "returnByValue":true, "awaitPromise":true
         }),
     )?;
