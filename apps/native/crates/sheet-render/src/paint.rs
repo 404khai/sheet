@@ -1870,8 +1870,12 @@ impl Paint<'_> {
         }
         e = e.children(drawn);
         let wrapper = id.and_then(live);
-        if !b.anonymous && wrapper.is_none()
+        if !b.anonymous && wrapper.is_none() && !b.unclipped_svg
             && s.effects.as_deref().is_some_and(|fx| fx.filter_blur > 0.0 && fx.backdrop_blur <= 0.0)
+            && b.children.iter().all(|&child| {
+                let [left, top, right, bottom] = self.layout.boxes[child].paint_bounds;
+                left >= x && top >= y && right <= x + w && bottom <= y + h
+            })
         {
             e = e.cache();
         }

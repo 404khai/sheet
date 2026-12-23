@@ -319,6 +319,25 @@ fn near(p: &image::Rgba<u8>, want: [u8; 3]) -> bool {
 }
 
 #[test]
+fn foreground_blur_cache_requires_children_to_fit_the_group() {
+    let cached = |content| {
+        let markup = format!("<main style='position:absolute;left:-1000px;width:100px;height:100px;filter:blur(4px)'>{content}</main>");
+        let empty = Document::empty("blur", "Blur", 0.0);
+        let plan = empty.import_html(&markup, sheet_model::html::Target::Append { parent: None }).unwrap();
+        let doc = empty.apply(&sheet_model::Transaction::new("Blur group", plan.operations)).unwrap().document;
+        let images = no_images();
+        let (styled, layout) = lay_out(&doc, &None, images);
+        let frames = Frames::default();
+        let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images, media: &frames, skip: None, scale: 1.0 };
+        let root = layout.boxes[0].children[0];
+        paint.boxed(root, [0.0, 0.0], &|_| None).unwrap().vis_flags.cache()
+    };
+    assert!(cached(""));
+    assert!(cached("<div style='position:absolute;left:10px;top:10px;width:20px;height:20px;background:red'></div>"));
+    assert!(!cached("<div style='position:absolute;left:1020px;top:10px;width:20px;height:20px;background:red'></div>"));
+}
+
+#[test]
 fn box_pixels_draws_only_the_requested_box_at_its_own_origin() {
     let empty = Document::empty("raster", "Raster", 0.0);
     let markup = "<main style='width:100px;height:100px;background:blue'></main>+        <aside style='position:absolute;left:26px;top:18px;width:12px;height:10px;background:#ff000080'></aside>";
