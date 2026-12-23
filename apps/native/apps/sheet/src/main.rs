@@ -19,6 +19,7 @@ mod figma_import;
 mod relink;
 mod component_props;
 mod comments;
+mod snapping;
 mod spacing;
 mod constraints;
 #[cfg(windows)]
@@ -997,6 +998,11 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     shortcuts::field_chord(ev) && s.prefs.shortcuts.command(ev, tx).is_some_and(|cmd| cmd.switch_tab(s, tx))
 }
 
+fn on_modifiers(s: &mut App, mods: rune::Mods, _: &mut Tx) {
+    s.zoom_alt = mods.alt;
+    s.with_editor(|e, _| e.free_move(mods.cmd || mods.ctrl));
+}
+
 fn with_window_input(app: rune::App<App>) -> rune::App<App> {
     app.on_open_url(App::open_design_link)
         .on_key_capture(on_key_capture)
@@ -1010,9 +1016,7 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
             }
             false
         })
-        .on_modifiers(|s, mods, _| {
-            s.zoom_alt = mods.alt;
-        })
+        .on_modifiers(on_modifiers)
         .on_visibility(|s, visible, _| s.player.set_live_visibility(visible))
         .on_focus(|s, focused, _| {
             s.player.refresh_visibility();

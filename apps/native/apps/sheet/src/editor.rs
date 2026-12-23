@@ -49,7 +49,7 @@ pub enum Gesture {
     Idle,
     Panning { pan_at_press: [f32; 2] },
     /// Moving a free-positioned box; `left`/`top` are its authored values at the press.
-    Moving { id: NodeId, left: f32, top: f32, moved: [f32; 2] },
+    Moving { id: NodeId, left: f32, top: f32, moved: [f32; 2], snap: crate::snapping::Snapping },
     /// Moving a layer laid out in the flow: it reorders (or changes container) where it is
     /// dropped, or with ⌥ held is placed freely. `drop` is the slot under the pointer now.
     Reordering { id: NodeId, moved: [f32; 2], drop: Option<FlowDrop> },
