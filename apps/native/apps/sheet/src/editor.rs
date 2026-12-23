@@ -221,6 +221,7 @@ pub struct Editor {
     /// Draws the shaders on screen; its frames are what the canvas shows for them.
     pub player: sheet_shaders::Player,
     pub shader_frames: sheet_render::Frames,
+    pub(crate) frame_cache: crate::frame_cache::FrameCache,
     /// Decoded images, shared with the app; `images_seen` is the generation laid out last.
     pub images: sheet_render::Images,
     pub images_seen: u64,
@@ -888,6 +889,7 @@ impl Editor {
             icon_filter: IconFilter::All,
             player,
             shader_frames: sheet_render::Frames::default(),
+            frame_cache: Default::default(),
             images_seen,
             layout_awaits,
             paint_awaits: std::cell::Cell::new(false),
@@ -2264,6 +2266,7 @@ impl Editor {
     /// screen, which will produce fresh pixel handles when the tab is restored.
     pub fn park(&mut self) {
         self.text_field_focused = false;
+        self.frame_cache.clear();
         self.display_lists.take();
         self.page_layouts.clear();
         self.agent_motion.clear();

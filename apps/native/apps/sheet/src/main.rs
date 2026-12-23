@@ -34,6 +34,7 @@ mod history;
 mod repository;
 mod editor_view;
 mod device_preview;
+mod frame_cache;
 mod frame_grids;
 mod home;
 mod icons;
@@ -482,6 +483,7 @@ impl App {
             Ok(mut ed) => {
                 if let Some(wake) = &self.save_wake {
                     ed.on_save_finished(wake.clone());
+                    ed.frame_cache.connect(wake.clone());
                 }
                 ed.global_assets = self.prefs.global_assets;
                 ed.publish_focus(db);
@@ -745,6 +747,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         changed |= sharing::Sharing::poll(ed, db, tx, accent, false);
     }
     if let Screen::Editor(ed) = screen {
+        changed |= ed.frame_cache.poll();
         changed |= ed.poll_saves(db);
         changed |= sharing::Sharing::poll(ed, db, tx, accent, true);
     }
