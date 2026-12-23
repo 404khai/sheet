@@ -927,7 +927,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root.child(panel);
     }
     if let Some(m) = &s.menu {
-        root = root.child(menu::view(&s.theme(cx), m, s));
+        root = root.child(menu::view(&s.theme(cx), m, s, cx.window_height()));
     }
     if let Some(review) = &s.figma_import.review && review.visible() {
         root = root.child(relink::view(&s.theme(cx), review));

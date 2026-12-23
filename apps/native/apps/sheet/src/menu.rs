@@ -344,6 +344,9 @@ const RADIUS: f32 = 15.0;
 const INSET: f32 = 6.0;
 const ROW_PAD: f32 = 9.0;
 const MAX_WIDTH: f32 = 320.0;
+/// Fits the longest right-click menu at the smallest window height.
+const MAX_HEIGHT: f32 = 540.0;
+const GAP: f32 = 6.0;
 const LABEL: rune::TextStyle = rune::TextStyle { weight: 475.0, ..ty::MEDIUM };
 
 /// Menus can sit over detailed artwork. Blur the canvas under the panel once,
@@ -362,10 +365,17 @@ fn surface(t: &Theme, panel: El) -> El {
 
 /// The open menu, drawn over everything: a clear layer that closes it on a press, the point it
 /// hangs from (for a right-click), and the panel.
-pub fn view(t: &Theme, menu: &Menu, app: &App) -> El {
+pub fn view(t: &Theme, menu: &Menu, app: &App, window: f32) -> El {
+    let height = 2.0 * INSET + menu.entries.iter().map(|e| match e {
+        Entry::Item(_) => 30.0,
+        Entry::Heading(_) => 24.0,
+        Entry::Separator => 9.0,
+    }).sum::<f32>();
+    // Near the bottom a right-click menu moves up instead of shrinking to a scroll.
+    let lowest = (window - height.min(MAX_HEIGHT) - GAP - 14.0).max(0.0);
     let (anchor_key, point) = match &menu.anchor {
         Anchor::Key(k) => (k.clone(), None),
-        Anchor::Point([x, y]) => (POINT_KEY.to_owned(), Some(el().key(POINT_KEY).absolute(*x, *y).size(1.0, 1.0))),
+        Anchor::Point([x, y]) => (POINT_KEY.to_owned(), Some(el().key(POINT_KEY).absolute(*x, y.min(lowest)).size(1.0, 1.0))),
     };
     let mut list = col().w_full().padding(INSET);
     let mut min_width: f32 = 178.0;
@@ -388,8 +398,8 @@ pub fn view(t: &Theme, menu: &Menu, app: &App) -> El {
         });
     }
     let panel = surface(t, col().key("menu/panel").role("menu").min_w(min_width).max_w(MAX_WIDTH))
-        .child(col().key("menu/scroll").w_full().shrink().min_h(0.0).max_h(440.0).scroll(rune::ScrollSpec::default()).child(list))
-        .anchored_fit(anchor_key, Side::Bottom, Align::Start, 6.0)
+        .child(col().key("menu/scroll").w_full().shrink().min_h(0.0).max_h(MAX_HEIGHT).scroll(rune::ScrollSpec::default()).child(list))
+        .anchored_fit(anchor_key, Side::Bottom, Align::Start, GAP)
         .animated_changes()
         .transition(Transition::scale(0.98).combined(Transition::opacity()))
         .transition_motion(mo::MENU_IN, mo::MENU_OUT)
@@ -459,5 +469,30 @@ impl App {
     /// Opens `menu`, closing any other.
     pub fn open_menu(&mut self, menu: Menu) {
         self.menu = Some(menu);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_right_click_near_the_bottom_shows_the_whole_menu() {
+        for (window, y) in [(800., 420.), (800., 780.), (620., 600.), (900., 20.)] {
+            let mut app = App::init_at(":memory:".into(), true);
+            let mut menu = Menu::new(Anchor::Point([640., y]), |_, _, _| {});
+            for i in 0..16 {
+                if i % 5 == 4 { menu = menu.separator(); }
+                menu = menu.item(Item::new(format!("i{i}"), format!("Item {i}")));
+            }
+            app.open_menu(menu);
+            let mut rt = rune::Runtime::new(app, crate::view, (1280., window), rune::Env::default());
+            rt.frame(0.);
+            rt.settle_all();
+            rt.frame(0.5);
+            let ([_, top, _, height], _) = rt.presented("menu/scroll").expect("menu");
+            let ([_, last, _, row], _) = rt.presented("menu/item/18/i15").expect("last item");
+            assert!(top >= 0. && last + row <= top + height && top + height <= window, "{window} {y}: {top} {height} {last}");
+        }
     }
 }
