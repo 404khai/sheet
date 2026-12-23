@@ -654,12 +654,10 @@ fn is_svg(bytes: &[u8]) -> bool {
 /// times that size, without holding a full-size bitmap for a small drawing.
 fn drawn_svg(bytes: &[u8], side: u32) -> Result<(Pixels, (f32, f32)), ImageError> {
     let draw = |side| rune::svg_rgba_with_options(bytes, &rune::SvgRasterOptions::new(side));
-    // Zero draws at twice the natural size.
-    let (w, h, rgba) = draw(0)?;
-    let size = (w as f32 / 2.0, h as f32 / 2.0);
-    let wanted = (w.max(h) * 2).clamp(512, 2048).min(side);
-    let (w, h, rgba) = if wanted == w.max(h) { (w, h, rgba) } else { draw(wanted)? };
-    Ok((Pixels::from_rgba(w, h, rgba), size))
+    // One px is enough to read the size, before anything larger is drawn.
+    let (_, _, [w, h], _) = rune_image::native_svg::svg_rgba_with_size_and_limits(bytes, 1, IMAGE_LIMITS)?;
+    let (pw, ph, rgba) = draw(((w.max(h) * 4.0).ceil() as u32).clamp(512, 2048).min(side))?;
+    Ok((Pixels::from_rgba(pw, ph, rgba), (w, h)))
 }
 
 /// Decodes `src`, scaled down to fit `side` px a side.
@@ -692,5 +690,5 @@ fn short(src: &str) -> String {
 
 /// Every local asset id `doc` refers to in attributes, styles and rules.
 pub fn asset_ids_in(doc: &sheet_model::Document) -> Vec<String> {
-    sheet_model::assets::references(doc).into_iter().map(str::to_owned).collect()
+    sheet_model::assets::references(doc).into_iter().map(std::borrow::Cow::into_owned).collect()
 }

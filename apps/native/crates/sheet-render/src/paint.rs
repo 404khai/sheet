@@ -6,14 +6,14 @@ use rune::{Align, Color, El, LineCap, Path, Shadow, Shape, StrokeStyle, el, rich
 use sheet_css::cascade::StyledTree;
 use sheet_css::color::{ColorValue, parse_color};
 use sheet_css::length::{Length, Units, parse_length};
-use sheet_css::paint::{Blend, HueArc, Image, Mix, Space, Stops, Transform};
+use sheet_css::paint::{Blend, Image, Mix, Space, Stops, Transform};
 use sheet_css::style::{BackgroundRepeat, BorderStyle, ComputedStyle, EffectsStyle, Position, TextAlign, WordBreak, Writing};
 use sheet_layout::{Content, LaidBox, Layout, TextRun};
 use sheet_model::Document;
 
 use crate::text_host::{color, span_boxes, spans, style};
 
-mod effect;
+pub(crate) mod effect;
 mod picture;
 mod record;
 pub use record::DisplayLists;
@@ -157,36 +157,6 @@ pub(crate) fn corners(s: &ComputedStyle, w: f32, h: f32) -> [f32; 4] {
 /// Rune draws at most this many stops, mixing between them in sRGB.
 const MAX_STOPS: usize = 16;
 
-/// A gradient color `t` of the way from one stop to the next.
-fn mixed(a: sheet_css::Rgba, b: sheet_css::Rgba, t: f32, space: Space) -> sheet_css::Rgba {
-    let Space::Oklch(arc) = space else { return a.mix(b, t, space == Space::Oklab) };
-    let polar = |c: sheet_css::Rgba| {
-        let [l, x, y] = c.to_oklab();
-        (l, x.hypot(y), y.atan2(x).to_degrees().rem_euclid(360.0))
-    };
-    let ((l0, c0, mut h0), (l1, c1, mut h1)) = (polar(a), polar(b));
-    // A gray has no hue of its own, and a transparent stop has no color.
-    if c0 < 0.002 || a.a <= 0.0 { h0 = h1 }
-    if c1 < 0.002 || b.a <= 0.0 { h1 = h0 }
-    let mut turn = h1 - h0;
-    match arc {
-        HueArc::Shorter if turn > 180.0 => turn -= 360.0,
-        HueArc::Shorter if turn < -180.0 => turn += 360.0,
-        HueArc::Longer if turn > 0.0 && turn < 180.0 => turn -= 360.0,
-        HueArc::Longer if turn > -180.0 && turn <= 0.0 => turn += 360.0,
-        HueArc::Increasing if turn < 0.0 => turn += 360.0,
-        HueArc::Decreasing if turn > 0.0 => turn -= 360.0,
-        _ => {}
-    }
-    let alpha = a.a + (b.a - a.a) * t;
-    if alpha <= 0.0 {
-        return sheet_css::Rgba::TRANSPARENT;
-    }
-    let part = |x: f32, y: f32| (x * a.a * (1.0 - t) + y * b.a * t) / alpha;
-    let (c, h) = (part(c0, c1), (h0 + turn * t).to_radians());
-    sheet_css::Rgba::from_oklab([part(l0, l1), c * h.cos(), c * h.sin()], alpha)
-}
-
 /// Stops resolved to 0..=1 along a gradient line `line` points long.
 pub(crate) fn gradient_stops(stops: &Stops, current: sheet_css::Rgba, line: f32) -> Vec<(f32, sheet_css::Rgba)> {
     let mut out = authored_stops(stops, current, line, MAX_STOPS);
@@ -254,7 +224,7 @@ pub(crate) fn authored_stops(stops: &Stops, current: sheet_css::Rgba, line: f32,
             let half = ((hint.resolve(line) - at[i]) / span.max(f32::EPSILON)).clamp(0.0, 1.0);
             k = if half <= 0.0 { 1.0 } else if half >= 1.0 { 0.0 } else { k.powf(0.5f32.ln() / half.ln()) };
         }
-        mixed(colors[i], colors[i + 1], k, stops.space)
+        stops.space.mix(colors[i], colors[i + 1], k)
     };
     let curved = |i: usize| at[i + 1] > at[i] && colors[i] != colors[i + 1] && (stops.space != Space::Srgb || list[i].hint.is_some());
     let bends = (0..n - 1).filter(|&i| curved(i)).count();
@@ -576,7 +546,14 @@ fn tiled(base: El, tile: Option<(f32, f32)>, (at, repeat): Spot, w: f32, h: f32,
 fn draw_layer(layer: Layer, s: &ComputedStyle, w: f32, h: f32, radii: [f32; 4], images: &crate::Images) -> Option<El> {
     let base = el().absolute(0.0, 0.0).size(w, h);
     match layer {
-        Layer::Blended => Some(base.corners(radii).pixels(&effect::blended(s, w, h, images)?)),
+        Layer::Blended => {
+            let base = base.corners(radii);
+            match effect::blended(s, w, h, images) {
+                Some(mixed) => Some(base.pixels(&mixed)),
+                // A picture is missing: the color below still shows.
+                None => s.background_color.is_visible().then(|| base.fill(color(s.background_color))),
+            }
+        }
         Layer::Linear(angle, st, tile, spot) => Some(tiled(base, tile, spot, w, h, radii, |e| e.linear_gradient(angle, &st))),
         Layer::Radial(center, r, st, tile, spot) => Some(tiled(base, tile, spot, w, h, radii, |e| e.radial_gradient(center, r, &st))),
         Layer::Conic(center, from, st, tile, spot) => Some(tiled(base, tile, spot, w, h, radii, |e| e.conic_gradient(center, from, &st))),
@@ -1245,7 +1222,12 @@ pub fn svg_paints(styled: &StyledTree, id: &str) -> Vec<(String, SvgPaintKind, O
 
 fn svg(doc: &Document, styled: &StyledTree, b: &LaidBox) -> Leaf {
     if let Some(px) = picture::draw(doc, styled, b) {
-        return Leaf::Picture(px);
+        let s = &styled.nodes[b.styled].style;
+        let shadows = s.drop_shadows().iter().rev().filter_map(|shadow| {
+            let ink = shadow.color.resolve(s.color);
+            Some((shadow.x, shadow.y, ink.a, shadow.blur, effect::silhouette(&px, ink)?))
+        }).collect();
+        return Leaf::Picture(px, shadows);
     }
     let node = &styled.nodes[b.styled];
     let (w, h) = (b.rect[2], b.rect[3]);
@@ -1343,10 +1325,11 @@ impl Paint<'_> {
     /// A paragraph as box `i` shows it: its text, the backgrounds that fill letters, and its outline.
     fn text(&self, text: Text, run: &TextRun, i: usize, w: f32, h: f32) -> El {
         let cut = text.cut.clone();
+        let whole = run;
         let run = cut.as_deref().unwrap_or(run);
         let stroke = run.detail.as_deref().filter(|d| d.stroke_width > 0.0);
         if text.fills.is_empty() && !text.filled && stroke.is_none() {
-            return text_el(text, run, w, h, self.scale);
+            return text_el(text, whole, w, h, self.scale);
         }
         let ink = || text_el(record::Text::plain(run), run, w, h, self.scale);
         let mut out = el().size(w, h);
@@ -1369,7 +1352,7 @@ impl Paint<'_> {
             let letters = el().absolute(x, y).size(fw, fh).clip_corners([0.0; 4]).child(ink().absolute(-x, -y));
             out = out.children(effect::fill_text(letters, &self.styled.nodes[node].style, fw, fh, self.images));
         }
-        out = out.child(text_el(text, run, w, h, self.scale).absolute(0.0, 0.0));
+        out = out.child(text_el(text, whole, w, h, self.scale).absolute(0.0, 0.0));
         out.children(stroke.filter(|d| !d.stroke_under).map(outline))
     }
 }
@@ -1389,6 +1372,8 @@ fn text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
 }
 
 fn flat_text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
+    let whole = run;
+    let run = text.cut.as_deref().unwrap_or(run);
     let width = if run.wrap { crate::text_host::paint_width(w, scale) } else { w };
     let mut t = rich(run.text.clone(), text.spans).font(text.font).color(text.ink).w(width).h(h)
         .span_styles(text.styles).span_boxes(text.boxes).text_decorations(text.lines);
@@ -1396,10 +1381,11 @@ fn flat_text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
         t = t.line_height_mode(rune::text::LineHeightMode::Absolute);
     }
     if let Some(detail) = run.detail.as_deref() {
-        if detail.indent != 0.0 {
-            t = t.text_indent(detail.indent);
+        let indent = detail.indent_in(w);
+        if indent != 0.0 {
+            t = t.text_indent(indent);
         }
-        if run.wrap && detail.breaks != WordBreak::Normal {
+        if run.wrap && detail.wrapping() != WordBreak::Normal {
             t = t.wrap_anywhere();
         }
     }
@@ -1414,6 +1400,10 @@ fn flat_text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
         t = if run.ellipsis { t.truncate() } else { t.nowrap() };
     } else if let Some(n) = run.line_clamp {
         t = t.max_lines(n as usize);
+    }
+    if text.cut.is_some() {
+        // Screen readers still get the words the limit hides.
+        t = t.label(whole.text.clone());
     }
     if !text.rings.is_empty() {
         let mut painted = el().size(w, h).child(t.absolute(0.0, 0.0));
@@ -1618,7 +1608,7 @@ impl Paint<'_> {
             let layer = el().absolute(0.0, 0.0).size(w, h);
             e = e.child(match svg(self.doc, self.styled, b) {
                 Leaf::Svg(shape, _) => layer.shape(shape),
-                Leaf::Picture(px) => layer.pixels_fit(&px, rune::SurfaceFit::Fill),
+                Leaf::Picture(px, _) => layer.pixels_fit(&px, rune::SurfaceFit::Fill),
                 Leaf::Field(..) => layer,
             });
         } else if let Content::Image { src } = &b.content {
@@ -1682,8 +1672,7 @@ impl Paint<'_> {
                 }
                 let mut e = base();
                 for (x, y, blur, shadow) in shadows {
-                    let cut = shadow.cut.clone();
-                    let shadow = text_el(shadow, cut.as_deref().unwrap_or(run), w, h, self.scale);
+                    let shadow = text_el(shadow, run, w, h, self.scale);
                     e = e.child(el().absolute(x, y).size(w, h).blur(blur).child(shadow));
                 }
                 return Some(e.child(text.absolute(0.0, 0.0)));
@@ -1767,7 +1756,12 @@ impl Paint<'_> {
                     }
                     e = e.child(svg.child(el().absolute(0.0, 0.0).size(w, h).shape(shape)).absolute(0.0, 0.0));
                 }
-                Leaf::Picture(px) => e = e.child(el().absolute(0.0, 0.0).size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill)),
+                Leaf::Picture(px, shadows) => {
+                    for (x, y, alpha, blur, shape) in shadows {
+                        e = e.child(el().absolute(x, y).size(w, h).pixels_fit(&shape, rune::SurfaceFit::Fill).layer_opacity(alpha).blur(blur));
+                    }
+                    e = e.child(el().absolute(0.0, 0.0).size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill));
+                }
                 Leaf::Field([left, top, inner, line], text) => {
                     let Content::Field(run) = &b.content else { return None };
                     e = e.child(self.text(text, run, i, inner, line).absolute(left, top));

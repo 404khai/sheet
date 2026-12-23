@@ -1,5 +1,6 @@
 //! CSS colours, as straight (non-premultiplied) sRGB with alpha in 0..=1.
 
+use crate::paint::{HueArc, Space};
 use crate::tokens::{function, split_top, split_ws};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,10 +25,18 @@ impl Rgba {
     pub fn is_visible(&self) -> bool {
         self.a > 0.001
     }
+    /// The same color with its channels proportional to light.
+    pub(crate) fn to_linear(self) -> Rgba {
+        let linear = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        Rgba { r: linear(self.r), g: linear(self.g), b: linear(self.b), a: self.a }
+    }
+    /// Undoes [`Rgba::to_linear`].
+    pub(crate) fn to_encoded(self) -> Rgba {
+        Rgba { r: encoded(self.r), g: encoded(self.g), b: encoded(self.b), a: self.a }
+    }
     /// Lightness, green–red and blue–yellow in OKLab.
     pub fn to_oklab(self) -> [f32; 3] {
-        let linear = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-        let (r, g, b) = (linear(self.r), linear(self.g), linear(self.b));
+        let Rgba { r, g, b, .. } = self.to_linear();
         let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
         let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
         let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
@@ -137,6 +146,11 @@ fn oklch_to_rgb(l: f32, c: f32, h: f32) -> (f32, f32, f32) {
     oklab_to_rgb(l, c * h.to_radians().cos(), c * h.to_radians().sin())
 }
 
+fn encoded(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    if x <= 0.003_130_8 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
+}
+
 fn oklab_to_rgb(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
     let l_ = l + 0.396_337_78 * a + 0.215_803_76 * b;
     let m_ = l - 0.105_561_346 * a - 0.063_854_17 * b;
@@ -147,18 +161,21 @@ fn oklab_to_rgb(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
         -1.268_438 * l3 + 2.609_757_4 * m3 - 0.341_319_38 * s3,
         -0.004_196_086_3 * l3 - 0.703_418_6 * m3 + 1.707_614_7 * s3,
     );
-    let enc = |x: f32| {
-        let x = x.clamp(0.0, 1.0);
-        if x <= 0.003_130_8 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
-    };
-    (enc(lin.0), enc(lin.1), enc(lin.2))
+    (encoded(lin.0), encoded(lin.1), encoded(lin.2))
 }
 
-/// `color-mix(in oklab, red 40%, transparent)`. Spaces other than sRGB mix in OKLab.
+/// `color-mix(in oklab, red 40%, transparent)`. `None` for a space Sheet doesn't mix in.
 fn color_mix(body: &str) -> Option<Rgba> {
     let parts = split_top(body, ',');
     let [space, first, second] = parts.as_slice() else { return None };
-    let space = space.trim().strip_prefix("in ")?.trim();
+    let space = match split_ws(space)[..] {
+        ["in", "srgb"] => Space::Srgb,
+        ["in", "srgb-linear"] => Space::SrgbLinear,
+        ["in", "oklab"] => Space::Oklab,
+        ["in", "oklch"] => Space::Oklch(HueArc::Shorter),
+        ["in", "oklch", arc, "hue"] => Space::Oklch(HueArc::parse(arc)?),
+        _ => return None,
+    };
     let side = |part: &str| {
         let words = split_ws(part);
         let share = words.iter().find_map(|w| w.strip_suffix('%')?.parse::<f32>().ok()).map(|p| (p / 100.0).clamp(0.0, 1.0));
@@ -177,7 +194,7 @@ fn color_mix(body: &str) -> Option<Rgba> {
     if sum <= 0.0 {
         return None;
     }
-    let mixed = a.mix(b, q / sum, space != "srgb");
+    let mixed = space.mix(a, b, q / sum);
     Some(mixed.with_alpha(mixed.a * sum.min(1.0)))
 }
 

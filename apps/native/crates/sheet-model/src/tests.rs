@@ -1564,3 +1564,14 @@ fn rule_order_keeps_duplicates_skips_stale_ids_and_sorts_missing_rules() {
     let ids: Vec<_> = sheet.ordered_rules().iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, ["r0", "r1", "r1", "r32", "r33"]);
 }
+
+#[test]
+fn a_shader_picture_is_a_use_of_its_asset_however_its_json_is_written() {
+    let base = Document::empty("d", "D", 0.0);
+    for params in [r#"{"image":"/api/asset/asset_A"}"#, r#"{ "image" : " /api/asset/asset_A " }"#, r#"{"image":"\/api\/asset\/asset_\u0041"}"#] {
+        let html = format!("<div data-shader=\"water\" data-shader-params='{params}'></div>");
+        let plan = base.import_html(&html, crate::html::Target::Append { parent: None }).expect("import");
+        let doc = base.apply(&Transaction::new("T", plan.operations)).expect("apply").document;
+        assert_eq!(crate::assets::references(&doc).into_iter().collect::<Vec<_>>(), ["asset_A"], "{params}");
+    }
+}

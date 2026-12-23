@@ -18,6 +18,7 @@ pub struct Stop {
 pub enum Space {
     #[default]
     Srgb,
+    SrgbLinear,
     Oklab,
     Oklch(HueArc),
 }
@@ -30,6 +31,55 @@ pub enum HueArc {
     Longer,
     Increasing,
     Decreasing,
+}
+
+impl HueArc {
+    pub(crate) fn parse(word: &str) -> Option<HueArc> {
+        Some(match word {
+            "shorter" => Self::Shorter,
+            "longer" => Self::Longer,
+            "increasing" => Self::Increasing,
+            "decreasing" => Self::Decreasing,
+            _ => return None,
+        })
+    }
+}
+
+impl Space {
+    /// The color `t` of the way from `a` to `b`, faded colors counting for less.
+    pub fn mix(self, a: Rgba, b: Rgba, t: f32) -> Rgba {
+        let arc = match self {
+            Space::Srgb => return a.mix(b, t, false),
+            Space::Oklab => return a.mix(b, t, true),
+            Space::SrgbLinear => return a.to_linear().mix(b.to_linear(), t, false).to_encoded(),
+            Space::Oklch(arc) => arc,
+        };
+        let polar = |c: Rgba| {
+            let [l, x, y] = c.to_oklab();
+            (l, x.hypot(y), y.atan2(x).to_degrees().rem_euclid(360.0))
+        };
+        let ((l0, c0, mut h0), (l1, c1, mut h1)) = (polar(a), polar(b));
+        // A gray has no hue of its own, and a transparent color has none to give.
+        if c0 < 0.002 || a.a <= 0.0 { h0 = h1 }
+        if c1 < 0.002 || b.a <= 0.0 { h1 = h0 }
+        let mut turn = h1 - h0;
+        match arc {
+            HueArc::Shorter if turn > 180.0 => turn -= 360.0,
+            HueArc::Shorter if turn < -180.0 => turn += 360.0,
+            HueArc::Longer if turn > 0.0 && turn < 180.0 => turn -= 360.0,
+            HueArc::Longer if turn > -180.0 && turn <= 0.0 => turn += 360.0,
+            HueArc::Increasing if turn < 0.0 => turn += 360.0,
+            HueArc::Decreasing if turn > 0.0 => turn -= 360.0,
+            _ => {}
+        }
+        let alpha = a.a + (b.a - a.a) * t;
+        if alpha <= 0.0 {
+            return Rgba::TRANSPARENT;
+        }
+        let part = |x: f32, y: f32| (x * a.a * (1.0 - t) + y * b.a * t) / alpha;
+        let (c, h) = (part(c0, c1), (h0 + turn * t).to_radians());
+        Rgba::from_oklab([part(l0, l1), c * h.cos(), c * h.sin()], alpha)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -210,19 +260,14 @@ fn take_space(first: &str) -> (String, Option<Space>) {
     let mut words = split_ws(first);
     let Some(at) = words.iter().position(|w| w.eq_ignore_ascii_case("in")) else { return (first.trim().to_owned(), None) };
     let name = words.get(at + 1).map(|w| w.to_ascii_lowercase()).unwrap_or_default();
-    let arc = match words.get(at + 2).map(|w| w.to_ascii_lowercase()).as_deref() {
-        Some("shorter") => Some(HueArc::Shorter),
-        Some("longer") => Some(HueArc::Longer),
-        Some("increasing") => Some(HueArc::Increasing),
-        Some("decreasing") => Some(HueArc::Decreasing),
-        _ => None,
-    };
+    let arc = words.get(at + 2).and_then(|w| HueArc::parse(&w.to_ascii_lowercase()));
     let end = (at + if arc.is_some() { 4 } else { 2 }).min(words.len());
     words.drain(at..end);
     let space = match name.as_str() {
         "oklab" | "lab" => Some(Space::Oklab),
         "oklch" | "lch" => Some(Space::Oklch(arc.unwrap_or_default())),
         "srgb" => Some(Space::Srgb),
+        "srgb-linear" => Some(Space::SrgbLinear),
         _ => None,
     };
     (words.join(" "), space)
@@ -535,10 +580,18 @@ pub fn parse_position(s: &str, u: &Units) -> [Length; 2] {
 pub enum ClipShape {
     /// Insets from the top, right, bottom and left, then the corner radii.
     Inset([Length; 4], [Length; 4]),
-    /// Radii (`None`: to the closest side) and center.
-    Ellipse { circle: bool, radii: Option<[Length; 2]>, center: [Length; 2] },
+    /// Horizontal and vertical radii, and the center.
+    Ellipse { circle: bool, radii: [ClipRadius; 2], center: [Length; 2] },
     Polygon { points: Vec<[Length; 2]>, even_odd: bool },
     Path { data: String, even_odd: bool },
+}
+
+/// How far a clip circle or ellipse reaches from its center.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ClipRadius {
+    ClosestSide,
+    FarthestSide,
+    Length(Length),
 }
 
 pub fn parse_clip(s: &str, u: &Units) -> Option<ClipShape> {
@@ -570,11 +623,16 @@ pub fn parse_clip(s: &str, u: &Units) -> Option<ClipShape> {
         "circle" | "ellipse" => {
             let words = split_ws(body);
             let at = words.iter().position(|w| *w == "at").unwrap_or(words.len());
-            let radii: Vec<Length> = words[..at].iter().filter_map(|w| len(w)).collect();
-            let radii = match radii.as_slice() {
-                [r] => Some([*r, *r]),
-                [x, y] => Some([*x, *y]),
-                _ => None,
+            let radii = words[..at].iter().map(|w| match w.to_ascii_lowercase().as_str() {
+                "closest-side" => Some(ClipRadius::ClosestSide),
+                "farthest-side" => Some(ClipRadius::FarthestSide),
+                w => len(w).map(ClipRadius::Length),
+            }).collect::<Option<Vec<_>>>()?;
+            let radii = match radii[..] {
+                [] => [ClipRadius::ClosestSide; 2],
+                [r] => [r; 2],
+                [x, y] if name == "ellipse" => [x, y],
+                _ => return None,
             };
             let center = words.get(at + 1..).filter(|w| !w.is_empty()).map_or([Length::pct(50.0); 2], |w| parse_position(&w.join(" "), u));
             Some(ClipShape::Ellipse { circle: name == "circle", radii, center })
