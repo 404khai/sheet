@@ -174,7 +174,15 @@ test('redraws fixed backgrounds where they showed, without waiting on each slow 
       const of = id => { const s = getComputedStyle(document.getElementById(id)); return [s.backgroundAttachment, s.backgroundOrigin, s.backgroundPosition] }
       return { seconds: (performance.now() - start) / 1000, tall: of('tall'), sized: of('sized')[0], below: of('below')[0] }
     })()`) as { seconds: number, tall: string[], sized: string, below: string }
+  const hidden = await tab.evaluate(`${script}
+    (async () => {
+      document.body.innerHTML = '<div style="opacity:0"><div style="height:100px;background:url(/hidden.png) center/cover fixed"></div></div>'
+      const start = performance.now()
+      await placeFixedBackgrounds()
+      return (performance.now() - start) / 1000
+    })()`) as number
   await tab.close()
+  assert.ok(hidden < 1, `waited ${hidden}s for a hidden image`)
   assert.ok(result.seconds < 4, `waited ${result.seconds}s`)
   // A 640 pixel cover of the screen, centred on it, measured from the padding box's corner at (5, 105).
   assert.deepEqual(result.tall, ['scroll', 'padding-box', '-5px -185px'])

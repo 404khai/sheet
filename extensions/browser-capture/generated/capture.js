@@ -98,7 +98,7 @@ async function placeFixedBackgrounds() {
         if (!s.backgroundAttachment.includes('fixed') || !s.backgroundImage.includes('url('))
             return;
         const shown = el.getBoundingClientRect();
-        if (!shown.width || !shown.height || s.visibility !== 'visible')
+        if (!shown.width || !shown.height || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
             return;
         const { backgroundImage, backgroundSize: fit, backgroundPosition } = s;
         const url = /^url\("(.*)"\)$/.exec(backgroundImage)?.[1];

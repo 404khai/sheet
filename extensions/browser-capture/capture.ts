@@ -132,7 +132,8 @@ async function placeFixedBackgrounds() {
     const s = getComputedStyle(el)
     if (!s.backgroundAttachment.includes('fixed') || !s.backgroundImage.includes('url(')) return
     const shown = el.getBoundingClientRect()
-    if (!shown.width || !shown.height || s.visibility !== 'visible') return
+    // Unseen elements, including those under a transparent one, are not measured.
+    if (!shown.width || !shown.height || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return
     const { backgroundImage, backgroundSize: fit, backgroundPosition } = s
     // Several layers or other sizing keep their own values, measured against the element.
     const url = /^url\("(.*)"\)$/.exec(backgroundImage)?.[1]
