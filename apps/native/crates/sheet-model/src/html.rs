@@ -482,11 +482,11 @@ fn strip_comments(css: &str) -> String {
 pub fn parse_css(css: &str, warnings: &mut Vec<String>) -> Vec<(String, crate::Props, Vec<Condition>)> {
     let css = strip_comments(css);
     let mut out = Vec::new();
-    rules_in(&css, &[], &mut out, warnings);
+    rules_in(&css, &[], None, &mut out, warnings);
     out
 }
 
-fn rules_in(s: &str, conditions: &[Condition], out: &mut Vec<(String, crate::Props, Vec<Condition>)>, warnings: &mut Vec<String>) {
+fn rules_in(s: &str, conditions: &[Condition], parent: Option<&str>, out: &mut Vec<(String, crate::Props, Vec<Condition>)>, warnings: &mut Vec<String>) {
     let mut i = 0;
     while i < s.len() {
         let rest = &s[i..];
@@ -519,9 +519,11 @@ fn rules_in(s: &str, conditions: &[Condition], out: &mut Vec<(String, crate::Pro
             };
             match cond {
                 Some(c) => {
+                    // `@keyframes` steps are their own selectors, never nested in a rule.
+                    let inner = if matches!(c, Condition::Keyframes { .. }) { None } else { parent };
                     let mut nested = conditions.to_vec();
                     nested.push(c);
-                    rules_in(body, &nested, out, warnings);
+                    rules_in(body, &nested, inner, out, warnings);
                 }
                 None => warnings.push(format!("@{kw} was left out: Sheet does not keep {} rules.", if kw == "font-face" { "font-face (fonts come from the system)" } else { kw.as_str() })),
             }
@@ -530,11 +532,122 @@ fn rules_in(s: &str, conditions: &[Condition], out: &mut Vec<(String, crate::Pro
         if prelude.is_empty() {
             continue;
         }
-        let decls = parse_declarations(body);
+        let (decls, nested) = split_block(body);
+        let selector = match parent {
+            Some(parent) => nested_selector(parent, prelude),
+            None => prelude.split_whitespace().collect::<Vec<_>>().join(" "),
+        };
         if !decls.is_empty() {
-            out.push((prelude.split_whitespace().collect::<Vec<_>>().join(" "), decls, conditions.to_vec()));
+            out.push((selector.clone(), decls, conditions.to_vec()));
+        }
+        for (inner, inner_body) in nested {
+            rules_in(&format!("{inner}{{{inner_body}}}"), conditions, Some(&selector), out, warnings);
         }
     }
+}
+
+/// A rule body into its declarations and the rules nested in it. A nested rule's prelude is the
+/// text after the last declaration's `;` in front of its `{`.
+fn split_block(body: &str) -> (crate::Props, Vec<(&str, &str)>) {
+    let (mut decls, mut nested, mut emitted, mut last_semi) = (String::new(), Vec::new(), 0, 0);
+    let mut i = 0;
+    while i < body.len() {
+        match body.as_bytes()[i] {
+            b'"' | b'\'' => i = quoted_end(body, i),
+            b'(' => i = parens_end(body, i),
+            b';' => {
+                last_semi = i + 1;
+                i += 1;
+            }
+            b'{' => {
+                let close = block_end(body, i).min(body.len());
+                decls.push_str(&body[emitted..last_semi]);
+                nested.push((&body[last_semi..i], &body[i + 1..close]));
+                emitted = (close + 1).min(body.len());
+                last_semi = emitted;
+                i = emitted;
+            }
+            _ => i += 1,
+        }
+    }
+    decls.push_str(&body[emitted..]);
+    (parse_declarations(&decls), nested)
+}
+
+/// A nested rule's prelude against its parent: `&` stands for the parent, expanded per member,
+/// and a relative selector without one hangs off it as a descendant.
+fn nested_selector(parent: &str, prelude: &str) -> String {
+    let mut out = Vec::new();
+    for outer in split_top(parent, ',') {
+        let outer = outer.trim();
+        for inner in split_top(prelude, ',') {
+            let inner = inner.trim();
+            if inner.is_empty() {
+                continue;
+            }
+            out.push(if inner.contains('&') {
+                replace_amp(inner, outer)
+            } else {
+                format!("{outer} {inner}")
+            });
+        }
+    }
+    out.join(", ")
+}
+
+fn replace_amp(selector: &str, parent: &str) -> String {
+    let mut out = String::with_capacity(selector.len() + parent.len());
+    let mut quote = None::<char>;
+    for c in selector.chars() {
+        match quote {
+            Some(q) if c == q => {
+                quote = None;
+                out.push(c);
+            }
+            Some(_) => out.push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                out.push(c);
+            }
+            None if c == '&' => out.push_str(parent),
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// The index just past the quoted string opened at `open`.
+fn quoted_end(s: &str, open: usize) -> usize {
+    let quote = s.as_bytes()[open];
+    let mut i = open + 1;
+    while i < s.len() {
+        match s.as_bytes()[i] {
+            b'\\' => i += 2,
+            c if c == quote => return i + 1,
+            _ => i += 1,
+        }
+    }
+    s.len()
+}
+
+/// The index just past the parentheses opened at `open`.
+fn parens_end(s: &str, open: usize) -> usize {
+    let mut depth = 0;
+    let mut i = open;
+    while i < s.len() {
+        match s.as_bytes()[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    s.len()
 }
 
 /// Where in a `<pre>` subtree a text sits: inside one its white space is the author's, and
@@ -1026,3 +1139,4 @@ impl Document {
         Ok(Import { operations, roots, warnings, node_count, rule_count })
     }
 }
+

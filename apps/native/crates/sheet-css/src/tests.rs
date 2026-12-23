@@ -688,3 +688,15 @@ fn a_span_that_drops_a_feature_gets_the_shapers_default_back() {
         assert_eq!(span.opentype_features_over(&base).as_deref(), Some(format!("'{tag}' {default}").as_str()));
     }
 }
+
+#[test]
+fn nested_rules_reach_the_elements_they_style() {
+    let mut d = Document::empty("d", "Nested", 0.0);
+    let html = "<style>.card { background: #eee; padding: 12px } .card { & .title { color: #c4462b; font-weight: 700 } }</style>\
+                <div class=\"card\"><div class=\"title\">Nested</div></div>";
+    let import = d.import_html(html, sheet_model::html::Target::Append { parent: None }).unwrap();
+    d = d.apply(&sheet_model::Transaction::new("T", import.operations)).unwrap().document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (400.0, 200.0) });
+    let title = d.index().children(&d.roots[0])[0].clone();
+    assert_eq!(tree.nodes[tree.by_id[&title]].style.color.to_hex(), "#c4462b", "the nested rule reaches .title");
+}

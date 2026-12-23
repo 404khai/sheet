@@ -426,3 +426,29 @@ pub fn new_id(prefix: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod html_tests {
+    use super::html::parse_css;
+    #[test]
+    fn nested_rules_flatten_to_their_parent_selector() {
+        let mut warnings = Vec::new();
+        let rules = parse_css(
+            ".card{color:#111;& .title{color:#c4462b}&:hover{color:#222}.body{& span{color:#333}}}\
+             @media (max-width:600px){.card{& .title{font-size:12px}}}",
+            &mut warnings,
+        );
+        let selectors: Vec<_> = rules.iter().map(|(selector, _, conditions)| {
+            (selector.as_str(), conditions.len())
+        }).collect();
+        assert_eq!(
+            selectors,
+            [(".card", 0), (".card .title", 0), (".card:hover", 0), (".card .body span", 0), (".card .title", 1)],
+            "nested rules keep their parent and stay in source order"
+        );
+        assert_eq!(rules[0].1.get("color").map(String::as_str), Some("#111"));
+        assert_eq!(rules[1].1.get("color").map(String::as_str), Some("#c4462b"));
+        assert_eq!(rules[4].1.get("font-size").map(String::as_str), Some("12px"));
+        assert!(warnings.is_empty(), "nesting is kept, not warned about: {warnings:?}");
+    }
+}
