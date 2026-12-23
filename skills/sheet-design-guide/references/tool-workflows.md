@@ -62,10 +62,13 @@ else's work to recover your own.
 
 Use `setText` for one copy change. For mixed content, find the exact text
 node rather than removing its sibling icon or span. Use `writeHtml` to **add**,
-not update. It allocates new IDs. `replaceId` rewrites a subtree. One element
-in its place keeps its ID. Repeat `data-sheet-node` on the descendants that
-stay, so they keep their IDs, comments, locks and visibility; any other layer
-is new. Component layers always get new IDs. Rules from `cssScope:"local"`
+not update. It allocates new IDs. `replaceId` rewrites a subtree. A single plain element in its place keeps its
+ID by default, unless it reuses a descendant's `data-sheet-node` or wraps the
+target; multiple roots have no automatic root-ID retention (explicit eligible
+`data-sheet-node` IDs are still honored), and component layers always get new
+IDs, so use the returned `rootIds` for follow-up calls. Repeat `data-sheet-node`
+on the descendants that stay, so they keep their IDs, comments, locks and
+visibility; any other layer is new. Rules from `cssScope:"local"`
 leave with the last layer they could match; global rules stay. A
 `data-scope_…` attribute in `getWebHTML` ties a root to those rules: repeat it
 to keep them, or leave it out when you send the section's full `<style>` again.

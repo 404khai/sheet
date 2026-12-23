@@ -325,7 +325,6 @@ pub fn merge(base: &Document, main: &Document, branch: &Document, resolutions: &
     doc_value["instances"] = Value::Object(instances);
     let mut document: Document = serde_json::from_value(doc_value).map_err(ParseError::Json)?;
     document.metadata.layer_states.retain(|id, _| document.nodes.contains_key(id));
-    reconcile_scoped_rules(&mut document, base, [main, branch]);
     document.sync_orders();
     document.validate_tree()?;
     let mut changed = std::collections::HashSet::new();
@@ -333,6 +332,8 @@ pub fn merge(base: &Document, main: &Document, branch: &Document, resolutions: &
     for id in roots {
         document.rerender_instance(&id, &mut changed).map_err(ParseError::Component)?;
     }
+    reconcile_scoped_rules(&mut document, base, [main, branch]);
+    document.sync_orders();
     let summary = summary(base, &document);
     Ok(Merged { document, conflicts: cx.conflicts, unresolved: cx.unresolved, summary })
 }

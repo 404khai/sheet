@@ -816,30 +816,55 @@ impl Builder<'_> {
             return;
         }
         items.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let candidates: Vec<Option<(f64, usize)>> = items
+        let candidates: Vec<Option<(f64, (usize, usize))>> = items
             .iter()
             .map(|(_, _, id)| {
                 let old = self.doc.nodes.get(id)?;
                 if old.parent_id() != Some(parent_id) {
                     return None;
                 }
-                let weight = if self.doc.layer_state(id).locked { 2 } else { 1 };
-                Some((old.order(), weight))
+                let locked = usize::from(self.doc.layer_state(id).locked);
+                Some((old.order(), (locked, 1)))
             })
             .collect();
+        let can_fit = |oj: f64, oi: f64, j: usize, i: usize| -> bool {
+            if oj == oi {
+                return i == j + 1 && items[j].2 < items[i].2;
+            }
+            if oj > oi {
+                return false;
+            }
+            let gap = i - j - 1;
+            if gap == 0 {
+                return true;
+            }
+            let step = (oi - oj) / (gap + 1) as f64;
+            let max_ulp = oi.abs().max(oj.abs()) * f64::EPSILON + f64::MIN_POSITIVE;
+            if step > 4.0 * max_ulp && oj + step > oj && oj + step * (gap as f64) < oi {
+                return true;
+            }
+            let mut prev = oj;
+            for k in 1..=gap {
+                let next = oj + step * k as f64;
+                if !(next > prev && next < oi) {
+                    return false;
+                }
+                prev = next;
+            }
+            true
+        };
         let n = items.len();
-        let mut best_w = vec![0usize; n];
+        let mut best_w = vec![(0usize, 0usize); n];
         let mut prev = vec![None::<usize>; n];
         let mut best_end = None::<usize>;
         for i in 0..n {
             let Some((oi, wi)) = candidates[i] else { continue };
             best_w[i] = wi;
-            for j in 0..i {
-                if let Some((oj, _)) = candidates[j]
-                    && (oj < oi || (oj == oi && i == j + 1 && items[j].2 < items[i].2))
-                    && best_w[j] + wi > best_w[i]
-                {
-                    best_w[i] = best_w[j] + wi;
+            for j in (0..i).rev() {
+                let Some((oj, _)) = candidates[j] else { continue };
+                let score = (best_w[j].0 + wi.0, best_w[j].1 + wi.1);
+                if score > best_w[i] && can_fit(oj, oi, j, i) {
+                    best_w[i] = score;
                     prev[i] = Some(j);
                 }
             }
@@ -1108,24 +1133,22 @@ impl Document {
         }
     }
 
-    /// Deletions for the scoped rules that can match nothing once `removal` has taken away the
-    /// subtree of `root` and the `arriving` layers are in. Only markers that leave with this
-    /// subtree count, and a rule that also names a marker still in use stays.
-    fn dead_rules<'a>(&self, root: &str, removal: &Operation, arriving: impl Iterator<Item = &'a Node>) -> Vec<Operation> {
+    /// Deletions for the scoped rules that can match nothing once `planned` has replaced `root`
+    /// (including plain nodes, slot layers, and rendered component instances). Only markers that
+    /// leave with `root`'s subtree count, and a rule that also names a marker still in use stays.
+    fn dead_rules(&self, root: &str, planned: &[Operation]) -> Vec<Operation> {
         let removed = crate::components::subtree(self, root);
         let mut gone: HashSet<&str> = removed.iter().filter_map(|id| self.nodes.get(id)).flat_map(scope_markers).collect();
         if gone.is_empty() {
             return Vec::new();
         }
-        // The engine knows all a removal takes: a template layer goes from every instance too.
-        // Locks are judged on the whole import, which may put a locked layer back as it was.
+        // Apply the planned replacement on a scratch copy so template deletions, rendered
+        // component instances, and root overrides all reflect the final live markers. Locks are
+        // judged on the whole transaction once it is applied.
         let mut left = self.clone();
         left.metadata.layer_states.clear();
-        let Ok(left) = left.apply_owned(&crate::Transaction::new("Remove", vec![removal.clone()])) else { return Vec::new() };
-        let mut live: HashSet<&str> = left.document.nodes.values().flat_map(scope_markers).collect();
-        for node in arriving {
-            live.extend(scope_markers(node));
-        }
+        let Ok(left) = left.apply_owned(&crate::Transaction::new("Probe", planned.to_vec())) else { return Vec::new() };
+        let live: HashSet<&str> = left.document.nodes.values().flat_map(scope_markers).collect();
         gone.retain(|marker| !live.contains(marker));
         self.stylesheets.values().flat_map(|sheet| sheet.rules.values().map(move |rule| (sheet, rule)))
             .filter(|(_, rule)| needs_marker(&rule.selector, &gone) && !live.iter().any(|marker| rule.selector.contains(marker)))
@@ -1302,12 +1325,9 @@ impl Document {
                 Some(inst) => Operation::InstanceDelete { id: inst.id.clone() },
                 None => Operation::NodeDelete { id: old.id().to_owned() },
             };
-            let arriving = || nodes.iter().chain(slot_layers(&b.later));
-            let dead = self.dead_rules(old.id(), &removal, arriving());
             operations.push(removal);
-            operations.extend(dead);
             // Deleting a layer drops its lock and visibility; one that stays takes them back.
-            states.extend(arriving().filter_map(|node| {
+            states.extend(nodes.iter().chain(slot_layers(&b.later)).filter_map(|node| {
                 let state = *self.metadata.layer_states.get(node.id())?;
                 Some(Operation::LayerSetState { id: node.id().to_owned(), state })
             }));
@@ -1332,6 +1352,9 @@ impl Document {
                 };
                 operations.push(Operation::InstanceSetOverride { instance_id, id: root, value });
             }
+        }
+        if let Some(old) = &replaced {
+            operations.extend(self.dead_rules(old.id(), &operations));
         }
         operations.extend(states);
         if operations.is_empty() {
