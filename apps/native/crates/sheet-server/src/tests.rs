@@ -2208,3 +2208,73 @@ fn comment_context_describes_one_revision_while_another_agent_writes() {
     assert!(seen.len() > 1, "the other agent committed between reads");
     assert!(torn.is_empty(), "{} of {} reads mixed two revisions: {torn:#?}", torn.len(), reads.len());
 }
+
+#[test]
+fn reads_stay_lean_unless_more_is_asked_for() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let (sid, _) = post(addr, None, &json!({"id":1, "method":"initialize", "params":{"clientInfo":{"name":"codex"}}}));
+    let tool = |name: &str, args: Value| {
+        let (value, err) = call(addr, &sid, name, args);
+        assert!(!err, "{name}: {value}");
+        value
+    };
+    let design = tool("createDesign", json!({"name":"Lean"}))["id"].clone();
+    let written = tool("writeHtml", json!({"designId":design,"html":"<div>First</div><div>Second</div>"}));
+    let html = tool("getWebHTML", json!({"designId":design,"rootId":written["rootIds"][0]}))["html"].to_string();
+    assert!(html.contains("First") && !html.contains("Second"), "{html}");
+    assert!(call(addr, &sid, "getWebHTML", json!({"designId":design,"rootId":"nope"})).1);
+    assert!(tool("listDesigns", json!({}))[0].get("openHint").is_none());
+
+    let presets = tool("listFramePresets", json!({}));
+    let paper = presets.as_array().expect("groups").iter().find(|g| g["id"] == "paper").expect("paper");
+    assert!(paper.get("presets").is_none() && paper["omitted"].as_u64() > Some(0), "{paper}");
+    let paper = tool("listFramePresets", json!({"group":"paper"}));
+    assert_eq!(paper[0]["presets"][0]["name"], "A4");
+    assert!(call(addr, &sid, "listFramePresets", json!({"group":"poster"})).1);
+
+    let (message, err) = call(addr, &sid, "getWebDocument", json!({"designId":design,"nodesOnly":true}));
+    assert!(err && message.to_string().contains(written["rootIds"][0].as_str().expect("root")), "{message}");
+
+    // A second agent's presence is noted once on reads, and on every write.
+    let (other, _) = post(addr, None, &json!({"id":1, "method":"initialize", "params":{"clientInfo":{"name":"claude"}}}));
+    let footer = |name: &str, args: Value| {
+        let (_, r) = post(addr, Some(&other), &json!({"id":2, "method":"tools/call", "params":{"name":name,"arguments":args}}));
+        r["result"]["content"][1]["text"].as_str().map(str::to_owned)
+    };
+    let names_codex = |note: Option<String>| note.is_some_and(|n| n.starts_with("Also working in this design: Codex:"));
+    assert!(names_codex(footer("getWebCSS", json!({"designId":design}))));
+    assert_eq!(footer("getWebCSS", json!({"designId":design})), None);
+    assert!(names_codex(footer("setText", json!({"designId":design,"nodeId":written["rootIds"][0],"text":"Mine"}))));
+
+    // Each design keeps its own record of what was said.
+    let second = tool("createDesign", json!({"name":"Second"}))["id"].clone();
+    tool("getWebCSS", json!({"designId":second}));
+    assert!(names_codex(footer("getWebCSS", json!({"designId":second}))));
+    assert_eq!(footer("getWebCSS", json!({"designId":design})), None);
+    assert_eq!(footer("getWebCSS", json!({"designId":second})), None);
+}
+
+#[test]
+fn a_replacement_agent_under_a_reused_name_is_noted_on_the_next_read() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let observer = client(addr, "codex");
+    let (created, _) = call(addr, &observer, "createDesign", json!({"name":"Roster"}));
+    let design = created["id"].as_str().expect("design").to_owned();
+    let notes = |sid: &str| {
+        let (_, r) = post(addr, Some(sid), &json!({"id":2, "method":"tools/call", "params":{"name":"getWebCSS","arguments":{"designId":design}}}));
+        let footer = r["result"]["content"][1]["text"].as_str();
+        assert!(footer.is_none_or(|n| n.starts_with("Also working in this design: Claude:")) || sid != observer, "{r}");
+        usize::from(footer.is_some())
+    };
+    let first = client(addr, "claude");
+    notes(&first);
+    assert_eq!(notes(&observer), 1);
+    assert_eq!(notes(&observer), 0, "the same company is not repeated");
+    disconnect(addr, &first);
+    let second = client(addr, "claude");
+    notes(&second);
+    assert_eq!(notes(&observer), 1, "a new session took the released name");
+    assert_eq!(notes(&observer), 0);
+}

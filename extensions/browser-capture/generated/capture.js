@@ -41,6 +41,8 @@ async function preparePage(maxHeight, from = 0, to = Infinity) {
             }
         }
     }
+    const hold = (event) => { if (event.target === document)
+        event.stopImmediatePropagation(); };
     let timer;
     let stopped = false;
     const keepAlive = () => {
@@ -53,11 +55,13 @@ async function preparePage(maxHeight, from = 0, to = Infinity) {
         stopped = true;
         clearTimeout(timer);
         window.restoreSheetText?.();
+        removeEventListener('scroll', hold, true);
         for (const el of marked)
             el.removeAttribute(marker);
         for (const root of roots)
             root.adoptedStyleSheets = root.adoptedStyleSheets.filter(s => s !== sheet);
         go(scrollX, scrollY);
+        document.dispatchEvent(new Event('scroll', { bubbles: true }));
         delete window.restoreSheetPage;
         delete window.showSheetTile;
     };
@@ -94,6 +98,9 @@ async function preparePage(maxHeight, from = 0, to = Infinity) {
     if (stopped)
         return;
     sheet.insertRule('*, ::before, ::after { animation-play-state: paused !important }');
+    if (stopped)
+        return;
+    addEventListener('scroll', hold, true);
     keepAlive();
 }
 async function measurePage(fullPage = false, preparePixels = false, maxArea = 16000000, maxHeight = 16000, pickedOnly = false) {

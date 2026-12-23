@@ -44,9 +44,17 @@ pub(crate) fn opt_str<'a>(args: &'a Value, k: &str) -> Option<&'a str> {
     args.get(k).and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
+fn tool_spec(name: &str) -> Option<&'static Value> {
+    crate::TOOLS.as_array()?.iter().find(|t| t["name"] == name)
+}
+
+fn is_read_only(name: &str) -> bool {
+    tool_spec(name).is_some_and(|t| t["annotations"]["readOnlyHint"] == true)
+}
+
 fn check_write_args(name: &str, args: &Value) -> Result<(), ToolError> {
-    let Some(tool) = crate::TOOLS.as_array().and_then(|tools| tools.iter().find(|t| t["name"] == name)) else { return Ok(()) };
-    if tool["annotations"]["readOnlyHint"] == true { return Ok(()) }
+    let Some(tool) = tool_spec(name) else { return Ok(()) };
+    if is_read_only(name) { return Ok(()) }
     let properties = &tool["inputSchema"]["properties"];
     let mut destinations = 0;
     for key in ["expectedRevision", "expectedMainRevision", "expectedDraftRevision", "dryRun", "idempotencyKey", "transactionId", "draftId", "replaceId", "parentId", "pageId"] {
@@ -305,6 +313,29 @@ fn describe(a: &Activity, now: i64) -> String {
     format!("{}: {state}{target}{nodes}", a.agent.name)
 }
 
+/// What a result says about the other agents in a design.
+pub(crate) struct Company {
+    /// The design the call read or changed, which for a selection may not be the one asked for.
+    pub design: String,
+    pub roster: String,
+    /// The nodes this call changed that another agent had edited.
+    pub crossed: Vec<String>,
+}
+
+impl std::fmt::Display for Company {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Also working in this design: {}.", self.roster)?;
+        if !self.crossed.is_empty() {
+            write!(
+                f,
+                " This change crossed another agent's work: {}. It was applied. Re-read those nodes with getWebDocument, check you did not overwrite its work, and ask the user before editing them again.",
+                self.crossed.join("; ")
+            )?;
+        }
+        Ok(())
+    }
+}
+
 pub struct Ctx<'a> {
     pub(super) pages: &'a crate::canvas_layout::PageCache,
     pub(super) screenshots: &'a crate::screenshots::Screenshots,
@@ -379,7 +410,7 @@ fn ops_outcome(applied: Applied) -> Result<(i64, Vec<String>), ToolError> {
 }
 
 impl crate::Shared {
-    pub(super) fn call_tool(&self, ctx: &Ctx<'_>, name: &str, args: &Value) -> (Out, Option<String>) {
+    pub(super) fn call_tool(&self, ctx: &Ctx<'_>, name: &str, args: &Value) -> (Out, Option<Company>) {
         if ctx.agent.session.is_empty() || name == "finishWork" {
             return (ctx.call(name, args), None);
         }
@@ -427,7 +458,7 @@ impl crate::Shared {
         {
             self.presence.finish_if_current(design, id);
         }
-        (result, self.company(ctx.agent, design, &crossed))
+        (result, self.company(ctx.agent, design, is_read_only(name), crossed))
     }
 
     pub(super) fn begin_call(&self, agent: &Agent, design: &str, tool: &str, nodes: &[String], intent: Option<Intent>) -> Option<u64> {
@@ -453,21 +484,22 @@ impl crate::Shared {
     }
 
     /// The note appended to a design-scoped result while another agent is there.
-    fn company(&self, agent: &Agent, design: &str, crossed: &[String]) -> Option<String> {
+    /// Reads repeat it only when the company changed: the roster costs context.
+    fn company(&self, agent: &Agent, design: &str, read: bool, crossed: Vec<String>) -> Option<Company> {
         let now = now_ms();
         let mut others = self.presence.in_design(design, now);
         others.retain(|other| other.agent.session != agent.session);
-        if others.is_empty() {
+        // Sessions, not names: a newcomer can take a name another has released.
+        let mut present: Vec<_> = others.iter().map(|a| a.agent.session.as_str()).collect();
+        present.sort_unstable();
+        let present = present.join(", ");
+        let told = self.sessions.lock().unwrap_or_else(|e| e.into_inner()).active.get_mut(&agent.session)
+            .is_some_and(|session| session.told.insert(design.to_owned(), present.clone()) == Some(present));
+        if others.is_empty() || (read && told && crossed.is_empty()) {
             return None;
         }
-        let mut note = format!("Also working in this design: {}.", others.iter().map(|a| describe(a, now)).collect::<Vec<_>>().join("; "));
-        if !crossed.is_empty() {
-            note.push_str(&format!(
-                " This change crossed another agent's work: {}. It was applied. Re-read those nodes with getWebDocument, check you did not overwrite its work, and ask the user before editing them again.",
-                crossed.join("; ")
-            ));
-        }
-        Some(note)
+        let roster = others.iter().map(|a| describe(a, now)).collect::<Vec<_>>().join("; ");
+        Some(Company { design: design.to_owned(), roster, crossed })
     }
 }
 
@@ -691,7 +723,10 @@ impl Call<'_> {
                             if d.revision == 0 && db.get(&d.id).is_ok_and(|r| !r.document.differs(&Document::empty("", &d.name, 0.))) {
                                 row["blank"] = json!(true);
                             }
-                            with_open_info(&d.id, row)
+                            // One row per design: keep the deep link, not the per-row instructions.
+                            let mut row = with_open_info(&d.id, row);
+                            if let Some(row) = row.as_object_mut() { row.remove("openHint"); }
+                            row
                         })
                         .collect(),
                 ))
@@ -746,7 +781,14 @@ impl Call<'_> {
             }
             "getWebHTML" => {
                 let (document, revision) = load(db, str_arg(args, "designId")?, opt_str(args, "draftId"))?;
-                Ok(json!({ "revision": revision, "html": document.to_html() }))
+                let html = match discovery::optional_id(args, "rootId")? {
+                    Some(root) => {
+                        check_subtree_root(&document, root)?;
+                        document.node_html(root)
+                    }
+                    None => document.to_html(),
+                };
+                Ok(json!({ "revision": revision, "html": html }))
             }
             "getWebCSS" => {
                 let (document, revision) = load(db, str_arg(args, "designId")?, opt_str(args, "draftId"))?;
@@ -893,18 +935,34 @@ impl Call<'_> {
                 let (revision, changed) = self.apply_ops(design, draft, read_at, "Create page", vec![Operation::NodeInsert { node }])?;
                 Ok(json!({ "pageId": id, "name": name, "bounded": !open, "revision": revision, "changedNodeIds": changed }))
             }
-            "listFramePresets" => Ok(Value::Array(
-                FRAME_PRESET_GROUPS
-                    .iter()
-                    .map(|g| json!({ "id": g.id, "label": g.label, "presets": g.presets.iter().map(|p| {
-                        let mut item = json!({ "name": p.name, "width": p.width, "height": p.height });
-                        if let Some(device) = p.device() {
-                            item["device"] = device_json(device, 1.0);
-                        }
-                        item
-                    }).collect::<Vec<_>>() }))
-                    .collect(),
-            )),
+            "listFramePresets" => {
+                let wanted = discovery::optional_id(args, "group")?;
+                if let Some(id) = wanted
+                    && !FRAME_PRESET_GROUPS.iter().any(|g| g.id == id)
+                {
+                    let ids: Vec<_> = FRAME_PRESET_GROUPS.iter().map(|g| g.id).collect();
+                    return Err(ToolError(format!("Unknown preset `group`. Use one of: {}.", ids.join(", "))));
+                }
+                Ok(Value::Array(
+                    FRAME_PRESET_GROUPS
+                        .iter()
+                        .filter(|g| wanted.is_none_or(|id| g.id == id))
+                        .map(|g| {
+                            // Rarely used sizes are listed only when asked for by group.
+                            if wanted.is_none() && matches!(g.id, "smartwatch" | "paper") {
+                                return json!({ "id": g.id, "label": g.label, "omitted": g.presets.len() });
+                            }
+                            json!({ "id": g.id, "label": g.label, "presets": g.presets.iter().map(|p| {
+                                let mut item = json!({ "name": p.name, "width": p.width, "height": p.height });
+                                if let Some(device) = p.device() {
+                                    item["device"] = device_json(device, 1.0);
+                                }
+                                item
+                            }).collect::<Vec<_>>() })
+                        })
+                        .collect(),
+                ))
+            }
             "captureWebsite" => {
                 let result = crate::capture::capture(db, args)?;
                 let draft = opt_str(args, "draftId");
@@ -1031,6 +1089,7 @@ impl Call<'_> {
                 let root = opt_str(args, "rootId");
                 let shot = self.screenshots.png(db, &document, revision, args)?;
                 let mut meta = with_open_info(design, crate::screenshots::metadata(&shot));
+                if let Some(meta) = meta.as_object_mut() { meta.remove("openHint"); }
                 meta["revision"] = json!(revision);
                 meta["target"] = json!({ "designId": design, "draftId": draft, "rootId": root });
                 meta["name"] = json!(document.name);
@@ -1073,9 +1132,14 @@ impl Call<'_> {
                 Ok(json!({ "applied": true, "revision": revision, "changedNodeIds": changed }))
             }
             "listShaders" => {
-                let compact = discovery::flag(args, "compact")?;
-                let shaders = match discovery::optional_id(args, "shader")? {
-                    Some(name) => std::slice::from_ref(sheet_shaders::get(name).ok_or("Unknown shader. Use listShaders with compact:true to check the name.")?),
+                let shader = discovery::optional_id(args, "shader")?;
+                // Every param spec is large, so the catalog is names unless one shader is asked for.
+                let compact = match args.get("compact") {
+                    None => shader.is_none(),
+                    Some(_) => discovery::flag(args, "compact")?,
+                };
+                let shaders = match shader {
+                    Some(name) => std::slice::from_ref(sheet_shaders::get(name).ok_or("Unknown shader. Use listShaders to check the name.")?),
                     None => sheet_shaders::all(),
                 };
                 Ok(Value::Array(shaders.iter().map(|s| {
