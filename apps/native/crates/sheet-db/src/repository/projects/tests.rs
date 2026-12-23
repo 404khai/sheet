@@ -105,7 +105,7 @@ fn unreadable_files_are_reported_and_never_overwritten() {
     fs::write(&file, "<<<<<<< HEAD\n{}").expect("conflict");
     insert(&db, &id, frame("Local"));
     sync(&db);
-    assert!(files(&db, &id).error.expect("reported").contains("frames/"));
+    assert!(files(&db, &id).conflicted());
     assert_eq!(fs::read_to_string(&file).expect("read"), "<<<<<<< HEAD\n{}");
     assert!(text(&db, &id).contains("Local"));
     fs::write(&file, good).expect("resolve");

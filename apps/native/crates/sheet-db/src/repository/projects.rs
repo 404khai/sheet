@@ -10,7 +10,7 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use sheet_model::{Document, assets};
 
-use super::snapshot::{self, MAX_BYTES, asset_path};
+use super::snapshot::{self, MAX_BYTES, Snapshot, asset_path};
 use super::{Result, error, safe_key, same};
 use crate::{Db, DesignHead, DesignSummary, LOCAL_USER, Listing, now_ms, sql};
 
@@ -67,6 +67,11 @@ impl DesignFiles {
 
     pub fn path(&self) -> Option<PathBuf> {
         self.folder.as_ref().map(|f| self.root.join(FOLDER).join(f))
+    }
+
+    /// Whether [`Db::conflict`] can offer both sides.
+    pub fn conflicted(&self) -> bool {
+        self.error.as_deref() == Some(snapshot::CONFLICT)
     }
 }
 
@@ -196,8 +201,13 @@ fn header_id(dir: &Path) -> Option<String> {
     if !is_file(&path) {
         return None;
     }
-    let header: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    header.get("id")?.as_str().filter(|id| safe_key(id) && id.starts_with("design_")).map(str::to_owned)
+    let bytes = fs::read(path).ok()?;
+    let id = match serde_json::from_slice::<serde_json::Value>(&bytes) {
+        Ok(header) => header.get("id")?.as_str()?.to_owned(),
+        // Between conflict markers the ID still has its own line, two spaces in.
+        Err(_) => std::str::from_utf8(&bytes).ok()?.lines().find_map(|l| l.strip_prefix("  \"id\": \"")?.split_once('"'))?.0.to_owned(),
+    };
+    (safe_key(&id) && id.starts_with("design_")).then_some(id)
 }
 
 fn folders(root: &Path) -> Result<Vec<String>> {
@@ -778,7 +788,7 @@ impl Db {
 
     fn load_design(&self, mut link: Link, disk: Files) -> Result<bool> {
         let dir = link.root.join(FOLDER).join(link.folder.as_deref().unwrap_or_default());
-        let (mut doc, types) = read(&dir)?;
+        let (doc, types) = read(&dir)?;
         if doc.id != link.id {
             return Err(error(format!("{} now holds a different design ID. Restore the ID in document.json.", dir.display())));
         }
@@ -799,6 +809,13 @@ impl Db {
         if scan(&dir)?.as_ref() != Some(&disk) {
             return Ok(true);
         }
+        self.install(&mut link, doc, &images, disk, true)?;
+        Ok(false)
+    }
+
+    /// Saves `doc` as the design, keeping edits its files never had. `disk` is what the
+    /// folder holds; `written` says whether that is `doc`.
+    fn install(&self, link: &mut Link, mut doc: Document, images: &[(String, String, Vec<u8>)], disk: Files, written: bool) -> Result<()> {
         let mut staged = Vec::new();
         let result = (|| {
             let writer = self.shared.writer();
@@ -807,7 +824,7 @@ impl Db {
             let revision = if same(&main, &doc) {
                 summary.revision
             } else {
-                self.keep_edits(&link)?;
+                self.keep_edits(link)?;
                 doc.metadata.created_at = main.metadata.created_at;
                 doc.metadata.updated_at = now_ms() as f64;
                 doc.metadata.migrated_from = main.metadata.migrated_from;
@@ -817,23 +834,48 @@ impl Db {
                 }
                 self.save(&link.id, &doc, summary.revision)?
             };
-            for (id, mime, bytes) in &images {
+            for (id, mime, bytes) in images {
                 self.put_asset(&link.id, id, mime, bytes, &mut staged)?;
             }
             link.files = disk;
             link.pending = None;
             link.name = doc.name.clone();
-            link.revision = Some(revision);
-            self.save_link(&link)?;
+            link.revision = written.then_some(revision);
+            self.save_link(link)?;
             tx.commit().map_err(sql("commit files"))?;
             drop(writer);
             self.shared.signal();
-            Ok(false)
+            Ok(())
         })();
         if result.is_err() {
             self.reclaim_asset_files(staged.iter().map(String::as_str))?;
         }
         result
+    }
+
+    /// Replaces a design's conflicted files with `outcome`.
+    pub(super) fn settle_files(&self, id: &str, outcome: &Snapshot) -> Result<()> {
+        let _lock = self.project_lock()?;
+        let mut link = self.links(Some(id))?.pop().ok_or_else(|| error("This design is not in a project."))?;
+        if git_busy(&link.root) {
+            return Err(error("Another Git command is running. Try again when it finishes."));
+        }
+        let dir = link.root.join(FOLDER).join(link.folder.as_deref().unwrap_or_default());
+        if read(&dir).is_ok() {
+            return Err(error("These files have no conflicts any more. Sheet loads them in a moment."));
+        }
+        let mut disk = scan(&dir)?.unwrap_or_default();
+        // A conflicted header lists no images, but both sides' are here.
+        for id in outcome.assets.keys() {
+            let path = asset_path(id)?;
+            if is_file(&dir.join(&path)) {
+                disk.insert(path.clone(), hash_file(&dir.join(&path))?);
+            }
+        }
+        let used = assets::references(&outcome.document);
+        let images: Vec<_> = outcome.assets.iter().filter(|(id, _)| used.contains(id.as_str())).map(|(id, (mime, bytes))| (id.clone(), mime.clone(), bytes.clone())).collect();
+        self.install(&mut link, outcome.document.clone(), &images, disk.clone(), false)?;
+        self.write_design(link, disk).map(|_| ())
     }
 
     fn asset_exists(&self, id: &str) -> Result<bool> {

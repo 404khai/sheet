@@ -1,6 +1,7 @@
 //! Design files in a project folder, and what Git knows about them. Only
 //! `projects` writes files. Sheet never stages, commits or pushes.
 pub mod branch;
+pub mod conflict;
 pub mod history;
 mod process;
 pub mod projects;
