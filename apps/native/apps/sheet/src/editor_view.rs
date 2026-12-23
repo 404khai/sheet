@@ -1601,10 +1601,10 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
             };
             titles.push([*x, *y, width.min(measured)]);
             let id = id.clone();
-            let title = label(shown, ty::XS, title_ink(t.muted_fg))
+            let title = label(shown, ty::XS, title_ink(t.muted_fg)).label(name)
                 .truncate().max_w(width).absolute(*x, *y).key(format!("frame-label/{id}"));
             group = group.child(if ed.tool == Tool::Select {
-                title.hit().label(name).on_press(move |s: &mut App, tx: &mut Tx| {
+                title.hit().on_press(move |s: &mut App, tx: &mut Tx| {
                     if let Some(e) = s.editor_mut() {
                         e.select_pointer(id.clone(), tx.mods().shift);
                     }
@@ -2560,6 +2560,9 @@ fn drag_rect(a: [f32; 2], b: [f32; 2]) -> [f32; 4] {
 mod tests {
     #[test]
     fn zoomed_out_titles_fit_their_frames_and_follow_the_stage_colour() {
+        use super::Tool;
+        use sheet_css::Rgba;
+
         let mut app = crate::App::init_at(":memory:".into(), true);
         app.create();
         let mut keys = Vec::new();
@@ -2573,8 +2576,12 @@ mod tests {
             ed.set_camera([80., 100.], 0.15);
         });
         let mut rt = rune::Runtime::new(app, crate::view, (1180., 800.), rune::Env::default());
-        for (i, stage) in [sheet_css::Rgba::BLACK, sheet_css::Rgba::WHITE].into_iter().enumerate() {
-            rt.update(|app, _| app.editor_mut().expect("editor").preview_stage(stage));
+        let cases = [(Rgba::BLACK, Tool::Select), (Rgba::WHITE, Tool::Select), (Rgba::WHITE, Tool::Hand)];
+        for (i, (stage, tool)) in cases.into_iter().enumerate() {
+            rt.update(|app, _| app.with_editor(|ed, db| {
+                ed.set_tool(db, tool);
+                ed.preview_stage(stage);
+            }));
             rt.frame(i as f64);
             let elements = rt.elements();
             let title = elements.iter().find(|e| e.key.as_ref() == Some(&keys[0])).expect("desktop title");
@@ -2584,6 +2591,7 @@ mod tests {
             assert!((ink.max(bg) + 0.05) / (ink.min(bg) + 0.05) >= 4.5);
             let phone = elements.iter().find(|e| e.key.as_ref() == Some(&keys[1])).expect("phone title");
             assert_eq!(phone.text.as_deref(), Some("… Inbox"));
+            assert_eq!(phone.accessible_name.as_deref(), Some("Mobile - Inbox"), "{tool:?}");
             assert_eq!(phone.label.as_deref(), Some("Mobile - Inbox"));
             assert!(title.rect[0] + title.rect[2] < phone.rect[0]);
             assert!(rt.presented(&keys[2]).is_none(), "hide a sliver of a long name");
