@@ -20,6 +20,8 @@ mod code_mode;
 mod component_tools;
 #[cfg(not(target_arch = "wasm32"))]
 mod capture;
+#[cfg(not(target_arch = "wasm32"))]
+mod frame_overflow;
 mod frame_placement;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod git;

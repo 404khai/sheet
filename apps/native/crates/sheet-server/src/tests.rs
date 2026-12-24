@@ -1033,6 +1033,11 @@ fn legacy_deep_design_can_be_inspected_and_repaired_without_rendering() {
     }));
     assert!(apply("1", false).is_err());
     assert_eq!(apply("2", true).unwrap_or_else(|e| panic!("{}", e.0))["valid"], true);
+    let error = ctx.call("applyWebTransaction", &json!({
+        "designId":design,"expectedRevision":revision,"dryRun":true,"checkOverflowIn":"0",
+        "transaction":{"id":"preview","label":"Flatten","operations":[{"type":"node.move","id":"2","parentId":"0","order":2}]}
+    })).expect_err("cannot lay out the original deep tree");
+    assert!(error.0.contains("nested elements"), "{}", error.0);
     assert!(db.snapshot_at(&design, revision).is_none());
     assert!(ctx.call("getWebScreenshot", &json!({"designId":design})).is_err());
     assert_eq!(apply("2", false).unwrap_or_else(|e| panic!("{}", e.0))["revision"], revision + 1);
@@ -2700,4 +2705,60 @@ fn heavy_reads_take_fields_a_scope_and_a_budget() {
         args["designId"] = design.clone();
         assert!(call(addr, &sid, name, args.clone()).1, "{name} {args}");
     }
+}
+
+#[test]
+fn dry_run_reports_new_frame_overflow_without_writing() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).expect("db");
+    let design = db.create("Overflow").expect("design").id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    let (initial, error) = call(addr, &sid, "writeHtml", json!({
+        "designId":design,
+        "html":"<div style='width:100px;height:80px'><div data-name='first' style='height:30px'></div><div data-name='last' style='height:40px;width:120px'></div></div>"
+    }));
+    assert!(!error, "{initial}");
+    let frame = &initial["rootIds"][0];
+    let mut args = json!({
+        "designId":design,"expectedRevision":initial["revision"],"dryRun":true,
+        "transaction":{"id":"grow","label":"Grow first row","operations":[
+            {"type":"node.patch","id":initial["namedIds"]["first"],"patch":{"kind":"element","styles":{"height":"60px"}}}
+        ]}
+    });
+    let run = |args: &Value| call(addr, &sid, "applyWebTransaction", args.clone());
+    let (plain, error) = run(&args);
+    assert!(!error && plain.get("frameOverflow").is_none(), "{plain}");
+    args["checkOverflowIn"] = frame.clone();
+    let (preview, error) = run(&args);
+    assert!(!error, "{preview}");
+    assert_eq!(preview["frameOverflow"], json!({
+        "frameId":frame,"total":1,"warnings":[
+            {"nodeId":initial["namedIds"]["last"],"edge":"bottom","pixels":20.0}
+        ]
+    }));
+    assert_eq!(preview["applied"], false);
+    assert_eq!(preview["valid"], true);
+
+    let mut exact_fit = args.clone();
+    exact_fit["transaction"]["operations"][0]["patch"]["styles"]["height"] = json!("40px");
+    let (clean, error) = run(&exact_fit);
+    assert!(!error, "{clean}");
+    assert_eq!(clean["frameOverflow"], json!({"frameId":frame,"total":0,"warnings":[]}));
+
+    let mut image = args.clone();
+    image["transaction"]["operations"][0]["patch"] = json!({
+        "kind":"element","tag":"img","attributes":{"src":"https://example.invalid/test.png"}
+    });
+    let (unresolved, error) = run(&image);
+    assert!(!error, "{unresolved}");
+    assert_eq!(unresolved["frameOverflow"]["incomplete"], true, "{unresolved}");
+
+    let mut nested = args.clone();
+    nested["checkOverflowIn"] = initial["namedIds"]["first"].clone();
+    assert!(run(&nested).1);
+    args["dryRun"] = json!(false);
+    assert!(run(&args).1);
+    assert_eq!(json!(db.current_design(&design).unwrap().0.revision), initial["revision"]);
 }

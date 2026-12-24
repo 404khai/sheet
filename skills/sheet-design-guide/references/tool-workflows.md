@@ -87,7 +87,10 @@ read its `templateRootId` from `listComponents` and scope a document read there.
 
 Use one labeled transaction per coherent change. `dryRun: true` checks against
 the **current stored document** without saving. It isn't a lock or a visual
-preview. Check `valid` and `fresh`, then remove `dryRun` to commit.
+preview. To check for new overflow, include `checkOverflowIn` with an existing
+top-level frame ID. Inspect `frameOverflow.warnings` for newly crossed edges.
+If `frameOverflow.incomplete` is true, missing image sizes may affect the result.
+Check `valid` and `fresh`, then remove both `dryRun` and `checkOverflowIn` to commit.
 Inspect success and warnings before continuing. Writes already save.
 
 ## Version designs with Git
