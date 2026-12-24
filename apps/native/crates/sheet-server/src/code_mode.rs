@@ -168,11 +168,13 @@ fn compile(body: &str, context: &mut Context) -> Result<Script, String> {
         .filter(|script| AwaitName.visit_script(script).is_continue());
     let source = match statements {
         Some(script) => match only_function(script.statements().statements()) {
-            // `function main() {};` only declares: name it, so that it is called.
-            Some(name) => format!("{body}\n;{}", context.interner().resolve_expect(name)),
+            // `function main() {};` only declares: hand it back to be called, keeping its
+            // name local so that it cannot replace `sheet` or `tools`.
+            Some(name) => format!("(() => {{\n{body}\n;return {} }})()", context.interner().resolve_expect(name)),
             None => body.to_owned(),
         },
-        None => format!("(async () => {{\n{body}\n}})()"),
+        // Not an arrow, so that the body has its own `arguments`.
+        None => format!("(async function () {{\n{body}\n}})()"),
     };
     Script::parse(Source::from_bytes(&source), None, context).map_err(|e| e.to_string())
 }
@@ -247,6 +249,15 @@ impl Drop for Worker {
     }
 }
 
+/// Adds what a worker logged to `logs`, up to the limit.
+fn keep_log(logs: &mut String, message: &Value) {
+    let Some(line) = message["log"].as_str() else { return };
+    if logs.len() > LOG_BYTES { return }
+    if !logs.is_empty() { logs.push('\n'); }
+    logs.push_str(line);
+    if logs.len() > LOG_BYTES { *logs = cut(std::mem::take(logs), LOG_BYTES); }
+}
+
 /// Runs `body` in a worker and serves its calls here, where `call` can borrow the request.
 fn run_script(prelude: String, body: String, logs: &mut String, mut call: impl FnMut(&str, &str) -> String) -> Result<String, String> {
     let start_error = |e: std::io::Error| format!("the script engine could not start ({e})");
@@ -270,14 +281,21 @@ fn run_script(prelude: String, body: String, logs: &mut String, mut call: impl F
     let (start, mut serving, mut checked) = (Instant::now(), Duration::ZERO, Instant::now());
     loop {
         let message = inbox.recv_timeout(POLL);
+        let mut stopped = None;
         if start.elapsed().saturating_sub(serving) > TIME {
-            return Err("the script ran too long".into());
-        }
-        if checked.elapsed() >= POLL {
+            stopped = Some("the script ran too long");
+        } else if checked.elapsed() >= POLL {
             checked = Instant::now();
             if memory_kb(pid).is_some_and(|kb| kb > MEMORY_KB) {
-                return Err("the script used too much memory".into());
+                stopped = Some("the script used too much memory");
             }
+        }
+        if let Some(reason) = stopped {
+            // Keep what was logged and already received. Calls still waiting are not run.
+            for line in message.into_iter().chain(inbox.try_iter()) {
+                if let Ok(message) = serde_json::from_str(&line) { keep_log(logs, &message); }
+            }
+            return Err(reason.into());
         }
         let line = match message {
             Ok(line) => line,
@@ -290,18 +308,10 @@ fn run_script(prelude: String, body: String, logs: &mut String, mut call: impl F
             let reply = call(name, message["args"].as_str().unwrap_or("{}"));
             serving += served.elapsed();
             writeln!(input, "{reply}").map_err(|e| e.to_string())?;
-            continue;
-        }
-        if let Some(line) = message["log"].as_str() {
-            if logs.len() <= LOG_BYTES {
-                if !logs.is_empty() { logs.push('\n'); }
-                logs.push_str(line);
-                if logs.len() > LOG_BYTES { *logs = cut(std::mem::take(logs), LOG_BYTES); }
-            }
-            continue;
-        }
-        if let Some(value) = message["done"].as_str() {
+        } else if let Some(value) = message["done"].as_str() {
             return Ok(value.to_owned());
+        } else if message.get("log").is_some() {
+            keep_log(logs, &message);
         } else {
             return Err(message["error"].as_str().unwrap_or("the script failed").to_owned());
         }

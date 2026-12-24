@@ -395,3 +395,33 @@ fn pictures_come_before_logs_in_the_text_budget() {
     assert!(text <= 48 * 1024, "{text}");
     assert!(said(&replies[0]).0.contains("Console:"));
 }
+
+#[test]
+fn a_declared_function_cannot_replace_what_the_script_was_given() {
+    let replies = serve(&[
+        run(1, "search", "async function tools(api) { return api.length > 50 };"),
+        run(2, "execute", "function sheet(api) { return typeof api.listDesigns };"),
+        run(3, "execute", "function __finish() { return 1 }; // done"),
+    ]);
+    for (reply, expected) in replies.iter().zip(["true", "\"function\"", "1"]) {
+        assert_eq!(said(reply), (expected.to_owned(), false), "{reply}");
+    }
+}
+
+#[test]
+fn a_body_with_return_keeps_its_arguments() {
+    let replies = serve(&[
+        run(1, "execute", "return arguments.length"),
+        run(2, "execute", "const n = await Promise.resolve(2); return n + arguments.length"),
+    ]);
+    assert_eq!(said(&replies[0]), ("0".into(), false));
+    assert_eq!(said(&replies[1]), ("2".into(), false));
+}
+
+#[test]
+fn logs_already_sent_are_kept_when_a_script_is_stopped() {
+    // Far more lines than the server takes in at once, then work it cannot interrupt.
+    let replies = serve(&[run(1, "execute", "for (let i = 0; i < 300; i++) console.log('line ' + i); return Array.prototype.indexOf.call({ length: 2 ** 40 }, 1)")]);
+    let (text, failed) = said(&replies[0]);
+    assert!(failed && text.contains("line 299"), "{text}");
+}
