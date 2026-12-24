@@ -23,6 +23,7 @@ mod key;
 pub mod component_sync;
 pub mod merge;
 pub mod frames;
+pub mod guest;
 mod layer_state;
 mod nodes;
 pub mod ops;

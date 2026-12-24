@@ -27,15 +27,24 @@ Keep workspace crates acyclic (`sheet-model` imports no database, rendering, or 
 
 ### View-only sharing
 
-Shared tabs reuse a single loopback viewer and Cloudflare connection. Each tab owns one revocable credential scoped to a design. The viewer opens the selected page first via `/fast`. The response carries one line of JSON metadata followed by a PNG or WebP image at up to 2× resolution, capped at 4,194,304 pixels and 8,192 pixels per side.
+Shared tabs reuse a single loopback viewer and Cloudflare connection. Each tab owns one revocable credential scoped to a design. The fragment of the shared URL supplies a bearer credential, not a query parameter or a cookie. Viewer requests do not reach MCP.
 
-When zoom and display density exceed the decoded resolution, the viewer requests visible 1,024-pixel PNG tiles. Panning reuses overlapping downloads and recently decoded tiles. The desktop caches up to 24 prepared layouts and 128 MiB of responses per link. A single worker handles versioned `/session` waits across guests, waking on database commits and rechecking external changes every 250 ms. The viewer coalesces saves, decodes the current page before swapping it in, and retires the previous revision's tiles.
+`apps/native/apps/viewer` is a Rune WebAssembly app. Rune draws both the controls and the artwork on one WebGPU canvas; there is no HTML representation of the design. The app uses `sheet-css`, `sheet-layout` and `sheet-render` directly. It loads bundled fonts, referenced pictures and built-in Paper shader programs as needed. Camera movement, page changes, layer focus and shader animation run locally. WebGPU is required (HTTPS or localhost); the viewer does not switch to a software canvas.
 
-Versioned `/shader` requests return the built-in program name, numeric drawing inputs and an optional PNG mask for foreground artwork. The browser compiles only the bundled Paper programs. A single WebGL 2 canvas draws up to 24 visible effects within a 2.5-megapixel budget. The still page remains available during loading and when playback is disabled.
+Each guest holds an authenticated `GET /design/<id>/live` event stream. The first message contains all pages of the guest document and the initial page ID. Later messages carry changed and removed nodes, changed document properties, drag offsets, asset invalidation, guest presence, accent or Git updates. `Link::show` publishes editor previews before save. A separate worker wakes on database commits and rechecks external writers every 250 ms. The Git reader checks for changes every 500 ms while guests are connected, independently of painting and edits. A stalled guest skips intermediate states; reconnecting starts with a fresh document. The stream and pictures are never cached.
 
 Opening Share reads the saved address from `sheet.sharing.json` beside the library. Start checks the tunnel, reads the route and requests a connector token in parallel. Only explicit setup can write to Cloudflare. Before issuing a link, Sheet requires an HTTPS response containing the current listener’s random probe value. For a new address it checks public DNS first to avoid caching a missing record locally. For saved addresses it falls back to public DNS if the system lookup fails.
 
-The React client in `apps/site/viewer` uses Vite and shares the site's build dependencies and the desktop app's Glyphwork solid SVGs. From `apps/site`, run `bun install --frozen-lockfile`, `bun run check`, `node --test viewer/*.test.mjs` and `bun run build:viewer` after client changes. Commit the regenerated `viewer.js.gz` alongside its sources. Cargo embeds that script, the HTML, CSS and Geist font, so native builds and installed apps need no JavaScript toolchain. The marketing site serves no design traffic.
+Run these from `apps/native` after changing the viewer or its shared Rust code. Install `esbuild` on `PATH` for bundling the generated browser bindings. Match `wasm-bindgen-cli` to `Cargo.lock`.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+scripts/build-viewer.sh
+cargo test --workspace
+```
+
+Commit the regenerated `crates/sheet-server/viewer/` alongside its sources. Cargo embeds the HTML, compressed bindings and Wasm, so ordinary native builds and installed apps need no browser build tools. The marketing site serves no design traffic.
 
 ### Rendering and compositor notes
 

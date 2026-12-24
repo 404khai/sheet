@@ -9,9 +9,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod element;
 pub mod glsl;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod gpu;
 mod picture;
+#[cfg_attr(target_arch = "wasm32", path = "player_web.rs")]
 pub mod player;
 
 use std::collections::BTreeMap;
@@ -22,9 +25,12 @@ use serde_json::Value;
 use sheet_model::ops::NodePatch;
 use sheet_model::{ElementNode, Namespace, Node, NodeId, Operation};
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use gpu::{RenderError, Renderer};
 pub use picture::sample;
-pub use player::{Frames, Job, JobKey, Player};
+pub use player::Frames;
+#[cfg(not(target_arch = "wasm32"))]
+pub use player::{Job, JobKey, Player};
 
 /// Seconds into a shader's animation a still frame shows (captures, still shaders), as the
 /// TS gallery's thumbnails do.

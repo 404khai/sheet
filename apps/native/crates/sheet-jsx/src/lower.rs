@@ -432,7 +432,7 @@ impl<'t> Lower<'t> {
             let property = css_name(&name);
             element.location.style_values.insert(
                 property.clone(),
-                crate::syntax::StyleValue {
+                crate::StyleValue {
                     range: value.byte_range(),
                     shorthand: pair == value,
                 },

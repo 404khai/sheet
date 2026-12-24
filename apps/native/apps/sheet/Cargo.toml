@@ -20,7 +20,7 @@ sheet-render = { workspace = true }
 sheet-shaders = { workspace = true }
 sheet-setup = { workspace = true }
 ureq = { version = "2.12", features = ["json"] }
-rune = { workspace = true }
+rune = { workspace = true, features = ["default", "native-file-dialog"] }
 rune-kit-core = { workspace = true }
 sheet-server = { workspace = true }
 sheet-updates = { workspace = true }

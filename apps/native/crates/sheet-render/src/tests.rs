@@ -2208,3 +2208,28 @@ fn an_svg_picture_is_known_past_its_header() {
         assert_eq!(images.get("asset:a").map(|(_, size)| size), Some((30.0, 20.0)), "{}", &header[..header.len().min(30)]);
     }
 }
+
+#[test]
+fn the_viewer_asks_for_each_face_by_the_name_it_has() {
+    use rune::text::fonts::{blob::FontBlob, collection::FontCollection};
+    for face in crate::fonts::FACE_FILES {
+        let data = crate::fonts::file(face.file).expect(face.file);
+        let mut collection = FontCollection::new();
+        let (family, _) = collection.register_fonts(FontBlob::from_static(data), None).into_iter().next().expect("a face");
+        assert_eq!(collection.family_name(family).as_deref(), Some(face.family), "{}", face.file);
+    }
+}
+
+#[test]
+fn a_supplied_store_asks_once_and_lays_out_with_the_size_it_is_given() {
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let images = crate::Images::supplied(move |src| log.lock().expect("log").push(src.to_owned()));
+    let (_, awaits) = crate::Images::awaiting(|| images.get("asset:0"));
+    assert!(awaits && images.get("asset:0").is_none());
+    assert_eq!(*asked.lock().expect("log"), ["asset:0"]);
+    let before = images.generation();
+    images.supply("asset:0", Some((rune::Pixels::from_rgba(1, 1, vec![255; 4]), (40., 20.))));
+    assert_ne!(images.generation(), before);
+    assert_eq!(images.get("asset:0").map(|(_, size)| size), Some((40., 20.)));
+}

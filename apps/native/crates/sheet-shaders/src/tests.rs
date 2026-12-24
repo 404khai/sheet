@@ -388,3 +388,26 @@ fn faded_backs_and_the_room_around_a_picture_stay_see_through() {
     assert_eq!(at(&dithered, 40, 4)[3], 0);
     assert_eq!(at(&dithered, 40, 40)[3], 255);
 }
+
+#[test]
+fn every_shader_fits_an_element_shader() {
+    for shader in all() {
+        let source = element::wgsl(shader).unwrap_or_else(|e| panic!("{}: {e}", shader.name));
+        // Rune's names, as its prelude declares them.
+        let prelude = "struct RuneShaderIn { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
+struct U { pixel_size: vec2<f32>, scale: f32, time: f32, params: array<vec4<f32>, 16> }
+@group(0) @binding(2) var<uniform> u_rune: U;
+fn rune_from_srgb(c: vec4<f32>) -> vec4<f32> { return c; }
+fn rune_tex0_srgb(uv: vec2<f32>) -> vec4<f32> { return uv.xyxy; }
+fn rune_tex1_srgb(uv: vec2<f32>) -> vec4<f32> { return uv.xyxy; }
+fn rune_tex0_size() -> vec2<f32> { return vec2<f32>(1.0); }
+fn rune_tex1_size() -> vec2<f32> { return vec2<f32>(1.0); }
+";
+        let module = naga::front::wgsl::parse_str(&format!("{prelude}{source}")).unwrap_or_else(|e| panic!("{}: {}", shader.name, e.emit_to_string(&format!("{prelude}{source}"))));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module).unwrap_or_else(|e| panic!("{}: {e:?}", shader.name));
+        let drawn = element::element(shader, &shader.defaults(), &source.as_str().into(), None, true);
+        assert!(drawn.uniform_data().len() <= rune::MAX_SHADER_UNIFORM_FLOATS);
+        assert_eq!(drawn.uses_clock(), shader.animates(&shader.defaults()), "{}", shader.name);
+    }
+}

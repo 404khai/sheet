@@ -1,0 +1,32 @@
+[package]
+name = "sheet-viewer"
+description = "The shared-link viewer: Sheet's canvas in a browser, drawn by Rune on the GPU."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sheet-model = { workspace = true }
+sheet-css = { workspace = true }
+sheet-layout = { workspace = true }
+sheet-render = { workspace = true }
+sheet-shaders = { workspace = true }
+rune = { workspace = true, features = ["css-grid", "embedded-fonts", "layer-effects", "partial-damage", "png", "retained-paint", "svg-raster", "web-browser"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+serde_json = { workspace = true }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+  "AbortController", "AbortSignal", "Blob", "Crypto", "Headers", "HtmlImageElement", "ImageData", "Location",
+  "MediaQueryList", "OffscreenCanvas", "OffscreenCanvasRenderingContext2d", "ReadableStream",
+  "ReadableStreamDefaultReader", "RequestCache", "RequestInit", "RequestRedirect", "Response", "Storage", "Url", "Window",
+] }
+
+[dev-dependencies]
+serde_json = { workspace = true }

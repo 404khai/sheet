@@ -1,5 +1,5 @@
 {
-  "include": ["src", "viewer", "vite.config.ts"],
+  "include": ["src", "vite.config.ts"],
   "compilerOptions": {
     "target": "ES2022",
     "jsx": "react-jsx",

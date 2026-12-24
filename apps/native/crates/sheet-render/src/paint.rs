@@ -142,14 +142,28 @@ pub enum Skip<'a> {
 
 /// The current frame of a box with dedicated rendering.
 pub trait Media {
-    fn frame(&self, node: &str) -> Option<rune::Pixels>;
+    fn frame(&self, node: &str) -> Option<MediaFrame>;
+}
+
+/// What a box with dedicated rendering shows.
+pub enum MediaFrame {
+    /// A frame drawn elsewhere.
+    Pixels(rune::Pixels),
+    /// A shader Rune runs in its own pass, so nothing is read back.
+    Shader(rune::ElementShader),
+}
+
+impl Media for sheet_shaders::Frames {
+    fn frame(&self, node: &str) -> Option<MediaFrame> {
+        self.nodes.get(node).cloned().map(MediaFrame::Pixels)
+    }
 }
 
 /// No media: shader boxes draw as their CSS alone.
 pub struct NoMedia;
 
 impl Media for NoMedia {
-    fn frame(&self, _: &str) -> Option<rune::Pixels> {
+    fn frame(&self, _: &str) -> Option<MediaFrame> {
         None
     }
 }
@@ -1488,8 +1502,12 @@ fn outlined(e: El, s: &ComputedStyle, radii: [f32; 4], w: f32, h: f32) -> El {
     }
 }
 
-fn media_layer(px: rune::Pixels, w: f32, h: f32, radii: [f32; 4]) -> El {
-    el().absolute(0.0, 0.0).size(w, h).clip_corners(radii).child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill))
+fn media_layer(frame: MediaFrame, w: f32, h: f32, radii: [f32; 4]) -> El {
+    let layer = el().size(w, h);
+    el().absolute(0.0, 0.0).size(w, h).clip_corners(radii).child(match frame {
+        MediaFrame::Pixels(px) => layer.pixels_fit(&px, rune::SurfaceFit::Fill),
+        MediaFrame::Shader(shader) => layer.fill(Color::BLACK).shader(shader.hide_while_compiling()),
+    })
 }
 
 fn outside(b: &LaidBox, [left, top, right, bottom]: [f32; 4]) -> bool {

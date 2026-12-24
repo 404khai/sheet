@@ -2,6 +2,7 @@
 //! writes to Git: putting a commit back only edits the design.
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use rusqlite::TransactionBehavior;
 use sheet_model::Document;
@@ -112,6 +113,13 @@ fn commits(root: &Path, folder: &str, id: &str) -> Result<Vec<Commit>> {
             })
         })
         .collect())
+}
+
+pub type Stamps = [Option<SystemTime>; 3];
+
+/// Commits, staging and switching branches each touch one of these.
+pub fn stamps(git_dir: &Path) -> Stamps {
+    ["HEAD", "index", "logs/HEAD"].map(|f| std::fs::metadata(git_dir.join(f)).and_then(|m| m.modified()).ok())
 }
 
 /// Reads the log of design `id`, kept in `designs/<folder>` of `root`. `None` outside a repository.

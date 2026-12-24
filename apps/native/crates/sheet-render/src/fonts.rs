@@ -13,51 +13,52 @@ use rune::text::fonts::locale::FontStyle;
 mod catalog;
 pub use catalog::{Family, bundled, family_info};
 
-pub(crate) const CANVAS_INTER: &str = "Sheet Canvas Sans";
-pub(crate) const INTER: &[u8] = include_bytes!("../fonts/sheet-canvas-sans.ttf");
+pub const CANVAS_INTER: &str = "Sheet Canvas Sans";
 
-pub static WEB_FONT_LICENSE: &str = include_str!("../fonts/OFL.txt");
+/// The faces compiled into the app, which a browser page fetches one by one instead.
+#[cfg(not(target_arch = "wasm32"))]
+mod embedded;
+#[cfg(not(target_arch = "wasm32"))]
+pub use embedded::{WEB_FACES, WEB_FONT_LICENSE, WebFace, file};
+#[cfg(test)]
+pub(crate) use embedded::INTER;
+#[cfg(not(target_arch = "wasm32"))]
+use embedded::FACES;
+#[cfg(target_arch = "wasm32")]
+static FACES: &[&[u8]] = &[];
 
-pub struct WebFace {
+/// A bundled face as the browser viewer fetches it: the family name inside the file,
+/// and the file's name.
+pub struct FaceFile {
     pub family: &'static str,
-    pub weight: (u16, u16),
-    pub data: &'static [u8],
+    pub file: &'static str,
 }
 
-static WEB_INTER: WebFace = WebFace { family: "Inter", weight: (100, 900), data: include_bytes!("../fonts/inter-latin.ttf") };
-static PLEX_REGULAR: WebFace = WebFace { family: "IBM Plex Mono", weight: (400, 400), data: include_bytes!("../fonts/IBMPlexMono-Regular.ttf") };
-static PLEX_MEDIUM: WebFace = WebFace { family: "IBM Plex Mono", weight: (500, 500), data: include_bytes!("../fonts/IBMPlexMono-Medium.ttf") };
-static PLEX_BOLD: WebFace = WebFace { family: "IBM Plex Mono", weight: (700, 700), data: include_bytes!("../fonts/ibm-plex-mono-latin.ttf") };
-static SPACE_REGULAR: WebFace = WebFace { family: "Space Mono", weight: (400, 400), data: include_bytes!("../fonts/SpaceMono-Regular.ttf") };
-static SPACE_BOLD: WebFace = WebFace { family: "Space Mono", weight: (700, 700), data: include_bytes!("../fonts/space-mono-latin.ttf") };
-
-/// Only bundled faces covered by the copyright notices in `WEB_FONT_LICENSE`.
-pub static WEB_FACES: &[&WebFace] = &[&WEB_INTER, &PLEX_REGULAR, &PLEX_MEDIUM, &PLEX_BOLD, &SPACE_REGULAR, &SPACE_BOLD];
-
-static FACES: &[&[u8]] = &[
-    include_bytes!("../fonts/allo-variable.ttf"),
-    include_bytes!("../fonts/archivo-latin.ttf"),
-    include_bytes!("../fonts/dm-sans-latin.ttf"),
-    include_bytes!("../fonts/fira-code-latin.ttf"),
-    include_bytes!("../fonts/geist-mono-latin.ttf"),
-    include_bytes!("../fonts/geist-latin.ttf"),
-    PLEX_BOLD.data,
-    PLEX_REGULAR.data,
-    PLEX_MEDIUM.data,
-    include_bytes!("../fonts/ibm-plex-sans-latin.ttf"),
-    WEB_INTER.data,
-    INTER,
-    include_bytes!("../fonts/jetbrains-mono-latin.ttf"),
-    include_bytes!("../fonts/lora-latin.ttf"),
-    include_bytes!("../fonts/manrope-latin.ttf"),
-    include_bytes!("../fonts/outfit-latin.ttf"),
-    include_bytes!("../fonts/paper-mono.ttf"),
-    include_bytes!("../fonts/playfair-display-latin.ttf"),
-    include_bytes!("../fonts/roboto-mono-latin.ttf"),
-    include_bytes!("../fonts/space-grotesk-latin.ttf"),
-    SPACE_BOLD.data,
-    SPACE_REGULAR.data,
-    include_bytes!("../fonts/spline-sans-mono-latin.ttf"),
+/// Every bundled face, in the order they are embedded.
+pub static FACE_FILES: &[FaceFile] = &[
+    FaceFile { family: "Allo Variable", file: "allo-variable.ttf" },
+    FaceFile { family: "Archivo SemiBold", file: "archivo-latin.ttf" },
+    FaceFile { family: "DM Sans 9pt", file: "dm-sans-latin.ttf" },
+    FaceFile { family: "Fira Code Light", file: "fira-code-latin.ttf" },
+    FaceFile { family: "Geist Mono", file: "geist-mono-latin.ttf" },
+    FaceFile { family: "Geist", file: "geist-latin.ttf" },
+    FaceFile { family: "IBM Plex Mono", file: "ibm-plex-mono-latin.ttf" },
+    FaceFile { family: "IBM Plex Mono", file: "IBMPlexMono-Regular.ttf" },
+    FaceFile { family: "IBM Plex Mono", file: "IBMPlexMono-Medium.ttf" },
+    FaceFile { family: "IBM Plex Sans", file: "ibm-plex-sans-latin.ttf" },
+    FaceFile { family: "Inter", file: "inter-latin.ttf" },
+    FaceFile { family: "Sheet Canvas Sans", file: "sheet-canvas-sans.ttf" },
+    FaceFile { family: "JetBrains Mono", file: "jetbrains-mono-latin.ttf" },
+    FaceFile { family: "Lora", file: "lora-latin.ttf" },
+    FaceFile { family: "Manrope ExtraLight", file: "manrope-latin.ttf" },
+    FaceFile { family: "Outfit Thin", file: "outfit-latin.ttf" },
+    FaceFile { family: "Paper Mono", file: "paper-mono.ttf" },
+    FaceFile { family: "Playfair Display", file: "playfair-display-latin.ttf" },
+    FaceFile { family: "Roboto Mono", file: "roboto-mono-latin.ttf" },
+    FaceFile { family: "Space Grotesk Light", file: "space-grotesk-latin.ttf" },
+    FaceFile { family: "Space Mono", file: "space-mono-latin.ttf" },
+    FaceFile { family: "Space Mono", file: "SpaceMono-Regular.ttf" },
+    FaceFile { family: "Spline Sans Mono", file: "spline-sans-mono-latin.ttf" },
 ];
 
 /// Registers every bundled face with Rune's text system, once per process. The faces are read
@@ -144,6 +145,7 @@ pub(crate) fn face(text: &str, s: &sheet_css::ComputedStyle) -> Option<(String, 
 
 /// The fonts an SVG file's text may be drawn with. The first also stands in for the families
 /// Sheet doesn't have.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn for_svg(svg: &str) -> Vec<Vec<u8>> {
     const MOST: usize = 32;
     const MOST_BYTES: usize = 48 << 20;

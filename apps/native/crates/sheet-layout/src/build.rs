@@ -68,6 +68,17 @@ pub struct LaidBox {
     pub children: Vec<usize>,
 }
 
+impl LaidBox {
+    /// Whether everything in this box paints within its own rectangle. Rune checks a cold
+    /// cache against that rectangle, and on an open page it can be offscreen while a child
+    /// thousands of points away is in view.
+    pub fn paints_inside(&self) -> bool {
+        let [x, y, w, h] = self.rect;
+        let [left, top, right, bottom] = self.paint_bounds;
+        !self.unclipped_svg && left >= x && top >= y && right <= x + w && bottom <= y + h
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Layout {
     pub boxes: Vec<Arc<LaidBox>>,
