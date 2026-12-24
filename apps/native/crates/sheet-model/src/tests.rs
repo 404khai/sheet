@@ -1549,6 +1549,41 @@ mod variables {
 }
 
 #[test]
+fn html_limits_nesting_before_building_the_raw_tree_but_allows_wide_imports() {
+    let blank = Document::empty("d", "Layers", 0.);
+    let import = |html: &str| blank.import_html(html, html::Target::Append { parent: None });
+    let open = "<div>".repeat(MAX_ELEMENT_DEPTH);
+    let close = "</div>".repeat(MAX_ELEMENT_DEPTH);
+    for extra in ["<div>", "<span/>", "<img>"] {
+        let error = import(&format!("{open}{extra}{close}")).expect_err("too deep");
+        assert!(error.contains("nested elements"), "{error}");
+    }
+    let wide = "<i/>".repeat(html::MAX_IMPORT_NODES);
+    assert_eq!(import(&wide).expect("siblings").node_count, html::MAX_IMPORT_NODES);
+}
+
+#[test]
+fn element_depth_includes_existing_parents_and_moved_descendants() {
+    let blank = Document::empty("d", "Layers", 0.);
+    let html = format!("{}x{}<aside><p/></aside>", "<div>".repeat(MAX_ELEMENT_DEPTH), "</div>".repeat(MAX_ELEMENT_DEPTH));
+    let plan = blank.import_html(&html, html::Target::Append { parent: None }).expect("at limit");
+    let doc = blank.apply(&Transaction::new("Import", plan.operations)).expect("at limit").document;
+    let doc = Document::parse(&doc.to_json()).expect("reopen at limit");
+    let chain = doc.descendants(&doc.index(), &plan.roots[0]);
+    let last = &chain[MAX_ELEMENT_DEPTH - 2];
+    let append = doc.import_html("<span/>", html::Target::Append { parent: Some(last) }).expect("plan");
+    assert!(matches!(doc.apply(&Transaction::new("Append", append.operations)), Err(ApplyError::TooDeep)));
+
+    let id = &plan.roots[1];
+    let parent_id = Some(chain[MAX_ELEMENT_DEPTH - 3].clone());
+    let moved = Operation::NodeMove { id: id.clone(), parent_id: parent_id.clone(), order: 1. };
+    assert!(matches!(doc.apply(&Transaction::new("Move", vec![moved])), Err(ApplyError::TooDeep)));
+    let mut stored = doc;
+    stored.nodes.get_mut(id).expect("aside").set_place(parent_id, 1.);
+    assert!(matches!(Document::parse(&stored.to_json()), Err(ParseError::TooDeep)));
+}
+
+#[test]
 fn repeated_html_leaves_become_ordered_independently_editable_nodes() {
     use crate::html::Target;
     let blank = Document::empty("d", "Chart", 0.);

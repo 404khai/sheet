@@ -185,7 +185,7 @@ fn migrate_asset_scope(conn: &Connection) -> Result<(), DbError> {
         let mut rows = designs.query([]).map_err(sql("read designs for asset migration"))?;
         while let Some(row) = rows.next().map_err(sql("read design for asset migration"))? {
             let raw: String = row.get(2).map_err(sql("read canvas document"))?;
-            let Ok(doc) = Document::parse(&raw) else { continue };
+            let Ok(doc) = Document::parse_for_inspection(&raw) else { continue };
             let design: String = row.get(0).map_err(sql("read design ID"))?;
             let user: String = row.get(1).map_err(sql("read design owner"))?;
             for id in sheet_model::assets::references(&doc) {
@@ -449,11 +449,28 @@ impl Db {
     pub fn current_design(&self, id: &str) -> Result<(DesignSummary, Arc<Document>), DbError> {
         let cached = self.shared.latest(id);
         let candidate = cached.as_ref().map(|(rev, _)| *rev);
-        let (summary, doc) = self.read_design(id, cached)?;
+        let (summary, doc) = self.read_design(id, cached, Document::parse)?;
         let doc = if candidate == Some(summary.revision) { doc } else {
             self.shared.remember(id, summary.revision, doc)
         };
         Ok((summary, doc))
+    }
+
+    pub fn inspect_design(&self, id: &str) -> Result<(DesignSummary, Arc<Document>), DbError> {
+        match self.current_design(id) {
+            Err(DbError::Document { source: sheet_model::ParseError::TooDeep, .. }) => {
+                self.read_design(id, None, Document::parse_for_inspection)
+            }
+            result => result,
+        }
+    }
+
+    pub fn design_for_transaction(&self, id: &str, tx: &sheet_model::Transaction) -> Result<(DesignSummary, Arc<Document>), DbError> {
+        if !tx.operations.is_empty() && tx.operations.iter().all(|op| matches!(op, sheet_model::Operation::NodeMove { .. })) {
+            self.inspect_design(id)
+        } else {
+            self.current_design(id)
+        }
     }
 
     pub fn design_name(&self, id: &str) -> Result<String, DbError> {
@@ -463,13 +480,13 @@ impl Db {
     }
 
     pub fn get(&self, id: &str) -> Result<DesignRecord, DbError> {
-        let (summary, doc) = self.read_design(id, None)?;
+        let (summary, doc) = self.read_design(id, None, Document::parse)?;
         Ok(DesignRecord { summary, document: Arc::unwrap_or_clone(doc) })
     }
 
     /// Check the candidate and read the row in one SQLite snapshot. CASE keeps
     /// SQLite from materializing the canvas JSON on a hit, even on large designs.
-    fn read_design(&self, id: &str, cached: Option<(i64, Arc<Document>)>) -> Result<(DesignSummary, Arc<Document>), DbError> {
+    fn read_design(&self, id: &str, cached: Option<(i64, Arc<Document>)>, parse: fn(&str) -> Result<Document, sheet_model::ParseError>) -> Result<(DesignSummary, Arc<Document>), DbError> {
         let candidate = cached.as_ref().map(|(rev, _)| *rev);
         let row = self.conn.prepare_cached(
             "SELECT name, revision, archived_at, created_at, updated_at,
@@ -486,7 +503,7 @@ impl Db {
             Some((rev, doc)) if rev == revision => doc,
             _ => {
                 let json = json.ok_or_else(|| DbError::NoDocument { design: id.into() })?;
-                Arc::new(Document::parse(&json).map_err(|source| DbError::Document { design: id.into(), source })?)
+                Arc::new(parse(&json).map_err(|source| DbError::Document { design: id.into(), source })?)
             }
         };
         // Renaming is metadata-only and does not advance the canvas revision.
@@ -1012,7 +1029,7 @@ impl Db {
         if revision != expected {
             return Ok(Applied::Stale { revision });
         }
-        let working = Arc::unwrap_or_clone(self.current_design(design)?.1);
+        let working = Arc::unwrap_or_clone(self.design_for_transaction(design, tx)?.1);
         let result = working.apply_indexed_with_progress(tx, progress).map_err(|(operation, source)| DbError::Apply { design: design.into(), operation, source })?;
         let mut doc = result.document;
         doc.metadata.updated_at = now_ms() as f64;
@@ -1494,6 +1511,29 @@ mod tests {
         assert_eq!(logged(3), "Codex");
         assert_eq!(db.recent_agent_edit(&design, 3).expect("recent edit").as_deref(), Some("Codex"));
         assert_eq!(recent(), ["Codex"], "only the agent's import surfaces");
+    }
+
+    #[test]
+    fn legacy_deep_design_keeps_its_assets_private_during_migration() {
+        let db = Db::in_memory().expect("db");
+        let design = db.create("Deep").expect("design").id;
+        let other = db.create("Other").expect("other design").id;
+        let asset = db.create_asset(None, "logo.png", "image/png", b"logo").expect("asset");
+        let mut doc = db.get(&design).expect("read").document;
+        doc.roots.push("0".into());
+        for i in 0..=sheet_model::MAX_ELEMENT_DEPTH {
+            doc.nodes.insert(i.to_string(), sheet_model::Node::Element(sheet_model::ElementNode {
+                id: i.to_string(), parent_id: i.checked_sub(1).map(|parent| parent.to_string()), order: 1.,
+                namespace: sheet_model::Namespace::Html, tag: "div".into(), attributes: Default::default(),
+                styles: [("background-image".into(), format!("url('asset:{asset}')"))].into(),
+            }));
+        }
+        db.save(&design, &doc, 0).expect("legacy row");
+        db.conn.execute_batch("DROP INDEX asset_design_idx; ALTER TABLE asset DROP COLUMN design_id;").expect("old schema");
+        migrate_asset_scope(&db.conn).expect("migrate");
+        assert_eq!(db.assets(AssetScope::Design(&design)).expect("owner")[0].0, asset);
+        assert!(db.assets(AssetScope::Design(&other)).expect("other assets").is_empty());
+        assert!(matches!(db.get(&design), Err(DbError::Document { source: sheet_model::ParseError::TooDeep, .. })));
     }
 
     #[test]

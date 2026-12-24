@@ -200,6 +200,7 @@ pub enum ApplyError {
     Locked { id: NodeId },
     BoundToComponent { id: NodeId },
     TooManyNodes,
+    TooDeep,
     Interaction { reason: String },
     /// A component or instance operation that does not hold (the reason says which).
     Component { reason: String },
@@ -223,6 +224,7 @@ impl std::fmt::Display for ApplyError {
             BoundToComponent { id } => write!(f, "node `{id}` belongs to a component instance; use instance.setOverride, or edit the component's template. {kept}"),
             Interaction { reason } | Component { reason } => write!(f, "{reason}; {kept}"),
             TooManyNodes => write!(f, "the document would pass {} nodes; {kept}", crate::MAX_NODES),
+            TooDeep => write!(f, "this edit would exceed {} nested elements; {kept}. Flatten the layers or choose a parent closer to the root", crate::MAX_ELEMENT_DEPTH),
         }
     }
 }
@@ -1011,6 +1013,9 @@ impl Document {
         *operation = None;
         if doc.nodes.len() > crate::MAX_NODES {
             return Err(ApplyError::TooManyNodes);
+        }
+        if doc.too_deep() {
+            return Err(ApplyError::TooDeep);
         }
         if tx.operations.iter().any(|op| matches!(op, Operation::ComponentDefine { .. } | Operation::ComponentSetProgram { .. }
             | Operation::ComponentSetProps { .. } | Operation::NodeDelete { .. } | Operation::InstanceRestore { .. }

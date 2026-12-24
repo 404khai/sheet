@@ -68,6 +68,16 @@ Standalone HTTP workers require a real SQLite file on disk. Set `SHEET_DATA_DIR`
 
 ## Imports and browser capture
 
+### An older design exceeds 128 nested elements
+
+Sheet won't render a tree deeper than 128 elements, counting frames, page elements and expanded components. It leaves the stored design unchanged. Back up the [library and assets](mcp-and-agents.md#local-data-storage-and-backups) before repairing it.
+
+1. Use `listDesigns` to find the design ID, then `getWebDocument` with `fields: ["roots", "nodes"]` to read the flat `parentId` links and revision without rendering.
+2. Use `applyWebTransaction` with that `expectedRevision` and `dryRun: true`. Include only `node.move` operations, for example `{"type":"node.move","id":"deep-section","parentId":"frame","order":2}`. Use actual IDs and move enough subtrees to bring every branch within the limit in one transaction.
+3. When `valid` and `fresh` are both true, repeat the same transaction without `dryRun`. Reopen the design and check its layout. Moving a subtree can change inherited styles and positioning.
+
+For a project whose files can't be imported, correct the `parentId` links in the affected `designs/<name>/frames/*.json` file in Git, keeping each layer under its frame, then reopen the project.
+
 ### `captureWebsite` can't start Chrome or find `DevToolsActivePort`
 
 Install Google Chrome or Chromium, or export `SHEET_CHROME=/path/to/chrome` before launching Sheet or `sheet-mcp`.

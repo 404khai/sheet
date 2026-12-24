@@ -194,6 +194,7 @@ fn without_sampler_arguments(body: &mut [String]) {
 /// The few lines of Paper's that WGSL or a graphics API reads differently.
 fn portable(line: &str) -> String {
     line.replace("gl_FragCoord.xy", "sheet_frag_coord()")
+        .replace("getImgFrame(v_imageUV, 0.)", "(all(greaterThanEqual(v_imageUV, vec2(0.))) && all(lessThan(v_imageUV, vec2(1.))) ? 1. : 0.)")
         // Halftone CMYK hands its parts to an `inout` one by one, which WGSL allows of an
         // array and not of a vector.
         .replace("vec4 outMask = vec4(0.);", "float outMask[4] = float[4](0., 0., 0., 0.);")
