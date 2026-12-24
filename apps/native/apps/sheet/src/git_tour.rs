@@ -18,7 +18,7 @@ const STAGE: f32 = 272.;
 const WORDS: f32 = 186.;
 /// How long a step rests before it shows its change.
 const BEAT: Duration = Duration::from_millis(1100);
-const GLIDE: Spring = Spring::new(0.42, 0.08);
+const GLIDE: Spring = Spring::new(0.5, 0.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -173,7 +173,7 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn enter(e: El, delay: f32) -> El {
     e.transition(Transition::opacity().combined(Transition::offset(0., 8.)))
-        .transition_motion(rune::Curve::tween(0.26, mo::OUT), mo::FADE_OUT)
+        .transition_motion(rune::Curve::tween(0.34, mo::OUT), mo::FADE_OUT)
         .enter_delay(delay)
 }
 
@@ -206,22 +206,22 @@ fn path(t: &Theme, tour: &Tour) -> El {
         .child(part("branch", branch, vec![icon("branch", 13., ink(branch)), label(name, ty::MEDIUM, ink(branch))]))
 }
 
-/// Both looks stay mounted, so a switch fades one through the other in place.
+/// Both looks stay mounted, one exactly over the other. Only the top one fades, so a switch
+/// never dims, and the design never leaves the stage.
 fn design(tour: &Tour) -> El {
     let fan = tour.step == Step::Intro;
-    let new = tour.new_look();
     let (w, h) = poster::size();
     let x = match tour.step {
         Step::Intro | Step::Branch => 0.,
         _ => -124.,
     };
-    let card = |key: &str, look: bool, shown: bool, offset: f32, turn: f32| {
-        poster::art(look).key(format!("git-tour/design/{key}")).absolute(0., 0.)
-            .opacity(if shown { 1. } else { 0. }).offset(offset, 0.).rotate(turn).rotate_motion(GLIDE).motion(GLIDE)
+    let card = |key: &str, new_look: bool, side: f32| {
+        poster::art(new_look).key(format!("git-tour/design/{key}")).absolute(0., 0.)
+            .offset(if fan { side * 46. } else { 0. }, 0.).motion(GLIDE)
     };
     el().key("git-tour/design").size(w, h).offset(x, 0.).motion(GLIDE)
-        .child(card("new", true, new || fan, if fan { 46. } else { 0. }, if fan { 0.1 } else { 0. }))
-        .child(card("main", false, !new, if fan { -46. } else { 0. }, if fan { -0.1 } else { 0. }))
+        .child(card("new", true, 1.))
+        .child(card("main", false, -1.).opacity(if tour.new_look() { 0. } else { 1. }).opacity_motion(rune::Curve::tween(0.32, mo::OUT)))
 }
 
 fn files(t: &Theme) -> El {

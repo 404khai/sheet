@@ -97,8 +97,28 @@ fn scaled(art: El, k: f32, width: f32, height: f32) -> El {
         .child(art.absolute(width * (k - 1.) / 2., height * (k - 1.) / 2.).size(width, height).scale(k))
 }
 
+/// A print at `k` of its size for something that moves. Its mark is a picture drawn once:
+/// as an icon, the overlapping shapes are drawn again at each new position.
 pub(super) fn poster(which: Print, k: f32) -> El {
-    scaled(print(which), k, 196., 244.)
+    static MARKS: std::sync::OnceLock<[Option<Pixels>; 2]> = std::sync::OnceLock::new();
+    let marks = MARKS.get_or_init(|| {
+        [include_str!("forma.svg"), include_str!("offset.svg")].map(|svg| {
+            let (w, h, rgba) = rune::svg_rgba_with_options(svg.as_bytes(), &rune::SvgRasterOptions::new(448)).ok()?;
+            Some(Pixels::from_rgba(w, h, rgba))
+        })
+    });
+    let (paper, text, index, mark) = match which {
+        Print::Offset => ("#ff692a", "#241b17", "01", &marks[1]),
+        _ => ("#254afd", "#fffdeb", "02", &marks[0]),
+    };
+    let title = TextStyle::new(41. * k, 600.).family(HEAD).tracking(-2. * k);
+    el().size(196. * k, 244. * k)
+        .radius(3.)
+        .fill(ink(paper))
+        .box_shadow(shade(6., 18., 0.16))
+        .child(label(which.name(), title, ink(text)).absolute(12. * k, 5. * k))
+        .child(label(index, ty::MONO_XS, ink(text)).absolute(169. * k - 3., 15. * k))
+        .children(mark.as_ref().map(|mark| el().absolute(0., 48. * k).size(196. * k, 196. * k).pixels_fit(mark, rune::SurfaceFit::Fit)))
 }
 
 pub(super) fn collection(t: &Theme, active: Print, k: f32) -> El {
