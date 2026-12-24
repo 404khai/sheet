@@ -3213,7 +3213,7 @@ dependencies = [
 
 [[package]]
 name = "sheet"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "embed-resource",
  "futures-channel",
@@ -3254,7 +3254,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-appkit"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "libc",
  "objc2",
@@ -3263,7 +3263,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-css"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "sheet-model",
  "unicode-bidi",
@@ -3271,7 +3271,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-db"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "base64 0.22.1",
  "rusqlite",
@@ -3287,7 +3287,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-figma"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -3304,7 +3304,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-icons"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "miniz_oxide 0.8.9",
  "serde_json",
@@ -3313,7 +3313,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-jsx"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "html-escape",
  "serde",
@@ -3324,7 +3324,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-layout"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "sheet-css",
  "sheet-model",
@@ -3333,11 +3333,11 @@ dependencies = [
 
 [[package]]
 name = "sheet-mcp-launcher"
-version = "1.0.4"
+version = "1.0.5"
 
 [[package]]
 name = "sheet-model"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "js-sys",
  "serde",
@@ -3350,7 +3350,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-paper"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "boa_engine",
  "serde_json",
@@ -3360,7 +3360,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-render"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "image",
  "objc2",
@@ -3382,7 +3382,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-server"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "boa_engine",
  "flate2",
@@ -3409,7 +3409,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-setup"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -3418,7 +3418,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-shaders"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "image",
  "naga",
@@ -3433,7 +3433,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-updates"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "base64 0.22.1",
  "minisign",
@@ -3447,7 +3447,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-web"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "js-sys",
  "rune",
@@ -3460,7 +3460,7 @@ dependencies = [
 
 [[package]]
 name = "sheet-web-editor"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "sheet",
  "wasm-bindgen",
