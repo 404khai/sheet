@@ -215,7 +215,7 @@ pub(crate) fn pick_design(app: &mut App, hidden_project: bool, hidden_branch: bo
 
     let files = active.files.clone();
     let project = here.clone();
-    let mut menu = Menu::new(DESIGN, move |s, id, tx: &mut Tx| match id {
+    let mut menu = Menu::new(DESIGN, move |s, id, tx: &mut rune::Tx| match id {
         "files/show" | "files/copy" => {
             let Some(path) = files.as_ref().and_then(|f| f.path()) else { return };
             if id == "files/show" { crate::projects::show(s, path) } else { crate::projects::copy_path(tx, &path) }
