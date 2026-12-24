@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
-import { getContributors, isFresh, pullRequestsBy, readContributors } from './contributors'
+import {
+  type Contributor, cacheContributors, fetchContributors, isFresh, pullRequestsBy, readContributors,
+} from './contributors'
 import { REPO } from './download'
 import { rich, t } from './i18n'
 import { Icon } from './icons'
@@ -7,8 +9,16 @@ import { GitHubMark } from './marks'
 import { Sticker } from './sticker'
 import './credits.css'
 
+declare const __CONTRIBUTORS__: Contributor[]
+
+function includeMissing(current: Contributor[], incoming: Contributor[]) {
+  const known = new Set(current.map(person => person.login.toLowerCase()))
+  const missing = incoming.filter(person => !known.has(person.login.toLowerCase()))
+  return missing.length ? [...current, ...missing] : current
+}
+
 export function Credits() {
-  const [people, setPeople] = useState(() => readContributors()?.people ?? [])
+  const [people, setPeople] = useState(() => includeMissing(readContributors()?.people ?? [], __CONTRIBUTORS__))
 
   useEffect(() => {
     const controller = new AbortController()
@@ -16,8 +26,11 @@ export function Credits() {
     function refresh() {
       if (loading || document.hidden || isFresh(readContributors())) return
       loading = true
-      getContributors(controller.signal)
-        .then(setPeople)
+      fetchContributors(controller.signal)
+        .then(({ people, complete }) => {
+          if (complete) cacheContributors(people)
+          setPeople(current => complete ? people : includeMissing(current, people))
+        })
         .catch(() => {})
         .finally(() => { loading = false })
     }
