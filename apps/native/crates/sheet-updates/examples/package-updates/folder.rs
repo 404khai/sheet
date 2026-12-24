@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -25,6 +26,9 @@ fn install(parent: &Path, release: &str) -> PathBuf {
     fs::create_dir_all(root.join(APP).parent().expect("folder")).expect("install");
     fs::copy(probe(), root.join(APP)).expect("probe");
     fs::write(root.join("LICENSE"), release).expect("release marker");
+    // Rune tells Windows releases apart by the program itself. Bytes after its end change nothing else.
+    let mut app = fs::OpenOptions::new().append(true).open(root.join(APP)).expect("app");
+    app.write_all(release.as_bytes()).expect("release marker");
     if cfg!(target_os = "linux") {
         fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/linux-install.json"), root.join("install.json")).expect("receipt");
     }
