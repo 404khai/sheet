@@ -10,7 +10,7 @@ This document is a draft for owner and counsel review. It is not legal advice.
 
 ## 1. The Service
 
-Sheet is an infinite-canvas design tool. You arrange structured UI on a canvas, keep version history, work in drafts, upload assets, and export designs as HTML/CSS, React/TSX, JSON, or PNG. A local server on your machine exposes the same document to MCP clients and handoff links you choose to use.
+Sheet is an infinite-canvas design tool. You arrange structured UI on a canvas, keep them as files in your project, upload assets, and export designs as HTML/CSS, React/TSX, JSON, or PNG. A local server on your machine exposes the same document to MCP clients and handoff links you choose to use.
 
 Sheet is free and open source. There are no accounts, plans, or payments. Features may change or be removed between releases.
 

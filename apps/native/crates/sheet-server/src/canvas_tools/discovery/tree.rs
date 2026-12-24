@@ -146,8 +146,7 @@ fn outline_line(doc: &Document, index: &Index, instances: &Instances<'_>, geomet
 impl Ctx<'_> {
     pub fn get_tree_summary(&self, args: &Value) -> Out {
         let design = str_arg(args, "designId")?;
-        let draft = optional_id(args, "draftId")?;
-        let (doc, revision) = load(self.db, design, draft)?;
+        let (doc, revision) = load(self.db, design)?;
         let page = Page::new(args, ("getTreeSummary", revision))?;
         let query = optional_id(args, "query")?;
         let depth = match args.get("depth") {
@@ -178,7 +177,6 @@ impl Ctx<'_> {
         let rows = rows(&doc, &index, &roots, &instances, depth, query.is_some());
         let mut boxes = Boxes::new(&doc, self.db, self.pages);
         let mut result = json!({"revision":revision,"scope":scope});
-        if let Some(draft) = draft { result["draftId"] = json!(draft); }
         if let Some(query) = query {
             let hits = search::find(&doc, &index, &instances, &rows, &mut boxes, args, query)?;
             result["matches"] = json!([]);

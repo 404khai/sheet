@@ -5,8 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use sheet_db::branches::{BranchApply, Draft, Status, resolutions};
-use sheet_db::{Applied, Db, Listing, VersionSummary, now_ms};
+use sheet_db::{Applied, Db, Listing, now_ms};
 use sheet_model::frames::{DeviceFrame, FRAME_PRESET_GROUPS, FrameSpec, NEW_FRAME_SIZE, PageSpec, find_preset, frame_node_with_device, page_node};
 use sheet_model::{Document, Node, Operation, Transaction};
 
@@ -57,13 +56,13 @@ fn check_write_args(name: &str, args: &Value) -> Result<(), ToolError> {
     if is_read_only(name) { return Ok(()) }
     let properties = &tool["inputSchema"]["properties"];
     let mut destinations = 0;
-    for key in ["expectedRevision", "expectedMainRevision", "expectedDraftRevision", "dryRun", "idempotencyKey", "transactionId", "draftId", "replaceId", "parentId", "pageId"] {
+    for key in ["expectedRevision", "dryRun", "idempotencyKey", "transactionId", "replaceId", "parentId", "pageId"] {
         let Some(value) = args.get(key) else { continue };
         if properties.get(key).is_none() {
             return Err(ToolError(format!("`{name}` does not support `{key}`. Check tools/list before retrying. Nothing was changed.")));
         }
         match key {
-            "expectedRevision" | "expectedMainRevision" | "expectedDraftRevision" => {
+            "expectedRevision" => {
                 if value.as_i64().is_none_or(|v| v < 0) {
                     return Err(ToolError(format!("Pass `{key}` as a non-negative integer. Nothing was changed.")));
                 }
@@ -120,11 +119,17 @@ pub fn iso(ms: i64) -> String {
 }
 
 /// Share the same revision-checked snapshots as the editor and the writer.
-pub(crate) fn load(db: &Db, design: &str, draft: Option<&str>) -> Result<(Arc<Document>, i64), ToolError> {
-    Ok(match draft {
-        None => db.current_design(design).map(|(s, doc)| (doc, s.revision))?,
-        Some(id) => db.current_draft(design, id).map(|(d, doc)| (doc, d.revision))?,
-    })
+pub(crate) fn load(db: &Db, design: &str) -> Result<(Arc<Document>, i64), ToolError> {
+    Ok(db.current_design(design).map(|(s, doc)| (doc, s.revision))?)
+}
+
+/// Clients set up for older releases may still name a draft. Never let such a
+/// call reach the design itself.
+fn refuse_draft(args: &Value) -> Result<(), ToolError> {
+    if args.get("draftId").is_none_or(Value::is_null) {
+        return Ok(());
+    }
+    Err(ToolError("Sheet has no drafts. Omit `draftId` to work on the design, or use a Git branch of its project to keep work apart. Nothing was changed.".into()))
 }
 
 /// A result carrying this key is sent as these MCP content blocks (an image, then text)
@@ -224,10 +229,6 @@ fn variable_delta(before: &Value, after: &Value) -> Value {
     Value::Object(delta)
 }
 
-fn version_json(v: &VersionSummary) -> Value {
-    json!({ "id": v.id, "message": v.message, "createdAt": iso(v.created_at), "added": v.added, "removed": v.removed, "changed": v.changed })
-}
-
 /// The document cut down to `root` and its descendants, so an agent editing one frame
 /// does not read every other frame. Stylesheets, components and instances stay whole.
 fn check_subtree_root(doc: &Document, root: &str) -> Result<(), ToolError> {
@@ -293,15 +294,6 @@ fn write_design_export(path: &std::path::Path, bytes: &[u8], confirmed: bool) ->
     Ok(())
 }
 
-fn draft_json(d: &Draft) -> Value {
-    json!({
-        "id": d.id, "name": d.name, "description": d.description, "status": d.status.as_str(),
-        "baseRevision": d.base_revision, "revision": d.revision, "available": true,
-        "proposedAt": d.proposed_at, "appliedAt": d.applied_at, "closedAt": d.closed_at,
-        "createdAt": d.created_at, "updatedAt": d.updated_at,
-    })
-}
-
 fn describe(a: &Activity, now: i64) -> String {
     let nodes = if a.node_ids.is_empty() { String::new() } else { format!(" on {}", a.node_ids.iter().take(8).map(String::as_str).collect::<Vec<_>>().join(", ")) };
     let state = match a.phase {
@@ -309,8 +301,7 @@ fn describe(a: &Activity, now: i64) -> String {
         Phase::Complete => format!("{} {}s ago", a.tool, (now - a.at_ms) / 1000),
         Phase::Failed => format!("{} failed {}s ago", a.tool, (now - a.at_ms) / 1000),
     };
-    let target = a.intent.as_ref().map(|i| i.draft.as_ref().map_or_else(|| " on Main".to_owned(), |d| format!(" on draft {d}"))).unwrap_or_default();
-    format!("{}: {state}{target}{nodes}", a.agent.name)
+    format!("{}: {state}{nodes}", a.agent.name)
 }
 
 /// What a result says about the other agents in a design.
@@ -363,12 +354,12 @@ impl Ctx<'_> {
     }
 
     /// Applies `tx` to the target at `expected`.
-    pub(crate) fn apply_target(&self, design: &str, draft: Option<&str>, expected: i64, tx: &Transaction, receipt: Option<sheet_db::Receipt<'_>>) -> Result<(Applied, Option<Arc<Document>>), ToolError> {
+    pub(crate) fn apply_target(&self, design: &str, expected: i64, tx: &Transaction, receipt: Option<sheet_db::Receipt<'_>>) -> Result<(Applied, Option<Arc<Document>>), ToolError> {
         let db = self.db;
-        let before = db.snapshot_at(design, draft, expected).or_else(|| {
-            load(db, design, draft).ok().filter(|(_, revision)| *revision == expected).map(|(doc, _)| doc)
+        let before = db.snapshot_at(design, expected).or_else(|| {
+            load(db, design).ok().filter(|(_, revision)| *revision == expected).map(|(doc, _)| doc)
         });
-        let mut applied = db.apply_canvas(design, draft, expected, tx, &self.agent.name, receipt)?;
+        let mut applied = db.apply_canvas(design, expected, tx, &self.agent.name, receipt)?;
         if let (Some(before), Applied::Applied { document, changed, .. }) = (before.as_ref(), &mut applied) {
             changed.retain(|id| before.nodes.get(id) != document.nodes.get(id));
             if tx.operations.iter().all(|op| matches!(op, Operation::NodePatch { .. })) {
@@ -380,15 +371,12 @@ impl Ctx<'_> {
 
 
     #[cfg(test)]
-    pub(crate) fn apply_ops(&self, design: &str, draft: Option<&str>, expected: i64, label: &str, ops: Vec<Operation>) -> Result<(i64, Vec<String>), ToolError> {
-        ops_outcome(self.apply_target(design, draft, expected, &Transaction::new(label, ops), None)?.0)
+    pub(crate) fn apply_ops(&self, design: &str, expected: i64, label: &str, ops: Vec<Operation>) -> Result<(i64, Vec<String>), ToolError> {
+        ops_outcome(self.apply_target(design, expected, &Transaction::new(label, ops), None)?.0)
     }
 
-    pub(crate) fn duplicate(&self, design: &str, draft: Option<&str>, revision: i64, mut result: Value) -> Out {
-        let current = match draft {
-            Some(id) => self.db.draft_revision(design, id)?,
-            None => self.db.revision(design)?,
-        };
+    pub(crate) fn duplicate(&self, design: &str, revision: i64, mut result: Value) -> Out {
+        let current = self.db.revision(design)?;
         result["duplicate"] = json!(true);
         result["revision"] = json!(revision);
         result["originalRevision"] = json!(revision);
@@ -411,6 +399,7 @@ fn ops_outcome(applied: Applied) -> Result<(i64, Vec<String>), ToolError> {
 
 impl crate::Shared {
     pub(super) fn call_tool(&self, ctx: &Ctx<'_>, name: &str, args: &Value) -> (Out, Option<Company>) {
+        if let Err(error) = refuse_draft(args) { return (Err(error), None); }
         if ctx.agent.session.is_empty() || name == "finishWork" {
             return (ctx.call(name, args), None);
         }
@@ -436,7 +425,7 @@ impl crate::Shared {
         let nodes = touched_nodes(name, args);
         let intent = match &focus {
             Some((f, _)) => Some(Intent {
-                draft: f.draft_id.clone(), page: f.page_id.clone(),
+                page: f.page_id.clone(),
                 target: if f.selection.is_empty() { CanvasTarget::Canvas }
                     else { CanvasTarget::Layers(f.selection.iter().take(8).cloned().collect()) },
             }),
@@ -504,38 +493,37 @@ impl crate::Shared {
 }
 
 impl Call<'_> {
-    pub(crate) fn record(&self, design: &str, draft: Option<&str>, revision: i64, nodes: &[String]) {
-        let commit = Commit { draft: draft.map(str::to_owned), revision, nodes: nodes.to_vec() };
+    pub(crate) fn record(&self, design: &str, revision: i64, nodes: &[String]) {
+        let commit = Commit { revision, nodes: nodes.to_vec() };
         if let Some(id) = self.id { self.presence.claim(design, id, &commit); }
         let _ = self.commit.set(commit);
     }
 
     /// Applies `tx` and registers the committed edit before another writer can commit.
-    pub(crate) fn apply_target(&self, design: &str, draft: Option<&str>, expected: i64, tx: &Transaction, receipt: Option<sheet_db::Receipt<'_>>) -> Result<(Applied, Option<Arc<Document>>), ToolError> {
+    pub(crate) fn apply_target(&self, design: &str, expected: i64, tx: &Transaction, receipt: Option<sheet_db::Receipt<'_>>) -> Result<(Applied, Option<Arc<Document>>), ToolError> {
         let _order = self.presence.committing();
-        let applied = self.ctx.apply_target(design, draft, expected, tx, receipt)?;
+        let applied = self.ctx.apply_target(design, expected, tx, receipt)?;
         if let Applied::Applied { revision, changed, .. } = &applied.0 {
-            self.record(design, draft, *revision, changed);
+            self.record(design, *revision, changed);
         }
         Ok(applied)
     }
 
     /// Applies `ops` to the target as one transaction at `expected`, the revision the caller
     /// read the document at (so a write never parses the document a second time up front).
-    pub(crate) fn apply_ops(&self, design: &str, draft: Option<&str>, expected: i64, label: &str, ops: Vec<Operation>) -> Result<(i64, Vec<String>), ToolError> {
-        ops_outcome(self.apply_target(design, draft, expected, &Transaction::new(label, ops), None)?.0)
+    pub(crate) fn apply_ops(&self, design: &str, expected: i64, label: &str, ops: Vec<Operation>) -> Result<(i64, Vec<String>), ToolError> {
+        ops_outcome(self.apply_target(design, expected, &Transaction::new(label, ops), None)?.0)
     }
 
     fn insert_shader(&self, args: &Value) -> Out {
         let db = self.db;
         let design = str_arg(args, "designId")?;
-        let draft = opt_str(args, "draftId");
         let name = str_arg(args, "shader")?;
         let shader = sheet_shaders::get(name).ok_or_else(|| {
             let names: Vec<&str> = sheet_shaders::all().iter().map(|s| s.name.as_str()).collect();
             ToolError(format!("There is no shader called \"{name}\"; listShaders names them: {}. Nothing was inserted.", names.join(", ")))
         })?;
-        let (doc, read_at) = load(db, design, draft)?;
+        let (doc, read_at) = load(db, design)?;
         let explicit = opt_str(args, "parentId");
         let parent = match (explicit, opt_str(args, "pageId")) {
             (Some(p), _) => {
@@ -563,18 +551,17 @@ impl Call<'_> {
             at: left.zip(top),
         });
         let id = node.id().to_owned();
-        let (revision, changed) = self.apply_ops(design, draft, read_at, &format!("Insert {name} shader"), vec![Operation::NodeInsert { node }])?;
+        let (revision, changed) = self.apply_ops(design, read_at, &format!("Insert {name} shader"), vec![Operation::NodeInsert { node }])?;
         Ok(json!({ "nodeId": id, "result": { "applied": true, "revision": revision, "changedNodeIds": changed } }))
     }
 
     fn insert_icon(&self, args: &Value) -> Out {
         let db = self.db;
         let design = str_arg(args, "designId")?;
-        let draft = opt_str(args, "draftId");
         let library = str_arg(args, "library")?;
         let library = sheet_icons::Library::parse(library).ok_or_else(|| ToolError(format!("`library` must be hugeicons or lucide, not \"{library}\". Nothing was inserted.")))?;
         let name = str_arg(args, "name")?;
-        let (doc, read_at) = load(db, design, draft)?;
+        let (doc, read_at) = load(db, design)?;
         let (parent, at) = icon_place(&doc, args)?;
         let opts = sheet_icons::Options {
             parent: parent.clone(),
@@ -591,7 +578,7 @@ impl Call<'_> {
         };
         let id = nodes[0].id().to_owned();
         let ops = nodes.into_iter().map(|node| Operation::NodeInsert { node }).collect();
-        let (revision, changed) = self.apply_ops(design, draft, read_at, &format!("Insert {name} icon"), ops)?;
+        let (revision, changed) = self.apply_ops(design, read_at, &format!("Insert {name} icon"), ops)?;
         Ok(json!({ "nodeId": id, "result": { "applied": true, "revision": revision, "changedNodeIds": changed } }))
     }
 
@@ -599,9 +586,8 @@ impl Call<'_> {
     fn insert_svg(&self, args: &Value) -> Out {
         let db = self.db;
         let design = str_arg(args, "designId")?;
-        let draft = opt_str(args, "draftId");
         let root = sheet_icons::svg::parse(str_arg(args, "svg")?)?;
-        let (doc, read_at) = load(db, design, draft)?;
+        let (doc, read_at) = load(db, design)?;
         let (parent, placed) = icon_place(&doc, args)?;
         let num = |k: &str| args.get(k).and_then(Value::as_f64);
         let at = match (num("left"), num("top")) {
@@ -620,7 +606,7 @@ impl Call<'_> {
         let nodes = sheet_icons::svg::custom_nodes(&root, name, &opts);
         let id = nodes.first().map(|n| n.id().to_owned()).unwrap_or_default();
         let ops = nodes.into_iter().map(|node| Operation::NodeInsert { node }).collect();
-        let (revision, changed) = self.apply_ops(design, draft, read_at, &format!("Insert {name} icon"), ops)?;
+        let (revision, changed) = self.apply_ops(design, read_at, &format!("Insert {name} icon"), ops)?;
         Ok(json!({ "nodeId": id, "result": { "applied": true, "revision": revision, "changedNodeIds": changed } }))
     }
 
@@ -628,7 +614,6 @@ impl Call<'_> {
     fn set_variables(&self, args: &Value) -> Out {
         let db = self.db;
         let design = str_arg(args, "designId")?;
-        let draft = opt_str(args, "draftId");
         let changed_only = discovery::flag(args, "changedOnly")?;
         let bare = |k: &str| k.trim().trim_start_matches("--").to_owned();
         let values = |v: Option<&Value>| -> Result<BTreeMap<String, Option<String>>, ToolError> {
@@ -661,7 +646,7 @@ impl Call<'_> {
         if changes.is_empty() && renames.is_empty() && modes.is_empty() && drop_modes.is_empty() {
             return Err(ToolError("Pass `variables` ({ name: value | null }), `modes` ({ dark: { name: value | null } }), `deleteModes` ([\"dark\"]) and/or `rename` ({ old: new }). Nothing was changed.".into()));
         }
-        let (doc, read_at) = load(db, design, draft)?;
+        let (doc, read_at) = load(db, design)?;
         // Plan step by step on a scratch copy so later steps see earlier ones.
         let mut plan = Document::clone(&doc);
         let mut ops = Vec::new();
@@ -699,17 +684,15 @@ impl Call<'_> {
         if ops.is_empty() {
             return Ok(json!({ "applied": false, "revision": read_at, "variables": variables, "modes": modes, "reason": "Nothing changed." }));
         }
-        let (revision, _) = self.apply_ops(design, draft, read_at, "Set variables", ops)?;
+        let (revision, _) = self.apply_ops(design, read_at, "Set variables", ops)?;
         Ok(json!({ "applied": true, "revision": revision, "variables": variables, "modes": modes }))
     }
 
     fn execute(&self, name: &str, args: &Value) -> Out {
+        refuse_draft(args)?;
         check_write_args(name, args)?;
         let db = self.db;
         match name {
-            "gitStatus" | "openGitChanges" | "writeGitVersion" | "commitGitVersion" | "pushGitBranch" | "createGitPullRequest" => {
-                crate::git::agent::execute(db, self.agent, name, args)
-            }
             "listDesigns" => {
                 let now = now_ms();
                 let mut list = db.design_heads(Listing::Active)?;
@@ -718,32 +701,27 @@ impl Call<'_> {
                     list.into_iter()
                         .map(|d| {
                             let agents: Vec<String> = self.presence.in_design(&d.id, now).into_iter().filter(|a| a.agent.session != self.agent.session).map(|a| a.agent.name.clone()).collect();
-                            let mut row = json!({ "id": d.id, "name": d.name, "revision": d.revision, "updatedAt": iso(d.updated_at), "agents": agents });
-                            // Git imports start at revision 0 with layers, so check the document without evicting active snapshots.
+                            let mut entry = json!({ "id": d.id, "name": d.name, "revision": d.revision, "updatedAt": iso(d.updated_at), "agents": agents });
+                            if let Ok(Some(files)) = db.design_files(&d.id) {
+                                entry["project"] = json!(files.root);
+                                entry["files"] = json!(files.path());
+                            }
+                            // `db.get` rather than `load`: listing must not evict active snapshots.
                             if d.revision == 0 && db.get(&d.id).is_ok_and(|r| !r.document.differs(&Document::empty("", &d.name, 0.))) {
-                                row["blank"] = json!(true);
+                                entry["blank"] = json!(true);
                             }
                             // One row per design: keep the deep link, not the per-row instructions.
-                            let mut row = with_open_info(&d.id, row);
-                            if let Some(row) = row.as_object_mut() { row.remove("openHint"); }
-                            row
+                            let mut entry = with_open_info(&d.id, entry);
+                            if let Some(entry) = entry.as_object_mut() { entry.remove("openHint"); }
+                            entry
                         })
                         .collect(),
                 ))
             }
             "getWebDocument" => {
                 let id = str_arg(args, "designId")?;
-                let (name, document, revision) = match discovery::optional_id(args, "draftId")? {
-                    Some(draft) => {
-                        let name = db.design_name(id)?;
-                        let (d, doc) = db.current_draft(id, draft)?;
-                        (name, doc, d.revision)
-                    }
-                    None => {
-                        let (s, doc) = db.current_design(id)?;
-                        (s.name, doc, s.revision)
-                    }
-                };
+                let (summary, document) = db.current_design(id)?;
+                let (name, revision) = (summary.name, summary.revision);
                 let root = discovery::optional_id(args, "rootId")?;
                 let nodes_only = discovery::flag(args, "nodesOnly")? || args.get("nodeIds").is_some();
                 if args.get("nodeIds").is_some() && (root.is_some() || args["nodesOnly"] == false || discovery::paging_requested(args)) {
@@ -760,7 +738,7 @@ impl Call<'_> {
                         } else if let Some(root) = root {
                             check_subtree_root(&document, root)?;
                         }
-                        return Ok(json!({"status":"unchanged","designId":id,"draftId":args["draftId"],"revision":revision}));
+                        return Ok(json!({"status":"unchanged","designId":id,"revision":revision}));
                     }
                 }
                 if nodes_only { return discovery::read_nodes(&document, revision, args); }
@@ -780,7 +758,7 @@ impl Call<'_> {
                 document_block(&Ready { status: "ready", design_id: id, name, revision, document: &document })
             }
             "getWebHTML" => {
-                let (document, revision) = load(db, str_arg(args, "designId")?, opt_str(args, "draftId"))?;
+                let (document, revision) = load(db, str_arg(args, "designId")?)?;
                 let html = match discovery::optional_id(args, "rootId")? {
                     Some(root) => {
                         check_subtree_root(&document, root)?;
@@ -791,7 +769,7 @@ impl Call<'_> {
                 Ok(json!({ "revision": revision, "html": html }))
             }
             "getWebCSS" => {
-                let (document, revision) = load(db, str_arg(args, "designId")?, opt_str(args, "draftId"))?;
+                let (document, revision) = load(db, str_arg(args, "designId")?)?;
                 Ok(json!({ "revision": revision, "css": document.to_css() }))
             }
             "applyWebTransaction" => self.apply_web_transaction(args),
@@ -833,7 +811,7 @@ impl Call<'_> {
                     return Err(export_exists_error(path));
                 }
                 let options = crate::web_export::Options::from_args(args, format).map_err(ToolError)?;
-                let (document, revision) = load(db, design, opt_str(args, "draftId"))?;
+                let (document, revision) = load(db, design)?;
                 let filename = format!("{}.{format}", slug(&document.name));
                 let mut meta = json!({ "filename": filename, "revision": revision });
                 let (mime, bytes, size) = match format {
@@ -876,8 +854,19 @@ impl Call<'_> {
                 }
             }
             "createDesign" => {
-                let d = db.create(str_arg(args, "name")?)?;
-                Ok(with_open_info(&d.id, json!({ "id": d.id, "name": d.name, "revision": d.revision })))
+                let name = str_arg(args, "name")?;
+                let project = match opt_str(args, "project") {
+                    Some(folder) => {
+                        let root = std::path::Path::new(folder).canonicalize().map_err(|e| ToolError(format!("Could not find the project folder {folder} ({e}). Nothing was created.")))?;
+                        // An agent often works in a subfolder of the project it was started for.
+                        let known = db.projects()?;
+                        let open = root.ancestors().find(|p| known.iter().any(|k| k.root == **p)).map(std::path::Path::to_path_buf);
+                        Some(open.ok_or_else(|| ToolError(format!("{folder} is not open in Sheet. Ask the user to open it with File > Open Folder or `sheet project open`. Nothing was created.")))?)
+                    }
+                    None => db.current_project()?.map(|p| p.root),
+                };
+                let d = db.create_in_project(name, project.as_deref())?;
+                Ok(with_open_info(&d.id, json!({ "id": d.id, "name": d.name, "revision": d.revision, "project": project })))
             }
             "renameDesign" => {
                 let id = str_arg(args, "designId")?;
@@ -890,25 +879,11 @@ impl Call<'_> {
                     return Err(ToolError("Deleting a design is permanent. Ask the user first, then pass confirmed: true. Nothing was changed.".into()));
                 }
                 let id = str_arg(args, "designId")?;
-                db.delete_confirmed(id)?;
+                db.delete_with_files(id)?;
                 Ok(json!({ "id": id, "deleted": true }))
             }
-            "listVersions" => {
-                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 50) as usize;
-                let versions = db.commits(str_arg(args, "designId")?, opt_str(args, "draftId"))?;
-                Ok(Value::Array(versions.into_iter().take(limit).map(|v| version_json(&v)).collect()))
-            }
-            "commitVersion" => {
-                let design = str_arg(args, "designId")?;
-                let draft = opt_str(args, "draftId");
-                let (doc, revision) = load(db, design, draft)?;
-                match db.commit(design, draft, str_arg(args, "message")?, &doc, true)? {
-                    Some(v) => Ok(json!({ "committed": true, "revision": revision, "version": version_json(&v) })),
-                    None => Ok(json!({ "committed": false, "revision": revision, "reason": "Nothing changed since the last version." })),
-                }
-            }
             "listPages" => {
-                let (doc, revision) = load(db, str_arg(args, "designId")?, opt_str(args, "draftId"))?;
+                let (doc, revision) = load(db, str_arg(args, "designId")?)?;
                 Ok(json!({
                     "revision": revision,
                     "pages": doc.pages().into_iter().map(|p| {
@@ -919,8 +894,7 @@ impl Call<'_> {
             }
             "createPage" => {
                 let design = str_arg(args, "designId")?;
-                let draft = opt_str(args, "draftId");
-                let (doc, read_at) = load(db, design, draft)?;
+                let (doc, read_at) = load(db, design)?;
                 let n = doc.pages().len() + 1;
                 let default_name = format!("Page {n}");
                 let name = opt_str(args, "name").unwrap_or(&default_name);
@@ -932,7 +906,7 @@ impl Call<'_> {
                 let open = args.get("open").and_then(Value::as_bool).unwrap_or(false);
                 let node = page_node(PageSpec { name, order: doc.next_order(None), width, height, background: opt_str(args, "background"), open });
                 let id = node.id().to_owned();
-                let (revision, changed) = self.apply_ops(design, draft, read_at, "Create page", vec![Operation::NodeInsert { node }])?;
+                let (revision, changed) = self.apply_ops(design, read_at, "Create page", vec![Operation::NodeInsert { node }])?;
                 Ok(json!({ "pageId": id, "name": name, "bounded": !open, "revision": revision, "changedNodeIds": changed }))
             }
             "listFramePresets" => {
@@ -965,20 +939,18 @@ impl Call<'_> {
             }
             "captureWebsite" => {
                 let result = crate::capture::capture(db, &self.agent.name, args)?;
-                let draft = opt_str(args, "draftId");
                 if let (Some(frame), Some(revision)) = (result["frameId"].as_str(), result["revision"].as_i64()) {
                     let mut ids = vec![frame.to_owned()];
-                    if let Some(doc) = db.snapshot_at(str_arg(args, "designId")?, draft, revision) {
+                    if let Some(doc) = db.snapshot_at(str_arg(args, "designId")?, revision) {
                         ids.extend(doc.descendants(&doc.index(), frame));
                     }
-                    self.record(str_arg(args, "designId")?, draft, revision, &ids);
+                    self.record(str_arg(args, "designId")?, revision, &ids);
                 }
                 Ok(result)
             }
             "createFrame" => {
                 let design = str_arg(args, "designId")?;
-                let draft = opt_str(args, "draftId");
-                let (doc, read_at) = load(db, design, draft)?;
+                let (doc, read_at) = load(db, design)?;
                 let preset = match opt_str(args, "preset") {
                     Some(p) => Some(find_preset(p).ok_or_else(|| ToolError(format!("No frame preset is called `{p}`; call listFramePresets for the names. Nothing was inserted.")))?),
                     None => None,
@@ -1012,14 +984,14 @@ impl Call<'_> {
                     top,
                 }, device);
                 let id = node.id().to_owned();
-                let (revision, changed) = self.apply_ops(design, draft, read_at, "Create frame", vec![Operation::NodeInsert { node }])?;
+                let (revision, changed) = self.apply_ops(design, read_at, "Create frame", vec![Operation::NodeInsert { node }])?;
                 let mut result = json!({ "frameId": id, "name": name, "left": left, "top": top, "width": width, "height": height, "revision": revision, "changedNodeIds": changed });
                 if let Some(device) = device {
                     result["device"] = device_json(device, device.scale(width, height).max(0.));
                 }
                 Ok(result)
             }
-            "listComments" | "waitForComments" | "getCommentContext" | "createComment" | "replyToComment" | "editCommentMessage" | "reactToComment" | "claimComment" | "proposeFix" | "resolveComment" => self.comments_tool(name, args),
+            "listComments" | "waitForComments" | "getCommentContext" | "createComment" | "replyToComment" | "editCommentMessage" | "reactToComment" | "claimComment" | "resolveComment" => self.comments_tool(name, args),
             "listAgents" => {
                 let design = str_arg(args, "designId")?;
                 let now = now_ms();
@@ -1039,59 +1011,15 @@ impl Call<'_> {
             "listAssets" => Ok(Value::Array(
                 db.assets(opt_str(args, "designId").map_or(sheet_db::AssetScope::All, sheet_db::AssetScope::Design))?.into_iter().map(|(id, name, media, size)| json!({ "id": id, "name": name, "mediaType": media, "size": size, "url": format!("/api/asset/{id}") })).collect(),
             )),
-            "listBranches" => Ok(Value::Array(db.drafts(str_arg(args, "designId")?)?.iter().map(draft_json).collect())),
-            "createBranch" => Ok(draft_json(&db.create_draft(str_arg(args, "designId")?, str_arg(args, "name")?.trim())?)),
-            "proposeBranch" => {
-                let d = db.transition_draft(str_arg(args, "designId")?, str_arg(args, "draftId")?, &[Status::Active], Status::Proposed, Some(opt_str(args, "description").unwrap_or("").trim()))?;
-                Ok(json!({ "id": d.id, "status": d.status.as_str() }))
-            }
-            "reopenBranch" => {
-                let d = db.transition_draft(str_arg(args, "designId")?, str_arg(args, "draftId")?, &[Status::Proposed, Status::Closed], Status::Active, None)?;
-                Ok(json!({ "id": d.id, "status": d.status.as_str() }))
-            }
-            "closeBranch" => {
-                if args.get("confirmed").and_then(Value::as_bool) != Some(true) {
-                    return Err(ToolError("Closing a branch needs confirmed: true, after the user agreed. Nothing was changed.".into()));
-                }
-                let d = db.transition_draft(str_arg(args, "designId")?, str_arg(args, "draftId")?, &[Status::Active, Status::Proposed], Status::Closed, None)?;
-                Ok(json!({ "id": d.id, "status": d.status.as_str() }))
-            }
-            "compareBranch" => {
-                let (c, base, draft) = db.review_draft(str_arg(args, "designId")?, str_arg(args, "draftId")?)?;
-                let mut result = json!({ "draft": draft_json(&c.draft), "mainRevision": c.main_revision, "summary": c.summary, "conflicts": c.conflicts, "unresolved": c.unresolved });
-                if c.draft.proposed_name.is_some() {
-                    result["expectedMainName"] = json!(c.main_name);
-                    result["rename"] = json!({ "from": base.name, "to": draft.name });
-                }
-                Ok(result)
-            }
-            "applyBranch" => {
-                let design = str_arg(args, "designId")?;
-                let rev = |k: &str| args.get(k).and_then(Value::as_i64).ok_or_else(|| ToolError(format!("`{k}` is required: the revision compareBranch reported. Nothing was changed.")));
-                let picks = args.get("resolutions").map(resolutions).transpose()?.unwrap_or_default();
-                let (before, _) = load(db, design, None)?;
-                let _order = self.presence.committing();
-                let name = args.get("expectedMainName").and_then(Value::as_str);
-                match db.apply_draft(design, str_arg(args, "draftId")?, rev("expectedMainRevision")?, rev("expectedDraftRevision")?, name, &picks)? {
-                    BranchApply::Applied { revision, version_id, document } => {
-                        let mut nodes: Vec<_> = before.nodes.keys().filter(|id| before.nodes.get(id) != document.nodes.get(id)).cloned().collect();
-                        nodes.extend(document.nodes.keys().filter(|id| !before.nodes.contains_key(id)).cloned());
-                        self.record(design, None, revision, &nodes);
-                        Ok(json!({ "applied": true, "revision": revision, "versionId": version_id, "unresolved": [] }))
-                    }
-                    BranchApply::Unresolved { unresolved, conflicts } => Ok(json!({ "applied": false, "unresolved": unresolved, "conflicts": conflicts })),
-                }
-            }
             "getWebScreenshot" => {
                 let design = str_arg(args, "designId")?;
-                let draft = opt_str(args, "draftId");
-                let (document, revision) = load(db, design, draft)?;
+                let (document, revision) = load(db, design)?;
                 let root = opt_str(args, "rootId");
                 let shot = self.screenshots.png(db, &document, revision, args)?;
                 let mut meta = with_open_info(design, crate::screenshots::metadata(&shot));
                 if let Some(meta) = meta.as_object_mut() { meta.remove("openHint"); }
                 meta["revision"] = json!(revision);
-                meta["target"] = json!({ "designId": design, "draftId": draft, "rootId": root });
+                meta["target"] = json!({ "designId": design, "rootId": root });
                 meta["name"] = json!(document.name);
                 Ok(json!({ CONTENT_KEY: [
                     { "type": "image", "data": crate::base64_encode(&shot.image.bytes), "mimeType": "image/png" },
@@ -1110,15 +1038,14 @@ impl Call<'_> {
             "insertIcon" => self.insert_icon(args),
             "insertSvg" => self.insert_svg(args),
             "listVariables" => {
-                let (doc, revision) = load(db, str_arg(args, "designId")?, opt_str(args, "draftId"))?;
+                let (doc, revision) = load(db, str_arg(args, "designId")?)?;
                 Ok(json!({ "revision": revision, "variables": doc.variables(), "modes": modes_json(&doc) }))
             }
             "setVariables" => self.set_variables(args),
             "styleIcon" => {
                 let design = str_arg(args, "designId")?;
-                let draft = opt_str(args, "draftId");
                 let node = str_arg(args, "nodeId")?;
-                let (doc, read_at) = load(db, design, draft)?;
+                let (doc, read_at) = load(db, design)?;
                 if !sheet_icons::is_icon(doc.nodes.get(node)) {
                     return Err(ToolError(format!("Node \"{node}\" is not an icon. Pass the nodeId insertIcon returned; nothing was changed.")));
                 }
@@ -1128,7 +1055,7 @@ impl Call<'_> {
                     stroke_width: args.get("strokeWidth").and_then(Value::as_f64),
                 };
                 let op = sheet_icons::style_operation(node, &style).ok_or_else(|| ToolError("Pass at least one of color, size or strokeWidth. Nothing was changed.".into()))?;
-                let (revision, changed) = self.apply_ops(design, draft, read_at, "Style icon", vec![op])?;
+                let (revision, changed) = self.apply_ops(design, read_at, "Style icon", vec![op])?;
                 Ok(json!({ "applied": true, "revision": revision, "changedNodeIds": changed }))
             }
             "listShaders" => {
@@ -1150,16 +1077,15 @@ impl Call<'_> {
             "insertShader" => self.insert_shader(args),
             "styleShader" => {
                 let design = str_arg(args, "designId")?;
-                let draft = opt_str(args, "draftId");
                 let node = str_arg(args, "nodeId")?;
-                let (doc, read_at) = load(db, design, draft)?;
+                let (doc, read_at) = load(db, design)?;
                 if !sheet_shaders::is_shader(doc.nodes.get(node)) {
                     return Err(ToolError(format!("Node \"{node}\" is not a shader. Pass the nodeId insertShader returned; nothing was changed.")));
                 }
                 let size = |k: &str| args.get(k).and_then(Value::as_f64).filter(|v| *v > 0.0 && *v <= 8192.0);
                 let op = sheet_shaders::patch_operation(doc.nodes.get(node), args.get("params"), size("width"), size("height"))
                     .ok_or_else(|| ToolError("Pass at least one of params, width or height. Nothing was changed.".into()))?;
-                let (revision, changed) = self.apply_ops(design, draft, read_at, "Style shader", vec![op])?;
+                let (revision, changed) = self.apply_ops(design, read_at, "Style shader", vec![op])?;
                 Ok(json!({ "applied": true, "revision": revision, "changedNodeIds": changed }))
             }
             "writeHtml" => self.write_html(args),
@@ -1180,9 +1106,8 @@ impl Call<'_> {
 
     fn set_interactions(&self, args: &Value) -> Out {
         let design = str_arg(args, "designId")?;
-        let draft = opt_str(args, "draftId");
         let node = str_arg(args, "nodeId")?;
-        let (doc, revision) = load(self.db, design, draft)?;
+        let (doc, revision) = load(self.db, design)?;
         if args["expectedRevision"].as_i64().is_some_and(|expected| expected != revision) {
             return Ok(json!({ "applied": false, "reason": "stale", "revision": revision }));
         }
@@ -1199,7 +1124,7 @@ impl Call<'_> {
         }
         let operation = Operation::InteractionSet { id: node.into(), interactions: interactions.clone() };
         let tx = Transaction::new("Set interactions", vec![operation]);
-        let (revision, changed) = match self.apply_target(design, draft, revision, &tx, None)?.0 {
+        let (revision, changed) = match self.apply_target(design, revision, &tx, None)?.0 {
             Applied::Applied { revision, changed, .. } => (revision, changed),
             Applied::Stale { revision } => return Ok(json!({ "applied": false, "reason": "stale", "revision": revision })),
             Applied::Duplicate { revision } => (revision, Vec::new()),
@@ -1209,7 +1134,6 @@ impl Call<'_> {
 
     fn apply_web_transaction(&self, args: &Value) -> Out {
         let design = str_arg(args, "designId")?;
-        let draft = opt_str(args, "draftId");
         let expected = args
             .get("expectedRevision")
             .and_then(Value::as_i64)
@@ -1236,7 +1160,7 @@ impl Call<'_> {
             return Err(ToolError("Use importComponent or linkComponentUsage to set source links. Restore records are reserved for undo.".into()));
         }
         if args.get("dryRun").and_then(Value::as_bool) == Some(true) {
-            let (doc, revision) = load(self.db, design, draft)?;
+            let (doc, revision) = load(self.db, design)?;
             let result = (*doc).clone().apply_indexed(&tx)
                 .map_err(|(operation, source)| sheet_db::DbError::Apply { design: design.into(), operation, source })?;
             let mut changed: Vec<String> = result.changed.into_iter().collect();
@@ -1246,7 +1170,7 @@ impl Call<'_> {
             crate::component_tools::override_effects(&tx, &doc, &result.document, &mut out);
             return Ok(out);
         }
-        let (applied, before) = self.apply_target(design, draft, expected, &tx, None)?;
+        let (applied, before) = self.apply_target(design, expected, &tx, None)?;
         match applied {
             Applied::Applied { revision, changed, document, .. } => {
                 let mut out = json!({ "applied": true, "revision": revision, "changedNodeIds": changed });
@@ -1259,7 +1183,7 @@ impl Call<'_> {
                 Ok(out)
             }
             Applied::Stale { revision } => Ok(json!({ "applied": false, "reason": "stale", "revision": revision })),
-            Applied::Duplicate { revision } => self.duplicate(design, draft, revision, json!({})),
+            Applied::Duplicate { revision } => self.duplicate(design, revision, json!({})),
         }
     }
 }
@@ -1303,7 +1227,7 @@ fn canvas_intent(name: &str, args: &Value, nodes: &[String]) -> Option<Intent> {
         }
         _ => return None,
     };
-    Some(Intent { draft: opt_str(args, "draftId").map(str::to_owned), page, target })
+    Some(Intent { page, target })
 }
 
 /// A small sample for the live cursor, never used as evidence of a write.

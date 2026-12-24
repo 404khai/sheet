@@ -7,8 +7,8 @@
 
 pub mod b64;
 mod asset_files;
+mod drafts;
 mod snapshots;
-pub mod branches;
 pub mod comments;
 pub mod frame_grids;
 pub mod figma;
@@ -19,11 +19,13 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
-use sheet_model::{Document, diff::Diff};
+use sheet_model::Document;
 
 pub const LOCAL_USER: &str = "local";
 /// The `page_key` that stands for Page 1, which has no node id.
 const PAGE_ONE_KEY: &str = "";
+/// Older releases also logged edits to drafts under other keys.
+const MAIN: &str = "main";
 
 #[derive(Debug)]
 pub enum DbError {
@@ -35,7 +37,6 @@ pub enum DbError {
     Conflict { design: String, expected: i64, actual: i64 },
     NotArchived { design: String },
     Apply { design: String, operation: Option<usize>, source: sheet_model::ApplyError },
-    Branch { design: String, detail: String },
     /// Input refused before anything was written; the message says why.
     Invalid(String),
 }
@@ -55,7 +56,6 @@ impl std::fmt::Display for DbError {
                 if let Some(index) = operation { write!(f, "operation {} (operations[{index}]): ", index + 1)?; }
                 write!(f, "{source}")
             }
-            DbError::Branch { design, detail } => write!(f, "design `{design}`: {detail}. Nothing was changed"),
             DbError::Invalid(msg) => f.write_str(msg),
         }
     }
@@ -108,7 +108,6 @@ pub struct DesignHead {
     pub id: String,
     pub name: String,
     pub revision: i64,
-    pub has_proposal: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -117,16 +116,6 @@ pub struct DesignHead {
 pub struct DesignRecord {
     pub summary: DesignSummary,
     pub document: Document,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct VersionSummary {
-    pub id: String,
-    pub message: String,
-    pub created_at: i64,
-    pub added: i64,
-    pub removed: i64,
-    pub changed: i64,
 }
 
 pub use comments::Comment;
@@ -214,11 +203,10 @@ impl<'a> ImportAsset<'a> {
     pub fn id(&self) -> &str { &self.id }
 }
 
-/// The design, branch, page and selection open in the editor, for agents' `getSelection`.
+/// The design, page and selection open in the editor, for agents' `getSelection`.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct EditorFocus {
     pub design_id: String,
-    pub draft_id: Option<String>,
     pub page_id: Option<String>,
     pub selection: Vec<String>,
 }
@@ -243,23 +231,8 @@ const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS `user` (`id` text PRIMARY KEY NOT NULL, `name` text NOT NULL, `email` text NOT NULL, `created_at` integer NOT NULL, `updated_at` integer NOT NULL);
 CREATE TABLE IF NOT EXISTS `design` (`id` text NOT NULL, `user_id` text NOT NULL, `name` text NOT NULL, `shapes` text NOT NULL, `pages` text NOT NULL, `canvas_version` integer DEFAULT 1 NOT NULL, `canvas_document` text, `revision` integer DEFAULT 0 NOT NULL, `archived_at` integer, `created_at` integer NOT NULL, `updated_at` integer NOT NULL, PRIMARY KEY(`id`, `user_id`), FOREIGN KEY (`user_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade);
 CREATE INDEX IF NOT EXISTS `design_user_id_idx` ON `design` (`user_id`);
-CREATE TABLE IF NOT EXISTS design_repository (
-    design_id TEXT NOT NULL, user_id TEXT NOT NULL, target TEXT NOT NULL,
-    worktree TEXT NOT NULL, branch TEXT NOT NULL, base_version TEXT, fingerprint TEXT,
-    PRIMARY KEY(design_id, user_id, target),
-    FOREIGN KEY(design_id, user_id) REFERENCES design(id, user_id) ON DELETE CASCADE
-);
-CREATE TABLE IF NOT EXISTS git_checkpoint_write (
-    stage TEXT PRIMARY KEY NOT NULL, worktree TEXT NOT NULL, branch TEXT NOT NULL, design_id TEXT NOT NULL,
-    previous TEXT, installed TEXT NOT NULL, committed INTEGER NOT NULL DEFAULT 0
-);
 -- Revision and listing queries can stay on the index, off the large document rows.
 CREATE INDEX IF NOT EXISTS design_head_idx ON design (user_id, id, revision, archived_at, updated_at, created_at, name);
-CREATE TABLE IF NOT EXISTS `design_draft` (`id` text NOT NULL, `design_id` text NOT NULL, `user_id` text NOT NULL, `name` text NOT NULL, `description` text DEFAULT '' NOT NULL, `status` text DEFAULT 'active' NOT NULL, `base_shapes` text NOT NULL, `shapes` text NOT NULL, `base_pages` text NOT NULL, `pages` text NOT NULL, `canvas_version` integer DEFAULT 1 NOT NULL, `base_canvas_version` integer DEFAULT 1 NOT NULL, `base_canvas_document` text, `canvas_document` text, `base_revision` integer NOT NULL, `revision` integer DEFAULT 0 NOT NULL, `applied_version_id` text, `proposed_at` integer, `applied_at` integer, `closed_at` integer, `created_at` integer NOT NULL, `updated_at` integer NOT NULL, PRIMARY KEY(`id`, `user_id`), FOREIGN KEY (`design_id`,`user_id`) REFERENCES `design`(`id`,`user_id`) ON UPDATE no action ON DELETE cascade);
-CREATE INDEX IF NOT EXISTS `design_draft_design_idx` ON `design_draft` (`user_id`,`design_id`,`status`,`updated_at`);
-CREATE INDEX IF NOT EXISTS draft_revision_idx ON design_draft (user_id, design_id, id, revision, status);
-CREATE TABLE IF NOT EXISTS `design_version` (`id` text NOT NULL, `design_id` text NOT NULL, `draft_id` text, `user_id` text NOT NULL, `message` text NOT NULL, `shapes` text NOT NULL, `pages` text NOT NULL, `canvas_version` integer DEFAULT 1 NOT NULL, `canvas_document` text, `added` integer NOT NULL, `removed` integer NOT NULL, `changed` integer NOT NULL, `created_at` integer NOT NULL, PRIMARY KEY(`id`, `user_id`), FOREIGN KEY (`design_id`,`user_id`) REFERENCES `design`(`id`,`user_id`) ON UPDATE no action ON DELETE cascade, FOREIGN KEY (`draft_id`,`user_id`) REFERENCES `design_draft`(`id`,`user_id`) ON UPDATE no action ON DELETE cascade);
-CREATE INDEX IF NOT EXISTS `design_version_design_idx` ON `design_version` (`user_id`,`design_id`,`draft_id`,`created_at`);
 CREATE TABLE IF NOT EXISTS `canvas_transaction` (`design_id` text NOT NULL, `user_id` text NOT NULL, `author_user_id` text, `target_key` text NOT NULL, `transaction_id` text NOT NULL, `base_revision` integer NOT NULL, `revision` integer NOT NULL, `transaction` text NOT NULL, `created_at` integer NOT NULL, PRIMARY KEY(`user_id`, `design_id`, `target_key`, `transaction_id`), FOREIGN KEY (`design_id`,`user_id`) REFERENCES `design`(`id`,`user_id`) ON UPDATE no action ON DELETE cascade);
 CREATE INDEX IF NOT EXISTS `canvas_transaction_target_revision_idx` ON `canvas_transaction` (`user_id`,`design_id`,`target_key`,`revision`);
 CREATE TABLE IF NOT EXISTS canvas_receipt (
@@ -291,14 +264,6 @@ CREATE TABLE IF NOT EXISTS `editor_focus` (`user_id` text PRIMARY KEY NOT NULL, 
 CREATE TABLE IF NOT EXISTS editor_session (
     user_id TEXT PRIMARY KEY NOT NULL REFERENCES editor_focus(user_id) ON DELETE CASCADE,
     stamp INTEGER NOT NULL, pid INTEGER NOT NULL, started INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS editor_git_notice (
-    user_id TEXT PRIMARY KEY NOT NULL REFERENCES editor_focus(user_id) ON DELETE CASCADE,
-    design_id TEXT NOT NULL, draft_id TEXT, stamp INTEGER NOT NULL, message TEXT
-);
-CREATE TABLE IF NOT EXISTS git_publication (
-    user_id TEXT PRIMARY KEY NOT NULL, id TEXT NOT NULL, session_hash TEXT NOT NULL,
-    request TEXT NOT NULL, expires INTEGER NOT NULL, approved INTEGER
 );
 "#;
 
@@ -376,9 +341,7 @@ impl Db {
         conn.pragma_update(None, "journal_mode", "WAL").map_err(sql("enable WAL"))?;
         Self::configure(&conn)?;
         conn.execute_batch(SCHEMA).map_err(sql("create schema"))?;
-        branches::migrate(&conn)?;
-        repository::migrate(&conn)?;
-        repository::recover_writes(&conn);
+        conn.execute_batch(repository::projects::SCHEMA).map_err(sql("create project schema"))?;
         comments::migrate(&conn)?;
         migrate_asset_scope(&conn)?;
         let now = now_ms();
@@ -387,6 +350,7 @@ impl Db {
             params![LOCAL_USER, now],
         )
         .map_err(sql("create the local user"))?;
+        drafts::migrate(&conn)?;
         let shared = snapshots::Shared::for_file(conn.path());
         Ok(Db { conn, asset_dir, shared, focus_stamp: Default::default() })
     }
@@ -427,12 +391,11 @@ impl Db {
             Listing::Active => "archived_at IS NULL",
             Listing::Archived => "archived_at IS NOT NULL",
         };
-        let q = format!("SELECT id, name, revision, created_at, updated_at,
-            EXISTS (SELECT 1 FROM design_draft b WHERE b.user_id = ?1 AND b.design_id = design.id AND b.status = 'proposed')
+        let q = format!("SELECT id, name, revision, created_at, updated_at
             FROM design INDEXED BY design_head_idx WHERE user_id = ?1 AND {filter} ORDER BY updated_at DESC");
         let mut stmt = self.conn.prepare_cached(&q).map_err(sql("list design heads"))?;
         let rows = stmt
-            .query_map(params![LOCAL_USER], |r| Ok(DesignHead { id: r.get(0)?, name: r.get(1)?, revision: r.get(2)?, created_at: r.get(3)?, updated_at: r.get(4)?, has_proposal: r.get(5)? }))
+            .query_map(params![LOCAL_USER], |r| Ok(DesignHead { id: r.get(0)?, name: r.get(1)?, revision: r.get(2)?, created_at: r.get(3)?, updated_at: r.get(4)? }))
             .map_err(sql("list design heads"))?;
         rows.collect::<Result<Vec<_>, _>>().map_err(sql("read design heads"))
     }
@@ -463,11 +426,11 @@ impl Db {
 
     /// Read the row metadata even on a hit: renaming and archiving do not bump the revision.
     pub fn current_design(&self, id: &str) -> Result<(DesignSummary, Arc<Document>), DbError> {
-        let cached = self.shared.latest(id, None);
+        let cached = self.shared.latest(id);
         let candidate = cached.as_ref().map(|(rev, _)| *rev);
         let (summary, doc) = self.read_design(id, cached)?;
         let doc = if candidate == Some(summary.revision) { doc } else {
-            self.shared.remember(id, None, summary.revision, doc)
+            self.shared.remember(id, summary.revision, doc)
         };
         Ok((summary, doc))
     }
@@ -587,8 +550,6 @@ impl Db {
             "UPDATE design SET archived_at = ?3
              WHERE id = ?1 AND user_id = ?2 AND archived_at IS NULL AND revision = 0
                AND name = 'Untitled' AND created_at = updated_at
-               AND NOT EXISTS (SELECT 1 FROM design_draft WHERE design_id = ?1 AND user_id = ?2)
-               AND NOT EXISTS (SELECT 1 FROM design_version WHERE design_id = ?1 AND user_id = ?2)
                AND NOT EXISTS (SELECT 1 FROM design_comment WHERE design_id = ?1 AND user_id = ?2)
                AND NOT EXISTS (SELECT 1 FROM asset WHERE design_id = ?1 AND user_id = ?2)
                AND NOT EXISTS (SELECT 1 FROM canvas_transaction WHERE design_id = ?1 AND user_id = ?2)",
@@ -638,97 +599,10 @@ impl Db {
         doc.id = copy.id.clone();
         doc.name = copy.name.clone();
         self.save(&copy.id, &doc, 0)?;
+        if let Some(files) = self.design_files(id)? {
+            self.link_project(&copy.id, &files.root)?;
+        }
         Ok(DesignSummary { revision: 1, node_count: doc.node_count(), ..copy })
-    }
-
-    /// Main's versions, newest first.
-    pub fn versions(&self, design: &str) -> Result<Vec<VersionSummary>, DbError> {
-        self.commits(design, None)
-    }
-
-    /// The versions (commits) of Main (`draft` = None) or of one branch, newest first.
-    pub fn commits(&self, design: &str, draft: Option<&str>) -> Result<Vec<VersionSummary>, DbError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, message, created_at, added, removed, changed FROM design_version WHERE design_id = ?1 AND user_id = ?2 AND draft_id IS ?3 ORDER BY created_at DESC, rowid DESC")
-            .map_err(sql("list versions"))?;
-        let rows = stmt
-            .query_map(params![design, LOCAL_USER, draft], |r| {
-                Ok(VersionSummary { id: r.get(0)?, message: r.get(1)?, created_at: r.get(2)?, added: r.get(3)?, removed: r.get(4)?, changed: r.get(5)? })
-            })
-            .map_err(sql("list versions"))?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(sql("read versions"))
-    }
-
-    /// Saves `doc` as a version of Main without counting what changed.
-    pub fn save_version(&self, design: &str, message: &str, doc: &Document) -> Result<String, DbError> {
-        self.insert_version(design, None, message, doc, Diff::default()).map(|v| v.id)
-    }
-
-    fn insert_version(&self, design: &str, draft: Option<&str>, message: &str, doc: &Document, diff: Diff) -> Result<VersionSummary, DbError> {
-        let id = sheet_model::new_id("version");
-        let at = now_ms();
-        self.conn
-            .execute(
-                "INSERT INTO design_version (id, design_id, draft_id, user_id, message, shapes, pages, canvas_version, canvas_document, added, removed, changed, created_at) VALUES (?1, ?2, ?3, ?4, ?5, '[]', '[]', 3, ?6, ?7, ?8, ?9, ?10)",
-                params![id, design, draft, LOCAL_USER, message, doc.to_json(), diff.added, diff.removed, diff.changed, at],
-            )
-            .map_err(sql("save version"))?;
-        Ok(VersionSummary { id, message: message.to_owned(), created_at: at, added: diff.added, removed: diff.removed, changed: diff.changed })
-    }
-
-    /// Saves `doc` as a named version of Main, counting what changed since the last one.
-    /// Returns `None` when nothing changed and `skip_unchanged` asks to skip it.
-    pub fn commit_version(&self, design: &str, message: &str, doc: &Document, skip_unchanged: bool) -> Result<Option<VersionSummary>, DbError> {
-        self.commit(design, None, message, doc, skip_unchanged)
-    }
-
-    /// Commits `doc` to Main (`draft` = None) or to a branch: a named version counted against
-    /// that target's last commit (a branch's first commit counts from where it branched).
-    /// Returns `None` when nothing changed and `skip_unchanged` asks to skip it.
-    pub fn commit(&self, design: &str, draft: Option<&str>, message: &str, doc: &Document, skip_unchanged: bool) -> Result<Option<VersionSummary>, DbError> {
-        let message = message.trim();
-        if message.is_empty() || message.chars().count() > 200 {
-            return Err(DbError::Invalid("A commit needs a message of 1 to 200 characters. Nothing was saved.".into()));
-        }
-        let previous = self.head(design, draft, doc)?;
-        let diff = previous.diff(doc);
-        if skip_unchanged && diff.is_empty() {
-            return Ok(None);
-        }
-        self.insert_version(design, draft, message, doc, diff).map(Some)
-    }
-
-    /// What a commit to Main (`draft` = None) or a branch is counted against: its last commit,
-    /// else where the branch began, else (Main with no commits) an empty document like `doc`.
-    pub fn head(&self, design: &str, draft: Option<&str>, doc: &Document) -> Result<Document, DbError> {
-        let latest: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT canvas_document FROM design_version WHERE design_id = ?1 AND user_id = ?2 AND draft_id IS ?3 AND canvas_document IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                params![design, LOCAL_USER, draft],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(sql("read latest version"))?;
-        Ok(match (latest, draft) {
-            (Some(json), _) => Document::parse(&json).map_err(|source| DbError::Document { design: design.into(), source })?,
-            (None, Some(b)) => self.draft(design, b)?.1,
-            (None, None) => Document::empty(doc.id.clone(), doc.name.clone(), 0.0),
-        })
-    }
-
-    /// Puts version `version`'s document back on Main, if Main is still at `expected`.
-    pub fn restore_version(&self, design: &str, version: &str, expected: i64) -> Result<(i64, Document), DbError> {
-        let doc = self.read_version(version, Some(design), None)?;
-        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin version restore"))?;
-        let revision = self.save(design, &doc, expected)?;
-        if self.design_name(design)? != doc.name {
-            self.rename(design, &doc.name)?;
-        }
-        tx.commit().map_err(sql("commit version restore"))?;
-        self.shared.signal();
-        Ok((revision, doc))
     }
 
     /// The layers folded shut in the editor's layers panel for `design`; empty when none were saved.
@@ -802,18 +676,18 @@ impl Db {
         Ok(())
     }
 
-    /// Tells agents what the person has selected: the open design, its branch and page, and
+    /// Tells agents what the person has selected: the open design, its page, and
     /// the selected node ids. One row; the latest editor to write wins.
     pub fn set_editor_focus(&self, focus: &EditorFocus) -> Result<(), DbError> {
         let json = serde_json::to_string(&focus.selection).map_err(|e| DbError::Invalid(format!("The selection could not be encoded ({e}); agents keep the previous one.")))?;
         let tx = self.conn.unchecked_transaction().map_err(sql("begin publishing the editor selection"))?;
         let stamp = tx.query_row(
-            "INSERT INTO editor_focus (user_id, design_id, draft_id, page_id, selection, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(user_id) DO UPDATE SET
-             design_id = excluded.design_id, draft_id = excluded.draft_id, page_id = excluded.page_id,
+            "INSERT INTO editor_focus (user_id, design_id, page_id, selection, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(user_id) DO UPDATE SET
+             design_id = excluded.design_id, draft_id = NULL, page_id = excluded.page_id,
              selection = excluded.selection, updated_at = max(excluded.updated_at, editor_focus.updated_at + 1)
              RETURNING updated_at",
-            params![LOCAL_USER, focus.design_id, focus.draft_id, focus.page_id, json, now_ms()], |r| r.get(0),
+            params![LOCAL_USER, focus.design_id, focus.page_id, json, now_ms()], |r| r.get(0),
         ).map_err(sql("save the editor selection"))?;
         #[cfg(target_os = "macos")]
         if let Some(started) = Self::editor_session_start() {
@@ -897,26 +771,23 @@ impl Db {
     /// Ignore abandoned sessions and targets that are no longer openable.
     pub fn editor_focus(&self) -> Result<Option<(EditorFocus, i64)>, DbError> {
         self.conn
-            .query_row("SELECT f.design_id, f.draft_id, f.page_id, f.selection, f.updated_at, s.pid, s.started
+            .query_row("SELECT f.design_id, f.page_id, f.selection, f.updated_at, s.pid, s.started
                 FROM editor_focus f JOIN design d ON d.id = f.design_id AND d.user_id = f.user_id
                 LEFT JOIN editor_session s ON s.user_id = f.user_id AND s.stamp = f.updated_at
-                WHERE f.user_id = ?1 AND d.archived_at IS NULL
-                AND (f.draft_id IS NULL OR EXISTS (SELECT 1 FROM design_draft b
-                    WHERE b.user_id = f.user_id AND b.design_id = f.design_id AND b.id = f.draft_id
-                    AND b.status IN ('active', 'proposed')))",
+                WHERE f.user_id = ?1 AND d.archived_at IS NULL",
                 params![LOCAL_USER], |r| {
-                    let at: i64 = r.get(4)?;
+                    let at: i64 = r.get(3)?;
                     if at < now_ms() - 30_000 {
                         #[cfg(target_os = "macos")]
-                        let live = r.get::<_, Option<i32>>(5)?.zip(r.get::<_, Option<i64>>(6)?)
+                        let live = r.get::<_, Option<i32>>(4)?.zip(r.get::<_, Option<i64>>(5)?)
                             .is_some_and(|(pid, started)| sheet_appkit::process_start(pid) == Some(started));
                         #[cfg(not(target_os = "macos"))]
                         let live = false;
                         if !live { return Ok(None); }
                     }
                     let focus = EditorFocus {
-                        design_id: r.get(0)?, draft_id: r.get(1)?, page_id: r.get(2)?,
-                        selection: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+                        design_id: r.get(0)?, page_id: r.get(1)?,
+                        selection: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
                     };
                     Ok(Some((focus, at)))
                 })
@@ -925,36 +796,18 @@ impl Db {
             .map_err(sql("read the editor selection"))
     }
 
-    pub fn version_document(&self, version: &str) -> Result<Document, DbError> {
-        self.read_version(version, None, None)
-    }
-
-    fn read_version(&self, version: &str, design: Option<&str>, draft: Option<&str>) -> Result<Document, DbError> {
-        let json: Option<Option<String>> = self
-            .conn
-            .query_row(
-                "SELECT canvas_document FROM design_version WHERE id = ?1 AND user_id = ?2 AND (?3 IS NULL OR (design_id = ?3 AND draft_id IS ?4))",
-                params![version, LOCAL_USER, design, draft], |r| r.get(0),
-            )
-            .optional()
-            .map_err(sql("read version"))?;
-        let json = json.ok_or_else(|| DbError::NotFound { design: version.into() })?.ok_or_else(|| DbError::NoDocument { design: version.into() })?;
-        Document::parse(&json).map_err(|source| DbError::Document { design: version.into(), source })
-    }
-
     /// Applies `tx` to the stored document if it is still at `expected`, logging it for
     /// idempotency: a retry with the same transaction id reports the revision it made.
     pub fn apply(&self, design: &str, expected: i64, tx: &sheet_model::Transaction, author: &str) -> Result<Applied, DbError> {
-        self.apply_canvas(design, None, expected, tx, author, None)
+        self.apply_canvas(design, expected, tx, author, None)
     }
 
-    pub fn receipt(&self, design: &str, draft: Option<&str>, key: &str, fingerprint: &[u8; 32]) -> Result<Option<(i64, serde_json::Value)>, DbError> {
-        let target = draft.map_or_else(|| "main".to_owned(), |id| format!("draft:{id}"));
+    pub fn receipt(&self, design: &str, key: &str, fingerprint: &[u8; 32]) -> Result<Option<(i64, serde_json::Value)>, DbError> {
         let logged = self.conn.query_row(
             "SELECT t.revision, r.fingerprint, r.result FROM canvas_transaction t
              LEFT JOIN canvas_receipt r USING (user_id, design_id, target_key, transaction_id)
              WHERE t.user_id = ?1 AND t.design_id = ?2 AND t.target_key = ?3 AND t.transaction_id = ?4",
-            params![LOCAL_USER, design, target, key],
+            params![LOCAL_USER, design, MAIN, key],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<Vec<u8>>>(1)?, r.get::<_, Option<String>>(2)?)),
         ).optional().map_err(sql("read edit receipt"))?;
         let Some((revision, previous, result)) = logged else { return Ok(None) };
@@ -963,56 +816,48 @@ impl Db {
         Ok(Some((revision, result)))
     }
 
-    pub fn apply_canvas(&self, design: &str, draft: Option<&str>, expected: i64, tx: &sheet_model::Transaction, author: &str, receipt: Option<Receipt<'_>>) -> Result<Applied, DbError> {
+    pub fn apply_canvas(&self, design: &str, expected: i64, tx: &sheet_model::Transaction, author: &str, receipt: Option<Receipt<'_>>) -> Result<Applied, DbError> {
         let writer = self.shared.writer();
         let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin design edit"))?;
         if let Some(request) = &receipt
-            && let Some((revision, _)) = self.receipt(design, draft, &tx.id, request.fingerprint)?
+            && let Some((revision, _)) = self.receipt(design, &tx.id, request.fingerprint)?
         {
             return Ok(Applied::Duplicate { revision });
         }
-        let applied = match draft {
-            Some(id) => self.apply_draft_locked(design, id, expected, tx, author),
-            None => self.apply_main_locked(design, expected, tx, author),
-        }?;
+        let applied = self.apply_main_locked(design, expected, tx, author)?;
         if let Some(Receipt { fingerprint, result }) = receipt && matches!(applied, Applied::Applied { .. }) {
-            let target = draft.map_or_else(|| "main".to_owned(), |id| format!("draft:{id}"));
-            write.execute(
+                write.execute(
                 "INSERT INTO canvas_receipt (user_id, design_id, target_key, transaction_id, fingerprint, result) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![LOCAL_USER, design, target, tx.id, fingerprint.as_slice(), result.to_string()],
+                params![LOCAL_USER, design, MAIN, tx.id, fingerprint.as_slice(), result.to_string()],
             ).map_err(sql("save edit receipt"))?;
         }
         write.commit().map_err(sql("commit design edit"))?;
-        self.shared.publish(writer, design, draft, &applied);
+        self.shared.publish(writer, design, &applied);
         Ok(applied)
     }
 
     /// Reserves `tx.id` for a request that changed nothing at `expected`, so an identical
     /// retry replays `receipt` instead of applying again. The revision does not advance.
     /// Returns `None` once recorded, or the stale or duplicate outcome that won instead.
-    pub fn record_noop(&self, design: &str, draft: Option<&str>, expected: i64, key: &str, receipt: Receipt<'_>) -> Result<Option<Applied>, DbError> {
+    pub fn record_noop(&self, design: &str, expected: i64, key: &str, receipt: Receipt<'_>) -> Result<Option<Applied>, DbError> {
         let _writer = self.shared.writer();
         let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin no-op receipt"))?;
-        if let Some((revision, _)) = self.receipt(design, draft, key, receipt.fingerprint)? {
+        if let Some((revision, _)) = self.receipt(design, key, receipt.fingerprint)? {
             return Ok(Some(Applied::Duplicate { revision }));
         }
-        let revision = match draft {
-            Some(id) => self.draft_revision(design, id)?,
-            None => self.revision(design)?,
-        }.ok_or_else(|| DbError::NotFound { design: design.into() })?;
+        let revision = self.revision(design)?.ok_or_else(|| DbError::NotFound { design: design.into() })?;
         if revision != expected {
             return Ok(Some(Applied::Stale { revision }));
         }
-        let target = draft.map_or_else(|| "main".to_owned(), |id| format!("draft:{id}"));
         let tx = sheet_model::Transaction { id: key.to_owned(), ..sheet_model::Transaction::new("No change", Vec::new()) };
         let inserted = write.execute(
             "INSERT OR IGNORE INTO canvas_transaction (design_id, user_id, author_user_id, target_key, transaction_id, base_revision, revision, \"transaction\", created_at) VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?5, ?6, ?7)",
-            params![design, LOCAL_USER, target, key, revision, serde_json::to_string(&tx).map_err(|e| DbError::Invalid(e.to_string()))?, now_ms()],
+            params![design, LOCAL_USER, MAIN, key, revision, serde_json::to_string(&tx).map_err(|e| DbError::Invalid(e.to_string()))?, now_ms()],
         ).map_err(sql("reserve no-op key"))?;
         if inserted == 0 { return Err(reused_key()); }
         write.execute(
             "INSERT INTO canvas_receipt (user_id, design_id, target_key, transaction_id, fingerprint, result) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![LOCAL_USER, design, target, key, receipt.fingerprint.as_slice(), receipt.result.to_string()],
+            params![LOCAL_USER, design, MAIN, key, receipt.fingerprint.as_slice(), receipt.result.to_string()],
         ).map_err(sql("save no-op receipt"))?;
         write.commit().map_err(sql("commit no-op receipt"))?;
         Ok(None)
@@ -1021,30 +866,27 @@ impl Db {
     /// Installs an import's assets and revisions together. A stale, failed, or duplicate
     /// transaction cannot leave asset rows behind. Large content-addressed blobs are safe
     /// to reuse even if the database write that staged one was rolled back.
-    pub fn apply_import(&self, design: &str, branch: Option<&str>, expected: i64, tx: &sheet_model::Transaction, assets: &[ImportAsset<'_>]) -> Result<Applied, DbError> {
-        self.apply_import_as(design, branch, expected, tx, "editor", assets)
+    pub fn apply_import(&self, design: &str, expected: i64, tx: &sheet_model::Transaction, assets: &[ImportAsset<'_>]) -> Result<Applied, DbError> {
+        self.apply_import_as(design, expected, tx, "editor", assets)
     }
 
     /// Like `apply_import`, logged as the work of `author` instead of the person at the editor.
-    pub fn apply_import_as(&self, design: &str, branch: Option<&str>, expected: i64, tx: &sheet_model::Transaction, author: &str, assets: &[ImportAsset<'_>]) -> Result<Applied, DbError> {
-        self.apply_import_with_progress_as(design, branch, expected, tx, author, assets, &mut |_, _| {})
+    pub fn apply_import_as(&self, design: &str, expected: i64, tx: &sheet_model::Transaction, author: &str, assets: &[ImportAsset<'_>]) -> Result<Applied, DbError> {
+        self.apply_import_with_progress_as(design, expected, tx, author, assets, &mut |_, _| {})
     }
 
     /// Like `apply_import`, with operation progress for a background import worker.
     /// Asset writes, revision checks and publication keep the same atomic transaction.
-    pub fn apply_import_with_progress(&self, design: &str, branch: Option<&str>, expected: i64, tx: &sheet_model::Transaction, assets: &[ImportAsset<'_>], progress: &mut dyn FnMut(usize, usize)) -> Result<Applied, DbError> {
-        self.apply_import_with_progress_as(design, branch, expected, tx, "editor", assets, progress)
+    pub fn apply_import_with_progress(&self, design: &str, expected: i64, tx: &sheet_model::Transaction, assets: &[ImportAsset<'_>], progress: &mut dyn FnMut(usize, usize)) -> Result<Applied, DbError> {
+        self.apply_import_with_progress_as(design, expected, tx, "editor", assets, progress)
     }
 
     /// Like `apply_import_with_progress`, logged as the work of `author`.
     #[allow(clippy::too_many_arguments)]
-    pub fn apply_import_with_progress_as(&self, design: &str, branch: Option<&str>, expected: i64, tx: &sheet_model::Transaction, author: &str, assets: &[ImportAsset<'_>], progress: &mut dyn FnMut(usize, usize)) -> Result<Applied, DbError> {
+    pub fn apply_import_with_progress_as(&self, design: &str, expected: i64, tx: &sheet_model::Transaction, author: &str, assets: &[ImportAsset<'_>], progress: &mut dyn FnMut(usize, usize)) -> Result<Applied, DbError> {
         let writer = self.shared.writer();
         let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin import"))?;
-        let applied = match branch {
-            Some(branch) => self.apply_draft_progress_locked(design, branch, expected, tx, author, progress),
-            None => self.apply_main_progress_locked(design, expected, tx, author, progress),
-        }?;
+        let applied = self.apply_main_progress_locked(design, expected, tx, author, progress)?;
         let mut files = Vec::new();
         let result = (|| {
             if matches!(applied, Applied::Applied { .. }) {
@@ -1053,7 +895,7 @@ impl Db {
                 }
             }
             write.commit().map_err(sql("commit import"))?;
-            self.shared.publish(writer, design, branch, &applied);
+            self.shared.publish(writer, design, &applied);
             Ok(applied)
         })();
         if result.is_err() && !files.is_empty() {
@@ -1064,12 +906,11 @@ impl Db {
 
     /// Read from the transaction log so standalone MCP writers work too. Don't replay
     /// old activity when someone returns to a parked tab or wakes their machine.
-    pub fn recent_agent_edit(&self, design: &str, draft: Option<&str>, revision: i64) -> Result<Option<String>, DbError> {
-        Ok(self.recent_agent_edits(design, draft, revision.saturating_sub(1), revision)?.pop().map(|edit| edit.author))
+    pub fn recent_agent_edit(&self, design: &str, revision: i64) -> Result<Option<String>, DbError> {
+        Ok(self.recent_agent_edits(design, revision.saturating_sub(1), revision)?.pop().map(|edit| edit.author))
     }
 
-    pub fn recent_agent_edits(&self, design: &str, draft: Option<&str>, after: i64, through: i64) -> Result<Vec<AgentEdit>, DbError> {
-        let target = draft.map_or_else(|| "main".to_owned(), |id| format!("draft:{id}"));
+    pub fn recent_agent_edits(&self, design: &str, after: i64, through: i64) -> Result<Vec<AgentEdit>, DbError> {
         // Keep ordinary single-revision polling index-based. Only inspect the
         // operations when a layout or a parked tab skipped over another write.
         self.conn.prepare_cached(
@@ -1085,17 +926,17 @@ impl Db {
              WHERE user_id = ?1 AND design_id = ?2 AND target_key = ?3 AND revision > ?4 AND revision <= ?5
              AND author_user_id <> 'editor' AND created_at >= ?6 ORDER BY revision",
         ).and_then(|mut stmt| stmt.query_map(
-            params![LOCAL_USER, design, target, after, through, now_ms() - 2500],
+            params![LOCAL_USER, design, MAIN, after, through, now_ms() - 2500],
             |row| Ok(AgentEdit { author: row.get(0)?, at_ms: row.get(1)?, layer: row.get(2)? }),
         )?.collect()).map_err(sql("check for recent agent edits"))
     }
 
-    fn duplicate_revision(&self, design: &str, target: &str, tx: &sheet_model::Transaction) -> Result<Option<i64>, DbError> {
+    fn duplicate_revision(&self, design: &str, tx: &sheet_model::Transaction) -> Result<Option<i64>, DbError> {
         let logged = self.conn.query_row(
             "SELECT t.revision, t.\"transaction\", r.transaction_id IS NOT NULL FROM canvas_transaction t
              LEFT JOIN canvas_receipt r USING (user_id, design_id, target_key, transaction_id)
              WHERE t.user_id = ?1 AND t.design_id = ?2 AND t.target_key = ?3 AND t.transaction_id = ?4",
-            params![LOCAL_USER, design, target, tx.id],
+            params![LOCAL_USER, design, MAIN, tx.id],
             |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)),
         ).optional().map_err(sql("read transaction log"))?;
         let Some((revision, body, generated)) = logged else { return Ok(None) };
@@ -1110,7 +951,7 @@ impl Db {
     }
 
     fn apply_main_progress_locked(&self, design: &str, expected: i64, tx: &sheet_model::Transaction, author: &str, progress: &mut dyn FnMut(usize, usize)) -> Result<Applied, DbError> {
-        if let Some(revision) = self.duplicate_revision(design, "main", tx)? {
+        if let Some(revision) = self.duplicate_revision(design, tx)? {
             return Ok(Applied::Duplicate { revision });
         }
         let revision = self.revision(design)?.ok_or_else(|| DbError::NotFound { design: design.into() })?;
@@ -1178,11 +1019,7 @@ impl Db {
 
     /// Read a preview's revision, liveness and document from one SQLite snapshot,
     /// including when the document itself is already cached.
-    pub fn live_document(&self, design: &str, draft: Option<&str>) -> Result<(i64, Arc<Document>), DbError> {
-        if let Some(id) = draft {
-            let (branch, doc) = self.read_current_draft(design, id, true)?;
-            return Ok((branch.revision, doc));
-        }
+    pub fn live_document(&self, design: &str) -> Result<(i64, Arc<Document>), DbError> {
         let (summary, doc) = self.current_design(design)?;
         if summary.archived_at.is_some() {
             return Err(DbError::NotFound { design: design.into() });
@@ -1190,13 +1027,10 @@ impl Db {
         Ok((summary.revision, doc))
     }
 
-    pub fn live_design_revision(&self, design: &str, draft: Option<&str>) -> Result<Option<i64>, DbError> {
+    pub fn live_design_revision(&self, design: &str) -> Result<Option<i64>, DbError> {
         self.conn.prepare_cached(
-            "SELECT CASE WHEN ?3 IS NULL THEN d.revision ELSE b.revision END
-             FROM design d INDEXED BY design_head_idx LEFT JOIN design_draft b INDEXED BY draft_revision_idx ON b.design_id = d.id AND b.user_id = d.user_id AND b.id = ?3
-             WHERE d.id = ?1 AND d.user_id = ?2 AND d.archived_at IS NULL
-             AND (?3 IS NULL OR b.status IN ('active', 'proposed'))",
-        ).and_then(|mut stmt| stmt.query_row(params![design, LOCAL_USER, draft], |row| row.get(0)).optional())
+            "SELECT revision FROM design INDEXED BY design_head_idx WHERE id = ?1 AND user_id = ?2 AND archived_at IS NULL",
+        ).and_then(|mut stmt| stmt.query_row(params![design, LOCAL_USER], |row| row.get(0)).optional())
             .map_err(sql("read live design revision"))
     }
 
@@ -1354,25 +1188,18 @@ mod tests {
     fn confirmed_deletion_commits_once_or_leaves_the_active_design_intact() {
         let db = Db::in_memory().expect("db");
         let id = db.create("Canvas").expect("design").id;
-        let doc = db.get(&id).expect("design").document;
-        db.save_version(&id, "First draft", &doc).expect("version");
-        db.create_draft(&id, "Candidate").expect("draft");
         let generation = db.edit_generation();
         db.conn.execute_batch("CREATE TRIGGER refuse_delete BEFORE DELETE ON design
             BEGIN SELECT RAISE(ABORT, 'refused'); END;").expect("block deletion");
         assert!(db.delete_confirmed(&id).is_err());
         assert!(db.get(&id).expect("kept design").summary.archived_at.is_none());
         assert_eq!(db.edit_generation(), generation);
-        assert_eq!(db.versions(&id).expect("kept versions").len(), 1);
-        assert_eq!(db.drafts(&id).expect("kept drafts").len(), 1);
 
         db.conn.execute_batch("DROP TRIGGER refuse_delete").expect("allow deletion");
         db.delete_confirmed(&id).expect("delete");
         assert!(matches!(db.get(&id), Err(DbError::NotFound { .. })));
         assert!(db.design_heads(Listing::Archived).expect("archives").is_empty());
         assert_eq!(db.edit_generation(), generation + 1);
-        assert!(db.versions(&id).expect("versions").is_empty());
-        assert!(db.drafts(&id).expect("drafts").is_empty());
     }
 
     #[test]
@@ -1469,17 +1296,14 @@ mod tests {
     }
 
     #[test]
-    fn renames_reach_warm_snapshots_and_drafts_without_changing_revision() {
+    fn renames_reach_warm_snapshots_without_changing_revision() {
         let db = Db::in_memory().expect("db");
         let id = db.create("Untitled").expect("new").id;
-        let draft = db.create_draft(&id, "Concept").expect("draft");
         db.current_design(&id).expect("load");
-        db.current_draft(&id, &draft.id).expect("load draft");
         db.rename(&id, "Type practice").expect("rename");
         let (head, doc) = db.current_design(&id).expect("read");
         assert_eq!(head.revision, 0);
         assert_eq!(doc.name, "Type practice");
-        assert_eq!(db.current_draft(&id, &draft.id).expect("read draft").1.name, doc.name);
         assert_eq!(db.get(&id).expect("record").document.name, doc.name);
     }
 
@@ -1491,7 +1315,7 @@ mod tests {
         let agent = Db::open(&path).expect("agent");
         let focus = EditorFocus {
             design_id: editor.create("Canvas").expect("create").id,
-            draft_id: None, page_id: None, selection: vec!["first".into()],
+            page_id: None, selection: vec!["first".into()],
         };
         agent.conn.execute_batch("BEGIN IMMEDIATE").expect("reserve writer");
         assert!(editor.try_set_editor_focus(&focus).is_err());
@@ -1505,51 +1329,41 @@ mod tests {
     }
 
     #[test]
-    fn a_cached_preview_still_checks_the_design_and_branch_in_the_snapshot_read() {
-        use crate::branches::Status;
+    fn a_cached_preview_still_checks_the_design_in_the_snapshot_read() {
         let dir = tempfile::tempdir().expect("temporary directory");
         let path = dir.path().join("sheet.db");
         let editor = Db::open(&path).expect("editor");
         let reader = Db::open_worker(&path).expect("worker");
         let id = editor.create("Preview").expect("design").id;
-        let branch = editor.create_draft(&id, "Review").expect("branch").id;
-        let draft = Some(branch.as_str());
-        let (revision, warm) = reader.live_document(&id, draft).expect("live");
-        assert_eq!(reader.live_design_revision(&id, draft).expect("check"), Some(revision));
+        let (revision, warm) = reader.live_document(&id).expect("live");
+        assert_eq!(reader.live_design_revision(&id).expect("check"), Some(revision));
         editor.set_archived(&id, true).expect("archive");
-        for target in [None, draft] {
-            assert!(matches!(reader.live_document(&id, target), Err(DbError::NotFound { .. })));
-        }
-        assert!(Arc::ptr_eq(&warm, &reader.current_draft(&id, &branch).expect("editor access").1));
-        editor.set_archived(&id, false).expect("restore");
-        editor.transition_draft(&id, &branch, &[Status::Active], Status::Proposed, None).expect("propose");
-        assert_eq!(reader.live_document(&id, draft).expect("proposed").0, revision);
-        editor.transition_draft(&id, &branch, &[Status::Proposed], Status::Closed, None).expect("close");
-        assert!(matches!(reader.live_document(&id, draft), Err(DbError::NotFound { .. })));
+        assert!(matches!(reader.live_document(&id), Err(DbError::NotFound { .. })));
+        assert_eq!(reader.live_design_revision(&id).expect("check"), None);
+        assert!(Arc::ptr_eq(&warm, &reader.current_design(&id).expect("editor access").1));
     }
 
     #[test]
     fn receipts_roll_back_with_edits_and_cannot_be_replayed_as_raw_transactions() {
         let db = Db::in_memory().expect("db");
         let design = db.create("Receipts").expect("design").id;
-        let draft = db.create_draft(&design, "Draft").expect("draft").id;
         let tx = sheet_model::Transaction::new("Rename", vec![sheet_model::Operation::PageSetName { name: Some("Saved".into()) }]);
         let result = serde_json::json!({"rootIds":["root"]});
-        for target in [None, Some(draft.as_str())] {
-            let save = || db.apply_canvas(&design, target, 0, &tx, "agent", Some(Receipt { fingerprint: &[42; 32], result: &result }));
-            let retry = || db.receipt(&design, target, &tx.id, &[42; 32]).expect("read");
+        {
+            let save = || db.apply_canvas(&design, 0, &tx, "agent", Some(Receipt { fingerprint: &[42; 32], result: &result }));
+            let retry = || db.receipt(&design, &tx.id, &[42; 32]).expect("read");
             db.conn.execute_batch("CREATE TRIGGER fail_receipt BEFORE INSERT ON canvas_receipt BEGIN SELECT RAISE(ABORT, 'test'); END;").expect("trigger");
             let generation = db.edit_generation();
             assert!(save().is_err());
             assert_eq!(generation, db.edit_generation());
-            assert_eq!(db.live_design_revision(&design, target).expect("revision"), Some(0));
+            assert_eq!(db.live_design_revision(&design).expect("revision"), Some(0));
             assert_eq!(retry(), None);
             db.conn.execute_batch("DROP TRIGGER fail_receipt;").expect("restore");
             assert!(matches!(save(), Ok(Applied::Applied { revision: 1, .. })));
             assert!(matches!(save(), Ok(Applied::Duplicate { revision: 1 })));
             assert_eq!(retry(), Some((1, result.clone())));
-            assert!(db.receipt(&design, target, &tx.id, &[41; 32]).is_err());
-            assert!(db.apply_canvas(&design, target, 0, &tx, "agent", None).is_err());
+            assert!(db.receipt(&design, &tx.id, &[41; 32]).is_err());
+            assert!(db.apply_canvas(&design, 0, &tx, "agent", None).is_err());
         }
     }
 
@@ -1557,62 +1371,55 @@ mod tests {
     fn import_assets_and_transaction_commit_or_roll_back_together() {
         let db = Db::in_memory().expect("db opens");
         let design = db.create("Import").expect("design");
-        let draft = db.create_draft(&design.id, "Draft import").expect("draft");
         let tx = sheet_model::Transaction::new("Import", vec![sheet_model::Operation::PageSetName { name: Some("Imported page".into()) }]);
-        for branch in [None, Some(draft.id.as_str())] {
+        {
             let assets = [
                 ImportAsset::new("valid.png".into(), "image/png", b"sample bytes"),
                 ImportAsset::new("bad.zip".into(), "application/zip", b"sample bytes"),
             ];
             let seen = db.edit_generation();
             let mut progress = Vec::new();
-            assert!(db.apply_import_with_progress(&design.id, branch, 0, &tx, &assets, &mut |done, total| progress.push((done, total))).is_err());
+            assert!(db.apply_import_with_progress(&design.id, 0, &tx, &assets, &mut |done, total| progress.push((done, total))).is_err());
             assert_eq!(progress, vec![(0, 1), (1, 1)], "completed operations don't imply assets or the document committed");
             assert_eq!(seen, db.edit_generation(), "rolled back imports must not wake readers");
             assert!(db.assets(AssetScope::All).expect("asset library").iter().all(|entry| entry.0 != assets[0].id()));
-            let (revision, doc) = match branch {
-                Some(id) => { let (draft, _, doc) = db.draft(&design.id, id).unwrap(); (draft.revision, doc) }
-                None => { let record = db.get(&design.id).unwrap(); (record.summary.revision, record.document) }
-            };
+            let record = db.get(&design.id).unwrap();
+            let (revision, doc) = (record.summary.revision, record.document);
             assert_eq!(revision, 0, "the document and log roll back with asset rows");
             assert!(doc.metadata.page_one_name.is_none());
-            assert!(matches!(db.apply_import(&design.id, branch, 0, &tx, &assets[..1]), Ok(Applied::Applied { revision: 1, .. })));
+            assert!(matches!(db.apply_import(&design.id, 0, &tx, &assets[..1]), Ok(Applied::Applied { revision: 1, .. })));
             let retry = ImportAsset::new("retry.png".into(), "image/png", b"sample bytes");
             progress.clear();
-            assert!(matches!(db.apply_import_with_progress(&design.id, branch, 0, &tx, &[retry], &mut |done, total| progress.push((done, total))), Ok(Applied::Duplicate { revision: 1 })));
+            assert!(matches!(db.apply_import_with_progress(&design.id, 0, &tx, &[retry], &mut |done, total| progress.push((done, total))), Ok(Applied::Duplicate { revision: 1 })));
             assert!(progress.is_empty(), "a duplicate must not replay operations");
             let stale = sheet_model::Transaction::new("Stale", tx.operations.clone());
-            assert!(matches!(db.apply_import_with_progress(&design.id, branch, 0, &stale, &[], &mut |done, total| progress.push((done, total))), Ok(Applied::Stale { revision: 1 })));
+            assert!(matches!(db.apply_import_with_progress(&design.id, 0, &stale, &[], &mut |done, total| progress.push((done, total))), Ok(Applied::Stale { revision: 1 })));
             assert!(progress.is_empty(), "a stale import must not apply anything");
             assert_eq!(db.assets(AssetScope::All).unwrap().iter().filter(|entry| entry.0 == assets[0].id()).count(), 1);
         }
-        assert_eq!(db.assets(AssetScope::All).unwrap().len(), 2);
+        assert_eq!(db.assets(AssetScope::All).unwrap().len(), 1);
     }
 
     #[test]
     fn imports_are_logged_under_the_agent_that_made_them() {
         let db = Db::in_memory().expect("db opens");
         let design = db.create("Import").expect("design").id;
-        let draft = db.create_draft(&design, "Draft import").expect("draft").id;
         let import = |name: &str| sheet_model::Transaction::new("Import", vec![sheet_model::Operation::PageSetName { name: Some(name.into()) }]);
-        for branch in [None, Some(draft.as_str())] {
-            let target = branch.map_or_else(|| "main".to_owned(), |id| format!("draft:{id}"));
-            let logged = |revision: i64| db.conn.query_row(
-                "SELECT author_user_id FROM canvas_transaction WHERE design_id = ?1 AND target_key = ?2 AND revision = ?3",
-                params![design, target, revision], |r| r.get::<_, String>(0),
-            ).expect("logged author");
-            let recent = || db.recent_agent_edits(&design, branch, 0, 3).expect("recent edits").into_iter().map(|edit| edit.author).collect::<Vec<_>>();
+        let logged = |revision: i64| db.conn.query_row(
+            "SELECT author_user_id FROM canvas_transaction WHERE design_id = ?1 AND target_key = 'main' AND revision = ?2",
+            params![design, revision], |r| r.get::<_, String>(0),
+        ).expect("logged author");
+        let recent = || db.recent_agent_edits(&design, 0, 3).expect("recent edits").into_iter().map(|edit| edit.author).collect::<Vec<_>>();
 
-            assert!(matches!(db.apply_import(&design, branch, 0, &import("By hand"), &[]), Ok(Applied::Applied { revision: 1, .. })));
-            assert!(matches!(db.apply_import_with_progress(&design, branch, 1, &import("By a worker"), &[], &mut |_, _| {}), Ok(Applied::Applied { revision: 2, .. })));
-            assert_eq!([logged(1), logged(2)], ["editor", "editor"]);
-            assert!(recent().is_empty(), "a person's import is not agent activity");
+        assert!(matches!(db.apply_import(&design, 0, &import("By hand"), &[]), Ok(Applied::Applied { revision: 1, .. })));
+        assert!(matches!(db.apply_import_with_progress(&design, 1, &import("By a worker"), &[], &mut |_, _| {}), Ok(Applied::Applied { revision: 2, .. })));
+        assert_eq!([logged(1), logged(2)], ["editor", "editor"]);
+        assert!(recent().is_empty(), "a person's import is not agent activity");
 
-            assert!(matches!(db.apply_import_as(&design, branch, 2, &import("By an agent"), "Codex", &[]), Ok(Applied::Applied { revision: 3, .. })));
-            assert_eq!(logged(3), "Codex");
-            assert_eq!(db.recent_agent_edit(&design, branch, 3).expect("recent edit").as_deref(), Some("Codex"));
-            assert_eq!(recent(), ["Codex"], "only the agent's import surfaces");
-        }
+        assert!(matches!(db.apply_import_as(&design, 2, &import("By an agent"), "Codex", &[]), Ok(Applied::Applied { revision: 3, .. })));
+        assert_eq!(logged(3), "Codex");
+        assert_eq!(db.recent_agent_edit(&design, 3).expect("recent edit").as_deref(), Some("Codex"));
+        assert_eq!(recent(), ["Codex"], "only the agent's import surfaces");
     }
 
     #[test]
@@ -1651,47 +1458,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn restoring_a_name_only_version_updates_main_atomically() {
-        let db = Db::in_memory().expect("db");
-        let design = db.create("Cart").expect("design");
-        let id = &design.id;
-        let save = |message| db.commit_version(id, message, &db.get(id).expect("main").document, false).expect("save").expect("version");
-        save("First");
-        db.rename(id, "Billing").expect("rename");
-        let v = save("New name");
-        db.rename(id, "Shop").expect("another rename");
-        let other = db.create("Other").expect("design");
-        assert!(db.restore_version(&other.id, &v.id, other.revision).is_err());
-        db.restore_version(id, &v.id, design.revision).expect("restore");
-        assert_eq!(db.design_name(id).expect("name"), "Billing");
-        assert_eq!(db.current_design(id).expect("document").1.name, "Billing");
-        db.rename(id, "Store").expect("rename");
-        assert!(db.restore_version(id, &v.id, design.revision).is_err());
-        assert_eq!(db.design_name(id).expect("preserved"), "Store");
-    }
-
-    #[test]
-    fn versions_count_changes_skip_repeats_and_restore() {
-        let Ok(db) = Db::in_memory() else { panic!("db opens") };
-        let Ok(d) = db.create("Card") else { panic!("create") };
-        let Ok(rec) = db.get(&d.id) else { panic!("get") };
-        let mut doc = rec.document.clone();
-        let node = sheet_model::Node::Element(sheet_model::ElementNode { id: "a".into(), parent_id: None, order: 1.0, namespace: sheet_model::Namespace::Html, tag: "div".into(), attributes: Default::default(), styles: Default::default() });
-        doc.nodes.insert("a".into(), node);
-        doc.sync_orders();
-        let Ok(rev) = db.save(&d.id, &doc, rec.summary.revision) else { panic!("save") };
-        assert!(matches!(db.save(&d.id, &rec.document, rec.summary.revision), Err(DbError::Conflict { actual, .. }) if actual == rev));
-        let Ok(Some(v)) = db.commit_version(&d.id, "First", &doc, true) else { panic!("commit") };
-        assert_eq!((v.added, v.removed, v.changed), (1, 0, 0));
-        assert!(matches!(db.commit_version(&d.id, "Again", &doc, true), Ok(None)), "unchanged is skipped");
-        assert!(db.commit_version(&d.id, "  ", &doc, false).is_err());
-        let Ok(rev2) = db.save(&d.id, &rec.document, rev) else { panic!("save") };
-        let Ok((rev3, back)) = db.restore_version(&d.id, &v.id, rev2) else { panic!("restore") };
-        assert_eq!(rev3, rev2 + 1);
-        assert!(back.nodes.contains_key("a"));
-        assert!(db.restore_version(&d.id, &v.id, rev2).is_err(), "a stale revision is refused");
-    }
 }
 
 #[cfg(test)]

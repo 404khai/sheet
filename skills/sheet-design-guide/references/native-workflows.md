@@ -14,7 +14,7 @@ Sheet MCP catalog has no Figma import or token tool.
   in one design. The importer continues after individual failures and the
   batch report identifies skipped files. From Home, a successful import
   opens a design named for the source file. In an editor, imported pages
-  go into the design and branch that were open when the picker launched.
+  go into the design that was open when the picker launched.
 - **Clipboard.** Copy layers in the Figma Design editor and paste in Sheet
   with a design open. Use this for a selection on the current page. Keep
   the rich clipboard intact so Sheet receives Figma's payload.
@@ -68,20 +68,19 @@ Installing the guide and connecting the server are separate steps.
 
 ## History and review
 
-The titlebar **Commit** records a named version on Main or the currently
-open branch, equivalent to `commitVersion`. Active edits already save as
-transactions. Use **History** to inspect saved checkpoints.
+Edits save as transactions, and **Save** (`⌘S`) confirms where the design is
+stored. Git is the only version history. **History** shows whether a project
+design has uncommitted changes and lists the commits that touched it, with
+**Compare** and **Restore** for each. A restore is an ordinary uncommitted
+change. A design outside a project folder has undo but no history.
 
 Press **C** or use a layer's **Comment** action to start a thread. A click
 pins a layer or point, a drag creates a region, and Shift-drag can anchor a
 text range. Select Arrow, Box, Highlight, or Freehand under **Markup** for
 a drawing that travels with the comment. Use **Select for batch**, then
 **Send … to agent**, for threads that belong to one review. An `@agent`
-mention can assign an individual thread. In a proposed thread, **Compare**
-opens the crops and the reply field remains available. **Apply fix** merges
-the branch and resolves its linked threads. **Discard** closes the proposal.
-Use **Return to Main** to leave a draft after reviewing a conflict.
+mention can assign an individual thread. **Resolve** closes a thread.
 
 In Home’s grid or list, choose **Delete forever…** from the design menu.
 Check the name before confirming. Deletion permanently removes the design,
-its versions, drafts and comments. There is no Undo.
+its comments and the project files Sheet wrote. There is no Undo.

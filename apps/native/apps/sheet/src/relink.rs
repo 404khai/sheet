@@ -1,4 +1,4 @@
-//! Native review for links within the active Main design. All log reads,
+//! Native review for links within the active design. All log reads,
 //! comparisons and writes happen on workers with their own SQLite connections.
 use crate::{
     App,
@@ -66,9 +66,9 @@ fn open_dialog(app: &mut App, tx: &mut Tx, revisions: Option<Vec<i64>>) {
         }
         return;
     };
-    if editor.branch.is_some() || !editor.gesture.is_idle() {
+    if !editor.gesture.is_idle() {
         if let Some(ed) = app.editor_mut() {
-            ed.status = Some("Finish editing and open Main to review component links.".into());
+            ed.status = Some("Finish editing before you review component links.".into());
         }
         return;
     }
@@ -201,7 +201,6 @@ impl Dialog {
         self.start(tx, move |db, id, rev, send| {
             db.apply_import_with_progress(
                 &id,
-                None,
                 rev,
                 &Transaction::new("Relink components", operations),
                 &[],
@@ -218,7 +217,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     if app.figma_import.review.as_ref().is_some_and(|d| {
         !d.saving()
             && !app.editor().is_some_and(|ed| {
-                ed.design.id == d.design && ed.branch.is_none() && ed.revision() == d.revision
+                ed.design.id == d.design && ed.revision() == d.revision
             })
     }) {
         app.figma_import.review = None;
@@ -293,7 +292,6 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                     .map(Box::as_mut),
             };
             if let (Ok(db), Some(ed)) = (&app.db, owner)
-                && ed.branch.is_none()
                 && ed.revision() <= revision
             {
                 ed.accept_commit(db, revision, document);
@@ -317,7 +315,6 @@ fn current(app: &App) -> bool {
     !app.figma_import.is_importing() && app.figma_import.review.as_ref().is_some_and(|d| {
         app.editor().is_some_and(|ed| {
             ed.design.id == d.design
-                && ed.branch.is_none()
                 && ed.revision() == d.revision
                 && ed.gesture.is_idle()
         })

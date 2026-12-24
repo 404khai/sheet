@@ -266,7 +266,7 @@ impl Snapshot {
         Ok(images)
     }
 
-    pub(super) fn import(self, db: &Db, author: &str, target: Option<&str>, draft: Option<&str>, page: Option<&str>) -> Out {
+    pub(super) fn import(self, db: &Db, author: &str, target: Option<&str>, page: Option<&str>) -> Out {
         self.validate()?;
         let images = self.images()?;
         let assets: BTreeMap<_, _> = images
@@ -280,9 +280,9 @@ impl Snapshot {
             .collect();
         let design = match target {
             Some(id) => id.to_owned(),
-            None => db.create(&self.name)?.id,
+            None => db.create_in_project(&self.name, db.current_project()?.as_ref().map(|p| p.root.as_path()))?.id,
         };
-        let (doc, rev) = load(db, &design, draft)?;
+        let (doc, rev) = load(db, &design)?;
         if page.is_some_and(|id| !doc.is_page_node(id)) {
             return Err("Choose an existing page with listPages.".into());
         }
@@ -386,7 +386,7 @@ impl Snapshot {
         let assets: Vec<_> = assets.into_values().collect();
         let tx = Transaction::new("Capture website", ops);
         let Applied::Applied { revision, .. } =
-            db.apply_import_as(&design, draft, rev, &tx, author, &assets)?
+            db.apply_import_as(&design, rev, &tx, author, &assets)?
         else {
             return Err("Design changed during capture. Retry the import.".into());
         };
@@ -402,16 +402,15 @@ impl Snapshot {
 pub(super) fn extension(db: &Db, body: &[u8], into_open: bool) -> Out {
     let snapshot = serde_json::from_slice::<Snapshot>(body)?;
     let Some((focus, _)) = into_open.then(|| db.editor_focus()).transpose()?.flatten() else {
-        return snapshot.import(db, "editor", None, None, None);
+        return snapshot.import(db, "editor", None, None);
     };
-    let mut saved = snapshot.import(db, "editor", Some(&focus.design_id), focus.draft_id.as_deref(), focus.page_id.as_deref())?;
+    let mut saved = snapshot.import(db, "editor", Some(&focus.design_id), focus.page_id.as_deref())?;
     saved["addedTo"] = json!(db.design_name(&focus.design_id)?);
     Ok(saved)
 }
 
 pub(super) fn capture(db: &Db, author: &str, args: &Value) -> Out {
     let design = str_arg(args, "designId")?;
-    let draft = opt_str(args, "draftId");
-    load(db, design, draft)?;
-    chrome::capture(args)?.import(db, author, Some(design), draft, opt_str(args, "pageId"))
+    load(db, design)?;
+    chrome::capture(args)?.import(db, author, Some(design), opt_str(args, "pageId"))
 }

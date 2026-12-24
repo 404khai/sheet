@@ -193,7 +193,7 @@ fn a_selection_read_is_noted_under_the_design_it_read() {
     };
     let (shown, asked) = (design("Open in the editor"), design("Asked for"));
     let db = sheet_db::Db::open(&dir.path().join("sheet.db")).expect("database");
-    db.set_editor_focus(&sheet_db::EditorFocus { design_id: shown.clone(), draft_id: None, page_id: None, selection: vec![] }).expect("focus");
+    db.set_editor_focus(&sheet_db::EditorFocus { design_id: shown.clone(), page_id: None, selection: vec![] }).expect("focus");
     let code = format!("sheet.getWebCSS({{designId:'{asked}'}}); return sheet.getSelection({{designId:'{asked}'}}).designId");
     let reply = post(&addr, "/mcp?mode=code", &second, &run(4, "execute", &code)).1;
     assert_eq!(reply["result"]["content"][0]["text"], json!(shown).to_string(), "{reply}");

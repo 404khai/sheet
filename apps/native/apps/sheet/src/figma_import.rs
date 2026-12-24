@@ -99,19 +99,17 @@ pub struct LinkDialog {
 #[derive(Clone)]
 pub(crate) struct Target {
     design: String,
-    branch: Option<String>,
 }
 
 impl Target {
     pub(crate) fn of(editor: &Editor) -> Self {
         Self {
             design: editor.design.id.clone(),
-            branch: editor.branch.as_ref().map(|branch| branch.id.clone()),
         }
     }
 
     pub(crate) fn is(&self, editor: &Editor) -> bool {
-        editor.design.id == self.design && editor.branch.as_ref().map(|branch| &branch.id) == self.branch.as_ref()
+        editor.design.id == self.design
     }
 }
 
@@ -368,7 +366,6 @@ impl App {
             Err(TryRecvError::Disconnected) => {
                 if let Some(job) = self.figma_import.job.take() {
                     if let Some(target) = &job.target
-                        && target.branch.is_none()
                         && self.editor().is_some_and(|ed| ed.design.id == target.design)
                     {
                         crate::relink::discover(self, job.revisions.clone(), tx);
@@ -432,11 +429,11 @@ impl App {
                 .map(Box::as_mut),
         };
         let setup = match (&self.db, editor) {
-            (Ok(db), Some(editor)) if editor.branch.as_ref().map(|branch| &branch.id) == target.branch.as_ref() => {
+            (Ok(db), Some(editor)) => {
                 db.file().map(|path| (PathBuf::from(path), editor.images.clone()))
                     .ok_or_else(|| "Figma imports need a saved library. Open a local library and try again.".to_owned())
             }
-            _ => Err("The import's design or branch was closed. Reopen it and import again.".into()),
+            _ => Err("The import's design was closed. Reopen it and import again.".into()),
         };
         job.new_design = new_design;
         let (sender, receiver) = mpsc::sync_channel(1);
@@ -468,7 +465,7 @@ impl App {
                 Screen::Editor(editor) if editor.design.id == target.design => Some(editor.as_mut()),
                 _ => self.background.iter_mut().find(|editor| editor.design.id == target.design).map(Box::as_mut),
             };
-            editor.filter(|editor| editor.branch.as_ref().map(|branch| &branch.id) == target.branch.as_ref())
+            editor
         });
         match result {
             Ok(done) => {
@@ -546,10 +543,7 @@ fn apply_figma(db: &Db, target: &Target, import: &FigmaImport, into: &Destinatio
     }
     for _ in 0..2 {
         set_progress(progress, "Preparing layers and components…", 0, 0);
-        let (revision, doc) = match target.branch.as_deref() {
-            Some(branch) => db.current_draft(&target.design, branch).map(|(draft, doc)| (draft.revision, doc)),
-            None => db.current_design(&target.design).map(|(summary, doc)| (summary.revision, doc)),
-        }.map_err(|error| error.to_string())?;
+        let (revision, doc) = db.current_design(&target.design).map(|(summary, doc)| (summary.revision, doc)).map_err(|error| error.to_string())?;
         let plan = import.plan(&doc, placement(), &sources)?;
         let root = plan
             .roots
@@ -559,7 +553,7 @@ fn apply_figma(db: &Db, target: &Target, import: &FigmaImport, into: &Destinatio
         let mut tx = Transaction::new("Import from Figma", plan.operations);
         tx.figma = Some(Box::new(plan.sources));
         match db
-            .apply_import_with_progress(&target.design, target.branch.as_deref(), revision, &tx, &assets, &mut |completed, total| {
+            .apply_import_with_progress(&target.design, revision, &tx, &assets, &mut |completed, total| {
                 if completed == total { set_progress(progress, "Saving design…", 0, 0); }
                 else { set_progress(progress, "Applying layers and components…", completed, total); }
             })
@@ -843,7 +837,7 @@ mod tests {
         let worker = std::thread::spawn(move || {
             let db = Db::open_worker(&path).expect("worker db");
             let tx = Transaction::new("Worker", vec![sheet_model::Operation::PageSetName { name: Some("Imported".into()) }]);
-            db.apply_import_with_progress(&design, None, 0, &tx, &[], &mut |done, _| {
+            db.apply_import_with_progress(&design, 0, &tx, &[], &mut |done, _| {
                 if done == 0 {
                     entered_tx.send(()).expect("notify UI test");
                     // Bound the wait so a regression fails instead of hanging the suite.

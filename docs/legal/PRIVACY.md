@@ -23,7 +23,7 @@ Sheet has no accounts, no cloud sync, and no hosted backend. Your design files s
 
 The desktop app stores everything in one SQLite file in your OS app-data directory, next to a local key file used for handoff links. This includes:
 
-- Designs, drafts, version history, and canvas transactions
+- Designs and canvas transactions
 - Uploaded assets
 - Preferences such as theme, accent, interface size, sound, and shortcuts
 - Browser-style local storage used by the app window for UI state

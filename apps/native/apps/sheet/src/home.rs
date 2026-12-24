@@ -10,13 +10,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rune::{Color, Cx, El, ScrollSpec, Shadow, col, el, row};
-use sheet_db::{DesignHead, Listing};
+use sheet_db::DesignHead;
 
 use crate::App;
 use crate::icons::{icon, solid};
 use crate::menu::{Anchor, Item, Menu};
 use crate::theme::{Theme, mo, ty};
-use crate::widgets::{Felt, blank_canvas, chrome_glass, icon_button, label, theme_toggle};
+use crate::widgets::{Felt, blank_canvas, icon_button, label};
 use crate::window_material::{GUTTER, HEADER};
 
 /// A file's thumbnail, drawn once into an image: one element per tile instead of the
@@ -56,8 +56,8 @@ const THUMB_PAD: f32 = 16.0;
 const RADIUS: f32 = 14.0;
 const CAPTION_H: f32 = 50.0;
 const ROW_H: f32 = 56.0;
-/// The header and the library share a measure.
-const MAX_W: f32 = 1320.0;
+/// Past this width the grid stays centred.
+const MAX_W: f32 = 1760.0;
 /// Space between tiles, and the narrowest a column gets.
 const GAP: f32 = 20.0;
 const MIN_COL: f32 = 236.0;
@@ -68,6 +68,10 @@ fn tile_height(width: f32) -> f32 {
 
 pub struct Home {
     pub designs: Vec<DesignHead>,
+    pub projects: Vec<sheet_db::repository::projects::Project>,
+    /// The current project's checked-out branch.
+    pub branch: Option<String>,
+    pub branch_checked: Option<std::time::Instant>,
     pub by_name: bool,
     pub list_view: bool,
     /// Thumbnails by design id.
@@ -91,7 +95,7 @@ pub struct Home {
 
 impl Home {
     pub fn new(images: sheet_render::Images, player: sheet_shaders::Player, thumbs: Option<PathBuf>) -> Home {
-        Home { designs: Vec::new(), by_name: false, list_view: false, previews: HashMap::new(), error: None, images, player, hovered: None, confirm_delete: None, thumbs, by_name_order: Default::default(), preview_range: 0..0, grid_version: 0, loader: Default::default() }
+        Home { designs: Vec::new(), projects: Vec::new(), branch: None, branch_checked: None, by_name: false, list_view: false, previews: HashMap::new(), error: None, images, player, hovered: None, confirm_delete: None, thumbs, by_name_order: Default::default(), preview_range: 0..0, grid_version: 0, loader: Default::default() }
     }
 
     fn design_at(&self, i: usize) -> Option<&DesignHead> {
@@ -136,10 +140,25 @@ impl Home {
 
     /// Lists active files again and drops previews that are out of date.
     pub fn refresh(&mut self, db: &sheet_db::Db) {
-        match db.design_heads(Listing::Active) {
-            Ok(list) => self.replace_designs(db, list),
+        match db.projects().and_then(|projects| Ok((projects, db.project_heads()?))) {
+            Ok((projects, list)) => {
+                self.projects = projects;
+                self.branch_checked = None;
+                self.follow_branch();
+                self.replace_designs(db, list);
+            }
             Err(e) => self.error = Some(format!("Your designs could not be listed: {e}. Nothing was changed. Reopen Sheet to try again.")),
         }
+    }
+
+    pub fn follow_branch(&mut self) -> bool {
+        let root = self.projects.iter().find(|p| p.current).map(|p| p.root.as_path());
+        crate::repository::follow(root, &mut self.branch, &mut self.branch_checked)
+    }
+
+    /// Rows of the virtual grid are kept until its version moves.
+    pub fn redraw_rows(&mut self) {
+        self.grid_version = self.grid_version.wrapping_add(1);
     }
 
     pub fn replace_designs(&mut self, db: &sheet_db::Db, designs: Vec<DesignHead>) {
@@ -148,7 +167,7 @@ impl Home {
         }
         self.designs = designs;
         self.by_name_order.take();
-        self.grid_version = self.grid_version.wrapping_add(1);
+        self.redraw_rows();
         self.error = None;
         // Drop stale thumbnails, including designs deleted by another client.
         if !self.previews.is_empty() && let Ok(revisions) = db.design_revisions() {
@@ -158,7 +177,7 @@ impl Home {
 
     /// Drop the preview only after the confirmed deletion commits.
     fn delete_forever(&mut self, db: &sheet_db::Db, id: &str) -> Result<(), sheet_db::DbError> {
-        db.delete_confirmed(id)?;
+        db.delete_with_files(id)?;
         self.previews.remove(id);
         if let Some(dir) = &self.thumbs {
             remove_thumbs(dir, id, None);
@@ -265,9 +284,13 @@ fn ago(ms: i64) -> String {
     }
 }
 
-fn file_menu(anchor: Anchor, id: String) -> Menu {
-    Menu::new(anchor, move |s: &mut App, action, _| s.file_action(&id, action))
-        .item(Item::new("open", "Open").icon(&solid::FOLDER_OPEN))
+fn file_menu(anchor: Anchor, id: String, projects: &[sheet_db::repository::projects::Project]) -> Menu {
+    let mut menu = Menu::new(anchor, move |s: &mut App, action, _| s.file_action(&id, action))
+        .item(Item::new("open", "Open").icon(&solid::FOLDER_OPEN));
+    for (i, project) in projects.iter().enumerate() {
+        menu = menu.item(Item::new(format!("add/{i}"), format!("Add to {}", project.name())).icon(&solid::FILE_IMPORT));
+    }
+    menu
         .separator()
         .item(Item::new("delete", "Delete forever…").icon(&solid::TRASH).destructive())
 }
@@ -277,12 +300,24 @@ impl App {
         match action {
             "open" => self.open(id),
             "delete" => self.ask_delete(id),
-            _ => {}
+            _ => {
+                let Some(at) = action.strip_prefix("add/").and_then(|i| i.parse::<usize>().ok()) else { return };
+                self.with_home(|h, db| {
+                    let Some(root) = h.projects.get(at).map(|p| p.root.clone()) else { return };
+                    let result = db.add_to_project(id, &root);
+                    h.refresh(db);
+                    h.error = result.err().map(|e| e.to_string());
+                });
+            }
         }
     }
 
     fn open_file_menu(&mut self, id: String, anchor: Anchor) {
-        self.open_menu(file_menu(anchor, id));
+        let projects = match (&self.screen, &self.db) {
+            (crate::Screen::Home(h), Ok(db)) if matches!(db.design_files(&id), Ok(None)) => h.projects.clone(),
+            _ => Vec::new(),
+        };
+        self.open_menu(file_menu(anchor, id, &projects));
     }
 
     /// Asks before deleting design `id` for good.
@@ -350,18 +385,15 @@ fn cover(t: &Theme, thumb: Option<&Thumb>, lifted: bool) -> El {
         .motion(mo::HOVER)
 }
 
-fn filename(t: &Theme, d: &DesignHead) -> El {
+fn filename(t: &Theme, d: &DesignHead, uncommitted: bool) -> El {
     let style = rune::TextStyle { weight: 550.0, tracking: -0.2, ..ty::MEDIUM };
-    label(d.name.clone(), style, t.ink).truncate_fade().min_w(0.0).help_when_truncated(&d.name)
+    row().min_w(0.0).gap(6.0).items_center()
+        .child(label(d.name.clone(), style, t.ink).truncate_fade().min_w(0.0).shrink().help_when_truncated(&d.name))
+        .children(uncommitted.then(|| crate::widgets::uncommitted_dot(t).key(format!("uncommitted/{}", d.id))))
 }
 
 fn detail(t: &Theme, d: &DesignHead) -> El {
-    if d.has_proposal {
-        return row().items_center().gap(4.0)
-            .child(icon("branch", 12.0, t.accent))
-            .child(label("Review draft in History", ty::SM, t.accent));
-    }
-    label(format!("Edited {}", ago(d.updated_at)), ty::SM, t.muted_fg)
+    label(ago(d.updated_at), ty::SM, t.muted_fg)
 }
 
 fn more_button(t: &Theme, d: &DesignHead, open: bool) -> El {
@@ -374,9 +406,9 @@ fn more_button(t: &Theme, d: &DesignHead, open: bool) -> El {
         .on_press(move |s: &mut App| s.open_file_menu(id.clone(), Anchor::Key(key.clone())))
 }
 
-fn tile(t: &Theme, d: &DesignHead, thumb: Option<&Thumb>, lifted: bool, more: El, order: usize) -> El {
+fn tile(t: &Theme, d: &DesignHead, thumb: Option<&Thumb>, lifted: bool, uncommitted: bool, more: El, order: usize) -> El {
     let footer = row().w_full().h(CAPTION_H).pl(2.0).pt(5.0).gap(6.0).items_center()
-        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(filename(t, d)).child(detail(t, d)))
+        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(filename(t, d, uncommitted)).child(detail(t, d)))
         .child(more);
     // Move the artwork and caption together, leaving the pointer target in place.
     col().w_full().min_w(0.0).radius(RADIUS)
@@ -386,33 +418,6 @@ fn tile(t: &Theme, d: &DesignHead, thumb: Option<&Thumb>, lifted: bool, more: El
         .child(col().w_full().min_w(0.0).offset(0.0, if lifted { -2.0 } else { 0.0 }).offset_motion(mo::LIFT)
             .child(cover(t, thumb, lifted)).child(footer))
 }
-/// "Good evening, Deepanshu.": the part of the day on this computer's clock and the first
-/// name on its account. Without a name it is just the greeting.
-fn greeting() -> String {
-    greet(jiff::ZonedDateTime::now().hour(), first_name())
-}
-
-fn greet(hour: i8, name: Option<&str>) -> String {
-    let part = match hour {
-        5..=11 => "Good morning",
-        12..=16 => "Good afternoon",
-        17..=21 => "Good evening",
-        _ => "Up late",
-    };
-    match name {
-        Some(n) => format!("{part}, {n}."),
-        None => format!("{part}."),
-    }
-}
-
-/// The first word of the account's full name (macOS, Windows and Linux all keep one), read
-/// once. `None` when the account has no full name.
-fn first_name() -> Option<&'static str> {
-    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    NAME.get_or_init(|| whoami::realname().ok().and_then(|n| n.split_whitespace().next().map(str::to_owned)))
-        .as_deref()
-}
-
 fn library(t: &Theme, s: &App, home: &Home, width: f32) -> El {
     let columns = (((width + GAP) / (MIN_COL + GAP)).floor() as usize).clamp(1, 6);
     if home.designs.len() > VIRTUAL_FROM {
@@ -439,12 +444,16 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     let leading = cx.chrome_insets().leading;
     let window_w = cx.window_width();
 
-    // Search opens the ⌘K palette: a matching glass icon button beside the theme and settings group.
-    let search = chrome_glass(t, row().h(32.0).px(2.0).radius(10.0).continuous_corners().items_center(), 10.0)
-        .child(icon_button(t, "search", "search", &s.prefs.shortcuts.hint(crate::Command::Search, "Search designs")).on_press(|s: &mut App, tx: &mut rune::Tx| s.open_palette(tx)));
-    let tools = chrome_glass(t, row().h(32.0).px(2.0).gap(0.0).radius(10.0).continuous_corners().items_center(), 10.0)
-        .child(theme_toggle(t, "theme"))
-        .child(icon_button(t, "settings", "settings", &s.prefs.shortcuts.hint(crate::Command::Settings, "Settings")).on_press(|s: &mut App| s.open_settings()));
+    let compact = window_w < 800.0 || cx.window_size().1 < 540.0;
+    let current = home.projects.iter().find(|p| p.current).map(|p| &p.root);
+    let place = row().h(30.0).min_w(0.0).shrink().gap(2.0).items_center()
+        .child(crate::breadcrumb::project(t, current, 200.0))
+        .children(home.branch.as_deref().map(|name| row().min_w(0.0).shrink().gap(2.0).items_center()
+            .child(crate::breadcrumb::slash(t)).child(crate::breadcrumb::branch(t, name, 180.0))));
+    let tools = row().h(32.0).gap(2.0).items_center()
+        .child(icon_button(t, "search", "search", &s.prefs.shortcuts.hint(crate::Command::Search, "Search designs")).on_press(|s: &mut App, tx: &mut rune::Tx| s.open_palette(tx)))
+        .child(icon_button(t, "settings", "settings", &s.prefs.shortcuts.hint(crate::Command::Settings, "Settings")).on_press(|s: &mut App| s.open_settings()))
+        .child(header::options(t, home));
     let bar = row().w_full().h(HEADER).items_center().gap(10.0).window_drag();
     #[cfg(not(target_os = "macos"))]
     let bar = bar.pl(leading + 12.).pr(cx.chrome_insets().trailing + 12.);
@@ -452,15 +461,17 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     let bar = bar.pl(leading.max(12.) + 14.).pr(12.);
     #[cfg(not(target_os = "macos"))]
     let bar = bar.child(crate::menu::file_button(t));
+    #[cfg(target_os = "macos")]
+    let open_tabs = None::<El>;
+    #[cfg(not(target_os = "macos"))]
+    let open_tabs = Some(crate::tabs::strip(t, s, None, cx.is_reduced_motion()));
     let bar = bar
-        .child(row().grow(1.0).min_w(0.0).items_center().child(crate::tabs::strip(t, s, None, cx.is_reduced_motion())))
-        .child(row().gap(6.0).items_center().child(search).child(tools));
+        .child(row().grow(1.0).min_w(0.0).gap(10.0).items_center().child(place).children(open_tabs))
+        .child(row().gap(8.0).items_center().child(tools).child(header::new_design(t, s, compact)));
 
-    let compact = window_w < 800.0 || cx.window_size().1 < 540.0;
-    let pad = if compact { 24.0 } else { (window_w * 0.05).min(64.0) };
+    let pad = if compact { 16.0 } else { 24.0 };
     let width = (window_w - 2.0 * (GUTTER + pad)).min(MAX_W);
     let empty = home.designs.is_empty();
-    let toolbar = (!empty).then(|| header::bar(t, s, home, compact).w(width).self_center());
     let mut main = col().w(width).self_center();
     if empty {
         main = main.grow(1.0).justify_center().pb(HEADER);
@@ -472,7 +483,7 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
             .child(label(err.clone(), ty::SM, t.destructive).wrap().grow(1.0).min_w(0.0)));
     }
     main = main.child(if empty {
-        header::welcome(t, s, compact)
+        header::empty(t, home, compact)
     } else {
         library(t, s, home, width)
     });
@@ -481,7 +492,6 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     #[cfg(not(target_os = "macos"))]
     let content = crate::widgets::card(t, content.h_full());
     let content = content
-        .children(toolbar)
         .child(col().key("home/scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(main));
     #[cfg(target_os = "macos")]
     let root = {
@@ -502,12 +512,12 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
 /// built, so tiles keep their arrival and reorder animations.
 const VIRTUAL_FROM: usize = 20;
 
-fn file_row(t: &Theme, d: &DesignHead) -> El {
-    row().w_full().h(ROW_H).px(8.0).gap(12.0).items_center().radius(10.0)
+fn file_row(t: &Theme, d: &DesignHead, uncommitted: bool) -> El {
+    row().w_full().h(ROW_H).px(8.0).gap(12.0).items_center().radius(14.0)
         .continuous_corners().hover(t.hover).motion(mo::HOVER)
-        .child(el().size(32.0, 32.0).center().radius(9.0).fill(t.field)
+        .child(el().size(32.0, 32.0).center().radius(6.0).continuous_corners().fill(t.field)
             .child(icon("file", 17.0, t.muted_fg)))
-        .child(filename(t, d).grow(1.0))
+        .child(filename(t, d, uncommitted).grow(1.0))
 }
 
 /// Grid and list offer the same actions, including the right-click menu.
@@ -515,12 +525,13 @@ fn design_cell(t: &Theme, s: &App, home: &Home, d: &DesignHead, order: usize) ->
     let key = format!("tile/{}", d.id);
     let open = matches!(s.menu.as_ref().map(|m| &m.anchor), Some(Anchor::Key(k)) if k.strip_prefix("more/") == Some(d.id.as_str()));
     let more = more_button(t, d, open);
+    let uncommitted = s.uncommitted.ids.contains(&d.id);
     let entry = if home.list_view {
-        file_row(t, d).child(detail(t, d)).child(more)
+        file_row(t, d, uncommitted).child(detail(t, d)).child(more)
     } else {
         let lifted = open || home.hovered.as_ref() == Some(&key);
         let hover_key = key.clone();
-        tile(t, d, home.previews.get(&d.id), lifted, more, order)
+        tile(t, d, home.previews.get(&d.id), lifted, uncommitted, more, order)
             .on_hover_change(move |s: &mut App, on: bool, _tx: &mut rune::Tx| s.hover_tile(&hover_key, on))
     };
     let (id, menu_id) = (d.id.clone(), d.id.clone());
@@ -577,7 +588,7 @@ fn delete_dialog(t: &Theme, name: &str) -> El {
         .modal(true, |s: &mut App| s.with_home(|h, _| h.confirm_delete = None))
         .child(label("Delete design forever?", ty::TITLE, t.ink).role("heading"))
         .child(file)
-        .child(label("All pages, versions, drafts and comments will be deleted. You can’t undo this.", ty::SM, t.muted_fg).wrap().w_full())
+        .child(label("All pages, comments and synced design files will be deleted. You can’t undo this.", ty::SM, t.muted_fg).wrap().w_full())
         .child(row().w_full().gap(8.0).pt(4.0)
             .child(el().grow(1.0))
             .child(crate::widgets::ghost(t, "home/confirm-delete/cancel", "Cancel").h(32.0).px(14.0)
@@ -636,9 +647,9 @@ mod tests {
         rt.frame(0.048);
         assert!(rt.state.db.as_ref().expect("db").get(&id).expect("cancel keeps the file").summary.archived_at.is_none());
 
-        rt.update(|_, tx| tx.focus("home/layout/grid", true));
+        rt.click("home/options");
         rt.frame(0.064);
-        rt.key(rune::KeyEvent { key: rune::Key::Right, mods: Default::default() });
+        rt.click("menu/item/4/list");
         rt.frame(0.080);
         assert!(matches!(&rt.state.screen, crate::Screen::Home(h) if h.list_view));
         rt.click(&more);
