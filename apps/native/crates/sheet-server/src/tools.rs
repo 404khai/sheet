@@ -964,7 +964,7 @@ impl Call<'_> {
                 ))
             }
             "captureWebsite" => {
-                let result = crate::capture::capture(db, args)?;
+                let result = crate::capture::capture(db, &self.agent.name, args)?;
                 let draft = opt_str(args, "draftId");
                 if let (Some(frame), Some(revision)) = (result["frameId"].as_str(), result["revision"].as_i64()) {
                     let mut ids = vec![frame.to_owned()];

@@ -1022,17 +1022,28 @@ impl Db {
     /// transaction cannot leave asset rows behind. Large content-addressed blobs are safe
     /// to reuse even if the database write that staged one was rolled back.
     pub fn apply_import(&self, design: &str, branch: Option<&str>, expected: i64, tx: &sheet_model::Transaction, assets: &[ImportAsset<'_>]) -> Result<Applied, DbError> {
-        self.apply_import_with_progress(design, branch, expected, tx, assets, &mut |_, _| {})
+        self.apply_import_as(design, branch, expected, tx, "editor", assets)
+    }
+
+    /// Like `apply_import`, logged as the work of `author` instead of the person at the editor.
+    pub fn apply_import_as(&self, design: &str, branch: Option<&str>, expected: i64, tx: &sheet_model::Transaction, author: &str, assets: &[ImportAsset<'_>]) -> Result<Applied, DbError> {
+        self.apply_import_with_progress_as(design, branch, expected, tx, author, assets, &mut |_, _| {})
     }
 
     /// Like `apply_import`, with operation progress for a background import worker.
     /// Asset writes, revision checks and publication keep the same atomic transaction.
     pub fn apply_import_with_progress(&self, design: &str, branch: Option<&str>, expected: i64, tx: &sheet_model::Transaction, assets: &[ImportAsset<'_>], progress: &mut dyn FnMut(usize, usize)) -> Result<Applied, DbError> {
+        self.apply_import_with_progress_as(design, branch, expected, tx, "editor", assets, progress)
+    }
+
+    /// Like `apply_import_with_progress`, logged as the work of `author`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_import_with_progress_as(&self, design: &str, branch: Option<&str>, expected: i64, tx: &sheet_model::Transaction, author: &str, assets: &[ImportAsset<'_>], progress: &mut dyn FnMut(usize, usize)) -> Result<Applied, DbError> {
         let writer = self.shared.writer();
         let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin import"))?;
         let applied = match branch {
-            Some(branch) => self.apply_draft_progress_locked(design, branch, expected, tx, "editor", progress),
-            None => self.apply_main_progress_locked(design, expected, tx, "editor", progress),
+            Some(branch) => self.apply_draft_progress_locked(design, branch, expected, tx, author, progress),
+            None => self.apply_main_progress_locked(design, expected, tx, author, progress),
         }?;
         let mut files = Vec::new();
         let result = (|| {
@@ -1576,6 +1587,32 @@ mod tests {
             assert_eq!(db.assets(AssetScope::All).unwrap().iter().filter(|entry| entry.0 == assets[0].id()).count(), 1);
         }
         assert_eq!(db.assets(AssetScope::All).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn imports_are_logged_under_the_agent_that_made_them() {
+        let db = Db::in_memory().expect("db opens");
+        let design = db.create("Import").expect("design").id;
+        let draft = db.create_draft(&design, "Draft import").expect("draft").id;
+        let import = |name: &str| sheet_model::Transaction::new("Import", vec![sheet_model::Operation::PageSetName { name: Some(name.into()) }]);
+        for branch in [None, Some(draft.as_str())] {
+            let target = branch.map_or_else(|| "main".to_owned(), |id| format!("draft:{id}"));
+            let logged = |revision: i64| db.conn.query_row(
+                "SELECT author_user_id FROM canvas_transaction WHERE design_id = ?1 AND target_key = ?2 AND revision = ?3",
+                params![design, target, revision], |r| r.get::<_, String>(0),
+            ).expect("logged author");
+            let recent = || db.recent_agent_edits(&design, branch, 0, 3).expect("recent edits").into_iter().map(|edit| edit.author).collect::<Vec<_>>();
+
+            assert!(matches!(db.apply_import(&design, branch, 0, &import("By hand"), &[]), Ok(Applied::Applied { revision: 1, .. })));
+            assert!(matches!(db.apply_import_with_progress(&design, branch, 1, &import("By a worker"), &[], &mut |_, _| {}), Ok(Applied::Applied { revision: 2, .. })));
+            assert_eq!([logged(1), logged(2)], ["editor", "editor"]);
+            assert!(recent().is_empty(), "a person's import is not agent activity");
+
+            assert!(matches!(db.apply_import_as(&design, branch, 2, &import("By an agent"), "Codex", &[]), Ok(Applied::Applied { revision: 3, .. })));
+            assert_eq!(logged(3), "Codex");
+            assert_eq!(db.recent_agent_edit(&design, branch, 3).expect("recent edit").as_deref(), Some("Codex"));
+            assert_eq!(recent(), ["Codex"], "only the agent's import surfaces");
+        }
     }
 
     #[test]
