@@ -340,7 +340,7 @@ fn foreground_blur_cache_requires_children_to_fit_the_group() {
 #[test]
 fn box_pixels_draws_only_the_requested_box_at_its_own_origin() {
     let empty = Document::empty("raster", "Raster", 0.0);
-    let markup = "<main style='width:100px;height:100px;background:blue'></main>+        <aside style='position:absolute;left:26px;top:18px;width:12px;height:10px;background:#ff000080'></aside>";
+    let markup = "<main style='width:100px;height:100px;background:blue'></main><aside style='position:absolute;left:26px;top:18px;width:12px;height:10px;background:#ff000080'></aside>";
     let plan = empty.import_html(markup, sheet_model::html::Target::Append { parent: None }).unwrap();
     let doc = empty.apply(&sheet_model::Transaction::new("Boxes", plan.operations)).unwrap().document;
     let (styled, layout) = lay_out(&doc, &None, no_images());
