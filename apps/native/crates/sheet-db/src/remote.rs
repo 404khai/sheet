@@ -235,6 +235,17 @@ pub(super) fn pictures(images: &[NewImage], ids: &[String]) -> (Vec<Picture>, Ve
     (named, images.iter().flat_map(|i| [i.png.clone(), i.thumbnail.clone()]).collect())
 }
 
+/// Whether a design names this picture address or path as it is.
+fn named(conn: &Connection, src: &str) -> rusqlite::Result<bool> {
+    let quoted = serde_json::Value::from(src).to_string();
+    let mut found = conn.prepare("SELECT canvas_document FROM design WHERE instr(canvas_document, ?1)")?;
+    let mut rows = found.query([&quoted[1..quoted.len() - 1]])?;
+    while let Some(row) = rows.next()? {
+        if Document::parse(&row.get::<_, String>(0)?).is_ok_and(|doc| assets::outside(&doc).contains(src)) { return Ok(true); }
+    }
+    Ok(false)
+}
+
 impl Db {
     /// Keeps every edit made from here on for [`Db::take_edits`].
     pub fn record_edits(&mut self) {
@@ -333,18 +344,33 @@ impl Db {
                 for _ in 0..TRIES {
                     if self.duplicate_revision(design, transaction)?.is_some() { return Ok(()); }
                     let (revision, doc) = self.live_document(design)?;
-                    self.check_sources(design, &doc, transaction, granted_or(&granted, &assets))?;
+                    let noted = self.check_sources(design, &doc, transaction, granted_or(&granted, &assets))?;
                     let applied = if assets.is_empty() {
-                        self.apply(design, revision, transaction, author)?
+                        self.apply(design, revision, transaction, author)
                     } else {
-                        self.apply_import_as(design, revision, transaction, author, &assets)?
+                        self.apply_import_as(design, revision, transaction, author, &assets)
                     };
+                    if !matches!(applied, Ok(Applied::Applied { .. })) {
+                        for src in noted {
+                            self.conn.execute("DELETE FROM guest_source WHERE src = ?1", [src]).map_err(sql("forget a guest's picture"))?;
+                        }
+                    }
+                    let applied = applied?;
                     if !matches!(applied, Applied::Stale { .. }) { return Ok(()); }
                 }
                 Err(DbError::Invalid("The design kept changing while this edit was saved. Try it again.".into()))
             }
-            // Its files go as it does, and an asset's id is never used twice.
-            Edit::DeleteAsset { .. } => self.apply_edit(design, &out.edit, &out.files, author),
+            // Its files go as it does, outside any transaction, so it is noted once it is done.
+            Edit::DeleteAsset { .. } => {
+                if self.live_design_revision(design)?.is_none() { return Err(DbError::NotFound { design: design.into() }); }
+                let done: bool = self.conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM guest_edit WHERE design_id = ?1 AND user_id = ?2 AND edit_id = ?3)", params![design, LOCAL_USER, out.id], |r| r.get(0),
+                ).map_err(sql("find a guest's edit"))?;
+                if done { return Ok(()); }
+                self.apply_edit(design, &out.edit, &out.files, author)?;
+                self.conn.execute("INSERT OR IGNORE INTO guest_edit (design_id, user_id, edit_id, created_at) VALUES (?1, ?2, ?3, ?4)", params![design, LOCAL_USER, out.id, crate::now_ms()])
+                    .map(|_| ()).map_err(sql("note a guest's edit"))
+            }
             edit => {
                 if self.live_design_revision(design)?.is_none() { return Err(DbError::NotFound { design: design.into() }); }
                 let write = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(sql("begin a guest's edit"))?;
@@ -363,8 +389,9 @@ impl Db {
     }
 
     /// Refuses a transaction that shows another design's picture, and notes each outside source it
-    /// brings, which this computer then loads only from public addresses.
-    fn check_sources(&self, design: &str, before: &Document, transaction: &Transaction, granted: impl Fn(&str) -> bool) -> Result<(), DbError> {
+    /// brings, which this computer then loads only from public addresses. Ones another design
+    /// already shows stay as they are. Returns what it noted.
+    fn check_sources(&self, design: &str, before: &Document, transaction: &Transaction, granted: impl Fn(&str) -> bool) -> Result<Vec<String>, DbError> {
         let after = Document::clone(before).apply_indexed_with_progress(transaction, &mut |_, _| {})
             .map_err(|(operation, source)| DbError::Apply { design: design.into(), operation, source })?.document;
         let had = assets::references(before);
@@ -374,18 +401,25 @@ impl Db {
             }
         }
         let had = assets::outside(before);
+        let note = |src: &str| self.conn.execute("INSERT OR IGNORE INTO guest_source (src) VALUES (?1)", [src]).map_err(sql("note a guest's picture"));
+        // Says that guests have edited designs here, whatever they brought.
+        note("")?;
+        let mut noted = Vec::new();
         for src in assets::outside(&after).difference(&had) {
-            self.conn.execute("INSERT OR IGNORE INTO guest_source (src) VALUES (?1)", [src.as_ref()]).map_err(sql("note a guest's picture"))?;
+            if !named(&self.conn, src).map_err(sql("look for a picture"))? && note(src)? > 0 { noted.push(src.clone().into_owned()); }
         }
-        Ok(())
+        Ok(noted)
     }
 
-    /// Whether a guest brought this picture address or path into a design. Yes when it can't be read.
+    /// Whether a picture address or path may be a guest's: one they brought, or one that no design
+    /// names as it is, since theirs can be put together from parts. Yes when it can't be read.
     pub fn is_guest_source(path: &Path, src: &str) -> bool {
         Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .and_then(|conn| {
                 conn.busy_timeout(crate::BUSY_TIMEOUT)?;
-                conn.query_row("SELECT EXISTS(SELECT 1 FROM guest_source WHERE src = ?1)", [src], |r| r.get(0))
+                let (edited, brought): (bool, bool) = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM guest_source), EXISTS(SELECT 1 FROM guest_source WHERE src = ?1)", [src], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                Ok(brought || (edited && !named(&conn, src)?))
             }).unwrap_or(true)
     }
 

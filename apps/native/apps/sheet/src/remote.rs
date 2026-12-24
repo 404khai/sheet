@@ -137,7 +137,16 @@ impl Remote {
         }
         let Some(base) = &self.base else { return Ok(()) };
         let turn = self.turn;
-        self.waiting.retain(|w| w.turn.is_none_or(|t| t > turn));
+        self.waiting.retain(|w| {
+            let waits = w.turn.is_none_or(|t| t > turn);
+            // The owner can have changed what it set since, and then only their state is right.
+            self.beside_moved |= !waits && match &w.out.edit {
+                Edit::Rename { .. } => false,
+                Edit::Canvas { assets, .. } => !assets.is_empty(),
+                _ => true,
+            };
+            waits
+        });
         let mut doc = Document::clone(base);
         for waiting in &self.waiting {
             match &waiting.out.edit {

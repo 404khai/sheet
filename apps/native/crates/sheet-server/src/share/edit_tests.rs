@@ -214,3 +214,44 @@ fn a_guests_picture_address_never_reaches_the_owners_network_or_files() {
     assert!(images.get(&web).is_none() && images.get(&file).is_none());
     assert_eq!(inside.accept().expect_err("no connection").kind(), std::io::ErrorKind::WouldBlock);
 }
+
+#[test]
+fn a_picture_address_in_a_variable_is_a_guests_too() {
+    let s = shared();
+    let link = s.viewer.share_editing(s.target()).expect("link");
+    let path = s._dir.path().join("sheet.db");
+    let mine = "/pictures/mine.png";
+    let other = s.db.create("Other").expect("design").id;
+    let plan = s.db.live_document(&other).expect("document").1.import_html(&format!("<img src='{mine}'>"), html::Target::Append { parent: None }).expect("import");
+    s.db.apply(&other, 0, &Transaction::new("Picture", plan.operations), "user").expect("picture");
+    assert!(!Db::is_guest_source(&path, "/built/from/parts.png"), "nobody else has edited here");
+
+    let styled = |style: &str| {
+        let plan = s.document().1.import_html(&format!("<div style=\"{style}\"></div>"), html::Target::Append { parent: None }).expect("import");
+        Edit::Canvas { transaction: Transaction::new("Insert", plan.operations), assets: vec![] }
+    };
+    for style in ["--p:http://10.0.0.1/a.png;background-image:url(var(--p))", "--a:/built/from;background-image:url(var(--a)/parts.png)"] {
+        let (status, reason) = s.edit(&link, styled(style));
+        assert_eq!(status, 200, "{reason}");
+    }
+    assert!(Db::is_guest_source(&path, "http://10.0.0.1/a.png"));
+    assert!(Db::is_guest_source(&path, "/built/from/parts.png"));
+
+    assert_eq!(s.edit(&link, s.picture(mine)).0, 200);
+    assert!(!Db::is_guest_source(&path, mine), "a guest naming it doesn't take it from the other design");
+}
+
+#[test]
+fn a_delete_sent_twice_spares_a_later_picture_with_the_same_id() {
+    let s = shared();
+    let link = s.viewer.share_editing(s.target()).expect("link");
+    let asset = sheet_db::remote::AssetInfo { id: "asset_reused".into(), name: "a.png".into(), media_type: "image/png".into(), size: 7 };
+    let add = || s.db.apply_edit(&s.id, &Edit::AddAsset { asset: asset.clone() }, &[b"picture".to_vec()], "user").expect("asset");
+    add();
+    let delete = Outgoing::new(Edit::DeleteAsset { id: "asset_reused".into() }, vec![]).encode().expect("encode");
+    assert_eq!(s.post(&link, "edit", &delete).0, 200);
+    assert!(s.db.asset_bytes("asset_reused").expect("read").is_none());
+    add();
+    assert_eq!(s.post(&link, "edit", &delete).0, 200);
+    assert!(s.db.asset_bytes("asset_reused").expect("read").is_some());
+}

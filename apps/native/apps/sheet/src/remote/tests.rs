@@ -208,3 +208,28 @@ fn a_resent_edit_the_owner_has_since_changed_shows_what_the_owner_has() {
     assert_eq!(remote.unsaved(), 0);
     assert_eq!(shown(&db, &design).metadata.page_one_name.as_deref(), Some("Theirs"));
 }
+
+#[test]
+fn a_resent_grid_edit_the_owner_has_since_changed_shows_theirs() {
+    let mut owner = Owner::new();
+    let frame = Transaction::new("Frame", vec![Operation::NodeInsert { node: sheet_model::Node::Element(sheet_model::ElementNode {
+        id: "frame".into(), parent_id: None, order: 1., namespace: sheet_model::Namespace::Html, tag: "section".into(),
+        attributes: Default::default(), styles: Default::default(),
+    }) }]);
+    commit(&owner.db, &owner.design.clone(), &frame);
+    let (db, mut remote) = page(&mut owner);
+    let design = owner.design.clone();
+    let grid = |spacing| [sheet_db::frame_grids::Grid { spacing, rgb: 0, opacity: 50, visible: true }];
+    db.set_frame_grids(&design, "frame", &grid(8)).expect("mine");
+    let sent = remote.next(&db).expect("edit");
+    owner.answer(&sent);
+    owner.db.set_frame_grids(&design, "frame", &grid(20)).expect("theirs");
+    owner.turn += 1;
+    remote.receive(&db, owner.state()).expect("held");
+    remote.answered(&db, Answer::Lost).expect("lost");
+    remote.next(&db).expect("sent again");
+    let turn = owner.turn;
+    remote.answered(&db, Answer::Saved(turn)).expect("answer");
+    assert_eq!(remote.unsaved(), 0);
+    assert_eq!(db.frame_grids(&design).expect("grids"), owner.db.frame_grids(&design).expect("grids"));
+}

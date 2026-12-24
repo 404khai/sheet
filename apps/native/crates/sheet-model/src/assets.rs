@@ -96,7 +96,14 @@ pub fn replace(doc: &mut Document, from: &str, to: &str) {
     }
 }
 
-/// Every picture `doc` shows that is neither an asset nor written into it: web addresses and paths.
+/// What a custom property holds, when `url()` could take it as a picture's address.
+fn held<'a>(key: &str, value: &'a str) -> Option<&'a str> {
+    let value = value.trim().trim_matches(['"', '\'']).trim();
+    (key.starts_with("--") && value.contains(['/', '\\', '.'])).then_some(value)
+}
+
+/// Every picture `doc` names that is neither an asset nor written into it: web addresses and
+/// paths, also ones a custom property holds.
 pub fn outside(doc: &Document) -> BTreeSet<Cow<'_, str>> {
     let mut found: BTreeSet<Cow<'_, str>> = BTreeSet::new();
     for node in doc.nodes.values() {
@@ -113,10 +120,16 @@ pub fn outside(doc: &Document) -> BTreeSet<Cow<'_, str>> {
                 _ => {}
             }
         }
-        for value in element.styles.values() { found.extend(urls(value).map(|(_, url)| url.trim().into())); }
+        for (key, value) in &element.styles {
+            found.extend(urls(value).map(|(_, url)| url.trim().into()));
+            found.extend(held(key, value).map(Cow::Borrowed));
+        }
     }
     for rule in doc.stylesheets.values().flat_map(|sheet| sheet.rules.values()) {
-        for value in rule.declarations.values() { found.extend(urls(value).map(|(_, url)| url.trim().into())); }
+        for (key, value) in &rule.declarations {
+            found.extend(urls(value).map(|(_, url)| url.trim().into()));
+            found.extend(held(key, value).map(Cow::Borrowed));
+        }
     }
     found.retain(|src| !src.is_empty() && !src.starts_with(['#']) && !src.starts_with("data:") && id(src).is_none());
     found

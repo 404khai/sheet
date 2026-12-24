@@ -2711,7 +2711,13 @@ fn two_copies_that_apply_the_same_edit_give_nested_instances_the_same_ids() {
         Transaction::new("Use", vec![place("used", "live", "large", "page", 1.)]),
         Transaction::new("Nest in a component in use", vec![place("nested", "placeholder", "small", "outer", 2.), element("added", Some("outer"))]),
         Transaction::new("Use again", vec![place("again", "second", "large", "page", 3.)]),
+        // These take the ids the copies would have had.
+        Transaction::new("In the way", vec![element("third-added", Some("page")), place("third-placeholder-instance", "third", "large", "page", 4.)]),
     ];
     let copy = || edits.iter().fold(Document::empty("d", "D", 0.), |doc, tx| doc.apply(tx).expect("edit").document);
-    assert_eq!(copy(), copy());
+    let doc = copy();
+    assert_eq!(doc, copy());
+    assert!(doc.nodes.contains_key("third-added-2"));
+    assert_eq!(doc.instances["third-placeholder-instance"].root_id, "third");
+    assert_eq!(doc.instances["third-placeholder-instance-2"].root_id, "third-placeholder");
 }

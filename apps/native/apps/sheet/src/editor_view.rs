@@ -2115,7 +2115,8 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
         .fill(stage)
         .clip_soft(0.0)
         // A canvas drop puts the image on the design as well as in Assets.
-        .on_files(|s: &mut App, _, at, _| s.editor().zip(at).map(|(e, at)| e.landing(at)), |s: &mut App, landing, files, _| {
+        .on_files(|s: &mut App, _, at, _| s.editor().map(|e| (at.map(|at| e.landing(at)), e.paste_parent())), |s: &mut App, begun, files, _| {
+            let Some((landing, parent)) = begun else { return };
             let (figma, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| extension(f) == "fig");
             let (code, images): (Vec<_>, Vec<_>) = other.into_iter().partition(|f| matches!(extension(f).as_str(), "html" | "htm"));
             s.with_editor(|e, db| {
@@ -2123,7 +2124,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
                     e.drop_images(db, &images, landing.as_ref());
                 }
                 if !code.is_empty() {
-                    e.open_html(db, &code);
+                    e.open_html(db, &code, parent.as_deref());
                 }
             });
             s.open_figma_files(figma);

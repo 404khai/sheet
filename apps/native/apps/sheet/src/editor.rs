@@ -966,6 +966,7 @@ impl Editor {
     #[cfg(target_arch = "wasm32")]
     pub fn redraw_shaders(&mut self) {
         self.shader_plan = None;
+        self.canvas_gen += 1;
         self.sync_shaders();
     }
 

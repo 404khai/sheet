@@ -890,9 +890,11 @@ impl Document {
                             root_id.clone(),
                             Node::Element(crate::ElementNode { id: root_id.clone(), parent_id: parent_id.clone(), order: *order, ..template_root.clone() }),
                         );
+                        // Recorded first, so an instance inside it can't take its id.
+                        doc.instances.insert(record_id.clone(), Instance { id: record_id.clone(), component_id: component.id.clone(), root_id: root_id.clone(), bindings: Default::default(), overrides: Default::default(), props: props.clone(), source: None, populated: false });
                         let mut bindings = std::collections::BTreeMap::new();
                         components::fill_instance(&mut doc, &component, &root_id, &mut bindings, &mut changed, 1).map_err(comp)?;
-                        doc.instances.insert(record_id.clone(), Instance { id: record_id.clone(), component_id: component.id.clone(), root_id, bindings, overrides: Default::default(), props: props.clone(), source: None, populated: false });
+                        if let Some(record) = doc.instances.get_mut(&record_id) { record.bindings = bindings; }
                         doc.rerender_instance(&record_id, &mut changed).map_err(comp)?;
                         for (name, content) in slots {
                             fill_slot(&mut doc, &component, &record_id, name, content, &mut changed)?;

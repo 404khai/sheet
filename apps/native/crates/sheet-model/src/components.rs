@@ -742,13 +742,24 @@ pub(crate) fn live_from_template(template: &Node, live: &Node, effects: &[Effect
 /// that apply the same transaction give it the same one.
 pub(crate) fn copy_id(doc: &Document, live_root: &str, child: &Node) -> NodeId {
     let stable = format!("{live_root}-{}", child.id());
-    if doc.nodes.contains_key(&stable) { crate::new_id(if matches!(child, Node::Text(_)) { "text" } else { "element" }) } else { stable }
+    free(stable, |id| doc.nodes.contains_key(id))
 }
 
 /// The id of the record for an instance a component contains, whose live root is `root`.
 fn record_id(doc: &Document, root: &str) -> String {
     let stable = format!("{root}-instance");
-    if doc.instances.contains_key(&stable) { crate::new_id("instance") } else { stable }
+    free(stable, |id| doc.instances.contains_key(id))
+}
+
+/// `id`, or the first of `id-2`, `id-3`, … that isn't taken.
+fn free(id: String, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(&id) { return id; }
+    let mut n = 2;
+    loop {
+        let next = format!("{id}-{n}");
+        if !taken(&next) { return next; }
+        n += 1;
+    }
 }
 
 /// Fills live root `live_root` with `component`'s template content, cloning the template's

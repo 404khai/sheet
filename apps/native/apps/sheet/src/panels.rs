@@ -296,18 +296,21 @@ pub fn export_png(s: &mut App, tx: &mut rune::Tx) {
 }
 
 fn save_export(s: &mut App, tx: &mut rune::Tx) {
-    make_export(s, tx, |s, name, bytes, tx| crate::files::save(s, tx, name, bytes));
+    make_export(s, tx, |s, name, bytes, note, tx| crate::files::save(s, tx, name, bytes, note));
 }
 
-/// Makes the file the Export tab describes and hands it over with its name.
-fn make_export(s: &mut App, tx: &mut rune::Tx, then: impl FnOnce(&mut App, String, Vec<u8>, &mut rune::Tx) + Send + 'static) {
+/// Makes the file the Export tab describes and hands it over with its name and what to add once it is saved.
+fn make_export(s: &mut App, tx: &mut rune::Tx, then: impl FnOnce(&mut App, String, Vec<u8>, &'static str, &mut rune::Tx) + Send + 'static) {
     let (Some(e), Ok(db)) = (s.editor(), &s.db) else { return };
     let file = match e.export_request(db) {
         Ok(file) => file,
         Err(err) => return export_failed(s, &err),
     };
     crate::files::export(s, tx, vec![file], move |s, made, tx| match made {
-        Ok(made) => if let Some((name, bytes)) = made.files.into_iter().next() { then(s, name, bytes, tx); },
+        Ok(made) => {
+            let note = made.note();
+            if let Some((name, bytes)) = made.files.into_iter().next() { then(s, name, bytes, note, tx); }
+        }
         Err(err) => export_failed(s, &err),
     });
 }
@@ -409,8 +412,11 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
     let mut actions = row().key("export/actions").gap(6.0).flex_wrap().child(save);
     if ed.export_format == ExportFormat::Png {
         actions = actions.child(ghost(t, "export/copy", "Copy PNG").on_press(|s: &mut App, tx: &mut rune::Tx| {
-            make_export(s, tx, |s, _, bytes, tx| match rune::ClipboardImage::from_png(bytes) {
-                Some(img) => tx.copy_rich(rune::ClipboardContent::default().with_image(img)),
+            make_export(s, tx, |s, _, bytes, note, tx| match rune::ClipboardImage::from_png(bytes) {
+                Some(img) => {
+                    tx.copy_rich(rune::ClipboardContent::default().with_image(img));
+                    if !note.is_empty() { s.show_error(format!("Copied the image.{note}")); }
+                }
                 None => s.show_error("The image could not be copied (too large for the clipboard, or it could not render). Try 1× or Export….".into()),
             });
         }));
@@ -437,7 +443,7 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
         actions = actions.child(ghost(t, "export/code-preview", "Preview").on_press(|s: &mut App, tx: &mut rune::Tx| {
             let Some(ed) = s.editor() else { return };
             let preview = CodePreview::blank(ed);
-            make_export(s, tx, move |s, _, bytes, _| if let Some(ed) = s.editor_mut() {
+            make_export(s, tx, move |s, _, bytes, _, _| if let Some(ed) = s.editor_mut() {
                 ed.export_code_preview = Some(preview.with(&bytes));
             });
         }));

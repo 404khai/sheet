@@ -203,8 +203,12 @@ impl crate::App {
 }
 
 impl Editor {
-    /// Opens HTML files onto the canvas, one import (and undo step) each.
-    pub fn open_html(&mut self, db: &Db, files: &[rune::FileHandle]) {
+    /// Opens HTML files into `parent`, or onto Page 1, one import (and undo step) each.
+    pub fn open_html(&mut self, db: &Db, files: &[rune::FileHandle], parent: Option<&str>) {
+        if parent.is_some_and(|id| !self.doc.nodes.contains_key(id)) {
+            self.status = Some("The place the HTML was going to is gone. Select another and import it again.".into());
+            return;
+        }
         let mut problems = Vec::new();
         let mut opened = 0;
         for file in files {
@@ -216,7 +220,7 @@ impl Editor {
                     continue;
                 }
             };
-            if self.paste_html(db, &code) {
+            if self.paste_markup(db, &code, CssScope::Global, "HTML", parent.map(str::to_owned), None) {
                 opened += 1;
             } else if let Some(s) = self.status.take() {
                 problems.push(format!("{name}: {s}"));

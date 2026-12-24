@@ -133,22 +133,21 @@ const RELINK: FileAction = ("file/relink", "Review Component Links…", crate::r
 const PROJECT: FileAction = ("file/open-project", "Open Folder…", crate::projects::open);
 
 pub(crate) const HTML: FileAction = ("file/import-html", "Import HTML…", |_, tx| {
-    crate::files::pick(tx, rune::FileDialogOptions { title: "Import HTML".into(), ..Default::default() }.filter("HTML", &["html", "htm"]),
-        |s: &mut App, result, tx| {
-            match result {
-                Ok(Some(files)) => {
-                    if s.editor().is_none() {
-                        NEW_DESIGN.2(s, tx);
-                    }
-                    s.with_editor(|e, db| e.open_html(db, &files));
-                }
-                Ok(None) => {}
-                Err(error) => match &mut s.screen {
+    crate::files::pick_into(tx, rune::FileDialogOptions { title: "Import HTML".into(), ..Default::default() }.filter("HTML", &["html", "htm"]),
+        |s: &mut App, picked, tx| {
+            if let Err(error) = picked {
+                match &mut s.screen {
                     crate::Screen::Home(h) => h.error = Some(error.to_string()),
                     crate::Screen::Editor(e) => e.status = Some(error.to_string()),
-                },
+                }
+                return None;
             }
-        });
+            if s.editor().is_none() {
+                NEW_DESIGN.2(s, tx);
+            }
+            s.editor().map(crate::editor::Editor::paste_parent)
+        },
+        |s: &mut App, parent, files, _| { s.with_editor(|e, db| e.open_html(db, &files, parent.as_deref())); });
 });
 #[cfg(not(target_os = "macos"))]
 const IMPORTS: [FileAction; 5] = [PROJECT, FIGMA_LINK, FIGMA_FILE, RELINK, HTML];

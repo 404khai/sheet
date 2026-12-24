@@ -39,12 +39,12 @@ mod place {
         });
     }
 
-    pub fn save(_: &mut App, tx: &mut Tx, name: String, bytes: Vec<u8>) {
+    pub fn save(_: &mut App, tx: &mut Tx, name: String, bytes: Vec<u8>, note: &'static str) {
         let options = FileDialogOptions { title: "Export".into(), file_name: Some(name), ..Default::default() };
         tx.save_file(options, move |s: &mut App, result, _| {
             let message = match result {
                 Ok(Some(path)) => Some(match std::fs::write(&path, &bytes) {
-                    Ok(()) => format!("Exported {}.", path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()),
+                    Ok(()) => format!("Exported {}.{note}", path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()),
                     Err(e) => format!("Could not write {} ({e}).", path.display()),
                 }),
                 Ok(None) => None,
@@ -56,7 +56,8 @@ mod place {
         });
     }
 
-    pub fn save_all(_: &mut App, tx: &mut Tx, files: Vec<(String, Vec<u8>)>) {
+    pub fn save_all(_: &mut App, tx: &mut Tx, made: Made) {
+        let (note, files) = (made.note(), made.files);
         let options = FileDialogOptions { title: "Export layer to folder".into(), ..Default::default() };
         tx.open_folder(options, move |s: &mut App, result, _| {
             let message = match result {
@@ -65,7 +66,7 @@ mod place {
                         .filter_map(|(name, bytes)| write(&dir, name, bytes).err().map(|e| format!("{name} ({e})")))
                         .collect();
                     Some(if failed.is_empty() {
-                        format!("Exported {} to {}.", files.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "), dir.display())
+                        format!("Exported {} to {}.{note}", files.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "), dir.display())
                     } else {
                         format!("Could not write {} in {}. Check the folder is writable; other files were saved.", failed.join(", "), dir.display())
                     })
@@ -162,14 +163,19 @@ mod place {
         });
     }
 
-    pub fn save(s: &mut App, tx: &mut Tx, name: String, bytes: Vec<u8>) {
-        save_all(s, tx, vec![(name, bytes)]);
+    pub fn save(s: &mut App, _: &mut Tx, name: String, bytes: Vec<u8>, note: &'static str) {
+        download(s, vec![(name, bytes)], note);
     }
 
-    pub fn save_all(s: &mut App, _: &mut Tx, files: Vec<(String, Vec<u8>)>) {
+    pub fn save_all(s: &mut App, _: &mut Tx, made: Made) {
+        let note = made.note();
+        download(s, made.files, note);
+    }
+
+    fn download(s: &mut App, files: Vec<(String, Vec<u8>)>, note: &str) {
         let failed = files.iter().filter(|(name, bytes)| sheet_web::download(name, bytes).is_err()).count();
         let names = files.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
-        s.show_error(if failed == 0 { format!("Downloaded {names}.") } else { format!("The browser stopped the download of {names}. Allow downloads for this page and try again.") });
+        s.show_error(if failed == 0 { format!("Downloaded {names}.{note}") } else { format!("The browser stopped the download of {names}. Allow downloads for this page and try again.") });
     }
 
     pub use crate::web::export;
@@ -188,6 +194,13 @@ pub struct Made {
     pub files: Vec<(String, Vec<u8>)>,
     /// A picture the files show could not be loaded.
     pub images_missing: bool,
+}
+
+impl Made {
+    /// What to add once the files are saved.
+    pub fn note(&self) -> &'static str {
+        if self.images_missing { " Some pictures could not be loaded, so they are missing from it." } else { "" }
+    }
 }
 
 pub trait DropFiles {

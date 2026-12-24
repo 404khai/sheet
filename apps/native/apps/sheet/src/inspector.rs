@@ -238,7 +238,7 @@ fn export_section(t: &Theme, ed: &Editor, id: &str) -> El {
                 }
             };
             crate::files::export(s, tx, files, |s, made, tx| match made {
-                Ok(made) => crate::files::save_all(s, tx, made.files),
+                Ok(made) => crate::files::save_all(s, tx, made),
                 Err(err) => s.show_error(format!("The layer could not be exported: {err} The design is unchanged.")),
             });
         });
