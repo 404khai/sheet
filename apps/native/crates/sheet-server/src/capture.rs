@@ -19,7 +19,7 @@ pub(super) const STORE_ORIGIN: &str = "chrome-extension://icmnokbonindkmpchfhdep
 pub(super) const LIMIT: usize = 32 * 1024 * 1024;
 
 #[derive(Deserialize)]
-struct Snapshot {
+pub(super) struct Snapshot {
     name: String,
     width: u32,
     height: u32,
@@ -266,7 +266,7 @@ impl Snapshot {
         Ok(images)
     }
 
-    fn import(self, db: &Db, target: Option<&str>, page: Option<&str>) -> Out {
+    pub(super) fn import(self, db: &Db, author: &str, target: Option<&str>, page: Option<&str>) -> Out {
         self.validate()?;
         let images = self.images()?;
         let assets: BTreeMap<_, _> = images
@@ -386,7 +386,7 @@ impl Snapshot {
         let assets: Vec<_> = assets.into_values().collect();
         let tx = Transaction::new("Capture website", ops);
         let Applied::Applied { revision, .. } =
-            db.apply_import(&design, rev, &tx, &assets)?
+            db.apply_import_as(&design, rev, &tx, author, &assets)?
         else {
             return Err("Design changed during capture. Retry the import.".into());
         };
@@ -397,19 +397,20 @@ impl Snapshot {
     }
 }
 
+/// A person clicked the extension, so the capture is theirs, not an agent's.
 /// `into_open` adds the capture to the design open in the editor, if there is one.
 pub(super) fn extension(db: &Db, body: &[u8], into_open: bool) -> Out {
     let snapshot = serde_json::from_slice::<Snapshot>(body)?;
     let Some((focus, _)) = into_open.then(|| db.editor_focus()).transpose()?.flatten() else {
-        return snapshot.import(db, None, None);
+        return snapshot.import(db, "editor", None, None);
     };
-    let mut saved = snapshot.import(db, Some(&focus.design_id), focus.page_id.as_deref())?;
+    let mut saved = snapshot.import(db, "editor", Some(&focus.design_id), focus.page_id.as_deref())?;
     saved["addedTo"] = json!(db.design_name(&focus.design_id)?);
     Ok(saved)
 }
 
-pub(super) fn capture(db: &Db, args: &Value) -> Out {
+pub(super) fn capture(db: &Db, author: &str, args: &Value) -> Out {
     let design = str_arg(args, "designId")?;
     load(db, design)?;
-    chrome::capture(args)?.import(db, Some(design), opt_str(args, "pageId"))
+    chrome::capture(args)?.import(db, author, Some(design), opt_str(args, "pageId"))
 }
