@@ -198,6 +198,25 @@ fn public_streams_follow_only_visible_edits_and_close_when_access_ends() {
 }
 
 #[test]
+fn making_a_design_private_finishes_the_stream_on_a_reusable_connection() {
+    let rig = Rig::new();
+    rig.db.set_public(&rig.id, true).expect("publish");
+    let addr = rig.web.server.server_addr().to_ip().expect("loopback");
+    let mut socket = TcpStream::connect(addr).expect("connect");
+    socket.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+    write!(socket, "GET /public/{}/live HTTP/1.1\r\nHost: {HOST}\r\nConnection: keep-alive\r\n\r\n", rig.id).expect("request");
+    let mut reader = BufReader::new(socket);
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") {
+        assert!(reader.read_line(&mut headers).expect("headers") > 0);
+    }
+    assert!(headers.starts_with("HTTP/1.1 200"));
+    assert!(event(&mut reader).expect("first event").document.is_some());
+    rig.db.set_public(&rig.id, false).expect("private");
+    assert_eq!(event(&mut reader), None);
+}
+
+#[test]
 fn public_images_need_a_current_visible_reference_and_design_ownership() {
     let rig = Rig::new();
     let picture = include_bytes!("../../../sheet-shaders/data/noise.png");

@@ -133,15 +133,18 @@ impl Stream {
             head.push_str("\r\n");
             if out.write_all(head.as_bytes()).is_err() { return; }
             let mut chunks = Chunks { out, held: Vec::new() };
-            let _ = if gzip {
+            let complete = if gzip {
                 let mut packed = GzEncoder::new(chunks, Compression::fast());
                 self.send(&mut packed).and_then(|()| packed.finish()).and_then(|mut chunks| {
                     chunks.flush()?;
-                    chunks.out.write_all(b"0\r\n\r\n")
+                    Ok(chunks)
                 })
             } else {
-                self.send(&mut chunks).and_then(|()| chunks.out.write_all(b"0\r\n\r\n"))
+                self.send(&mut chunks).map(|()| chunks)
             };
+            if let Ok(mut chunks) = complete {
+                let _ = chunks.out.write_all(b"0\r\n\r\n").and_then(|()| chunks.out.flush());
+            }
         });
     }
 
