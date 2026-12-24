@@ -1,0 +1,58 @@
+name: In-app updates
+
+# Installs a signed update on each platform Sheet ships for, and builds the app that asks for it.
+
+on:
+  pull_request:
+    paths:
+      - "apps/native/Cargo.lock"
+      - "apps/native/crates/sheet-updates/**"
+      - "apps/native/crates/sheet-mcp-launcher/**"
+      - "apps/native/apps/sheet/Cargo.toml"
+      - "apps/native/apps/sheet/src/updates.rs"
+      - "apps/native/apps/sheet/src/updates/**"
+      - "apps/native/apps/sheet/src/update_toast.rs"
+      - "apps/native/scripts/linux-install.json"
+      - ".github/workflows/updates.yml"
+
+concurrency:
+  group: updates-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  updates:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-latest
+          - name: macOS x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+          - name: Windows x64
+            os: windows-latest
+          - name: Linux x64
+            os: ubuntu-22.04
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/native
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-native
+        with:
+          target: ${{ matrix.target }}
+      - name: Install a signed update
+        if: "!matrix.target"
+        run: cargo test --locked --release -p sheet-updates
+      - name: Check the app
+        run: cargo check --locked --release -p sheet -p sheet-updates

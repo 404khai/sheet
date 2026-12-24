@@ -3,7 +3,7 @@
 set -euo pipefail
 
 app_dir="$(cd -- "$(dirname -- "$0")" && pwd -P)"
-if [[ ! -x "$app_dir/sheet" ]]; then
+if [[ ! -x "$app_dir/bin/sheet" ]]; then
   printf 'Run this script from the extracted Sheet release.\n' >&2
   exit 1
 fi
@@ -20,7 +20,7 @@ done
 touch "$data_dir/icons/hicolor"
 
 # Exec is parsed first as a desktop-entry string, then as a quoted argument.
-exec_path="$(printf '%s' "$app_dir/sheet" | sed -e 's/[\\`"$]/\\&/g' -e 's/%/%%/g' -e 's/\\/\\\\/g')"
+exec_path="$(printf '%s' "$app_dir/bin/sheet" | sed -e 's/[\\`"$]/\\&/g' -e 's/%/%%/g' -e 's/\\/\\\\/g')"
 exec_path="${exec_path//$'\n'/\\n}"
 exec_path="${exec_path//$'\r'/\\r}"
 exec_path="${exec_path//$'\t'/\\t}"

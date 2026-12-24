@@ -20,7 +20,7 @@ Keep workspace crates acyclic (`sheet-model` imports no database, rendering, or 
 | `apps/native/crates/sheet-icons` | Compressed Hugeicons (6,990) and Lucide (2,100) data: search, editable `svg` node generation, restyling |
 | `apps/native/crates/sheet-shaders` | 30 Paper shaders: parameter registry, GLSL-to-WGSL translation via `naga`, GPU renderer, live player thread |
 | `apps/native/crates/sheet-setup` | Atomic user-level MCP configuration for 8 agents and installation of the embedded `sheet-design-guide` skill |
-| `apps/native/crates/sheet-updates` | macOS update feed (`sheet-macos.json`, `latest.json`), Ed25519/Minisign verification, and release packager example |
+| `apps/native/crates/sheet-updates` | In-app updates on macOS, Windows and Linux: signed feeds, install checks, and the `package-updates` release packager |
 | `apps/native/crates/sheet-appkit` | Minimal `unsafe` macOS AppKit integrations isolated behind safe Rust functions |
 | `apps/native/vendor/grafta-figfile` | Vendored patched Figma `.fig` decoder (pinned via `[patch.crates-io]`) |
 | `apps/native/vendor/rune-fx` | Vendored patched Rune GPU effects crate (pinned via `[patch."https://github.com/anomalyco/rune"]`) |
@@ -51,7 +51,7 @@ Run Rust commands from `apps/native` (the workspace pins Rust `1.99.1` in [apps/
 cd apps/native
 cargo check --workspace                                # typecheck every crate
 cargo test --workspace                                 # run all unit and workflow tests
-cargo test -p sheet-updates                            # test macOS update verification with disposable keys
+cargo test -p sheet-updates                            # install a signed update with a disposable key
 cargo run -p sheet                                     # launch desktop app + loopback MCP server
 cargo run -p sheet-server --bin sheet-mcp              # launch standalone HTTP MCP server
 cargo run -p sheet-server --bin sheet-mcp -- --stdio   # launch stdio MCP server
@@ -138,7 +138,7 @@ bun run build
 [.github/workflows/release.yml](../.github/workflows/release.yml) runs only when a `vX.Y.Z` tag is pushed:
 
 1. **Verify** checks the tag equals `[workspace.package] version` in `apps/native/Cargo.toml` and that every Sheet crate in `apps/native/Cargo.lock` carries the same version. A mismatch fails in seconds, before any build starts.
-2. **Build** packages macOS arm64, macOS x64 (cross-compiled on Apple silicon), Windows x64 and Linux x64 in parallel (and signs macOS arm64 updates with `TAURI_SIGNING_PRIVATE_KEY`). One failed platform cancels the others.
+2. **Build** packages macOS arm64, macOS x64 (cross-compiled on Apple silicon), Windows x64 and Linux x64 in parallel (and signs each platform's updates with `TAURI_SIGNING_PRIVATE_KEY`). One failed platform cancels the others.
 3. **Publish** creates the GitHub release with all artifacts in one step, so a release never appears half-built. A rerun finishes and publishes a draft left by a cancelled run, but refuses to touch an already published release (delete it or release a new version). Only the highest version is marked Latest, so an older tag published late never replaces it.
 
 To release:

@@ -6,7 +6,7 @@ Welcome to Sheet's documentation. Start with the root [README](../README.md) for
 
 | Guide | Audience | Summary |
 | --- | --- | --- |
-| [Installation & Packaging](./installation.md) | Users & maintainers | Release artifacts, OS prerequisites, building from source, macOS DMG and signed updates, Linux desktop entry, and optional website setup |
+| [Installation & Packaging](./installation.md) | Users & maintainers | Release artifacts, OS prerequisites, building from source, macOS DMG, signed in-app updates, Linux desktop entry, and optional website setup |
 | [Editor Workflows](./workflows.md) | Designers & developers | Canvas & CSS layout, pages, frames, variables, icons, shaders, components & JSX/TSX code sync, Play & motion, Figma/HTML import, reviews, history, exports, settings, and keyboard shortcuts |
 | [Project folders](./projects.md) | Everyone | Keep designs as files in `designs/` next to your code, and how files and canvas stay in sync |
 | [Git & visual review](./git.md) | Designers, developers & agents | Version designs with Git, see and restore commits in History, and compare changed frames in a pull request |
