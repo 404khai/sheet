@@ -231,6 +231,27 @@ fn feature_queries_validate_tracks_opacity_ratios_filters_and_nested_variables()
 }
 
 #[test]
+fn guest_selectors_keep_title_and_alt_matches_without_their_values() {
+    let base = Document::empty("private", "Shared", 0.);
+    let html = r#"<style>div[title] {color:#123456}
+        div[title^='card'] > img:is([alt~='hero']) {color:#654321}
+        div:not([title]) {color:#112233}</style>
+        <div title='card private-note'><img alt='hero private-caption' src='asset:picture'></div>
+        <div data-sheet-guest-match-0=''></div>"#;
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let original = base.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let guest = crate::selector::guest_document(&original);
+    assert!(!guest.to_json().contains("private-"));
+    for d in [&original, &guest] {
+        let tree = StyledTree::build(d, &d.roots, Env { viewport: (640., 360.) });
+        let color = |id: &String| tree.nodes[tree.by_id[id]].style.color.to_hex();
+        assert_eq!(color(&d.roots[0]), "#123456");
+        assert_eq!(color(&d.index().children(&d.roots[0])[0]), "#654321");
+        assert_eq!(color(&d.roots[1]), "#112233");
+    }
+}
+
+#[test]
 fn nth_child_of_counts_only_matching_siblings() {
     let base = doc();
     let html = "<style>.row > :nth-child(2 of .item){color:#123456}</style><div class='row'><p class='item'>A</p><p class='other'>B</p><p class='item'>C</p></div>";

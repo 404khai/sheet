@@ -1,4 +1,5 @@
 //! Where a shared design stands in Git, read apart from edits so Git never holds one up.
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -17,16 +18,21 @@ pub(super) struct Seen {
     from: Option<(PathBuf, Stamps, Files)>,
 }
 
-type Files = (usize, Option<SystemTime>);
+type Files = BTreeMap<PathBuf, (u64, Option<SystemTime>, std::fs::Permissions)>;
 
-/// How many files `dir` holds and when the latest changed.
 fn files(dir: &Path) -> Files {
-    let mut out = (0, None);
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let Ok(meta) = entry.metadata() else { continue };
-        if meta.is_symlink() { continue; }
-        let (count, latest) = if meta.is_dir() { files(&entry.path()) } else { (1, meta.modified().ok()) };
-        out = (out.0 + count, out.1.max(latest));
+    let mut out = Files::new();
+    let mut pending = vec![PathBuf::new()];
+    while let Some(path) = pending.pop() {
+        for entry in std::fs::read_dir(dir.join(&path)).into_iter().flatten().flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            let relative = path.join(entry.file_name());
+            if meta.is_dir() && !meta.is_symlink() {
+                pending.push(relative);
+            } else {
+                out.insert(relative, (meta.len(), meta.modified().ok(), meta.permissions()));
+            }
+        }
     }
     out
 }

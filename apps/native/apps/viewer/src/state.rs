@@ -123,6 +123,7 @@ impl Viewer {
     /// Apply every delta in order, but only lay out the result that will reach the screen.
     pub fn apply_updates(&mut self, updates: impl IntoIterator<Item = Update>) -> Shown {
         let mut before = None;
+        let mut retry_images = false;
         let mut shown = Shown::Moved;
         for mut update in updates {
             if let Some(held) = update.held.take() {
@@ -132,7 +133,9 @@ impl Viewer {
             }
             if update == Update::default() { continue; }
             shown = Shown::Changed;
+            if update.assets.is_some() { retry_images |= self.images.retry_failed(); }
             if let Some(doc) = update.document.take() {
+                self.shaders.retry_failed();
                 self.first = update.page.take().filter(|id| doc.is_page_node(id));
                 before.get_or_insert_with(|| self.doc.clone());
                 self.doc = Arc::from(doc);
@@ -142,12 +145,16 @@ impl Viewer {
             }
             self.apply_status(update);
         }
-        if let Some(before) = before { self.show_document(&before); }
+        if let Some(before) = before {
+            self.show_document(&before, retry_images);
+        } else if retry_images && let Some(page) = &self.page {
+            self.relayout(page.id.clone());
+            self.sync_shaders();
+        }
         shown
     }
 
     fn apply_status(&mut self, update: Update) {
-        if let Some(assets) = update.assets && assets != 0 { self.images.retry_failed(); self.repaint(); }
         if let Some(git) = update.git {
             if git == Git::default() && self.tab == Tab::History { self.tab = Tab::Layers; }
             self.git = git;
@@ -157,11 +164,17 @@ impl Viewer {
         if let Some(accent) = update.accent { self.accent = accent; }
     }
 
-    fn show_document(&mut self, before: &Document) {
+    fn show_document(&mut self, before: &Document, retry_images: bool) {
         let turn = self.next_turn();
         let open = |id: &PageId| id.as_ref().is_none_or(|id| self.doc.is_page_node(id));
         match &mut self.page {
-            Some(page) if open(&page.id) => page.follow(before, &self.doc, &self.images, turn),
+            Some(page) if open(&page.id) => {
+                if retry_images {
+                    *page = PageView::new(&self.doc, page.id.clone(), &self.images, turn);
+                } else {
+                    page.follow(before, &self.doc, &self.images, turn);
+                }
+            }
             // The page is gone, or this is the first one.
             _ => {
                 self.page = Some(PageView::new(&self.doc, self.first.clone().filter(|id| self.doc.is_page_node(id)), &self.images, turn));
@@ -186,6 +199,12 @@ impl Viewer {
         if let Some(page) = &mut self.page { page.repaint(turn); }
     }
 
+    fn relayout(&mut self, id: PageId) {
+        let turn = self.next_turn();
+        self.page = Some(PageView::new(&self.doc, id, &self.images, turn));
+        self.refit();
+    }
+
     /// Takes up images and fonts that arrived since the last frame.
     pub fn settle(&mut self) -> bool {
         let (images, fonts) = (self.images.generation(), rune::text::font_epoch());
@@ -194,10 +213,7 @@ impl Viewer {
         let Some(page) = &self.page else { return false };
         if !(new_images || new_fonts) { return false; }
         if new_fonts || page.waits {
-            let id = page.id.clone();
-            let turn = self.next_turn();
-            self.page = Some(PageView::new(&self.doc, id, &self.images, turn));
-            self.refit();
+            self.relayout(page.id.clone());
         } else if self.paint_waits.replace(false) || !self.shaders.sources.is_empty() {
             self.repaint();
         }
@@ -208,11 +224,12 @@ impl Viewer {
     pub fn open_page(&mut self, id: PageId) {
         self.selected = None;
         self.moved = false;
-        if self.page.as_ref().is_none_or(|p| p.id != id) {
+        let changed = self.page.as_ref().is_none_or(|p| p.id != id);
+        if changed {
             let turn = self.next_turn();
             self.page = Some(PageView::new(&self.doc, id, &self.images, turn));
-            self.sync_shaders();
         }
+        if self.shaders.retry_failed() || changed { self.sync_shaders(); }
         self.refit();
     }
 

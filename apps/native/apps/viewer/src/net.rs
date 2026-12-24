@@ -11,6 +11,7 @@ use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{AbortController, Response};
 
+use crate::page::Program;
 use crate::state::{Phase, Shown, Viewer};
 
 /// The desktop writes at least every four seconds.
@@ -100,11 +101,20 @@ pub fn start() {
         let mut viewer = Viewer::new(images, move |name| {
             let handle = wgsl.clone();
             spawn_local(async move {
-                let Ok(source) = shader(name).await else { return };
-                handle.update(move |s, _| {
-                    s.shaders.sources.insert(name, Some(ShaderSpec::new(source)));
-                    s.sync_shaders();
-                    s.repaint();
+                for delay in [0, 250, RETRY_MS] {
+                    if delay > 0 { let _ = JsFuture::from(pause(delay)).await; }
+                    if let Ok(source) = shader(name).await {
+                        handle.update(move |s, _| {
+                            s.shaders.sources.insert(name, Program::Ready(ShaderSpec::new(source)));
+                            s.sync_shaders();
+                            s.repaint();
+                        });
+                        return;
+                    }
+                }
+                handle.update_if(move |s, _| {
+                    s.shaders.sources.insert(name, Program::Failed);
+                    false
                 });
             });
         }, stored(ACCENT).unwrap_or_else(|| "mono".into()));
@@ -242,9 +252,12 @@ async fn read(handle: &Handle, access: &Access, failures: &mut u32, stop: &Abort
 }
 
 async fn shader(name: &str) -> Result<String, JsValue> {
-    let response = fetch(&format!("/shader/{name}?v={}", env!("CARGO_PKG_VERSION")), &[], None).await?;
-    if !response.ok() { return Err(JsValue::NULL); }
-    JsFuture::from(response.text()?).await?.as_string().ok_or(JsValue::NULL)
+    let stop = AbortController::new()?;
+    timed(async {
+        let response = fetch(&format!("/shader/{name}?v={}", env!("CARGO_PKG_VERSION")), &[], Some(&stop.signal())).await?;
+        if !response.ok() { return Err(JsValue::NULL); }
+        JsFuture::from(response.text()?).await?.as_string().ok_or(JsValue::NULL)
+    }, &stop).await
 }
 
 /// Fetches and decodes a picture. The browser's own decoders do the work, on an image and a

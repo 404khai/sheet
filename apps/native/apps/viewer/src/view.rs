@@ -61,6 +61,15 @@ pub fn view(s: &Viewer, cx: &mut Cx<Viewer>) -> El {
         .child(col().absolute(0.0, 0.0).h_full().padding(8.0).child(control(&t, panel(&t, s, narrow), 17.0).w((width - 48.0).min(280.0)).grow(1.0).min_h(0.0)))
 }
 
+pub(crate) fn magnification(e: MagnifyEvent) -> f32 {
+    let factor = match (e.wheel, e.ticks) {
+        (true, Some(ticks)) => 1.2_f32.powf(2.0 * ticks),
+        (true, None) => (2.0 * e.delta).exp(),
+        (false, _) => 1.0 + e.delta,
+    };
+    factor.clamp(0.2, 5.0)
+}
+
 fn canvas(t: &Theme, s: &Viewer, page: &crate::page::PageView, scale: f32) -> El {
     let stage = s.doc.stage_color(&page.id).and_then(sheet_css::color::parse_color)
         .map_or(t.canvas, |c| sheet_render::color(c.resolve(sheet_css::Rgba::BLACK)));
@@ -83,9 +92,7 @@ fn canvas(t: &Theme, s: &Viewer, page: &crate::page::PageView, scale: f32) -> El
             true
         })
         .on_magnify(|s: &mut Viewer, e: MagnifyEvent, tx: &mut Tx| {
-            // Ctrl + wheel reports half the travel a browser's own canvas apps zoom by.
-            let factor = if e.wheel { (2.0 * e.delta).exp() } else { 1.0 + e.delta };
-            if s.zoom(factor.clamp(0.2, 5.0), Some([e.x, e.y])) { tx.live_only(); }
+            if s.zoom(magnification(e), Some([e.x, e.y])) { tx.live_only(); }
             true
         })
         .on_drag(|s: &mut Viewer, d: &mut Drag, tx: &mut Tx| match d.phase {

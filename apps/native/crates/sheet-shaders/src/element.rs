@@ -137,6 +137,22 @@ pub fn wgsl(shader: &Shader) -> Result<String, String> {
     for (slot, s) in samplers.iter().enumerate() {
         body(&mut out, &format!("sheet_sample_{s}"), &format!("(uv: vec2<f32>) -> vec4<f32> {{\n    return rune_tex{slot}_srgb(clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)));\n}}\n"))?;
         body(&mut out, &format!("sheet_extent_{s}"), &format!("() -> vec2<f32> {{\n    return rune_tex{slot}_size();\n}}\n"))?;
+        if s == "u_image" && shader.fragment.contains("textureGrad(") {
+            body(&mut out, "sheet_grad_u_image", &format!("(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {{
+    let slot = u_rune.tex[{slot}];
+    let rect = slot.atlas_uv;
+    let place = slot.place_rect;
+    if (any(rect.zw <= vec2<f32>(0.0)) || any(place.zw <= vec2<f32>(0.0))) {{ return vec4<f32>(0.0); }}
+    let local = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * u_rune.pixel_size - place.xy;
+    if (any(local < vec2<f32>(0.0)) || any(local > place.zw)) {{ return vec4<f32>(0.0); }}
+    let atlas = vec2<f32>(textureDimensions(t_tex{slot}, 0));
+    let scale = rect.zw / place.zw;
+    let pos = rect.xy + clamp(local * scale, vec2<f32>(0.5), rect.zw - vec2<f32>(0.5));
+    let grad = u_rune.pixel_size * scale / atlas;
+    let sample = textureSampleGrad(t_tex{slot}, s_src, pos / atlas, dx * grad, dy * grad);
+    return rune_to_srgb(rune_tex_convert(sample, (slot.flags & 1u) != 0u, false));
+}}\n"))?;
+        }
     }
     // Paper takes derivatives inside branches, which GLSL allows and a browser refuses by default.
     out = out.replace("\nfn ", "\n@diagnostic(off, derivative_uniformity)\nfn ");

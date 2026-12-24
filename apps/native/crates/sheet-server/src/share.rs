@@ -44,13 +44,17 @@ struct Visitor {
 struct Room(Vec<Visitor>);
 
 impl Room {
+    fn prune(&mut self, now: Instant) {
+        self.0.retain(|v| v.streams != 0 || now.saturating_duration_since(v.seen) < GUEST_TTL);
+    }
+
     fn active(&mut self, now: Instant) -> Vec<Guest> {
-        self.0.retain(|v| now.saturating_duration_since(v.seen) < GUEST_TTL);
-        self.0.iter().map(|v| v.guest.clone()).collect()
+        self.prune(now);
+        self.0.iter().filter(|v| now.saturating_duration_since(v.seen) < GUEST_TTL).map(|v| v.guest.clone()).collect()
     }
 
     fn visit(&mut self, key: &str, now: Instant) -> Option<Guest> {
-        self.0.retain(|v| now.saturating_duration_since(v.seen) < GUEST_TTL);
+        self.prune(now);
         if let Some(v) = self.0.iter_mut().find(|v| v.key == key) {
             v.seen = now;
             return Some(v.guest.clone());
@@ -163,7 +167,9 @@ impl Viewer {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|_| busy())?;
         // Connections take this from the listener. Without it a small change waits for the
         // guest to acknowledge the one before.
-        let _ = socket2::SockRef::from(&listener).set_tcp_nodelay(true);
+        let socket = socket2::SockRef::from(&listener);
+        let _ = socket.set_tcp_nodelay(true);
+        socket.set_write_timeout(Some(GUEST_TTL)).map_err(|_| "Could not limit viewer write time. Restart Sheet and try again.")?;
         let server = Arc::new(Server::from_listener(listener, None).map_err(|_| busy())?);
         let state = Arc::new(State {
             host,
@@ -441,7 +447,7 @@ impl Design {
     fn strip(&self, document: &Arc<Document>) -> Arc<Document> {
         let mut last = lock(&self.stripped);
         if let Some((from, guest)) = &*last && Arc::ptr_eq(from, document) { return guest.clone(); }
-        let guest = Arc::new(document.for_guests());
+        let guest = Arc::new(sheet_css::selector::guest_document(document));
         *last = Some((document.clone(), guest.clone()));
         guest
     }

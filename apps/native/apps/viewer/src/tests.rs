@@ -36,6 +36,59 @@ fn zoom_keeps_the_cursor_over_the_same_point_and_respects_frame_limits() {
 }
 
 #[test]
+fn opposite_wheel_notches_cancel_without_changing_pixel_wheels_or_pinches() {
+    use crate::view::magnification;
+    use rune::MagnifyEvent;
+    let notch = |n: f32| magnification(MagnifyEvent::new(1.2_f32.powf(n) - 1.).wheel(true).ticks(Some(n)));
+    assert!((notch(1.) * notch(-1.) - 1.).abs() < 1e-6);
+    assert!((notch(1.) - 1.44).abs() < 1e-6);
+    assert_eq!(magnification(MagnifyEvent::new(0.1).wheel(true)), 0.2_f32.exp());
+    assert_eq!(magnification(MagnifyEvent::new(0.1)), 1.1);
+}
+
+#[test]
+fn an_asset_retry_remeasures_intrinsic_image_size_without_an_edit() {
+    let mut v = viewer();
+    let doc = Document::empty("local", "Studio", 0.);
+    let plan = doc.import_html("<img src='asset:portrait' style='position:absolute;left:0;top:0'>", html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&Transaction::new("Image", plan.operations)).expect("insert").document;
+    let id = doc.roots[0].clone();
+    v.apply(Update { document: Some(Box::new(doc)), ..Default::default() });
+    assert!(v.page.as_ref().expect("image loading").waits);
+    v.images.supply("asset:portrait", None);
+    assert!(v.settle());
+    assert!(!v.page.as_ref().expect("image failed").waits);
+    v.apply(Update { assets: Some(1), ..Default::default() });
+    assert!(v.page.as_ref().expect("retry").waits);
+    v.images.supply("asset:portrait", Some((rune::Pixels::from_rgba(1, 1, vec![255; 4]), (40., 80.))));
+    assert!(v.settle());
+    let layout = &v.page.as_ref().expect("ready").layout;
+    assert_eq!(layout.boxes[layout.by_node[&id]].rect, [0., 0., 40., 80.]);
+}
+
+#[test]
+fn opening_a_page_retries_a_failed_shader_but_not_a_pending_one() {
+    use std::rc::Rc;
+    use std::cell::Cell;
+    use crate::page::Program;
+    let asks = Rc::new(Cell::new(0));
+    let log = asks.clone();
+    let mut v = Viewer::new(Images::supplied(|_| {}), move |_| log.set(log.get() + 1), "mono".into());
+    let shader = sheet_shaders::get("mesh-gradient").expect("program");
+    let ops = (0..2).map(|_| Operation::NodeInsert { node: sheet_shaders::node(shader, &Default::default()) }).collect();
+    let doc = Document::empty("local", "Studio", 0.).apply(&Transaction::new("Shaders", ops)).expect("insert").document;
+    v.apply(Update { document: Some(Box::new(doc)), ..Default::default() });
+    v.open_page(None);
+    assert_eq!(asks.get(), 1);
+    v.shaders.sources.insert("mesh-gradient", Program::Failed);
+    v.sync_shaders();
+    assert_eq!(asks.get(), 1);
+    v.open_page(None);
+    assert_eq!(asks.get(), 2);
+    assert!(matches!(v.shaders.sources.get("mesh-gradient"), Some(Program::Loading)));
+}
+
+#[test]
 fn all_pages_and_layers_are_local_and_deleting_the_open_page_recovers() {
     let doc = design();
     let id = doc.pages()[1].id.clone();

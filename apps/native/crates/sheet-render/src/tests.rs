@@ -2221,6 +2221,30 @@ fn the_viewer_asks_for_each_face_by_the_name_it_has() {
 }
 
 #[test]
+fn supplied_thumbnails_share_an_answer_and_settle_after_failure() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let log = calls.clone();
+    let store = Images::supplied(move |_| { log.fetch_add(1, std::sync::atomic::Ordering::Relaxed); });
+    assert!(store.thumb("asset:edge", 1).is_none());
+    assert!(store.thumb("asset:edge", 64).is_none());
+    assert!(store.get("asset:edge").is_none());
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let px = rune::Pixels::from_rgba(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 0]);
+    store.supply("asset:edge", Some((px, (200., 100.))));
+    assert_eq!(store.thumb("asset:edge", 1).expect("thumbnail").rgba(), [255, 0, 0, 128]);
+    assert_eq!(store.thumb("asset:edge", 64).expect("small").size(), (2, 1));
+    assert_eq!(store.get("asset:edge").expect("natural size").1, (200., 100.));
+    assert!(store.thumb("asset:photo", 64).is_none());
+    store.supply("asset:photo", None);
+    assert!(!Images::awaiting(|| store.thumb("asset:photo", 64)).1);
+    assert!(Images::failing(|| store.thumb("asset:photo", 64)).1);
+    assert!(store.retry_failed());
+    assert!(store.thumb("asset:photo", 64).is_none());
+    store.supply("asset:photo", Some((rune::Pixels::from_rgba(256, 128, vec![255; 256 * 128 * 4]), (256., 128.))));
+    assert_eq!(store.thumb("asset:photo", 64).expect("scaled").size(), (64, 32));
+}
+
+#[test]
 fn a_supplied_store_asks_once_and_lays_out_with_the_size_it_is_given() {
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = asked.clone();

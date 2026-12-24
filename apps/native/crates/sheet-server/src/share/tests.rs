@@ -3,6 +3,20 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 
 #[test]
+fn open_streams_keep_their_slot_until_the_writer_leaves() {
+    let mut room = Room::default();
+    let now = Instant::now();
+    let first = room.join("guest", now).expect("join");
+    let later = now + GUEST_TTL * 2;
+    assert!(room.active(later).is_empty());
+    for _ in 1..MAX_STREAMS { assert_eq!(room.join("guest", later), Some(first.clone())); }
+    assert_eq!(room.active(later), [first]);
+    assert!(room.join("guest", later).is_none());
+    for _ in 0..MAX_STREAMS { room.leave("guest"); }
+    assert!(room.active(later).is_empty());
+}
+
+#[test]
 fn guest_names_are_unique_stable_bounded_and_expire() {
     let mut room = Room::default();
     let now = Instant::now();
@@ -104,6 +118,19 @@ fn waiting_guests_leave_render_workers_free_and_wake_on_the_shared_commit() {
     }
     drop(link);
     for stream in &mut streams { assert_eq!(event(stream), None); }
+}
+
+#[test]
+fn viewer_cache_keys_match_both_published_assets() {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(include_bytes!("../../viewer/viewer.js.gz").as_slice());
+    hash.update(include_bytes!("../../viewer/viewer.wasm.gz").as_slice());
+    let digest = format!("{:x}", hash.finalize());
+    let html = include_str!("../../viewer/index.html");
+    for path in ["/viewer.js", "/viewer.wasm"] {
+        assert!(html.contains(&format!("{path}?v={}", &digest[..16])));
+    }
 }
 
 #[test]
@@ -219,15 +246,9 @@ fn unsaved_previews_move_and_resize_without_sending_the_page_again() {
     assert_eq!(*page, doc.for_guests());
 }
 
-#[test]
-fn history_follows_git_without_a_design_save() {
+fn git_project(root: &std::path::Path) -> (Db, String, Viewer) {
     use sheet_db::repository::projects::Scope;
-    let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path().canonicalize().expect("project");
-    let git = |args: &[&str]| {
-        let result = std::process::Command::new("git").current_dir(&root).args(args).output().expect("git");
-        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-    };
+    let git = |args: &[&str]| run_git(root, args);
     git(&["init", "-q", "-b", "main"]);
     git(&["config", "user.name", "Sheet Test"]);
     git(&["config", "user.email", "sheet@example.test"]);
@@ -235,10 +256,47 @@ fn history_follows_git_without_a_design_save() {
     git(&["config", "core.hooksPath", ".git/no-hooks"]);
     let path = root.join("sheet.db");
     let db = Db::open(&path).expect("db");
-    db.open_project(&root).expect("open");
-    let id = db.create_in_project("Shared", Some(&root)).expect("design").id;
+    db.open_project(root).expect("open");
+    let id = db.create_in_project("Shared", Some(root)).expect("design").id;
     db.sync_projects(Scope::Everything).expect("write");
     let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
+    (db, id, viewer)
+}
+
+fn run_git(root: &std::path::Path, args: &[&str]) {
+    let result = std::process::Command::new("git").current_dir(root).args(args).output().expect("git");
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+}
+
+#[test]
+fn an_unstaged_rename_of_a_user_file_changes_the_live_git_status() {
+    use sheet_db::repository::projects::FOLDER;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().canonicalize().expect("project");
+    let (db, id, viewer) = git_project(&root);
+    let files = db.design_files(&id).expect("files").expect("project");
+    let folder = root.join(FOLDER).join(files.folder.expect("folder"));
+    let note = folder.join("notes.txt");
+    let moved = folder.join("renamed.txt");
+    std::fs::write(&note, "local note").expect("write note");
+    run_git(&root, &["add", "designs"]);
+    run_git(&root, &["commit", "-qm", "Add notes"]);
+    let link = share(&viewer, &id);
+    let mut stream = join(&viewer, &link, 1);
+    until(&mut stream, |u| u.git.as_ref().is_some_and(|g| !g.uncommitted && !g.commits.is_empty()));
+    std::fs::rename(&note, &moved).expect("rename");
+    until(&mut stream, |u| u.git.as_ref().is_some_and(|g| g.uncommitted));
+    std::fs::rename(&moved, &note).expect("undo rename");
+    until(&mut stream, |u| u.git.as_ref().is_some_and(|g| !g.uncommitted));
+    assert_eq!(std::fs::read_to_string(note).expect("preserved"), "local note");
+}
+
+#[test]
+fn history_follows_git_without_a_design_save() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().canonicalize().expect("project");
+    let git = |args: &[&str]| run_git(&root, args);
+    let (_db, id, viewer) = git_project(&root);
     let link = share(&viewer, &id);
     let mut stream = join(&viewer, &link, 1);
     until(&mut stream, |u| u.git.as_ref().is_some_and(|g| g.uncommitted && g.branch.as_deref() == Some("main")));

@@ -17,6 +17,20 @@ pub enum AttrOp {
     Substring(String),
 }
 
+impl AttrOp {
+    fn matches(&self, v: &str) -> bool {
+        match self {
+            Self::Exists => true,
+            Self::Equals(x) => v == x,
+            Self::Includes(x) => v.split_ascii_whitespace().any(|w| w == x),
+            Self::DashMatch(x) => v == x || v.starts_with(&format!("{x}-")),
+            Self::Prefix(x) => !x.is_empty() && v.starts_with(x.as_str()),
+            Self::Suffix(x) => !x.is_empty() && v.ends_with(x.as_str()),
+            Self::Substring(x) => !x.is_empty() && v.contains(x.as_str()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pseudo {
     Scope,
@@ -342,6 +356,60 @@ fn parse_attr(c: &mut Cursor<'_>) -> Option<(String, AttrOp)> {
     }))
 }
 
+/// Replace predicates on private text with equally specific presence tests. Only the result
+/// of each test travels to the guest, not the original title or alternative text.
+pub fn guest_document(doc: &sheet_model::Document) -> sheet_model::Document {
+    let mut guest = doc.for_guests();
+    let mut rules: Vec<_> = guest.stylesheets.values_mut()
+        .flat_map(|s| s.rules.values_mut().map(|r| (&s.id, r)))
+        .filter(|(_, r)| r.selector.contains('[')).collect();
+    if rules.is_empty() { return guest; }
+    let mut prefix = String::from("data-sheet-guest-match-");
+    while rules.iter().any(|(_, r)| r.selector.contains(&prefix))
+        || doc.nodes.values().filter_map(sheet_model::Node::as_element).any(|el| el.attributes.keys().any(|k| k.starts_with(&prefix)))
+    {
+        prefix.push('-');
+    }
+    rules.sort_unstable_by(|(a, x), (b, y)| (a, &x.id).cmp(&(b, &y.id)));
+    let mut tests = Vec::new();
+    for (_, rule) in rules {
+        let src = &rule.selector;
+        let mut c = Cursor { s: src.as_bytes(), src, i: 0 };
+        let mut start = 0;
+        let mut rewritten = String::new();
+        while let Some(ch) = c.peek() {
+            c.i += 1;
+            if ch == b'\\' { c.i += 1; continue; }
+            if ch != b'[' { continue; }
+            let at = c.i - 1;
+            let Some((name, op)) = parse_attr(&mut c) else { break };
+            if !matches!(name.as_str(), "title" | "alt") { continue; }
+            let marker = format!("{prefix}{}", tests.len());
+            rewritten.push_str(&src[start..at]);
+            rewritten.push_str(&format!("[{marker}]"));
+            tests.push((name, op, marker));
+            start = c.i;
+        }
+        if start > 0 {
+            rewritten.push_str(&src[start..]);
+            rule.selector = rewritten;
+        }
+    }
+    if tests.is_empty() { return guest; }
+    for (id, node) in doc.nodes.iter() {
+        let Some(el) = node.as_element() else { continue };
+        if !el.attributes.contains_key("title") && !el.attributes.contains_key("alt") { continue; }
+        for (name, op, marker) in &tests {
+            if el.attributes.get(name.as_str()).is_some_and(|v| op.matches(v))
+                && let Some(sheet_model::Node::Element(e)) = guest.nodes.get_mut(id)
+            {
+                e.attributes.insert(marker.as_str().into(), String::new());
+            }
+        }
+    }
+    guest
+}
+
 fn parse_nth(arg: &str) -> Option<(i32, i32, Option<Vec<Selector>>)> {
     let lower = arg.to_ascii_lowercase();
     let bytes = lower.as_bytes();
@@ -444,16 +512,7 @@ fn compound_matches<E: Element>(c: &Compound, e: E, budget: &mut usize) -> bool 
     }
     for (name, op) in &c.attrs {
         let Some(v) = e.attr(name) else { return false };
-        let ok = match op {
-            AttrOp::Exists => true,
-            AttrOp::Equals(x) => v == x,
-            AttrOp::Includes(x) => v.split_ascii_whitespace().any(|w| w == x),
-            AttrOp::DashMatch(x) => v == x || v.starts_with(&format!("{x}-")),
-            AttrOp::Prefix(x) => !x.is_empty() && v.starts_with(x.as_str()),
-            AttrOp::Suffix(x) => !x.is_empty() && v.ends_with(x.as_str()),
-            AttrOp::Substring(x) => !x.is_empty() && v.contains(x.as_str()),
-        };
-        if !ok {
+        if !op.matches(v) {
             return false;
         }
     }

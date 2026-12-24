@@ -170,6 +170,17 @@ struct Entry {
 // Group by decode side so even thumbnail lookups can borrow a long data URL.
 type Slots = HashMap<u32, HashMap<Arc<str>, Entry>>;
 
+fn fit_supplied(pixels: &Pixels, side: u32) -> Option<Pixels> {
+    let (w, h) = pixels.size();
+    let longest = w.max(h);
+    if longest <= side { return Some(pixels.clone()); }
+    let scale = |n: u32| ((n as f64 * side as f64 / longest as f64).round() as u32).max(1);
+    let (width, height) = (scale(w), scale(h));
+    let (_, _, rgba) = pixels.to_rgba()?;
+    let bytes = rune::downsample_rgba(w, h, &rgba, width, height).ok()?;
+    Some(Pixels::from_rgba(width, height, bytes))
+}
+
 #[derive(Clone)]
 pub struct Images {
     slots: Arc<Mutex<Slots>>,
@@ -210,12 +221,18 @@ impl Images {
     /// Answers an `ask` with the image and its natural size, or `None` when it can't be shown.
     pub fn supply(&self, src: &str, image: Option<(Pixels, (f32, f32))>) {
         let Ok(mut slots) = self.slots.lock() else { return };
-        let Some(entry) = slots.get_mut(&MAX_SIDE).and_then(|m| m.get_mut(src)) else { return };
-        entry.slot = match image {
-            Some((pixels, size)) => Slot::Ready { pixels, size },
-            None => Slot::Failed(Failure { reason: "unavailable", detail: format!("could not load {}", short(src)) }),
-        };
+        let mut settled = false;
+        for (&side, entries) in slots.iter_mut() {
+            let Some(entry) = entries.get_mut(src).filter(|e| matches!(e.slot, Slot::Loading(_))) else { continue };
+            entry.slot = match image.as_ref().and_then(|(px, size)| Some((fit_supplied(px, side)?, *size))) {
+                Some((pixels, size)) => Slot::Ready { pixels, size },
+                None => Slot::Failed(Failure { reason: "unavailable", detail: format!("could not load {}", short(src)) }),
+            };
+            settled = true;
+        }
+        if !settled { return; }
         drop(slots);
+        self.sync_done.notify_all();
         self.generation.fetch_add(1, Ordering::Relaxed);
         if let Some(wake) = self.wake.get() { wake(); }
     }
@@ -264,13 +281,17 @@ impl Images {
 
     /// Forgets every image that failed to load, so the next ask loads it again (in the
     /// background for this store). Decoded and loading ones stay.
-    pub fn retry_failed(&self) {
+    pub fn retry_failed(&self) -> bool {
+        let mut cleared = false;
         if let Ok(mut slots) = self.slots.lock() {
             slots.retain(|_, entries| {
+                let before = entries.len();
                 entries.retain(|_, e| !matches!(e.slot, Slot::Failed(_)));
+                cleared |= before != entries.len();
                 !entries.is_empty()
             });
         }
+        cleared
     }
 
     /// How many images are held, decoded or not.
@@ -485,14 +506,15 @@ impl Images {
             drop(slots);
             return via.fetch(src, side);
         }
-        let entries = slots.entry(side).or_default();
         if let Some(ask) = &self.ask {
-            entries.insert(Arc::from(src), Entry { slot: Slot::Loading(LOADS.fetch_add(1, Ordering::Relaxed)), used });
+            let pending = slots.values().any(|m| m.get(src).is_some_and(|e| matches!(e.slot, Slot::Loading(_))));
+            slots.entry(side).or_default().insert(Arc::from(src), Entry { slot: Slot::Loading(LOADS.fetch_add(1, Ordering::Relaxed)), used });
             drop(slots);
-            ask(src);
+            if !pending { ask(src); }
             AWAITED.set(true);
             return None;
         }
+        let entries = slots.entry(side).or_default();
         if self.background {
             // Reserve under the lookup lock so concurrent first reads queue one decode.
             let token = LOADS.fetch_add(1, Ordering::Relaxed);

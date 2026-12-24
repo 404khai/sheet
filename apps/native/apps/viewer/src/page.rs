@@ -11,14 +11,27 @@ use sheet_render::outline::{Outline, outline};
 use sheet_render::paint::{Media, MediaFrame};
 use sheet_render::{Images, Paint};
 
+pub enum Program {
+    Loading,
+    Ready(ShaderSpec),
+    Failed,
+}
+
 /// The shaders of the page as Rune draws them, by node.
 #[derive(Default)]
 pub struct Shaders {
     pub reduced: bool,
-    /// WGSL by program, `None` while it is on its way.
-    pub sources: HashMap<&'static str, Option<ShaderSpec>>,
+    pub sources: HashMap<&'static str, Program>,
     pictures: HashMap<(&'static str, String), Pixels>,
     nodes: HashMap<NodeId, ElementShader>,
+}
+
+impl Shaders {
+    pub fn retry_failed(&mut self) -> bool {
+        let count = self.sources.len();
+        self.sources.retain(|_, p| !matches!(p, Program::Failed));
+        count != self.sources.len()
+    }
 }
 
 impl Media for Shaders {
@@ -73,8 +86,8 @@ impl PageView {
             let Some(id) = node.node_id() else { continue };
             let Some((shader, params)) = sheet_shaders::info(doc.nodes.get(id)) else { continue };
             let name = shader.name.as_str();
-            let source = shaders.sources.entry(name).or_insert_with(|| { ask(name); None });
-            let Some(source) = source else { continue };
+            let source = shaders.sources.entry(name).or_insert_with(|| { ask(name); Program::Loading });
+            let Program::Ready(source) = source else { continue };
             let src = params.image().unwrap_or_default().to_owned();
             let key = (name, src);
             if !shaders.pictures.contains_key(&key) {
