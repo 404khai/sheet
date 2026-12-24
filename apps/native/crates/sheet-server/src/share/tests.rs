@@ -26,7 +26,7 @@ fn waiting_guests_leave_render_workers_free_and_wake_on_the_shared_commit() {
     let other = db.create("Private").expect("design").id;
     let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
     let link = viewer.share(Target {
-        design: design.clone(), branch: None, branch_name: "Main".into(), page: None,
+        design: design.clone(), page: None,
     }).expect("link");
     let address = viewer.server.server_addr().to_ip().expect("loopback");
     let request = |route: &str, version: &str, guest: usize| {
@@ -86,7 +86,7 @@ fn viewer_bootstrap_has_one_rendered_crop_per_page_and_follows_saves() {
     db.apply(&design, 0, &tx, "test").expect("apply");
     let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
     let link = viewer.share(Target {
-        design: design.clone(), branch: None, branch_name: "Main".into(), page: Some("private-page".into()),
+        design: design.clone(), page: Some("private-page".into()),
     }).expect("link");
     let load = || {
         let response = link.design.page(&viewer.state, &db, None, Artwork::Atlas, None);
@@ -150,7 +150,7 @@ fn animated_shader_respects_occlusion_and_exposes_only_versioned_render_inputs()
     })).expect("transaction");
     db.apply(&design, 0, &tx, "test").expect("apply");
     let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
-    let link = viewer.share(Target { design, branch: None, branch_name: "Main".into(), page: None }).expect("link");
+    let link = viewer.share(Target { design, page: None }).expect("link");
     let request = |art, version: Option<&str>| link.design.page(&viewer.state, &db, Some(0), art, version);
     let image = request(Artwork::FastOverview, None).into_reader().into_inner();
     let split = image.iter().position(|&b| b == b'\n').expect("header");
@@ -173,13 +173,12 @@ fn animated_shader_respects_occlusion_and_exposes_only_versioned_render_inputs()
 }
 
 #[test]
-fn viewer_is_pinned_to_one_live_branch_and_serves_only_rendered_content() {
+fn viewer_is_pinned_to_one_live_design_and_serves_only_rendered_content() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("sheet.db");
     let db = Db::open(&path).expect("db");
     let design = db.create("Shared").expect("design").id;
-    let draft = db.create_draft(&design, "Review").expect("branch");
-    let target = Target { design: design.clone(), branch: Some(draft.id.clone()), branch_name: draft.name, page: None };
+    let target = Target { design: design.clone(), page: None };
     let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
     let link = viewer.share(target).expect("link");
     let addr = viewer.server.server_addr().to_ip().expect("loopback");
@@ -240,7 +239,6 @@ fn viewer_is_pinned_to_one_live_branch_and_serves_only_rendered_content() {
     };
     let first = data("page");
     assert_eq!(first["mime"], "image/webp");
-    assert_eq!(first["branch"], "Review");
     assert!(link.guests().is_empty(), "a download alone is not a visit");
     let session = data("session");
     assert_eq!(first["version"], session["version"]);
@@ -255,7 +253,7 @@ fn viewer_is_pinned_to_one_live_branch_and_serves_only_rendered_content() {
             "order":1, "attributes":{"data-name":"Card", "title":"sensitive"}, "styles":{"width":"80px","height":"60px","background":"blue"}
         }}]
     })).expect("transaction");
-    db.apply_draft_tx(&design, &draft.id, 0, &tx).expect("edit");
+    db.apply(&design, 0, &tx, "test").expect("edit");
     // The legacy detail route must also return the latest complete page.
     let page = data("detail/0");
     assert_eq!(page["mime"], "image/png");
@@ -281,7 +279,7 @@ fn viewer_is_pinned_to_one_live_branch_and_serves_only_rendered_content() {
         assert_eq!(tile(bad, &page["version"]).0, 404, "{bad}");
     }
     let other = db.create("Other").expect("second").id;
-    let new_link = || viewer.share(Target { design: other.clone(), branch: None, branch_name: "Main".into(), page: None }).expect("second link");
+    let new_link = || viewer.share(Target { design: other.clone(), page: None }).expect("second link");
     let second = new_link();
     let other_path = format!("/design/{other}/session");
     assert_eq!(get(&other_path).0, 403);
@@ -324,7 +322,7 @@ fn sharing_prewarms_all_pages_for_instant_page_switching() {
     db.apply(&design, 0, &tx, "test").expect("apply");
 
     let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
-    let link = viewer.share(Target { design: design.clone(), branch: None, branch_name: "Main".into(), page: None }).expect("link");
+    let link = viewer.share(Target { design: design.clone(), page: None }).expect("link");
 
     // Wait up to 10s for background pre-warmer to populate all 3 page overviews in RAM.
     let deadline = Instant::now() + Duration::from_secs(10);

@@ -7,8 +7,8 @@
    Use the returned `url` (`/api/asset/<id>`) rather than guessing a filename.
 2. If an image isn't available, Sheet has no MCP upload tool. The designer
    can drop it onto the canvas or add it through the Assets tab. Recheck the
-   library and tree before placing it to avoid duplicates. Ownership is at
-   design level, not branch level.
+   library and tree before placing it to avoid duplicates. Each upload
+   belongs to a design.
 3. For an `img`, set `alt`, reserve dimensions and choose `object-fit:cover`
    for an intentional crop or `contain` when the whole object must survive.
    Check the actual pixels. A valid box doesn't mean the intended image loaded.

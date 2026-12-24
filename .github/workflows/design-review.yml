@@ -3,7 +3,7 @@ name: Design review
 on:
   pull_request:
     paths:
-      - "design/design_*/**"
+      - "designs/**"
 
 permissions:
   contents: read
@@ -19,10 +19,11 @@ jobs:
     timeout-minutes: 35
     steps:
       # The project base can predate the renderer. Never execute the incoming head.
+      # Pin a commit whose `sheet git diff` reads designs/, or the report is empty.
       - uses: actions/checkout@v6
         with:
           repository: DeepanshuMishraa/sheet
-          ref: 2f91fb153e6d1c6d4d824347490bf952efabbfc0
+          ref: 37466db04070d88de6ba0bd9a40066cd295482ef
           persist-credentials: false
       - uses: ./.github/actions/setup-native
       - name: Build Sheet

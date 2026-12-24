@@ -1268,7 +1268,6 @@ impl App {
                 *addr,
                 dir,
                 &ed.design.id,
-                ed.branch.as_ref().map(|draft| draft.id.as_str()),
                 frame,
             )?;
             url.push_str(match mode {

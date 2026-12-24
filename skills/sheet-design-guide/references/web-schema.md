@@ -40,17 +40,15 @@ operation `type` values below are **not** standalone tools.
   previous transaction's result). A stale value returns `applied: false` with
   reason `stale`; nothing is written.
 - `transaction.id` is an idempotency key: reuse it only to retry the identical
-  transaction. `label` appears in history.
+  transaction. `label` names the undo step.
 - Operations run in order; the whole transaction applies or none of it does.
   1–2000 operations.
-- Omit `draftId` for Main. A branch write needs the active `draftId` beside
-  `designId`, not inside `transaction`.
 
 A committed write returns `{ applied: true, revision, changedNodeIds }`.
 Pass top-level `verbose: true` to include the full document on a new write.
 An identical retry already recorded returns `duplicate: true` and an empty
 `changedNodeIds`. `revision` and `originalRevision` refer to the first commit;
-`currentRevision` is the target's latest revision. Reusing the ID with a
+`currentRevision` is the design's latest revision. Reusing the ID with a
 different label, operation or operation order is a conflict, not a retry.
 JSON object key order doesn't matter. A stale write returns `{ applied: false, reason: "stale",
 revision }`. Re-read and replan before sending a new transaction.
@@ -64,7 +62,7 @@ Re-read and replan. A preview never reserves the revision or key. Remove
 
 `writeHtml` and `setText` accept the same optional revision check and a
 top-level `idempotencyKey` (non-blank, at most 256 characters). Keys are
-shared with transaction IDs within a design and target (Main or one draft).
+shared with transaction IDs within a design.
 The key identifies the request before layer IDs are allocated. Replaying a
 committed replacement returns its original `rootIds` even if the old target
 is gone. Use a different key for an intentional second copy. Omitting
@@ -266,9 +264,9 @@ placed with `position: absolute`, `left` and `top`. Pages made in the editor are
 open the same way (`overflow: visible`, transparent); pages made by `createPage`
 are bounded by default. Pass `open: true` to make one unbounded.
 
-- `createPage { designId, draftId?, name?, width?, height?, background?, open? }`
+- `createPage { designId, name?, width?, height?, background?, open? }`
   returns `pageId`, the page root node id.
-- `listPages { designId, draftId? }` returns `{revision, pages: [{pageId, name, bounded}]}`;
+- `listPages { designId }` returns `{revision, pages: [{pageId, name, bounded}]}`;
   `pageId: null` is the original page. Read a named page's node for dimensions.
 - Use `pageId` as `parentId` for `node.insert`, or pass it as `pageId` to
   `insertIcon` / `insertShader`, and as `rootId` to `getWebScreenshot` and
@@ -298,11 +296,11 @@ Path, Link, Button, Input. Set it with `node.patch`
 Prefer dedicated tools over hand-built nodes.
 
 - `searchIcons { query, library?, limit? }` then
-  `insertIcon { designId, draftId?, library, name, parentId?, color?, size?, strokeWidth? }`
+  `insertIcon { designId, library, name, parentId?, color?, size?, strokeWidth? }`
   inserts a validated `svg` node tagged `data-icon-library` / `data-icon-name`.
   Restyle with `styleIcon { designId, nodeId, color?, size?, strokeWidth? }`.
 - `listShaders` returns every Paper shader's name; `listShaders {shader}` adds
-  its params' type, range or options, and default. `insertShader { designId, draftId?, shader, parentId?,
+  its params' type, range or options, and default. `insertShader { designId, shader, parentId?,
   left?, top?, width?, height?, params? }` inserts a `div` tagged `data-shader` /
   `data-shader-params`; with no `parentId` it is a free-positioned top-level object. `styleShader { designId, nodeId, width?, height?, params? }`
   merges params over the current ones. Out-of-range numbers are clamped and

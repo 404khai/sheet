@@ -58,6 +58,40 @@ pub fn css_urls(value: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &s
     })
 }
 
+/// Points every reference to asset `from` in `value` at `to`.
+fn swap(value: &mut String, from: &str, to: &str) {
+    for prefix in ["/api/asset/", "asset:"] {
+        let mut at = 0;
+        while let Some(found) = value[at..].find(&format!("{prefix}{from}")) {
+            let start = at + found + prefix.len();
+            at = start + from.len();
+            // A longer ID can start with this one.
+            if !value[at..].starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+                value.replace_range(start..at, to);
+                at = start + to.len();
+            }
+        }
+    }
+}
+
+/// Points everything [`references`] finds under `from` at `to`.
+pub fn replace(doc: &mut Document, from: &str, to: &str) {
+    for (_, node) in doc.nodes.iter_mut() {
+        let Node::Element(element) = node else { continue };
+        for (key, value) in &mut element.attributes {
+            if matches!(key.as_str(), "src" | "href" | "xlink:href" | "poster" | "srcset" | "data-shader-params") {
+                swap(value, from, to);
+            }
+        }
+        element.styles.values_mut().for_each(|value| swap(value, from, to));
+    }
+    for sheet in doc.stylesheets.values_mut() {
+        for rule in sheet.rules.values_mut() {
+            rule.declarations.values_mut().for_each(|value| swap(value, from, to));
+        }
+    }
+}
+
 pub fn references(doc: &Document) -> BTreeSet<Cow<'_, str>> {
     let mut ids = BTreeSet::new();
     for node in doc.nodes.values() {

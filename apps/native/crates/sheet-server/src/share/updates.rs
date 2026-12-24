@@ -70,7 +70,7 @@ impl State {
                 // One indexed revision check per link, regardless of guest count.
                 let version = versions.entry(Arc::as_ptr(design)).or_insert_with(|| {
                     let target = &design.target;
-                    db.live_design_revision(&target.design, target.branch.as_deref()).ok().flatten()
+                    db.live_design_revision(&target.design).ok().flatten()
                         .and_then(|rev| design.version(db, rev).ok())
                 });
                 if now >= wait.until || design.revoked.load(Ordering::Acquire)

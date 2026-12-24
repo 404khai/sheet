@@ -13,7 +13,6 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 
 struct Snapshot {
     design: String,
-    draft: Option<String>,
     revision: i64,
     document: Arc<Document>,
 }
@@ -47,23 +46,21 @@ impl Shared {
 
     /// Pin the candidate until the SQLite query finishes. A newer commit may
     /// replace this entry between the query and decoding its result.
-    pub(super) fn latest(&self, design: &str, draft: Option<&str>) -> Option<(i64, Arc<Document>)> {
+    pub(super) fn latest(&self, design: &str) -> Option<(i64, Arc<Document>)> {
         let recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
-        recent.iter().rev().find(|s| {
-            s.design == design && s.draft.as_deref() == draft
-        }).map(|s| (s.revision, s.document.clone()))
+        recent.iter().rev().find(|s| s.design == design).map(|s| (s.revision, s.document.clone()))
     }
 
-    pub(super) fn get(&self, design: &str, draft: Option<&str>, revision: i64) -> Option<Arc<Document>> {
-        self.latest(design, draft).and_then(|(rev, doc)| (rev == revision).then_some(doc))
+    pub(super) fn get(&self, design: &str, revision: i64) -> Option<Arc<Document>> {
+        self.latest(design).and_then(|(rev, doc)| (rev == revision).then_some(doc))
     }
 
-    pub(super) fn remember(&self, design: &str, draft: Option<&str>, revision: i64, document: Arc<Document>) -> Arc<Document> {
+    pub(super) fn remember(&self, design: &str, revision: i64, document: Arc<Document>) -> Arc<Document> {
         // Coalesce concurrent cold reads to one identity. A delayed reader must
         // never evict a newer commit. Drop the old tree outside the lock.
         const KEPT: usize = 4;
         let mut recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
-        let old = if let Some(i) = recent.iter().position(|s| s.design == design && s.draft.as_deref() == draft) {
+        let old = if let Some(i) = recent.iter().position(|s| s.design == design) {
             match recent[i].revision.cmp(&revision) {
                 std::cmp::Ordering::Equal => return recent[i].document.clone(),
                 std::cmp::Ordering::Greater => return document,
@@ -74,7 +71,7 @@ impl Shared {
         } else {
             None
         };
-        recent.push(Snapshot { design: design.into(), draft: draft.map(str::to_owned), revision, document: document.clone() });
+        recent.push(Snapshot { design: design.into(), revision, document: document.clone() });
         drop(recent);
         drop(old);
         document
@@ -88,14 +85,14 @@ impl Shared {
     }
 
     /// Call only after SQLite has committed both the document and its transaction log.
-    pub(super) fn publish(&self, writer: MutexGuard<'_, ()>, design: &str, draft: Option<&str>, applied: &Applied) {
+    pub(super) fn publish(&self, writer: MutexGuard<'_, ()>, design: &str, applied: &Applied) {
         let Applied::Applied { revision, document, .. } = applied else { return };
-        self.remember(design, draft, *revision, document.clone());
+        self.remember(design, *revision, document.clone());
         drop(writer); // Never hold the write lock during a callback.
         self.signal();
     }
 
-    /// Other committed writes can invalidate a list or a version without
+    /// Other committed writes can invalidate a list without
     /// producing an Applied transaction to cache.
     pub(super) fn signal(&self) {
         let mut generation = self.generation.lock().unwrap_or_else(|e| e.into_inner());
@@ -110,7 +107,7 @@ impl Shared {
 }
 
 impl Db {
-    /// Drop the library's reference to this design and its drafts when its
+    /// Drop the library's reference to this design when its
     /// tab closes. Active readers keep their own immutable snapshots.
     pub fn release_snapshots(&self, design: &str) {
         let mut recent = self.shared.recent.lock().unwrap_or_else(|e| e.into_inner());
@@ -126,8 +123,8 @@ impl Db {
 
     /// A previously read revision, if it is still resident. This is only an
     /// identity hint for derived data. It says nothing about the current revision.
-    pub fn snapshot_at(&self, design: &str, draft: Option<&str>, revision: i64) -> Option<Arc<Document>> {
-        self.shared.get(design, draft, revision)
+    pub fn snapshot_at(&self, design: &str, revision: i64) -> Option<Arc<Document>> {
+        self.shared.get(design, revision)
     }
 
     /// Save is also used inside larger transactions. Only their outer commit

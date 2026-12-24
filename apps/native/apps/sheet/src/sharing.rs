@@ -79,8 +79,6 @@ struct Session {
 #[derive(Default)]
 pub struct Sharing {
     phase: Phase,
-    branch: Option<String>,
-    title: String,
     angle: f32,
     subdomain: rune::TextEdit,
     zone: Option<String>,
@@ -119,8 +117,6 @@ impl Sharing {
             let mut subdomain = rune::TextEdit::new(prefix);
             subdomain.set_selection(0, subdomain.text.len());
             ed.sharing = Self {
-                branch: ed.branch.as_ref().map(|b| b.id.clone()),
-                title: ed.target_name(),
                 angle: 0.,
                 subdomain,
                 zone: address.map(|(_, zone)| zone.to_owned()).or_else(|| ed.sharing.zone.take()),
@@ -169,10 +165,10 @@ impl Sharing {
 
     fn issue(&self, connection: Arc<Connection>, db: &sheet_db::Db, id: &str, page: &sheet_model::PageId) -> Result<Phase, String> {
         connection.check()?;
-        if !matches!(db.live_design_revision(id, self.branch.as_deref()), Ok(Some(_))) {
-            return Err("This design or branch is no longer available. Reopen the design and retry.".into());
+        if !matches!(db.live_design_revision(id), Ok(Some(_))) {
+            return Err("This design is no longer available. Reopen the design and retry.".into());
         }
-        let target = Target { design: id.into(), branch: self.branch.clone(), branch_name: self.title.clone(), page: page.clone() };
+        let target = Target { design: id.into(), page: page.clone() };
         let link = connection.viewer.share(target)?;
         let now = Instant::now();
         Ok(Phase::Live(Box::new(Session {
@@ -221,8 +217,8 @@ impl Sharing {
                 }
                 if session.checked.elapsed() > Duration::from_secs(2) {
                     session.connection.check()?;
-                    if !matches!(db.live_design_revision(id, self.branch.as_deref()), Ok(Some(_))) {
-                        return Err("The shared design or branch is unavailable. Sharing has stopped.".into());
+                    if !matches!(db.live_design_revision(id), Ok(Some(_))) {
+                        return Err("The shared design is unavailable. Sharing has stopped.".into());
                     }
                     session.checked = Instant::now();
                 }

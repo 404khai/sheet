@@ -45,7 +45,7 @@ Ask a connected MCP agent to call `captureWebsite` with a design ID and URL — 
 ```
 
 - The tool launches a temporary signed-out Chromium profile. Set `SHEET_CHROME` to your Chromium/Chrome executable path if auto-detection fails. On Linux, Chromium Snap uses a temporary profile under `~/snap/chromium/common` because Snap has a private `/tmp`. If AppArmor still blocks startup, [use a non-Snap browser](./troubleshooting.md#imports-and-browser-capture).
-- Pass `pageId` for a named page or `draftId` for an active draft.
+- Pass `pageId` for a named page.
 - Pass `replaceId` to capture into an existing top-level frame. The frame keeps its ID, name and position, so Compare shows it as modified. Its layers get new IDs, and `detachedComments` counts the open comments that pointed at the old ones. If the design changes during the capture, nothing is replaced. Pass `expectedRevision` to also refuse any change since your last read.
 - The temporary browser requests reduced motion to avoid capturing entrance animations midway. For sites still loading or animating, increase `waitMs` up to `8000`.
 - Set `fullPage: true` to capture already-loaded content below the fold.

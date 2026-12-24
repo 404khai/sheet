@@ -85,7 +85,7 @@ const links = [
   ['demo', 'cursor', 'Interactive editor'],
   ['import', 'layers', 'Import designs'],
   ['agents', 'agent', 'Connect an agent'],
-  ['review', 'comment', 'Review drafts'],
+  ['review', 'comment', 'Review edits'],
   ['play', 'play', 'Play a prototype'],
   ['export', 'code', 'Export code'],
   ['faq', 'book', 'FAQ'],

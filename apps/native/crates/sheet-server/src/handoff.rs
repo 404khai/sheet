@@ -19,8 +19,9 @@ pub const TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
 #[serde(rename_all = "camelCase")]
 pub struct Claims {
     pub design_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub draft_id: Option<String>,
+    /// Links made for a draft by older releases. They must not open the design.
+    #[serde(default, skip_serializing)]
+    draft_id: Option<String>,
     pub user_id: String,
     /// Seconds since the epoch.
     pub expires_at: i64,
@@ -82,11 +83,11 @@ pub(crate) fn proof(secret: &str, challenge: &str) -> Option<String> {
     Some(b64::encode_url(&mac.finalize().into_bytes()))
 }
 
-/// A link token for `design` (and branch `draft`), and when it expires (ms).
-pub fn create(secret: &str, design: &str, draft: Option<&str>) -> Result<(String, i64), String> {
+/// A link token for `design` and when it expires (ms).
+pub fn create(secret: &str, design: &str) -> Result<(String, i64), String> {
     let mut nonce = [0u8; 16];
     getrandom::getrandom(&mut nonce).map_err(|e| e.to_string())?;
-    let claims = Claims { design_id: design.into(), draft_id: draft.map(Into::into), user_id: sheet_db::LOCAL_USER.into(), expires_at: now_ms() / 1000 + TTL_SECONDS, nonce: b64::encode_url(&nonce) };
+    let claims = Claims { design_id: design.into(), draft_id: None, user_id: sheet_db::LOCAL_USER.into(), expires_at: now_ms() / 1000 + TTL_SECONDS, nonce: b64::encode_url(&nonce) };
     let payload = b64::encode_url(&serde_json::to_vec(&claims).map_err(|e| e.to_string())?);
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).map_err(|e| e.to_string())?;
     mac.update(payload.as_bytes());
@@ -111,21 +112,14 @@ pub fn read(secret: &str, token: &str) -> Option<Claims> {
     let ok = !claims.design_id.is_empty()
         && claims.design_id.len() <= 128
         && claims.user_id == sheet_db::LOCAL_USER
-        && claims.draft_id.as_ref().is_none_or(|d| !d.is_empty() && d.len() <= 128)
+        && claims.draft_id.is_none()
         && claims.expires_at > now_ms() / 1000;
     ok.then_some(claims)
 }
 
 fn target(db: &Db, claims: &Claims) -> Option<(String, Document, i64, i64)> {
     let main = db.get(&claims.design_id).ok()?;
-    let (document, revision, updated) = match &claims.draft_id {
-        Some(id) => {
-            let (d, _, doc) = db.draft(&claims.design_id, id).ok()?;
-            (doc, d.revision, d.updated_at)
-        }
-        None => (main.document, main.summary.revision, main.summary.updated_at),
-    };
-    Some((main.summary.name, document, revision, updated))
+    Some((main.summary.name, main.document, main.summary.revision, main.summary.updated_at))
 }
 
 pub(crate) fn references_asset(db: &Db, claims: &Claims, id: &str) -> bool {

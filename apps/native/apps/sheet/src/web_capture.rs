@@ -96,7 +96,7 @@ pub fn setting(t: &Theme, store: &Store) -> El {
 }
 
 pub fn prompt(app: &App, t: &Theme, height: f32) -> Option<El> {
-    if app.web_capture_snoozed || app.prefs.web_capture_opened || app.onboarding.is_some()
+    if app.web_capture_snoozed || app.prefs.web_capture_opened || app.onboarding.is_some() || app.git_tour.is_some()
         || app.settings.is_some() || app.palette.is_some() || app.db.is_err()
         || !matches!(&app.screen, Screen::Home(home) if home.confirm_delete.is_none())
     {

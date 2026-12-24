@@ -158,7 +158,7 @@ pub(crate) fn node_targets<'a>(doc: &Document, revision: i64, args: &'a Value) -
 
 pub(crate) fn read_nodes(doc: &Document, revision: i64, args: &Value) -> Out {
     let mut result = json!({
-        "status":"ready", "projection":"nodes", "designId":args["designId"], "draftId":args["draftId"],
+        "status":"ready", "projection":"nodes", "designId":args["designId"],
         "revision":revision, "nodes":{},
     });
     let (root, page) = match node_targets(doc, revision, args)? {

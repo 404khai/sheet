@@ -9,13 +9,13 @@ Keep workspace crates acyclic (`sheet-model` imports no database, rendering, or 
 | Path | Role |
 | --- | --- |
 | `apps/native/apps/sheet` | The Rune desktop app: design browser with live thumbnails, editor (layers, canvas, inspector, components, icons, shaders, comments, history, export, Play), settings, macOS menus; starts `sheet-server` and reloads when agents write |
-| `apps/native/crates/sheet-model` | Document source of truth (nodes, stylesheets, pages, frames, components, variable modes, interactions) matching the SQLite JSON shape; typed transactions with inverses; three-way branch merge; JSX/TSX compiler & sync refresh; HTML/CSS/React/Tailwind export |
+| `apps/native/crates/sheet-model` | Document source of truth (nodes, stylesheets, pages, frames, components, variable modes, interactions) matching the SQLite JSON shape; typed transactions with inverses; JSX/TSX compiler & sync refresh; HTML/CSS/React/Tailwind export |
 | `apps/native/crates/sheet-jsx` | Parses named JSX/TSX functions and locates source ranges without executing JavaScript |
 | `apps/native/crates/sheet-css` | CSS engine: values (colors, lengths, `calc()`, gradients, shadows, transforms), selectors & specificity, cascade with `!important`, custom properties and `var()`, media and `@container` queries, UA stylesheet, computed styles |
 | `apps/native/crates/sheet-layout` | CSS layout on [Taffy](https://github.com/DioxusLabs/taffy): block, flex, grid, absolute, two-pass `calc()`, replaced elements, and inline formatting for styled rich text |
 | `apps/native/crates/sheet-render` | Paints laid-out boxes as Rune elements (`paint.rs`) for the canvas, thumbnails, and icon previews, plus offscreen GPU PNG/JPG/WebP captures of a page or node |
-| `apps/native/crates/sheet-db` | SQLite schema (`rusqlite`), designs, branches (drafts), versions, comments & attachments, content-addressed large assets (`> 8 MiB`), compare-and-swap saves, idempotent `canvas_transaction` log |
-| `apps/native/crates/sheet-server` | Loopback Streamable HTTP (port 4101 in dev, 4100 in release) and `--stdio` MCP server (`sheet-mcp`), 72 tools (`tools.json`), agent sessions & presence, `/ready`, `/api/asset/:id`, `/api/handoff/:token`, `/api/play/:token`, `/api/capture` |
+| `apps/native/crates/sheet-db` | SQLite schema (`rusqlite`), designs, project files and their Git history, comments & attachments, content-addressed large assets (`> 8 MiB`), compare-and-swap saves, idempotent `canvas_transaction` log |
+| `apps/native/crates/sheet-server` | Loopback Streamable HTTP (port 4101 in dev, 4100 in release) and `--stdio` MCP server (`sheet-mcp`), 56 tools (`tools.json`), agent sessions & presence, `/ready`, `/api/asset/:id`, `/api/handoff/:token`, `/api/play/:token`, `/api/capture` |
 | `apps/native/crates/sheet-figma` | Figma clipboard, `.fig` file, and REST API import into editable layers, components, and variable modes |
 | `apps/native/crates/sheet-icons` | Compressed Hugeicons (6,990) and Lucide (2,100) data: search, editable `svg` node generation, restyling |
 | `apps/native/crates/sheet-shaders` | 30 Paper shaders: parameter registry, GLSL-to-WGSL translation via `naga`, GPU renderer, live player thread |
@@ -27,7 +27,7 @@ Keep workspace crates acyclic (`sheet-model` imports no database, rendering, or 
 
 ### View-only sharing
 
-Shared tabs reuse a single loopback viewer and Cloudflare connection. Each tab owns one revocable credential scoped to a design and branch. The viewer opens the selected page first via `/fast`. The response carries one line of JSON metadata followed by a PNG or WebP image at up to 2× resolution, capped at 4,194,304 pixels and 8,192 pixels per side.
+Shared tabs reuse a single loopback viewer and Cloudflare connection. Each tab owns one revocable credential scoped to a design. The viewer opens the selected page first via `/fast`. The response carries one line of JSON metadata followed by a PNG or WebP image at up to 2× resolution, capped at 4,194,304 pixels and 8,192 pixels per side.
 
 When zoom and display density exceed the decoded resolution, the viewer requests visible 1,024-pixel PNG tiles. Panning reuses overlapping downloads and recently decoded tiles. The desktop caches up to 24 prepared layouts and 128 MiB of responses per link. A single worker handles versioned `/session` waits across guests, waking on database commits and rechecking external changes every 250 ms. The viewer coalesces saves, decodes the current page before swapping it in, and retires the previous revision's tiles.
 
@@ -98,7 +98,7 @@ SHEET_SCENE_DESIGN="Crypto Profile Card" target/debug/sheet --snap editor.png --
 target/debug/sheet --script drag.json --scene editor --snap after.png --at 2
 ```
 
-- `--scene <name>` selects a built-in scene (for example `editor`, `inspector`, `component`, `layers`, `motion`, `settings`, `palette`, `dark`, `welcome`, `update-offer`, `update-progress`).
+- `--scene <name>` selects a built-in scene (for example `editor`, `inspector`, `component`, `layers`, `motion`, `settings`, `palette`, `dark`, `welcome`, `git-tour`, `update-offer`, `update-progress`).
 - `SHEET_SCENE_DESIGN` picks the design by name or ID (otherwise the most recently edited design opens).
 - `--realtime` lets live Paper shaders step on wall-clock time during a snapshot.
 
@@ -160,7 +160,7 @@ new imports against each other and earlier imports in both directions on a worke
 Nothing opens when there are no matches. A single direction is recommended with
 file names, counts, **Review** and **Link all verified** actions. Multiple directions
 require choosing a direction to review. **Not now** leaves the design untouched;
-links are only applied after explicit consent. Changing the design, tab, branch or
+links are only applied after explicit consent. Changing the design, tab or
 revision dismisses an outdated review.
 
 On Main, choose **File → Review Component Links…**
