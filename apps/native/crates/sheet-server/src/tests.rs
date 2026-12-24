@@ -1789,8 +1789,8 @@ fn browser_capture_is_logged_under_the_agent_or_person_who_made_it() {
         {"name":"box","x":10,"y":20,"width":300,"height":120,"styles":{},"raster":false}
     ]});
     let design = db.create("Canvas").expect("design").id;
-    let snapshot: crate::capture::Snapshot = serde_json::from_value(body.clone()).expect("snapshot");
-    let result = snapshot.import(&db, "Codex", Some(&design), None).unwrap_or_else(|e| panic!("{}", e.0));
+    let args = json!({"designId":design});
+    let (result, ..) = crate::capture::capture_with(&db, "Codex", &args, || (), |_| Ok(serde_json::from_value(body.clone())?)).unwrap_or_else(|e| panic!("{}", e.0));
     let revision = result["revision"].as_i64().expect("revision");
     assert_eq!(db.recent_agent_edit(&design, revision).expect("recent edit").as_deref(), Some("Codex"));
 
@@ -1874,6 +1874,285 @@ fn browser_capture_names_the_drawn_font_and_keeps_the_line_and_effects() {
     assert_eq!(import(text("\"Missing Mono\", monospace", drawn))["font-family"], "monospace, \"Missing Mono\", monospace");
 }
 
+/// A page as Chrome measures it: a picture, and a box holding one line of text.
+fn measured_page(text: &str, width: u32, height: u32) -> Value {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(width, height, image::Rgba([180, 40, 40, 255])).write_to(&mut png, image::ImageFormat::Png).expect("screenshot");
+    json!({"name":"Fixture","width":width,"height":height,"png":sheet_db::b64::encode(png.get_ref()),"layers":[
+        {"name":"picture","x":0,"y":0,"width":80,"height":40,"styles":{},"raster":true},
+        {"name":"box","x":10,"y":50,"width":300,"height":60,"styles":{"background-color":"rgb(20, 60, 120)"},"raster":false},
+        {"name":"label","parent":1,"x":20,"y":60,"width":200,"height":20,"styles":{"color":"white","font-size":"16px"},"text":text,"raster":false}
+    ]})
+}
+
+/// `captureWebsite` with `page` in place of Chrome. `meanwhile` runs while Chrome would.
+fn capture_page(db: &sheet_db::Db, args: &Value, page: Value, meanwhile: impl FnOnce()) -> Result<(Value, sheet_db::Applied), String> {
+    crate::capture::capture_with(db, "Agent", args, || (), |_| {
+        meanwhile();
+        Ok(serde_json::from_value(page)?)
+    }).map(|(reply, applied, ())| (reply, applied)).map_err(|e| e.0)
+}
+
+fn edit_design(db: &sheet_db::Db, design: &str, ops: Vec<sheet_model::Operation>) {
+    let revision = db.live_design_revision(design).expect("read").expect("revision");
+    let applied = db.apply_canvas(design, revision, &sheet_model::Transaction::new("Edit", ops), "editor", None).expect("edit");
+    assert!(matches!(applied, sheet_db::Applied::Applied { .. }));
+}
+
+#[test]
+fn browser_capture_replaces_a_frame_in_place() {
+    use sheet_db::Applied;
+    use sheet_model::{LayerState, Operation, ops::NodePatch};
+    use sheet_render::capture::review;
+
+    let db = sheet_db::Db::in_memory().expect("database");
+    let design = db.create("Site").expect("design").id;
+    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let page = ctx.call("createPage", &json!({"designId":design,"name":"Web","open":true})).unwrap_or_else(|e| panic!("{}", e.0))["pageId"].clone();
+    let first = capture_page(&db, &json!({"designId":design,"pageId":page}), measured_page("First", 400, 200), || ()).expect("first capture").0;
+    assert!(first.get("replaced").is_none() && first.get("detachedComments").is_none(), "{first}");
+    let frame = first["frameId"].as_str().expect("frame").to_owned();
+    // What a person did to the frame since, and a neighbour to keep.
+    let picture = {
+        let doc = db.current_design(&design).expect("design").1;
+        doc.index().children(&frame)[0].clone()
+    };
+    edit_design(&db, &design, vec![
+        Operation::NodePatch { id: frame.clone(), patch: NodePatch::Element {
+            tag: None,
+            attributes: [("data-name", "Home"), ("data-sheet-device", "iphone-18-pro")].map(|(k, v)| (k.to_owned(), Some(v.to_owned()))).into(),
+            styles: [("left", "321px"), ("top", "45.5px"), ("border-radius", "12px")].map(|(k, v)| (k.to_owned(), Some(v.to_owned()))).into(),
+        } },
+        Operation::LayerSetState { id: picture, state: LayerState { hidden: true, locked: false } },
+    ]);
+    ctx.call("createFrame", &json!({"designId":design,"pageId":page,"name":"Beside"})).unwrap_or_else(|e| panic!("{}", e.0));
+    let load = || crate::tools::load(&db, &design).unwrap_or_else(|e| panic!("{}", e.0));
+    let compare = |before: &std::sync::Arc<sheet_model::Document>, after: &std::sync::Arc<sheet_model::Document>| {
+        let images = |doc| sheet_render::Images::embedded(crate::tools::design_images(&db, doc).asset_source());
+        let result = review::compare(before.clone(), &images(before), after.clone(), &images(after)).expect("comparison");
+        assert!(!result.incomplete);
+        result.changes.iter().map(|c| (c.kind(), c.before.as_ref().map(|f| f.label.clone()), c.after.as_ref().map(|f| f.label.clone()))).collect::<Vec<_>>()
+    };
+
+    {
+        let (before, revision) = load();
+        let args = json!({"designId":design,"replaceId":frame,"expectedRevision":revision});
+        let (result, applied) = capture_page(&db, &args, measured_page("Second", 500, 300), || ()).expect("replacement");
+        let (after, now) = load();
+        assert_eq!(now, revision + 1);
+        assert_eq!(result, json!({"designId":design,"revision":now,"frameId":frame,"name":"Home","left":321.0,"top":45.5,"width":500,"height":300,
+            "layers":3,"images":1,"textRuns":1,"replaced":true,"detachedComments":0}));
+
+        // Only the size of the frame itself changed. The neighbour did not.
+        let mut kept = before.element(&frame).expect("frame").clone();
+        assert_eq!(kept.parent_id.as_deref(), page.as_str());
+        kept.styles.insert("width".into(), "500px".into());
+        kept.styles.insert("height".into(), "300px".into());
+        assert_eq!(after.element(&frame), Some(&kept));
+        let old = before.descendants(&before.index(), &frame);
+        let new = after.descendants(&after.index(), &frame);
+        assert_eq!((old.len(), new.len()), (4, 4));
+        assert!(old.iter().all(|id| !after.nodes.contains_key(id)));
+        assert_eq!(before.nodes.len(), after.nodes.len());
+        assert!(before.nodes.values().filter(|n| n.id() != frame && !old.contains(&n.id().to_owned())).all(|n| after.nodes.get(n.id()) == Some(n)));
+        let html = after.to_html();
+        assert!(html.contains("Second") && !html.contains("First"));
+        let src = new.iter().find_map(|id| after.element(id)?.attributes.get("src").cloned()).expect("picture");
+        assert!(db.asset_bytes(src.trim_start_matches("/api/asset/")).expect("asset").is_some());
+
+        // A frame only one side has reads as Added or Removed. This one is on both.
+        let label = Some("Web / Home".to_owned());
+        assert_eq!(compare(&before, &after), [("Modified", label.clone(), label)]);
+
+        // Presence reports every layer written, the frame first and the removed ones last.
+        let Applied::Applied { changed, inverse, .. } = applied else { panic!("not applied") };
+        assert_eq!(changed[0], frame);
+        assert!(new.iter().all(|id| changed[1..5].contains(id)) && old.iter().all(|id| changed[5..].contains(id)));
+
+        // One undo brings back every layer, its order and its hidden state.
+        db.apply_canvas(&design, now, &inverse, "editor", None).expect("undo");
+        let mut undone = (*load().0).clone();
+        // The store stamps the time of every save to Main, an undo included.
+        undone.metadata.updated_at = before.metadata.updated_at;
+        assert!(undone == *before, "undo restores the document exactly");
+    }
+
+    // Without replaceId the same page is a second frame.
+    let (before, _) = load();
+    let added = capture_page(&db, &json!({"designId":design,"pageId":page}), measured_page("Second", 500, 300), || ()).expect("second capture").0;
+    assert_ne!(added["frameId"], frame);
+    assert_eq!(compare(&before, &load().0), [("Added", None, Some("Web / Fixture".to_owned()))]);
+    assert_eq!(crate::tools::touched_nodes("captureWebsite", &json!({"replaceId":frame})), [frame.clone()]);
+
+    // A frame that lost its name takes the name of the page.
+    edit_design(&db, &design, vec![Operation::NodePatch { id: frame.clone(), patch: NodePatch::Element {
+        tag: None, attributes: [("data-name".to_owned(), Some(" ".to_owned()))].into(), styles: Default::default(),
+    } }]);
+    let named = capture_page(&db, &json!({"designId":design,"replaceId":frame}), measured_page("Third", 500, 300), || ()).expect("unnamed frame").0;
+    assert_eq!(named["name"], "Fixture");
+    assert_eq!(load().0.layer_name(&frame), "Fixture");
+}
+
+#[test]
+fn browser_capture_refuses_a_bad_destination_before_chrome_starts() {
+    use sheet_model::{LayerState, Operation};
+
+    let db = sheet_db::Db::in_memory().expect("database");
+    let design = db.create("Guards").expect("design").id;
+    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let call = |name: &str, args: Value| ctx.call(name, &args).unwrap_or_else(|e| panic!("{name}: {}", e.0));
+    let page = call("createPage", json!({"designId":design,"open":true}))["pageId"].clone();
+    let module = "export function Tag() { return <div><i>New</i></div> }";
+    let revision = db.revision(&design).expect("read").expect("revision");
+    call("importComponent", json!({"designId":design,"expectedRevision":revision,"symbol":"Tag","path":"src/Tag.tsx","code":module}));
+    let write = |html: &str| call("writeHtml", json!({"designId":design,"html":html}))["rootIds"][0].as_str().expect("root").to_owned();
+    let frame = write("<main style='width:200px;height:100px'><p>Copy</p></main>");
+    let instance = write("<Tag></Tag>");
+    let holds_instance = write("<main style='width:200px;height:100px'><section><Tag></Tag></section></main>");
+    let image = write("<img src='/api/asset/none' style='width:20px;height:20px'>");
+    let void_el = write("<br>");
+    let audio = write("<audio style='width:200px;height:40px'></audio>");
+    let locked = write("<main style='width:200px;height:100px'><p>Copy</p></main>");
+    let holds_locked = write("<main style='width:200px;height:100px'><section><p>Copy</p></section></main>");
+    let doc = db.current_design(&design).expect("design").1;
+    let child = |id: &str| doc.index().children(id)[0].clone();
+    let nested = child(&frame);
+    let locked_layer = child(&child(&holds_locked));
+    let template = doc.components.values().next().expect("component").template_root_ids[0].clone();
+    let lock = |id: &str| Operation::LayerSetState { id: id.to_owned(), state: LayerState { locked: true, hidden: false } };
+    edit_design(&db, &design, vec![lock(&locked), lock(&locked_layer)]);
+    let before = db.get(&design).expect("design").document;
+    let revision = db.revision(&design).expect("read").expect("revision");
+
+    // Chrome's own first check rejects this address, so any other error came before it.
+    let url = "file:///never-opened";
+    let chrome = "Use an HTTP or HTTPS URL";
+    let refused = |mut args: Value| {
+        args["designId"] = json!(design);
+        args["url"] = json!(url);
+        ctx.call("captureWebsite", &args).err().unwrap_or_else(|| panic!("accepted {args}")).0
+    };
+    for (args, reason) in [
+        (json!({"replaceId":frame,"pageId":page}), "Choose only one destination"),
+        (json!({"replaceId":" "}), "non-blank `replaceId`"),
+        (json!({"replaceId":null}), "`replaceId` is required"),
+        (json!({"replaceId":"element_gone"}), "not in this design"),
+        (json!({"replaceId":page}), "not a top-level frame"),
+        (json!({"replaceId":nested}), "not a top-level frame"),
+        (json!({"replaceId":image}), "not a top-level frame"),
+        (json!({"replaceId":void_el}), "not a top-level frame"),
+        (json!({"replaceId":audio}), "not a top-level frame"),
+        (json!({"replaceId":frame,"draftId":"draft_1"}), "no drafts"),
+        (json!({"replaceId":template}), "is a component or contains one"),
+        (json!({"replaceId":instance}), "is a component or contains one"),
+        (json!({"replaceId":holds_instance}), "is a component or contains one"),
+        (json!({"replaceId":locked}), locked.as_str()),
+        (json!({"replaceId":holds_locked}), locked_layer.as_str()),
+        (json!({"replaceId":frame,"expectedRevision":revision - 1}), "changed (now at revision"),
+        (json!({"expectedRevision":revision + 1}), "changed (now at revision"),
+        (json!({"expectedRevision":-1}), "non-negative integer"),
+        (json!({"pageId":frame}), "existing page"),
+    ] {
+        let error = refused(args.clone());
+        assert!(error.contains(reason) && !error.contains(chrome), "{args}: {error}");
+    }
+    for id in [&locked, &holds_locked] {
+        assert!(refused(json!({"replaceId":id})).contains("is locked"));
+    }
+    // Good destinations do reach Chrome.
+    for args in [json!({}), json!({"pageId":page}), json!({"replaceId":frame}), json!({"replaceId":frame,"expectedRevision":revision})] {
+        assert!(refused(args.clone()).contains(chrome), "{args}");
+    }
+    // A capture whose only raster crop rounds to zero pixels never erases existing children.
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("png");
+    let empty_raster = json!({
+        "name": "Tiny", "width": 100, "height": 100,
+        "png": crate::base64_encode(&png.into_inner()),
+        "layers": [{"name": "dot", "x": 0.0, "y": 0.0, "width": 0.1, "height": 10.0, "raster": true, "styles": {}}],
+    });
+    let err = capture_page(&db, &json!({"designId":design,"replaceId":frame}), empty_raster.clone(), || ()).expect_err("zero-layer replacement");
+    assert!(err.contains("No visible layers survived capture"), "{err}");
+    assert!(db.get(&design).expect("design").document == before);
+    // Nor does it leave an empty design behind.
+    let designs = || db.list(sheet_db::Listing::Active).expect("designs").len();
+    let count = designs();
+    let err = crate::capture::extension(&db, empty_raster.to_string().as_bytes(), false).expect_err("zero-layer design").0;
+    assert!(err.contains("No visible layers survived capture"), "{err}");
+    assert_eq!(designs(), count);
+}
+
+#[test]
+fn browser_capture_never_replaces_edits_made_while_chrome_runs() {
+    use sheet_model::{Operation, ops::NodePatch};
+
+    let db = sheet_db::Db::in_memory().expect("database");
+    let design = db.create("Race").expect("design").id;
+    let first = capture_page(&db, &json!({"designId":design}), measured_page("First", 400, 200), || ()).expect("first capture").0;
+    let frame = first["frameId"].as_str().expect("frame");
+    let text = {
+        let doc = db.current_design(&design).expect("design").1;
+        doc.descendants(&doc.index(), frame).into_iter().find(|id| doc.element(id).is_none()).expect("text")
+    };
+    let read = || crate::tools::load(&db, &design).unwrap_or_else(|e| panic!("{}", e.0));
+    let reword = |copy: &str| edit_design(&db, &design, vec![Operation::NodePatch { id: text.clone(), patch: NodePatch::Text { text: copy.to_owned() } }]);
+    let revision = read().1;
+    for (copy, guard) in [("Reviewed once", json!({"replaceId":frame})), ("Reviewed twice", json!({"replaceId":frame,"expectedRevision":revision + 1})), ("Reviewed again", json!({"expectedRevision":revision + 2}))] {
+        let mut args = guard.clone();
+        args["designId"] = json!(design);
+        let at = read().1;
+        let error = capture_page(&db, &args, measured_page("Second", 500, 300), || reword(copy)).expect_err("a stale capture");
+        assert!(error.contains(&format!("now at revision {}", at + 1)) && error.contains("retry"), "{guard}: {error}");
+        let (doc, now) = read();
+        assert_eq!(now, at + 1);
+        assert!(doc.to_html().contains(copy) && !doc.to_html().contains("Second"), "{guard}");
+    }
+    // Adding a frame deletes nothing, so it still lands beside the newer edit.
+    let args = json!({"designId":design});
+    capture_page(&db, &args, measured_page("Beside", 500, 300), || reword("Newest")).expect("an added frame");
+    let html = read().0.to_html();
+    assert!(html.contains("Newest") && html.contains("Beside"));
+}
+
+#[test]
+fn browser_capture_counts_the_open_comments_a_replacement_detaches() {
+    use sheet_db::comments::{Anchor, NewComment};
+
+    let db = sheet_db::Db::in_memory().expect("database");
+    let design = db.create("Review").expect("design").id;
+    let capture = |text: &str| capture_page(&db, &json!({"designId":design}), measured_page(text, 400, 200), || ()).expect("capture").0["frameId"].as_str().expect("frame").to_owned();
+    let (frame, other) = (capture("First"), capture("Other"));
+    let doc = db.current_design(&design).expect("design").1;
+    let layers = doc.descendants(&doc.index(), &frame);
+    let outside = doc.index().children(&other)[0].clone();
+    let comment = |anchor: Anchor, assign| db.create_comment_thread(&design, NewComment { anchor, label: "Layer", body: "Look here", author: "user", markup: Vec::new(), assign }).expect("comment").id;
+    let on = |id: &str| Anchor::Node { node_id: id.to_owned(), at: None, fallback: None };
+    let around = |ids: &[&str]| Anchor::Region { page_id: None, rect: [0., 0., 10., 10.], node_ids: ids.iter().map(|&id| id.to_owned()).collect() };
+
+    // Three open threads point at layers that go.
+    comment(on(&layers[0]), None);
+    comment(on(&layers[1]), Some("claude"));
+    comment(around(&[&frame, &layers[2], &outside]), None);
+    // The frame and other layers stay, and closed threads need no one.
+    comment(on(&frame), None);
+    comment(around(&[&frame, &outside]), None);
+    comment(on(&outside), None);
+    comment(Anchor::Canvas { page_id: None, at: [1., 1.] }, None);
+    db.set_comment_resolved(&design, &comment(on(&layers[0]), None), true).expect("resolve");
+    db.dismiss_comment(&design, &comment(on(&layers[0]), None)).expect("dismiss");
+
+    // The layers of the first replacement hold no comments, so the second detaches none.
+    for count in [3, 0] {
+        let args = json!({"designId":design,"replaceId":frame});
+        let result = capture_page(&db, &args, measured_page("Second", 400, 200), || ()).expect("replacement").0;
+        assert_eq!((&result["replaced"], &result["detachedComments"]), (&json!(true), &json!(count)), "{args}");
+    }
+}
+
 #[test]
 #[ignore = "requires Chrome or SHEET_CHROME"]
 fn chrome_captures_a_rendered_page_into_one_frame() {
@@ -1890,7 +2169,7 @@ fn chrome_captures_a_rendered_page_into_one_frame() {
     let db = sheet_db::Db::in_memory().expect("database");
     let design = db.create("Canvas").expect("design");
     let args = json!({"designId":design.id,"url":url,"width":640,"height":480,"fullPage":true});
-    let result = crate::capture::capture(&db, "Codex", &args).unwrap_or_else(|e| panic!("{}", e.0));
+    let (result, ..) = crate::capture::capture(&db, "Codex", &args, || ()).unwrap_or_else(|e| panic!("{}", e.0));
     fixture.join().expect("fixture");
     assert_eq!(db.recent_agent_edit(&design.id, design.revision + 1).expect("recent edit").as_deref(), Some("Codex"));
     assert_eq!(result["images"], 1);
@@ -1901,6 +2180,36 @@ fn chrome_captures_a_rendered_page_into_one_frame() {
     let html = doc.to_html();
     assert!(html.contains("Editable") && html.contains("heading") && html.contains("Below fold") && html.contains("Search"));
     assert!(html.contains("/api/asset/") && !html.contains("private"));
+}
+
+#[test]
+#[ignore = "requires Chrome or SHEET_CHROME"]
+fn chrome_captures_an_updated_page_into_the_same_frame() {
+    let server = tiny_http::Server::http("127.0.0.1:0").expect("fixture");
+    let url = format!("http://{}/", server.server_addr());
+    let fixture = std::thread::spawn(move || {
+        let mut versions = ["Old headline", "New headline"].into_iter().peekable();
+        while versions.peek().is_some() {
+            let request = server.recv_timeout(std::time::Duration::from_secs(12)).expect("request").expect("navigation");
+            let headline = if request.url() == "/" { versions.next().expect("version") } else { "" };
+            let html = format!("<title>Fixture</title><style>body{{margin:0}}main{{background:#124578;height:300px;color:white}}</style><main>{headline}</main>");
+            let header = tiny_http::Header::from_bytes("Content-Type", "text/html").expect("header");
+            request.respond(tiny_http::Response::from_string(html).with_header(header)).expect("fixture");
+        }
+    });
+    let db = sheet_db::Db::in_memory().expect("database");
+    let design = db.create("Canvas").expect("design").id;
+    let agent = crate::Agent { session: String::new(), kind: crate::AgentKind::Other, name: "Agent".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let call = |args: Value| ctx.call("captureWebsite", &args).unwrap_or_else(|e| panic!("{}", e.0));
+    let first = call(json!({"designId":design,"url":url,"width":640,"height":480}));
+    let second = call(json!({"designId":design,"url":url,"width":800,"height":600,"replaceId":first["frameId"],"expectedRevision":first["revision"]}));
+    fixture.join().expect("fixture");
+    assert_eq!((&second["frameId"], &second["replaced"], &second["width"]), (&first["frameId"], &json!(true), &json!(800)));
+    let doc = db.get(&design).expect("design").document;
+    assert_eq!(doc.roots, [first["frameId"].as_str().expect("frame")]);
+    let html = doc.to_html();
+    assert!(html.contains("New headline") && !html.contains("Old headline"));
 }
 
 #[test]

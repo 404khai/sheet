@@ -875,6 +875,15 @@ impl Db {
         self.apply_import_with_progress_as(design, expected, tx, author, assets, &mut |_, _| {})
     }
 
+    /// Like `apply_import_as`, with what `read` finds in the same transaction, so nothing
+    /// another writer does to the design's comments falls in between. Skipped when stale.
+    pub fn apply_import_then<T>(
+        &self, design: &str, expected: i64, tx: &sheet_model::Transaction, author: &str, assets: &[ImportAsset<'_>],
+        read: impl FnOnce(&Self) -> Result<Option<T>, DbError>,
+    ) -> Result<(Applied, Option<T>), DbError> {
+        self.import(design, expected, tx, author, assets, &mut |_, _| {}, read)
+    }
+
     /// Like `apply_import`, with operation progress for a background import worker.
     /// Asset writes, revision checks and publication keep the same atomic transaction.
     pub fn apply_import_with_progress(&self, design: &str, expected: i64, tx: &sheet_model::Transaction, assets: &[ImportAsset<'_>], progress: &mut dyn FnMut(usize, usize)) -> Result<Applied, DbError> {
@@ -884,19 +893,29 @@ impl Db {
     /// Like `apply_import_with_progress`, logged as the work of `author`.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_import_with_progress_as(&self, design: &str, expected: i64, tx: &sheet_model::Transaction, author: &str, assets: &[ImportAsset<'_>], progress: &mut dyn FnMut(usize, usize)) -> Result<Applied, DbError> {
+        Ok(self.import(design, expected, tx, author, assets, progress, |_| Ok(None::<()>))?.0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn import<T>(
+        &self, design: &str, expected: i64, tx: &sheet_model::Transaction, author: &str, assets: &[ImportAsset<'_>],
+        progress: &mut dyn FnMut(usize, usize), read: impl FnOnce(&Self) -> Result<Option<T>, DbError>,
+    ) -> Result<(Applied, Option<T>), DbError> {
         let writer = self.shared.writer();
         let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(sql("begin import"))?;
         let applied = self.apply_main_progress_locked(design, expected, tx, author, progress)?;
         let mut files = Vec::new();
         let result = (|| {
+            let mut found = None;
             if matches!(applied, Applied::Applied { .. }) {
                 for asset in assets {
                     self.save_asset(Some(design), &asset.id, &asset.name, asset.media_type, asset.bytes, &mut files)?;
                 }
+                found = read(self)?;
             }
             write.commit().map_err(sql("commit import"))?;
             self.shared.publish(writer, design, &applied);
-            Ok(applied)
+            Ok((applied, found))
         })();
         if result.is_err() && !files.is_empty() {
             let _ = self.reclaim_asset_files(files.iter().map(String::as_str));

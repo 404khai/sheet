@@ -385,8 +385,15 @@ async function receiver(t: TestContext, html: string, reply: (posts: Post[]) => 
   await once(server, 'listening')
   t.after(() => { server.close(); server.closeAllConnections() })
   const extension = await browser.installExtension(resolve('dist'))
-  // Its toolbar button does nothing until the worker runs.
-  await (await browser.waitForTarget(target => target.type() === 'service_worker')).worker()
+  // Chrome drops a press of its toolbar button until the worker listens for one.
+  const worker = await (await browser.waitForTarget(target => target.type() === 'service_worker')).worker()
+  const listening = await worker!.evaluate(async () => {
+    for (let i = 0; i < 1000 && !chrome.action.onClicked.hasListeners(); i++) await new Promise(done => setTimeout(done, 10))
+    // Chrome answers in order, so by now it knows about the listener too.
+    await chrome.action.getBadgeText({})
+    return chrome.action.onClicked.hasListeners()
+  })
+  assert.ok(listening, 'the extension worker started')
   const tab = await browser.newPage()
   t.after(() => tab.close())
   await tab.goto('http://localhost:4100/')

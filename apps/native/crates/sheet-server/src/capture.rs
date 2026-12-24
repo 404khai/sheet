@@ -6,17 +6,21 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sheet_db::{Applied, Db, ImportAsset};
 use sheet_model::{
-    ElementNode, NAME_ATTRIBUTE, Namespace, Node, Operation, TextNode, Transaction,
-    frames::{FrameSpec, frame_node},
+    ApplyError, Document, ElementNode, NAME_ATTRIBUTE, Namespace, Node, NodeId, Operation, TextNode, Transaction,
+    frames::{FrameSpec, frame_node, px},
     new_id,
+    ops::NodePatch,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// Source builds: Chrome derives this ID from `key` in the extension manifest.
 pub(super) const ORIGIN: &str = "chrome-extension://ajploeopenkcmndaloiimakhbmdcbceg";
 /// The Chrome Web Store signs its package with its own key, so its ID differs.
 pub(super) const STORE_ORIGIN: &str = "chrome-extension://icmnokbonindkmpchfhdepkjoeahejjh";
 pub(super) const LIMIT: usize = 32 * 1024 * 1024;
+
+/// The reply, what was written and the lock taken for it. `changed` starts with the frame and ends with removed layers.
+type Saved<L> = Result<(Value, Applied, L), ToolError>;
 
 #[derive(Deserialize)]
 pub(super) struct Snapshot {
@@ -178,6 +182,78 @@ fn drop_to_baseline(styles: &sheet_model::Props, text: &str, height: f64, measur
     if by.is_finite() && by.abs() >= 0.5 && by.abs() < height / 2. { by } else { 0. }
 }
 
+/// Where a capture is saved. It is checked before Chrome starts, so a bad destination fails at
+/// once, and again on the document the capture is written to.
+#[derive(Clone, Copy)]
+struct Target<'a> {
+    design: &'a str,
+    page: Option<&'a str>,
+    replace: Option<&'a str>,
+    /// The only revision the capture may be written over. `None` adds it to the latest one.
+    base: Option<i64>,
+}
+
+impl<'a> Target<'a> {
+    fn open(db: &Db, args: &'a Value) -> Result<Self, ToolError> {
+        let design = str_arg(args, "designId")?;
+        let (doc, revision) = load(db, design)?;
+        let replace = opt_str(args, "replaceId");
+        // A replacement deletes layers, so it never lands on edits made while Chrome ran.
+        let base = args["expectedRevision"].as_i64().or(replace.map(|_| revision));
+        let target = Self { design, page: opt_str(args, "pageId"), replace, base };
+        target.check(&doc, revision)?;
+        Ok(target)
+    }
+
+    /// The frame to replace, if any.
+    fn check<'d>(&self, doc: &'d Document, revision: i64) -> Result<Option<&'d ElementNode>, ToolError> {
+        if self.base.is_some_and(|base| base != revision) {
+            return Err(stale(revision));
+        }
+        if self.page.is_some_and(|id| !doc.is_page_node(id)) {
+            return Err("Choose an existing page with listPages.".into());
+        }
+        let Some(id) = self.replace else { return Ok(None) };
+        if !doc.nodes.contains_key(id) {
+            return Err(format!("`{id}` is not in this design. Read the tree again for current ids. Nothing was changed.").into());
+        }
+        // Elements that draw no children (HTML void tags and replaced media/form controls) would hide the capture.
+        let frame = doc.element(id).filter(|e| {
+            crate::play::is_frame(doc, id)
+                && e.namespace == Namespace::Html
+                && !sheet_model::html::VOID.contains(&e.tag.as_str())
+                && !matches!(e.tag.as_str(), "textarea" | "select" | "canvas" | "video" | "audio" | "iframe")
+        });
+        let Some(frame) = frame else {
+            return Err(format!("`{id}` is not a top-level frame. Pass a frame on a page, not a page, an image or a layer inside a frame. Nothing was changed.").into());
+        };
+        let layers: Vec<_> = std::iter::once(id.to_owned()).chain(doc.descendants(&doc.index(), id)).collect();
+        let inside: HashSet<&str> = layers.iter().map(String::as_str).collect();
+        // A template is a parentless tree of its own, so only the frame itself can root one.
+        if doc.template_owner(id).is_some()
+            || doc.instances.values().any(|i| inside.contains(i.root_id.as_str()) || i.bindings.keys().any(|id| inside.contains(id.as_str())))
+        {
+            return Err(format!("`{id}` is a component or contains one, and a capture would remove it. Pass a frame without components. Nothing was changed.").into());
+        }
+        if let Some(id) = layers.into_iter().find(|id| doc.layer_state(id).locked) {
+            return Err(ApplyError::Locked { id }.into());
+        }
+        Ok(Some(frame))
+    }
+}
+
+fn stale(revision: i64) -> ToolError {
+    format!("The design changed (now at revision {revision}) so the capture was not saved. Read it again and retry.").into()
+}
+
+/// Open review threads that point at a removed layer.
+fn detached_comments(db: &Db, design: &str, removed: &[NodeId]) -> Result<usize, sheet_db::DbError> {
+    let removed: HashSet<_> = removed.iter().collect();
+    Ok(db.comments(design)?.iter()
+        .filter(|c| c.resolved_at.is_none() && c.anchor.node_ids().iter().any(|id| removed.contains(id)))
+        .count())
+}
+
 impl Snapshot {
     fn validate(&self) -> Result<(), ToolError> {
         if self.name.len() > 1024
@@ -266,9 +342,15 @@ impl Snapshot {
         Ok(images)
     }
 
-    pub(super) fn import(self, db: &Db, author: &str, target: Option<&str>, page: Option<&str>) -> Out {
+    /// Saves the capture as one undoable transaction, in a new design without a `target`. Takes
+    /// `lock` just before it writes and hands it back, once the slow image work is done.
+    fn import<L>(self, db: &Db, author: &str, target: Option<Target<'_>>, lock: impl FnOnce() -> L) -> Saved<L> {
         self.validate()?;
         let images = self.images()?;
+        // Before a new design is made, so a refused capture leaves none behind.
+        if self.layers.iter().enumerate().all(|(i, l)| l.raster && !images.contains_key(&i)) {
+            return Err("No visible layers survived capture. Nothing was changed.".into());
+        }
         let assets: BTreeMap<_, _> = images
             .iter()
             .map(|(&i, b)| {
@@ -278,30 +360,56 @@ impl Snapshot {
                 )
             })
             .collect();
-        let design = match target {
-            Some(id) => id.to_owned(),
-            None => db.create_in_project(&self.name, db.current_project()?.as_ref().map(|p| p.root.as_path()))?.id,
+        let created;
+        let target = match target {
+            Some(target) => target,
+            None => {
+                created = db.create_in_project(&self.name, db.current_project()?.as_ref().map(|p| p.root.as_path()))?.id;
+                Target { design: &created, page: None, replace: None, base: None }
+            }
         };
-        let (doc, rev) = load(db, &design)?;
-        if page.is_some_and(|id| !doc.is_page_node(id)) {
-            return Err("Choose an existing page with listPages.".into());
-        }
-        let (left, top) = crate::presence::FramePlacement {
-            left: None, top: None, width: self.width.into(), height: self.height.into(), outset: 0.,
-        }.resolve(db, &doc, &page.map(str::to_owned))?;
-        let frame = frame_node(FrameSpec {
-            parent: page.map(String::from),
-            order: doc.next_order(page),
-            name: &self.name,
-            width: self.width.into(),
-            height: self.height.into(),
-            left,
-            top,
-        });
-        let frame_id = frame.id().to_owned();
-        let mut ops = vec![Operation::NodeInsert { node: frame }];
+        let (doc, revision) = load(db, target.design)?;
+        let (width, height) = (f64::from(self.width), f64::from(self.height));
+        let mut ops = Vec::new();
+        let mut removed = None;
+        let mut reply = json!({"designId":target.design,"name":self.name,"width":self.width,"height":self.height});
+        let frame_id = if let Some(frame) = target.check(&doc, revision)? {
+            let index = doc.index();
+            ops.extend(index.children(&frame.id).iter().map(|id| Operation::NodeDelete { id: id.clone() }));
+            let mut attributes = BTreeMap::new();
+            match frame.attributes.get(NAME_ATTRIBUTE).filter(|name| !name.trim().is_empty()) {
+                Some(name) => reply["name"] = json!(name),
+                None => { attributes.insert(NAME_ATTRIBUTE.to_owned(), Some(self.name.clone())); }
+            }
+            let styles = [("width", width), ("height", height)].map(|(k, v)| (k.to_owned(), Some(px(v)))).into();
+            ops.push(Operation::NodePatch { id: frame.id.clone(), patch: NodePatch::Element { tag: None, attributes, styles } });
+            // Null when the frame is not placed in pixels.
+            for key in ["left", "top"] {
+                reply[key] = json!(frame.styles.get(key).and_then(|v| v.strip_suffix("px")?.parse::<f64>().ok()));
+            }
+            reply["replaced"] = json!(true);
+            removed = Some(doc.descendants(&index, &frame.id));
+            frame.id.clone()
+        } else {
+            let (left, top) = crate::presence::FramePlacement {
+                left: None, top: None, width, height, outset: 0.,
+            }.resolve(db, &doc, &target.page.map(str::to_owned))?;
+            let node = frame_node(FrameSpec {
+                parent: target.page.map(String::from),
+                order: doc.next_order(target.page),
+                name: &self.name,
+                width,
+                height,
+                left,
+                top,
+            });
+            (reply["left"], reply["top"]) = (json!(left), json!(top));
+            let id = node.id().to_owned();
+            ops.push(Operation::NodeInsert { node });
+            id
+        };
         let mut origins: Vec<(String, f64, f64)> = Vec::new();
-        let mut texts = 0;
+        let (mut layers, mut texts) = (0, 0);
         for (i, l) in self.layers.into_iter().enumerate() {
             let (parent, px, py) = l
                 .parent
@@ -369,6 +477,7 @@ impl Snapshot {
                 attributes,
                 styles,
             });
+            layers += 1;
             ops.push(Operation::NodeInsert { node });
             if let Some(text) = l.text {
                 texts += 1;
@@ -382,18 +491,27 @@ impl Snapshot {
                 });
             }
         }
-        let layers = ops.len() - texts - 1;
         let assets: Vec<_> = assets.into_values().collect();
         let tx = Transaction::new("Capture website", ops);
-        let Applied::Applied { revision, .. } =
-            db.apply_import_as(&design, rev, &tx, author, &assets)?
-        else {
-            return Err("Design changed during capture. Retry the import.".into());
-        };
-        Ok(
-            json!({"designId":design,"revision":revision,"frameId":frame_id,"name":self.name,"left":left,"top":top,"width":self.width,"height":self.height,
-            "layers":layers,"images":images.len(),"textRuns":texts}),
-        )
+        let held = lock();
+        let (mut applied, detached) = db.apply_import_then(target.design, revision, &tx, author, &assets, |db| {
+            removed.map(|removed| detached_comments(db, target.design, &removed)).transpose()
+        })?;
+        if let Some(count) = detached {
+            reply["detachedComments"] = json!(count);
+        }
+        match &mut applied {
+            Applied::Applied { revision, changed, document, .. } => {
+                changed.sort_by_key(|id| (*id != frame_id, !document.nodes.contains_key(id)));
+                reply["revision"] = json!(revision);
+            }
+            Applied::Stale { revision } | Applied::Duplicate { revision } => return Err(stale(*revision)),
+        }
+        reply["frameId"] = json!(frame_id);
+        reply["layers"] = json!(layers);
+        reply["images"] = json!(images.len());
+        reply["textRuns"] = json!(texts);
+        Ok((reply, applied, held))
     }
 }
 
@@ -402,15 +520,31 @@ impl Snapshot {
 pub(super) fn extension(db: &Db, body: &[u8], into_open: bool) -> Out {
     let snapshot = serde_json::from_slice::<Snapshot>(body)?;
     let Some((focus, _)) = into_open.then(|| db.editor_focus()).transpose()?.flatten() else {
-        return snapshot.import(db, "editor", None, None);
+        return snapshot.import(db, "editor", None, || ()).map(|(reply, ..)| reply);
     };
-    let mut saved = snapshot.import(db, "editor", Some(&focus.design_id), focus.page_id.as_deref())?;
+    let target = Target {
+        design: &focus.design_id,
+        page: focus.page_id.as_deref(),
+        replace: None,
+        base: None,
+    };
+    let (mut saved, ..) = snapshot.import(db, "editor", Some(target), || ())?;
     saved["addedTo"] = json!(db.design_name(&focus.design_id)?);
     Ok(saved)
 }
 
-pub(super) fn capture(db: &Db, author: &str, args: &Value) -> Out {
-    let design = str_arg(args, "designId")?;
-    load(db, design)?;
-    chrome::capture(args)?.import(db, author, Some(design), opt_str(args, "pageId"))
+pub(super) fn capture<L>(db: &Db, author: &str, args: &Value, lock: impl FnOnce() -> L) -> Saved<L> {
+    capture_with(db, author, args, lock, chrome::capture)
+}
+
+/// Chrome takes seconds to `measure` a page, and other people can edit the design meanwhile.
+pub(super) fn capture_with<L>(
+    db: &Db,
+    author: &str,
+    args: &Value,
+    lock: impl FnOnce() -> L,
+    measure: impl FnOnce(&Value) -> Result<Snapshot, ToolError>,
+) -> Saved<L> {
+    let target = Target::open(db, args)?;
+    measure(args)?.import(db, author, Some(target), lock)
 }

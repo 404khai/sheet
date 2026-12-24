@@ -111,7 +111,7 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 | `listPages` | `designId` | — |
 | `createPage` | `designId` | `name`, `width`, `height`, `background`, `open` |
 | `listFramePresets` | — | `group` |
-| `captureWebsite` | `designId`, `url` | `pageId`, `width`, `height`, `fullPage`, `waitMs` |
+| `captureWebsite` | `designId`, `url` | `pageId`, `replaceId`, `expectedRevision`, `width`, `height`, `fullPage`, `waitMs` |
 | `createFrame` | `designId` | `preset`, `width`, `height`, `name`, `pageId`, `left`, `top` |
 | `finishWork` | `designId` | — |
 

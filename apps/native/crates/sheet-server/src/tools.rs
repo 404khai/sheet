@@ -938,13 +938,10 @@ impl Call<'_> {
                 ))
             }
             "captureWebsite" => {
-                let result = crate::capture::capture(db, &self.agent.name, args)?;
-                if let (Some(frame), Some(revision)) = (result["frameId"].as_str(), result["revision"].as_i64()) {
-                    let mut ids = vec![frame.to_owned()];
-                    if let Some(doc) = db.snapshot_at(str_arg(args, "designId")?, revision) {
-                        ids.extend(doc.descendants(&doc.index(), frame));
-                    }
-                    self.record(str_arg(args, "designId")?, revision, &ids);
+                let order = || self.presence.committing();
+                let (result, applied, _order) = crate::capture::capture(db, &self.agent.name, args, order)?;
+                if let Applied::Applied { revision, changed, .. } = &applied {
+                    self.record(str_arg(args, "designId")?, *revision, changed);
                 }
                 Ok(result)
             }
@@ -1243,7 +1240,7 @@ pub fn touched_nodes(name: &str, args: &Value) -> Vec<String> {
                 out.push(id.to_owned());
             }
         }
-    } else if name == "writeHtml" {
+    } else if matches!(name, "writeHtml" | "captureWebsite") {
         out.extend(["replaceId", "parentId"].iter().filter_map(|k| args.get(*k).and_then(Value::as_str).map(str::to_owned)));
     } else if let Some(id) = args.get("nodeId").and_then(Value::as_str) {
         out.push(id.to_owned());
