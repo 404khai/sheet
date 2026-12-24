@@ -385,12 +385,13 @@ async function receiver(t: TestContext, html: string, reply: (posts: Post[]) => 
   await once(server, 'listening')
   t.after(() => { server.close(); server.closeAllConnections() })
   const extension = await browser.installExtension(resolve('dist'))
-  // Its toolbar button does nothing until the worker runs.
-  await (await browser.waitForTarget(target => target.type() === 'service_worker')).worker()
+  // Its toolbar button does nothing until the worker's script has run, which evaluate waits for and worker() does not.
+  const worker = (await (await browser.waitForTarget(target => target.type() === 'service_worker')).worker())!
+  assert.ok(await worker.evaluate(() => chrome.action.onClicked.hasListeners()))
   const tab = await browser.newPage()
   t.after(() => tab.close())
   await tab.goto('http://localhost:4100/')
-  return { posts, extension, tab }
+  return { posts, extension, worker, tab }
 }
 
 test('saves the viewport, retries a failed save and posts only needed pixels', async t => {
@@ -522,6 +523,19 @@ test('says how a save ended when it was closed too late to stop it', async t => 
   await tab.keyboard.press('Escape')
   await openPanel(tab, extension)
   assert.doesNotMatch(await words(tab), /Last save/, 'it is said once')
+})
+
+test('opens when the tab hears of its access after the click', async t => {
+  const { extension, worker, tab } = await receiver(t, '<main>Editable</main>')
+  // Chrome does this now and then on a busy computer. Refuse the first try the same way.
+  await worker.evaluate(() => {
+    const { executeScript } = chrome.scripting
+    chrome.scripting.executeScript = async () => {
+      chrome.scripting.executeScript = executeScript
+      throw Error('Cannot access contents of the page. Extension manifest must request permission to access the respective host.')
+    }
+  })
+  await openPanel(tab, extension)
 })
 
 test('gives focus back once, then leaves it alone', async t => {

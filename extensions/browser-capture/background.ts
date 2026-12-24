@@ -196,10 +196,23 @@ async function capture(tab: { id: number; windowId: number; url: string }, docum
   return typeof saved.addedTo === 'string' ? `Added to ${saved.addedTo}` : 'Saved as a new design in Sheet'
 }
 
+// A click gives access to the tab, but the tab's own process can hear of it a moment after this worker does.
+async function load(tabId: number) {
+  const deadline = Date.now() + 500
+  while (true) {
+    try {
+      return await chrome.scripting.executeScript({ target: { tabId }, files: ['capture.js', 'picker.js'] })
+    } catch (error) {
+      if (Date.now() > deadline || !/cannot access contents/i.test(String(error))) throw error
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+  }
+}
+
 chrome.action.onClicked.addListener(async tab => {
   if (tab.id == null || running?.tab === tab.id) return
   try {
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['capture.js', 'picker.js'] })
+    await load(tab.id)
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => openPicker() })
   } catch {
     // Chrome's own pages and the Web Store cannot be read, so say so from the toolbar.
