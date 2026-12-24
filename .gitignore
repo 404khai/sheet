@@ -27,3 +27,4 @@ apps/native/target
 
 # Working folder of scripts/build-viewer.sh
 /apps/native/crates/sheet-server/.viewer.*/
+extensions/browser-capture/release

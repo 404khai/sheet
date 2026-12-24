@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Sheet Web Capture",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Pick any part of a webpage, or all of it, and save it to Sheet as editable layers.",
   "icons": {
     "16": "16.png",

@@ -1,6 +1,11 @@
 use std::time::Duration;
 use rune::time::Instant;
 
+#[cfg(target_os = "macos")]
+use objc2::{MainThreadMarker, rc::Retained};
+#[cfg(target_os = "macos")]
+use objc2_app_kit::{NSApplication, NSColor, NSHapticFeedbackPattern, NSWindow};
+
 const TICK_DISTANCE: f64 = 24.0;
 const TICK_INTERVAL: Duration = Duration::from_millis(60);
 
@@ -34,31 +39,39 @@ impl ResizeFeedback {
 }
 
 #[cfg(target_os = "macos")]
+fn ns_window(handle: &rune::WindowHandle) -> Option<Retained<NSWindow>> {
+    let number = handle.window_number()?;
+    let main_thread = MainThreadMarker::new()?;
+    NSApplication::sharedApplication(main_thread).windowWithWindowNumber(number as isize)
+}
+
+/// Use AppKit's standard rounded-rect shadow instead of alpha-masked compositing
+/// without changing the nonopaque Metal layer or the live vibrancy underneath it.
+#[cfg(target_os = "macos")]
+fn use_standard_window_shadow(handle: &rune::WindowHandle) {
+    if let Some(window) = ns_window(handle) {
+        window.setOpaque(true);
+        window.setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
+        window.invalidateShadow();
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn install(app: rune::App<crate::App>) -> rune::App<crate::App> {
     use std::{cell::OnceCell, rc::Rc};
-
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSHapticFeedbackPattern};
 
     // Rune refreshes this handle if it recreates the native window.
     let window = Rc::new(OnceCell::<rune::WindowHandle>::new());
     let created_window = Rc::clone(&window);
     let mut feedback = ResizeFeedback::default();
     let mut last_press = None;
+    let app = app.on_ready(use_standard_window_shadow);
     app.on_window(move |handle| {
         created_window.get_or_init(|| handle.clone());
     })
     // Rune draws synchronously during AppKit's window resize, including on the CPU renderer.
     .on_frame_drawn(move |rt| {
-        let Some(number) = window.get().and_then(rune::WindowHandle::window_number) else {
-            return;
-        };
-        let Some(main_thread) = MainThreadMarker::new() else {
-            return;
-        };
-        let Some(window) =
-            NSApplication::sharedApplication(main_thread).windowWithWindowNumber(number as isize)
-        else {
+        let Some(window) = window.get().and_then(ns_window) else {
             return;
         };
         let size = window.frame().size;
