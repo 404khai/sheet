@@ -303,17 +303,53 @@ fn restoring_a_commit_asks_again_when_an_outside_edit_arrives_after_the_first_pr
     settle(&mut rt.state, &|_| true);
     assert_eq!(saved().1.metadata.page_one_name.as_deref(), Some("Mine"));
 
-    // So does switching branches, even with the same files.
+    // So does switching branches externally, even inside the 1 s branch polling throttle.
     let hash = restore.trim_start_matches("history/restore/");
-    let ed = rt.state.editor_mut().expect("editor");
-    assert!(ed.confirming_restore(hash));
-    git(&["switch", "-q", "-c", "other"]);
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !crate::repository::follow_branch(ed) {
-        assert!(std::time::Instant::now() < end, "{:?}", ed.git.branch);
-        std::thread::sleep(std::time::Duration::from_millis(20));
+    {
+        let ed = rt.state.editor_mut().expect("editor");
+        assert!(ed.confirming_restore(hash));
+        // Touch the branch throttle right now so the 1 s window is active.
+        crate::repository::follow_branch(ed);
     }
+    git(&["switch", "-q", "-c", "other"]);
+    rt.frame(0.296);
+    rt.click(&restore);
+    settle(&mut rt.state, &|_| true);
+    assert_eq!(saved().1.metadata.page_one_name.as_deref(), Some("Mine"), "branch switch inside throttle must not restore");
+    assert!(notice(&rt).contains("Review"), "{}", notice(&rt));
+    assert!(!rt.state.editor().expect("editor").confirming_restore(hash));
+
+    // A conflicting in-place text draft stops Restore on both presses and keeps the recovery notice.
+    let frame = saved().1.roots[0].clone();
+    rt.state.with_editor(|ed, db| {
+        ed.transact(db, Transaction::new("Headline", vec![Operation::NodeInsert {
+            node: sheet_model::Node::Text(sheet_model::TextNode {
+                id: "headline".into(),
+                parent_id: Some(frame.clone()),
+                order: 1.0,
+                text: "Spring".into(),
+            }),
+        }]));
+        assert!(ed.begin_canvas_text("headline"));
+        ed.canvas_text.as_mut().expect("draft").edit = rune::TextEdit::new("Fall");
+    });
+    let (summary, _) = saved();
+    let patch = Transaction::new("Agent text", vec![Operation::NodePatch {
+        id: "headline".into(),
+        patch: sheet_model::ops::NodePatch::Text { text: "Summer".into() },
+    }]);
+    assert!(matches!(agent.apply(&id, summary.revision, &patch, "Claude"), Ok(Applied::Applied { .. })));
+    rt.state.with_editor(|ed, db| assert!(ed.reload(db)));
+    rt.frame(0.312);
+    rt.click(&restore);
+    rt.frame(0.328);
+    rt.click(&restore);
+    settle(&mut rt.state, &|_| true);
+    let ed = rt.state.editor().expect("editor");
+    assert_eq!(ed.canvas_text.as_ref().map(|c| c.edit.text.as_str()), Some("Fall"), "unsaved local draft must survive");
+    assert!(notice(&rt).contains("Text changed elsewhere"), "{}", notice(&rt));
     assert!(!ed.confirming_restore(hash));
+    assert!(matches!(saved().1.nodes.get("headline"), Some(sheet_model::Node::Text(t)) if t.text == "Summer"), "conflicting draft must block restore");
 }
 
 #[test]

@@ -383,11 +383,13 @@ pub struct Editor {
     pub created_here: bool,
 }
 
-/// What pressing Restore a second time does: `commit` replaces the design as it was at `revision`.
+/// What pressing Restore a second time does: `commit` replaces the design as it was at `revision`
+/// on `branch`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RestoreConfirmation {
     pub commit: String,
     pub revision: i64,
+    pub branch: Option<String>,
 }
 
 pub const RESTORE_STALE: &str = "The design changed after you pressed Restore, so the commit was not restored. Review the newer work, then press Restore again.";
@@ -1103,12 +1105,24 @@ impl Editor {
         self.confirm_restore.as_ref().is_some_and(|c| c.commit == commit && c.revision == self.revision())
     }
 
-    /// The first press on `commit` asks; the second takes the confirmation to restore with.
-    pub fn press_restore(&mut self, commit: &str) -> Option<RestoreConfirmation> {
-        if self.confirming_restore(commit) {
-            return self.confirm_restore.take();
+    /// The first press on `commit` asks; the second takes the confirmation to restore with if
+    /// neither the revision nor the checked-out Git `branch` changed meanwhile.
+    pub fn press_restore(&mut self, commit: &str, branch: Option<String>) -> Option<RestoreConfirmation> {
+        if let Some(c) = &self.confirm_restore
+            && c.commit == commit
+            && c.revision == self.revision()
+        {
+            if c.branch == branch {
+                return self.confirm_restore.take();
+            }
+            self.confirm_restore = None;
+            self.git.branch = branch;
+            self.git.stale = true;
+            self.status = Some(RESTORE_STALE.into());
+            self.status_seen = None;
+            return None;
         }
-        self.confirm_restore = Some(RestoreConfirmation { commit: commit.to_owned(), revision: self.revision() });
+        self.confirm_restore = Some(RestoreConfirmation { commit: commit.to_owned(), revision: self.revision(), branch });
         None
     }
 
@@ -5250,16 +5264,25 @@ mod tests {
     #[test]
     fn a_restore_confirmation_covers_one_commit_at_the_revision_on_screen() {
         let (db, mut ed) = editor();
+        let main = Some("main".to_owned());
         let armed = |ed: &mut Editor| {
             ed.status = None;
             ed.withdraw_restore();
-            assert_eq!(ed.press_restore("a"), None, "the first press only asks");
+            assert_eq!(ed.press_restore("a", main.clone()), None, "the first press only asks");
             assert!(ed.confirming_restore("a") && !ed.confirming_restore("b"));
         };
         armed(&mut ed);
-        assert_eq!(ed.press_restore("b"), None, "another commit asks for itself");
-        assert_eq!(ed.press_restore("b"), Some(RestoreConfirmation { commit: "b".into(), revision: ed.revision() }));
+        assert_eq!(ed.press_restore("b", main.clone()), None, "another commit asks for itself");
+        assert_eq!(
+            ed.press_restore("b", main.clone()),
+            Some(RestoreConfirmation { commit: "b".into(), revision: ed.revision(), branch: main.clone() }),
+        );
         assert!(!ed.confirming_restore("b"), "a confirmation is used once");
+
+        armed(&mut ed);
+        assert_eq!(ed.press_restore("a", Some("other".into())), None, "a branch switch withdraws confirmation");
+        assert!(!ed.confirming_restore("a"));
+        assert_eq!(ed.status.as_deref(), Some(RESTORE_STALE));
 
         armed(&mut ed);
         ed.add_frame(&db, 120.0, 80.0, "Mine");
@@ -5271,7 +5294,7 @@ mod tests {
         assert!(ed.reload(&db));
         assert!(!ed.confirming_restore("a"));
         assert_eq!(ed.status.as_deref(), Some(RESTORE_STALE));
-        assert_eq!(ed.press_restore("a"), None, "the newer work is confirmed separately");
+        assert_eq!(ed.press_restore("a", main.clone()), None, "the newer work is confirmed separately");
 
         armed(&mut ed);
         ed.park();

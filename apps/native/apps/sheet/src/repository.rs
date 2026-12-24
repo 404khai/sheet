@@ -398,7 +398,13 @@ pub fn restore(app: &mut App, commit: Commit) {
     // Text still being edited is part of the work to confirm replacing.
     app.with_editor(|ed, db| ed.commit_canvas_text(db));
     let Some(ed) = app.editor_mut() else { return };
-    let Some(confirmed) = ed.press_restore(&commit.hash) else { return };
+    if ed.canvas_text.is_some() {
+        ed.withdraw_restore();
+        return;
+    }
+    // Read HEAD directly so an external branch switch inside the 1 s poll window cannot slip past.
+    let current_branch = ed.files.as_ref().and_then(|f| branch::current(&f.root));
+    let Some(confirmed) = ed.press_restore(&commit.hash, current_branch) else { return };
     let id = ed.design.id.clone();
     run(app, "Restoring…", move |db| {
         let restored = db.restore_commit(&id, &confirmed.commit, confirmed.revision).map_err(|e| match e {
