@@ -3,10 +3,12 @@
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read};
-use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::mpsc::{SyncSender, sync_channel};
 
 use sheet_css::{paint::Image, style::Display};
+pub(super) use sheet_render::images::public_agent;
+#[cfg(test)]
+pub(super) use sheet_render::images::public_address;
 use sheet_render::images::{MAX_REMOTE_BYTES, asset_id, inline_size, intrinsic_size};
 
 use super::*;
@@ -22,27 +24,6 @@ pub(super) struct Remote {
 }
 
 pub(super) type Downloads = SyncSender<(Arc<Design>, String)>;
-
-pub(super) fn public_address(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => !ip.is_private() && !ip.is_loopback() && !ip.is_link_local() && !ip.is_documentation()
-            && !matches!(ip.octets(), [0 | 224.., ..] | [100, 64..=127, ..] | [192, 0, 0, _] | [192, 88, 99, _]
-                | [198, 18..=19, ..] | [168, 63, 129, 16]),
-        IpAddr::V6(ip) => matches!(ip.segments()[0], 0x2000..=0x3fff)
-            && !matches!(ip.segments(), [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x2002, ..] | [0x3fff, 0..=0xfff, ..]),
-    }
-}
-
-pub(super) fn public_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().try_proxy_from_env(false).timeout(Duration::from_secs(15))
-        .resolver(|netloc: &str| {
-            let addresses: Vec<_> = netloc.to_socket_addrs()?.collect();
-            if addresses.is_empty() || addresses.iter().any(|addr| !public_address(addr.ip())) {
-                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
-            }
-            Ok(addresses)
-        }).build()
-}
 
 pub(super) fn download(agent: &ureq::Agent, src: &str) -> Option<Arc<[u8]>> {
     let response = agent.get(src).call().ok()?;
@@ -203,8 +184,7 @@ impl Design {
         let doc = if self.editable { current.clone() } else { self.strip(&current) };
         if self.editable {
             // They can put any public address in the design, so asking first tells them nothing.
-            let listed = asset_id(src).is_none_or(|id| lock(&self.scene).beside.assets.iter().any(|a| a.id == id)
-                || sheet_model::assets::references(&doc).contains(id));
+            let listed = asset_id(src).is_none_or(|id| lock(&self.scene).readable(id));
             return if listed { Ok(()) } else { Err(404) };
         }
         let mut cache = lock(&self.sources);

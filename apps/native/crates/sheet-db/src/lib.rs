@@ -267,6 +267,14 @@ CREATE TABLE IF NOT EXISTS design_frame_grids (
     PRIMARY KEY (design_id, user_id, frame_id),
     FOREIGN KEY (design_id, user_id) REFERENCES design(id, user_id) ON DELETE CASCADE
 );
+-- Edits from a shared page that have no other record, so one sent twice applies once.
+CREATE TABLE IF NOT EXISTS guest_edit (
+    design_id TEXT NOT NULL, user_id TEXT NOT NULL, edit_id TEXT NOT NULL, created_at INTEGER NOT NULL,
+    PRIMARY KEY (design_id, user_id, edit_id),
+    FOREIGN KEY (design_id, user_id) REFERENCES design(id, user_id) ON DELETE CASCADE
+);
+-- Picture addresses and paths guests put in designs. They must not reach this computer's files or network.
+CREATE TABLE IF NOT EXISTS guest_source (src TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS `editor_focus` (`user_id` text PRIMARY KEY NOT NULL, `design_id` text NOT NULL, `draft_id` text, `page_id` text, `selection` text NOT NULL, `updated_at` integer NOT NULL);
 CREATE TABLE IF NOT EXISTS editor_session (
     user_id TEXT PRIMARY KEY NOT NULL REFERENCES editor_focus(user_id) ON DELETE CASCADE,
@@ -534,7 +542,7 @@ impl Db {
         }
         self.release_snapshots(id);
         self.signal_if_committed();
-        self.outbox.push(|| Outgoing { edit: Edit::Rename { name: name.into() }, files: Vec::new() });
+        self.outbox.push(|| Outgoing::new(Edit::Rename { name: name.into() }, Vec::new()));
         Ok(())
     }
 
@@ -841,7 +849,7 @@ impl Db {
         }
         write.commit().map_err(sql("commit design edit"))?;
         if matches!(applied, Applied::Applied { .. }) {
-            self.outbox.push(|| Outgoing { edit: Edit::Canvas { transaction: tx.clone(), assets: Vec::new() }, files: Vec::new() });
+            self.outbox.push(|| Outgoing::new(Edit::Canvas { transaction: tx.clone(), assets: Vec::new() }, Vec::new()));
         }
         self.shared.publish(writer, design, &applied);
         Ok(applied)
@@ -928,7 +936,7 @@ impl Db {
             if matches!(applied, Applied::Applied { .. }) {
                 self.outbox.push(|| {
                     let (assets, files) = remote::attached(assets);
-                    Outgoing { edit: Edit::Canvas { transaction: tx.clone(), assets }, files }
+                    Outgoing::new(Edit::Canvas { transaction: tx.clone(), assets }, files)
                 });
             }
             self.shared.publish(writer, design, &applied);
@@ -1080,20 +1088,29 @@ impl Db {
         Ok(id)
     }
 
+    /// Begins a write, or joins the one already open, which commits both.
+    fn write(&self, what: &'static str) -> Result<Option<rusqlite::Transaction<'_>>, DbError> {
+        self.conn.is_autocommit().then(|| rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate))
+            .transpose().map_err(sql(what))
+    }
+
+    fn commit(&self, write: Option<rusqlite::Transaction<'_>>, what: &'static str) -> Result<(), DbError> {
+        write.map_or(Ok(()), rusqlite::Transaction::commit).map_err(sql(what))
+    }
+
     fn add_asset(&self, design: Option<&str>, id: &str, name: &str, media_type: &str, bytes: &[u8]) -> Result<(), DbError> {
-        let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
-            .map_err(sql("begin asset upload"))?;
+        let write = self.write("begin asset upload")?;
         if let Some(design) = design && self.revision(design)?.is_none() {
             return Err(DbError::NotFound { design: design.into() });
         }
         let mut files = Vec::new();
         let result = (|| {
             self.save_asset(design, id, name, media_type, bytes, &mut files)?;
-            write.commit().map_err(sql("commit asset upload"))?;
-            self.outbox.push(|| Outgoing {
-                edit: Edit::AddAsset { asset: AssetInfo { id: id.into(), name: name.into(), media_type: media_type.into(), size: bytes.len() as i64 } },
-                files: vec![bytes.to_vec()],
-            });
+            self.commit(write, "commit asset upload")?;
+            self.outbox.push(|| Outgoing::new(
+                Edit::AddAsset { asset: AssetInfo { id: id.into(), name: name.into(), media_type: media_type.into(), size: bytes.len() as i64 } },
+                vec![bytes.to_vec()],
+            ));
             Ok(())
         })();
         if result.is_err() && !files.is_empty() {
@@ -1133,7 +1150,7 @@ impl Db {
         if let Some(Some(key)) = key {
             self.reclaim_asset_files(std::iter::once(key.as_str()))?;
         }
-        self.outbox.push(|| Outgoing { edit: Edit::DeleteAsset { id: id.into() }, files: Vec::new() });
+        self.outbox.push(|| Outgoing::new(Edit::DeleteAsset { id: id.into() }, Vec::new()));
         Ok(())
     }
 

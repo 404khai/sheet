@@ -26,6 +26,10 @@ impl Drop for Writing {
     fn drop(&mut self) { WRITING.fetch_sub(1, Ordering::AcqRel); }
 }
 
+fn failed(status: u16) -> Reply {
+    if status == 503 { busy() } else { error(status) }
+}
+
 fn busy() -> Reply {
     let mut reply = refused(503, "The desktop is saving other edits.");
     if let Some(h) = crate::header("Retry-After", "1") { reply.add_header(h); }
@@ -52,19 +56,24 @@ impl State {
         let mut body = Vec::new();
         req.as_reader().take(MAX_EDIT as u64 + 1).read_to_end(&mut body).map_err(|_| error(400))?;
         if body.len() > MAX_EDIT { return Err(too_big()); }
-        let Outgoing { edit, files } = Outgoing::decode(&body).map_err(|e| refused(400, &e.to_string()))?;
+        let out = Outgoing::decode(&body).map_err(|e| refused(400, &e.to_string()))?;
         drop(body);
         let db = Db::open_worker(&self.path).map_err(|_| busy())?;
+        design.refresh(&db).map_err(failed)?;
         // Stopping the link while an edit arrived stops the edit too.
+        let saving = lock(&design.saving);
         if design.revoked.load(Ordering::Acquire) || self.stopped.load(Ordering::Acquire) { return Err(error(403)); }
-        let author = if matches!(edit, Edit::Comment { .. } | Edit::Reply { .. }) { agent_author(&guest.name, &key) } else { format!("guest:{}", guest.name) };
-        match db.apply_edit(&design.target.design, &edit, &files, &author) {
+        let author = if matches!(out.edit, Edit::Comment { .. } | Edit::Reply { .. }) { agent_author(&guest.name, &key) } else { format!("guest:{}", guest.name) };
+        let granted = |id: &str| lock(&design.scene).readable(id);
+        match db.apply_outgoing(&design.target.design, &out, &author, granted) {
             Ok(()) => {}
             Err(e) if e.is_busy() => return Err(busy()),
             Err(sheet_db::DbError::NotFound { .. }) => return Err(error(410)),
             Err(e) => return Err(refused(409, &e.to_string())),
         }
-        design.refresh(&db).map_err(error)?;
+        drop(saving);
+        // The edit is saved. If its state can't be read yet, the page sends it again and hears so.
+        design.refresh(&db).map_err(failed)?;
         let turn = lock(&design.scene).turn;
         Ok(reply(200, "application/json", format!("{{\"turn\":{turn}}}").into_bytes()))
     }
@@ -75,11 +84,12 @@ impl Design {
     pub(super) fn refresh_whole(&self, db: &Db, assets: i64) -> Result<(), u16> {
         let id = &self.target.design;
         let mut scene = lock(&self.scene);
-        let (revision, document) = db.live_document(id).map_err(|_| 410u16)?;
+        let (revision, document) = db.live_document(id).map_err(|e| unread(&e))?;
         let beside = db.beside(id).map_err(|_| 503u16)?;
         let same = scene.saved.as_ref().is_some_and(|(r, doc)| *r == revision && doc.name == document.name)
             && scene.assets == assets && *scene.beside == beside;
         if same { return Ok(()); }
+        scene.granted.extend(sheet_model::assets::references(&document).into_iter().map(std::borrow::Cow::into_owned));
         scene.saved = Some((revision, document));
         scene.assets = assets;
         if *scene.beside != beside { scene.beside = Arc::new(beside); }

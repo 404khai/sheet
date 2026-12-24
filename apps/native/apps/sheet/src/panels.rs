@@ -307,7 +307,7 @@ fn make_export(s: &mut App, tx: &mut rune::Tx, then: impl FnOnce(&mut App, Strin
         Err(err) => return export_failed(s, &err),
     };
     crate::files::export(s, tx, vec![file], move |s, made, tx| match made {
-        Ok(files) => if let Some((name, bytes)) = files.into_iter().next() { then(s, name, bytes, tx); },
+        Ok(made) => if let Some((name, bytes)) = made.files.into_iter().next() { then(s, name, bytes, tx); },
         Err(err) => export_failed(s, &err),
     });
 }
@@ -329,9 +329,12 @@ fn preview_image(s: &mut App, tx: &mut rune::Tx) {
     let file = crate::editor::Request { format: ExportFormat::Png, root: root.clone(), scale: 1.0, embed_fonts: false };
     crate::files::export(s, tx, vec![("preview".into(), file)], move |s, made, _| {
         let Some(ed) = s.editor_mut() else { return };
-        let drawn = made.and_then(|files| files.first().map(|(_, png)| sheet_render::capture::decode_png(png).map_err(|e| e.to_string())).unwrap_or_else(|| Err("nothing was drawn".into())));
+        let drawn = made.and_then(|made| {
+            let (_, png) = made.files.first().ok_or("nothing was drawn")?;
+            Ok((sheet_render::capture::decode_png(png).map_err(|e| e.to_string())?, made.images_missing))
+        });
         match drawn {
-            Ok(pixels) => ed.export_preview = Some(ExportPreview { doc, root, pixels, images: ImagesShown::All }),
+            Ok((pixels, missing)) => ed.export_preview = Some(ExportPreview { doc, root, pixels, images: ImagesShown::of(false, missing) }),
             Err(err) => ed.status = Some(format!("Could not preview the image ({err}).")),
         }
     });

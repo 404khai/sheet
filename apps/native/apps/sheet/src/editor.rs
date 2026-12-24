@@ -635,6 +635,14 @@ pub struct AssetItem {
     pub media_type: String,
 }
 
+/// Where files were dropped, kept while a browser reads them.
+pub struct Landing {
+    page: PageId,
+    parent: Option<NodeId>,
+    origin: [f32; 2],
+    at: [f32; 2],
+}
+
 #[derive(Clone, Copy)]
 enum ImagePlacement {
     Paste,
@@ -954,6 +962,13 @@ impl Editor {
         self.shader_frames = self.player.set_jobs(jobs);
     }
 
+    /// Draws every shader again, when what the player has to draw them with changed.
+    #[cfg(target_arch = "wasm32")]
+    pub fn redraw_shaders(&mut self) {
+        self.shader_plan = None;
+        self.sync_shaders();
+    }
+
     pub fn set_left(&mut self, tab: LeftTab) {
         self.left = tab;
         self.sync_shaders();
@@ -1206,14 +1221,25 @@ impl Editor {
     }
 
     pub fn import_images(&mut self, db: &Db, files: &[FileHandle], at: Option<[f32; 2]>) {
-        self.load_images(db, files, at.map(ImagePlacement::Drop));
+        self.load_images(db, files, at.map(ImagePlacement::Drop), None);
     }
 
-    pub fn drop_images(&mut self, db: &Db, files: &[FileHandle], at: Option<[f32; 2]>) {
-        self.load_images(db, files, Some(at.map_or(ImagePlacement::Automatic, ImagePlacement::Drop)));
+    /// What a drop at `point` in the window lands on.
+    pub fn landing(&self, point: [f32; 2]) -> Landing {
+        let at = self.to_page(point);
+        let (parent, origin) = self.draw_parent(at);
+        Landing { page: self.page.clone(), parent, origin, at }
     }
 
-    fn load_images(&mut self, db: &Db, files: &[FileHandle], placement: Option<ImagePlacement>) {
+    pub fn drop_images(&mut self, db: &Db, files: &[FileHandle], landing: Option<&Landing>) {
+        if landing.and_then(|l| l.parent.as_ref()).is_some_and(|id| !self.doc.nodes.contains_key(id)) {
+            self.status = Some("The place you dropped the image on is gone. Drop it again.".into());
+            return;
+        }
+        self.load_images(db, files, Some(landing.map_or(ImagePlacement::Automatic, |l| ImagePlacement::Drop(l.at))), landing);
+    }
+
+    fn load_images(&mut self, db: &Db, files: &[FileHandle], placement: Option<ImagePlacement>, landing: Option<&Landing>) {
         let mut problems = Vec::new();
         let mut offset = 0.0;
         let mut batch = None;
@@ -1246,7 +1272,7 @@ impl Editor {
                         ImagePlacement::Drop([x, y]) => ImagePlacement::Drop([x + offset, y + offset]),
                         _ => target,
                     };
-                    self.place_image(db, &name, media, &bytes, size, at)?;
+                    self.place_image(db, &name, media, &bytes, size, at, landing)?;
                     if matches!(at, ImagePlacement::Automatic)
                         && let Some(r) = self.selected.as_deref().and_then(|id| self.media_rect(id))
                     {
@@ -1297,14 +1323,14 @@ impl Editor {
     }
 
     pub fn paste_image(&mut self, db: &Db, image: &rune::ClipboardImage) {
-        if let Err(error) = self.place_image(db, "Pasted image.png", "image/png", image.png(), image.size(), ImagePlacement::Paste) {
+        if let Err(error) = self.place_image(db, "Pasted image.png", "image/png", image.png(), image.size(), ImagePlacement::Paste, None) {
             self.status = Some(error);
         } else {
             self.refresh_assets(db);
         }
     }
 
-    fn place_image(&mut self, db: &Db, name: &str, media: &str, bytes: &[u8], (width, height): (u32, u32), placement: ImagePlacement) -> Result<(), String> {
+    fn place_image(&mut self, db: &Db, name: &str, media: &str, bytes: &[u8], (width, height): (u32, u32), placement: ImagePlacement, landing: Option<&Landing>) -> Result<(), String> {
         if width == 0 || height == 0 {
             return Err(format!("{name} has no visible pixels. Choose a different image."));
         }
@@ -1314,7 +1340,7 @@ impl Editor {
         let (width, height) = (width as f32 * scale, height as f32 * scale);
         let spot = match placement {
             ImagePlacement::Drop(p) => {
-                let (parent, [x, y]) = self.draw_parent(p);
+                let (parent, [x, y]) = landing.map_or_else(|| self.draw_parent(p), |l| (l.parent.clone(), l.origin));
                 (parent, f64::from(p[0] - x - width / 2.0), f64::from(p[1] - y - height / 2.0))
             }
             ImagePlacement::Paste => {
@@ -1331,6 +1357,7 @@ impl Editor {
         let inverse = self.commit_with_assets(db, &tx, &[asset], true)
             .ok_or_else(|| self.status.take().unwrap_or_else(|| format!("Could not insert {name}. Try again.")))?;
         self.record_undo(inverse);
+        if landing.is_some_and(|l| l.page != self.page) { return Ok(()); }
         if reveal {
             self.select_media(id);
         } else {

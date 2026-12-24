@@ -235,7 +235,10 @@ impl App {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn images(path: &std::path::Path) -> sheet_render::Images {
-        sheet_render::Images::new(asset_source(path.to_owned()), true)
+        let images = sheet_render::Images::new(asset_source(path.to_owned()), true);
+        if path.as_os_str() == ":memory:" { return images; }
+        let library = path.to_owned();
+        images.guarded(move |src| Db::is_guest_source(&library, src))
     }
 
     fn from_startup((startup, db): (Startup, Result<Db, String>), headless: bool, images: sheet_render::Images) -> App {

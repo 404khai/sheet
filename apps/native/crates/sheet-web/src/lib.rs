@@ -80,9 +80,14 @@ pub async fn fetch(url: &str, headers: &[(&str, &str)], signal: Option<&web_sys:
 }
 
 pub async fn timed<T>(work: impl Future<Output = Result<T, JsValue>>, stop: &AbortController) -> Result<T, JsValue> {
+    within(SILENCE_MS, work, stop).await
+}
+
+/// Aborts `work` through `stop` when it takes longer than `limit` milliseconds.
+async fn within<T>(limit: i32, work: impl Future<Output = Result<T, JsValue>>, stop: &AbortController) -> Result<T, JsValue> {
     let stop = stop.clone();
     let abort = Closure::once(move || stop.abort());
-    let timer = window().set_timeout_with_callback_and_timeout_and_arguments_0(abort.as_ref().unchecked_ref(), SILENCE_MS)?;
+    let timer = window().set_timeout_with_callback_and_timeout_and_arguments_0(abort.as_ref().unchecked_ref(), limit)?;
     let result = work.await;
     window().clear_timeout_with_handle(timer);
     result
@@ -122,15 +127,10 @@ async fn read(access: &Access, show: &mut impl FnMut(Vec<Update>), stop: &AbortC
     }
 }
 
-/// Sends `body` to the owner. Returns the status and what they answered.
-pub async fn post(access: &Access, url: &str, body: &[u8]) -> Result<(u16, String), JsValue> {
-    let response = post_for(access, url, body).await?;
-    let text = JsFuture::from(response.text()?).await?.as_string().unwrap_or_default();
-    Ok((response.status(), text))
-}
-
-/// Like [`post`], for an answer that isn't text.
-pub async fn post_for(access: &Access, url: &str, body: &[u8]) -> Result<Response, JsValue> {
+/// Sends `body` to the owner. Returns the response with all of its bytes, or an error when that
+/// takes longer than `limit` milliseconds.
+pub async fn post(access: &Access, url: &str, body: &[u8], limit: i32) -> Result<(Response, Vec<u8>), JsValue> {
+    let stop = AbortController::new()?;
     let init = web_sys::RequestInit::new();
     let list = web_sys::Headers::new()?;
     list.set("Authorization", &format!("Bearer {}", access.token))?;
@@ -139,8 +139,13 @@ pub async fn post_for(access: &Access, url: &str, body: &[u8]) -> Result<Respons
     init.set_headers(&list);
     init.set_redirect(web_sys::RequestRedirect::Error);
     init.set_cache(web_sys::RequestCache::NoStore);
+    init.set_signal(Some(&stop.signal()));
     init.set_body(&Uint8Array::from(body));
-    JsFuture::from(window().fetch_with_str_and_init(url, &init)).await?.dyn_into()
+    within(limit, async {
+        let response: Response = JsFuture::from(window().fetch_with_str_and_init(url, &init)).await?.dyn_into()?;
+        let bytes = bytes(&response).await?;
+        Ok((response, bytes))
+    }, &stop).await
 }
 
 /// Follows the design until the stream ends, and says why it did.

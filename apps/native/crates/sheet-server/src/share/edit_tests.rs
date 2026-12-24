@@ -44,7 +44,7 @@ impl Shared {
     }
 
     fn edit(&self, link: &Link, edit: Edit) -> (u16, String) {
-        self.post(link, "edit", &Outgoing { edit, files: vec![] }.encode().expect("encode"))
+        self.post(link, "edit", &Outgoing::new(edit, vec![]).encode().expect("encode"))
     }
 
     fn document(&self) -> (i64, Arc<Document>) { self.db.live_document(&self.id).expect("document") }
@@ -118,7 +118,7 @@ fn an_edit_link_opens_one_design_and_stops_when_revoked() {
     let s = shared();
     let other = s.db.create("Private").expect("design").id;
     let link = s.viewer.share_editing(s.target()).expect("link");
-    let body = Outgoing { edit: Edit::Rename { name: "Taken".into() }, files: vec![] }.encode().expect("encode");
+    let body = Outgoing::new(Edit::Rename { name: "Taken".into() }, vec![]).encode().expect("encode");
     let elsewhere = Shared { id: other.clone(), _dir: tempfile::tempdir().expect("dir"), db: s.db, viewer: s.viewer };
     assert_eq!(elsewhere.post(&link, "edit", &body).0, 403);
     assert_eq!(elsewhere.db.design_name(&other).expect("name"), "Private");
@@ -146,4 +146,71 @@ fn guests_who_edit_comment_as_themselves_and_export_the_saved_design() {
     assert_eq!(status, 200, "{code}");
     assert!(code.contains("Shown"));
     assert_eq!(s.post(&link, "export", br#"{"format":"html","root":null,"scale":400}"#).0, 400);
+}
+
+impl Shared {
+    fn picture(&self, src: &str) -> Edit {
+        let plan = self.document().1.import_html(&format!("<img src=\"{src}\">"), html::Target::Append { parent: None }).expect("import");
+        Edit::Canvas { transaction: Transaction::new("Insert picture", plan.operations), assets: vec![] }
+    }
+}
+
+#[test]
+fn a_rename_sent_twice_does_not_undo_a_later_one() {
+    let s = shared();
+    let link = s.viewer.share_editing(s.target()).expect("link");
+    let body = Outgoing::new(Edit::Rename { name: "Guest's".into() }, vec![]).encode().expect("encode");
+    assert_eq!(s.post(&link, "edit", &body).0, 200);
+    s.db.rename(&s.id, "Owner's").expect("rename");
+    assert_eq!(s.post(&link, "edit", &body).0, 200);
+    assert_eq!(s.db.design_name(&s.id).expect("name"), "Owner's");
+}
+
+#[test]
+fn a_guest_cannot_bring_in_a_picture_from_another_design() {
+    let s = shared();
+    let other = s.db.create("Private").expect("design").id;
+    let secret = s.db.create_asset(Some(&other), "secret.png", "image/png", b"secret").expect("asset");
+    let link = s.viewer.share_editing(s.target()).expect("link");
+    let before = s.document();
+    for src in [format!("asset:{secret}"), format!("/api/asset/{secret}")] {
+        let (status, reason) = s.edit(&link, s.picture(&src));
+        assert_eq!(status, 409, "{reason}");
+    }
+    assert_eq!(s.document(), before);
+    // One the owner put there is the guest's to remove and bring back.
+    let src = format!("asset:{secret}");
+    let Edit::Canvas { transaction, .. } = s.picture(&src) else { unreachable!() };
+    s.db.apply(&s.id, before.0, &transaction, "user").expect("owner's picture");
+    let node = s.document().1.nodes.values().find(|n| n.as_element().is_some_and(|e| e.tag == "img")).expect("picture").clone();
+    let change = |label, op| Edit::Canvas { transaction: Transaction::new(label, vec![op]), assets: vec![] };
+    assert_eq!(s.edit(&link, change("Delete", Operation::NodeDelete { id: node.id().into() })).0, 200);
+    let (status, reason) = s.edit(&link, change("Undo Delete", Operation::NodeInsert { node }));
+    assert_eq!(status, 200, "{reason}");
+}
+
+#[test]
+fn a_guests_picture_address_never_reaches_the_owners_network_or_files() {
+    let s = shared();
+    let link = s.viewer.share_editing(s.target()).expect("link");
+    let inside = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("listener");
+    inside.set_nonblocking(true).expect("nonblocking");
+    let web = format!("http://{}/private.png", inside.local_addr().expect("address"));
+    let file = s._dir.path().join("private.png");
+    ::image::RgbaImage::new(1, 1).save(&file).expect("file");
+    let file = file.to_str().expect("path").to_owned();
+    for src in [&web, &file] {
+        let (status, reason) = s.edit(&link, s.picture(src));
+        assert_eq!(status, 200, "{reason}");
+    }
+    for format in ["html", "svg"] {
+        let (status, _) = s.post(&link, "export", format!(r#"{{"format":"{format}","root":null,"scale":1}}"#).as_bytes());
+        assert!(matches!(status, 200 | 409), "{status}");
+    }
+    let path = s._dir.path().join("sheet.db");
+    let assets: sheet_render::AssetSource = Arc::new(|_| None);
+    assert!(sheet_render::Images::new(assets.clone(), false).get(&file).is_some(), "the owner's own path loads");
+    let images = sheet_render::Images::new(assets, false).guarded(move |src| Db::is_guest_source(&path, src));
+    assert!(images.get(&web).is_none() && images.get(&file).is_none());
+    assert_eq!(inside.accept().expect_err("no connection").kind(), std::io::ErrorKind::WouldBlock);
 }

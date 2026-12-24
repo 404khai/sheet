@@ -406,7 +406,7 @@ impl Document {
                         for outer in doc.materialized_instances(&owner) {
                             let live_parent = doc.bound_clone(&outer, parent).ok_or_else(|| comp(format!("instance {outer} is missing its template content")))?;
                             let mut clone = node.clone();
-                            let nid = crate::new_id(if matches!(node, Node::Text(_)) { "text" } else { "element" });
+                            let nid = doc.instances.get(&outer).map(|o| components::copy_id(&doc, &o.root_id, node)).ok_or_else(|| comp(format!("instance {outer} is missing")))?;
                             clone.set_id(nid.clone());
                             clone.set_place(Some(live_parent), node.order());
                             doc.nodes.insert(nid.clone(), clone);
@@ -875,7 +875,7 @@ impl Document {
                         for outer in owners {
                             let live_parent = doc.bound_clone(&outer, parent).ok_or_else(|| comp(format!("instance {outer} is missing its template content")))?;
                             let mut clone = placeholder.clone();
-                            let cid = crate::new_id("element");
+                            let cid = doc.instances.get(&outer).map(|o| components::copy_id(&doc, &o.root_id, &placeholder)).ok_or_else(|| comp(format!("instance {outer} is missing")))?;
                             clone.set_id(cid.clone());
                             clone.set_place(Some(live_parent), *order);
                             doc.nodes.insert(cid.clone(), clone);

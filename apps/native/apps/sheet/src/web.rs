@@ -9,12 +9,12 @@ use rune::{AppHandle, AppSpec, El, Tx};
 use sheet_db::comments::Attachment;
 use sheet_db::repository::history::{Changes, Commit, History};
 use sheet_model::guest::{Git, Update};
-use sheet_web::{Access, Trouble, access, decode, listen, pause, picture, post, post_for, shader, stored, window};
+use sheet_web::{Access, Trouble, access, decode, listen, pause, picture, post, shader, stored, window};
 use wasm_bindgen::{JsCast, prelude::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
 use crate::editor::Request;
-use crate::files::Exported;
+use crate::files::{Exported, Made};
 use crate::remote::{Answer, Line, Remote};
 use crate::{App, Screen, Startup};
 
@@ -25,6 +25,12 @@ const TITLE: &str = "Shared design · Sheet";
 const ENDED: &str = "This link is no longer active. Ask the owner for a new one.";
 const INCOMPLETE: &str = "Ask the owner for the complete link, including everything after #.";
 const RETRY_MS: i32 = 1_500;
+/// How long an answer may take before the page asks again.
+const EDIT_MS: i32 = 30_000;
+const UPLOAD_BYTES_PER_MS: usize = 50;
+const EXPORT_MS: i32 = 180_000;
+/// How long a comment picture that could not be loaded is left alone.
+const PICTURE_MS: i32 = 10_000;
 const GUEST: &str = "sheet-guest";
 const PREFS: &str = "sheet-settings";
 
@@ -127,7 +133,7 @@ fn reduced_motion(handle: &Handle, app: &App) {
         let reduced = media.matches();
         handle.update(move |s, _| {
             s.player.set_reduced_motion(reduced);
-            if let Some(ed) = s.editor_mut() { ed.sync_shaders(); }
+            if let Some(ed) = s.editor_mut() { ed.redraw_shaders(); }
         });
     });
     let _ = query.add_event_listener_with_callback("change", change.as_ref().unchecked_ref());
@@ -143,7 +149,7 @@ async fn program(handle: Handle, name: &'static str) {
     }
     handle.update(move |s, _| {
         s.player.supply(name, source);
-        if let Some(ed) = s.editor_mut() { ed.sync_shaders(); }
+        if let Some(ed) = s.editor_mut() { ed.redraw_shaders(); }
     });
 }
 
@@ -182,7 +188,12 @@ async fn follow(handle: Handle, access: Access) {
         };
         if ended.is_some() { access.closed.store(true, Ordering::Relaxed); }
         handle.update(move |s, _| if let Some(page) = &mut s.page {
-            page.remote.line = ended.map_or(Line::Reconnecting, |message| Line::Ended(message.into()));
+            match ended {
+                Some(message) => page.remote.line = Line::Ended(message.into()),
+                // An edit that was turned away has already said why.
+                None if matches!(page.remote.line, Line::Ended(_)) => {}
+                None => page.remote.line = Line::Reconnecting,
+            }
         });
         failures += 1;
         // The owner's laptop may be closed for a while. Edits made meanwhile are kept.
@@ -192,10 +203,12 @@ async fn follow(handle: Handle, access: Access) {
 
 async fn send(handle: Handle, access: Access, body: Vec<u8>) {
     let url = format!("{}/edit", access.path);
-    let answer = match post(&access, &url, &body).await {
-        Ok((200, text)) => serde_json::from_str::<serde_json::Value>(&text).ok()
+    // Long enough for a slow connection to carry a large picture.
+    let limit = EDIT_MS + (body.len() / UPLOAD_BYTES_PER_MS) as i32;
+    let answer = match post(&access, &url, &body, limit).await.map(|(response, text)| (response.status(), text)) {
+        Ok((200, text)) => serde_json::from_slice::<serde_json::Value>(&text).ok()
             .and_then(|v| v["turn"].as_u64()).map_or(Answer::Lost, Answer::Saved),
-        Ok((400 | 409 | 413, text)) => Answer::Refused(text),
+        Ok((400 | 409 | 413, text)) => Answer::Refused(String::from_utf8_lossy(&text).into_owned()),
         Ok((403 | 410, _)) => {
             access.closed.store(true, Ordering::Relaxed);
             handle.update(|s, _| if let Some(page) = &mut s.page { page.remote.line = Line::Ended(ENDED.into()); });
@@ -313,20 +326,22 @@ async fn drawn(handle: &Handle, access: &Access, files: Vec<(String, Request)>) 
     saved(handle).await?;
     let lost = || "the owner’s Sheet stopped answering. Try again".to_owned();
     let url = format!("{}/export", access.path);
-    let mut made = Vec::with_capacity(files.len());
+    let mut made = Made { files: Vec::with_capacity(files.len()), images_missing: false };
     for (name, file) in files {
         let body = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
         let mut tries = 0;
-        let response = loop {
-            let response = post_for(access, &url, &body).await.map_err(|_| lost())?;
+        let (response, bytes) = loop {
+            let (response, bytes) = post(access, &url, &body, EXPORT_MS).await.map_err(|_| lost())?;
             tries += 1;
             // Another guest's export is being drawn.
-            if response.status() != 503 || tries > 40 { break response; }
+            if response.status() != 503 || tries > 40 { break (response, bytes); }
             wait(RETRY_MS).await;
         };
-        let bytes = sheet_web::bytes(&response).await.map_err(|_| lost())?;
         match response.status() {
-            200 => made.push((name, bytes)),
+            200 => {
+                made.images_missing |= response.headers().has("X-Sheet-Images").unwrap_or(false);
+                made.files.push((name, bytes));
+            }
             409 | 503 => return Err(String::from_utf8_lossy(&bytes).trim_end_matches('.').to_owned()),
             _ => return Err(lost()),
         }
@@ -354,10 +369,14 @@ async fn comment_picture(handle: Handle, access: Access, thread: String, pic: At
         Ok(response) if response.ok() => sheet_web::bytes(&response).await.ok(),
         _ => None,
     };
+    if thumbnail && found.is_none() { wait(PICTURE_MS).await; }
     handle.update(move |s, _| {
         let Some(png) = found else {
-            if let Some(page) = &mut s.page { page.asked.remove(&pic.id); }
-            if !thumbnail { s.tell("The picture could not be opened. Try again once this page is connected.".into()); }
+            if thumbnail {
+                if let Some(page) = &mut s.page { page.asked.remove(&pic.id); }
+            } else if s.editor().is_some_and(|ed| ed.opening_picture(&pic.id)) {
+                s.tell("The picture could not be opened. Try again once this page is connected.".into());
+            }
             return;
         };
         if let Some(ed) = s.editor_mut() { ed.show_picture(thumbnail, pic, &png); }
@@ -368,14 +387,17 @@ async fn comment_picture(handle: Handle, access: Access, thread: String, pic: At
 pub fn fetch_picture(s: &mut App, thread: &str, pic: &Attachment) -> bool {
     let (Some(page), Ok(db), Some(ed)) = (&s.page, &s.db, s.editor()) else { return false };
     let held = db.comment_image(&ed.design.id, thread, &pic.id, sheet_db::comments::ImageSize::Full).is_ok_and(|png| !png.is_empty());
-    let Some(access) = page.access.clone().filter(|_| !held) else { return false };
-    spawn_local(comment_picture(page.handle.clone(), access, thread.to_owned(), pic.clone(), false));
+    let asking = page.access.clone().filter(|_| !held).map(|access| (page.handle.clone(), access));
+    if let Some(ed) = s.editor_mut() { ed.open_picture(asking.is_some().then_some(&pic.id)); }
+    let Some((handle, access)) = asking else { return false };
+    spawn_local(comment_picture(handle, access, thread.to_owned(), pic.clone(), false));
     true
 }
 
 fn fetch_thumbnails(s: &mut App) {
     let Some(missing) = s.editor().map(|ed| ed.missing_pictures()).filter(|m| !m.is_empty()) else { return };
     let Some(Page { access: Some(access), handle, asked, .. }) = &mut s.page else { return };
+    if access.closed.load(Ordering::Relaxed) { return; }
     for (thread, pic) in missing {
         if asked.insert(pic.id.clone()) {
             spawn_local(comment_picture(handle.clone(), access.clone(), thread, pic, true));

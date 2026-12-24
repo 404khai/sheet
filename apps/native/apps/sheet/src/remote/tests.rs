@@ -190,3 +190,21 @@ fn comments_assets_and_names_travel_and_keep_their_authors() {
     assert_eq!(owner.db.design_name(&design).expect("name"), "Banner");
     assert_eq!(db.design_name(&design).expect("name"), "Banner");
 }
+
+#[test]
+fn a_resent_edit_the_owner_has_since_changed_shows_what_the_owner_has() {
+    let mut owner = Owner::new();
+    let (db, mut remote) = page(&mut owner);
+    let design = owner.design.clone();
+    commit(&db, &design, &page_name("Mine"));
+    let sent = remote.next(&db).expect("edit");
+    owner.answer(&sent);
+    owner.edit("Theirs");
+    remote.receive(&db, owner.state()).expect("held");
+    remote.answered(&db, Answer::Lost).expect("lost");
+    remote.next(&db).expect("sent again");
+    let turn = owner.turn;
+    remote.answered(&db, Answer::Saved(turn)).expect("answer");
+    assert_eq!(remote.unsaved(), 0);
+    assert_eq!(shown(&db, &design).metadata.page_one_name.as_deref(), Some("Theirs"));
+}

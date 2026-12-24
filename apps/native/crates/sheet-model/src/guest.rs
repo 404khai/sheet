@@ -99,7 +99,8 @@ impl Change {
             || old.components != new.components
             || old.stylesheet_order != new.stylesheet_order || old.stylesheets != new.stylesheets
         {
-            change.rest = Some(Box::new(new.project(new.roots.clone(), [])));
+            // A projection keeps no state for the layers it leaves out, and this one leaves out all.
+            change.rest = Some(Box::new(Document { metadata: new.metadata.clone(), ..new.project(new.roots.clone(), []) }));
         }
         (change != Change::default()).then_some(change)
     }

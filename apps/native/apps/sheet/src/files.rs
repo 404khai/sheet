@@ -9,8 +9,6 @@ use crate::editor::Request;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod place {
-    use std::sync::Arc;
-
     use super::*;
 
     pub fn pick(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut App, Picked, &mut Tx) + Send + 'static) {
@@ -19,12 +17,26 @@ mod place {
         });
     }
 
-    pub fn on_drop(el: El, then: impl Fn(&mut App, Vec<FileHandle>, Option<[f32; 2]>, &mut Tx) + Send + Sync + 'static) -> El {
-        let then = Arc::new(then);
+    pub fn on_drop<T: Send + 'static>(
+        el: El, begin: impl Fn(&mut App, usize, Option<[f32; 2]>, &mut Tx) -> T + Send + Sync + 'static,
+        then: impl Fn(&mut App, T, Vec<FileHandle>, &mut Tx) + Send + Sync + 'static,
+    ) -> El {
         el.on_drop_files(move |s: &mut App, paths, tx| {
             let at = tx.drop_point().map(|p| [p.x, p.y]);
-            then(s, paths.iter().map(FileHandle::from_path).collect(), at, tx);
+            let begun = begin(s, paths.len(), at, tx);
+            then(s, begun, paths.iter().map(FileHandle::from_path).collect(), tx);
         })
+    }
+
+    pub fn pick_into<T: Send + 'static>(
+        tx: &mut Tx, options: FileDialogOptions, begin: impl FnOnce(&mut App, Result<usize, FileDialogError>, &mut Tx) -> Option<T> + Send + 'static,
+        then: impl FnOnce(&mut App, T, Vec<FileHandle>, &mut Tx) + Send + 'static,
+    ) {
+        pick(tx, options, move |s, result, tx| match result {
+            Ok(Some(files)) => if let Some(begun) = begin(s, Ok(files.len()), tx) { then(s, begun, files, tx); },
+            Ok(None) => {}
+            Err(e) => { begin(s, Err(e), tx); }
+        });
     }
 
     pub fn save(_: &mut App, tx: &mut Tx, name: String, bytes: Vec<u8>) {
@@ -84,7 +96,7 @@ mod place {
 
     pub fn export(s: &mut App, tx: &mut Tx, files: Vec<(String, Request)>, then: impl FnOnce(&mut App, Exported, &mut Tx) + Send + 'static) {
         let (Some(ed), Ok(db)) = (s.editor(), &s.db) else { return };
-        let made = ed.export(db, files);
+        let made = ed.export(db, files).map(|files| Made { files, images_missing: false });
         then(s, made, tx);
     }
 }
@@ -127,12 +139,27 @@ mod place {
         });
     }
 
-    pub fn on_drop(el: El, then: impl Fn(&mut App, Vec<FileHandle>, Option<[f32; 2]>, &mut Tx) + Send + Sync + 'static) -> El {
+    pub fn on_drop<T: Send + 'static>(
+        el: El, begin: impl Fn(&mut App, usize, Option<[f32; 2]>, &mut Tx) -> T + Send + Sync + 'static,
+        then: impl Fn(&mut App, T, Vec<FileHandle>, &mut Tx) + Send + Sync + 'static,
+    ) -> El {
         let then = Arc::new(then);
         el.on_drop_file_handles(move |s: &mut App, files, tx| {
             let (at, then) = (tx.drop_point().map(|p| [p.x, p.y]), then.clone());
-            load(s, files.to_vec(), move |s, files, tx| then(s, files, at, tx));
+            let begun = begin(s, files.len(), at, tx);
+            load(s, files.to_vec(), move |s, files, tx| then(s, begun, files, tx));
         })
+    }
+
+    pub fn pick_into<T: Send + 'static>(
+        tx: &mut Tx, options: FileDialogOptions, begin: impl FnOnce(&mut App, Result<usize, FileDialogError>, &mut Tx) -> Option<T> + Send + 'static,
+        then: impl FnOnce(&mut App, T, Vec<FileHandle>, &mut Tx) + Send + 'static,
+    ) {
+        tx.pick_files(options, move |s: &mut App, result, tx| match result {
+            Ok(Some(files)) => if let Some(begun) = begin(s, Ok(files.len()), tx) { load(s, files, move |s, files, tx| then(s, begun, files, tx)); },
+            Ok(None) => {}
+            Err(e) => { begin(s, Err(e), tx); }
+        });
     }
 
     pub fn save(s: &mut App, tx: &mut Tx, name: String, bytes: Vec<u8>) {
@@ -149,21 +176,36 @@ mod place {
 }
 
 use place::on_drop;
-pub use place::{export, pick, save, save_all};
+pub use place::{export, pick, pick_into, save, save_all};
 
 /// The chosen files, `None` when the person changed their mind.
 pub type Picked = Result<Option<Vec<FileHandle>>, FileDialogError>;
-/// Each file's name and contents, or why they could not be made.
-pub type Exported = Result<Vec<(String, Vec<u8>)>, String>;
+/// What an export made, or why it could not.
+pub type Exported = Result<Made, String>;
+
+/// Each file's name and contents.
+pub struct Made {
+    pub files: Vec<(String, Vec<u8>)>,
+    /// A picture the files show could not be loaded.
+    pub images_missing: bool,
+}
 
 pub trait DropFiles {
-    /// Takes files dropped here, with where they landed in the window.
-    fn on_files(self, then: impl Fn(&mut App, Vec<FileHandle>, Option<[f32; 2]>, &mut Tx) + Send + Sync + 'static) -> Self;
+    /// Takes files dropped here. `begin` runs at once, with how many there are and where they
+    /// landed in the window. A browser reads them before `then` gets them, and what `begin` gave;
+    /// the design can have changed by then.
+    fn on_files<T: Send + 'static>(
+        self, begin: impl Fn(&mut App, usize, Option<[f32; 2]>, &mut Tx) -> T + Send + Sync + 'static,
+        then: impl Fn(&mut App, T, Vec<FileHandle>, &mut Tx) + Send + Sync + 'static,
+    ) -> Self;
 }
 
 impl DropFiles for El {
-    fn on_files(self, then: impl Fn(&mut App, Vec<FileHandle>, Option<[f32; 2]>, &mut Tx) + Send + Sync + 'static) -> Self {
-        on_drop(self, then)
+    fn on_files<T: Send + 'static>(
+        self, begin: impl Fn(&mut App, usize, Option<[f32; 2]>, &mut Tx) -> T + Send + Sync + 'static,
+        then: impl Fn(&mut App, T, Vec<FileHandle>, &mut Tx) + Send + Sync + 'static,
+    ) -> Self {
+        on_drop(self, begin, then)
     }
 }
 

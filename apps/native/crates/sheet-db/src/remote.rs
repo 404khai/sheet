@@ -4,11 +4,12 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use sheet_model::{Document, Transaction};
+use sheet_model::{Document, Transaction, assets};
 
 use crate::comments::{Anchor, Markup, NewComment, NewImage};
 use crate::frame_grids::Grid;
@@ -17,6 +18,10 @@ use crate::{Applied, AssetScope, Db, DbError, ImportAsset, LOCAL_USER, sql};
 /// How often an edit is tried on a design that others keep changing.
 const TRIES: usize = 16;
 const OWNER: &str = "Owner";
+/// More than the pictures of a large import.
+const MAX_FILES: usize = 4096;
+/// How long an edit's id is kept, far longer than a page waits to send it again.
+const RECEIPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,20 +62,58 @@ pub enum Edit {
 /// An edit with the bytes that travel beside it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outgoing {
+    /// The same each time it is sent, so the owner applies it once.
+    pub id: String,
     pub edit: Edit,
     pub files: Vec<Vec<u8>>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Head {
+    id: String,
     edit: Edit,
+    #[serde(deserialize_with = "lengths")]
     files: Vec<usize>,
 }
 
+/// Stops reading at [`MAX_FILES`], before a long list takes the owner's memory.
+fn lengths<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<usize>, D::Error> {
+    struct Lengths;
+    impl<'de> serde::de::Visitor<'de> for Lengths {
+        type Value = Vec<usize>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "up to {MAX_FILES} file sizes") }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(len) = seq.next_element()? {
+                if out.len() == MAX_FILES { return Err(serde::de::Error::invalid_length(MAX_FILES + 1, &self)); }
+                out.push(len);
+            }
+            Ok(out)
+        }
+    }
+    from.deserialize_seq(Lengths)
+}
+
+impl Edit {
+    /// How many files travel with this edit.
+    fn files(&self) -> usize {
+        match self {
+            Edit::Canvas { assets, .. } => assets.len(),
+            Edit::AddAsset { .. } => 1,
+            Edit::Comment { pictures, .. } | Edit::Reply { pictures, .. } => pictures.len() * 2,
+            Edit::DeleteAsset { .. } | Edit::Rename { .. } | Edit::Grids { .. } | Edit::Resolve { .. } | Edit::DeleteComment { .. } => 0,
+        }
+    }
+}
+
 impl Outgoing {
+    pub fn new(edit: Edit, files: Vec<Vec<u8>>) -> Self {
+        Self { id: sheet_model::new_id("edit"), edit, files }
+    }
+
     /// A line of JSON, then the files one after another.
     pub fn encode(&self) -> Result<Vec<u8>, DbError> {
-        let head = Head { edit: self.edit.clone(), files: self.files.iter().map(Vec::len).collect() };
+        let head = Head { id: self.id.clone(), edit: self.edit.clone(), files: self.files.iter().map(Vec::len).collect() };
         let mut out = serde_json::to_vec(&head).map_err(|e| DbError::Invalid(format!("Could not send this edit ({e}).")))?;
         out.push(b'\n');
         for file in &self.files { out.extend_from_slice(file); }
@@ -82,14 +125,15 @@ impl Outgoing {
         let end = bytes.iter().position(|b| *b == b'\n').ok_or_else(unreadable)?;
         let head: Head = serde_json::from_slice(&bytes[..end]).map_err(|_| unreadable())?;
         let mut rest = &bytes[end + 1..];
-        let mut files = Vec::with_capacity(head.files.len().min(64));
+        if head.files.len() > head.edit.files() { return Err(unreadable()); }
+        let mut files = Vec::with_capacity(head.files.len());
         for len in head.files {
             let (file, after) = rest.split_at_checked(len).ok_or_else(unreadable)?;
             files.push(file.to_vec());
             rest = after;
         }
         if !rest.is_empty() { return Err(unreadable()); }
-        Ok(Self { edit: head.edit, files })
+        Ok(Self { id: head.id, edit: head.edit, files })
     }
 }
 
@@ -278,6 +322,73 @@ impl Db {
         }
     }
 
+    /// Applies an edit a guest sent, once however often it arrives. Their edits can show pictures
+    /// of this design, and any `granted` says they have seen, but not of the owner's others.
+    pub fn apply_outgoing(&self, design: &str, out: &Outgoing, author: &str, granted: impl Fn(&str) -> bool) -> Result<(), DbError> {
+        if !valid_id(&out.id) { return Err(missing()); }
+        match &out.edit {
+            Edit::Canvas { transaction, assets } => {
+                if out.files.len() != assets.len() { return Err(missing()); }
+                let assets = assets.iter().zip(&out.files).map(|(a, bytes)| import(a, bytes)).collect::<Result<Vec<_>, _>>()?;
+                for _ in 0..TRIES {
+                    if self.duplicate_revision(design, transaction)?.is_some() { return Ok(()); }
+                    let (revision, doc) = self.live_document(design)?;
+                    self.check_sources(design, &doc, transaction, granted_or(&granted, &assets))?;
+                    let applied = if assets.is_empty() {
+                        self.apply(design, revision, transaction, author)?
+                    } else {
+                        self.apply_import_as(design, revision, transaction, author, &assets)?
+                    };
+                    if !matches!(applied, Applied::Stale { .. }) { return Ok(()); }
+                }
+                Err(DbError::Invalid("The design kept changing while this edit was saved. Try it again.".into()))
+            }
+            // Its files go as it does, and an asset's id is never used twice.
+            Edit::DeleteAsset { .. } => self.apply_edit(design, &out.edit, &out.files, author),
+            edit => {
+                if self.live_design_revision(design)?.is_none() { return Err(DbError::NotFound { design: design.into() }); }
+                let write = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(sql("begin a guest's edit"))?;
+                let now = crate::now_ms();
+                let first = write.execute("INSERT OR IGNORE INTO guest_edit (design_id, user_id, edit_id, created_at) VALUES (?1, ?2, ?3, ?4)", params![design, LOCAL_USER, out.id, now])
+                    .map_err(sql("note a guest's edit"))?;
+                if first == 0 { return Ok(()); }
+                self.apply_edit(design, edit, &out.files, author)?;
+                write.execute("DELETE FROM guest_edit WHERE created_at < ?1", [now - RECEIPT_MS]).map_err(sql("clear old guest edits"))?;
+                write.commit().map_err(sql("commit a guest's edit"))?;
+                if matches!(edit, Edit::Rename { .. }) { self.release_snapshots(design); }
+                self.shared.signal();
+                Ok(())
+            }
+        }
+    }
+
+    /// Refuses a transaction that shows another design's picture, and notes each outside source it
+    /// brings, which this computer then loads only from public addresses.
+    fn check_sources(&self, design: &str, before: &Document, transaction: &Transaction, granted: impl Fn(&str) -> bool) -> Result<(), DbError> {
+        let after = Document::clone(before).apply_indexed_with_progress(transaction, &mut |_, _| {})
+            .map_err(|(operation, source)| DbError::Apply { design: design.into(), operation, source })?.document;
+        let had = assets::references(before);
+        for id in assets::references(&after).iter().filter(|id| !had.contains(*id) && !granted(id)) {
+            if self.asset_owner(id)?.is_some_and(|owner| owner.as_deref() != Some(design)) {
+                return Err(DbError::Invalid("This edit uses a picture from another design. Upload the picture here and use that one.".into()));
+            }
+        }
+        let had = assets::outside(before);
+        for src in assets::outside(&after).difference(&had) {
+            self.conn.execute("INSERT OR IGNORE INTO guest_source (src) VALUES (?1)", [src.as_ref()]).map_err(sql("note a guest's picture"))?;
+        }
+        Ok(())
+    }
+
+    /// Whether a guest brought this picture address or path into a design. Yes when it can't be read.
+    pub fn is_guest_source(path: &Path, src: &str) -> bool {
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .and_then(|conn| {
+                conn.busy_timeout(crate::BUSY_TIMEOUT)?;
+                conn.query_row("SELECT EXISTS(SELECT 1 FROM guest_source WHERE src = ?1)", [src], |r| r.get(0))
+            }).unwrap_or(true)
+    }
+
     /// The design an asset belongs to, inside `Some` when the asset exists.
     fn asset_owner(&self, id: &str) -> Result<Option<Option<String>>, DbError> {
         self.conn.query_row("SELECT design_id FROM asset WHERE id = ?1 AND user_id = ?2", params![id, LOCAL_USER], |r| r.get(0))
@@ -395,7 +506,26 @@ impl Db {
     }
 }
 
+fn granted_or<'a>(granted: &'a impl Fn(&str) -> bool, sent: &'a [ImportAsset<'_>]) -> impl Fn(&str) -> bool + 'a {
+    move |id| granted(id) || sent.iter().any(|a| a.id == id)
+}
+
 fn import<'a>(asset: &'a AssetInfo, bytes: &'a [u8]) -> Result<ImportAsset<'a>, DbError> {
     if !valid_id(&asset.id) || !asset.id.starts_with("asset_") { return Err(missing()); }
     Ok(ImportAsset { id: asset.id.clone(), name: asset.name.clone(), media_type: &asset.media_type, bytes })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edit_with_more_files_than_it_uses_is_not_read() {
+        let body = |files: usize, edit: &str| format!("{{\"id\":\"edit_1\",\"edit\":{edit},\"files\":[{}]}}\n", vec!["0"; files].join(","));
+        let rename = r#"{"kind":"rename","name":"A"}"#;
+        assert!(Outgoing::decode(body(0, rename).as_bytes()).is_ok());
+        for files in [1, MAX_FILES, MAX_FILES + 1] {
+            assert!(Outgoing::decode(body(files, rename).as_bytes()).is_err(), "{files}");
+        }
+    }
 }

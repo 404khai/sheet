@@ -798,8 +798,9 @@ pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
     layer
 }
 
+/// Only the owner can send work to their agents.
 fn batch_eligible(comment: &Comment) -> bool {
-    comment.resolved_at.is_none() && matches!(comment.status, Status::Open)
+    !crate::LINKED && comment.resolved_at.is_none() && matches!(comment.status, Status::Open)
 }
 
 fn assign_menu(s: &mut App, anchor: &str, ids: Vec<String>) {

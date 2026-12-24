@@ -87,8 +87,13 @@ impl Remote {
         self.sending = false;
         let sent = self.waiting.iter().position(|w| w.turn.is_none());
         let mut refused = None;
+        // The state that has this edit can have come before the answer, when it was sent twice.
+        let mut seen = false;
         match (answer, sent) {
-            (Answer::Saved(turn), Some(i)) => self.waiting[i].turn = Some(turn),
+            (Answer::Saved(turn), Some(i)) => {
+                self.waiting[i].turn = Some(turn);
+                seen = turn <= self.turn;
+            }
             (Answer::Refused(reason), Some(i)) => {
                 self.waiting.remove(i);
                 self.beside_moved = true;
@@ -97,7 +102,7 @@ impl Remote {
             _ => {}
         }
         let held = std::mem::take(&mut self.held);
-        if !held.is_empty() || refused.is_some() { self.show(db, held)?; }
+        if !held.is_empty() || refused.is_some() || seen { self.show(db, held)?; }
         Ok(refused)
     }
 
@@ -151,7 +156,7 @@ impl Remote {
             }
             if std::mem::take(&mut self.beside_moved) {
                 db.take_beside(&self.design, &self.beside)?;
-                for Waiting { out: Outgoing { edit, files }, .. } in &self.waiting {
+                for Waiting { out: Outgoing { edit, files, .. }, .. } in &self.waiting {
                     let replayed = match edit {
                         Edit::Rename { .. } => Ok(()),
                         Edit::Canvas { assets, .. } => assets.iter().zip(files).try_for_each(|(asset, bytes)| {

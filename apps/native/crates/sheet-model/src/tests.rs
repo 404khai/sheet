@@ -2679,3 +2679,39 @@ fn exported_css_writes_a_repeated_declaration_once_where_it_takes_effect() {
     assert_eq!(doc.to_css(), ":root{--gap:4px}@media (min-width:1px){p{color:red}}@keyframes in{from{opacity:0}}@keyframes in{from{opacity:0}}\
         :root{--gap:8px;--ink:red}.x{color:blue}p{color:red}b{color:red}");
 }
+
+#[test]
+fn a_change_for_an_editor_keeps_which_layers_are_hidden_or_locked() {
+    let empty = Document::empty("d", "D", 0.);
+    let plan = empty.import_html("<p>A</p><p>B</p>", crate::html::Target::Append { parent: None }).expect("import");
+    let before = empty.apply(&Transaction::new("Start", plan.operations)).expect("start").document;
+    let mut after = before.clone();
+    after.metadata.layer_states.insert(after.roots[0].clone(), crate::layer_state::LayerState { hidden: true, locked: true });
+    let mut copy = before.clone();
+    crate::guest::Change::between(&before, &after).expect("change").apply(&mut copy);
+    assert_eq!(copy, after);
+}
+
+#[test]
+fn two_copies_that_apply_the_same_edit_give_nested_instances_the_same_ids() {
+    let node = |id: &str, parent: Option<&str>| Node::Element(crate::ElementNode {
+        id: id.into(), parent_id: parent.map(Into::into), order: 1., namespace: crate::Namespace::Html, tag: "div".into(),
+        attributes: Default::default(), styles: Default::default(),
+    });
+    let element = |id: &str, parent: Option<&str>| Operation::NodeInsert { node: node(id, parent) };
+    let define = |id: &str, nodes: Vec<Node>| Operation::ComponentDefine {
+        component: crate::Component { id: id.into(), name: id.into(), template_root_ids: vec![nodes[0].id().into()], stylesheet_id: None, description: None, props: vec![], program: None },
+        template: nodes, stylesheet: None,
+    };
+    let place = |id: &str, root: &str, component: &str, parent: &str, order: f64| Operation::InstanceCreate {
+        id: Some(id.into()), root_id: Some(root.into()), component_id: component.into(), parent_id: Some(parent.into()), order, props: Default::default(), slots: Default::default(),
+    };
+    let edits = [
+        Transaction::new("Components", vec![define("small", vec![node("inner", None), node("inner_part", Some("inner"))]), define("large", vec![node("outer", None)]), element("page", None)]),
+        Transaction::new("Use", vec![place("used", "live", "large", "page", 1.)]),
+        Transaction::new("Nest in a component in use", vec![place("nested", "placeholder", "small", "outer", 2.), element("added", Some("outer"))]),
+        Transaction::new("Use again", vec![place("again", "second", "large", "page", 3.)]),
+    ];
+    let copy = || edits.iter().fold(Document::empty("d", "D", 0.), |doc, tx| doc.apply(tx).expect("edit").document);
+    assert_eq!(copy(), copy());
+}

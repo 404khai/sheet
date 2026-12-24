@@ -692,9 +692,8 @@ impl Db {
             .transpose()?
             .unwrap_or(Status::Open);
         let now = now_ms();
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
-            .map_err(sql("begin comment"))?;
-        tx.execute(
+        let tx = self.write("begin comment")?;
+        self.conn.execute(
             "INSERT INTO comment_thread (id, design_id, user_id, anchor, label, status, markup, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
             params![
                 id,
@@ -710,13 +709,13 @@ impl Db {
         .map_err(sql("save comment thread"))?;
         self.insert_message(id, message, new.author, text, now, images, ids)?;
         let thread = self.comment(design, id)?;
-        tx.commit().map_err(sql("commit comment"))?;
+        self.commit(tx, "commit comment")?;
         self.outbox.push(|| {
             let (pictures, files) = remote::pictures(images, ids);
-            Outgoing { edit: Edit::Comment {
+            Outgoing::new(Edit::Comment {
                 id: id.into(), message: message.into(), anchor: new.anchor.clone(), label: new.label.into(), body: text.into(),
                 markup: new.markup.clone(), pictures,
-            }, files }
+            }, files)
         });
         Ok(thread)
     }
@@ -728,7 +727,7 @@ impl Db {
                 params![id, design, LOCAL_USER],
             )
             .map_err(sql("delete comment"))?;
-        self.outbox.push(|| Outgoing { edit: Edit::DeleteComment { thread: id.into() }, files: Vec::new() });
+        self.outbox.push(|| Outgoing::new(Edit::DeleteComment { thread: id.into() }, Vec::new()));
         Ok(())
     }
 
@@ -960,8 +959,7 @@ impl Db {
         &self, design: &str, id: &str, message: &str, author: &str, text: &str, images: &[NewImage], ids: &[String],
     ) -> Result<Message, DbError> {
         let text = message_body(text, images)?;
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
-            .map_err(sql("begin reply"))?;
+        let tx = self.write("begin reply")?;
         let thread = self.comment(design, id)?;
         let now = now_ms();
         let message = self.insert_message(id, message, author, text, now, images, ids)?;
@@ -979,10 +977,10 @@ impl Db {
                 )
                 .map_err(sql("update comment thread"))?;
         }
-        tx.commit().map_err(sql("commit reply"))?;
+        self.commit(tx, "commit reply")?;
         self.outbox.push(|| {
             let (pictures, files) = remote::pictures(images, ids);
-            Outgoing { edit: Edit::Reply { thread: id.into(), message: message.id.clone(), body: text.into(), pictures }, files }
+            Outgoing::new(Edit::Reply { thread: id.into(), message: message.id.clone(), body: text.into(), pictures }, files)
         });
         Ok(message)
     }
@@ -1001,11 +999,10 @@ impl Db {
         id: &str,
         next: impl FnOnce(Status) -> Result<Status, DbError>,
     ) -> Result<Status, DbError> {
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
-            .map_err(sql("begin comment update"))?;
+        let tx = self.write("begin comment update")?;
         let status = next(self.comment(design, id)?.status)?;
         self.write_comment_status(design, id, &status)?;
-        tx.commit().map_err(sql("commit comment update"))?;
+        self.commit(tx, "commit comment update")?;
         Ok(status)
     }
 
@@ -1124,7 +1121,7 @@ impl Db {
         resolved: bool,
     ) -> Result<(), DbError> {
         self.resolve_comment_thread(design, id, resolved, "user", None, &[])?;
-        self.outbox.push(|| Outgoing { edit: Edit::Resolve { thread: id.into(), resolved }, files: Vec::new() });
+        self.outbox.push(|| Outgoing::new(Edit::Resolve { thread: id.into(), resolved }, Vec::new()));
         Ok(())
     }
 

@@ -3,7 +3,7 @@
 //! edit it. Only an edit link's token is ever accepted for a write. Neither a design ID nor another tab's
 //! credential grants access to a design. Guests hold one stream each, which
 //! carries the design's drawable layers and then every change to them.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
@@ -138,6 +138,8 @@ struct Design {
     remote: Mutex<image::Remote>,
     sources: Mutex<image::Sources>,
     revoked: AtomicBool,
+    /// Held while a guest's edit is saved. Revoking waits for it, so none is saved afterwards.
+    saving: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -151,9 +153,17 @@ struct Scene {
     git: Arc<Git>,
     /// Kept for guests who edit.
     beside: Arc<Beside>,
+    /// Every asset the design has shown while it was shared, so a guest can undo its removal.
+    granted: HashSet<String>,
 }
 
 impl Scene {
+    /// Whether a guest who edits may see an asset. An edit can't bring in one of another design's,
+    /// so what the document names came from the owner.
+    fn readable(&self, id: &str) -> bool {
+        self.granted.contains(id) || self.beside.assets.iter().any(|a| a.id == id)
+    }
+
     fn document(&self) -> Option<(&Arc<Document>, bool)> {
         match (&self.shown, &self.saved) {
             (Some((shown, doc)), Some((saved, _))) if shown >= saved => Some((doc, true)),
@@ -259,6 +269,7 @@ impl Viewer {
             remote: Mutex::default(),
             sources: Mutex::default(),
             revoked: AtomicBool::new(false),
+            saving: Mutex::default(),
         });
         lock(&self.state.links).insert(token.clone(), design.clone());
         Ok(Link { state: self.state.clone(), token, design })
@@ -296,7 +307,7 @@ impl Link {
 
 impl Drop for Link {
     fn drop(&mut self) {
-        self.design.revoked.store(true, Ordering::Release);
+        self.design.revoke();
         lock(&self.state.links).remove(&self.token);
         self.design.touch();
     }
@@ -309,7 +320,7 @@ impl Drop for Viewer {
         self.state.streams.1.notify_all();
         drop(waiting);
         for design in lock(&self.state.links).values() {
-            design.revoked.store(true, Ordering::Release);
+            design.revoke();
             design.touch();
         }
         for _ in 0..WORKERS { self.server.unblock(); }
@@ -359,6 +370,11 @@ fn packed(mime: &'static str, data: Arc<[u8]>) -> Reply {
     let mut file = reply_kept(200, mime, KEPT, data);
     if let Some(h) = crate::header("Content-Encoding", "gzip") { file.add_header(h); }
     file
+}
+
+/// Whether a design that could not be read is gone for good or worth asking for again.
+fn unread(error: &sheet_db::DbError) -> u16 {
+    if matches!(error, sheet_db::DbError::NotFound { .. }) { 410 } else { 503 }
 }
 
 fn valid_id(id: &str) -> bool {
@@ -472,6 +488,11 @@ impl State {
 }
 
 impl Design {
+    fn revoke(&self) {
+        self.revoked.store(true, Ordering::Release);
+        drop(lock(&self.saving));
+    }
+
     fn touch(&self) {
         lock(&self.scene).turn += 1;
         self.changed.notify_all();
@@ -497,7 +518,7 @@ impl Design {
         if self.editable { return self.refresh_whole(db, assets); }
         let current = |scene: &Scene| scene.saved.as_ref().is_some_and(|(r, _)| *r >= revision) && scene.assets >= assets;
         if current(&lock(&self.scene)) { return Ok(()); }
-        let (revision, document) = db.live_document(id).map_err(|_| 410u16)?;
+        let (revision, document) = db.live_document(id).map_err(|e| unread(&e))?;
         let mut scene = lock(&self.scene);
         if scene.saved.as_ref().is_none_or(|(r, _)| *r <= revision) { scene.saved = Some((revision, document)); }
         scene.assets = scene.assets.max(assets);
