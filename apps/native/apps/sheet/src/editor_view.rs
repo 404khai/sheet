@@ -428,6 +428,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
                         e.layer_drop = None;
                         return;
                     }
+                    e.agent_motion.cancel_insert();
                     let rows = e.rows.clone();
                     let at = row_at as f32 + (d.y / LAYER_ROW).floor();
                     e.layer_drop = Some(if at < 0.0 {

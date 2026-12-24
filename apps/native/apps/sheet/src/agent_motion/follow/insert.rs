@@ -14,7 +14,7 @@ pub(crate) struct InsertReveal {
 
 enum Target {
     Artwork([f32; 4]),
-    Selection { delay: f64 },
+    Selection { delay: f64, others: Vec<String> },
     #[cfg(target_os = "macos")]
     BesideInspector,
 }
@@ -42,7 +42,7 @@ impl Editor {
 
     fn approach_selection(&mut self, delay: f64) -> bool {
         let Some(id) = self.selected.clone().filter(|_| self.selection_is_far()) else { return false };
-        self.agent_motion.insert = Some(InsertReveal { id, target: Target::Selection { delay }, flight: None });
+        self.agent_motion.insert = Some(InsertReveal { id, target: Target::Selection { delay, others: self.additional_selection.clone() }, flight: None });
         true
     }
 
@@ -76,7 +76,9 @@ impl Editor {
     }
 
     pub(super) fn step_insert(&mut self, mut insert: InsertReveal, tx: &mut Tx) -> bool {
-        if self.prototype.is_some() || self.selected.as_ref() != Some(&insert.id) {
+        if self.prototype.is_some() || self.canvas_text.is_some() || self.selected.as_ref() != Some(&insert.id)
+            || matches!(&insert.target, Target::Selection { others, .. } if *others != self.additional_selection)
+        {
             return false;
         }
         if !self.gesture.is_idle() {
@@ -111,11 +113,14 @@ impl Editor {
                 }
                 Target::Selection { .. } => {
                     let Some(to) = self.selection_camera() else { return false };
-                    // Same camera as before a resize, told from the new canvas centre.
-                    let from = insert.flight.map_or(from, |(_, old, Glide { from: ([x, y], z), .. })| {
-                        ([x + (vw - old[0]) * 0.5 / z, y + (vh - old[1]) * 0.5 / z], z)
-                    });
-                    Glide::approach(from, to, size)
+                    let glide = Glide::approach(from, to, size);
+                    match insert.flight {
+                        // Resized on the way: go on from here, in the time that was left.
+                        Some((started, _, old)) if tx.clock() > started => {
+                            Glide { length: (old.length - (tx.clock() - started) as f32).max(0.1), ..glide }
+                        }
+                        _ => glide,
+                    }
                 }
                 #[cfg(target_os = "macos")]
                 Target::BesideInspector => {
@@ -128,13 +133,13 @@ impl Editor {
                 }
             };
             let started = match (&insert.target, insert.flight) {
-                // The inspector opening beside the canvas must not start the flight over. When it
+                // The inspector opening beside the canvas must not make a click wait again. When it
                 // covers what was clicked, there is nothing left to wait for.
                 (Target::Selection { .. }, Some((started, ..))) => {
                     let covered = self.selection_area().is_some_and(|[x, _, w, _]| (x + w) * self.zoom + self.pan[0] > vw);
-                    if covered { started.min(tx.clock()) } else { started }
+                    if covered { tx.clock() } else { started.max(tx.clock()) }
                 }
-                (Target::Selection { delay }, None) => tx.clock() + delay,
+                (Target::Selection { delay, .. }, None) => tx.clock() + delay,
                 _ => tx.clock(),
             };
             insert.flight = Some((started, size, glide));
@@ -347,6 +352,79 @@ mod tests {
         click(&mut rt, at);
         settle(&mut rt);
         assert_eq!(camera(&rt), ([0., 0.], 0.6), "already near");
+    }
+
+    /// Selects the first frame from far out and stops part of the way there.
+    fn midway() -> (Runtime<App>, Vec<String>) {
+        let (mut rt, ids) = overview();
+        rt.update(|s, _| s.with_editor(|ed, _| {
+            ed.select(Some(ids[0].clone()));
+            ed.go_to_selection();
+        }));
+        let start = camera(&rt);
+        for _ in 0..12 {
+            rt.frame(0.03);
+        }
+        assert_ne!(camera(&rt), start);
+        assert!(center_error(&rt) > 1.);
+        (rt, ids)
+    }
+
+    #[test]
+    fn selecting_more_or_editing_text_stops_the_glide() {
+        let (mut rt, ids) = midway();
+        rt.update(|s, _| s.with_editor(|ed, _| ed.select_pointer(ids[1].clone(), true)));
+        let stopped = camera(&rt);
+        settle(&mut rt);
+        assert_eq!(camera(&rt), stopped, "another frame joined the selection");
+
+        let (mut rt, _) = overview();
+        rt.update(|s, _| s.with_editor(|ed, db| {
+            assert!(ed.add_text(db, [0., 0.]));
+            let draft = ed.canvas_text.as_mut().expect("draft");
+            draft.edit = rune::TextEdit::new("Title");
+            let id = draft.owner.clone();
+            ed.commit_canvas_text(db);
+            ed.select(Some(id.clone()));
+            ed.go_to_selection();
+            assert!(ed.agent_motion.moving_camera());
+            assert!(ed.begin_canvas_text(&id));
+        }));
+        let start = camera(&rt);
+        settle(&mut rt);
+        assert_eq!(camera(&rt), start, "editing text");
+    }
+
+    #[test]
+    fn dragging_a_layer_row_stops_the_glide() {
+        let (mut rt, ids) = overview();
+        crate::workflow_tests::show_layers(&mut rt);
+        let (x, y) = rt.find(&format!("layer/{}", ids[5])).expect("row");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        for _ in 0..12 {
+            rt.frame(0.03);
+        }
+        rt.pointer_move(x, y + 40.);
+        rt.frame(0.03);
+        let stopped = camera(&rt);
+        settle(&mut rt);
+        assert!(rt.state.editor().expect("open").layer_drop.is_some());
+        assert_eq!(camera(&rt), stopped);
+    }
+
+    #[test]
+    fn a_resize_on_the_way_does_not_jump() {
+        let (mut rt, _) = midway();
+        rt.update(|s, tx| s.with_editor(|ed, _| {
+            let before = (ed.pan, ed.zoom);
+            ed.viewport[2] -= 200.;
+            assert!(ed.step_follow(tx));
+            assert!((ed.pan[0] - before.0[0]).abs() < 0.1 && (ed.pan[1] - before.0[1]).abs() < 0.1, "{before:?} to {:?}", ed.pan);
+            assert!((ed.zoom - before.1).abs() < 0.001);
+        }));
+        settle(&mut rt);
+        assert!(center_error(&rt) < 0.1);
     }
 
     #[test]
