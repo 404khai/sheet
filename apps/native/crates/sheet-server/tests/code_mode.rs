@@ -324,3 +324,74 @@ fn a_parenthesised_await_still_waits() {
     let replies = serve(&[run(1, "execute", "const n = await (Promise.resolve(1)); return n + 1")]);
     assert_eq!(said(&replies[0]), ("2".into(), false));
 }
+
+#[test]
+fn a_script_is_read_by_its_syntax_not_its_spelling() {
+    // Each script with what it should answer.
+    let scripts = [
+        ("async function main() { sheet.createDesign({name:'a'}); return 1 };", "1"),
+        ("function main() { sheet.createDesign({name:'b'}); return 1 }; // done", "1"),
+        ("(0); await (sheet.createDesign({name:'c'})); return 1", "1"),
+        ("const note = 'await'; 2", "2"),
+        ("// await the result\nconst n = 1; n + 1", "2"),
+        ("const awaited = 3; awaited", "3"),
+        ("const get = async () => { await null; return 4 }; get()", "4"),
+        ("const f = () => 5; const n = f(); function g() { return n }; g()", "5"),
+    ];
+    let mut input: Vec<_> = scripts.iter().enumerate().map(|(i, (code, _))| run(i, "execute", code)).collect();
+    input.push(run(90, "execute", "return sheet.listDesigns().map(d => d.name).sort()"));
+    let replies = serve(&input);
+    for ((script, expected), reply) in scripts.iter().zip(&replies) {
+        assert_eq!(said(reply), ((*expected).to_owned(), false), "{script}");
+    }
+    assert_eq!(said(&replies[scripts.len()]).0, json!(["a", "b", "c"]).to_string(), "each ran once");
+}
+
+#[test]
+fn logs_survive_a_script_that_is_stopped() {
+    let replies = serve(&[
+        run(1, "execute", "console.log('before time'); return Array.prototype.indexOf.call({ length: 2 ** 40 }, 1)"),
+        run(2, "execute", "console.log('before memory'); let s = 'x'; for (let i = 0; i < 40; i++) s += s; return s.length"),
+    ]);
+    for (reply, line) in replies.iter().zip(["before time", "before memory"]) {
+        let (text, failed) = said(reply);
+        assert!(failed && text.contains(line), "{text}");
+    }
+}
+
+#[test]
+fn nothing_the_script_wrote_runs_after_its_result() {
+    let replies = serve(&[
+        run(1, "execute", "if (globalThis.__logs) __logs.join = () => { sheet.createDesign({name:'late'}); return '' }; console.log('a'); return 1"),
+        run(2, "execute", "return sheet.listDesigns().length"),
+    ]);
+    assert!(!said(&replies[0]).1);
+    assert_eq!(said(&replies[1]).0, "0");
+}
+
+#[test]
+fn pictures_come_before_logs_in_the_text_budget() {
+    use sheet_db::comments::{Anchor, NewComment, NewImage};
+    let dir = tempfile::tempdir().expect("directory");
+    let db = sheet_db::Db::open(&dir.path().join("sheet.db")).expect("database");
+    let design = db.create("References").expect("design").id;
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(3, 2, image::Rgba([42, 12, 81, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).expect("PNG");
+    let note = NewComment {
+        anchor: Anchor::Node { node_id: "removed".into(), at: None, fallback: None },
+        label: "Card", body: "Match the colors", author: "user", markup: vec![], assign: None,
+    };
+    let picture = NewImage { name: "ref.png".into(), thumbnail: png.clone(), png };
+    let thread = db.create_comment_with_images(&design, note, &[picture]).expect("comment").id;
+    drop(db);
+
+    // Room for the label or the whole log, not both.
+    let code = format!("sheet.getCommentContext({{designId:'{design}', threadId:'{thread}'}}); console.log('y'.repeat(4000)); return 'x'.repeat(45000)");
+    let replies = serve_in(dir.path(), &[run(1, "execute", &code)]);
+    let content = replies[0]["result"]["content"].as_array().expect("content");
+    assert!(content.iter().any(|b| b["type"] == "image"), "the picture was left out");
+    let text: usize = content.iter().filter_map(|b| b["text"].as_str()).map(str::len).sum();
+    assert!(text <= 48 * 1024, "{text}");
+    assert!(said(&replies[0]).0.contains("Console:"));
+}

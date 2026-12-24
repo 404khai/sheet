@@ -9,14 +9,20 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
+use std::ops::ControlFlow;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
-use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
 
+use boa_engine::ast::scope::Scope;
+use boa_engine::ast::visitor::Visitor;
+use boa_engine::ast::{Declaration, Statement, StatementListItem, expression::Identifier};
 use boa_engine::builtins::promise::{OperationType, Promise, PromiseState};
 use boa_engine::context::{ContextBuilder, HostHooks};
+use boa_engine::interner::Sym;
 use boa_engine::object::builtins::JsPromise;
+use boa_engine::parser::Parser;
 use boa_engine::{Context, JsArgs, JsError, JsObject, JsResult, JsValue, NativeFunction, Script, Source, js_string};
 use serde_json::{Value, json};
 
@@ -42,17 +48,18 @@ const IMAGES: usize = 4;
 const LOG_BYTES: usize = 4 * 1024;
 
 /// What every script starts with: `console`, and the step that runs what the code evaluated
-/// to, so a function is called and a promise is waited for.
+/// to, so a function is called and a promise is waited for. Each line logged is sent out as it
+/// happens, so a script that is stopped still shows how far it got.
 const RUNTIME: &str = r#"
-globalThis.__logs = [];
 globalThis.console = (() => {
+  const send = __log;
   let size = 0;
   const show = (v) => { try { return typeof v === 'string' ? v : JSON.stringify(v) ?? String(v); } catch { return String(v); } };
   const log = (...values) => {
     if (size > LOG_LIMIT) return;
     const line = values.map(show).join(' ').slice(0, LOG_LIMIT + 1);
     size += line.length + 1;
-    __logs.push(line);
+    send(line);
   };
   return { log, info: log, warn: log, error: log, debug: log };
 })();
@@ -93,6 +100,13 @@ fn write_line(value: &Value) -> Option<()> {
     writeln!(out, "{value}").and_then(|_| out.flush()).ok()
 }
 
+fn host_log(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let line = args.get_or_undefined(0).to_string(context)?.to_std_string_escaped();
+    // Nothing waits for an answer; a closed pipe means the server has given up on the script.
+    let _ = write_line(&json!({ "log": cut(line, LOG_BYTES) }));
+    Ok(JsValue::undefined())
+}
+
 fn host_call(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let name = args.get_or_undefined(0).to_string(context)?.to_std_string_escaped();
     let input = args.get_or_undefined(1).to_string(context)?.to_std_string_escaped();
@@ -114,26 +128,53 @@ impl HostHooks for Rejections {
     }
 }
 
-/// A script may be one expression or function, statements whose last value is the result,
-/// or a body that uses `return` or `await`. Each is tried in that order.
-/// Outside an async function `await (x)` parses as a call, so a script that mentions
-/// `await` is never read as plain statements.
-fn compile(body: &str, context: &mut Context) -> Result<Script, String> {
-    let forms = [format!("(async () => (\n{body}\n))()"), body.to_owned(), format!("(async () => {{\n{body}\n}})")];
-    let mut error = String::new();
-    // A script that opens with a function keeps its `await` inside it, so it can be read as
-    // statements: that is how one followed by `;` or a comment still gets called.
-    let opening = body.lines().map(str::trim_start).find(|l| !l.is_empty() && !l.starts_with("//")).unwrap_or_default();
-    let function = ["async", "function", "("].iter().any(|start| opening.starts_with(start));
-    let awaits = body.contains("await") && !function;
-    for (index, form) in forms.into_iter().enumerate() {
-        if awaits && index == 1 { continue; }
-        match Script::parse(Source::from_bytes(&form), None, context) {
-            Ok(script) => return Ok(script),
-            Err(e) => error = e.to_string(),
-        }
+/// Whether `await` was read as a name, which is what `await (x)` becomes outside an async function.
+struct AwaitName;
+
+impl<'ast> Visitor<'ast> for AwaitName {
+    type BreakTy = ();
+
+    fn visit_identifier(&mut self, node: &'ast Identifier) -> ControlFlow<()> {
+        if node.sym() == Sym::AWAIT { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
     }
-    Err(error)
+}
+
+/// The name of the function, when declaring it is all the statements do.
+fn only_function(statements: &[StatementListItem]) -> Option<Sym> {
+    let mut only = None;
+    for item in statements {
+        let name = match item {
+            StatementListItem::Statement(s) if matches!(**s, Statement::Empty) => continue,
+            StatementListItem::Declaration(d) => match &**d {
+                Declaration::FunctionDeclaration(f) => f.name().sym(),
+                Declaration::AsyncFunctionDeclaration(f) => f.name().sym(),
+                _ => return None,
+            },
+            StatementListItem::Statement(_) => return None,
+        };
+        if only.replace(name).is_some() { return None; }
+    }
+    only
+}
+
+/// A script may be one expression or function, statements whose last value is the result,
+/// or a body that uses `return` or `await`. The parser says which, not the spelling.
+fn compile(body: &str, context: &mut Context) -> Result<Script, String> {
+    let expression = format!("(async () => (\n{body}\n))()");
+    if let Ok(script) = Script::parse(Source::from_bytes(&expression), None, context) {
+        return Ok(script);
+    }
+    let statements = Parser::new(Source::from_bytes(body)).parse_script(&Scope::new_global(), context.interner_mut()).ok()
+        .filter(|script| AwaitName.visit_script(script).is_continue());
+    let source = match statements {
+        Some(script) => match only_function(script.statements().statements()) {
+            // `function main() {};` only declares: name it, so that it is called.
+            Some(name) => format!("{body}\n;{}", context.interner().resolve_expect(name)),
+            None => body.to_owned(),
+        },
+        None => format!("(async () => {{\n{body}\n}})()"),
+    };
+    Script::parse(Source::from_bytes(&source), None, context).map_err(|e| e.to_string())
 }
 
 fn run(context: &mut Context, rejections: &Rejections, body: &str) -> Result<String, String> {
@@ -159,39 +200,27 @@ fn run(context: &mut Context, rejections: &Rejections, body: &str) -> Result<Str
     Ok(value.as_string().map_or_else(|| "null".into(), |s| s.to_std_string_escaped()))
 }
 
-/// The result or error, with whatever the script logged either way.
-fn evaluate(prelude: &str, body: &str) -> (Result<String, String>, String) {
+fn evaluate(prelude: &str, body: &str) -> Result<String, String> {
     let rejections = Rc::new(Rejections::default());
-    let setup = || -> Result<Context, String> {
-        let mut context = ContextBuilder::new().host_hooks(rejections.clone()).build().map_err(|e| e.to_string())?;
-        let limits = context.runtime_limits_mut();
-        limits.set_loop_iteration_limit(LOOPS);
-        limits.set_recursion_limit(RECURSION);
-        context.register_global_builtin_callable(js_string!("__call"), 2, NativeFunction::from_fn_ptr(host_call)).map_err(|e| e.to_string())?;
-        let runtime = RUNTIME.replace("LOG_LIMIT", &LOG_BYTES.to_string());
-        for source in [runtime.as_str(), prelude] {
-            context.eval(Source::from_bytes(source)).map_err(|e| e.to_string())?;
-        }
-        Ok(context)
-    };
-    let mut context = match setup() {
-        Ok(context) => context,
-        Err(error) => return (Err(error), String::new()),
-    };
-    let result = run(&mut context, &rejections, body);
-    let logs = context.eval(Source::from_bytes("__logs.join('\\n')")).ok()
-        .and_then(|v| v.as_string().map(|s| s.to_std_string_escaped()))
-        .unwrap_or_default();
-    (result, cut(logs, LOG_BYTES))
+    let mut context = ContextBuilder::new().host_hooks(rejections.clone()).build().map_err(|e| e.to_string())?;
+    let limits = context.runtime_limits_mut();
+    limits.set_loop_iteration_limit(LOOPS);
+    limits.set_recursion_limit(RECURSION);
+    context.register_global_builtin_callable(js_string!("__call"), 2, NativeFunction::from_fn_ptr(host_call)).map_err(|e| e.to_string())?;
+    context.register_global_builtin_callable(js_string!("__log"), 1, NativeFunction::from_fn_ptr(host_log)).map_err(|e| e.to_string())?;
+    let runtime = RUNTIME.replace("LOG_LIMIT", &LOG_BYTES.to_string());
+    for source in [runtime.as_str(), prelude] {
+        context.eval(Source::from_bytes(source)).map_err(|e| e.to_string())?;
+    }
+    run(&mut context, &rejections, body)
 }
 
-/// The child's side: one script from stdin, its calls and result on stdout.
+/// The child's side: one script from stdin, its calls, logs and result on stdout.
 pub(crate) fn worker() -> i32 {
     let Some(job) = read_line() else { return 1 };
-    let (result, logs) = evaluate(job["prelude"].as_str().unwrap_or(""), job["body"].as_str().unwrap_or(""));
-    let done = match result {
-        Ok(value) => json!({ "done": value, "logs": logs }),
-        Err(error) => json!({ "error": error, "logs": logs }),
+    let done = match evaluate(job["prelude"].as_str().unwrap_or(""), job["body"].as_str().unwrap_or("")) {
+        Ok(value) => json!({ "done": value }),
+        Err(error) => json!({ "error": error }),
     };
     i32::from(write_line(&done).is_none())
 }
@@ -229,7 +258,8 @@ fn run_script(prelude: String, body: String, logs: &mut String, mut call: impl F
     let (Some(mut input), Some(output)) = (worker.0.stdin.take(), worker.0.stdout.take()) else {
         return Err("the script engine could not start".into());
     };
-    let (lines, inbox) = channel();
+    // Bounded, so a script that logs without end waits for the server rather than filling it.
+    let (lines, inbox) = sync_channel(64);
     std::thread::spawn(move || {
         for line in BufReader::new(output).lines() {
             let Ok(line) = line else { break };
@@ -262,7 +292,14 @@ fn run_script(prelude: String, body: String, logs: &mut String, mut call: impl F
             writeln!(input, "{reply}").map_err(|e| e.to_string())?;
             continue;
         }
-        message["logs"].as_str().unwrap_or_default().clone_into(logs);
+        if let Some(line) = message["log"].as_str() {
+            if logs.len() <= LOG_BYTES {
+                if !logs.is_empty() { logs.push('\n'); }
+                logs.push_str(line);
+                if logs.len() > LOG_BYTES { *logs = cut(std::mem::take(logs), LOG_BYTES); }
+            }
+            continue;
+        }
         if let Some(value) = message["done"].as_str() {
             return Ok(value.to_owned());
         } else {
@@ -271,7 +308,8 @@ fn run_script(prelude: String, body: String, logs: &mut String, mut call: impl F
     }
 }
 
-/// The value, then as many labelled pictures as the text limit leaves room for.
+/// The value, then as many labelled pictures as the text limit leaves room for, then what
+/// was logged in whatever room is left.
 fn content(value: String, logs: &str, attached: Vec<Value>, mut dropped: usize) -> Value {
     let limit = RESULT_BYTES - NOTE_BYTES;
     let text = if value.len() > limit {
@@ -281,12 +319,6 @@ fn content(value: String, logs: &str, attached: Vec<Value>, mut dropped: usize) 
     };
     let mut left = limit - text.len();
     let mut blocks = vec![json!({ "type": "text", "text": text })];
-    // Logs take what the value leaves, and are left out when that is next to nothing.
-    if !logs.is_empty() && left >= NOTE_BYTES {
-        let logs = cut(format!("Console:\n{logs}"), left);
-        left -= logs.len();
-        blocks.push(json!({ "type": "text", "text": logs }));
-    }
     // A label comes just before its picture, and the two are kept or left out together.
     let mut label: Option<Value> = None;
     let mut keep = |label: Option<Value>, picture: Option<Value>, blocks: &mut Vec<Value>| {
@@ -306,6 +338,10 @@ fn content(value: String, logs: &str, attached: Vec<Value>, mut dropped: usize) 
         }
     }
     keep(label, None, &mut blocks);
+    // Logs are left out when what remains is next to nothing.
+    if !logs.is_empty() && left >= NOTE_BYTES {
+        blocks.insert(1, json!({ "type": "text", "text": cut(format!("Console:\n{logs}"), left) }));
+    }
     if dropped > 0 {
         blocks.push(json!({ "type": "text", "text": format!("{dropped} more images were left out; a script attaches at most {IMAGES}, with labels inside the text limit.") }));
     }
