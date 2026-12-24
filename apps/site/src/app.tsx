@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Agents } from './agents'
 import { detectPlatform, REPO } from './download'
+import { Credits } from './credits'
 import { DownloadDialog } from './download-dialog'
 import { Handoff } from './handoff'
 import { ImportDesign, Review } from './workflow'
@@ -215,6 +216,7 @@ export function App() {
         <Questions />
         <Closing onDownload={open} />
       </main>
+      <Credits />
       {downloading && <DownloadDialog initial={platform ?? 'macOS'} onClose={() => setDownloading(false)} />}
     </>
   )
