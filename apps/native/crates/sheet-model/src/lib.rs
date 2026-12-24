@@ -267,7 +267,7 @@ impl std::fmt::Display for ParseError {
             ParseError::NotWebModel { model } => write!(f, "the design uses the `{model}` model, which this app cannot open; only `web` documents are supported"),
             ParseError::UnsupportedSchema { version } => write!(f, "the document is schema version {version}; this build reads version {SCHEMA_VERSION}. Update the app to open it"),
             ParseError::TooManyNodes { count } => write!(f, "the document has {count} nodes, over the {MAX_NODES} limit"),
-            ParseError::TooDeep => write!(f, "the document exceeds {MAX_ELEMENT_DEPTH} nested elements; flatten the layer tree before opening it"),
+            ParseError::TooDeep => write!(f, "the document exceeds {MAX_ELEMENT_DEPTH} nested elements. Inspect it with getWebDocument, then use node.move in one applyWebTransaction to move deep layers closer to the root"),
             ParseError::BrokenTree { node, detail } => write!(f, "node `{node}` {detail}; the document was not opened so nothing was changed"),
         }
     }
@@ -292,8 +292,14 @@ impl Index {
 
 impl Document {
     pub fn parse(json: &str) -> Result<Document, ParseError> {
+        let doc = Self::parse_for_inspection(json)?;
+        doc.check_depth()?;
+        Ok(doc)
+    }
+
+    pub fn parse_for_inspection(json: &str) -> Result<Document, ParseError> {
         let doc: Document = serde_json::from_str(json).map_err(ParseError::Json)?;
-        doc.validate_tree()?;
+        doc.validate_structure()?;
         Ok(doc)
     }
 
@@ -320,6 +326,11 @@ impl Document {
 
     /// Checks the shape a parsed or merged document must have.
     pub fn validate_tree(&self) -> Result<(), ParseError> {
+        self.validate_structure()?;
+        self.check_depth()
+    }
+
+    fn validate_structure(&self) -> Result<(), ParseError> {
         if self.model != "web" {
             return Err(ParseError::NotWebModel { model: self.model.clone() });
         }
@@ -342,10 +353,11 @@ impl Document {
                 }
             }
         }
-        if self.too_deep() {
-            return Err(ParseError::TooDeep);
-        }
         self.check_code_components().map_err(ParseError::Component)
+    }
+
+    fn check_depth(&self) -> Result<(), ParseError> {
+        if self.too_deep() { Err(ParseError::TooDeep) } else { Ok(()) }
     }
 
     fn too_deep(&self) -> bool {

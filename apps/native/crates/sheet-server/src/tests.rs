@@ -1011,6 +1011,37 @@ fn multi_root_writes_use_free_rows_on_a_bounded_page_or_fail_atomically() {
 }
 
 #[test]
+fn legacy_deep_design_can_be_inspected_and_repaired_without_rendering() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "repair".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let design = db.create("Legacy").expect("design").id;
+    let mut doc = db.get(&design).expect("read").document;
+    doc.roots.push("0".into());
+    for i in 0..=sheet_model::MAX_ELEMENT_DEPTH {
+        doc.nodes.insert(i.to_string(), sheet_model::Node::Element(sheet_model::ElementNode {
+            id: i.to_string(), parent_id: i.checked_sub(1).map(|parent| parent.to_string()), order: 1.,
+            namespace: sheet_model::Namespace::Html, tag: "div".into(), attributes: Default::default(), styles: Default::default(),
+        }));
+    }
+    let revision = db.save(&design, &doc, 0).expect("legacy row");
+    let read = ctx.call("getWebDocument", &json!({"designId":design,"nodeIds":["2"]})).unwrap_or_else(|e| panic!("{}", e.0));
+    assert_eq!(read["nodes"]["2"]["parentId"], "1");
+    let apply = |id: &str, dry_run| ctx.call("applyWebTransaction", &json!({
+        "designId":design,"expectedRevision":read["revision"],"dryRun":dry_run,
+        "transaction":{"id":"repair","label":"Flatten","operations":[{"type":"node.move","id":id,"parentId":"0","order":2}]}
+    }));
+    assert!(apply("1", false).is_err());
+    assert_eq!(apply("2", true).unwrap_or_else(|e| panic!("{}", e.0))["valid"], true);
+    assert!(db.snapshot_at(&design, revision).is_none());
+    assert!(ctx.call("getWebScreenshot", &json!({"designId":design})).is_err());
+    assert_eq!(apply("2", false).unwrap_or_else(|e| panic!("{}", e.0))["revision"], revision + 1);
+    let repaired = db.get(&design).expect("reopens").document;
+    assert_eq!(repaired.nodes["2"].parent_id(), Some("0"));
+    assert_eq!(repaired.nodes.len(), doc.nodes.len());
+}
+
+#[test]
 fn write_html_rejects_excessive_nesting_and_keeps_the_frame_renderable() {
     let db = sheet_db::Db::in_memory().expect("db");
     let agent = crate::Agent { session: "depth".into(), kind: crate::AgentKind::Other, name: "Test".into() };

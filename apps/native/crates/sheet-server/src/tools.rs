@@ -710,7 +710,7 @@ impl Call<'_> {
             }
             "getWebDocument" => {
                 let id = str_arg(args, "designId")?;
-                let (summary, document) = db.current_design(id)?;
+                let (summary, document) = db.inspect_design(id)?;
                 let (name, revision) = (summary.name, summary.revision);
                 let root = discovery::optional_id(args, "rootId")?;
                 let nodes_only = discovery::flag(args, "nodesOnly")? || args.get("nodeIds").is_some();
@@ -1179,7 +1179,8 @@ impl Call<'_> {
             return Err(ToolError("Use importComponent or linkComponentUsage to set source links. Restore records are reserved for undo.".into()));
         }
         if args.get("dryRun").and_then(Value::as_bool) == Some(true) {
-            let (doc, revision) = load(self.db, design)?;
+            let (summary, doc) = self.db.design_for_transaction(design, &tx)?;
+            let revision = summary.revision;
             let result = (*doc).clone().apply_indexed(&tx)
                 .map_err(|(operation, source)| sheet_db::DbError::Apply { design: design.into(), operation, source })?;
             let mut changed: Vec<String> = result.changed.into_iter().collect();
