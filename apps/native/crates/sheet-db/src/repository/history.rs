@@ -192,19 +192,20 @@ impl Db {
 
     /// Makes the design look like commit `hash`. The next sync writes its files,
     /// so it shows up in Git as an uncommitted change.
-    pub fn restore_commit(&self, id: &str, hash: &str, expected: i64) -> Result<Restored> {
+    pub fn restore_commit(&self, id: &str, hash: &str, expected: i64, expected_branch: Option<&str>) -> Result<Restored> {
         let files = self.design_files(id)?.ok_or_else(|| error("Add this design to a project to use its Git history."))?;
         let folder = files.folder.ok_or_else(|| error("This design has no files yet. Save it first."))?;
         let Some(Snapshot { mut document, assets }) = at(&files.root, &folder, id, hash)? else {
             return Err(error("This design is not in that commit, so there is nothing to restore."));
         };
+        let _lock = self.project_lock()?;
         let uncommitted = read(&files.root, &folder, id)?.is_none_or(|h| h.changes != Changes::None);
         let mut staged = Vec::new();
         let writer = self.shared.writer();
         let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(sql("begin restoring commit"))?;
         let result = (|| {
             let (summary, now) = self.current_design(id)?;
-            if summary.revision != expected {
+            if summary.revision != expected || super::branch::current(&files.root).as_deref() != expected_branch {
                 return Err(crate::DbError::Conflict { design: id.into(), expected, actual: summary.revision });
             }
             // Renaming would also move the folder in Git.
@@ -229,6 +230,7 @@ impl Db {
             Ok(Restored { revision, document, kept })
         })();
         drop(writer);
+        drop(_lock);
         match &result {
             Ok(_) => self.shared.signal(),
             Err(_) => self.reclaim_asset_files(staged.iter().map(String::as_str))?,

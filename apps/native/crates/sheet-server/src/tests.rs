@@ -2547,3 +2547,104 @@ fn a_replacement_agent_under_a_reused_name_is_noted_on_the_next_read() {
     assert_eq!(notes(&observer), 1, "a new session took the released name");
     assert_eq!(notes(&observer), 0);
 }
+
+#[test]
+fn heavy_reads_take_fields_a_scope_and_a_budget() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    let tool = |name: &str, args: Value| {
+        let (value, err) = call(addr, &sid, name, args);
+        assert!(!err, "{name}: {value}");
+        value
+    };
+    let design = tool("createDesign", json!({"name":"Budget"}))["id"].clone();
+    let write = |class: &str| tool("writeHtml", json!({"designId":design,"html":format!(
+        "<style>:root{{--{class}:red;--{class}-idle:blue}}.{class}{{color:var(--{class})}}</style><main data-name='{class}'><p class='{class}'>{}</p></main>", "Copy ".repeat(200),
+    )}))["rootIds"][0].as_str().expect("root").to_owned();
+    let (first, second) = (write("one"), write("two"));
+    let read = |name: &str, mut args: Value| { args["designId"] = design.clone(); tool(name, args) };
+
+    let whole = read("getWebDocument", json!({}));
+    let some = read("getWebDocument", json!({"fields":["stylesheets","roots","roots"]}));
+    assert_eq!(some["revision"], whole["revision"]);
+    assert_eq!(some["document"], json!({"roots":whole["document"]["roots"],"stylesheets":whole["document"]["stylesheets"],"stylesheetOrder":whole["document"]["stylesheetOrder"]}));
+    let nodes = read("getWebDocument", json!({"rootId":first,"fields":["nodes"]}))["document"].clone();
+    assert_eq!(nodes.as_object().expect("document").len(), 1);
+    assert_eq!(nodes["nodes"].as_object().expect("nodes").len(), 3);
+
+    // A rule or variable the subtree cannot use is left out.
+    let css = read("getWebCSS", json!({"rootId":first}))["css"].as_str().expect("css").to_owned();
+    assert!(css.contains("--one:red") && css.contains(".one{") && !css.contains("two") && !css.contains("idle"), "{css}");
+    assert!(read("getWebCSS", json!({}))["css"].as_str().is_some_and(|css| css.contains(".two{") && css.contains("--one-idle")));
+
+    for name in ["getWebDocument", "getWebHTML"] {
+        let over = read(name, json!({"maxBytes":600}));
+        assert_eq!((&over["status"], &over["revision"]), (&json!("tooLarge"), &whole["revision"]), "{name}: {over}");
+        assert!(over["bytes"].as_u64() > Some(600) && over.to_string().len() <= 600, "{name}: {over}");
+        assert_eq!(over["layers"], json!([{"id":first,"name":"one","layers":3},{"id":second,"name":"two","layers":3}]), "{name}");
+        let within = read(name, json!({"maxBytes":100_000}));
+        assert_eq!(within, read(name, json!({})), "{name}");
+    }
+    // maxBytes on getWebHTML accounts for JSON escaping, not just raw html.len().
+    let raw_html = read("getWebHTML", json!({"rootId":first}));
+    let html_len = raw_html["html"].as_str().expect("html").len();
+    let json_len = raw_html.to_string().len();
+    assert!(json_len > html_len, "escaped HTML JSON must exceed raw html length");
+    let tight = read("getWebHTML", json!({"rootId":first,"maxBytes":html_len.max(512)}));
+    assert_eq!(tight["status"], "tooLarge", "raw html.len() must not bypass JSON maxBytes: {tight}");
+    assert_eq!(tight["bytes"], json!(json_len));
+    // Scoped getWebDocument preserves full Document shape without cloning.
+    let scoped = read("getWebDocument", json!({"rootId":first}));
+    assert_eq!(scoped["document"]["roots"], json!([first]));
+    assert_eq!(scoped["document"]["nodes"].as_object().expect("nodes").len(), 3);
+    assert_eq!(scoped["document"]["stylesheets"], whole["document"]["stylesheets"]);
+
+    // Scoped CSS on a nested layer preserves inherited ancestor and html/body wrapper rules while pruning unrelated siblings.
+    let themed = tool("writeHtml", json!({"designId":design,"html":
+        "<style>body{--body-ink:teal}.theme{--accent:green}.label{color:var(--accent);border-color:var(--body-ink)}.other{color:orange}</style><section class='theme'><span data-name='Label' class='label'>Hi</span></section>"
+    }));
+    let label_id = themed["namedIds"]["Label"].as_str().expect("label");
+    let nested_css = read("getWebCSS", json!({"rootId":label_id}))["css"].as_str().expect("css").to_owned();
+    assert!(
+        nested_css.contains("body{--body-ink:teal}")
+            && nested_css.contains(".theme{--accent:green}")
+            && nested_css.contains(".label{")
+            && !nested_css.contains(".other")
+            && !nested_css.contains(".two"),
+        "{nested_css}"
+    );
+
+    // Incoming sibling interactions (toggleClass / playAnimation) keep targeted rules, keyframes and their variables.
+    let interactive = tool("writeHtml", json!({"designId":design,"html":
+        "<style>:root{--pulse-bg:purple;--unused-bg:black}.active{color:red}@keyframes pulse{to{background:var(--pulse-bg)}}@keyframes unused{to{opacity:0}}</style><button data-name='Trigger'>Go</button><div data-name='Panel'>Body</div>"
+    }));
+    let trigger = interactive["namedIds"]["Trigger"].as_str().expect("trigger");
+    let panel = interactive["namedIds"]["Panel"].as_str().expect("panel");
+    tool("setInteractions", json!({"designId":design,"nodeId":trigger,"interactions":[
+        {"id":"a","trigger":{"kind":"click"},"action":{"kind":"toggleClass","target":panel,"class":"active"}},
+        {"id":"b","trigger":{"kind":"focus"},"action":{"kind":"playAnimation","target":panel,"name":"pulse"}}
+    ]}));
+    let panel_css = read("getWebCSS", json!({"rootId":panel}))["css"].as_str().expect("css").to_owned();
+    assert!(
+        panel_css.contains(".active{color:red}")
+            && panel_css.contains("@keyframes pulse")
+            && panel_css.contains("--pulse-bg:purple")
+            && !panel_css.contains("@keyframes unused")
+            && !panel_css.contains("--unused-bg"),
+        "{panel_css}"
+    );
+    for (name, args) in [
+        ("getWebDocument", json!({"fields":[]})),
+        ("getWebDocument", json!({"fields":["revision"]})),
+        ("getWebDocument", json!({"fields":["nodes"],"rootId":first,"nodesOnly":true})),
+        ("getWebDocument", json!({"cursor":"1.a"})),
+        ("getWebHTML", json!({"maxBytes":1})),
+        ("getWebCSS", json!({"maxBytes":"all"})),
+        ("getWebCSS", json!({"rootId":"nope"})),
+    ] {
+        let mut args = args;
+        args["designId"] = design.clone();
+        assert!(call(addr, &sid, name, args.clone()).1, "{name} {args}");
+    }
+}

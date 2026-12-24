@@ -81,6 +81,7 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 
 ### Working on an existing design
 
+- Whole-design reads are large. Give `getWebDocument` `fields` for only the parts you need, and `getWebCSS` a `rootId` for only the rules and variables one subtree can use. `maxBytes` on `getWebDocument`, `getWebHTML` and `getWebCSS` returns the size and the layers to scope to instead of a longer response.
 - With `getSelection` use `strict:true` and the intended design, plus `compact:true` for IDs without markup. Search with `getTreeSummary` and `query`, then use `getWebDocument` with `nodeIds` for exact records. Continue with the returned cursor and the same scope, filters and revision.
 - `editLayer` clones or moves a layer. Use `mapIds` to identify descendants of a copy. `styleTextRange` applies a color or weight to `[start,end)` in grapheme clusters, not bytes. Both require `expectedRevision`. For range edits `idempotencyKey` is also required.
 - `getComponent` with `instanceId` and `includeCode:false` shows prop values, visible text and local overrides. `resetInstance` with `dryRun:true` previews the reset without confirmation. Ask before committing it with `confirmed:true` at the reviewed revision.

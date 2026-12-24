@@ -5,6 +5,7 @@ import { Icon, type IconName } from './icons'
 import { AgentMark, PresenceMark, type Agent } from './marks'
 import { Picker } from './picker'
 import type { Scene } from './showcase'
+import { isChristmasWeek } from './theme'
 
 type PanelProps = {
   scene: Scene
@@ -436,7 +437,7 @@ function LandingTitle({ x, y, active, stop, title }: {
 
 export function Editor({ scene, select, playing, agent }: PanelProps & { playing: boolean }) {
   const [layersOpen, setLayersOpen] = useState(true)
-  const [cover, setCover] = useState(0)
+  const [cover, setCover] = useState(() => isChristmasWeek() ? covers.indexOf('Winter') : 0)
   const [font, setFont] = useState(0)
   const [color, setColor] = useState('#e5e5e5')
   const title = { font: typography[font].font, color }

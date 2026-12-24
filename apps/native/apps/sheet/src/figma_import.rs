@@ -132,6 +132,8 @@ fn set_progress(progress: &SharedProgress, stage: &'static str, completed: usize
 }
 
 struct Completed {
+    /// The revision and document the import was applied to.
+    base: (i64, Arc<sheet_model::Document>),
     revision: i64,
     document: Arc<sheet_model::Document>,
     inverse: Transaction,
@@ -471,7 +473,7 @@ impl App {
             Ok(done) => {
                 job.revisions.push(done.revision);
                 if let (Ok(db), Some(editor)) = (&self.db, editor) {
-                    editor.accept_import(db, done.revision, done.document, done.display);
+                    editor.accept_import(db, (done.base.0, &*done.base.1), done.revision, done.document, done.display);
                     editor.record_undo(done.inverse);
                     editor.reveal_figma_root(&done.root, &job.into);
                     if done.assets { editor.refresh_assets(db); }
@@ -543,8 +545,8 @@ fn apply_figma(db: &Db, target: &Target, import: &FigmaImport, into: &Destinatio
     }
     for _ in 0..2 {
         set_progress(progress, "Preparing layers and components…", 0, 0);
-        let (revision, doc) = db.current_design(&target.design).map(|(summary, doc)| (summary.revision, doc)).map_err(|error| error.to_string())?;
-        let plan = import.plan(&doc, placement(), &sources)?;
+        let base = db.current_design(&target.design).map(|(summary, doc)| (summary.revision, doc)).map_err(|error| error.to_string())?;
+        let plan = import.plan(&base.1, placement(), &sources)?;
         let root = plan
             .roots
             .first()
@@ -553,7 +555,7 @@ fn apply_figma(db: &Db, target: &Target, import: &FigmaImport, into: &Destinatio
         let mut tx = Transaction::new("Import from Figma", plan.operations);
         tx.figma = Some(Box::new(plan.sources));
         match db
-            .apply_import_with_progress(&target.design, revision, &tx, &assets, &mut |completed, total| {
+            .apply_import_with_progress(&target.design, base.0, &tx, &assets, &mut |completed, total| {
                 if completed == total { set_progress(progress, "Saving design…", 0, 0); }
                 else { set_progress(progress, "Applying layers and components…", completed, total); }
             })
@@ -574,7 +576,7 @@ fn apply_figma(db: &Db, target: &Target, import: &FigmaImport, into: &Destinatio
                 let mut report = Report { summary, details, advisories: plan.advisories };
                 report.check_fonts(&document, &plan.roots);
                 let display = Editor::prepare_import_display(&document, &root, images);
-                return Ok(Completed { revision, document, inverse, root, report, assets: !assets.is_empty(), display });
+                return Ok(Completed { base, revision, document, inverse, root, report, assets: !assets.is_empty(), display });
             }
             Applied::Stale { .. } | Applied::Duplicate { .. } => {
                 // Re-read and remap against the current revision on the worker.
@@ -591,7 +593,7 @@ impl Editor {
     #[cfg(test)]
     fn apply_figma(&mut self, db: &Db, import: &FigmaImport, into: &Destination) -> Result<Report, String> {
         let done = apply_figma(db, &Target::of(self), import, into, &self.images, &Default::default())?;
-        self.accept_import(db, done.revision, done.document, done.display);
+        self.accept_import(db, (done.base.0, &*done.base.1), done.revision, done.document, done.display);
         self.record_undo(done.inverse);
         self.reveal_figma_root(&done.root, into);
         if done.assets { self.refresh_assets(db); }
@@ -1134,6 +1136,74 @@ mod tests {
             assert_eq!(undo.document.instances, before.instances);
             assert_eq!(undo.document.nodes, before.nodes);
             assert_eq!(undo.document.apply(&undo.inverse).unwrap().document, *document);
+        });
+    }
+
+    #[test]
+    fn undo_after_an_import_keeps_agent_edits_made_while_it_was_reading() {
+        use sheet_model::{Node, Operation, TextNode, ops::NodePatch};
+
+        let retype = |id: &str, text: &str| Transaction::new("Edit text", vec![Operation::NodePatch {
+            id: id.into(), patch: NodePatch::Text { text: text.into() },
+        }]);
+        let directory = tempfile::tempdir().expect("test library");
+        let path = directory.path().join("sheet.db");
+        let mut app = App::init_at(path.clone(), true);
+        app.create();
+        app.with_editor(|ed, db| {
+            ed.add_frame(db, 320., 200., "Poster");
+            let parent_id = ed.selected.clone();
+            let text = |id: &str, text: &str| Operation::NodeInsert {
+                node: Node::Text(TextNode { id: id.into(), parent_id: parent_id.clone(), order: 1.0, text: text.into() }),
+            };
+            ed.transact(db, Transaction::new("Copy", vec![text("title", "Spring"), text("note", "Draft")]));
+            ed.transact(db, retype("title", "Autumn"));
+            ed.transact(db, retype("note", "Final"));
+        });
+        let target = Target::of(app.editor().expect("editor"));
+        let revision = app.editor().expect("editor").revision();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        app.figma_import.job = Some(Job {
+            applying: None, progress: Default::default(), names: vec!["card.fig".into()], started: Instant::now(),
+            new_design: false, target: Some(target.clone()), into: Destination::Pages, receiver, received: false,
+            imported: 0, revisions: Vec::new(), failures: 0, reports: Vec::new(), advisories: Vec::new(),
+        });
+
+        let agent = Db::open_worker(&path).expect("agent");
+        let edit = retype("title", "Winter");
+        assert!(matches!(agent.apply(&target.design, revision, &edit, "agent"), Ok(Applied::Applied { .. })));
+        crate::poll(&mut app, 0.1, &mut Tx::default());
+        assert_eq!(app.editor().expect("editor").revision(), revision, "agent edits are not read during an import");
+
+        let imported = sheet_figma::from_rest(&serde_json::json!({"nodes":{"1:1":{"document":{
+            "id":"1:1", "type":"FRAME", "name":"Imported card", "size":{"x":320,"y":240}, "children":[]
+        }}}})).expect("Figma layer response");
+        sender.send((Some("card.fig".into()), Ok(imported))).expect("decoded");
+        drop(sender);
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while app.figma_import.is_importing() && Instant::now() < deadline {
+            crate::poll(&mut app, 0.2, &mut Tx::default());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!app.figma_import.is_importing(), "the import finishes");
+
+        let read = |db: &Db, id: &str| {
+            let doc = db.current_design(&target.design).expect("design").1;
+            let imported = doc.nodes.keys().any(|id| doc.layer_name(id) == "Imported card");
+            match doc.nodes.get(id) {
+                Some(Node::Text(node)) => (node.text.clone(), imported),
+                _ => panic!("missing {id}"),
+            }
+        };
+        app.with_editor(|ed, db| {
+            assert_eq!(read(db, "title"), ("Winter".into(), true));
+            ed.undo(db);
+            assert_eq!(read(db, "note"), ("Final".into(), false), "the first Undo removes only the import");
+            ed.undo(db);
+            assert_eq!(read(db, "note"), ("Draft".into(), false), "a local edit nobody else touched still undoes");
+            ed.undo(db);
+            assert_eq!(read(db, "title"), ("Winter".into(), false), "Undo replaced the agent's copy");
+            assert!(ed.status.as_deref().is_some_and(|s| s.contains("superseded")), "{:?}", ed.status);
         });
     }
 

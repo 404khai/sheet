@@ -1,0 +1,118 @@
+:root.christmas {
+  --winter: url('/art/christmas.webp');
+  --winter-sky: #a9d2ee;
+  --winter-light: #dcefff;
+  --winter-glow: #f6fbffed;
+  --hero-copy: #26364a;
+}
+
+:root.dark.christmas {
+  --winter: url('/art/christmas-night.webp');
+  --winter-sky: #0d2544;
+  --winter-light: #18365e;
+  --winter-glow: #091e3be6;
+  --hero-copy: #e3edfc;
+}
+
+.christmas .showcase .sky {
+  background: radial-gradient(ellipse 65% 29% at 50% 17%, var(--winter-light), transparent), var(--winter-sky);
+  mask-image: linear-gradient(black 30%, transparent 59%);
+}
+.christmas .sky::before, .christmas .sky::after { display: none; }
+.christmas .hero { position: relative; }
+.christmas .hero::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  bottom: -208px;
+  left: 50%;
+  translate: -50% 0;
+  width: 100vw;
+  height: clamp(465px, 40vw, 510px);
+  background:
+    radial-gradient(ellipse 38% 41% at 50% 39%, var(--winter-glow) 20%, transparent),
+    var(--winter) center / 100% 100%;
+  mask-image: linear-gradient(transparent, black 23%, black 85%, transparent);
+}
+.christmas .showcase figure { margin-top: clamp(112px, 10vw, 152px); }
+.christmas .hero .secondary, .christmas .brew-install .install-command {
+  background-color: color-mix(in srgb, var(--paper) 65%, var(--hero-surface));
+}
+.christmas .hero .brew-divider { color: var(--hero-copy); }
+
+.christmas .sticker-chat .sticker-art::after {
+  content: '';
+  position: absolute;
+  width: 119%;
+  aspect-ratio: 256 / 175;
+  bottom: 72%;
+  left: 15%;
+  rotate: 13deg;
+  background: url('/art/stickers/hat.webp') center / contain no-repeat;
+  filter: drop-shadow(0 2px 2px #44160542);
+}
+
+.christmas .closing-art { display: none; }
+.christmas .closing::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--winter) center bottom / 100% 100% no-repeat;
+  mask-image: linear-gradient(transparent 12%, #0002 48%, black 98%);
+}
+
+.christmas .snow-toggle {
+  background-color: var(--hero-surface);
+  backdrop-filter: blur(14px);
+  margin-right: -6px;
+}
+.snowfall {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.christmas :is(button, a):has(> .snow-cap) { position: relative; }
+.snow-cap {
+  position: absolute;
+  pointer-events: none;
+  width: calc(100% - 4px);
+  height: 22px;
+  top: -16px;
+  left: 2px;
+  filter: drop-shadow(0 1px 1px #13427759);
+}
+
+@media (max-width: 850px) {
+  .christmas .hero::before { height: 420px; bottom: -150px; }
+}
+
+@media (min-width: 681px) and (max-width: 750px) {
+  .christmas .mast nav { gap: 17px; }
+  .christmas .snow-toggle { margin-right: 0; }
+  .christmas .theme { margin-right: -9px; }
+}
+
+@media (max-width: 780px) {
+  .christmas .hero h1 > span:last-child { display: block; margin-top: .2em; }
+}
+
+@media (max-width: 680px) {
+  .christmas .snow-toggle { margin: 0; width: 34px; height: 34px; }
+  .christmas .mast nav { gap: 8px; }
+  .christmas .actions { row-gap: 20px; }
+  .christmas .hero::before { height: 64vw; bottom: -46vw; }
+  .christmas .showcase figure { margin-top: 39vw; }
+  .christmas .closing::before { top: auto; height: 65vw; }
+}
+
+@media (max-width: 360px) {
+  .christmas .brand { gap: 5px; }
+  .christmas .mast nav { gap: 5px; }
+  .christmas .github { min-width: 34px; }
+}

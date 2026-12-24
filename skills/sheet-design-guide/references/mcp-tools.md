@@ -53,9 +53,9 @@ For payloads that the advertised schema describes as generic objects, read
 | `listDesigns` | — | — |
 | `getSelection` | — | `designId`, `strict`, `compact`, `limit`, `maxBytes`, `cursor` |
 | `getTreeSummary` | `designId` | `rootId`, `depth`, `pageId`, `query`, `field`, `property`, `limit`, `maxBytes`, `cursor` |
-| `getWebDocument` | `designId` | `rootId`, `nodesOnly`, `nodeIds`, `ifChangedSince`, `limit`, `maxBytes`, `cursor` |
-| `getWebHTML` | `designId` | `rootId` |
-| `getWebCSS` | `designId` | — |
+| `getWebDocument` | `designId` | `rootId`, `fields`, `nodesOnly`, `nodeIds`, `ifChangedSince`, `limit`, `maxBytes`, `cursor` |
+| `getWebHTML` | `designId` | `rootId`, `maxBytes` |
+| `getWebCSS` | `designId` | `rootId`, `maxBytes` |
 | `getComputedStyles` | `designId`, `nodeIds` | `includeSources`, `partial` |
 | `checkFonts` | `families` | `weight`, `style`, `sample` |
 | `listAgents` | `designId` | — |
@@ -153,6 +153,11 @@ The table lists unconditional schema requirements. Choose the other inputs by in
   for the design. You can always open a design by pasting its ID into Sheet’s
   search palette (⌘K on macOS, Ctrl+K elsewhere). `getWebDocument` returns `status: "ready"`,
   `designId`, `name`, `revision`, and `document`.
+- A whole design is large. Name the parts you need with `getWebDocument` `fields`
+  (`nodes`, `roots`, `stylesheets`, `components`, `instances`, `metadata`), or
+  read one frame's rules with `getWebCSS` and `rootId`. Set `maxBytes` (about four
+  per token) when you don't know the size. Over it, `getWebDocument`, `getWebHTML`
+  and `getWebCSS` return `status: "tooLarge"` with `bytes` and the `layers` to scope to.
 - `applyWebTransaction` returns `applied`, `revision`, and on success
   `changedNodeIds`. Read the full result when `applied` is false. A valid dry
   run, a stale revision, and a convenience tool no-op are distinct results.

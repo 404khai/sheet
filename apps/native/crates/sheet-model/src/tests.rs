@@ -2645,3 +2645,37 @@ fn a_guest_gets_what_draws_and_follows_each_edit_exactly() {
         before = (next, guest);
     }
 }
+
+#[test]
+fn exported_css_writes_a_repeated_declaration_once_where_it_takes_effect() {
+    let rule = |id: &str, selector: &str, styles: &[(&str, &str)], conditions: Vec<crate::Condition>| crate::StyleRule {
+        id: id.into(), selector: selector.into(), conditions, order: 0.,
+        declarations: styles.iter().map(|&(k, v)| (k.into(), v.to_owned())).collect(),
+    };
+    let sheet = |id: &str, order: f64, rules: Vec<crate::StyleRule>| crate::StyleSheet {
+        id: id.into(), name: id.into(), order, rule_order: rules.iter().map(|r| r.id.clone()).collect(),
+        rules: rules.into_iter().map(|r| (r.id.clone(), r)).collect(),
+    };
+    let media = || vec![crate::Condition::Media { query: "(min-width:1px)".into() }];
+    let frames = || vec![crate::Condition::Keyframes { name: "in".into(), definition: None }];
+    let mut doc = Document::empty("d", "D", 0.);
+    doc.stylesheets = [
+        sheet("a", 1., vec![
+            rule("a1", ":root", &[("--ink", "red"), ("--gap", "4px")], vec![]),
+            rule("a2", "p", &[("color", "red")], vec![]),
+            rule("a3", "p", &[("color", "red")], media()),
+            rule("a4", "from", &[("opacity", "0")], frames()),
+            rule("a5", "b", &[("color", "red")], vec![]),
+            rule("a6", "from", &[("opacity", "0")], frames()),
+        ]),
+        sheet("b", 2., vec![
+            rule("b1", ":root", &[("--ink", "red"), ("--gap", "8px")], vec![]),
+            rule("b2", ".x", &[("color", "blue")], vec![]),
+            rule("b3", "p", &[("color", "red")], vec![]),
+            rule("b4", "b", &[("color", "red")], vec![]),
+        ]),
+    ].into_iter().map(|s| (s.id.clone(), s)).collect();
+    // The later copy stays, after `.x`. A changed value, a condition and keyframes are kept.
+    assert_eq!(doc.to_css(), ":root{--gap:4px}@media (min-width:1px){p{color:red}}@keyframes in{from{opacity:0}}@keyframes in{from{opacity:0}}\
+        :root{--gap:8px;--ink:red}.x{color:blue}p{color:red}b{color:red}");
+}
