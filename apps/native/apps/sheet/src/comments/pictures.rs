@@ -16,6 +16,7 @@ use sheet_db::{
 
 use super::{App, Editor, Theme, label, mo, ty};
 use crate::files::DropFiles;
+use crate::i18n::Message;
 use crate::icons::icon;
 use crate::widgets::{icon_button, modal};
 
@@ -66,7 +67,7 @@ pub(super) struct Draft {
     key: Arc<()>,
 }
 
-type Loaded = Result<Vec<NewImage>, String>;
+type Loaded = Result<Vec<NewImage>, Message>;
 
 enum Source {
     Files(Vec<FileHandle>),
@@ -107,7 +108,7 @@ fn prepare(name: String, bytes: &[u8]) -> Result<NewImage, String> {
     Ok(NewImage { name, png, thumbnail })
 }
 
-fn load(source: Source) -> Result<Vec<NewImage>, String> {
+fn load(source: Source) -> Loaded {
     match source {
         Source::Paste(image) => Ok(vec![prepare("Pasted image.png".into(), image.png())?]),
         Source::Files(files) => files
@@ -117,8 +118,8 @@ fn load(source: Source) -> Result<Vec<NewImage>, String> {
                 let mut bytes = Vec::new();
                 file.reader()
                     .and_then(|file| file.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes))
-                    .map_err(|e| format!("Could not read {name} ({e}). Choose the file again."))?;
-                prepare(name, &bytes)
+                    .map_err(|e| notice!("Could not read {{0}} ({{1}}). Choose the file again.", name, e))?;
+                prepare(name, &bytes).map_err(Message::from)
             })
             .collect(),
     }
@@ -157,7 +158,7 @@ impl Draft {
         Ok(send)
     }
 
-    fn poll(&mut self, tx: &mut Tx) -> Result<bool, String> {
+    fn poll(&mut self, tx: &mut Tx) -> Result<bool, Message> {
         let Some(rx) = &self.loading else { return Ok(false) };
         let result = match rx.try_recv() {
             Ok(result) => result,
@@ -165,7 +166,7 @@ impl Draft {
                 tx.wake_after(Duration::from_millis(32));
                 return Ok(false);
             }
-            Err(TryRecvError::Disconnected) => Err("Could not load the pictures. Try attaching them again.".into()),
+            Err(TryRecvError::Disconnected) => Err(notice!("Could not load the pictures. Try attaching them again.")),
         };
         self.loading = None;
         let images = result?;
@@ -178,13 +179,12 @@ impl Draft {
 
 impl Editor {
     pub fn poll_comment_pictures(&mut self, tx: &mut Tx) -> bool {
-        let pics = &mut self.comment_ui.pictures;
         let mut changed = false;
-        for draft in [&mut pics.pin, &mut pics.reply] {
-            match draft.poll(tx) {
+        for slot in [Composer::Pin, Composer::Reply] {
+            match slot.draft(self).poll(tx) {
                 Ok(ready) => changed |= ready,
                 Err(error) => {
-                    self.status = Some(error);
+                    self.set_notice(error);
                     changed = true;
                 }
             }
@@ -402,7 +402,7 @@ pub(super) fn attachments(t: &Theme, ed: &Editor, thread: &str, pics: &[Attachme
         let image = pic.clone();
         let key = format!("picture/{}", pic.id);
         let button = match ed.comment_ui.pictures.saved.get(&pic.id) {
-            Some(px) => tile(t, key, px, tr!("Open {{0}}", pic.name)),
+            Some(px) => tile(t, key, px, tr!("Open picture {{0}}", pic.name)),
             None => icon_button(t, &key, "image", tr!("Try opening this picture")),
         };
         strip = strip.child(button.on_press(move |s: &mut App| {

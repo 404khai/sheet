@@ -350,8 +350,8 @@ impl Editor {
             Anchor::Node { node_id, .. } | Anchor::Text { node_id, .. } => {
                 layer_label(&self.doc, node_id)
             }
-            Anchor::Region { .. } => tr!("Region").into(),
-            Anchor::Canvas { .. } => tr!("Canvas").into(),
+            Anchor::Region { .. } => "Region".into(),
+            Anchor::Canvas { .. } => "Canvas".into(),
         };
         let assignee = mention(&self.comment_draft.text);
         let images = match self.comment_ui.pictures.pin.ready() {
@@ -553,7 +553,7 @@ fn state_text(status: &Status) -> String {
         Status::Working { .. } => tr!("Claim expired").into(),
         Status::Resolved { .. } => tr!("Resolved").into(),
         Status::Dismissed { .. } => tr!("Dismissed").into(),
-        Status::Open => tr!("Open").into(),
+        Status::Open => tr!("Unresolved").into(),
     }
 }
 
@@ -895,6 +895,15 @@ pub fn panel(t: &Theme, ed: &Editor) -> El {
             .scroll(ScrollSpec::default()).child(body))
 }
 
+fn anchor_label(ed: &Editor, c: &Comment) -> String {
+    match c.anchor {
+        Anchor::Region { .. } => tr!("Region").into(),
+        Anchor::Canvas { .. } => tr!("Canvas").into(),
+        Anchor::Node { .. } | Anchor::Text { .. } if ed.doc.nodes.contains_key(&c.node_id) => layer_label(&ed.doc, &c.node_id),
+        _ => tr!("{{0}} · removed", c.node_label),
+    }
+}
+
 /// One comment: its layer, what was said and the replies, then Resolve. The open one also
 /// takes a reply.
 fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
@@ -902,15 +911,7 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
     let pick = id.clone();
     let jump = id.clone();
     let focused = ed.comment_ui.active.as_deref() == Some(&id);
-    let removed = matches!(c.anchor, Anchor::Node { .. } | Anchor::Text { .. })
-        && !ed.doc.nodes.contains_key(&c.node_id);
-    let layer = if removed {
-        format!("{} · removed", c.node_label)
-    } else if matches!(c.anchor, Anchor::Node { .. } | Anchor::Text { .. }) {
-        layer_label(&ed.doc, &c.node_id)
-    } else {
-        c.node_label.clone()
-    };
+    let layer = anchor_label(ed, c);
     let badge = el().size(18.0, 18.0).radius(9.0).center().fill(tint(t, &c.status))
         .child(label(number.to_string(), ty::XS, t.accent_fg));
     let page = filters::page_name(ed, &page_at(ed, &c.anchor));

@@ -39,7 +39,7 @@ fn controls(t: &Theme, ed: &Editor, place: &str) -> Option<El> {
             tx.focus("canvas-text", false);
         });
         for (value, name) in WEIGHTS {
-            menu = menu.item(Item::new(value, name).detail(value).checked(current.as_deref() == Some(value)));
+            menu = menu.item(Item::new(value, crate::i18n::text(name)).detail(value).checked(current.as_deref() == Some(value)));
         }
         s.open_menu(menu);
     });

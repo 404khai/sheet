@@ -30,6 +30,44 @@ macro_rules! tr {
     }};
 }
 
+macro_rules! notice {
+    ($key:literal $(, $arg:expr)* $(,)?) => {{
+        const KEY: rune_i18n::Key = rune_i18n::Key::named($crate::i18n::KEYS, $key);
+        $crate::i18n::Message::Template(KEY, vec![$($arg.to_string()),*])
+    }};
+}
+
+#[derive(Debug)]
+pub enum Message {
+    Plain(String),
+    Template(Key, Vec<String>),
+}
+
+impl From<String> for Message {
+    fn from(text: String) -> Self { Self::Plain(text) }
+}
+
+impl Message {
+    pub fn english(&self) -> String {
+        match self {
+            Self::Plain(s) => s.clone(),
+            Self::Template(key, args) => render(I18N.text_in(0, *key), args),
+        }
+    }
+
+    pub fn shown(&self) -> String {
+        match self {
+            Self::Plain(s) => message(s),
+            Self::Template(key, args) => render(get(*key), args),
+        }
+    }
+}
+
+fn render(template: &str, args: &[String]) -> String {
+    let named: Vec<_> = SLOTS.into_iter().zip(args.iter().map(|arg| arg as &dyn Display)).collect();
+    rune_i18n::render(template, &named)
+}
+
 /// A language Settings offers, by its catalog.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Language {
@@ -126,7 +164,7 @@ fn set(locale: usize) {
 }
 
 #[cfg(not(test))]
-fn current() -> usize {
+pub fn current() -> usize {
     I18N.locale()
 }
 
@@ -140,7 +178,7 @@ fn set(locale: usize) {
 }
 
 #[cfg(test)]
-fn current() -> usize {
+pub fn current() -> usize {
     LOCALE.get()
 }
 
@@ -174,40 +212,77 @@ static TEMPLATES: LazyLock<Vec<(&'static str, Vec<&'static str>)>> = LazyLock::n
     all
 });
 
+const NESTED: &[(&str, usize)] = &[
+    ("Could not delete this design ({{0}}). Refresh your library and try again.", 0),
+    ("Could not open this design ({{0}}). Your current tab is unchanged.", 0),
+    ("Could not preview the code ({{0}}). The design is unchanged.", 0),
+    ("Could not preview the image ({{0}}).", 0),
+    ("Files not synced. {{0}}", 0),
+    ("Project folders are not syncing ({{0}}). Reopen Sheet to try again.", 0),
+    ("That design could not be opened ({{0}}). This one is unchanged.", 0),
+    ("The export could not be made ({{0}}). The design is unchanged.", 0),
+    ("The layer could not be exported: {{0}} The design is unchanged.", 0),
+    ("The pasted {{0}} was not added: {{1}}", 1),
+    ("The preview server is unavailable. {{0}}", 0),
+    ("Your designs could not be listed: {{0}}. Nothing was changed. Reopen Sheet to try again.", 0),
+    ("{{0}} See the import report in Export.", 0),
+    ("{{0}} The text was kept as typed.", 0),
+    ("{{0}} Use File → Review Component Links to connect libraries.", 0),
+];
+
+enum Match<'a> {
+    No,
+    Unclear,
+    Args(Vec<&'a str>),
+}
+
 /// What the placeholders between `fixed` hold in `s`, if `s` was made from that template.
-fn matched<'a>(s: &'a str, fixed: &[&str]) -> Option<Vec<&'a str>> {
-    let (first, rest) = fixed.split_first()?;
-    let (last, middle) = rest.split_last()?;
-    let mut left = s.strip_prefix(first)?.strip_suffix(last)?;
-    let mut args = Vec::with_capacity(rest.len());
+fn matched<'a>(s: &'a str, fixed: &[&str]) -> Match<'a> {
+    let [first, middle @ .., last] = fixed else { return Match::No };
+    let Some(inner) = s.strip_prefix(first).and_then(|s| s.strip_suffix(last)) else { return Match::No };
+    let mut args = Vec::with_capacity(middle.len() + 1);
+    let mut left = inner;
     for part in middle {
-        let (arg, after) = if part.is_empty() { ("", left) } else { left.split_once(part)? };
+        let Some((arg, after)) = left.split_once(part) else { return Match::No };
         args.push(arg);
         left = after;
     }
     args.push(left);
-    Some(args)
+    let mut left = inner;
+    for (part, arg) in middle.iter().zip(&args[1..]).rev() {
+        match left.rsplit_once(part) {
+            Some((before, after)) if after == *arg => left = before,
+            _ => return Match::Unclear,
+        }
+    }
+    Match::Args(args)
 }
 
 /// A status or error message in the current language. Messages are kept in English, because the
 /// tone of a notice is read from their wording and some come from other crates, and are
-/// translated where they are drawn. One the catalog lacks is shown as it is.
+/// translated where they are drawn. One the catalog lacks is shown as it is, and so is one whose
+/// names and paths can't be told from its wording.
 pub fn message(s: &str) -> String {
-    if current() == 0 {
+    translate(s, 0)
+}
+
+fn translate(s: &str, depth: u8) -> String {
+    if current() == 0 || depth >= 8 {
         return s.to_owned();
     }
     if let Some(found) = lookup(s) {
         return found.to_owned();
     }
     for (key, fixed) in TEMPLATES.iter() {
-        if let Some(args) = matched(s, fixed) {
-            // A placeholder can hold a message of its own, such as the reason for a failure.
-            let args: Vec<String> = args.into_iter()
-                .map(|a| if a.contains(' ') && a.ends_with(['.', '!', '?']) { message(a) } else { a.to_owned() })
-                .collect();
-            let args: Vec<&dyn Display> = args.iter().map(|a| a as &dyn Display).collect();
-            return fill(Key::named(KEYS, key), &args);
-        }
+        let args = match matched(s, fixed) {
+            Match::No => continue,
+            Match::Unclear => break,
+            Match::Args(args) => args,
+        };
+        let args: Vec<String> = args.into_iter().enumerate()
+            .map(|(i, a)| if NESTED.contains(&(*key, i)) { translate(a, depth + 1) } else { a.to_owned() })
+            .collect();
+        return render(get(Key::named(KEYS, key)), &args);
     }
     s.to_owned()
 }

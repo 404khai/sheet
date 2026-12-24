@@ -112,7 +112,7 @@ pub(crate) fn property_editor(t: &Theme, ed: &Editor) -> Option<El> {
                 }
                 for (i, variable) in s.variables.iter().enumerate() {
                     let variable = variable.clone();
-                    let name = format!("Edit {} · {}", variable.property, origin(ed, &variable));
+                    let name = tr!("Edit {{0}} · {{1}}", variable.property, origin(ed, &variable));
                     body = body.child(action(t, &format!("source/token/{i}"), name, move |app| {
                         if let Some(ed) = app.editor_mut() { ed.edit_shared(variable.clone()); }
                     }));

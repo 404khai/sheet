@@ -351,7 +351,7 @@ fn weight_variable_menu(name: &str, value: &str) -> Menu {
         let (name, picked) = (name.clone(), picked.to_owned());
         s.with_editor(move |e, db| e.set_variable(db, &name, &picked));
     });
-    for (w, label) in [("100", "Thin"), ("200", "Extra light"), ("300", "Light"), ("400", "Regular"), ("500", "Medium"), ("600", "Semibold"), ("700", "Bold"), ("800", "Extra bold"), ("900", "Black")] {
+    for (w, label) in WEIGHTS {
         m = m.item(Item::new(w, format!("{w}  {}", crate::i18n::text(label))).checked(current == w));
     }
     m
@@ -1233,8 +1233,8 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
                     .on_press(move |s: &mut App| s.with_editor(|e, db| e.clear_text_override(db, instance.clone(), id.clone())))));
         }
         if count > 0 {
-            let message = if count == 1 { "this override".to_owned() } else { format!("these {count} overrides") };
-            field = field.child(label(tr!("Changing {{0}} clears {{1}}.", p.name, message), ty::XS, t.muted_fg).w_full().wrap());
+            let message = if count == 1 { tr!("Changing {{0}} clears this override.", p.name) } else { tr!("Changing {{0}} clears these {{1}} overrides.", p.name, count) };
+            field = field.child(label(message, ty::XS, t.muted_fg).w_full().wrap());
         }
         list = list.child(field);
     }
@@ -1734,7 +1734,7 @@ fn fill(t: &Theme, ed: &Editor, text: bool) -> El {
     let mut body = col().w_full().gap(5.0);
     if ed.layered_fill() {
         let image = ed.inspection.declared.get(prop).cloned().unwrap_or_default();
-        let name = if image.contains("gradient(") { "Gradient" } else { "Image or custom fill" };
+        let name = if image.contains("gradient(") { tr!("Gradient") } else { tr!("Image or custom fill") };
         body = body.child(label(name, ty::SM, t.ink).help(image));
     } else if let Some(paint) = ed.fill_paint() {
         body = body.child(fill_fields(t, ed, paint, PaintTarget::Fill));
@@ -1890,7 +1890,7 @@ fn shadow(t: &Theme, ed: &Editor, text: bool, svg: bool) -> El {
 const WEIGHTS: [(&str, &str); 9] = [
     ("100", "Thin"),
     ("200", "Extra light"),
-    ("300", "Light"),
+    ("300", "Light weight"),
     ("400", "Regular"),
     ("500", "Medium"),
     ("600", "Semibold"),

@@ -41,7 +41,7 @@ impl Filters {
         let contains = |s: &str| s.to_lowercase().contains(&query);
         contains(&c.node_label)
             || c.messages.iter().any(|m| contains(&m.body) || contains(author(&m.author)))
-            || (ed.doc.nodes.contains_key(&c.node_id) && contains(&super::layer_label(&ed.doc, &c.node_id)))
+            || contains(&super::anchor_label(ed, c))
     }
 }
 

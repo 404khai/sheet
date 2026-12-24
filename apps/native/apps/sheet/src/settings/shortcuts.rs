@@ -16,7 +16,33 @@ pub struct Editor {
     query: TextEdit,
     filter: Filter,
     mode: Mode,
-    undo: Option<(Bindings, String)>,
+    undo: Option<Undo>,
+}
+
+struct Undo {
+    before: Bindings,
+    note: Note,
+    warning: Option<&'static str>,
+}
+
+enum Note {
+    Set(Command, Shortcut),
+    Reassigned(Command),
+    Removed(Shortcut, Command),
+    Restored(Command),
+    RestoredAll,
+}
+
+impl Note {
+    fn shown(&self) -> String {
+        match self {
+            Note::Set(cmd, key) => tr!("{{0}} set to {{1}}", cmd.title(), display(key)),
+            Note::Reassigned(cmd) => tr!("Reassigned to {{0}}", cmd.title()),
+            Note::Removed(key, cmd) => tr!("Removed {{0}} from {{1}}", display(key), cmd.title()),
+            Note::Restored(cmd) => tr!("Restored {{0}}", cmd.title()),
+            Note::RestoredAll => tr!("Restored all defaults").into(),
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +58,7 @@ enum Mode {
     #[default]
     Idle,
     Recording { cmd: Command, slot: usize, held: Mods, error: Option<&'static str> },
-    Conflict { cmd: Command, keys: Vec<Shortcut>, message: String },
+    Conflict { cmd: Command, keys: Vec<Shortcut>, taken: Vec<(Shortcut, Command)> },
     ResetAll,
 }
 
@@ -48,37 +74,33 @@ fn editor(s: &mut App) -> Option<&mut Editor> {
     s.settings.as_mut().filter(|st| st.section == super::Section::Shortcuts).map(|st| &mut st.shortcuts)
 }
 
-fn apply(s: &mut App, next: Bindings, message: Option<String>, tx: &mut Tx) {
+fn apply(s: &mut App, next: Bindings, note: Option<Note>, tx: &mut Tx) {
     let Some(st) = &mut s.settings else { return };
     st.shortcuts.cancel();
     if next == s.prefs.shortcuts { return; }
-    st.shortcuts.undo = message.map(|m| (s.prefs.shortcuts.clone(), m));
+    let before = s.prefs.shortcuts.clone();
+    let warning = next.undo_chord_warning().filter(|_| before.undo_chord_warning().is_none());
+    st.shortcuts.undo = note.map(|note| Undo { before, note, warning });
     st.messages.clear();
     s.set_prefs(|p| p.shortcuts = next);
     tick(tx);
 }
 
-fn change(s: &mut App, cmd: Command, keys: Vec<Shortcut>, message: String, tx: &mut Tx) {
+fn change(s: &mut App, cmd: Command, keys: Vec<Shortcut>, note: Note, tx: &mut Tx) {
     let mut next = s.prefs.shortcuts.clone();
     next.assign(cmd, keys);
-    let message = match next.undo_chord_warning() {
-        Some(warning) if s.prefs.shortcuts.undo_chord_warning().is_none() => {
-            format!("{message} · {}", crate::i18n::message(warning))
-        }
-        _ => message,
-    };
-    apply(s, next, Some(message), tx);
+    apply(s, next, Some(note), tx);
 }
 
-fn propose(s: &mut App, cmd: Command, keys: Vec<Shortcut>, message: String, tx: &mut Tx) {
-    let conflicts: Vec<_> = keys.iter().filter_map(|key| {
+fn propose(s: &mut App, cmd: Command, keys: Vec<Shortcut>, note: Note, tx: &mut Tx) {
+    let taken: Vec<_> = keys.iter().filter_map(|key| {
         let other = s.prefs.shortcuts.owner(key)?;
-        (cmd != other).then(|| tr!("{{0}} is assigned to {{1}}", display(key), other.title()))
+        (cmd != other).then(|| (key.clone(), other))
     }).collect();
-    if conflicts.is_empty() {
-        change(s, cmd, keys, message, tx);
+    if taken.is_empty() {
+        change(s, cmd, keys, note, tx);
     } else if let Some(state) = editor(s) {
-        state.mode = Mode::Conflict { cmd, keys, message: conflicts.join(". ") };
+        state.mode = Mode::Conflict { cmd, keys, taken };
         tx.focus("shortcuts/cancel", false);
     }
 }
@@ -87,13 +109,13 @@ fn remove(s: &mut App, cmd: Command, slot: usize, tx: &mut Tx) {
     let mut keys = s.prefs.shortcuts.keys(cmd).to_vec();
     if slot >= keys.len() { return; }
     let old = keys.remove(slot);
-    change(s, cmd, keys, tr!("Removed {{0}} from {{1}}", display(&old), cmd.title()), tx);
+    change(s, cmd, keys, Note::Removed(old, cmd), tx);
 }
 
 fn record(s: &mut App, key: Option<Shortcut>, tx: &mut Tx) {
     let Some(Editor { mode: Mode::Recording { cmd, slot, error, .. }, .. }) = editor(s) else { return };
     let Some(key) = key else {
-        *error = Some(tr!("This key isn’t supported. Try another."));
+        *error = Some("This key isn’t supported. Try another.");
         return;
     };
     if key.physical_key() == rune::PhysicalKeyCode::Escape {
@@ -101,7 +123,7 @@ fn record(s: &mut App, key: Option<Shortcut>, tx: &mut Tx) {
         return;
     }
     if !allowed(*cmd, &key) {
-        *error = Some(tr!("Tab moves focus. Add a modifier or try another key."));
+        *error = Some("Tab moves focus. Add a modifier or try another key.");
         return;
     }
     let (cmd, slot) = (*cmd, *slot);
@@ -112,13 +134,13 @@ fn record(s: &mut App, key: Option<Shortcut>, tx: &mut Tx) {
     }
     if keys.contains(&key) {
         if let Some(Editor { mode: Mode::Recording { error, .. }, .. }) = editor(s) {
-            *error = Some(tr!("Already assigned here. Try another key."));
+            *error = Some("Already assigned here. Try another key.");
         }
         return;
     }
-    let message = format!("{} set to {}", cmd.title(), display(&key));
+    let note = Note::Set(cmd, key.clone());
     if let Some(current) = keys.get_mut(slot) { *current = key; } else { keys.push(key); }
-    propose(s, cmd, keys, message, tx);
+    propose(s, cmd, keys, note, tx);
 }
 
 /// Capture before Rune can activate a focused control, switch tabs or dismiss Settings.
@@ -321,14 +343,14 @@ fn action(t: &Theme, bindings: &Bindings, state: &Editor, cmd: Command) -> El {
     if bindings.modified(cmd) {
         name = name.child(appear(small_button(t, &format!("shortcuts/reset/{}", cmd.id()), "reset", tr!("Restore default"))
             .on_press(move |s: &mut App, tx: &mut Tx| {
-                propose(s, cmd, cmd.default_keys().to_vec(), tr!("Restored {{0}}", cmd.title()), tx);
+                propose(s, cmd, cmd.default_keys().to_vec(), Note::Restored(cmd), tx);
             })));
     }
     let mut controls = row().gap(3.).items_center().justify_end().flex_wrap().max_w(239.);
     if let Mode::Conflict { cmd: target, keys: proposed, .. } = &state.mode && *target == cmd {
         // Preview the proposed keys without turning them into editable slots until confirmed.
         for (index, key) in proposed.iter().enumerate() {
-            if index > 0 { controls = controls.child(label("or", ty::XS, t.muted_fg).px(2.)); }
+            if index > 0 { controls = controls.child(label(tr!("or"), ty::XS, t.muted_fg).px(2.)); }
             let mut caps = row().key(format!("proposed/{key}")).gap(3.).items_center().label(display(key));
             for name in key.keycaps() { caps = caps.child(cap(t, name, !keys.contains(key))); }
             controls = controls.child(appear(caps));
@@ -336,7 +358,7 @@ fn action(t: &Theme, bindings: &Bindings, state: &Editor, cmd: Command) -> El {
         return line.child(name).child(controls.pr(4.));
     }
     for (i, key) in keys.iter().enumerate() {
-        if i > 0 { controls = controls.child(label("or", ty::XS, t.muted_fg).px(2.)); }
+        if i > 0 { controls = controls.child(label(tr!("or"), ty::XS, t.muted_fg).px(2.)); }
         controls = controls.child(binding(t, state, cmd, i, Some(key), false));
     }
     if let Mode::Recording { cmd: target, slot, .. } = state.mode && target == cmd && slot < keys.len() {
@@ -354,38 +376,41 @@ fn footer(t: &Theme, bindings: &Bindings, state: &Editor) -> El {
     });
     let mut bar = row().w_full().min_h(50.).px(20.).py(8.).items_center().gap(8.)
         .border_sides([1., 0., 0., 0.], t.line);
-    let note = |message: &str| label(crate::i18n::message(message), ty::SM, t.muted_fg).role("status").grow(1.).min_w(0.).wrap();
+    let note = |message: String| label(message, ty::SM, t.muted_fg).role("status").grow(1.).min_w(0.).wrap();
     match &state.mode {
         Mode::Recording { cmd, error, .. } => {
             bar.child(icon(if error.is_some() { "alert-circle" } else { "pen-line" }, 15., t.selection))
-                .child(note(&error.map_or_else(|| tr!("Recording {{0}} · Esc to cancel", cmd.title()), str::to_owned)))
+                .child(note(error.map_or_else(|| tr!("Recording {{0}} · Esc to cancel", cmd.title()), crate::i18n::message)))
                 .child(cancel())
         }
-        Mode::Conflict { cmd, message, .. } => {
+        Mode::Conflict { cmd, taken, .. } => {
+            let taken: Vec<_> = taken.iter().map(|(key, other)| tr!("{{0}} is assigned to {{1}}", display(key), other.title())).collect();
             bar.child(icon("warning-triangle", 16., t.ink))
-                .child(note(&tr!("{{0}}. Move to {{1}}?", message, cmd.title())))
+                .child(note(tr!("{{0}}. Move to {{1}}?", taken.join(". "), cmd.title())))
                 .child(cancel()).child(primary(t, "shortcuts/replace", tr!("Reassign"))
                     .on_press(|s: &mut App, tx: &mut Tx| {
                         let Some(state) = editor(s) else { return };
                         if let Mode::Conflict { cmd, keys, .. } = std::mem::take(&mut state.mode) {
-                            change(s, cmd, keys, tr!("Reassigned to {{0}}", cmd.title()), tx);
+                            change(s, cmd, keys, Note::Reassigned(cmd), tx);
                         }
                     }))
         }
-        Mode::ResetAll => bar.child(note(tr!("Restore all default shortcuts?"))).child(cancel())
+        Mode::ResetAll => bar.child(note(tr!("Restore all default shortcuts?").into())).child(cancel())
             .child(primary(t, "shortcuts/confirm", tr!("Restore all")).on_press(|s: &mut App, tx: &mut Tx| {
-                apply(s, Bindings::default(), Some(tr!("Restored all defaults").into()), tx);
+                apply(s, Bindings::default(), Some(Note::RestoredAll), tx);
             })),
         Mode::Idle => {
-            if let Some((_, message)) = &state.undo {
+            if let Some(undo) = &state.undo {
+                let mut message = undo.note.shown();
+                if let Some(warning) = undo.warning { message.push_str(&format!(" · {}", crate::i18n::message(warning))); }
                 bar = bar.child(appear(icon("check", 15., t.success))).child(note(message))
                     .child(ghost(t, "shortcuts/undo", tr!("Undo")).on_press(|s: &mut App, tx: &mut Tx| {
-                        if let Some((prev, _)) = editor(s).and_then(|st| st.undo.take()) { apply(s, prev, None, tx); }
+                        if let Some(undo) = editor(s).and_then(|st| st.undo.take()) { apply(s, undo.before, None, tx); }
                     }));
             } else if let Some(warning) = bindings.undo_chord_warning() {
-                bar = bar.child(icon("warning-triangle", 16., t.ink)).child(note(warning));
+                bar = bar.child(icon("warning-triangle", 16., t.ink)).child(note(crate::i18n::message(warning)));
             } else {
-                bar = bar.child(note(tr!("Click a shortcut to change it. Use + to add another.")));
+                bar = bar.child(note(tr!("Click a shortcut to change it. Use + to add another.").into()));
             }
             if bindings.count() > 0 {
                 bar = bar.child(ghost(t, "shortcuts/reset-all", tr!("Restore defaults")).on_press(|s: &mut App, tx: &mut Tx| {

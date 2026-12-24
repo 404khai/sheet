@@ -486,9 +486,9 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
             }
             if let Some((a, b)) = report.conflict(&d.excluded) {
                 let message = if a == b {
-                    format!("Exclude {a} because its links overlap.")
+                    tr!("Exclude {{0}} because its links overlap.", a)
                 } else {
-                    format!("Choose either {a} or {b}. Both change the same layers.")
+                    tr!("Choose either {{0}} or {{1}}. Both change the same layers.", a, b)
                 };
                 content = content.child(label(message, ty::SM, t.ink).wrap().w_full());
             } else if selected > 0 {

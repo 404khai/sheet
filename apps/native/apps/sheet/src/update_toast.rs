@@ -119,7 +119,7 @@ impl UpdateToast {
             Release::Available { version, page } => Some(Phase::Offer { version, page: Some(page) }),
             Release::Checking if self.asked => Some(Phase::Checking),
             Release::Current if self.asked => Some(Phase::Current),
-            Release::Failed(detail) if self.asked => Some(Phase::Failed { title: tr!("Couldn’t check for updates"), detail }),
+            Release::Failed(detail) if self.asked => Some(Phase::Failed { title: "Couldn’t check for updates", detail }),
             _ => None,
         }
     }
@@ -356,9 +356,9 @@ fn words(phase: &Phase, blocked: Option<&str>) -> (String, String) {
             Work::Downloading { .. } => tr!("Downloading…").into(),
             Work::Unpacking => tr!("Verifying and unpacking…").into(),
         }),
-        Phase::Ready { version } => (tr!("Sheet {{0}} is ready", version), blocked.unwrap_or(tr!("Restart now, or it installs when you quit.")).to_owned()),
+        Phase::Ready { version } => (tr!("Sheet {{0}} is ready", version), blocked.map_or_else(|| tr!("Restart now, or it installs when you quit.").to_owned(), crate::i18n::message)),
         Phase::Restarting { version } => (tr!("Restarting into Sheet {{0}}", version), tr!("Back in a moment…").into()),
-        Phase::Failed { title, detail } => ((*title).into(), crate::i18n::message(detail)),
+        Phase::Failed { title, detail } => (crate::i18n::text(title).into(), crate::i18n::message(detail)),
     }
 }
 

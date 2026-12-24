@@ -367,6 +367,7 @@ fn appearance(s: &App, t: &Theme) -> El {
         .fill(t.field)
         .children(themes.map(|(theme, name, glyph)| {
             let selected = theme == s.prefs.theme;
+            let title = crate::i18n::text(name);
             let fg = if selected { t.ink } else { t.muted_fg };
             row()
                 .key(format!("welcome/look/{name}"))
@@ -374,7 +375,7 @@ fn appearance(s: &App, t: &Theme) -> El {
                 .radius(9.)
                 .continuous_corners()
                 .role("radio")
-                .label(name)
+                .label(title)
                 .checked(selected)
                 .focusable(true)
                 .items_center()
@@ -387,7 +388,7 @@ fn appearance(s: &App, t: &Theme) -> El {
                 .press_scale(mo::PRESS)
                 .motion(mo::HOVER)
                 .child(icon(glyph, 15., fg))
-                .child(label(name, MEDIUM, fg))
+                .child(label(title, MEDIUM, fg))
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     if s.prefs.theme != theme {
                         s.set_prefs(|p| p.theme = theme);
@@ -399,15 +400,16 @@ fn appearance(s: &App, t: &Theme) -> El {
     let colors = row().gap(9.).role("radiogroup").label(tr!("Accent color")).children(Accent::ALL.map(|accent| {
         let selected = accent == s.prefs.accent;
         let color = accent.swatch(t.dark);
+        let title = crate::i18n::text(accent.id());
         el().key(format!("welcome/accent/{}", accent.id()))
             .size(34., 34.)
             .radius(17.)
             .center()
             .focusable(true)
             .role("radio")
-            .label(accent.id())
+            .label(title)
             .checked(selected)
-            .help(accent.id())
+            .help(title)
             .border(1.8, if selected { color } else { Color::TRANSPARENT })
             .felt()
             .hover_scale(1.09)

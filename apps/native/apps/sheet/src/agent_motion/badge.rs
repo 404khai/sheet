@@ -10,24 +10,24 @@ use crate::{
 
 pub(super) fn action(a: &Activity) -> &'static str {
     match a.tool.as_str() {
-        "getSelection" => tr!("Checking selection"),
-        "getComputedStyles" | "getWebCSS" => tr!("Inspecting styles"),
-        "getTreeSummary" | "getWebDocument" | "getWebHTML" => tr!("Reading layers"),
-        "getWebScreenshot" => tr!("Checking canvas"),
-        "setVariables" => tr!("Updating styles"),
-        "setText" => tr!("Editing text"),
-        "insertIcon" | "insertSvg" => tr!("Adding artwork"),
-        "insertShader" | "styleShader" => tr!("Shading"),
-        "createFrame" => tr!("Drawing a frame"),
-        "writeHtml" => tr!("Drawing layers"),
-        "setInteractions" => tr!("Wiring controls"),
+        "getSelection" => "Checking selection",
+        "getComputedStyles" | "getWebCSS" => "Inspecting styles",
+        "getTreeSummary" | "getWebDocument" | "getWebHTML" => "Reading layers",
+        "getWebScreenshot" => "Checking canvas",
+        "setVariables" => "Updating styles",
+        "setText" => "Editing text",
+        "insertIcon" | "insertSvg" => "Adding artwork",
+        "insertShader" | "styleShader" => "Shading",
+        "createFrame" => "Drawing a frame",
+        "writeHtml" => "Drawing layers",
+        "setInteractions" => "Wiring controls",
         "applyWebTransaction" if matches!(a.intent.as_ref().map(|i| &i.target), Some(Target::Page)) => {
-            tr!("Changing background")
+            "Changing background"
         }
-        "applyWebTransaction" | "styleIcon" => tr!("Editing layers"),
-        "waitForComments" => tr!("Waiting for comments"),
-        "captureWebsite" => tr!("Importing layers"),
-        _ => tr!("Working in Sheet"),
+        "applyWebTransaction" | "styleIcon" => "Editing layers",
+        "waitForComments" => "Waiting for comments",
+        "captureWebsite" => "Importing layers",
+        _ => "Working in Sheet",
     }
 }
 
@@ -52,7 +52,7 @@ pub(crate) fn badges(t: &Theme, ed: &Editor, available: f32) -> Option<El> {
         let name = &agent.name;
         let following = ed.agent_motion.following() && ed.agent_motion.leader.as_ref() == Some(agent);
         let key = if agent.session.is_empty() { name } else { &agent.session };
-        let status = if following { format!("Following {name} · Click to unfollow") } else { format!("Follow {name}") };
+        let status = if following { tr!("Following {{0}} · Click to unfollow", name) } else { tr!("Follow {{0}}", name) };
         let mut button = el().key(format!("presence/{key}")).size(28., 28.).radius(8.).continuous_corners()
             .center().role("switch").focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
             .checked(following).label(status.clone()).help(status)

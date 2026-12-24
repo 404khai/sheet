@@ -332,7 +332,7 @@ pub fn title_of(menu: &[(&'static str, &'static str)], value: &str, empty: &'sta
     }
     // A property list, as Tailwind's `transition` writes it.
     if !v.contains('(') && v.contains(',') {
-        return format!("{} properties", v.split(',').filter(|p| !p.trim().is_empty()).count());
+        return tr!("{{0}} properties", v.split(',').filter(|p| !p.trim().is_empty()).count());
     }
     v.to_owned()
 }

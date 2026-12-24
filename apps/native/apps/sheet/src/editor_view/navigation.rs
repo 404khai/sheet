@@ -71,7 +71,7 @@ pub(crate) fn restricted(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
     let locked = ed.doc.locked_by(id);
     let hidden = ed.doc.hidden_by(id);
     let owner = hidden.or(locked)?.to_owned();
-    let message = if hidden.is_some() { "Hidden on the canvas and in exports" } else { "Locked in Layers" };
+    let message = if hidden.is_some() { tr!("Hidden on the canvas and in exports") } else { tr!("Locked in Layers") };
     let description = if owner == id { message.to_owned() } else { format!("{} · {message}", ed.doc.layer_name(&owner)) };
     let toggle = if hidden.is_some() { tr!("Show layer") } else { tr!("Unlock layer") };
     let lock = hidden.is_none();

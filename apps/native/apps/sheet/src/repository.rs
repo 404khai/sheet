@@ -327,11 +327,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 ed.reload(db);
             }
             ed.git.stale = true;
-            ed.status = Some(match restored.kept {
-                Some(copy) => format!("Restored “{subject}”. Edits Git did not have are in “{copy}” in your Library."),
-                None => format!("Restored “{subject}”. Git shows it as an uncommitted change."),
+            ed.set_notice(match restored.kept {
+                Some(copy) => notice!("Restored “{{0}}”. Edits Git did not have are in “{{1}}” in your Library.", subject, copy),
+                None => notice!("Restored “{{0}}”. Git shows it as an uncommitted change.", subject),
             });
-            ed.status_seen = None;
         }),
         Ok(Done::Resolved) => app.with_editor(|ed, db| {
             ed.reload(db);
@@ -372,10 +371,10 @@ pub fn compare_commit(app: &mut App, commit: Commit, before: Option<Commit>) {
     run(app, "Comparing…", move |_| {
         let read = |c: &Commit| history::at(&root, &folder, &id, &c.hash).map(side).map_err(|e| e.to_string());
         let (old, name) = match &before {
-            Some(c) => (read(c)?, c.subject.clone()),
-            None => (side(None), tr!("Nothing yet").into()),
+            Some(c) => (read(c)?, SideName::Git(c.subject.clone())),
+            None => (side(None), SideName::Nothing),
         };
-        compare([name, commit.subject.clone()], old, read(&commit)?)
+        compare([name, SideName::Git(commit.subject.clone())], old, read(&commit)?)
     });
 }
 
@@ -387,7 +386,7 @@ pub fn compare_now(app: &mut App, commit: Commit) {
         let path = db.database_path().ok_or("The design library closed.")?.to_owned();
         let images = sheet_render::Images::embedded(Arc::new(move |id| Db::read_asset_at(&path, id).ok().flatten().map(|(_, bytes)| bytes)));
         let old = history::at(&root, &folder, &id, &commit.hash).map(side).map_err(|e| e.to_string())?;
-        compare([commit.subject, tr!("Now").into()], old, (current, images))
+        compare([SideName::Git(commit.subject), SideName::Now], old, (current, images))
     });
 }
 
@@ -423,7 +422,7 @@ pub fn resolve(app: &mut App) {
             return db.resolve_conflict(&id, &conflict, 0).map(|()| Done::Resolved).map_err(|e| e.to_string());
         }
         let [ours, theirs] = conflict.outcomes.clone().map(|s| side(Some(s)));
-        let mut done = compare(conflict.names.clone(), ours, theirs)?;
+        let mut done = compare(conflict.names.clone().map(SideName::Git), ours, theirs)?;
         if let Done::Compare(view) = &mut done {
             view.conflict = Some(Arc::new(conflict));
         }
@@ -552,20 +551,34 @@ fn side(snapshot: Option<Snapshot>) -> Side {
     }
 }
 
-fn compare(names: [String; 2], (a, old_images): Side, (b, new_images): Side) -> Result<Done, String> {
+enum SideName {
+    Git(String),
+    Nothing,
+    Now,
+}
+
+impl SideName {
+    fn shown(&self) -> &str {
+        match self {
+            SideName::Git(name) => name,
+            SideName::Nothing => tr!("Nothing yet"),
+            SideName::Now => tr!("Now"),
+        }
+    }
+}
+
+fn compare(names: [SideName; 2], (a, old_images): Side, (b, new_images): Side) -> Result<Done, String> {
     let diff = a.diff(&b);
     let records = diff.added + diff.removed + diff.changed;
     let result = review::compare(a, &old_images, b, &new_images).map_err(|e| e.to_string())?;
-    let frames = result.changes.len();
-    let summary = format!("{records} {} · {frames} {}", if records == 1 { "change" } else { "changes" }, if frames == 1 { "frame" } else { "frames" });
-    let mut view = VisualReview { names, summary, result, at: 0, pictures: [None, None], conflict: None };
+    let mut view = VisualReview { names, records, result, at: 0, pictures: [None, None], conflict: None };
     view.show(0)?;
     Ok(Done::Compare(view))
 }
 
 pub struct VisualReview {
-    names: [String; 2],
-    summary: String,
+    names: [SideName; 2],
+    records: i64,
     result: review::Comparison,
     at: usize,
     pictures: [Option<Pixels>; 2],
@@ -599,13 +612,14 @@ pub fn step(app: &mut App, by: isize) {
 }
 
 fn keep_button(t: &Theme, view: &VisualReview, side: usize) -> El {
-    let name = format!("Keep {}", view.names[side]);
+    let name = tr!("Keep {{0}}", view.names[side].shown());
     primary(t, if side == 0 { "conflict/ours" } else { "conflict/theirs" }, name).max_w(260.).on_press(move |app: &mut App| keep(app, side))
 }
 
 pub fn dialog(t: &Theme, view: &VisualReview, window: (f32, f32)) -> El {
     let total = view.result.changes.len();
     let title = if view.conflict.is_some() { tr!("Resolve Conflict") } else { tr!("Compare") };
+    let summary = tr!("{{0}} change{{1}} · {{2}} frame{{3}}", view.records, if view.records == 1 { "" } else { "s" }, total, if total == 1 { "" } else { "s" });
     let mut panel = col()
         .key("visual/content")
         .role("dialog")
@@ -620,7 +634,7 @@ pub fn dialog(t: &Theme, view: &VisualReview, window: (f32, f32)) -> El {
         .gap(8.)
         .child(icon("split-diff", 17., t.muted_fg))
         .child(label(title, ty::TITLE, t.ink))
-        .child(label(view.summary.clone(), ty::SM, t.muted_fg).truncate().min_w(0.).grow(1.));
+        .child(label(summary, ty::SM, t.muted_fg).truncate().min_w(0.).grow(1.));
     if total > 1 {
         let start = view.at == 0;
         let end = view.at + 1 == total;
@@ -660,7 +674,7 @@ pub fn dialog(t: &Theme, view: &VisualReview, window: (f32, f32)) -> El {
                             .gap(6.)
                             .items_center()
                             .children(view.conflict.is_none().then(|| label(side, ty::SM, t.muted_fg)))
-                            .child(label(view.names[i].clone(), ty::MEDIUM, t.ink).truncate().min_w(0.).grow(1.)),
+                            .child(label(view.names[i].shown().to_owned(), ty::MEDIUM, t.ink).truncate().min_w(0.).grow(1.)),
                     )
                     .child(canvas)
                     .children(view.conflict.is_some().then(|| row().w_full().justify_center().child(keep_button(t, view, i)))),
@@ -682,7 +696,7 @@ pub fn dialog(t: &Theme, view: &VisualReview, window: (f32, f32)) -> El {
                 .center()
                 .gap(6.)
                 .child(label(tr!("No visible frame changes"), ty::MEDIUM, t.ink))
-                .child(label(format!("{}  →  {}", view.names[0], view.names[1]), ty::SM, t.muted_fg).truncate().max_w(window.0 * 0.6))
+                .child(label(format!("{}  →  {}", view.names[0].shown(), view.names[1].shown()), ty::SM, t.muted_fg).truncate().max_w(window.0 * 0.6))
                 .children(view.conflict.is_some().then(|| row().pt(8.).gap(8.).child(keep_button(t, view, 0)).child(keep_button(t, view, 1)))),
         );
     }

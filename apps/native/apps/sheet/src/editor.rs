@@ -207,6 +207,7 @@ pub struct Editor {
     pub text_field_focused: bool,
     pub name_edit: Option<TextEdit>,
     pub status: Option<String>,
+    status_format: Option<crate::i18n::Message>,
     /// Agents working in this design now, from the server's presence.
     pub agents: Vec<sheet_server::presence::Badge>,
     pub agent_motion: crate::agent_motion::AgentMotion,
@@ -779,6 +780,7 @@ impl Editor {
             text_field_focused: false,
             name_edit: None,
             status: None,
+            status_format: None,
             agents: Vec::new(),
             agent_motion: Default::default(),
             left: LeftTab::Layers,
@@ -1056,6 +1058,19 @@ impl Editor {
         }
     }
 
+    pub fn set_notice(&mut self, notice: impl Into<Option<crate::i18n::Message>>) {
+        self.status_format = notice.into();
+        self.status = self.status_format.as_ref().map(crate::i18n::Message::english);
+        self.status_seen = None;
+    }
+
+    pub fn status_text(&self, status: &str) -> String {
+        match &self.status_format {
+            Some(format) if format.english() == status => format.shown(),
+            _ => crate::i18n::message(status),
+        }
+    }
+
     /// Announces a new sync problem once; History keeps showing it.
     pub fn refresh_files(&mut self, db: &Db) -> bool {
         let Ok(files) = db.design_files(&self.design.id) else { return false };
@@ -1074,8 +1089,11 @@ impl Editor {
             && was.folder != now.folder
             && let Some(place) = now.place()
         {
-            self.status = Some(format!("Saved to {place}. {}", if was.folder.is_none() { "Edits save there automatically." } else { "The folder follows the design’s name." }));
-            self.status_seen = None;
+            self.set_notice(if was.folder.is_none() {
+                notice!("Saved to {{0}}. Edits save there automatically.", place)
+            } else {
+                notice!("Saved to {{0}}. The folder follows the design’s name.", place)
+            });
         }
         self.files = files;
         true
@@ -4583,7 +4601,7 @@ impl Editor {
             let keep = if c.a >= 0.999 { self.stage_rgba().map_or(1.0, |old| old.a) } else { c.a };
             Some(c.with_alpha(keep).to_hex())
         } else {
-            self.status = Some(format!("“{raw}” is not a colour. Use a CSS colour such as F4F1EA or #f4f1ea, or leave it empty for none."));
+            self.set_notice(notice!("“{{0}}” is not a colour. Use a CSS colour such as F4F1EA or #f4f1ea, or leave it empty for none.", raw));
             return;
         };
         if color.as_deref() != self.doc.stage_color(&self.page) {

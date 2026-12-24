@@ -274,7 +274,8 @@ fn wash(tint: Color, area: Area, w: f32, h: f32, age: f32, phase: Beat) -> El {
 fn cursor(t: &Theme, trace: &Trace, [x, y]: [f32; 2], [_, _, vw, vh]: [f32; 4]) -> El {
     let color = t.selection;
     let ink = if color.luminance() > 0.179 { Color::BLACK } else { Color::WHITE };
-    let width = ((trace.name.chars().count() + trace.action.chars().count()) as f32 * 6.5 + 30.).min(245.);
+    let action = crate::i18n::text(trace.action);
+    let width = ((trace.name.chars().count() + action.chars().count()) as f32 * 6.5 + 30.).min(245.);
     let left = (vw - x - width - 6.).min(16.).max(6. - x);
     let top = if y + 55. > vh { -29. } else { 19. };
     let caption = row()
@@ -289,6 +290,6 @@ fn cursor(t: &Theme, trace: &Trace, [x, y]: [f32; 2], [_, _, vw, vh]: [f32; 4]) 
         .box_shadow(Shadow { x: 0., y: 3., blur: 10., spread: -1., color: Color::BLACK.alpha(0.18), inset: false })
         .child(label(trace.name.clone(), ty::MEDIUM, ink))
         .child(el().size(3., 3.).radius(1.5).fill(ink.alpha(0.55)))
-        .child(label(trace.action, ty::XS, ink));
+        .child(label(action, ty::XS, ink));
     cursor_mark(27., color).key("agent/cursor").child(caption)
 }

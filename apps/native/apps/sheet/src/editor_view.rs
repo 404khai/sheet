@@ -843,7 +843,7 @@ fn right_tabs(t: &Theme, ed: &Editor) -> El {
     let (comments_label, unanswered) = comments_label(ed);
     let segs = vec![
         Seg { id: "design".into(), icon: None, label: tr!("Design").into(), help: None },
-        Seg { id: "comments".into(), icon: None, label: comments_label, help: unanswered.then_some("Agent feedback is waiting for your reply.".into()) },
+        Seg { id: "comments".into(), icon: None, label: comments_label, help: unanswered.then_some(tr!("Agent feedback is waiting for your reply.").into()) },
         Seg { id: "history".into(), icon: None, label: tr!("History").into(), help: None },
         Seg { id: "export".into(), icon: None, label: tr!("Export").into(), help: None },
     ];
@@ -915,7 +915,7 @@ fn toolbar(t: &Theme, ed: &Editor, keys: &Bindings) -> El {
         t.accent_fg.b.to_bits(),
         t.accent_fg.a.to_bits(),
     );
-    memo("toolbar", (active, t.dark, t.vibrant_window(), accent_key, keys), || {
+    memo("toolbar", (active, t.dark, t.vibrant_window(), accent_key, keys, crate::i18n::current()), || {
         let pick = |kind: Tool| {
             move |s: &mut App, _tx: &mut Tx| {
                 s.with_editor(|e, db| e.set_tool(db, kind));
@@ -1105,11 +1105,11 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
         .children(crate::inspector::text_range_bar(t, ed))
         .child(dock
             .child(match &ed.status {
-                Some(msg) => toast_with(t, "status", msg, Notice::of(msg), ed.files.as_ref()
+                Some(msg) => toast_with(t, "status", ed.status_text(msg), Notice::of(msg), ed.files.as_ref()
                     .filter(|f| f.conflicted() && msg.starts_with("Files not synced"))
                     .map(|_| ghost(t, "status/resolve", tr!("Resolve…")).on_press(crate::repository::resolve)), |s: &mut App| {
                     if let Some(e) = s.editor_mut() {
-                        e.status = None;
+                        e.set_notice(None);
                     }
                 }),
                 None => el(),
@@ -1206,7 +1206,7 @@ fn icons(t: &Theme, ed: &Editor) -> El {
     let query = &ed.icon_query.text;
     let ink = t.ink;
     let hover = t.hover;
-    let grid = memo("icon-grid", (query, library, t.dark), || {
+    let grid = memo("icon-grid", (query, library, t.dark, crate::i18n::current()), || {
         let found = std::rc::Rc::new(sheet_icons::search(query, library, usize::MAX));
         if found.is_empty() {
             return label(tr!("No icons match."), ty::SM, ink.alpha(0.5)).px(12.0);

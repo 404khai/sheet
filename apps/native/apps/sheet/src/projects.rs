@@ -39,14 +39,14 @@ pub fn save(app: &mut App) {
 }
 
 pub fn saved_message(ed: &Editor) -> String {
-    let Some(files) = &ed.files else { return tr!("Saved in your library. Every edit saves automatically.").into() };
+    let Some(files) = &ed.files else { return "Saved in your library. Every edit saves automatically.".into() };
     if files.missing {
-        return tr!("Saved in your library. This branch has no files for the design; write them again from History.").into();
+        return "Saved in your library. This branch has no files for the design; write them again from History.".into();
     }
     match (&files.error, files.place()) {
-        (Some(error), _) => tr!("Files not synced. {{0}}", error),
-        (None, Some(place)) => tr!("Saved to {{0}}.", place),
-        (None, None) => tr!("Nothing to save yet. The files appear with your first edit.").into(),
+        (Some(error), _) => format!("Files not synced. {error}"),
+        (None, Some(place)) => format!("Saved to {place}."),
+        (None, None) => "Nothing to save yet. The files appear with your first edit.".into(),
     }
 }
 
@@ -54,7 +54,7 @@ pub fn saved_message(ed: &Editor) -> String {
 #[cfg(target_os = "macos")]
 pub fn badge(t: &Theme, files: &DesignFiles) -> Option<El> {
     let help = match &files.error {
-        Some(error) => tr!("Files not synced. {{0}}", error),
+        Some(error) => tr!("Files not synced. {{0}}", crate::i18n::message(error)),
         None if files.missing => tr!("This branch has no files for the design.").into(),
         None => return None,
     };

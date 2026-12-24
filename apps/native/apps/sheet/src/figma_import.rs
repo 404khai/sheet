@@ -75,11 +75,11 @@ impl Report {
         let notes = fallbacks.into_iter().map(|(fallback, names)| {
             let names = names.join(", ");
             match fallback {
-                Some(face) => tr!("Sheet uses {{0}} in place of {{1}}.", face, names),
-                None => tr!("Sheet couldn't find {{0}}.", names),
+                Some(face) => format!("Sheet uses {face} in place of {names}."),
+                None => format!("Sheet couldn't find {names}."),
             }
         });
-        let help = tr!("Install the missing fonts and restart Sheet. Use checkFonts to verify availability.");
+        let help = "Install the missing fonts and restart Sheet. Use checkFonts to verify availability.";
         self.details.splice(..0, notes.chain([help.to_owned()]));
     }
 }
@@ -783,15 +783,15 @@ pub fn controls(t: &Theme, report: Option<&Report>) -> El {
     let mut body = col().w_full().gap(6.0);
     if let Some(report) = report {
         body = body.child(secondary(t, "figma/review", tr!("Review component links…")).on_press(crate::relink::open));
-        body = body.child(label(tr!("Import"), ty::LABEL, t.muted_fg)).child(label(report.summary.clone(), ty::SM, t.ink).wrap().w_full());
+        body = body.child(label(tr!("Import"), ty::LABEL, t.muted_fg)).child(label(crate::i18n::message(&report.summary), ty::SM, t.ink).wrap().w_full());
         // Advisories survive image notes and earlier files in a batch. Keep the
         // structured priority instead of inferring severity from warning text.
         for (index, advisory) in report.advisories.iter().enumerate() {
-            body = body.child(label(advisory.clone(), ty::SM, t.ink).key(format!("figma/report/advisory/{index}")).wrap().w_full());
+            body = body.child(label(crate::i18n::message(advisory), ty::SM, t.ink).key(format!("figma/report/advisory/{index}")).wrap().w_full());
         }
         let details: Vec<_> = report.details.iter().filter(|detail| !report.advisories.contains(detail)).collect();
         for detail in details.iter().take(100) {
-            body = body.child(label((*detail).clone(), ty::XS, t.muted_fg).wrap().w_full());
+            body = body.child(label(crate::i18n::message(detail), ty::XS, t.muted_fg).wrap().w_full());
         }
         if details.len() > 100 {
             body = body.child(label(

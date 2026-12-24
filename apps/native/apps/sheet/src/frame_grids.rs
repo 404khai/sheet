@@ -222,8 +222,7 @@ pub(crate) fn controls(t: &Theme, ed: &Editor, frame: &str) -> Option<El> {
     let mut body = col().w_full().gap(6.);
     for (i, grid) in grids.iter().enumerate() {
         let (toggle, remove) = (frame.to_owned(), frame.to_owned());
-        let (eye, action) = if grid.spec.visible { ("eye", tr!("Hide")) } else { ("eye-off", tr!("Show")) };
-        let name = format!("{action} grid {}", i + 1);
+        let (eye, name) = if grid.spec.visible { ("eye", tr!("Hide grid {{0}}", i + 1)) } else { ("eye-off", tr!("Show grid {{0}}", i + 1)) };
         let visibility = icon_button(t, &format!("grids/toggle/{i}"), eye, &name).label(name)
             .on_press(move |s: &mut App| s.with_editor(|e, db| e.change_grids(db, &toggle, |rows| {
                 if let Some(row) = rows.get_mut(i) { row.spec.visible = !row.spec.visible; }

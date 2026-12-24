@@ -19,7 +19,7 @@ pub(super) fn placement(t: &Theme, ed: &Editor, target: &str) -> Option<El> {
         (true, true) => tr!(" · Fit width and height"),
         (true, false) => tr!(" · Fit width"),
         (false, true) => tr!(" · Fit height"),
-        _ if mode == "Free" => return None,
+        _ if matches!(s.position, Position::Absolute | Position::Fixed) => return None,
         _ => "",
     };
     let caption = format!("{mode}{axes} · {} × {}", b.rect[2], b.rect[3]);

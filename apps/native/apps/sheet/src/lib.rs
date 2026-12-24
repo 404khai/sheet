@@ -869,8 +869,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                 (Some(m), _) if s.git_job.as_ref().is_some_and(|job| job.progress == m) => {}
                 (Some(m), Some((seen, at))) if m == seen => {
                     if clock - at >= 6.0 {
-                        e.status = None;
-                        e.status_seen = None;
+                        e.set_notice(None);
                         changed = true;
                     } else {
                         tx.wake_at(at + 6.0);

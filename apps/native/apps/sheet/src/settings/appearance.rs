@@ -214,7 +214,7 @@ pub(super) fn general(t: &Theme, app: &App, width: f32) -> El {
         .child(theme_choices(t, prefs, width).mb(4.0))
         .child(setting(t, tr!("Accent color"), "", accents(t, prefs.accent)))
         .child(rule(t))
-        .child(setting(t, tr!("Language"), "", languages(t, prefs.language)))
+        .children((!crate::LINKED).then(|| setting(t, tr!("Language"), "", languages(t, prefs.language))))
         .child(rule(t))
         .child(setting(t, tr!("Interface size"), "", interface_size(t, app)));
     #[cfg(target_os = "macos")]

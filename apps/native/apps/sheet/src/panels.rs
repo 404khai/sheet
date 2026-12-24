@@ -129,6 +129,7 @@ pub struct CodePreview {
     format: ExportFormat,
     embed_fonts: bool,
     text: String,
+    omitted: usize,
 }
 
 /// Lines of code the preview shows; the file holds all of it.
@@ -140,7 +141,7 @@ impl CodePreview {
     fn blank(ed: &Editor) -> CodePreview {
         CodePreview {
             doc: std::sync::Arc::downgrade(&ed.doc), root: export_root(ed), format: ed.export_format,
-            embed_fonts: ed.export_embed_fonts, text: String::new(),
+            embed_fonts: ed.export_embed_fonts, text: String::new(), omitted: 0,
         }
     }
 
@@ -159,10 +160,7 @@ impl CodePreview {
                 shown.push_str(line);
             }
         }
-        if total > CODE_PREVIEW_LINES {
-            shown.push_str(&tr!("\n… {{0}} more lines in the file", total - CODE_PREVIEW_LINES));
-        }
-        CodePreview { text: shown, ..self }
+        CodePreview { text: shown, omitted: total.saturating_sub(CODE_PREVIEW_LINES), ..self }
     }
 
     fn current(&self, ed: &Editor) -> bool {
@@ -201,17 +199,17 @@ pub(crate) fn export_check(t: &Theme, ed: &Editor, root: Option<&str>, web: bool
         Ok(fonts) => {
             for f in fonts.iter().filter(|f| web || f.fallback) {
                 let family = f.family.split(',').next().unwrap_or_default().trim().trim_matches(['"', '\'']);
-                let style = if f.style == "italic" { " italic" } else { "" };
-                let mut line = format!("{family} {}{style}", f.weight);
+                let mut line = format!("{family} {}", f.weight);
+                if f.style == "italic" { line.push_str(tr!(" italic")); }
                 if f.fallback { line.push_str(&format!(" → {}", f.rendered.join(", "))); }
-                if web { line.push_str(if f.embedded { " · embedded" } else { " · required" }); }
+                if web { line.push_str(if f.embedded { tr!(" · embedded") } else { tr!(" · required") }); }
                 rows.push((line, f.fallback || embed && !f.embedded));
             }
         }
     }
     let issues = sheet_render::capture::export_image_issues(&ed.styled, &ed.layout, &ed.images, root);
     for issue in &issues {
-        rows.push((format!("{} · image {}", ed.doc.layer_name(&issue.node_id), issue.reason), true));
+        rows.push((tr!("{{0}} · image {{1}}", ed.doc.layer_name(&issue.node_id), crate::i18n::text(issue.reason)), true));
     }
     if rows.is_empty() { return None; }
     let mut info = col().key("export/check").w_full().gap(5.0).padding(9.0).radius(8.0).fill(t.field)
@@ -448,11 +446,13 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
             });
         }));
         if let Some(preview) = ed.export_code_preview.as_ref().filter(|p| p.current(ed)) {
+            let mut text = preview.text.clone();
+            if preview.omitted > 0 { text.push_str(&tr!("\n… {{0}} more lines in the file", preview.omitted)); }
             body = body.child(
                 col().key("export/code-preview-box").w_full().h(220.0).padding(8.0).radius(8.0).fill(t.well)
                     .scroll(ScrollSpec::default())
                     .label(tr!("Code preview"))
-                    .child(label(preview.text.clone(), ty::MONO_XS, t.ink).wrap().w_full()),
+                    .child(label(text, ty::MONO_XS, t.ink).wrap().w_full()),
             );
         }
     }

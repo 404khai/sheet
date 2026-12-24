@@ -78,8 +78,8 @@ impl Editor {
         }
         let attributes = BTreeMap::from([(MODE_ATTRIBUTE.to_owned(), self.var_mode.clone())]);
         let label = match &self.var_mode {
-            Some(m) => tr!("Show in {{0}}", m),
-            None => tr!("Show in default mode").to_owned(),
+            Some(m) => format!("Show in {m}"),
+            None => "Show in default mode".to_owned(),
         };
         self.transact(db, Transaction::new(label, vec![Operation::NodePatch { id, patch: NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() } }]));
     }
