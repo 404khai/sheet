@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::components::{PropKind, PropValue};
 use crate::ops::Operation;
-use crate::{Condition, Document, ElementNode, Namespace, Node, NodeId, StyleRule, StyleSheet, TextNode, new_id};
+use crate::{Condition, Document, ElementNode, MAX_ELEMENT_DEPTH, Namespace, Node, NodeId, StyleRule, StyleSheet, TextNode, new_id};
 
 /// At most this many nodes per import, so one call cannot fill the document.
 pub const MAX_IMPORT_NODES: usize = 5_000;
@@ -280,6 +280,9 @@ fn parse(html: &str, warnings: &mut Vec<String>, icons: Option<IconResolver>) ->
         if low == "link" && attrs.iter().any(|(k, v)| k.eq_ignore_ascii_case("rel") && v.eq_ignore_ascii_case("stylesheet")) {
             warnings.push("A <link rel=stylesheet> was left out: put the CSS in a <style> block.".into());
             continue;
+        }
+        if stack.len() > MAX_ELEMENT_DEPTH {
+            return Err(format!("The markup exceeds {MAX_ELEMENT_DEPTH} nested elements. Flatten the wrappers and try again. Nothing was imported."));
         }
         if self_closing || VOID.contains(&low.as_str()) {
             push(&mut stack, Raw::El { tag, attrs, children: Vec::new() })?;

@@ -240,6 +240,7 @@ and a stylesheet before its rules.
 ## Validation limits
 
 - Up to 250,000 nodes per document, including component templates and expanded instances. Figma imports warn above 25,000 nodes because editing and rendering may slow down.
+- At most 128 nested elements in HTML and in the resulting layer tree, including existing parents and expanded components. Flatten wrappers or move sections closer to the root; splitting a deep chain across writes won't help.
 - Up to 4,096 component definitions, 64 props per component and 20,000 instances.
 - Patching a node that is bound to a component instance is rejected: edit the
   template or use `instance.setOverride`.

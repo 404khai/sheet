@@ -170,12 +170,12 @@ pub(super) fn validate(doc: &Document) -> Result<()> {
     }
     let index = doc.index();
     let mut seen = BTreeSet::new();
-    let mut stack: Vec<_> = roots(doc).map(|id| (id, 0)).collect();
-    while let Some((id, depth)) = stack.pop() {
-        if depth > 512 || !seen.insert(id) || !doc.nodes.contains_key(id) {
-            return Err(error("Invalid layer hierarchy or nesting beyond 512 levels."));
+    let mut stack: Vec<_> = roots(doc).collect();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) || !doc.nodes.contains_key(id) {
+            return Err(error("Invalid layer hierarchy."));
         }
-        stack.extend(index.children(id).iter().map(|child| (child, depth + 1)));
+        stack.extend(index.children(id));
     }
     if seen.len() != doc.nodes.len() {
         return Err(error("The design contains a cyclic or disconnected layer."));

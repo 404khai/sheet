@@ -47,6 +47,7 @@ pub use key::{Key, Props};
 pub const SCHEMA_VERSION: u32 = 3;
 /// Shared safety ceiling for imports, edits, parsing and repository snapshots.
 pub const MAX_NODES: usize = 250_000;
+pub const MAX_ELEMENT_DEPTH: usize = 128;
 pub const PAGE_ATTRIBUTE: &str = "data-sheet-page";
 pub const NAME_ATTRIBUTE: &str = "data-name";
 pub const STAGE_MAIN_KEY: &str = "main";
@@ -254,6 +255,7 @@ pub enum ParseError {
     NotWebModel { model: String },
     UnsupportedSchema { version: u32 },
     TooManyNodes { count: usize },
+    TooDeep,
     BrokenTree { node: NodeId, detail: &'static str },
 }
 
@@ -265,6 +267,7 @@ impl std::fmt::Display for ParseError {
             ParseError::NotWebModel { model } => write!(f, "the design uses the `{model}` model, which this app cannot open; only `web` documents are supported"),
             ParseError::UnsupportedSchema { version } => write!(f, "the document is schema version {version}; this build reads version {SCHEMA_VERSION}. Update the app to open it"),
             ParseError::TooManyNodes { count } => write!(f, "the document has {count} nodes, over the {MAX_NODES} limit"),
+            ParseError::TooDeep => write!(f, "the document exceeds {MAX_ELEMENT_DEPTH} nested elements; flatten the layer tree before opening it"),
             ParseError::BrokenTree { node, detail } => write!(f, "node `{node}` {detail}; the document was not opened so nothing was changed"),
         }
     }
@@ -278,6 +281,7 @@ pub struct Index {
     /// All parentless nodes in order, including component template roots.
     roots: Vec<NodeId>,
     children: HashMap<NodeId, Vec<NodeId>>,
+    too_deep: std::sync::OnceLock<bool>,
 }
 
 impl Index {
@@ -338,7 +342,34 @@ impl Document {
                 }
             }
         }
+        if self.too_deep() {
+            return Err(ParseError::TooDeep);
+        }
         self.check_code_components().map_err(ParseError::Component)
+    }
+
+    fn too_deep(&self) -> bool {
+        if self.nodes.len() <= MAX_ELEMENT_DEPTH {
+            return false;
+        }
+        let index = self.index();
+        *index.too_deep.get_or_init(|| {
+            if index.children.len() < MAX_ELEMENT_DEPTH {
+                return false;
+            }
+            let mut stack = vec![(index.roots.as_slice(), 1)];
+            while let Some((siblings, depth)) = stack.pop() {
+                for id in siblings {
+                    if depth > MAX_ELEMENT_DEPTH && self.element(id).is_some() {
+                        return true;
+                    }
+                    if let Some(children) = index.children.get(id) {
+                        stack.push((children, depth + 1));
+                    }
+                }
+            }
+            false
+        })
     }
 
     pub fn index(&self) -> std::sync::Arc<Index> {
