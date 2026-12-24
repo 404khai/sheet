@@ -96,6 +96,45 @@ pub fn replace(doc: &mut Document, from: &str, to: &str) {
     }
 }
 
+/// What a custom property holds, when `url()` could take it as a picture's address.
+fn held<'a>(key: &str, value: &'a str) -> Option<&'a str> {
+    let value = value.trim().trim_matches(['"', '\'']).trim();
+    (key.starts_with("--") && value.contains(['/', '\\', '.'])).then_some(value)
+}
+
+/// Every picture `doc` names that is neither an asset nor written into it: web addresses and
+/// paths, also ones a custom property holds.
+pub fn outside(doc: &Document) -> BTreeSet<Cow<'_, str>> {
+    let mut found: BTreeSet<Cow<'_, str>> = BTreeSet::new();
+    for node in doc.nodes.values() {
+        let Node::Element(element) = node else { continue };
+        for (key, value) in &element.attributes {
+            match key.as_str() {
+                "src" | "poster" => { found.insert(value.trim().into()); }
+                "href" | "xlink:href" if element.tag == "image" => { found.insert(value.trim().into()); }
+                "srcset" => found.extend(value.split(',').filter_map(|item| Some(item.split_ascii_whitespace().next()?.into()))),
+                "data-shader-params" => {
+                    let params = serde_json::from_str::<serde_json::Value>(value).ok();
+                    found.extend(params.as_ref().and_then(|p| p.get("image")?.as_str()).map(|src| Cow::Owned(src.trim().to_owned())));
+                }
+                _ => {}
+            }
+        }
+        for (key, value) in &element.styles {
+            found.extend(urls(value).map(|(_, url)| url.trim().into()));
+            found.extend(held(key, value).map(Cow::Borrowed));
+        }
+    }
+    for rule in doc.stylesheets.values().flat_map(|sheet| sheet.rules.values()) {
+        for (key, value) in &rule.declarations {
+            found.extend(urls(value).map(|(_, url)| url.trim().into()));
+            found.extend(held(key, value).map(Cow::Borrowed));
+        }
+    }
+    found.retain(|src| !src.is_empty() && !src.starts_with(['#']) && !src.starts_with("data:") && id(src).is_none());
+    found
+}
+
 pub fn references(doc: &Document) -> BTreeSet<Cow<'_, str>> {
     let mut ids = BTreeSet::new();
     for node in doc.nodes.values() {

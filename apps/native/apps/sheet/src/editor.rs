@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{Live, TextEdit};
+use rune::{FileHandle, Live, TextEdit};
 use crate::motion::Motion;
 use crate::history::{Step, can_rebase};
 use sheet_css::StyledTree;
@@ -207,9 +207,9 @@ pub struct Editor {
     pub text_field_focused: bool,
     pub name_edit: Option<TextEdit>,
     pub status: Option<String>,
+    status_format: Option<crate::i18n::Message>,
     /// Agents working in this design now, from the server's presence.
     pub agents: Vec<sheet_server::presence::Badge>,
-    pub sharing: crate::sharing::Sharing,
     pub agent_motion: crate::agent_motion::AgentMotion,
     /// What the left panel shows.
     pub left: LeftTab,
@@ -602,45 +602,7 @@ pub enum RightTab {
     Export,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExportFormat {
-    Png,
-    Jpg,
-    Webp,
-    Svg,
-    Pdf,
-    Html,
-    Json,
-}
-
-impl ExportFormat {
-    pub const ALL: [ExportFormat; 7] = [
-        ExportFormat::Png,
-        ExportFormat::Jpg,
-        ExportFormat::Webp,
-        ExportFormat::Svg,
-        ExportFormat::Pdf,
-        ExportFormat::Html,
-        ExportFormat::Json,
-    ];
-
-    pub fn ext(self) -> &'static str {
-        match self {
-            ExportFormat::Png => "png",
-            ExportFormat::Jpg => "jpg",
-            ExportFormat::Webp => "webp",
-            ExportFormat::Svg => "svg",
-            ExportFormat::Pdf => "pdf",
-            ExportFormat::Html => "html",
-            ExportFormat::Json => "json",
-        }
-    }
-
-    /// A picture of the design (with a scale), rather than code.
-    pub fn is_image(self) -> bool {
-        matches!(self, ExportFormat::Png | ExportFormat::Jpg | ExportFormat::Webp | ExportFormat::Svg | ExportFormat::Pdf)
-    }
-}
+pub use sheet_server::export::{Format as ExportFormat, Request};
 
 /// A file name from a design name, as the TS export names its downloads.
 pub fn slug(name: &str) -> String {
@@ -672,6 +634,14 @@ pub struct AssetItem {
     pub name: String,
     pub size: i64,
     pub media_type: String,
+}
+
+/// Where files were dropped, kept while a browser reads them.
+pub struct Landing {
+    page: PageId,
+    parent: Option<NodeId>,
+    origin: [f32; 2],
+    at: [f32; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -811,8 +781,8 @@ impl Editor {
             text_field_focused: false,
             name_edit: None,
             status: None,
+            status_format: None,
             agents: Vec::new(),
-            sharing: Default::default(),
             agent_motion: Default::default(),
             left: LeftTab::Layers,
             pages_expanded: false,
@@ -994,6 +964,14 @@ impl Editor {
         self.shader_frames = self.player.set_jobs(jobs);
     }
 
+    /// Draws every shader again, when what the player has to draw them with changed.
+    #[cfg(target_arch = "wasm32")]
+    pub fn redraw_shaders(&mut self) {
+        self.shader_plan = None;
+        self.canvas_gen += 1;
+        self.sync_shaders();
+    }
+
     pub fn set_left(&mut self, tab: LeftTab) {
         self.left = tab;
         self.sync_shaders();
@@ -1082,6 +1060,19 @@ impl Editor {
         }
     }
 
+    pub fn set_notice(&mut self, notice: impl Into<Option<crate::i18n::Message>>) {
+        self.status_format = notice.into();
+        self.status = self.status_format.as_ref().map(crate::i18n::Message::english);
+        self.status_seen = None;
+    }
+
+    pub fn status_text(&self, status: &str) -> String {
+        match &self.status_format {
+            Some(format) if format.english() == status => format.shown(),
+            _ => crate::i18n::message(status),
+        }
+    }
+
     /// Announces a new sync problem once; History keeps showing it.
     pub fn refresh_files(&mut self, db: &Db) -> bool {
         let Ok(files) = db.design_files(&self.design.id) else { return false };
@@ -1100,8 +1091,11 @@ impl Editor {
             && was.folder != now.folder
             && let Some(place) = now.place()
         {
-            self.status = Some(format!("Saved to {place}. {}", if was.folder.is_none() { "Edits save there automatically." } else { "The folder follows the design’s name." }));
-            self.status_seen = None;
+            self.set_notice(if was.folder.is_none() {
+                notice!("Saved to {{0}}. Edits save there automatically.", place)
+            } else {
+                notice!("Saved to {{0}}. The folder follows the design’s name.", place)
+            });
         }
         self.files = files;
         true
@@ -1143,50 +1137,36 @@ impl Editor {
         self.refresh_comments(db);
     }
 
-    /// The file the Export tab makes: its bytes and a file name.
-    pub fn export_file(&self, db: &Db) -> Result<(Vec<u8>, String), String> {
+    /// The file the Export tab makes, and its name.
+    pub fn export_request(&self, db: &Db) -> Result<(String, Request), String> {
         if self.export_format != ExportFormat::Json && self.export_selection && !self.additional_selection.is_empty() {
             return Err("Group the selected layers to export them together, or choose Page.".into());
         }
+        let selected = self.selected.clone().filter(|_| self.export_selection && self.export_format != ExportFormat::Json);
+        let base = match &selected {
+            Some(id) => self.layer_file_base(id),
+            None => slug(&db.design_name(&self.design.id).map_err(|e| say(&e))?),
+        };
+        Ok((format!("{base}.{}", self.export_format.ext()), Request {
+            format: self.export_format, root: selected.or_else(|| self.page.clone()), scale: self.export_scale, embed_fonts: self.export_embed_fonts,
+        }))
+    }
+
+    /// Makes files here, as (file name, bytes).
+    pub fn export(&self, db: &Db, files: Vec<(String, Request)>) -> Result<Vec<(String, Vec<u8>)>, String> {
         // Exports need every image now; the shared store would leave decoding ones out.
         let images = self.images.synchronous();
-        let current_name = db.design_name(&self.design.id).map_err(|e| say(&e))?;
-        let selected = self.selected.clone().filter(|_| self.export_selection);
-        let base = selected.as_deref().map_or_else(|| slug(&current_name), |id| self.layer_file_base(id));
-        let root = selected.or_else(|| self.page.clone());
-        let name = |ext: &str| format!("{base}.{ext}");
-        match self.export_format {
-            ExportFormat::Html => {
-                let mut doc = self.doc.clone();
-                if doc.name != current_name { Arc::make_mut(&mut doc).name = current_name; }
-                let options = sheet_server::web_export::Options { embed_fonts: self.export_embed_fonts, full_css: false };
-                let export = sheet_server::web_export::export(db, &doc, root.as_deref(), sheet_model::code::Styling::Inline, None, options)?;
-                Ok((export.code.into_bytes(), name("html")))
-            }
-            ExportFormat::Json => {
-                let base = slug(&current_name);
-                let mut doc = self.doc.clone();
-                if doc.name != current_name { Arc::make_mut(&mut doc).name = current_name; }
-                serde_json::to_vec_pretty(&*doc).map(|b| (b, format!("{base}.json"))).map_err(|e| e.to_string())
-            }
-            ExportFormat::Svg => {
-                let opts = sheet_render::CaptureOptions { root: root.as_deref(), width: 1440.0, pixel_ratio: self.export_scale, format: sheet_render::ImageFormat::Png, images: &images };
-                sheet_render::vector::svg(self.doc.clone(), &opts).map(|v| (v.svg.into_bytes(), name("svg"))).map_err(|e| e.to_string())
-            }
-            ExportFormat::Pdf => {
-                let opts = sheet_render::CaptureOptions { root: root.as_deref(), width: 1440.0, pixel_ratio: self.export_scale, format: sheet_render::ImageFormat::Jpeg, images: &images };
-                sheet_render::vector::pdf(self.doc.clone(), &opts).map(|bytes| (bytes, name("pdf"))).map_err(|e| e.to_string())
-            }
-            f @ (ExportFormat::Png | ExportFormat::Jpg | ExportFormat::Webp) => {
-                let format = match f {
-                    ExportFormat::Png => sheet_render::ImageFormat::Png,
-                    ExportFormat::Webp => sheet_render::ImageFormat::Webp,
-                    _ => sheet_render::ImageFormat::Jpeg,
-                };
-                let opts = sheet_render::CaptureOptions { root: root.as_deref(), width: 1440.0, pixel_ratio: self.export_scale, format, images: &images };
-                sheet_render::capture(self.doc.clone(), &opts).map(|c| (c.bytes, name(f.ext()))).map_err(|e| e.to_string())
-            }
-        }
+        let name = db.design_name(&self.design.id).map_err(|e| say(&e))?;
+        let mut doc = self.doc.clone();
+        if doc.name != name { Arc::make_mut(&mut doc).name = name; }
+        let many = files.len() > 1;
+        files.into_iter().map(|(name, file)| file.run(db, &doc, &images).map_err(|e| if many { format!("{name} failed ({e})") } else { e }).map(|bytes| (name, bytes))).collect()
+    }
+
+    #[cfg(test)]
+    pub fn export_file(&self, db: &Db) -> Result<(Vec<u8>, String), String> {
+        let file = self.export_request(db)?;
+        self.export(db, vec![file])?.pop().map(|(name, bytes)| (bytes, name)).ok_or_else(|| "nothing was made".into())
     }
 
     /// The selected layer's export presets, or why they could not be read.
@@ -1228,8 +1208,8 @@ impl Editor {
         slug(&self.doc.layer_name(id))
     }
 
-    /// Every file the selected layer's presets make, as (file name, bytes).
-    pub fn export_layer_files(&self) -> Result<Vec<(String, Vec<u8>)>, String> {
+    /// Every file the selected layer's presets make.
+    pub fn layer_export_requests(&self) -> Result<Vec<(String, Request)>, String> {
         let Some(id) = self.selected.as_deref() else { return Err("Select a layer to export.".into()) };
         let presets = self.export_presets()?;
         if presets.is_empty() {
@@ -1240,17 +1220,15 @@ impl Editor {
         if !dupes.is_empty() {
             return Err(format!("Two presets would both write {}. Give one a different suffix.", dupes.join(", ")));
         }
-        let images = self.images.synchronous();
-        presets.iter().map(|p| {
-            let format = if p.format == PresetFormat::Png || p.format == PresetFormat::Svg { sheet_render::ImageFormat::Png } else { sheet_render::ImageFormat::Jpeg };
-            let opts = sheet_render::CaptureOptions { root: Some(id), width: 1440.0, pixel_ratio: f32::from(p.scale.get()), format, images: &images };
-            let bytes = match p.format {
-                PresetFormat::Png | PresetFormat::Jpg => sheet_render::capture(self.doc.clone(), &opts).map(|c| c.bytes),
-                PresetFormat::Svg => sheet_render::vector::svg(self.doc.clone(), &opts).map(|v| v.svg.into_bytes()),
-                PresetFormat::Pdf => sheet_render::vector::pdf(self.doc.clone(), &opts),
+        Ok(presets.iter().map(|p| {
+            let format = match p.format {
+                PresetFormat::Png => ExportFormat::Png,
+                PresetFormat::Jpg => ExportFormat::Jpg,
+                PresetFormat::Svg => ExportFormat::Svg,
+                PresetFormat::Pdf => ExportFormat::Pdf,
             };
-            bytes.map(|b| (p.file_name(&base), b)).map_err(|e| format!("{} failed ({e})", p.file_name(&base)))
-        }).collect()
+            (p.file_name(&base), Request { format, root: Some(id.to_owned()), scale: f32::from(p.scale.get()), embed_fonts: false })
+        }).collect())
     }
 
     pub fn refresh_assets(&mut self, db: &Db) {
@@ -1261,22 +1239,32 @@ impl Editor {
         }
     }
 
-    pub fn import_images(&mut self, db: &Db, paths: &[std::path::PathBuf], at: Option<[f32; 2]>) {
-        self.load_images(db, paths, at.map(ImagePlacement::Drop));
+    pub fn import_images(&mut self, db: &Db, files: &[FileHandle], at: Option<[f32; 2]>) {
+        self.load_images(db, files, at.map(ImagePlacement::Drop), None);
     }
 
-    pub fn drop_images(&mut self, db: &Db, paths: &[std::path::PathBuf], at: Option<[f32; 2]>) {
-        self.load_images(db, paths, Some(at.map_or(ImagePlacement::Automatic, ImagePlacement::Drop)));
+    /// What a drop at `point` in the window lands on.
+    pub fn landing(&self, point: [f32; 2]) -> Landing {
+        let at = self.to_page(point);
+        let (parent, origin) = self.draw_parent(at);
+        Landing { page: self.page.clone(), parent, origin, at }
     }
 
-    fn load_images(&mut self, db: &Db, paths: &[std::path::PathBuf], placement: Option<ImagePlacement>) {
+    pub fn drop_images(&mut self, db: &Db, files: &[FileHandle], landing: Option<&Landing>) {
+        if landing.and_then(|l| l.parent.as_ref()).is_some_and(|id| !self.doc.nodes.contains_key(id)) {
+            self.status = Some("The place you dropped the image on is gone. Drop it again.".into());
+            return;
+        }
+        self.load_images(db, files, Some(landing.map_or(ImagePlacement::Automatic, |l| ImagePlacement::Drop(l.at))), landing);
+    }
+
+    fn load_images(&mut self, db: &Db, files: &[FileHandle], placement: Option<ImagePlacement>, landing: Option<&Landing>) {
         let mut problems = Vec::new();
         let mut offset = 0.0;
         let mut batch = None;
-        for path in paths {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Asset".into());
-            let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-            let media = match ext.as_str() {
+        for file in files {
+            let name = file.name().to_owned();
+            let media = match crate::files::extension(file).as_str() {
                 "png" => "image/png",
                 "jpg" | "jpeg" => "image/jpeg",
                 "gif" => "image/gif",
@@ -1288,12 +1276,12 @@ impl Editor {
             };
             let result = (|| -> Result<(), String> {
                 use std::io::Read;
-                let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-                if file.metadata().map_err(|e| e.to_string())?.len() > Db::MAX_ASSET_BYTES as u64 {
+                let reader = file.reader().map_err(|e| e.to_string())?;
+                if file.size().is_some_and(|size| size > Db::MAX_ASSET_BYTES as u64) {
                     return Err(format!("{name} exceeds the 1 GiB file limit"));
                 }
                 let mut bytes = Vec::new();
-                file.take(Db::MAX_ASSET_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                reader.take(Db::MAX_ASSET_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
                 if bytes.len() > Db::MAX_ASSET_BYTES {
                     return Err(format!("{name} exceeds the 1 GiB file limit"));
                 }
@@ -1303,7 +1291,7 @@ impl Editor {
                         ImagePlacement::Drop([x, y]) => ImagePlacement::Drop([x + offset, y + offset]),
                         _ => target,
                     };
-                    self.place_image(db, &name, media, &bytes, size, at)?;
+                    self.place_image(db, &name, media, &bytes, size, at, landing)?;
                     if matches!(at, ImagePlacement::Automatic)
                         && let Some(r) = self.selected.as_deref().and_then(|id| self.media_rect(id))
                     {
@@ -1354,14 +1342,14 @@ impl Editor {
     }
 
     pub fn paste_image(&mut self, db: &Db, image: &rune::ClipboardImage) {
-        if let Err(error) = self.place_image(db, "Pasted image.png", "image/png", image.png(), image.size(), ImagePlacement::Paste) {
+        if let Err(error) = self.place_image(db, "Pasted image.png", "image/png", image.png(), image.size(), ImagePlacement::Paste, None) {
             self.status = Some(error);
         } else {
             self.refresh_assets(db);
         }
     }
 
-    fn place_image(&mut self, db: &Db, name: &str, media: &str, bytes: &[u8], (width, height): (u32, u32), placement: ImagePlacement) -> Result<(), String> {
+    fn place_image(&mut self, db: &Db, name: &str, media: &str, bytes: &[u8], (width, height): (u32, u32), placement: ImagePlacement, landing: Option<&Landing>) -> Result<(), String> {
         if width == 0 || height == 0 {
             return Err(format!("{name} has no visible pixels. Choose a different image."));
         }
@@ -1371,7 +1359,7 @@ impl Editor {
         let (width, height) = (width as f32 * scale, height as f32 * scale);
         let spot = match placement {
             ImagePlacement::Drop(p) => {
-                let (parent, [x, y]) = self.draw_parent(p);
+                let (parent, [x, y]) = landing.map_or_else(|| self.draw_parent(p), |l| (l.parent.clone(), l.origin));
                 (parent, f64::from(p[0] - x - width / 2.0), f64::from(p[1] - y - height / 2.0))
             }
             ImagePlacement::Paste => {
@@ -1388,6 +1376,7 @@ impl Editor {
         let inverse = self.commit_with_assets(db, &tx, &[asset], true)
             .ok_or_else(|| self.status.take().unwrap_or_else(|| format!("Could not insert {name}. Try again.")))?;
         self.record_undo(inverse);
+        if landing.is_some_and(|l| l.page != self.page) { return Ok(()); }
         if reveal {
             self.select_media(id);
         } else {
@@ -1483,7 +1472,7 @@ impl Editor {
         true
     }
 
-    fn relayout(&mut self) {
+    pub(crate) fn relayout(&mut self) {
         self.stop_motion();
         self.layout_document();
     }
@@ -4615,7 +4604,7 @@ impl Editor {
             let keep = if c.a >= 0.999 { self.stage_rgba().map_or(1.0, |old| old.a) } else { c.a };
             Some(c.with_alpha(keep).to_hex())
         } else {
-            self.status = Some(format!("“{raw}” is not a colour. Use a CSS colour such as F4F1EA or #f4f1ea, or leave it empty for none."));
+            self.set_notice(notice!("“{{0}}” is not a colour. Use a CSS colour such as F4F1EA or #f4f1ea, or leave it empty for none.", raw));
             return;
         };
         if color.as_deref() != self.doc.stage_color(&self.page) {

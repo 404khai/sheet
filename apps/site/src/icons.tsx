@@ -21,6 +21,7 @@ import corner from '../../native/apps/sheet/icons/glyphwork/solid/corner-radius.
 import cursor from '../../native/apps/sheet/icons/glyphwork/solid/cursor.svg?inline'
 import file from '../../native/apps/sheet/icons/glyphwork/solid/file.svg?inline'
 import frame from '../../native/apps/sheet/icons/glyphwork/solid/frame.svg?inline'
+import globe from '../../native/apps/sheet/icons/glyphwork/solid/globe.svg?inline'
 import group from '../../native/apps/sheet/icons/glyphwork/solid/group.svg?inline'
 import hand from '../../native/apps/sheet/icons/glyphwork/solid/hand.svg?inline'
 import hash from '../../native/apps/sheet/icons/glyphwork/solid/hash.svg?inline'
@@ -52,7 +53,7 @@ import close from '../../native/apps/sheet/icons/glyphwork/solid/x.svg?inline'
 const icons = {
   alignStart, alignHorizontal, alignEnd, alignTop, alignVertical, alignBottom, info, rotate, search, sliders,
   agent, alignCenter, alignLeft, alignRight, arrow, external, book, check, down, next, code, component,
-  copy, corner, cursor, file, frame, group, hand, hash, history, home, image, images, layers, comment,
+  copy, corner, cursor, file, frame, globe, group, hand, hash, history, home, image, images, layers, comment,
   minus, moon, pen, play, plus, reset, shapes, sidebar, sparkles, square, stop, sun, type, close,
 }
 

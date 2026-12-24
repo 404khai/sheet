@@ -22,6 +22,31 @@ def load_script(name):
 
 driver = load_script("mcp-load")
 bench = load_script("bench-native")
+canvas = load_script("bench-canvas-gpu")
+
+
+class CanvasSummaryTests(unittest.TestCase):
+    def test_drawable_sizes_whole_reasons_and_metal_time_use_active_interval(self):
+        frame = dict.fromkeys(canvas.STAGES, None)
+        rows = [
+            dict(frame, t=10, damage=None, whole="apple tbdr size", why=[],
+                 drawable={"size": [2880, 1800]}),
+            dict(frame, t=11, damage=[[0, 0, 1, 1]], why=[],
+                 drawable={"size": [2880, 1800]}),
+            dict(frame, t=20, damage=None, whole="outside", why=[],
+                 drawable={"size": [1440, 900]}),
+        ]
+        metal = [{"t": 10, "gpu_exec_ns": 4_000_000},
+                 {"t": 11, "gpu_exec_ns": None},
+                 {"t": 20, "gpu_exec_ns": 40_000_000}]
+        result = canvas.summarize(rows, (10, 20, {}), metal)
+        self.assertEqual(result["drawable_sizes"], [(2880, 1800)])
+        self.assertEqual(result["damage_reasons"], {"apple tbdr size": 1})
+        self.assertEqual(result["partial_redraws"], 1)
+        self.assertEqual(result["metal_submissions"], 2)
+        self.assertIsNone(result["gpu_exec_ms_per_frame"])
+        metal[1]["gpu_exec_ns"] = 2_000_000
+        self.assertEqual(canvas.summarize(rows, (10, 20, {}), metal)["gpu_exec_ms_per_frame"], 3)
 
 
 class AggregateTests(unittest.TestCase):

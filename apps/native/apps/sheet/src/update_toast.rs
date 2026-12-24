@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rune::{Color, Easing, El, LoopSpec, Transition, Tx, col, el, row};
+#[cfg(not(target_arch = "wasm32"))]
 use serde_json::Value;
 
 use crate::App;
@@ -143,6 +144,12 @@ impl UpdateToast {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn latest_release() -> Result<Release, String> {
+    Ok(Release::Current)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn latest_release() -> Result<Release, String> {
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).user_agent("sheet-native").build();
     let release: Value = agent.get(RELEASES_API).call()
@@ -324,7 +331,7 @@ fn progress(t: &Theme, work: Work) -> El {
     const H: f32 = 6.0;
     let width = ACTION_TOAST_CONTENT;
     let track = el().key("updates/progress").w(width).h(H).radius(H / 2.0).clip_rounded(H / 2.0)
-        .fill(t.ink.alpha(if t.dark { 0.10 } else { 0.08 })).role("progressbar").label("Update progress");
+        .fill(t.ink.alpha(if t.dark { 0.10 } else { 0.08 })).role("progressbar").label(tr!("Update progress"));
     let strength = if t.accent_fg == Color::WHITE { 0.5 } else { 0.9 };
     match fraction(work) {
         Some(share) => track.range_value(f64::from(share) * 100.0, 0.0, 100.0)
@@ -340,18 +347,18 @@ fn progress(t: &Theme, work: Work) -> El {
 
 fn words(phase: &Phase, blocked: Option<&str>) -> (String, String) {
     match phase {
-        Phase::Checking => ("Checking for updates".into(), "Asking GitHub for the latest release…".into()),
-        Phase::Current => ("You’re up to date".into(), concat!("Sheet ", env!("CARGO_PKG_VERSION"), " is the latest version.").into()),
-        Phase::Offer { version, .. } => (format!("Sheet {version} is available"), concat!("You have ", env!("CARGO_PKG_VERSION"), ".").into()),
-        Phase::Working { version, work } => (format!("Updating to Sheet {version}"), match *work {
-            Work::Starting => "Starting the download…".into(),
-            Work::Downloading { done, total } if total > 0 => format!("{:.1} of {:.1} MB", megabytes(done), megabytes(total)),
-            Work::Downloading { .. } => "Downloading…".into(),
-            Work::Unpacking => "Verifying and unpacking…".into(),
+        Phase::Checking => (tr!("Checking for updates").into(), tr!("Asking GitHub for the latest release…").into()),
+        Phase::Current => (tr!("You’re up to date").into(), tr!("Sheet {{0}} is the latest version.", env!("CARGO_PKG_VERSION"))),
+        Phase::Offer { version, .. } => (tr!("Sheet {{0}} is available", version), tr!("You have {{0}}.", env!("CARGO_PKG_VERSION"))),
+        Phase::Working { version, work } => (tr!("Updating to Sheet {{0}}", version), match *work {
+            Work::Starting => tr!("Starting the download…").into(),
+            Work::Downloading { done, total } if total > 0 => tr!("{{0}} of {{1}} MB", format_args!("{:.1}", megabytes(done)), format_args!("{:.1}", megabytes(total))),
+            Work::Downloading { .. } => tr!("Downloading…").into(),
+            Work::Unpacking => tr!("Verifying and unpacking…").into(),
         }),
-        Phase::Ready { version } => (format!("Sheet {version} is ready"), blocked.unwrap_or("Restart now, or it installs when you quit.").to_owned()),
-        Phase::Restarting { version } => (format!("Restarting into Sheet {version}"), "Back in a moment…".into()),
-        Phase::Failed { title, detail } => ((*title).into(), detail.clone()),
+        Phase::Ready { version } => (tr!("Sheet {{0}} is ready", version), blocked.map_or_else(|| tr!("Restart now, or it installs when you quit.").to_owned(), crate::i18n::message)),
+        Phase::Restarting { version } => (tr!("Restarting into Sheet {{0}}", version), tr!("Back in a moment…").into()),
+        Phase::Failed { title, detail } => (crate::i18n::text(title).into(), crate::i18n::message(detail)),
     }
 }
 
@@ -370,7 +377,7 @@ pub fn view(app: &App, t: &Theme) -> Option<El> {
     };
     let close = (!matches!(phase, Phase::Restarting { .. })).then(|| {
         el().key("updates/close").size(22.0, 22.0).radius(7.0).center().self_start().focusable(true).felt()
-            .hover(t.hover).press_scale(mo::PRESS).motion(mo::HOVER).label("Dismiss").help("Dismiss")
+            .hover(t.hover).press_scale(mo::PRESS).motion(mo::HOVER).label(tr!("Dismiss")).help(tr!("Dismiss"))
             .child(icon("close", 11.0, t.muted_fg)).on_press(App::dismiss_update)
     });
     let head = row().w_full().gap(11.0).items_center()
@@ -382,22 +389,22 @@ pub fn view(app: &App, t: &Theme) -> Option<El> {
         .children(close);
     let actions = |buttons: Vec<El>| row().key(format!("updates/actions/{}", phase.step())).w_full().justify_end().items_center().gap(8.0).children(buttons)
         .animated_changes().transition(Transition::opacity()).transition_motion(mo::ENTER, mo::FADE_OUT);
-    let not_now = || ghost(t, "updates/later", "Not now").h(30.0).on_press(App::dismiss_update);
+    let not_now = || ghost(t, "updates/later", tr!("Not now")).h(30.0).on_press(App::dismiss_update);
     let foot = match phase {
         Phase::Checking | Phase::Current | Phase::Restarting { .. } => None,
         Phase::Offer { page, .. } => {
-            let text = if page.is_some() { "Download" } else { "Update now" };
+            let text = if page.is_some() { tr!("Download") } else { tr!("Update now") };
             Some(actions(vec![not_now(), shiny(t, "updates/accept", text).on_press(App::accept_update)]))
         }
         Phase::Working { work, .. } => Some(progress(t, *work)),
-        Phase::Ready { .. } => Some(actions(vec![not_now(), shiny(t, "updates/restart", "Restart").on_press(App::restart_to_update)])),
+        Phase::Ready { .. } => Some(actions(vec![not_now(), shiny(t, "updates/restart", tr!("Restart")).on_press(App::restart_to_update)])),
         Phase::Failed { .. } => Some(actions(vec![
-            ghost(t, "updates/manual", "Download").h(30.0).on_press(|_: &mut App, tx: &mut Tx| {
+            ghost(t, "updates/manual", tr!("Download")).h(30.0).on_press(|_: &mut App, tx: &mut Tx| {
                 if let Err(error) = tx.open_url(RELEASES_PAGE) {
                     eprintln!("sheet: could not open {RELEASES_PAGE} ({error:?})");
                 }
             }),
-            shiny(t, "updates/retry", "Try again").on_press(App::retry_update),
+            shiny(t, "updates/retry", tr!("Try again")).on_press(App::retry_update),
         ])),
     };
     Some(action_toast(t, col().key("updates/toast")).child(head).children(foot))

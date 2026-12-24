@@ -28,7 +28,9 @@ pub(super) fn requirements(doc: &Document, embed: bool) -> Vec<FontRequirement> 
     let page = doc.roots.first().filter(|id| doc.is_page_node(id)).cloned();
     let viewport = sheet_render::page_box(doc, &page);
     // Lay out so `@container` rules apply where their containers match, as in a capture.
-    let images = sheet_render::Images::web(std::sync::Arc::new(|_| None));
+    // A guest can have named the pictures, so none are fetched. One that pushes a container past
+    // a breakpoint can change the list, but every face its rules can select is still embedded.
+    let images = sheet_render::Images::embedded(std::sync::Arc::new(|_| None));
     let (tree, _) = sheet_render::lay_out_roots(doc, &doc.roots, viewport, &images);
     let mut requirements = BTreeMap::new();
     for node in &tree.nodes {

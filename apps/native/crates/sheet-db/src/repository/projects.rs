@@ -346,9 +346,13 @@ impl Db {
     }
 
     pub fn create_in_project(&self, name: &str, root: Option<&Path>) -> Result<DesignSummary> {
-        let Some(root) = root else { return self.create(name) };
+        self.create_in_project_as(sheet_model::new_id("design"), name, root)
+    }
+
+    pub fn create_in_project_as(&self, id: String, name: &str, root: Option<&Path>) -> Result<DesignSummary> {
+        let Some(root) = root else { return self.create_as(id, name) };
         let tx = self.conn.unchecked_transaction().map_err(sql("begin project design"))?;
-        let design = self.create(name)?;
+        let design = self.create_as(id, name)?;
         self.link_project(&design.id, root)?;
         tx.commit().map_err(sql("commit project design"))?;
         self.shared.signal();

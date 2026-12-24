@@ -170,7 +170,7 @@ pub(super) fn compact(doc: &mut Document, styling: Styling, react: bool) -> bool
 /// Serializes the CSS that `root`'s subtree (and its inherited ancestors) can use without cloning the document or its rules.
 pub(super) fn scoped_css(doc: &Document, root: &str) -> String {
     let index = doc.index();
-    let mut ids = crate::budget::subtree_ids(&index, root);
+    let mut ids = super::subtree_ids(&index, root);
     let mut parent = doc.nodes.get(root).and_then(Node::parent_id);
     while let Some(ancestor) = parent {
         ids.push(ancestor);

@@ -53,6 +53,7 @@ If any managed guide file was modified locally, Sheet shows the changed paths an
 
 Code mode lists two tools, `search` and `execute`, in place of all 56, so a session starts with about 2,000 characters of tool schemas rather than 24,000. The agent looks up the operations it needs, then writes JavaScript that calls them as `sheet.<name>(args)`. Turn it on with `sheet mcp --stdio --code` (or `sheet-mcp --stdio --code`), or point an HTTP client at `http://127.0.0.1:4100/mcp?mode=code`.
 
+- A script can be a function body or an async arrow function. `await` is optional, since calls finish at once. What it logs with `console` comes back with the result (up to 4 KB), and a failed promise nothing caught fails the script.
 - Scripts run in a separate process with no filesystem or network access of their own. It is stopped after 5 seconds of computing, and on Linux and macOS above 512 MB.
 - A script may make 100 calls, return 48 KB of text and attach four images. Calls made before a failure stay committed; the error lists them.
 - The client sees one `execute` call, so **per-tool approval rules cannot tell a read from a delete**. Operations that need `confirmed:true` still require it. Stay on the full list if you rely on per-tool prompts.

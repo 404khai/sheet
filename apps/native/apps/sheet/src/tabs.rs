@@ -60,7 +60,6 @@ pub(crate) fn working_mark(app: &App, id: &str, surface: &str, reduced: bool) ->
 /// design, the working mark leads the name, on tabs in the background as well.
 fn design_tab(t: &Theme, app: &App, id: &str, name: &str, on: bool, reduced: bool) -> El {
     let mark = working_mark(app, id, "tab", reduced).map(|mark| mark.mr(2.));
-    let sharing = !on && app.background.iter().any(|e| e.design.id == id && e.sharing.live());
     let open_id = id.to_owned();
     let close_id = id.to_owned();
     let name_el = match app.editor().filter(|_| on).and_then(|e| e.name_edit.as_ref()) {
@@ -68,15 +67,14 @@ fn design_tab(t: &Theme, app: &App, id: &str, name: &str, on: bool, reduced: boo
         None => label(name.to_owned(), ty::SM, if on { t.ink } else { t.muted_fg }).truncate().shrink().min_w(0.0).group_color(t.ink),
     };
     // The close button shows on the tab on screen, and on others while hovered.
-    let close = row().key(format!("tab/close/{id}")).size(18.0, 18.0).radius(5.0).center().hover(t.hover).focusable(true).felt().label("Close tab")
+    let close = row().key(format!("tab/close/{id}")).size(18.0, 18.0).radius(5.0).center().hover(t.hover).focusable(true).felt().label(tr!("Close tab"))
         .group_opacity(if on { 1.0 } else { 0.0 }, 1.0)
         .child(icon("close", 10.0, t.muted_fg))
         .on_press(move |s: &mut App| s.close_tab(&close_id));
     // Every tab is the same width, as a browser's are, and they narrow together when crowded.
     tab_shell(t, format!("tab/{id}"), on).pl(10.0).pr(5.0).w(180.0).min_w(64.0).shrink()
-        .help(if on { "Double-click to rename".to_owned() } else { name.to_owned() })
+        .help(if on { tr!("Double-click to rename").to_owned() } else { name.to_owned() })
         .children(mark)
-        .children(sharing.then(|| icon("share", 12., t.success).help("Sharing a view-only link")))
         .child(name_el.grow(1.0))
         .child(close)
         .on_press(move |s: &mut App| s.open(&open_id))
@@ -92,7 +90,7 @@ pub(crate) fn name_field(t: &Theme, edit: &rune::TextEdit) -> El {
         t,
         text_input(edit, ty::SM)
             .key("design-name")
-            .label("Design name")
+            .label(tr!("Design name"))
             .w_full()
             .color(t.ink)
             .on_edit(|s: &mut App| s.editor_edit(|e| Some(e.name_edit.get_or_insert_with(|| rune::TextEdit::new("")))))

@@ -200,6 +200,7 @@ pub enum ApplyError {
     Locked { id: NodeId },
     BoundToComponent { id: NodeId },
     TooManyNodes,
+    TooDeep,
     Interaction { reason: String },
     /// A component or instance operation that does not hold (the reason says which).
     Component { reason: String },
@@ -223,6 +224,7 @@ impl std::fmt::Display for ApplyError {
             BoundToComponent { id } => write!(f, "node `{id}` belongs to a component instance; use instance.setOverride, or edit the component's template. {kept}"),
             Interaction { reason } | Component { reason } => write!(f, "{reason}; {kept}"),
             TooManyNodes => write!(f, "the document would pass {} nodes; {kept}", crate::MAX_NODES),
+            TooDeep => write!(f, "this edit would exceed {} nested elements; {kept}. Flatten the layers or choose a parent closer to the root", crate::MAX_ELEMENT_DEPTH),
         }
     }
 }
@@ -406,7 +408,7 @@ impl Document {
                         for outer in doc.materialized_instances(&owner) {
                             let live_parent = doc.bound_clone(&outer, parent).ok_or_else(|| comp(format!("instance {outer} is missing its template content")))?;
                             let mut clone = node.clone();
-                            let nid = crate::new_id(if matches!(node, Node::Text(_)) { "text" } else { "element" });
+                            let nid = doc.instances.get(&outer).map(|o| components::copy_id(&doc, &o.root_id, node)).ok_or_else(|| comp(format!("instance {outer} is missing")))?;
                             clone.set_id(nid.clone());
                             clone.set_place(Some(live_parent), node.order());
                             doc.nodes.insert(nid.clone(), clone);
@@ -875,7 +877,7 @@ impl Document {
                         for outer in owners {
                             let live_parent = doc.bound_clone(&outer, parent).ok_or_else(|| comp(format!("instance {outer} is missing its template content")))?;
                             let mut clone = placeholder.clone();
-                            let cid = crate::new_id("element");
+                            let cid = doc.instances.get(&outer).map(|o| components::copy_id(&doc, &o.root_id, &placeholder)).ok_or_else(|| comp(format!("instance {outer} is missing")))?;
                             clone.set_id(cid.clone());
                             clone.set_place(Some(live_parent), *order);
                             doc.nodes.insert(cid.clone(), clone);
@@ -890,9 +892,11 @@ impl Document {
                             root_id.clone(),
                             Node::Element(crate::ElementNode { id: root_id.clone(), parent_id: parent_id.clone(), order: *order, ..template_root.clone() }),
                         );
+                        // Recorded first, so an instance inside it can't take its id.
+                        doc.instances.insert(record_id.clone(), Instance { id: record_id.clone(), component_id: component.id.clone(), root_id: root_id.clone(), bindings: Default::default(), overrides: Default::default(), props: props.clone(), source: None, populated: false });
                         let mut bindings = std::collections::BTreeMap::new();
                         components::fill_instance(&mut doc, &component, &root_id, &mut bindings, &mut changed, 1).map_err(comp)?;
-                        doc.instances.insert(record_id.clone(), Instance { id: record_id.clone(), component_id: component.id.clone(), root_id, bindings, overrides: Default::default(), props: props.clone(), source: None, populated: false });
+                        if let Some(record) = doc.instances.get_mut(&record_id) { record.bindings = bindings; }
                         doc.rerender_instance(&record_id, &mut changed).map_err(comp)?;
                         for (name, content) in slots {
                             fill_slot(&mut doc, &component, &record_id, name, content, &mut changed)?;
@@ -1009,6 +1013,9 @@ impl Document {
         *operation = None;
         if doc.nodes.len() > crate::MAX_NODES {
             return Err(ApplyError::TooManyNodes);
+        }
+        if doc.too_deep() {
+            return Err(ApplyError::TooDeep);
         }
         if tx.operations.iter().any(|op| matches!(op, Operation::ComponentDefine { .. } | Operation::ComponentSetProgram { .. }
             | Operation::ComponentSetProps { .. } | Operation::NodeDelete { .. } | Operation::InstanceRestore { .. }

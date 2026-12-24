@@ -64,6 +64,14 @@ impl Updates {
         Self { service, consent, pending: None, outcome: None, install_failed: false }
     }
 
+    pub fn set_automatic(&mut self, enabled: bool) {
+        self.service.set_auto_check_enabled(enabled);
+    }
+
+    pub fn set_focused(&mut self, focused: bool) {
+        self.service.set_app_focused(focused);
+    }
+
     pub fn check(&mut self) {
         self.outcome = None;
         match self.service.snapshot().state {

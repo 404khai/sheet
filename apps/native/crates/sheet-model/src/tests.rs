@@ -1549,6 +1549,41 @@ mod variables {
 }
 
 #[test]
+fn html_limits_nesting_before_building_the_raw_tree_but_allows_wide_imports() {
+    let blank = Document::empty("d", "Layers", 0.);
+    let import = |html: &str| blank.import_html(html, html::Target::Append { parent: None });
+    let open = "<div>".repeat(MAX_ELEMENT_DEPTH);
+    let close = "</div>".repeat(MAX_ELEMENT_DEPTH);
+    for extra in ["<div>", "<span/>", "<img>"] {
+        let error = import(&format!("{open}{extra}{close}")).expect_err("too deep");
+        assert!(error.contains("nested elements"), "{error}");
+    }
+    let wide = "<i/>".repeat(html::MAX_IMPORT_NODES);
+    assert_eq!(import(&wide).expect("siblings").node_count, html::MAX_IMPORT_NODES);
+}
+
+#[test]
+fn element_depth_includes_existing_parents_and_moved_descendants() {
+    let blank = Document::empty("d", "Layers", 0.);
+    let html = format!("{}x{}<aside><p/></aside>", "<div>".repeat(MAX_ELEMENT_DEPTH), "</div>".repeat(MAX_ELEMENT_DEPTH));
+    let plan = blank.import_html(&html, html::Target::Append { parent: None }).expect("at limit");
+    let doc = blank.apply(&Transaction::new("Import", plan.operations)).expect("at limit").document;
+    let doc = Document::parse(&doc.to_json()).expect("reopen at limit");
+    let chain = doc.descendants(&doc.index(), &plan.roots[0]);
+    let last = &chain[MAX_ELEMENT_DEPTH - 2];
+    let append = doc.import_html("<span/>", html::Target::Append { parent: Some(last) }).expect("plan");
+    assert!(matches!(doc.apply(&Transaction::new("Append", append.operations)), Err(ApplyError::TooDeep)));
+
+    let id = &plan.roots[1];
+    let parent_id = Some(chain[MAX_ELEMENT_DEPTH - 3].clone());
+    let moved = Operation::NodeMove { id: id.clone(), parent_id: parent_id.clone(), order: 1. };
+    assert!(matches!(doc.apply(&Transaction::new("Move", vec![moved])), Err(ApplyError::TooDeep)));
+    let mut stored = doc;
+    stored.nodes.get_mut(id).expect("aside").set_place(parent_id, 1.);
+    assert!(matches!(Document::parse(&stored.to_json()), Err(ParseError::TooDeep)));
+}
+
+#[test]
 fn repeated_html_leaves_become_ordered_independently_editable_nodes() {
     use crate::html::Target;
     let blank = Document::empty("d", "Chart", 0.);
@@ -2611,38 +2646,60 @@ fn merge_keeps_scoped_rule_when_branch_adds_marker_via_instance_override() {
 }
 
 #[test]
-fn a_guest_gets_what_draws_and_follows_each_edit_exactly() {
+fn guest_documents_and_deltas_leave_out_private_layers_and_metadata() {
+    use crate::guest::Change;
+    let doc = Document::empty("private-id", "Poster", 123.);
+    let html = "<div data-name='Card' title='private-note' data-sheet-interactions='private-link' data-private='private-value'>Visible</div>\
+        <div><i>private-text</i></div><img src='/private-path'><div style='display:none'>private-hidden</div>";
+    let plan = doc.import_html(html, crate::html::Target::Append { parent: None }).expect("html");
+    let mut doc = doc.apply(&Transaction::new("Insert", plan.operations)).expect("insert").document;
+    doc.metadata.migration_warnings = Some(vec!["private-warning".into()]);
+    let hidden = doc.ordered_roots()[1].clone();
+    doc.metadata.layer_states.insert(hidden, LayerState { hidden: true, locked: false });
+    let mut guest = doc.for_guests();
+    assert!(guest.to_json().contains("Visible"));
+    assert!(!guest.to_json().contains("private-"));
+    assert_eq!(guest.metadata.created_at, 0.);
+    let first = doc.ordered_roots()[0].clone();
+    let op = Operation::LayerSetState { id: first, state: LayerState { hidden: true, locked: false } };
+    let next = doc.apply(&Transaction::new("Hide", vec![op])).expect("hide").document.for_guests();
+    let change = Change::between(&guest, &next).expect("changed");
+    assert!(!serde_json::to_string(&change).expect("delta").contains("private-"));
+    change.apply(&mut guest);
+    assert_eq!(guest, next);
+    assert!(!guest.to_json().contains("Visible"));
+}
+
+#[test]
+fn a_page_follows_each_edit_exactly() {
     use crate::guest::{Change, Update};
     let doc = Document::empty("private-design", "Shared", 1.);
-    let html = "<div data-name='Card' title='private-note' data-sheet-interactions='private-link' style='left:0'><p>One</p></div><div id='b'><i>Two</i></div>";
+    let html = "<div data-name='Card' title='Note' style='left:0'><p>One</p></div><div id='b'><i>Two</i></div>";
     let plan = doc.import_html(html, crate::html::Target::Append { parent: None }).expect("html");
     let doc = doc.apply(&Transaction::new("Insert", plan.operations)).expect("insert").document;
     let [card, hidden] = &doc.ordered_roots()[..] else { panic!("two layers") };
     let state = LayerState { hidden: true, locked: false };
     let doc = doc.apply(&Transaction::new("Hide", vec![Operation::LayerSetState { id: hidden.clone(), state }])).expect("hide").document;
-    let guest = doc.for_guests();
-    let sent = serde_json::to_string(&Update { document: Some(Box::new(guest.clone())), ..Default::default() }).expect("json");
-    assert!(sent.contains("One") && !sent.contains("Two") && !sent.contains("private-"), "{sent}");
+    let sent = serde_json::to_string(&Update { document: Some(Box::new(doc.clone())), ..Default::default() }).expect("json");
     let mut held: Document = *serde_json::from_str::<Update>(&sent).expect("update").document.expect("document");
-    assert_eq!(held, guest);
-    assert_eq!(Change::between(&guest, &doc.for_guests()), None);
+    assert_eq!(held, doc);
+    assert_eq!(Change::between(&doc, &doc.clone()), None);
     let index = held.index();
-    let mut before = (doc.clone(), guest);
+    let mut before = doc.clone();
     for (i, op) in [
         serde_json::from_value(serde_json::json!({ "type": "node.patch", "id": card, "patch": { "kind": "element", "styles": { "left": "9px" } } })).expect("patch"),
         Operation::LayerSetState { id: hidden.clone(), state: LayerState::default() },
         Operation::NodeDelete { id: card.clone() },
         Operation::PageSetName { name: Some("Home".into()) },
     ].into_iter().enumerate() {
-        let next = before.0.apply(&Transaction::new("Edit", vec![op])).expect("edit").document;
-        let guest = next.for_guests();
-        let change = Change::between(&before.1, &guest).expect("a change");
+        let next = before.apply(&Transaction::new("Edit", vec![op])).expect("edit").document;
+        let change = Change::between(&before, &next).expect("a change");
         assert!(i > 0 || (change.nodes.len() == 1 && change.rest.is_none()));
         let wire = serde_json::to_string(&change).expect("json");
         serde_json::from_str::<Change>(&wire).expect("change").apply(&mut held);
-        assert_eq!(held, guest);
+        assert_eq!(held.nodes, next.nodes);
         if i == 0 { assert!(std::sync::Arc::ptr_eq(&index, &held.index()), "a restyle keeps the child index"); }
-        before = (next, guest);
+        before = next;
     }
 }
 
@@ -2678,4 +2735,46 @@ fn exported_css_writes_a_repeated_declaration_once_where_it_takes_effect() {
     // The later copy stays, after `.x`. A changed value, a condition and keyframes are kept.
     assert_eq!(doc.to_css(), ":root{--gap:4px}@media (min-width:1px){p{color:red}}@keyframes in{from{opacity:0}}@keyframes in{from{opacity:0}}\
         :root{--gap:8px;--ink:red}.x{color:blue}p{color:red}b{color:red}");
+}
+
+#[test]
+fn a_change_for_an_editor_keeps_which_layers_are_hidden_or_locked() {
+    let empty = Document::empty("d", "D", 0.);
+    let plan = empty.import_html("<p>A</p><p>B</p>", crate::html::Target::Append { parent: None }).expect("import");
+    let before = empty.apply(&Transaction::new("Start", plan.operations)).expect("start").document;
+    let mut after = before.clone();
+    after.metadata.layer_states.insert(after.roots[0].clone(), crate::layer_state::LayerState { hidden: true, locked: true });
+    let mut copy = before.clone();
+    crate::guest::Change::between(&before, &after).expect("change").apply(&mut copy);
+    assert_eq!(copy, after);
+}
+
+#[test]
+fn two_copies_that_apply_the_same_edit_give_nested_instances_the_same_ids() {
+    let node = |id: &str, parent: Option<&str>| Node::Element(crate::ElementNode {
+        id: id.into(), parent_id: parent.map(Into::into), order: 1., namespace: crate::Namespace::Html, tag: "div".into(),
+        attributes: Default::default(), styles: Default::default(),
+    });
+    let element = |id: &str, parent: Option<&str>| Operation::NodeInsert { node: node(id, parent) };
+    let define = |id: &str, nodes: Vec<Node>| Operation::ComponentDefine {
+        component: crate::Component { id: id.into(), name: id.into(), template_root_ids: vec![nodes[0].id().into()], stylesheet_id: None, description: None, props: vec![], program: None },
+        template: nodes, stylesheet: None,
+    };
+    let place = |id: &str, root: &str, component: &str, parent: &str, order: f64| Operation::InstanceCreate {
+        id: Some(id.into()), root_id: Some(root.into()), component_id: component.into(), parent_id: Some(parent.into()), order, props: Default::default(), slots: Default::default(),
+    };
+    let edits = [
+        Transaction::new("Components", vec![define("small", vec![node("inner", None), node("inner_part", Some("inner"))]), define("large", vec![node("outer", None)]), element("page", None)]),
+        Transaction::new("Use", vec![place("used", "live", "large", "page", 1.)]),
+        Transaction::new("Nest in a component in use", vec![place("nested", "placeholder", "small", "outer", 2.), element("added", Some("outer"))]),
+        Transaction::new("Use again", vec![place("again", "second", "large", "page", 3.)]),
+        // These take the ids the copies would have had.
+        Transaction::new("In the way", vec![element("third-added", Some("page")), place("third-placeholder-instance", "third", "large", "page", 4.)]),
+    ];
+    let copy = || edits.iter().fold(Document::empty("d", "D", 0.), |doc, tx| doc.apply(tx).expect("edit").document);
+    let doc = copy();
+    assert_eq!(doc, copy());
+    assert!(doc.nodes.contains_key("third-added-2"));
+    assert_eq!(doc.instances["third-placeholder-instance"].root_id, "third");
+    assert_eq!(doc.instances["third-placeholder-instance-2"].root_id, "third-placeholder");
 }

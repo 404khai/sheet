@@ -3,6 +3,7 @@ import { motion, useReducedMotion, useSpring } from 'motion/react'
 import chromeStore from '../../native/apps/sheet/icons/chrome-web-store.svg?inline'
 import { WEB_CAPTURE } from './download'
 import { Editor } from './editor'
+import { t } from './i18n'
 import { Icon, type IconName } from './icons'
 import { HomebrewInstall } from './install-command'
 import type { Agent } from './marks'
@@ -56,12 +57,12 @@ function Hero({ children }: { children: ReactNode }) {
       onPointerLeave={() => { x.set(0); y.set(0) }}
     >
       <h1 id="site-heading">
-        <span>Design<Sticker name="pointer">
+        <span>{t('Design#hero')}<Sticker name="pointer">
           <svg className="click-lines" viewBox="0 0 40 24" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round">
             <path d="M10 18 2 13M19 11 17 2M30 14 36 7" />
           </svg>
-        </Sticker> with your</span>{' '}
-        <span>coding agent.<Sticker name="chat">
+        </Sticker>{t(' with your#hero')}</span>{' '}
+        <span>{t('coding agent.#hero')}<Sticker name="chat">
           <span ref={face} className="eyes">
             <motion.span className="eyes" style={{ x, y }}>
               <img src="/art/stickers/eye.webp" alt="" /><img src="/art/stickers/eye.webp" alt="" />
@@ -70,7 +71,7 @@ function Hero({ children }: { children: ReactNode }) {
         </Sticker></span>
       </h1>
       <p className="intro">
-        Sheet is an open-source canvas for designing interfaces. Ask your agent for a layout, then edit every layer by hand.
+        {t('Sheet is an open-source canvas for designing interfaces. Ask your agent for a layout, then edit every layer by hand.')}
       </p>
       <div className="actions">{children}</div>
       <HomebrewInstall />
@@ -130,28 +131,28 @@ export function Showcase({ download, agent }: { download: ReactNode; agent: Agen
         {download}
         <a className="button secondary" href={WEB_CAPTURE}>
           <img src={chromeStore} width="22" height="22" alt="" />
-          Install Chrome extension
+          {t('Install Chrome extension')}
         </a>
       </Hero>
       <figure
         id="demo"
         ref={stage}
         tabIndex={-1}
-        aria-label="Interactive Sheet preview"
+        aria-label={t('Interactive Sheet preview')}
         onKeyDown={(event) => {
           if (event.key === 'Escape') select('Design')
         }}
       >
         <Editor scene={scene} select={select} playing={live} agent={agent} />
         <figcaption>
-          <div className="chapters" role="group" aria-label="Explore Sheet">
+          <div className="chapters" role="group" aria-label={t('Explore Sheet')}>
             {scenes.map(({ id, icon }) => (
               <button
                 key={id}
                 onClick={() => select(id)}
                 aria-pressed={id === scene}
               >
-                <Icon name={icon} />{id}
+                <Icon name={icon} />{t(id)}
                 {id === scene && (
                   <motion.span
                     className="chapter-chip"
@@ -166,14 +167,14 @@ export function Showcase({ download, agent }: { download: ReactNode; agent: Agen
             {!reduce && (
               <button
                 className="replay"
-                aria-label={playing ? 'Stop tour' : 'Replay tour'}
+                aria-label={t(playing ? 'Stop tour' : 'Replay tour')}
                 onClick={watch}
               >
                 <Icon name={playing ? 'stop' : 'reset'} />
               </button>
             )}
           </div>
-          <p aria-live={live ? 'off' : 'polite'}><span key={scene}>{scenes[active].text}</span></p>
+          <p aria-live={live ? 'off' : 'polite'}><span key={scene}>{t(scenes[active].text)}</span></p>
         </figcaption>
       </figure>
     </section>

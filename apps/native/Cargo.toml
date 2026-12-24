@@ -12,7 +12,8 @@
 # crates/sheet-appkit  the few unsafe AppKit calls (macOS), behind safe functions
 # crates/sheet-mcp-launcher  the `sheet-mcp` shipped beside the app: runs `sheet mcp`
 # apps/sheet           the Rune desktop app
-# apps/viewer          the shared-link viewer: the same canvas, as WebAssembly
+# crates/sheet-web     the web version's connection to the desktop, and pictures
+# apps/web-editor      the web version: the desktop app as WebAssembly
 
 [workspace]
 resolver = "3"
@@ -32,14 +33,15 @@ members = [
   "crates/sheet-mcp-launcher",
   "crates/sheet-setup",
   "crates/sheet-updates",
+  "crates/sheet-web",
   "apps/sheet",
-  "apps/viewer",
+  "apps/web-editor",
 ]
 
 [workspace.package]
 edition = "2024"
 license = "MIT"
-version = "1.0.4"
+version = "1.0.5"
 
 [workspace.dependencies]
 sheet-model = { path = "crates/sheet-model" }
@@ -56,6 +58,7 @@ sheet-shaders = { path = "crates/sheet-shaders" }
 sheet-server = { path = "crates/sheet-server" }
 sheet-setup = { path = "crates/sheet-setup" }
 sheet-updates = { path = "crates/sheet-updates" }
+sheet-web = { path = "crates/sheet-web" }
 
 rune = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd", default-features = false, features = ["svg-text"] }
 rune-host = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd", default-features = false }
@@ -63,12 +66,13 @@ rune-window = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487
 rune-image = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd", default-features = false, features = ["svg"] }
 rune-staging = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd" }
 rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd", default-features = false, features = ["code-editor", "extra-widgets", "syntax"] }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd" }
 rune-fx = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd" }
 rune-update = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd" }
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["fallible_uint", "bundled"] }
 
 [patch.crates-io]
 # Grafta 0.7.1 pins the affected decoder. Use the fixed decoder for Figma imports.

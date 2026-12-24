@@ -738,6 +738,30 @@ pub(crate) fn live_from_template(template: &Node, live: &Node, effects: &[Effect
     }
 }
 
+/// The id of template node `child`'s copy in the instance at `live_root`. Two copies of a design
+/// that apply the same transaction give it the same one.
+pub(crate) fn copy_id(doc: &Document, live_root: &str, child: &Node) -> NodeId {
+    let stable = format!("{live_root}-{}", child.id());
+    free(stable, |id| doc.nodes.contains_key(id))
+}
+
+/// The id of the record for an instance a component contains, whose live root is `root`.
+fn record_id(doc: &Document, root: &str) -> String {
+    let stable = format!("{root}-instance");
+    free(stable, |id| doc.instances.contains_key(id))
+}
+
+/// `id`, or the first of `id-2`, `id-3`, … that isn't taken.
+fn free(id: String, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(&id) { return id; }
+    let mut n = 2;
+    loop {
+        let next = format!("{id}-{n}");
+        if !taken(&next) { return next; }
+        n += 1;
+    }
+}
+
 /// Fills live root `live_root` with `component`'s template content, cloning the template's
 /// descendants beneath it and expanding nested placeholders. Extends `bindings`.
 pub(crate) fn fill_instance(doc: &mut Document, component: &Component, live_root: &str, bindings: &mut BTreeMap<NodeId, NodeId>, changed: &mut HashSet<NodeId>, depth: usize) -> Result<(), String> {
@@ -768,8 +792,7 @@ pub(crate) fn fill_instance(doc: &mut Document, component: &Component, live_root
             let mut clone = child.clone();
             // Copies are named after the instance root and the template node, so a caller
             // that chose the root id can address a copy (a slot) in the same transaction.
-            let stable = format!("{live_root}-{}", child.id());
-            let new_id = if doc.nodes.contains_key(&stable) { crate::new_id(if matches!(child, Node::Text(_)) { "text" } else { "element" }) } else { stable };
+            let new_id = copy_id(doc, live_root, &child);
             clone.set_id(new_id.clone());
             clone.set_place(Some(lp.clone()), child.order());
             doc.nodes.insert(new_id.clone(), clone);
@@ -799,6 +822,7 @@ pub(crate) fn fill_instance(doc: &mut Document, component: &Component, live_root
                     record.props.clear();
                     record.overrides.clear();
                 }
+                record.id = record_id(doc, &record.root_id);
                 doc.instances.insert(record.id.clone(), record);
             } else {
                 expand_nested(doc, &nested, &placeholder, changed, depth + 1)?;
@@ -816,7 +840,7 @@ pub(crate) fn expand_nested(doc: &mut Document, nested: &Instance, live_placehol
     let component = doc.components.get(&nested.component_id).cloned().ok_or_else(|| format!("component {} does not exist", nested.component_id))?;
     let mut bindings = BTreeMap::new();
     fill_instance(doc, &component, live_placeholder, &mut bindings, changed, depth)?;
-    let id = crate::new_id("instance");
+    let id = record_id(doc, live_placeholder);
     let props = if doc.in_slot_defaults(&nested.root_id) { nested.props.clone() } else { BTreeMap::new() };
     doc.instances.insert(id.clone(), Instance { id: id.clone(), component_id: component.id.clone(), root_id: live_placeholder.to_owned(), bindings, overrides: BTreeMap::new(), props, source: None, populated: false });
     doc.rerender_instance(&id, changed)

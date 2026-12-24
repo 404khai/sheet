@@ -1,48 +1,36 @@
-import { REPO } from './download'
+import { REPO } from './download.ts'
 
-const API = 'https://api.github.com'
-const NAME = new URL(REPO).pathname.slice(1)
-const CACHE_KEY = 'sheet-site:contributors'
+const API = `https://api.github.com/repos${new URL(REPO).pathname}`
+const CACHE_KEY = 'sheet-site:contributors:v2'
 const FRESH_MS = 5 * 60_000
-const excluded = new Set(['claude', 'capy', 'capy-ai', 'cursoragent', 'cursor', 'lasseglv'])
+const excluded = new Set(['claude', 'capy', 'capy-ai', 'lassejlv'])
 
-type Account = { login: string; avatar_url: string; type: string }
+type Account = { login: string; avatar_url: string }
+type Committer = Account & { contributions: number }
+type Issue = { user: Account | null; pull_request?: { merged_at: string | null } }
 export type Contributor = { login: string; avatar: string; score: number }
 type Cached = { at: number; people: Contributor[] }
 
-const credited = ({ login, type }: Account) =>
-  type === 'User' && !excluded.has(login.toLowerCase())
+const credited = ({ login }: { login: string }) => !excluded.has(login.toLowerCase().replace(/\[bot\]$/, ''))
 
-async function getJson(path: string, signal: AbortSignal) {
-  const response = await fetch(`${API}${path}`, { signal })
-  if (!response.ok) throw new Error(`GitHub answered ${response.status}.`)
-  return response.json()
-}
-
-async function getCommitters(signal: AbortSignal) {
-  const all: (Account & { contributions: number })[] = []
+async function getPages<T>(path: string, signal: AbortSignal) {
+  const url = new URL(`${API}/${path}`)
+  url.searchParams.set('per_page', '100')
+  const all: T[] = []
   for (let page = 1; ; page++) {
-    const batch = await getJson(`/repos/${NAME}/contributors?per_page=100&page=${page}`, signal)
+    url.searchParams.set('page', String(page))
+    const response = await fetch(url, { signal })
+    if (!response.ok) throw new Error(`GitHub answered ${response.status}.`)
+    const batch: T[] = await response.json()
     all.push(...batch)
     if (batch.length < 100) return all
   }
 }
 
-async function getMergedAuthors(signal: AbortSignal) {
-  const query = encodeURIComponent(`repo:${NAME} is:pr is:merged`)
-  const all: Account[] = []
-  for (let page = 1; page <= 10; page++) {
-    const { items } = await getJson(`/search/issues?q=${query}&per_page=100&page=${page}`, signal)
-    all.push(...items.map((item: { user: Account | null }) => item.user).filter(Boolean))
-    if (items.length < 100) break
-  }
-  return all
-}
-
 export function readContributors(): Cached | null {
   try {
     const cached = JSON.parse(localStorage.getItem(CACHE_KEY) ?? 'null')
-    return Array.isArray(cached?.people) ? cached : null
+    return Array.isArray(cached?.people) ? { at: cached.at, people: cached.people.filter(credited) } : null
   } catch {
     return null
   }
@@ -50,27 +38,37 @@ export function readContributors(): Cached | null {
 
 export const isFresh = (cached: Cached | null) => !!cached && Date.now() - cached.at < FRESH_MS
 
-export async function getContributors(signal: AbortSignal): Promise<Contributor[]> {
-  const [committers, merged] = await Promise.all([
-    getCommitters(signal),
-    getMergedAuthors(signal).catch(() => [] as Account[]),
+export async function fetchContributors(signal: AbortSignal) {
+  const [committers, issues] = await Promise.all([
+    getPages<Committer>('contributors', signal).catch(() => null),
+    getPages<Issue>('issues?state=closed', signal).catch(() => null),
   ])
+  signal.throwIfAborted()
   const people = new Map<string, Contributor>()
-  for (const account of committers.filter(credited)) {
-    people.set(account.login, { login: account.login, avatar: account.avatar_url, score: account.contributions })
+  for (const account of committers ?? []) {
+    if (!credited(account)) continue
+    const { login, avatar_url, contributions } = account
+    people.set(login.toLowerCase(), { login, avatar: avatar_url, score: contributions })
   }
   const merges = new Map<string, number>()
-  for (const account of merged.filter(credited)) {
-    const count = (merges.get(account.login) ?? 0) + 1
-    merges.set(account.login, count)
-    const score = Math.max(people.get(account.login)?.score ?? 0, count)
-    people.set(account.login, { login: account.login, avatar: account.avatar_url, score })
+  for (const { user, pull_request } of issues ?? []) {
+    if (!pull_request?.merged_at || !user || !credited(user)) continue
+    const key = user.login.toLowerCase()
+    const count = (merges.get(key) ?? 0) + 1
+    merges.set(key, count)
+    const score = Math.max(people.get(key)?.score ?? 0, count)
+    people.set(key, { login: user.login, avatar: user.avatar_url, score })
   }
-  const ranked = [...people.values()].sort((a, b) => b.score - a.score || a.login.localeCompare(b.login))
+  return {
+    complete: committers !== null && issues !== null,
+    people: [...people.values()].sort((a, b) => b.score - a.score || a.login.localeCompare(b.login)),
+  }
+}
+
+export function cacheContributors(people: Contributor[]) {
   try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), people: ranked }))
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), people }))
   } catch {}
-  return ranked
 }
 
 export const pullRequestsBy = (login: string) =>

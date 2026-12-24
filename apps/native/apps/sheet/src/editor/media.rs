@@ -169,6 +169,7 @@ mod tests {
         for path in &files {
             image::RgbaImage::from_pixel(20, 14, image::Rgba([80, 30, 190, 255])).save(path).expect("image");
         }
+        let files = files.map(rune::FileHandle::from_path);
         let mut app = App::init_at(dir.path().join("test.db"), true);
         app.create();
         app.with_editor(|ed, db| {

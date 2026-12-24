@@ -6,8 +6,8 @@ mutate the same document through typed transactions. Designs have their
 history in Git and one-way exports.
 
 It is one native app in Rust on [Rune](https://github.com/anomalyco/rune): no
-webview, no Node, no accounts, no hosted services. One SQLite file, one
-loopback MCP server the app starts.
+webview, no Node, no accounts. One SQLite file, one loopback MCP server.
+The optional web editor uses a hosted Cloudflare relay, not a hosted library.
 
 **Stack:** Rust · Rune · Taffy · wgpu · naga · SQLite (rusqlite)
 
@@ -26,6 +26,9 @@ apps/native/crates/sheet-server MCP over Streamable HTTP (127.0.0.1:4100) and st
 apps/native/crates/sheet-icons  Hugeicons and Lucide data, search, svg nodes
 apps/native/crates/sheet-shaders Paper shaders: GLSL → WGSL via naga, GPU renderer, live player
 apps/native/crates/sheet-setup  Writes MCP config for Claude Code, Codex, Cursor, opencode, VS Code, Pi, …
+apps/native/apps/web-editor     The web version: apps/sheet compiled to WebAssembly, plus its pairing and loading page
+apps/native/crates/sheet-web    What the web version needs from the browser: its token, requests to the desktop, picture decoding
+apps/web                        Hosted editor assets and device relay (Cloudflare Worker, Durable Objects)
 apps/site                       The website (Vite + React, Cloudflare)
 skills/sheet-design-guide       The agent skill; copy changes to ~/.agents/skills and ~/.claude/skills
 docs                            Project documentation, README images, legal pages (privacy, terms)
@@ -103,6 +106,7 @@ Conventional Commits with scopes: `feat(native): …`, `fix(server): …`, `chor
 | Editor state and actions | `apps/native/apps/sheet/src/editor.rs` |
 | Editor views | `apps/native/apps/sheet/src/editor_view.rs`, `panels.rs` |
 | Settings | `apps/native/apps/sheet/src/settings.rs` |
+| Interface languages | `apps/native/apps/sheet/src/i18n.rs` and `i18n/app/*.json` (wrap new UI text in `tr!` and add it to every catalog); the website's are in `apps/site/src/messages.ts` |
 | MCP tools | `apps/native/crates/sheet-server/src/tools.rs` (+ `tools.json`) |
 | Hand-off links | `apps/native/crates/sheet-server/src/handoff.rs` |
 | Project folders, file sync | `apps/native/crates/sheet-db/src/repository/projects.rs`, `apps/native/apps/sheet/src/projects.rs` |

@@ -54,20 +54,20 @@ pub fn reset_dialog(t: &crate::theme::Theme, preview: &ResetPreview) -> rune::El
     };
     let mut list = col().key("reset-preview/list").w_full().max_h(244.0).scroll(ScrollSpec::default());
     for change in &preview.changes {
-        let title = format!("{} · {}", change.action, change.layer);
+        let title = format!("{} · {}", crate::i18n::message(&change.action.to_string()), change.layer);
         list = list.child(col().w_full().py(6.0).gap(3.0)
             .child(label(title, ty::MEDIUM, t.ink).truncate().w_full())
-            .children((!change.detail.is_empty()).then(|| label(change.detail.clone(), ty::SM, t.muted_fg).wrap().w_full())));
+            .children((!change.detail.is_empty()).then(|| label(crate::i18n::message(&change.detail), ty::SM, t.muted_fg).wrap().w_full())));
     }
     let title = &preview.transaction.label;
-    let body = col().key("reset-preview/content").role("dialog").label(title.clone()).modal(true, dismiss)
+    let body = col().key("reset-preview/content").role("dialog").label(crate::i18n::message(title)).modal(true, dismiss)
         .w(396.0).padding(18.0).gap(10.0)
-        .child(label(title.clone(), ty::TITLE, t.ink).w_full().truncate())
-        .child(label("Review these changes. The instance stays in place and keeps its source link.", ty::SM, t.muted_fg).wrap().w_full())
+        .child(label(crate::i18n::message(title), ty::TITLE, t.ink).w_full().truncate())
+        .child(label(tr!("Review these changes. The instance stays in place and keeps its source link."), ty::SM, t.muted_fg).wrap().w_full())
         .child(list)
         .child(row().w_full().items_center().gap(8.0).child(el().grow(1.0))
-            .child(ghost(t, "reset-preview/cancel", "Cancel").autofocus().on_press(dismiss))
-            .child(primary(t, "reset-preview/apply", "Reset").on_press(|s: &mut App| s.with_editor(|e, db| e.apply_reset(db)))));
+            .child(ghost(t, "reset-preview/cancel", tr!("Cancel")).autofocus().on_press(dismiss))
+            .child(primary(t, "reset-preview/apply", tr!("Reset")).on_press(|s: &mut App| s.with_editor(|e, db| e.apply_reset(db)))));
     modal(t, "reset-preview", body, dismiss)
 }
 

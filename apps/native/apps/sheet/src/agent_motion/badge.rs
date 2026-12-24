@@ -42,7 +42,7 @@ pub(crate) fn badges(t: &Theme, ed: &Editor, available: f32) -> Option<El> {
     let width = width(ed);
     if width == 0. { return None; }
     let group = row().key("presence").h(34.).px(3.).gap(2.).items_center()
-        .label("Follow an agent").role("group").animated_changes();
+        .label(tr!("Follow an agent")).role("group").animated_changes();
     let mut group = if cfg!(target_os = "macos") {
         crate::theme::control(t, group, 10.)
     } else {
@@ -52,7 +52,7 @@ pub(crate) fn badges(t: &Theme, ed: &Editor, available: f32) -> Option<El> {
         let name = &agent.name;
         let following = ed.agent_motion.following() && ed.agent_motion.leader.as_ref() == Some(agent);
         let key = if agent.session.is_empty() { name } else { &agent.session };
-        let status = if following { format!("Following {name} · Click to unfollow") } else { format!("Follow {name}") };
+        let status = if following { tr!("Following {{0}} · Click to unfollow", name) } else { tr!("Follow {{0}}", name) };
         let mut button = el().key(format!("presence/{key}")).size(28., 28.).radius(8.).continuous_corners()
             .center().role("switch").focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
             .checked(following).label(status.clone()).help(status)

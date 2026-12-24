@@ -856,3 +856,22 @@ html:has(dialog[open]) { overflow: hidden; }
     animation: none !important;
   }
 }
+
+/* Hangul breaks between words, and Japanese between phrases where the browser can find them. */
+.more summary { white-space: nowrap; }
+:lang(ko) { word-break: keep-all; }
+:is(:lang(ko), :lang(ja), :lang(zh)) :is(h1, h2, h3) { line-break: strict; }
+:lang(ja) :is(h1, h2, .intro, .chapters + p) { word-break: auto-phrase; }
+:lang(ja) :is(.split, .agent-setup, .feature-heading, .code-heading, .credits-heading) h2 { font-size: clamp(1.9rem, 3.3vw, 2.9rem); }
+:lang(ja) .prototype h2 { max-width: none; }
+:lang(ja) .hero .intro { max-width: 32em; }
+:lang(ja) .actions { width: min(100%, 36rem); }
+
+@media (max-width: 780px) {
+  :lang(ja) .hero h1 { font-size: min(6.3vw, 3.25rem); max-width: none; }
+}
+
+@media (max-width: 400px) {
+  :lang(ja) .more summary { font-size: .8125rem; }
+  :lang(ja) .github { min-width: 34px; }
+}

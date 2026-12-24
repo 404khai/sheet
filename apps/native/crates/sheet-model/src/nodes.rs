@@ -129,7 +129,7 @@ impl Nodes {
                     }
                     children.insert(parent, list.into_iter().map(|(_, id)| id).collect());
                 }
-                Arc::new(Index { roots, children })
+                Arc::new(Index { roots, children, too_deep: OnceLock::new() })
             })
             .clone()
     }

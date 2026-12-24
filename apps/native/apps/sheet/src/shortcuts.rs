@@ -20,7 +20,9 @@ macro_rules! commands {
             pub const GROUPS: &'static [(&'static str, &'static str)] = &[$(($group, $icon),)*];
             pub const ALL: &'static [Self] = &[$($(Self::$cmd,)*)*];
             pub fn id(self) -> &'static str { match self { $($(Self::$cmd => $id,)*)* } }
-            pub fn title(self) -> &'static str { match self { $($(Self::$cmd => $title,)*)* } }
+            pub fn english(self) -> &'static str { match self { $($(Self::$cmd => $title,)*)* } }
+            /// The command's name in the interface language.
+            pub fn title(self) -> &'static str { crate::i18n::text(self.english()) }
             pub fn group(self) -> &'static str { match self { $($(Self::$cmd => $group,)*)* } }
             fn defaults(self) -> &'static [&'static str] { match self { $($(Self::$cmd => &[$($key),*],)*)* } }
         }
@@ -167,6 +169,12 @@ commands! {
 }
 
 impl Command {
+    /// Whether it can be used here. Tours and links to Figma stay on the desktop.
+    pub fn available(self) -> bool {
+        use Command::*;
+        !crate::LINKED || !matches!(self, Welcome | GitTour | FigmaLink)
+    }
+
     pub const TABS: [Self; 9] = [Self::Tab1, Self::Tab2, Self::Tab3, Self::Tab4, Self::Tab5,
         Self::Tab6, Self::Tab7, Self::Tab8, Self::LastTab];
 
@@ -191,7 +199,7 @@ impl Bindings {
     pub fn count(&self) -> usize { self.0.len() }
 
     pub fn owner(&self, key: &Shortcut) -> Option<Command> {
-        Command::ALL.iter().copied().find(|&cmd| self.keys(cmd).contains(key))
+        Command::ALL.iter().copied().find(|&cmd| cmd.available() && self.keys(cmd).contains(key))
     }
 
     /// The caller confirms conflicts before moving any keys. Preserve unrelated alternatives.

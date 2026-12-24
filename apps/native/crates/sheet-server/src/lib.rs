@@ -3,34 +3,60 @@
 //! SQLite file the editor uses; the editor sees agent writes by watching revisions.
 
 #![forbid(unsafe_code)]
+// Presence is shared whole, though only a server fills it.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
+#[cfg(not(target_arch = "wasm32"))]
 mod budget;
+#[cfg(not(target_arch = "wasm32"))]
 mod canvas_layout;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod canvas_tools;
+#[cfg(not(target_arch = "wasm32"))]
 mod comment_tools;
+#[cfg(not(target_arch = "wasm32"))]
 mod code_mode;
+#[cfg(not(target_arch = "wasm32"))]
 mod component_tools;
+#[cfg(not(target_arch = "wasm32"))]
 mod capture;
 mod frame_placement;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod git;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod handoff;
+#[cfg(not(target_arch = "wasm32"))]
 mod links;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod play;
 pub mod presence;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod projects;
-pub mod share;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod web;
+#[cfg(not(target_arch = "wasm32"))]
 mod screenshots;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod tools;
+pub mod export;
 pub mod web_export;
 
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Read;
+#[cfg(not(target_arch = "wasm32"))]
 use std::net::SocketAddr;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Mutex;
 
+#[cfg(not(target_arch = "wasm32"))]
 use serde_json::{Value, json};
+#[cfg(not(target_arch = "wasm32"))]
 use sheet_db::Db;
+#[cfg(not(target_arch = "wasm32"))]
 use tiny_http::{Header, Method, Request, Response, Server};
 
 pub use presence::{Activity, Agent, AgentKind, Presence};
@@ -39,6 +65,7 @@ pub const APP_NAME: &str = if cfg!(debug_assertions) { "Sheet Dev" } else { "She
 pub const DEFAULT_ADDR: &str = if cfg!(debug_assertions) { "127.0.0.1:4101" } else { "127.0.0.1:4100" };
 pub const DESIGN_URL_PREFIX: &str = if cfg!(debug_assertions) { "sheet-dev://design/" } else { "sheet://design/" };
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The standalone server's command line, shared by `sheet-mcp` and `sheet mcp`: `--stdio`
 /// speaks MCP on stdin and stdout, otherwise Streamable HTTP on `SHEET_MCP_ADDR` (default
 /// [`DEFAULT_ADDR`]). Returns only on failure, with the process exit code.
@@ -84,11 +111,16 @@ pub fn cli_main(args: impl IntoIterator<Item = String>) -> i32 {
         }
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
 const TOOLS_JSON: &str = include_str!("tools.json");
+#[cfg(not(target_arch = "wasm32"))]
 static TOOLS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_json::from_str(TOOLS_JSON).unwrap_or(Value::Array(Vec::new())));
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_BODY: usize = 8 * 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 const WORKERS: usize = 16;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub const INSTRUCTIONS: &str = r#"Use getSelection for the current editor or selection, listDesigns for a named design.
 
 Design: one dominant idea, 2-3 restrained grounds plus one accent, aligned spacing, clear type hierarchy, >=4.5:1 body contrast, no decorative clutter. Size frames with no dead space or clipping.
@@ -104,12 +136,14 @@ Inspect the returned PNG once and fix a real defect in at most one targeted call
 
 Read narrowly (getTreeSummary, or rootId/nodeIds). Use expectedRevision for dependent writes; reuse idempotency keys only on identical retries. Website copies: captureWebsite. Code sync: previewComponentSync first. Review comments: claim, fix, resolveComment. Sheet keeps no versions: designs in a project are files in its Git repository (listDesigns shows the folder), so commit or branch there with Git when the user asks."#;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub enum ServeError {
     Bind { addr: String, detail: String },
     Db(sheet_db::DbError),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Display for ServeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -119,6 +153,7 @@ impl std::fmt::Display for ServeError {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::error::Error for ServeError {}
 
 #[derive(Default)]
@@ -197,6 +232,7 @@ impl Sessions {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Shared {
     pages: canvas_layout::PageCache,
     screenshots: screenshots::Screenshots,
@@ -207,6 +243,7 @@ struct Shared {
     addr: Option<SocketAddr>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Shared {
     fn agent(&self, sid: &str) -> Option<Arc<Agent>> {
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -233,12 +270,14 @@ impl Shared {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// MCP over stdio: one JSON-RPC message per line in, one reply per line out. One process
 /// serves one client, so the session `initialize` opens is the process's for good.
 pub fn serve_stdio(db_path: PathBuf, presence: Presence, input: impl std::io::BufRead, output: impl std::io::Write) -> Result<(), ServeError> {
     serve_stdio_as(db_path, presence, input, output, false)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// [`serve_stdio`], with `code` offering `search` and `execute` in place of every tool.
 fn serve_stdio_as(db_path: PathBuf, presence: Presence, input: impl std::io::BufRead, mut output: impl std::io::Write, code: bool) -> Result<(), ServeError> {
     let db = Db::open(&db_path).map_err(ServeError::Db)?;
@@ -262,6 +301,7 @@ fn serve_stdio_as(db_path: PathBuf, presence: Presence, input: impl std::io::Buf
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Starts the server on its own threads; returns the bound address.
 pub fn spawn(addr: &str, db_path: PathBuf, presence: Presence) -> Result<SocketAddr, ServeError> {
     // Open once up front so a bad path fails here, not on the first request.
@@ -312,10 +352,12 @@ pub fn spawn(addr: &str, db_path: PathBuf, presence: Presence) -> Result<SocketA
     Ok(bound)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn header(name: &str, value: &str) -> Option<Header> {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).ok()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn respond(request: Request, status: u16, body: String, extra: Vec<Header>) {
     // Whole bodies with a length, never chunked: screenshots run to megabytes, and every
     // client (and the tests' plain socket reader) handles a sized body.
@@ -329,6 +371,7 @@ fn respond(request: Request, status: u16, body: String, extra: Vec<Header>) {
     let _ = request.respond(response);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Only the window or a local process may call: reject browser pages on other origins.
 fn foreign_origin(request: &Request) -> bool {
     request.headers().iter().any(|h| {
@@ -347,15 +390,18 @@ fn foreign_origin(request: &Request) -> bool {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn session_id(request: &Request) -> Option<&str> {
     request.headers().iter().find(|h| h.field.equiv("Mcp-Session-Id")).map(|h| h.value.as_str())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn unknown_session(request: Request) {
     let error = rpc_error(Value::Null, -32000, "Unknown or expired MCP session. Send initialize without Mcp-Session-Id.");
     respond(request, 404, error.to_string(), Vec::new());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn handle(shared: &Shared, db: &Db, bound: SocketAddr, mut request: Request) {
     let url = request.url().to_owned();
     let path = url.split('?').next().unwrap_or("");
@@ -447,6 +493,7 @@ fn handle(shared: &Shared, db: &Db, bound: SocketAddr, mut request: Request) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn serve_handoff(request: Request, shared: &Shared, db: &Db, bound: SocketAddr, path: &str) {
     let (token, asset) = path.split_once("/asset/").map_or((path, None), |(t, id)| (t, Some(id)));
     let dir = shared.db_path.parent().unwrap_or(std::path::Path::new("."));
@@ -469,6 +516,7 @@ fn serve_handoff(request: Request, shared: &Shared, db: &Db, bound: SocketAddr, 
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn serve_asset(request: Request, db: &Db, id: &str, scoped: bool) {
     match db.asset_reader(id) {
         Ok(Some((media, len, reader))) => {
@@ -488,12 +536,15 @@ fn serve_asset(request: Request, db: &Db, id: &str, scoped: bool) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use sheet_db::b64::{decode as base64_decode, encode as base64_encode};
 
+#[cfg(not(target_arch = "wasm32"))]
 fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// One JSON-RPC message (or batch). Returns the HTTP status, the response (none for
 /// notifications), and the new session after `initialize`.
 fn mcp(shared: &Shared, db: &Db, body: &str, session: Option<&Arc<Agent>>, code: bool) -> (u16, Option<Value>, Option<Arc<Agent>>) {

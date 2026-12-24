@@ -7,6 +7,7 @@ use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{Value, json};
 use sheet_model::{Document, Index, Metadata};
 
+use crate::web_export::subtree_ids;
 use crate::tools::{CONTENT_KEY, Out, ToolError};
 
 const FIELDS: [&str; 6] = ["nodes", "roots", "stylesheets", "components", "instances", "metadata"];
@@ -21,17 +22,6 @@ pub(crate) fn parse_fields(args: &Value) -> Result<Option<Vec<&'static str>>, To
     names.sort_unstable();
     names.dedup();
     Ok(Some(names))
-}
-
-/// Collects `root` and all of its descendants as borrowed `&str` references without cloning IDs.
-pub(crate) fn subtree_ids<'a>(index: &'a Index, root: &'a str) -> Vec<&'a str> {
-    let mut out = Vec::new();
-    let mut stack = vec![root];
-    while let Some(next) = stack.pop() {
-        out.push(next);
-        stack.extend(index.children(next).iter().rev().map(String::as_str));
-    }
-    out
 }
 
 /// Counts `id` plus all of its descendants without allocating a `Vec<NodeId>`.

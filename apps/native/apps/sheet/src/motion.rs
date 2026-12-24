@@ -316,23 +316,23 @@ pub const EASINGS_MENU: [(&str, &str); 9] = [
 pub const REPEATS: [(&str, &str); 4] = [("1", "Once"), ("2", "Twice"), ("3", "3 times"), ("infinite", "Forever")];
 
 /// What a menu shows for `value`: its name, or the value itself when no name fits.
-pub fn title_of(menu: &[(&str, &str)], value: &str, empty: &str) -> String {
+pub fn title_of(menu: &[(&'static str, &'static str)], value: &str, empty: &'static str) -> String {
     let v = value.trim();
     if v.is_empty() {
-        return empty.to_owned();
+        return crate::i18n::text(empty).to_owned();
     }
     let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
     if let Some((_, t)) = menu.iter().find(|(css, _)| squash(css) == squash(v)) {
-        return (*t).to_owned();
+        return crate::i18n::text(t).to_owned();
     }
     if v.starts_with("cubic-bezier(") {
         // Tailwind's `ease-*` curves, by the names Tailwind gives them.
         const TAILWIND: [(&str, &str); 3] = [("cubic-bezier(0,0,0.2,1)", "Ease out"), ("cubic-bezier(0.4,0,1,1)", "Ease in"), ("cubic-bezier(0.4,0,0.6,1)", "Ease in out")];
-        return TAILWIND.iter().find(|(css, _)| *css == squash(v)).map_or("Custom curve", |(_, t)| *t).to_owned();
+        return TAILWIND.iter().find(|(css, _)| *css == squash(v)).map_or(tr!("Custom curve"), |(_, t)| crate::i18n::text(t)).to_owned();
     }
     // A property list, as Tailwind's `transition` writes it.
     if !v.contains('(') && v.contains(',') {
-        return format!("{} properties", v.split(',').filter(|p| !p.trim().is_empty()).count());
+        return tr!("{{0}} properties", v.split(',').filter(|p| !p.trim().is_empty()).count());
     }
     v.to_owned()
 }

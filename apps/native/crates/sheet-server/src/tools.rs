@@ -155,7 +155,8 @@ fn slug(name: &str) -> String {
 }
 
 pub(crate) fn design_images(db: &Db, doc: &Arc<Document>) -> sheet_render::Images {
-    let source: sheet_render::AssetSource = if let Some(path) = db.database_path().map(std::path::Path::to_path_buf) {
+    let library = db.database_path().map(std::path::Path::to_path_buf);
+    let source: sheet_render::AssetSource = if let Some(path) = library.clone() {
         // An incremental layout often needs no local assets at all. Resolve
         // the allowlist once, on first use, against exactly this revision.
         let doc = doc.clone();
@@ -175,7 +176,11 @@ pub(crate) fn design_images(db: &Db, doc: &Arc<Document>) -> sheet_render::Image
         Arc::new(move |id| assets.get(id).cloned())
     };
     // Both layout and painting must treat paths in authored markup as untrusted.
-    sheet_render::Images::web(source)
+    let images = sheet_render::Images::web(source);
+    match library {
+        Some(path) => images.guarded(move |src| Db::is_guest_source(&path, src)),
+        None => images,
+    }
 }
 
 /// Renders the capture `args` asks for (rootId, width, pixelRatio).
@@ -710,7 +715,7 @@ impl Call<'_> {
             }
             "getWebDocument" => {
                 let id = str_arg(args, "designId")?;
-                let (summary, document) = db.current_design(id)?;
+                let (summary, document) = db.inspect_design(id)?;
                 let (name, revision) = (summary.name, summary.revision);
                 let root = discovery::optional_id(args, "rootId")?;
                 let nodes_only = discovery::flag(args, "nodesOnly")? || args.get("nodeIds").is_some();
@@ -1179,7 +1184,8 @@ impl Call<'_> {
             return Err(ToolError("Use importComponent or linkComponentUsage to set source links. Restore records are reserved for undo.".into()));
         }
         if args.get("dryRun").and_then(Value::as_bool) == Some(true) {
-            let (doc, revision) = load(self.db, design)?;
+            let (summary, doc) = self.db.design_for_transaction(design, &tx)?;
+            let revision = summary.revision;
             let result = (*doc).clone().apply_indexed(&tx)
                 .map_err(|(operation, source)| sheet_db::DbError::Apply { design: design.into(), operation, source })?;
             let mut changed: Vec<String> = result.changed.into_iter().collect();

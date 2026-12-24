@@ -12,14 +12,21 @@ mod snapshots;
 pub mod comments;
 pub mod frame_grids;
 pub mod figma;
+pub mod remote;
+mod pairing;
 pub mod repository;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(target_arch = "wasm32")]
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use sheet_model::Document;
+
+use remote::{AssetInfo, Edit, Outgoing};
 
 pub const LOCAL_USER: &str = "local";
 /// The `page_key` that stands for Page 1, which has no node id.
@@ -103,7 +110,8 @@ pub struct DesignSummary {
 }
 
 /// A design's identity and revision, for change detection without its document.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DesignHead {
     pub id: String,
     pub name: String,
@@ -119,6 +127,7 @@ pub struct DesignRecord {
 }
 
 pub use comments::Comment;
+pub use pairing::PairedBrowser;
 
 /// What a stored-document transaction did.
 #[derive(Debug)]
@@ -176,7 +185,7 @@ fn migrate_asset_scope(conn: &Connection) -> Result<(), DbError> {
         let mut rows = designs.query([]).map_err(sql("read designs for asset migration"))?;
         while let Some(row) = rows.next().map_err(sql("read design for asset migration"))? {
             let raw: String = row.get(2).map_err(sql("read canvas document"))?;
-            let Ok(doc) = Document::parse(&raw) else { continue };
+            let Ok(doc) = Document::parse_for_inspection(&raw) else { continue };
             let design: String = row.get(0).map_err(sql("read design ID"))?;
             let user: String = row.get(1).map_err(sql("read design owner"))?;
             for id in sheet_model::assets::references(&doc) {
@@ -223,6 +232,7 @@ pub struct Db {
     shared: Arc<snapshots::Shared>,
     /// The last focus write owned by this connection, used for conditional release.
     focus_stamp: std::cell::Cell<Option<i64>>,
+    outbox: remote::Outbox,
 }
 
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -260,6 +270,14 @@ CREATE TABLE IF NOT EXISTS design_frame_grids (
     PRIMARY KEY (design_id, user_id, frame_id),
     FOREIGN KEY (design_id, user_id) REFERENCES design(id, user_id) ON DELETE CASCADE
 );
+-- Edits from a shared page that have no other record, so one sent twice applies once.
+CREATE TABLE IF NOT EXISTS guest_edit (
+    design_id TEXT NOT NULL, user_id TEXT NOT NULL, edit_id TEXT NOT NULL, created_at INTEGER NOT NULL,
+    PRIMARY KEY (design_id, user_id, edit_id),
+    FOREIGN KEY (design_id, user_id) REFERENCES design(id, user_id) ON DELETE CASCADE
+);
+-- Picture addresses and paths guests put in designs. They must not reach this computer's files or network.
+CREATE TABLE IF NOT EXISTS guest_source (src TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS `editor_focus` (`user_id` text PRIMARY KEY NOT NULL, `design_id` text NOT NULL, `draft_id` text, `page_id` text, `selection` text NOT NULL, `updated_at` integer NOT NULL);
 CREATE TABLE IF NOT EXISTS editor_session (
     user_id TEXT PRIMARY KEY NOT NULL REFERENCES editor_focus(user_id) ON DELETE CASCADE,
@@ -322,7 +340,7 @@ impl Db {
         }
         Self::configure(&conn)?;
         let shared = snapshots::Shared::for_file(conn.path());
-        Ok(Db { conn, asset_dir: Some(path.with_file_name("assets")), shared, focus_stamp: Default::default() })
+        Ok(Db { conn, asset_dir: Some(path.with_file_name("assets")), shared, focus_stamp: Default::default(), outbox: Default::default() })
     }
 
     fn configure(conn: &Connection) -> Result<(), DbError> {
@@ -341,6 +359,7 @@ impl Db {
         conn.pragma_update(None, "journal_mode", "WAL").map_err(sql("enable WAL"))?;
         Self::configure(&conn)?;
         conn.execute_batch(SCHEMA).map_err(sql("create schema"))?;
+        conn.execute_batch(pairing::SCHEMA).map_err(sql("create pairing schema"))?;
         conn.execute_batch(repository::projects::SCHEMA).map_err(sql("create project schema"))?;
         comments::migrate(&conn)?;
         migrate_asset_scope(&conn)?;
@@ -352,7 +371,7 @@ impl Db {
         .map_err(sql("create the local user"))?;
         drafts::migrate(&conn)?;
         let shared = snapshots::Shared::for_file(conn.path());
-        Ok(Db { conn, asset_dir, shared, focus_stamp: Default::default() })
+        Ok(Db { conn, asset_dir, shared, focus_stamp: Default::default(), outbox: Default::default() })
     }
 
     pub fn list(&self, listing: Listing) -> Result<Vec<DesignSummary>, DbError> {
@@ -387,6 +406,7 @@ impl Db {
 
     /// What [`Db::list`] returns, minus the documents: cheap enough for the file list to poll.
     pub fn design_heads(&self, listing: Listing) -> Result<Vec<DesignHead>, DbError> {
+        if listing == Listing::Active && let Some(listed) = self.outbox.listed() { return Ok(listed); }
         let filter = match listing {
             Listing::Active => "archived_at IS NULL",
             Listing::Archived => "archived_at IS NOT NULL",
@@ -419,6 +439,7 @@ impl Db {
 
     /// Revisions across both listings, without loading canvas documents.
     pub fn design_revisions(&self) -> Result<std::collections::HashMap<String, i64>, DbError> {
+        if let Some(listed) = self.outbox.listed() { return Ok(listed.into_iter().map(|h| (h.id, h.revision)).collect()); }
         let mut stmt = self.conn.prepare_cached("SELECT id, revision FROM design WHERE user_id = ?1").map_err(sql("list design revisions"))?;
         let rows = stmt.query_map(params![LOCAL_USER], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql("list design revisions"))?;
         rows.collect::<Result<_, _>>().map_err(sql("read design revisions"))
@@ -428,11 +449,28 @@ impl Db {
     pub fn current_design(&self, id: &str) -> Result<(DesignSummary, Arc<Document>), DbError> {
         let cached = self.shared.latest(id);
         let candidate = cached.as_ref().map(|(rev, _)| *rev);
-        let (summary, doc) = self.read_design(id, cached)?;
+        let (summary, doc) = self.read_design(id, cached, Document::parse)?;
         let doc = if candidate == Some(summary.revision) { doc } else {
             self.shared.remember(id, summary.revision, doc)
         };
         Ok((summary, doc))
+    }
+
+    pub fn inspect_design(&self, id: &str) -> Result<(DesignSummary, Arc<Document>), DbError> {
+        match self.current_design(id) {
+            Err(DbError::Document { source: sheet_model::ParseError::TooDeep, .. }) => {
+                self.read_design(id, None, Document::parse_for_inspection)
+            }
+            result => result,
+        }
+    }
+
+    pub fn design_for_transaction(&self, id: &str, tx: &sheet_model::Transaction) -> Result<(DesignSummary, Arc<Document>), DbError> {
+        if !tx.operations.is_empty() && tx.operations.iter().all(|op| matches!(op, sheet_model::Operation::NodeMove { .. })) {
+            self.inspect_design(id)
+        } else {
+            self.current_design(id)
+        }
     }
 
     pub fn design_name(&self, id: &str) -> Result<String, DbError> {
@@ -442,13 +480,13 @@ impl Db {
     }
 
     pub fn get(&self, id: &str) -> Result<DesignRecord, DbError> {
-        let (summary, doc) = self.read_design(id, None)?;
+        let (summary, doc) = self.read_design(id, None, Document::parse)?;
         Ok(DesignRecord { summary, document: Arc::unwrap_or_clone(doc) })
     }
 
     /// Check the candidate and read the row in one SQLite snapshot. CASE keeps
     /// SQLite from materializing the canvas JSON on a hit, even on large designs.
-    fn read_design(&self, id: &str, cached: Option<(i64, Arc<Document>)>) -> Result<(DesignSummary, Arc<Document>), DbError> {
+    fn read_design(&self, id: &str, cached: Option<(i64, Arc<Document>)>, parse: fn(&str) -> Result<Document, sheet_model::ParseError>) -> Result<(DesignSummary, Arc<Document>), DbError> {
         let candidate = cached.as_ref().map(|(rev, _)| *rev);
         let row = self.conn.prepare_cached(
             "SELECT name, revision, archived_at, created_at, updated_at,
@@ -465,7 +503,7 @@ impl Db {
             Some((rev, doc)) if rev == revision => doc,
             _ => {
                 let json = json.ok_or_else(|| DbError::NoDocument { design: id.into() })?;
-                Arc::new(Document::parse(&json).map_err(|source| DbError::Document { design: id.into(), source })?)
+                Arc::new(parse(&json).map_err(|source| DbError::Document { design: id.into(), source })?)
             }
         };
         // Renaming is metadata-only and does not advance the canvas revision.
@@ -479,7 +517,11 @@ impl Db {
     }
 
     pub fn create(&self, name: &str) -> Result<DesignSummary, DbError> {
-        let id = sheet_model::new_id("design");
+        self.create_as(sheet_model::new_id("design"), name)
+    }
+
+    /// Makes a design whose id was chosen where it was asked for.
+    pub fn create_as(&self, id: String, name: &str) -> Result<DesignSummary, DbError> {
         let now = now_ms();
         let doc = Document::empty(id.clone(), name, now as f64);
         self.conn
@@ -527,6 +569,7 @@ impl Db {
         }
         self.release_snapshots(id);
         self.signal_if_committed();
+        self.outbox.push(id, || Outgoing::new(Edit::Rename { name: name.into() }, Vec::new()));
         Ok(())
     }
 
@@ -832,6 +875,9 @@ impl Db {
             ).map_err(sql("save edit receipt"))?;
         }
         write.commit().map_err(sql("commit design edit"))?;
+        if matches!(applied, Applied::Applied { .. }) {
+            self.outbox.push(design, || Outgoing::new(Edit::Canvas { transaction: tx.clone(), assets: Vec::new() }, Vec::new()));
+        }
         self.shared.publish(writer, design, &applied);
         Ok(applied)
     }
@@ -914,6 +960,12 @@ impl Db {
                 found = read(self)?;
             }
             write.commit().map_err(sql("commit import"))?;
+            if matches!(applied, Applied::Applied { .. }) {
+                self.outbox.push(design, || {
+                    let (assets, files) = remote::attached(assets);
+                    Outgoing::new(Edit::Canvas { transaction: tx.clone(), assets }, files)
+                });
+            }
             self.shared.publish(writer, design, &applied);
             Ok((applied, found))
         })();
@@ -943,7 +995,7 @@ impl Db {
              ) END
              FROM canvas_transaction t
              WHERE user_id = ?1 AND design_id = ?2 AND target_key = ?3 AND revision > ?4 AND revision <= ?5
-             AND author_user_id <> 'editor' AND created_at >= ?6 ORDER BY revision",
+             AND author_user_id <> 'editor' AND author_user_id NOT LIKE 'guest:%' AND created_at >= ?6 ORDER BY revision",
         ).and_then(|mut stmt| stmt.query_map(
             params![LOCAL_USER, design, MAIN, after, through, now_ms() - 2500],
             |row| Ok(AgentEdit { author: row.get(0)?, at_ms: row.get(1)?, layer: row.get(2)? }),
@@ -977,7 +1029,7 @@ impl Db {
         if revision != expected {
             return Ok(Applied::Stale { revision });
         }
-        let working = Arc::unwrap_or_clone(self.current_design(design)?.1);
+        let working = Arc::unwrap_or_clone(self.design_for_transaction(design, tx)?.1);
         let result = working.apply_indexed_with_progress(tx, progress).map_err(|(operation, source)| DbError::Apply { design: design.into(), operation, source })?;
         let mut doc = result.document;
         doc.metadata.updated_at = now_ms() as f64;
@@ -1059,16 +1111,34 @@ impl Db {
     /// legacy inline representation.
     pub fn create_asset(&self, design: Option<&str>, name: &str, media_type: &str, bytes: &[u8]) -> Result<String, DbError> {
         let id = sheet_model::new_id("asset");
-        let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
-            .map_err(sql("begin asset upload"))?;
+        self.add_asset(design, &id, name, media_type, bytes)?;
+        Ok(id)
+    }
+
+    /// Begins a write, or joins the one already open, which commits both.
+    fn write(&self, what: &'static str) -> Result<Option<rusqlite::Transaction<'_>>, DbError> {
+        self.conn.is_autocommit().then(|| rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate))
+            .transpose().map_err(sql(what))
+    }
+
+    fn commit(&self, write: Option<rusqlite::Transaction<'_>>, what: &'static str) -> Result<(), DbError> {
+        write.map_or(Ok(()), rusqlite::Transaction::commit).map_err(sql(what))
+    }
+
+    fn add_asset(&self, design: Option<&str>, id: &str, name: &str, media_type: &str, bytes: &[u8]) -> Result<(), DbError> {
+        let write = self.write("begin asset upload")?;
         if let Some(design) = design && self.revision(design)?.is_none() {
             return Err(DbError::NotFound { design: design.into() });
         }
         let mut files = Vec::new();
         let result = (|| {
-            self.save_asset(design, &id, name, media_type, bytes, &mut files)?;
-            write.commit().map_err(sql("commit asset upload"))?;
-            Ok(id)
+            self.save_asset(design, id, name, media_type, bytes, &mut files)?;
+            self.commit(write, "commit asset upload")?;
+            self.outbox.push(design.unwrap_or_default(), || Outgoing::new(
+                Edit::AddAsset { asset: AssetInfo { id: id.into(), name: name.into(), media_type: media_type.into(), size: bytes.len() as i64 } },
+                vec![bytes.to_vec()],
+            ));
+            Ok(())
         })();
         if result.is_err() && !files.is_empty() {
             let _ = self.reclaim_asset_files(files.iter().map(String::as_str));
@@ -1099,6 +1169,7 @@ impl Db {
     }
 
     pub fn delete_asset(&self, id: &str) -> Result<(), DbError> {
+        let owner = self.asset_owner(id)?.flatten();
         let key: Option<Option<String>> = self.conn.query_row(
             "DELETE FROM asset WHERE id = ?1 AND user_id = ?2 RETURNING storage_key",
             params![id, LOCAL_USER],
@@ -1107,6 +1178,7 @@ impl Db {
         if let Some(Some(key)) = key {
             self.reclaim_asset_files(std::iter::once(key.as_str()))?;
         }
+        self.outbox.push(owner.as_deref().unwrap_or_default(), || Outgoing::new(Edit::DeleteAsset { id: id.into() }, Vec::new()));
         Ok(())
     }
 
@@ -1150,7 +1222,7 @@ impl Db {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|source| DbError::Open { path: path.into(), source })?;
         conn.busy_timeout(BUSY_TIMEOUT).map_err(sql("set busy timeout"))?;
-        Db { conn, asset_dir: Some(path.with_file_name("assets")), shared: Arc::default(), focus_stamp: Default::default() }.asset_bytes(id)
+        Db { conn, asset_dir: Some(path.with_file_name("assets")), shared: Arc::default(), focus_stamp: Default::default(), outbox: Default::default() }.asset_bytes(id)
     }
 
     /// Opens the asset as a stream. Sidecar assets can go directly to an HTTP response.
@@ -1439,6 +1511,29 @@ mod tests {
         assert_eq!(logged(3), "Codex");
         assert_eq!(db.recent_agent_edit(&design, 3).expect("recent edit").as_deref(), Some("Codex"));
         assert_eq!(recent(), ["Codex"], "only the agent's import surfaces");
+    }
+
+    #[test]
+    fn legacy_deep_design_keeps_its_assets_private_during_migration() {
+        let db = Db::in_memory().expect("db");
+        let design = db.create("Deep").expect("design").id;
+        let other = db.create("Other").expect("other design").id;
+        let asset = db.create_asset(None, "logo.png", "image/png", b"logo").expect("asset");
+        let mut doc = db.get(&design).expect("read").document;
+        doc.roots.push("0".into());
+        for i in 0..=sheet_model::MAX_ELEMENT_DEPTH {
+            doc.nodes.insert(i.to_string(), sheet_model::Node::Element(sheet_model::ElementNode {
+                id: i.to_string(), parent_id: i.checked_sub(1).map(|parent| parent.to_string()), order: 1.,
+                namespace: sheet_model::Namespace::Html, tag: "div".into(), attributes: Default::default(),
+                styles: [("background-image".into(), format!("url('asset:{asset}')"))].into(),
+            }));
+        }
+        db.save(&design, &doc, 0).expect("legacy row");
+        db.conn.execute_batch("DROP INDEX asset_design_idx; ALTER TABLE asset DROP COLUMN design_id;").expect("old schema");
+        migrate_asset_scope(&db.conn).expect("migrate");
+        assert_eq!(db.assets(AssetScope::Design(&design)).expect("owner")[0].0, asset);
+        assert!(db.assets(AssetScope::Design(&other)).expect("other assets").is_empty());
+        assert!(matches!(db.get(&design), Err(DbError::Document { source: sheet_model::ParseError::TooDeep, .. })));
     }
 
     #[test]

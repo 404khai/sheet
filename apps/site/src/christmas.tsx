@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { t } from './i18n'
 import { christmasEnds, isChristmasWeek } from './theme'
 import { makeDrifts, snowfall } from './snow'
 import './christmas.css'
@@ -32,7 +33,7 @@ export function Christmas() {
   }, [active, paused, still])
 
   if (!active || still) return null
-  const label = paused ? 'Resume snowfall' : 'Pause snowfall'
+  const label = t(paused ? 'Resume snowfall' : 'Pause snowfall')
   return (
     <>
       <button className="icon-button snow-toggle" aria-label={label} title={label} onClick={() => setPaused(!paused)}>

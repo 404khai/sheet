@@ -108,7 +108,7 @@ fn sidebar_button(t: &Theme, side: Sidebar, open: bool, help: &str) -> El {
 
 fn inspector_button(t: &Theme, ed: &Editor, open: bool) -> El {
     let waiting = !open && super::comments_label(ed).1;
-    let help = if open { "Hide inspector" } else if waiting { "Show inspector · Comments need a reply" } else { "Show inspector" };
+    let help = if open { tr!("Hide inspector") } else if waiting { tr!("Show inspector · Comments need a reply") } else { tr!("Show inspector") };
     sidebar_button(t, Sidebar::Inspector, open, help)
         .children(waiting.then(|| el().absolute(24., 4.).size(6., 6.).radius(3.).fill(t.selection)))
         .on_press(move |s: &mut App| {
@@ -148,12 +148,12 @@ pub(super) fn dock(dock: El, layout: &Layout) -> El {
 }
 
 fn inspector_tabs(t: &Theme, ed: &Editor) -> El {
-    let mut buttons = sidebars::tabs("right-tabs", "Inspector");
+    let mut buttons = sidebars::tabs("right-tabs", tr!("Inspector"));
     for (tab, key, name, glyph) in [
-        (RightTab::Design, "right-tabs/design", "Design", "sliders"),
-        (RightTab::Comments, "right-tabs/comments", "Comments", "comment"),
-        (RightTab::History, "right-tabs/history", "History", "history"),
-        (RightTab::Export, "right-tabs/export", "Export", "arrow-up-right"),
+        (RightTab::Design, "right-tabs/design", tr!("Design"), "sliders"),
+        (RightTab::Comments, "right-tabs/comments", tr!("Comments"), "comment"),
+        (RightTab::History, "right-tabs/history", tr!("History"), "history"),
+        (RightTab::Export, "right-tabs/export", tr!("Export"), "arrow-up-right"),
     ] {
         let on = ed.right == tab;
         let mut button = sidebars::tab(t, "right-tabs/pill", key, glyph, name, on);
@@ -193,15 +193,11 @@ fn layers(t: &Theme, s: &App, ed: &Editor, width: f32, layout: &Layout) -> El {
     let header = row().w_full().h(HEADER).pr(8.).gap(4.).items_center().window_drag()
         .child(el().grow(1.))
         .child(super::home_button(t));
-    let footer = row().w_full().px(6.).py(8.).items_center()
-        .child(crate::sharing::button(t, ed))
-        .child(el().grow(1.));
     let page = super::page_button(t, ed, layout.floating.is_none())
         .unwrap_or_else(|| el().size(28., 28.).center().child(crate::icons::icon("file", 14., t.muted_fg)));
     let body = col()
         .child(header)
-        .child(el().w_full().min_h(0.).grow(1.).child(super::left_panel(t, ed, &s.prefs.shortcuts, width, s.prefs.components_h, Some(page))))
-        .child(footer);
+        .child(el().w_full().min_h(0.).grow(1.).child(super::left_panel(t, ed, &s.prefs.shortcuts, width, s.prefs.components_h, Some(page))));
     panel(t, Sidebar::Layers, width, body)
 }
 
@@ -277,7 +273,7 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
         corner = corner.child(control(t, lights, PILL / 2.));
     }
     if playing { return corner; }
-    let help = if open { "Hide layers" } else { "Show layers" };
+    let help = if open { tr!("Hide layers") } else { tr!("Show layers") };
     let button = sidebar_button(t, Sidebar::Layers, open, help).absolute(button_x, button_y)
         .animated_changes().transition(rune::Transition::opacity()).transition_motion(mo::FADE_IN, mo::FADE_OUT)
         .on_press(move |s: &mut App, tx: &mut Tx| toggle_layers(s, tx, open));

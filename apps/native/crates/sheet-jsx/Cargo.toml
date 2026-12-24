@@ -8,7 +8,16 @@ version.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-# The parser is C. The browser viewer draws documents and never reads TSX.
+# The parser is C. The browser viewer draws documents and never reads TSX, so only the
+# browser editor turns `parser` on.
+[features]
+parser = ["dep:html-escape", "dep:tree-sitter", "dep:tree-sitter-typescript"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+html-escape = { version = "0.3", optional = true }
+tree-sitter = { version = "0.27", optional = true }
+tree-sitter-typescript = { version = "0.23", optional = true }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 html-escape = "0.3"
 tree-sitter = "0.27"

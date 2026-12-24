@@ -2,7 +2,8 @@
 //! back for a long jump, the way you would watch over someone's shoulder. Any pan
 //! or zoom of your own pauses it. Pick an agent beside zoom to follow again.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use rune::time::Instant;
 
 mod insert;
 pub(super) use insert::InsertReveal;

@@ -9,7 +9,8 @@ use reveal::Reveal;
 pub(crate) use badge::{badges, width as badges_width};
 
 use std::cell::Cell;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use rune::time::Instant;
 
 use rune::{Color, Live, Tx};
 use sheet_css::StyledTree;

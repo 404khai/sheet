@@ -25,6 +25,18 @@ if [[ "$version" == --dev || "${target%/}" == */debug ]]; then
   echo "$app"
   exit 0
 fi
+# Find Python before the slow steps. Apple's own python3 is too old for dmgbuild.
+python=
+for candidate in python3 python3.{11..15}; do
+  if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+    python="$candidate"
+    break
+  fi
+done
+if [[ -z "$python" ]]; then
+  echo "The DMG needs Python 3.11 or newer. Install it, for example with: brew install python" >&2
+  exit 1
+fi
 out="$here/target/bundle"
 app="$out/Sheet.app"
 
@@ -72,10 +84,22 @@ fi
 # Ad-hoc signed, not notarized.
 codesign --force --deep --sign - "$app"
 # The DMG window shows Sheet.app next to an Applications link to drag it onto.
-stage="$out/dmg"
-mkdir -p "$stage"
-cp -R "$app" "$stage/"
-ln -s /Applications "$stage/Applications"
-hdiutil create -volname Sheet -srcfolder "$stage" -ov -format UDZO "$out/Sheet.dmg"
-rm -rf "$stage"
+# dmgbuild writes its layout and picture without opening Finder, so it also works in CI.
+tools="$out/dmg-tools"
+"$python" -m venv "$tools"
+"$tools/bin/python" -m pip install --quiet --disable-pip-version-check \
+  --only-binary :all: --require-hashes -r "$here/scripts/dmg/requirements.txt"
+"$tools/bin/python" -m dmgbuild -s "$here/scripts/dmg/settings.py" \
+  -D "here=$here/scripts/dmg" -D "app=$app" Sheet "$out/Sheet.dmg"
+rm -rf "$tools"
+# dmgbuild doesn't report a failed copy, so check what the image really holds.
+mount="$out/dmg-check"
+mkdir "$mount"
+hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mount" "$out/Sheet.dmg"
+trap 'hdiutil detach -quiet -force "$mount"' EXIT
+codesign --verify --strict --deep "$mount/Sheet.app"
+[[ "$(readlink "$mount/Applications")" == /Applications ]]
+trap - EXIT
+hdiutil detach -quiet "$mount" || hdiutil detach -quiet -force "$mount"
+rmdir "$mount"
 echo "$out/Sheet.dmg"

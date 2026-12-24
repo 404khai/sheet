@@ -545,25 +545,25 @@ fn tint(t: &Theme, status: &Status) -> Color {
 
 fn state_text(status: &Status) -> String {
     match status {
-        Status::Assigned { agent, .. } if agent == "any" => "Assigned to any agent".into(),
-        Status::Assigned { agent, .. } => format!("Assigned to {agent}"),
+        Status::Assigned { agent, .. } if agent == "any" => tr!("Assigned to any agent").into(),
+        Status::Assigned { agent, .. } => tr!("Assigned to {{0}}", agent),
         Status::Working { agent, expires, .. } if *expires > sheet_db::now_ms() => {
-            format!("{agent} is working")
+            tr!("{{0}} is working", agent)
         }
-        Status::Working { .. } => "Claim expired".into(),
-        Status::Resolved { .. } => "Resolved".into(),
-        Status::Dismissed { .. } => "Dismissed".into(),
-        Status::Open => "Open".into(),
+        Status::Working { .. } => tr!("Claim expired").into(),
+        Status::Resolved { .. } => tr!("Resolved").into(),
+        Status::Dismissed { .. } => tr!("Dismissed").into(),
+        Status::Open => tr!("Unresolved").into(),
     }
 }
 
 fn input(t: &Theme, ed: &Editor, key: &str) -> El {
     let input = text_input(&ed.comment_draft, ty::SM)
         .key(key)
-        .label("Write a comment")
+        .label(tr!("Write a comment"))
         .w_full()
         .color(t.ink)
-        .placeholder("Write a comment", t.muted_fg)
+        .placeholder(tr!("Write a comment"), t.muted_fg)
         .on_input_paste(|s: &mut App, content, tx| pictures::paste(s, Composer::Pin, content, tx))
         .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.comment_draft)))
         .on_submit(|s: &mut App, _| s.with_editor(|e, db| e.add_comment(db)));
@@ -699,11 +699,7 @@ pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
                 .fill(ink)
                 .center()
                 .border(if open { 2.0 } else { 0.0 }, t.surface)
-                .help(format!(
-                    "Comment {} · {}",
-                    index + 1,
-                    state_text(&comment.status)
-                ))
+                .help(tr!("Comment {{0}} · {{1}}", index + 1, state_text(&comment.status)))
                 .child(face)
                 .on_hover_change(move |s: &mut App, inside, _| {
                     if let Some(ed) = s.editor_mut() {
@@ -790,7 +786,7 @@ pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
                 .transition_motion(mo::ENTER, mo::EXIT)
                 .child(pictures::composer(
                     t, ed, Composer::Pin, input(t, ed, "comment-pin-draft"),
-                    primary(t, "comment/add", "Post")
+                    primary(t, "comment/add", tr!("Post"))
                         .on_press(|s: &mut App| s.with_editor(|e, db| e.add_comment(db))),
                 )),
         );
@@ -835,8 +831,8 @@ pub fn panel(t: &Theme, ed: &Editor) -> El {
     let mut header = col().w_full().gap(8.0).px(12.0).py(10.0);
     if !ed.comments.is_empty() || filters.active() {
         header = header.child(segmented(t, "comments/status", vec![
-            Seg { id: "open".into(), icon: None, label: format!("Open {open}"), help: None },
-            Seg { id: "resolved".into(), icon: None, label: format!("Resolved {resolved}"), help: None },
+            Seg { id: "open".into(), icon: None, label: tr!("Open {{0}}", open), help: None },
+            Seg { id: "resolved".into(), icon: None, label: tr!("Resolved {{0}}", resolved), help: None },
         ], if ed.show_resolved { "resolved" } else { "open" }, |s, id, _| {
             if let Some(ed) = s.editor_mut() {
                 ed.show_resolved = id == "resolved";
@@ -845,13 +841,13 @@ pub fn panel(t: &Theme, ed: &Editor) -> El {
     }
     if ed.tool == Tool::Comment {
         let mark = match ed.comment_ui.mark {
-            Mark::Pin => "Pin / Region",
-            Mark::Arrow => "Arrow",
-            Mark::Box => "Box",
-            Mark::Highlight => "Highlight",
-            Mark::Freehand => "Freehand",
+            Mark::Pin => tr!("Pin / Region"),
+            Mark::Arrow => tr!("Arrow"),
+            Mark::Box => tr!("Box"),
+            Mark::Highlight => tr!("Highlight"),
+            Mark::Freehand => tr!("Freehand"),
         };
-        header = header.child(ghost(t, "comments/markup", format!("Markup · {mark}")).on_press(|s: &mut App| {
+        header = header.child(ghost(t, "comments/markup", tr!("Markup · {{0}}", mark)).on_press(|s: &mut App| {
             use crate::menu::{Item, Menu};
             let current = s.editor().map(|ed| ed.comment_ui.mark);
             s.open_menu(Menu::new("comments/markup", |s, key, _| {
@@ -865,26 +861,26 @@ pub fn panel(t: &Theme, ed: &Editor) -> El {
                     };
                 }
             })
-            .item(Item::new("pin", "Pin / Region").icon(&solid::MAP_PIN).checked(current == Some(Mark::Pin)))
-            .item(Item::new("arrow", "Arrow").icon(&solid::ARROW_UP_RIGHT).checked(current == Some(Mark::Arrow)))
-            .item(Item::new("box", "Box").icon(&solid::SQUARE).checked(current == Some(Mark::Box)))
-            .item(Item::new("highlight", "Highlight").icon(&solid::HIGHLIGHTER).checked(current == Some(Mark::Highlight)))
-            .item(Item::new("freehand", "Freehand").icon(&solid::PENCIL_LINE).checked(current == Some(Mark::Freehand))));
+            .item(Item::new("pin", tr!("Pin / Region")).icon(&solid::MAP_PIN).checked(current == Some(Mark::Pin)))
+            .item(Item::new("arrow", tr!("Arrow")).icon(&solid::ARROW_UP_RIGHT).checked(current == Some(Mark::Arrow)))
+            .item(Item::new("box", tr!("Box")).icon(&solid::SQUARE).checked(current == Some(Mark::Box)))
+            .item(Item::new("highlight", tr!("Highlight")).icon(&solid::HIGHLIGHTER).checked(current == Some(Mark::Highlight)))
+            .item(Item::new("freehand", tr!("Freehand")).icon(&solid::PENCIL_LINE).checked(current == Some(Mark::Freehand))));
         }));
     }
     let selected: Vec<_> = visible.iter().filter(|(_, c)| ed.comment_ui.marked.contains(&c.id) && batch_eligible(c))
         .map(|(_, c)| c.id.clone()).collect();
     if !selected.is_empty() {
-        header = header.child(ghost(t, "comments/assign", format!("Send {} to agent", selected.len())).on_press(move |s: &mut App| {
+        header = header.child(ghost(t, "comments/assign", tr!("Send {{0}} to agent", selected.len())).on_press(move |s: &mut App| {
             assign_menu(s, "comments/assign", selected.clone());
         }));
     }
     let mut body = col().w_full().gap(8.0).px(12.0).pb(10.0);
     if visible.is_empty() {
-        let title = if filters.active() { "No matching comments" }
-            else if ed.comments.is_empty() { "No comments yet" }
-            else if ed.show_resolved { "No resolved comments" } else { "No open comments" };
-        let hint = if ed.tool == Tool::Comment { "Click or drag on the canvas to comment." } else { "Press C, then click to leave a comment." };
+        let title = if filters.active() { tr!("No matching comments") }
+            else if ed.comments.is_empty() { tr!("No comments yet") }
+            else if ed.show_resolved { tr!("No resolved comments") } else { tr!("No open comments") };
+        let hint = if ed.tool == Tool::Comment { tr!("Click or drag on the canvas to comment.") } else { tr!("Press C, then click to leave a comment.") };
         body = body.child(
             col().w_full().py(24.0).gap(4.0).items_center()
                 .child(label(title, ty::SM, t.ink))
@@ -899,6 +895,15 @@ pub fn panel(t: &Theme, ed: &Editor) -> El {
             .scroll(ScrollSpec::default()).child(body))
 }
 
+fn anchor_label(ed: &Editor, c: &Comment) -> String {
+    match c.anchor {
+        Anchor::Region { .. } => tr!("Region").into(),
+        Anchor::Canvas { .. } => tr!("Canvas").into(),
+        Anchor::Node { .. } | Anchor::Text { .. } if ed.doc.nodes.contains_key(&c.node_id) => layer_label(&ed.doc, &c.node_id),
+        _ => tr!("{{0}} · removed", c.node_label),
+    }
+}
+
 /// One comment: its layer, what was said and the replies, then Resolve. The open one also
 /// takes a reply.
 fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
@@ -906,20 +911,12 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
     let pick = id.clone();
     let jump = id.clone();
     let focused = ed.comment_ui.active.as_deref() == Some(&id);
-    let removed = matches!(c.anchor, Anchor::Node { .. } | Anchor::Text { .. })
-        && !ed.doc.nodes.contains_key(&c.node_id);
-    let layer = if removed {
-        format!("{} · removed", c.node_label)
-    } else if matches!(c.anchor, Anchor::Node { .. } | Anchor::Text { .. }) {
-        layer_label(&ed.doc, &c.node_id)
-    } else {
-        c.node_label.clone()
-    };
+    let layer = anchor_label(ed, c);
     let badge = el().size(18.0, 18.0).radius(9.0).center().fill(tint(t, &c.status))
         .child(label(number.to_string(), ty::XS, t.accent_fg));
     let page = filters::page_name(ed, &page_at(ed, &c.anchor));
     let target = format!("{page} · {layer}");
-    let jump_label = format!("Jump to {target}");
+    let jump_label = tr!("Jump to {{0}}", target);
     let mut card = col()
         .key(format!("comment/{id}"))
         .w_full()
@@ -950,27 +947,27 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
         let reply_id = id.clone();
         let input = text_input(&ed.comment_ui.reply, ty::SM)
             .key("comment-reply")
-            .label("Reply")
+            .label(tr!("Reply"))
             .w_full()
             .color(t.ink)
-            .placeholder("Reply", t.muted_fg)
+            .placeholder(tr!("Reply"), t.muted_fg)
             .on_input_paste(|s: &mut App, content, tx| pictures::paste(s, Composer::Reply, content, tx))
             .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.comment_ui.reply)))
             .on_submit(move |s: &mut App, _| s.with_editor(|e, db| e.reply_comment(db, &reply_id)));
         let reply_id = id.clone();
-        let send = crate::widgets::icon_button(t, "comment-reply/send", "send", "Send reply")
-            .label("Send reply")
+        let send = crate::widgets::icon_button(t, "comment-reply/send", "send", tr!("Send reply"))
+            .label(tr!("Send reply"))
             .on_press(move |s: &mut App| s.with_editor(|e, db| e.reply_comment(db, &reply_id)));
         card = card.child(pictures::composer(t, ed, Composer::Reply, field_input(t, input, "comment-reply"), send));
     }
     if batch_eligible(c) {
         let assign = id.clone();
         let key = format!("comment/assign/{id}");
-        card = card.child(ghost(t, &key, "Assign to agent")
+        card = card.child(ghost(t, &key, tr!("Assign to agent"))
             .on_press(move |s: &mut App| assign_menu(s, &key, vec![assign.clone()])));
         let marked = ed.comment_ui.marked.contains(&id);
         let mark = id.clone();
-        card = card.child(ghost(t, &format!("comment/mark/{id}"), if marked { "Unselect" } else { "Select for batch" })
+        card = card.child(ghost(t, &format!("comment/mark/{id}"), if marked { tr!("Unselect") } else { tr!("Select for batch") })
             .on_press(move |s: &mut App| {
                 if let Some(ed) = s.editor_mut() {
                     if ed.comment_ui.marked.contains(&mark) {
@@ -986,7 +983,7 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
     let resolved = c.resolved_at.is_some();
     card.child(
         row().w_full().justify_end().child(
-            ghost(t, &format!("comment/resolve/{id}"), if resolved { "Reopen" } else { "Resolve" })
+            ghost(t, &format!("comment/resolve/{id}"), if resolved { tr!("Reopen") } else { tr!("Resolve") })
                 .on_press(move |s: &mut App| s.with_editor(|e, db| e.resolve_comment(db, &id, !resolved))),
         ),
     )
@@ -1003,7 +1000,7 @@ fn message_view(t: &Theme, ed: &Editor, thread: &str, message: &sheet_db::commen
 }
 
 fn author(author: &str) -> &str {
-    if author == "user" { "You" } else { author }
+    if author == "user" { tr!("You") } else { author }
 }
 
 #[cfg(test)]
