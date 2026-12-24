@@ -1,1 +1,0 @@
-const PASSIVE = { passive: true }; export function add_passive_listener(t, e, f) { try { t.addEventListener(e, f, PASSIVE); } catch {} }

@@ -24,3 +24,6 @@ promo
 /target
 plans
 apps/native/target
+
+# Working folder of scripts/build-viewer.sh
+/apps/native/crates/sheet-server/.viewer.*/
