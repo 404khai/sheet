@@ -31,7 +31,7 @@ use sheet_layout::Layout;
 use sheet_model::ops::NodePatch;
 use sheet_model::clipboard::{Layers, layer_style_operation};
 use sheet_model::export_presets::{self, ExportPreset, PresetFormat};
-use sheet_model::{Document, Node, NodeId, Operation, PageId, Transaction};
+use sheet_model::{ApplyError, Document, Node, NodeId, Operation, PageId, Transaction};
 
 use sheet_render::lay_out;
 
@@ -247,8 +247,9 @@ pub struct Editor {
     /// The open project a library-only design could move to.
     pub nearby_project: Option<sheet_db::repository::projects::Project>,
     pub visual_review: Option<crate::repository::VisualReview>,
-    /// A commit whose Restore was pressed once; the second press restores.
-    pub confirm_restore: Option<String>,
+    /// A commit whose Restore was pressed once; the second press restores, but only onto the
+    /// work that was reviewed at the first.
+    confirm_restore: Option<RestoreConfirmation>,
     pub comments: Vec<sheet_db::Comment>,
     pub comment_ui: crate::comments::ReviewUi,
     pub comment_draft: TextEdit,
@@ -381,6 +382,18 @@ pub struct Editor {
     /// Only a scratch file created in this session is eligible for automatic archival.
     pub created_here: bool,
 }
+
+/// What pressing Restore a second time does: `commit` replaces the design as it was at `revision`
+/// on `branch`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreConfirmation {
+    pub commit: String,
+    pub revision: i64,
+    pub branch: Option<String>,
+}
+
+pub const RESTORE_STALE: &str = "The design changed after you pressed Restore, so the commit was not restored. Review the newer work, then press Restore again.";
+const SUPERSEDED: &str = "This edit was superseded by a change from another client. The newer work was kept.";
 
 /// A layer a drawing tool makes: where it goes (page points), whether it takes that size or
 /// sizes to its content (text), what it is, the styles beyond its place, and its children.
@@ -1084,6 +1097,54 @@ impl Editor {
                 self.git.stale = true;
             }
             _ => {}
+        }
+    }
+
+    /// Whether the next press of Restore on `commit` replaces what is open.
+    pub fn confirming_restore(&self, commit: &str) -> bool {
+        self.confirm_restore.as_ref().is_some_and(|c| c.commit == commit && c.revision == self.revision())
+    }
+
+    /// The first press on `commit` asks; the second takes the confirmation to restore with if
+    /// neither the revision nor the checked-out Git `branch` changed meanwhile.
+    pub fn press_restore(&mut self, commit: &str, branch: Option<String>) -> Option<RestoreConfirmation> {
+        if let Some(c) = &self.confirm_restore
+            && c.commit == commit
+            && c.revision == self.revision()
+        {
+            if c.branch == branch {
+                return self.confirm_restore.take();
+            }
+            self.confirm_restore = None;
+            self.git.branch = branch;
+            self.git.stale = true;
+            self.status = Some(RESTORE_STALE.into());
+            self.status_seen = None;
+            return None;
+        }
+        self.confirm_restore = Some(RestoreConfirmation { commit: commit.to_owned(), revision: self.revision(), branch });
+        None
+    }
+
+    pub fn withdraw_restore(&mut self) {
+        self.confirm_restore = None;
+    }
+
+    /// Withdraws a confirmation armed on another Git branch once polling catches up, and says why.
+    pub fn withdraw_stale_branch(&mut self) {
+        if self.confirm_restore.as_ref().is_some_and(|c| c.branch != self.git.branch) {
+            self.confirm_restore = None;
+            self.status = Some(RESTORE_STALE.into());
+            self.status_seen = None;
+        }
+    }
+
+    /// Withdraws a confirmation given for work that someone else has since changed, and says why.
+    fn withdraw_stale_restore(&mut self) {
+        if self.confirm_restore.as_ref().is_some_and(|c| c.revision != self.revision()) {
+            self.confirm_restore = None;
+            self.status = Some(RESTORE_STALE.into());
+            self.status_seen = None;
         }
     }
 
@@ -2208,6 +2269,7 @@ impl Editor {
         self.agent_motion.clear();
         self.agent_motion.land();
         self.parked = true;
+        self.confirm_restore = None;
         self.shader_plan = None;
         if !self.shader_frames.is_empty() {
             self.shader_frames = sheet_render::Frames::default();
@@ -2838,9 +2900,15 @@ impl Editor {
         ImportDisplay { page, layout }
     }
 
-    pub(crate) fn accept_import(&mut self, db: &Db, revision: i64, document: Arc<Document>, display: ImportDisplay) {
+    /// Shows an import a worker saved. `base` is the revision and document it was applied to:
+    /// the editor reads no outside edits while importing, so `base` can hold some it never saw.
+    pub(crate) fn accept_import(&mut self, db: &Db, base: (i64, &Document), revision: i64, document: Arc<Document>, display: ImportDisplay) {
+        if base.0 != self.revision() {
+            self.rebase_history(base.1);
+        }
         self.design.revision = revision;
         self.status = None;
+        self.withdraw_stale_restore();
         self.stop_motion();
         self.doc = document;
         self.reset_page(display.page);
@@ -2851,6 +2919,7 @@ impl Editor {
     pub(crate) fn accept_commit(&mut self, db: &Db, revision: i64, document: Arc<Document>) {
         self.design.revision = revision;
         self.status = None;
+        self.confirm_restore = None;
         self.accept_document(document);
         self.remember_comment_positions(db);
     }
@@ -2875,24 +2944,35 @@ impl Editor {
 
     fn replay(&mut self, db: &Db, undo: bool) {
         let stack = if undo { &mut self.undo } else { &mut self.redo };
-        let Some(step) = stack.pop() else { return };
-        let Step::Edit(mut tx) = step else {
-            self.status = Some("This edit was superseded by a change from another client. The newer work was kept.".into());
-            return;
+        let mut tx = match stack.last() {
+            None => return,
+            Some(Step::Superseded) => {
+                stack.pop();
+                self.status = Some(SUPERSEDED.into());
+                return;
+            }
+            Some(Step::Edit(tx)) => tx.clone(),
         };
         // A replayed inverse is a new write: it needs its own idempotency id.
         tx.id = sheet_model::new_id("tx");
         let before = self.doc.clone();
         match self.commit(db, &tx) {
             Some(inverse) => {
+                let stack = if undo { &mut self.undo } else { &mut self.redo };
+                stack.pop();
                 let reverse = if undo { &mut self.redo } else { &mut self.undo };
                 reverse.push(Step::Edit(inverse));
                 self.refresh_text_after_replay();
             }
             None => {
-                if Arc::ptr_eq(&before, &self.doc) || can_rebase(&tx, &before, &self.doc) {
-                    let stack = if undo { &mut self.undo } else { &mut self.redo };
-                    stack.push(Step::Edit(tx));
+                let stack = if undo { &mut self.undo } else { &mut self.redo };
+                // The layer or parent this step needs left with a newer edit. Kept, the step
+                // would fail on every press and hide the older ones behind it.
+                if matches!(self.doc.apply(&tx), Err(ApplyError::MissingNode { .. } | ApplyError::BadParent { .. } | ApplyError::BoundToComponent { .. })) {
+                    stack.pop();
+                    self.status = Some(SUPERSEDED.into());
+                } else if !Arc::ptr_eq(&before, &self.doc) && !can_rebase(&tx, &before, &self.doc) {
+                    stack.pop();
                 }
             }
         }
@@ -5188,6 +5268,84 @@ mod tests {
         ed.select(Some(a.clone()));
         ed.cycle_frame(false);
         assert_eq!(ed.selected.as_deref(), Some(c.as_str()));
+    }
+
+    #[test]
+    fn a_restore_confirmation_covers_one_commit_at_the_revision_on_screen() {
+        let (db, mut ed) = editor();
+        let main = Some("main".to_owned());
+        let armed = |ed: &mut Editor| {
+            ed.status = None;
+            ed.withdraw_restore();
+            assert_eq!(ed.press_restore("a", main.clone()), None, "the first press only asks");
+            assert!(ed.confirming_restore("a") && !ed.confirming_restore("b"));
+        };
+        armed(&mut ed);
+        assert_eq!(ed.press_restore("b", main.clone()), None, "another commit asks for itself");
+        assert_eq!(
+            ed.press_restore("b", main.clone()),
+            Some(RestoreConfirmation { commit: "b".into(), revision: ed.revision(), branch: main.clone() }),
+        );
+        assert!(!ed.confirming_restore("b"), "a confirmation is used once");
+
+        armed(&mut ed);
+        assert_eq!(ed.press_restore("a", Some("other".into())), None, "a branch switch withdraws confirmation");
+        assert!(!ed.confirming_restore("a"));
+        assert_eq!(ed.status.as_deref(), Some(RESTORE_STALE));
+
+        armed(&mut ed);
+        ed.git.branch = Some("main".into());
+        ed.withdraw_stale_branch();
+        assert!(ed.confirming_restore("a") && ed.status.is_none(), "polling the already-confirmed branch keeps it armed");
+        ed.git.branch = Some("other".into());
+        ed.withdraw_stale_branch();
+        assert!(!ed.confirming_restore("a") && ed.status.as_deref() == Some(RESTORE_STALE), "a polled switch reports why it withdrew");
+        ed.status = None;
+        ed.git.branch = Some("third".into());
+        ed.withdraw_stale_branch();
+        assert!(ed.status.is_none(), "a polled switch stays silent when nothing is armed");
+
+        armed(&mut ed);
+        ed.add_frame(&db, 120.0, 80.0, "Mine");
+        assert!(!ed.confirming_restore("a") && ed.status.is_none(), "one's own edit needs no notice: {:?}", ed.status);
+
+        armed(&mut ed);
+        let agent = Transaction::new("Agent", vec![Operation::PageSetName { name: Some("Agent".into()) }]);
+        db.apply(&ed.design.id, ed.revision(), &agent, "agent").expect("agent edit");
+        assert!(ed.reload(&db));
+        assert!(!ed.confirming_restore("a"));
+        assert_eq!(ed.status.as_deref(), Some(RESTORE_STALE));
+        assert_eq!(ed.press_restore("a", main.clone()), None, "the newer work is confirmed separately");
+
+        armed(&mut ed);
+        ed.park();
+        ed.reactivated();
+        assert!(!ed.confirming_restore("a"), "leaving the design withdraws it");
+    }
+
+    #[test]
+    fn undo_reaches_older_edits_past_steps_whose_parent_an_agent_deleted() {
+        let (db, mut ed) = editor();
+        ed.add_frame(&db, 400.0, 400.0, "Page");
+        let page = ed.selected.clone().expect("frame");
+        let layer = |id: &str, parent: &str| Operation::NodeInsert { node: Node::Element(sheet_model::ElementNode {
+            id: id.into(), parent_id: Some(parent.into()), order: 1.0, namespace: sheet_model::Namespace::Html,
+            tag: "div".into(), attributes: Default::default(), styles: Default::default(),
+        }) };
+        ed.transact(&db, Transaction::new("Card", vec![layer("card", &page), layer("badge", "card")]));
+        ed.transact(&db, Transaction::new("Name", vec![Operation::PageSetName { name: Some("Local".into()) }]));
+        ed.transact(&db, Transaction::new("Delete badge", vec![Operation::NodeDelete { id: "badge".into() }]));
+        ed.transact(&db, Transaction::new("Delete card", vec![Operation::NodeDelete { id: "card".into() }]));
+        let agent = Transaction::new("Agent", vec![Operation::NodeDelete { id: page }]);
+        db.apply(&ed.design.id, ed.revision(), &agent, "agent").expect("agent deletes the page frame");
+        ed.reload(&db);
+        for step in ["card", "badge"] {
+            ed.undo(&db);
+            assert!(ed.status.as_deref().is_some_and(|s| s.contains("superseded")), "{step}: {:?}", ed.status);
+        }
+        ed.undo(&db);
+        assert_eq!(ed.doc.metadata.page_one_name, None, "older edits stay undoable: {:?}", ed.status);
+        assert!(ed.doc.nodes.is_empty());
     }
 
     fn style(ed: &Editor, id: &str, k: &str) -> Option<String> {

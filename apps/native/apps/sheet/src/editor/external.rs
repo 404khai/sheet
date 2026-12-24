@@ -37,15 +37,29 @@ impl Editor {
         }
     }
 
+    /// Marks the local steps that outside edits made unsafe to replay, before `next` (which
+    /// holds those edits, and nothing of the editor's own) replaces the document shown.
+    pub(super) fn rebase_history(&mut self, next: &Document) {
+        for stack in [&mut self.undo, &mut self.redo] {
+            let top = stack.len().saturating_sub(1);
+            for (i, step) in stack.iter_mut().enumerate() {
+                if i == top {
+                    step.rebase(&self.doc, next);
+                } else {
+                    step.rebase_stacked(&self.doc, next);
+                }
+            }
+        }
+    }
+
     fn accept_revision(&mut self, next: Revision, page: Option<PageLayout>) -> bool {
         if next.head.revision != self.revision() {
-            for step in self.undo.iter_mut().chain(&mut self.redo) {
-                step.rebase(&self.doc, &next.doc);
-            }
+            self.rebase_history(&next.doc);
         } else if next.doc.name == self.doc.name {
             return false;
         }
         self.design = next.head;
+        self.withdraw_stale_restore();
         if let Some(page) = page {
             self.agent_motion.clear();
             self.stop_motion();

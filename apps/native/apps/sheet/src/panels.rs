@@ -80,7 +80,7 @@ fn commits(t: &Theme, ed: &Editor) -> El {
         .child(row().key("history/now").w_full().gap(8.0).child(rail(t, el().fill(colour), true, log.commits.is_empty())).child(top));
     let last = log.commits.len().saturating_sub(1);
     for (k, commit) in log.commits.iter().enumerate() {
-        let confirming = ed.confirm_restore.as_ref() == Some(&commit.hash);
+        let confirming = ed.confirming_restore(&commit.hash);
         let (shown, before, restored) = (commit.clone(), log.commits.get(k + 1).cloned(), commit.clone());
         let short: String = commit.hash.chars().take(7).collect();
         let entry = col().grow(1.0).min_w(0.0).gap(4.0).py(6.0)
