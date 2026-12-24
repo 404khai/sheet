@@ -44,6 +44,14 @@ impl Family {
     }
 }
 
+/// The browser editor lists the same families without holding their files.
+#[cfg(target_arch = "wasm32")]
+pub fn bundled() -> &'static [Family] {
+    static FAMILIES: OnceLock<Vec<Family>> = OnceLock::new();
+    FAMILIES.get_or_init(|| super::names::families())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn bundled() -> &'static [Family] {
     static FAMILIES: OnceLock<Vec<Family>> = OnceLock::new();
     FAMILIES.get_or_init(|| {

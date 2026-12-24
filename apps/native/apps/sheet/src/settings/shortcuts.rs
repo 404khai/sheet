@@ -207,6 +207,7 @@ fn categories(t: &Theme, state: &Editor, count: usize) -> El {
         .child(category(Filter::Custom, "Customized", "sliders"))
         .child(el().h(1.).mx(8.).my(6.).fill(t.line));
     for &(group, icon) in Command::GROUPS {
+        if !Command::ALL.iter().any(|cmd| cmd.group() == group && cmd.available()) { continue; }
         list = list.child(category(Filter::Group(group), group, icon));
     }
     col().key("shortcuts/categories").w(166.).h_full().min_h(0.)
@@ -418,6 +419,7 @@ pub fn view(t: &Theme, bindings: &Bindings, state: &Editor, compact: bool) -> El
     let mut group = "";
     for &cmd in Command::ALL {
         match state.filter {
+            _ if !cmd.available() => continue,
             Filter::Custom if !bindings.modified(cmd) => continue,
             Filter::Group(name) if cmd.group() != name => continue,
             _ if !matches(cmd, bindings.keys(cmd), &query) => continue,

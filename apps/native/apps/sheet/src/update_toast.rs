@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rune::{Color, Easing, El, LoopSpec, Transition, Tx, col, el, row};
+#[cfg(not(target_arch = "wasm32"))]
 use serde_json::Value;
 
 use crate::App;
@@ -143,6 +144,12 @@ impl UpdateToast {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn latest_release() -> Result<Release, String> {
+    Ok(Release::Current)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn latest_release() -> Result<Release, String> {
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).user_agent("sheet-native").build();
     let release: Value = agent.get(RELEASES_API).call()

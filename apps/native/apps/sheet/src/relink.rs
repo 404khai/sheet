@@ -118,7 +118,7 @@ fn open_dialog(app: &mut App, tx: &mut Tx, revisions: Option<Vec<i64>>) {
 }
 
 pub fn discover(app: &mut App, revisions: Vec<i64>, tx: &mut Tx) {
-    if revisions.is_empty() {
+    if revisions.is_empty() || crate::LINKED {
         return;
     }
     open_dialog(app, tx, Some(revisions));
@@ -569,7 +569,7 @@ mod tests {
             let (send, recv) = mpsc::channel();
             dialog.receiver = Some(recv);
             dialog.phase = Phase::Saving(0, 1);
-            app.open_figma_files(vec!["blocked.fig".into()]);
+            app.open_figma_files(vec![rune::FileHandle::from_path("blocked.fig")]);
             assert!(crate::figma_import::progress_dialog(&Theme::light(), &app.figma_import).is_none());
             assert!(app.editor().unwrap().status.as_deref().unwrap().contains("finish saving"));
             send.send(Event::Failed("Save failed".into())).unwrap();

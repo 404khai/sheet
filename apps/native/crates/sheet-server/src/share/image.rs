@@ -44,7 +44,7 @@ pub(super) fn public_agent() -> ureq::Agent {
         }).build()
 }
 
-fn download(agent: &ureq::Agent, src: &str) -> Option<Arc<[u8]>> {
+pub(super) fn download(agent: &ureq::Agent, src: &str) -> Option<Arc<[u8]>> {
     let response = agent.get(src).call().ok()?;
     if !(200..300).contains(&response.status()) { return None; }
     let mut bytes = Vec::new();
@@ -200,7 +200,13 @@ impl Design {
         let current = scene.document().map(|(doc, _)| doc.clone()).ok_or(410u16)?;
         let assets = scene.assets;
         drop(scene);
-        let doc = self.strip(&current);
+        let doc = if self.editable { current.clone() } else { self.strip(&current) };
+        if self.editable {
+            // They can put any public address in the design, so asking first tells them nothing.
+            let listed = asset_id(src).is_none_or(|id| lock(&self.scene).beside.assets.iter().any(|a| a.id == id)
+                || sheet_model::assets::references(&doc).contains(id));
+            return if listed { Ok(()) } else { Err(404) };
+        }
         let mut cache = lock(&self.sources);
         cache.refresh(&doc, assets, db, &self.remote);
         if !cache.allowed.contains(src) { return Err(404); }

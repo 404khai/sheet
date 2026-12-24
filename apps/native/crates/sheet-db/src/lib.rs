@@ -12,14 +12,20 @@ mod snapshots;
 pub mod comments;
 pub mod frame_grids;
 pub mod figma;
+pub mod remote;
 pub mod repository;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(target_arch = "wasm32")]
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use sheet_model::Document;
+
+use remote::{AssetInfo, Edit, Outgoing};
 
 pub const LOCAL_USER: &str = "local";
 /// The `page_key` that stands for Page 1, which has no node id.
@@ -223,6 +229,7 @@ pub struct Db {
     shared: Arc<snapshots::Shared>,
     /// The last focus write owned by this connection, used for conditional release.
     focus_stamp: std::cell::Cell<Option<i64>>,
+    outbox: remote::Outbox,
 }
 
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -322,7 +329,7 @@ impl Db {
         }
         Self::configure(&conn)?;
         let shared = snapshots::Shared::for_file(conn.path());
-        Ok(Db { conn, asset_dir: Some(path.with_file_name("assets")), shared, focus_stamp: Default::default() })
+        Ok(Db { conn, asset_dir: Some(path.with_file_name("assets")), shared, focus_stamp: Default::default(), outbox: Default::default() })
     }
 
     fn configure(conn: &Connection) -> Result<(), DbError> {
@@ -352,7 +359,7 @@ impl Db {
         .map_err(sql("create the local user"))?;
         drafts::migrate(&conn)?;
         let shared = snapshots::Shared::for_file(conn.path());
-        Ok(Db { conn, asset_dir, shared, focus_stamp: Default::default() })
+        Ok(Db { conn, asset_dir, shared, focus_stamp: Default::default(), outbox: Default::default() })
     }
 
     pub fn list(&self, listing: Listing) -> Result<Vec<DesignSummary>, DbError> {
@@ -527,6 +534,7 @@ impl Db {
         }
         self.release_snapshots(id);
         self.signal_if_committed();
+        self.outbox.push(|| Outgoing { edit: Edit::Rename { name: name.into() }, files: Vec::new() });
         Ok(())
     }
 
@@ -832,6 +840,9 @@ impl Db {
             ).map_err(sql("save edit receipt"))?;
         }
         write.commit().map_err(sql("commit design edit"))?;
+        if matches!(applied, Applied::Applied { .. }) {
+            self.outbox.push(|| Outgoing { edit: Edit::Canvas { transaction: tx.clone(), assets: Vec::new() }, files: Vec::new() });
+        }
         self.shared.publish(writer, design, &applied);
         Ok(applied)
     }
@@ -914,6 +925,12 @@ impl Db {
                 found = read(self)?;
             }
             write.commit().map_err(sql("commit import"))?;
+            if matches!(applied, Applied::Applied { .. }) {
+                self.outbox.push(|| {
+                    let (assets, files) = remote::attached(assets);
+                    Outgoing { edit: Edit::Canvas { transaction: tx.clone(), assets }, files }
+                });
+            }
             self.shared.publish(writer, design, &applied);
             Ok((applied, found))
         })();
@@ -943,7 +960,7 @@ impl Db {
              ) END
              FROM canvas_transaction t
              WHERE user_id = ?1 AND design_id = ?2 AND target_key = ?3 AND revision > ?4 AND revision <= ?5
-             AND author_user_id <> 'editor' AND created_at >= ?6 ORDER BY revision",
+             AND author_user_id <> 'editor' AND author_user_id NOT LIKE 'guest:%' AND created_at >= ?6 ORDER BY revision",
         ).and_then(|mut stmt| stmt.query_map(
             params![LOCAL_USER, design, MAIN, after, through, now_ms() - 2500],
             |row| Ok(AgentEdit { author: row.get(0)?, at_ms: row.get(1)?, layer: row.get(2)? }),
@@ -1059,6 +1076,11 @@ impl Db {
     /// legacy inline representation.
     pub fn create_asset(&self, design: Option<&str>, name: &str, media_type: &str, bytes: &[u8]) -> Result<String, DbError> {
         let id = sheet_model::new_id("asset");
+        self.add_asset(design, &id, name, media_type, bytes)?;
+        Ok(id)
+    }
+
+    fn add_asset(&self, design: Option<&str>, id: &str, name: &str, media_type: &str, bytes: &[u8]) -> Result<(), DbError> {
         let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
             .map_err(sql("begin asset upload"))?;
         if let Some(design) = design && self.revision(design)?.is_none() {
@@ -1066,9 +1088,13 @@ impl Db {
         }
         let mut files = Vec::new();
         let result = (|| {
-            self.save_asset(design, &id, name, media_type, bytes, &mut files)?;
+            self.save_asset(design, id, name, media_type, bytes, &mut files)?;
             write.commit().map_err(sql("commit asset upload"))?;
-            Ok(id)
+            self.outbox.push(|| Outgoing {
+                edit: Edit::AddAsset { asset: AssetInfo { id: id.into(), name: name.into(), media_type: media_type.into(), size: bytes.len() as i64 } },
+                files: vec![bytes.to_vec()],
+            });
+            Ok(())
         })();
         if result.is_err() && !files.is_empty() {
             let _ = self.reclaim_asset_files(files.iter().map(String::as_str));
@@ -1107,6 +1133,7 @@ impl Db {
         if let Some(Some(key)) = key {
             self.reclaim_asset_files(std::iter::once(key.as_str()))?;
         }
+        self.outbox.push(|| Outgoing { edit: Edit::DeleteAsset { id: id.into() }, files: Vec::new() });
         Ok(())
     }
 
@@ -1150,7 +1177,7 @@ impl Db {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|source| DbError::Open { path: path.into(), source })?;
         conn.busy_timeout(BUSY_TIMEOUT).map_err(sql("set busy timeout"))?;
-        Db { conn, asset_dir: Some(path.with_file_name("assets")), shared: Arc::default(), focus_stamp: Default::default() }.asset_bytes(id)
+        Db { conn, asset_dir: Some(path.with_file_name("assets")), shared: Arc::default(), focus_stamp: Default::default(), outbox: Default::default() }.asset_bytes(id)
     }
 
     /// Opens the asset as a stream. Sidecar assets can go directly to an HTTP response.

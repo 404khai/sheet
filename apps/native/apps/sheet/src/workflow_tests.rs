@@ -46,9 +46,9 @@ fn a_new_branch_marks_uncommitted_designs_and_a_conflicted_merge_asks_for_a_side
     };
     let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
     let settle = |rt: &mut rune::Runtime<App>, done: &dyn Fn(&App) -> bool| {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let end = rune::time::Instant::now() + std::time::Duration::from_secs(20);
         while !done(&rt.state) {
-            assert!(std::time::Instant::now() < end, "{:?}", rt.state.editor().and_then(|e| e.status.clone()));
+            assert!(rune::time::Instant::now() < end, "{:?}", rt.state.editor().and_then(|e| e.status.clone()));
             crate::repository::poll(&mut rt.state, &mut rune::Tx::default());
             crate::repository::poll_uncommitted(&mut rt.state, &mut rune::Tx::default());
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -130,10 +130,10 @@ fn history_follows_git_and_puts_a_commit_back_after_confirming() {
         ed.set_right(db, crate::editor::RightTab::History);
     });
     let settle = |app: &mut App, done: &dyn Fn(&App) -> bool| {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let end = rune::time::Instant::now() + std::time::Duration::from_secs(20);
         while !done(app) {
             let ed = app.editor().expect("editor");
-            assert!(std::time::Instant::now() < end, "{:?} {:?}", ed.git.read, ed.status);
+            assert!(rune::time::Instant::now() < end, "{:?} {:?}", ed.git.read, ed.status);
             crate::repository::poll(app, &mut rune::Tx::default());
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -187,9 +187,9 @@ fn history_follows_git_and_puts_a_commit_back_after_confirming() {
     rt.state.with_home(|h, db| h.refresh(db));
     rt.frame(0.064);
     rt.click(crate::breadcrumb::BRANCH);
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let end = rune::time::Instant::now() + std::time::Duration::from_secs(20);
     let wait = |app: &mut App| while app.git_job.is_some() {
-        assert!(std::time::Instant::now() < end, "Git finishes");
+        assert!(rune::time::Instant::now() < end, "Git finishes");
         crate::repository::poll(app, &mut rune::Tx::default());
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
@@ -232,10 +232,10 @@ fn restoring_a_commit_asks_again_when_an_outside_edit_arrives_after_the_first_pr
         ed.set_right(db, crate::editor::RightTab::History);
     });
     let settle = |app: &mut App, done: &dyn Fn(&App) -> bool| {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let end = rune::time::Instant::now() + std::time::Duration::from_secs(20);
         while app.git_job.is_some() || !done(app) {
             let ed = app.editor().expect("editor");
-            assert!(std::time::Instant::now() < end, "{:?} {:?}", ed.git.read, ed.status);
+            assert!(rune::time::Instant::now() < end, "{:?} {:?}", ed.git.read, ed.status);
             crate::repository::poll(app, &mut rune::Tx::default());
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -1912,7 +1912,7 @@ fn native_exports_follow_the_page_and_rename_and_keep_images_without_the_databas
     app.create();
     let file = dir.path().join("offprint.html");
     app.with_editor(|ed, db| {
-        ed.import_images(db, &[poster], Some([120., 120.]));
+        ed.import_images(db, &[rune::FileHandle::from_path(poster)], Some([120., 120.]));
         let id = ed.selected.clone().expect("poster");
         let url = ed.assets[0].src();
         ed.patch_styles(db, &id, [("background-image".into(), Some(format!("url('{url}')")))].into(), "Backdrop");

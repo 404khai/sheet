@@ -40,17 +40,33 @@ Run these from `apps/native` after changing the viewer or its shared Rust code. 
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
-scripts/build-viewer.sh
+scripts/build-viewer.sh # builds the viewer and the editor; the editor needs clang
 cargo test --workspace
 ```
 
 Commit the regenerated `crates/sheet-server/viewer/` alongside its sources. Cargo embeds the HTML, compressed bindings and Wasm, so ordinary native builds and installed apps need no browser build tools. The marketing site serves no design traffic.
 
+### Edit links
+
+`apps/native/apps/web-editor` is the desktop editor itself (`apps/sheet`) compiled to WebAssembly, served at `/edit/<id>` as a bundle of its own. `sheet::LINKED` is true in that build and hides what needs a library, a file system or Cloudflare. A link is made with `Viewer::share` (view) or `Viewer::share_editing` (edit), and never changes kind. Only an edit link's token is accepted by `POST /design/<id>/edit`, `POST /design/<id>/export` and `GET /design/<id>/picture`; a view link gets 403 from each.
+
+- The page holds the one shared design in an in-memory SQLite database, so the editor runs unchanged. `Db::record_edits` keeps each change as a typed `sheet_db::remote::Edit`.
+- `apps/sheet/src/remote.rs` sends them one at a time and in order. The desktop applies each through the same checked transactions to the design as it is then, or refuses it with a reason, which undoes it on the page. Edits carry ids, so a resend is not applied twice.
+- What the desktop has is the truth. Each state from the live stream carries a `turn`, and the page shows that state with the edits it doesn't have yet applied on top.
+- Edit links stream the whole document, comments, grids and asset names. View links keep the filtered document in `sheet_model::guest`.
+- A page can't read its GPU back, so exports run on the desktop (`sheet_server::export`). Web pictures in them are fetched only from public addresses.
+
+To try both pages without Cloudflare, share a **copy** of a library on `localhost:4177`:
+
+```sh
+cargo run -p sheet-server --example share -- /path/to/copy/sheet.db
+```
+
 ### Rendering and compositor notes
 
 - `crates/sheet-render/src/paint.rs` translates every laid-out box into Rune elements with fills, per-side borders, border radii, shadows, linear/radial/conic gradients (tiled when `background-size` requests it), opacity layers, clipping, transforms, blur, inline SVG vector shapes, rich text with horizontally padded inline boxes (inline boxes use text line-height and omit top/bottom padding), and live shader frames.
 - `@container` rules resolve after a first layout pass measures each query container; resized query containers and combined CSS states restyle in Play without redundant hover layout passes.
-- **Compositor:** `LIQUID_GLASS_SETTING` is currently `false` on `main`, so `apps/sheet/src/main.rs` skips installing the inactive glass compositor at startup. Vibrancy (macOS per-view materials, Windows Mica, Linux Blur) is controlled independently via the **Vibrancy** switch in **Settings → General**.
+- **Compositor:** `LIQUID_GLASS_SETTING` is currently `false` on `main`, so `apps/sheet/src/lib.rs` skips installing the inactive glass compositor at startup. Vibrancy (macOS per-view materials, Windows Mica, Linux Blur) is controlled independently via the **Vibrancy** switch in **Settings → General**.
 
 ## Common commands
 

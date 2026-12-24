@@ -6,25 +6,25 @@
 use std::collections::BTreeMap;
 
 mod expr;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "parser"))]
 mod lower;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "parser"))]
 mod props;
 mod source;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "parser"))]
 mod syntax;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "parser")))]
 mod unparsed;
 
 pub use expr::{Expr, Value, attribute_prop, identifier, prop_local};
 pub use source::{Parameters, StyleValue, Usage, VariantParameter};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "parser"))]
 pub use lower::parse;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "parser"))]
 pub use props::{locals, parameters, variant_parameter};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "parser"))]
 pub use syntax::{function_range, single_component_name, usage};
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "parser")))]
 pub use unparsed::{function_range, locals, parameters, parse, single_component_name, usage, variant_parameter};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

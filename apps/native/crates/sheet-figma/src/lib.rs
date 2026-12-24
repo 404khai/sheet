@@ -57,8 +57,13 @@ pub fn from_path(path: &Path) -> Result<FigmaImport, String> {
     let file = std::fs::File::open(path)
         .map_err(|err| format!("Couldn't open {} ({err}).", path.display()))?;
     let bytes = read_bounded(file, MAX_FILE, "The .fig file")?;
-    let mut import = from_fig(&bytes)?;
-    import.name = path
+    from_named(&path.to_string_lossy(), &bytes)
+}
+
+/// Reads a `.fig` file that was opened as `name`.
+pub fn from_named(name: &str, bytes: &[u8]) -> Result<FigmaImport, String> {
+    let mut import = from_fig(bytes)?;
+    import.name = Path::new(name)
         .file_stem()
         .and_then(|stem| stem.to_str())
         .map(str::trim)

@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{Live, TextEdit};
+use rune::{FileHandle, Live, TextEdit};
 use crate::motion::Motion;
 use crate::history::{Step, can_rebase};
 use sheet_css::StyledTree;
@@ -601,45 +601,7 @@ pub enum RightTab {
     Export,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExportFormat {
-    Png,
-    Jpg,
-    Webp,
-    Svg,
-    Pdf,
-    Html,
-    Json,
-}
-
-impl ExportFormat {
-    pub const ALL: [ExportFormat; 7] = [
-        ExportFormat::Png,
-        ExportFormat::Jpg,
-        ExportFormat::Webp,
-        ExportFormat::Svg,
-        ExportFormat::Pdf,
-        ExportFormat::Html,
-        ExportFormat::Json,
-    ];
-
-    pub fn ext(self) -> &'static str {
-        match self {
-            ExportFormat::Png => "png",
-            ExportFormat::Jpg => "jpg",
-            ExportFormat::Webp => "webp",
-            ExportFormat::Svg => "svg",
-            ExportFormat::Pdf => "pdf",
-            ExportFormat::Html => "html",
-            ExportFormat::Json => "json",
-        }
-    }
-
-    /// A picture of the design (with a scale), rather than code.
-    pub fn is_image(self) -> bool {
-        matches!(self, ExportFormat::Png | ExportFormat::Jpg | ExportFormat::Webp | ExportFormat::Svg | ExportFormat::Pdf)
-    }
-}
+pub use sheet_server::export::{Format as ExportFormat, Request};
 
 /// A file name from a design name, as the TS export names its downloads.
 pub fn slug(name: &str) -> String {
@@ -1141,50 +1103,36 @@ impl Editor {
         self.refresh_comments(db);
     }
 
-    /// The file the Export tab makes: its bytes and a file name.
-    pub fn export_file(&self, db: &Db) -> Result<(Vec<u8>, String), String> {
+    /// The file the Export tab makes, and its name.
+    pub fn export_request(&self, db: &Db) -> Result<(String, Request), String> {
         if self.export_format != ExportFormat::Json && self.export_selection && !self.additional_selection.is_empty() {
             return Err("Group the selected layers to export them together, or choose Page.".into());
         }
+        let selected = self.selected.clone().filter(|_| self.export_selection && self.export_format != ExportFormat::Json);
+        let base = match &selected {
+            Some(id) => self.layer_file_base(id),
+            None => slug(&db.design_name(&self.design.id).map_err(|e| say(&e))?),
+        };
+        Ok((format!("{base}.{}", self.export_format.ext()), Request {
+            format: self.export_format, root: selected.or_else(|| self.page.clone()), scale: self.export_scale, embed_fonts: self.export_embed_fonts,
+        }))
+    }
+
+    /// Makes files here, as (file name, bytes).
+    pub fn export(&self, db: &Db, files: Vec<(String, Request)>) -> Result<Vec<(String, Vec<u8>)>, String> {
         // Exports need every image now; the shared store would leave decoding ones out.
         let images = self.images.synchronous();
-        let current_name = db.design_name(&self.design.id).map_err(|e| say(&e))?;
-        let selected = self.selected.clone().filter(|_| self.export_selection);
-        let base = selected.as_deref().map_or_else(|| slug(&current_name), |id| self.layer_file_base(id));
-        let root = selected.or_else(|| self.page.clone());
-        let name = |ext: &str| format!("{base}.{ext}");
-        match self.export_format {
-            ExportFormat::Html => {
-                let mut doc = self.doc.clone();
-                if doc.name != current_name { Arc::make_mut(&mut doc).name = current_name; }
-                let options = sheet_server::web_export::Options { embed_fonts: self.export_embed_fonts, full_css: false };
-                let export = sheet_server::web_export::export(db, &doc, root.as_deref(), sheet_model::code::Styling::Inline, None, options)?;
-                Ok((export.code.into_bytes(), name("html")))
-            }
-            ExportFormat::Json => {
-                let base = slug(&current_name);
-                let mut doc = self.doc.clone();
-                if doc.name != current_name { Arc::make_mut(&mut doc).name = current_name; }
-                serde_json::to_vec_pretty(&*doc).map(|b| (b, format!("{base}.json"))).map_err(|e| e.to_string())
-            }
-            ExportFormat::Svg => {
-                let opts = sheet_render::CaptureOptions { root: root.as_deref(), width: 1440.0, pixel_ratio: self.export_scale, format: sheet_render::ImageFormat::Png, images: &images };
-                sheet_render::vector::svg(self.doc.clone(), &opts).map(|v| (v.svg.into_bytes(), name("svg"))).map_err(|e| e.to_string())
-            }
-            ExportFormat::Pdf => {
-                let opts = sheet_render::CaptureOptions { root: root.as_deref(), width: 1440.0, pixel_ratio: self.export_scale, format: sheet_render::ImageFormat::Jpeg, images: &images };
-                sheet_render::vector::pdf(self.doc.clone(), &opts).map(|bytes| (bytes, name("pdf"))).map_err(|e| e.to_string())
-            }
-            f @ (ExportFormat::Png | ExportFormat::Jpg | ExportFormat::Webp) => {
-                let format = match f {
-                    ExportFormat::Png => sheet_render::ImageFormat::Png,
-                    ExportFormat::Webp => sheet_render::ImageFormat::Webp,
-                    _ => sheet_render::ImageFormat::Jpeg,
-                };
-                let opts = sheet_render::CaptureOptions { root: root.as_deref(), width: 1440.0, pixel_ratio: self.export_scale, format, images: &images };
-                sheet_render::capture(self.doc.clone(), &opts).map(|c| (c.bytes, name(f.ext()))).map_err(|e| e.to_string())
-            }
-        }
+        let name = db.design_name(&self.design.id).map_err(|e| say(&e))?;
+        let mut doc = self.doc.clone();
+        if doc.name != name { Arc::make_mut(&mut doc).name = name; }
+        let many = files.len() > 1;
+        files.into_iter().map(|(name, file)| file.run(db, &doc, &images).map_err(|e| if many { format!("{name} failed ({e})") } else { e }).map(|bytes| (name, bytes))).collect()
+    }
+
+    #[cfg(test)]
+    pub fn export_file(&self, db: &Db) -> Result<(Vec<u8>, String), String> {
+        let file = self.export_request(db)?;
+        self.export(db, vec![file])?.pop().map(|(name, bytes)| (bytes, name)).ok_or_else(|| "nothing was made".into())
     }
 
     /// The selected layer's export presets, or why they could not be read.
@@ -1226,8 +1174,8 @@ impl Editor {
         slug(&self.doc.layer_name(id))
     }
 
-    /// Every file the selected layer's presets make, as (file name, bytes).
-    pub fn export_layer_files(&self) -> Result<Vec<(String, Vec<u8>)>, String> {
+    /// Every file the selected layer's presets make.
+    pub fn layer_export_requests(&self) -> Result<Vec<(String, Request)>, String> {
         let Some(id) = self.selected.as_deref() else { return Err("Select a layer to export.".into()) };
         let presets = self.export_presets()?;
         if presets.is_empty() {
@@ -1238,17 +1186,15 @@ impl Editor {
         if !dupes.is_empty() {
             return Err(format!("Two presets would both write {}. Give one a different suffix.", dupes.join(", ")));
         }
-        let images = self.images.synchronous();
-        presets.iter().map(|p| {
-            let format = if p.format == PresetFormat::Png || p.format == PresetFormat::Svg { sheet_render::ImageFormat::Png } else { sheet_render::ImageFormat::Jpeg };
-            let opts = sheet_render::CaptureOptions { root: Some(id), width: 1440.0, pixel_ratio: f32::from(p.scale.get()), format, images: &images };
-            let bytes = match p.format {
-                PresetFormat::Png | PresetFormat::Jpg => sheet_render::capture(self.doc.clone(), &opts).map(|c| c.bytes),
-                PresetFormat::Svg => sheet_render::vector::svg(self.doc.clone(), &opts).map(|v| v.svg.into_bytes()),
-                PresetFormat::Pdf => sheet_render::vector::pdf(self.doc.clone(), &opts),
+        Ok(presets.iter().map(|p| {
+            let format = match p.format {
+                PresetFormat::Png => ExportFormat::Png,
+                PresetFormat::Jpg => ExportFormat::Jpg,
+                PresetFormat::Svg => ExportFormat::Svg,
+                PresetFormat::Pdf => ExportFormat::Pdf,
             };
-            bytes.map(|b| (p.file_name(&base), b)).map_err(|e| format!("{} failed ({e})", p.file_name(&base)))
-        }).collect()
+            (p.file_name(&base), Request { format, root: Some(id.to_owned()), scale: f32::from(p.scale.get()), embed_fonts: false })
+        }).collect())
     }
 
     pub fn refresh_assets(&mut self, db: &Db) {
@@ -1259,22 +1205,21 @@ impl Editor {
         }
     }
 
-    pub fn import_images(&mut self, db: &Db, paths: &[std::path::PathBuf], at: Option<[f32; 2]>) {
-        self.load_images(db, paths, at.map(ImagePlacement::Drop));
+    pub fn import_images(&mut self, db: &Db, files: &[FileHandle], at: Option<[f32; 2]>) {
+        self.load_images(db, files, at.map(ImagePlacement::Drop));
     }
 
-    pub fn drop_images(&mut self, db: &Db, paths: &[std::path::PathBuf], at: Option<[f32; 2]>) {
-        self.load_images(db, paths, Some(at.map_or(ImagePlacement::Automatic, ImagePlacement::Drop)));
+    pub fn drop_images(&mut self, db: &Db, files: &[FileHandle], at: Option<[f32; 2]>) {
+        self.load_images(db, files, Some(at.map_or(ImagePlacement::Automatic, ImagePlacement::Drop)));
     }
 
-    fn load_images(&mut self, db: &Db, paths: &[std::path::PathBuf], placement: Option<ImagePlacement>) {
+    fn load_images(&mut self, db: &Db, files: &[FileHandle], placement: Option<ImagePlacement>) {
         let mut problems = Vec::new();
         let mut offset = 0.0;
         let mut batch = None;
-        for path in paths {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Asset".into());
-            let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-            let media = match ext.as_str() {
+        for file in files {
+            let name = file.name().to_owned();
+            let media = match crate::files::extension(file).as_str() {
                 "png" => "image/png",
                 "jpg" | "jpeg" => "image/jpeg",
                 "gif" => "image/gif",
@@ -1286,12 +1231,12 @@ impl Editor {
             };
             let result = (|| -> Result<(), String> {
                 use std::io::Read;
-                let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-                if file.metadata().map_err(|e| e.to_string())?.len() > Db::MAX_ASSET_BYTES as u64 {
+                let reader = file.reader().map_err(|e| e.to_string())?;
+                if file.size().is_some_and(|size| size > Db::MAX_ASSET_BYTES as u64) {
                     return Err(format!("{name} exceeds the 1 GiB file limit"));
                 }
                 let mut bytes = Vec::new();
-                file.take(Db::MAX_ASSET_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                reader.take(Db::MAX_ASSET_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
                 if bytes.len() > Db::MAX_ASSET_BYTES {
                     return Err(format!("{name} exceeds the 1 GiB file limit"));
                 }
@@ -1481,7 +1426,7 @@ impl Editor {
         true
     }
 
-    fn relayout(&mut self) {
+    pub(crate) fn relayout(&mut self) {
         self.stop_motion();
         self.layout_document();
     }

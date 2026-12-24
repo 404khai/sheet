@@ -133,14 +133,14 @@ const RELINK: FileAction = ("file/relink", "Review Component Links…", crate::r
 const PROJECT: FileAction = ("file/open-project", "Open Folder…", crate::projects::open);
 
 pub(crate) const HTML: FileAction = ("file/import-html", "Import HTML…", |_, tx| {
-    tx.open_files(rune::FileDialogOptions { title: "Import HTML".into(), ..Default::default() }.filter("HTML", &["html", "htm"]),
+    crate::files::pick(tx, rune::FileDialogOptions { title: "Import HTML".into(), ..Default::default() }.filter("HTML", &["html", "htm"]),
         |s: &mut App, result, tx| {
             match result {
-                Ok(Some(paths)) => {
+                Ok(Some(files)) => {
                     if s.editor().is_none() {
                         NEW_DESIGN.2(s, tx);
                     }
-                    s.with_editor(|e, db| e.open_html(db, &paths));
+                    s.with_editor(|e, db| e.open_html(db, &files));
                 }
                 Ok(None) => {}
                 Err(error) => match &mut s.screen {
@@ -259,19 +259,23 @@ pub fn file_button(t: &Theme) -> El {
         let item = |(id, title, _): FileAction| Item::new(id, title);
         let keys = &app.prefs.shortcuts;
         let editing = app.editor().is_some();
-        app.open_menu(Menu::new("file/menu", |app, picked, tx| {
+        let menu = Menu::new("file/menu", |app, picked, tx| {
             if let Some((_, _, action)) = std::iter::once(NEW_DESIGN).chain(IMPORTS).chain(MORE)
                 .find(|(id, _, _)| *id == picked)
             {
                 action(app, tx);
             }
-        })
-        .item(item(NEW_DESIGN).icon(&solid::FILE_PLUS).keys(keys, Command::New))
-        .separator()
-        .item(item(FIGMA_LINK).icon(&solid::LINK).keys(keys, Command::FigmaLink))
-        .item(item(FIGMA_FILE).icon(&solid::FILE_IMPORT).keys(keys, Command::FigmaFile))
-        .item(item(RELINK).icon(&solid::LINK))
-        .item(item(HTML).icon(&solid::CODE_XML).keys(keys, Command::Html))
+        });
+        let menu = if crate::LINKED {
+            menu.item(item(FIGMA_FILE).icon(&solid::FILE_IMPORT).keys(keys, Command::FigmaFile))
+        } else {
+            menu.item(item(NEW_DESIGN).icon(&solid::FILE_PLUS).keys(keys, Command::New))
+                .separator()
+                .item(item(FIGMA_LINK).icon(&solid::LINK).keys(keys, Command::FigmaLink))
+                .item(item(FIGMA_FILE).icon(&solid::FILE_IMPORT).keys(keys, Command::FigmaFile))
+                .item(item(RELINK).icon(&solid::LINK))
+        };
+        let menu = menu.item(item(HTML).icon(&solid::CODE_XML).keys(keys, Command::Html))
         .separator()
         .item(item(RULERS).icon(&solid::RULER).keys(keys, Command::Rulers))
         .item(item(PIXEL_GRID).icon(&solid::GRID_3X3).keys(keys, Command::PixelGrid))
@@ -280,7 +284,8 @@ pub fn file_button(t: &Theme) -> El {
         .item(item(WRAP_LAYOUT).icon(&solid::FRAME).keys(keys, Command::Wrap).enabled(editing))
         .separator()
         .item(item(DOCS).icon(&solid::BOOK_OPEN))
-        .item(item(REPORT_BUG).icon(&solid::BUG)));
+        .item(item(REPORT_BUG).icon(&solid::BUG));
+        app.open_menu(menu);
     })
 }
 

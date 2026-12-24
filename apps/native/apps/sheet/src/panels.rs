@@ -28,6 +28,12 @@ fn note(t: &Theme, text: &str) -> El {
 /// Git's view of the design: what is uncommitted, then the commits that touched it.
 pub fn history(t: &Theme, ed: &Editor) -> El {
     let body = col().w_full().gap(8.0).px(12.0).py(10.0);
+    if crate::LINKED {
+        let body = body.child(if ed.git.read.is_some() { commits(t, ed) } else {
+            label("This design isn’t in a Git project on the owner’s desktop.", ty::SM, t.muted_fg).wrap().w_full()
+        });
+        return col().key("history").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body);
+    }
     let body = match &ed.files {
         None => body.child(crate::projects::library_only(t, ed)),
         Some(files) => {
@@ -71,7 +77,7 @@ fn commits(t: &Theme, ed: &Editor) -> El {
         .child(col().grow(1.0).min_w(0.0).gap(2.0)
             .child(label(now, ty::MEDIUM, t.ink))
             .child(label(on.clone(), ty::XS, t.muted_fg).truncate().help_when_truncated(&on)));
-    if let Some(last) = log.commits.first().filter(|_| log.changes == Changes::Uncommitted).cloned() {
+    if let Some(last) = log.commits.first().filter(|_| log.changes == Changes::Uncommitted && !crate::LINKED).cloned() {
         top = top.child(crate::widgets::icon_button(t, "history/compare-now", "split-diff", "See what changed since the last commit")
             .label("See uncommitted changes")
             .on_press(move |s: &mut App| crate::repository::compare_now(s, last.clone())));
@@ -89,13 +95,14 @@ fn commits(t: &Theme, ed: &Editor) -> El {
                 .child(label(ago(commit.at_ms), ty::XS, t.muted_fg)))
             .child(row().w_full().items_center().gap(8.0)
                 .child(label(format!("{short} · {}", commit.author), ty::XS, t.muted_fg).truncate().grow(1.0).min_w(0.0))
-                .child(crate::widgets::icon_button(t, &format!("history/compare/{}", commit.hash), "split-diff", "See what this commit changed")
+                // The files a commit holds stay with the owner.
+                .children((!crate::LINKED).then(|| crate::widgets::icon_button(t, &format!("history/compare/{}", commit.hash), "split-diff", "See what this commit changed")
                     .label("See what this commit changed")
-                    .on_press(move |s: &mut App| crate::repository::compare_commit(s, shown.clone(), before.clone())))
-                .child(ghost(t, &format!("history/restore/{}", commit.hash), if confirming { "Restore now?" } else { "Restore" })
+                    .on_press(move |s: &mut App| crate::repository::compare_commit(s, shown.clone(), before.clone()))))
+                .children((!crate::LINKED).then(|| ghost(t, &format!("history/restore/{}", commit.hash), if confirming { "Restore now?" } else { "Restore" })
                     .help("Put the design back as it was in this commit. Nothing is committed.")
                     .fill(if confirming { t.destructive.alpha(0.15) } else { Color::TRANSPARENT })
-                    .on_press(move |s: &mut App| crate::repository::restore(s, restored.clone()))));
+                    .on_press(move |s: &mut App| crate::repository::restore(s, restored.clone())))));
         let dot = el().fill(t.surface).border(1.5, t.muted_fg.alpha(0.6));
         body = body.child(row().key(format!("history/{}", commit.hash)).w_full().gap(8.0).child(rail(t, dot, false, k == last)).child(entry));
     }
@@ -129,9 +136,16 @@ const CODE_PREVIEW_LINES: usize = 60;
 const CODE_PREVIEW_COLUMNS: usize = 512;
 
 impl CodePreview {
-    fn of(ed: &Editor, db: &sheet_db::Db) -> Result<CodePreview, String> {
-        let (bytes, _) = ed.export_file(db)?;
-        let text = String::from_utf8_lossy(&bytes);
+    /// For the design and settings as they are now.
+    fn blank(ed: &Editor) -> CodePreview {
+        CodePreview {
+            doc: std::sync::Arc::downgrade(&ed.doc), root: export_root(ed), format: ed.export_format,
+            embed_fonts: ed.export_embed_fonts, text: String::new(),
+        }
+    }
+
+    fn with(self, bytes: &[u8]) -> CodePreview {
+        let text = String::from_utf8_lossy(bytes);
         let total = text.lines().count();
         // A single embedded image can be megabytes of Base64 on one line. Only
         // shape a bounded preview, while Save and Copy keep the full output.
@@ -148,10 +162,7 @@ impl CodePreview {
         if total > CODE_PREVIEW_LINES {
             shown.push_str(&format!("\n… {} more lines in the file", total - CODE_PREVIEW_LINES));
         }
-        Ok(CodePreview {
-            doc: std::sync::Arc::downgrade(&ed.doc), root: export_root(ed), format: ed.export_format,
-            embed_fonts: ed.export_embed_fonts, text: shown,
-        })
+        CodePreview { text: shown, ..self }
     }
 
     fn current(&self, ed: &Editor) -> bool {
@@ -285,29 +296,43 @@ pub fn export_png(s: &mut App, tx: &mut rune::Tx) {
 }
 
 fn save_export(s: &mut App, tx: &mut rune::Tx) {
-    let Some(e) = s.editor() else { return };
-    let Ok(db) = &s.db else { return };
-    let (bytes, name) = match e.export_file(db) {
-        Ok(export) => export,
-        Err(err) => {
-            if let Some(e) = s.editor_mut() {
-                e.status = Some(format!("The export could not be made ({err}). The design is unchanged."));
-            }
-            return;
-        }
+    make_export(s, tx, |s, name, bytes, tx| crate::files::save(s, tx, name, bytes));
+}
+
+/// Makes the file the Export tab describes and hands it over with its name.
+fn make_export(s: &mut App, tx: &mut rune::Tx, then: impl FnOnce(&mut App, String, Vec<u8>, &mut rune::Tx) + Send + 'static) {
+    let (Some(e), Ok(db)) = (s.editor(), &s.db) else { return };
+    let file = match e.export_request(db) {
+        Ok(file) => file,
+        Err(err) => return export_failed(s, &err),
     };
-    let options = rune::FileDialogOptions { title: "Export".into(), file_name: Some(name), ..Default::default() };
-    tx.save_file(options, move |s: &mut App, result, _| {
-        let message = match result {
-            Ok(Some(path)) => Some(match std::fs::write(&path, &bytes) {
-                Ok(()) => format!("Exported {}.", path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()),
-                Err(e) => format!("Could not write {} ({e}).", path.display()),
-            }),
-            Ok(None) => None,
-            Err(err) => Some(format!("The save dialog could not open ({err}).")),
-        };
-        if let Some(e) = s.editor_mut() {
-            e.status = message;
+    crate::files::export(s, tx, vec![file], move |s, made, tx| match made {
+        Ok(files) => if let Some((name, bytes)) = files.into_iter().next() { then(s, name, bytes, tx); },
+        Err(err) => export_failed(s, &err),
+    });
+}
+
+fn export_failed(s: &mut App, err: &str) {
+    if let Some(e) = s.editor_mut() {
+        e.status = Some(format!("The export could not be made ({err}). The design is unchanged."));
+    }
+}
+
+/// The owner's desktop draws the preview a page can't.
+fn preview_image(s: &mut App, tx: &mut rune::Tx) {
+    let Some(ed) = s.editor_mut() else { return };
+    let root = if ed.export_selection { ed.selected.clone().or_else(|| ed.page.clone()) } else { ed.page.clone() };
+    // Preview again is how a failed image is retried; it fetches in the background.
+    ed.images.retry_failed();
+    if !crate::LINKED { return draw_export_preview(ed, root); }
+    let doc = std::sync::Arc::downgrade(&ed.doc);
+    let file = crate::editor::Request { format: ExportFormat::Png, root: root.clone(), scale: 1.0, embed_fonts: false };
+    crate::files::export(s, tx, vec![("preview".into(), file)], move |s, made, _| {
+        let Some(ed) = s.editor_mut() else { return };
+        let drawn = made.and_then(|files| files.first().map(|(_, png)| sheet_render::capture::decode_png(png).map_err(|e| e.to_string())).unwrap_or_else(|| Err("nothing was drawn".into())));
+        match drawn {
+            Ok(pixels) => ed.export_preview = Some(ExportPreview { doc, root, pixels, images: ImagesShown::All }),
+            Err(err) => ed.status = Some(format!("Could not preview the image ({err}).")),
         }
     });
 }
@@ -381,21 +406,15 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
     let mut actions = row().key("export/actions").gap(6.0).flex_wrap().child(save);
     if ed.export_format == ExportFormat::Png {
         actions = actions.child(ghost(t, "export/copy", "Copy PNG").on_press(|s: &mut App, tx: &mut rune::Tx| {
-            s.with_editor(|e, db| match e.export_file(db).ok().and_then(|(bytes, _)| rune::ClipboardImage::from_png(bytes)) {
+            make_export(s, tx, |s, _, bytes, tx| match rune::ClipboardImage::from_png(bytes) {
                 Some(img) => tx.copy_rich(rune::ClipboardContent::default().with_image(img)),
-                None => e.status = Some("The image could not be copied (too large for the clipboard, or it could not render). Try 1× or Export….".into()),
+                None => s.show_error("The image could not be copied (too large for the clipboard, or it could not render). Try 1× or Export….".into()),
             });
         }));
     }
     if image {
         let root = if ed.export_selection { ed.selected.as_ref().or(ed.page.as_ref()) } else { ed.page.as_ref() };
-        actions = actions.child(ghost(t, "export/preview", "Canvas preview").on_press(|s: &mut App| {
-            let Some(ed) = s.editor_mut() else { return };
-            let root = if ed.export_selection { ed.selected.clone().or_else(|| ed.page.clone()) } else { ed.page.clone() };
-            // Preview again is how a failed image is retried; it fetches in the background.
-            ed.images.retry_failed();
-            draw_export_preview(ed, root);
-        }));
+        actions = actions.child(ghost(t, "export/preview", "Canvas preview").on_press(preview_image));
         if let Some(preview) = ed.export_preview.as_ref().filter(|preview| {
             preview.root.as_ref() == root && std::sync::Weak::ptr_eq(&preview.doc, &std::sync::Arc::downgrade(&ed.doc))
         }) {
@@ -412,10 +431,11 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
             _ => {}
         }
     } else {
-        actions = actions.child(ghost(t, "export/code-preview", "Preview").on_press(|s: &mut App| {
-            s.with_editor(|ed, db| match CodePreview::of(ed, db) {
-                Ok(preview) => ed.export_code_preview = Some(preview),
-                Err(err) => ed.status = Some(format!("Could not preview the code ({err}). The design is unchanged.")),
+        actions = actions.child(ghost(t, "export/code-preview", "Preview").on_press(|s: &mut App, tx: &mut rune::Tx| {
+            let Some(ed) = s.editor() else { return };
+            let preview = CodePreview::blank(ed);
+            make_export(s, tx, move |s, _, bytes, _| if let Some(ed) = s.editor_mut() {
+                ed.export_code_preview = Some(preview.with(&bytes));
             });
         }));
         if let Some(preview) = ed.export_code_preview.as_ref().filter(|p| p.current(ed)) {

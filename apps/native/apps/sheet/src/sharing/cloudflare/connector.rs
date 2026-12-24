@@ -4,7 +4,8 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use rune::time::Instant;
 use serde_json::Value;
 
 static EXITED: Mutex<Vec<(Instant, String)>> = Mutex::new(Vec::new());

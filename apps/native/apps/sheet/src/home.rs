@@ -71,7 +71,7 @@ pub struct Home {
     pub projects: Vec<sheet_db::repository::projects::Project>,
     /// The current project's checked-out branch.
     pub branch: Option<String>,
-    pub branch_checked: Option<std::time::Instant>,
+    pub branch_checked: Option<rune::time::Instant>,
     pub by_name: bool,
     pub list_view: bool,
     /// Thumbnails by design id.
@@ -601,7 +601,7 @@ fn delete_dialog(t: &Theme, name: &str) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+    use rune::time::Instant;
 
     fn home_with(db: &sheet_db::Db) -> Home {
         let mut home = Home::new(sheet_render::Images::default(), sheet_shaders::Player::spawn(), None);

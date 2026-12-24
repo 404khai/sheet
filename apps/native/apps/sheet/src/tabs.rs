@@ -76,9 +76,9 @@ fn design_tab(t: &Theme, app: &App, id: &str, name: &str, on: bool, reduced: boo
     tab_shell(t, format!("tab/{id}"), on).pl(10.0).pr(5.0).w(180.0).min_w(64.0).shrink()
         .help(if on { "Double-click to rename".to_owned() } else { name.to_owned() })
         .children(mark)
-        .children(sharing.then(|| icon("share", 12., t.success).help("Sharing a view-only link")))
+        .children(sharing.then(|| icon("share", 12., t.success).help("Sharing a link")))
         .child(name_el.grow(1.0))
-        .child(close)
+        .children((!crate::LINKED).then_some(close))
         .on_press(move |s: &mut App| s.open(&open_id))
         .on_double_press(move |s: &mut App| {
             if let Some(e) = s.editor_mut() {

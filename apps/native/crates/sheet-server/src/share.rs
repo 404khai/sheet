@@ -1,5 +1,6 @@
-//! One dedicated, read-only loopback listener for the owner's hostname.
-//! Each tab owns a revocable link. Neither a design ID nor another tab's
+//! One dedicated loopback listener for the owner's hostname.
+//! Each tab owns a revocable link, which lets guests view the design or, when the owner chose so,
+//! edit it. Only an edit link's token is ever accepted for a write. Neither a design ID nor another tab's
 //! credential grants access to a design. Guests hold one stream each, which
 //! carries the design's drawable layers and then every change to them.
 use std::collections::HashMap;
@@ -10,15 +11,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use sheet_db::{Db, b64};
+use sheet_db::{Db, b64, remote::Beside};
 use sheet_model::Document;
 pub use sheet_model::guest::Guest;
 use sheet_model::guest::{Git, Held};
 use tiny_http::{Method, Request, Response, Server};
 
+mod edit;
+mod export;
 mod git;
 mod image;
 mod stream;
+#[cfg(test)]
+mod edit_tests;
 #[cfg(test)]
 mod tests;
 
@@ -102,6 +107,7 @@ pub struct Viewer {
 }
 
 struct State {
+    path: std::path::PathBuf,
     host: String,
     probe: String,
     links: Mutex<HashMap<String, Arc<Design>>>,
@@ -119,6 +125,7 @@ pub struct Link {
 
 struct Design {
     target: Target,
+    editable: bool,
     room: Mutex<Room>,
     scene: Mutex<Scene>,
     /// Signalled when the scene, the room or the accent changes.
@@ -142,6 +149,8 @@ struct Scene {
     shown: Option<(i64, Arc<Document>)>,
     held: Held,
     git: Arc<Git>,
+    /// Kept for guests who edit.
+    beside: Arc<Beside>,
 }
 
 impl Scene {
@@ -179,6 +188,7 @@ impl Viewer {
         socket.set_write_timeout(Some(GUEST_TTL)).map_err(|_| "Could not limit viewer write time. Restart Sheet and try again.")?;
         let server = Arc::new(Server::from_listener(listener, None).map_err(|_| busy())?);
         let state = Arc::new(State {
+            path: path.into(),
             host,
             probe: random_key()?,
             links: Mutex::default(),
@@ -223,11 +233,23 @@ impl Viewer {
         for design in lock(&self.state.links).values() { design.touch(); }
     }
 
+    /// A link whose guests only view.
     pub fn share(&self, target: Target) -> Result<Link, String> {
+        self.link(target, false)
+    }
+
+    /// A link whose guests change the design too. They get all of it, with the hidden layers,
+    /// components and comments that viewers never see.
+    pub fn share_editing(&self, target: Target) -> Result<Link, String> {
+        self.link(target, true)
+    }
+
+    fn link(&self, target: Target, editable: bool) -> Result<Link, String> {
         if !valid_id(&target.design) { return Err("This design has an invalid ID. Duplicate it and share the copy.".into()); }
         let token = random_key()?;
         let design = Arc::new(Design {
             target,
+            editable,
             room: Mutex::default(),
             scene: Mutex::default(),
             changed: Condvar::new(),
@@ -246,8 +268,11 @@ impl Viewer {
 impl Link {
     pub fn url(&self) -> String {
         // The secret share ID stays out of the request path and proxy URL logs.
-        format!("https://{}/design/{}#{}", self.state.host, self.design.target.design, self.token)
+        let page = if self.design.editable { "edit" } else { "design" };
+        format!("https://{}/{page}/{}#{}", self.state.host, self.design.target.design, self.token)
     }
+
+    pub fn editable(&self) -> bool { self.design.editable }
 
     pub fn guests(&self) -> Vec<Guest> {
         lock(&self.design.room).active(Instant::now())
@@ -256,6 +281,8 @@ impl Link {
     /// Shows guests the document as the owner's tab has it now, saved or not, with `layers`
     /// moved `by`. Costs nothing when neither changed.
     pub fn show(&self, revision: i64, document: &Arc<Document>, layers: impl FnOnce() -> Vec<String>, by: [f32; 2]) {
+        // Editors get what is saved, which their own edits build on.
+        if self.design.editable { return; }
         let mut scene = lock(&self.design.scene);
         let same = scene.shown.as_ref().is_some_and(|(r, doc)| *r == revision && Arc::ptr_eq(doc, document));
         if same && scene.held.by == by { return; }
@@ -318,6 +345,11 @@ fn reply(status: u16, mime: &'static str, data: impl Into<Arc<[u8]>>) -> Reply {
     reply_kept(status, mime, PRIVATE, data)
 }
 
+/// Says why in words the guest is shown.
+fn refused(status: u16, reason: &str) -> Reply {
+    reply(status, "text/plain; charset=utf-8", reason.as_bytes())
+}
+
 fn error(status: u16) -> Reply {
     reply(status, "text/plain", "Unavailable".as_bytes())
 }
@@ -342,8 +374,8 @@ fn valid_guest(key: &str) -> bool {
 }
 
 impl State {
-    fn accepts(&self, req: &Request) -> bool {
-        req.method() == &Method::Get && header(req, "Host").is_some_and(|h| h.eq_ignore_ascii_case(&self.host))
+    fn accepts(&self, req: &Request, method: &Method) -> bool {
+        req.method() == method && header(req, "Host").is_some_and(|h| h.eq_ignore_ascii_case(&self.host))
     }
 
     fn authorized(&self, req: &Request, id: &str) -> Option<Arc<Design>> {
@@ -354,7 +386,15 @@ impl State {
     fn respond(self: &Arc<Self>, db: &Db, req: Request, downloads: &image::Downloads) {
         let action = req.url().strip_prefix("/design/").and_then(|p| p.split_once('/'));
         let reply = match action {
-            _ if !self.accepts(&req) => error(404),
+            Some((id, "edit")) if self.accepts(&req, &Method::Post) => match self.authorized(&req, id) {
+                Some(design) if design.editable => return self.edit(design, req),
+                _ => error(403),
+            },
+            Some((id, "export")) if self.accepts(&req, &Method::Post) => match self.authorized(&req, id) {
+                Some(design) if design.editable => return self.export(design, req),
+                _ => error(403),
+            },
+            _ if !self.accepts(&req, &Method::Get) => error(404),
             Some((id, "live")) => match self.open_stream(db, &req, id) {
                 Ok(stream) => return stream.run(req),
                 Err(503) => {
@@ -368,6 +408,10 @@ impl State {
                 Some(design) => return design.image(db, req, downloads),
                 None => error(403),
             },
+            Some((id, "picture")) => match self.authorized(&req, id) {
+                Some(design) if design.editable => design.picture(db, &req),
+                _ => error(403),
+            },
             _ => self.handle(&req),
         };
         if !self.stopped.load(Ordering::Acquire) {
@@ -378,10 +422,14 @@ impl State {
     fn handle(&self, req: &Request) -> Reply {
         static JS: OnceLock<Arc<[u8]>> = OnceLock::new();
         static WASM: OnceLock<Arc<[u8]>> = OnceLock::new();
+        static EDITOR_JS: OnceLock<Arc<[u8]>> = OnceLock::new();
+        static EDITOR: OnceLock<Arc<[u8]>> = OnceLock::new();
         let url = req.url();
         match url.split_once('?').map_or(url, |(path, _)| path) {
             "/viewer.js" => return packed("text/javascript", JS.get_or_init(|| include_bytes!("../viewer/viewer.js.gz").as_slice().into()).clone()),
             "/viewer.wasm" => return packed("application/wasm", WASM.get_or_init(|| include_bytes!("../viewer/viewer.wasm.gz").as_slice().into()).clone()),
+            "/editor.js" => return packed("text/javascript", EDITOR_JS.get_or_init(|| include_bytes!("../viewer/editor.js.gz").as_slice().into()).clone()),
+            "/editor.wasm" => return packed("application/wasm", EDITOR.get_or_init(|| include_bytes!("../viewer/editor.wasm.gz").as_slice().into()).clone()),
             "/.well-known/sheet-viewer" => return reply(200, "text/plain", self.probe.as_bytes()),
             path => {
                 if let Some(face) = path.strip_prefix("/font/") {
@@ -393,9 +441,11 @@ impl State {
                 }
             }
         }
-        let Some(path) = url.strip_prefix("/design/") else { return error(404) };
-        if valid_id(path) {
+        if url.strip_prefix("/design/").is_some_and(valid_id) {
             return reply(200, "text/html; charset=utf-8", &include_bytes!("../viewer/index.html")[..]);
+        }
+        if url.strip_prefix("/edit/").is_some_and(valid_id) {
+            return reply(200, "text/html; charset=utf-8", &include_bytes!("../viewer/editor.html")[..]);
         }
         error(404)
     }
@@ -435,7 +485,7 @@ impl Design {
             Ok(Some(revision)) => revision,
             Ok(None) => {
                 let mut scene = lock(&self.scene);
-                if scene.saved.take().is_some() {
+                if scene.saved.take().is_some() || self.editable {
                     scene.turn += 1;
                     drop(scene);
                     self.changed.notify_all();
@@ -444,6 +494,7 @@ impl Design {
             }
             Err(_) => return Err(503),
         };
+        if self.editable { return self.refresh_whole(db, assets); }
         let current = |scene: &Scene| scene.saved.as_ref().is_some_and(|(r, _)| *r >= revision) && scene.assets >= assets;
         if current(&lock(&self.scene)) { return Ok(()); }
         let (revision, document) = db.live_document(id).map_err(|_| 410u16)?;

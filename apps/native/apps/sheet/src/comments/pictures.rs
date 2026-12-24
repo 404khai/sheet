@@ -3,18 +3,18 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
-use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
-use rune::{ClipboardContent, El, Pixels, SurfaceFit, Tx, col, el, row};
+use rune::{ClipboardContent, El, FileHandle, Pixels, SurfaceFit, Tx, col, el, row};
 use sheet_db::{
     Comment, Db,
     comments::{Attachment, IMAGE_EDGE, ImageSize, MAX_IMAGES, NewImage},
 };
 
 use super::{App, Editor, Theme, label, mo, ty};
+use crate::files::DropFiles;
 use crate::icons::icon;
 use crate::widgets::{icon_button, modal};
 
@@ -61,7 +61,7 @@ pub(super) struct Draft {
 }
 
 enum Source {
-    Files(Vec<PathBuf>),
+    Files(Vec<FileHandle>),
     Paste(rune::ClipboardImage),
 }
 
@@ -104,10 +104,10 @@ fn load(source: Source) -> Result<Vec<NewImage>, String> {
         Source::Paste(image) => Ok(vec![prepare("Pasted image.png".into(), image.png())?]),
         Source::Files(files) => files
             .into_iter()
-            .map(|path| {
-                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            .map(|file| {
+                let name = file.name().to_owned();
                 let mut bytes = Vec::new();
-                std::fs::File::open(&path)
+                file.reader()
                     .and_then(|file| file.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes))
                     .map_err(|e| format!("Could not read {name} ({e}). Choose the file again."))?;
                 prepare(name, &bytes)
@@ -206,6 +206,8 @@ impl Editor {
                     Ok(px) => {
                         pics.saved.insert(pic.id.clone(), px);
                     }
+                    // A page asks the owner for it, and draws it when it comes.
+                    Err(_) if crate::LINKED => {}
                     Err(e) => self.status = Some(e),
                 }
             }
@@ -213,6 +215,23 @@ impl Editor {
         pics.saved.retain(|id, _| keep.contains(id.as_str()));
         if pics.preview.as_ref().is_some_and(|(pic, _)| !keep.contains(pic.id.as_str())) {
             pics.preview = None;
+        }
+    }
+
+    /// Comment pictures this copy has no bytes for, with the thread each is in.
+    #[cfg(target_arch = "wasm32")]
+    pub fn missing_pictures(&self) -> Vec<(String, Attachment)> {
+        let saved = &self.comment_ui.pictures.saved;
+        self.comments.iter().flat_map(|c| c.messages.iter().flat_map(|m| &m.attachments).map(|pic| (c.id.clone(), pic.clone())))
+            .filter(|(_, pic)| !saved.contains_key(&pic.id)).collect()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn show_picture(&mut self, thumbnail: bool, pic: Attachment, png: &[u8]) {
+        match pixels(png) {
+            Ok(px) if thumbnail => { self.comment_ui.pictures.saved.insert(pic.id, px); }
+            Ok(px) => self.comment_ui.pictures.preview = Some((pic, px)),
+            Err(e) => self.status = Some(e),
         }
     }
 
@@ -237,13 +256,13 @@ fn choose(s: &mut App, slot: Composer, tx: &mut Tx) {
     let anchor = ed.comment_ui.pending.clone();
     let opts =
         rune::FileDialogOptions { title: "Attach pictures".into(), ..Default::default() }.filter("Images", TYPES);
-    tx.open_files(opts, move |s: &mut App, result, tx| {
+    crate::files::pick(tx, opts, move |s: &mut App, result, tx| {
         let Some(ed) = s.editor_mut() else { return };
         if ed.design.id != design || ed.comment_ui.active != thread || ed.comment_ui.pending != anchor {
             return;
         }
         match result {
-            Ok(Some(paths)) => attach(s, slot, Source::Files(paths), tx),
+            Ok(Some(files)) => attach(s, slot, Source::Files(files), tx),
             Ok(None) => {}
             Err(e) => {
                 ed.status = Some(format!("Could not open the picker ({e}). Drop a picture on the comment instead."))
@@ -256,7 +275,7 @@ pub(super) fn paste(s: &mut App, slot: Composer, content: &ClipboardContent, tx:
     if let Some(image) = content.image() {
         attach(s, slot, Source::Paste(image.clone()), tx);
     } else if !content.files().is_empty() {
-        attach(s, slot, Source::Files(content.files().to_vec()), tx);
+        attach(s, slot, Source::Files(content.files().iter().map(FileHandle::from_path).collect()), tx);
     } else {
         return false;
     }
@@ -289,7 +308,7 @@ pub(super) fn composer(t: &Theme, ed: &Editor, slot: Composer, field: El, send: 
     let mut form = col()
         .w_full()
         .gap(6.)
-        .on_drop_files(move |s: &mut App, files, tx| attach(s, slot, Source::Files(files.to_vec()), tx))
+        .on_files(move |s: &mut App, files, _, tx| attach(s, slot, Source::Files(files), tx))
         .accepts_extensions(TYPES);
     if draft.has_row() {
         let mut strip = row().w_full().gap(6.).items_center();
@@ -350,6 +369,8 @@ pub(super) fn attachments(t: &Theme, ed: &Editor, thread: &str, pics: &[Attachme
             None => icon_button(t, &key, "image", "Try opening this picture"),
         };
         strip = strip.child(button.on_press(move |s: &mut App| {
+            #[cfg(target_arch = "wasm32")]
+            if crate::web::fetch_picture(s, &id, &image) { return; }
             s.with_editor(|ed, db| {
                 match db
                     .comment_image(&ed.design.id, &id, &image.id, ImageSize::Full)
@@ -403,12 +424,12 @@ mod tests {
     #[track_caller]
     fn finish(rt: &mut Runtime<App>, slot: Composer, time: f64) {
         rt.frame(time);
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let deadline = rune::time::Instant::now() + Duration::from_secs(3);
         rt.update(|app, tx| {
             let ed = app.editor_mut().expect("editor");
             assert!(slot.draft(ed).loading.is_some(), "the input accepted the image");
             while !ed.poll_comment_pictures(tx) {
-                assert!(std::time::Instant::now() < deadline, "thumbnail took too long");
+                assert!(rune::time::Instant::now() < deadline, "thumbnail took too long");
                 std::thread::yield_now();
             }
             assert_eq!(slot.draft(ed).images.len(), 1, "{:?}", ed.status);

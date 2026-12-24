@@ -1,5 +1,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 
 use grafta_model::{
     AxisSizing, Color, CornerRadii, Dimension, Effect, EffectType, Fill, FillType, GradientStop,
@@ -10,8 +14,11 @@ use grafta_schema::Guid;
 use serde_json::Value;
 use url::Url;
 
-use crate::{FigmaImport, MAX_IMAGE, read_bounded};
+use crate::{FigmaImport, MAX_IMAGE};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::read_bounded;
 
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_JSON: u64 = 64 * 1024 * 1024;
 const IMAGE_PHASE_LIMIT: Duration = Duration::from_secs(20);
 const MAX_MEDIA_TOTAL: u64 = 256 * 1024 * 1024;
@@ -63,6 +70,12 @@ fn valid_file_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= 128 && key.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn fetch(_: &FileLink, _: &str) -> Result<FigmaImport, String> {
+    Err("A browser cannot read Figma links yet. Copy the layers in Figma and paste them here, or import a .fig file.".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 /// Fetch through Figma's REST API. The personal access token is sent only to api.figma.com.
 pub fn fetch(link: &FileLink, token: &str) -> Result<FigmaImport, String> {
     if token.trim().is_empty()
@@ -86,6 +99,7 @@ pub fn fetch(link: &FileLink, token: &str) -> Result<FigmaImport, String> {
     )
 }
 
+#[cfg_attr(target_arch = "wasm32", expect(dead_code, reason = "a page has no Figma link import"))]
 fn fetch_with(
     link: &FileLink,
     mut api: impl FnMut(&str) -> Result<Value, String>,
@@ -169,6 +183,7 @@ fn valid_asset(src: &str) -> bool {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn request_json(agent: &ureq::Agent, endpoint: &str, token: &str) -> Result<Value, String> {
     use ureq::Error::Status;
     let response = agent.get(endpoint).set("X-Figma-Token", token).call().map_err(|error| match error {

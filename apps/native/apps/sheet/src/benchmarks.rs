@@ -1,7 +1,7 @@
 //! Repeatable editor workload, including the Rune frame following each action.
 
 use std::fmt::Write;
-use std::time::Instant;
+use rune::time::Instant;
 
 use sheet_db::{Applied, Db};
 use sheet_model::{Node, Operation, Transaction, html::Target, ops::NodePatch};

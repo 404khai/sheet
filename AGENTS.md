@@ -26,6 +26,9 @@ apps/native/crates/sheet-server MCP over Streamable HTTP (127.0.0.1:4100) and st
 apps/native/crates/sheet-icons  Hugeicons and Lucide data, search, svg nodes
 apps/native/crates/sheet-shaders Paper shaders: GLSL → WGSL via naga, GPU renderer, live player
 apps/native/crates/sheet-setup  Writes MCP config for Claude Code, Codex, Cursor, opencode, VS Code, Pi, …
+apps/native/apps/viewer         The page a view-only link opens (WebAssembly)
+apps/native/apps/web-editor     The page an edit link opens: apps/sheet compiled to WebAssembly
+apps/native/crates/sheet-web    What both pages share: link access, requests to the desktop, picture decoding
 apps/site                       The website (Vite + React, Cloudflare)
 skills/sheet-design-guide       The agent skill; copy changes to ~/.agents/skills and ~/.claude/skills
 docs                            Project documentation, README images, legal pages (privacy, terms)

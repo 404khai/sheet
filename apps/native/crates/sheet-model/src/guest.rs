@@ -64,6 +64,13 @@ pub struct Update {
     pub you: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accent: Option<String>,
+    /// For a guest who edits: moves with every state sent, so they know which of their edits
+    /// this one has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u64>,
+    /// For a guest who edits: the comments, grids and assets, as the library writes them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub beside: Option<serde_json::Value>,
 }
 
 /// The difference between two documents.
@@ -89,6 +96,7 @@ impl Change {
             change.gone = old.nodes.keys().filter(|id| !new.nodes.contains_key(id)).cloned().collect();
         }
         if old.name != new.name || old.roots != new.roots || old.metadata != new.metadata || old.instances != new.instances
+            || old.components != new.components
             || old.stylesheet_order != new.stylesheet_order || old.stylesheets != new.stylesheets
         {
             change.rest = Some(Box::new(new.project(new.roots.clone(), [])));

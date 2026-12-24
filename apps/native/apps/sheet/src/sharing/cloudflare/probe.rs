@@ -2,7 +2,8 @@
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use rune::time::Instant;
 use serde_json::Value;
 use ureq::OrAnyStatus;
 

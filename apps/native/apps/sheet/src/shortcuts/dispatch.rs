@@ -40,6 +40,7 @@ impl Command {
 
     pub fn run(self, s: &mut App, tx: &mut Tx) -> bool {
         use Command::*;
+        if !self.available() { return false; }
         match self {
             Settings | Shortcuts => {
                 s.palette = None;

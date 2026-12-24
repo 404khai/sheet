@@ -1,4 +1,4 @@
-use std::time::Instant;
+use rune::time::Instant;
 use rune::{Anim, Color, El, ScrollSpec, TextEdit, TextStyle, Transition, Tx, col, el, row, text_input};
 use sheet_server::share::Guest;
 
@@ -6,7 +6,7 @@ use super::{Choices, LivePanel, Phase, Session, Sharing};
 use crate::editor::Editor;
 use crate::icons::icon;
 use crate::theme::{Theme, control, elevation, mo, rim, ty};
-use crate::widgets::{Felt, ghost, icon_button, label, primary, primary_icon};
+use crate::widgets::{Seg, segmented, Felt, ghost, icon_button, label, primary, primary_icon};
 use crate::App;
 
 fn avatar(guest: &Guest) -> El {
@@ -39,10 +39,10 @@ fn audience(t: &Theme, guests: &[Guest]) -> (f32, El) {
         .child(label(format!("+{extra}"), ty::SM, t.muted_fg).key("share/more")))
 }
 
-pub fn button(t: &Theme, ed: &Editor) -> El {
+pub fn button(t: &Theme, _: &App, ed: &Editor) -> El {
     let live = ed.sharing.live();
     let title = if live { "Live" } else { "Share" };
-    let help = if live { "Manage live link" } else { "Share a view-only link" };
+    let help = if live { "Manage live link" } else { "Share a link to this design" };
     control(t, row().key("share/open").h(28.).px(10.).gap(6.).items_center(), 9.)
         .label(help).help(help).hover_brightness(if t.dark { 1.14 } else { 0.97 })
         .focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
@@ -86,15 +86,23 @@ fn actions(t: &Theme, submit: El) -> El {
         .child(submit)
 }
 
-fn access(t: &Theme) -> El {
-    row().key("share/access").w_full().gap(9.)
-        .child(icon("eye", 15., t.muted_fg))
-        .child(label("Anyone with the link can inspect all pages, live edits and this design’s Git history. Closing the tab ends sharing.", ty::SM, t.muted_fg)
-            .grow(1.).min_w(0.).wrap())
+fn access(t: &Theme, edit: bool) -> El {
+    let option = |id: &str, label: &str| Seg { id: id.into(), icon: None, label: label.into(), help: None };
+    let choice = segmented(t, "share/access/choice", vec![option("view", "Can view"), option("edit", "Can edit")], if edit { "edit" } else { "view" },
+        |s: &mut App, id, _| if let Some(ed) = s.editor_mut() { ed.sharing.edit = id == "edit"; });
+    let (glyph, text) = if edit {
+        ("pen-tool", "Anyone with the link can change this design. They get all of it: hidden layers, components, interactions, comments and Git history. Edits save to your library while this tab is open.")
+    } else {
+        ("eye", "Anyone with the link can inspect all pages, live edits and this design’s Git history. Closing the tab ends sharing.")
+    };
+    col().key("share/access").w_full().gap(10.).child(choice)
+        .child(row().w_full().gap(9.).child(icon(glyph, 15., t.muted_fg))
+            .child(label(text, ty::SM, t.muted_fg).grow(1.).min_w(0.).wrap()))
 }
 
-fn address(t: &Theme, host: &str, live: bool) -> El {
-    let text = if live { format!("{host}/design/…") } else { host.to_owned() };
+fn address(t: &Theme, host: &str, page: Option<&str>) -> El {
+    let live = page.is_some();
+    let text = page.map_or_else(|| host.to_owned(), |page| format!("{host}/{page}/…"));
     row().grow(1.).min_w(0.).h(34.).radius(10.).continuous_corners().fill(t.field).border(1., t.field_edge).items_center().px(10.).gap(8.)
         .child(icon(if live { "link" } else { "globe" }, 15., t.muted_fg))
         .child(label(text, ty::SM, t.ink).help(host.to_owned()).truncate().grow(1.).min_w(0.))
@@ -115,13 +123,14 @@ fn title(t: &Theme, ed: &Editor, heading: &str) -> El {
 }
 
 fn details(t: &Theme, ed: &Editor, session: &Session, compact: bool) -> El {
+    let edits = session.link.editable();
     let copied = matches!(session.copy, Some((_, Ok(()))));
     let copy_button = primary_icon(t, "share/copy", if copied { "check" } else { "copy" }, if copied { "Copied" } else { "Copy link" })
         .w(100.).on_press(copy);
     let mut panel = col().key("share/details").w_full().shrink().min_h(0.).px(14.).py(14.).gap(12.)
-        .child(title(t, ed, "View-only link"))
+        .child(title(t, ed, if edits { "Edit link" } else { "View-only link" }))
         .child(row().w_full().gap(8.).items_center()
-            .child(address(t, session.connection.viewer.host(), true)).child(copy_button))
+            .child(address(t, session.connection.viewer.host(), Some(if edits { "edit" } else { "design" }))).child(copy_button))
         .children(matches!(session.copy, Some((_, Err(())))).then(|| {
             label("Couldn’t copy the link. Check clipboard access and try again.", ty::SM, t.destructive)
                 .key("share/copy-error").w_full().wrap()
@@ -200,11 +209,11 @@ fn change(t: &Theme, title: &'static str) -> El {
     ghost(t, "share/change", title).on_press(|s: &mut App| Sharing::begin(s, false))
 }
 
-fn confirm(t: &Theme, host: &str, can_change: bool) -> El {
+fn confirm(t: &Theme, host: &str, can_change: bool, edit: bool) -> El {
     col().key("share/confirm").w_full().gap(13.)
         .child(row().w_full().items_center().gap(8.)
-            .child(address(t, host, false)).children(can_change.then(|| change(t, "Change"))))
-        .child(access(t))
+            .child(address(t, host, None)).children(can_change.then(|| change(t, "Change"))))
+        .child(access(t, edit))
         .child(actions(t, primary_icon(t, "share/create", "link", "Start sharing").on_press(Sharing::submit)))
 }
 
@@ -232,7 +241,7 @@ fn options(t: &Theme, names: impl Iterator<Item = String>, selected: Option<usiz
     list
 }
 
-fn choose(t: &Theme, choices: &Choices, selected: Option<usize>, subdomain: &TextEdit, compact: bool) -> El {
+fn choose(t: &Theme, choices: &Choices, selected: Option<usize>, subdomain: &TextEdit, edit: bool, compact: bool) -> El {
     let mut panel = col().key("share/choose").w_full().shrink().min_h(0.).gap(8.);
     let (action, enabled) = match choices {
         Choices::Accounts(items) => {
@@ -267,7 +276,7 @@ fn choose(t: &Theme, choices: &Choices, selected: Option<usize>, subdomain: &Tex
             }
             panel = panel.child(label("Sheet creates a DNS record and tunnel in Cloudflare. Both remain after sharing stops.", ty::SM, t.muted_fg)
                     .key("share/dns").wrap().w_full())
-                .child(access(t));
+                .child(access(t, edit));
             ("Set up & share", zone.is_some() && error.is_none())
         }
     };
@@ -310,10 +319,10 @@ fn setup(t: &Theme, ed: &Editor, compact: bool) -> Option<El> {
         Phase::Discovering(_) => ("discover", "Share design", progress(t, share, "Checking Cloudflare access…")),
         Phase::Choose(choices, index) => {
             let step = if matches!(choices, Choices::Accounts(_)) { "accounts" } else { "domains" };
-            (step, "Set up sharing", choose(t, choices, *index, &share.subdomain, compact))
+            (step, "Set up sharing", choose(t, choices, *index, &share.subdomain, share.edit, compact))
         }
-        Phase::Saved(saved) => ("saved", "Share design", confirm(t, &saved.host, true)),
-        Phase::Reuse(connection) => ("reuse", "Share design", confirm(t, connection.viewer.host(), false)),
+        Phase::Saved(saved) => ("saved", "Share design", confirm(t, &saved.host, true, share.edit)),
+        Phase::Reuse(connection) => ("reuse", "Share design", confirm(t, connection.viewer.host(), false, share.edit)),
         Phase::Preparing(_) => ("prepare", "Starting sharing", progress(t, share, "Preparing your link…")),
         Phase::SettingUp(_) => ("setup", "Setting up sharing", progress(t, share, "Creating the Cloudflare tunnel…")),
         Phase::Connecting(..) => ("connect", "Starting sharing", progress(t, share, "Verifying the connection…")),

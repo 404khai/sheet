@@ -1,0 +1,14 @@
+[package]
+name = "sheet-web-editor"
+description = "The desktop editor in a browser, for links that let a guest edit."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+sheet = { path = "../sheet" }
+wasm-bindgen = "0.2"

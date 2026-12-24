@@ -10,7 +10,8 @@ use cloudflare::{Choices, Connector, Prepared, Saved, Site};
 use sheet_server::share::{Guest, Link, Target, Viewer};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use rune::time::Instant;
 
 use crate::{App, editor::Editor};
 
@@ -82,6 +83,8 @@ pub struct Sharing {
     angle: f32,
     subdomain: rune::TextEdit,
     zone: Option<String>,
+    /// Whether the next link lets guests edit.
+    edit: bool,
 }
 
 impl Sharing {
@@ -117,6 +120,7 @@ impl Sharing {
             let mut subdomain = rune::TextEdit::new(prefix);
             subdomain.set_selection(0, subdomain.text.len());
             ed.sharing = Self {
+                edit: ed.sharing.edit,
                 angle: 0.,
                 subdomain,
                 zone: address.map(|(_, zone)| zone.to_owned()).or_else(|| ed.sharing.zone.take()),
@@ -169,7 +173,7 @@ impl Sharing {
             return Err("This design is no longer available. Reopen the design and retry.".into());
         }
         let target = Target { design: id.into(), page: page.clone() };
-        let link = connection.viewer.share(target)?;
+        let link = if self.edit { connection.viewer.share_editing(target)? } else { connection.viewer.share(target)? };
         let now = Instant::now();
         Ok(Phase::Live(Box::new(Session {
             link, connection, guests: vec![], panel: LivePanel::Started(now), copy: None,

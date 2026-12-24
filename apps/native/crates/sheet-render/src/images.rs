@@ -198,6 +198,8 @@ pub struct Images {
     remote_via: Option<Box<Images>>,
     /// Asks the owner for an image, which arrives through [`Images::supply`].
     ask: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    /// Fetches web images in place of this process's own client.
+    download: Option<AssetSource>,
 }
 
 impl Default for Images {
@@ -209,7 +211,7 @@ impl Default for Images {
 impl Images {
     /// `background`: load remote images on a thread instead of inline.
     pub fn new(assets: AssetSource, background: bool) -> Images {
-        Images { slots: Arc::default(), sync_done: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, decode_side: MAX_SIDE, sources: Sources::All, remote_via: None, ask: None }
+        Images { slots: Arc::default(), sync_done: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, decode_side: MAX_SIDE, sources: Sources::All, remote_via: None, ask: None, download: None }
     }
 
     /// A store that decodes nothing itself: `ask` is told each source once, and the owner
@@ -250,6 +252,11 @@ impl Images {
     /// Agent screenshots may resolve web images, but not paths on the host filesystem.
     pub fn web(assets: AssetSource) -> Images {
         Images { sources: Sources::Web, ..Images::new(assets, false) }
+    }
+
+    /// [`Images::web`] with web images fetched by `download`, which decides the addresses it reaches.
+    pub fn web_through(assets: AssetSource, download: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static) -> Images {
+        Images { download: Some(Arc::new(download)), ..Images::web(assets) }
     }
 
     /// Resolve only this revision's assets inline. Remote images use the
@@ -349,7 +356,7 @@ impl Images {
     /// A store reading the same assets that decodes inline, for exports: they need every
     /// image now, not on a later frame. It starts with the images this one has decoded.
     pub fn synchronous(&self) -> Images {
-        let warm = Images { sources: self.sources, ..Images::new(self.assets.clone(), false) };
+        let warm = Images { sources: self.sources, download: self.download.clone(), ..Images::new(self.assets.clone(), false) };
         if let (Ok(mine), Ok(mut theirs)) = (self.slots.lock(), warm.slots.lock()) {
             for (&side, entries) in mine.iter() {
                 let ready = entries.iter().filter(|(_, e)| matches!(e.slot, Slot::Ready { .. }));
@@ -376,7 +383,7 @@ impl Images {
         Images {
             wake: self.wake.clone(),
             sources: self.sources,
-            ..Images::new(self.assets.clone(), self.background)
+            download: self.download.clone(), ..Images::new(self.assets.clone(), self.background)
         }
     }
 
@@ -389,7 +396,7 @@ impl Images {
             remote_via: Some(Box::new(self.clone())),
             // A tile waiting on an HTTP image observes the batch's generation.
             generation: self.generation.clone(),
-            ..Images::new(self.assets.clone(), false)
+            download: self.download.clone(), ..Images::new(self.assets.clone(), false)
         }
     }
 
@@ -533,6 +540,7 @@ impl Images {
             let store = Arc::downgrade(&self.slots);
             let sync_done = self.sync_done.clone();
             let assets = Arc::downgrade(&self.assets);
+            let download = self.download.clone();
             let generation = self.generation.clone();
             let wake = self.wake.clone();
             Decoders::queue(remote, Box::new(move |started| {
@@ -542,7 +550,7 @@ impl Images {
                     return;
                 }
                 let slot = if started {
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(&key, &assets, side)))
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(&key, &assets, download.as_ref(), side)))
                         .unwrap_or_else(|_| Slot::Failed(Failure { reason: "decoding", detail: format!("decoding {} stopped unexpectedly", short(&key)) }))
                 } else {
                     Slot::Failed(Failure { reason: "unavailable", detail: format!("could not start an image worker for {}", short(&key)) })
@@ -564,7 +572,7 @@ impl Images {
         let key: Arc<str> = Arc::from(src);
         entries.insert(key.clone(), Entry { slot: Slot::Loading(token), used });
         drop(slots);
-        let slot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(src, &self.assets, side)))
+        let slot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(src, &self.assets, self.download.as_ref(), side)))
             .unwrap_or_else(|_| Slot::Failed(Failure { reason: "decoding", detail: format!("decoding {} stopped unexpectedly", short(src)) }));
         let out = match &slot {
             Slot::Ready { pixels, size } => Some((pixels.clone(), *size)),
@@ -663,6 +671,12 @@ pub fn download(src: &str) -> Option<Vec<u8>> {
     fetch_remote(src).ok().filter(|bytes| (bytes.len() as u64) < MAX_REMOTE_BYTES)
 }
 
+/// Only the owner's desktop can read pictures from other sites, so a page asks it for them.
+#[cfg(target_arch = "wasm32")]
+pub fn download(_: &str) -> Option<Vec<u8>> {
+    None
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn fetch_remote(src: &str) -> Result<Vec<u8>, Failure> {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
@@ -692,7 +706,7 @@ fn inline_bytes(rest: &str) -> Result<Vec<u8>, Failure> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn bytes_of(src: &str, assets: &AssetSource) -> Result<Vec<u8>, Failure> {
+fn bytes_of(src: &str, assets: &AssetSource, download: Option<&AssetSource>) -> Result<Vec<u8>, Failure> {
     if let Some(id) = asset_id(src) {
         return assets(id).ok_or_else(|| Failure { reason: "missing", detail: format!("asset {id} is not in this database") });
     }
@@ -700,7 +714,10 @@ fn bytes_of(src: &str, assets: &AssetSource) -> Result<Vec<u8>, Failure> {
         return inline_bytes(rest);
     }
     if src.starts_with("http://") || src.starts_with("https://") {
-        return fetch_remote(src);
+        return match download {
+            Some(download) => download(src).ok_or_else(|| Failure { reason: "unavailable", detail: format!("could not fetch {src}") }),
+            None => fetch_remote(src),
+        };
     }
     let path = src.strip_prefix("file://").unwrap_or(src);
     std::fs::read(path).map_err(|e| Failure {
@@ -797,8 +814,8 @@ fn drawn_svg(bytes: &[u8], side: u32) -> Result<(Pixels, (f32, f32)), ImageError
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Decodes `src`, scaled down to fit `side` px a side.
-fn load(src: &str, assets: &AssetSource, side: u32) -> Slot {
-    let bytes = match bytes_of(src, assets) {
+fn load(src: &str, assets: &AssetSource, download: Option<&AssetSource>, side: u32) -> Slot {
+    let bytes = match bytes_of(src, assets, download) {
         Ok(b) => b,
         Err(e) => return Slot::Failed(e),
     };
@@ -821,7 +838,7 @@ fn load(src: &str, assets: &AssetSource, side: u32) -> Slot {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn load(src: &str, _: &AssetSource, _: u32) -> Slot {
+fn load(src: &str, _: &AssetSource, _: Option<&AssetSource>, _: u32) -> Slot {
     Slot::Failed(Failure { reason: "unavailable", detail: format!("could not load {} in a browser", short(src)) })
 }
 

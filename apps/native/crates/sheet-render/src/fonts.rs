@@ -11,6 +11,8 @@ use rune::text::fonts::collection::FontCollection;
 use rune::text::fonts::locale::FontStyle;
 
 mod catalog;
+#[cfg(any(target_arch = "wasm32", test))]
+mod names;
 pub use catalog::{Family, bundled, family_info};
 
 pub const CANVAS_INTER: &str = "Sheet Canvas Sans";
@@ -25,7 +27,10 @@ pub(crate) use embedded::INTER;
 #[cfg(not(target_arch = "wasm32"))]
 use embedded::FACES;
 #[cfg(target_arch = "wasm32")]
-static FACES: &[&[u8]] = &[];
+#[path = "fonts/embedded_web.rs"]
+mod embedded;
+#[cfg(target_arch = "wasm32")]
+pub use embedded::{WEB_FACES, WEB_FONT_LICENSE, WebFace};
 
 /// A bundled face as the browser viewer fetches it: the family name inside the file,
 /// and the file's name.
@@ -66,6 +71,7 @@ pub static FACE_FILES: &[FaceFile] = &[
 pub fn register() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        #[cfg(not(target_arch = "wasm32"))]
         for face in FACES {
             rune::text::add_static_font(face);
         }

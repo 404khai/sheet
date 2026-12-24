@@ -2,11 +2,12 @@
 //! only installs the completed revision; progress never exposes a partial import.
 
 use std::collections::BTreeMap;
+#[cfg(any(test, not(target_arch = "wasm32")))]
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc::{self, Receiver, TryRecvError}};
-use std::time::Instant;
+use rune::time::Instant;
 
-use rune::{El, TextEdit, Tx, col, row, text_input};
+use rune::{El, FileHandle, TextEdit, Tx, col, row, text_input};
 use sheet_db::{Applied, Db, ImportAsset};
 use sheet_figma::{FigmaImport, FileLink, Placement};
 use sheet_model::{Document, NodeId, Transaction};
@@ -27,7 +28,7 @@ enum Destination {
 
 enum Source {
     Clipboard(String),
-    Files(Vec<PathBuf>),
+    Files(Vec<FileHandle>),
     Link(FileLink, String),
 }
 
@@ -160,6 +161,24 @@ struct Job {
     advisories: Vec<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn own_thread(work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    std::thread::Builder::new().name("sheet-figma-import".into()).spawn(move || {
+        sheet_render::workers::background_thread();
+        work();
+    }).map(|_| ())
+}
+
+#[cfg(target_arch = "wasm32")]
+use sheet_render::workers::spawn_background as own_thread;
+
+fn read(file: &FileHandle) -> Result<FigmaImport, String> {
+    match file.path() {
+        Some(path) => sheet_figma::from_path(path),
+        None => sheet_figma::from_named(file.name(), &file.read_bytes().map_err(|err| format!("Couldn't open {} ({err}).", file.name()))?),
+    }
+}
+
 impl App {
     pub fn choose_figma_files(&mut self, tx: &mut Tx) {
         if self.figma_import_blocked() { return; }
@@ -169,9 +188,9 @@ impl App {
         }
         .filter("Figma Design", &["fig"]);
         let target = self.editor().map(Target::of);
-        tx.open_files(options, move |s: &mut App, result, _| match result {
-            Ok(Some(paths)) if !paths.is_empty() => {
-                s.start_figma_import_at(Source::Files(paths), Destination::Pages, target)
+        crate::files::pick(tx, options, move |s: &mut App, result, _| match result {
+            Ok(Some(files)) if !files.is_empty() => {
+                s.start_figma_import_at(Source::Files(files), Destination::Pages, target)
             }
             Ok(Some(_)) => {}
             Ok(None) => {}
@@ -179,9 +198,9 @@ impl App {
         });
     }
 
-    pub fn open_figma_files(&mut self, paths: Vec<PathBuf>) {
-        if !paths.is_empty() {
-            self.start_figma_import(Source::Files(paths), Destination::Pages);
+    pub fn open_figma_files(&mut self, files: Vec<FileHandle>) {
+        if !files.is_empty() {
+            self.start_figma_import(Source::Files(files), Destination::Pages);
         }
     }
 
@@ -249,31 +268,27 @@ impl App {
             return;
         }
         let names = match &source {
-            Source::Files(paths) => paths.iter().map(|path| path.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect(),
+            Source::Files(files) => files.iter().map(|file| file.name().to_owned()).collect(),
             Source::Clipboard(_) => vec!["Figma clipboard".into()],
             Source::Link(..) => vec!["Figma link".into()],
         };
-        let (sender, receiver) = mpsc::sync_channel(1);
+        // A page reads every file before the next poll takes the first.
+        let (sender, receiver) = mpsc::sync_channel(if crate::LINKED { names.len() } else { 1 });
         let worker = match source {
             Source::Clipboard(html) => sheet_render::workers::spawn_background(move || {
                 let _ = sender.send((None, sheet_figma::from_clipboard(&html)));
             }),
-            source => std::thread::Builder::new()
-                .name("sheet-figma-import".into())
-                .spawn(move || {
-                    sheet_render::workers::background_thread();
-                    if let Source::Link(link, token) = source {
-                        let _ = sender.send((None, sheet_figma::fetch(&link, &token)));
-                    } else if let Source::Files(paths) = source {
-                        for path in paths {
-                            let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
-                            let imported = sheet_render::workers::background(|| sheet_figma::from_path(&path));
-                            if sender.send((name, imported)).is_err() {
-                                break;
-                            }
-                        }
+            Source::Files(files) => own_thread(move || {
+                for file in files {
+                    let imported = sheet_render::workers::background(|| read(&file));
+                    if sender.send((Some(file.name().to_owned()), imported)).is_err() {
+                        break;
                     }
-                }).map(|_| ()),
+                }
+            }),
+            Source::Link(link, token) => own_thread(move || {
+                let _ = sender.send((None, sheet_figma::fetch(&link, &token)));
+            }),
         };
         match worker {
             Ok(_) => {
@@ -421,6 +436,31 @@ impl App {
             job.target = Some(Target::of(editor));
             crate::tabs::reveal_active(self, tx);
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            job.new_design = new_design;
+            let Some(target) = &job.target else { return };
+            let editor = match &mut self.screen {
+                Screen::Editor(editor) if editor.design.id == target.design => Some(editor.as_mut()),
+                _ => self
+                    .background
+                    .iter_mut()
+                    .find(|editor| editor.design.id == target.design)
+                    .map(Box::as_mut),
+            };
+            let result = match (&self.db, editor, result) {
+                (Ok(db), Some(editor), Ok(import)) => apply_figma(db, target, &import, &job.into, &editor.images, &job.progress),
+                (_, _, Err(error)) => Err(error),
+                _ => Err("The import's design was closed. Reopen it and import again.".into()),
+            };
+            self.finish_figma_apply(job, result);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.apply_on_worker(job, new_design, result);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_on_worker(&mut self, job: &mut Job, new_design: bool, result: Result<FigmaImport, String>) {
         let Some(target) = &job.target else { return };
         let editor = match &mut self.screen {
             Screen::Editor(editor) if editor.design.id == target.design => Some(editor.as_mut()),
@@ -1039,7 +1079,7 @@ mod tests {
         let mut time = 0.;
         let keys = if automatic { vec!["relink/close"] } else { vec!["relink/import/0", "relink/import/1", "relink/group/0", "relink/group/0", "relink/apply"] };
         for key in keys {
-            let start = std::time::Instant::now();
+            let start = rune::time::Instant::now();
             loop {
                 time += 0.1;
                 rt.update(|app, tx| { crate::relink::poll(app, tx); });
@@ -1210,7 +1250,7 @@ mod tests {
     #[test]
     #[ignore = "requires a published Figma .fig with at least 50 auto-layout frames and embedded images"]
     fn figma_reference_import_saves_large_file_and_images_under_ten_seconds() {
-        use std::time::Instant;
+        use rune::time::Instant;
 
         let fixture = std::env::var_os("SHEET_TEST_FIGMA_LARGE_FILE")
             .expect("path to Figma's Auto Layout Playground .fig");

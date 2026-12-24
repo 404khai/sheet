@@ -1,4 +1,5 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use rune::time::Instant;
 
 const TICK_DISTANCE: f64 = 24.0;
 const TICK_INTERVAL: Duration = Duration::from_millis(60);

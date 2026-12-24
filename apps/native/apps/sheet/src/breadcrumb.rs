@@ -2,7 +2,7 @@
 //! the project and branch.
 use std::path::PathBuf;
 
-use rune::{El, Tx, row};
+use rune::{El, row};
 use sheet_db::repository::projects::Project;
 
 use crate::{App, Screen};
@@ -63,11 +63,13 @@ pub fn project(t: &Theme, root: Option<&PathBuf>, max_width: f32) -> El {
 }
 
 pub fn branch(t: &Theme, name: &str, max_width: f32) -> El {
-    part(t, BRANCH, max_width, [
+    let chip = part(t, BRANCH, max_width, [
         icon("branch", 13., t.muted_fg),
         label(name.to_owned(), ty::MEDIUM, t.muted_fg).shrink().min_w(0.).truncate(),
     ])
-        .label(format!("Branch {name}")).help(format!("On {name}. Switch branch"))
+        .label(format!("Branch {name}"));
+    if crate::LINKED { return chip.help(format!("The owner’s project is on {name}")); }
+    chip.help(format!("On {name}. Switch branch"))
         .on_press(|app: &mut App| crate::repository::pick_branch(app, BRANCH))
 }
 
@@ -281,6 +283,7 @@ pub(crate) fn pick_design(app: &mut App, hidden_project: bool, hidden_branch: bo
 
 #[cfg(test)]
 mod tests {
+    use rune::Tx;
     use super::*;
 
     fn pick(app: &mut App, label: &str) {
@@ -361,7 +364,7 @@ mod tests {
         let mut app = App::init_at(":memory:".into(), true);
         app.db.as_ref().expect("db").open_project(folder.path()).expect("open");
         app.with_home(|h, db| h.refresh(db));
-        let pressed = std::time::Instant::now();
+        let pressed = rune::time::Instant::now();
         crate::repository::pick_branch(&mut app, BRANCH);
         while app.menu.is_none() && pressed.elapsed().as_secs() < 10 {
             crate::repository::poll(&mut app, &mut Tx::default());

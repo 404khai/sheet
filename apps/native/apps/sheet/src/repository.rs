@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use rune::time::Instant;
 
 use rune::{El, Pixels, TextEdit, Tx, col, el, row, text_input};
 use sheet_db::Db;
@@ -67,6 +68,8 @@ pub fn follow(root: Option<&Path>, branch: &mut Option<String>, checked: &mut Op
 }
 
 pub fn follow_branch(ed: &mut crate::editor::Editor) -> bool {
+    // The owner's desktop tells a page.
+    if crate::LINKED { return false; }
     let changed = follow(ed.files.as_ref().map(|f| f.root.as_path()), &mut ed.git.branch, &mut ed.git.branch_checked);
     if changed {
         // Restoring was confirmed for the other branch's files, even if this one's are the same.
@@ -160,6 +163,7 @@ fn git_dir(read: Option<&Read>, root: &Path) -> PathBuf {
 /// Keeps the log current while History is on screen, checking at most once a second.
 fn poll_log(app: &mut App, tx: &mut Tx) -> bool {
     const EVERY: Duration = Duration::from_secs(1);
+    if crate::LINKED { return false; }
     let wake = app.save_wake.clone();
     let Some(ed) = app.editor_mut().filter(|e| e.right_open && e.right == RightTab::History) else { return false };
     let Some((root, folder)) = ed.files.as_ref().filter(|f| !f.missing).and_then(|f| Some((f.root.clone(), f.folder.clone()?))) else {

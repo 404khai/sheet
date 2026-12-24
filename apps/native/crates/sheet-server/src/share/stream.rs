@@ -18,6 +18,8 @@ struct Sent {
     git: Arc<Git>,
     guests: Vec<Guest>,
     accent: String,
+    turn: u64,
+    beside: Arc<Beside>,
 }
 
 pub(super) struct Stream {
@@ -25,6 +27,8 @@ pub(super) struct Stream {
     design: Arc<Design>,
     key: String,
     you: String,
+    /// Who their comments are from.
+    author: String,
 }
 
 impl Drop for Stream {
@@ -73,7 +77,8 @@ impl State {
         self.streams.1.notify_all();
         drop(count);
         design.touch();
-        Ok(Stream { state: self.clone(), design, key: key.to_owned(), you })
+        let author = sheet_db::comments::agent_author(&you, key);
+        Ok(Stream { state: self.clone(), design, key: key.to_owned(), you, author })
     }
 }
 
@@ -114,7 +119,7 @@ impl Stream {
                 .unwrap_or_else(|e| e.into_inner());
             turn = scene.turn;
             let Some((document, shown)) = scene.document().filter(|_| !over()) else { return Ok(()) };
-            let (document, git) = (document.clone(), scene.git.clone());
+            let (document, git, beside) = (document.clone(), scene.git.clone(), scene.beside.clone());
             let (mut held, assets) = (if shown { scene.held.clone() } else { Held::default() }, scene.assets);
             drop(scene);
             let guests = {
@@ -123,7 +128,8 @@ impl Stream {
                 room.visit(&self.key, now);
                 room.active(now)
             };
-            let document = self.design.strip(&document);
+            let editable = self.design.editable;
+            let document = if editable { document } else { self.design.strip(&document) };
             held.layers.retain(|id| document.nodes.contains_key(id));
             if held.layers.is_empty() { held = Held::default(); }
             let accent = lock(&self.state.accent).clone();
@@ -138,6 +144,9 @@ impl Stream {
                 guests: (sent.guests != guests).then(|| guests.clone()),
                 you: sent.document.is_none().then(|| self.you.clone()),
                 accent: (sent.accent != accent).then(|| accent.clone()),
+                turn: (editable && sent.turn != turn).then_some(turn),
+                beside: (editable && (sent.document.is_none() || sent.beside != beside))
+                    .then(|| serde_json::to_value(beside.seen_by(&self.author)).map_err(std::io::Error::other)).transpose()?,
             };
             if let Some(before) = &sent.document && !Arc::ptr_eq(before, &document) {
                 change = self.design.change(before, &document);
@@ -158,7 +167,7 @@ impl Stream {
                 out.write_all(format!("data: {text}\n\n").as_bytes())?;
             }
             out.flush()?;
-            sent = Sent { document: Some(document), held, assets, git, guests, accent };
+            sent = Sent { document: Some(document), held, assets, git, guests, accent, turn, beside };
         }
     }
 }

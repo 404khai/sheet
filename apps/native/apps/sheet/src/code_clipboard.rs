@@ -204,12 +204,12 @@ impl crate::App {
 
 impl Editor {
     /// Opens HTML files onto the canvas, one import (and undo step) each.
-    pub fn open_html(&mut self, db: &Db, paths: &[std::path::PathBuf]) {
+    pub fn open_html(&mut self, db: &Db, files: &[rune::FileHandle]) {
         let mut problems = Vec::new();
         let mut opened = 0;
-        for path in paths {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let code = match std::fs::read_to_string(path) {
+        for file in files {
+            let name = file.name();
+            let code = match file.read_bytes().and_then(|bytes| String::from_utf8(bytes).map_err(std::io::Error::other)) {
                 Ok(c) => c,
                 Err(e) => {
                     problems.push(format!("{name} could not be read ({e})"));

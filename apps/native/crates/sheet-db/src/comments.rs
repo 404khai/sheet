@@ -4,6 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sheet_model::{Document, Node, NodeId, new_id, pages::PageId};
 
+use crate::remote::{self, Edit, Outgoing};
 use crate::{Db, DbError, LOCAL_USER, now_ms, sql};
 
 const SCHEMA: &str = r#"
@@ -419,6 +420,10 @@ pub enum ImageSize {
     Thumbnail,
 }
 
+fn picture_ids(images: &[NewImage]) -> Vec<String> {
+    images.iter().map(|_| new_id("picture")).collect()
+}
+
 fn dimensions(png: &[u8], max: u32) -> Result<(u32, u32), DbError> {
     if let Some(header) = png.get(..24)
         && header.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
@@ -669,6 +674,12 @@ impl Db {
     pub fn create_comment_with_images(
         &self, design: &str, new: NewComment<'_>, images: &[NewImage],
     ) -> Result<Comment, DbError> {
+        self.add_comment(design, (&new_id("comment"), &new_id("reply")), new, images, &picture_ids(images))
+    }
+
+    pub(super) fn add_comment(
+        &self, design: &str, (id, message): (&str, &str), new: NewComment<'_>, images: &[NewImage], ids: &[String],
+    ) -> Result<Comment, DbError> {
         let text = message_body(new.body, images)?;
         if new.markup.len() > 64 || new.markup.iter().any(|mark| !mark.valid()) {
             return Err(DbError::Invalid(
@@ -680,7 +691,6 @@ impl Db {
             .map(assigned)
             .transpose()?
             .unwrap_or(Status::Open);
-        let id = new_id("comment");
         let now = now_ms();
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
             .map_err(sql("begin comment"))?;
@@ -698,9 +708,16 @@ impl Db {
             ],
         )
         .map_err(sql("save comment thread"))?;
-        self.insert_message(&id, new.author, text, now, images)?;
-        let thread = self.comment(design, &id)?;
+        self.insert_message(id, message, new.author, text, now, images, ids)?;
+        let thread = self.comment(design, id)?;
         tx.commit().map_err(sql("commit comment"))?;
+        self.outbox.push(|| {
+            let (pictures, files) = remote::pictures(images, ids);
+            Outgoing { edit: Edit::Comment {
+                id: id.into(), message: message.into(), anchor: new.anchor.clone(), label: new.label.into(), body: text.into(),
+                markup: new.markup.clone(), pictures,
+            }, files }
+        });
         Ok(thread)
     }
 
@@ -711,6 +728,7 @@ impl Db {
                 params![id, design, LOCAL_USER],
             )
             .map_err(sql("delete comment"))?;
+        self.outbox.push(|| Outgoing { edit: Edit::DeleteComment { thread: id.into() }, files: Vec::new() });
         Ok(())
     }
 
@@ -821,16 +839,19 @@ impl Db {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn insert_message(
         &self,
         id: &str,
+        message: &str,
         author: &str,
         text: &str,
         at: i64,
         images: &[NewImage],
+        ids: &[String],
     ) -> Result<Message, DbError> {
         let mut message = Message {
-            id: new_id("reply"),
+            id: message.into(),
             author: display_author(author.into()),
             body: text.into(),
             created_at: at,
@@ -844,10 +865,9 @@ impl Db {
                 params![message.id, id, LOCAL_USER, author, text, at],
             )
             .map_err(sql("save reply"))?;
-        for image in images {
+        for (image, id) in images.iter().zip(ids.iter().cloned()) {
             let (width, height) = dimensions(&image.png, IMAGE_EDGE)?;
             dimensions(&image.thumbnail, 256)?;
-            let id = new_id("picture");
             self.conn.execute(
                 "INSERT INTO comment_image (id, message_id, user_id, name, width, height, png, thumbnail)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -932,12 +952,19 @@ impl Db {
     pub fn reply_with_images(
         &self, design: &str, id: &str, author: &str, text: &str, images: &[NewImage],
     ) -> Result<Message, DbError> {
+        self.add_reply(design, id, &new_id("reply"), author, text, images, &picture_ids(images))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn add_reply(
+        &self, design: &str, id: &str, message: &str, author: &str, text: &str, images: &[NewImage], ids: &[String],
+    ) -> Result<Message, DbError> {
         let text = message_body(text, images)?;
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
             .map_err(sql("begin reply"))?;
         let thread = self.comment(design, id)?;
         let now = now_ms();
-        let message = self.insert_message(id, author, text, now, images)?;
+        let message = self.insert_message(id, message, author, text, now, images, ids)?;
         if author == "user"
             && matches!(thread.status, Status::Open | Status::Assigned { .. })
             && let Some(agent) = mention(text)
@@ -953,6 +980,10 @@ impl Db {
                 .map_err(sql("update comment thread"))?;
         }
         tx.commit().map_err(sql("commit reply"))?;
+        self.outbox.push(|| {
+            let (pictures, files) = remote::pictures(images, ids);
+            Outgoing { edit: Edit::Reply { thread: id.into(), message: message.id.clone(), body: text.into(), pictures }, files }
+        });
         Ok(message)
     }
 
@@ -1092,8 +1123,9 @@ impl Db {
         id: &str,
         resolved: bool,
     ) -> Result<(), DbError> {
-        self.resolve_comment_thread(design, id, resolved, "user", None, &[])
-            .map(|_| ())
+        self.resolve_comment_thread(design, id, resolved, "user", None, &[])?;
+        self.outbox.push(|| Outgoing { edit: Edit::Resolve { thread: id.into(), resolved }, files: Vec::new() });
+        Ok(())
     }
 
     pub fn dismiss_comment(&self, design: &str, id: &str) -> Result<(), DbError> {

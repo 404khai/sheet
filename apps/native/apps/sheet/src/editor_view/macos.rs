@@ -194,7 +194,7 @@ fn layers(t: &Theme, s: &App, ed: &Editor, width: f32, layout: &Layout) -> El {
         .child(el().grow(1.))
         .child(super::home_button(t));
     let footer = row().w_full().px(6.).py(8.).items_center()
-        .child(crate::sharing::button(t, ed))
+        .child(crate::sharing::button(t, s, ed))
         .child(el().grow(1.));
     let page = super::page_button(t, ed, layout.floating.is_none())
         .unwrap_or_else(|| el().size(28., 28.).center().child(crate::icons::icon("file", 14., t.muted_fg)));

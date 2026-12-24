@@ -170,3 +170,32 @@ fn dismiss_keeps_a_live_link_and_stop_revokes_it_without_changing_the_design() {
     assert!(weak.upgrade().is_none());
     assert_eq!(rt.state.db.as_ref().expect("db").revision(&design).expect("revision"), Some(0));
 }
+
+#[test]
+fn links_are_view_only_until_editing_is_chosen() {
+    let dir = tempfile::tempdir().expect("data");
+    let path = dir.path().join("sheet.db");
+    let mut app = App::init_at(path.clone(), true);
+    app.create();
+    let viewer = Viewer::start(&path, "example.org".into(), 0).expect("viewer");
+    app.editor_mut().expect("editor").sharing.phase = Phase::Reuse(Arc::new(Connection { connector: None, viewer }));
+    let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
+    rt.frame(0.);
+    let editable = |app: &App| match &app.editor().expect("editor").sharing.phase {
+        Phase::Live(session) => session.link.editable(),
+        _ => panic!("not live"),
+    };
+    let connection = match &rt.state.editor().expect("editor").sharing.phase { Phase::Reuse(c) => c.clone(), _ => panic!("reuse") };
+    rt.click("share/create");
+    rt.frame(0.1);
+    assert!(!editable(&rt.state));
+    rt.state.editor_mut().expect("editor").sharing = Sharing { phase: Phase::Reuse(connection), ..Sharing::default() };
+    rt.settle_all();
+    rt.frame(1.);
+    rt.update(|app, _| app.editor_mut().expect("editor").sharing.edit = true);
+    rt.settle_all();
+    rt.frame(2.);
+    rt.click("share/create");
+    rt.frame(2.1);
+    assert!(editable(&rt.state));
+}
