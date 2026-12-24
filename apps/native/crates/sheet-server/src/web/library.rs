@@ -36,13 +36,27 @@ struct Named {
 impl State {
     pub(super) fn refresh_library(&self, db: &Db) -> Result<(), u16> {
         let designs = db.design_heads(sheet_db::Listing::Active).map_err(|_| 503u16)?;
+        let public = db.public_designs().map_err(|_| 503u16)?;
         let mut listed = lock(&self.library.0);
-        if listed.turn > 0 && listed.library.designs == designs { return Ok(()); }
+        if listed.turn > 0 && listed.library.designs == designs && listed.library.public == public { return Ok(()); }
         listed.library.designs = designs;
+        listed.library.public = public;
         listed.turn += 1;
         drop(listed);
         self.library.1.notify_all();
         Ok(())
+    }
+
+    pub(super) fn visibility(self: &Arc<Self>, browser: Arc<Browser>, id: &str, req: Request) {
+        let id = id.to_owned();
+        self.apart(Slot::take(&MAKING, MAKERS), req, move |state, req| {
+            let public: bool = serde_json::from_slice(&body(req, 16)?).map_err(|_| error(400))?;
+            let _saving = browser.allowed().ok_or_else(|| error(403))?;
+            let db = Db::open_worker(&state.path).map_err(|_| edit::busy())?;
+            db.set_public(&id, public).map_err(|e| error(unread(&e)))?;
+            state.refresh_library(&db).map_err(error)?;
+            Ok(reply(200, "application/json", b"{}".as_slice()))
+        });
     }
 
     pub(super) fn create(self: &Arc<Self>, browser: Arc<Browser>, req: Request) {

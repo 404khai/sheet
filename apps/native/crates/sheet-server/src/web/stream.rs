@@ -7,7 +7,7 @@ use sheet_model::guest::{Change, Update};
 
 use super::*;
 
-const HEARTBEAT: Duration = Duration::from_secs(4);
+pub(super) const HEARTBEAT: Duration = Duration::from_secs(4);
 
 /// One open connection, counted for the listener and for its browser.
 struct Open {
@@ -38,6 +38,7 @@ impl Drop for Open {
 pub(super) enum Stream {
     Library(LibraryStream),
     Design(DesignStream),
+    Public(public::View),
 }
 
 pub(super) struct LibraryStream(Open);
@@ -88,7 +89,7 @@ impl Write for Chunks {
     }
 }
 
-fn event(out: &mut impl Write, data: Option<&str>) -> std::io::Result<()> {
+pub(super) fn event(out: &mut impl Write, data: Option<&str>) -> std::io::Result<()> {
     match data {
         Some(data) => out.write_all(format!("data: {data}\n\n").as_bytes())?,
         None => out.write_all(b":\n\n")?,
@@ -148,6 +149,7 @@ impl Stream {
         match self {
             Self::Library(stream) => stream.send(out),
             Self::Design(stream) => stream.send(out),
+            Self::Public(stream) => stream.send(out),
         }
     }
 }

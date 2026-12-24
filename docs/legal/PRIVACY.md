@@ -17,7 +17,7 @@ This document is a draft for owner and counsel review. It is not legal advice.
 
 ## 2. The short version
 
-Sheet has no accounts, no cloud sync, and no hosted backend. Your design files stay on your computer. If you turn on the web version, your computer sends your designs to the browsers you pair through your own Cloudflare Tunnel. We do not receive your designs or sell personal data.
+Sheet has no accounts or cloud design storage. Your files stay on your computer. The optional web editor uses a Cloudflare-hosted relay to send data to paired browsers and to people viewing designs you make public. We do not sell personal data.
 
 ## 3. What stays on your machine
 
@@ -28,7 +28,7 @@ The desktop app stores everything in one SQLite file in your OS app-data directo
 - Preferences such as theme, accent, interface size, sound, and shortcuts
 - Browser-style local storage used by the app window for UI state
 
-You can back this data up, move it, or delete it by copying or removing that folder. We cannot read it.
+You can back this data up, move it, or delete it by copying or removing that folder. Protect backups: they include your library's web connection key and pairing records.
 
 ## 4. The local server and MCP
 
@@ -40,15 +40,17 @@ Handoff links package design data and token-scoped asset URLs. They work only wh
 
 ## 5. What we collect
 
-We collect nothing from the app itself. The app has no analytics, no tracking, no crash reporting, and no accounts.
+The app has no analytics, no tracking, no crash reporting, and no accounts.
 
 Data can leave your machine when you use these features.
 
-- **The web version.** Sheet checks your local Cloudflare CLI or Wrangler login and lists available domains during setup. With your confirmation it creates a DNS record and a dedicated tunnel in your Cloudflare account. Sheet remembers the hostname, CLI, account ID and tunnel ID locally. When setting up an address or if local DNS fails, Sheet can look up the public hostname through Cloudflare DNS over HTTPS. While the web version is on, Cloudflare relays requests and responses between paired browsers and your computer, including designs, edits, pictures and the browser's credential.
+- **The web version.** When you open Pair or make a design public, Sheet connects to `web.sheet.dipxsy.app`. It reconnects on launch while there are paired browsers or public designs. Cloudflare terminates secure connections and processes traffic including device credentials, pairing codes, browser credentials, designs, edits and images. The relay uses an IP-based rate limit and keeps a temporary pairing route (code digest to library identifier) for up to 10 minutes. It does not save designs in cloud storage.
 
   A paired browser has access to your whole library: every design with its hidden layers, components, comments, pictures and export settings, and for Git projects the current branch, change status and each design’s commit history (short IDs, subjects, author names and dates). It can change and delete designs.
 
-  Sheet stores each paired browser's name, when it was paired and a hash of its credential in your library. The browser keeps the credential and its settings in its own storage. Removing a browser in Sheet ends its access. The DNS record and tunnel remain in your account, and a browser keeps any copies it saved.
+  Sheet stores each paired browser's name, when it was paired and a hash of its credential in your library. The browser keeps the credential and its settings in its own storage. Removing a browser ends its paired access.
+
+  Designs are private by default. Marking a design public lets anyone with its link receive design data, styles and referenced images without pairing. The link contains a stable library identifier and design ID. Making the design private ends public access, but does not remove copies already saved by a viewer.
 - **Update checks.** The app asks GitHub for the latest release metadata at `github.com/DeepanshuMishraa/sheet/releases`. GitHub sees your IP address and user agent as in any web request, under [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 - **Email you send us.** If you write to [hello@dipxsy.app](mailto:hello@dipxsy.app), we keep the message and your address to reply and handle your request.
 
@@ -59,7 +61,7 @@ The marketing website is a static site. It sets no cookies and runs no analytics
 | Provider | Why | Data involved |
 | --- | --- | --- |
 | GitHub | Hosts releases and the update manifest | IP address, user agent |
-| Cloudflare | Hosts the website and relays the optional web version through your account | Standard request data and web version traffic |
+| Cloudflare | Hosts the website, web editor and optional design relay | Standard request data and web version traffic |
 | MCP clients you choose | Work on your designs | Design context you allow |
 
 We do not use payment processors, advertising networks, or data brokers.

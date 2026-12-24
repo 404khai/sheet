@@ -6,12 +6,12 @@ fn app(dir: &tempfile::TempDir) -> (App, std::path::PathBuf) {
 }
 
 fn live(path: &std::path::Path) -> Phase {
-    Phase::Live(Arc::new(Connection { connector: None, web: Web::start(path, "sheet.example.org".into(), 0).expect("web") }))
+    Phase::Live(Web::start(path, "localhost".into(), 0).expect("web"))
 }
 
 fn code(app: &App) -> Option<String> {
-    let Phase::Live(connection) = &app.pairing.phase else { panic!("live") };
-    connection.web.code().map(|(code, _)| code)
+    let Phase::Live(web) = &app.pairing.phase else { panic!("live") };
+    web.code().map(|(code, _)| code)
 }
 
 #[test]
@@ -59,21 +59,24 @@ fn a_paired_browser_is_listed_until_it_is_removed() {
 }
 
 #[test]
-fn the_web_version_comes_back_at_launch_only_when_a_browser_would_use_it() {
+fn the_web_version_comes_back_at_launch_for_a_paired_browser_or_a_public_design() {
     let dir = tempfile::tempdir().expect("data");
-    let (mut app, path) = app(&dir);
+    let (mut app, _) = app(&dir);
     let resumes = |app: &mut App| {
         app.pairing = Pairing::default();
         Pairing::resume(app);
         matches!(app.pairing.phase, Phase::Preparing(_))
     };
-    let saved = serde_json::json!({ "host": "sheet.example.org", "account": "a".repeat(32), "tunnel": "01234567-1234-1234-1234-abcdef012345" });
-    std::fs::write(path.with_extension("sharing.json"), saved.to_string()).expect("address");
     assert!(!resumes(&mut app), "nothing is paired");
-    app.db.as_ref().expect("db").pair_browser("Chrome on macOS", &[7; 32]).expect("paired");
+    let paired = app.db.as_ref().expect("db").pair_browser("Chrome on macOS", &[7; 32]).expect("paired");
     assert!(resumes(&mut app) && !app.pairing.shown);
-    Pairing::turn_off(&mut app);
-    assert!(!resumes(&mut app), "it was turned off");
+    let db = app.db.as_ref().expect("db");
+    db.unpair_browser(&paired.id).expect("remove");
+    let id = db.create("Poster").expect("create").id;
+    db.set_public(&id, true).expect("publish");
+    assert!(resumes(&mut app) && !app.pairing.shown);
+    app.db.as_ref().expect("db").set_public(&id, false).expect("private");
+    assert!(!resumes(&mut app));
 }
 
 #[test]

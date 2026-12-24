@@ -3831,8 +3831,11 @@ dependencies = [
  "httparse",
  "log",
  "rand",
+ "rustls",
+ "rustls-pki-types",
  "sha1 0.11.0",
  "thiserror",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]

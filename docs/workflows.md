@@ -112,13 +112,12 @@ Git is the only version history. Keep the design in a [project folder](./project
 
 ## Open Sheet in a browser
 
-The web version is the desktop editor running in a browser. It shows every design in your library, and everything in it can be edited. Your computer keeps the library and serves the page, so Sheet has to be open there.
+The web version is the desktop editor running in a browser. The site is always available, but your library stays on your computer. Keep Sheet open there to connect, sync edits or let someone view a public design.
 
-1. Install [cloudflared](https://developers.cloudflare.com/tunnel/get-started/) and sign in with [Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/) using `cf auth login`. Sheet falls back to Wrangler if it cannot find a signed-in CF profile. Use `wrangler login` for that fallback. Your account needs an active domain, Zone Read, DNS Read and Write, and Tunnel Read and Write permissions.
-2. On the home screen, click **Pair** beside search. The first time, choose a domain and a subdomain, such as `sheet.example.com`, and click **Set up**. Sheet creates a dedicated Cloudflare Tunnel and a proxied DNS record.
-3. Open the address in the browser and type the code Sheet shows. A code works once and lasts 10 minutes. **New code** replaces it.
+1. On the desktop home screen, click **Pair** beside search.
+2. Open [web.sheet.dipxsy.app](https://web.sheet.dipxsy.app) in your browser and enter the code. It works once for up to 10 minutes. Closing the panel or choosing **New code** cancels the old code.
 
-The browser stays paired until you click **Remove** beside it in the same panel. Sheet connects again by itself the next time it starts. **Turn off** closes the address for every browser, and **Change address** sets up another one.
+The browser stays paired until you click **Remove** beside it in the same panel or clear the site's data. Sheet connects again by itself the next time it starts.
 
 **A paired browser can open, change and delete every design in the library.** Pair only browsers you control, and remove one you no longer use. Removing it closes what it has open, but doesn't take back anything already downloaded.
 
@@ -130,7 +129,11 @@ The browser stays paired until you click **Remove** beside it in the same panel.
 
 The browser needs WebGPU, which current versions of Chrome, Edge and Safari have. The editor is a download of about 20 MB the first time.
 
-Sheet serves the page on `127.0.0.1:44107`. Keep that port free for Sheet. Never point a public tunnel at the MCP server on port 4100.
+### Let someone view a design
+
+Open the design's **…** menu on the home screen and choose **Visibility → Public**, then **Copy design link**. You can also copy the address of the open design in your paired browser. Anyone with the link can view the design and follow changes, but cannot edit it, see your library or read comments or Git history. Do not put secrets in a public design: viewers can inspect the design data, styles and images they receive.
+
+Designs start **Private**. Only your desktop and your own paired browsers can open them. Choosing **Visibility → Private** or archiving the design ends public access. It cannot erase copies already downloaded.
 
 ## Exports and hand-off links
 

@@ -82,7 +82,7 @@ pub fn save_prefs(text: &str) { keep(PREFS, text); }
 /// The design the page's address names.
 fn addressed() -> Option<String> {
     let path = window().location().pathname().ok()?;
-    let id = path.strip_prefix("/design/")?;
+    let id = path.strip_prefix("/design/").or_else(|| path.strip_prefix("/d/")?.split_once('/').map(|(_, id)| id))?;
     (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))).then(|| id.to_owned())
 }
 
@@ -340,6 +340,29 @@ pub fn delete(s: &mut App, id: &str) {
 }
 
 impl App {
+    fn design_path(&self, id: &str) -> String {
+        match self.page.as_ref().and_then(|p| p.access.token.split_once('.')) {
+            Some((device, _)) => format!("/d/{device}/{id}"),
+            None => format!("/design/{id}"),
+        }
+    }
+
+    pub(crate) fn design_link(&self, id: &str) -> Option<String> {
+        Some(format!("{}{}", window().location().origin().ok()?, self.design_path(id)))
+    }
+
+    pub(crate) fn set_visibility(&mut self, id: &str, public: bool) {
+        let Some(page) = &self.page else { return };
+        let (handle, access) = (page.handle.clone(), page.access.clone());
+        let url = format!("/design/{id}/visibility");
+        spawn_local(async move {
+            let body: &[u8] = if public { b"true" } else { b"false" };
+            if !post(&access, &url, body, EDIT_MS).await.is_ok_and(|(r, _)| r.ok()) {
+                handle.update(|s, _| s.show_error("Could not confirm visibility. Check Sheet on your computer before sharing this link.".into()));
+            }
+        });
+    }
+
     fn session(&mut self, design: &str) -> Option<&mut Session> { self.page.as_mut()?.sessions.get_mut(design) }
 
     fn editor_of(&mut self, design: &str) -> Option<&mut Editor> {
@@ -386,6 +409,7 @@ impl App {
         let changed = std::mem::replace(&mut page.line, Line::Live) != Line::Live;
         let Some(library) = lists.pop() else { return changed };
         if stored(PREFS).is_none() && let Some(accent) = crate::theme::Accent::parse(&library.accent) { prefs.accent = accent; }
+        db.take_public(library.public);
         db.take_list(library.designs);
         self.refresh_pending = true;
         self.last_home_poll = 0.;
@@ -476,14 +500,14 @@ impl App {
     /// Keeps the browser's address and title on what the page shows.
     fn show_place(&mut self, tx: &mut Tx) {
         let (path, title) = match self.editor() {
-            Some(ed) => (format!("/design/{}", ed.design.id), format!("{} · Sheet", ed.design.name)),
+            Some(ed) => (self.design_path(&ed.design.id), format!("{} · Sheet", ed.design.name)),
             None => ("/".to_owned(), "Sheet".to_owned()),
         };
         let Some(page) = &mut self.page else { return };
         // The address already names a design that is on its way.
         if page.opening.is_some() || page.line == Line::Opening { return; }
         if page.place.0 != path {
-            if addressed().map_or("/".to_owned(), |id| format!("/design/{id}")) != path && let Ok(history) = window().history() {
+            if window().location().pathname().as_deref() != Ok(path.as_str()) && let Ok(history) = window().history() {
                 let _ = history.push_state_with_url(&JsValue::NULL, "", Some(&path));
             }
             page.place.0 = path;

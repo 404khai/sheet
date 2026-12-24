@@ -145,6 +145,89 @@ fn until(reader: &mut BufReader<TcpStream>, accept: impl Fn(&Update) -> bool) ->
 }
 
 #[test]
+fn public_streams_follow_only_visible_edits_and_close_when_access_ends() {
+    let rig = Rig::new();
+    let public = |action: &str| format!("/public/{}/{action}", rig.id);
+    let get = |action: &str| request(&rig.web, "GET", &public(action), "", 0, "", b"");
+    assert_eq!(get("live").0, 410);
+    rig.insert("<div title='secret-note'>Shared</div><div>secret-text</div>");
+    let (revision, doc) = rig.db.live_document(&rig.id).expect("document");
+    let hide = Operation::LayerSetState { id: doc.ordered_roots()[1].clone(), state: sheet_model::LayerState { hidden: true, locked: false } };
+    rig.db.apply(&rig.id, revision, &Transaction::new("Hide", vec![hide]), "user").expect("hide");
+    rig.db.set_public(&rig.id, true).expect("publish");
+    assert_eq!(request_to(&rig.web, "other.example", "GET", &public("live"), "", 0, "", b"").0, 404);
+    for action in ["edit", "delete", "export", "picture", "thumbnail", "library"] {
+        assert_eq!(get(action).0, 404);
+        assert_eq!(request(&rig.web, "POST", &public(action), &rig.token, 0, "", b"").0, 404);
+    }
+    let rename = sheet_db::remote::Outgoing::new(sheet_db::remote::Edit::Rename { name: "Changed".into() }, Vec::new())
+        .encode().expect("valid edit");
+    let other_library = Rig::new();
+    for token in ["", &other_library.token] {
+        for (action, data) in [("edit", rename.as_slice()), ("delete", b"".as_slice()), ("visibility", b"false".as_slice())] {
+            assert_eq!(request(&rig.web, "POST", &public(action), token, 0, "", data).0, 404);
+            assert_eq!(request(&rig.web, "POST", &rig.at(action), token, 0, "", data).0, 403);
+        }
+    }
+    assert_eq!(rig.db.design_name(&rig.id).expect("unchanged"), "Poster");
+    let (status, mut stream) = get("live");
+    assert_eq!(status, 200);
+    let first = event(&mut stream).expect("public design");
+    let mut doc = first.document.expect("document");
+    assert_eq!(Update { document: None, ..first }, Update::default());
+    assert!(doc.to_json().contains("Shared"));
+    assert!(!doc.to_json().contains("secret-"));
+    assert!(!rig.browser().connected());
+    rig.insert("<div>Live</div>");
+    let update = event(&mut stream).expect("delta");
+    update.change.expect("change").apply(&mut doc);
+    assert_eq!(Update { change: None, ..update }, Update::default());
+    assert!(doc.to_json().contains("Live"));
+    assert!(!doc.to_json().contains("secret-"));
+    rig.db.set_public(&rig.id, false).expect("private");
+    assert_eq!(event(&mut stream), None);
+    assert_eq!(get("live").0, 410);
+    rig.db.set_public(&rig.id, true).expect("publish again");
+    let (_, mut stream) = get("live");
+    event(&mut stream).expect("reopened");
+    rig.db.set_archived(&rig.id, true).expect("archive");
+    assert_eq!(event(&mut stream), None);
+    assert_eq!(get("live").0, 410);
+    rig.db.delete(&rig.id).expect("delete");
+    assert_eq!(get("live").0, 410);
+}
+
+#[test]
+fn public_images_need_a_current_visible_reference_and_design_ownership() {
+    let rig = Rig::new();
+    let picture = include_bytes!("../../../sheet-shaders/data/noise.png");
+    let asset = |design: &str| rig.db.create_asset(Some(design), "Photo", "image/png", picture).expect("asset");
+    let (shown, hidden, unused) = (asset(&rig.id), asset(&rig.id), asset(&rig.id));
+    let other = asset(&rig.db.create("Other").expect("design").id);
+    let global = rig.db.create_asset(None, "Legacy", "image/png", picture).expect("global");
+    rig.insert(&format!("<style>.unused, .visible {{background-image:url(asset:{unused})}}\
+        .visible {{background-image:var(--photo)}}</style>\
+        <div class='visible' style='--photo:url(asset:{shown})'></div><img src='asset:{other}'><img src='asset:{global}'>\
+        <div style='opacity:0'><img src='asset:{hidden}'></div>"));
+    let path = format!("/public/{}/image", rig.id);
+    let get = |id: &str| request(&rig.web, "GET", &path, "", 0, &format!("asset%3A{id}"), b"").0;
+    assert_eq!(get(&shown), 410);
+    rig.db.set_public(&rig.id, true).expect("publish");
+    assert_eq!(get(&shown), 200);
+    for id in [&hidden, &other, &unused, &global] { assert_eq!(get(id), 404); }
+    let (_, mut stream) = request(&rig.web, "GET", &format!("/public/{}/live", rig.id), "", 0, "", b"");
+    let sent = event(&mut stream).expect("open").document.expect("document").to_json();
+    assert!(sent.contains(&shown) && !sent.contains(&other) && !sent.contains(&global));
+    assert_eq!(request(&rig.web, "GET", &path, "", 0, "/etc/passwd", b"").0, 404);
+    let (revision, doc) = rig.db.live_document(&rig.id).expect("doc");
+    let hide = Operation::LayerSetState { id: doc.ordered_roots()[0].clone(), state: sheet_model::LayerState { hidden: true, locked: false } };
+    rig.db.apply(&rig.id, revision, &Transaction::new("Hide", vec![hide]), "user").expect("hide");
+    assert_eq!(get(&shown), 404);
+    rig.db.set_public(&rig.id, false).expect("private");
+    assert_eq!(get(&shown), 410);
+}
+
+#[test]
 fn open_streams_keep_their_slot_until_the_writer_leaves() {
     let mut room = Room::default();
     let now = Instant::now();
@@ -156,6 +239,37 @@ fn open_streams_keep_their_slot_until_the_writer_leaves() {
     assert!(room.join("guest", "Chrome", later).is_none());
     for _ in 0..MAX_STREAMS { room.leave("guest"); }
     assert!(room.active(later).is_empty());
+}
+
+#[test]
+fn only_a_paired_browser_can_publish_and_archiving_revokes_the_link() {
+    let rig = Rig::new();
+    let route = rig.at("visibility");
+    let public = || rig.db.is_public(&rig.id).expect("visibility");
+    assert!(!public());
+    let device = device_id(&rig.db).expect("device");
+    assert_eq!(device.len(), 64);
+    assert_eq!(device, device_id(&Db::open_worker(&rig.path).expect("reopen")).expect("same library"));
+    assert_ne!(device, device_id(&Db::in_memory().expect("another library")).expect("another device"));
+    assert_eq!(request(&rig.web, "POST", &route, "", 0, "", b"true").0, 403);
+    assert_eq!(rig.post(&route, b"1").0, 400);
+    assert!(!public());
+    assert_eq!(rig.post(&route, b"true").0, 200);
+    assert!(public());
+    assert_eq!(lock(&rig.web.state.library.0).library.public, [rig.id.clone()]);
+    assert!(Db::open(&rig.path).expect("reopen").is_public(&rig.id).expect("saved"));
+    assert_eq!(rig.post(&route, b"false").0, 200);
+    assert!(!public());
+    assert!(lock(&rig.web.state.library.0).library.public.is_empty());
+    rig.db.set_public(&rig.id, true).expect("publish");
+    rig.db.set_archived(&rig.id, true).expect("archive");
+    assert!(!public());
+    assert_eq!(rig.post(&route, b"true").0, 410);
+    rig.db.set_archived(&rig.id, false).expect("restore");
+    assert!(!public());
+    rig.web.remove(&rig.browser().id).expect("remove");
+    assert_eq!(rig.post(&route, b"true").0, 403);
+    assert!(!public());
 }
 
 #[test]

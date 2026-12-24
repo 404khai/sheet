@@ -50,6 +50,8 @@ mod settings;
 mod remote;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub mod viewer;
 #[cfg(not(target_arch = "wasm32"))]
 mod pairing;
 mod shortcuts;
@@ -1234,6 +1236,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Headless scenes (`--snap out.png --scene editor`): the editor on a design picked by
 /// `SHEET_SCENE_DESIGN` (a name or id), else the most recently edited one.
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_editor(s: &mut App) {
     let Screen::Home(h) = &s.screen else { return };
     let want = std::env::var("SHEET_SCENE_DESIGN").ok();
@@ -1252,6 +1255,7 @@ fn scene_editor(s: &mut App) {
 }
 
 /// The editor with its first top-level frame selected, so the inspector shows.
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_inspector(s: &mut App) {
     scene_editor(s);
     if let Some(e) = s.editor_mut() {
@@ -1263,6 +1267,7 @@ fn scene_inspector(s: &mut App) {
 /// The first top-level frame made into a component and selected: the component colour in
 /// the layers, on the canvas and in the Components panel. Writes to the database, so run it
 /// on a copy (`SHEET_DATA_DIR`).
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_component(s: &mut App) {
     scene_inspector(s);
     s.with_editor(|e, db| {
@@ -1274,6 +1279,7 @@ fn scene_component(s: &mut App) {
 /// The left Icons tab on its SVG filter (one SVG icon made), and nothing
 /// selected so the Design tab shows Variables (folded) and the Page colour row. Writes to
 /// the database, so run it on a copy (`SHEET_DATA_DIR`).
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_panels(s: &mut App) {
     scene_editor(s);
     s.with_editor(|e, db| {
@@ -1293,6 +1299,7 @@ fn scene_panels(s: &mut App) {
 }
 
 /// The "New icon from SVG" dialog over the editor, with markup in it.
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_svg(s: &mut App) {
     scene_editor(s);
     let code = "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\">\n  <!-- A sun -->\n  <circle cx=\"12\" cy=\"12\" r=\"4\" />\n  <path d=\"M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4\" />\n  <path d=\"M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4\" />\n</svg>";
@@ -1301,12 +1308,14 @@ fn scene_svg(s: &mut App) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_svg_dark(s: &mut App) {
     scene_svg(s);
     s.theme_choice = ThemeChoice::Dark;
 }
 
 /// Every layer unfolded with a nested parent selected: the tree's guides and selection band.
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_layers(s: &mut App) {
     scene_editor(s);
     if let Some(e) = s.editor_mut() {
@@ -1318,6 +1327,7 @@ fn scene_layers(s: &mut App) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_history(s: &mut App) {
     scene_editor(s);
     s.prefs.always_show_title_bar = true;
@@ -1334,12 +1344,14 @@ fn scene_history(s: &mut App) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_history_menu(s: &mut App) {
     scene_history(s);
     #[cfg(target_os = "macos")]
     breadcrumb::pick_design(s, false, false);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_layers_light(s: &mut App) {
     scene_layers(s);
     s.theme_choice = ThemeChoice::Light;
@@ -1348,6 +1360,7 @@ fn scene_layers_light(s: &mut App) {
 /// The inspector's Motion and CSS sections for what an agent writes: a button with class
 /// motion rules, pasted and selected. Writes to the database, so run it on a copy
 /// (`SHEET_DATA_DIR`), with a tall `--size`.
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_motion(s: &mut App) {
     scene_inspector(s);
     let html = r#"<style>@keyframes pulse{50%{opacity:.5}}.try{transition:transform 300ms ease-out;animation:pulse 2s ease-in-out infinite;padding:8px 16px;border-radius:8px;background:#3b82f6;color:#fff}.try:hover{transform:scale(1.05)}</style><button class="try">Try it</button>"#;
@@ -1358,12 +1371,14 @@ fn scene_motion(s: &mut App) {
     });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_layers_dark(s: &mut App) {
     scene_layers(s);
     s.theme_choice = ThemeChoice::Dark;
 }
 
 /// The editor with a text layer selected: the inspector's type controls.
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_inspector_text(s: &mut App) {
     scene_editor(s);
     if let Some(e) = s.editor_mut() {
@@ -1372,10 +1387,12 @@ fn scene_inspector_text(s: &mut App) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_settings(s: &mut App) {
     s.open_settings();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_palette(s: &mut App) {
     scene_editor(s);
     let designs = match &s.db {
@@ -1386,94 +1403,114 @@ fn scene_palette(s: &mut App) {
     s.palette = Some(palette::Palette { query: rune::TextEdit::new(""), at: 0, designs, projects });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_dark(s: &mut App) {
     s.theme_choice = ThemeChoice::Dark;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_settings_dark(s: &mut App) {
     s.theme_choice = ThemeChoice::Dark;
     s.open_settings();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_home_light(s: &mut App) {
     s.theme_choice = ThemeChoice::Light;
 }
 
 /// Keep the original snapshot name for the opening screen.
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_welcome_intro(s: &mut App) {
     scene_welcome(s);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_welcome(s: &mut App) {
     s.onboarding = Some(onboarding::Onboarding::new(&s.server).at(onboarding::Page::Tour));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_welcome_setup(s: &mut App) {
     s.onboarding = Some(onboarding::Onboarding::new(&s.server).at(onboarding::Page::Setup));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_welcome_ready(s: &mut App) {
     s.onboarding = Some(onboarding::Onboarding::new(&s.server).at(onboarding::Page::Agents));
 }
 
 /// The version control tour; each step after its change, as people leave it.
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_git_tour(s: &mut App, step: git_tour::Step, choice: ThemeChoice) {
     s.theme_choice = choice;
     s.git_tour = Some(git_tour::Tour::at(step, true));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_palette_dark(s: &mut App) {
     scene_palette(s);
     s.theme_choice = ThemeChoice::Dark;
 }
 
 /// The update card at each step, over Home; the last two sit over Settings and in dark.
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_update(s: &mut App, phase: update_toast::Phase) {
     s.theme_choice = ThemeChoice::Light;
     s.update_toast = update_toast::UpdateToast::pin(phase);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_update_checking(s: &mut App) {
     scene_update(s, update_toast::Phase::Checking);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_update_offer(s: &mut App) {
     scene_update(s, update_toast::Phase::Offer { version: "1.1.0".into(), page: None });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_update_progress(s: &mut App) {
     let work = update_toast::Work::Downloading { done: 26_400_000, total: 41_800_000 };
     scene_update(s, update_toast::Phase::Working { version: "1.1.0".into(), work });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_update_ready(s: &mut App) {
     scene_update(s, update_toast::Phase::Ready { version: "1.1.0".into() });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_update_current(s: &mut App) {
     scene_update(s, update_toast::Phase::Current);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_update_failed(s: &mut App) {
     let detail = "Check your connection and try again, or download it yourself.".into();
     scene_update(s, update_toast::Phase::Failed { title: "Couldn’t download the update", detail });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_update_settings(s: &mut App) {
     scene_update_offer(s);
     scene_about(s);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_about(s: &mut App) {
     s.open_settings();
     if let Some(st) = &mut s.settings { st.section = settings::Section::Updates; }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_update_offer_dark(s: &mut App) {
     scene_update_offer(s);
     s.theme_choice = ThemeChoice::Dark;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_update_progress_dark(s: &mut App) {
     scene_update_progress(s);
     s.theme_choice = ThemeChoice::Dark;
@@ -1481,6 +1518,7 @@ fn scene_update_progress_dark(s: &mut App) {
 
 /// A long error toast over the inspector in light, with a deep layer selected so the
 /// Variables panel lists what it uses; `toast-dark` is the same in dark.
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_toast(s: &mut App) {
     s.theme_choice = ThemeChoice::Light;
     scene_inspector(s);
@@ -1495,6 +1533,7 @@ fn scene_toast(s: &mut App) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene_toast_dark(s: &mut App) {
     scene_toast(s);
     s.theme_choice = ThemeChoice::Dark;
@@ -1523,7 +1562,7 @@ pub fn main() {
     let maximize = cfg!(any(target_os = "linux", target_os = "windows")) && !rune::is_headless();
     let size = if maximize { (1120., 660.) } else { (1440., 900.) };
     let spec = AppSpec::<App> {
-        scenes: &[("web-capture", |s| s.web_capture_snoozed = false), ("about", scene_about), ("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("history", scene_history), ("history-menu", scene_history_menu), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("update-checking", scene_update_checking), ("update-offer", scene_update_offer), ("update-progress", scene_update_progress), ("update-ready", scene_update_ready), ("update-current", scene_update_current), ("update-failed", scene_update_failed), ("update-settings", scene_update_settings), ("update-offer-dark", scene_update_offer_dark), ("update-progress-dark", scene_update_progress_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("pair", pairing::scene), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("project-menu", |s| breadcrumb::pick_project(s, breadcrumb::PROJECT)), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("git-tour", |s| scene_git_tour(s, git_tour::Step::Intro, ThemeChoice::Light)), ("git-tour-project", |s| scene_git_tour(s, git_tour::Step::Project, ThemeChoice::Light)), ("git-tour-branch", |s| scene_git_tour(s, git_tour::Step::Branch, ThemeChoice::Dark)), ("git-tour-commit", |s| scene_git_tour(s, git_tour::Step::Commit, ThemeChoice::Light)), ("git-tour-history", |s| scene_git_tour(s, git_tour::Step::History, ThemeChoice::Dark)), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
+        scenes: &[("web-capture", |s| s.web_capture_snoozed = false), ("about", scene_about), ("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("history", scene_history), ("history-menu", scene_history_menu), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("update-checking", scene_update_checking), ("update-offer", scene_update_offer), ("update-progress", scene_update_progress), ("update-ready", scene_update_ready), ("update-current", scene_update_current), ("update-failed", scene_update_failed), ("update-settings", scene_update_settings), ("update-offer-dark", scene_update_offer_dark), ("update-progress-dark", scene_update_progress_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("pair", pairing::scene), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("visibility", home::scene_visibility), ("project-menu", |s| breadcrumb::pick_project(s, breadcrumb::PROJECT)), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("git-tour", |s| scene_git_tour(s, git_tour::Step::Intro, ThemeChoice::Light)), ("git-tour-project", |s| scene_git_tour(s, git_tour::Step::Project, ThemeChoice::Light)), ("git-tour-branch", |s| scene_git_tour(s, git_tour::Step::Branch, ThemeChoice::Dark)), ("git-tour-commit", |s| scene_git_tour(s, git_tour::Step::Commit, ThemeChoice::Light)), ("git-tour-history", |s| scene_git_tour(s, git_tour::Step::History, ThemeChoice::Dark)), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
         min_size: Some((960.0, 620.0)),
         on_key: Some(on_key),
         poll: Some(poll),

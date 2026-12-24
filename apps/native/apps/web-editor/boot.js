@@ -43,7 +43,7 @@ async function checkGraphics() {
 
 async function download() {
   const response = await fetch(file.wasm)
-  if (!response.ok) throw new Error(`The editor could not be downloaded (HTTP ${response.status}). Check that Sheet is open on your computer.`)
+  if (!response.ok) throw new Error(`The editor could not be downloaded (HTTP ${response.status}). Reload the page to try again.`)
   const counted = response.body.pipeThrough(new TransformStream({
     transform(chunk, out) {
       received += chunk.byteLength
@@ -58,7 +58,7 @@ async function download() {
 async function stillPaired(token) {
   const stop = new AbortController()
   try {
-    const response = await fetch('/library', { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: stop.signal })
+    const response = await fetch('/library', { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: AbortSignal.any([stop.signal, AbortSignal.timeout(8000)]) })
     return response.status !== 403
   } catch {
     return true
@@ -112,8 +112,17 @@ async function enter() {
   } catch {
     throw new Error('This browser blocks storage for this page, so it can’t stay paired. Allow cookies and site data, then try again.')
   }
+  const link = /^\/d\/([0-9a-f]{64})\/([\w-]+)$/.exec(location.pathname)
+  if (link && !token?.startsWith(`${link[1]}.`)) {
+    window.sheetPublic = `/public/${link[1]}/${link[2]}`
+    return
+  }
   if (token && await stillPaired(token)) return
   localStorage.removeItem(TOKEN)
+  if (link) {
+    window.sheetPublic = `/public/${link[1]}/${link[2]}`
+    return
+  }
   await askForCode()
 }
 

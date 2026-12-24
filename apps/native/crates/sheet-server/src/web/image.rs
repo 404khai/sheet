@@ -14,10 +14,24 @@ const MAX_REMOTE: usize = 64 * 1024 * 1024;
 const DOWNLOADERS: usize = 4;
 const QUEUED: usize = 32;
 
+pub(super) enum Recipient {
+    Browser(Arc<Browser>),
+    Public(public::Picture),
+}
+
+impl Recipient {
+    fn send(self, req: Request, bytes: Option<Arc<[u8]>>) {
+        match self {
+            Self::Browser(browser) => send_image(&browser, req, bytes),
+            Self::Public(picture) => picture.send(req, bytes),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Remote {
     kept: VecDeque<(String, Arc<[u8]>)>,
-    pub(super) waiting: HashMap<String, Vec<(Arc<Browser>, Request)>>,
+    pub(super) waiting: HashMap<String, Vec<(Recipient, Request)>>,
 }
 
 pub(super) type Downloads = SyncSender<String>;
@@ -41,9 +55,9 @@ pub(super) fn workers(state: &Arc<State>, agent: ureq::Agent) -> Result<Download
                 let Ok(src) = lock(&receive).recv() else { break };
                 let bytes = download(&agent, &src);
                 let waiting = lock(&state.pictures).finish(&src, bytes.clone());
-                for (browser, req) in waiting {
+                for (recipient, req) in waiting {
                     if state.stopped.load(Ordering::Acquire) { return; }
-                    send_image(&browser, req, bytes.clone());
+                    recipient.send(req, bytes.clone());
                 }
             }
         }).map_err(|_| "Could not start picture downloads. Close other apps and try again.")?;
@@ -52,7 +66,7 @@ pub(super) fn workers(state: &Arc<State>, agent: ureq::Agent) -> Result<Download
 }
 
 impl Remote {
-    fn finish(&mut self, src: &str, bytes: Option<Arc<[u8]>>) -> Vec<(Arc<Browser>, Request)> {
+    fn finish(&mut self, src: &str, bytes: Option<Arc<[u8]>>) -> Vec<(Recipient, Request)> {
         if let Some(bytes) = bytes {
             self.kept.push_back((src.to_owned(), bytes));
             while self.kept.iter().map(|(_, b)| b.len()).sum::<usize>() > MAX_REMOTE { self.kept.pop_front(); }
@@ -61,7 +75,7 @@ impl Remote {
     }
 }
 
-fn mime(bytes: &[u8]) -> Option<&'static str> {
+pub(super) fn mime(bytes: &[u8]) -> Option<&'static str> {
     match ::image::guess_format(bytes) {
         Ok(format) => Some(format.to_mime_type()),
         Err(_) if sheet_render::images::is_svg(bytes) => Some("image/svg+xml"),
@@ -113,19 +127,23 @@ impl State {
             let _ = req.respond(error(404));
             return;
         }
+        self.remote_picture(Recipient::Browser(browser), src, req, downloads);
+    }
+
+    pub(super) fn remote_picture(&self, recipient: Recipient, src: String, req: Request, downloads: &Downloads) {
         let mut remote = lock(&self.pictures);
         if let Some((_, bytes)) = remote.kept.iter().find(|(s, _)| s == &src) {
             let bytes = bytes.clone();
             drop(remote);
-            return send_image(&browser, req, Some(bytes));
+            return recipient.send(req, Some(bytes));
         }
         if let Some(waiting) = remote.waiting.get_mut(&src) {
             if waiting.len() < DESIGN_STREAMS {
-                waiting.push((browser, req));
+                waiting.push((recipient, req));
                 return;
             }
         } else if downloads.try_send(src.clone()).is_ok() {
-            remote.waiting.insert(src, vec![(browser, req)]);
+            remote.waiting.insert(src, vec![(recipient, req)]);
             return;
         }
         drop(remote);

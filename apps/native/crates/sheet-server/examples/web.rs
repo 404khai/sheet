@@ -1,4 +1,4 @@
-//! Serves the web version on this machine only, to try it without a Cloudflare tunnel:
+//! Serves the web version on this machine only unless `--hosted` is supplied:
 //! `cargo run -p sheet-server --example web -- <copy of a sheet.db>`. It prints a new pairing code
 //! each time one is used up.
 
@@ -15,12 +15,20 @@ fn main() -> Result<(), String> {
     let db = Db::open(&path).map_err(|e| e.to_string())?;
     let _sync = sheet_db::repository::projects::SyncWorker::start(&path).map_err(|e| e.to_string())?;
     drop(db);
-    let web = Web::start(&path, format!("localhost:{PORT}"), PORT)?;
-    println!("Open http://localhost:{PORT}");
+    let web = if std::env::args().nth(2).as_deref() == Some("--hosted") {
+        Web::hosted(&path)?
+    } else {
+        Web::start(&path, format!("localhost:{PORT}"), PORT)?
+    };
+    println!("Open {}", web.host());
+    let mut shown = None;
     loop {
         if web.code().is_none() {
             web.new_code()?;
-            if let Some((code, _)) = web.code() { println!("Code: {code}"); }
+        }
+        if let Some((code, _)) = web.ready_code() && shown.as_ref() != Some(&code) {
+            println!("Code: {code}");
+            shown = Some(code);
         }
         std::thread::sleep(Duration::from_millis(250));
     }

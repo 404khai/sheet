@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Document, Node, NodeId};
+use crate::{Document, ElementNode, Metadata, Namespace, Node, NodeId};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Guest {
@@ -102,6 +102,71 @@ impl Change {
             } else {
                 doc.nodes.insert(node.id().to_owned(), node);
             }
+        }
+    }
+}
+
+fn picture(src: &str) -> bool {
+    let src = src.trim();
+    crate::assets::id(src).is_some() || src.starts_with("data:image/")
+        || src.starts_with("https://") || src.starts_with("http://") || src.starts_with('#')
+}
+
+fn draws(e: &ElementNode, key: &str, value: &str) -> bool {
+    match key {
+        "src" => e.tag == "img" && picture(value),
+        "poster" => e.tag == "video" && picture(value),
+        "href" | "xlink:href" => e.namespace == Namespace::Svg && (value.starts_with('#') || e.tag == "image" && picture(value)),
+        "id" | "class" | "width" | "height" | "colspan" | "rowspan" | "dir" | "lang" | "type" | "checked" | "disabled"
+        | "data-name" | "data-sheet-page" | "data-sheet-device" | "data-theme" | "data-tailwind"
+        | "data-shader" | "data-shader-params" => true,
+        _ if key.starts_with("data-scope_") => true,
+        _ => e.namespace == Namespace::Svg && !key.starts_with("data-") && !key.starts_with("aria-")
+            && !key.to_ascii_lowercase().starts_with("on") && !matches!(key, "title" | "alt" | "style"),
+    }
+}
+
+impl Document {
+    pub fn for_guests(&self) -> Document {
+        let index = self.index();
+        let visible = |id: &str| !self.layer_state(id).hidden && self.nodes.get(id).is_some_and(|node| {
+            node.as_element().is_none_or(|e| !matches!(e.tag.as_str(), "script" | "style" | "template" | "metadata")
+                && !e.attributes.contains_key("hidden") && !e.styles.get("display").is_some_and(|s| s.trim().eq_ignore_ascii_case("none")))
+        });
+        let roots: Vec<NodeId> = self.roots.iter().filter(|id| visible(id)).cloned().collect();
+        let mut stack: Vec<&str> = roots.iter().map(String::as_str).collect();
+        let mut keep = Vec::with_capacity(self.nodes.len());
+        while let Some(id) = stack.pop() {
+            keep.push(id.to_owned());
+            stack.extend(index.children(id).iter().map(String::as_str).filter(|id| visible(id)));
+        }
+        let mut nodes = self.nodes.subset(keep);
+        let safe = |value: &str| crate::assets::urls(value).all(|(_, src)| picture(src));
+        for (id, node) in nodes.iter_mut() {
+            let Node::Element(e) = node else { continue };
+            if let Some(original) = self.element(id) {
+                e.attributes.retain(|key, value| draws(original, key, value));
+            }
+            e.styles.retain(|_, value| safe(value));
+        }
+        let mut stylesheets = self.stylesheets.clone();
+        for sheet in stylesheets.values_mut() {
+            if sheet.name != crate::tailwind::STYLESHEET { sheet.name.clear(); }
+            for rule in sheet.rules.values_mut() {
+                rule.declarations.retain(|_, value| safe(value));
+            }
+        }
+        let mut stage_colors = self.metadata.stage_colors.clone();
+        if let Some(colors) = &mut stage_colors {
+            colors.retain(|id, _| id == crate::STAGE_MAIN_KEY || nodes.contains_key(id) && self.is_page_node(id));
+        }
+        Document {
+            model: self.model.clone(), schema_version: self.schema_version, id: String::new(), name: self.name.clone(),
+            nodes, roots, stylesheets, stylesheet_order: self.stylesheet_order.clone(),
+            components: Default::default(), instances: Default::default(),
+            metadata: Metadata {
+                page: self.metadata.page, page_one_name: self.metadata.page_one_name.clone(), stage_colors, ..Metadata::default()
+            },
         }
     }
 }

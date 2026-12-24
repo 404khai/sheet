@@ -13,7 +13,7 @@ static PAIRING: AtomicUsize = AtomicUsize::new(0);
 const LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 pub(super) struct Code {
-    text: String,
+    pub(super) text: String,
     made: Instant,
     wrong: u8,
 }

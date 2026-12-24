@@ -29,15 +29,16 @@ Keep workspace crates acyclic (`sheet-model` imports no database, rendering, or 
 
 `apps/native/apps/web-editor` is the desktop app itself (`apps/sheet`) compiled to WebAssembly. `sheet::LINKED` is true in that build and hides what needs a library, a file system or Cloudflare. Rune draws it on one WebGPU canvas. `index.html` and `boot.js` are plain HTML around it: the code form, the download progress and the reason when a browser can't run it, so the page is never blank.
 
-`sheet_server::web::Web` serves the page and the library on a loopback port that a Cloudflare tunnel points at. Its requests do not reach MCP.
+`apps/web` hosts the editor and routes requests to `sheet_server::web::Web` through an outbound secure WebSocket. The desktop forwards only the web API to its own random loopback port, never MCP. The marketing site is a separate Worker.
 
-- **Pairing:** `POST /pair` trades a one-time code for a token. A code lasts 10 minutes and ends after 10 wrong tries. The library stores only the token's hash, in `paired_browser`. Every route except the page's own files and `/pair` needs the token as a bearer header. Removing a browser ends its streams and refuses its edits.
+- **Pairing:** `POST /pair` trades a one-time code for a token. The Worker limits attempts by IP and looks up the code digest in a short-lived Durable Object. The desktop verifies and consumes the code. The browser receives a routing prefix and bearer token. The library stores only the token's hash in `paired_browser`. Removing a browser ends its streams and refuses its edits.
+- **Visibility:** `/d/<device>/<id>` opens the editor only for a browser paired to that device. Otherwise it opens the read-only Rune view with no bearer header. Only `GET /public/<device>/<id>/{live,image}` reaches the public handlers. The desktop checks `public_design`, filters the document and checks image references independently of the UI.
 - **Library:** `GET /library` is an event stream of the design list. `GET /design/<id>/live` streams one design: the whole document first, then what changed. A worker wakes on database commits and rechecks external writers every 250 ms. A slow browser skips intermediate states, and reconnecting starts with a fresh document.
 - **Edits:** The page holds its designs in an in-memory SQLite database, so the editor runs unchanged. `Db::record_edits` keeps each change as a typed `sheet_db::remote::Edit`, and `apps/sheet/src/remote.rs` sends them in order to `POST /design/<id>/edit`. The desktop applies each through the same checked transactions, or refuses it with a reason, which undoes it on the page. Edits carry ids, so a resend is not applied twice.
 - **The desktop's copy is the truth.** Each state from the stream carries a `turn`, and the page shows that state with the edits it doesn't have yet applied on top.
 - **Exports** run on the desktop (`sheet_server::export`), because a page can't read its GPU back. Web pictures in them are fetched only from public addresses.
 
-`apps/sheet/src/pairing.rs` owns the Pair panel and the tunnel. The address is saved in `sheet.sharing.json` beside the library, and Sheet reconnects it at launch. Only explicit setup writes to Cloudflare. Before showing a code, Sheet requires an HTTPS response containing the current listener’s random probe value. For a new address it checks public DNS first to avoid caching a missing record locally.
+`apps/sheet/src/pairing.rs` owns the Pair panel. Sheet reconnects at launch if any browser is paired or any design is public. A library's random key in `web_device` authenticates the desktop to the relay. Only its SHA-256 digest appears in links. A separate Durable Object per digest holds the socket and multiplexes requests by ID. The relay does not persist design contents. Do not connect two copies of the same database: they share a key.
 
 Run these from `apps/native` after changing the web version or Rust code it uses. Install `esbuild` and clang. Match `wasm-bindgen-cli` to `Cargo.lock`.
 
@@ -48,7 +49,17 @@ scripts/build-web.sh
 cargo test --workspace
 ```
 
-Commit the regenerated `crates/sheet-server/web/` alongside its sources. Cargo embeds the page, compressed bindings and Wasm, so ordinary native builds and installed apps need no browser build tools. The marketing site serves no design traffic.
+Commit the regenerated `crates/sheet-server/web/` alongside its sources. Cargo embeds the page, compressed bindings and Wasm, so ordinary native builds and installed apps need no browser build tools. To stage the same assets with fonts and shaders for the hosted Worker:
+
+```sh
+cargo run -p sheet-server --example web_assets
+cd ../web
+wrangler dev --port 8790
+# In a second terminal in apps/web:
+bun test worker.test.mjs
+```
+
+Maintainers deploy from `apps/web` with `wrangler deploy`. To test against the deployed Worker with a fresh, isolated test library, pass `--hosted` after the database path in the next command.
 
 To try it without Cloudflare, serve a **copy** of a library on `localhost:4177`. The command prints the code:
 

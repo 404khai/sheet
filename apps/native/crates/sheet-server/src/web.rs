@@ -1,6 +1,6 @@
 //! The web version: Sheet's editor in a browser, working on this library.
-//! One loopback listener serves the owner's hostname. A browser pairs once with a short-lived code
-//! and gets a token, which every request must carry. Only the token's hash is stored, and removing
+//! One private loopback listener per library. A browser pairs once with a short-lived code
+//! and gets a token, which every owner request must carry. Only the token's hash is stored, and removing
 //! the browser ends its streams and refuses its edits. A page holds one stream for the list of
 //! designs and one for each design it has open.
 use std::collections::HashMap;
@@ -24,6 +24,8 @@ mod git;
 mod image;
 mod library;
 mod pair;
+mod public;
+mod relay;
 mod stream;
 #[cfg(test)]
 mod edit_tests;
@@ -31,6 +33,7 @@ mod edit_tests;
 mod tests;
 
 pub use pair::{Browser, CODE_TTL};
+pub use relay::{HOST, device_id};
 
 const GUEST_TTL: Duration = Duration::from_secs(18);
 const WORKERS: usize = 8;
@@ -106,6 +109,8 @@ struct State {
     thumbnails: Mutex<HashMap<String, library::Thumbnail>>,
     pictures: Mutex<image::Remote>,
     stopped: AtomicBool,
+    online: AtomicBool,
+    registered: Mutex<Option<String>>,
     /// Signalled when the first stream opens, so a library nobody has open is never polled.
     streams: (Mutex<usize>, Condvar),
 }
@@ -190,6 +195,8 @@ impl Web {
             thumbnails: Mutex::default(),
             pictures: Mutex::default(),
             stopped: AtomicBool::new(false),
+            online: AtomicBool::new(false),
+            registered: Mutex::default(),
             streams: Default::default(),
         });
         let web = Self { state, server };
@@ -313,6 +320,8 @@ impl State {
         let api = design.is_some() || matches!(url.as_str(), "/library" | "/designs" | "/image" | "/pair");
         let reply = if !get && !post {
             error(404)
+        } else if get && let Some((id, action)) = url.strip_prefix("/public/").and_then(|p| p.split_once('/')).filter(|(id, _)| valid_id(id)) {
+            return self.public(db, req, id, action, downloads);
         } else if !api {
             if get { self.handle(&url) } else { error(404) }
         } else if post && url == "/pair" {
@@ -322,6 +331,7 @@ impl State {
                 (true, Some((id, "edit")), _) => return self.edit(browser, id, req),
                 (true, Some((id, "export")), _) => return self.export(browser, id, req),
                 (true, Some((id, "delete")), _) => return self.delete(browser, id, req),
+                (true, Some((id, "visibility")), _) => return self.visibility(browser, id, req),
                 (true, None, "/designs") => return self.create(browser, req),
                 (false, None, "/library") => match self.open_library(db, browser) {
                     Ok(stream) => return stream.run(req),

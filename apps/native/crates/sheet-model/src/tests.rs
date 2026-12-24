@@ -2611,6 +2611,31 @@ fn merge_keeps_scoped_rule_when_branch_adds_marker_via_instance_override() {
 }
 
 #[test]
+fn guest_documents_and_deltas_leave_out_private_layers_and_metadata() {
+    use crate::guest::Change;
+    let doc = Document::empty("private-id", "Poster", 123.);
+    let html = "<div data-name='Card' title='private-note' data-sheet-interactions='private-link' data-private='private-value'>Visible</div>\
+        <div><i>private-text</i></div><img src='/private-path'><div style='display:none'>private-hidden</div>";
+    let plan = doc.import_html(html, crate::html::Target::Append { parent: None }).expect("html");
+    let mut doc = doc.apply(&Transaction::new("Insert", plan.operations)).expect("insert").document;
+    doc.metadata.migration_warnings = Some(vec!["private-warning".into()]);
+    let hidden = doc.ordered_roots()[1].clone();
+    doc.metadata.layer_states.insert(hidden, LayerState { hidden: true, locked: false });
+    let mut guest = doc.for_guests();
+    assert!(guest.to_json().contains("Visible"));
+    assert!(!guest.to_json().contains("private-"));
+    assert_eq!(guest.metadata.created_at, 0.);
+    let first = doc.ordered_roots()[0].clone();
+    let op = Operation::LayerSetState { id: first, state: LayerState { hidden: true, locked: false } };
+    let next = doc.apply(&Transaction::new("Hide", vec![op])).expect("hide").document.for_guests();
+    let change = Change::between(&guest, &next).expect("changed");
+    assert!(!serde_json::to_string(&change).expect("delta").contains("private-"));
+    change.apply(&mut guest);
+    assert_eq!(guest, next);
+    assert!(!guest.to_json().contains("Visible"));
+}
+
+#[test]
 fn a_page_follows_each_edit_exactly() {
     use crate::guest::{Change, Update};
     let doc = Document::empty("private-design", "Shared", 1.);

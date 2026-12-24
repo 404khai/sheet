@@ -193,6 +193,8 @@ fn valid_id(id: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Library {
     pub designs: Vec<DesignHead>,
+    #[serde(default)]
+    pub public: Vec<String>,
     pub accent: String,
 }
 
@@ -205,9 +207,14 @@ pub(super) struct Outbox(Option<Copied>);
 struct Copied {
     edits: RefCell<Vec<(String, Outgoing)>>,
     listed: RefCell<Vec<DesignHead>>,
+    public: RefCell<HashSet<String>>,
 }
 
 impl Outbox {
+    pub(super) fn public(&self, id: &str) -> Option<bool> {
+        self.0.as_ref().map(|copy| copy.public.borrow().contains(id))
+    }
+
     pub(super) fn push(&self, design: &str, edit: impl FnOnce() -> Outgoing) {
         if let Some(copy) = &self.0 && let Ok(mut edits) = copy.edits.try_borrow_mut() { edits.push((design.to_owned(), edit())); }
     }
@@ -257,6 +264,10 @@ impl Db {
         let Some(copy) = &self.outbox.0 else { return };
         copy.listed.replace(designs);
         self.shared.signal();
+    }
+
+    pub fn take_public(&self, ids: Vec<String>) {
+        if let Some(copy) = &self.outbox.0 { copy.public.replace(ids.into_iter().collect()); }
     }
 
     /// Forgets the copy of a design the owner deleted.
@@ -431,7 +442,7 @@ impl Db {
     }
 
     /// The design an asset belongs to, inside `Some` when the asset exists.
-    pub(super) fn asset_owner(&self, id: &str) -> Result<Option<Option<String>>, DbError> {
+    pub fn asset_owner(&self, id: &str) -> Result<Option<Option<String>>, DbError> {
         self.conn.query_row("SELECT design_id FROM asset WHERE id = ?1 AND user_id = ?2", params![id, LOCAL_USER], |r| r.get(0))
             .optional().map_err(sql("find asset"))
     }

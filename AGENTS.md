@@ -6,8 +6,8 @@ mutate the same document through typed transactions. Designs have their
 history in Git and one-way exports.
 
 It is one native app in Rust on [Rune](https://github.com/anomalyco/rune): no
-webview, no Node, no accounts, no hosted services. One SQLite file, one
-loopback MCP server the app starts.
+webview, no Node, no accounts. One SQLite file, one loopback MCP server.
+The optional web editor uses a hosted Cloudflare relay, not a hosted library.
 
 **Stack:** Rust · Rune · Taffy · wgpu · naga · SQLite (rusqlite)
 
@@ -28,6 +28,7 @@ apps/native/crates/sheet-shaders Paper shaders: GLSL → WGSL via naga, GPU rend
 apps/native/crates/sheet-setup  Writes MCP config for Claude Code, Codex, Cursor, opencode, VS Code, Pi, …
 apps/native/apps/web-editor     The web version: apps/sheet compiled to WebAssembly, plus its pairing and loading page
 apps/native/crates/sheet-web    What the web version needs from the browser: its token, requests to the desktop, picture decoding
+apps/web                        Hosted editor assets and device relay (Cloudflare Worker, Durable Objects)
 apps/site                       The website (Vite + React, Cloudflare)
 skills/sheet-design-guide       The agent skill; copy changes to ~/.agents/skills and ~/.claude/skills
 docs                            Project documentation, README images, legal pages (privacy, terms)

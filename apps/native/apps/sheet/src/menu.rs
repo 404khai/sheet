@@ -3,8 +3,9 @@
 //! (`App::menu`); a press outside it, Escape, or a pick closes it.
 
 use std::rc::Rc;
+use std::time::Duration;
 
-use rune::{Align, Color, El, Side, Transition, Tx, col, el, row};
+use rune::{Align, Color, El, Key, Side, Transition, Tx, col, el, row};
 
 use crate::App;
 use crate::shortcuts::{Bindings, Command};
@@ -62,11 +63,19 @@ pub struct Item {
     uncommitted: bool,
     pub enabled: bool,
     pub tone: Tone,
+    children: Vec<Item>,
 }
 
 impl Item {
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Item {
-        Item { id: id.into(), label: label.into(), mark: None, detail: None, uncommitted: false, enabled: true, tone: Tone::Plain }
+        Item { id: id.into(), label: label.into(), mark: None, detail: None, uncommitted: false, enabled: true, tone: Tone::Plain, children: Vec::new() }
+    }
+    pub fn submenu(mut self, children: impl Into<Vec<Item>>) -> Item {
+        self.children = children.into();
+        self
+    }
+    fn key(&self, n: usize) -> String {
+        format!("menu/item/{n}/{}", self.id)
     }
     pub fn icon(mut self, glyph: &'static rune::Icon) -> Item {
         self.mark = Some(Mark::Glyph(glyph));
@@ -294,11 +303,12 @@ pub struct Menu {
     pub anchor: Anchor,
     pub entries: Vec<Entry>,
     pub pick: Pick,
+    pub expanded: Option<String>,
 }
 
 impl Menu {
     pub fn new(anchor: impl Into<Anchor>, pick: impl Fn(&mut App, &str, &mut Tx) + 'static) -> Menu {
-        Menu { anchor: anchor.into(), entries: Vec::new(), pick: Rc::new(pick) }
+        Menu { anchor: anchor.into(), entries: Vec::new(), pick: Rc::new(pick), expanded: None }
     }
     pub fn item(mut self, item: Item) -> Menu {
         self.entries.push(Entry::Item(item));
@@ -323,6 +333,7 @@ impl Menu {
 }
 
 const POINT_KEY: &str = "menu/point";
+const SUBMENU: &str = "menu/submenu";
 const RADIUS: f32 = 15.0;
 const INSET: f32 = 6.0;
 const ROW_PAD: f32 = 9.0;
@@ -360,6 +371,8 @@ pub fn view(t: &Theme, menu: &Menu, app: &App, window: f32) -> El {
         Anchor::Key(k) => (k.clone(), None),
         Anchor::Point([x, y]) => (POINT_KEY.to_owned(), Some(el().key(POINT_KEY).absolute(*x, y.min(lowest)).size(1.0, 1.0))),
     };
+    let branches = menu.entries.iter().any(|e| matches!(e, Entry::Item(i) if !i.children.is_empty()));
+    let mut flyout = None;
     let mut list = col().w_full().padding(INSET);
     let mut min_width: f32 = 178.0;
     for (n, entry) in menu.entries.iter().enumerate() {
@@ -371,17 +384,41 @@ pub fn view(t: &Theme, menu: &Menu, app: &App, window: f32) -> El {
                 let mut width = rune::text::measure(&item.label, &[], LABEL, None).0 + 2.0 * (INSET + ROW_PAD) + 4.0;
                 // A glyph and the check each take 16 points and a gap of 9.
                 if item.mark.is_some() { width += 25.0; }
-                if matches!(item.tone, Tone::Choice(_)) { width += 25.0; }
+                if matches!(item.tone, Tone::Choice(_)) || !item.children.is_empty() { width += 25.0; }
                 if item.uncommitted { width += 15.0; }
                 if let Some(detail) = &item.detail {
                     width += rune::text::measure(detail, &[], ty::SM, None).0 + 24.0;
                 }
                 min_width = min_width.max(width.ceil().min(MAX_WIDTH));
-                item_row(t, item, n, menu.pick.clone(), app)
+                let mut r = item_row(t, item, n, menu, app);
+                if branches {
+                    let expand = (item.enabled && !item.children.is_empty()).then(|| item.id.clone());
+                    let key = item.key(n);
+                    if expand.is_some() && menu.expanded == expand {
+                        flyout = Some(submenu(t, item, key.clone(), menu, app));
+                    }
+                    let delay = if expand.is_some() { 70 } else { 180 };
+                    r = r.hover_delays(Duration::from_millis(delay), Duration::ZERO)
+                        .on_hover_change(move |s: &mut App, inside, tx| {
+                            if inside && let Some(m) = &mut s.menu && m.expanded != expand {
+                                m.expanded = expand.clone();
+                                tx.focus(key.clone(), false);
+                            }
+                        });
+                }
+                r
             }
         });
     }
-    let panel = surface(t, col().key("menu/panel").role("menu").min_w(min_width).max_w(MAX_WIDTH))
+    let mut panel = col().key("menu/panel").role("menu").min_w(min_width).max_w(MAX_WIDTH);
+    if branches {
+        panel = panel.focus_group().on_focus_group_move(|s: &mut App, _, _| {
+            if let Some(m) = &mut s.menu { m.expanded = None; }
+        }).on_escape(|s: &mut App, tx| {
+            if let Some(Menu { anchor: Anchor::Key(key), .. }) = s.menu.take() { tx.focus(key, true); }
+        });
+    }
+    let panel = surface(t, panel)
         .child(col().key("menu/scroll").w_full().shrink().min_h(0.0).max_h(MAX_HEIGHT).scroll(rune::ScrollSpec::default()).child(list))
         .anchored_fit(anchor_key, Side::Bottom, Align::Start, GAP)
         .animated_changes()
@@ -395,13 +432,32 @@ pub fn view(t: &Theme, menu: &Menu, app: &App, window: f32) -> El {
     if let Some(p) = point {
         layer = layer.child(p);
     }
-    layer.child(panel)
+    layer.child(panel).children(flyout)
 }
 
-fn item_row(t: &Theme, item: &Item, n: usize, pick: Pick, _app: &App) -> El {
+fn submenu(t: &Theme, parent: &Item, key: String, menu: &Menu, app: &App) -> El {
+    let items = parent.children.iter().enumerate().map(|(n, item)| item_row(t, item, n, menu, app));
+    let panel = surface(t, col().key(SUBMENU).role("menu").label(parent.label.clone()).focus_group()
+        .w(154.0).padding(INSET).children(items))
+        .anchored(key.clone(), Side::Right, Align::Center, INSET + 3.0);
+    let close = move |s: &mut App, tx: &mut Tx| {
+        if let Some(m) = &mut s.menu { m.expanded = None; }
+        tx.focus(key.clone(), true);
+    };
+    let back = close.clone();
+    panel.on_escape(close)
+        .on_key(move |s: &mut App, ev, tx| {
+            if ev.key != Key::Left { return false; }
+            back(s, tx);
+            true
+        })
+        .on_press(|_: &mut App| {})
+}
+
+fn item_row(t: &Theme, item: &Item, n: usize, menu: &Menu, _app: &App) -> El {
     let danger = item.enabled && item.tone == Tone::Destructive;
     let ink = if danger { t.destructive } else { t.ink };
-    let mut r = row().key(format!("menu/item/{n}/{}", item.id)).w_full().h(30.0)
+    let mut r = row().key(item.key(n)).w_full().h(30.0)
         .px(ROW_PAD).gap(9.0).radius(RADIUS - INSET).continuous_corners().items_center();
     r = match item.tone {
         Tone::Choice(on) => r.role("menuitemradio").checked(on),
@@ -446,7 +502,25 @@ fn item_row(t: &Theme, item: &Item, n: usize, pick: Pick, _app: &App) -> El {
     }
     let hover = ink.alpha(if danger { 0.11 } else if t.dark { 0.09 } else { 0.06 });
     let id = item.id.clone();
-    r.felt().hover(hover).press(ink.alpha(0.15)).focusable(true).motion(mo::HOVER).on_press(move |s: &mut App, tx: &mut Tx| {
+    r = r.felt().hover(hover).press(ink.alpha(0.15)).focusable(true).motion(mo::HOVER);
+    if !item.children.is_empty() {
+        let open = menu.expanded.as_ref() == Some(&id);
+        let expand = move |s: &mut App, tx: &mut Tx| {
+            if let Some(m) = &mut s.menu { m.expanded = Some(id.clone()); }
+            tx.focus_when_shown(SUBMENU, tx.by_keys());
+        };
+        if open { r = r.fill(hover).controls(SUBMENU); }
+        return r.has_popup(rune::HasPopup::Menu).expanded(open)
+            .child(rune::icon(&solid::CHEVRON_RIGHT, 14.0).color(t.muted_fg).a11y_hidden())
+            .on_press(expand.clone())
+            .on_key(move |s: &mut App, ev, tx| {
+                if ev.key != Key::Right { return false; }
+                expand(s, tx);
+                true
+            });
+    }
+    let pick = menu.pick.clone();
+    r.on_press(move |s: &mut App, tx: &mut Tx| {
         s.menu = None;
         pick(s, &id, tx);
     })

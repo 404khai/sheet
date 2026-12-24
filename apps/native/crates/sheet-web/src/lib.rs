@@ -60,7 +60,9 @@ pub fn keep(key: &str, value: &str) {
 
 /// The page asks for a code before the app starts, so there is a token unless storage was cleared.
 pub fn access() -> Option<Access> {
-    let token = stored(TOKEN).filter(|t| t.len() == 43)?;
+    let token = stored(TOKEN).filter(|t| t.len() == 43 || t.split_once('.').is_some_and(|(device, key)| {
+        device.len() == 64 && device.bytes().all(|b| b.is_ascii_hexdigit()) && key.len() == 43
+    }))?;
     let guest = match stored(GUEST).filter(|key| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())) {
         Some(key) => key,
         None => {
@@ -77,7 +79,7 @@ pub fn access() -> Option<Access> {
 /// Goes back to the page's code screen.
 pub fn unpair() {
     if let Ok(Some(store)) = window().local_storage() { let _ = store.remove_item(TOKEN); }
-    reload();
+    let _ = window().location().replace("/");
 }
 
 /// Calls one of the page's own functions (`boot.js`).
@@ -125,12 +127,12 @@ fn bearer(access: &Access) -> String { format!("Bearer {}", access.token) }
 
 /// Hands over each batch of messages as it arrives. An empty one says the desktop is still there.
 /// Stops when `show` returns false.
-async fn read<T: DeserializeOwned>(access: &Access, url: &str, show: &mut impl FnMut(Vec<T>) -> bool, stop: &AbortController) -> Result<(), Trouble> {
-    let response = timed(fetch(url, &[("Authorization", &bearer(access)), ("X-Sheet-Guest", &access.guest)], Some(&stop.signal())), stop).await?;
+async fn read<T: DeserializeOwned>(headers: &[(&str, &str)], url: &str, show: &mut impl FnMut(Vec<T>) -> bool, stop: &AbortController) -> Result<(), Trouble> {
+    let response = timed(fetch(url, headers, Some(&stop.signal())), stop).await?;
     match response.status() {
         200 => {}
         403 => return Err(Trouble::Removed),
-        410 => return Err(Trouble::Gone),
+        404 | 410 => return Err(Trouble::Gone),
         _ => return Err(Trouble::Lost),
     }
     let reader: web_sys::ReadableStreamDefaultReader = response.body().ok_or(Trouble::Lost)?.get_reader().unchecked_into();
@@ -176,9 +178,17 @@ pub async fn post(access: &Access, url: &str, body: &[u8], limit: i32) -> Result
 }
 
 /// Follows `url` until its stream ends, and says why it did.
-pub async fn listen<T: DeserializeOwned>(access: &Access, url: &str, mut show: impl FnMut(Vec<T>) -> bool) -> Trouble {
+pub async fn listen<T: DeserializeOwned>(access: &Access, url: &str, show: impl FnMut(Vec<T>) -> bool) -> Trouble {
+    stream(&[("Authorization", &bearer(access)), ("X-Sheet-Guest", &access.guest)], url, show).await
+}
+
+pub async fn listen_public<T: DeserializeOwned>(url: &str, show: impl FnMut(Vec<T>) -> bool) -> Trouble {
+    stream(&[], url, show).await
+}
+
+async fn stream<T: DeserializeOwned>(headers: &[(&str, &str)], url: &str, mut show: impl FnMut(Vec<T>) -> bool) -> Trouble {
     let Ok(stop) = AbortController::new() else { return Trouble::Lost };
-    let trouble = read(access, url, &mut show, &stop).await.err().unwrap_or(Trouble::Lost);
+    let trouble = read(headers, url, &mut show, &stop).await.err().unwrap_or(Trouble::Lost);
     stop.abort();
     trouble
 }
@@ -201,17 +211,26 @@ pub async fn shader(name: &str) -> Result<String, JsValue> {
 /// Fetches and decodes a picture. The browser's own decoders do the work, on an image and a
 /// canvas that are never part of the page.
 pub async fn picture(access: &Access, src: &str) -> Result<Option<(Pixels, (f32, f32))>, JsValue> {
+    load_picture("/image", src, Some(access)).await
+}
+
+pub async fn picture_public(url: &str, src: &str) -> Result<Option<(Pixels, (f32, f32))>, JsValue> {
+    load_picture(url, src, None).await
+}
+
+async fn load_picture(url: &str, src: &str, access: Option<&Access>) -> Result<Option<(Pixels, (f32, f32))>, JsValue> {
     let image = web_sys::HtmlImageElement::new()?;
     let blob = if src.starts_with("data:") {
         image.set_src(src);
         None
     } else {
-        let bearer = bearer(access);
+        let bearer = access.map(bearer);
         let name = String::from(js_sys::encode_uri_component(src));
-        let headers = [("Authorization", bearer.as_str()), ("X-Sheet-Image", name.as_str())];
+        let mut headers = vec![("X-Sheet-Image", name.as_str())];
+        if let Some(auth) = &bearer { headers.push(("Authorization", auth.as_str())); }
         let mut delay = 250;
         let response = loop {
-            let response = fetch("/image", &headers, None).await?;
+            let response = fetch(url, &headers, None).await?;
             if response.status() != 503 { break response; }
             let jitter = (js_sys::Math::random() * f64::from(delay) * 0.25) as i32;
             let _ = JsFuture::from(pause(delay + jitter)).await?;
