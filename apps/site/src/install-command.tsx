@@ -1,5 +1,6 @@
 import { CopyButton } from './copy-button'
 import { detectPlatform } from './download'
+import { t } from './i18n'
 
 export function InstallCommand({ text, label }: { text: string; label: string }) {
   return (
@@ -16,8 +17,8 @@ export function HomebrewInstall() {
 
   return (
     <div className="brew-install">
-      <span className="brew-divider">or</span>
-      <InstallCommand text="brew install --cask deepanshumishraa/tap/sheet" label="Copy Homebrew command" />
+      <span className="brew-divider">{t('or')}</span>
+      <InstallCommand text="brew install --cask deepanshumishraa/tap/sheet" label={t('Copy Homebrew command')} />
     </div>
   )
 }

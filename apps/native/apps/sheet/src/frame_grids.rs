@@ -172,9 +172,9 @@ fn add(grids: &mut Vec<Guide>) -> Result<(), String> {
 
 fn field(t: &Theme, frame: &str, grid: &Guide, index: usize, part: Field) -> El {
     let (id, desc, width, suffix) = match part {
-        Field::Size => ("spacing", "spacing in pixels", 58., "px"),
-        Field::Colour => ("colour", "hex colour", 86., ""),
-        Field::Opacity => ("opacity", "opacity in percent", 48., "%"),
+        Field::Size => ("spacing", tr!("spacing in pixels"), 58., "px"),
+        Field::Colour => ("colour", tr!("hex colour"), 86., ""),
+        Field::Opacity => ("opacity", tr!("opacity in percent"), 48., "%"),
     };
     let key = format!("prop/grid/{frame}/{index}/{id}");
     let frame = frame.to_owned();
@@ -189,7 +189,7 @@ fn field(t: &Theme, frame: &str, grid: &Guide, index: usize, part: Field) -> El 
             result
         }));
     };
-    let label_text = format!("Grid {} {desc}", index + 1);
+    let label_text = tr!("Grid {{0}} {{1}}", index + 1, desc);
     let input = text_input(&grid.fields[part as usize], ty::MONO_SM)
         .key(key).single_line().label(label_text.clone()).grow(1.0).min_w(0.0).color(t.ink)
         .on_input_key(move |s: &mut App, key, tx| {
@@ -216,21 +216,21 @@ pub(crate) fn controls(t: &Theme, ed: &Editor, frame: &str) -> Option<El> {
     if !is_board(ed, frame) { return None; }
     let target = frame.to_owned();
     let grids = ed.frame_grids.frames.get(frame).map(Vec::as_slice).unwrap_or_default();
-    let button = icon_button(t, "grids/add", "plus", "Add a design grid to this frame")
-        .label("Add design grid").disabled(grids.len() == LIMIT)
+    let button = icon_button(t, "grids/add", "plus", tr!("Add a design grid to this frame"))
+        .label(tr!("Add design grid")).disabled(grids.len() == LIMIT)
         .on_press(move |s: &mut App| s.with_editor(|e, db| e.change_grids(db, &target, add)));
     let mut body = col().w_full().gap(6.);
     for (i, grid) in grids.iter().enumerate() {
         let (toggle, remove) = (frame.to_owned(), frame.to_owned());
-        let (eye, action) = if grid.spec.visible { ("eye", "Hide") } else { ("eye-off", "Show") };
+        let (eye, action) = if grid.spec.visible { ("eye", tr!("Hide")) } else { ("eye-off", tr!("Show")) };
         let name = format!("{action} grid {}", i + 1);
         let visibility = icon_button(t, &format!("grids/toggle/{i}"), eye, &name).label(name)
             .on_press(move |s: &mut App| s.with_editor(|e, db| e.change_grids(db, &toggle, |rows| {
                 if let Some(row) = rows.get_mut(i) { row.spec.visible = !row.spec.visible; }
                 Ok(())
             })));
-        let remove = icon_button(t, &format!("grids/remove/{i}"), "minus", "Remove grid")
-            .label(format!("Remove grid {}", i + 1))
+        let remove = icon_button(t, &format!("grids/remove/{i}"), "minus", tr!("Remove grid"))
+            .label(tr!("Remove grid {{0}}", i + 1))
             .on_press(move |s: &mut App| s.with_editor(|e, db| e.change_grids(db, &remove, |rows| {
                 if i < rows.len() { rows.remove(i); }
                 Ok(())
@@ -241,8 +241,8 @@ pub(crate) fn controls(t: &Theme, ed: &Editor, frame: &str) -> Option<El> {
             .child(field(t, frame, grid, i, Field::Opacity))
             .child(visibility).child(remove));
     }
-    body = body.child(label("Only visible here. Not included in exports.", ty::XS, t.muted_fg).wrap().w_full());
-    Some(crate::inspector::section(t, "Design grids", !grids.is_empty(), Some(button), (!grids.is_empty()).then_some(body)))
+    body = body.child(label(tr!("Only visible here. Not included in exports."), ty::XS, t.muted_fg).wrap().w_full());
+    Some(crate::inspector::section(t, tr!("Design grids"), !grids.is_empty(), Some(button), (!grids.is_empty()).then_some(body)))
 }
 
 #[cfg(test)]

@@ -142,7 +142,7 @@ const RELINK: FileAction = ("file/relink", "Review Component Links…", crate::r
 const PROJECT: FileAction = ("file/open-project", "Open Folder…", crate::projects::open);
 
 pub(crate) const HTML: FileAction = ("file/import-html", "Import HTML…", |_, tx| {
-    crate::files::pick_into(tx, rune::FileDialogOptions { title: "Import HTML".into(), ..Default::default() }.filter("HTML", &["html", "htm"]),
+    crate::files::pick_into(tx, rune::FileDialogOptions { title: tr!("Import HTML").into(), ..Default::default() }.filter("HTML", &["html", "htm"]),
         |s: &mut App, picked, tx| {
             if let Err(error) = picked {
                 match &mut s.screen {
@@ -163,69 +163,79 @@ const IMPORTS: [FileAction; 5] = [PROJECT, FIGMA_LINK, FIGMA_FILE, RELINK, HTML]
 
 #[cfg(target_os = "macos")]
 pub fn install_file_menu(app: rune::App<App>) -> rune::App<App> {
-    let item = |(id, title, action): FileAction| rune::MenuItem::new(title, action).id(id).menu("File");
-    app.menu_item(rune::MenuItem::new("Check for Updates…", |s: &mut App, tx| {
+    menu_bar().into_iter().fold(app, rune::App::menu_item)
+}
+
+/// Sheet's menu bar items, in the current language. Menus keep their English names here: Rune
+/// matches its standard menus by them and shows the ones `i18n` gives.
+#[cfg(target_os = "macos")]
+pub fn menu_bar() -> Vec<rune::MenuItem<App>> {
+    let named = |(id, title, action): FileAction| rune::MenuItem::new(crate::i18n::text(title), action).id(id);
+    let item = |action: FileAction| named(action).menu("File");
+    vec![
+        rune::MenuItem::new(tr!("Check for Updates…"), |s: &mut App, tx| {
         s.check_for_updates();
         tx.animated();
-    }).id("app/updates").after("orderFrontStandardAboutPanel:"))
-        .menu_item(item(NEW_DESIGN))
-        .menu_item(item(PROJECT))
-        .menu_item(rune::MenuItem::separator().menu("File"))
-        .menu_item(item(FIGMA_LINK))
-        .menu_item(item(FIGMA_FILE))
-        .menu_item(item(RELINK))
-        .menu_item(item(HTML))
-        .menu_item(item(("file/close-tab", "Close Tab", |s, _| {
+    }).id("app/updates").after("orderFrontStandardAboutPanel:"),
+        item(NEW_DESIGN),
+        item(PROJECT),
+        rune::MenuItem::separator().menu("File"),
+        item(FIGMA_LINK),
+        item(FIGMA_FILE),
+        item(RELINK),
+        item(HTML),
+        item(("file/close-tab", "Close Tab", |s, _| {
             if let Some(id) = s.editor().map(|e| e.design.id.clone()) {
                 s.close_tab(&id);
             }
-        })))
-        .menu_item(item(("file/save", "Save", |s, _| crate::projects::save(s))))
-        .menu_item(item(("file/export", "Export…", |s, _| {
+        })),
+        item(("file/save", "Save", |s, _| crate::projects::save(s))),
+        item(("file/export", "Export…", |s, _| {
             s.with_editor(|e, db| e.set_right(db, crate::editor::RightTab::Export));
-        })))
-        .menu_item(rune::MenuItem::new("Zoom to Fit", |s: &mut App, _| {
+        })),
+        rune::MenuItem::new(tr!("Zoom to Fit"), |s: &mut App, _| {
             if let Some(e) = s.editor_mut() {
                 e.agent_motion.pause_follow();
                 e.fit();
             }
-        }).id("view/fit").menu("View"))
-        .menu_item(rune::MenuItem::new("Zoom to Selection", |s: &mut App, _| {
+        }).id("view/fit").menu("View"),
+        rune::MenuItem::new(tr!("Zoom to Selection"), |s: &mut App, _| {
             if let Some(e) = s.editor_mut() { e.zoom_to_selection(); }
-        }).id("view/selection").menu("View"))
-        .menu_item(rune::MenuItem::new("Actual Size", |s: &mut App, _| {
+        }).id("view/selection").menu("View"),
+        rune::MenuItem::new(tr!("Actual Size"), |s: &mut App, _| {
             if let Some(e) = s.editor_mut() {
                 e.zoom_about([e.viewport[2] * 0.5, e.viewport[3] * 0.5], 1.0 / e.zoom);
             }
-        }).id("view/actual-size").menu("View"))
-        .menu_item(rune::MenuItem::separator().menu("View"))
-        .menu_item(rune::MenuItem::new(RULERS.1, RULERS.2).id(RULERS.0).menu("View"))
-        .menu_item(rune::MenuItem::new(PIXEL_GRID.1, PIXEL_GRID.2).id(PIXEL_GRID.0).menu("View"))
-        .menu_item(rune::MenuItem::new(TOGGLE_UI.1, TOGGLE_UI.2).id(TOGGLE_UI.0).menu("View"))
-        .menu_item(rune::MenuItem::separator().menu("View"))
-        .menu_item(rune::MenuItem::new("Play", App::toggle_play).id("view/play").menu("View"))
-        .menu_item(rune::MenuItem::new("Group", |s: &mut App, _| {
+        }).id("view/actual-size").menu("View"),
+        rune::MenuItem::separator().menu("View"),
+        named(RULERS).menu("View"),
+        named(PIXEL_GRID).menu("View"),
+        named(TOGGLE_UI).menu("View"),
+        rune::MenuItem::separator().menu("View"),
+        rune::MenuItem::new(tr!("Play"), App::toggle_play).id("view/play").menu("View"),
+        rune::MenuItem::new(tr!("Group"), |s: &mut App, _| {
             s.with_editor(|e, db| e.group(db));
-        }).id("object/group").menu("Object"))
-        .menu_item(rune::MenuItem::new(FRAME_SELECTION.1, FRAME_SELECTION.2).id(FRAME_SELECTION.0).menu("Object"))
-        .menu_item(rune::MenuItem::new(WRAP_LAYOUT.1, WRAP_LAYOUT.2).id(WRAP_LAYOUT.0).menu("Object"))
-        .menu_item(rune::MenuItem::new("Bring Forward", |s: &mut App, _| {
+        }).id("object/group").menu("Object"),
+        named(FRAME_SELECTION).menu("Object"),
+        named(WRAP_LAYOUT).menu("Object"),
+        rune::MenuItem::new(tr!("Bring Forward"), |s: &mut App, _| {
             s.with_editor(|e, db| e.restack(db, true));
-        }).id("object/forward").menu("Object"))
-        .menu_item(rune::MenuItem::new("Ungroup", |s: &mut App, _| {
+        }).id("object/forward").menu("Object"),
+        rune::MenuItem::new(tr!("Ungroup"), |s: &mut App, _| {
             s.with_editor(|e, db| e.ungroup(db));
-        }).id("object/ungroup").menu("Object"))
-        .menu_item(rune::MenuItem::new("Align Left", |s: &mut App, _| {
+        }).id("object/ungroup").menu("Object"),
+        rune::MenuItem::new(tr!("Align Left"), |s: &mut App, _| {
             s.with_editor(|e, db| e.align_in_parent(db, true, 0.0));
-        }).id("object/align-left").menu("Object"))
-        .menu_item(rune::MenuItem::new("Keyboard Shortcuts", |s: &mut App, _| {
+        }).id("object/align-left").menu("Object"),
+        rune::MenuItem::new(tr!("Keyboard Shortcuts"), |s: &mut App, _| {
             s.open_settings();
             if let Some(settings) = &mut s.settings {
                 settings.section = crate::settings::Section::Shortcuts;
             }
-        }).id("help/shortcuts").menu("Help"))
-        .menu_item(rune::MenuItem::new(DOCS.1, DOCS.2).id(DOCS.0).menu("Help"))
-        .menu_item(rune::MenuItem::new(REPORT_BUG.1, REPORT_BUG.2).id(REPORT_BUG.0).menu("Help"))
+        }).id("help/shortcuts").menu("Help"),
+        named(DOCS).menu("Help"),
+        named(REPORT_BUG).menu("Help"),
+    ]
 }
 
 // View, Object and Help commands shared by the macOS menu bar and the File button elsewhere.
@@ -263,8 +273,8 @@ fn open_link(s: &mut App, tx: &mut Tx, url: &str) {
 // Rune's native menu bar is unavailable with Sheet's custom titlebar off macOS.
 #[cfg(not(target_os = "macos"))]
 pub fn file_button(t: &Theme) -> El {
-    crate::widgets::ghost(t, "file/menu", "File").on_press(|app: &mut App| {
-        let item = |(id, title, _): FileAction| Item::new(id, title);
+    crate::widgets::ghost(t, "file/menu", tr!("File")).on_press(|app: &mut App| {
+        let item = |(id, title, _): FileAction| Item::new(id, crate::i18n::text(title));
         let keys = &app.prefs.shortcuts;
         let editing = app.editor().is_some();
         let menu = Menu::new("file/menu", |app, picked, tx| {

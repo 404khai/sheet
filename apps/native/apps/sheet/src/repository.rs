@@ -373,7 +373,7 @@ pub fn compare_commit(app: &mut App, commit: Commit, before: Option<Commit>) {
         let read = |c: &Commit| history::at(&root, &folder, &id, &c.hash).map(side).map_err(|e| e.to_string());
         let (old, name) = match &before {
             Some(c) => (read(c)?, c.subject.clone()),
-            None => (side(None), "Nothing yet".into()),
+            None => (side(None), tr!("Nothing yet").into()),
         };
         compare([name, commit.subject.clone()], old, read(&commit)?)
     });
@@ -387,7 +387,7 @@ pub fn compare_now(app: &mut App, commit: Commit) {
         let path = db.database_path().ok_or("The design library closed.")?.to_owned();
         let images = sheet_render::Images::embedded(Arc::new(move |id| Db::read_asset_at(&path, id).ok().flatten().map(|(_, bytes)| bytes)));
         let old = history::at(&root, &folder, &id, &commit.hash).map(side).map_err(|e| e.to_string())?;
-        compare([commit.subject, "Now".into()], old, (current, images))
+        compare([commit.subject, tr!("Now").into()], old, (current, images))
     });
 }
 
@@ -484,7 +484,7 @@ fn branch_menu(app: &mut App, root: PathBuf, names: Vec<String>, anchor: &'stati
         let on = current.as_ref() == Some(&name);
         menu = menu.item(Item::new(format!("branch/{i}"), name).icon(&solid::GIT_BRANCH).checked(on));
     }
-    app.open_menu(menu.separator().item(Item::new("new", "New Branch…").icon(&solid::PLUS)));
+    app.open_menu(menu.separator().item(Item::new("new", tr!("New Branch…")).icon(&solid::PLUS)));
 }
 
 pub struct NewBranch {
@@ -513,7 +513,7 @@ pub fn new_branch(t: &Theme, dialog: &NewBranch) -> El {
         .key("new-branch/name")
         .w_full()
         .color(t.ink)
-        .label("Branch name")
+        .label(tr!("Branch name"))
         .on_edit(|s: &mut App| match s.new_branch.as_mut() {
             Some(dialog) => &mut dialog.name,
             None => &mut s.scratch,
@@ -523,18 +523,18 @@ pub fn new_branch(t: &Theme, dialog: &NewBranch) -> El {
         .w(340.)
         .padding(20.)
         .gap(14.)
-        .child(label("New Branch", ty::HEADING, t.ink))
+        .child(label(tr!("New Branch"), ty::HEADING, t.ink))
         .child(field_input(t, name, "new-branch/name").h(34.))
-        .children(dialog.error.as_ref().map(|e| label(e.clone(), ty::SM, t.destructive).key("new-branch/error").wrap().w_full()))
+        .children(dialog.error.as_ref().map(|e| label(crate::i18n::message(e), ty::SM, t.destructive).key("new-branch/error").wrap().w_full()))
         .child(
             row()
                 .w_full()
                 .justify_end()
                 .gap(8.)
-                .child(secondary(t, "new-branch/cancel", "Cancel").on_press(close))
-                .child(primary(t, "new-branch/create", "Create").on_press(create_branch)),
+                .child(secondary(t, "new-branch/cancel", tr!("Cancel")).on_press(close))
+                .child(primary(t, "new-branch/create", tr!("Create")).on_press(create_branch)),
         );
-    modal(t, "new-branch", content, |_| {}).role("dialog").label("New Branch").modal(false, close)
+    modal(t, "new-branch", content, |_| {}).role("dialog").label(tr!("New Branch")).modal(false, close)
 }
 
 fn place(app: &App) -> Option<(PathBuf, String, String)> {
@@ -605,11 +605,11 @@ fn keep_button(t: &Theme, view: &VisualReview, side: usize) -> El {
 
 pub fn dialog(t: &Theme, view: &VisualReview, window: (f32, f32)) -> El {
     let total = view.result.changes.len();
-    let title = if view.conflict.is_some() { "Resolve Conflict" } else { "Compare" };
+    let title = if view.conflict.is_some() { tr!("Resolve Conflict") } else { tr!("Compare") };
     let mut panel = col()
         .key("visual/content")
         .role("dialog")
-        .label("Compare designs")
+        .label(tr!("Compare designs"))
         .modal(true, dismiss)
         .size((window.0 - 48.).clamp(300., 1060.), (window.1 - 64.).clamp(240., 740.))
         .padding(18.)
@@ -626,27 +626,27 @@ pub fn dialog(t: &Theme, view: &VisualReview, window: (f32, f32)) -> El {
         let end = view.at + 1 == total;
         heading = heading
             .child(
-                icon_button(t, "visual/prev", "chevron-left", "Previous frame")
+                icon_button(t, "visual/prev", "chevron-left", tr!("Previous frame"))
                     .disabled(start)
                     .opacity(if start { 0.4 } else { 1. })
                     .on_press(|a: &mut App| step(a, -1)),
             )
             .child(label(format!("{} / {total}", view.at + 1), ty::MONO_XS, t.muted_fg))
             .child(
-                icon_button(t, "visual/next", "chevron-right", "Next frame")
+                icon_button(t, "visual/next", "chevron-right", tr!("Next frame"))
                     .disabled(end)
                     .opacity(if end { 0.4 } else { 1. })
                     .on_press(|a: &mut App| step(a, 1)),
             );
     }
-    panel = panel.child(heading.child(icon_button(t, "visual/close", "close", "Close comparison").on_press(dismiss)));
+    panel = panel.child(heading.child(icon_button(t, "visual/close", "close", tr!("Close comparison")).on_press(dismiss)));
     if let Some(change) = view.result.changes.get(view.at) {
         let mut pair = row().w_full().min_h(0.).grow(1.).gap(12.);
-        for (i, side) in ["Before", "After"].into_iter().enumerate() {
+        for (i, side) in [tr!("Before"), tr!("After")].into_iter().enumerate() {
             let canvas = el().w_full().min_h(0.).grow(1.).radius(9.).fill(t.well).center();
             let canvas = match &view.pictures[i] {
                 Some(pixels) => canvas.pixels_fit(pixels, rune::SurfaceFit::Fit),
-                None => canvas.child(label("Absent", ty::SM, t.muted_fg)),
+                None => canvas.child(label(tr!("Absent"), ty::SM, t.muted_fg)),
             };
             pair = pair.child(
                 col()
@@ -681,13 +681,13 @@ pub fn dialog(t: &Theme, view: &VisualReview, window: (f32, f32)) -> El {
                 .w_full()
                 .center()
                 .gap(6.)
-                .child(label("No visible frame changes", ty::MEDIUM, t.ink))
+                .child(label(tr!("No visible frame changes"), ty::MEDIUM, t.ink))
                 .child(label(format!("{}  →  {}", view.names[0], view.names[1]), ty::SM, t.muted_fg).truncate().max_w(window.0 * 0.6))
                 .children(view.conflict.is_some().then(|| row().pt(8.).gap(8.).child(keep_button(t, view, 0)).child(keep_button(t, view, 1)))),
         );
     }
     if view.result.incomplete {
-        panel = panel.child(label("Some images were unavailable offline. Check the original design.", ty::SM, t.muted_fg).wrap().w_full());
+        panel = panel.child(label(tr!("Some images were unavailable offline. Check the original design."), ty::SM, t.muted_fg).wrap().w_full());
     }
     modal(t, "visual", panel, dismiss)
 }

@@ -4,14 +4,14 @@ use sheet_css::cascade::{Declaration, Origin};
 
 fn origin(ed: &Editor, d: &Declaration) -> String {
     let at = match &d.origin {
-        Origin::Inline => "Inline".to_owned(),
-        Origin::Attribute => "SVG attribute".to_owned(),
-        Origin::Template { .. } => "Component".to_owned(),
-        Origin::Override { .. } => "Instance override".to_owned(),
+        Origin::Inline => tr!("Inline").to_owned(),
+        Origin::Attribute => tr!("SVG attribute").to_owned(),
+        Origin::Template { .. } => tr!("Component").to_owned(),
+        Origin::Override { .. } => tr!("Instance override").to_owned(),
         Origin::Rule { selector, .. } => selector.clone(),
     };
     match &d.node {
-        Some(id) if Some(id) != ed.style_target().as_ref() => format!("Inherited from {} · {at}", ed.doc.layer_name(id)),
+        Some(id) if Some(id) != ed.style_target().as_ref() => tr!("Inherited from {{0}} · {{1}}", ed.doc.layer_name(id), at),
         _ => at,
     }
 }
@@ -28,13 +28,13 @@ pub(super) fn source_line(t: &Theme, ed: &Editor, key: &'static str, property: &
     let detail = match (source, token) {
         (_, Some(v)) => v.property.clone(),
         (Some(s), _) => origin(ed, &s.declaration),
-        _ => "Default".into(),
+        _ => tr!("Default").into(),
     };
     let mut caption = if prefix.is_empty() { detail } else { format!("{prefix} · {detail}") };
     if token.is_some() && let Some(mode) = ed.selected.as_deref().and_then(|id| ed.active_mode(id)) {
         caption.push_str(&format!(" · {mode}"));
     }
-    let help = source.map_or_else(|| format!("Inspect {property}"), |s| {
+    let help = source.map_or_else(|| tr!("Inspect {{0}}", property), |s| {
         let d = &s.declaration;
         format!("{} · {}: {}{}", origin(ed, d), d.property, d.value, if d.important { " !important" } else { "" })
     });
@@ -70,11 +70,11 @@ pub(crate) fn property_editor(t: &Theme, ed: &Editor) -> Option<El> {
     let shared = panel.shared.as_ref();
     let current = shared.or_else(|| source.map(|s| &s.declaration));
     let mut body = solid_sheet(t, col().key("property-editor").w(300.0).padding(12.0).gap(8.0), 14.0)
-        .role("dialog").label("Style source")
-        .child(label(if let Some(group) = group { group.title } else if shared.is_some() { "Edit shared source" } else { "Style source" }, ty::MEDIUM, t.ink));
+        .role("dialog").label(tr!("Style source"))
+        .child(label(if let Some(group) = group { crate::i18n::text(group.title) } else if shared.is_some() { tr!("Edit shared source") } else { tr!("Style source") }, ty::MEDIUM, t.ink));
     if let Some(group) = group {
-        let current = group.variable.as_deref().or(group.value.as_deref()).unwrap_or("Mixed");
-        body = body.child(label(format!("{} uses · {current}", group.targets.len()), ty::SM, t.muted_fg).truncate());
+        let current = group.variable.as_deref().or(group.value.as_deref()).unwrap_or(tr!("Mixed"));
+        body = body.child(label(tr!("{{0}} uses · {{1}}", group.targets.len(), current), ty::SM, t.muted_fg).truncate());
     } else if let Some(d) = current {
         let raw = format!("{}: {}{}", d.property, d.value, if d.important { " !important" } else { "" });
         let at = origin(ed, d);
@@ -82,22 +82,22 @@ pub(crate) fn property_editor(t: &Theme, ed: &Editor) -> Option<El> {
             .child(label(at.clone(), ty::SM, t.muted_fg).truncate().help(at))
             .child(label(raw.clone(), ty::MONO_XS, t.ink).w_full().truncate().help(raw));
     } else {
-        body = body.child(label(format!("{property} · Default"), ty::MONO_XS, t.muted_fg));
+        body = body.child(label(tr!("{{0}} · Default", property), ty::MONO_XS, t.muted_fg));
     }
     if shared.is_none() && property == "background-image" {
-        body = body.child(label("This fill has image layers. Edit the authored CSS to keep the other layers intact.", ty::SM, t.muted_fg).w_full());
-        body = body.child(action(t, "source/css", "Show CSS", |s| {
+        body = body.child(label(tr!("This fill has image layers. Edit the authored CSS to keep the other layers intact."), ty::SM, t.muted_fg).w_full());
+        body = body.child(action(t, "source/css", tr!("Show CSS"), |s| {
             close(s);
             if let Some(e) = s.editor_mut() { e.css_open = true; }
         }));
     } else {
-        let title = if group.is_some() { "Replace selected values".into() }
-            else { shared.map_or_else(|| format!("Override {property} here"), |d| format!("New value for {}", d.property)) };
+        let title = if group.is_some() { tr!("Replace selected values").into() }
+            else { shared.map_or_else(|| tr!("Override {{0}} here", property), |d| tr!("New value for {{0}}", d.property)) };
         body = body.child(label(title.clone(), ty::XS, t.muted_fg).truncate())
             .child(field(t, "source/value", &title, &panel.value, ty::MONO_SM,
                 |s| s.editor_edit(|e| e.property_editor.as_mut().map(|p| &mut p.value))));
         if shared.is_none() && ed.bindable(property) {
-            body = body.child(action(t, "source/bind", "Bind variable", |s| {
+            body = body.child(action(t, "source/bind", tr!("Bind variable"), |s| {
                 if let Some(ed) = s.editor_mut() { ed.show_bindings(); }
             }));
         }
@@ -106,7 +106,7 @@ pub(crate) fn property_editor(t: &Theme, ed: &Editor) -> Option<El> {
                 let d = &s.declaration;
                 if matches!(d.origin, Origin::Rule { .. } | Origin::Template { .. }) || d.node != ed.style_target() {
                     let d = d.clone();
-                    body = body.child(action(t, "source/shared", "Edit shared source", move |app| {
+                    body = body.child(action(t, "source/shared", tr!("Edit shared source"), move |app| {
                         if let Some(ed) = app.editor_mut() { ed.edit_shared(d.clone()); }
                     }));
                 }
@@ -119,20 +119,20 @@ pub(crate) fn property_editor(t: &Theme, ed: &Editor) -> Option<El> {
                 }
                 if !s.variables.is_empty() {
                     let property = property.to_owned();
-                    body = body.child(action(t, "source/detach", "Detach variable here", move |app| {
+                    body = body.child(action(t, "source/detach", tr!("Detach variable here"), move |app| {
                         app.with_editor(|e, db| e.detach_variable(db, &property));
                     }));
                 }
             }
             if ed.has_local(property) {
                 let property = property.to_owned();
-                body = body.child(action(t, "source/reset", "Reset local style", move |app| {
+                body = body.child(action(t, "source/reset", tr!("Reset local style"), move |app| {
                     app.with_editor(|e, db| e.reset_local(db, &property));
                 }));
             }
             if matches!(property, "display" | "background-color") {
                 let flow = property == "display";
-                body = body.child(action(t, "source/off", if flow { "Switch to block layout" } else { "Remove fill here" }, move |app| {
+                body = body.child(action(t, "source/off", if flow { tr!("Switch to block layout") } else { tr!("Remove fill here") }, move |app| {
                     close(app);
                     app.with_editor(|e, db| {
                         if flow { e.set_style(db, "display", Some("block".into())); }
@@ -146,15 +146,15 @@ pub(crate) fn property_editor(t: &Theme, ed: &Editor) -> Option<El> {
             let count = review.affected;
             let names = review.examples.join(", ");
             body = body
-                .child(label(format!("{count} {} will change", if count == 1 { "layer" } else { "layers" }), ty::MEDIUM, t.ink).key("source/count"))
+                .child(label(tr!("{{0}} {{1}} will change", count, if count == 1 { "layer" } else { "layers" }), ty::MEDIUM, t.ink).key("source/count"))
                 .child(label(names.clone(), ty::XS, t.muted_fg).key("source/affected").truncate().help(names));
         } else if let Some(error) = &panel.error {
-            body = body.child(label(error.clone(), ty::SM, t.destructive).key("source/error").w_full());
+            body = body.child(label(crate::i18n::message(error), ty::SM, t.destructive).key("source/error").w_full());
         }
-        let submit = if group.is_none() && shared.is_none() { "Apply here" } else if review.is_none() { "Preview impact" }
-            else if group.is_some() { "Apply to selection" } else { "Apply shared edit" };
+        let submit = if group.is_none() && shared.is_none() { tr!("Apply here") } else if review.is_none() { tr!("Preview impact") }
+            else if group.is_some() { tr!("Apply to selection") } else { tr!("Apply shared edit") };
         body = body.child(row().key("source/actions").w_full().gap(6.0).items_center()
-            .child(ghost(t, "source/cancel", "Cancel").on_press(close))
+            .child(ghost(t, "source/cancel", tr!("Cancel")).on_press(close))
             .child(el().grow(1.0))
             .child(primary(t, "source/apply", submit).on_press(|s: &mut App| s.with_editor(|e, db| e.submit_property(db)))));
     }

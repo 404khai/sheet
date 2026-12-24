@@ -16,12 +16,12 @@ pub fn install() {
 pub fn report(reason: &str) {
     let log = sheet_db::default_path().with_file_name("crash.log");
     let saved = match save(&log, reason) {
-        Ok(()) => format!("Details are in {}. Attach that file when you report this.", log.display()),
-        Err(error) => format!("The details could not be saved to {} ({error}). Copy this message when you report it.", log.display()),
+        Ok(()) => tr!("Details are in {{0}}. Attach that file when you report this.", log.display()),
+        Err(error) => tr!("The details could not be saved to {{0}} ({{1}}). Copy this message when you report it.", log.display(), error),
     };
-    let dialog = rune::MessageDialog::error("Sheet has to close")
+    let dialog = rune::MessageDialog::error(tr!("Sheet has to close"))
         .title("Sheet")
-        .detail(format!("{reason}\n\n{saved}\n\nhttps://github.com/DeepanshuMishraa/sheet/issues"));
+        .detail(tr!("{{0}}\n\n{{1}}\n\nhttps://github.com/DeepanshuMishraa/sheet/issues", reason, saved));
     // A dialog runs a message loop. On its own thread it can't call back into the window that
     // just failed, whose state may be half changed.
     let shown = std::thread::Builder::new().name("sheet-crash".into()).spawn(move || dialog.show());

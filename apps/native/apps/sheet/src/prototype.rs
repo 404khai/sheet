@@ -86,9 +86,9 @@ impl Device {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Desktop => "Desktop",
-            Self::Tablet => "Tablet",
-            Self::Phone => "Phone",
+            Self::Desktop => tr!("Desktop"),
+            Self::Tablet => tr!("Tablet"),
+            Self::Phone => tr!("Phone"),
         }
     }
 
@@ -1334,8 +1334,8 @@ pub(crate) fn play_bar(t: &crate::theme::Theme, ed: &Editor) -> rune::El {
     // The glass sits under each button (first child), so the button is its child.
     let glass_button = |b: El| chrome_glass(t, el().size(32.0, 32.0).radius(10.0).continuous_corners(), 10.0).child(b.size(32.0, 32.0).radius(10.0).continuous_corners());
     let exit = enter(glass_button(
-        icon_button(t, "prototype/stop", "close", "Exit Play · Esc")
-            .label("Exit Play")
+        icon_button(t, "prototype/stop", "close", tr!("Exit Play · Esc"))
+            .label(tr!("Exit Play"))
             .on_press(|s: &mut App| {
                 if let Some(ed) = s.editor_mut() {
                     ed.stop_prototype();
@@ -1351,7 +1351,7 @@ pub(crate) fn play_bar(t: &crate::theme::Theme, ed: &Editor) -> rune::El {
     let devices = ed.play_devices();
     let current = ed.screen_device(&play.current);
     let frame = play.current.clone();
-    let previews = enter(glass_button(icon_button(t, "prototype/options", "more", "Browser previews")
+    let previews = enter(glass_button(icon_button(t, "prototype/options", "more", tr!("Browser previews"))
         .on_press(move |s: &mut App| {
             let frame = frame.clone();
             s.open_menu(crate::menu::Menu::new("prototype/options", move |s, item, tx| {
@@ -1362,8 +1362,8 @@ pub(crate) fn play_bar(t: &crate::theme::Theme, ed: &Editor) -> rune::El {
                 };
                 s.prototype_browser(&frame, mode, tx);
             })
-            .item(crate::menu::Item::new("browser", "Open in browser").icon(&solid::EXTERNAL_LINK))
-            .item(crate::menu::Item::new("compare", "Compare").icon(&solid::SPLIT_VIEW)));
+            .item(crate::menu::Item::new("browser", tr!("Open in browser")).icon(&solid::EXTERNAL_LINK))
+            .item(crate::menu::Item::new("compare", tr!("Compare")).icon(&solid::SPLIT_VIEW)));
         })))
         .pin(None, Some(16.0), Some(16.0), None);
     let mut bar = el().w_full().h_full().child(exit).child(previews);

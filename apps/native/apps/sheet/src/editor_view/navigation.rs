@@ -20,8 +20,8 @@ pub(super) fn layer_controls(t: &Theme, ed: &Editor, id: &str, show: bool) -> Op
     let lock = rune::icon(if state.locked { &LOCK } else { &UNLOCK }, 13.0).color(if state.locked { t.ink } else { t.muted_fg });
     let eye = icon(if state.hidden { "eye-off" } else { "eye" }, 14.0, if state.hidden { t.ink } else { t.muted_fg });
     Some(row().key(format!("layer-controls/{id}")).items_center()
-        .children((show || state.locked).then(|| button(true, lock, if state.locked { "Unlock" } else { "Lock" })))
-        .children((show || state.hidden).then(|| button(false, eye, if state.hidden { "Show" } else { "Hide" }))))
+        .children((show || state.locked).then(|| button(true, lock, if state.locked { tr!("Unlock") } else { tr!("Lock") })))
+        .children((show || state.hidden).then(|| button(false, eye, if state.hidden { tr!("Show") } else { tr!("Hide") }))))
 }
 
 pub(super) fn reveal_row(ed: &mut Editor, id: &str, tx: &mut Tx) {
@@ -55,7 +55,7 @@ pub(crate) fn trail(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
     if path.len() > 3 && let Some(root) = path.last() { crumbs[2] = root.clone(); }
     for parent in crumbs.into_iter().rev() {
         let name = ed.doc.layer_name(&parent);
-        let title = format!("Select parent · {name}");
+        let title = tr!("Select parent · {{0}}", name);
         line = line.child(row().key(format!("ancestor/{parent}")).h(22.0).min_w(0.0).px(4.0).radius(5.0)
             .items_center().hover(t.hover).focusable(true).label(title.clone()).help(title)
             .child(label(name, ty::XS, t.muted_fg).min_w(0.0).truncate())
@@ -73,7 +73,7 @@ pub(crate) fn restricted(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
     let owner = hidden.or(locked)?.to_owned();
     let message = if hidden.is_some() { "Hidden on the canvas and in exports" } else { "Locked in Layers" };
     let description = if owner == id { message.to_owned() } else { format!("{} · {message}", ed.doc.layer_name(&owner)) };
-    let toggle = if hidden.is_some() { "Show layer" } else { "Unlock layer" };
+    let toggle = if hidden.is_some() { tr!("Show layer") } else { tr!("Unlock layer") };
     let lock = hidden.is_none();
     Some(col().w_full().padding(12.0).gap(10.0)
         .child(label(description, ty::SM, t.muted_fg).wrap().w_full())
@@ -109,7 +109,7 @@ pub(super) fn fold_button(t: &Theme, ed: &Editor) -> Option<El> {
         LayerTree::Folded => false,
         LayerTree::Expanded => true,
     };
-    let help = if collapse { "Collapse all layers" } else { "Expand all layers" };
+    let help = if collapse { tr!("Collapse all layers") } else { tr!("Expand all layers") };
     let arrow = |down| icon("chevron-down", 11., t.muted_fg)
         .rotate(if down { 0. } else { std::f32::consts::PI }).group_color(t.ink);
     Some(el().key("layers/fold").size(28., 28.).radius(7.).center().hover(t.hover)
@@ -130,7 +130,7 @@ pub(super) fn find_bar(t: &Theme, ed: &Editor) -> Option<El> {
     let position = results.iter().position(|id| ed.selected.as_ref() == Some(id)).map(|n| format!("{}/", n + 1)).unwrap_or_default();
     let count = format!("{position}{}", results.len());
     let input = field_input(t, text_input(query, ty::SM).key("layer-search").w_full().color(t.ink).single_line().autofocus()
-        .label("Find layers on this page").placeholder("Find layers", t.muted_fg)
+        .label(tr!("Find layers on this page")).placeholder(tr!("Find layers"), t.muted_fg)
         .on_edit(|s: &mut App| s.editor_edit(|e| e.layer_find.as_mut()))
         .on_submit(|s: &mut App, tx: &mut Tx| {
             if let Some(ed) = s.editor_mut() { find_next(ed, tx.mods().shift, tx); }
@@ -138,10 +138,10 @@ pub(super) fn find_bar(t: &Theme, ed: &Editor) -> Option<El> {
     Some(row().key("layers/search").w_full().px(10.0).py(5.0).items_center().gap(4.0)
         .child(el().grow(1.0).min_w(0.0).child(input))
         .child(label(count, ty::MONO_XS, t.muted_fg))
-        .child(icon_button(t, "layers/next", "arrow-down", "Next match  ↵").label("Next match").on_press(|s: &mut App, tx: &mut Tx| {
+        .child(icon_button(t, "layers/next", "arrow-down", tr!("Next match  ↵")).label(tr!("Next match")).on_press(|s: &mut App, tx: &mut Tx| {
             if let Some(e) = s.editor_mut() { find_next(e, false, tx); }
         }))
-        .child(icon_button(t, "layers/close", "x", "Close search  Esc").label("Close search").on_press(|s: &mut App| {
+        .child(icon_button(t, "layers/close", "x", tr!("Close search  Esc")).label(tr!("Close search")).on_press(|s: &mut App| {
             if let Some(e) = s.editor_mut() { e.layer_find = None; e.prefer_layers = false; }
         })))
 }

@@ -530,7 +530,7 @@ impl Editor {
         let (from, start_alpha) = self.agent_motion.origin(self, &name, rects[0]);
         let agent = self.agents.iter().find(|a| Some(a.call) == call).map(|a| a.as_ref());
         let action =
-            if rects[0] == Area::Stage { "Changing background" } else { agent.map_or("Editing", |a| badge::action(a)) };
+            if rects[0] == Area::Stage { tr!("Changing background") } else { agent.map_or(tr!("Editing"), |a| badge::action(a)) };
         let start = Instant::now();
         self.agent_motion.trace = Some(Trace {
             call,

@@ -196,9 +196,9 @@ impl Editor {
         let [_, _, w, h] = after.bounds;
         let summary = format!("Fit {w} × {h} · {} · {} gap · {} aligned", fit.direction.replace('-', " "), fmt_px(fit.gap), fit.label);
         let detail = if free {
-            "The new frame stays in place. Its children switch from absolute offsets to flow, keeping their positions and reading order."
+            tr!("The new frame stays in place. Its children switch from absolute offsets to flow, keeping their positions and reading order.")
         } else {
-            "The new frame stays in the parent flow. Children keep their positions and reading order."
+            tr!("The new frame stays in the parent flow. Children keep their positions and reading order.")
         };
         Ok(Preview {
             version: self.version, selection: ids, transaction, wrapper: Some(gid),

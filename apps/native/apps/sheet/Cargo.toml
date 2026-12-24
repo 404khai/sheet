@@ -25,6 +25,7 @@ sheet-shaders = { workspace = true }
 sheet-setup = { workspace = true }
 rune = { workspace = true, features = ["default"] }
 rune-kit-core = { workspace = true }
+rune-i18n = { workspace = true }
 rune-fx = { workspace = true }
 sheet-server = { workspace = true }
 serde_json = { workspace = true }
@@ -48,6 +49,7 @@ web-sys = { version = "0.3", features = ["Event", "History", "Location", "MediaQ
 
 [build-dependencies]
 embed-resource = "3"
+rune-i18n = { workspace = true, features = ["codegen"] }
 
 [dev-dependencies]
 rusqlite = { workspace = true }

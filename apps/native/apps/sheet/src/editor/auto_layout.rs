@@ -64,11 +64,11 @@ impl Diagram {
         }
         let distance = super::fmt_px(shift);
         match count {
-            0 => "No items move at this size. Extra space will no longer be distributed.".to_owned(),
-            1 if shift > 0.0 => format!("One item moves {distance}. The minimum gap becomes a fixed gap."),
-            n if shift > 0.0 => format!("{n} items change, moving up to {distance}. The minimum gap becomes a fixed gap."),
-            1 => "One item resizes. The minimum gap becomes a fixed gap.".to_owned(),
-            n => format!("{n} items resize. The minimum gap becomes a fixed gap."),
+            0 => tr!("No items move at this size. Extra space will no longer be distributed.").to_owned(),
+            1 if shift > 0.0 => tr!("One item moves {{0}}. The minimum gap becomes a fixed gap.", distance),
+            n if shift > 0.0 => tr!("{{0}} items change, moving up to {{1}}. The minimum gap becomes a fixed gap.", n, distance),
+            1 => tr!("One item resizes. The minimum gap becomes a fixed gap.").to_owned(),
+            n => tr!("{{0}} items resize. The minimum gap becomes a fixed gap.", n),
         }
     }
 }
@@ -118,11 +118,11 @@ impl Editor {
             transaction,
             wrapper: None,
             summary: match &cross {
-                Some((_, to)) => format!("Change “{mode}” to a fixed {gap} gap and align items “{to}”"),
-                None => format!("Change “{mode}” to a fixed {gap} gap"),
+                Some((_, to)) => tr!("Change “{{0}}” to a fixed {{1}} gap and align items “{{2}}”", mode, gap, to),
+                None => tr!("Change “{{0}}” to a fixed {{1}} gap", mode, gap),
             },
             detail: match &cross {
-                Some((from, to)) => format!("{} Cross-axis alignment changes from “{from}” to “{to}”.", before.movement(&after)),
+                Some((from, to)) => tr!("{{0}} Cross-axis alignment changes from “{{1}}” to “{{2}}”.", before.movement(&after), from, to),
                 None => before.movement(&after),
             },
             before: Some(before),
@@ -144,8 +144,8 @@ impl Editor {
 }
 
 pub(crate) fn wrap_button(t: &Theme, keys: &crate::shortcuts::Bindings) -> El {
-    secondary(t, "selection/auto-layout", "Wrap in auto layout")
-        .help(keys.hint(crate::Command::Wrap, "Wrap in auto layout"))
+    secondary(t, "selection/auto-layout", tr!("Wrap in auto layout"))
+        .help(keys.hint(crate::Command::Wrap, tr!("Wrap in auto layout")))
         .on_press(|s: &mut App| s.with_editor(|e, _| e.preview_wrap()))
 }
 
@@ -153,11 +153,11 @@ pub(crate) fn preview_dialog(t: &Theme, preview: &Preview) -> El {
     let dismiss = |s: &mut App| {
         if let Some(e) = s.editor_mut() { e.layout_preview = None; }
     };
-    let (title, action) = if preview.wrapper.is_some() { ("Wrap in auto layout", "Wrap") } else { ("Use fixed spacing", "Use fixed spacing") };
+    let (title, action) = if preview.wrapper.is_some() { (tr!("Wrap in auto layout"), tr!("Wrap")) } else { (tr!("Use fixed spacing"), tr!("Use fixed spacing")) };
     let diagrams = if let Some(before) = &preview.before {
-        row().gap(12.0).child(before.view(t, 170.0, "Current")).child(preview.after.view(t, 170.0, "Preview"))
+        row().gap(12.0).child(before.view(t, 170.0, tr!("Current"))).child(preview.after.view(t, 170.0, tr!("Preview")))
     } else {
-        preview.after.view(t, 352.0, "Preview")
+        preview.after.view(t, 352.0, tr!("Preview"))
     };
     let body = col().key("layout-preview/content").role("dialog").label(title).modal(true, dismiss)
         .w(388.0).padding(18.0).gap(12.0)
@@ -166,7 +166,7 @@ pub(crate) fn preview_dialog(t: &Theme, preview: &Preview) -> El {
         .child(diagrams)
         .child(label(preview.detail.clone(), ty::SM, t.muted_fg).w_full().wrap())
         .child(row().w_full().items_center().gap(8.0).child(el().grow(1.0))
-            .child(ghost(t, "layout-preview/cancel", "Cancel").on_press(dismiss))
+            .child(ghost(t, "layout-preview/cancel", tr!("Cancel")).on_press(dismiss))
             .child(primary(t, "layout-preview/apply", action).autofocus()
                 .on_press(|s: &mut App| s.with_editor(|e, db| e.apply_layout_preview(db)))));
     modal(t, "layout-preview", body, dismiss)

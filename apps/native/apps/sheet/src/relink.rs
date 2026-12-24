@@ -334,7 +334,7 @@ fn close(app: &mut App) {
 
 pub fn view(t: &Theme, d: &Dialog) -> El {
     let mut content = col().w(510.).padding(20.).gap(14.).child(label(
-        "Review component links",
+        tr!("Review component links"),
         ty::HEADING,
         t.ink,
     ));
@@ -344,7 +344,7 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
             secondary(
                 t,
                 "relink/close",
-                if d.automatic { "Not now" } else { "Close" },
+                if d.automatic { tr!("Not now") } else { tr!("Close") },
             )
             .on_press(close),
         );
@@ -353,18 +353,14 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
     match &d.phase {
         Phase::Discovering => {}
         Phase::Offers(offers) => {
-            content = content.child(label(if offers.len() == 1 { "Recommended component links".to_string() } else { "Multiple directions found. Choose one to review; directions are applied separately.".to_string() }, ty::SM, t.ink).wrap().w_full());
+            content = content.child(label(if offers.len() == 1 { tr!("Recommended component links").to_string() } else { tr!("Multiple directions found. Choose one to review; directions are applied separately.").to_string() }, ty::SM, t.ink).wrap().w_full());
             for (i, (lib, kit, report)) in offers.iter().enumerate() {
                 let count: usize = report.groups.values().map(Vec::len).sum();
                 list = list.child(
                     secondary(
                         t,
                         &format!("relink/offer/{i}"),
-                        format!(
-                            "Review {count} links: {} using {}",
-                            d.batches[*kit].title(),
-                            d.batches[*lib].title()
-                        ),
+                        tr!("Review {{0}} links: {{1}} using {{2}}", count, d.batches[*kit].title(), d.batches[*lib].title()),
                     )
                     .w_full()
                     .on_press(move |app: &mut App| {
@@ -381,7 +377,7 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
             }
             if offers.len() == 1 && offers[0].2.conflicts.is_empty() {
                 actions =
-                    actions.child(primary(t, "relink/link-all", "Link all verified").on_press(
+                    actions.child(primary(t, "relink/link-all", tr!("Link all verified")).on_press(
                         |app: &mut App, tx: &mut Tx| {
                             if !current(app) {
                                 return;
@@ -400,14 +396,14 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
             }
         }
         Phase::Working(text) | Phase::Message(text) => {
-            list = list.child(label(text.clone(), ty::SM, t.ink).wrap().w_full())
+            list = list.child(label(crate::i18n::message(text), ty::SM, t.ink).wrap().w_full())
         }
         Phase::Saving(done, count) => {
             list = list.child(label(
                 if done == count {
-                    "Saving links…".to_string()
+                    tr!("Saving links…").to_string()
                 } else {
-                    format!("Applying {done} of {count} links…")
+                    tr!("Applying {{0}} of {{1}} links…", done, count)
                 },
                 ty::SM,
                 t.ink,
@@ -415,12 +411,9 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
         }
         Phase::Choose => {
             let prompt = if let Some(lib) = d.library {
-                format!(
-                    "Use {} as the library. Choose the import to update.",
-                    d.batches[lib].title()
-                )
+                tr!("Use {{0}} as the library. Choose the import to update.", d.batches[lib].title())
             } else {
-                "Choose the library whose definitions you want to use.".into()
+                tr!("Choose the library whose definitions you want to use.").into()
             };
             content = content.child(label(prompt, ty::SM, t.ink).wrap().w_full());
             for (i, batch) in d.batches.iter().enumerate() {
@@ -448,11 +441,7 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
             if let (Some(lib), Some(kit)) = (d.library, d.kit) {
                 content = content.child(
                     label(
-                        format!(
-                            "Update {} using {}",
-                            d.batches[kit].title(),
-                            d.batches[lib].title()
-                        ),
+                        tr!("Update {{0}} using {{1}}", d.batches[kit].title(), d.batches[lib].title()),
                         ty::SM,
                         t.ink,
                     )
@@ -461,11 +450,7 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
                 );
             }
             content = content.child(label(
-                format!(
-                    "{selected} selected of {} references · {} skipped",
-                    report.total,
-                    report.skipped.values().sum::<usize>()
-                ),
+                tr!("{{0}} selected of {{1}} references · {{2}} skipped", selected, report.total, report.skipped.values().sum::<usize>()),
                 ty::SM,
                 t.ink,
             ));
@@ -508,7 +493,7 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
                 content = content.child(label(message, ty::SM, t.ink).wrap().w_full());
             } else if selected > 0 {
                 actions = actions.child(
-                    primary(t, "relink/apply", format!("Link {selected}")).on_press(
+                    primary(t, "relink/apply", tr!("Link {{0}}", selected)).on_press(
                         |app: &mut App, tx: &mut Tx| {
                             if !current(app) {
                                 return;
@@ -523,7 +508,7 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
         }
     }
     if d.library.is_some() && matches!(d.phase, Phase::Choose | Phase::Ready(_)) {
-        actions = actions.child(secondary(t, "relink/back", "Start over").on_press(
+        actions = actions.child(secondary(t, "relink/back", tr!("Start over")).on_press(
             |app: &mut App| {
                 if let Some(d) = &mut app.figma_import.review {
                     d.library = None;
@@ -547,7 +532,7 @@ pub fn view(t: &Theme, d: &Dialog) -> El {
         .child(actions);
     modal(t, "relink/dialog", content, |_| {})
         .role("dialog")
-        .label("Review component links")
+        .label(tr!("Review component links"))
         .modal(false, close)
 }
 

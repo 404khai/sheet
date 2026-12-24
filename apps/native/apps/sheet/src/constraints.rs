@@ -62,14 +62,14 @@ impl Pin {
 
     pub fn label(self, axis: Axis) -> &'static str {
         match (self, axis) {
-            (Pin::Start, Axis::X) => "Left",
-            (Pin::End, Axis::X) => "Right",
-            (Pin::Both, Axis::X) => "Left and right",
-            (Pin::Start, Axis::Y) => "Top",
-            (Pin::End, Axis::Y) => "Bottom",
-            (Pin::Both, Axis::Y) => "Top and bottom",
-            (Pin::Center, _) => "Center",
-            (Pin::Scale, _) => "Scale",
+            (Pin::Start, Axis::X) => tr!("Left"),
+            (Pin::End, Axis::X) => tr!("Right"),
+            (Pin::Both, Axis::X) => tr!("Left and right"),
+            (Pin::Start, Axis::Y) => tr!("Top"),
+            (Pin::End, Axis::Y) => tr!("Bottom"),
+            (Pin::Both, Axis::Y) => tr!("Top and bottom"),
+            (Pin::Center, _) => tr!("Center"),
+            (Pin::Scale, _) => tr!("Scale"),
         }
     }
 }

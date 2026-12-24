@@ -62,3 +62,14 @@
   transition-duration: 80ms;
 }
 .picker[aria-expanded=true] { transform: none; }
+
+.language { margin: 0 -6px 0 -10px; background-color: var(--hero-surface); color: var(--hero-ink); backdrop-filter: blur(14px); }
+.language .glyph { margin: 0; color: inherit; transition: none; }
+.language > .glyph:last-child { display: none; }
+.language[aria-expanded=true] > .glyph { transform: none; }
+.language + .picker-list { width: 168px; }
+.language + .picker-list [role=option] { min-height: 38px; font-size: .875rem; }
+
+@media (max-width: 680px) {
+  .language { margin: 0; width: 34px; height: 34px; font-size: 1.0625rem; }
+}

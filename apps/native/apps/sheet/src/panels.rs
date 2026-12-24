@@ -10,10 +10,10 @@ use crate::widgets::{Seg, ghost, label, primary, segmented};
 pub fn ago(ms: i64) -> String {
     let secs = ((sheet_db::now_ms() - ms) / 1000).max(0);
     match secs {
-        0..=59 => "just now".into(),
-        60..=3599 => format!("{}m ago", secs / 60),
-        3600..=86_399 => format!("{}h ago", secs / 3600),
-        _ => format!("{}d ago", secs / 86_400),
+        0..=59 => tr!("just now").into(),
+        60..=3599 => tr!("{{0}}m ago", secs / 60),
+        3600..=86_399 => tr!("{{0}}h ago", secs / 3600),
+        _ => tr!("{{0}}d ago", secs / 86_400),
     }
 }
 
@@ -63,23 +63,23 @@ fn commits(t: &Theme, ed: &Editor) -> El {
     use sheet_db::repository::history::Changes;
     let log = match &ed.git.read {
         Some(Ok(Some(log))) => log,
-        Some(Ok(None)) => return note(t, "Not a Git repository"),
+        Some(Ok(None)) => return note(t, tr!("Not a Git repository")),
         Some(Err(error)) => return label(error.clone(), ty::XS, t.destructive).wrap().w_full(),
-        None => return note(t, "Reading Git…"),
+        None => return note(t, tr!("Reading Git…")),
     };
     let (now, colour) = match log.changes {
-        Changes::Uncommitted => ("Uncommitted changes", t.accent),
-        Changes::None => ("Everything is committed", t.muted_fg.alpha(0.6)),
-        Changes::Ignored => ("Ignored by .gitignore", t.destructive),
+        Changes::Uncommitted => (tr!("Uncommitted changes"), t.accent),
+        Changes::None => (tr!("Everything is committed"), t.muted_fg.alpha(0.6)),
+        Changes::Ignored => (tr!("Ignored by .gitignore"), t.destructive),
     };
-    let on = log.branch.as_ref().map_or_else(|| "No branch checked out".to_owned(), |b| format!("On {b}"));
+    let on = log.branch.as_ref().map_or_else(|| tr!("No branch checked out").to_owned(), |b| tr!("On {{0}}", b));
     let mut top = row().grow(1.0).min_w(0.0).items_center().gap(6.0).py(4.0)
         .child(col().grow(1.0).min_w(0.0).gap(2.0)
             .child(label(now, ty::MEDIUM, t.ink))
             .child(label(on.clone(), ty::XS, t.muted_fg).truncate().help_when_truncated(&on)));
     if let Some(last) = log.commits.first().filter(|_| log.changes == Changes::Uncommitted && !crate::LINKED).cloned() {
-        top = top.child(crate::widgets::icon_button(t, "history/compare-now", "split-diff", "See what changed since the last commit")
-            .label("See uncommitted changes")
+        top = top.child(crate::widgets::icon_button(t, "history/compare-now", "split-diff", tr!("See what changed since the last commit"))
+            .label(tr!("See uncommitted changes"))
             .on_press(move |s: &mut App| crate::repository::compare_now(s, last.clone())));
     }
     let mut body = col().w_full().gap(8.0)
@@ -96,11 +96,11 @@ fn commits(t: &Theme, ed: &Editor) -> El {
             .child(row().w_full().items_center().gap(8.0)
                 .child(label(format!("{short} · {}", commit.author), ty::XS, t.muted_fg).truncate().grow(1.0).min_w(0.0))
                 // The files a commit holds stay on the desktop.
-                .children((!crate::LINKED).then(|| crate::widgets::icon_button(t, &format!("history/compare/{}", commit.hash), "split-diff", "See what this commit changed")
-                    .label("See what this commit changed")
+                .children((!crate::LINKED).then(|| crate::widgets::icon_button(t, &format!("history/compare/{}", commit.hash), "split-diff", tr!("See what this commit changed"))
+                    .label(tr!("See what this commit changed"))
                     .on_press(move |s: &mut App| crate::repository::compare_commit(s, shown.clone(), before.clone()))))
-                .children((!crate::LINKED).then(|| ghost(t, &format!("history/restore/{}", commit.hash), if confirming { "Restore now?" } else { "Restore" })
-                    .help("Put the design back as it was in this commit. Nothing is committed.")
+                .children((!crate::LINKED).then(|| ghost(t, &format!("history/restore/{}", commit.hash), if confirming { tr!("Restore now?") } else { tr!("Restore") })
+                    .help(tr!("Put the design back as it was in this commit. Nothing is committed."))
                     .fill(if confirming { t.destructive.alpha(0.15) } else { Color::TRANSPARENT })
                     .on_press(move |s: &mut App| crate::repository::restore(s, restored.clone())))));
         let dot = el().fill(t.surface).border(1.5, t.muted_fg.alpha(0.6));
@@ -160,7 +160,7 @@ impl CodePreview {
             }
         }
         if total > CODE_PREVIEW_LINES {
-            shown.push_str(&format!("\n… {} more lines in the file", total - CODE_PREVIEW_LINES));
+            shown.push_str(&tr!("\n… {{0}} more lines in the file", total - CODE_PREVIEW_LINES));
         }
         CodePreview { text: shown, ..self }
     }
@@ -215,14 +215,14 @@ pub(crate) fn export_check(t: &Theme, ed: &Editor, root: Option<&str>, web: bool
     }
     if rows.is_empty() { return None; }
     let mut info = col().key("export/check").w_full().gap(5.0).padding(9.0).radius(8.0).fill(t.field)
-        .child(label(if issues.is_empty() { "Fonts" } else { "Export checks" }, ty::MEDIUM, t.ink));
+        .child(label(if issues.is_empty() { tr!("Fonts") } else { tr!("Export checks") }, ty::MEDIUM, t.ink));
     let mut details = col().key("export/requirements").w_full().max_h(125.0).gap(5.0).scroll(ScrollSpec::default());
     for (i, (message, warning)) in rows.into_iter().enumerate() {
         details = details.child(label(message, ty::XS, if warning { t.destructive } else { t.muted_fg }).key(format!("export/requirement/{i}")).wrap().w_full());
     }
     info = info.child(details);
     if !issues.is_empty() {
-        info = info.child(label("Affected images may be missing. Check the source before sharing.", ty::XS, t.ink).wrap().w_full());
+        info = info.child(label(tr!("Affected images may be missing. Check the source before sharing."), ty::XS, t.ink).wrap().w_full());
     }
     Some(info)
 }
@@ -248,8 +248,8 @@ impl ImagesShown {
     pub fn note(self, again: &str) -> Option<String> {
         match self {
             ImagesShown::All => None,
-            ImagesShown::Loading => Some("Some images are still loading; they appear here when they arrive.".into()),
-            ImagesShown::Failed => Some(format!("Some images could not load. {again} to try them again.")),
+            ImagesShown::Loading => Some(tr!("Some images are still loading; they appear here when they arrive.").into()),
+            ImagesShown::Failed => Some(tr!("Some images could not load. {{0}} to try them again.", again)),
         }
     }
 }
@@ -345,7 +345,7 @@ fn preview_image(s: &mut App, tx: &mut rune::Tx) {
 
 pub fn export(t: &Theme, ed: &Editor) -> El {
     let image = ed.export_format.is_image();
-    let group = segmented(t, "export/group", segs(&[("image", "Image"), ("code", "Code")]),
+    let group = segmented(t, "export/group", segs(&[("image", tr!("Image")), ("code", tr!("Code"))]),
         if image { "image" } else { "code" }, |s: &mut App, id, _| {
             if let Some(e) = s.editor_mut() {
                 let was_image = e.export_format.is_image();
@@ -365,7 +365,7 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
     });
     let mut body = col().key("export/body").w_full().gap(10.0).px(12.0).py(10.0).child(group).child(formats);
     if image || ed.export_format == ExportFormat::Html {
-        let what = segmented(t, "export/what", segs(&[("page", "Page"), ("selection", "Selection")]), if ed.export_selection { "selection" } else { "page" }, |s: &mut App, id, _| {
+        let what = segmented(t, "export/what", segs(&[("page", tr!("Page")), ("selection", tr!("Selection"))]), if ed.export_selection { "selection" } else { "page" }, |s: &mut App, id, _| {
             if let Some(e) = s.editor_mut() {
                 e.export_selection = id == "selection";
             }
@@ -377,41 +377,41 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
                     e.export_scale = scale;
                 }
             });
-            body = body.child(label("Scale", ty::LABEL, t.muted_fg).key("export/scale-label")).child(scales);
+            body = body.child(label(tr!("Scale"), ty::LABEL, t.muted_fg).key("export/scale-label")).child(scales);
         }
         body = if ed.selected.is_some() {
-            body.child(label("Export area", ty::LABEL, t.muted_fg).key("export/area-label")).child(what)
+            body.child(label(tr!("Export area"), ty::LABEL, t.muted_fg).key("export/area-label")).child(what)
         } else {
-            body.child(label("Current page", ty::SM, t.ink).key("export/current-page-label"))
+            body.child(label(tr!("Current page"), ty::SM, t.ink).key("export/current-page-label"))
         };
         if ed.export_selection && !ed.additional_selection.is_empty() {
-            body = body.child(label("Group the selected layers to export them together, or choose Page.", ty::SM, t.ink).key("export/group-note").wrap().w_full())
-                .child(ghost(t, "export/group-layers", "Group selection").on_press(|a: &mut App| a.with_editor(|e, db| e.group(db))));
+            body = body.child(label(tr!("Group the selected layers to export them together, or choose Page."), ty::SM, t.ink).key("export/group-note").wrap().w_full())
+                .child(ghost(t, "export/group-layers", tr!("Group selection")).on_press(|a: &mut App| a.with_editor(|e, db| e.group(db))));
             return col().key("export").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body);
         }
         if !image {
             let scope = if ed.export_selection && ed.selected.is_some() {
-                "Only the selected layer and its contents.".to_owned()
+                tr!("Only the selected layer and its contents.").to_owned()
             } else {
                 let page = ed.doc.pages().into_iter().find(|p| p.id == ed.page).map(|p| p.name).unwrap_or_default();
-                format!("Only {page}.")
+                tr!("Only {{0}}.", page)
             };
-            body = body.child(label(format!("{scope} Local images are embedded."), ty::XS, t.muted_fg).key("export/scope-label").wrap().w_full());
-            body = body.child(crate::inspector::checkbox(t, "export/embed-fonts", "Embed licensed fonts", ed.export_embed_fonts, |s, on| {
+            body = body.child(label(tr!("{{0}} Local images are embedded.", scope), ty::XS, t.muted_fg).key("export/scope-label").wrap().w_full());
+            body = body.child(crate::inspector::checkbox(t, "export/embed-fonts", tr!("Embed licensed fonts"), ed.export_embed_fonts, |s, on| {
                 if let Some(e) = s.editor_mut() { e.export_embed_fonts = on; }
-            }).key("export/embed-fonts-row").help("Package supported Inter, IBM Plex Mono and Space Mono faces with their licenses. System fonts are never copied."));
+            }).key("export/embed-fonts-row").help(tr!("Package supported Inter, IBM Plex Mono and Space Mono faces with their licenses. System fonts are never copied.")));
             if ed.export_selection && ed.selected.as_deref().and_then(|id| ed.doc.nodes.get(id)).and_then(sheet_model::Node::parent_id).is_some() {
-                body = body.child(label("The parent isn’t included. Check inherited styles and layout in the destination.", ty::XS, t.muted_fg).key("export/parent-note").wrap().w_full());
+                body = body.child(label(tr!("The parent isn’t included. Check inherited styles and layout in the destination."), ty::XS, t.muted_fg).key("export/parent-note").wrap().w_full());
             }
         }
         body = body.children(export_check(t, ed, export_root(ed).as_deref(), !image));
     } else {
-        body = body.child(label("The full document, including every page. Local assets remain references.", ty::XS, t.muted_fg).key("export/full-document-label").wrap().w_full());
+        body = body.child(label(tr!("The full document, including every page. Local assets remain references."), ty::XS, t.muted_fg).key("export/full-document-label").wrap().w_full());
     }
-    let save = primary(t, "export/save", "Export…").on_press(save_export);
+    let save = primary(t, "export/save", tr!("Export…")).on_press(save_export);
     let mut actions = row().key("export/actions").gap(6.0).flex_wrap().child(save);
     if ed.export_format == ExportFormat::Png {
-        actions = actions.child(ghost(t, "export/copy", "Copy PNG").on_press(|s: &mut App, tx: &mut rune::Tx| {
+        actions = actions.child(ghost(t, "export/copy", tr!("Copy PNG")).on_press(|s: &mut App, tx: &mut rune::Tx| {
             make_export(s, tx, |s, _, bytes, note, tx| match rune::ClipboardImage::from_png(bytes) {
                 Some(img) => {
                     tx.copy_rich(rune::ClipboardContent::default().with_image(img));
@@ -423,24 +423,24 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
     }
     if image {
         let root = if ed.export_selection { ed.selected.as_ref().or(ed.page.as_ref()) } else { ed.page.as_ref() };
-        actions = actions.child(ghost(t, "export/preview", "Canvas preview").on_press(preview_image));
+        actions = actions.child(ghost(t, "export/preview", tr!("Canvas preview")).on_press(preview_image));
         if let Some(preview) = ed.export_preview.as_ref().filter(|preview| {
             preview.root.as_ref() == root && std::sync::Weak::ptr_eq(&preview.doc, &std::sync::Arc::downgrade(&ed.doc))
         }) {
-            body = body.child(label("Canvas preview", ty::XS, t.muted_fg).key("export/preview-label")).child(el().key("export/image-preview").w_full().h(144.0)
+            body = body.child(label(tr!("Canvas preview"), ty::XS, t.muted_fg).key("export/preview-label")).child(el().key("export/image-preview").w_full().h(144.0)
                 .fill(t.well).pixels_fit(&preview.pixels, rune::SurfaceFit::Fit));
-            if let Some(note) = preview.images.note("Click Canvas preview") {
+            if let Some(note) = preview.images.note(tr!("Click Canvas preview")) {
                 body = body.child(label(note, ty::XS, t.muted_fg).key("export/preview-note").wrap().w_full());
             }
         }
         match ed.export_format {
-            ExportFormat::Webp => body = body.child(label("WebP keeps transparency, like PNG. JPG flattens alpha over white.", ty::XS, t.muted_fg).key("export/format-note").wrap().w_full()),
-            ExportFormat::Svg => body = body.child(label("Vector SVG: boxes, borders, gradients, icons, images and text stay editable. Shaders and blur need PNG.", ty::XS, t.muted_fg).key("export/format-note").wrap().w_full()),
-            ExportFormat::Pdf => body = body.child(label("One PDF page at the chosen scale, as a flattened image. Use SVG for editable vectors.", ty::XS, t.muted_fg).key("export/format-note").wrap().w_full()),
+            ExportFormat::Webp => body = body.child(label(tr!("WebP keeps transparency, like PNG. JPG flattens alpha over white."), ty::XS, t.muted_fg).key("export/format-note").wrap().w_full()),
+            ExportFormat::Svg => body = body.child(label(tr!("Vector SVG: boxes, borders, gradients, icons, images and text stay editable. Shaders and blur need PNG."), ty::XS, t.muted_fg).key("export/format-note").wrap().w_full()),
+            ExportFormat::Pdf => body = body.child(label(tr!("One PDF page at the chosen scale, as a flattened image. Use SVG for editable vectors."), ty::XS, t.muted_fg).key("export/format-note").wrap().w_full()),
             _ => {}
         }
     } else {
-        actions = actions.child(ghost(t, "export/code-preview", "Preview").on_press(|s: &mut App, tx: &mut rune::Tx| {
+        actions = actions.child(ghost(t, "export/code-preview", tr!("Preview")).on_press(|s: &mut App, tx: &mut rune::Tx| {
             let Some(ed) = s.editor() else { return };
             let preview = CodePreview::blank(ed);
             make_export(s, tx, move |s, _, bytes, _, _| if let Some(ed) = s.editor_mut() {
@@ -451,7 +451,7 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
             body = body.child(
                 col().key("export/code-preview-box").w_full().h(220.0).padding(8.0).radius(8.0).fill(t.well)
                     .scroll(ScrollSpec::default())
-                    .label("Code preview")
+                    .label(tr!("Code preview"))
                     .child(label(preview.text.clone(), ty::MONO_XS, t.ink).wrap().w_full()),
             );
         }

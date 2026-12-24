@@ -20,7 +20,9 @@ macro_rules! commands {
             pub const GROUPS: &'static [(&'static str, &'static str)] = &[$(($group, $icon),)*];
             pub const ALL: &'static [Self] = &[$($(Self::$cmd,)*)*];
             pub fn id(self) -> &'static str { match self { $($(Self::$cmd => $id,)*)* } }
-            pub fn title(self) -> &'static str { match self { $($(Self::$cmd => $title,)*)* } }
+            pub fn english(self) -> &'static str { match self { $($(Self::$cmd => $title,)*)* } }
+            /// The command's name in the interface language.
+            pub fn title(self) -> &'static str { crate::i18n::text(self.english()) }
             pub fn group(self) -> &'static str { match self { $($(Self::$cmd => $group,)*)* } }
             fn defaults(self) -> &'static [&'static str] { match self { $($(Self::$cmd => &[$($key),*],)*)* } }
         }

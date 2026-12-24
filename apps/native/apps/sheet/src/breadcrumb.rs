@@ -26,7 +26,7 @@ fn root(ed: &Editor) -> Option<PathBuf> {
 }
 
 fn name(root: Option<&PathBuf>) -> String {
-    root.map_or_else(|| LIBRARY.to_owned(), |root| Project { root: root.clone(), current: false }.name())
+    root.map_or_else(|| crate::i18n::text(LIBRARY).to_owned(), |root| Project { root: root.clone(), current: false }.name())
 }
 
 /// One part of the path; pressing it opens its picker.
@@ -56,9 +56,9 @@ pub fn checkout(app: &App) -> (Option<PathBuf>, Option<String>) {
 
 pub fn project(t: &Theme, root: Option<&PathBuf>, max_width: f32) -> El {
     let title = name(root);
-    let help = root.map_or_else(|| "Designs outside a project. Switch project".to_owned(), |r| r.display().to_string());
+    let help = root.map_or_else(|| tr!("Designs outside a project. Switch project").to_owned(), |r| r.display().to_string());
     part(t, PROJECT, max_width, [label(title.clone(), ty::MEDIUM, t.muted_fg).shrink().min_w(0.).truncate()])
-        .label(format!("Project {title}")).help(help)
+        .label(tr!("Project {{0}}", title)).help(help)
         .on_press(|app: &mut App| pick_project(app, PROJECT))
 }
 
@@ -67,9 +67,9 @@ pub fn branch(t: &Theme, name: &str, max_width: f32) -> El {
         icon("branch", 13., t.muted_fg),
         label(name.to_owned(), ty::MEDIUM, t.muted_fg).shrink().min_w(0.).truncate(),
     ])
-        .label(format!("Branch {name}"));
+        .label(tr!("Branch {{0}}", name));
     if crate::LINKED { return chip.help(format!("The project on your computer is on {name}")); }
-    chip.help(format!("On {name}. Switch branch"))
+    chip.help(tr!("On {{0}}. Switch branch", name))
         .on_press(|app: &mut App| crate::repository::pick_branch(app, BRANCH))
 }
 
@@ -105,10 +105,10 @@ pub(crate) fn pick_project(app: &mut App, anchor: &'static str) {
     for (i, project) in projects.iter().enumerate() {
         menu = menu.item(Item::new(format!("project/{i}"), project.name()).icon(&solid::FOLDER).checked(here.as_ref() == Some(&project.root)));
     }
-    menu = menu.item(Item::new("library", LIBRARY).icon(&solid::FILE).checked(here.is_none()))
-        .separator().item(Item::new("open", "Open Folder…").icon(&solid::FOLDER_OPEN));
+    menu = menu.item(Item::new("library", crate::i18n::text(LIBRARY)).icon(&solid::FILE).checked(here.is_none()))
+        .separator().item(Item::new("open", tr!("Open Folder…")).icon(&solid::FOLDER_OPEN));
     if let Some(project) = closing {
-        menu = menu.item(Item::new("close", format!("Close {}", project.name())).icon(&solid::X));
+        menu = menu.item(Item::new("close", tr!("Close {{0}}", project.name())).icon(&solid::X));
     }
     app.open_menu(menu);
 }
@@ -176,7 +176,7 @@ pub fn view(t: &Theme, app: &App, ed: &Editor, pill: El, fit: &Fit) -> El {
             .chain(ed.files.as_ref().and_then(|files| crate::projects::badge(t, files)))
             .chain([label(name.clone(), ty::MEDIUM, t.ink).shrink().min_w(0.).truncate()]);
         part(t, DESIGN, fit.design, content)
-            .label(format!("{name}, switch design")).help("Switch or manage designs")
+            .label(tr!("{{0}}, switch design", name)).help(tr!("Switch or manage designs"))
             .on_press(move |app: &mut App| pick_design(app, hidden_project, hidden_branch))
     };
     let mut path = pill.px(3.).gap(2.);
@@ -243,7 +243,7 @@ pub(crate) fn pick_design(app: &mut App, hidden_project: bool, hidden_branch: bo
         _ => {
             if let Some(design) = id.strip_prefix("switch/") { s.open(design); }
         }
-    }).item(Item::new("new", "New Design").icon(&solid::PLUS).keys(keys, Command::New)).separator();
+    }).item(Item::new("new", tr!("New Design")).icon(&solid::PLUS).keys(keys, Command::New)).separator();
     for (n, ed) in tabs.iter().filter(|(_, ed)| root(ed) == here) {
         menu = menu.item(tab(*n, &ed.design.id, &ed.design.name));
     }
@@ -252,31 +252,31 @@ pub(crate) fn pick_design(app: &mut App, hidden_project: bool, hidden_branch: bo
         menu = menu.item(Item::new(format!("switch/{}", head.id), head.name.clone()).tab(&head.id, false).uncommitted(app.uncommitted.ids.contains(&head.id)));
     }
     if closed.len() > RECENT {
-        menu = menu.item(Item::new("all", format!("Show All {}…", heads.len())).icon(&solid::FILE));
+        menu = menu.item(Item::new("all", tr!("Show All {{0}}…", heads.len())).icon(&solid::FILE));
     }
     if tabs.iter().any(|(_, ed)| root(ed) != here) {
-        menu = menu.separator().heading("Open from other projects");
+        menu = menu.separator().heading(tr!("Open from other projects"));
         for (n, ed) in tabs.iter().filter(|(_, ed)| root(ed) != here) {
             menu = menu.item(tab(*n, &ed.design.id, &ed.design.name));
         }
     }
     menu = menu.separator()
-        .item(Item::new("rename", "Rename Design…").icon(&solid::PENCIL).keys(keys, Command::Rename))
-        .item(Item::new("close", "Close Tab").icon(&solid::X).keys(keys, Command::Close));
+        .item(Item::new("rename", tr!("Rename Design…")).icon(&solid::PENCIL).keys(keys, Command::Rename))
+        .item(Item::new("close", tr!("Close Tab")).icon(&solid::X).keys(keys, Command::Close));
     if active.files.as_ref().is_some_and(|f| f.path().is_some()) {
         menu = menu.separator()
-            .item(Item::new("files/show", "Show in Finder").icon(&solid::FOLDER_OPEN))
-            .item(Item::new("files/copy", "Copy Folder Path").icon(&solid::COPY));
+            .item(Item::new("files/show", tr!("Show in Finder")).icon(&solid::FOLDER_OPEN))
+            .item(Item::new("files/copy", tr!("Copy Folder Path")).icon(&solid::COPY));
     }
     let hidden_branch = hidden_branch && active.git.branch.is_some();
     if hidden_project || hidden_branch {
         menu = menu.separator();
     }
     if hidden_project {
-        menu = menu.item(Item::new("project", "Switch Project…").icon(&solid::FOLDER));
+        menu = menu.item(Item::new("project", tr!("Switch Project…")).icon(&solid::FOLDER));
     }
     if hidden_branch {
-        menu = menu.item(Item::new("branch", "Switch Branch…").icon(&solid::GIT_BRANCH));
+        menu = menu.item(Item::new("branch", tr!("Switch Branch…")).icon(&solid::GIT_BRANCH));
     }
     app.open_menu(menu);
 }

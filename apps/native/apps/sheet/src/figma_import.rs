@@ -75,11 +75,11 @@ impl Report {
         let notes = fallbacks.into_iter().map(|(fallback, names)| {
             let names = names.join(", ");
             match fallback {
-                Some(face) => format!("Sheet uses {face} in place of {names}."),
-                None => format!("Sheet couldn't find {names}."),
+                Some(face) => tr!("Sheet uses {{0}} in place of {{1}}.", face, names),
+                None => tr!("Sheet couldn't find {{0}}.", names),
             }
         });
-        let help = "Install the missing fonts and restart Sheet. Use checkFonts to verify availability.";
+        let help = tr!("Install the missing fonts and restart Sheet. Use checkFonts to verify availability.");
         self.details.splice(..0, notes.chain([help.to_owned()]));
     }
 }
@@ -183,7 +183,7 @@ impl App {
     pub fn choose_figma_files(&mut self, tx: &mut Tx) {
         if self.figma_import_blocked() { return; }
         let options = rune::FileDialogOptions {
-            title: "Import Figma Design files".into(),
+            title: tr!("Import Figma Design files").into(),
             ..Default::default()
         }
         .filter("Figma Design", &["fig"]);
@@ -698,12 +698,12 @@ pub fn progress_dialog(t: &Theme, state: &ImportState) -> Option<El> {
         }
     };
     let panel = col().w(400.).padding(20.).gap(12.)
-        .child(label("Importing from Figma", ty::HEADING, t.ink))
-        .child(label(format!("File {} of {} · {name}", (index + 1).min(job.names.len()), job.names.len()), ty::SM, t.muted_fg).wrap().w_full())
+        .child(label(tr!("Importing from Figma"), ty::HEADING, t.ink))
+        .child(label(tr!("File {{0}} of {{1}} · {{2}}", (index + 1).min(job.names.len()), job.names.len(), name), ty::SM, t.muted_fg).wrap().w_full())
         .child(label(stage, ty::SM, t.ink).key("figma/progress/stage").wrap().w_full())
         .child(track)
-        .child(label(format!("{}:{:02} elapsed · Editing resumes when the import finishes.", elapsed / 60, elapsed % 60), ty::XS, t.muted_fg).wrap().w_full());
-    Some(modal(t, "figma/import-progress", panel, |_| {}).role("dialog").label("Figma import progress"))
+        .child(label(tr!("{{0}}:{{1}} elapsed · Editing resumes when the import finishes.", elapsed / 60, format_args!("{:02}", elapsed % 60)), ty::XS, t.muted_fg).wrap().w_full());
+    Some(modal(t, "figma/import-progress", panel, |_| {}).role("dialog").label(tr!("Figma import progress")))
 }
 
 pub fn link_dialog(t: &Theme, dialog: &LinkDialog) -> El {
@@ -711,7 +711,7 @@ pub fn link_dialog(t: &Theme, dialog: &LinkDialog) -> El {
         .key("figma/url")
         .w_full()
         .color(t.ink)
-        .label("Figma Design URL")
+        .label(tr!("Figma Design URL"))
         .placeholder("https://www.figma.com/design/…", t.muted_fg)
         .on_edit(|s: &mut App| match s.figma_import.link_dialog.as_mut() {
             Some(dialog) => &mut dialog.url,
@@ -719,15 +719,15 @@ pub fn link_dialog(t: &Theme, dialog: &LinkDialog) -> El {
         })
         .on_submit(App::submit_figma_link);
     let token_hint = if configured_token().is_some() {
-        "Leave blank to use FIGMA_TOKEN."
+        tr!("Leave blank to use FIGMA_TOKEN.")
     } else {
-        "Create a token in Figma’s security settings with file_content:read access."
+        tr!("Create a token in Figma’s security settings with file_content:read access.")
     };
     let token = text_input(&dialog.token, ty::SM)
         .key("figma/token")
         .w_full()
         .color(t.ink)
-        .label("Figma personal access token")
+        .label(tr!("Figma personal access token"))
         .on_edit(|s: &mut App| match s.figma_import.link_dialog.as_mut() {
             Some(dialog) => &mut dialog.token,
             None => &mut s.scratch,
@@ -737,25 +737,25 @@ pub fn link_dialog(t: &Theme, dialog: &LinkDialog) -> El {
         .w(460.0)
         .padding(20.0)
         .gap(14.0)
-        .child(label("Import Figma Link", ty::HEADING, t.ink))
+        .child(label(tr!("Import Figma Link"), ty::HEADING, t.ink))
         .child(
             col()
                 .w_full()
                 .gap(5.0)
-                .child(label("Figma Design URL", ty::SM, t.ink))
+                .child(label(tr!("Figma Design URL"), ty::SM, t.ink))
                 .child(field_input(t, url, "figma/url").h(34.0)),
         )
         .child(
             col()
                 .w_full()
                 .gap(5.0)
-                .child(label("Personal access token", ty::SM, t.ink))
+                .child(label(tr!("Personal access token"), ty::SM, t.ink))
                 .child(field_input(t, token, "figma/token").h(34.0))
                 .child(label(token_hint, ty::XS, t.muted_fg).wrap().w_full()),
         );
     if let Some(error) = &dialog.error {
         content = content.child(
-            label(error.clone(), ty::SM, t.destructive)
+            label(crate::i18n::message(error), ty::SM, t.destructive)
                 .key("figma/error")
                 .wrap()
                 .w_full(),
@@ -767,23 +767,23 @@ pub fn link_dialog(t: &Theme, dialog: &LinkDialog) -> El {
             .justify_end()
             .gap(8.0)
             .child(
-                secondary(t, "figma/cancel", "Cancel").on_press(|s: &mut App| {
+                secondary(t, "figma/cancel", tr!("Cancel")).on_press(|s: &mut App| {
                     s.figma_import.link_dialog = None;
                 }),
             )
-            .child(primary(t, "figma/submit", "Import").on_press(App::submit_figma_link)),
+            .child(primary(t, "figma/submit", tr!("Import")).on_press(App::submit_figma_link)),
     );
     modal(t, "figma/link-dialog", content, |_| {})
         .role("dialog")
-        .label("Import Figma Link")
+        .label(tr!("Import Figma Link"))
         .modal(false, |s: &mut App| s.figma_import.link_dialog = None)
 }
 
 pub fn controls(t: &Theme, report: Option<&Report>) -> El {
     let mut body = col().w_full().gap(6.0);
     if let Some(report) = report {
-        body = body.child(secondary(t, "figma/review", "Review component links…").on_press(crate::relink::open));
-        body = body.child(label("Import", ty::LABEL, t.muted_fg)).child(label(report.summary.clone(), ty::SM, t.ink).wrap().w_full());
+        body = body.child(secondary(t, "figma/review", tr!("Review component links…")).on_press(crate::relink::open));
+        body = body.child(label(tr!("Import"), ty::LABEL, t.muted_fg)).child(label(report.summary.clone(), ty::SM, t.ink).wrap().w_full());
         // Advisories survive image notes and earlier files in a batch. Keep the
         // structured priority instead of inferring severity from warning text.
         for (index, advisory) in report.advisories.iter().enumerate() {
@@ -795,7 +795,7 @@ pub fn controls(t: &Theme, report: Option<&Report>) -> El {
         }
         if details.len() > 100 {
             body = body.child(label(
-                format!("{} more import notes.", details.len() - 100),
+                tr!("{{0}} more import notes.", details.len() - 100),
                 ty::XS,
                 t.muted_fg,
             ));

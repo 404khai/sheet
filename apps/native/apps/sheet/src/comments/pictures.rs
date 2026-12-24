@@ -288,7 +288,7 @@ fn choose(s: &mut App, slot: Composer, tx: &mut Tx) {
     let thread = ed.comment_ui.active.clone();
     let anchor = ed.comment_ui.pending.clone();
     let opts =
-        rune::FileDialogOptions { title: "Attach pictures".into(), ..Default::default() }.filter("Images", TYPES);
+        rune::FileDialogOptions { title: tr!("Attach pictures").into(), ..Default::default() }.filter("Images", TYPES);
     crate::files::pick_into(tx, opts, move |s: &mut App, chosen, tx| {
         let ed = s.editor_mut()?;
         if ed.design.id != design || ed.comment_ui.active != thread || ed.comment_ui.pending != anchor
@@ -351,7 +351,7 @@ pub(super) fn composer(t: &Theme, ed: &Editor, slot: Composer, field: El, send: 
         let mut strip = row().w_full().gap(6.).items_center();
         for (i, (img, px)) in draft.images.iter().zip(&draft.thumbs).enumerate() {
             strip = strip.child(
-                tile(t, format!("{key}/remove/{i}"), px, format!("Remove {}", img.name))
+                tile(t, format!("{key}/remove/{i}"), px, tr!("Remove {{0}}", img.name))
                     .child(
                         el().absolute(25., 3.)
                             .size(16., 16.)
@@ -373,12 +373,12 @@ pub(super) fn composer(t: &Theme, ed: &Editor, slot: Composer, field: El, send: 
             );
         }
         if draft.loading.is_some() {
-            strip = strip.child(label("Loading…", ty::XS, t.muted_fg));
+            strip = strip.child(label(tr!("Loading…"), ty::XS, t.muted_fg));
         }
         form = form.child(strip);
     }
     let full = draft.images.len() >= MAX_IMAGES;
-    let help = if full { "Four pictures attached" } else { "Attach pictures" };
+    let help = if full { tr!("Four pictures attached") } else { tr!("Attach pictures") };
     form.child(
         row()
             .w_full()
@@ -402,8 +402,8 @@ pub(super) fn attachments(t: &Theme, ed: &Editor, thread: &str, pics: &[Attachme
         let image = pic.clone();
         let key = format!("picture/{}", pic.id);
         let button = match ed.comment_ui.pictures.saved.get(&pic.id) {
-            Some(px) => tile(t, key, px, format!("Open {}", pic.name)),
-            None => icon_button(t, &key, "image", "Try opening this picture"),
+            Some(px) => tile(t, key, px, tr!("Open {{0}}", pic.name)),
+            None => icon_button(t, &key, "image", tr!("Try opening this picture")),
         };
         strip = strip.child(button.on_press(move |s: &mut App| {
             #[cfg(target_arch = "wasm32")]
@@ -449,7 +449,7 @@ pub fn preview(t: &Theme, ed: &Editor, (w, h): (f32, f32)) -> Option<El> {
                 .gap(8.)
                 .items_center()
                 .child(label(pic.name.clone(), ty::MEDIUM, t.ink).grow(1.).min_w(0.).truncate())
-                .child(icon_button(t, "comment-picture/close", "x", "Close picture").on_press(dismiss)),
+                .child(icon_button(t, "comment-picture/close", "x", tr!("Close picture")).on_press(dismiss)),
         )
         .child(el().w_full().h((ih * scale).max(1.)).pixels_fit(image, SurfaceFit::Fit));
     Some(modal(t, "comment-picture", panel, dismiss))

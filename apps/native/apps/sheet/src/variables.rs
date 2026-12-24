@@ -18,11 +18,11 @@ pub enum Kind {
 impl Kind {
     pub fn title(self) -> &'static str {
         match self {
-            Kind::Color => "Colors",
-            Kind::Dimension => "Dimensions",
-            Kind::FontFamily => "Font family",
-            Kind::FontWeight => "Font weight",
-            Kind::Other => "Other",
+            Kind::Color => tr!("Colors"),
+            Kind::Dimension => tr!("Dimensions"),
+            Kind::FontFamily => tr!("Font family"),
+            Kind::FontWeight => tr!("Font weight"),
+            Kind::Other => tr!("Other"),
         }
     }
 }

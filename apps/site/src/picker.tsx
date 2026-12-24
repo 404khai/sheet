@@ -8,7 +8,8 @@ type PickerProps<T extends string> = {
   options: readonly T[]
   value: T
   onChange: (item: T) => void
-  icon?: (item: T) => ReactNode
+  /** `chosen` is the one on the button, not in the list. */
+  icon?: (item: T, chosen?: boolean) => ReactNode
   displayValue?: string
 }
 
@@ -110,7 +111,7 @@ export function Picker<T extends string>({ label, className, options, value, onC
         value={value}
         onKeyDown={keyDown}
       >
-        {icon?.(value)}{displayValue ?? value}
+        {icon?.(value, true)}{displayValue ?? value}
         <Icon name="down" />
       </button>
       <ul

@@ -276,30 +276,30 @@ pub(crate) fn ago(ms: i64) -> String {
     let secs = ((sheet_db::now_ms() - ms) / 1000).max(0);
     const DAY: i64 = 86_400;
     match secs {
-        0..=59 => "just now".into(),
-        60..=3599 => format!("{}m ago", secs / 60),
-        3600..=86_399 => format!("{}h ago", secs / 3600),
-        _ if secs < 7 * DAY => format!("{}d ago", secs / DAY),
-        _ if secs < 30 * DAY => format!("{}w ago", secs / (7 * DAY)),
-        _ if secs < 365 * DAY => format!("{}mo ago", secs / (30 * DAY)),
-        _ => format!("{}y ago", secs / (365 * DAY)),
+        0..=59 => tr!("just now").into(),
+        60..=3599 => tr!("{{0}}m ago", secs / 60),
+        3600..=86_399 => tr!("{{0}}h ago", secs / 3600),
+        _ if secs < 7 * DAY => tr!("{{0}}d ago", secs / DAY),
+        _ if secs < 30 * DAY => tr!("{{0}}w ago", secs / (7 * DAY)),
+        _ if secs < 365 * DAY => tr!("{{0}}mo ago", secs / (30 * DAY)),
+        _ => tr!("{{0}}y ago", secs / (365 * DAY)),
     }
 }
 
 fn file_menu(anchor: Anchor, id: String, public: Option<bool>, projects: &[sheet_db::repository::projects::Project]) -> Menu {
     let mut menu = Menu::new(anchor, move |s: &mut App, action, tx| s.file_action(&id, action, tx))
-        .item(Item::new("open", "Open").icon(&solid::FOLDER_OPEN))
+        .item(Item::new("open", tr!("Open")).icon(&solid::FOLDER_OPEN))
         .item(Item::new("visibility", "Visibility").icon(&solid::EYE).enabled(public.is_some()).submenu([
             Item::new("private", "Private").icon(&solid::EYE_OFF).checked(public == Some(false)),
             Item::new("public", "Public").icon(&solid::GLOBE).checked(public == Some(true)),
         ]))
         .item(Item::new("copy-link", "Copy design link").icon(&solid::LINK));
     for (i, project) in projects.iter().enumerate() {
-        menu = menu.item(Item::new(format!("add/{i}"), format!("Add to {}", project.name())).icon(&solid::FILE_IMPORT));
+        menu = menu.item(Item::new(format!("add/{i}"), tr!("Add to {{0}}", project.name())).icon(&solid::FILE_IMPORT));
     }
     menu
         .separator()
-        .item(Item::new("delete", "Delete forever…").icon(&solid::TRASH).destructive())
+        .item(Item::new("delete", tr!("Delete forever…")).icon(&solid::TRASH).destructive())
 }
 
 impl App {
@@ -412,8 +412,8 @@ fn cover(t: &Theme, thumb: Option<&Thumb>, lifted: bool) -> El {
             .child(el().size(40.0, 28.0).radius(4.0).fill(t.surface).border(1.0, t.edge)
                 .box_shadow(Shadow { x: 0.0, y: 2.0, blur: 5.0, spread: -1.0, color: t.shadow, inset: false })
                 .child(crate::icons::cursor_mark(15.0, t.muted_fg).absolute(31.0, 18.0)))
-            .child(label("Blank canvas", ty::SM, t.muted_fg))),
-        Some(None) => label("Preview unavailable", ty::SM, t.muted_fg),
+            .child(label(tr!("Blank canvas"), ty::SM, t.muted_fg))),
+        Some(None) => label(tr!("Preview unavailable"), ty::SM, t.muted_fg),
         None => el(),
     };
     let rim = el().absolute(0.0, 0.0).w_full().h_full().radius(RADIUS).continuous_corners().inert()
@@ -442,10 +442,10 @@ fn detail(t: &Theme, d: &DesignHead) -> El {
 fn more_button(t: &Theme, d: &DesignHead, open: bool) -> El {
     let key = format!("more/{}", d.id);
     let id = d.id.clone();
-    icon_button(t, &key, "more", "More")
+    icon_button(t, &key, "more", tr!("More"))
         .fill(if open { t.hover } else { Color::TRANSPARENT })
         .group_opacity(if open { 1.0 } else { 0.62 }, 1.0)
-        .label(format!("More options for {}", d.name))
+        .label(tr!("More options for {{0}}", d.name))
         .has_popup(rune::HasPopup::Menu).expanded(open).press_on_return()
         .on_press(move |s: &mut App, tx: &mut rune::Tx| {
             s.open_file_menu(id.clone(), Anchor::Key(key.clone()));
@@ -498,8 +498,8 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
         .children(home.branch.as_deref().map(|name| row().min_w(0.0).shrink().gap(2.0).items_center()
             .child(crate::breadcrumb::slash(t)).child(crate::breadcrumb::branch(t, name, 180.0))));
     let tools = row().h(32.0).gap(2.0).items_center()
-        .child(icon_button(t, "search", "search", &s.prefs.shortcuts.hint(crate::Command::Search, "Search designs")).on_press(|s: &mut App, tx: &mut rune::Tx| s.open_palette(tx)))
-        .child(icon_button(t, "settings", "settings", &s.prefs.shortcuts.hint(crate::Command::Settings, "Settings")).on_press(|s: &mut App| s.open_settings()))
+        .child(icon_button(t, "search", "search", &s.prefs.shortcuts.hint(crate::Command::Search, tr!("Search designs"))).on_press(|s: &mut App, tx: &mut rune::Tx| s.open_palette(tx)))
+        .child(icon_button(t, "settings", "settings", &s.prefs.shortcuts.hint(crate::Command::Settings, tr!("Settings"))).on_press(|s: &mut App| s.open_settings()))
         .child(header::options(t, home));
     #[cfg(target_arch = "wasm32")]
     let tools = row().gap(8.0).items_center().children(crate::web::connection(t, s)).child(tools);
@@ -532,7 +532,7 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     if let Some(err) = &home.error {
         let ink = if crate::widgets::Notice::of(err) == crate::widgets::Notice::Success { t.success } else { t.destructive };
         main = main.child(row().w_full().mb(16.0).px(12.0).py(8.0).radius(10.0).continuous_corners().fill(ink.alpha(0.1))
-            .child(label(err.clone(), ty::SM, ink).wrap().grow(1.0).min_w(0.0)));
+            .child(label(crate::i18n::message(err), ty::SM, ink).wrap().grow(1.0).min_w(0.0)));
     }
     main = main.child(if empty {
         header::empty(t, home, compact)
@@ -639,17 +639,17 @@ fn delete_dialog(t: &Theme, name: &str) -> El {
         .child(label(name.to_owned(), ty::MEDIUM, t.ink).grow(1.0).min_w(0.0)
             .wrap().max_lines(3).elide_middle().help_when_truncated(name));
     col().w(392.0).padding(20.0).gap(14.0)
-        .key("home/confirm-delete/dialog").role("dialog").label(format!("Delete {name} forever?"))
+        .key("home/confirm-delete/dialog").role("dialog").label(tr!("Delete {{0}} forever?", name))
         .modal(true, |s: &mut App| s.with_home(|h, _| h.confirm_delete = None))
-        .child(label("Delete design forever?", ty::TITLE, t.ink).role("heading"))
+        .child(label(tr!("Delete design forever?"), ty::TITLE, t.ink).role("heading"))
         .child(file)
-        .child(label("All pages, comments and synced design files will be deleted. You can’t undo this.", ty::SM, t.muted_fg).wrap().w_full())
+        .child(label(tr!("All pages, comments and synced design files will be deleted. You can’t undo this."), ty::SM, t.muted_fg).wrap().w_full())
         .child(row().w_full().gap(8.0).pt(4.0)
             .child(el().grow(1.0))
-            .child(crate::widgets::ghost(t, "home/confirm-delete/cancel", "Cancel").h(32.0).px(14.0)
+            .child(crate::widgets::ghost(t, "home/confirm-delete/cancel", tr!("Cancel")).h(32.0).px(14.0)
                 .on_press(|s: &mut App| s.with_home(|h, _| h.confirm_delete = None)))
             .child(crate::widgets::filled_shell(t, t.destructive_fill, row().key("home/confirm-delete/ok").h(32.0).px(14.0).radius(9.0).continuous_corners().items_center())
-                .child(label("Delete forever", ty::MEDIUM, Color::WHITE))
+                .child(label(tr!("Delete forever"), ty::MEDIUM, Color::WHITE))
                 .on_press(|s: &mut App| s.confirm_delete())))
 }
 

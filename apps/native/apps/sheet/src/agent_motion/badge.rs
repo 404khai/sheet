@@ -10,24 +10,24 @@ use crate::{
 
 pub(super) fn action(a: &Activity) -> &'static str {
     match a.tool.as_str() {
-        "getSelection" => "Checking selection",
-        "getComputedStyles" | "getWebCSS" => "Inspecting styles",
-        "getTreeSummary" | "getWebDocument" | "getWebHTML" => "Reading layers",
-        "getWebScreenshot" => "Checking canvas",
-        "setVariables" => "Updating styles",
-        "setText" => "Editing text",
-        "insertIcon" | "insertSvg" => "Adding artwork",
-        "insertShader" | "styleShader" => "Shading",
-        "createFrame" => "Drawing a frame",
-        "writeHtml" => "Drawing layers",
-        "setInteractions" => "Wiring controls",
+        "getSelection" => tr!("Checking selection"),
+        "getComputedStyles" | "getWebCSS" => tr!("Inspecting styles"),
+        "getTreeSummary" | "getWebDocument" | "getWebHTML" => tr!("Reading layers"),
+        "getWebScreenshot" => tr!("Checking canvas"),
+        "setVariables" => tr!("Updating styles"),
+        "setText" => tr!("Editing text"),
+        "insertIcon" | "insertSvg" => tr!("Adding artwork"),
+        "insertShader" | "styleShader" => tr!("Shading"),
+        "createFrame" => tr!("Drawing a frame"),
+        "writeHtml" => tr!("Drawing layers"),
+        "setInteractions" => tr!("Wiring controls"),
         "applyWebTransaction" if matches!(a.intent.as_ref().map(|i| &i.target), Some(Target::Page)) => {
-            "Changing background"
+            tr!("Changing background")
         }
-        "applyWebTransaction" | "styleIcon" => "Editing layers",
-        "waitForComments" => "Waiting for comments",
-        "captureWebsite" => "Importing layers",
-        _ => "Working in Sheet",
+        "applyWebTransaction" | "styleIcon" => tr!("Editing layers"),
+        "waitForComments" => tr!("Waiting for comments"),
+        "captureWebsite" => tr!("Importing layers"),
+        _ => tr!("Working in Sheet"),
     }
 }
 
@@ -42,7 +42,7 @@ pub(crate) fn badges(t: &Theme, ed: &Editor, available: f32) -> Option<El> {
     let width = width(ed);
     if width == 0. { return None; }
     let group = row().key("presence").h(34.).px(3.).gap(2.).items_center()
-        .label("Follow an agent").role("group").animated_changes();
+        .label(tr!("Follow an agent")).role("group").animated_changes();
     let mut group = if cfg!(target_os = "macos") {
         crate::theme::control(t, group, 10.)
     } else {

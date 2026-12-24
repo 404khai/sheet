@@ -104,8 +104,8 @@ impl Sidebar {
 
     pub fn divider(self, t: &Theme, width: f32, canvas: f32) -> El {
         let (key, label, min, direction) = match self {
-            Self::Layers => ("layers/resize", "Resize layers panel", MIN_LAYERS, 1.0),
-            Self::Inspector => ("inspector/resize", "Resize inspector", MIN_INSPECTOR, -1.0),
+            Self::Layers => ("layers/resize", tr!("Resize layers panel"), MIN_LAYERS, 1.0),
+            Self::Inspector => ("inspector/resize", tr!("Resize inspector"), MIN_INSPECTOR, -1.0),
         };
         let max = (width + canvas - MIN_CANVAS).floor().clamp(min, MAX_WIDTH);
         // The Mac canvas already has a rim. Reveal its resize grip on hover.

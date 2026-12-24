@@ -14,7 +14,7 @@ use crate::{
 };
 
 pub fn open(_: &mut App, tx: &mut Tx) {
-    tx.open_folder(rune::FileDialogOptions { title: "Open a project folder".into(), ..Default::default() }, |app: &mut App, result, _| match result {
+    tx.open_folder(rune::FileDialogOptions { title: tr!("Open a project folder").into(), ..Default::default() }, |app: &mut App, result, _| match result {
         Ok(Some(dir)) => crate::repository::open_project(app, dir),
         Ok(None) => {}
         Err(e) => app.show_error(format!("Could not open the folder picker ({e}).")),
@@ -22,7 +22,7 @@ pub fn open(_: &mut App, tx: &mut Tx) {
 }
 
 pub fn open_button(t: &Theme) -> El {
-    ghost(t, "home/open-project", "Open Folder…").h(36.0).px(13.0)
+    ghost(t, "home/open-project", tr!("Open Folder…")).h(36.0).px(13.0)
         .on_press(open)
 }
 
@@ -39,14 +39,14 @@ pub fn save(app: &mut App) {
 }
 
 pub fn saved_message(ed: &Editor) -> String {
-    let Some(files) = &ed.files else { return "Saved in your library. Every edit saves automatically.".into() };
+    let Some(files) = &ed.files else { return tr!("Saved in your library. Every edit saves automatically.").into() };
     if files.missing {
-        return "Saved in your library. This branch has no files for the design; write them again from History.".into();
+        return tr!("Saved in your library. This branch has no files for the design; write them again from History.").into();
     }
     match (&files.error, files.place()) {
-        (Some(error), _) => format!("Files not synced. {error}"),
-        (None, Some(place)) => format!("Saved to {place}."),
-        (None, None) => "Nothing to save yet. The files appear with your first edit.".into(),
+        (Some(error), _) => tr!("Files not synced. {{0}}", error),
+        (None, Some(place)) => tr!("Saved to {{0}}.", place),
+        (None, None) => tr!("Nothing to save yet. The files appear with your first edit.").into(),
     }
 }
 
@@ -54,8 +54,8 @@ pub fn saved_message(ed: &Editor) -> String {
 #[cfg(target_os = "macos")]
 pub fn badge(t: &Theme, files: &DesignFiles) -> Option<El> {
     let help = match &files.error {
-        Some(error) => format!("Files not synced. {error}"),
-        None if files.missing => "This branch has no files for the design.".into(),
+        Some(error) => tr!("Files not synced. {{0}}", error),
+        None if files.missing => tr!("This branch has no files for the design.").into(),
         None => return None,
     };
     Some(icon("alert-circle", 13.0, t.destructive).help(help))
@@ -89,14 +89,14 @@ pub fn connection(t: &Theme, ed: &Editor, files: &DesignFiles) -> El {
         .child(icon(if healthy { "folder" } else { "alert-circle" }, 15.0, if healthy { t.muted_fg } else { t.destructive }))
         .child(label(title.clone(), ty::MEDIUM, t.ink).truncate().min_w(0.0).grow(1.0).help_when_truncated(&title));
     if let Some(path) = files.path().filter(|_| !files.missing) {
-        line = line.child(icon_button(t, "files/show", "folder-open", "Show files").label("Show files").on_press(move |app: &mut App| show(app, path.clone())));
+        line = line.child(icon_button(t, "files/show", "folder-open", tr!("Show files")).label(tr!("Show files")).on_press(move |app: &mut App| show(app, path.clone())));
     }
     let group = col().key("files").w_full().gap(4.0).child(line);
     if files.missing {
         let id = ed.design.id.clone();
         return group
-            .child(note(t, "Not on this branch"))
-            .child(ghost(t, "files/restore", "Write files again").on_press(move |app: &mut App| {
+            .child(note(t, tr!("Not on this branch")))
+            .child(ghost(t, "files/restore", tr!("Write files again")).on_press(move |app: &mut App| {
                 app.with_editor(|ed, db| {
                     let result = db.restore_design_files(&id);
                     ed.refresh_files(db);
@@ -105,20 +105,20 @@ pub fn connection(t: &Theme, ed: &Editor, files: &DesignFiles) -> El {
                 });
             }));
     }
-    group.children(files.error.as_ref().map(|error| label(error.clone(), ty::XS, t.destructive).wrap().w_full()))
-        .children(files.conflicted().then(|| ghost(t, "files/resolve", "Resolve…").on_press(crate::repository::resolve)))
+    group.children(files.error.as_ref().map(|error| label(crate::i18n::message(error), ty::XS, t.destructive).wrap().w_full()))
+        .children(files.conflicted().then(|| ghost(t, "files/resolve", tr!("Resolve…")).on_press(crate::repository::resolve)))
 }
 
 /// A design outside any project, with the way in.
 pub fn library_only(t: &Theme, ed: &Editor) -> El {
     let line = row().w_full().h(26.0).items_center().gap(6.0)
         .child(icon("folder", 15.0, t.muted_fg))
-        .child(label("Only in your library", ty::MEDIUM, t.ink).truncate().min_w(0.0).grow(1.0));
+        .child(label(tr!("Only in your library"), ty::MEDIUM, t.ink).truncate().min_w(0.0).grow(1.0));
     let group = col().key("files").w_full().gap(4.0).child(line);
     let Some(project) = ed.nearby_project.clone() else {
-        return group.child(ghost(t, "files/open-project", "Open Folder…").on_press(open));
+        return group.child(ghost(t, "files/open-project", tr!("Open Folder…")).on_press(open));
     };
-    group.child(ghost(t, "files/add", format!("Add to {}", project.name())).on_press(move |app: &mut App| {
+    group.child(ghost(t, "files/add", tr!("Add to {{0}}", project.name())).on_press(move |app: &mut App| {
         let root = project.root.clone();
         app.with_editor(|ed, db| {
             if let Err(e) = db.add_to_project(&ed.design.id, &root) {

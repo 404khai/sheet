@@ -144,7 +144,7 @@ pub(super) fn collection(t: &Theme, active: Print, k: f32) -> El {
         }
         art = art.child(
             card.role("button")
-                .label(format!("Explore {}", which.name()))
+                .label(tr!("Explore {{0}}", which.name()))
                 .a11y_selected(on)
                 .focusable(true)
                 .felt()
@@ -199,7 +199,7 @@ pub(super) fn workspace(t: &Theme, active: Print, k: f32) -> El {
                 .child(selected(112., 140., t.selection).absolute(115., 21.))
                 .child(cursor_mark(22., t.selection).absolute(222., 150.)),
         )
-        .child(label("Studio", ty::SM, t.ink).absolute(105., 9.))
+        .child(label(tr!("Studio"), ty::SM, t.ink).absolute(105., 9.))
         .child(icon("play", 12., t.muted_fg).absolute(398., 10.))
         .child(el().absolute(418., 8.).size(16., 16.).radius(8.).fill(t.accent).center().child(icon(
             "check",
@@ -210,7 +210,7 @@ pub(super) fn workspace(t: &Theme, active: Print, k: f32) -> El {
         preview = preview.child(el().size(7., 7.).radius(4.).absolute(14. + n as f32 * 12., 13.).fill(ink(color)));
     }
     for (n, (symbol, name)) in
-        [("frame", "Poster"), ("type", active.name()), ("shapes", "Artwork")].into_iter().enumerate()
+        [("frame", tr!("Poster")), ("type", active.name()), ("shapes", tr!("Artwork"))].into_iter().enumerate()
     {
         let color = if n == 0 { t.selection } else { t.muted_fg };
         preview = preview.child(

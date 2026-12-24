@@ -2335,6 +2335,21 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=af5ce6e7c3c487d66afcb47040914f4d8419bacd#af5ce6e7c3c487d66afcb47040914f4d8419bacd"
 
 [[package]]
+name = "rune-i18n"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=af5ce6e7c3c487d66afcb47040914f4d8419bacd#af5ce6e7c3c487d66afcb47040914f4d8419bacd"
+dependencies = [
+ "js-sys",
+ "rune-core",
+ "rune-json",
+ "rune-objc",
+ "rune-time",
+ "rune-win32",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "rune-image"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=af5ce6e7c3c487d66afcb47040914f4d8419bacd#af5ce6e7c3c487d66afcb47040914f4d8419bacd"
@@ -3208,6 +3223,7 @@ dependencies = [
  "rune",
  "rune-fx",
  "rune-host",
+ "rune-i18n",
  "rune-kit-core",
  "rune-update",
  "rune-window",

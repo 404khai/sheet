@@ -147,7 +147,7 @@ impl Updates {
     pub fn phase(&self) -> Option<Phase> {
         let snap = self.service.snapshot();
         if self.install_failed && !matches!(snap.state, View::Installing(_)) {
-            return Some(Phase::Failed { title: "Couldn’t install the update", detail: "Your current version still works. Try again, or download it yourself.".into() });
+            return Some(Phase::Failed { title: tr!("Couldn’t install the update"), detail: "Your current version still works. Try again, or download it yourself.".into() });
         }
         match &snap.state {
             View::Downloading(version) => {
@@ -169,7 +169,7 @@ impl Updates {
             }),
             _ => match &self.outcome {
                 Some(Outcome::Failed(detail)) => {
-                    let title = if self.consent.accepted().is_some() { "Couldn’t download the update" } else { "Couldn’t check for updates" };
+                    let title = if self.consent.accepted().is_some() { tr!("Couldn’t download the update") } else { tr!("Couldn’t check for updates") };
                     Some(Phase::Failed { title, detail: detail.clone() })
                 }
                 outcome => self.offered(outcome.is_some()).or_else(|| outcome.as_ref().map(|_| Phase::Current)),
