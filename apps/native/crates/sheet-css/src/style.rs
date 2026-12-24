@@ -1318,6 +1318,10 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             }
             "background-size" => {
                 let sizes: Vec<String> = crate::tokens::split_top(v, ',').into_iter().map(str::to_owned).collect();
+                // The initial value, which a plain `background` sets, adds no effects to a box without any.
+                if s.effects.is_none() && sizes.iter().all(|size| size == "auto") {
+                    continue;
+                }
                 if !sizes.is_empty() || s.effects.is_some() {
                     s.effects_mut().background_size = sizes;
                 }

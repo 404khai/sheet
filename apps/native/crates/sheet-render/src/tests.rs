@@ -2271,3 +2271,24 @@ fn a_supplied_store_asks_once_and_lays_out_with_the_size_it_is_given() {
     assert_ne!(images.generation(), before);
     assert_eq!(images.get("asset:0").map(|(_, size)| size), Some((40., 20.)));
 }
+
+/// MONI-60: the `background` shorthand resets every background longhand it omits, including
+/// `background-size` to `auto` (CSS Backgrounds 3 §3.11), so an earlier `background-size`
+/// does not keep tiling the shorthand's new image.
+#[test]
+fn moni60_background_shorthand_resets_background_size() {
+    let doc = Document::empty("moni60", "MONI-60", 0.);
+    let html = "<style>.size{background-size:50px 50px}.bg{background:linear-gradient(90deg,#f00 50%,#00f 50%)}</style>\
+        <div style='width:300px;height:120px;background:#fff'>\
+        <div class='size bg' style='width:200px;height:100px'></div></div>";
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("MONI-60", plan.operations)).expect("insert").document;
+    let root = doc.roots[0].clone();
+    let o = CaptureOptions { root: Some(&root), width: 300.0, pixel_ratio: 1.0, format: ImageFormat::Png, images: no_images() };
+    let Some(cap) = capture_or_skip(doc, &o) else { return };
+    let img = decode(&cap);
+    let left = img.get_pixel(80, 50).0;
+    assert!(left[0] > 200 && left[1] < 60 && left[2] < 60, "x=80 is red at auto size (got {left:?})");
+    let right = img.get_pixel(120, 50).0;
+    assert!(right[2] > 200 && right[0] < 60, "x=120 is blue at auto size (got {right:?})");
+}

@@ -413,6 +413,7 @@ fn background(v: &str) -> Vec<(String, String)> {
             ("background-image".into(), "none".into()),
             ("background-position".into(), "0% 0%".into()),
             ("background-repeat".into(), "repeat".into()),
+            ("background-size".into(), "auto".into()),
         ];
     }
     let layers = split_top(v, ',');
@@ -464,15 +465,13 @@ fn background(v: &str) -> Vec<(String, String)> {
         positions.push(if position.is_empty() { "0% 0%".to_owned() } else { position.join(" ") });
         repeats.push(if repeat.is_empty() { "repeat".to_owned() } else { repeat.join(" ") });
     }
-    let mut out = vec![
+    let out = vec![
         ("background-color".to_owned(), color.unwrap_or_else(|| "transparent".into())),
         ("background-image".to_owned(), images.join(", ")),
         ("background-position".to_owned(), positions.join(", ")),
         ("background-repeat".to_owned(), repeats.join(", ")),
+        ("background-size".to_owned(), sizes.join(", ")),
     ];
-    if sizes.iter().any(|s| s != "auto") {
-        out.push(("background-size".into(), sizes.join(", ")));
-    }
     out
 }
 
