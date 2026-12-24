@@ -239,3 +239,88 @@ fn a_huge_operation_name_does_not_crowd_out_the_error() {
     assert!(text.len() <= 48 * 1024, "{}", text.len());
     assert!(text.contains("boom") && text.contains("Already run"), "{}", &text[..200]);
 }
+
+/// The text blocks of a reply, and whether it is an error.
+fn said(reply: &Value) -> (String, bool) {
+    let content = reply["result"]["content"].as_array().expect("content");
+    let text: Vec<_> = content.iter().filter_map(|b| b["text"].as_str()).collect();
+    (text.join("\n"), reply["result"]["isError"] == true)
+}
+
+#[test]
+fn every_way_of_writing_a_script_runs_it_once() {
+    let scripts = [
+        "async () => { sheet.createDesign({name:'arrow'}); return 1 }",
+        "async () => {\n  await sheet.createDesign({name:'semicolon'});\n  return 1;\n}; // done",
+        "() => { sheet.createDesign({name:'plain'}); return 1 }",
+        "async function main() { sheet.createDesign({name:'declared'}); return 1 }",
+        "async (api) => { api.createDesign({name:'argument'}); return 1 };",
+        "const d = await sheet.createDesign({name:'awaited'}); return 1",
+        "sheet.createDesign({name:'expression'}); 1",
+        "(async () => { await null; sheet.createDesign({name:'invoked'}); return 1 })()",
+        "await (sheet.createDesign({name:'parenthesised'})); return 1",
+    ];
+    let mut input: Vec<_> = scripts.iter().enumerate().map(|(i, code)| run(i, "execute", code)).collect();
+    input.push(run(90, "execute", "return sheet.listDesigns().map(d => d.name).sort()"));
+    input.push(run(91, "search", "async (tools) => tools.length > 50"));
+    let replies = serve(&input);
+    for (script, reply) in scripts.iter().zip(&replies) {
+        assert_eq!(said(reply), ("1".into(), false), "{script}");
+    }
+    let names = json!(["argument", "arrow", "awaited", "declared", "expression", "invoked", "parenthesised", "plain", "semicolon"]);
+    assert_eq!(said(&replies[scripts.len()]).0, names.to_string());
+    assert_eq!(said(&replies[scripts.len() + 1]).0, "true");
+}
+
+#[test]
+fn what_a_script_logs_comes_back() {
+    let replies = serve(&[
+        run(1, "execute", "console.log('made', {n: 1}); console.warn('careful'); return 2"),
+        run(2, "execute", "console.log('before'); throw new Error('boom')"),
+        run(3, "execute", "for (let i = 0; i < 100000; i++) console.log('line ' + i); return 3"),
+    ]);
+    let (text, failed) = said(&replies[0]);
+    assert!(!failed && text.starts_with("2\n") && text.contains("made {\"n\":1}\ncareful"), "{text}");
+    let (text, failed) = said(&replies[1]);
+    assert!(failed && text.contains("boom") && text.contains("before"), "{text}");
+    let (text, failed) = said(&replies[2]);
+    assert!(!failed && text.len() <= 48 * 1024 && text.contains("line 0"), "{}", text.len());
+}
+
+#[test]
+fn async_failures_are_never_reported_as_success() {
+    let scripts = [
+        "[1].forEach(async () => sheet.writeHtml({})); return 1",
+        "async () => { throw new Error('boom') }",
+        "await sheet.writeHtml({})",
+        "await new Promise(() => {})",
+        "const again = () => Promise.resolve().then(again); await again()",
+    ];
+    let mut input: Vec<_> = scripts.iter().enumerate().map(|(i, code)| run(i, "execute", code)).collect();
+    input.push(run(90, "execute", "try { await Promise.reject(1) } catch {} return 'handled'"));
+    input.push(run(91, "execute", "const unused = 1"));
+    let replies = serve(&input);
+    for (script, reply) in scripts.iter().zip(&replies) {
+        assert!(said(reply).1, "{script}: {reply}");
+    }
+    assert_eq!(said(&replies[scripts.len()]), ("\"handled\"".into(), false));
+    let (text, _) = said(&replies[scripts.len() + 1]);
+    assert!(text.contains("no operation ran"), "{text}");
+}
+
+#[test]
+fn logs_fit_in_whatever_the_result_leaves() {
+    let code = |length: usize| format!("console.log('y'.repeat(5000)); return 'x'.repeat({length})");
+    let replies = serve(&[run(1, "execute", &code(48_894)), run(2, "execute", &code(40_000))]);
+    for reply in &replies {
+        let (text, failed) = said(reply);
+        assert!(!failed && text.len() <= 48 * 1024 + 1, "{}", text.len());
+    }
+    assert!(said(&replies[1]).0.contains("Console:\nyyy"));
+}
+
+#[test]
+fn a_parenthesised_await_still_waits() {
+    let replies = serve(&[run(1, "execute", "const n = await (Promise.resolve(1)); return n + 1")]);
+    assert_eq!(said(&replies[0]), ("2".into(), false));
+}
