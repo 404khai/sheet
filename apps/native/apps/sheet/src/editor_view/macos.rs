@@ -193,15 +193,11 @@ fn layers(t: &Theme, s: &App, ed: &Editor, width: f32, layout: &Layout) -> El {
     let header = row().w_full().h(HEADER).pr(8.).gap(4.).items_center().window_drag()
         .child(el().grow(1.))
         .child(super::home_button(t));
-    let footer = row().w_full().px(6.).py(8.).items_center()
-        .child(crate::sharing::button(t, s, ed))
-        .child(el().grow(1.));
     let page = super::page_button(t, ed, layout.floating.is_none())
         .unwrap_or_else(|| el().size(28., 28.).center().child(crate::icons::icon("file", 14., t.muted_fg)));
     let body = col()
         .child(header)
-        .child(el().w_full().min_h(0.).grow(1.).child(super::left_panel(t, ed, &s.prefs.shortcuts, width, s.prefs.components_h, Some(page))))
-        .child(footer);
+        .child(el().w_full().min_h(0.).grow(1.).child(super::left_panel(t, ed, &s.prefs.shortcuts, width, s.prefs.components_h, Some(page))));
     panel(t, Sidebar::Layers, width, body)
 }
 

@@ -110,31 +110,27 @@ Every edit saves as an undoable transaction (undo/redo via `⌘Z` / `⇧⌘Z`). 
 
 Git is the only version history. Keep the design in a [project folder](./projects.md) and commit it with your code. **History** then shows uncommitted changes and every commit that touched the design. Use the split view icon to compare frames, or **Restore** to put a commit back on the canvas. See [Git and visual review](./git.md).
 
-## Share a link
+## Open Sheet in a browser
+
+The web version is the desktop editor running in a browser. It shows every design in your library, and everything in it can be edited. Your computer keeps the library and serves the page, so Sheet has to be open there.
 
 1. Install [cloudflared](https://developers.cloudflare.com/tunnel/get-started/) and sign in with [Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/) using `cf auth login`. Sheet falls back to Wrangler if it cannot find a signed-in CF profile. Use `wrangler login` for that fallback. Your account needs an active domain, Zone Read, DNS Read and Write, and Tunnel Read and Write permissions.
-2. Open the design, then select **Share**. Keep the default subdomain `sheet` or enter your own, such as `review`. Select the resulting address, such as `review.example.com`, and click **Set up & share**. Use one label of up to 63 letters, numbers or hyphens, starting and ending with a letter or number. Sheet creates a dedicated Cloudflare Tunnel and a proxied DNS record. If the address is taken, click **Edit address** and try another subdomain.
-3. You can keep editing while Sheet connects. When **Sharing started** appears, click **Copy link**. Send the entire link, including the private share ID after `#`. Anyone with it receives the visible layers, styles and pictures for all pages. Guests see your drags and resizes as you work, and saved edits from agents automatically.
-4. The panel collapses to **Live** and guest avatars in the bottom-right corner. Expand it with the chevron to see guests, copy the link, or **Stop sharing**. Closing a design tab revokes just that link. Quitting Sheet revokes all links. Guests may retain images they already received.
-5. Next time, choose **Share → Start sharing** to create a fresh link at your saved address. Each design remembers its address. New designs use the last address you set up. Several open designs can share one connection. To pick another address, stop your active shares and select **Change**. The previous DNS record and tunnel stay in your account.
+2. On the home screen, click **Pair** beside search. The first time, choose a domain and a subdomain, such as `sheet.example.com`, and click **Set up**. Sheet creates a dedicated Cloudflare Tunnel and a proxied DNS record.
+3. Open the address in the browser and type the code Sheet shows. A code works once and lasts 10 minutes. **New code** replaces it.
 
-Guests can load pictures used by visible layers. The viewer won't fetch pictures from localhost or a private network. Import those pictures into the design before sharing if you want guests to see them.
+The browser stays paired until you click **Remove** beside it in the same panel. Sheet connects again by itself the next time it starts. **Turn off** closes the address for every browser, and **Change address** sets up another one.
 
-### Let guests edit
+**A paired browser can open, change and delete every design in the library.** Pair only browsers you control, and remove one you no longer use. Removing it closes what it has open, but doesn't take back anything already downloaded.
 
-Pick **Can edit** before **Start sharing**. Links are view-only otherwise, and an existing link never changes. Anyone with an edit link can change the design in their browser with the same canvas, inspector, layers, components, comments and shortcuts as the desktop. Edits save to your library and appear on both sides as they are made.
-
-- An edit link sends the **whole** design, including hidden layers, components, interactions, export settings and comments. Send it only to people who should have all of that.
-- **Saved** in the corner means your library has the edit. If your computer goes offline, guests can carry on in the open page, and their edits are sent when it is back. Closing the page first loses them; the browser warns before that.
+- Edits save to your library and appear on both sides as they are made. **Saved** in the corner means your library has the edit.
+- If your computer goes offline, you can carry on in the open page, and the edits are sent when it is back. Closing the page first loses them; the browser warns before that.
 - When two people change the same thing, the later save wins. An edit that no longer fits, such as one to a deleted layer, is undone with a message.
-- Guests upload pictures, `.fig` and HTML files from their own computer, and exports download to it. An edit can be up to 64 MB.
-- Other designs, project folders, switching branches, comparing or restoring commits, Figma link import, component relinking, web-page prototype play, agent setup and updates stay on the desktop.
+- Pictures, `.fig` and HTML files are uploaded from the computer the browser is on, and exports download to it. An edit can be up to 64 MB.
+- Project folders, switching branches, comparing or restoring commits, Figma link import, component relinking, web-page prototype play, agent setup and updates stay on the desktop.
 
-The computer must stay online. Guests need a browser with WebGPU enabled, not a Sheet account. Drag or scroll with two fingers to pan in any direction. Pinch or hold Ctrl or ⌘ while scrolling to zoom around the pointer. Press **0** to fit the page. The browser draws the page and animates Paper shaders locally. Random guest names identify browser sessions.
+The browser needs WebGPU, which current versions of Chrome, Edge and Safari have. The editor is a download of about 20 MB the first time.
 
-For a Git project, select the branch in the sidebar to see **History**. Guests see the current branch, uncommitted changes and the commits that touched this design, including commit subjects and authors. They cannot switch branches or restore commits.
-
-Sheet routes the address to a sharing server on `127.0.0.1:44107`. Keep that port free for Sheet. It stops the connector it launched when the last share closes. Never point a public tunnel at the MCP server on port 4100.
+Sheet serves the page on `127.0.0.1:44107`. Keep that port free for Sheet. Never point a public tunnel at the MCP server on port 4100.
 
 ## Exports and hand-off links
 

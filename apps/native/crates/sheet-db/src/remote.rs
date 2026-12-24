@@ -13,11 +13,10 @@ use sheet_model::{Document, Transaction, assets};
 
 use crate::comments::{Anchor, Markup, NewComment, NewImage};
 use crate::frame_grids::Grid;
-use crate::{Applied, AssetScope, Db, DbError, ImportAsset, LOCAL_USER, sql};
+use crate::{Applied, AssetScope, Db, DbError, DesignHead, ImportAsset, LOCAL_USER, sql};
 
 /// How often an edit is tried on a design that others keep changing.
 const TRIES: usize = 16;
-const OWNER: &str = "Owner";
 /// More than the pictures of a large import.
 const MAX_FILES: usize = 4096;
 /// How long an edit's id is kept, far longer than a page waits to send it again.
@@ -52,11 +51,13 @@ pub enum Edit {
     Rename { name: String },
     Grids { frame: String, grids: Vec<Grid> },
     /// Followed by each picture and then its thumbnail.
-    Comment { id: String, message: String, anchor: Anchor, label: String, body: String, #[serde(default)] markup: Vec<Markup>, #[serde(default)] pictures: Vec<Picture> },
+    Comment { id: String, message: String, anchor: Anchor, label: String, body: String, #[serde(default)] markup: Vec<Markup>, #[serde(default)] pictures: Vec<Picture>, #[serde(default)] assign: Option<String> },
     /// Followed by each picture and then its thumbnail.
     Reply { thread: String, message: String, body: String, #[serde(default)] pictures: Vec<Picture> },
     Resolve { thread: String, resolved: bool },
     DeleteComment { thread: String },
+    /// Gives comments to an agent.
+    Assign { threads: Vec<String>, agent: String },
 }
 
 /// An edit with the bytes that travel beside it.
@@ -101,7 +102,7 @@ impl Edit {
             Edit::Canvas { assets, .. } => assets.len(),
             Edit::AddAsset { .. } => 1,
             Edit::Comment { pictures, .. } | Edit::Reply { pictures, .. } => pictures.len() * 2,
-            Edit::DeleteAsset { .. } | Edit::Rename { .. } | Edit::Grids { .. } | Edit::Resolve { .. } | Edit::DeleteComment { .. } => 0,
+            Edit::DeleteAsset { .. } | Edit::Rename { .. } | Edit::Grids { .. } | Edit::Resolve { .. } | Edit::DeleteComment { .. } | Edit::Assign { .. } => 0,
         }
     }
 }
@@ -173,32 +174,6 @@ pub struct Beside {
     pub assets: Vec<AssetInfo>,
 }
 
-impl Beside {
-    /// The same threads as `author` reads them: their own messages are "user", as everyone's
-    /// are in their own library, and the owner's are not.
-    pub fn seen_by(&self, author: &str) -> Self {
-        let mine = session(author);
-        let name = |stored: &str| match session(stored) {
-            Some(_) if session(stored) == mine => "user".to_owned(),
-            Some(_) => stored.to_owned(),
-            None if stored == "user" => OWNER.to_owned(),
-            None => stored.to_owned(),
-        };
-        let mut seen = self.clone();
-        for said in seen.threads.iter_mut().flat_map(|t| &mut t.messages) {
-            said.author = name(&said.author);
-            for agreed in &mut said.agreements { *agreed = name(agreed); }
-        }
-        seen
-    }
-}
-
-/// The part of an author key that names its session, apart from the display name.
-fn session(author: &str) -> Option<&str> {
-    let (digest, _) = author.strip_prefix("mcp:")?.split_once(':')?;
-    (digest.len() == 64).then_some(digest)
-}
-
 fn missing() -> DbError {
     DbError::Invalid("This edit came without its files. Try it again.".into())
 }
@@ -214,12 +189,31 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
+/// The owner's library as a page is told of it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Library {
+    pub designs: Vec<DesignHead>,
+    pub accent: String,
+}
+
+/// What makes a database a page's copy: the edits it owes the owner, by design, and the list of
+/// everything the owner has.
 #[derive(Default)]
-pub(super) struct Outbox(Option<RefCell<Vec<Outgoing>>>);
+pub(super) struct Outbox(Option<Copied>);
+
+#[derive(Default)]
+struct Copied {
+    edits: RefCell<Vec<(String, Outgoing)>>,
+    listed: RefCell<Vec<DesignHead>>,
+}
 
 impl Outbox {
-    pub(super) fn push(&self, edit: impl FnOnce() -> Outgoing) {
-        if let Some(sent) = &self.0 && let Ok(mut sent) = sent.try_borrow_mut() { sent.push(edit()); }
+    pub(super) fn push(&self, design: &str, edit: impl FnOnce() -> Outgoing) {
+        if let Some(copy) = &self.0 && let Ok(mut edits) = copy.edits.try_borrow_mut() { edits.push((design.to_owned(), edit())); }
+    }
+
+    pub(super) fn listed(&self) -> Option<Vec<DesignHead>> {
+        self.0.as_ref().map(|copy| copy.listed.borrow().clone())
     }
 }
 
@@ -249,18 +243,35 @@ fn named(conn: &Connection, src: &str) -> rusqlite::Result<bool> {
 impl Db {
     /// Keeps every edit made from here on for [`Db::take_edits`].
     pub fn record_edits(&mut self) {
-        self.outbox = Outbox(Some(RefCell::default()));
+        self.outbox = Outbox(Some(Copied::default()));
     }
 
-    pub fn take_edits(&self) -> Vec<Outgoing> {
-        self.outbox.0.as_ref().map(RefCell::take).unwrap_or_default()
+    /// The edits made to `design` since they were last taken, oldest first.
+    pub fn take_edits(&self, design: &str) -> Vec<Outgoing> {
+        let Some(copy) = &self.outbox.0 else { return Vec::new() };
+        copy.edits.borrow_mut().extract_if(.., |(of, _)| of == design).map(|(_, out)| out).collect()
+    }
+
+    /// Lists `designs` from here on, whichever of them this copy holds.
+    pub fn take_list(&self, designs: Vec<DesignHead>) {
+        let Some(copy) = &self.outbox.0 else { return };
+        copy.listed.replace(designs);
+        self.shared.signal();
+    }
+
+    /// Forgets the copy of a design the owner deleted.
+    pub fn drop_copy(&self, design: &str) -> Result<(), DbError> {
+        self.take_edits(design);
+        self.conn.execute("DELETE FROM design WHERE id = ?1", [design]).map_err(sql("close the design"))?;
+        self.release_snapshots(design);
+        Ok(())
     }
 
     /// Runs `work` without keeping what it changes as edits.
     pub fn unrecorded<T>(&self, work: impl FnOnce(&Self) -> T) -> T {
-        let kept = self.take_edits();
+        let kept = self.outbox.0.as_ref().map(|copy| copy.edits.take());
         let out = work(self);
-        if let Some(sent) = &self.outbox.0 { sent.replace(kept); }
+        if let (Some(copy), Some(kept)) = (&self.outbox.0, kept) { copy.edits.replace(kept); }
         out
     }
 
@@ -308,11 +319,11 @@ impl Db {
                 none()?;
                 self.set_frame_grids(design, frame, grids)
             }
-            Edit::Comment { id, message, anchor, label, body, markup, pictures } => {
+            Edit::Comment { id, message, anchor, label, body, markup, pictures, assign } => {
                 if !valid_id(id) || !valid_id(message) || !pictures.iter().all(|p| valid_id(&p.id)) { return Err(missing()); }
                 if self.comment(design, id).is_ok() { return Ok(()); }
                 anchor.validate(&self.current_design(design)?.1)?;
-                let new = NewComment { anchor: anchor.clone(), label, body, author, markup: markup.clone(), assign: None };
+                let new = NewComment { anchor: anchor.clone(), label, body, author, markup: markup.clone(), assign: assign.as_deref() };
                 let (images, ids) = images(pictures, files)?;
                 self.add_comment(design, (id, message), new, &images, &ids).map(|_| ())
             }
@@ -330,12 +341,15 @@ impl Db {
                 none()?;
                 self.delete_comment(design, thread)
             }
+            Edit::Assign { threads, agent } => {
+                none()?;
+                self.assign_each(design, &threads.iter().map(String::as_str).collect::<Vec<_>>(), agent)
+            }
         }
     }
 
-    /// Applies an edit a guest sent, once however often it arrives. Their edits can show pictures
-    /// of this design, and any `granted` says they have seen, but not of the owner's others.
-    pub fn apply_outgoing(&self, design: &str, out: &Outgoing, author: &str, granted: impl Fn(&str) -> bool) -> Result<(), DbError> {
+    /// Applies an edit a page sent, once however often it arrives.
+    pub fn apply_outgoing(&self, design: &str, out: &Outgoing, author: &str) -> Result<(), DbError> {
         if !valid_id(&out.id) { return Err(missing()); }
         match &out.edit {
             Edit::Canvas { transaction, assets } => {
@@ -344,7 +358,7 @@ impl Db {
                 for _ in 0..TRIES {
                     if self.duplicate_revision(design, transaction)?.is_some() { return Ok(()); }
                     let (revision, doc) = self.live_document(design)?;
-                    let noted = self.check_sources(design, &doc, transaction, granted_or(&granted, &assets))?;
+                    let noted = self.check_sources(design, &doc, transaction)?;
                     let applied = if assets.is_empty() {
                         self.apply(design, revision, transaction, author)
                     } else {
@@ -388,18 +402,11 @@ impl Db {
         }
     }
 
-    /// Refuses a transaction that shows another design's picture, and notes each outside source it
-    /// brings, which this computer then loads only from public addresses. Ones another design
-    /// already shows stay as they are. Returns what it noted.
-    fn check_sources(&self, design: &str, before: &Document, transaction: &Transaction, granted: impl Fn(&str) -> bool) -> Result<Vec<String>, DbError> {
+    /// Notes each outside source a transaction brings, which this computer then loads only from
+    /// public addresses. Ones another design already shows stay as they are. Returns what it noted.
+    fn check_sources(&self, design: &str, before: &Document, transaction: &Transaction) -> Result<Vec<String>, DbError> {
         let after = Document::clone(before).apply_indexed_with_progress(transaction, &mut |_, _| {})
             .map_err(|(operation, source)| DbError::Apply { design: design.into(), operation, source })?.document;
-        let had = assets::references(before);
-        for id in assets::references(&after).iter().filter(|id| !had.contains(*id) && !granted(id)) {
-            if self.asset_owner(id)?.is_some_and(|owner| owner.as_deref() != Some(design)) {
-                return Err(DbError::Invalid("This edit uses a picture from another design. Upload the picture here and use that one.".into()));
-            }
-        }
         let had = assets::outside(before);
         let note = |src: &str| self.conn.execute("INSERT OR IGNORE INTO guest_source (src) VALUES (?1)", [src]).map_err(sql("note a guest's picture"));
         // Says that guests have edited designs here, whatever they brought.
@@ -424,7 +431,7 @@ impl Db {
     }
 
     /// The design an asset belongs to, inside `Some` when the asset exists.
-    fn asset_owner(&self, id: &str) -> Result<Option<Option<String>>, DbError> {
+    pub(super) fn asset_owner(&self, id: &str) -> Result<Option<Option<String>>, DbError> {
         self.conn.query_row("SELECT design_id FROM asset WHERE id = ?1 AND user_id = ?2", params![id, LOCAL_USER], |r| r.get(0))
             .optional().map_err(sql("find asset"))
     }
@@ -517,7 +524,7 @@ impl Db {
         run("DELETE FROM design_frame_grids WHERE design_id = ?1", &[&design])?;
         for (frame, grids) in &beside.grids { self.set_frame_grids(design, frame, grids)?; }
         let listed: HashSet<&str> = beside.assets.iter().map(|a| a.id.as_str()).collect();
-        let held = self.assets(AssetScope::All)?;
+        let held = self.assets(AssetScope::Design(design))?;
         for (id, ..) in held.iter().filter(|(id, ..)| !listed.contains(id.as_str())) {
             run("DELETE FROM asset WHERE id = ?1", &[id])?;
         }
@@ -525,7 +532,7 @@ impl Db {
         // Listed newest first, which the copy keeps by the time it gives each.
         let newest = crate::now_ms();
         for (age, a) in beside.assets.iter().enumerate().filter(|(_, a)| !held.contains(a.id.as_str())) {
-            run("INSERT INTO asset (id, user_id, name, media_type, size, created_at, design_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            run("INSERT OR IGNORE INTO asset (id, user_id, name, media_type, size, created_at, design_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 &[&a.id, &LOCAL_USER, &a.name, &a.media_type, &a.size, &(newest - age as i64), &design])?;
         }
         write.commit().map_err(sql("update the shared design"))?;
@@ -538,10 +545,6 @@ impl Db {
         self.conn.execute("UPDATE comment_image SET png = ?2, thumbnail = ?3 WHERE id = ?1", params![id, png, thumbnail])
             .map(|_| ()).map_err(sql("keep comment picture"))
     }
-}
-
-fn granted_or<'a>(granted: &'a impl Fn(&str) -> bool, sent: &'a [ImportAsset<'_>]) -> impl Fn(&str) -> bool + 'a {
-    move |id| granted(id) || sent.iter().any(|a| a.id == id)
 }
 
 fn import<'a>(asset: &'a AssetInfo, bytes: &'a [u8]) -> Result<ImportAsset<'a>, DbError> {

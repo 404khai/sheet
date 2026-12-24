@@ -266,7 +266,9 @@ pub fn file_button(t: &Theme) -> El {
             }
         });
         let menu = if crate::LINKED {
-            menu.item(item(FIGMA_FILE).icon(&solid::FILE_IMPORT).keys(keys, Command::FigmaFile))
+            menu.item(item(NEW_DESIGN).icon(&solid::FILE_PLUS).keys(keys, Command::New))
+                .separator()
+                .item(item(FIGMA_FILE).icon(&solid::FILE_IMPORT).keys(keys, Command::FigmaFile))
         } else {
             menu.item(item(NEW_DESIGN).icon(&solid::FILE_PLUS).keys(keys, Command::New))
                 .separator()

@@ -3430,31 +3430,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "sheet-viewer"
-version = "1.0.4"
-dependencies = [
- "js-sys",
- "rune",
- "serde_json",
- "sheet-css",
- "sheet-layout",
- "sheet-model",
- "sheet-render",
- "sheet-shaders",
- "sheet-web",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
 name = "sheet-web"
 version = "1.0.4"
 dependencies = [
  "js-sys",
  "rune",
+ "serde",
  "serde_json",
- "sheet-model",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

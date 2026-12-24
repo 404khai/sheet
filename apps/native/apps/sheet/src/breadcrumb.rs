@@ -68,7 +68,7 @@ pub fn branch(t: &Theme, name: &str, max_width: f32) -> El {
         label(name.to_owned(), ty::MEDIUM, t.muted_fg).shrink().min_w(0.).truncate(),
     ])
         .label(format!("Branch {name}"));
-    if crate::LINKED { return chip.help(format!("The owner’s project is on {name}")); }
+    if crate::LINKED { return chip.help(format!("The project on your computer is on {name}")); }
     chip.help(format!("On {name}. Switch branch"))
         .on_press(|app: &mut App| crate::repository::pick_branch(app, BRANCH))
 }

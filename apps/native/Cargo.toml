@@ -12,9 +12,8 @@
 # crates/sheet-appkit  the few unsafe AppKit calls (macOS), behind safe functions
 # crates/sheet-mcp-launcher  the `sheet-mcp` shipped beside the app: runs `sheet mcp`
 # apps/sheet           the Rune desktop app
-# crates/sheet-web     what the browser pages share: their link, the connection and pictures
-# apps/viewer          the shared-link viewer: the same canvas, as WebAssembly
-# apps/web-editor      the desktop editor as WebAssembly, for links that let a guest edit
+# crates/sheet-web     the web version's connection to the desktop, and pictures
+# apps/web-editor      the web version: the desktop app as WebAssembly
 
 [workspace]
 resolver = "3"
@@ -36,7 +35,6 @@ members = [
   "crates/sheet-updates",
   "crates/sheet-web",
   "apps/sheet",
-  "apps/viewer",
   "apps/web-editor",
 ]
 

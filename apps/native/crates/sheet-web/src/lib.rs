@@ -1,13 +1,12 @@
-//! What Sheet's pages share: the address they were opened at, the requests they make to the
-//! owner's desktop, and the browser's own picture decoders.
+//! The web version's connection to the desktop: the token it was paired with, the requests it
+//! makes, and the browser's own picture decoders.
 #![cfg(target_arch = "wasm32")]
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use js_sys::{Promise, Uint8Array};
 use rune::Pixels;
-use sheet_model::guest::Update;
+use serde::de::DeserializeOwned;
 use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{AbortController, Response};
@@ -16,19 +15,24 @@ use web_sys::{AbortController, Response};
 const SILENCE_MS: i32 = 12_000;
 const MAX_SIDE: f64 = 2048.0;
 
-/// The part of a link that grants access, which stays out of every request's address.
+const TOKEN: &str = "sheet-token";
+const GUEST: &str = "sheet-guest";
+
+/// What this browser was given when it was paired.
 #[derive(Clone)]
 pub struct Access {
-    pub path: Arc<str>,
     pub token: Arc<str>,
+    /// Names this browser among the pages that have a design open.
     pub guest: Arc<str>,
-    pub closed: Arc<AtomicBool>,
 }
 
 pub enum Trouble {
+    /// The desktop removed this browser.
+    Removed,
+    /// What was asked for is deleted.
+    Gone,
     /// Asking again won't help.
     Fatal(&'static str),
-    Busy,
     Lost,
 }
 
@@ -39,7 +43,7 @@ impl From<JsValue> for Trouble {
 }
 
 pub fn window() -> web_sys::Window {
-    web_sys::window().expect("the viewer runs in a page")
+    web_sys::window().expect("Sheet runs in a page")
 }
 
 pub fn reload() {
@@ -50,19 +54,43 @@ pub fn stored(key: &str) -> Option<String> {
     window().local_storage().ok()??.get_item(key).ok()?
 }
 
-/// Reads a link of the form `/<page>/<design>#<token>`.
-pub fn access(page: &str) -> Option<Access> {
-    let place = window().location();
-    let (path, hash) = (place.pathname().ok()?, place.hash().ok()?);
-    let token = hash.strip_prefix('#')?;
-    let plain = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
-    let id = path.strip_prefix(page).filter(|id| !id.is_empty() && plain(id))?;
-    if token.len() != 43 || !plain(token) { return None; }
-    let mut key = [0u8; 16];
-    window().crypto().ok()?.get_random_values_with_u8_array(&mut key).ok()?;
-    let guest: String = key.iter().map(|b| format!("{b:02x}")).collect();
-    Some(Access { path: format!("/design/{id}").into(), token: token.into(), guest: guest.into(), closed: Arc::default() })
+pub fn keep(key: &str, value: &str) {
+    if let Ok(Some(store)) = window().local_storage() { let _ = store.set_item(key, value); }
 }
+
+/// The page asks for a code before the app starts, so there is a token unless storage was cleared.
+pub fn access() -> Option<Access> {
+    let token = stored(TOKEN).filter(|t| t.len() == 43)?;
+    let guest = match stored(GUEST).filter(|key| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())) {
+        Some(key) => key,
+        None => {
+            let mut key = [0u8; 16];
+            window().crypto().ok()?.get_random_values_with_u8_array(&mut key).ok()?;
+            let key: String = key.iter().map(|b| format!("{b:02x}")).collect();
+            keep(GUEST, &key);
+            key
+        }
+    };
+    Some(Access { token: token.into(), guest: guest.into() })
+}
+
+/// Goes back to the page's code screen.
+pub fn unpair() {
+    if let Ok(Some(store)) = window().local_storage() { let _ = store.remove_item(TOKEN); }
+    reload();
+}
+
+/// Calls one of the page's own functions (`boot.js`).
+fn page(name: &str, argument: &JsValue) {
+    let Ok(boot) = js_sys::Reflect::get(&window(), &"sheetPage".into()) else { return };
+    if let Ok(call) = js_sys::Reflect::get(&boot, &name.into()).and_then(|f| f.dyn_into::<js_sys::Function>()) { let _ = call.call1(&boot, argument); }
+}
+
+/// Uncovers the app, which has something to show.
+pub fn ready() { page("ready", &JsValue::UNDEFINED); }
+
+/// Covers the app with why it can't go on.
+pub fn fail(reason: &str) { page("fail", &reason.into()); }
 
 pub fn pause(ms: i32) -> Promise {
     Promise::new(&mut |done, _| { let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&done, ms); })
@@ -93,16 +121,16 @@ async fn within<T>(limit: i32, work: impl Future<Output = Result<T, JsValue>>, s
     result
 }
 
-/// Hands over each batch of updates as it arrives. An empty one says the desktop is still there.
-async fn read(access: &Access, show: &mut impl FnMut(Vec<Update>), stop: &AbortController) -> Result<(), Trouble> {
-    let bearer = format!("Bearer {}", access.token);
-    let url = format!("{}/live", access.path);
-    let response = timed(fetch(&url, &[("Authorization", &bearer), ("X-Sheet-Guest", &access.guest)], Some(&stop.signal())), stop).await?;
+fn bearer(access: &Access) -> String { format!("Bearer {}", access.token) }
+
+/// Hands over each batch of messages as it arrives. An empty one says the desktop is still there.
+/// Stops when `show` returns false.
+async fn read<T: DeserializeOwned>(access: &Access, url: &str, show: &mut impl FnMut(Vec<T>) -> bool, stop: &AbortController) -> Result<(), Trouble> {
+    let response = timed(fetch(url, &[("Authorization", &bearer(access)), ("X-Sheet-Guest", &access.guest)], Some(&stop.signal())), stop).await?;
     match response.status() {
         200 => {}
-        403 | 410 => return Err(Trouble::Fatal("This link is no longer active. Ask the owner for a new one.")),
-        429 => return Err(Trouble::Fatal("This design has reached its guest limit. Try again in a moment.")),
-        503 if response.headers().has("Retry-After")? => return Err(Trouble::Busy),
+        403 => return Err(Trouble::Removed),
+        410 => return Err(Trouble::Gone),
         _ => return Err(Trouble::Lost),
     }
     let reader: web_sys::ReadableStreamDefaultReader = response.body().ok_or(Trouble::Lost)?.get_reader().unchecked_into();
@@ -110,30 +138,29 @@ async fn read(access: &Access, show: &mut impl FnMut(Vec<Update>), stop: &AbortC
     let mut searched = 0;
     loop {
         let next = timed(JsFuture::from(reader.read()), stop).await?;
-        if access.closed.load(Ordering::Relaxed) { return Ok(()); }
         if js_sys::Reflect::get(&next, &"done".into())?.is_truthy() { return Ok(()); }
         text.extend(js_sys::Reflect::get(&next, &"value".into())?.unchecked_into::<Uint8Array>().to_vec());
         // Everything that has arrived is shown in one frame.
         let mut updates = Vec::new();
         while let Some(end) = text[searched..].windows(2).position(|w| w == b"\n\n").map(|i| searched + i) {
             if let Some(data) = text[..end].strip_prefix(b"data: ") {
-                updates.push(serde_json::from_slice::<Update>(data).map_err(|_| Trouble::Fatal("Sheet sent an unreadable design. Reload the page to reconnect."))?);
+                updates.push(serde_json::from_slice::<T>(data).map_err(|_| Trouble::Fatal("Sheet on your computer is a different version. Reload this page."))?);
             }
             text.drain(..end + 2);
             searched = 0;
         }
         searched = text.len().saturating_sub(1);
-        show(updates);
+        if !show(updates) { return Ok(()); }
     }
 }
 
-/// Sends `body` to the owner. Returns the response with all of its bytes, or an error when that
+/// Sends `body` to the desktop. Returns the response with all of its bytes, or an error when that
 /// takes longer than `limit` milliseconds.
 pub async fn post(access: &Access, url: &str, body: &[u8], limit: i32) -> Result<(Response, Vec<u8>), JsValue> {
     let stop = AbortController::new()?;
     let init = web_sys::RequestInit::new();
     let list = web_sys::Headers::new()?;
-    list.set("Authorization", &format!("Bearer {}", access.token))?;
+    list.set("Authorization", &bearer(access))?;
     list.set("X-Sheet-Guest", &access.guest)?;
     init.set_method("POST");
     init.set_headers(&list);
@@ -148,12 +175,18 @@ pub async fn post(access: &Access, url: &str, body: &[u8], limit: i32) -> Result
     }, &stop).await
 }
 
-/// Follows the design until the stream ends, and says why it did.
-pub async fn listen(access: &Access, mut show: impl FnMut(Vec<Update>)) -> Trouble {
+/// Follows `url` until its stream ends, and says why it did.
+pub async fn listen<T: DeserializeOwned>(access: &Access, url: &str, mut show: impl FnMut(Vec<T>) -> bool) -> Trouble {
     let Ok(stop) = AbortController::new() else { return Trouble::Lost };
-    let trouble = read(access, &mut show, &stop).await.err().unwrap_or(Trouble::Lost);
+    let trouble = read(access, url, &mut show, &stop).await.err().unwrap_or(Trouble::Lost);
     stop.abort();
     trouble
+}
+
+/// What the desktop answers to `url`, for the comment picture `name` when there is one.
+pub async fn get(access: &Access, url: &str, name: Option<&str>) -> Result<(u16, Vec<u8>), JsValue> {
+    let response = fetch(url, &[("Authorization", bearer(access).as_str()), ("X-Sheet-Image", name.unwrap_or_default())], None).await?;
+    Ok((response.status(), bytes(&response).await?))
 }
 
 pub async fn shader(name: &str) -> Result<String, JsValue> {
@@ -173,14 +206,12 @@ pub async fn picture(access: &Access, src: &str) -> Result<Option<(Pixels, (f32,
         image.set_src(src);
         None
     } else {
-        let bearer = format!("Bearer {}", access.token);
+        let bearer = bearer(access);
         let name = String::from(js_sys::encode_uri_component(src));
-        let url = format!("{}/image", access.path);
         let headers = [("Authorization", bearer.as_str()), ("X-Sheet-Image", name.as_str())];
         let mut delay = 250;
         let response = loop {
-            if access.closed.load(Ordering::Relaxed) { return Err(JsValue::NULL); }
-            let response = fetch(&url, &headers, None).await?;
+            let response = fetch("/image", &headers, None).await?;
             if response.status() != 503 { break response; }
             let jitter = (js_sys::Math::random() * f64::from(delay) * 0.25) as i32;
             let _ = JsFuture::from(pause(delay + jitter)).await?;

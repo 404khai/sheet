@@ -25,41 +25,35 @@ Keep workspace crates acyclic (`sheet-model` imports no database, rendering, or 
 | `apps/native/vendor/grafta-figfile` | Vendored patched Figma `.fig` decoder (pinned via `[patch.crates-io]`) |
 | `apps/native/vendor/rune-fx` | Vendored patched Rune GPU effects crate (pinned via `[patch."https://github.com/anomalyco/rune"]`) |
 
-### View-only sharing
+### Web version
 
-Shared tabs reuse a single loopback viewer and Cloudflare connection. Each tab owns one revocable credential scoped to a design. The fragment of the shared URL supplies a bearer credential, not a query parameter or a cookie. Viewer requests do not reach MCP.
+`apps/native/apps/web-editor` is the desktop app itself (`apps/sheet`) compiled to WebAssembly. `sheet::LINKED` is true in that build and hides what needs a library, a file system or Cloudflare. Rune draws it on one WebGPU canvas. `index.html` and `boot.js` are plain HTML around it: the code form, the download progress and the reason when a browser can't run it, so the page is never blank.
 
-`apps/native/apps/viewer` is a Rune WebAssembly app. Rune draws both the controls and the artwork on one WebGPU canvas; there is no HTML representation of the design. The app uses `sheet-css`, `sheet-layout` and `sheet-render` directly. It loads bundled fonts, referenced pictures and built-in Paper shader programs as needed. Camera movement, page changes, layer focus and shader animation run locally. WebGPU is required (HTTPS or localhost); the viewer does not switch to a software canvas.
+`sheet_server::web::Web` serves the page and the library on a loopback port that a Cloudflare tunnel points at. Its requests do not reach MCP.
 
-Each guest holds an authenticated `GET /design/<id>/live` event stream. The first message contains all pages of the guest document and the initial page ID. Later messages carry changed and removed nodes, changed document properties, drag offsets, asset invalidation, guest presence, accent or Git updates. `Link::show` publishes editor previews before save. A separate worker wakes on database commits and rechecks external writers every 250 ms. The Git reader checks for changes every 500 ms while guests are connected, independently of painting and edits. A stalled guest skips intermediate states; reconnecting starts with a fresh document. The stream and pictures are never cached.
+- **Pairing:** `POST /pair` trades a one-time code for a token. A code lasts 10 minutes and ends after 10 wrong tries. The library stores only the token's hash, in `paired_browser`. Every route except the page's own files and `/pair` needs the token as a bearer header. Removing a browser ends its streams and refuses its edits.
+- **Library:** `GET /library` is an event stream of the design list. `GET /design/<id>/live` streams one design: the whole document first, then what changed. A worker wakes on database commits and rechecks external writers every 250 ms. A slow browser skips intermediate states, and reconnecting starts with a fresh document.
+- **Edits:** The page holds its designs in an in-memory SQLite database, so the editor runs unchanged. `Db::record_edits` keeps each change as a typed `sheet_db::remote::Edit`, and `apps/sheet/src/remote.rs` sends them in order to `POST /design/<id>/edit`. The desktop applies each through the same checked transactions, or refuses it with a reason, which undoes it on the page. Edits carry ids, so a resend is not applied twice.
+- **The desktop's copy is the truth.** Each state from the stream carries a `turn`, and the page shows that state with the edits it doesn't have yet applied on top.
+- **Exports** run on the desktop (`sheet_server::export`), because a page can't read its GPU back. Web pictures in them are fetched only from public addresses.
 
-Opening Share reads the saved address from `sheet.sharing.json` beside the library. Start checks the tunnel, reads the route and requests a connector token in parallel. Only explicit setup can write to Cloudflare. Before issuing a link, Sheet requires an HTTPS response containing the current listener’s random probe value. For a new address it checks public DNS first to avoid caching a missing record locally. For saved addresses it falls back to public DNS if the system lookup fails.
+`apps/sheet/src/pairing.rs` owns the Pair panel and the tunnel. The address is saved in `sheet.sharing.json` beside the library, and Sheet reconnects it at launch. Only explicit setup writes to Cloudflare. Before showing a code, Sheet requires an HTTPS response containing the current listener’s random probe value. For a new address it checks public DNS first to avoid caching a missing record locally.
 
-Run these from `apps/native` after changing the viewer or its shared Rust code. Install `esbuild` on `PATH` for bundling the generated browser bindings. Match `wasm-bindgen-cli` to `Cargo.lock`.
+Run these from `apps/native` after changing the web version or Rust code it uses. Install `esbuild` and clang. Match `wasm-bindgen-cli` to `Cargo.lock`.
 
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
-scripts/build-viewer.sh # builds the viewer and the editor; the editor needs clang
+scripts/build-web.sh
 cargo test --workspace
 ```
 
-Commit the regenerated `crates/sheet-server/viewer/` alongside its sources. Cargo embeds the HTML, compressed bindings and Wasm, so ordinary native builds and installed apps need no browser build tools. The marketing site serves no design traffic.
+Commit the regenerated `crates/sheet-server/web/` alongside its sources. Cargo embeds the page, compressed bindings and Wasm, so ordinary native builds and installed apps need no browser build tools. The marketing site serves no design traffic.
 
-### Edit links
-
-`apps/native/apps/web-editor` is the desktop editor itself (`apps/sheet`) compiled to WebAssembly, served at `/edit/<id>` as a bundle of its own. `sheet::LINKED` is true in that build and hides what needs a library, a file system or Cloudflare. A link is made with `Viewer::share` (view) or `Viewer::share_editing` (edit), and never changes kind. Only an edit link's token is accepted by `POST /design/<id>/edit`, `POST /design/<id>/export` and `GET /design/<id>/picture`; a view link gets 403 from each.
-
-- The page holds the one shared design in an in-memory SQLite database, so the editor runs unchanged. `Db::record_edits` keeps each change as a typed `sheet_db::remote::Edit`.
-- `apps/sheet/src/remote.rs` sends them one at a time and in order. The desktop applies each through the same checked transactions to the design as it is then, or refuses it with a reason, which undoes it on the page. Edits carry ids, so a resend is not applied twice. An edit can't show another design's pictures, and the desktop loads a picture address a guest added only from public addresses.
-- What the desktop has is the truth. Each state from the live stream carries a `turn`, and the page shows that state with the edits it doesn't have yet applied on top.
-- Edit links stream the whole document, comments, grids and asset names. View links keep the filtered document in `sheet_model::guest`.
-- A page can't read its GPU back, so exports run on the desktop (`sheet_server::export`). Web pictures in them are fetched only from public addresses.
-
-To try both pages without Cloudflare, share a **copy** of a library on `localhost:4177`:
+To try it without Cloudflare, serve a **copy** of a library on `localhost:4177`. The command prints the code:
 
 ```sh
-cargo run -p sheet-server --example share -- /path/to/copy/sheet.db
+cargo run -p sheet-server --example web -- /path/to/copy/sheet.db
 ```
 
 ### Rendering and compositor notes

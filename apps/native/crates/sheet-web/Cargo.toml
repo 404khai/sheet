@@ -1,13 +1,13 @@
 [package]
 name = "sheet-web"
-description = "What Sheet's browser pages share: their link, the connection to the owner's desktop, and pictures."
+description = "The web version's connection to the desktop, and pictures."
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 publish = false
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-sheet-model = { workspace = true }
+serde = { workspace = true }
 rune = { workspace = true }
 serde_json = { workspace = true }
 js-sys = "0.3"

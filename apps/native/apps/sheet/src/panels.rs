@@ -30,7 +30,7 @@ pub fn history(t: &Theme, ed: &Editor) -> El {
     let body = col().w_full().gap(8.0).px(12.0).py(10.0);
     if crate::LINKED {
         let body = body.child(if ed.git.read.is_some() { commits(t, ed) } else {
-            label("This design isn’t in a Git project on the owner’s desktop.", ty::SM, t.muted_fg).wrap().w_full()
+            label("This design isn’t in a Git project on your computer.", ty::SM, t.muted_fg).wrap().w_full()
         });
         return col().key("history").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body);
     }
@@ -95,7 +95,7 @@ fn commits(t: &Theme, ed: &Editor) -> El {
                 .child(label(ago(commit.at_ms), ty::XS, t.muted_fg)))
             .child(row().w_full().items_center().gap(8.0)
                 .child(label(format!("{short} · {}", commit.author), ty::XS, t.muted_fg).truncate().grow(1.0).min_w(0.0))
-                // The files a commit holds stay with the owner.
+                // The files a commit holds stay on the desktop.
                 .children((!crate::LINKED).then(|| crate::widgets::icon_button(t, &format!("history/compare/{}", commit.hash), "split-diff", "See what this commit changed")
                     .label("See what this commit changed")
                     .on_press(move |s: &mut App| crate::repository::compare_commit(s, shown.clone(), before.clone()))))

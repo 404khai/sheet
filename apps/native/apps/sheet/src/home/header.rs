@@ -46,9 +46,9 @@ pub(super) fn options(t: &Theme, h: &Home) -> El {
             .separator()
             .item(Item::new("grid", "Grid").checked(!list))
             .item(Item::new("list", "List").checked(list))
-            .separator()
-            .item(Item::new(FIGMA_LINK.0, FIGMA_LINK.1).icon(&solid::LINK).keys(keys, Command::FigmaLink))
-            .item(Item::new(FIGMA_FILE.0, FIGMA_FILE.1).icon(&solid::FILE_IMPORT).keys(keys, Command::FigmaFile));
+            .separator();
+        let menu = if crate::LINKED { menu } else { menu.item(Item::new(FIGMA_LINK.0, FIGMA_LINK.1).icon(&solid::LINK).keys(keys, Command::FigmaLink)) };
+        let menu = menu.item(Item::new(FIGMA_FILE.0, FIGMA_FILE.1).icon(&solid::FILE_IMPORT).keys(keys, Command::FigmaFile));
         s.open_menu(menu);
     })
 }
@@ -61,5 +61,5 @@ pub(super) fn empty(t: &Theme, h: &Home, compact: bool) -> El {
     col().w_full().items_center()
         .child(crate::onboarding::library_art(t, if compact { 0.36 } else { 0.60 }))
         .child(label(title, ty::TITLE, t.ink).role("heading").mt(if compact { 8.0 } else { 18.0 }).truncate_fade())
-        .children(h.projects.is_empty().then(|| crate::projects::open_button(t).mt(16.0)))
+        .children((h.projects.is_empty() && !crate::LINKED).then(|| crate::projects::open_button(t).mt(16.0)))
 }

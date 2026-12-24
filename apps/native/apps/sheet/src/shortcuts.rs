@@ -167,10 +167,10 @@ commands! {
 }
 
 impl Command {
-    /// Whether it can be used here. A page an edit link opened has one design and no library.
+    /// Whether it can be used here. Tours and links to Figma stay on the desktop.
     pub fn available(self) -> bool {
         use Command::*;
-        !crate::LINKED || !(self.group() == "Tabs" || matches!(self, Search | New | Save | Close | Home | Welcome | GitTour | FigmaLink))
+        !crate::LINKED || !matches!(self, Welcome | GitTour | FigmaLink)
     }
 
     pub const TABS: [Self; 9] = [Self::Tab1, Self::Tab2, Self::Tab3, Self::Tab4, Self::Tab5,

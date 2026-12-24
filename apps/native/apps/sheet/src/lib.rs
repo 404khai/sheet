@@ -50,8 +50,8 @@ mod settings;
 mod remote;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
-#[cfg_attr(target_arch = "wasm32", path = "sharing_web.rs")]
-mod sharing;
+#[cfg(not(target_arch = "wasm32"))]
+mod pairing;
 mod shortcuts;
 use shortcuts::Command;
 #[cfg(target_os = "macos")]
@@ -69,7 +69,7 @@ mod widgets;
 mod window_haptics;
 mod window_material;
 
-/// Whether this is the page an edit link opens: one design, in someone else's library.
+/// Whether this is the web version, whose library is on the desktop it is paired with.
 pub const LINKED: bool = cfg!(target_arch = "wasm32");
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -186,7 +186,10 @@ pub struct App {
     git_tour: Option<git_tour::Tour>,
     /// A snapshot or script run, with no real windows to open.
     headless: bool,
-    /// The browser page this editor is, connected to the library that has the design.
+    /// The web version's own address and the browsers that may open it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pairing: pairing::Pairing,
+    /// The connection to the desktop this page is paired with.
     #[cfg(target_arch = "wasm32")]
     page: Option<web::Page>,
 }
@@ -335,6 +338,8 @@ impl App {
             onboarding,
             git_tour,
             headless,
+            #[cfg(not(target_arch = "wasm32"))]
+            pairing: Default::default(),
             #[cfg(target_arch = "wasm32")]
             page: None,
         }
@@ -394,7 +399,6 @@ impl App {
         let App { db, screen, .. } = self;
         if let (Ok(db), Screen::Editor(e)) = (db, screen) {
             f(e, db);
-            sharing::Sharing::show(e);
         }
         self.publish_play();
     }
@@ -457,6 +461,8 @@ impl App {
         if self.editor().is_some_and(|e| e.design.id == id) {
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        if !web::arrived(self, id) { return; }
         self.with_editor(|e, db| e.save_cameras(db));
         let App { db, background, images, player, last_db_stamp, .. } = self;
         let Ok(db) = db else { return };
@@ -638,6 +644,17 @@ impl App {
 
     fn create_named(&mut self, name: &str) {
         if self.figma_import.is_importing() { return; }
+        #[cfg(target_arch = "wasm32")]
+        match web::create(self, name) {
+            Ok(id) => self.open(&id),
+            Err(e) => self.show_error(e),
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.create_here(name);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn create_here(&mut self, name: &str) {
         let created = match &self.db {
             Ok(db) => match self.editor() {
                 // A new design joins the project on screen, whichever Home last showed.
@@ -763,16 +780,15 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if (clients || design.is_some()) && let Some(at) = presence.next_expiry(design, clients, now) {
         tx.wake_after(Duration::from_millis((at - now) as u64));
     }
-    let App { db, screen, last_home_poll, refresh_pending, last_db_stamp, external_edits, background, prefs, .. } = s;
-    let accent = prefs.accent;
+    #[cfg(not(target_arch = "wasm32"))]
+    { changed |= pairing::poll(s, clock, tx); }
+    let App { db, screen, last_home_poll, refresh_pending, last_db_stamp, external_edits, background, .. } = s;
     let Ok(db) = db else { return changed };
     for ed in background.iter_mut() {
         changed |= ed.poll_saves(db);
-        changed |= sharing::Sharing::poll(ed, db, tx, accent, false);
     }
     if let Screen::Editor(ed) = screen {
         changed |= ed.poll_saves(db);
-        changed |= sharing::Sharing::poll(ed, db, tx, accent, true);
     }
     let generation = db.edit_generation();
     *refresh_pending |= last_db_stamp.is_none_or(|stamp| stamp.0 != generation)
@@ -943,6 +959,8 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(p) = &s.palette {
         root = root.child(palette::view(&s.theme(cx), p, &s.prefs.shortcuts));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    { root = root.children(pairing::view(&s.theme(cx), s, cx.window_size().1)); }
     if let Some(st) = &s.settings {
         root = root.child(settings::view(&s.theme(cx), s, st, cx.window_size()));
     }
@@ -1147,12 +1165,10 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if ev.key == Key::Escape { s.palette = None; }
         return ev.key == Key::Escape;
     }
-    if ev.key == Key::Escape && let Some(ed) = s.editor_mut()
-        && (tx.focused().is_some_and(|key| key.starts_with("share/"))
-            || (!in_field && ed.gesture.is_idle() && ed.selected.is_none() && ed.prototype.is_none()))
-        && ed.sharing.dismiss()
-    {
-        return true;
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.pairing.shown() {
+        if ev.key == Key::Escape { s.pairing.close(); }
+        return ev.key == Key::Escape;
     }
     if s.editor().is_some_and(|e| e.prototype.is_some()) {
         if ev.key != Key::Escape && tx.focused().is_some_and(|key| key.starts_with("prototype/")) {
@@ -1507,7 +1523,7 @@ pub fn main() {
     let maximize = cfg!(any(target_os = "linux", target_os = "windows")) && !rune::is_headless();
     let size = if maximize { (1120., 660.) } else { (1440., 900.) };
     let spec = AppSpec::<App> {
-        scenes: &[("web-capture", |s| s.web_capture_snoozed = false), ("about", scene_about), ("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("history", scene_history), ("history-menu", scene_history_menu), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("update-checking", scene_update_checking), ("update-offer", scene_update_offer), ("update-progress", scene_update_progress), ("update-ready", scene_update_ready), ("update-current", scene_update_current), ("update-failed", scene_update_failed), ("update-settings", scene_update_settings), ("update-offer-dark", scene_update_offer_dark), ("update-progress-dark", scene_update_progress_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("project-menu", |s| breadcrumb::pick_project(s, breadcrumb::PROJECT)), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("git-tour", |s| scene_git_tour(s, git_tour::Step::Intro, ThemeChoice::Light)), ("git-tour-project", |s| scene_git_tour(s, git_tour::Step::Project, ThemeChoice::Light)), ("git-tour-branch", |s| scene_git_tour(s, git_tour::Step::Branch, ThemeChoice::Dark)), ("git-tour-commit", |s| scene_git_tour(s, git_tour::Step::Commit, ThemeChoice::Light)), ("git-tour-history", |s| scene_git_tour(s, git_tour::Step::History, ThemeChoice::Dark)), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
+        scenes: &[("web-capture", |s| s.web_capture_snoozed = false), ("about", scene_about), ("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("history", scene_history), ("history-menu", scene_history_menu), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("update-checking", scene_update_checking), ("update-offer", scene_update_offer), ("update-progress", scene_update_progress), ("update-ready", scene_update_ready), ("update-current", scene_update_current), ("update-failed", scene_update_failed), ("update-settings", scene_update_settings), ("update-offer-dark", scene_update_offer_dark), ("update-progress-dark", scene_update_progress_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("pair", pairing::scene), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("project-menu", |s| breadcrumb::pick_project(s, breadcrumb::PROJECT)), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("git-tour", |s| scene_git_tour(s, git_tour::Step::Intro, ThemeChoice::Light)), ("git-tour-project", |s| scene_git_tour(s, git_tour::Step::Project, ThemeChoice::Light)), ("git-tour-branch", |s| scene_git_tour(s, git_tour::Step::Branch, ThemeChoice::Dark)), ("git-tour-commit", |s| scene_git_tour(s, git_tour::Step::Commit, ThemeChoice::Light)), ("git-tour-history", |s| scene_git_tour(s, git_tour::Step::History, ThemeChoice::Dark)), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
         min_size: Some((960.0, 620.0)),
         on_key: Some(on_key),
         poll: Some(poll),
@@ -1577,6 +1593,7 @@ pub fn main() {
                 }
             }
             state.check_release_at_launch();
+            pairing::Pairing::resume(&mut state);
             let window = handle.clone();
             state.player.observe_window(move || window.is_visible() && window.is_minimized() != Some(true));
             let activity = handle.clone();
@@ -1609,8 +1626,8 @@ pub fn main() {
 
 /// Remembers where each open design's camera was, so the next launch reopens there.
 fn save_cameras_on_quit(app: &mut App, _: &mut Tx) {
-    if let Some(ed) = app.editor_mut() { ed.sharing = Default::default(); }
-    for ed in &mut app.background { ed.sharing = Default::default(); }
+    #[cfg(not(target_arch = "wasm32"))]
+    { app.pairing = Default::default(); }
     // A quit nobody asked for is easier to trace with its
     // reason and what was on screen in the log.
     let playing = app.editor().is_some_and(|e| e.prototype.is_some());

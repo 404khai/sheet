@@ -25,6 +25,6 @@ promo
 plans
 apps/native/target
 
-# Working folder of scripts/build-viewer.sh
-/apps/native/crates/sheet-server/.viewer.*/
+# Working folder of scripts/build-web.sh
+/apps/native/crates/sheet-server/.web.*/
 extensions/browser-capture/release

@@ -2611,38 +2611,35 @@ fn merge_keeps_scoped_rule_when_branch_adds_marker_via_instance_override() {
 }
 
 #[test]
-fn a_guest_gets_what_draws_and_follows_each_edit_exactly() {
+fn a_page_follows_each_edit_exactly() {
     use crate::guest::{Change, Update};
     let doc = Document::empty("private-design", "Shared", 1.);
-    let html = "<div data-name='Card' title='private-note' data-sheet-interactions='private-link' style='left:0'><p>One</p></div><div id='b'><i>Two</i></div>";
+    let html = "<div data-name='Card' title='Note' style='left:0'><p>One</p></div><div id='b'><i>Two</i></div>";
     let plan = doc.import_html(html, crate::html::Target::Append { parent: None }).expect("html");
     let doc = doc.apply(&Transaction::new("Insert", plan.operations)).expect("insert").document;
     let [card, hidden] = &doc.ordered_roots()[..] else { panic!("two layers") };
     let state = LayerState { hidden: true, locked: false };
     let doc = doc.apply(&Transaction::new("Hide", vec![Operation::LayerSetState { id: hidden.clone(), state }])).expect("hide").document;
-    let guest = doc.for_guests();
-    let sent = serde_json::to_string(&Update { document: Some(Box::new(guest.clone())), ..Default::default() }).expect("json");
-    assert!(sent.contains("One") && !sent.contains("Two") && !sent.contains("private-"), "{sent}");
+    let sent = serde_json::to_string(&Update { document: Some(Box::new(doc.clone())), ..Default::default() }).expect("json");
     let mut held: Document = *serde_json::from_str::<Update>(&sent).expect("update").document.expect("document");
-    assert_eq!(held, guest);
-    assert_eq!(Change::between(&guest, &doc.for_guests()), None);
+    assert_eq!(held, doc);
+    assert_eq!(Change::between(&doc, &doc.clone()), None);
     let index = held.index();
-    let mut before = (doc.clone(), guest);
+    let mut before = doc.clone();
     for (i, op) in [
         serde_json::from_value(serde_json::json!({ "type": "node.patch", "id": card, "patch": { "kind": "element", "styles": { "left": "9px" } } })).expect("patch"),
         Operation::LayerSetState { id: hidden.clone(), state: LayerState::default() },
         Operation::NodeDelete { id: card.clone() },
         Operation::PageSetName { name: Some("Home".into()) },
     ].into_iter().enumerate() {
-        let next = before.0.apply(&Transaction::new("Edit", vec![op])).expect("edit").document;
-        let guest = next.for_guests();
-        let change = Change::between(&before.1, &guest).expect("a change");
+        let next = before.apply(&Transaction::new("Edit", vec![op])).expect("edit").document;
+        let change = Change::between(&before, &next).expect("a change");
         assert!(i > 0 || (change.nodes.len() == 1 && change.rest.is_none()));
         let wire = serde_json::to_string(&change).expect("json");
         serde_json::from_str::<Change>(&wire).expect("change").apply(&mut held);
-        assert_eq!(held, guest);
+        assert_eq!(held.nodes, next.nodes);
         if i == 0 { assert!(std::sync::Arc::ptr_eq(&index, &held.index()), "a restyle keeps the child index"); }
-        before = (next, guest);
+        before = next;
     }
 }
 

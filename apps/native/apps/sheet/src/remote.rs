@@ -1,7 +1,7 @@
-//! Editing a design that lives in someone else's library.
+//! Editing a design that lives on the desktop, from its web version.
 //!
-//! The page has its own copy of the design, in a database like any other, so the editor works on
-//! it as it does on the desktop and an edit shows at once. Each edit is also sent to the owner,
+//! The page has its own copy of each open design, in a database like any other, so the editor works
+//! on it as it does on the desktop and an edit shows at once. Each edit is also sent to the owner,
 //! one at a time and in order. What the owner has is the truth: the copy is always that state with
 //! the edits it doesn't have yet applied on top.
 
@@ -27,8 +27,6 @@ pub enum Line {
     Opening,
     Live,
     Reconnecting,
-    /// Nothing more can be sent. Says why.
-    Ended(String),
 }
 
 /// How the owner answered an edit.
@@ -62,6 +60,11 @@ impl Remote {
         Self { design, ..Self::default() }
     }
 
+    /// A design made here, which the owner hasn't heard of yet.
+    pub fn made(document: Document) -> Self {
+        Self { design: document.id.clone(), base: Some(Box::new(document)), ..Self::default() }
+    }
+
     pub fn open(&self) -> bool { self.base.is_some() }
 
     /// Edits the owner doesn't have yet.
@@ -70,7 +73,7 @@ impl Remote {
     }
 
     fn collect(&mut self, db: &Db) {
-        self.waiting.extend(db.take_edits().into_iter().map(|out| Waiting { out, turn: None }));
+        self.waiting.extend(db.take_edits(&self.design).into_iter().map(|out| Waiting { out, turn: None }));
     }
 
     /// The next edit to send, unless one is still on its way.

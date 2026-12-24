@@ -710,11 +710,11 @@ impl Db {
         self.insert_message(id, message, new.author, text, now, images, ids)?;
         let thread = self.comment(design, id)?;
         self.commit(tx, "commit comment")?;
-        self.outbox.push(|| {
+        self.outbox.push(design, || {
             let (pictures, files) = remote::pictures(images, ids);
             Outgoing::new(Edit::Comment {
                 id: id.into(), message: message.into(), anchor: new.anchor.clone(), label: new.label.into(), body: text.into(),
-                markup: new.markup.clone(), pictures,
+                markup: new.markup.clone(), pictures, assign: new.assign.map(str::to_owned),
             }, files)
         });
         Ok(thread)
@@ -727,7 +727,7 @@ impl Db {
                 params![id, design, LOCAL_USER],
             )
             .map_err(sql("delete comment"))?;
-        self.outbox.push(|| Outgoing::new(Edit::DeleteComment { thread: id.into() }, Vec::new()));
+        self.outbox.push(design, || Outgoing::new(Edit::DeleteComment { thread: id.into() }, Vec::new()));
         Ok(())
     }
 
@@ -978,7 +978,7 @@ impl Db {
                 .map_err(sql("update comment thread"))?;
         }
         self.commit(tx, "commit reply")?;
-        self.outbox.push(|| {
+        self.outbox.push(design, || {
             let (pictures, files) = remote::pictures(images, ids);
             Outgoing::new(Edit::Reply { thread: id.into(), message: message.id.clone(), body: text.into(), pictures }, files)
         });
@@ -1007,13 +1007,21 @@ impl Db {
     }
 
     pub fn assign_comments(&self, design: &str, ids: &[&str], agent: &str) -> Result<(), DbError> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(sql("begin comment assignment"))?;
+        self.assign_each(design, ids, agent)?;
+        tx.commit().map_err(sql("commit comment assignment"))?;
+        self.outbox.push(design, || Outgoing::new(Edit::Assign { threads: ids.iter().map(|id| id.to_string()).collect(), agent: agent.into() }, Vec::new()));
+        Ok(())
+    }
+
+    /// Runs in the caller's transaction.
+    pub(crate) fn assign_each(&self, design: &str, ids: &[&str], agent: &str) -> Result<(), DbError> {
         if !(1..=100).contains(&ids.len()) {
             return Err(DbError::Invalid(
                 "Assign between 1 and 100 comments at a time.".into(),
             ));
         }
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
-            .map_err(sql("begin comment assignment"))?;
         let mut target = assigned(agent)?;
         if let Status::Assigned { batch_id, .. } = &mut target {
             *batch_id = (ids.len() > 1).then(|| new_id("review"));
@@ -1033,7 +1041,7 @@ impl Db {
                 }
             }
         }
-        tx.commit().map_err(sql("commit comment assignment"))
+        Ok(())
     }
 
     pub fn claim_comment(
@@ -1121,7 +1129,7 @@ impl Db {
         resolved: bool,
     ) -> Result<(), DbError> {
         self.resolve_comment_thread(design, id, resolved, "user", None, &[])?;
-        self.outbox.push(|| Outgoing::new(Edit::Resolve { thread: id.into(), resolved }, Vec::new()));
+        self.outbox.push(design, || Outgoing::new(Edit::Resolve { thread: id.into(), resolved }, Vec::new()));
         Ok(())
     }
 

@@ -209,7 +209,6 @@ pub struct Editor {
     pub status: Option<String>,
     /// Agents working in this design now, from the server's presence.
     pub agents: Vec<sheet_server::presence::Badge>,
-    pub sharing: crate::sharing::Sharing,
     pub agent_motion: crate::agent_motion::AgentMotion,
     /// What the left panel shows.
     pub left: LeftTab,
@@ -781,7 +780,6 @@ impl Editor {
             name_edit: None,
             status: None,
             agents: Vec::new(),
-            sharing: Default::default(),
             agent_motion: Default::default(),
             left: LeftTab::Layers,
             pages_expanded: false,

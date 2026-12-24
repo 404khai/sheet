@@ -1,6 +1,6 @@
 [package]
 name = "sheet-web-editor"
-description = "The desktop editor in a browser, for links that let a guest edit."
+description = "The web version: the desktop app in a browser."
 edition.workspace = true
 license.workspace = true
 version.workspace = true

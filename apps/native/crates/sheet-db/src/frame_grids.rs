@@ -61,7 +61,7 @@ impl Db {
                 params![design, LOCAL_USER, frame, json],
             ).map_err(sql("save frame grids"))?;
         }
-        self.outbox.push(|| Outgoing::new(Edit::Grids { frame: frame.into(), grids: grids.to_vec() }, Vec::new()));
+        self.outbox.push(design, || Outgoing::new(Edit::Grids { frame: frame.into(), grids: grids.to_vec() }, Vec::new()));
         Ok(())
     }
 }

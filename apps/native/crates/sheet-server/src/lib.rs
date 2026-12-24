@@ -33,7 +33,7 @@ pub mod presence;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod projects;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod share;
+pub mod web;
 #[cfg(not(target_arch = "wasm32"))]
 mod screenshots;
 #[cfg(not(target_arch = "wasm32"))]

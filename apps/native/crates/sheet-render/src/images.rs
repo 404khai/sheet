@@ -842,11 +842,6 @@ pub fn intrinsic_size(bytes: &[u8]) -> Result<(f32, f32), ImageError> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn inline_size(src: &str) -> Option<(f32, f32)> {
-    intrinsic_size(&inline_bytes(src.strip_prefix("data:")?).ok()?).ok()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 /// Draws an SVG picture with its own size. Its shapes stay sharp when zoomed in, up to four
 /// times that size, without holding a full-size bitmap for a small drawing.
 fn drawn_svg(bytes: &[u8], side: u32) -> Result<(Pixels, (f32, f32)), ImageError> {

@@ -1,6 +1,6 @@
 use super::*;
 use sheet_db::Applied;
-use sheet_db::comments::{Anchor, agent_author};
+use sheet_db::comments::Anchor;
 use sheet_model::{Operation, Transaction, guest::Change};
 use std::sync::Arc;
 
@@ -11,8 +11,6 @@ struct Owner {
     turn: u64,
     sent: Option<(Arc<Document>, Beside)>,
 }
-
-const GUEST: &str = "guest-key";
 
 impl Owner {
     fn new() -> Self {
@@ -25,12 +23,11 @@ impl Owner {
 
     fn state(&mut self) -> Vec<Update> {
         let (doc, beside) = (self.doc(), self.db.beside(&self.design).expect("beside"));
-        let seen = beside.seen_by(&agent_author("Curious Otter", GUEST));
         let update = Update {
             document: self.sent.is_none().then(|| Box::new(Document::clone(&doc))),
             change: self.sent.as_ref().and_then(|(before, _)| Change::between(before, &doc)),
             turn: Some(self.turn),
-            beside: Some(serde_json::to_value(seen).expect("json")),
+            beside: Some(serde_json::to_value(&beside).expect("json")),
             ..Update::default()
         };
         self.sent = Some((doc, beside));
@@ -39,7 +36,7 @@ impl Owner {
 
     fn answer(&mut self, out: &Outgoing) -> Answer {
         let out = Outgoing::decode(&out.encode().expect("encode")).expect("decode");
-        let author = agent_author("Curious Otter", GUEST);
+        let author = "user".to_owned();
         match self.db.apply_edit(&self.design, &out.edit, &out.files, &author) {
             Ok(()) => { self.turn += 1; Answer::Saved(self.turn) }
             Err(e) => Answer::Refused(e.to_string()),
@@ -169,10 +166,10 @@ fn comments_assets_and_names_travel_and_keep_their_authors() {
         anchor: anchor.clone(), label: "Page 1", body: "From the owner", author: "user", markup: Vec::new(), assign: None,
     }).expect("owner's comment");
     let (db, mut remote) = page(&mut owner);
-    assert_eq!(db.comments(&design).expect("comments")[0].author, "Owner");
+    assert_eq!(db.comments(&design).expect("comments")[0].author, "user");
     db.create_comment_thread(&design, sheet_db::comments::NewComment {
         anchor, label: "Page 1", body: "@claude look here", author: "user", markup: Vec::new(), assign: Some("claude"),
-    }).expect("guest's comment");
+    }).expect("the page's comment");
     let asset = db.create_asset(Some(&design), "dot.png", "image/png", b"picture").expect("asset");
     db.rename(&design, "Banner").expect("rename");
     while let Some(out) = remote.next(&db) {
@@ -182,9 +179,8 @@ fn comments_assets_and_names_travel_and_keep_their_authors() {
     }
     remote.receive(&db, owner.state()).expect("state");
     let theirs = owner.db.comments(&design).expect("comments");
-    assert_eq!(theirs[1].author, "Curious Otter");
-    assert_eq!(theirs[1].status, sheet_db::comments::Status::Open, "a guest gives the owner's agents no work");
-    assert_eq!(db.comments(&design).expect("comments").iter().map(|c| c.author.clone()).collect::<Vec<_>>(), ["Owner", "user"]);
+    assert!(matches!(theirs[1].status, sheet_db::comments::Status::Assigned { .. }), "agents get work from either side");
+    assert_eq!(db.comments(&design).expect("comments").iter().map(|c| c.author.clone()).collect::<Vec<_>>(), ["user", "user"]);
     assert_eq!(owner.db.asset_bytes(&asset).expect("asset").expect("stored").1, b"picture");
     assert_eq!(db.asset_bytes(&asset).expect("asset").expect("kept").1, b"picture");
     assert_eq!(owner.db.design_name(&design).expect("name"), "Banner");
@@ -232,4 +228,24 @@ fn a_resent_grid_edit_the_owner_has_since_changed_shows_theirs() {
     remote.answered(&db, Answer::Saved(turn)).expect("answer");
     assert_eq!(remote.unsaved(), 0);
     assert_eq!(db.frame_grids(&design).expect("grids"), owner.db.frame_grids(&design).expect("grids"));
+}
+
+#[test]
+fn a_design_made_on_the_page_keeps_edits_from_before_the_owner_had_it() {
+    let doc = Document::empty("design_page", "Untitled", 1.);
+    let mut db = Db::in_memory().expect("copy");
+    db.record_edits();
+    db.seed(&doc.id, &doc).expect("seed");
+    let mut remote = Remote::made(doc);
+    commit(&db, "design_page", &page_name("Early"));
+    assert!(remote.next(&db).is_none(), "nothing is sent before the owner has the design");
+    let mut owner = Owner::new();
+    owner.design = owner.db.create_as("design_page".into(), "Untitled").expect("made").id;
+    remote.receive(&db, owner.state()).expect("state");
+    assert_eq!(shown(&db, "design_page").metadata.page_one_name.as_deref(), Some("Early"));
+    let sent = remote.next(&db).expect("the early edit");
+    let answer = owner.answer(&sent);
+    remote.answered(&db, answer).expect("answer");
+    remote.receive(&db, owner.state()).expect("state");
+    assert!(same(&owner.doc(), &shown(&db, "design_page")));
 }

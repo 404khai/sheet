@@ -171,11 +171,13 @@ impl Home {
         self.error = None;
         // Drop stale thumbnails, including designs deleted by another client.
         if !self.previews.is_empty() && let Ok(revisions) = db.design_revisions() {
-            self.previews.retain(|id, thumb| revisions.get(id) == Some(&thumb.revision));
+            // A page keeps showing the last one while its desktop draws the next.
+            self.previews.retain(|id, thumb| revisions.get(id).is_some_and(|r| crate::LINKED || *r == thumb.revision));
         }
     }
 
     /// Drop the preview only after the confirmed deletion commits.
+    #[cfg(not(target_arch = "wasm32"))]
     fn delete_forever(&mut self, db: &sheet_db::Db, id: &str) -> Result<(), sheet_db::DbError> {
         db.delete_with_files(id)?;
         self.previews.remove(id);
@@ -270,7 +272,7 @@ fn remove_thumbs(dir: &Path, id: &str, keep: Option<&str>) {
 }
 
 /// How long ago `ms` was, in the fewest words: "just now", "5m ago", "3w ago".
-fn ago(ms: i64) -> String {
+pub(crate) fn ago(ms: i64) -> String {
     let secs = ((sheet_db::now_ms() - ms) / 1000).max(0);
     const DAY: i64 = 86_400;
     match secs {
@@ -337,6 +339,12 @@ impl App {
         if self.tab_order.iter().any(|t| *t == id) {
             self.close_tab(&id);
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.with_home(|h, _| h.confirm_delete = None);
+            return crate::web::delete(self, &id);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         self.with_home(|h, db| {
             h.confirm_delete = None;
             let result = h.delete_forever(db, &id);
@@ -447,13 +455,17 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     let compact = window_w < 800.0 || cx.window_size().1 < 540.0;
     let current = home.projects.iter().find(|p| p.current).map(|p| &p.root);
     let place = row().h(30.0).min_w(0.0).shrink().gap(2.0).items_center()
-        .child(crate::breadcrumb::project(t, current, 200.0))
+        .child(if crate::LINKED { label("All designs", ty::MEDIUM, t.muted_fg).px(8.0) } else { crate::breadcrumb::project(t, current, 200.0) })
         .children(home.branch.as_deref().map(|name| row().min_w(0.0).shrink().gap(2.0).items_center()
             .child(crate::breadcrumb::slash(t)).child(crate::breadcrumb::branch(t, name, 180.0))));
     let tools = row().h(32.0).gap(2.0).items_center()
         .child(icon_button(t, "search", "search", &s.prefs.shortcuts.hint(crate::Command::Search, "Search designs")).on_press(|s: &mut App, tx: &mut rune::Tx| s.open_palette(tx)))
         .child(icon_button(t, "settings", "settings", &s.prefs.shortcuts.hint(crate::Command::Settings, "Settings")).on_press(|s: &mut App| s.open_settings()))
         .child(header::options(t, home));
+    #[cfg(target_arch = "wasm32")]
+    let tools = row().gap(8.0).items_center().children(crate::web::connection(t, s)).child(tools);
+    #[cfg(not(target_arch = "wasm32"))]
+    let tools = row().gap(8.0).items_center().child(crate::pairing::button(t, s, compact)).child(tools);
     let bar = row().w_full().h(HEADER).items_center().gap(10.0).window_drag();
     #[cfg(not(target_os = "macos"))]
     let bar = bar.pl(leading + 12.).pr(cx.chrome_insets().trailing + 12.);
