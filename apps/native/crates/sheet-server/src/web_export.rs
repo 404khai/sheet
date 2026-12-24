@@ -103,9 +103,9 @@ pub fn export(
     Ok(Export { code, fonts, warnings })
 }
 
-/// Drops the rules that cannot match a layer of `doc` and the variables nothing left uses.
-pub(crate) fn used_css(doc: &mut Document) {
-    projection::compact(doc, Styling::Inline, false);
+/// Serializes only the rules and variables that `root`'s subtree can use, without cloning `doc`.
+pub(crate) fn scoped_css(doc: &Document, root: &str) -> String {
+    projection::scoped_css(doc, root)
 }
 
 /// Check the same active text styles as an HTML export, without reading any image assets.

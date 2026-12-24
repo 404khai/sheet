@@ -2586,6 +2586,27 @@ fn heavy_reads_take_fields_a_scope_and_a_budget() {
         let within = read(name, json!({"maxBytes":100_000}));
         assert_eq!(within, read(name, json!({})), "{name}");
     }
+    // maxBytes on getWebHTML accounts for JSON escaping, not just raw html.len().
+    let raw_html = read("getWebHTML", json!({"rootId":first}));
+    let html_len = raw_html["html"].as_str().expect("html").len();
+    let json_len = raw_html.to_string().len();
+    assert!(json_len > html_len, "escaped HTML JSON must exceed raw html length");
+    let tight = read("getWebHTML", json!({"rootId":first,"maxBytes":html_len.max(512)}));
+    assert_eq!(tight["status"], "tooLarge", "raw html.len() must not bypass JSON maxBytes: {tight}");
+    assert_eq!(tight["bytes"], json!(json_len));
+    // Scoped getWebDocument preserves full Document shape without cloning.
+    let scoped = read("getWebDocument", json!({"rootId":first}));
+    assert_eq!(scoped["document"]["roots"], json!([first]));
+    assert_eq!(scoped["document"]["nodes"].as_object().expect("nodes").len(), 3);
+    assert_eq!(scoped["document"]["stylesheets"], whole["document"]["stylesheets"]);
+
+    // Scoped CSS on a nested layer preserves inherited ancestor rules while pruning unrelated siblings.
+    let themed = tool("writeHtml", json!({"designId":design,"html":
+        "<style>.theme{--accent:green}.label{color:var(--accent)}.other{color:orange}</style><section class='theme'><span data-name='Label' class='label'>Hi</span></section>"
+    }));
+    let label_id = themed["namedIds"]["Label"].as_str().expect("label");
+    let nested_css = read("getWebCSS", json!({"rootId":label_id}))["css"].as_str().expect("css").to_owned();
+    assert!(nested_css.contains(".theme{--accent:green}") && nested_css.contains(".label{color:var(--accent)}") && !nested_css.contains(".other") && !nested_css.contains(".two"), "{nested_css}");
     for (name, args) in [
         ("getWebDocument", json!({"fields":[]})),
         ("getWebDocument", json!({"fields":["revision"]})),
