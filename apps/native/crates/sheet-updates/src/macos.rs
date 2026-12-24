@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use rune_update::engine::UpdateEngine;
@@ -6,14 +6,14 @@ use rune_update::hooks::DefaultHooks;
 use rune_update::macos::{self, MacPlatform, MacUpdateConfig};
 use rune_update::platform::Platform;
 
-use crate::{BUNDLE_ID, Build};
+use crate::{BUNDLE_ID, Place};
 
 pub(crate) const APP: &str = "Sheet";
 pub(crate) const MCP: &str = "sheet-mcp";
 
-pub(crate) fn updates_dir(exe: &Path, _: &Build) -> Option<PathBuf> {
+pub(crate) fn place(exe: &Path) -> Option<Place> {
     macos::bundle_root_from_exe(exe)?;
-    Some(macos::receipt::default_updates_dir(BUNDLE_ID))
+    Some(Place { root: None, updates: macos::receipt::default_updates_dir(BUNDLE_ID) })
 }
 
 pub(crate) fn updater(exe: &Path, engine: Arc<UpdateEngine>) -> Option<Arc<dyn Platform>> {

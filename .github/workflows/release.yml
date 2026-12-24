@@ -143,6 +143,7 @@ jobs:
                 exit 1
               fi
               bash apps/native/scripts/package-licenses.sh dist/Sheet
+              bash apps/native/scripts/list-files.sh dist/Sheet
               (cd dist && 7z a -bd -mx=3 -mmt=on ../out/Sheet-windows-x64.zip Sheet)
               ;;
             Linux)

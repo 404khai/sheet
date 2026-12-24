@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Lays out the Linux release folder. In-app updates need the app at bin/sheet beside install.json,
-# and replace the folder whole. List anything new at its top in sheet-updates (LINUX_X64).
+# and replace the folder whole.
 set -euo pipefail
 
 target="${1:?usage: package-linux.sh <cargo-target-dir> <package-directory>}"
@@ -19,3 +19,4 @@ install -m644 "$native/apps/sheet/icons/icon.png" "$dest/sheet.png"
 cp -R "$native/apps/sheet/icons/linux" "$dest/icons"
 install -m755 "$native/scripts/install-linux-desktop.sh" "$dest/install-desktop.sh"
 bash "$native/scripts/package-licenses.sh" "$dest"
+bash "$native/scripts/list-files.sh" "$dest"

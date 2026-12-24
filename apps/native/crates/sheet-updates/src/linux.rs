@@ -7,7 +7,7 @@ use rune_update::hooks::DefaultHooks;
 use rune_update::linux::{self, InstallKind, Linux, LinuxUpdateConfig};
 use rune_update::platform::Platform;
 
-use crate::Build;
+use crate::Place;
 
 pub(crate) const APP: &str = "sheet";
 pub(crate) const MCP: &str = "sheet-mcp";
@@ -16,15 +16,13 @@ fn options(config: &UpdaterConfig) -> LinuxUpdateConfig {
     LinuxUpdateConfig::from_updater(config).with_package_name(APP).with_version_banner_prefix("Sheet").with_wm_class("design.sheet")
 }
 
-pub(crate) fn updates_dir(exe: &Path, build: &Build) -> Option<PathBuf> {
+pub(crate) fn place(exe: &Path) -> Option<Place> {
     // The release archive's folder, in a place this person can write to. Distribution packages,
     // Flatpak and Nix update Sheet themselves.
     let InstallKind::UnpackedInPlace { root, .. } = linux::detect_install(exe, &options(&crate::config(false)?))? else { return None };
-    if !build.owns(&root) {
-        return None;
-    }
     let absolute = |name| std::env::var_os(name).map(PathBuf::from).filter(|path| path.is_absolute());
-    Some(absolute("XDG_CACHE_HOME").or_else(|| Some(absolute("HOME")?.join(".cache")))?.join("sheet/updates"))
+    let cache = absolute("XDG_CACHE_HOME").or_else(|| Some(absolute("HOME")?.join(".cache")))?;
+    Some(Place { root: Some(root), updates: cache.join("sheet/updates") })
 }
 
 pub(crate) fn updater(exe: &Path, engine: Arc<UpdateEngine>) -> Option<Arc<dyn Platform>> {

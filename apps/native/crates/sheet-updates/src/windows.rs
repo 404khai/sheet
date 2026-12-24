@@ -5,19 +5,17 @@ use rune_update::engine::UpdateEngine;
 use rune_update::platform::Platform;
 use rune_update::windows::{self, WindowsOptions, WindowsPlatform};
 
-use crate::Build;
+use crate::Place;
 
 pub(crate) const APP: &str = "Sheet.exe";
 pub(crate) const MCP: &str = "sheet-mcp.exe";
 
-pub(crate) fn updates_dir(exe: &Path, build: &Build) -> Option<PathBuf> {
+pub(crate) fn place(exe: &Path) -> Option<Place> {
     let root = exe.parent()?;
-    if !build.owns(root) {
-        return None;
-    }
     let data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|path| path.is_absolute())?;
     // Rune keeps this outside the folder it replaces, even when Sheet runs from here.
-    Some(windows::default_updates_dir(root, Some(&data.join("Sheet").join("updates"))))
+    let updates = windows::default_updates_dir(root, Some(&data.join("Sheet").join("updates")));
+    Some(Place { root: Some(root.to_path_buf()), updates })
 }
 
 pub(crate) fn updater(exe: &Path, engine: Arc<UpdateEngine>) -> Option<Arc<dyn Platform>> {

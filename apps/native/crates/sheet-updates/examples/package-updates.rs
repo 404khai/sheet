@@ -30,6 +30,8 @@ mod package {
 
     type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
     pub(super) const LEGACY: &str = "Sheet_aarch64.app.tar.gz";
+    const KEY: &str = "TAURI_SIGNING_PRIVATE_KEY";
+    const KEY_PASSWORD: &str = "TAURI_SIGNING_PRIVATE_KEY_PASSWORD";
     const MINISIGN_ED25519_SEED: std::ops::Range<usize> = 62..94;
 
     pub(super) fn signing_key(encoded: &str, password: String, public: &PublicKey) -> Result<SecretKey> {
@@ -49,7 +51,7 @@ mod package {
         let url = |file| format!("{RELEASES}/download/v{VERSION}/{file}");
         let archive = dir.join(build.archive);
         // Rune wants the bundle itself on macOS, and what is inside the folder elsewhere.
-        let root_prefix = build.contents.is_empty().then_some("Sheet.app");
+        let root_prefix = (!build.folder).then_some("Sheet.app");
         pack_dir(&dir.join(root_prefix.unwrap_or("Sheet")), &archive, &PackOptions { root_prefix, zstd_level: 6, ..Default::default() })?;
         let release = ManifestBuildInput {
             app: BUNDLE_ID.into(),
@@ -97,7 +99,7 @@ mod package {
 
     /// Refuses a build the updater would refuse later, on people's computers.
     fn check(build: &Build, dir: &Path) -> Result<()> {
-        if build.contents.is_empty() {
+        if !build.folder {
             #[cfg(target_os = "macos")]
             {
                 let (id, version) = rune_update::macos::bundle::read_plist_identity(&dir.join("Sheet.app"))?;
@@ -111,10 +113,15 @@ mod package {
         }
         let root = dir.join("Sheet");
         if !build.owns(&root) {
-            return Err("The Sheet folder holds a file the updater does not know. Add it to the build's contents in sheet-updates".into());
+            return Err("The Sheet folder does not match its files.txt. Run scripts/list-files.sh after adding files to it".into());
         }
         let app = root.join(if cfg!(windows) { "Sheet.exe" } else { "bin/sheet" });
-        let output = std::process::Command::new(app).arg("--version").output()?;
+        // The app has no business with the key this process signs with.
+        let output = std::process::Command::new(app)
+            .arg("--version")
+            .env_remove(KEY)
+            .env_remove(KEY_PASSWORD)
+            .output()?;
         if String::from_utf8_lossy(&output.stdout).trim() != BANNER {
             return Err("The packaged app's version does not match this build".into());
         }
@@ -128,8 +135,8 @@ mod package {
         let dir = args.next().ok_or("Expected the directory containing the packaged app")?;
         let dir = Path::new(&dir);
         check(build, dir)?;
-        let encoded = Zeroizing::new(std::env::var("TAURI_SIGNING_PRIVATE_KEY").map_err(|_| "Missing release signing key")?);
-        let password = std::env::var("TAURI_SIGNING_PRIVATE_KEY_PASSWORD").unwrap_or_default();
+        let encoded = Zeroizing::new(std::env::var(KEY).map_err(|_| "Missing release signing key")?);
+        let password = std::env::var(KEY_PASSWORD).unwrap_or_default();
         let key = signing_key(&encoded, password, &PublicKey::from_base64(PUBLIC_KEY)?)?;
         write_updates(build, dir, &key, SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
     }

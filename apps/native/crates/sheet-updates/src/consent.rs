@@ -76,11 +76,22 @@ impl Consent {
 pub struct AskFirst {
     inner: Arc<dyn Platform>,
     consent: Consent,
+    replaceable: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl AskFirst {
     pub fn new(inner: Arc<dyn Platform>, consent: Consent) -> Self {
-        Self { inner, consent }
+        Self { inner, consent, replaceable: Box::new(|| true) }
+    }
+
+    /// Installs only while `replaceable` holds, asking again each time. Otherwise a found release
+    /// is offered as a download.
+    pub fn only_if(self, replaceable: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self { replaceable: Box::new(replaceable), ..self }
+    }
+
+    fn check_replaceable(&self) -> Result<(), String> {
+        if (self.replaceable)() { Ok(()) } else { Err("Sheet's folder holds other files. Move them out, or download the update".into()) }
     }
 }
 
@@ -90,6 +101,10 @@ impl Platform for AskFirst {
         let digest = self.inner.pending_version_digest();
         let mut state = self.consent.state();
         match found {
+            Some(Target::Restart(version)) if !(self.replaceable)() => {
+                state.offer = None;
+                Ok(Some(Target::External { version, url: crate::download_page() }))
+            }
             Some(Target::Restart(version)) => {
                 let digest = digest.filter(|(v, _)| *v == version).and_then(|(_, digest)| digest);
                 let offer = Offer { version, digest };
@@ -115,9 +130,11 @@ impl Platform for AskFirst {
         self.inner.stage(report)
     }
     fn install(&self) -> Result<(), String> {
+        self.check_replaceable()?;
         self.inner.install()
     }
     fn install_with_click_epoch_us(&self, click: Option<u64>) -> Result<(), String> {
+        self.check_replaceable()?;
         self.inner.install_with_click_epoch_us(click)
     }
     fn relaunches(&self) -> bool {
@@ -130,7 +147,10 @@ impl Platform for AskFirst {
         self.inner.installs_on_quit()
     }
     fn install_on_quit(&self) {
-        self.inner.install_on_quit();
+        match self.check_replaceable() {
+            Ok(()) => self.inner.install_on_quit(),
+            Err(why) => eprintln!("sheet: the update was not installed ({why})"),
+        }
     }
     fn auto_install(&self) -> bool {
         self.inner.auto_install()

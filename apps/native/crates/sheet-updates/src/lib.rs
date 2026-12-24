@@ -9,6 +9,7 @@ mod consent;
 mod platform;
 mod transport;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +18,6 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rune_update::config::UpdaterConfig;
 use rune_update::engine::UpdateEngine;
 use rune_update::feed::StaticJsonFeed;
-use rune_update::platform::Platform;
 use rune_update::service::{QuitRequester, UpdaterService};
 use rune_update::store::FileUpdateStore;
 use rune_update::transport::Transport;
@@ -34,6 +34,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// What `sheet --version` prints. The updater runs a downloaded build and compares this.
 pub const BANNER: &str = concat!("Sheet ", env!("CARGO_PKG_VERSION"), " (stable)");
 
+/// The list of a release folder's files, one path a line, that `scripts/list-files.sh` writes into it.
+pub const FILES: &str = "files.txt";
+
 /// One platform's release: its signed manifest, the archive that names, and the file people download by hand.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Build {
@@ -43,8 +46,8 @@ pub struct Build {
     pub manifest: &'static str,
     pub archive: &'static str,
     pub download: &'static str,
-    /// Everything at the top of the installed folder. Empty on macOS, where the app is a bundle.
-    pub contents: &'static [&'static str],
+    /// Whether Sheet installs as a plain folder. On macOS it is an app bundle.
+    pub folder: bool,
 }
 
 pub const MACOS_ARM64: Build = Build {
@@ -53,7 +56,7 @@ pub const MACOS_ARM64: Build = Build {
     manifest: "sheet-macos.json",
     archive: "Sheet-macos-arm64.tar.zst",
     download: "Sheet.dmg",
-    contents: &[],
+    folder: false,
 };
 pub const MACOS_X64: Build = Build {
     name: "macos-x64",
@@ -61,7 +64,7 @@ pub const MACOS_X64: Build = Build {
     manifest: "sheet-macos-x64.json",
     archive: "Sheet-macos-x64.tar.zst",
     download: "Sheet-macos-x64.dmg",
-    contents: &[],
+    folder: false,
 };
 pub const LINUX_X64: Build = Build {
     name: "linux-x64",
@@ -69,9 +72,7 @@ pub const LINUX_X64: Build = Build {
     manifest: "sheet-linux-x64.json",
     archive: "Sheet-linux-x64.tar.zst",
     download: "Sheet-linux-x64.tar.gz",
-    contents: &[
-        "bin", "icons", "install-desktop.sh", "install.json", "LICENSE", "LICENSE-paper-shaders", "licenses", "sheet", "sheet-mcp", "sheet.png",
-    ],
+    folder: true,
 };
 pub const WINDOWS_X64: Build = Build {
     name: "windows-x64",
@@ -79,7 +80,7 @@ pub const WINDOWS_X64: Build = Build {
     manifest: "sheet-windows-x64.json",
     archive: "Sheet-windows-x64.tar.zst",
     download: "Sheet-windows-x64.zip",
-    contents: &["LICENSE", "LICENSE-paper-shaders", "licenses", "sheet-mcp.exe", "Sheet.exe"],
+    folder: true,
 };
 pub const BUILDS: [&Build; 4] = [&MACOS_ARM64, &MACOS_X64, &LINUX_X64, &WINDOWS_X64];
 
@@ -101,19 +102,30 @@ impl Build {
         StaticJsonFeed::new(format!("{RELEASES}/latest/download/{}", self.manifest)).with_expected_identity(BUNDLE_ID, self.archive, "stable")
     }
 
-    /// Whether `root` holds Sheet and nothing else. An update replaces the whole folder, so
-    /// anything a person keeps there, such as a Desktop Sheet was unzipped onto, would go with it.
+    /// Whether `root` holds only files its release came with, listed in its [`FILES`]. An update
+    /// replaces the whole folder, so anything a person keeps there would go with it.
     pub fn owns(&self, root: &Path) -> bool {
-        const FILE_MANAGERS: [&str; 3] = [".directory", "desktop.ini", "Thumbs.db"];
-        std::fs::read_dir(root).is_ok_and(|entries| {
-            entries.into_iter().all(|entry| {
-                entry.is_ok_and(|entry| {
-                    let name = entry.file_name();
-                    self.contents.iter().chain(&FILE_MANAGERS).any(|known| name.eq_ignore_ascii_case(known))
-                })
-            })
-        })
+        let Ok(list) = std::fs::read_to_string(root.join(FILES)) else { return false };
+        holds_only(root, "", &list.lines().collect())
     }
+}
+
+fn holds_only(dir: &Path, prefix: &str, files: &HashSet<&str>) -> bool {
+    const FILE_MANAGERS: [&str; 4] = [".DS_Store", ".directory", "desktop.ini", "Thumbs.db"];
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.into_iter().all(|entry| {
+            let Ok(entry) = entry else { return false };
+            // A link to a folder is listed as itself, and never followed.
+            let (Ok(kind), Ok(name)) = (entry.file_type(), entry.file_name().into_string()) else { return false };
+            let path = format!("{prefix}{name}");
+            if kind.is_dir() {
+                let inside = format!("{path}/");
+                files.iter().any(|file| file.starts_with(&inside)) && holds_only(&entry.path(), &inside, files)
+            } else {
+                files.contains(path.as_str()) || FILE_MANAGERS.contains(&name.as_str())
+            }
+        })
+    })
 }
 
 /// Where people get the latest release when Sheet cannot install it.
@@ -148,9 +160,18 @@ pub fn config(automatic: bool) -> Option<UpdaterConfig> {
     Some(config)
 }
 
+/// Where Sheet is installed and keeps its downloads.
+struct Place {
+    /// The folder an update replaces, unless Sheet is an app bundle.
+    root: Option<PathBuf>,
+    updates: PathBuf,
+}
+
 /// One installed Sheet and where its updates come from.
 pub struct Installed {
     exe: PathBuf,
+    build: &'static Build,
+    root: Option<PathBuf>,
     engine: Arc<UpdateEngine>,
 }
 
@@ -158,15 +179,25 @@ impl Installed {
     /// The Sheet that `exe` runs from, or none where Sheet cannot replace itself.
     pub fn find(exe: PathBuf, mut config: UpdaterConfig, transport: Arc<dyn Transport>) -> Option<Self> {
         let build = BUILD?;
-        let dir = platform::updates_dir(&exe, build)?;
+        let Place { root, updates: dir } = platform::place(&exe)?;
+        if root.as_ref().is_some_and(|root| !build.owns(root)) {
+            return None;
+        }
         config.updates_dir = Some(dir.clone());
         let store = Arc::new(FileUpdateStore::new(dir.join("updater-store.json")));
         let engine = Arc::new(UpdateEngine::new(config, Arc::new(build.feed()), transport, store));
-        Some(Self { exe, engine })
+        Some(Self { exe, build, root, engine })
     }
 
-    pub fn updater(self) -> Option<Arc<dyn Platform>> {
-        platform::updater(&self.exe, self.engine)
+    /// The updater, which downloads only what `consent` covers.
+    pub fn updater(self, consent: Consent) -> Option<AskFirst> {
+        let Self { exe, build, root, engine } = self;
+        let updater = AskFirst::new(platform::updater(&exe, engine)?, consent);
+        Some(match root {
+            // Someone may put a file in the folder at any time while Sheet runs.
+            Some(root) => updater.only_if(move || build.owns(&root)),
+            None => updater,
+        })
     }
 }
 
@@ -183,7 +214,7 @@ pub fn start(automatic: bool, quit: QuitRequester, wake: impl Fn() + Send + Sync
     let gate = consent.clone();
     let service = UpdaterService::start(
         &config,
-        Box::new(move || Some(Arc::new(AskFirst::new(installed.updater()?, gate)))),
+        Box::new(move || Some(Arc::new(installed.updater(gate)?))),
         Some(store),
         None,
         Some(quit),
