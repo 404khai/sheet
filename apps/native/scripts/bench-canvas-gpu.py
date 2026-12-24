@@ -184,15 +184,25 @@ def percentiles(values):
                 p95=round(values[math.ceil(.95 * len(values)) - 1], 4))
 
 
-def summarize(rows, interval):
+def summarize(rows, interval, metal_rows=None):
     start, end, usage = interval
     frames = [r for r in rows if start <= r["t"] < end]
     full = [r for r in frames if r["damage"] is None]
-    return dict(usage, frames=len(frames), full_redraws=len(full),
+    drawables = {tuple(r["drawable"]["size"]) for r in frames if r.get("drawable")}
+    result = dict(usage, frames=len(frames), full_redraws=len(full),
+                partial_redraws=len(frames) - len(full), drawable_sizes=sorted(drawables),
                 damage_reasons=dict(Counter(r["whole"] or "unspecified" for r in full)),
                 redraw_reasons=dict(Counter(reason for r in frames for reason in r["why"])),
                 stage_ms={stage: percentiles(r[stage] / 1e6 for r in frames if r[stage] is not None)
                           for stage in STAGES})
+    if metal_rows is not None:
+        buffers = [r for r in metal_rows if start <= r["t"] < end]
+        timed = [r["gpu_exec_ns"] / 1e6 for r in buffers if r["gpu_exec_ns"] is not None]
+        result.update(metal_submissions=len(buffers), metal_timed_submissions=len(timed),
+                      gpu_exec_ms_per_buffer=percentiles(timed),
+                      gpu_exec_ms_per_frame=sum(timed) / len(frames)
+                      if frames and len(timed) == len(buffers) else None)
+    return result
 
 
 def xctrace(*args):
@@ -328,7 +338,10 @@ def run_window(binary, scenario, data, meter, trace=False):
                 if db.execute("SELECT design_id FROM editor_focus").fetchone() != (design,):
                     raise RuntimeError("The benchmark design did not open in the editor")
             if not trace:
-                result = dict(active=summarize(rows, active), idle=summarize(rows, idle))
+                metal_log = log.with_name(log.name + ".metal.jsonl")
+                metal = ([json.loads(line) for line in metal_log.read_text().splitlines(keepends=True)
+                          if line.endswith("\n")] if metal_log.exists() else None)
+                result = dict(active=summarize(rows, active, metal), idle=summarize(rows, idle, metal))
                 if scenario == "live-shaders-idle" and (not result["active"]["frames"]
                                                         or not result["idle"]["frames"]):
                     raise RuntimeError("Live shaders did not draw; check that Sheet is visible")
