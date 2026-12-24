@@ -118,6 +118,8 @@ Git is the only version history. Keep the design in a [project folder](./project
 4. The panel collapses to **Live** and guest avatars in the bottom-right corner. Expand it with the chevron to see guests, copy the link, or **Stop sharing**. Closing a design tab revokes just that link. Quitting Sheet revokes all links. Guests may retain images they already received.
 5. Next time, choose **Share → Start sharing** to create a fresh link at your saved address. Each design remembers its address. New designs use the last address you set up. Several open designs can share one connection. To pick another address, stop your active shares and select **Change**. The previous DNS record and tunnel stay in your account.
 
+Guests can load pictures used by visible layers. The viewer won't fetch pictures from localhost or a private network. Import those pictures into the design before sharing if you want guests to see them.
+
 The computer must stay online. Guests need a browser with WebGPU enabled, not a Sheet account. Drag or scroll with two fingers to pan in any direction. Pinch or hold Ctrl or ⌘ while scrolling to zoom around the pointer. Press **0** to fit the page. The browser draws the page and animates Paper shaders locally. Random guest names identify browser sessions.
 
 For a Git project, select the branch in the sidebar to see **History**. Guests see the current branch, uncommitted changes and the commits that touched this design, including commit subjects and authors. They cannot switch branches, restore commits or edit the design.

@@ -188,6 +188,7 @@ async fn follow(handle: Handle, access: Access) {
                 "The owner may have stopped sharing or gone offline. Check your connection and try again."
             }
         };
+        access.closed.store(true, Ordering::Relaxed);
         handle.update(move |s, tx| {
             s.phase = Phase::Failed(message.into());
             tx.set_title(TITLE);
@@ -277,12 +278,15 @@ async fn picture(access: &Access, src: &str) -> Result<Option<(Pixels, (f32, f32
         let name = String::from(js_sys::encode_uri_component(src));
         let url = format!("{}/image", access.path);
         let headers = [("Authorization", bearer.as_str()), ("X-Sheet-Image", name.as_str())];
-        let mut response = fetch(&url, &headers, None).await?;
-        for delay in [250, RETRY_MS] {
-            if response.status() != 503 { break; }
-            let _ = JsFuture::from(pause(delay)).await;
-            response = fetch(&url, &headers, None).await?;
-        }
+        let mut delay = 250;
+        let response = loop {
+            if access.closed.load(Ordering::Relaxed) { return Err(JsValue::NULL); }
+            let response = fetch(&url, &headers, None).await?;
+            if response.status() != 503 { break response; }
+            let jitter = (js_sys::Math::random() * f64::from(delay) * 0.25) as i32;
+            let _ = JsFuture::from(pause(delay + jitter)).await?;
+            delay = (delay * 2).min(8_000);
+        };
         if response.status() == 404 && response.headers().has("X-Sheet-Stale")? { return Ok(None); }
         if !response.ok() { return Err(JsValue::NULL); }
         let blob = JsFuture::from(response.blob()?).await?.unchecked_into::<web_sys::Blob>();

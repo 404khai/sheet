@@ -57,13 +57,33 @@ fn join(viewer: &Viewer, link: &Link, guest: usize) -> BufReader<TcpStream> {
 }
 
 fn event(reader: &mut BufReader<TcpStream>) -> Option<Update> {
+    event_before(reader, Instant::now() + Duration::from_secs(5))
+}
+
+fn event_before(reader: &mut BufReader<TcpStream>, end: Instant) -> Option<Update> {
+    let mut read = |mut dst: &mut [u8]| {
+        while !dst.is_empty() {
+            let remaining = end.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "missing update");
+            if reader.buffer().is_empty() {
+                reader.get_ref().set_read_timeout(Some(remaining)).expect("timeout");
+            }
+            let n = reader.read(dst).expect("chunk before deadline");
+            assert!(n > 0, "truncated chunk");
+            dst = &mut dst[n..];
+        }
+    };
     loop {
         let mut line = String::new();
-        reader.read_line(&mut line).expect("size");
+        while !line.ends_with('\n') {
+            let mut byte = [0];
+            read(&mut byte);
+            line.push(char::from(byte[0]));
+        }
         let size = usize::from_str_radix(line.trim(), 16).expect("chunk");
         if size == 0 { return None; }
         let mut bytes = vec![0; size + 2];
-        reader.read_exact(&mut bytes).expect("chunk");
+        read(&mut bytes);
         assert!(bytes.ends_with(b"\n\n\r\n"));
         if let Some(data) = bytes.strip_prefix(b"data: ") {
             return Some(serde_json::from_slice(data).expect("update"));
@@ -74,7 +94,7 @@ fn event(reader: &mut BufReader<TcpStream>) -> Option<Update> {
 fn until(reader: &mut BufReader<TcpStream>, accept: impl Fn(&Update) -> bool) -> Update {
     let end = Instant::now() + Duration::from_secs(5);
     loop {
-        let update = event(reader).expect("open stream");
+        let update = event_before(reader, end).expect("open stream");
         if accept(&update) { return update; }
         assert!(Instant::now() < end, "missing update");
     }
@@ -137,6 +157,80 @@ fn a_stale_picture_is_distinct_from_a_missing_file_without_disclosing_either() {
 }
 
 #[test]
+fn shared_pictures_only_connect_to_public_addresses() {
+    let public = |address: &str| image::public_address(address.parse().expect("IP address"));
+    for address in [
+        "0.0.0.0", "127.5.4.3", "10.1.2.3", "172.16.0.1", "192.168.0.1", "100.64.2.5", "169.254.169.254",
+        "192.0.2.8", "224.0.0.1", "255.255.255.255", "::", "::1", "fc00::1", "fe80::1", "ff02::1",
+        "::ffff:127.0.0.1", "::ffff:10.0.0.1", "64:ff9b::a00:1", "2002:7f00:1::1", "2001:db8::1",
+    ] {
+        assert!(!public(address), "{address}");
+    }
+    assert!(public("1.1.1.1") && public("2606:4700:4700::1111"));
+    let upstream = Server::http("127.0.0.1:0").expect("local server");
+    let src = format!("http://{}/private.png", upstream.server_addr());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sheet.db");
+    let db = Db::open(&path).expect("db");
+    let id = db.create("Shared").expect("design").id;
+    let doc = db.live_document(&id).expect("initial").1;
+    let plan = doc.import_html(&format!("<img src='{src}'>"), html::Target::Append { parent: None }).expect("import");
+    db.apply(&id, 0, &Transaction::new("Insert", plan.operations), "test").expect("insert");
+    let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
+    let link = share(&viewer, &id);
+    assert_eq!(request(&viewer, "GET", viewer.host(), &format!("/design/{id}/image"), &link.token, 0, &src).0, 404);
+    assert!(upstream.try_recv().expect("no connection").is_none());
+}
+
+#[test]
+fn unused_and_hidden_styles_do_not_authorize_picture_bytes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sheet.db");
+    let db = Db::open(&path).expect("db");
+    let id = db.create("Shared").expect("design").id;
+    let picture = include_bytes!("../../../sheet-shaders/data/noise.png");
+    let asset = |name: &str| db.create_asset(Some(&id), name, "image/png", picture).expect("asset");
+    let (shown, other) = (asset("shown"), asset("other"));
+    assert_ne!(shown, other);
+    let html = format!("<style>
+        .hidden, .unused {{background-image:url(asset:{other})}}
+        .visible {{background-image:url(asset:{other})}}
+        .visible {{background-image:var(--photo)}}
+        </style><div class='visible' style='--photo:url(asset:{shown})'></div><div class='hidden'></div>");
+    let doc = db.live_document(&id).expect("initial").1;
+    let plan = doc.import_html(&html, html::Target::Append { parent: None }).expect("import");
+    db.apply(&id, 0, &Transaction::new("Insert", plan.operations), "test").expect("insert");
+    let (revision, visible) = db.live_document(&id).expect("saved");
+    let hide = Operation::LayerSetState { id: visible.roots[1].clone(), state: sheet_model::LayerState { hidden: true, locked: false } };
+    let hidden = Arc::new(visible.apply(&Transaction::new("Hide", vec![hide])).expect("hide").document);
+    assert!(hidden.for_guests().to_json().contains(&other));
+    let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
+    let link = share(&viewer, &id);
+    let get = |asset: &str| request(&viewer, "GET", viewer.host(), &format!("/design/{id}/image"), &link.token, 0, &format!("asset:{asset}")).0;
+    assert_eq!(get(&other), 200);
+    link.show(revision, &hidden, Vec::new, [0.; 2]);
+    assert_eq!(get(&shown), 200);
+    assert_eq!(get(&other), 404);
+    link.show(revision, &visible, Vec::new, [0.; 2]);
+    assert_eq!(get(&other), 200);
+}
+
+#[test]
+fn picture_delivery_enforces_one_deadline_and_stops_on_revocation() {
+    use std::io::ErrorKind;
+    let revoked = AtomicBool::new(false);
+    let mut body = image::Delivery {
+        data: Cursor::new(Arc::from(&b"example"[..])), deadline: Instant::now() + GUEST_TTL, revoked: &revoked,
+    };
+    assert_eq!(body.read(&mut [0]).expect("first byte"), 1);
+    body.deadline = Instant::now();
+    assert_eq!(body.read(&mut [0]).expect_err("deadline").kind(), ErrorKind::TimedOut);
+    body.deadline = Instant::now() + GUEST_TTL;
+    revoked.store(true, Ordering::Release);
+    assert_eq!(body.read(&mut [0]).expect_err("revocation").kind(), ErrorKind::ConnectionAborted);
+}
+
+#[test]
 fn slow_pictures_share_a_download_without_holding_http_workers_or_stale_access() {
     let upstream = Server::http("127.0.0.1:0").expect("image host");
     let src = format!("http://{}/image.png", upstream.server_addr());
@@ -149,7 +243,8 @@ fn slow_pictures_share_a_download_without_holding_http_workers_or_stale_access()
     let plan = empty.import_html(&format!("<img src='{src}'>"), html::Target::Append { parent: None }).expect("import");
     db.apply(&id, 0, &Transaction::new("Insert", plan.operations), "test").expect("insert");
     let (revision, saved) = db.live_document(&id).expect("saved");
-    let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
+    let fixture = ureq::AgentBuilder::new().try_proxy_from_env(false).timeout(Duration::from_secs(4)).build();
+    let viewer = Viewer::with_agent(&path, "viewer.example".into(), 0, fixture).expect("viewer");
     let link = share(&viewer, &id);
     let other = share(&viewer, &db.create("Other").expect("design").id);
     let get = |token: &str| request(&viewer, "GET", viewer.host(), &format!("/design/{id}/image"), token, 0, &src);
@@ -419,6 +514,23 @@ fn an_unstaged_rename_of_a_user_file_changes_the_live_git_status() {
     std::fs::rename(&moved, &note).expect("undo rename");
     until(&mut stream, |u| u.git.as_ref().is_some_and(|g| !g.uncommitted));
     assert_eq!(std::fs::read_to_string(note).expect("preserved"), "local note");
+}
+
+#[test]
+fn a_soft_reset_without_reflogs_invalidates_guest_history() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().canonicalize().expect("project");
+    let (_db, id, viewer) = git_project(&root);
+    let git = |args: &[&str]| run_git(&root, args);
+    git(&["config", "core.logAllRefUpdates", "false"]);
+    git(&["commit", "--allow-empty", "-qm", "Before design"]);
+    git(&["add", "designs"]);
+    git(&["commit", "-qm", "Add design"]);
+    let link = share(&viewer, &id);
+    let mut stream = join(&viewer, &link, 1);
+    until(&mut stream, |u| u.git.as_ref().is_some_and(|g| !g.uncommitted && g.commits.len() == 1));
+    git(&["reset", "--soft", "HEAD^"]);
+    until(&mut stream, |u| u.git.as_ref().is_some_and(|g| g.uncommitted && g.commits.is_empty()));
 }
 
 #[test]

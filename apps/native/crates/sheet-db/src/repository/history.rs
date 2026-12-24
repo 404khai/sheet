@@ -68,9 +68,9 @@ fn is_repository(root: &Path) -> Result<bool> {
     Err(process::failure(&output, "Git could not read this folder. Check the repository and try again."))
 }
 
-fn has_commits(root: &Path) -> Result<bool> {
+pub fn resolved_head(root: &Path) -> Result<Option<String>> {
     let output = command(root).args(["rev-parse", "--verify", "--quiet", "HEAD"]).output().map_err(error)?;
-    Ok(output.status.success())
+    Ok(output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()))
 }
 
 /// The folder under every name it had, so a renamed design keeps its history.
@@ -150,7 +150,7 @@ pub fn read(root: &Path, folder: &str, id: &str) -> Result<Option<History>> {
     };
     let branch = command(root).args(["symbolic-ref", "--quiet", "--short", "HEAD"]).output().map_err(error)?;
     let branch = branch.status.success().then(|| String::from_utf8_lossy(&branch.stdout).trim().to_owned());
-    let commits = if has_commits(root)? { commits(root, folder, id)? } else { Vec::new() };
+    let commits = if resolved_head(root)?.is_some() { commits(root, folder, id)? } else { Vec::new() };
     let git_dir = PathBuf::from(git(root, &["rev-parse", "--absolute-git-dir"])?);
     Ok(Some(History { branch, changes, commits, git_dir }))
 }

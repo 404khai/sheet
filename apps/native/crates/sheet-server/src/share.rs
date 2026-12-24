@@ -129,6 +129,7 @@ struct Design {
     wire: Mutex<Option<(Arc<Document>, Arc<Document>, Arc<str>)>>,
     git: Mutex<git::Seen>,
     remote: Mutex<image::Remote>,
+    sources: Mutex<Option<(Arc<Document>, image::Sources)>>,
     revoked: AtomicBool,
 }
 
@@ -165,6 +166,10 @@ fn random_key() -> Result<String, String> {
 
 impl Viewer {
     pub fn start(path: &Path, host: String, port: u16) -> Result<Self, String> {
+        Self::with_agent(path, host, port, image::public_agent())
+    }
+
+    fn with_agent(path: &Path, host: String, port: u16, agent: ureq::Agent) -> Result<Self, String> {
         let busy = || format!("Sharing port {port} is busy. Close the other copy of Sheet or free this port and retry.");
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|_| busy())?;
         // Connections take this from the listener. Without it a small change waits for the
@@ -189,7 +194,7 @@ impl Viewer {
         let (db, state) = (open()?, viewer.state.clone());
         std::thread::Builder::new().name("sheet-viewer-git".into()).spawn(move || state.follow_git(&db))
             .map_err(|_| "Could not start live updates. Close unused tabs and try again.")?;
-        let downloads = image::workers(&viewer.state, open)?;
+        let downloads = image::workers(&viewer.state, open, agent)?;
         for _ in 0..WORKERS {
             let db = open()?;
             let state = viewer.state.clone();
@@ -230,6 +235,7 @@ impl Viewer {
             wire: Mutex::default(),
             git: Mutex::default(),
             remote: Mutex::default(),
+            sources: Mutex::default(),
             revoked: AtomicBool::new(false),
         });
         lock(&self.state.links).insert(token.clone(), design.clone());
@@ -433,12 +439,12 @@ impl Design {
             }
             Err(_) => return Err(503),
         };
-        let current = |scene: &Scene| scene.saved.as_ref().is_some_and(|(r, _)| *r >= revision) && scene.assets == assets;
+        let current = |scene: &Scene| scene.saved.as_ref().is_some_and(|(r, _)| *r >= revision) && scene.assets >= assets;
         if current(&lock(&self.scene)) { return Ok(()); }
         let (revision, document) = db.live_document(id).map_err(|_| 410u16)?;
         let mut scene = lock(&self.scene);
         if scene.saved.as_ref().is_none_or(|(r, _)| *r <= revision) { scene.saved = Some((revision, document)); }
-        scene.assets = assets;
+        scene.assets = scene.assets.max(assets);
         scene.turn += 1;
         drop(scene);
         self.changed.notify_all();

@@ -18,7 +18,7 @@ use rune::{ImageError, ImageLimits, Pixels, RasterFormat};
 
 /// Remote images larger than this are refused, as a browser tab would struggle with them too.
 #[cfg(not(target_arch = "wasm32"))]
-const MAX_REMOTE_BYTES: u64 = 25 * 1024 * 1024;
+pub const MAX_REMOTE_BYTES: u64 = 25 * 1024 * 1024;
 /// Decoded images are scaled down to this many pixels a side.
 const MAX_SIDE: u32 = 4096;
 const MAX_SOURCE_BYTES: u64 = 512 * 1024 * 1024;

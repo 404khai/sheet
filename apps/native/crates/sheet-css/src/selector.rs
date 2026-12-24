@@ -368,7 +368,7 @@ pub fn guest_document(doc: &sheet_model::Document) -> sheet_model::Document {
     let mut reserved = std::collections::HashSet::new();
     rules.sort_unstable_by(|(a, x), (b, y)| (a, &x.id).cmp(&(b, &y.id)));
     let mut edits = Vec::new();
-    for (_, rule) in rules {
+    'rules: for (_, rule) in rules {
         let src = &rule.selector;
         let mut c = Cursor { s: src.as_bytes(), src, i: 0 };
         let mut private = Vec::new();
@@ -377,7 +377,10 @@ pub fn guest_document(doc: &sheet_model::Document) -> sheet_model::Document {
             if ch == b'\\' { c.i += 1; continue; }
             if ch != b'[' { continue; }
             let at = c.i - 1;
-            let Some((name, op)) = parse_attr(&mut c) else { break };
+            let Some((name, op)) = parse_attr(&mut c) else {
+                rule.selector.clear();
+                continue 'rules;
+            };
             if matches!(name.as_str(), "title" | "alt") {
                 private.push((at..c.i, name, op));
             } else if name.starts_with(PREFIX) {

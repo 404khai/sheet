@@ -252,6 +252,23 @@ fn guest_selectors_keep_title_and_alt_matches_without_their_values() {
 }
 
 #[test]
+fn guest_selectors_discard_unreadable_private_predicates() {
+    let base = Document::empty("local", "Shared", 0.);
+    let html = r#"<style>
+        [title][alt="private\"caption"] {color:red}
+        [bad?][title='private-note'] {color:blue}
+        .card {color:#123456}
+        </style><div class="card"></div>"#;
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let original = base.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    assert!(original.to_json().contains("private"));
+    let guest = crate::selector::guest_document(&original);
+    assert!(!guest.to_json().contains("private"));
+    let tree = StyledTree::build(&guest, &guest.roots, Env { viewport: (640., 360.) });
+    assert_eq!(tree.nodes[tree.by_id[&guest.roots[0]]].style.color.to_hex(), "#123456");
+}
+
+#[test]
 fn guest_markers_avoid_case_and_escape_normalized_selectors() {
     let base = Document::empty("private", "Shared", 0.);
     let html = r#"<style>

@@ -15,7 +15,7 @@ const EVERY: Duration = Duration::from_millis(500);
 #[derive(Default)]
 pub(super) struct Seen {
     git_dir: PathBuf,
-    from: Option<(PathBuf, Stamps, Files)>,
+    from: Option<(PathBuf, Stamps, Files, Option<String>)>,
 }
 
 type Files = BTreeMap<PathBuf, (u64, Option<SystemTime>, std::fs::Permissions)>;
@@ -63,7 +63,8 @@ impl Design {
                 if seen.from.as_ref().is_none_or(|(at, ..)| *at != dir) { seen.git_dir = root.join(".git"); }
                 // Stamps first: a commit made during the read is picked up by the next look.
                 let (stamps, files) = (history::stamps(&seen.git_dir), files(&dir));
-                let from = Some((dir, stamps, files));
+                let head = if seen.git_dir.is_dir() { history::resolved_head(&root).ok().flatten() } else { None };
+                let from = Some((dir, stamps, files, head));
                 if seen.from == from { return; }
                 // A failed read keeps the last answer. Git is often busy for a moment.
                 let Ok(read) = history::read(&root, &folder, id) else { return };

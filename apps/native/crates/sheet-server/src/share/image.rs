@@ -1,7 +1,12 @@
 //! The pictures a shared design shows. A guest names one by the source its layers have, and gets
 //! nothing the design doesn't use.
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+use std::io::{self, Read};
+use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::mpsc::{SyncSender, sync_channel};
+
+use sheet_css::{paint::Image, style::Display};
+use sheet_render::images::MAX_REMOTE_BYTES;
 
 use super::*;
 
@@ -17,16 +22,47 @@ pub(super) struct Remote {
 
 pub(super) type Downloads = SyncSender<(Arc<Design>, String)>;
 
-pub(super) fn workers(state: &Arc<State>, open: impl Fn() -> Result<Db, &'static str>) -> Result<Downloads, String> {
+pub(super) fn public_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => !ip.is_private() && !ip.is_loopback() && !ip.is_link_local() && !ip.is_documentation()
+            && !matches!(ip.octets(), [0 | 224.., ..] | [100, 64..=127, ..] | [192, 0, 0, _] | [192, 88, 99, _]
+                | [198, 18..=19, ..] | [168, 63, 129, 16]),
+        IpAddr::V6(ip) => matches!(ip.segments()[0], 0x2000..=0x3fff)
+            && !matches!(ip.segments(), [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x2002, ..] | [0x3fff, 0..=0xfff, ..]),
+    }
+}
+
+pub(super) fn public_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().try_proxy_from_env(false).timeout(Duration::from_secs(15))
+        .resolver(|netloc: &str| {
+            let addresses: Vec<_> = netloc.to_socket_addrs()?.collect();
+            if addresses.is_empty() || addresses.iter().any(|addr| !public_address(addr.ip())) {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            Ok(addresses)
+        }).build()
+}
+
+fn download(agent: &ureq::Agent, src: &str) -> Option<Arc<[u8]>> {
+    let response = agent.get(src).call().ok()?;
+    if !(200..300).contains(&response.status()) { return None; }
+    let mut bytes = Vec::new();
+    response.into_reader().take(MAX_REMOTE_BYTES).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 >= MAX_REMOTE_BYTES || mime(&bytes).is_none() { return None; }
+    Some(bytes.into())
+}
+
+pub(super) fn workers(state: &Arc<State>, open: impl Fn() -> Result<Db, &'static str>, agent: ureq::Agent) -> Result<Downloads, String> {
     let (send, receive) = sync_channel::<(Arc<Design>, String)>(QUEUED);
     let receive = Arc::new(Mutex::new(receive));
     for _ in 0..DOWNLOADERS {
         let (state, receive, db) = (state.clone(), receive.clone(), open()?);
+        let agent = agent.clone();
         std::thread::Builder::new().name("sheet-viewer-image".into()).spawn(move || {
             while !state.stopped.load(Ordering::Acquire) {
                 let Ok((design, src)) = lock(&receive).recv() else { break };
                 let checked = design.check_image(&db, &src);
-                let bytes = checked.ok().and_then(|_| sheet_render::images::download(&src)).filter(|b| mime(b).is_some()).map(Arc::<[u8]>::from);
+                let bytes = checked.ok().and_then(|_| download(&agent, &src));
                 let waiting = lock(&design.remote).finish(&src, bytes.clone());
                 for req in waiting {
                     if state.stopped.load(Ordering::Acquire) { return; }
@@ -59,18 +95,59 @@ fn mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Whether a layer or a rule names `src`, whole.
-fn names(doc: &Document, src: &str) -> bool {
-    let style = |v: &String| sheet_model::assets::urls(v).any(|(_, url)| url == src);
-    doc.nodes.values().filter_map(sheet_model::Node::as_element).any(|e| {
-        let attr = |name: &str| e.attributes.get(name).is_some_and(|v| v.trim() == src);
-        match e.tag.as_str() {
-            "img" if attr("src") => true,
-            "image" if attr("href") || attr("xlink:href") => true,
-            "video" if attr("poster") => true,
-            _ => e.styles.values().any(style) || sheet_shaders::read(&e.attributes).is_some_and(|(_, params)| params.image() == Some(src)),
+pub(super) type Sources = HashSet<String>;
+
+fn sources(doc: &Document) -> Sources {
+    let mut pictures = Sources::new();
+    let mut add = |src: &str| {
+        let src = src.trim();
+        if sheet_render::images::asset_id(src).is_some() || src.starts_with("https://") || src.starts_with("http://") {
+            pictures.insert(src.to_owned());
         }
-    }) || doc.stylesheets.values().flat_map(|s| s.rules.values()).any(|r| r.declarations.values().any(style))
+    };
+    for page in doc.pages() {
+        let roots = doc.visible_roots(&page.id);
+        let mut styled = sheet_render::style_page(doc, &roots, sheet_render::page_box(doc, &page.id));
+        if styled.container_queries {
+            styled = sheet_render::lay_out(doc, &page.id, &sheet_render::Images::supplied(|_| {})).0;
+        }
+        let mut pending: Vec<_> = styled.nodes.iter().enumerate().filter_map(|(i, n)| n.parent.is_none().then_some(i)).collect();
+        while let Some(i) = pending.pop() {
+            let node = &styled.nodes[i];
+            let style = &node.style;
+            if style.display == Display::None || !style.visible || style.opacity <= 0.001 { continue; }
+            pending.extend(node.children.iter().copied());
+            if style.display == Display::Contents { continue; }
+            let attr = |key: &str| node.attributes.get(key);
+            let direct = match node.tag() {
+                Some("img") => attr("src"),
+                Some("image") => attr("href").or_else(|| attr("xlink:href")),
+                Some("video") => attr("poster"),
+                _ => None,
+            };
+            if let Some(src) = direct { add(src); }
+            if let Some((_, params)) = sheet_shaders::read(&node.attributes) && let Some(src) = params.image() { add(src); }
+            let masks = style.effects.as_deref().map_or(&[][..], |fx| &fx.mask_images);
+            for layer in style.background_images().iter().chain(masks) {
+                if let Image::Url(src) = layer { add(src); }
+            }
+        }
+    }
+    pictures
+}
+
+pub(super) struct Delivery<'a> {
+    pub(super) data: Cursor<Arc<[u8]>>,
+    pub(super) deadline: Instant,
+    pub(super) revoked: &'a AtomicBool,
+}
+
+impl Read for Delivery<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.revoked.load(Ordering::Acquire) { return Err(io::ErrorKind::ConnectionAborted.into()); }
+        if Instant::now() >= self.deadline { return Err(io::ErrorKind::TimedOut.into()); }
+        self.data.read(buf)
+    }
 }
 
 fn rejected(status: u16) -> Reply {
@@ -83,23 +160,27 @@ impl Design {
     fn check_image(&self, db: &Db, src: &str) -> Result<(), u16> {
         if self.revoked.load(Ordering::Acquire) { return Err(410); }
         self.refresh(db)?;
-        let doc = lock(&self.scene).document().map(|(doc, _)| doc.clone()).ok_or(410u16)?;
-        let doc = self.strip(&doc);
-        let allowed = if let Some(id) = sheet_render::images::asset_id(src) {
-            sheet_render::asset_ids_in(&doc).iter().any(|a| a == id)
-        } else { names(&doc, src) };
-        allowed.then_some(()).ok_or(404)
+        let current = lock(&self.scene).document().map(|(doc, _)| doc.clone()).ok_or(410u16)?;
+        let doc = self.strip(&current);
+        let mut cache = lock(&self.sources);
+        if !cache.as_ref().is_some_and(|(old, _)| Arc::ptr_eq(old, &doc)) {
+            *cache = Some((doc.clone(), sources(&doc)));
+        }
+        if !cache.as_ref().is_some_and(|(_, set)| set.contains(src)) { return Err(404); }
+        drop(cache);
+        lock(&self.scene).document().is_some_and(|(doc, _)| Arc::ptr_eq(doc, &current)).then_some(()).ok_or(404)
     }
 
     fn send_image(&self, db: &Db, req: Request, src: &str, bytes: Option<Arc<[u8]>>) {
-        let response = match self.check_image(db, src) {
-            Err(status) => rejected(status),
-            Ok(()) => match bytes.and_then(|b| Some((mime(&b)?, b))) {
-                Some((mime, bytes)) => reply(200, mime, bytes),
-                None => error(404),
-            },
-        };
-        let _ = req.respond(if self.revoked.load(Ordering::Acquire) { error(410) } else { response });
+        if let Err(status) = self.check_image(db, src) {
+            let _ = req.respond(rejected(status));
+        } else if let Some(bytes) = bytes && let Some(mime) = mime(&bytes) {
+            let len = bytes.len();
+            let body = Delivery { data: Cursor::new(bytes), deadline: Instant::now() + GUEST_TTL, revoked: &self.revoked };
+            let _ = req.respond(reply(200, mime, &[][..]).with_data(body, Some(len)));
+        } else {
+            let _ = req.respond(error(404));
+        }
     }
 
     pub(super) fn image(self: &Arc<Self>, db: &Db, req: Request, downloads: &Downloads) {

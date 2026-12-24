@@ -23,6 +23,7 @@ getrandom = "0.2"
 tempfile = "3"
 tungstenite = "0.30"
 url = "2"
+ureq = "2.12"
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 sheet-css.workspace = true
 sheet-layout.workspace = true
