@@ -1,39 +1,54 @@
 //! One-way serialization: the authored DOM to HTML, the authored rules to CSS.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::{Condition, Document, Namespace, Node, NodeId, Props, StyleSheet, frames, interactions};
+use crate::{Condition, Document, Namespace, Node, NodeId, Props, StyleRule, StyleSheet, frames, interactions};
 
 fn escape_text(s: &str, out: &mut String) {
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            _ => out.push(c),
-        }
+    let mut last = 0;
+    for (i, b) in s.bytes().enumerate() {
+        let esc = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            _ => continue,
+        };
+        out.push_str(&s[last..i]);
+        out.push_str(esc);
+        last = i + 1;
     }
+    out.push_str(&s[last..]);
 }
 
 fn escape_attr(s: &str, out: &mut String) {
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '"' => out.push_str("&quot;"),
-            '<' => out.push_str("&lt;"),
-            _ => out.push(c),
-        }
+    let mut last = 0;
+    for (i, b) in s.bytes().enumerate() {
+        let esc = match b {
+            b'&' => "&amp;",
+            b'"' => "&quot;",
+            b'<' => "&lt;",
+            _ => continue,
+        };
+        out.push_str(&s[last..i]);
+        out.push_str(esc);
+        last = i + 1;
     }
+    out.push_str(&s[last..]);
 }
 
 /// Tailwind v3's browser build: its scales match the ones Sheet reads and writes.
 const TAILWIND_CDN: &str = "https://cdn.tailwindcss.com/3.4.17";
 
-const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
+use crate::html::VOID;
 
-fn declarations<K: std::fmt::Display>(map: &std::collections::BTreeMap<K, String>) -> String {
-    map.iter().map(|(k, v)| format!("{k}:{v}")).collect::<Vec<_>>().join(";")
+fn write_escaped_declarations<K: AsRef<str>>(map: &std::collections::BTreeMap<K, String>, out: &mut String) {
+    for (i, (k, v)) in map.iter().enumerate() {
+        if i > 0 { out.push(';'); }
+        escape_attr(k.as_ref(), out);
+        out.push(':');
+        escape_attr(v, out);
+    }
 }
 
 /// Presentation changes shared by the HTML and React writers. They only apply to
@@ -136,37 +151,51 @@ impl Document {
                     escape_attr(&e.id, out);
                     out.push('"');
                 }
-                let mut attributes = e.attributes.clone();
-                attributes.remove(interactions::ID_ATTRIBUTE);
-                if html.play_ids {
-                    attributes.insert(interactions::ID_ATTRIBUTE.into(), e.id.clone());
-                }
                 let mut styles = Cow::Borrowed(&e.styles);
                 if let Some(placement) = html.layout.get(id) {
                     placement.apply(styles.to_mut());
                 }
-                // Tailwind: styles as utilities beside the classes kept for variants.
-                if html.tailwind {
-                    attributes.remove(crate::tailwind::MARK);
-                    let tw = crate::tailwind::classes(&styles);
-                    let class = [attributes.remove("class").unwrap_or_default(), tw].into_iter().filter(|c| !c.is_empty()).collect::<Vec<_>>().join(" ");
-                    if !class.is_empty() {
-                        attributes.insert("class".into(), class);
+                if !html.tailwind && !html.play_ids {
+                    for (k, v) in &e.attributes {
+                        let k = k.as_str();
+                        if k == interactions::ID_ATTRIBUTE || k == crate::frames::DEVICE_ATTRIBUTE || k == crate::export_presets::ATTRIBUTE {
+                            continue;
+                        }
+                        out.push(' ');
+                        out.push_str(k);
+                        out.push_str("=\"");
+                        escape_attr(v, out);
+                        out.push('"');
                     }
-                }
-                for (k, v) in &attributes {
-                    if k == crate::frames::DEVICE_ATTRIBUTE || k == crate::export_presets::ATTRIBUTE {
-                        continue;
+                } else {
+                    let mut attributes = e.attributes.clone();
+                    attributes.remove(interactions::ID_ATTRIBUTE);
+                    if html.play_ids {
+                        attributes.insert(interactions::ID_ATTRIBUTE.into(), e.id.clone());
                     }
-                    out.push(' ');
-                    out.push_str(k);
-                    out.push_str("=\"");
-                    escape_attr(v, out);
-                    out.push('"');
+                    // Tailwind: styles as utilities beside the classes kept for variants.
+                    if html.tailwind {
+                        attributes.remove(crate::tailwind::MARK);
+                        let tw = crate::tailwind::classes(&styles);
+                        let class = [attributes.remove("class").unwrap_or_default(), tw].into_iter().filter(|c| !c.is_empty()).collect::<Vec<_>>().join(" ");
+                        if !class.is_empty() {
+                            attributes.insert("class".into(), class);
+                        }
+                    }
+                    for (k, v) in &attributes {
+                        if k == crate::frames::DEVICE_ATTRIBUTE || k == crate::export_presets::ATTRIBUTE {
+                            continue;
+                        }
+                        out.push(' ');
+                        out.push_str(k);
+                        out.push_str("=\"");
+                        escape_attr(v, out);
+                        out.push('"');
+                    }
                 }
                 if !html.tailwind && !styles.is_empty() {
                     out.push_str(" style=\"");
-                    escape_attr(&declarations(&styles), out);
+                    write_escaped_declarations(&styles, out);
                     out.push('"');
                 }
                 out.push('>');
@@ -227,8 +256,22 @@ impl Document {
     }
 
     /// Every stylesheet in cascade order; rules sharing conditions share one at-rule block.
+    /// A declaration that a later rule repeats exactly is written once, where it takes effect.
     pub fn to_css(&self) -> String {
-        self.ordered_stylesheets().into_iter().map(sheet_css).collect()
+        sheets_css(&self.ordered_stylesheets().into_iter().map(StyleSheet::ordered_rules).collect::<Vec<_>>())
+    }
+
+    /// Like `to_css`, keeping only rules and declarations accepted by the filters without
+    /// cloning the document or its stylesheets.
+    pub fn to_css_filtered(
+        &self,
+        keep_rule: impl Fn(&StyleRule) -> bool,
+        keep_decl: impl Fn(&StyleRule, &str) -> bool,
+    ) -> String {
+        let sheets: Vec<Vec<&StyleRule>> = self.ordered_stylesheets().into_iter().map(|sheet| {
+            sheet.ordered_rules().into_iter().filter(|r| keep_rule(r)).collect()
+        }).collect();
+        sheets_css_filtered(&sheets, &keep_decl)
     }
 
     /// Every stylesheet but Sheet's Tailwind ones, which real Tailwind replaces.
@@ -237,13 +280,14 @@ impl Document {
     }
 
     pub(crate) fn browser_css(&self, tailwind: bool) -> String {
-        self.ordered_stylesheets().into_iter().filter(|s| !tailwind || s.name != crate::tailwind::BASE_STYLESHEET).map(|sheet| {
-            if !tailwind || sheet.name != crate::tailwind::STYLESHEET {
-                return sheet_css(sheet);
+        let sheets: Vec<_> = self.ordered_stylesheets().into_iter().filter(|s| !tailwind || s.name != crate::tailwind::BASE_STYLESHEET).map(|sheet| {
+            let mut rules = sheet.ordered_rules();
+            if tailwind && sheet.name == crate::tailwind::STYLESHEET {
+                rules.retain(|r| r.conditions.iter().any(|c| matches!(c, Condition::Keyframes { .. })));
             }
-            let rules: Vec<_> = sheet.ordered_rules().into_iter().filter(|r| r.conditions.iter().any(|c| matches!(c, Condition::Keyframes { .. }))).collect();
-            rule_css(&rules)
-        }).collect()
+            rules
+        }).collect();
+        sheets_css(&sheets)
     }
 
     /// A self-contained page: the document's CSS (scoped as the editor scopes it) and DOM.
@@ -338,25 +382,125 @@ fn prelude(c: &Condition) -> String {
     }
 }
 
-fn sheet_css(sheet: &StyleSheet) -> String {
-    rule_css(&sheet.ordered_rules())
+type Declaration<'a> = (&'a str, &'a [Condition], &'a str, &'a str);
+
+fn is_keyframes(conditions: &[Condition]) -> bool {
+    conditions.iter().any(|c| matches!(c, Condition::Keyframes { .. }))
 }
 
-fn rule_css(rules: &[&crate::StyleRule]) -> String {
-    let mut out = String::new();
-    let mut i = 0;
-    while i < rules.len() {
-        let conditions = &rules[i].conditions;
-        let mut j = i;
-        let mut inner = String::new();
-        while j < rules.len() && &rules[j].conditions == conditions {
-            let styles = &rules[j].declarations;
-            let css = declarations(styles);
-            inner.push_str(&format!("{}{{{css}}}", rules[j].selector));
-            j += 1;
+/// The last rule to make each declaration under a repeated (selector, conditions) pair. An
+/// earlier copy can never win, since only the order of the two differs. Keyframes are left out:
+/// a later `@keyframes` replaces an earlier one whole. Returns empty when no selector repeats.
+fn last_declared<'a>(
+    sheets: &[Vec<&'a StyleRule>],
+    keep_decl: &impl Fn(&StyleRule, &str) -> bool,
+) -> HashMap<Declaration<'a>, usize> {
+    let total: usize = sheets.iter().map(Vec::len).sum();
+    if total <= 1 { return HashMap::new(); }
+    let mut seen = HashSet::<(&'a str, &'a [Condition])>::with_capacity(total);
+    let mut repeated = HashSet::<(&'a str, &'a [Condition])>::new();
+    for rule in sheets.iter().flatten() {
+        if is_keyframes(&rule.conditions) { continue; }
+        let key = (rule.selector.as_str(), rule.conditions.as_slice());
+        if !seen.insert(key) {
+            repeated.insert(key);
         }
-        out.push_str(&conditions.iter().rev().fold(inner, |wrapped, c| format!("{}{{{wrapped}}}", prelude(c))));
-        i = j;
+    }
+    if repeated.is_empty() { return HashMap::new(); }
+    let mut last = HashMap::new();
+    for (at, rule) in sheets.iter().flatten().enumerate() {
+        let key = (rule.selector.as_str(), rule.conditions.as_slice());
+        if !repeated.contains(&key) { continue; }
+        for (name, value) in &rule.declarations {
+            if keep_decl(rule, name.as_str()) {
+                last.insert((key.0, key.1, name.as_str(), value.as_str()), at);
+            }
+        }
+    }
+    last
+}
+
+fn write_rule(
+    rule: &StyleRule,
+    at: usize,
+    last: &HashMap<Declaration<'_>, usize>,
+    keep_decl: &impl Fn(&StyleRule, &str) -> bool,
+    keep_originally_empty: bool,
+    out: &mut String,
+) {
+    let start = out.len();
+    let dedup = !last.is_empty() && !is_keyframes(&rule.conditions);
+    let mut wrote = false;
+    for (name, value) in &rule.declarations {
+        if !keep_decl(rule, name.as_str()) { continue; }
+        if dedup && last.get(&(rule.selector.as_str(), rule.conditions.as_slice(), name.as_str(), value.as_str()))
+            .is_some_and(|&latest| latest != at)
+        {
+            continue;
+        }
+        if !wrote {
+            out.push_str(&rule.selector);
+            out.push('{');
+            wrote = true;
+        } else {
+            out.push(';');
+        }
+        out.push_str(name.as_str());
+        out.push(':');
+        out.push_str(value);
+    }
+    if wrote {
+        out.push('}');
+    } else if keep_originally_empty && rule.declarations.is_empty() {
+        out.push_str(&rule.selector);
+        out.push_str("{}");
+    } else {
+        out.truncate(start);
+    }
+}
+
+fn sheets_css(sheets: &[Vec<&StyleRule>]) -> String {
+    sheets_css_inner(sheets, &|_, _| true, true)
+}
+
+fn sheets_css_filtered(sheets: &[Vec<&StyleRule>], keep_decl: &impl Fn(&StyleRule, &str) -> bool) -> String {
+    sheets_css_inner(sheets, keep_decl, false)
+}
+
+fn sheets_css_inner(
+    sheets: &[Vec<&StyleRule>],
+    keep_decl: &impl Fn(&StyleRule, &str) -> bool,
+    keep_originally_empty: bool,
+) -> String {
+    let last = last_declared(sheets, keep_decl);
+    let mut out = String::new();
+    let mut at = 0;
+    for rules in sheets {
+        for run in rules.chunk_by(|a, b| a.conditions == b.conditions) {
+            let conditions = &run[0].conditions;
+            if conditions.is_empty() {
+                for rule in run {
+                    write_rule(rule, at, &last, keep_decl, keep_originally_empty, &mut out);
+                    at += 1;
+                }
+            } else {
+                let mut inner = String::new();
+                for rule in run {
+                    write_rule(rule, at, &last, keep_decl, keep_originally_empty, &mut inner);
+                    at += 1;
+                }
+                if !inner.is_empty() {
+                    for c in conditions {
+                        out.push_str(&prelude(c));
+                        out.push('{');
+                    }
+                    out.push_str(&inner);
+                    for _ in conditions {
+                        out.push('}');
+                    }
+                }
+            }
+        }
     }
     out
 }

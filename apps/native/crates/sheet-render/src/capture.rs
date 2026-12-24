@@ -14,6 +14,7 @@ use sheet_layout::Layout;
 use sheet_model::Document;
 use sheet_model::{annotations::Markup, pages::PageId};
 
+use crate::outline::page_region;
 use crate::paint::{BoxTransform, DisplayLists, Paint, content_bounds};
 use crate::text_host::color;
 use crate::{lay_out_in, page_box, page_of};
@@ -112,12 +113,6 @@ pub(crate) struct Scene {
 }
 
 pub use sheet_shaders::Frames;
-
-impl crate::Media for Frames {
-    fn frame(&self, node: &str) -> Option<rune::Pixels> {
-        self.nodes.get(node).cloned()
-    }
-}
 
 /// Prefer a single artboard when fitting the whole page would make it tiny.
 /// Keep groups of loose layers and overlapping compositions together.
@@ -289,13 +284,6 @@ fn retain_gpu(gpu: &Arc<Gpu>) {
         static LOCAL: RefCell<Option<Arc<Gpu>>> = const { RefCell::new(None) };
     }
     LOCAL.with_borrow_mut(|slot| *slot = Some(gpu.clone()));
-}
-
-/// An open page is a coordinate system. Its layout box is not an output edge.
-fn page_region(doc: &Document, page: &PageId, layout: &Layout, size: (f32, f32)) -> [f32; 4] {
-    let root = page.as_ref().filter(|_| !doc.is_bounded_page(page))
-        .and_then(|id| layout.by_node.get(id).copied()).unwrap_or(0);
-    crate::paint::content_bounds_in(layout, root).unwrap_or([0., 0., size.0, size.1])
 }
 
 /// The region and background a capture of `opts.root` shows, with the layout it comes from.

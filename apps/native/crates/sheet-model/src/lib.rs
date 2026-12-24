@@ -23,6 +23,7 @@ mod key;
 pub mod component_sync;
 pub mod merge;
 pub mod frames;
+pub mod guest;
 mod layer_state;
 mod nodes;
 pub mod ops;
@@ -46,6 +47,7 @@ pub use key::{Key, Props};
 pub const SCHEMA_VERSION: u32 = 3;
 /// Shared safety ceiling for imports, edits, parsing and repository snapshots.
 pub const MAX_NODES: usize = 250_000;
+pub const MAX_ELEMENT_DEPTH: usize = 128;
 pub const PAGE_ATTRIBUTE: &str = "data-sheet-page";
 pub const NAME_ATTRIBUTE: &str = "data-name";
 pub const STAGE_MAIN_KEY: &str = "main";
@@ -135,7 +137,7 @@ impl Node {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Condition {
     Media { query: String },
@@ -253,6 +255,7 @@ pub enum ParseError {
     NotWebModel { model: String },
     UnsupportedSchema { version: u32 },
     TooManyNodes { count: usize },
+    TooDeep,
     BrokenTree { node: NodeId, detail: &'static str },
 }
 
@@ -264,6 +267,7 @@ impl std::fmt::Display for ParseError {
             ParseError::NotWebModel { model } => write!(f, "the design uses the `{model}` model, which this app cannot open; only `web` documents are supported"),
             ParseError::UnsupportedSchema { version } => write!(f, "the document is schema version {version}; this build reads version {SCHEMA_VERSION}. Update the app to open it"),
             ParseError::TooManyNodes { count } => write!(f, "the document has {count} nodes, over the {MAX_NODES} limit"),
+            ParseError::TooDeep => write!(f, "the document exceeds {MAX_ELEMENT_DEPTH} nested elements. Inspect it with getWebDocument, then use node.move in one applyWebTransaction to move deep layers closer to the root"),
             ParseError::BrokenTree { node, detail } => write!(f, "node `{node}` {detail}; the document was not opened so nothing was changed"),
         }
     }
@@ -277,6 +281,7 @@ pub struct Index {
     /// All parentless nodes in order, including component template roots.
     roots: Vec<NodeId>,
     children: HashMap<NodeId, Vec<NodeId>>,
+    too_deep: std::sync::OnceLock<bool>,
 }
 
 impl Index {
@@ -287,8 +292,14 @@ impl Index {
 
 impl Document {
     pub fn parse(json: &str) -> Result<Document, ParseError> {
+        let doc = Self::parse_for_inspection(json)?;
+        doc.check_depth()?;
+        Ok(doc)
+    }
+
+    pub fn parse_for_inspection(json: &str) -> Result<Document, ParseError> {
         let doc: Document = serde_json::from_str(json).map_err(ParseError::Json)?;
-        doc.validate_tree()?;
+        doc.validate_structure()?;
         Ok(doc)
     }
 
@@ -315,6 +326,11 @@ impl Document {
 
     /// Checks the shape a parsed or merged document must have.
     pub fn validate_tree(&self) -> Result<(), ParseError> {
+        self.validate_structure()?;
+        self.check_depth()
+    }
+
+    fn validate_structure(&self) -> Result<(), ParseError> {
         if self.model != "web" {
             return Err(ParseError::NotWebModel { model: self.model.clone() });
         }
@@ -338,6 +354,34 @@ impl Document {
             }
         }
         self.check_code_components().map_err(ParseError::Component)
+    }
+
+    fn check_depth(&self) -> Result<(), ParseError> {
+        if self.too_deep() { Err(ParseError::TooDeep) } else { Ok(()) }
+    }
+
+    fn too_deep(&self) -> bool {
+        if self.nodes.len() <= MAX_ELEMENT_DEPTH {
+            return false;
+        }
+        let index = self.index();
+        *index.too_deep.get_or_init(|| {
+            if index.children.len() < MAX_ELEMENT_DEPTH {
+                return false;
+            }
+            let mut stack = vec![(index.roots.as_slice(), 1)];
+            while let Some((siblings, depth)) = stack.pop() {
+                for id in siblings {
+                    if depth > MAX_ELEMENT_DEPTH && self.element(id).is_some() {
+                        return true;
+                    }
+                    if let Some(children) = index.children.get(id) {
+                        stack.push((children, depth + 1));
+                    }
+                }
+            }
+            false
+        })
     }
 
     pub fn index(&self) -> std::sync::Arc<Index> {
@@ -417,12 +461,28 @@ impl Document {
 /// A fresh id with `prefix`, unique within this process and across restarts.
 pub fn new_id(prefix: &str) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
+    #[cfg(not(target_arch = "wasm32"))]
     use std::time::{SystemTime, UNIX_EPOCH};
+    #[cfg(target_arch = "wasm32")]
+    use web_time::{SystemTime, UNIX_EPOCH};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let mixed = (nanos as u64) ^ (u64::from(std::process::id()) << 32) ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mixed = (nanos as u64) ^ (u64::from(process_salt()) << 32) ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     format!("{prefix}_{:016x}{:016x}", mixed, n.wrapping_add(nanos as u64).rotate_left(17))
+}
+
+/// Keeps ids apart when two processes make one at the same moment.
+#[cfg(not(target_arch = "wasm32"))]
+fn process_salt() -> u32 {
+    std::process::id()
+}
+
+/// Two guests' pages can start in the same millisecond, and a page has no process id.
+#[cfg(target_arch = "wasm32")]
+fn process_salt() -> u32 {
+    static SALT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *SALT.get_or_init(|| (js_sys::Math::random() * f64::from(u32::MAX)) as u32)
 }
 
 #[cfg(test)]

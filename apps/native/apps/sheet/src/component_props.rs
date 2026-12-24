@@ -34,8 +34,8 @@ pub struct Bound {
     pub component: Component,
 }
 
-/// The document revision and branch a pending edit was planned against.
-pub type Base = (i64, Option<String>);
+/// The document revision a pending edit was planned against.
+pub type Base = i64;
 
 pub struct ResetPreview {
     base: Base,
@@ -54,20 +54,20 @@ pub fn reset_dialog(t: &crate::theme::Theme, preview: &ResetPreview) -> rune::El
     };
     let mut list = col().key("reset-preview/list").w_full().max_h(244.0).scroll(ScrollSpec::default());
     for change in &preview.changes {
-        let title = format!("{} · {}", change.action, change.layer);
+        let title = format!("{} · {}", crate::i18n::message(&change.action.to_string()), change.layer);
         list = list.child(col().w_full().py(6.0).gap(3.0)
             .child(label(title, ty::MEDIUM, t.ink).truncate().w_full())
-            .children((!change.detail.is_empty()).then(|| label(change.detail.clone(), ty::SM, t.muted_fg).wrap().w_full())));
+            .children((!change.detail.is_empty()).then(|| label(crate::i18n::message(&change.detail), ty::SM, t.muted_fg).wrap().w_full())));
     }
     let title = &preview.transaction.label;
-    let body = col().key("reset-preview/content").role("dialog").label(title.clone()).modal(true, dismiss)
+    let body = col().key("reset-preview/content").role("dialog").label(crate::i18n::message(title)).modal(true, dismiss)
         .w(396.0).padding(18.0).gap(10.0)
-        .child(label(title.clone(), ty::TITLE, t.ink).w_full().truncate())
-        .child(label("Review these changes. The instance stays in place and keeps its source link.", ty::SM, t.muted_fg).wrap().w_full())
+        .child(label(crate::i18n::message(title), ty::TITLE, t.ink).w_full().truncate())
+        .child(label(tr!("Review these changes. The instance stays in place and keeps its source link."), ty::SM, t.muted_fg).wrap().w_full())
         .child(list)
         .child(row().w_full().items_center().gap(8.0).child(el().grow(1.0))
-            .child(ghost(t, "reset-preview/cancel", "Cancel").autofocus().on_press(dismiss))
-            .child(primary(t, "reset-preview/apply", "Reset").on_press(|s: &mut App| s.with_editor(|e, db| e.apply_reset(db)))));
+            .child(ghost(t, "reset-preview/cancel", tr!("Cancel")).autofocus().on_press(dismiss))
+            .child(primary(t, "reset-preview/apply", tr!("Reset")).on_press(|s: &mut App| s.with_editor(|e, db| e.apply_reset(db)))));
     modal(t, "reset-preview", body, dismiss)
 }
 
@@ -78,8 +78,7 @@ impl Editor {
     pub fn component_request(&self, id: &str, action: &str) -> Result<String, String> {
         let instance = self.doc.instances.get(id).ok_or("Select the instance again before copying a request.")?;
         let component = self.doc.components.get(&instance.component_id).ok_or("The component is no longer available.")?;
-        let draft = self.branch.as_ref().map(|b| format!(", draftId {}", b.id)).unwrap_or_default();
-        let read = format!("Read getComponent for Sheet designId {}{draft}, instanceId {id}.", self.design.id);
+        let read = format!("Read getComponent for Sheet designId {}, instanceId {id}.", self.design.id);
         if action == "connect" {
             return Ok(format!("{read} Help me connect this component to my project. Compare the definition with the repository, preserve the existing Sheet componentId and instances, and show me any differences before using importComponent. Don't edit files or replace local work without my approval."));
         }
@@ -152,7 +151,7 @@ impl Editor {
     }
 
     fn edit_base(&self) -> Base {
-        (self.revision(), self.branch.as_ref().map(|b| b.id.clone()))
+        self.revision()
     }
 
     pub fn apply_reset(&mut self, db: &Db) {

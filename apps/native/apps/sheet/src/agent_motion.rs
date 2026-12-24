@@ -9,7 +9,8 @@ use reveal::Reveal;
 pub(crate) use badge::{badges, width as badges_width};
 
 use std::cell::Cell;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use rune::time::Instant;
 
 use rune::{Color, Live, Tx};
 use sheet_css::StyledTree;
@@ -117,14 +118,10 @@ impl Editor {
     /// Parked tabs only need the revision and author, never a layout or a copy
     /// of the document. Standalone MCP processes do not share live presence.
     pub fn refresh_tab_activity(&mut self, db: &Db, now: i64) -> Result<(), sheet_db::DbError> {
-        let draft = self.branch.as_ref().map(|b| b.id.as_str());
-        let revision = match draft {
-            Some(id) => db.draft_revision(&self.design.id, id)?,
-            None => db.revision(&self.design.id)?,
-        };
+        let revision = db.revision(&self.design.id)?;
         if let Some(rev) = revision.filter(|&rev| rev > self.revision())
             && self.agent_motion.parked_edit.is_none_or(|(seen, _)| seen != rev)
-            && db.recent_agent_edit(&self.design.id, draft, rev)?.is_some()
+            && db.recent_agent_edit(&self.design.id, rev)?.is_some()
         {
             self.agent_motion.parked_edit = Some((rev, now));
         }
@@ -221,9 +218,6 @@ impl Editor {
 
     fn agent_targets(&self, a: &Activity) -> Vec<Area> {
         let Some(intent) = &a.intent else { return Vec::new() };
-        if intent.draft.as_deref() != self.branch.as_ref().map(|b| b.id.as_str()) {
-            return Vec::new();
-        }
         let page_scoped = matches!(intent.target, Target::Page | Target::Frame(_)) || a.tool == "getSelection";
         if (page_scoped || intent.page.is_some()) && intent.page != self.page {
             return Vec::new();
@@ -289,11 +283,7 @@ impl Editor {
     }
 
     fn connected_here(&self) -> impl Iterator<Item = &Activity> {
-        let branch = self.branch.as_ref().map(|b| b.id.as_str());
-        self.agents
-            .iter()
-            .map(|a| a.as_ref())
-            .filter(move |a| a.intent.as_ref().is_none_or(|i| i.draft.as_deref() == branch))
+        self.agents.iter().map(|a| a.as_ref())
     }
 
     fn working_here(&self, now: i64) -> impl Iterator<Item = &Activity> {
@@ -313,9 +303,7 @@ impl Editor {
     fn working_edits(&self, now: i64) -> impl Iterator<Item = &RecentEdit> {
         self.agent_motion.recent.iter().filter(move |edit| {
             now - edit.at_ms < dither::LINGER_MS && !self.agents.iter().any(|a| {
-                a.agent.name == edit.agent.name && (a.intent.as_ref().is_some_and(|i| {
-                    i.draft.as_deref() != self.branch.as_ref().map(|b| b.id.as_str())
-                }) || (writes(a) && edit.call != Some(a.call)))
+                a.agent.name == edit.agent.name && writes(a) && edit.call != Some(a.call)
             })
         })
     }
@@ -471,8 +459,7 @@ impl Editor {
         if self.prototype.is_some() || self.revision() == revision {
             return true;
         }
-        let draft = self.branch.as_ref().map(|b| b.id.as_str());
-        let edits = match db.recent_agent_edits(&self.design.id, draft, revision, self.revision()) {
+        let edits = match db.recent_agent_edits(&self.design.id, revision, self.revision()) {
             Ok(edits) if edits.is_empty() => return true,
             Ok(edits) => edits,
             Err(e) => {
@@ -677,7 +664,7 @@ impl AgentMotion {
         }
     }
 
-    /// Ends a camera flight where it is, for a page or draft change.
+    /// Ends a camera flight where it is, for a page change.
     pub fn land(&mut self) {
         self.glide = None;
         self.followed = None;
@@ -785,13 +772,13 @@ mod tests {
         let second = ed.page.clone();
         let first = Agent { session: "a".into(), kind: AgentKind::Codex, name: "Codex".into() };
         let other = Agent { session: "b".into(), kind: AgentKind::Codex, name: "Codex 2".into() };
-        let write = |agent, page, draft| presence.begin(&design, agent, "writeHtml", &[], Some(Intent {
-            draft, page, target: Target::Canvas,
+        let write = |agent, page| presence.begin(&design, agent, "writeHtml", &[], Some(Intent {
+            page, target: Target::Canvas,
         }));
-        let call = write(&first, second.clone(), None);
+        let call = write(&first, second.clone());
         ed.observe_agents(&presence, sheet_db::now_ms());
         presence.complete(&design, call, true);
-        write(&other, None, None);
+        write(&other, None);
         let between_calls = sheet_db::now_ms() + dither::LINGER_MS + 1;
         ed.observe_agents(&presence, between_calls);
         assert!(!ed.agent_on_page(&second, between_calls), "completed work stops dithering");
@@ -800,9 +787,6 @@ mod tests {
         presence.finish(&design, &first.session);
         ed.observe_agents(&presence, sheet_db::now_ms());
         assert_eq!(ed.page, None, "a top-level write without a page id belongs on Page 1");
-        write(&first, second, Some("other-draft".into()));
-        ed.observe_agents(&presence, sheet_db::now_ms());
-        assert_eq!(ed.page, None);
     }
 
     #[test]
@@ -817,7 +801,7 @@ mod tests {
         let first = Agent { session: "first".into(), kind: AgentKind::Codex, name: "Codex".into() };
         let second = Agent { session: "second".into(), kind: AgentKind::Codex, name: "Codex 2".into() };
         let write = |agent, page| presence.begin(&design, agent, "writeHtml", &[], Some(Intent {
-            draft: None, page, target: Target::Canvas,
+            page, target: Target::Canvas,
         }));
         let mut rt = rune::Runtime::new(app, crate::view, (1200., 800.), rune::Env::default());
         rt.poll = Some(crate::poll);
@@ -936,7 +920,7 @@ mod tests {
         let presence = app.presence.clone();
         let agent = Agent { session: "s".into(), kind: AgentKind::Claude, name: "Claude".into() };
         let start = || presence.begin(&design, &agent, "getSelection", &[], Some(Intent {
-            draft: None, page: None, target: Target::Canvas,
+            page: None, target: Target::Canvas,
         }));
         let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
         rt.frame(0.);
@@ -1000,7 +984,7 @@ mod tests {
             ed.selected = None;
             let codex = Agent { session: "mark".into(), kind: AgentKind::Codex, name: "Codex".into() };
             let target = Target::Layers(ids[..2].to_vec());
-            presence.begin(&ed.design.id, &codex, "writeHtml", &[], Some(Intent { draft: None, page: None, target }));
+            presence.begin(&ed.design.id, &codex, "writeHtml", &[], Some(Intent { page: None, target }));
         });
         rt.frame(0.016);
         rt.frame(0.25);
@@ -1036,7 +1020,7 @@ mod tests {
             // Look far away from the frame.
             ed.set_camera([-40_000., -40_000.], 1.);
             let codex = Agent { session: "follow".into(), kind: AgentKind::Codex, name: "Codex".into() };
-            let intent = Intent { draft: None, page: None, target: Target::Layers(vec![id.clone()]) };
+            let intent = Intent { page: None, target: Target::Layers(vec![id.clone()]) };
             presence.begin(&design, &codex, "writeHtml", &[], Some(intent));
             assert!(ed.observe_agents(&presence, sheet_db::now_ms()));
             assert!(ed.agent_motion.following());
@@ -1081,12 +1065,12 @@ mod tests {
             let design = ed.design.id.clone();
             let codex = Agent { session: "pages".into(), kind: AgentKind::Codex, name: "Codex".into() };
             // A read on the other page leaves you where you are.
-            let read = Intent { draft: None, page: None, target: Target::Layers(vec![frame.clone()]) };
+            let read = Intent { page: None, target: Target::Layers(vec![frame.clone()]) };
             presence.begin(&design, &codex, "getComputedStyles", &[], Some(read));
             ed.observe_agents(&presence, sheet_db::now_ms());
             assert_eq!(ed.page, None);
             // A write there takes you along.
-            let write = Intent { draft: None, page: None, target: Target::Layers(vec![frame.clone()]) };
+            let write = Intent { page: None, target: Target::Layers(vec![frame.clone()]) };
             presence.begin(&design, &codex, "writeHtml", &[], Some(write));
             assert!(ed.observe_agents(&presence, sheet_db::now_ms()));
             assert_eq!(ed.page, other, "following switched to the agent's page");
@@ -1097,7 +1081,7 @@ mod tests {
             ed.set_page(None);
             ed.agent_motion.camera_input(tx);
             presence.begin(&design, &codex, "applyWebTransaction", &[], Some(Intent {
-                draft: None, page: None, target: Target::Layers(vec![frame]),
+                page: None, target: Target::Layers(vec![frame]),
             }));
             ed.observe_agents(&presence, sheet_db::now_ms());
             assert_eq!(ed.page, None, "a paused follow never changes the page");
@@ -1131,7 +1115,7 @@ mod tests {
             // Back on Page 1, a completed writeHtml naming that page by id brings you there.
             ed.set_page(None);
             let write = presence.begin(&design, &claude, "writeHtml", &[], Some(Intent {
-                draft: None, page: Some(page.clone()), target: Target::Canvas,
+                page: Some(page.clone()), target: Target::Canvas,
             }));
             presence.complete(&design, write, true);
             ed.observe_agents(&presence, sheet_db::now_ms());
@@ -1154,7 +1138,7 @@ mod tests {
         rt.frame(0.);
         rt.frame(0.02);
         let codex = Agent { session: "sheet_test".into(), kind: AgentKind::Codex, name: "Codex".into() };
-        let intent = Intent { draft: None, page: None, target: Target::Layers(vec![id.clone()]) };
+        let intent = Intent { page: None, target: Target::Layers(vec![id.clone()]) };
         let call = presence.begin(&design, &codex, "writeHtml", &[], Some(intent));
         rt.update(|app, tx| {
             let ed = app.editor_mut().expect("editor");
@@ -1193,12 +1177,12 @@ mod tests {
                 ed.agent_motion.step(tx);
                 assert!(alpha.get() > 0.1 && alpha.get() < 1.);
                 let progress = alpha.get();
-                let read = Intent { draft: None, page: None, target: Target::Layers(vec![child]) };
+                let read = Intent { page: None, target: Target::Layers(vec![child]) };
                 presence.begin(&design, &codex, "getComputedStyles", &[], Some(read));
                 assert!(ed.observe_agents(&presence, sheet_db::now_ms()));
                 ed.agent_motion.step(tx);
                 assert!(alpha.get() >= progress, "a following inspection cannot rewind an edit");
-                let elsewhere = Intent { draft: None, page: Some("another".into()), target: Target::Page };
+                let elsewhere = Intent { page: Some("another".into()), target: Target::Page };
                 presence.begin(&design, &codex, "applyWebTransaction", &[], Some(elsewhere));
                 assert!(ed.observe_agents(&presence, sheet_db::now_ms()));
                 assert!(matches!(ed.agent_motion.trace.as_ref().expect("last trace").phase, Beat::Inspected(_)));
@@ -1258,7 +1242,7 @@ mod tests {
                 db.apply(&design, ed.revision(), &change("#abd"), "Codex").expect("agent change");
                 assert!(ed.reload_external(db));
                 assert_eq!(
-                    db.recent_agent_edit(&design, None, ed.revision()).expect("author").as_deref(),
+                    db.recent_agent_edit(&design, ed.revision()).expect("author").as_deref(),
                     Some("Codex")
                 );
                 assert_ne!(before.nodes.get(&id), ed.doc.nodes.get(&id));
@@ -1271,14 +1255,12 @@ mod tests {
                 db.apply(&design, ed.revision(), &change("#bcd"), "editor").expect("person");
                 assert!(ed.reload_external(db));
                 assert!(ed.agent_motion.trace.is_none());
-                let draft = db.create_draft(&design, "Proposal").expect("branch");
-                ed.switch_branch(db, Some(&draft.id));
-                db.apply_draft_tx_as(&design, &draft.id, ed.revision(), &change("#bce"), "Codex").expect("draft");
+                db.apply(&design, ed.revision(), &change("#bce"), "Codex").expect("agent change");
                 assert!(ed.reload_external(db));
                 assert!(ed.agent_motion.trace.is_some());
                 ed.agent_motion.reduced.set(true);
                 ed.agent_motion.step(tx);
-                db.apply_draft_tx_as(&design, &draft.id, ed.revision(), &change("#bcf"), "Codex").expect("draft");
+                db.apply(&design, ed.revision(), &change("#bcf"), "Codex").expect("agent change");
                 assert!(ed.reload_external(db));
                 assert!(ed.agent_motion.trace.is_none());
             })

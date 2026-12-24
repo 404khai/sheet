@@ -22,17 +22,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{Live, TextEdit};
+use rune::{FileHandle, Live, TextEdit};
 use crate::motion::Motion;
 use crate::history::{Step, can_rebase};
 use sheet_css::StyledTree;
-use sheet_db::branches::{Draft, Status};
 use sheet_db::{Db, DesignSummary, ImportAsset};
 use sheet_layout::Layout;
 use sheet_model::ops::NodePatch;
 use sheet_model::clipboard::{Layers, layer_style_operation};
 use sheet_model::export_presets::{self, ExportPreset, PresetFormat};
-use sheet_model::{Document, Node, NodeId, Operation, PageId, Transaction};
+use sheet_model::{ApplyError, Document, Node, NodeId, Operation, PageId, Transaction};
 
 use sheet_render::lay_out;
 
@@ -208,14 +207,10 @@ pub struct Editor {
     pub text_field_focused: bool,
     pub name_edit: Option<TextEdit>,
     pub status: Option<String>,
+    status_format: Option<crate::i18n::Message>,
     /// Agents working in this design now, from the server's presence.
     pub agents: Vec<sheet_server::presence::Badge>,
-    pub sharing: crate::sharing::Sharing,
     pub agent_motion: crate::agent_motion::AgentMotion,
-    /// The branch being edited, or `None` for Main.
-    pub branch: Option<Draft>,
-    /// Open branches of this design (active or proposed).
-    pub branches: Vec<Draft>,
     /// What the left panel shows.
     pub left: LeftTab,
     pub pages_expanded: bool,
@@ -246,13 +241,15 @@ pub struct Editor {
     /// Lists every design's uploads instead of this design's (Settings → Shared assets).
     pub global_assets: bool,
     pub right: RightTab,
-    pub versions: Vec<sheet_db::VersionSummary>,
-    pub repository: Option<sheet_db::repository::Link>,
-    pub checkout: crate::repository::Checkout,
+    pub git: crate::repository::Log,
+    /// The project files this design syncs with.
+    pub files: Option<sheet_db::repository::projects::DesignFiles>,
+    /// The open project a library-only design could move to.
+    pub nearby_project: Option<sheet_db::repository::projects::Project>,
     pub visual_review: Option<crate::repository::VisualReview>,
-    pub version_name: TextEdit,
-    /// A version whose Restore was pressed once; the second press restores.
-    pub confirm_restore: Option<String>,
+    /// A commit whose Restore was pressed once; the second press restores, but only onto the
+    /// work that was reviewed at the first.
+    confirm_restore: Option<RestoreConfirmation>,
     pub comments: Vec<sheet_db::Comment>,
     pub comment_ui: crate::comments::ReviewUi,
     pub comment_draft: TextEdit,
@@ -265,8 +262,6 @@ pub struct Editor {
     pub figma_report: Option<crate::figma_import::Report>,
     /// Export the selection alone (else the page).
     pub export_selection: bool,
-    /// HTML, TSX and JSX exports use Tailwind classes instead of inline styles.
-    pub export_tailwind: bool,
     pub export_embed_fonts: bool,
     /// Text being edited in place on the canvas.
     pub canvas_text: Option<CanvasText>,
@@ -287,7 +282,6 @@ pub struct Editor {
     pub live_gen: u64,
     /// The page's shader boxes (id, page rect, shader, params) for a layout version.
     pub shader_boxes: (u64, Vec<(NodeId, [f32; 4], &'static sheet_shaders::Shader, sheet_shaders::Params)>),
-    pub review: Option<Review>,
     /// Where a dragged layer would land: the row under the pointer and the zone, or `None` with
     /// the pointer past the last row (the page's top level).
     pub layer_drop: Option<Option<(usize, sheet_model::pages::DropZone)>>,
@@ -385,15 +379,21 @@ pub struct Editor {
     /// The stylesheet rules that style the inspector's target, and the `@keyframes` its
     /// animation plays, for the CSS list.
     pub rules: Vec<sheet_css::rules::Matched>,
-    /// Whether the commit dialog is open.
-    pub committing: bool,
     /// Only a scratch file created in this session is eligible for automatic archival.
     pub created_here: bool,
-    /// The document the next commit counts from (the last commit, or where it began).
-    pub head: Option<Arc<Document>>,
-    /// Whether anything changed since `head`: Commit is enabled only then.
-    pub dirty: bool,
 }
+
+/// What pressing Restore a second time does: `commit` replaces the design as it was at `revision`
+/// on `branch`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreConfirmation {
+    pub commit: String,
+    pub revision: i64,
+    pub branch: Option<String>,
+}
+
+pub const RESTORE_STALE: &str = "The design changed after you pressed Restore, so the commit was not restored. Review the newer work, then press Restore again.";
+const SUPERSEDED: &str = "This edit was superseded by a change from another client. The newer work was kept.";
 
 /// A layer a drawing tool makes: where it goes (page points), whether it takes that size or
 /// sizes to its content (text), what it is, the styles beyond its place, and its children.
@@ -416,17 +416,6 @@ impl<'a> Drawn<'a> {
     }
 }
 
-/// A branch under review before it applies: the comparison and the side picked per conflict.
-#[derive(Clone, Debug)]
-pub struct Review {
-    pub comparison: sheet_db::branches::Comparison,
-    pub picks: BTreeMap<String, sheet_model::merge::Side>,
-    pub changes: Vec<crate::review::Change>,
-    pub page: usize,
-    pub thread: Option<String>,
-    pub confirm_discard: bool,
-}
-
 /// A database error as the person reads it in a toast: what happened and what to do, in
 /// sentences, without ids or operation names (those stay in the agent-facing message).
 pub fn say(e: &sheet_db::DbError) -> String {
@@ -446,7 +435,6 @@ pub fn say(e: &sheet_db::DbError) -> String {
             A::TooManyNodes => format!("This design is at its {} layer limit. Delete some layers first. {nothing}", sheet_model::MAX_NODES),
             _ => format!("The design changed under this edit, so it wasn't applied. Try it again. {nothing}"),
         },
-        sheet_db::DbError::Branch { detail, .. } => format!("{} {nothing}", sentences(detail)),
         other => other.to_string(),
     }
 }
@@ -511,7 +499,6 @@ pub struct CanvasText {
     pub edit: TextEdit,
     runs: Option<sheet_model::text_range::InlineText>,
     revision: i64,
-    branch: Option<String>,
     formatted: bool,
     pub preview_color: Option<sheet_css::Rgba>,
 }
@@ -614,51 +601,7 @@ pub enum RightTab {
     Export,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExportFormat {
-    Png,
-    Jpg,
-    Webp,
-    Svg,
-    Pdf,
-    Html,
-    Tsx,
-    Jsx,
-    Json,
-}
-
-impl ExportFormat {
-    pub const ALL: [ExportFormat; 9] = [
-        ExportFormat::Png,
-        ExportFormat::Jpg,
-        ExportFormat::Webp,
-        ExportFormat::Svg,
-        ExportFormat::Pdf,
-        ExportFormat::Html,
-        ExportFormat::Tsx,
-        ExportFormat::Jsx,
-        ExportFormat::Json,
-    ];
-
-    pub fn ext(self) -> &'static str {
-        match self {
-            ExportFormat::Png => "png",
-            ExportFormat::Jpg => "jpg",
-            ExportFormat::Webp => "webp",
-            ExportFormat::Svg => "svg",
-            ExportFormat::Pdf => "pdf",
-            ExportFormat::Html => "html",
-            ExportFormat::Tsx => "tsx",
-            ExportFormat::Jsx => "jsx",
-            ExportFormat::Json => "json",
-        }
-    }
-
-    /// A picture of the design (with a scale), rather than code.
-    pub fn is_image(self) -> bool {
-        matches!(self, ExportFormat::Png | ExportFormat::Jpg | ExportFormat::Webp | ExportFormat::Svg | ExportFormat::Pdf)
-    }
-}
+pub use sheet_server::export::{Format as ExportFormat, Request};
 
 /// A file name from a design name, as the TS export names its downloads.
 pub fn slug(name: &str) -> String {
@@ -690,6 +633,14 @@ pub struct AssetItem {
     pub name: String,
     pub size: i64,
     pub media_type: String,
+}
+
+/// Where files were dropped, kept while a browser reads them.
+pub struct Landing {
+    page: PageId,
+    parent: Option<NodeId>,
+    origin: [f32; 2],
+    at: [f32; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -762,74 +713,6 @@ pub(crate) fn next_frame_gen() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// The one top-level frame of `page` that differs between `old` and `new`, when nothing else
-/// does: a commit inside it lays out and repaints that frame alone. `None` when stylesheets,
-/// components, the page's roots or more than one frame changed, or a change is off this page.
-/// The top-level frames an edit touched, when each is placed by its own insets and so lays
-/// out alone; `None` when the edit reaches beyond frames (roots, rules, components) or
-/// touches more than half of them, where one parallel layout of the page wins.
-fn changed_frames(old: &Document, new: &Document, page: &PageId, layout: &Layout) -> Option<Vec<NodeId>> {
-    // Of the metadata only the page size lays anything out; `updated_at` moves on every save.
-    if old.roots != new.roots
-        || old.stylesheet_order != new.stylesheet_order
-        || old.metadata.page != new.metadata.page
-        || old.components != new.components
-        || old.instances != new.instances
-        || old.stylesheets != new.stylesheets
-    {
-        return None;
-    }
-    let tops = &layout.boxes.first()?.children;
-    let visible = new.visible_roots(page);
-    let top_of = |doc: &Document, id: &str| -> Option<NodeId> {
-        let mut at = id;
-        loop {
-            if layout.by_node.get(at).is_some_and(|b| tops.contains(b)) {
-                return visible.iter().any(|v| v == at).then(|| at.to_owned());
-            }
-            at = doc.nodes.get(at)?.parent_id()?;
-        }
-    };
-    let most = (tops.len() / 2).max(1);
-    let mut frames: Vec<NodeId> = Vec::new();
-    let mut note = |top: Option<NodeId>| -> Option<()> {
-        let top = top?;
-        if !frames.contains(&top) {
-            if frames.len() == most {
-                return None;
-            }
-            frames.push(top);
-        }
-        Some(())
-    };
-    for (id, node) in new.nodes.iter() {
-        match old.nodes.get(id) {
-            Some(before) if std::ptr::eq(before, node) || before == node => {}
-            Some(_) => {
-                note(top_of(old, id))?;
-                note(top_of(new, id))?;
-            }
-            None => note(top_of(new, id))?,
-        }
-    }
-    if !Arc::ptr_eq(&old.index(), &new.index()) {
-        for id in old.nodes.keys().filter(|id| !new.nodes.contains_key(*id)) {
-            note(top_of(old, id))?;
-        }
-    }
-    // A frame without an inset on each axis takes its static position from the siblings
-    // before it, which a layout of the frame alone doesn't have.
-    (!frames.is_empty() && frames.iter().all(|f| placed(old, f) && placed(new, f))).then_some(frames)
-}
-
-/// Whether `id` has an inset on both axes in its own styles, so it sits where they say
-/// whatever its siblings are. Insets from rules aren't read: such frames lay the page out.
-fn placed(doc: &Document, id: &str) -> bool {
-    let Some(Node::Element(e)) = doc.nodes.get(id) else { return false };
-    let set = |k: &str| e.styles.get(k).is_some_and(|v| !v.trim().is_empty() && v.trim() != "auto");
-    set("inset") || ((set("top") || set("bottom")) && (set("left") || set("right")))
-}
-
 pub(crate) fn fmt_px(v: f32) -> String {
     let r = (v * 100.0).round() / 100.0;
     if r.fract() == 0.0 { format!("{}px", r as i64) } else { format!("{r}px") }
@@ -897,11 +780,9 @@ impl Editor {
             text_field_focused: false,
             name_edit: None,
             status: None,
+            status_format: None,
             agents: Vec::new(),
-            sharing: Default::default(),
             agent_motion: Default::default(),
-            branch: None,
-            branches: Vec::new(),
             left: LeftTab::Layers,
             pages_expanded: false,
             components_collapsed: false,
@@ -917,11 +798,10 @@ impl Editor {
             assets: Vec::new(),
             global_assets: false,
             right: RightTab::Design,
-            versions: Vec::new(),
-            repository: None,
-            checkout: Default::default(),
+            files: None,
+            nearby_project: None,
+            git: Default::default(),
             visual_review: None,
-            version_name: TextEdit::new(""),
             confirm_restore: None,
             comments: Vec::new(),
             comment_ui: crate::comments::ReviewUi::default(),
@@ -933,8 +813,7 @@ impl Editor {
             export_code_preview: None,
             export_check: Default::default(),
             figma_report: None,
-            export_selection: false,
-            export_tailwind: false,
+            export_selection: true,
             export_embed_fonts: false,
             canvas_text: None,
             parked: false,
@@ -945,7 +824,6 @@ impl Editor {
             live_root: None,
             live_gen: 0,
             shader_boxes: (0, Vec::new()),
-            review: None,
             layer_drop: None,
             page_edit: None,
             stage_edit,
@@ -1004,10 +882,7 @@ impl Editor {
             common_styles: Vec::new(),
             selection_colors: None,
             rules: Vec::new(),
-            committing: false,
             created_here: false,
-            head: None,
-            dirty: true,
         };
         ed.sync_shaders();
         ed.refresh_rows();
@@ -1087,6 +962,14 @@ impl Editor {
         self.shader_frames = self.player.set_jobs(jobs);
     }
 
+    /// Draws every shader again, when what the player has to draw them with changed.
+    #[cfg(target_arch = "wasm32")]
+    pub fn redraw_shaders(&mut self) {
+        self.shader_plan = None;
+        self.canvas_gen += 1;
+        self.sync_shaders();
+    }
+
     pub fn set_left(&mut self, tab: LeftTab) {
         self.left = tab;
         self.sync_shaders();
@@ -1120,97 +1003,100 @@ impl Editor {
         match tab {
             RightTab::Comments => { self.refresh_comments(db); }
             RightTab::History => {
-                self.checkout = Default::default();
-                self.refresh_versions(db);
-                self.refresh_branches(db);
+                self.refresh_files(db);
+                self.git.stale = true;
             }
             _ => {}
         }
     }
 
-    /// The commits of what is open (Main's, or the open branch's) and what the next commit
-    /// counts from, so Commit knows whether anything changed.
-    pub fn refresh_versions(&mut self, db: &Db) {
-        if let Err(error) = self.load_versions(db, None) {
-            self.status = Some(error.to_string());
-        }
+    /// Whether the next press of Restore on `commit` replaces what is open.
+    pub fn confirming_restore(&self, commit: &str) -> bool {
+        self.confirm_restore.as_ref().is_some_and(|c| c.commit == commit && c.revision == self.revision())
     }
 
-    fn load_versions(&mut self, db: &Db, saved: Option<(&str, &Arc<Document>)>) -> Result<(), sheet_db::DbError> {
-        let target = self.branch.as_ref().map(|b| b.id.as_str());
-        let connection = db.repository(&self.design.id, target)?;
-        if connection != self.repository {
-            self.checkout = Default::default();
-            self.repository = connection;
-        }
-        let head = db.commits(&self.design.id, target).and_then(|versions| {
-            self.versions = versions;
-            if let Some((id, snapshot)) = saved && self.versions.first().is_some_and(|v| v.id == id) {
-                return Ok(snapshot.clone());
+    /// The first press on `commit` asks; the second takes the confirmation to restore with if
+    /// neither the revision nor the checked-out Git `branch` changed meanwhile.
+    pub fn press_restore(&mut self, commit: &str, branch: Option<String>) -> Option<RestoreConfirmation> {
+        if let Some(c) = &self.confirm_restore
+            && c.commit == commit
+            && c.revision == self.revision()
+        {
+            if c.branch == branch {
+                return self.confirm_restore.take();
             }
-            db.head(&self.design.id, target, &self.doc).map(Arc::new)
-        });
-        self.head = head.as_ref().ok().cloned();
-        self.sync_dirty();
-        head.map(drop)
-    }
-
-    /// Whether the document differs from the last commit. Unknown (no head read) counts as
-    /// changed, so Commit is never wrongly disabled.
-    fn sync_dirty(&mut self) {
-        self.dirty = self.head.as_ref().is_none_or(|h| h.differs(&self.doc));
-    }
-
-    /// What is open, as people read it: "Main" or the branch's name.
-    pub fn target_name(&self) -> String {
-        self.branch.as_ref().map_or_else(|| "Main design".to_owned(), |b| b.name.clone())
-    }
-
-    /// Opens or closes the commit dialog.
-    pub fn toggle_commit(&mut self, db: &Db) {
-        if self.committing {
-            self.committing = false;
-            return;
+            self.confirm_restore = None;
+            self.git.branch = branch;
+            self.git.stale = true;
+            self.status = Some(RESTORE_STALE.into());
+            self.status_seen = None;
+            return None;
         }
-        self.refresh_versions(db);
-        if self.dirty {
-            self.committing = true;
-        } else {
-            self.status = Some(format!("Nothing changed on {} since its last saved version.", self.target_name()));
-        }
+        self.confirm_restore = Some(RestoreConfirmation { commit: commit.to_owned(), revision: self.revision(), branch });
+        None
     }
 
-    /// Checks out a commit of what is open, Main or the branch (the second press; the first
-    /// asks to confirm). The document before it stays reachable: commit it first to keep it.
-    pub fn restore_version(&mut self, db: &Db, id: &str) {
-        if self.confirm_restore.as_deref() != Some(id) {
-            self.confirm_restore = Some(id.to_owned());
-            return;
-        }
+    pub fn withdraw_restore(&mut self) {
         self.confirm_restore = None;
-        let restored = match &self.branch {
-            Some(b) => db.restore_draft_version(&self.design.id, &b.id, id, b.revision),
-            None => db.restore_version(&self.design.id, id, self.design.revision),
-        };
-        match restored {
-            Ok((revision, doc)) => {
-                match &mut self.branch {
-                    Some(b) => b.revision = revision,
-                    None => {
-                        self.design.revision = revision;
-                        self.design.name.clone_from(&doc.name);
-                    }
-                }
-                self.doc = doc.into();
-                // The restore replaced the document wholesale; old inverses no longer apply.
-                self.undo.clear();
-                self.redo.clear();
-                self.selected = None;
-                self.relayout();
-                self.status = None;
-            }
-            Err(e) => self.status = Some(format!("{e}. The version was not restored; {} is as it was.", self.target_name())),
+    }
+
+    /// Withdraws a confirmation armed on another Git branch once polling catches up, and says why.
+    pub fn withdraw_stale_branch(&mut self) {
+        if self.confirm_restore.as_ref().is_some_and(|c| c.branch != self.git.branch) {
+            self.confirm_restore = None;
+            self.status = Some(RESTORE_STALE.into());
+            self.status_seen = None;
         }
+    }
+
+    /// Withdraws a confirmation given for work that someone else has since changed, and says why.
+    fn withdraw_stale_restore(&mut self) {
+        if self.confirm_restore.as_ref().is_some_and(|c| c.revision != self.revision()) {
+            self.confirm_restore = None;
+            self.status = Some(RESTORE_STALE.into());
+            self.status_seen = None;
+        }
+    }
+
+    pub fn set_notice(&mut self, notice: impl Into<Option<crate::i18n::Message>>) {
+        self.status_format = notice.into();
+        self.status = self.status_format.as_ref().map(crate::i18n::Message::english);
+        self.status_seen = None;
+    }
+
+    pub fn status_text(&self, status: &str) -> String {
+        match &self.status_format {
+            Some(format) if format.english() == status => format.shown(),
+            _ => crate::i18n::message(status),
+        }
+    }
+
+    /// Announces a new sync problem once; History keeps showing it.
+    pub fn refresh_files(&mut self, db: &Db) -> bool {
+        let Ok(files) = db.design_files(&self.design.id) else { return false };
+        let nearby = if files.is_some() { None } else {
+            db.projects().ok().and_then(|p| p.iter().find(|p| p.current).or(p.first()).cloned())
+        };
+        let moved = std::mem::replace(&mut self.nearby_project, nearby.clone()) != nearby;
+        if files == self.files {
+            return moved;
+        }
+        let problem = |f: &Option<sheet_db::repository::projects::DesignFiles>| f.as_ref().and_then(|f| f.error.clone());
+        if let Some(error) = problem(&files).filter(|e| problem(&self.files).as_ref() != Some(e)) {
+            self.status = Some(format!("Files not synced. {error}"));
+            self.status_seen = None;
+        } else if let (Some(was), Some(now)) = (&self.files, &files)
+            && was.folder != now.folder
+            && let Some(place) = now.place()
+        {
+            self.set_notice(if was.folder.is_none() {
+                notice!("Saved to {{0}}. Edits save there automatically.", place)
+            } else {
+                notice!("Saved to {{0}}. The folder follows the design’s name.", place)
+            });
+        }
+        self.files = files;
+        true
     }
 
     pub fn refresh_comments(&mut self, db: &Db) -> bool {
@@ -1249,53 +1135,36 @@ impl Editor {
         self.refresh_comments(db);
     }
 
-    /// The file the Export tab makes: its bytes and a file name.
-    pub fn export_file(&self, db: &Db) -> Result<(Vec<u8>, String), String> {
+    /// The file the Export tab makes, and its name.
+    pub fn export_request(&self, db: &Db) -> Result<(String, Request), String> {
         if self.export_format != ExportFormat::Json && self.export_selection && !self.additional_selection.is_empty() {
             return Err("Group the selected layers to export them together, or choose Page.".into());
         }
+        let selected = self.selected.clone().filter(|_| self.export_selection && self.export_format != ExportFormat::Json);
+        let base = match &selected {
+            Some(id) => self.layer_file_base(id),
+            None => slug(&db.design_name(&self.design.id).map_err(|e| say(&e))?),
+        };
+        Ok((format!("{base}.{}", self.export_format.ext()), Request {
+            format: self.export_format, root: selected.or_else(|| self.page.clone()), scale: self.export_scale, embed_fonts: self.export_embed_fonts,
+        }))
+    }
+
+    /// Makes files here, as (file name, bytes).
+    pub fn export(&self, db: &Db, files: Vec<(String, Request)>) -> Result<Vec<(String, Vec<u8>)>, String> {
         // Exports need every image now; the shared store would leave decoding ones out.
         let images = self.images.synchronous();
-        let current_name = db.design_name(&self.design.id).map_err(|e| say(&e))?;
-        let base = slug(&current_name);
-        let root = if self.export_selection { self.selected.clone().or_else(|| self.page.clone()) } else { self.page.clone() };
-        let name = |ext: &str| format!("{base}.{ext}");
-        match self.export_format {
-            f @ (ExportFormat::Html | ExportFormat::Tsx | ExportFormat::Jsx) => {
-                use sheet_model::code::{Lang, Styling};
-                let styling = if self.export_tailwind { Styling::Tailwind } else { Styling::Inline };
-                let lang = match f { ExportFormat::Tsx => Some(Lang::Tsx), ExportFormat::Jsx => Some(Lang::Jsx), _ => None };
-                let file = if lang.is_some() { format!("{}.{}", sheet_model::code::pascal(&current_name), f.ext()) } else { name("html") };
-                let mut doc = self.doc.clone();
-                if doc.name != current_name { Arc::make_mut(&mut doc).name = current_name; }
-                let embed_fonts = lang.is_none() && self.export_embed_fonts;
-                let options = sheet_server::web_export::Options { embed_fonts, full_css: false };
-                let export = sheet_server::web_export::export(db, &doc, root.as_deref(), styling, lang, options)?;
-                Ok((export.code.into_bytes(), file))
-            }
-            ExportFormat::Json => {
-                let mut doc = self.doc.clone();
-                if doc.name != current_name { Arc::make_mut(&mut doc).name = current_name; }
-                serde_json::to_vec_pretty(&*doc).map(|b| (b, name("json"))).map_err(|e| e.to_string())
-            }
-            ExportFormat::Svg => {
-                let opts = sheet_render::CaptureOptions { root: root.as_deref(), width: 1440.0, pixel_ratio: self.export_scale, format: sheet_render::ImageFormat::Png, images: &images };
-                sheet_render::vector::svg(self.doc.clone(), &opts).map(|v| (v.svg.into_bytes(), name("svg"))).map_err(|e| e.to_string())
-            }
-            ExportFormat::Pdf => {
-                let opts = sheet_render::CaptureOptions { root: root.as_deref(), width: 1440.0, pixel_ratio: self.export_scale, format: sheet_render::ImageFormat::Jpeg, images: &images };
-                sheet_render::vector::pdf(self.doc.clone(), &opts).map(|bytes| (bytes, name("pdf"))).map_err(|e| e.to_string())
-            }
-            f @ (ExportFormat::Png | ExportFormat::Jpg | ExportFormat::Webp) => {
-                let format = match f {
-                    ExportFormat::Png => sheet_render::ImageFormat::Png,
-                    ExportFormat::Webp => sheet_render::ImageFormat::Webp,
-                    _ => sheet_render::ImageFormat::Jpeg,
-                };
-                let opts = sheet_render::CaptureOptions { root: root.as_deref(), width: 1440.0, pixel_ratio: self.export_scale, format, images: &images };
-                sheet_render::capture(self.doc.clone(), &opts).map(|c| (c.bytes, name(f.ext()))).map_err(|e| e.to_string())
-            }
-        }
+        let name = db.design_name(&self.design.id).map_err(|e| say(&e))?;
+        let mut doc = self.doc.clone();
+        if doc.name != name { Arc::make_mut(&mut doc).name = name; }
+        let many = files.len() > 1;
+        files.into_iter().map(|(name, file)| file.run(db, &doc, &images).map_err(|e| if many { format!("{name} failed ({e})") } else { e }).map(|bytes| (name, bytes))).collect()
+    }
+
+    #[cfg(test)]
+    pub fn export_file(&self, db: &Db) -> Result<(Vec<u8>, String), String> {
+        let file = self.export_request(db)?;
+        self.export(db, vec![file])?.pop().map(|(name, bytes)| (bytes, name)).ok_or_else(|| "nothing was made".into())
     }
 
     /// The selected layer's export presets, or why they could not be read.
@@ -1337,8 +1206,8 @@ impl Editor {
         slug(&self.doc.layer_name(id))
     }
 
-    /// Every file the selected layer's presets make, as (file name, bytes).
-    pub fn export_layer_files(&self) -> Result<Vec<(String, Vec<u8>)>, String> {
+    /// Every file the selected layer's presets make.
+    pub fn layer_export_requests(&self) -> Result<Vec<(String, Request)>, String> {
         let Some(id) = self.selected.as_deref() else { return Err("Select a layer to export.".into()) };
         let presets = self.export_presets()?;
         if presets.is_empty() {
@@ -1349,17 +1218,15 @@ impl Editor {
         if !dupes.is_empty() {
             return Err(format!("Two presets would both write {}. Give one a different suffix.", dupes.join(", ")));
         }
-        let images = self.images.synchronous();
-        presets.iter().map(|p| {
-            let format = if p.format == PresetFormat::Png || p.format == PresetFormat::Svg { sheet_render::ImageFormat::Png } else { sheet_render::ImageFormat::Jpeg };
-            let opts = sheet_render::CaptureOptions { root: Some(id), width: 1440.0, pixel_ratio: f32::from(p.scale.get()), format, images: &images };
-            let bytes = match p.format {
-                PresetFormat::Png | PresetFormat::Jpg => sheet_render::capture(self.doc.clone(), &opts).map(|c| c.bytes),
-                PresetFormat::Svg => sheet_render::vector::svg(self.doc.clone(), &opts).map(|v| v.svg.into_bytes()),
-                PresetFormat::Pdf => sheet_render::vector::pdf(self.doc.clone(), &opts),
+        Ok(presets.iter().map(|p| {
+            let format = match p.format {
+                PresetFormat::Png => ExportFormat::Png,
+                PresetFormat::Jpg => ExportFormat::Jpg,
+                PresetFormat::Svg => ExportFormat::Svg,
+                PresetFormat::Pdf => ExportFormat::Pdf,
             };
-            bytes.map(|b| (p.file_name(&base), b)).map_err(|e| format!("{} failed ({e})", p.file_name(&base)))
-        }).collect()
+            (p.file_name(&base), Request { format, root: Some(id.to_owned()), scale: f32::from(p.scale.get()), embed_fonts: false })
+        }).collect())
     }
 
     pub fn refresh_assets(&mut self, db: &Db) {
@@ -1370,22 +1237,32 @@ impl Editor {
         }
     }
 
-    pub fn import_images(&mut self, db: &Db, paths: &[std::path::PathBuf], at: Option<[f32; 2]>) {
-        self.load_images(db, paths, at.map(ImagePlacement::Drop));
+    pub fn import_images(&mut self, db: &Db, files: &[FileHandle], at: Option<[f32; 2]>) {
+        self.load_images(db, files, at.map(ImagePlacement::Drop), None);
     }
 
-    pub fn drop_images(&mut self, db: &Db, paths: &[std::path::PathBuf], at: Option<[f32; 2]>) {
-        self.load_images(db, paths, Some(at.map_or(ImagePlacement::Automatic, ImagePlacement::Drop)));
+    /// What a drop at `point` in the window lands on.
+    pub fn landing(&self, point: [f32; 2]) -> Landing {
+        let at = self.to_page(point);
+        let (parent, origin) = self.draw_parent(at);
+        Landing { page: self.page.clone(), parent, origin, at }
     }
 
-    fn load_images(&mut self, db: &Db, paths: &[std::path::PathBuf], placement: Option<ImagePlacement>) {
+    pub fn drop_images(&mut self, db: &Db, files: &[FileHandle], landing: Option<&Landing>) {
+        if landing.and_then(|l| l.parent.as_ref()).is_some_and(|id| !self.doc.nodes.contains_key(id)) {
+            self.status = Some("The place you dropped the image on is gone. Drop it again.".into());
+            return;
+        }
+        self.load_images(db, files, Some(landing.map_or(ImagePlacement::Automatic, |l| ImagePlacement::Drop(l.at))), landing);
+    }
+
+    fn load_images(&mut self, db: &Db, files: &[FileHandle], placement: Option<ImagePlacement>, landing: Option<&Landing>) {
         let mut problems = Vec::new();
         let mut offset = 0.0;
         let mut batch = None;
-        for path in paths {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Asset".into());
-            let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-            let media = match ext.as_str() {
+        for file in files {
+            let name = file.name().to_owned();
+            let media = match crate::files::extension(file).as_str() {
                 "png" => "image/png",
                 "jpg" | "jpeg" => "image/jpeg",
                 "gif" => "image/gif",
@@ -1397,12 +1274,12 @@ impl Editor {
             };
             let result = (|| -> Result<(), String> {
                 use std::io::Read;
-                let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-                if file.metadata().map_err(|e| e.to_string())?.len() > Db::MAX_ASSET_BYTES as u64 {
+                let reader = file.reader().map_err(|e| e.to_string())?;
+                if file.size().is_some_and(|size| size > Db::MAX_ASSET_BYTES as u64) {
                     return Err(format!("{name} exceeds the 1 GiB file limit"));
                 }
                 let mut bytes = Vec::new();
-                file.take(Db::MAX_ASSET_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                reader.take(Db::MAX_ASSET_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
                 if bytes.len() > Db::MAX_ASSET_BYTES {
                     return Err(format!("{name} exceeds the 1 GiB file limit"));
                 }
@@ -1412,7 +1289,7 @@ impl Editor {
                         ImagePlacement::Drop([x, y]) => ImagePlacement::Drop([x + offset, y + offset]),
                         _ => target,
                     };
-                    self.place_image(db, &name, media, &bytes, size, at)?;
+                    self.place_image(db, &name, media, &bytes, size, at, landing)?;
                     if matches!(at, ImagePlacement::Automatic)
                         && let Some(r) = self.selected.as_deref().and_then(|id| self.media_rect(id))
                     {
@@ -1463,14 +1340,14 @@ impl Editor {
     }
 
     pub fn paste_image(&mut self, db: &Db, image: &rune::ClipboardImage) {
-        if let Err(error) = self.place_image(db, "Pasted image.png", "image/png", image.png(), image.size(), ImagePlacement::Paste) {
+        if let Err(error) = self.place_image(db, "Pasted image.png", "image/png", image.png(), image.size(), ImagePlacement::Paste, None) {
             self.status = Some(error);
         } else {
             self.refresh_assets(db);
         }
     }
 
-    fn place_image(&mut self, db: &Db, name: &str, media: &str, bytes: &[u8], (width, height): (u32, u32), placement: ImagePlacement) -> Result<(), String> {
+    fn place_image(&mut self, db: &Db, name: &str, media: &str, bytes: &[u8], (width, height): (u32, u32), placement: ImagePlacement, landing: Option<&Landing>) -> Result<(), String> {
         if width == 0 || height == 0 {
             return Err(format!("{name} has no visible pixels. Choose a different image."));
         }
@@ -1480,7 +1357,7 @@ impl Editor {
         let (width, height) = (width as f32 * scale, height as f32 * scale);
         let spot = match placement {
             ImagePlacement::Drop(p) => {
-                let (parent, [x, y]) = self.draw_parent(p);
+                let (parent, [x, y]) = landing.map_or_else(|| self.draw_parent(p), |l| (l.parent.clone(), l.origin));
                 (parent, f64::from(p[0] - x - width / 2.0), f64::from(p[1] - y - height / 2.0))
             }
             ImagePlacement::Paste => {
@@ -1497,6 +1374,7 @@ impl Editor {
         let inverse = self.commit_with_assets(db, &tx, &[asset], true)
             .ok_or_else(|| self.status.take().unwrap_or_else(|| format!("Could not insert {name}. Try again.")))?;
         self.record_undo(inverse);
+        if landing.is_some_and(|l| l.page != self.page) { return Ok(()); }
         if reveal {
             self.select_media(id);
         } else {
@@ -1592,7 +1470,7 @@ impl Editor {
         true
     }
 
-    fn relayout(&mut self) {
+    pub(crate) fn relayout(&mut self) {
         self.stop_motion();
         self.layout_document();
     }
@@ -1673,7 +1551,6 @@ impl Editor {
         self.version += 1;
         self.live_base = None;
         self.live_root = None;
-        self.sync_dirty();
         self.sync_shaders();
         if let Some(id) = &self.selected
             && !self.doc.nodes.contains_key(id)
@@ -2313,6 +2190,7 @@ impl Editor {
         self.agent_motion.clear();
         self.agent_motion.land();
         self.parked = true;
+        self.confirm_restore = None;
         self.shader_plan = None;
         if !self.shader_frames.is_empty() {
             self.shader_frames = sheet_render::Frames::default();
@@ -2325,22 +2203,20 @@ impl Editor {
         self.parked = false;
         self.published_focus = None;
         // A Git client or an agent may have changed the checkout while away.
-        self.checkout = Default::default();
+        self.git.stale = true;
     }
 
-    /// Writes the open design, branch, page and selection for agents' `getSelection`, when
+    /// Writes the open design, page and selection for agents' `getSelection`, when
     /// they changed since the last write. A failed write keeps the old one and tries again.
     pub fn publish_focus(&mut self, db: &Db) -> bool {
         if self.published_focus.as_ref().is_some_and(|old| {
             old.design_id == self.design.id && old.page_id == self.page
-                && old.draft_id.as_ref() == self.branch.as_ref().map(|b| &b.id)
                 && old.selection.iter().eq(self.selection())
         }) {
             return db.refresh_editor_focus().is_ok();
         }
         let focus = sheet_db::EditorFocus {
             design_id: self.design.id.clone(),
-            draft_id: self.branch.as_ref().map(|b| b.id.clone()),
             page_id: self.page.clone(),
             selection: self.selection().cloned().collect(),
         };
@@ -2884,13 +2760,9 @@ impl Editor {
     pub(crate) fn commit_with_assets(&mut self, db: &Db, tx: &Transaction, assets: &[ImportAsset<'_>], allow_rebase: bool) -> Option<Transaction> {
         for _ in 0..2 {
             let applied = if assets.is_empty() {
-                match &self.branch {
-                    Some(b) => db.apply_draft_tx(&self.design.id, &b.id, b.revision, tx),
-                    None => db.apply(&self.design.id, self.design.revision, tx, "editor"),
-                }
+                db.apply(&self.design.id, self.design.revision, tx, "editor")
             } else {
-                let branch = self.branch.as_ref().map(|branch| branch.id.as_str());
-                db.apply_import(&self.design.id, branch, self.revision(), tx, assets)
+                db.apply_import(&self.design.id, self.revision(), tx, assets)
             };
             match applied {
                 Ok(sheet_db::Applied::Applied { revision, document, inverse, .. }) => {
@@ -2949,12 +2821,15 @@ impl Editor {
         ImportDisplay { page, layout }
     }
 
-    pub(crate) fn accept_import(&mut self, db: &Db, revision: i64, document: Arc<Document>, display: ImportDisplay) {
-        match &mut self.branch {
-            Some(branch) => branch.revision = revision,
-            None => self.design.revision = revision,
+    /// Shows an import a worker saved. `base` is the revision and document it was applied to:
+    /// the editor reads no outside edits while importing, so `base` can hold some it never saw.
+    pub(crate) fn accept_import(&mut self, db: &Db, base: (i64, &Document), revision: i64, document: Arc<Document>, display: ImportDisplay) {
+        if base.0 != self.revision() {
+            self.rebase_history(base.1);
         }
+        self.design.revision = revision;
         self.status = None;
+        self.withdraw_stale_restore();
         self.stop_motion();
         self.doc = document;
         self.reset_page(display.page);
@@ -2963,11 +2838,9 @@ impl Editor {
     }
 
     pub(crate) fn accept_commit(&mut self, db: &Db, revision: i64, document: Arc<Document>) {
-        match &mut self.branch {
-            Some(branch) => branch.revision = revision,
-            None => self.design.revision = revision,
-        }
+        self.design.revision = revision;
         self.status = None;
+        self.confirm_restore = None;
         self.accept_document(document);
         self.remember_comment_positions(db);
     }
@@ -2992,189 +2865,42 @@ impl Editor {
 
     fn replay(&mut self, db: &Db, undo: bool) {
         let stack = if undo { &mut self.undo } else { &mut self.redo };
-        let Some(step) = stack.pop() else { return };
-        let Step::Edit(mut tx) = step else {
-            self.status = Some("This edit was superseded by a change from another client. The newer work was kept.".into());
-            return;
+        let mut tx = match stack.last() {
+            None => return,
+            Some(Step::Superseded) => {
+                stack.pop();
+                self.status = Some(SUPERSEDED.into());
+                return;
+            }
+            Some(Step::Edit(tx)) => tx.clone(),
         };
         // A replayed inverse is a new write: it needs its own idempotency id.
         tx.id = sheet_model::new_id("tx");
         let before = self.doc.clone();
         match self.commit(db, &tx) {
             Some(inverse) => {
+                let stack = if undo { &mut self.undo } else { &mut self.redo };
+                stack.pop();
                 let reverse = if undo { &mut self.redo } else { &mut self.undo };
                 reverse.push(Step::Edit(inverse));
                 self.refresh_text_after_replay();
             }
             None => {
-                if Arc::ptr_eq(&before, &self.doc) || can_rebase(&tx, &before, &self.doc) {
-                    let stack = if undo { &mut self.undo } else { &mut self.redo };
-                    stack.push(Step::Edit(tx));
+                let stack = if undo { &mut self.undo } else { &mut self.redo };
+                // The layer or parent this step needs left with a newer edit. Kept, the step
+                // would fail on every press and hide the older ones behind it.
+                if matches!(self.doc.apply(&tx), Err(ApplyError::MissingNode { .. } | ApplyError::BadParent { .. } | ApplyError::BoundToComponent { .. })) {
+                    stack.pop();
+                    self.status = Some(SUPERSEDED.into());
+                } else if !Arc::ptr_eq(&before, &self.doc) && !can_rebase(&tx, &before, &self.doc) {
+                    stack.pop();
                 }
             }
         }
     }
 
-    /// The revision of what the editor shows: Main's, or the open branch's.
     pub fn revision(&self) -> i64 {
-        self.branch.as_ref().map_or(self.design.revision, |b| b.revision)
-    }
-
-    /// Opens Main (`None`) or a branch for editing. History restarts: undo is per target.
-    pub fn switch_branch(&mut self, db: &Db, id: Option<&str>) {
-        self.agent_motion.clear();
-        self.stop_prototype();
-        let loaded = match id {
-            Some(id) => db.current_draft(&self.design.id, id).map(|(d, doc)| (Some(d), doc)),
-            None => db.current_design(&self.design.id).map(|(summary, doc)| {
-                self.design = summary;
-                (None, doc)
-            }),
-        };
-        match loaded {
-            Ok((branch, doc)) => {
-                self.review = None;
-                self.visual_review = None;
-                self.repository = None;
-                self.checkout = Default::default();
-                let reduced = self.agent_motion.reduced.get();
-                self.agent_motion = Default::default();
-                self.agent_motion.reduced.set(reduced);
-                self.agents.clear();
-                self.branch = branch;
-                self.doc = doc;
-                self.undo.clear();
-                self.redo.clear();
-                self.page = None;
-                self.selected = None;
-                self.relayout();
-                self.refresh_branches(db);
-                self.refresh_versions(db);
-            }
-            Err(e) => self.status = Some(e.to_string()),
-        }
-    }
-
-    pub fn refresh_branches(&mut self, db: &Db) -> bool {
-        match db.drafts(&self.design.id) {
-            Ok(list) => {
-                self.branches = list.into_iter().filter(|d| matches!(d.status, Status::Active | Status::Proposed)).collect();
-                true
-            }
-            Err(e) => {
-                self.status = Some(e.to_string());
-                false
-            }
-        }
-    }
-
-    /// A new branch of what is open: of Main, or of the open branch (with its work so far).
-    pub fn create_branch(&mut self, db: &Db) {
-        let name = format!("Draft {}", self.branches.len() + 1);
-        let from = self.branch.as_ref().map(|b| b.id.clone());
-        match db.create_draft_from(&self.design.id, &name, from.as_deref()) {
-            Ok(d) => self.switch_branch(db, Some(&d.id)),
-            Err(e) => self.status = Some(e.to_string()),
-        }
-    }
-
-    /// Review without changing the active tab, target, camera or undo history.
-    pub fn review_branch(&mut self, db: &Db, id: &str, thread: Option<&str>) {
-        let (comparison, base, draft) = match db.review_draft(&self.design.id, id) {
-            Ok(parts) => parts,
-            Err(e) => {
-                self.status = Some(say(&e));
-                return;
-            }
-        };
-        if !matches!(comparison.draft.status, Status::Active | Status::Proposed) {
-            self.status = Some("This draft is no longer open. Check History for the latest version.".into());
-            self.refresh_branches(db);
-            return;
-        }
-        if let Some(expected) = thread.and_then(|t| self.comment_ui.reviewed_revisions(t, id))
-            && expected != (comparison.main_revision, comparison.draft.revision)
-        {
-            self.status = Some("Main or the proposed fix changed. Compare it again before applying.".into());
-            return;
-        }
-        self.review = Some(Review {
-            changes: crate::review::changes(&base, &draft),
-            comparison,
-            thread: thread.map(str::to_owned),
-            picks: BTreeMap::new(),
-            page: 0,
-            confirm_discard: false,
-        });
-    }
-
-    pub fn apply_branch(&mut self, db: &Db) {
-        let Some(r) = &self.review else { return };
-        if r.comparison.unresolved.iter().any(|id| !r.picks.contains_key(id)) {
-            return;
-        }
-        if let Some(error) = self.finish_version(db) {
-            self.status = Some(format!("{error} Resolve the save error or apply the draft again without that version."));
-            self.status_seen = None;
-            return;
-        }
-        let Some(r) = self.review.take() else { return };
-        let c = r.comparison;
-        let id = &c.draft.id;
-        if let Some(thread) = &r.thread && !self.current_proposal(db, thread, id) {
-            return;
-        }
-        // Apply the reviewed revisions only. Never substitute a newer comparison.
-        match db.apply_draft(&self.design.id, id, c.main_revision, c.draft.revision, Some(&c.main_name), &r.picks) {
-            Ok(sheet_db::branches::BranchApply::Applied { .. }) => {
-                let page = self.page.clone();
-                self.switch_branch(db, None);
-                self.set_page(page.filter(|id| self.doc.is_page_node(id)));
-                self.refresh_comments(db);
-                self.show_resolved = r.thread.is_some();
-                self.status = Some(format!("Applied {}. The previous version is in History.", c.draft.name));
-            }
-            Ok(sheet_db::branches::BranchApply::Unresolved { .. }) => {
-                self.status = Some("Some conflicts remain. Review the latest draft before applying.".into());
-            }
-            Err(e) => self.status = Some(say(&e)),
-        }
-    }
-
-    /// Picks a side for one conflict, or for every conflict at once (`id` = None).
-    pub fn pick_side(&mut self, id: Option<&str>, side: sheet_model::merge::Side) {
-        let Some(r) = self.review.as_mut() else { return };
-        match id {
-            Some(id) => {
-                r.picks.insert(id.to_owned(), side);
-            }
-            None => {
-                for c in &r.comparison.unresolved {
-                    r.picks.insert(c.clone(), side);
-                }
-            }
-        }
-    }
-
-    pub fn close_branch(&mut self, db: &Db) {
-        let Some(r) = &mut self.review else { return };
-        if !r.confirm_discard {
-            r.confirm_discard = true;
-            return;
-        }
-        let b = r.comparison.draft.clone();
-        self.review = None;
-        match db.discard_reviewed_draft(&self.design.id, &b) {
-            Ok(()) => {
-                if self.branch.as_ref().is_some_and(|open| open.id == b.id) {
-                    self.switch_branch(db, None);
-                }
-                self.refresh_branches(db);
-                self.refresh_comments(db);
-                self.status = Some(format!("Discarded {}. Main is unchanged.", b.name));
-            }
-            Err(e) => self.status = Some(e.to_string()),
-        }
+        self.design.revision
     }
 
     pub fn undo(&mut self, db: &Db) {
@@ -4554,8 +4280,7 @@ impl Editor {
             self.save_inline_text(db, ct, None);
             return;
         }
-        if ct.branch.as_deref() != self.branch.as_ref().map(|b| b.id.as_str())
-            || !matches!(self.doc.nodes.get(&ct.text), Some(Node::Text(t)) if t.parent_id.as_ref() == Some(&ct.owner) && (t.text == ct.original || t.text == ct.edit.text))
+        if !matches!(self.doc.nodes.get(&ct.text), Some(Node::Text(t)) if t.parent_id.as_ref() == Some(&ct.owner) && (t.text == ct.original || t.text == ct.edit.text))
         {
             self.status = Some("Text changed elsewhere. Copy your unsaved text and press Escape to see the saved version.".into());
             self.canvas_text = Some(ct);
@@ -4725,10 +4450,7 @@ impl Editor {
     }
 
     fn update_name(&mut self, name: String) {
-        if self.branch.as_ref().is_none_or(|draft| draft.proposed_name.is_none()) {
-            Arc::make_mut(&mut self.doc).name.clone_from(&name);
-            self.sync_dirty();
-        }
+        Arc::make_mut(&mut self.doc).name.clone_from(&name);
         self.design.name = name;
     }
 
@@ -4879,7 +4601,7 @@ impl Editor {
             let keep = if c.a >= 0.999 { self.stage_rgba().map_or(1.0, |old| old.a) } else { c.a };
             Some(c.with_alpha(keep).to_hex())
         } else {
-            self.status = Some(format!("“{raw}” is not a colour. Use a CSS colour such as F4F1EA or #f4f1ea, or leave it empty for none."));
+            self.set_notice(notice!("“{{0}}” is not a colour. Use a CSS colour such as F4F1EA or #f4f1ea, or leave it empty for none.", raw));
             return;
         };
         if color.as_deref() != self.doc.stage_color(&self.page) {
@@ -5470,52 +5192,81 @@ mod tests {
     }
 
     #[test]
-    fn reactivating_a_branch_drops_queued_git_status_and_preserves_proposed_names() {
-        let dir = tempfile::tempdir().expect("library");
-        let path = dir.path().join("sheet.db");
-        let db = Db::open(&path).expect("db");
-        let design = db.create("Checkout").expect("design");
-        let id = &design.id;
-        let draft = db.create_draft(id, "Git").expect("draft");
-        rusqlite::Connection::open(&path).expect("db")
-            .execute("UPDATE design_draft SET proposed_name='Billing' WHERE id=?1", [&draft.id]).expect("import rename");
-        let rec = db.get(id).expect("get");
-        let mut ed = Editor::open(rec.summary, rec.document, sheet_shaders::Player::spawn(), sheet_render::Images::default());
-        ed.switch_branch(&db, Some(&draft.id));
-        let (send, done) = std::sync::mpsc::channel();
-        ed.checkout = crate::repository::Checkout::Checking(done);
-        send.send(Err("stale result".into())).expect("inspection");
+    fn a_restore_confirmation_covers_one_commit_at_the_revision_on_screen() {
+        let (db, mut ed) = editor();
+        let main = Some("main".to_owned());
+        let armed = |ed: &mut Editor| {
+            ed.status = None;
+            ed.withdraw_restore();
+            assert_eq!(ed.press_restore("a", main.clone()), None, "the first press only asks");
+            assert!(ed.confirming_restore("a") && !ed.confirming_restore("b"));
+        };
+        armed(&mut ed);
+        assert_eq!(ed.press_restore("b", main.clone()), None, "another commit asks for itself");
+        assert_eq!(
+            ed.press_restore("b", main.clone()),
+            Some(RestoreConfirmation { commit: "b".into(), revision: ed.revision(), branch: main.clone() }),
+        );
+        assert!(!ed.confirming_restore("b"), "a confirmation is used once");
+
+        armed(&mut ed);
+        assert_eq!(ed.press_restore("a", Some("other".into())), None, "a branch switch withdraws confirmation");
+        assert!(!ed.confirming_restore("a"));
+        assert_eq!(ed.status.as_deref(), Some(RESTORE_STALE));
+
+        armed(&mut ed);
+        ed.git.branch = Some("main".into());
+        ed.withdraw_stale_branch();
+        assert!(ed.confirming_restore("a") && ed.status.is_none(), "polling the already-confirmed branch keeps it armed");
+        ed.git.branch = Some("other".into());
+        ed.withdraw_stale_branch();
+        assert!(!ed.confirming_restore("a") && ed.status.as_deref() == Some(RESTORE_STALE), "a polled switch reports why it withdrew");
+        ed.status = None;
+        ed.git.branch = Some("third".into());
+        ed.withdraw_stale_branch();
+        assert!(ed.status.is_none(), "a polled switch stays silent when nothing is armed");
+
+        armed(&mut ed);
+        ed.add_frame(&db, 120.0, 80.0, "Mine");
+        assert!(!ed.confirming_restore("a") && ed.status.is_none(), "one's own edit needs no notice: {:?}", ed.status);
+
+        armed(&mut ed);
+        let agent = Transaction::new("Agent", vec![Operation::PageSetName { name: Some("Agent".into()) }]);
+        db.apply(&ed.design.id, ed.revision(), &agent, "agent").expect("agent edit");
+        assert!(ed.reload(&db));
+        assert!(!ed.confirming_restore("a"));
+        assert_eq!(ed.status.as_deref(), Some(RESTORE_STALE));
+        assert_eq!(ed.press_restore("a", main.clone()), None, "the newer work is confirmed separately");
+
+        armed(&mut ed);
+        ed.park();
         ed.reactivated();
-        assert!(matches!(ed.checkout, crate::repository::Checkout::Unknown));
-        ed.reload(&db);
-        assert_eq!(ed.design.name, "Checkout");
-        for name in ["Billing", "Shop"] {
-            db.rename(id, name).expect("rename");
-            assert!(ed.refresh_name(&db, &mut false));
-            assert_eq!(ed.design.name, name);
-            assert_eq!(ed.doc.name, "Billing");
-        }
+        assert!(!ed.confirming_restore("a"), "leaving the design withdraws it");
     }
 
     #[test]
-    fn restoring_a_version_requires_confirmation_and_clears_undo() {
+    fn undo_reaches_older_edits_past_steps_whose_parent_an_agent_deleted() {
         let (db, mut ed) = editor();
-        ed.add_frame(&db, 120.0, 80.0, "Card");
-        let frame = ed.selected.clone().unwrap_or_default();
-        ed.version_name = TextEdit::new("First");
-        ed.save_version(&db);
-        assert_eq!(ed.versions.len(), 1, "{:?}", ed.status);
-        ed.delete_selected(&db);
+        ed.add_frame(&db, 400.0, 400.0, "Page");
+        let page = ed.selected.clone().expect("frame");
+        let layer = |id: &str, parent: &str| Operation::NodeInsert { node: Node::Element(sheet_model::ElementNode {
+            id: id.into(), parent_id: Some(parent.into()), order: 1.0, namespace: sheet_model::Namespace::Html,
+            tag: "div".into(), attributes: Default::default(), styles: Default::default(),
+        }) };
+        ed.transact(&db, Transaction::new("Card", vec![layer("card", &page), layer("badge", "card")]));
+        ed.transact(&db, Transaction::new("Name", vec![Operation::PageSetName { name: Some("Local".into()) }]));
+        ed.transact(&db, Transaction::new("Delete badge", vec![Operation::NodeDelete { id: "badge".into() }]));
+        ed.transact(&db, Transaction::new("Delete card", vec![Operation::NodeDelete { id: "card".into() }]));
+        let agent = Transaction::new("Agent", vec![Operation::NodeDelete { id: page }]);
+        db.apply(&ed.design.id, ed.revision(), &agent, "agent").expect("agent deletes the page frame");
+        ed.reload(&db);
+        for step in ["card", "badge"] {
+            ed.undo(&db);
+            assert!(ed.status.as_deref().is_some_and(|s| s.contains("superseded")), "{step}: {:?}", ed.status);
+        }
+        ed.undo(&db);
+        assert_eq!(ed.doc.metadata.page_one_name, None, "older edits stay undoable: {:?}", ed.status);
         assert!(ed.doc.nodes.is_empty());
-        let v = ed.versions[0].id.clone();
-        db.rename(&ed.design.id, "Renamed").expect("rename");
-        ed.update_name("Renamed".into());
-        ed.restore_version(&db, &v);
-        assert!(ed.doc.nodes.is_empty(), "the first press only asks");
-        ed.restore_version(&db, &v);
-        assert_eq!(ed.design.name, "Test");
-        assert!(ed.doc.nodes.contains_key(&frame), "{:?}", ed.status);
-        assert!(ed.undo.is_empty());
     }
 
     fn style(ed: &Editor, id: &str, k: &str) -> Option<String> {
@@ -5904,7 +5655,7 @@ mod tests {
             .filter_map(|(id, w)| style_operation(&ed.doc, id, BTreeMap::from([("width".into(), Some(w.to_owned()))])))
             .collect();
         ed.transact(&db, Transaction::new("Resize two", ops));
-        let mut touched = changed_frames(&before, &ed.doc, &ed.page, &layout).unwrap_or_default();
+        let mut touched = sheet_render::changed_frames(&before, &ed.doc, &ed.page, &layout).unwrap_or_default();
         touched.sort();
         let mut want = vec![ids[1].clone(), ids[3].clone()];
         want.sort();
@@ -5914,7 +5665,7 @@ mod tests {
         let ops = ids.iter().take(3).filter_map(|id| style_operation(&ed.doc, id, BTreeMap::from([("height".into(), Some("90px".to_owned()))]))).collect();
         let (before, layout) = (ed.doc.clone(), ed.layout.clone());
         ed.transact(&db, Transaction::new("Resize three", ops));
-        assert_eq!(changed_frames(&before, &ed.doc, &ed.page, &layout), None);
+        assert_eq!(sheet_render::changed_frames(&before, &ed.doc, &ed.page, &layout), None);
         assert_same_as_full_layout(&ed);
     }
 

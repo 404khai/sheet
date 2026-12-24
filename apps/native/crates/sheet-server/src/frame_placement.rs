@@ -1,19 +1,30 @@
 //! Page-level placement uses the same layout as the canvas. Inline declarations
 //! alone miss class sizes, padding, intrinsic content and component instances.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
 use sheet_css::StyledTree;
+#[cfg(not(target_arch = "wasm32"))]
 use sheet_db::Db;
 use sheet_layout::Layout;
+#[cfg(not(target_arch = "wasm32"))]
 use sheet_model::clipboard::{CopyInsets, layer_style_operation};
-use sheet_model::frames::{DeviceFrame, FIRST_FRAME_ORIGIN, FRAME_GAP, px};
-use sheet_model::{Document, Node, NodeId, Operation, PageId, Props, Transaction};
+use sheet_model::frames::{DeviceFrame, FIRST_FRAME_ORIGIN, FRAME_GAP};
+#[cfg(not(target_arch = "wasm32"))]
+use sheet_model::frames::px;
+use sheet_model::{Document, PageId};
+#[cfg(not(target_arch = "wasm32"))]
+use sheet_model::{Node, NodeId, Operation, Props, Transaction};
 
 use crate::presence::FramePlacement;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::tools::design_images;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn measure_page(db: &Db, doc: &Arc<Document>, page: &PageId) -> (StyledTree, Layout) {
     // Placing a frame must not fetch URLs or open files referenced in markup.
     let images = sheet_render::Images::embedded(design_images(db, doc).asset_source());
@@ -133,6 +144,7 @@ impl FramePlacement {
         space.place(self)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn resolve(self, db: &Db, doc: &Arc<Document>, page: &PageId) -> Result<(f64, f64), String> {
         if (self.left.is_some() && self.top.is_some()) || doc.nodes.is_empty() {
             return Space::new(doc, page)?.place(self);
@@ -142,6 +154,7 @@ impl FramePlacement {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A page-level clone needs a whole frame's worth of room. Nested layers
 /// keep the clipboard's usual offset or flow placement.
 pub(crate) fn copy_position(db: &Db, doc: &Arc<Document>, node: &Node) -> Result<Option<CopyInsets>, String> {
@@ -168,6 +181,7 @@ pub(crate) fn copy_position(db: &Db, doc: &Arc<Document>, node: &Node) -> Result
     }))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Measure all new roots together, with their new CSS and instances resolved.
 /// Adjust only automatic axes in the same undoable transaction as the import.
 pub(crate) fn place_import(db: &Db, doc: &Document, page: &PageId, tx: &mut Transaction, roots: &[NodeId]) -> Result<(), crate::tools::ToolError> {

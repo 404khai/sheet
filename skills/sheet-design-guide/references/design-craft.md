@@ -125,7 +125,7 @@ rule, change one cause and recapture at the same size.
 | Crowded in one corner, dead elsewhere | Compare actual group bounds to the intended alignment lines. Rebalance column widths or spacing instead of centering everything. |
 | A button wraps, a row clips, or a footer disappears | Inspect parent and child boxes, padding, `gap`, flex shrink, line breaks and frame height. Give flexible text `min-width:0`, protect controls, or change the layout. Check the last item again. |
 | Mobile feels like a miniature desktop | Preserve the most important content and action. Reorder or stack related groups, recrop artwork, simplify secondary navigation and respect insets. Keep touch targets around 44–48 px where practical. |
-| Looks right once, breaks on edit | Test a long name, a larger amount, a different image ratio or an empty state where relevant. Use a draft for experiments, not throwaway content in Main. Check repeated instances after a shared edit. |
+| Looks right once, breaks on edit | Test a long name, a larger amount, a different image ratio or an empty state where relevant. Experiment on a copy, and remove it when done. Check repeated instances after a shared edit. |
 
 For **critique only**, lead with the most consequential observation. Name the
 frame and layer, explain the effect on the person using it, then recommend a

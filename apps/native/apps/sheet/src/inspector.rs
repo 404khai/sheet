@@ -43,26 +43,26 @@ fn quick_label(name: &str) -> String {
     match name {
         "left" => "X position",
         "top" => "Y position",
-        "width" => "Width",
-        "height" => "Height",
-        "rotation" => "Rotation",
-        "border-radius" => "Corner radius",
-        "border-width" => "Border width",
-        "border-color" => "Border colour",
-        "fill" => "Fill colour",
-        "fill-alpha" => "Fill opacity",
-        "font-size" => "Font size",
-        "line-height" => "Line height",
-        "letter-spacing" => "Letter spacing",
-        "gap" => "Gap",
-        "padding" => "Padding",
-        "row-gap" => "Row gap",
-        "column-gap" => "Column gap",
-        "padding-top" => "Top padding",
-        "padding-right" => "Right padding",
-        "padding-bottom" => "Bottom padding",
-        "padding-left" => "Left padding",
-        "box-shadow" | "text-shadow" | "filter" => "Shadow",
+        "width" => tr!("Width"),
+        "height" => tr!("Height"),
+        "rotation" => tr!("Rotation"),
+        "border-radius" => tr!("Corner radius"),
+        "border-width" => tr!("Border width"),
+        "border-color" => tr!("Border colour"),
+        "fill" => tr!("Fill colour"),
+        "fill-alpha" => tr!("Fill opacity"),
+        "font-size" => tr!("Font size"),
+        "line-height" => tr!("Line height"),
+        "letter-spacing" => tr!("Letter spacing"),
+        "gap" => tr!("Gap"),
+        "padding" => tr!("Padding"),
+        "row-gap" => tr!("Row gap"),
+        "column-gap" => tr!("Column gap"),
+        "padding-top" => tr!("Top padding"),
+        "padding-right" => tr!("Right padding"),
+        "padding-bottom" => tr!("Bottom padding"),
+        "padding-left" => tr!("Left padding"),
+        "box-shadow" | "text-shadow" | "filter" => tr!("Shadow"),
         other => return other.replace('-', " "),
     }
     .to_owned()
@@ -97,7 +97,7 @@ fn quick(t: &Theme, ed: &Editor, name: &'static str, prefix: Prefix, hint: &str)
         // The prefix is the scrub handle, as in Figma: drag it left or right to change the
         // number, 1 per point, 10 with Shift. It previews live and saves once on release.
         Some(m) if Editor::scrubs(name) => well.child(
-            row().key(format!("prop/q/{name}/scrub")).h_full().pl(8.0).pr(2.0).items_center().cursor(Cursor::ResizeEw).label("Drag to change")
+            row().key(format!("prop/q/{name}/scrub")).h_full().pl(8.0).pr(2.0).items_center().cursor(Cursor::ResizeEw).label(tr!("Drag to change"))
                 .child(m)
                 .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
                     let step = if tx.mods().shift { 10.0 } else { 1.0 };
@@ -118,7 +118,7 @@ fn quick(t: &Theme, ed: &Editor, name: &'static str, prefix: Prefix, hint: &str)
     if name != "gap" && ed.bindable(name) {
         let anchor = format!("bind/{name}");
         let bound = ed.inspection.sources.get(name).is_some_and(|s| !s.variables.is_empty()) || ed.style(name).is_some_and(|s| s.contains("var("));
-        let help = format!("Bind {} to a variable", quick_label(name));
+        let help = tr!("Bind {{0}} to a variable", quick_label(name));
         well = well.hover_group_pointer().child(el().key(anchor.clone()).size(15.0, 22.0).center().focusable(true)
             .label(help.clone()).help(help).group_opacity(if bound { 1.0 } else { 0.5 }, 1.0)
             .child(icon("link", 12.0, if bound { t.component } else { t.muted_fg })).on_press(move |s: &mut App| {
@@ -161,7 +161,7 @@ fn glyph(t: &Theme, key: String, name: &'static str, on: bool, help: &str) -> El
 
 /// The `+` that adds a section's style, or the `−` that removes it.
 fn add_remove(t: &Theme, key: &str, present: bool, add: BTreeMap<String, Option<String>>, remove: &'static [&'static str], label_: &'static str) -> El {
-    let (name, help) = if present { ("minus", "Remove") } else { ("plus", "Add") };
+    let (name, help) = if present { ("minus", tr!("Remove")) } else { ("plus", tr!("Add")) };
     // Ink, not muted: the add-row's title is muted already, and its `+` is the action.
     let button = el().key(format!("{key}/toggle")).size(26.0, 26.0).radius(6.0).center()
         .hover(t.hover).press(t.hover).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
@@ -182,15 +182,15 @@ fn export_section(t: &Theme, ed: &Editor, id: &str) -> El {
     }
     let presets = match ed.export_presets() {
         Ok(p) => p,
-        Err(e) => return section(t, "Export", true, None, Some(label(e, ty::XS, t.muted_fg).wrap().w_full())),
+        Err(e) => return section(t, tr!("Export"), true, None, Some(label(e, ty::XS, t.muted_fg).wrap().w_full())),
     };
     let last = presets.last().cloned();
-    let add = icon_button(t, "export-layer/add", "plus", "Add export preset").on_press(move |s: &mut App| {
+    let add = icon_button(t, "export-layer/add", "plus", tr!("Add export preset")).on_press(move |s: &mut App| {
         let next = ExportPreset::after(last.as_ref());
         s.with_editor(|e, db| e.edit_export_preset(db, None, "Add export preset", |p, _| p.push(next)));
     });
     if presets.is_empty() {
-        return section(t, "Export", false, Some(add), None);
+        return section(t, tr!("Export"), false, Some(add), None);
     }
     // A suffix still at its default follows the scale; one typed by hand would be kept.
     let default_suffix = |s: Scale| if s.get() == 1 { String::new() } else { format!("@{}x", s.get()) };
@@ -201,7 +201,7 @@ fn export_section(t: &Theme, ed: &Editor, id: &str) -> El {
     let base = ed.layer_file_base(id);
     let mut body = col().w_full().gap(6.0);
     for (i, p) in presets.iter().enumerate() {
-        let scale = chip(format!("export-layer/{i}/scale"), format!("{}×", p.scale.get()), "Export scale")
+        let scale = chip(format!("export-layer/{i}/scale"), format!("{}×", p.scale.get()), tr!("Export scale"))
             .on_press(move |s: &mut App| s.with_editor(|e, db| e.edit_export_preset(db, Some(i), "Change export scale", |p, i| {
                 if let Some(p) = i.and_then(|i| p.get_mut(i)) {
                     let follows = p.suffix == default_suffix(p.scale);
@@ -209,11 +209,11 @@ fn export_section(t: &Theme, ed: &Editor, id: &str) -> El {
                     if follows { p.suffix = default_suffix(p.scale); }
                 }
             })));
-        let format = chip(format!("export-layer/{i}/format"), p.format.ext().to_uppercase(), "Export format")
+        let format = chip(format!("export-layer/{i}/format"), p.format.ext().to_uppercase(), tr!("Export format"))
             .on_press(move |s: &mut App| s.with_editor(|e, db| e.edit_export_preset(db, Some(i), "Change export format", |p, i| {
                 if let Some(p) = i.and_then(|i| p.get_mut(i)) { p.format = p.format.next(); }
             })));
-        let remove = icon_button(t, &format!("export-layer/{i}/remove"), "minus", "Remove export preset")
+        let remove = icon_button(t, &format!("export-layer/{i}/remove"), "minus", tr!("Remove export preset"))
             .on_press(move |s: &mut App| s.with_editor(|e, db| e.edit_export_preset(db, Some(i), "Remove export preset", |p, i| {
                 if let Some(i) = i.filter(|i| *i < p.len()) { p.remove(i); }
             })));
@@ -224,56 +224,25 @@ fn export_section(t: &Theme, ed: &Editor, id: &str) -> El {
     }
     let dupes = sheet_model::export_presets::duplicate_names(&presets, &base);
     if !dupes.is_empty() {
-        body = body.child(label(format!("Two presets write {}; the second would overwrite the first.", dupes.join(", ")), ty::XS, t.destructive).wrap().w_full());
+        body = body.child(label(tr!("Two presets write {{0}}; the second would overwrite the first.", dupes.join(", ")), ty::XS, t.destructive).wrap().w_full());
     }
     let n = presets.len();
-    let export = ghost(t, "export-layer/save", if n == 1 { "Export layer…".to_owned() } else { format!("Export {n} files…") })
+    let export = ghost(t, "export-layer/save", if n == 1 { tr!("Export layer…").to_owned() } else { tr!("Export {{0}} files…", n) })
         .on_press(|s: &mut App, tx: &mut Tx| {
             let Some(e) = s.editor_mut() else { return };
-            let files = match e.export_layer_files() {
+            let files = match e.layer_export_requests() {
                 Ok(f) => f,
                 Err(err) => {
                     e.status = Some(format!("The layer could not be exported: {err} The design is unchanged."));
                     return;
                 }
             };
-            let options = rune::FileDialogOptions { title: "Export layer to folder".into(), ..Default::default() };
-            tx.open_folder(options, move |s: &mut App, result, _| {
-                let message = match result {
-                    Ok(Some(dir)) => {
-                        let failed: Vec<String> = files.iter()
-                            .filter_map(|(name, bytes)| write_layer_export(&dir, name, bytes).err().map(|e| format!("{name} ({e})")))
-                            .collect();
-                        Some(if failed.is_empty() {
-                            format!("Exported {} to {}.", files.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "), dir.display())
-                        } else {
-                            format!("Could not write {} in {}. Check the folder is writable; other files were saved.", failed.join(", "), dir.display())
-                        })
-                    }
-                    Ok(None) => None,
-                    Err(err) => Some(format!("The folder dialog could not open ({err}). Nothing was exported.")),
-                };
-                if let Some(e) = s.editor_mut() {
-                    e.status = message;
-                }
+            crate::files::export(s, tx, files, |s, made, tx| match made {
+                Ok(made) => crate::files::save_all(s, tx, made),
+                Err(err) => s.show_error(format!("The layer could not be exported: {err} The design is unchanged.")),
             });
         });
-    section(t, "Export", true, Some(add), Some(body.children(crate::panels::export_check(t, ed, Some(id), false)).child(export)))
-}
-
-fn write_layer_export(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-
-    let target = dir.join(name);
-    let temporary = dir.join(format!(".{}.tmp", sheet_model::new_id("export")));
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
-    let result = file.write_all(bytes);
-    drop(file);
-    let result = result.and_then(|()| std::fs::rename(&temporary, target));
-    if result.is_err() {
-        let _ = std::fs::remove_file(temporary);
-    }
-    result
+    section(t, tr!("Export"), true, Some(add), Some(body.children(crate::panels::export_check(t, ed, Some(id), false)).child(export)))
 }
 
 fn styles(pairs: &[(&str, &str)]) -> BTreeMap<String, Option<String>> {
@@ -282,12 +251,12 @@ fn styles(pairs: &[(&str, &str)]) -> BTreeMap<String, Option<String>> {
 
 pub fn view(t: &Theme, ed: &Editor, keys: &crate::shortcuts::Bindings) -> El {
     if !ed.additional_selection.is_empty() {
-        let title = format!("{} layers selected", ed.selection().count());
+        let title = tr!("{{0}} layers selected", ed.selection().count());
         let actions = col().w_full().gap(8.0)
-            .child(label("Shift-click a sibling to add or remove it.", ty::SM, t.muted_fg).wrap().w_full())
+            .child(label(tr!("Shift-click a sibling to add or remove it."), ty::SM, t.muted_fg).wrap().w_full())
             .child(row().items_center().gap(8.0)
-                .child(primary(t, "selection/group", "Group").help(keys.hint(crate::Command::Group, "Group")).on_press(|s: &mut App| s.with_editor(|ed, db| ed.group(db))))
-                .child(ghost(t, "selection/frame", "Frame selection").on_press(|s: &mut App| s.with_editor(|ed, db| ed.frame_selection(db)))))
+                .child(primary(t, "selection/group", tr!("Group")).help(keys.hint(crate::Command::Group, tr!("Group"))).on_press(|s: &mut App| s.with_editor(|ed, db| ed.group(db))))
+                .child(ghost(t, "selection/frame", tr!("Frame selection")).on_press(|s: &mut App| s.with_editor(|ed, db| ed.frame_selection(db)))))
             .child(crate::editor::wrap_button(t, keys));
         return col().w_full()
             .child(section(t, &title, true, None, Some(actions)).key("selection/multi"))
@@ -313,7 +282,7 @@ fn inline_input(t: &Theme, edit: &rune::TextEdit, key: &str, mono: bool, placeho
     text_input(edit, if mono { ty::MONO_SM } else { ty::SM })
         .single_line()
         .key(key.to_owned())
-        .label(if placeholder.is_empty() { if mono { "Value" } else { "Name" } } else { placeholder }.to_owned())
+        .label(if placeholder.is_empty() { if mono { tr!("Value") } else { tr!("Name") } } else { placeholder }.to_owned())
         .autofocus()
         .w_full()
         .color(t.ink)
@@ -382,8 +351,8 @@ fn weight_variable_menu(name: &str, value: &str) -> Menu {
         let (name, picked) = (name.clone(), picked.to_owned());
         s.with_editor(move |e, db| e.set_variable(db, &name, &picked));
     });
-    for (w, label) in [("100", "Thin"), ("200", "Extra light"), ("300", "Light"), ("400", "Regular"), ("500", "Medium"), ("600", "Semibold"), ("700", "Bold"), ("800", "Extra bold"), ("900", "Black")] {
-        m = m.item(Item::new(w, format!("{w}  {label}")).checked(current == w));
+    for (w, label) in WEIGHTS {
+        m = m.item(Item::new(w, format!("{w}  {}", crate::i18n::text(label))).checked(current == w));
     }
     m
 }
@@ -409,12 +378,12 @@ fn variable_menu(name: &str, value: &str, resettable: bool, at: rune::PointerPre
         "delete" => s.with_editor(|e, db| e.delete_variable(db, &name)),
         _ => {}
     });
-    let m = if resettable { m.item(Item::new("reset", "Reset to default").icon(&solid::ROTATE_CCW)) } else { m };
-    m.item(Item::new("edit", "Edit value").icon(&solid::PEN_LINE))
-    .item(Item::new("rename", "Rename").icon(&solid::PENCIL))
-    .item(Item::new("copy", "Copy var()").icon(&solid::COPY))
+    let m = if resettable { m.item(Item::new("reset", tr!("Reset to default")).icon(&solid::ROTATE_CCW)) } else { m };
+    m.item(Item::new("edit", tr!("Edit value")).icon(&solid::PEN_LINE))
+    .item(Item::new("rename", tr!("Rename")).icon(&solid::PENCIL))
+    .item(Item::new("copy", tr!("Copy var()")).icon(&solid::COPY))
     .separator()
-    .item(Item::new("delete", "Delete variable").icon(&solid::TRASH).destructive())
+    .item(Item::new("delete", tr!("Delete variable")).icon(&solid::TRASH).destructive())
 }
 
 fn mode_name(e: &mut Editor) -> Option<&mut rune::TextEdit> {
@@ -433,7 +402,7 @@ fn variable_modes(t: &Theme, ed: &Editor) -> El {
     }
     // Default and each mode on one segmented control: press one, or hold and drag across.
     // Default's id is empty, which no mode can be named.
-    let mut segs = vec![Seg { id: String::new(), icon: None, label: "Default".into(), help: None }];
+    let mut segs = vec![Seg { id: String::new(), icon: None, label: tr!("Default").into(), help: None }];
     segs.extend(modes.iter().map(|m| Seg { id: m.clone(), icon: None, label: m.clone(), help: None }));
     let chosen = ed.var_mode.clone().unwrap_or_default();
     let picker = segmented(t, "var-modes", segs, &chosen, |s: &mut App, id, _| {
@@ -444,7 +413,7 @@ fn variable_modes(t: &Theme, ed: &Editor) -> El {
     });
     let mut chips = row().w_full().gap(4.0).items_center().child(el().grow(1.0).min_w(0.0).child(picker));
     if ed.mode_edit.is_none() {
-        chips = chips.child(icon_button(t, "var/mode/add", "plus", "Add a mode, such as dark").on_press(|s: &mut App, tx: &mut Tx| {
+        chips = chips.child(icon_button(t, "var/mode/add", "plus", tr!("Add a mode, such as dark")).on_press(|s: &mut App, tx: &mut Tx| {
             if let Some(e) = s.editor_mut() {
                 e.mode_edit = Some(rune::TextEdit::new(""));
             }
@@ -453,7 +422,7 @@ fn variable_modes(t: &Theme, ed: &Editor) -> El {
     }
     let mut c = col().w_full().gap(4.0).pb(4.0).child(chips);
     if let Some(field) = &ed.mode_edit {
-        c = c.child(inline_field(t, "var/mode/name", field, false, "Mode name, e.g. dark", mode_name, |s: &mut App, _tx: &mut Tx| {
+        c = c.child(inline_field(t, "var/mode/name", field, false, tr!("Mode name, e.g. dark"), mode_name, |s: &mut App, _tx: &mut Tx| {
             if let Some(e) = s.editor_mut() {
                 e.commit_mode();
             }
@@ -461,9 +430,9 @@ fn variable_modes(t: &Theme, ed: &Editor) -> El {
     }
     let mut actions = row().w_full().gap(6.0).items_center();
     if let Some(m) = &ed.var_mode {
-        let note = if ed.doc.mode_variables(m).is_empty() { format!("Change a value to start {m}") } else { format!("Editing {m}") };
+        let note = if ed.doc.mode_variables(m).is_empty() { tr!("Change a value to start {{0}}", m) } else { tr!("Editing {{0}}", m) };
         actions = actions.child(label(note, ty::XS, t.muted_fg).truncate().grow(1.0).min_w(0.0))
-            .child(icon_button(t, "var/mode/delete", "trash", "Delete this mode and its values").on_press(|s: &mut App| s.with_editor(|e, db| e.delete_mode(db))));
+            .child(icon_button(t, "var/mode/delete", "trash", tr!("Delete this mode and its values")).on_press(|s: &mut App| s.with_editor(|e, db| e.delete_mode(db))));
     } else {
         actions = actions.child(el().grow(1.0));
     }
@@ -471,8 +440,8 @@ fn variable_modes(t: &Theme, ed: &Editor) -> El {
         && ed.selection_mode() != ed.var_mode
     {
         let text = match &ed.var_mode {
-            Some(m) => format!("Show {} in {m}", ed.doc.layer_name(sel)),
-            None => format!("Show {} in default", ed.doc.layer_name(sel)),
+            Some(m) => tr!("Show {{0}} in {{1}}", ed.doc.layer_name(sel), m),
+            None => tr!("Show {{0}} in default", ed.doc.layer_name(sel)),
         };
         actions = actions.child(ghost(t, "var/mode/apply", &text).on_press(|s: &mut App| s.with_editor(|e, db| e.apply_mode_to_selection(db))));
     }
@@ -484,14 +453,14 @@ fn variable_modes(t: &Theme, ed: &Editor) -> El {
 /// `var()` follows), right-click for more; search filters, + adds one.
 fn variables(t: &Theme, ed: &Editor) -> El {
     let open = ed.variables_open;
-    let search = glyph(t, "var/search-toggle".into(), "search", ed.var_search.is_some(), "Search variables").on_press(|s: &mut App, tx: &mut Tx| {
+    let search = glyph(t, "var/search-toggle".into(), "search", ed.var_search.is_some(), tr!("Search variables")).on_press(|s: &mut App, tx: &mut Tx| {
         if let Some(e) = s.editor_mut() {
             e.variables_open = true;
             e.var_search = if e.var_search.is_some() { None } else { Some(rune::TextEdit::new("")) };
         }
         tx.focus("var/search", false);
     });
-    let add = glyph(t, "var/add".into(), "plus", false, "Add a variable").on_press(|s: &mut App, tx: &mut Tx| {
+    let add = glyph(t, "var/add".into(), "plus", false, tr!("Add a variable")).on_press(|s: &mut App, tx: &mut Tx| {
         if let Some(e) = s.editor_mut() {
             e.variables_open = true;
             e.var_edit = Some(VarEdit::New { name: rune::TextEdit::new(""), value: rune::TextEdit::new("") });
@@ -513,7 +482,7 @@ fn variables(t: &Theme, ed: &Editor) -> El {
         None => Vec::new(),
     };
     let pool: &[crate::variables::Variable] = if mode.is_some() { &in_mode } else { pool };
-    let title = if ed.selected.is_some() { "Variables" } else { "Theme variables" };
+    let title = if ed.selected.is_some() { tr!("Variables") } else { tr!("Theme variables") };
     let fold = row().key("variables/fold").h(28.).grow(1.).min_w(0.).gap(7.).items_center()
         .label(title).expanded(open).focusable(true).felt().hover_group_pointer()
         .child(icon(if open { "chevron-down" } else { "chevron-right" }, 11., t.muted_fg).group_color(t.ink))
@@ -530,9 +499,9 @@ fn variables(t: &Theme, ed: &Editor) -> El {
     }
     if let (Some(sel), Some(used)) = (&ed.selected, &ed.selection_vars) {
         let (text, toggle) = if ed.vars_all {
-            (format!("All {} in the design", ed.variables.len()), "Selection")
+            (tr!("All {{0}} in the design", ed.variables.len()), tr!("Selection"))
         } else {
-            (format!("Used by {} · {} of {}", ed.doc.layer_name(sel), used.len(), ed.variables.len()), "Show all")
+            (tr!("Used by {{0}} · {{1}} of {{2}}", ed.doc.layer_name(sel), used.len(), ed.variables.len()), tr!("Show all"))
         };
         c = c.child(
             row().w_full().h(24.0).gap(6.0).items_center()
@@ -550,16 +519,16 @@ fn variables(t: &Theme, ed: &Editor) -> El {
         c = c.child(variable_modes(t, ed));
     }
     if let Some(q) = &ed.var_search {
-        c = c.child(el().w_full().pb(4.0).child(inline_field(t, "var/search", q, false, "Search by name or value", var_search, |_s: &mut App, _tx: &mut Tx| {})));
+        c = c.child(el().w_full().pb(4.0).child(inline_field(t, "var/search", q, false, tr!("Search by name or value"), var_search, |_s: &mut App, _tx: &mut Tx| {})));
     }
     if let Some(VarEdit::New { name, value }) = &ed.var_edit {
         c = c.child(
             col().key("var/new/form").w_full().gap(6.0).py(4.0)
-                .child(inline_field(t, "var/new/name", name, false, "Name, e.g. brand", var_new_name, |_s: &mut App, tx: &mut Tx| tx.focus("var/new/value", false)))
-                .child(inline_field(t, "var/new/value", value, true, "Value, e.g. #2563eb or 16px", var_new_value, |s: &mut App, _tx: &mut Tx| s.with_editor(|e, db| e.commit_variable(db))))
+                .child(inline_field(t, "var/new/name", name, false, tr!("Name, e.g. brand"), var_new_name, |_s: &mut App, tx: &mut Tx| tx.focus("var/new/value", false)))
+                .child(inline_field(t, "var/new/value", value, true, tr!("Value, e.g. #2563eb or 16px"), var_new_value, |s: &mut App, _tx: &mut Tx| s.with_editor(|e, db| e.commit_variable(db))))
                 .child(row().gap(6.0)
-                    .child(ghost(t, "var/new/save", "Add").on_press(|s: &mut App| s.with_editor(|e, db| e.commit_variable(db))))
-                    .child(ghost(t, "var/new/cancel", "Cancel").on_press(|s: &mut App| {
+                    .child(ghost(t, "var/new/save", tr!("Add")).on_press(|s: &mut App| s.with_editor(|e, db| e.commit_variable(db))))
+                    .child(ghost(t, "var/new/cancel", tr!("Cancel")).on_press(|s: &mut App| {
                         if let Some(e) = s.editor_mut() {
                             e.var_edit = None;
                         }
@@ -570,11 +539,11 @@ fn variables(t: &Theme, ed: &Editor) -> El {
     let shown: Vec<&crate::variables::Variable> = pool.iter().filter(|v| v.matches(&query)).collect();
     if shown.is_empty() && ed.var_edit.is_none() {
         let note = if ed.variables.is_empty() {
-            "Add a colour, size or font to reuse across this design."
+            tr!("Add a colour, size or font to reuse across this design.")
         } else if !query.trim().is_empty() {
-            "No variable matches the search."
+            tr!("No variable matches the search.")
         } else {
-            "This layer uses no variables. Its values are written in directly."
+            tr!("This layer uses no variables. Its values are written in directly.")
         };
         c = c.child(label(note, ty::XS, t.muted_fg).wrap().w_full().py(4.0));
     }
@@ -585,7 +554,7 @@ fn variables(t: &Theme, ed: &Editor) -> El {
             c = c.child(row().w_full().h(24.0).pt(6.0).items_center().child(label(v.kind.title(), ty::LABEL, t.muted_fg)));
         }
         let mark = match (v.kind, v.color) {
-            (crate::variables::Kind::Color, Some(rgba)) => swatch(t, format!("var/swatch/{}", v.name), Paint::from_rgba(rgba), "Pick variable colour", PaintTarget::Variable(v.name.clone()))
+            (crate::variables::Kind::Color, Some(rgba)) => swatch(t, format!("var/swatch/{}", v.name), Paint::from_rgba(rgba), tr!("Pick variable colour"), PaintTarget::Variable(v.name.clone()))
                 .size(14.0, 14.0).radius(7.0).clip_rounded(7.0),
             (crate::variables::Kind::Dimension, _) => icon("corners", 14.0, t.muted_fg),
             (crate::variables::Kind::FontFamily, _) => icon("type", 14.0, t.muted_fg),
@@ -595,7 +564,7 @@ fn variables(t: &Theme, ed: &Editor) -> El {
         let mark = if let Some((start, unit)) = dimension(&v.value) {
             let (name, unit) = (v.name.clone(), unit.to_owned());
             el().key(format!("var/scrub/{name}")).size(20.0, 24.0).center()
-                .cursor(Cursor::ResizeEw).label(format!("Drag to change {}", v.name)).child(mark)
+                .cursor(Cursor::ResizeEw).label(tr!("Drag to change {{0}}", v.name)).child(mark)
                 .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
                     let step = if tx.mods().shift { 10.0 } else { 1.0 };
                     s.with_editor(|e, db| match d.phase {
@@ -653,9 +622,9 @@ fn variables(t: &Theme, ed: &Editor) -> El {
         let (menu_name, menu_value) = (v.name.clone(), v.value.clone());
         let resettable = overridden.contains_key(&v.name);
         let help = match mode {
-            Some(m) if resettable => format!("var(--{}): {} in {m}", v.name, v.value),
-            Some(m) => format!("var(--{}): {} (default; {m} does not change it)", v.name, v.value),
-            None => format!("var(--{}): {}", v.name, v.value),
+            Some(m) if resettable => tr!("var(--{{0}}): {{1}} in {{2}}", v.name, v.value, m),
+            Some(m) => tr!("var(--{{0}}): {{1}} (default; {{2}} does not change it)", v.name, v.value, m),
+            None => tr!("var(--{{0}}): {{1}}", v.name, v.value),
         };
         c = c.child(
             row().key(format!("variables/{}", v.name)).w_full().h(26.0).gap(6.0).items_center()
@@ -687,23 +656,23 @@ pub(crate) fn svg_dialog(t: &Theme, d: &crate::editor::SvgDraft) -> El {
     let head = row().w_full().pl(20.0).pr(14.0).pt(18.0).pb(16.0).gap(12.0).items_center()
         .child(crate::widgets::accent_shell(t, el().size(36.0, 36.0).radius(10.0).continuous_corners().center()).child(icon("pen-tool", 18.0, t.accent_fg)))
         .child(col().grow(1.0).min_w(0.0).gap(2.0)
-            .child(label("New icon from SVG", ty::TITLE, t.ink))
-            .child(label("Paste or write markup. Shapes, groups and gradients become an editable icon.", ty::SM, t.muted_fg).truncate()))
-        .child(icon_button(t, "svg/close", "close", "Close").on_press(close_svg_dialog));
+            .child(label(tr!("New icon from SVG"), ty::TITLE, t.ink))
+            .child(label(tr!("Paste or write markup. Shapes, groups and gradients become an editable icon."), ty::SM, t.muted_fg).truncate()))
+        .child(icon_button(t, "svg/close", "close", tr!("Close")).on_press(close_svg_dialog));
 
     // The editor's tab: the icon's name as a file name, and what the markup reads as.
     let name = text_input(&d.name, ty::MONO_SM)
         .single_line()
         .key("svg/name")
-        .label("Icon name")
+        .label(tr!("Icon name"))
         .color(t.ink)
         .placeholder("untitled", t.muted_fg)
         .on_edit(|s: &mut App| s.editor_edit(svg_icon_name))
         .on_submit(|_: &mut App, tx: &mut Tx| tx.focus("svg/code", false));
     let (dot, status) = match &parsed {
-        None => (t.muted_fg.alpha(0.5), "Empty".to_owned()),
+        None => (t.muted_fg.alpha(0.5), tr!("Empty").to_owned()),
         Some(Ok((shapes, _))) => (t.success, format!("{} shape{}", shapes.len(), if shapes.len() == 1 { "" } else { "s" })),
-        Some(Err(e)) => (t.destructive, e.to_string().split(". ").next().unwrap_or("Not valid SVG").to_owned()),
+        Some(Err(e)) => (t.destructive, e.to_string().split(". ").next().unwrap_or(tr!("Not valid SVG")).to_owned()),
     };
     let lines = d.code.text.split('\n').count();
     // The name hugs its text (12pt mono is 7.2pt a glyph), so ".svg" reads as its extension.
@@ -717,7 +686,7 @@ pub(crate) fn svg_dialog(t: &Theme, d: &crate::editor::SvgDraft) -> El {
             .child(el().size(6.0, 6.0).radius(3.0).fill(dot))
             .child(label(status, ty::XS, if matches!(parsed, Some(Err(_))) { t.destructive } else { t.muted_fg }).truncate()))
         .child(el().w(1.0).h(14.0).fill(t.line))
-        .child(label(format!("{lines} line{}", if lines == 1 { "" } else { "s" }), ty::XS, t.muted_fg));
+        .child(label(tr!("{{0}} line{{1}}", lines, if lines == 1 { "" } else { "s" }), ty::XS, t.muted_fg));
 
     // The gutter wears the code area's own well, split from it by a hairline.
     let mut kit = Kit::neutral(t.dark);
@@ -758,16 +727,16 @@ pub(crate) fn svg_dialog(t: &Theme, d: &crate::editor::SvgDraft) -> El {
             .box_shadow(rune::Shadow { x: 0.0, y: 6.0, blur: 18.0, spread: -6.0, color: Color::BLACK.alpha(if t.dark { 0.5 } else { 0.12 }), inset: false })
             .child(big));
     let facts = col().w_full().px(14.0).py(12.0).gap(8.0)
-        .child(row().w_full().items_center().child(label("Actual size", ty::XS, t.muted_fg).grow(1.0)).child(small))
-        .child(row().w_full().items_center().child(label("View box", ty::XS, t.muted_fg).grow(1.0)).child(label(size, ty::MONO_XS, t.ink)));
+        .child(row().w_full().items_center().child(label(tr!("Actual size"), ty::XS, t.muted_fg).grow(1.0)).child(small))
+        .child(row().w_full().items_center().child(label(tr!("View box"), ty::XS, t.muted_fg).grow(1.0)).child(label(size, ty::MONO_XS, t.ink)));
     let preview = col().key("svg/preview").w(208.0).radius(12.0).continuous_corners().clip_rounded(12.0).fill(t.field).border(1.0, t.line)
-        .child(row().w_full().h(36.0).px(14.0).items_center().border_sides([0.0, 0.0, 1.0, 0.0], t.line).child(label("Preview", ty::LABEL, t.muted_fg)))
+        .child(row().w_full().h(36.0).px(14.0).items_center().border_sides([0.0, 0.0, 1.0, 0.0], t.line).child(label(tr!("Preview"), ty::LABEL, t.muted_fg)))
         .child(stage)
         .child(facts);
 
     let body = row().w_full().h(356.0).px(20.0).gap(12.0).child(editor).child(preview);
 
-    let create = crate::widgets::primary_icon(t, "svg/create", "plus", "Create icon").on_press(create_svg);
+    let create = crate::widgets::primary_icon(t, "svg/create", "plus", tr!("Create icon")).on_press(create_svg);
     let foot = row().w_full().px(20.0).pt(16.0).pb(18.0).gap(8.0).items_center()
         .child(row().gap(6.0).items_center()
             .child(kbd(t, "⌘ Return"))
@@ -776,7 +745,7 @@ pub(crate) fn svg_dialog(t: &Theme, d: &crate::editor::SvgDraft) -> El {
             .child(kbd(t, "Esc"))
             .child(label("close", ty::XS, t.muted_fg)))
         .child(el().grow(1.0))
-        .child(ghost(t, "svg/cancel", "Cancel").on_press(close_svg_dialog))
+        .child(ghost(t, "svg/cancel", tr!("Cancel")).on_press(close_svg_dialog))
         .child(if ok { create } else { create.opacity(0.5) });
 
     col().w(720.0).child(head).child(body).child(foot)
@@ -832,20 +801,20 @@ pub(crate) fn open_svg(s: &mut App, tx: &mut Tx) {
 /// another copy, as library icons place; right-click to find where it is used.
 pub(crate) fn svg_icons(t: &Theme, ed: &Editor) -> El {
     let mut c = col().w_full().gap(8.0).px(12.0).pb(12.0);
-    c = c.child(crate::widgets::secondary(t, "svg/new", "Create from SVG code").w_full().on_press(open_svg));
+    c = c.child(crate::widgets::secondary(t, "svg/new", tr!("Create from SVG code")).w_full().on_press(open_svg));
     let query = ed.icon_query.text.trim().to_ascii_lowercase();
     let icons_used = ed.icons_used();
     let mine: Vec<&crate::editor::UsedIcon> = icons_used.iter().filter(|u| u.source == crate::editor::IconSource::Custom).collect();
     let shown: Vec<&&crate::editor::UsedIcon> = mine.iter().filter(|u| query.is_empty() || u.name.to_ascii_lowercase().contains(&query)).collect();
     if shown.is_empty() {
         let note = if mine.is_empty() {
-            "No SVG icons in this design yet. Paste SVG code above, type it into a text box on the canvas and press Return, or ask an agent to insertSvg."
+            tr!("No SVG icons in this design yet. Paste SVG code above, type it into a text box on the canvas and press Return, or ask an agent to insertSvg.")
         } else {
-            "No SVG icon matches the search."
+            tr!("No SVG icon matches the search.")
         };
         return c.child(label(note, ty::XS, t.muted_fg).wrap().w_full());
     }
-    c = c.child(label("In this design", ty::XS, t.muted_fg));
+    c = c.child(label(tr!("In this design"), ty::XS, t.muted_fg));
     let mut grid = row().w_full().flex_wrap().gap(2.0);
     for used in shown {
         let Some(first) = used.ids.first().cloned() else { continue };
@@ -853,7 +822,7 @@ pub(crate) fn svg_icons(t: &Theme, ed: &Editor) -> El {
         let (place, ids) = (first.clone(), used.ids.clone());
         grid = grid.child(
             el().key(format!("icon/svg/{}", used.name)).size(36.0, 36.0).radius(8.0).center().hover(t.hover).press(t.hover).focusable(true)
-                .help(format!("{} · SVG · used {}× · click to place a copy, right-click to find it", used.name, used.ids.len()))
+                .help(tr!("{{0}} · SVG · used {{1}}× · click to place a copy, right-click to find it", used.name, used.ids.len()))
                 .child(sheet_render::icon_el_in(&shapes, view_box, 20.0, 1.5, t.ink))
                 .on_press(move |s: &mut App| s.with_editor(|e, db| e.insert_icon_copy(db, &place)))
                 .on_secondary_press(move |s: &mut App, _p: rune::PointerPress, _tx: &mut Tx| {
@@ -890,7 +859,7 @@ fn selection(t: &Theme, ed: &Editor, id: String, keys: &crate::shortcuts::Bindin
         row().key("selection/name").w_full().px(12.0).py(10.0).gap(8.0).items_center().border_sides([0.0, 0.0, 1.0, 0.0], t.line)
             .child(icon(glyph_name, 16.0, t.ink))
             .child(label(name.replace(['\r', '\n'], " "), ty::MEDIUM, t.ink).truncate().grow(1.0).min_w(0.0).help(name))
-        .child(row().h(20.0).px(6.0).radius(6.0).items_center().fill(t.well).child(label(if text { "Text".into() } else { tag }, ty::MONO_XS, t.muted_fg)))
+        .child(row().h(20.0).px(6.0).radius(6.0).items_center().fill(t.well).child(label(if text { tr!("Text").into() } else { tag }, ty::MONO_XS, t.muted_fg)))
     ));
     if let Some(actions) = crate::editor_view::navigation::restricted(t, ed, &id) { return body.child(actions.key("selection/restricted")); }
     if let Some(device) = ed.doc.nodes.get(&id).and_then(sheet_model::frames::DeviceFrame::of)
@@ -899,7 +868,7 @@ fn selection(t: &Theme, ed: &Editor, id: String, keys: &crate::shortcuts::Bindin
         let [_, _, w, h] = ed.layout.boxes[*i].rect;
         let scale = device.scale(w.into(), h.into());
         body = body.child(label(
-            format!("Safe area · {:.0}px top, {:.0}px bottom", f64::from(device.safe_top) * scale, f64::from(device.safe_bottom) * scale),
+            tr!("Safe area · {{0}}px top, {{1}}px bottom", format_args!("{:.0}", f64::from(device.safe_top) * scale), format_args!("{:.0}", f64::from(device.safe_bottom) * scale)),
             ty::XS, t.muted_fg,
         ).key("device-safe-area-info").px(12.0).pt(8.0));
     }
@@ -945,29 +914,29 @@ fn page(t: &Theme, ed: &Editor) -> El {
     let stage = ed.stage_rgba();
     let color = stage.unwrap_or(fallback);
     let visible = color.is_visible();
-    let picker = swatch(t, "page/stage-swatch".into(), Paint::from_rgba(color), "Pick page colour", PaintTarget::Stage(ed.page.clone()))
+    let picker = swatch(t, "page/stage-swatch".into(), Paint::from_rgba(color), tr!("Pick page colour"), PaintTarget::Stage(ed.page.clone()))
         .size(20., 20.).radius(6.).clip_rounded(6.);
     let hex = text_input(&ed.stage_edit, ty::MONO_SM)
         .single_line()
         .key("page/stage")
-        .label("Page background color")
+        .label(tr!("Page background color"))
         .w_full()
         .color(t.ink)
-        .placeholder("Default", t.muted_fg)
-        .help("Enter a CSS colour or clear to use the default canvas")
+        .placeholder(tr!("Default"), t.muted_fg)
+        .help(tr!("Enter a CSS colour or clear to use the default canvas"))
         .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.stage_edit)))
         .on_submit(|s: &mut App, _| s.with_editor(|e, db| e.commit_stage(db)));
     let alpha = text_input(&ed.stage_alpha_edit, ty::MONO_SM)
         .single_line()
         .key("page/stage-alpha")
-        .label("Page background opacity")
+        .label(tr!("Page background opacity"))
         .w(26.0).align(Align::End)
         .color(t.ink)
         .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.stage_alpha_edit)))
         .on_submit(move |s: &mut App, _| s.with_editor(|e, db| e.commit_stage_alpha(db, fallback)));
     let scrub = row().key("page/stage-alpha/scrub").w_full().h(18.).items_center().cursor(Cursor::ResizeEw)
-        .label("Drag to change page opacity").help("Drag left or right to change opacity. Hold Shift for 10% steps.")
-        .child(label("Opacity", ty::LABEL, t.muted_fg))
+        .label(tr!("Drag to change page opacity")).help(tr!("Drag left or right to change opacity. Hold Shift for 10% steps."))
+        .child(label(tr!("Opacity"), ty::LABEL, t.muted_fg))
         .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
             let step = if tx.mods().shift { 10.0 } else { 1.0 };
             s.with_editor(|e, db| match d.phase {
@@ -988,7 +957,7 @@ fn page(t: &Theme, ed: &Editor) -> El {
         .child(picker).child(el().min_w(0.).grow(1.).child(hex));
     let opacity = well().justify_center().gap(3.).child(alpha).child(label("%", ty::SM, t.muted_fg));
     let visibility = stage.map(|_| {
-        let (icon, help) = if visible { ("eye", "Hide page colour") } else { ("eye-off", "Show page colour") };
+        let (icon, help) = if visible { ("eye", tr!("Hide page colour")) } else { ("eye-off", tr!("Show page colour")) };
         glyph(t, "page/stage-eye".into(), icon, false, help).help(help)
             .on_press(|s: &mut App| s.with_editor(|e, db| e.toggle_stage_visible(db)))
     });
@@ -999,7 +968,7 @@ fn page(t: &Theme, ed: &Editor) -> El {
             .children(visibility))
         .child(row().w_full().gap(8.)
             .child(col().grow(1.).min_w(0.).gap(5.)
-                .child(row().h(18.).items_center().child(label("Background", ty::LABEL, t.muted_fg))).child(background))
+                .child(row().h(18.).items_center().child(label(tr!("Background"), ty::LABEL, t.muted_fg))).child(background))
             .child(col().w(68.).gap(5.).child(scrub).child(opacity)))
         .child(el().w_full().mt(5.).h(1.).fill(t.edge))
 }
@@ -1021,19 +990,19 @@ fn component_request_menu(instance: String, linked: bool, usage: bool, nested: b
             }
             Err(reason) => ed.status = Some(reason),
         }
-    }).heading("Copy agent request");
+    }).heading(tr!("Copy agent request"));
     if !linked {
-        return menu.item(Item::new("connect", "Link source file").icon(&solid::LINK));
+        return menu.item(Item::new("connect", tr!("Link source file")).icon(&solid::LINK));
     }
     menu = if usage {
-        menu.item(Item::new("instance", "This usage only").icon(&solid::CODE_XML))
+        menu.item(Item::new("instance", tr!("This usage only")).icon(&solid::CODE_XML))
     } else if !nested {
-        menu.item(Item::new("link", "Link this usage").icon(&solid::LINK))
+        menu.item(Item::new("link", tr!("Link this usage")).icon(&solid::LINK))
     } else {
         menu
     };
-    menu.item(Item::new("component", "Shared component").icon(&solid::COMPONENT))
-        .item(Item::new("variant", "New variant").icon(&solid::COPY_PLUS).enabled(usage))
+    menu.item(Item::new("component", tr!("Shared component")).icon(&solid::COMPONENT))
+        .item(Item::new("variant", tr!("New variant")).icon(&solid::COPY_PLUS).enabled(usage))
 }
 
 fn component(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
@@ -1045,19 +1014,19 @@ fn component(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
         actions = actions.child(icon_button(t, "instance/clear", "undo", label).on_press(|s: &mut App| s.with_editor(|e, db| e.clear_override(db))));
     }
     if is_root && ed.can_move(id) {
-        actions = actions.child(icon_button(t, "instance/delete", "trash", "Delete instance").on_press(|s: &mut App| s.with_editor(|e, db| e.delete_selected(db))));
+        actions = actions.child(icon_button(t, "instance/delete", "trash", tr!("Delete instance")).on_press(|s: &mut App| s.with_editor(|e, db| e.delete_selected(db))));
     }
     if ed.can_move(&inst.root_id) {
-        actions = actions.child(icon_button(t, "instance/detach", "instance-detach", "Detach this instance, keeping nested instances linked").on_press(|s: &mut App| s.with_editor(|e, db| e.detach_instance(db))));
+        actions = actions.child(icon_button(t, "instance/detach", "instance-detach", tr!("Detach this instance, keeping nested instances linked")).on_press(|s: &mut App| s.with_editor(|e, db| e.detach_instance(db))));
     }
     let note = if ed.editing_shared_props {
-        "Adding or removing props changes every instance."
+        tr!("Adding or removing props changes every instance.")
     } else if ed.slots.contains(id) {
-        "Paste or drop layers here. This slot belongs to this instance."
+        tr!("Paste or drop layers here. This slot belongs to this instance.")
     } else if is_root {
-        "Edits apply to this instance only."
+        tr!("Edits apply to this instance only.")
     } else {
-        "Linked layer. Edit its text or style here without changing other instances."
+        tr!("Linked layer. Edit its text or style here without changing other instances.")
     };
     let mut body = col().w_full().gap(6.0)
         .child(row().w_full().h(28.0).gap(8.0).items_center()
@@ -1075,23 +1044,23 @@ fn component(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
         let file = source.path.rsplit('/').next().unwrap_or(&source.path);
         reference = reference.child(label(file.to_owned(), ty::MONO_XS, t.component).truncate().help(format!("{} · {}", source.symbol, source.path)));
         if let Some(usage) = &inst.source {
-            reference = reference.child(label(format!("In {}", usage.owner), ty::XS, t.muted_fg).truncate().help(format!("Used by {} in {}", usage.owner, usage.path)));
+            reference = reference.child(label(tr!("In {{0}}", usage.owner), ty::XS, t.muted_fg).truncate().help(tr!("Used by {{0}} in {{1}}", usage.owner, usage.path)));
         } else {
-            reference = reference.child(label(if nested { "Nested part" } else { "No linked usage" }, ty::XS, t.muted_fg));
+            reference = reference.child(label(if nested { tr!("Nested part") } else { tr!("No linked usage") }, ty::XS, t.muted_fg));
         }
     } else {
-        reference = reference.child(label("Canvas only", ty::XS, t.muted_fg));
+        reference = reference.child(label(tr!("Canvas only"), ty::XS, t.muted_fg));
     }
     body = body.child(row().key("instance/source").py(3.0).w_full().gap(6.0).items_center()
         .child(icon("code-xml", 14.0, if linked { t.component } else { t.muted_fg }))
         .child(reference)
-        .child(ghost(t, "instance/sync", if linked { "Copy sync request" } else { "Connect to code" })
-            .help("Choose a request to copy to your coding agent. Sheet won't write any files.")
+        .child(ghost(t, "instance/sync", if linked { tr!("Copy sync request") } else { tr!("Connect to code") })
+            .help(tr!("Choose a request to copy to your coding agent. Sheet won't write any files."))
             .on_press(move |s: &mut App| s.open_menu(component_request_menu(instance.clone(), linked, has_usage, nested)))));
     if let Some(props) = instance_props(t, ed) {
         body = body.child(props);
     }
-    Some(section(t, "Component", true, None, Some(body)))
+    Some(section(t, tr!("Component"), true, None, Some(body)))
 }
 
 fn prop_field(e: &mut Editor) -> Option<&mut rune::TextEdit> {
@@ -1142,13 +1111,13 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
                 || matches!(&p.kind, PropKind::Number { options, .. } if !options.is_empty()))).then(|| {
                 let (iid, name) = (iid.clone(), name.clone());
                 el().key(format!("prop/{name}/reset")).size(20.0, 20.0).center().radius(5.0).hover(t.hover).focusable(true)
-                    .help("Reset this value").child(icon("reset", 12.0, t.muted_fg))
+                    .help(tr!("Reset this value")).child(icon("reset", 12.0, t.muted_fg))
                     .on_press(move |s: &mut App| s.with_editor(|e, db| e.set_prop(db, &iid, &name, None)))
             }))
             .children(ed.editing_shared_props.then(|| {
                 let (cid, name) = (c.id.clone(), p.name.clone());
                 el().key(format!("prop/{}/remove", p.name)).size(20.0, 20.0).radius(5.0).center().hover(t.hover).focusable(true)
-                    .help("Remove this prop from every instance")
+                    .help(tr!("Remove this prop from every instance"))
                     .child(icon("close", 12.0, t.muted_fg))
                     .on_press(move |s: &mut App| s.with_editor(|e, db| e.remove_prop(db, &cid, &name)))
             }));
@@ -1162,7 +1131,7 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
                 let mut r = col().w_full().gap(6.0).child(options);
                 if at_root && ed.editing_shared_props {
                     let name = name.clone();
-                    r = r.child(ghost(t, &format!("prop/{name}/save"), "Save look").help("Move this instance's style changes into the component, for the chosen option").on_press(move |s: &mut App| {
+                    r = r.child(ghost(t, &format!("prop/{name}/save"), tr!("Save look")).help(tr!("Move this instance's style changes into the component, for the chosen option")).on_press(move |s: &mut App| {
                         s.with_editor(|e, db| e.save_variant_style(db, &name))
                     }));
                 }
@@ -1170,7 +1139,7 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
             }
             PropKind::Boolean { .. } => {
                 let on = ed.prop_value(inst, c, &p.name) == PropValue::Bool(true);
-                checkbox(t, &format!("prop/{name}/toggle"), if on { "On" } else { "Off" }, on, move |s: &mut App, v: bool| {
+                checkbox(t, &format!("prop/{name}/toggle"), if on { tr!("On") } else { tr!("Off") }, on, move |s: &mut App, v: bool| {
                     s.with_editor(|e, db| e.set_prop(db, &iid, &name, Some(PropValue::Bool(v))))
                 })
             }
@@ -1186,14 +1155,14 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
                 }
                 _ => {
                     let shown = match ed.prop_value(inst, c, &p.name) {
-                        PropValue::Text(s) if s.is_empty() => "Empty".to_owned(),
+                        PropValue::Text(s) if s.is_empty() => tr!("Empty").to_owned(),
                         value => value.display(),
                     };
                     let set = inst.props.contains_key(&p.name);
                     let reset = set.then(|| {
                         let (iid, name) = (iid.clone(), name.clone());
                         el().key(format!("prop/{name}/reset")).size(24.0, 24.0).radius(6.0).center().hover(t.hover).focusable(true)
-                            .help("Back to the component's value")
+                            .help(tr!("Back to the component's value"))
                             .child(icon("rotate", 12.0, t.muted_fg))
                             .on_press(move |s: &mut App| s.with_editor(|e, db| e.set_prop(db, &iid, &name, None)))
                     });
@@ -1216,12 +1185,12 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
             PropKind::Slot { target } => {
                 let Some((slot, _)) = inst.bindings.iter().find(|(_, t)| *t == target) else { continue };
                 let n = ed.index.children(slot).len();
-                let shown = if n == 0 { "Empty slot".to_owned() } else { format!("Slot · {n} layer{}", if n == 1 { "" } else { "s" }) };
+                let shown = if n == 0 { tr!("Empty slot").to_owned() } else { tr!("Slot · {{0}} layer{{1}}", n, if n == 1 { "" } else { "s" }) };
                 let (select, paste) = (slot.clone(), slot.clone());
                 row().w_full().gap(4.0).items_center()
                     .child(row().key(format!("prop/{name}/slot")).h(28.0).px(8.0).gap(6.0).items_center().radius(7.0)
                         .grow(1.0).min_w(0.0).fill(t.component.alpha(0.08)).hover(t.component.alpha(0.14)).focusable(true)
-                        .help("Select this slot to add, paste or drop layers")
+                        .help(tr!("Select this slot to add, paste or drop layers"))
                         .child(icon("viewfinder", 13.0, t.component))
                         .child(label(shown, ty::SM, t.component).truncate())
                         .on_press(move |s: &mut App| {
@@ -1230,7 +1199,7 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
                                 ed.expand_to(&select);
                             }
                         }))
-                    .child(icon_button(t, &format!("prop/{name}/paste"), "paste", "Paste into this slot")
+                    .child(icon_button(t, &format!("prop/{name}/paste"), "paste", tr!("Paste into this slot"))
                         .on_press(move |s: &mut App, tx: &mut Tx| {
                             if let Some(ed) = s.editor_mut() {
                                 ed.select(Some(paste.clone()));
@@ -1238,7 +1207,7 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
                             }
                             s.paste_layers(tx);
                         }))
-                    .child(icon_button(t, &format!("prop/{name}/reset"), "reset", "Restore this slot’s default layers")
+                    .child(icon_button(t, &format!("prop/{name}/reset"), "reset", tr!("Restore this slot’s default layers"))
                         .on_press(move |s: &mut App| s.with_editor(|e, _| e.preview_reset(&iid, Some(&name)))))
             }
         };
@@ -1248,35 +1217,35 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
             count += 1;
             let id = binding.node_id.to_owned();
             let (jump, instance) = (id.clone(), inst.id.clone());
-            let visible = format!("Showing “{}”", binding.visible_text);
-            let source = format!("Overridden on {}", binding.layer);
+            let visible = tr!("Showing “{{0}}”", binding.visible_text);
+            let source = tr!("Overridden on {{0}}", binding.layer);
             field = field.child(row().w_full().items_center().gap(4.0)
                 .child(col().key(format!("override/{id}/reveal")).grow(1.0).min_w(0.0).gap(3.0).padding(6.0)
                     .fill(t.component.alpha(0.06)).hover(t.component.alpha(0.12)).radius(7.0).focusable(true)
-                    .label(format!("{source} · {visible}")).help("Select the text layer with this override")
+                    .label(format!("{source} · {visible}")).help(tr!("Select the text layer with this override"))
                     .child(label(visible.clone(), ty::SM, t.ink).w_full().truncate().help(visible))
                     .child(label(source, ty::XS, t.component).w_full().truncate())
                     .on_press(move |s: &mut App, tx: &mut Tx| {
                         if let Some(e) = s.editor_mut() { crate::editor_view::navigation::navigate(e, &jump, tx); }
                     }))
-                .child(ghost(t, &format!("override/{id}/clear"), "Clear")
-                    .help("Clear only this text override and show the prop value")
+                .child(ghost(t, &format!("override/{id}/clear"), tr!("Clear"))
+                    .help(tr!("Clear only this text override and show the prop value"))
                     .on_press(move |s: &mut App| s.with_editor(|e, db| e.clear_text_override(db, instance.clone(), id.clone())))));
         }
         if count > 0 {
-            let message = if count == 1 { "this override".to_owned() } else { format!("these {count} overrides") };
-            field = field.child(label(format!("Changing {} clears {message}.", p.name), ty::XS, t.muted_fg).w_full().wrap());
+            let message = if count == 1 { tr!("Changing {{0}} clears this override.", p.name) } else { tr!("Changing {{0}} clears these {{1}} overrides.", p.name, count) };
+            field = field.child(label(message, ty::XS, t.muted_fg).w_full().wrap());
         }
         list = list.child(field);
     }
     let iid = inst.id.clone();
     let shared = ed.editing_shared_props;
     list = list.child(row().key("instance/actions").w_full().items_center().gap(8.0)
-        .children(at_root.then(|| ghost(t, "instance/reset", "Reset instance")
-            .help("Restore props, slots and overrides without moving this instance")
+        .children(at_root.then(|| ghost(t, "instance/reset", tr!("Reset instance"))
+            .help(tr!("Restore props, slots and overrides without moving this instance"))
             .on_press(move |s: &mut App| s.with_editor(|e, _| e.preview_reset(&iid, None)))))
         .child(row().key("instance/shared").h(26.0).px(6.0).radius(6.0).items_center().focusable(true).hover(t.hover)
-            .child(label(if shared { "Done" } else { "Edit shared props" }, ty::XS, t.muted_fg))
+            .child(label(if shared { tr!("Done") } else { tr!("Edit shared props") }, ty::XS, t.muted_fg))
             .on_press(move |s: &mut App| {
                 if let Some(ed) = s.editor_mut() {
                     ed.editing_shared_props = !shared;
@@ -1287,13 +1256,13 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
     // New props from the selection.
     let mut add = row().key("instance/add-props").w_full().gap(4.0).flex_wrap();
     if ed.can_expose_text() {
-        add = add.child(add_chip(t, "prop/add/text", "Text").help("Let each instance set this text").on_press(|s: &mut App| s.with_editor(|e, db| e.expose_text(db))));
+        add = add.child(add_chip(t, "prop/add/text", tr!("Text")).help(tr!("Let each instance set this text")).on_press(|s: &mut App| s.with_editor(|e, db| e.expose_text(db))));
     }
     if matches!(ed.doc.nodes.get(&b.template), Some(Node::Element(_))) && !c.slot_targets().any(|s| s == b.template) {
-        add = add.child(add_chip(t, "prop/add/slot", "Slot").help("Each instance puts its own layers in here").on_press(|s: &mut App| s.with_editor(|e, db| e.make_slot(db))));
+        add = add.child(add_chip(t, "prop/add/slot", tr!("Slot")).help(tr!("Each instance puts its own layers in here")).on_press(|s: &mut App| s.with_editor(|e, db| e.make_slot(db))));
     }
     if !at_root && matches!(ed.doc.nodes.get(&b.template), Some(Node::Element(_))) {
-        add = add.child(add_chip(t, "prop/add/visible", "Show/hide").help("A boolean prop that shows or hides this part").on_press(|s: &mut App| s.with_editor(|e, db| e.add_visibility(db))));
+        add = add.child(add_chip(t, "prop/add/visible", tr!("Show/hide")).help(tr!("A boolean prop that shows or hides this part")).on_press(|s: &mut App| s.with_editor(|e, db| e.add_visibility(db))));
     }
     match &ed.prop_edit {
         Some(PropEdit::NewVariant { component, field }) if *component == c.id => {
@@ -1303,7 +1272,7 @@ fn instance_props(t: &Theme, ed: &Editor) -> Option<El> {
         }
         _ if at_root => {
             let cid = c.id.clone();
-            add = add.child(add_chip(t, "prop/add/variant", "Variant").help("Options such as size: sm, md, lg; each can have its own look").on_press(move |s: &mut App| {
+            add = add.child(add_chip(t, "prop/add/variant", tr!("Variant")).help(tr!("Options such as size: sm, md, lg; each can have its own look")).on_press(move |s: &mut App| {
                 if let Some(e) = s.editor_mut() {
                     e.start_new_variant(&cid);
                 }
@@ -1320,12 +1289,12 @@ fn layout(t: &Theme, ed: &Editor, target: &str, text: bool, svg: bool) -> El {
     let trailing = ed.align_boxes().map(|_| {
         let mut r = row().gap(0.0);
         for (k, (name, horizontal, at, help)) in [
-            ("align-l", true, 0.0, "Align left"),
-            ("align-ch", true, 0.5, "Align horizontal centres"),
-            ("align-r", true, 1.0, "Align right"),
-            ("align-t", false, 0.0, "Align top"),
-            ("align-cv", false, 0.5, "Align vertical centres"),
-            ("align-b", false, 1.0, "Align bottom"),
+            ("align-l", true, 0.0, tr!("Align left")),
+            ("align-ch", true, 0.5, tr!("Align horizontal centres")),
+            ("align-r", true, 1.0, tr!("Align right")),
+            ("align-t", false, 0.0, tr!("Align top")),
+            ("align-cv", false, 0.5, tr!("Align vertical centres")),
+            ("align-b", false, 1.0, tr!("Align bottom")),
         ]
         .into_iter()
         .enumerate()
@@ -1334,7 +1303,7 @@ fn layout(t: &Theme, ed: &Editor, target: &str, text: bool, svg: bool) -> El {
         }
         r
     });
-    let fit = if text { "Fit" } else { "Auto" };
+    let fit = if text { tr!("Fit") } else { tr!("Auto") };
     let mut fields = col().w_full().gap(6.0);
     if let Some(summary) = auto_layout::placement(t, ed, target) {
         fields = fields.child(summary);
@@ -1355,11 +1324,11 @@ fn layout(t: &Theme, ed: &Editor, target: &str, text: bool, svg: bool) -> El {
     }
     if !text && !svg {
         let clipped = ed.style("overflow") == Some("hidden");
-        fields = fields.child(checkbox(t, "layout/clip", "Clip content", clipped, move |s: &mut App, v: bool| {
+        fields = fields.child(checkbox(t, "layout/clip", tr!("Clip content"), clipped, move |s: &mut App, v: bool| {
             s.with_editor(|e, db| e.set_style(db, "overflow", v.then(|| "hidden".into())));
         }).key("layout/clip-row"));
     }
-    section(t, "Layout", true, trailing, Some(fields))
+    section(t, tr!("Layout"), true, trailing, Some(fields))
 }
 
 /// How a free layer keeps its place when its frame resizes, on one axis: a field that opens
@@ -1367,8 +1336,8 @@ fn layout(t: &Theme, ed: &Editor, target: &str, text: bool, svg: bool) -> El {
 fn constraint_picker(t: &Theme, axis: crate::constraints::Axis, pin: crate::constraints::Pin) -> El {
     use crate::constraints::{Axis, Pin};
     let (key, mark, help) = match axis {
-        Axis::X => ("layout/constraint/x", "arrow-right", "Horizontal constraint"),
-        Axis::Y => ("layout/constraint/y", "arrow-down", "Vertical constraint"),
+        Axis::X => ("layout/constraint/x", "arrow-right", tr!("Horizontal constraint")),
+        Axis::Y => ("layout/constraint/y", "arrow-down", tr!("Vertical constraint")),
     };
     row().key(key).grow(1.0).min_w(0.0).h(28.0).px(8.0).gap(6.0).radius(7.0).items_center().fill(t.field).border(1.0, t.field_edge)
         .hover(t.hover).focusable(true).label(help.to_owned()).help(help.to_owned())
@@ -1398,14 +1367,14 @@ pub(crate) fn checkbox(t: &Theme, key: &str, text: &str, on: bool, set: impl Fn(
 fn radius(t: &Theme, ed: &Editor) -> El {
     let current: f32 = ed.computed("border-radius").and_then(|v| v.parse().ok()).unwrap_or(0.0);
     let max = ed.style_target().and_then(|id| ed.layout.by_node.get(&id).map(|&i| ed.layout.boxes[i].rect)).map(|r| (r[2].min(r[3]) / 2.0).round()).unwrap_or(100.0).max(1.0);
-    let s = crate::widgets::slider_track(t, "radius/slider", "Radius", current / max, 20, move |s: &mut App, v, phase, _| {
+    let s = crate::widgets::slider_track(t, "radius/slider", tr!("Radius"), current / max, 20, move |s: &mut App, v, phase, _| {
         let r = (v * max).round();
         s.with_editor(|e, db| match phase {
             Slide::Moving => e.preview_styles(BTreeMap::from([("border-radius".to_owned(), Some(format!("{r}px")))])),
             Slide::Done { cancelled } => e.end_style_preview(db, cancelled, "Radius"),
         });
     });
-    section(t, "Radius", true, None, Some(row().w_full().gap(6.0).items_center()
+    section(t, tr!("Radius"), true, None, Some(row().w_full().gap(6.0).items_center()
         .child(el().grow(1.0).min_w(0.0).child(s))
         .child(el().w(96.0).child(quick(t, ed, "border-radius", Prefix::Icon("corners"), "0")))))
 }
@@ -1413,14 +1382,14 @@ fn radius(t: &Theme, ed: &Editor) -> El {
 fn blending(t: &Theme, ed: &Editor) -> El {
     let opacity = ed.target_style().map_or(1.0, |s| s.opacity).clamp(0.0, 1.0);
     let readout = label(format!("{}%", (opacity * 100.0).round()), ty::MONO_SM, t.muted_fg);
-    let s = crate::widgets::slider_track(t, "opacity/slider", "Opacity", opacity, 20, |s: &mut App, v, phase, _| {
+    let s = crate::widgets::slider_track(t, "opacity/slider", tr!("Opacity"), opacity, 20, |s: &mut App, v, phase, _| {
         let pct = (v * 100.0).round();
         s.with_editor(|e, db| match phase {
             Slide::Moving => e.preview_styles(BTreeMap::from([("opacity".to_owned(), Some(format!("{}", pct / 100.0)))])),
             Slide::Done { cancelled } => e.end_style_preview(db, cancelled, "Opacity"),
         });
     });
-    section(t, "Opacity", true, Some(readout), Some(s))
+    section(t, tr!("Opacity"), true, Some(readout), Some(s))
 }
 
 /// A field with a small caption above it.
@@ -1451,7 +1420,7 @@ fn motion_choice(t: &Theme, ed: &Editor, key: &'static str, m: Motion, part: &st
     dropdown(t, key, text.clone(), &text, move |s: &mut App| {
         let mut menu = Menu::new(key, move |s, id, _| set_motion_part(s, m, index, id));
         for (css, title) in options {
-            menu = menu.item(Item::new(*css, *title).checked(current.trim().eq_ignore_ascii_case(css)));
+            menu = menu.item(Item::new(*css, crate::i18n::text(title)).checked(current.trim().eq_ignore_ascii_case(css)));
         }
         s.open_menu(menu);
     })
@@ -1465,12 +1434,12 @@ fn keyframes_menu(anchor: &'static str, current: &str, own: &[String]) -> Menu {
             Some(preset) => s.with_editor(|e, db| e.apply_animation_preset(db, preset)),
             None => set_motion_part(s, Motion::Animation, 0, id),
         }
-    }).heading("Presets");
+    }).heading(tr!("Presets"));
     for p in &crate::motion::PRESETS {
-        menu = menu.item(Item::new(p.name, p.title).checked(current == p.name));
+        menu = menu.item(Item::new(p.name, crate::i18n::text(p.title)).checked(current == p.name));
     }
     if !own.is_empty() {
-        menu = menu.separator().heading("In this design");
+        menu = menu.separator().heading(tr!("In this design"));
         for name in own {
             menu = menu.item(Item::new(name.clone(), name.clone()).checked(current == name));
         }
@@ -1486,7 +1455,7 @@ fn own_keyframes(ed: &Editor) -> Vec<String> {
 /// The `+` that adds a transition (`all 200ms ease`), or the `−` that removes a motion,
 /// whether inline or from a class.
 fn motion_toggle(t: &Theme, key: &str, present: bool, m: Motion) -> El {
-    let (name, help) = if present { ("minus", "Remove") } else { ("plus", "Add") };
+    let (name, help) = if present { ("minus", tr!("Remove")) } else { ("plus", tr!("Add")) };
     glyph(t, format!("{key}/toggle"), name, false, help).on_press(move |s: &mut App| {
         s.with_editor(|e, db| if present { e.clear_motion(db, m) } else { e.set_styles(db, styles(&[("transition", "all 200ms ease")]), "Add transition") });
     })
@@ -1500,7 +1469,7 @@ fn motion(t: &Theme, ed: &Editor) -> El {
     let present = transition || animation;
     let playing = ed.playing.is_some();
     let play = present.then(|| {
-        glyph(t, "motion/play".into(), if playing { "stop" } else { "play" }, playing, if playing { "Stop" } else { "Play on canvas" })
+        glyph(t, "motion/play".into(), if playing { "stop" } else { "play" }, playing, if playing { tr!("Stop") } else { tr!("Play on canvas") })
             .on_press(|s: &mut App, tx: &mut Tx| {
                 let clock = tx.clock();
                 s.with_editor(|e, _| {
@@ -1520,15 +1489,15 @@ fn motion(t: &Theme, ed: &Editor) -> El {
         .child(toggle);
 
     let mut body = col().w_full().gap(8.0)
-        .child(sub("Transition", motion_toggle(t, "motion/transition", transition, Motion::Transition), "motion/sub/transition"));
+        .child(sub(tr!("Transition"), motion_toggle(t, "motion/transition", transition, Motion::Transition), "motion/sub/transition"));
     if transition {
         body = body
             .child(pair(
-                captioned(t, "Property", motion_choice(t, ed, "motion/transition/property", Motion::Transition, "property", &crate::motion::PROPERTIES, "All")),
-                captioned(t, "Easing", motion_choice(t, ed, "motion/transition/easing", Motion::Transition, "easing", &crate::motion::EASINGS_MENU, "Ease")),
+                captioned(t, tr!("Property"), motion_choice(t, ed, "motion/transition/property", Motion::Transition, "property", &crate::motion::PROPERTIES, tr!("All"))),
+                captioned(t, tr!("Easing"), motion_choice(t, ed, "motion/transition/easing", Motion::Transition, "easing", &crate::motion::EASINGS_MENU, tr!("Ease"))),
                 "motion/transition/fields",
             ))
-            .child(pair(captioned(t, "Duration", time("transition/duration")), captioned(t, "Delay", time("transition/delay")), "motion/transition/timing"));
+            .child(pair(captioned(t, tr!("Duration"), time("transition/duration")), captioned(t, tr!("Delay"), time("transition/delay")), "motion/transition/timing"));
     }
     let name = ed.motion_layer(Motion::Animation).map(|l| l.parts[0].clone()).unwrap_or_default();
     let own = own_keyframes(ed);
@@ -1537,25 +1506,25 @@ fn motion(t: &Theme, ed: &Editor) -> El {
         motion_toggle(t, "motion/animation", true, Motion::Animation)
     } else {
         let own = own.clone();
-        glyph(t, "motion/animation/toggle".into(), "plus", false, "Add animation")
+        glyph(t, "motion/animation/toggle".into(), "plus", false, tr!("Add animation"))
             .on_press(move |s: &mut App| s.open_menu(keyframes_menu("motion/animation/toggle", "", &own)))
     };
-    body = body.child(sub("Animation", animation_toggle, "motion/sub/animation").mt(2.0));
+    body = body.child(sub(tr!("Animation"), animation_toggle, "motion/sub/animation").mt(2.0));
     if animation {
         let current = name.clone();
-        let title = crate::motion::PRESETS.iter().find(|p| p.name == name).map_or_else(|| if name.is_empty() { "None".to_owned() } else { name.clone() }, |p| p.title.to_owned());
+        let title = crate::motion::PRESETS.iter().find(|p| p.name == name).map_or_else(|| if name.is_empty() { tr!("None").to_owned() } else { name.clone() }, |p| crate::i18n::text(p.title).to_owned());
         body = body
             .child(pair(
-                captioned(t, "Keyframes", dropdown(t, "motion/animation/name", title, "Keyframes", move |s: &mut App| {
+                captioned(t, tr!("Keyframes"), dropdown(t, "motion/animation/name", title, tr!("Keyframes"), move |s: &mut App| {
                     s.open_menu(keyframes_menu("motion/animation/name", &current, &own));
                 })),
-                captioned(t, "Repeat", motion_choice(t, ed, "motion/animation/iterations", Motion::Animation, "iterations", &crate::motion::REPEATS, "Once")),
+                captioned(t, tr!("Repeat"), motion_choice(t, ed, "motion/animation/iterations", Motion::Animation, "iterations", &crate::motion::REPEATS, tr!("Once"))),
                 "motion/animation/fields",
             ))
-            .child(pair(captioned(t, "Duration", time("animation/duration")), captioned(t, "Delay", time("animation/delay")), "motion/animation/timing"))
-            .child(pair(captioned(t, "Easing", motion_choice(t, ed, "motion/animation/easing", Motion::Animation, "easing", &crate::motion::EASINGS_MENU, "Ease")), el().grow(1.0), "motion/animation/easing-row"));
+            .child(pair(captioned(t, tr!("Duration"), time("animation/duration")), captioned(t, tr!("Delay"), time("animation/delay")), "motion/animation/timing"))
+            .child(pair(captioned(t, tr!("Easing"), motion_choice(t, ed, "motion/animation/easing", Motion::Animation, "easing", &crate::motion::EASINGS_MENU, tr!("Ease"))), el().grow(1.0), "motion/animation/easing-row"));
     }
-    section(t, "Motion", present, play, Some(body))
+    section(t, tr!("Motion"), present, play, Some(body))
 }
 
 /// One effect: a function inside `filter` or `backdrop-filter`, driven by a slider.
@@ -1599,7 +1568,7 @@ fn effects(t: &Theme, ed: &Editor) -> El {
         let amount = effect_amount(&value, fx);
         active |= (amount - fx.neutral).abs() > 0.01;
         let (property, function, unit, max, neutral) = (fx.property, fx.function, fx.unit, fx.max, fx.neutral);
-        let s = slider(t, &format!("effects/{}", fx.key), fx.title, format!("{}{}", amount.round(), fx.unit), amount / max, move |s: &mut App, v, phase, _| {
+        let s = slider(t, &format!("effects/{}", fx.key), crate::i18n::text(fx.title), format!("{}{}", amount.round(), fx.unit), amount / max, move |s: &mut App, v, phase, _| {
             let n = (v * max).round();
             let arg = ((n - neutral).abs() > 0.01).then(|| format!("{n}{unit}"));
             let next = crate::props::with_filter(&value, function, arg.as_deref());
@@ -1610,7 +1579,7 @@ fn effects(t: &Theme, ed: &Editor) -> El {
         });
         rows = rows.child(el().key(format!("effects/{}/row", fx.key)).w_full().child(s));
     }
-    section(t, "Effects", active, None, Some(rows))
+    section(t, tr!("Effects"), active, None, Some(rows))
 }
 
 #[derive(Clone)]
@@ -1724,17 +1693,17 @@ pub fn paint_picker(t: &Theme, picker: &PaintPicker) -> El {
             s.paint_picker.as_mut().map_or(&mut s.scratch, |picker| &mut picker.hex)
         })
         .build(&kit);
-    let alpha = slider(t, "paint-picker/opacity", "Opacity", format!("{}%", picker.alpha), f32::from(picker.alpha) / 100.0, |s, value, phase, _| {
+    let alpha = slider(t, "paint-picker/opacity", tr!("Opacity"), format!("{}%", picker.alpha), f32::from(picker.alpha) / 100.0, |s, value, phase, _| {
         if matches!(phase, Slide::Moving) {
             preview_picker(s, |picker| picker.alpha = (value * 100.0).round() as u8);
         }
     });
     solid_sheet(t, col().key("paint-picker").w(240.0).padding(12.0).gap(10.0), 14.0)
-        .label("Colour picker")
+        .label(tr!("Colour picker"))
         .child(color)
         .child(alpha)
         .children(matches!(picker.target, PaintTarget::Fill).then(|| {
-            ghost(t, "paint-picker/bind", "Bind colour variable").label("Bind colour variable").on_press(|s: &mut App| {
+            ghost(t, "paint-picker/bind", tr!("Bind colour variable")).label(tr!("Bind colour variable")).on_press(|s: &mut App| {
                 close_paint_picker(s, false);
                 if let Some(ed) = s.editor_mut() {
                     ed.inspect_property(ed.fill_property(), "fill/swatch");
@@ -1744,8 +1713,8 @@ pub fn paint_picker(t: &Theme, picker: &PaintPicker) -> El {
         }))
         .child(row().w_full().gap(6.0)
             .child(el().grow(1.0))
-            .child(ghost(t, "paint-picker/cancel", "Cancel").on_press(|s: &mut App| close_paint_picker(s, false)))
-            .child(primary(t, "paint-picker/apply", "Apply").on_press(|s: &mut App| {
+            .child(ghost(t, "paint-picker/cancel", tr!("Cancel")).on_press(|s: &mut App| close_paint_picker(s, false)))
+            .child(primary(t, "paint-picker/apply", tr!("Apply")).on_press(|s: &mut App| {
                 close_paint_picker(s, true);
             })))
         .focus_return(picker.trigger.clone())
@@ -1755,7 +1724,7 @@ pub fn paint_picker(t: &Theme, picker: &PaintPicker) -> El {
 
 fn fill_fields(t: &Theme, ed: &Editor, paint: Paint, target: PaintTarget) -> El {
     row().w_full().gap(6.0).items_center()
-        .child(swatch(t, "fill/swatch".into(), paint, "Pick fill colour", target))
+        .child(swatch(t, "fill/swatch".into(), paint, tr!("Pick fill colour"), target))
         .child(quick(t, ed, "fill", Prefix::Letter("#"), "FFFFFF"))
         .child(el().w(64.0).child(quick(t, ed, "fill-alpha", Prefix::Letter("%"), "100")))
 }
@@ -1765,21 +1734,21 @@ fn fill(t: &Theme, ed: &Editor, text: bool) -> El {
     let mut body = col().w_full().gap(5.0);
     if ed.layered_fill() {
         let image = ed.inspection.declared.get(prop).cloned().unwrap_or_default();
-        let name = if image.contains("gradient(") { "Gradient" } else { "Image or custom fill" };
+        let name = if image.contains("gradient(") { tr!("Gradient") } else { tr!("Image or custom fill") };
         body = body.child(label(name, ty::SM, t.ink).help(image));
     } else if let Some(paint) = ed.fill_paint() {
         body = body.child(fill_fields(t, ed, paint, PaintTarget::Fill));
     } else {
         let add = styles(&[(prop, if text { "#1c1c1c" } else { "#d9d9d9" })]);
-        return section(t, "Fill", false, Some(add_remove(t, "fill", false, add, &[], "Fill")), None);
+        return section(t, tr!("Fill"), false, Some(add_remove(t, "fill", false, add, &[], "Fill")), None);
     }
     body = body.child(source_line(t, ed, "fill/source", prop, ""));
-    let mut title = "Fill";
+    let mut title = tr!("Fill");
     if text && let Some(runs) = text_range::runs(t, ed) {
-        title = "Base fill";
+        title = tr!("Base fill");
         body = body.child(runs);
     }
-    section(t, title, true, Some(inspect_button(t, "fill/toggle", prop, "Inspect fill")), Some(body))
+    section(t, title, true, Some(inspect_button(t, "fill/toggle", prop, tr!("Inspect fill"))), Some(body))
 }
 
 fn svg_fill(t: &Theme, ed: &Editor) -> (El, Option<El>) {
@@ -1795,27 +1764,27 @@ fn svg_fill(t: &Theme, ed: &Editor) -> (El, Option<El>) {
     let has_fill = !fills.is_empty();
     let can_fill = paints.iter().any(|(_, kind, _)| *kind == fill_kind);
     let control = can_fill.then(|| icon_button(t, "svg/fill/toggle", if has_fill { "minus" } else { "plus" },
-        if has_fill { "Remove SVG paint" } else { "Add SVG paint" }).on_press(move |s: &mut App| {
+        if has_fill { tr!("Remove SVG paint") } else { tr!("Add SVG paint") }).on_press(move |s: &mut App| {
             s.with_editor(|e, db| e.set_svg_paint(db, fill_kind, None, if has_fill { "none" } else { "#d9d9d9" }));
         }));
-    let title = if fill_kind == SvgPaintKind::Stroke { "Stroke" } else { "Fill" };
+    let title = if fill_kind == SvgPaintKind::Stroke { tr!("Stroke") } else { tr!("Fill") };
     let body = match fills.as_slice() {
         [(_, color)] => Some(fill_fields(t, ed, Paint::from_rgba(*color), PaintTarget::Svg(fill_kind, None))),
         [] => None,
         _ => Some(row().w_full().gap(6.0).items_center()
-            .child(swatch(t, "fill/swatch".into(), Paint::from_rgba(fills[0].1), "Set a single SVG paint colour", PaintTarget::Svg(fill_kind, None)))
-            .child(quick(t, ed, "fill", Prefix::Letter("#"), "Mixed"))),
+            .child(swatch(t, "fill/swatch".into(), Paint::from_rgba(fills[0].1), tr!("Set a single SVG paint colour"), PaintTarget::Svg(fill_kind, None)))
+            .child(quick(t, ed, "fill", Prefix::Letter("#"), tr!("Mixed")))),
     };
     let mut list = col().key("svg/colour-list").w_full().gap(5.0);
     let has_colors = !colors.is_empty();
     for (i, (kind, color)) in colors.into_iter().enumerate() {
         let paint = Paint::from_rgba(color);
         list = list.child(row().w_full().gap(8.0).items_center()
-            .child(swatch(t, format!("svg/colour/{i}"), paint.clone(), "Edit SVG colour", PaintTarget::Svg(kind, Some(color))))
-            .child(label(if kind == SvgPaintKind::Fill { "Fill" } else { "Stroke" }, ty::XS, t.muted_fg).grow(1.0))
+            .child(swatch(t, format!("svg/colour/{i}"), paint.clone(), tr!("Edit SVG colour"), PaintTarget::Svg(kind, Some(color))))
+            .child(label(if kind == SvgPaintKind::Fill { tr!("Fill") } else { tr!("Stroke") }, ty::XS, t.muted_fg).grow(1.0))
             .child(label(format!("#{}", paint.hex), ty::MONO_SM, t.ink)));
     }
-    (section(t, title, has_fill, control, body), has_colors.then(|| section(t, "SVG colours", true, None, Some(list))))
+    (section(t, title, has_fill, control, body), has_colors.then(|| section(t, tr!("SVG colours"), true, None, Some(list))))
 }
 
 fn border(t: &Theme, ed: &Editor) -> El {
@@ -1825,7 +1794,7 @@ fn border(t: &Theme, ed: &Editor) -> El {
     let add = styles(&[("border-width", "1px"), ("border-style", "solid"), ("border-color", "#1c1c1c")]);
     let toggle = add_remove(t, "border", present, add, &["border", "border-width", "border-style", "border-color"], "Border");
     if !present {
-        return section(t, "Border", false, Some(toggle), None);
+        return section(t, tr!("Border"), false, Some(toggle), None);
     }
     let paint = current.map(|b| Paint::from_rgba(b.color)).unwrap_or_else(|| Paint { hex: "1C1C1C".into(), alpha: 100 });
     let selected = match current.map(|b| b.style) {
@@ -1835,21 +1804,21 @@ fn border(t: &Theme, ed: &Editor) -> El {
         _ => "Solid",
     };
     let style = row().key("border/style").h(26.0).px(8.0).gap(6.0).items_center().radius(7.0).fill(t.field).border(1.0, t.field_edge)
-        .focusable(true).label("Border style")
-        .child(label(selected, ty::SM, t.ink).grow(1.0))
+        .focusable(true).label(tr!("Border style"))
+        .child(label(crate::i18n::text(selected), ty::SM, t.ink).grow(1.0))
         .child(icon("chevron-down", 10.0, t.muted_fg))
         .on_press(move |s: &mut App| {
             let mut menu = Menu::new("border/style", |s, id, _| s.with_editor(|e, db| e.set_style(db, "border-style", Some(id.to_owned()))));
             for item in ["Solid", "Dashed", "Dotted"] {
-                menu = menu.item(Item::new(item.to_ascii_lowercase(), item).checked(selected == item));
+                menu = menu.item(Item::new(item.to_ascii_lowercase(), crate::i18n::text(item)).checked(selected == item));
             }
             s.open_menu(menu);
         });
     let color_hint = format!("#{}", paint.hex);
-    section(t, "Border", true, Some(toggle), Some(col().w_full().gap(6.0)
+    section(t, tr!("Border"), true, Some(toggle), Some(col().w_full().gap(6.0)
         .child(row().w_full().gap(6.0).items_center()
             .child(el().w(62.0).child(quick(t, ed, "border-width", Prefix::Letter("W"), "1")))
-            .child(swatch(t, "border/swatch".into(), paint, "Pick border colour", PaintTarget::Border))
+            .child(swatch(t, "border/swatch".into(), paint, tr!("Pick border colour"), PaintTarget::Border))
             .child(quick(t, ed, "border-color", Prefix::None, &color_hint)))
         .child(style)))
 }
@@ -1870,7 +1839,7 @@ fn shadow(t: &Theme, ed: &Editor, text: bool, svg: bool) -> El {
         !parts.is_empty()
     };
     let toggle = icon_button(t, "shadow/toggle", if present { "minus" } else { "plus" },
-        if present { "Remove shadow" } else { "Add shadow" })
+        if present { tr!("Remove shadow") } else { tr!("Add shadow") })
         .on_press(move |s: &mut App| s.with_editor(|e, db| {
             let value = if svg {
                 replace_drop_shadow(e.style(prop).unwrap_or(""), (!present).then_some(default))
@@ -1880,7 +1849,7 @@ fn shadow(t: &Theme, ed: &Editor, text: bool, svg: bool) -> El {
             e.set_style(db, prop, value);
         }));
     if !present {
-        return section(t, "Shadow", false, Some(toggle), None);
+        return section(t, tr!("Shadow"), false, Some(toggle), None);
     }
     let mut body = col().w_full().gap(6.0);
     for (i, part) in parts.into_iter().enumerate() {
@@ -1889,8 +1858,8 @@ fn shadow(t: &Theme, ed: &Editor, text: bool, svg: bool) -> El {
             let paint = layer.color.as_deref().and_then(Paint::parse)
                 .unwrap_or_else(|| Paint::from_rgba(current.unwrap_or(sheet_css::Rgba::BLACK)));
             let mut fields = row().w_full().gap(4.0).items_center()
-                .child(swatch(t, format!("shadow/{i}/colour"), paint, "Pick shadow colour", PaintTarget::Shadow(prop, layer.clone(), raw.to_owned())));
-            for (axis, (short, title)) in [("X", "Horizontal offset"), ("Y", "Vertical offset"), ("B", "Blur"), ("S", "Spread")]
+                .child(swatch(t, format!("shadow/{i}/colour"), paint, tr!("Pick shadow colour"), PaintTarget::Shadow(prop, layer.clone(), raw.to_owned())));
+            for (axis, (short, title)) in [("X", tr!("Horizontal offset")), ("Y", tr!("Vertical offset")), ("B", tr!("Blur")), ("S", tr!("Spread"))]
                 .into_iter().take(if prop == "box-shadow" { 4 } else { 3 }).enumerate()
             {
                 let (layer, raw) = (layer.clone(), raw.to_owned());
@@ -1915,13 +1884,13 @@ fn shadow(t: &Theme, ed: &Editor, text: bool, svg: bool) -> El {
             body = body.child(fields);
         }
     }
-    section(t, "Shadow", true, Some(toggle), Some(body.child(quick(t, ed, prop, Prefix::None, default))))
+    section(t, tr!("Shadow"), true, Some(toggle), Some(body.child(quick(t, ed, prop, Prefix::None, default))))
 }
 
 const WEIGHTS: [(&str, &str); 9] = [
     ("100", "Thin"),
     ("200", "Extra light"),
-    ("300", "Light"),
+    ("300", "Light weight"),
     ("400", "Regular"),
     ("500", "Medium"),
     ("600", "Semibold"),
@@ -1931,7 +1900,7 @@ const WEIGHTS: [(&str, &str); 9] = [
 ];
 
 fn weight_name(w: &str) -> String {
-    WEIGHTS.iter().find(|(k, _)| *k == w).map_or_else(|| format!("Custom {w}"), |(_, n)| format!("{n} {w}"))
+    WEIGHTS.iter().find(|(k, _)| *k == w).map_or_else(|| tr!("Custom {{0}}", w), |(_, n)| format!("{} {w}", crate::i18n::text(n)))
 }
 
 /// The first family a CSS `font-family` list names, without quotes.
@@ -1975,7 +1944,7 @@ fn font_picker(t: &Theme, ed: &Editor) -> El {
     });
     let name = ed.effective("font-family").map(first_family).filter(|n| !n.is_empty()).unwrap_or("Default").to_owned();
     row().key("type/font").w_full().h(28.0).pl(8.0).pr(6.0).gap(6.0).radius(7.0).items_center().fill(t.field).border(1.0, t.field_edge)
-        .hover(t.hover).focusable(true).motion(mo::HOVER).label("Font")
+        .hover(t.hover).focusable(true).motion(mo::HOVER).label(tr!("Font"))
         .child(label(name.clone(), ty::SM, t.ink).grow(1.0).min_w(0.0).truncate())
         .child(icon("chevron-down", 12.0, t.muted_fg))
         .on_press(move |s: &mut App| {
@@ -1993,7 +1962,7 @@ fn type_section(t: &Theme, ed: &Editor) -> El {
     let mut c = col().w_full().gap(6.0);
     if let Some(id) = ed.selected.as_ref().filter(|id| ed.text_target(id).is_none()) {
         let id = id.clone();
-        c = c.child(ghost(t, "type/edit-runs", "Edit formatted text").on_press(move |s: &mut App, tx: &mut Tx| {
+        c = c.child(ghost(t, "type/edit-runs", tr!("Edit formatted text")).on_press(move |s: &mut App, tx: &mut Tx| {
             if let Some(e) = s.editor_mut() && (e.canvas_text.is_some() || e.begin_canvas_text(&id)) { tx.focus("canvas-text", false); }
         }));
     } else if let Some(edit) = &ed.text_edit {
@@ -2001,7 +1970,7 @@ fn type_section(t: &Theme, ed: &Editor) -> El {
         // one-line viewport, with an ellipsized preview until the field has focus.
         let input = text_input(edit, ty::SM)
             .key("prop/text")
-            .label("Text content")
+            .label(tr!("Text content"))
             .help(edit.text.clone())
             .w_full().min_w(0.)
             .color(if ed.text_field_focused { t.ink } else { Color::TRANSPARENT })
@@ -2021,13 +1990,13 @@ fn type_section(t: &Theme, ed: &Editor) -> El {
     let current = ed.effective("font-weight").unwrap_or("400").to_owned();
     let family = ed.effective("font-family").and_then(|css| sheet_render::fonts::family_info(first_family(css)));
     let availability = family.as_ref().map(|family| {
-        let mut details = vec![if family.bundled { "Bundled".to_owned() } else { "System".to_owned() }, family.styles.join(", ")];
+        let mut details = vec![if family.bundled { tr!("Bundled").to_owned() } else { tr!("System").to_owned() }, family.styles.join(", ")];
         if !family.axes.contains_key("wght") { details.push(family.weight_label()); }
         details.extend(family.axes.iter().map(|(name, [min, max])| format!("{name} {min}–{max}")));
         details.join(" · ")
     });
     let weight = row().key("type/weight").grow(1.0).min_w(0.0).h(28.0).pl(8.0).pr(6.0).gap(6.0).radius(7.0).items_center().fill(t.field).border(1.0, t.field_edge)
-        .hover(t.hover).focusable(true).motion(mo::HOVER).label("Weight")
+        .hover(t.hover).focusable(true).motion(mo::HOVER).label(tr!("Weight"))
         .child(label(weight_name(&current), ty::SM, t.ink).grow(1.0).truncate())
         .child(icon("chevron-down", 12.0, t.muted_fg))
         .on_press(move |s: &mut App| {
@@ -2036,8 +2005,8 @@ fn type_section(t: &Theme, ed: &Editor) -> El {
             });
             for (k, n) in WEIGHTS {
                 let substitute = family.as_ref().is_some_and(|f| k.parse().is_ok_and(|w| !f.has_weight(w)));
-                let detail = if substitute { format!("{k} · fallback") } else { k.to_owned() };
-                m = m.item(Item::new(k, n).detail(detail).checked(current == k));
+                let detail = if substitute { tr!("{{0}} · fallback", k) } else { k.to_owned() };
+                m = m.item(Item::new(k, crate::i18n::text(n)).detail(detail).checked(current == k));
             }
             s.open_menu(m);
         });
@@ -2046,9 +2015,9 @@ fn type_section(t: &Theme, ed: &Editor) -> El {
         t,
         "type/align",
         vec![
-            Seg { id: "left".into(), icon: Some("text-left"), label: String::new(), help: Some("Align text left".into()) },
-            Seg { id: "center".into(), icon: Some("text-center"), label: String::new(), help: Some("Center text".into()) },
-            Seg { id: "right".into(), icon: Some("text-right"), label: String::new(), help: Some("Align text right".into()) },
+            Seg { id: "left".into(), icon: Some("text-left"), label: String::new(), help: Some(tr!("Align text left").into()) },
+            Seg { id: "center".into(), icon: Some("text-center"), label: String::new(), help: Some(tr!("Center text").into()) },
+            Seg { id: "right".into(), icon: Some("text-right"), label: String::new(), help: Some(tr!("Align text right").into()) },
         ],
         match align {
             "center" => "center",
@@ -2062,33 +2031,33 @@ fn type_section(t: &Theme, ed: &Editor) -> El {
     c = c
         .child(font_picker(t, ed))
         .children(availability.map(|info| label(info.clone(), ty::XS, t.muted_fg).key("type/available").w_full().truncate().help(info)))
-        .child(source_line(t, ed, "type/family-source", "font-family", "Family"))
+        .child(source_line(t, ed, "type/family-source", "font-family", tr!("Family")))
         .child(row().w_full().gap(6.0).child(weight).child(el().w(84.0).child(quick(t, ed, "font-size", Prefix::Letter("Sz"), "16"))))
-        .child(source_line(t, ed, "type/weight-source", "font-weight", "Weight"))
+        .child(source_line(t, ed, "type/weight-source", "font-weight", tr!("Weight")))
         .children((!substitutions.is_empty()).then(|| {
-            label(format!("Rendered as {}", substitutions.join(", ")), ty::XS, t.muted_fg).key("type/substitution").w_full().wrap()
+            label(tr!("Rendered as {{0}}", substitutions.join(", ")), ty::XS, t.muted_fg).key("type/substitution").w_full().wrap()
         }))
         .child(row().w_full().gap(6.0)
-            .child(quick(t, ed, "line-height", Prefix::Letter("Lh"), "Auto"))
+            .child(quick(t, ed, "line-height", Prefix::Letter("Lh"), tr!("Auto")))
             .child(quick(t, ed, "letter-spacing", Prefix::Letter("Ls"), "0")))
         .child(aligns)
-        .child(checkbox(t, "type/underline", "Underline", underlined, move |s: &mut App, v: bool| {
+        .child(checkbox(t, "type/underline", tr!("Underline"), underlined, move |s: &mut App, v: bool| {
             s.with_editor(|e, db| e.set_style(db, "text-decoration-line", Some(if v { "underline" } else { "none" }.into())));
         }));
-    section(t, "Text", true, None, Some(c))
+    section(t, tr!("Text"), true, None, Some(c))
 }
 
 /// Everything else the layer sets, as authored CSS, folded by default.
 fn css(t: &Theme, ed: &Editor) -> El {
     let open = ed.css_open;
-    let toggle = glyph(t, "css/toggle".into(), if open { "chevron-down" } else { "chevron-right" }, false, if open { "Hide CSS" } else { "Show CSS" })
+    let toggle = glyph(t, "css/toggle".into(), if open { "chevron-down" } else { "chevron-right" }, false, if open { tr!("Hide CSS") } else { tr!("Show CSS") })
         .on_press(|s: &mut App| {
             if let Some(e) = s.editor_mut() {
                 e.css_open = !e.css_open;
             }
         });
     let rest = ed.fields.len() + ed.rules.len();
-    let title = if rest > 0 { format!("CSS  {rest}") } else { "CSS".to_owned() };
+    let title = if rest > 0 { tr!("CSS  {{0}}", rest) } else { "CSS".to_owned() };
     if !open {
         return section(t, &title, false, Some(toggle), None);
     }
@@ -2116,7 +2085,7 @@ fn css(t: &Theme, ed: &Editor) -> El {
         );
     }
     let style: TextStyle = ty::MONO_SM;
-    all = all.child(field(t, "prop/new", "New CSS declaration", &ed.new_prop, style, |s: &mut App| s.editor_edit(|e| Some(&mut e.new_prop))).on_key(|s: &mut App, k, _| {
+    all = all.child(field(t, "prop/new", tr!("New CSS declaration"), &ed.new_prop, style, |s: &mut App| s.editor_edit(|e| Some(&mut e.new_prop))).on_key(|s: &mut App, k, _| {
         if k.key == rune::Key::Enter {
             s.with_editor(|e, db| e.commit_new_prop(db));
             true
@@ -2124,9 +2093,9 @@ fn css(t: &Theme, ed: &Editor) -> El {
             false
         }
     }));
-    all = all.child(label("Add a property as name: value, then Return.", ty::XS, t.muted_fg));
+    all = all.child(label(tr!("Add a property as name: value, then Return."), ty::XS, t.muted_fg));
     if !ed.rules.is_empty() {
-        all = all.child(label("From stylesheets", TextStyle { size: 11.0, weight: 600.0, ..ty::MEDIUM }, t.ink.alpha(0.8)).mt(8.0));
+        all = all.child(label(tr!("From stylesheets"), TextStyle { size: 11.0, weight: 600.0, ..ty::MEDIUM }, t.ink.alpha(0.8)).mt(8.0));
         for (i, rule) in ed.rules.iter().enumerate() {
             all = all.child(matched_rule(t, i, rule));
         }

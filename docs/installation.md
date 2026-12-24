@@ -1,6 +1,6 @@
 # Installation & Packaging
 
-This guide covers installing pre-built Sheet releases, building the native Rust desktop app from source, packaging release artifacts, macOS signed updates, and running the optional website.
+This guide covers installing pre-built Sheet releases, building the native Rust desktop app from source, packaging release artifacts, signed in-app updates, and running the optional website.
 
 ## Supported platforms and artifacts
 
@@ -9,9 +9,9 @@ The release workflow ([.github/workflows/release.yml](../.github/workflows/relea
 | Platform | Target | Native release artifact | Notes |
 | --- | --- | --- | --- |
 | **macOS** | Apple Silicon (`arm64`) | `Sheet.dmg`, `Sheet-macos-arm64.tar.zst`, `sheet-macos.json`, `Sheet_aarch64.app.tar.gz`, `latest.json` | Requires macOS 13.0+. Run `Sheet.app` from a writable Applications folder, not the mounted DMG. |
-| **macOS** | Intel (`x64`) | `Sheet-macos-x64.dmg` | Requires macOS 13.0+. No in-app updates or Homebrew cask; download the new DMG to update. |
-| **Windows** | x64 | `Sheet-windows-x64.zip` | Contains `Sheet.exe`, `sheet-mcp.exe`, and license files. |
-| **Linux** | x64 (built on Ubuntu 22.04) | `Sheet-linux-x64.tar.gz` | Contains `sheet`, `sheet-mcp`, icons, `install-desktop.sh`, and license files. |
+| **macOS** | Intel (`x64`) | `Sheet-macos-x64.dmg`, `Sheet-macos-x64.tar.zst`, `sheet-macos-x64.json` | Requires macOS 13.0+. No Homebrew cask. |
+| **Windows** | x64 | `Sheet-windows-x64.zip`, `Sheet-windows-x64.tar.zst`, `sheet-windows-x64.json` | The zip contains `Sheet.exe`, `sheet-mcp.exe`, and license files. |
+| **Linux** | x64 (built on Ubuntu 22.04) | `Sheet-linux-x64.tar.gz`, `Sheet-linux-x64.tar.zst`, `sheet-linux-x64.json` | The tar.gz contains `bin/sheet`, `bin/sheet-mcp`, icons, `install-desktop.sh`, and license files. `sheet` and `sheet-mcp` at the top link into `bin`. |
 
 The Sheet `LICENSE`, `LICENSE-paper-shaders`, and `licenses/` directory are next to the binaries on Linux and Windows, and in `Sheet.app/Contents/Resources/` on macOS. Keep these [notices](./attributions.md) with the application.
 
@@ -30,6 +30,8 @@ For a manual install, drag Sheet into Applications and open it once. If macOS ca
 ### Running on Windows
 
 Extract `Sheet-windows-x64.zip` and open `Sheet.exe`. It needs no other runtime. If Sheet has to close, it shows the reason and saves it to `%APPDATA%\Sheet\crash.log`. Attach that file to a bug report.
+
+Keep the extracted `Sheet` folder to itself. In-app updates replace the whole folder, so Sheet offers a download instead when it finds other files there.
 
 ### Installing the Linux desktop entry
 
@@ -99,24 +101,27 @@ The script needs Python 3.11 or newer (`brew install python`) and network access
 
 Output lands in `apps/native/target/bundle/` (`Sheet.app` and `Sheet.dmg`, which holds Sheet.app and an Applications link). The bundle registers the `sheet://` URL scheme (`CFBundleIdentifier` `design.sheet.desktop`) and declares `LSMinimumSystemVersion` `13.0`.
 
-## macOS in-app updates
+## In-app updates
 
-In bundled Apple Silicon builds, use **Sheet → Check for Updates…** or **Settings → About**:
+Use **Settings → About**, or **Sheet → Check for Updates…** on macOS:
 
-- Installed Apple Silicon builds check GitHub about two seconds after launch and every ten minutes while active. Turn off **Settings → About → Check automatically** to check only by hand.
+- Installed builds check GitHub about two seconds after launch and every ten minutes while active. Turn off **Settings → About → Check automatically** to check only by hand.
 - A new release shows a card in the bottom-right corner. **Update now** downloads and verifies it there with live progress; nothing downloads before that. **Not now** hides that version until the next launch or manual check.
 - When the download is ready, choose **Restart** to apply it. If you quit instead, Sheet installs it on the way out without reopening.
-- Run Sheet from a writable Applications folder, not from a mounted DMG. Other builds, including Intel, Windows and Linux, show the same card with a **Download** button that opens GitHub Releases (debug builds only when you check by hand); headless runs never start the updater.
+- On macOS, run Sheet from a writable Applications folder, not from a mounted DMG.
+- On Windows and Linux, run Sheet from the extracted release folder, somewhere you can write to, with nothing else in that folder. An update replaces the folder.
+- Everywhere else, the same card has a **Download** button that opens GitHub Releases (debug builds only when you check by hand). Headless runs never start the updater.
+- Sheet 1.0.4 and earlier update themselves only on Apple silicon. On Intel Macs, Windows and Linux, download the next release once; the releases after it install in the app.
 
 ### Release signing mechanics
 
 Pushing a stable `vX.Y.Z` tag triggers [.github/workflows/release.yml](../.github/workflows/release.yml):
 
 1. The workflow checks the tag matches the version in `apps/native/Cargo.toml` and `apps/native/Cargo.lock`, then builds `sheet` and `sheet-server` for macOS arm64, macOS x64 (cross-compiled), Windows x64, and Linux x64 in parallel.
-2. On macOS, it packages `Sheet.app` via `apps/native/scripts/bundle-macos.sh`, verifies its macOS code signature (`codesign --verify --strict --deep`), and on arm64 signs updates with `crates/sheet-updates/examples/package-macos` using the `TAURI_SIGNING_PRIVATE_KEY` GitHub secret (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if set).
+2. On macOS, it packages `Sheet.app` via `apps/native/scripts/bundle-macos.sh`, verifies its macOS code signature (`codesign --verify --strict --deep`), and packages Linux with `apps/native/scripts/package-linux.sh`. Every platform then packs and signs its update with `crates/sheet-updates/examples/package-updates`, using the `TAURI_SIGNING_PRIVATE_KEY` GitHub secret (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if set).
 3. The private key must match the Minisign public key embedded in [apps/native/crates/sheet-updates/src/lib.rs](../apps/native/crates/sheet-updates/src/lib.rs). This signs updates only — it is not Apple notarization.
-4. Two feeds are uploaded:
-   - `sheet-macos.json` + `Sheet-macos-arm64.tar.zst`: Native Rune updater verifies the Ed25519 signature, release sequence, and SHA-256 before replacing the bundle.
+4. These feeds are uploaded:
+   - `sheet-macos.json`, `sheet-macos-x64.json`, `sheet-windows-x64.json` and `sheet-linux-x64.json`, each with its `.tar.zst`: Rune's updater verifies the Ed25519 signature, release sequence, and SHA-256 before replacing Sheet.
    - `latest.json` + `Sheet_aarch64.app.tar.gz`: Legacy updater feed for migrating earlier macOS installations.
    - `Sheet.dmg`: Standalone download. A copy named `Sheet-macos-arm64.dmg` serves the Homebrew cask and Sheet 1.0.0's updater.
 5. Once all four builds succeed, one job creates the GitHub release with every artifact and generated release notes.

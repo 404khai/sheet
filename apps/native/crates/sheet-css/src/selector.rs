@@ -17,6 +17,20 @@ pub enum AttrOp {
     Substring(String),
 }
 
+impl AttrOp {
+    fn matches(&self, v: &str) -> bool {
+        match self {
+            Self::Exists => true,
+            Self::Equals(x) => v == x,
+            Self::Includes(x) => v.split_ascii_whitespace().any(|w| w == x),
+            Self::DashMatch(x) => v == x || v.starts_with(&format!("{x}-")),
+            Self::Prefix(x) => !x.is_empty() && v.starts_with(x.as_str()),
+            Self::Suffix(x) => !x.is_empty() && v.ends_with(x.as_str()),
+            Self::Substring(x) => !x.is_empty() && v.contains(x.as_str()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pseudo {
     Scope,
@@ -444,16 +458,7 @@ fn compound_matches<E: Element>(c: &Compound, e: E, budget: &mut usize) -> bool 
     }
     for (name, op) in &c.attrs {
         let Some(v) = e.attr(name) else { return false };
-        let ok = match op {
-            AttrOp::Exists => true,
-            AttrOp::Equals(x) => v == x,
-            AttrOp::Includes(x) => v.split_ascii_whitespace().any(|w| w == x),
-            AttrOp::DashMatch(x) => v == x || v.starts_with(&format!("{x}-")),
-            AttrOp::Prefix(x) => !x.is_empty() && v.starts_with(x.as_str()),
-            AttrOp::Suffix(x) => !x.is_empty() && v.ends_with(x.as_str()),
-            AttrOp::Substring(x) => !x.is_empty() && v.contains(x.as_str()),
-        };
-        if !ok {
+        if !op.matches(v) {
             return false;
         }
     }

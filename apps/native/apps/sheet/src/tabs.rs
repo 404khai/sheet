@@ -1,17 +1,24 @@
-//! One tab per open design, in a picker in the Mac editor and a strip elsewhere.
+//! One tab per open design, in the Mac editor's design picker (`breadcrumb.rs`) and a strip elsewhere.
 //! Tabs wait behind the current design with their history, camera and selection.
 //! ⌘W closes the current tab. ⌃⇥ and ⌃⇧⇥ (or
 //! ⌘⇧] and ⌘⇧[) step through the tabs, and ⌘1 to ⌘9 jump to one. The titlebar's Home button
 //! goes back to the files.
 
-use rune::{El, el, row, text_input};
+use rune::{El, el, text_input};
+#[cfg(not(target_os = "macos"))]
+use rune::row;
 
-use crate::widgets::Felt;
+#[cfg(not(target_os = "macos"))]
+use crate::widgets::{Felt, label};
 use crate::App;
+#[cfg(not(target_os = "macos"))]
 use crate::icons::icon;
-use crate::theme::{Theme, mo, ty};
-use crate::widgets::{field_input, label};
+use crate::theme::{Theme, ty};
+#[cfg(not(target_os = "macos"))]
+use crate::theme::mo;
+use crate::widgets::field_input;
 
+#[cfg(not(target_os = "macos"))]
 /// The tab on screen: clear lens glass with Liquid Glass on (macOS), like the rest of the
 /// titlebar chrome. Otherwise a soft tint and hairline in dark mode; in light mode an ink tint
 /// vanishes into the pale vibrancy, so the tab is a white chip with a hairline and contact shadow.
@@ -29,6 +36,7 @@ fn raised(t: &Theme, e: El) -> El {
         .box_shadow(rune::Shadow { x: 0.0, y: 1.0, blur: 2.0, spread: 0.0, color: rune::Color::BLACK.alpha(0.08), inset: false })
 }
 
+#[cfg(not(target_os = "macos"))]
 fn tab_shell(t: &Theme, key: String, on: bool) -> El {
     let e = row().key(key).h(28.0).gap(4.0).radius(7.0).continuous_corners().items_center()
         .focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER).hover_group_pointer();
@@ -47,27 +55,26 @@ pub(crate) fn working_mark(app: &App, id: &str, surface: &str, reduced: bool) ->
     working.then(|| dither::dots(&format!("{surface}/{id}"), 11., dither::frame(reduced)))
 }
 
+#[cfg(not(target_os = "macos"))]
 /// One design's tab: its name, and a close button. While an agent works in the
 /// design, the working mark leads the name, on tabs in the background as well.
 fn design_tab(t: &Theme, app: &App, id: &str, name: &str, on: bool, reduced: bool) -> El {
     let mark = working_mark(app, id, "tab", reduced).map(|mark| mark.mr(2.));
-    let sharing = !on && app.background.iter().any(|e| e.design.id == id && e.sharing.live());
     let open_id = id.to_owned();
     let close_id = id.to_owned();
     let name_el = match app.editor().filter(|_| on).and_then(|e| e.name_edit.as_ref()) {
-        Some(edit) => el_name_field(t, edit),
+        Some(edit) => name_field(t, edit),
         None => label(name.to_owned(), ty::SM, if on { t.ink } else { t.muted_fg }).truncate().shrink().min_w(0.0).group_color(t.ink),
     };
     // The close button shows on the tab on screen, and on others while hovered.
-    let close = row().key(format!("tab/close/{id}")).size(18.0, 18.0).radius(5.0).center().hover(t.hover).focusable(true).felt().label("Close tab")
+    let close = row().key(format!("tab/close/{id}")).size(18.0, 18.0).radius(5.0).center().hover(t.hover).focusable(true).felt().label(tr!("Close tab"))
         .group_opacity(if on { 1.0 } else { 0.0 }, 1.0)
         .child(icon("close", 10.0, t.muted_fg))
         .on_press(move |s: &mut App| s.close_tab(&close_id));
     // Every tab is the same width, as a browser's are, and they narrow together when crowded.
     tab_shell(t, format!("tab/{id}"), on).pl(10.0).pr(5.0).w(180.0).min_w(64.0).shrink()
-        .help(if on { "Double-click to rename".to_owned() } else { name.to_owned() })
+        .help(if on { tr!("Double-click to rename").to_owned() } else { name.to_owned() })
         .children(mark)
-        .children(sharing.then(|| icon("share", 12., t.success).help("Sharing a view-only link")))
         .child(name_el.grow(1.0))
         .child(close)
         .on_press(move |s: &mut App| s.open(&open_id))
@@ -78,12 +85,12 @@ fn design_tab(t: &Theme, app: &App, id: &str, name: &str, on: bool, reduced: boo
         })
 }
 
-fn el_name_field(t: &Theme, edit: &rune::TextEdit) -> El {
+pub(crate) fn name_field(t: &Theme, edit: &rune::TextEdit) -> El {
     el().w(140.0).child(field_input(
         t,
         text_input(edit, ty::SM)
             .key("design-name")
-            .label("Design name")
+            .label(tr!("Design name"))
             .w_full()
             .color(t.ink)
             .on_edit(|s: &mut App| s.editor_edit(|e| Some(e.name_edit.get_or_insert_with(|| rune::TextEdit::new("")))))
@@ -92,73 +99,13 @@ fn el_name_field(t: &Theme, edit: &rune::TextEdit) -> El {
     ).h(24.0))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn tab_name<'a>(app: &'a App, id: &str) -> Option<&'a str> {
     app.editor().into_iter().chain(app.background.iter().map(|ed| ed.as_ref()))
         .find(|ed| ed.design.id == id).map(|ed| ed.design.name.as_str())
 }
 
-#[cfg(target_os = "macos")]
-const PICKER: &str = "tabs/picker";
-
-#[cfg(target_os = "macos")]
-pub fn picking(app: &App) -> bool {
-    matches!(app.menu.as_ref().map(|m| &m.anchor), Some(crate::menu::Anchor::Key(key)) if key == PICKER)
-}
-
-#[cfg(target_os = "macos")]
-fn open_picker(app: &mut App) {
-    use crate::icons::solid;
-    use crate::menu::{Item, Menu};
-    use crate::shortcuts::Command;
-    let keys = &app.prefs.shortcuts;
-
-    let Some(active) = app.editor() else { return };
-    let mut menu = Menu::new(PICKER, |s, id, tx| match id {
-        "new" => s.create(),
-        "rename" => {
-            if let Some(ed) = s.editor_mut() {
-                ed.name_edit = Some(rune::TextEdit::new(ed.design.name.clone()));
-                tx.focus("design-name", true);
-            }
-        }
-        "close" => {
-            if let Some(id) = s.editor().map(|ed| ed.design.id.clone()) { s.close_tab(&id); }
-        }
-        _ => {
-            if let Some(tab) = id.strip_prefix("switch/") { s.open(tab); }
-        }
-    }).item(Item::new("new", "New Tab").icon(&solid::PLUS).keys(keys, Command::New));
-    if app.tab_order.len() > 1 {
-        menu = menu.separator();
-        for (n, id) in app.tab_order.iter().enumerate() {
-            let Some(name) = tab_name(app, id) else { continue };
-            let mut item = Item::new(format!("switch/{id}"), name).tab(id, id == &active.design.id);
-            if n < 8 { item = item.keys(keys, Command::TABS[n]); }
-            else if n + 1 == app.tab_order.len() { item = item.keys(keys, Command::LastTab); }
-            menu = menu.item(item);
-        }
-    }
-    app.open_menu(menu.separator()
-        .item(Item::new("rename", "Rename Design…").icon(&solid::PENCIL).keys(keys, Command::Rename))
-        .item(Item::new("close", "Close Tab").icon(&solid::X).keys(keys, Command::Close)));
-}
-
-#[cfg(target_os = "macos")]
-pub fn picker(t: &Theme, app: &App, ed: &crate::editor::Editor, pill: El, max_width: f32) -> El {
-    if let Some(edit) = &ed.name_edit {
-        return pill.px(6.).child(el_name_field(t, edit));
-    }
-    let name = &ed.design.name;
-    let mark = working_mark(app, &ed.design.id, "tab", ed.agent_motion.reduced.get());
-    pill.key(PICKER).max_w(max_width).pl(12.).pr(10.).gap(7.)
-        .label(format!("{name}, switch tabs")).help("Switch tabs or open a new tab")
-        .focusable(true).felt().hover_brightness(1.12).press_scale(mo::PRESS)
-        .children(mark)
-        .child(label(name.clone(), ty::MEDIUM, t.ink).shrink().min_w(0.).truncate())
-        .child(icon("chevron-down", 12., t.muted_fg))
-        .on_press(open_picker)
-}
-
+#[cfg(not(target_os = "macos"))]
 /// The open designs in strip order, in a row that scrolls sideways once they outgrow the bar.
 /// `new`, when given, closes the row right after the last tab.
 pub fn strip(t: &Theme, app: &App, new: Option<El>, reduced: bool) -> El {

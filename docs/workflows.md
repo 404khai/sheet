@@ -4,15 +4,15 @@ This guide covers the design, prototyping, import, collaboration, and export wor
 
 ## Design browser and workspaces
 
-- On **Home**, create a design, import from Figma, or search with `⌘K` / `Ctrl+K`. Switch between grid and list views and sort by name or last edit.
-- Choose **Delete forever…** from a design’s menu to review its name. Confirming permanently deletes the design, its versions, drafts and comments. You can’t undo this.
+- On **Home**, create a design or search every project with `⌘K` / `Ctrl+K`. The **…** menu sorts by name or last edit, switches between grid and list, and imports from Figma.
+- Choose **Delete forever…** from a design’s menu to review its name. Confirming permanently deletes the design, its comments and the project files Sheet wrote. You can’t undo this.
 - **Design tabs:** Open multiple designs as tabs; close a tab with `⌘W` (`Ctrl+W`).
 - **Pages:** Each design starts with **Page 1** (whose name and stage color live in document metadata). Added pages open as infinite canvases; bounded pages can also be created via MCP. Use the page menu to rename, set stage color, or delete a page (deleting Page 1 promotes the next page; the last page cannot be deleted). Sheet remembers camera pan and zoom per page.
 
 ## Canvas, layout, and styling
 
 - **Canvas zoom** follows the frame under your pointer. Zooming in stops when the frame fills the viewport in both directions. You can always reach actual size, with a 16× ceiling for small objects.
-- **Find and reveal:** `⌘F` searches layers on this page. Use Enter and Shift+Enter to step through matches, and the inspector breadcrumb to select an ancestor. `Shift+1` fits the page; `Shift+2` fits the selection. `N` / `Shift+N` cycle forward / backward through top-level frames on the current page (wrapping). On narrow windows, switch between Layers and the inspector with the sidebar button.
+- **Find and reveal:** `⌘F` searches layers on this page. Use Enter and Shift+Enter to step through matches, and the inspector breadcrumb to select an ancestor. `Shift+1` fits the page; `Shift+2` fits the selection. When you are zoomed far out, selecting a small frame or layer glides the camera to it, up to 100%. `N` / `Shift+N` cycle forward / backward through top-level frames on the current page (wrapping). On narrow windows, switch between Layers and the inspector with the sidebar button.
 - **Visibility and locks:** The eye hides a subtree from layout and visual exports without removing its authored content. The lock protects it against direct edits, including agent edits, without changing its appearance. Show or unlock it from Layers.
 - **Auto layout:** `Shift+A` previews wrapping compatible siblings. Fixed gaps and distributed space have separate controls. Change one padding edge without replacing bindings on the others. Use the link beside a field to inspect its source, bind a variable or detach it locally.
 - **Mixed values:** Shift-select siblings to replace a shared property in one undo step. Selection colors distinguish a variable from a literal with the same value. Select a word while editing text to style it without replacing the paragraph.
@@ -63,7 +63,7 @@ To link a Sheet component to a real source repository, ask a connected MCP agent
 3. After editing in Sheet, click **Connect to code** or **Copy sync request** in the inspector and pick the sync scope: **This usage only**, **Shared component**, or **New variant**.
 4. The agent calls `previewComponentSync` to propose scoped patches. Once you approve and the agent edits your project files, `confirmComponentSync` verifies the updated files before recording the sync in Sheet.
 
-Sheet runs no JavaScript runtime, no file watcher, and never writes to your repository automatically. See [web-authoring.md — Linked code components](../skills/sheet-design-guide/references/web-authoring.md#linked-code-components) for detailed rules and limits.
+Sheet runs no JavaScript runtime and never writes to your source files automatically. Only designs in an open [project folder](./projects.md) sync to files. See [web-authoring.md — Linked code components](../skills/sheet-design-guide/references/web-authoring.md#linked-code-components) for detailed rules and limits.
 
 ## Motion and Play
 
@@ -89,46 +89,51 @@ Select an interactive layer or frame and click **Play** in the titlebar (or pres
 - **Figma clipboard:** Copy layers in Figma Design and paste directly on the Sheet canvas. If image fills are missing from clipboard data, import a local `.fig` file or a Figma link instead.
 - **Local `.fig` file:** Save a local copy in Figma, then drop the `.fig` file onto the canvas or choose **File → Import Figma File…**. Figma pages become Sheet pages, auto layout maps to CSS flexbox, text stays editable, vectors convert to SVG, and supported components/instances and variable modes remain linked.
 - **Figma link:** Choose **File → Import Figma Link…** and paste a Figma design or layer (`node-id`) URL. Enter a Figma personal access token with `file_content:read` scope in the dialog, or leave the field blank to use the `FIGMA_TOKEN` environment variable. Sheet sends the token directly to Figma's API for that import only ([Figma token docs](https://developers.figma.com/docs/rest-api/personal-access-tokens/)).
-- **Import destination:** Importing from Home creates a new design; importing with a design open adds to the active design or branch in a single undo step. Review the import report in the Export panel for layout counts, omissions, or approximations. It says when an import contains no Auto Layout, and names the layers whose Auto Layout (such as grids) was imported with fixed positions.
+- **Import destination:** Importing from Home creates a new design; importing with a design open adds to the active design in a single undo step. Review the import report in the Export panel for layout counts, omissions, or approximations. It says when an import contains no Auto Layout, and names the layers whose Auto Layout (such as grids) was imported with fixed positions.
 - **Import progress:** The import dialog names the current file and stage and shows elapsed time. Applying layers and components shows a percentage of completed design changes for that stage. Reading, preparing, saving, and preparing the page show an indeterminate indicator when no reliable total is available. Imports run in the background so the window keeps responding; editing resumes when the batch finishes. Each file's layers and assets save together, with no partially imported document exposed.
 - **Paper clipboard:** Copy layers in Paper and paste on the Sheet canvas. Layer names, layout, text, SVGs, shaders and tokens come over as editable layers and variables, and pictures are saved in the design. Components become plain layers. The import report in the Export panel lists what was left out.
 - **HTML:** Paste HTML directly on the canvas, choose **File → Import HTML…**, or open `.html` files from Export. Agents can write HTML via `writeHtml`.
 - **Live websites:** See [Browser Capture](./browser-capture.md) for the Chrome extension and `captureWebsite` MCP tool.
 
-## Comments, branches (drafts), and version history
+## Comments and history
 
 ### Canvas review comments
 
 - Press **C** (or right-click a layer → **Comment**) to pin a thread: click a layer or canvas point, drag a region, or `Shift`-drag a text range.
 - Attach **Markup** drawings (Arrow, Box, Highlight, Freehand) or image attachments to comments and replies.
-- Assign individual threads with an `@agent` mention, or use **Select for batch → Send … to agent** to group multiple pins into one agent draft.
-- When an agent proposes a fix, click **Compare** for per-thread before/after crops, continue replying if needed, then click **Apply fix** to merge and resolve or **Discard** to close the proposal.
+- Assign individual threads with an `@agent` mention, or use **Select for batch → Send … to agent** to group multiple pins into one request.
+- Agents claim a thread, fix the design and resolve it. Undo works on their edits as on yours; reopen a thread from **Resolved** if it needs more.
 
-### Branches (drafts)
+### History
 
-Branches in Sheet are local drafts with the lifecycle `active → proposed → applied | closed`:
+Every edit saves as an undoable transaction (undo/redo via `⌘Z` / `⇧⌘Z`). `⌘S` / `Ctrl+S` confirms where the design is saved.
 
-- Work on variations without touching Main; agents can work in a draft while you continue reviewing.
-- Proposed branches freeze for review and compare against Main using a three-way merge with **conflict-by-conflict resolution**.
-- Apply merges the branch into Main and creates a version record; use **Return to Main** to leave a draft.
+Git is the only version history. Keep the design in a [project folder](./projects.md) and commit it with your code. **History** then shows uncommitted changes and every commit that touched the design. Use the split view icon to compare frames, or **Restore** to put a commit back on the canvas. See [Git and visual review](./git.md).
 
-### Version history
+## Open Sheet in a browser
 
-Every edit saves as an undoable transaction (undo/redo via `⌘Z` / `⇧⌘Z`). Click **Commit** in the titlebar (or press `⌘S` / `Ctrl+S`) to save a named checkpoint on Main or on the active branch, and browse saved checkpoints in the **History** panel.
+The web version is the desktop editor running in a browser. The site is always available, but your library stays on your computer. Keep Sheet open there to connect, sync edits or let someone view a public design.
 
-Use the split view icon next to a version or draft to compare frames. To share a version with a code repository, choose **Git repository → Connect…** in History. See [Git and visual review](./git.md).
+1. On the desktop home screen, click **Pair** beside search.
+2. Open [web.sheet.dipxsy.app](https://web.sheet.dipxsy.app) in your browser and enter the code. It works once for up to 10 minutes. Closing the panel or choosing **New code** cancels the old code.
 
-## Share a view-only link
+The browser stays paired until you click **Remove** beside it in the same panel or clear the site's data. Sheet connects again by itself the next time it starts.
 
-1. Install [cloudflared](https://developers.cloudflare.com/tunnel/get-started/) and sign in with [Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/) using `cf auth login`. Sheet falls back to Wrangler if it cannot find a signed-in CF profile. Use `wrangler login` for that fallback. Your account needs an active domain, Zone Read, DNS Read and Write, and Tunnel Read and Write permissions.
-2. Open the design and branch, then select **Share**. Keep the default subdomain `sheet` or enter your own, such as `review`. Select the resulting address, such as `review.example.com`, and click **Set up & share**. Use one label of up to 63 letters, numbers or hyphens, starting and ending with a letter or number. Sheet creates a dedicated Cloudflare Tunnel and a proxied DNS record. If the address is taken, click **Edit address** and try another subdomain.
-3. You can keep editing while Sheet connects. When **Sharing started** appears, click **Copy link**. Send the entire link, including the private share ID after `#`. Anyone with it can view all pages on the shared branch. Guests see saved edits from you and your agents automatically. Switching branches keeps the link on its original branch.
-4. The panel collapses to **Live** and guest avatars in the bottom-right corner. Expand it with the chevron to see guests, copy the link, or **Stop sharing**. Closing a design tab revokes just that link. Quitting Sheet revokes all links. Guests may retain images they already received.
-5. Next time, choose **Share → Start sharing** to create a fresh link at your saved address. Each design remembers its address. New designs use the last address you set up. Several open designs can share one connection. To pick another address, stop your active shares and select **Change**. The previous DNS record and tunnel stay in your account.
+**A paired browser can open, change and delete every design in the library.** Pair only browsers you control, and remove one you no longer use. Removing it closes what it has open, but doesn't take back anything already downloaded.
 
-The computer must stay online. Guests can browse without a Sheet account. Drag or scroll with two fingers to pan in any direction. Pinch or hold Ctrl or ⌘ while scrolling to zoom around the pointer. Press **0** to fit the page. Sheet loads sharper detail for the visible area as you zoom. Compatible browsers animate visible Paper shaders locally. Browsers with reduced motion enabled or without WebGL 2 show the rendered still. Random guest names identify browser sessions. Inactive guests disappear after about 18 seconds.
+- Edits save to your library and appear on both sides as they are made. **Saved** in the corner means your library has the edit.
+- If your computer goes offline, you can carry on in the open page, and the edits are sent when it is back. Closing the page first loses them; the browser warns before that.
+- When two people change the same thing, the later save wins. An edit that no longer fits, such as one to a deleted layer, is undone with a message.
+- Pictures, `.fig` and HTML files are uploaded from the computer the browser is on, and exports download to it. An edit can be up to 64 MB.
+- Project folders, switching branches, comparing or restoring commits, Figma link import, component relinking, web-page prototype play, agent setup and updates stay on the desktop.
 
-Sheet routes the address to a read-only viewer on `127.0.0.1:44107`. Keep that port free for Sheet. It stops the connector it launched when the last share closes. Never point a public tunnel at the MCP server on port 4100.
+The browser needs WebGPU, which current versions of Chrome, Edge and Safari have. The editor is a download of about 20 MB the first time.
+
+### Let someone view a design
+
+Open the design's **…** menu on the home screen and choose **Visibility → Public**, then **Copy design link**. You can also copy the address of the open design in your paired browser. Anyone with the link can view the design and follow changes, but cannot edit it, see your library or read comments or Git history. Do not put secrets in a public design: viewers can inspect the design data, styles and images they receive.
+
+Designs start **Private**. Only your desktop and your own paired browsers can open them. Choosing **Visibility → Private** or archiving the design ends public access. It cannot erase copies already downloaded.
 
 ## Exports and hand-off links
 
@@ -136,15 +141,15 @@ All exports are **one-way** (they do not create a two-way synced file).
 
 Export a frame or card on its own to make it fill the browser viewport in HTML, JSX, or TSX. The same applies to an open page with one visible frame. Nested components keep their own layout. Add responsive rules to the design for changes such as stacking columns on phones.
 
-Image and PDF exports use the artwork’s bounds on open pages. A bounded page keeps its own edges. To export one frame from a group, choose **Selection** or pass its `rootId`.
+Image and PDF exports use the artwork’s bounds on open pages. A bounded page keeps its own edges. Export starts with the selected frame or layer and names the file after it; choose **Page** for everything. Right-click a frame and pick **Export as PNG…** to skip the panel. Agents pass a `rootId`.
 
 | Format | Where to use it | Behavior |
 | --- | --- | --- |
 | **PNG / JPG / WebP** | Export panel (WebP), layer presets PNG/JPG (1×/2×/3×), or MCP (`exportDesign`, `getWebScreenshot`) | GPU-rendered raster; WebP keeps alpha like PNG. Paper shaders render a still frame. |
 | **SVG** | Native Export panel / layer presets | Editable vector boxes, borders, gradients, icons, images, and text; shaders and blur require raster export. |
 | **PDF** | Native Export panel / layer presets | Single-page flattened raster at the selected scale. |
-| **HTML** | Export panel, right-click → **Copy as HTML**, or MCP (`exportDesign`) | Embeds local images. **Embed licensed fonts** packages supported Inter, IBM Plex Mono and Space Mono faces with notices. Tailwind's browser script still needs network access. |
-| **React (TSX / JSX)** | Export panel, right-click → **Copy as React** / **Copy as Tailwind**, or MCP (`exportCode`, `exportDesign`) | CSS or Tailwind styling; keeps component props; embeds local images. |
+| **HTML** | Export panel, right-click → **Copy as HTML**, or MCP (`exportDesign`) | Embeds local images. **Embed licensed fonts** packages supported Inter, IBM Plex Mono and Space Mono faces with notices. Agents can ask for Tailwind classes, whose browser script needs network access. |
+| **React (TSX / JSX)** | MCP (`exportCode`, `exportDesign`) | CSS or Tailwind styling; keeps component props; embeds local images. |
 | **JSON** | Export panel or MCP (`exportDesign`) | Exports the entire document (all pages); local assets stay references. |
 
 ### Hand-off links
@@ -170,8 +175,9 @@ On Windows and Linux, substitute `Ctrl` for `⌘` and `Alt` for `⌥`.
 | Context | Shortcut | Action |
 | --- | --- | --- |
 | **Workspace** | `⌘K` | Search designs |
-| | `⌘S` | Save version commit |
+| | `⌘S` | Save now and show where |
 | | `⌘W` | Close design tab |
+| | `⇧⌘E` | Export the selected layer as PNG (the page when nothing is selected) |
 | | `⌘,` | Open Settings |
 | | `⌘↩` | Toggle Play (when an interactive layer or frame is selected) |
 | **Tools & canvas** | `V` / `H` / `F` / `R` / `P` / `T` / `C` | Select / Hand / Frame / Rectangle / Pen / Text / Comment |

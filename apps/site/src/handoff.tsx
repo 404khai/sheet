@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { CopyButton } from './copy-button'
+import { rich, t } from './i18n'
 import { Icon } from './icons'
 import './handoff.css'
 
@@ -51,7 +52,8 @@ function Code({ text }: { text: string }) {
 export function Handoff() {
   const [color, setColor] = useState(fills.Cobalt)
   const [radius, setRadius] = useState(10)
-  const [label, setLabel] = useState('Save trail')
+  const [edited, setLabel] = useState<string>()
+  const label = edited ?? t('Save trail')
   const [react, setReact] = useState(true)
   const [tailwind, setTailwind] = useState(false)
   const layer = useRef<HTMLDivElement>(null)
@@ -86,10 +88,10 @@ export function Handoff() {
     <section className="handoff" id="export" aria-labelledby="export-title">
       <div className="feature-heading">
         <div className="code-heading">
-          <h2 id="export-title">Copy a layer<br />as code.</h2>
-          <CopyButton key={text} text={text} label="Copy code" keycap />
+          <h2 id="export-title">{rich('Copy a layer<br>as code.')}</h2>
+          <CopyButton key={text} text={text} label={t('Copy code')} keycap />
         </div>
-        <p className="description">Export a selection or a whole page as React or HTML, with CSS or Tailwind. Change the button’s label, fill, or corners to see the code update.</p>
+        <p className="description">{t('Export a selection or a whole page as HTML, or ask your agent for React or Tailwind. Change the button’s label, fill, or corners to see the code update.')}</p>
       </div>
       <div className="handoff-stage">
         <div className="button-canvas">
@@ -100,41 +102,41 @@ export function Handoff() {
               <input
                 type="text"
                 value={label}
-                aria-label="Button label"
+                aria-label={t('Button label')}
                 maxLength={12}
                 spellCheck={false}
                 onFocus={(event) => event.currentTarget.select()}
-                onBlur={() => setLabel(label.trim() || 'Save trail')}
+                onBlur={() => setLabel(edited?.trim() || undefined)}
                 onChange={(event) => setLabel(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur()
-                  if (event.key === 'Escape') setLabel('Save trail')
+                  if (event.key === 'Escape') setLabel(undefined)
                 }}
               />
             </label>
             <span className="handles"><i /><i /><i /><i /></span>
           </div>
-          <div className="button-controls" role="group" aria-label="Button design">
-            {Object.entries(fills).map(([name, hex]) => (
-              <button key={name} aria-label={`${name} fill`} aria-pressed={color === hex} onClick={() => setColor(hex)}>
+          <div className="button-controls" role="group" aria-label={t('Button design')}>
+            {(Object.entries(fills) as [keyof typeof fills, string][]).map(([name, hex]) => (
+              <button key={name} aria-label={t(`${name} fill`)} aria-pressed={color === hex} onClick={() => setColor(hex)}>
                 <span style={{ background: hex }} />
               </button>
             ))}
             <label className="radius">
               <Icon name="corner" />
-              <input type="range" aria-label="Corner radius" aria-valuetext={`${radius} pixels`} min="8" max="12" value={radius} onChange={(event) => setRadius(event.target.valueAsNumber)} />
+              <input type="range" aria-label={t('Corner radius')} aria-valuetext={t('{0} pixels', radius)} min="8" max="12" value={radius} onChange={(event) => setRadius(event.target.valueAsNumber)} />
               <span>{radius}px</span>
             </label>
           </div>
         </div>
         <div className="button-source">
-          <div className="code-bar" role="group" aria-label="Code format">
+          <div className="code-bar" role="group" aria-label={t('Code format')}>
             <button aria-pressed={react} onClick={() => setReact(true)}>React</button>
             <button aria-pressed={!react} onClick={() => setReact(false)}>HTML</button>
             <button role="switch" aria-checked={tailwind} onClick={() => setTailwind(!tailwind)}>Tailwind<span className="switch" /></button>
           </div>
           <Code text={text} />
-          <CopyButton key={text} text={text} label="Copy code" />
+          <CopyButton key={text} text={text} label={t('Copy code')} />
         </div>
       </div>
     </section>

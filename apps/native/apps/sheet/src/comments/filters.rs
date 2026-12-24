@@ -41,13 +41,13 @@ impl Filters {
         let contains = |s: &str| s.to_lowercase().contains(&query);
         contains(&c.node_label)
             || c.messages.iter().any(|m| contains(&m.body) || contains(author(&m.author)))
-            || (ed.doc.nodes.contains_key(&c.node_id) && contains(&crate::review::layer_label(&ed.doc, &c.node_id)))
+            || contains(&super::anchor_label(ed, c))
     }
 }
 
 pub(super) fn page_name(ed: &Editor, id: &PageId) -> String {
     ed.lists().pages.iter().find(|p| p.id == *id)
-        .map_or_else(|| "Removed page".to_owned(), |p| p.name.clone())
+        .map_or_else(|| tr!("Removed page").to_owned(), |p| p.name.clone())
 }
 
 fn pages(ed: &Editor) -> Menu {
@@ -59,7 +59,7 @@ fn pages(ed: &Editor) -> Menu {
             ed.comment_ui.filters.page = key.parse::<usize>().ok()
                 .and_then(|i| choices.pages.get(i)).map(|p| p.id.clone());
         }
-    }).item(Item::new("all", "All pages").checked(current.is_none()));
+    }).item(Item::new("all", tr!("All pages")).checked(current.is_none()));
     for (index, page) in options.pages.iter().enumerate() {
         menu = menu.item(Item::new(index.to_string(), &page.name).checked(current.as_ref() == Some(&page.id)));
     }
@@ -72,7 +72,7 @@ fn authors(ed: &Editor) -> Menu {
         if let Some(ed) = s.editor_mut() {
             ed.comment_ui.filters.author = key.strip_prefix("by:").map(str::to_owned);
         }
-    }).item(Item::new("all", "All authors").checked(current.is_none()));
+    }).item(Item::new("all", tr!("All authors")).checked(current.is_none()));
     let names: BTreeSet<_> = ed.comments.iter()
         .flat_map(|c| c.messages.iter().map(|m| &m.author)).collect();
     for name in names {
@@ -99,8 +99,8 @@ pub(super) fn controls(t: &Theme, ed: &Editor) -> El {
     let page = filters.page.as_ref().map(|p| page_name(ed, p));
     let name = filters.author.as_deref().map(author);
     let search = text_input(&filters.search, ty::SM).single_line().key("comment-search").w_full()
-        .label("Search comments, replies and layers").color(t.ink)
-        .placeholder("Search comments and replies", t.muted_fg)
+        .label(tr!("Search comments, replies and layers")).color(t.ink)
+        .placeholder(tr!("Search comments and replies"), t.muted_fg)
         .on_input_key(|s: &mut App, key, tx| {
             if key.key != rune::Key::Escape { return false; }
             if let Some(ed) = s.editor_mut() {
@@ -111,11 +111,11 @@ pub(super) fn controls(t: &Theme, ed: &Editor) -> El {
         })
         .on_edit(|s: &mut App| s.editor_edit(|ed| Some(&mut ed.comment_ui.filters.search)));
     let fields = row().w_full().items_center().gap(6.0)
-        .child(picker(t, "comments/page", "Filter by page", page.as_deref().unwrap_or("All pages"), pages))
-        .child(picker(t, "comments/author", "Filter by author, including replies", name.unwrap_or("All authors"), authors));
+        .child(picker(t, "comments/page", tr!("Filter by page"), page.as_deref().unwrap_or(tr!("All pages")), pages))
+        .child(picker(t, "comments/author", tr!("Filter by author, including replies"), name.unwrap_or(tr!("All authors")), authors));
     let clear = filters.active().then(|| {
-        icon_button(t, "comments/clear", "close", "Clear comment filters")
-            .label("Clear comment filters").on_press(|s: &mut App| {
+        icon_button(t, "comments/clear", "close", tr!("Clear comment filters"))
+            .label(tr!("Clear comment filters")).on_press(|s: &mut App| {
                 if let Some(ed) = s.editor_mut() {
                     ed.comment_ui.filters = Filters::default();
                 }

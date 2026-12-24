@@ -21,12 +21,15 @@ sudo apt-get update && sudo apt-get install -y \
 
 Sheet uses **Rust 2024** and pins toolchain `1.99.1` in [apps/native/rust-toolchain.toml](../apps/native/rust-toolchain.toml). Run Cargo commands from inside `apps/native` with [rustup](https://rustup.rs/) installed so the pinned toolchain is selected automatically.
 
-## macOS updates
+## In-app updates
 
 ### The update card says "Download" instead of "Update now"
 
-- In-app signed updates run only in bundled Apple Silicon `Sheet.app` release builds launched from a **writable Applications folder** — not when launched directly from the mounted `.dmg`, and not in debug/unbundled `cargo run` builds or headless runs.
-- Drag `Sheet.app` into `/Applications` (or `~/Applications`) and relaunch it from there.
+Sheet installs updates itself only in release builds that it can safely replace:
+
+- **macOS:** Drag `Sheet.app` into `/Applications` (or `~/Applications`) and relaunch it from there, not from the mounted `.dmg`.
+- **Windows and Linux:** Run Sheet from the extracted release folder, somewhere you can write to. An update replaces that folder, so move any files of your own out of it, then relaunch Sheet.
+- **Sheet 1.0.4 and earlier** on Intel Macs, Windows and Linux: download the latest release once. Later updates install in the app.
 
 ## Play and editor UI
 
@@ -64,6 +67,16 @@ Connecting the MCP server and installing the skill are separate steps. Click **I
 Standalone HTTP workers require a real SQLite file on disk. Set `SHEET_DATA_DIR` or `SHEET_SQLITE_PATH` to a writable file path, or pass `--stdio` for stdio mode.
 
 ## Imports and browser capture
+
+### An older design exceeds 128 nested elements
+
+Sheet won't render a tree deeper than 128 elements, counting frames, page elements and expanded components. It leaves the stored design unchanged. Back up the [library and assets](mcp-and-agents.md#local-data-storage-and-backups) before repairing it.
+
+1. Use `listDesigns` to find the design ID, then `getWebDocument` with `fields: ["roots", "nodes"]` to read the flat `parentId` links and revision without rendering.
+2. Use `applyWebTransaction` with that `expectedRevision` and `dryRun: true`. Include only `node.move` operations, for example `{"type":"node.move","id":"deep-section","parentId":"frame","order":2}`. Use actual IDs and move enough subtrees to bring every branch within the limit in one transaction.
+3. When `valid` and `fresh` are both true, repeat the same transaction without `dryRun`. Reopen the design and check its layout. Moving a subtree can change inherited styles and positioning.
+
+For a project whose files can't be imported, correct the `parentId` links in the affected `designs/<name>/frames/*.json` file in Git, keeping each layer under its frame, then reopen the project.
 
 ### `captureWebsite` can't start Chrome or find `DevToolsActivePort`
 

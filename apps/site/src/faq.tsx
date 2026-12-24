@@ -1,13 +1,14 @@
 import { useLayoutEffect, useState } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import { REPO, RELEASES } from './download'
+import { rich, t, type Message } from './i18n'
 import './faq.css'
 
-const questions = [
+const questions: { id: string; title: Message; answer: Message }[] = [
   {
     id: 'price',
     title: 'Is Sheet free?',
-    answer: <>Yes. Sheet is open source under the <a href={`${REPO}/blob/main/LICENSE`}>MIT license</a>. You don’t need an account or a subscription. If you connect a paid agent, its usual charges still apply.</>,
+    answer: 'Yes. Sheet is open source under the <license>MIT license</license>. You don’t need an account or a subscription. If you connect a paid agent, its usual charges still apply.',
   },
   {
     id: 'without-ai',
@@ -22,29 +23,35 @@ const questions = [
   {
     id: 'setup',
     title: 'Can I connect an agent without a terminal?',
-    answer: <>Open <strong>Settings → Agents</strong> in Sheet and choose <strong>Connect</strong> next to your agent. Restart the agent and leave Sheet open while you work.</>,
+    answer: 'Open <b>Settings → Agents</b> in Sheet and choose <b>Connect</b> next to your agent. Restart the agent and leave Sheet open while you work.',
   },
   {
     id: 'undo',
     title: 'Can I undo an agent’s changes?',
-    answer: <>Yes. Undo an agent’s edits just as you would your own. To keep a version you can return to, choose <strong>Commit</strong> and give it a name. You’ll find it in <strong>History</strong>.</>,
+    answer: 'Yes. Undo an agent’s edits just as you would your own. Keep designs in your repository and every Git commit is a version you can return to from <b>History</b>.',
   },
   {
     id: 'components',
     title: 'Can I use my own React components?',
-    answer: <>In <strong>Components</strong>, select <strong>+ → Paste JSX or TSX</strong>. Sheet turns supported markup into editable layers without running your JavaScript. If your component uses hooks or event handlers, paste just the part that renders the interface.</>,
+    answer: 'In <b>Components</b>, select <b>+ → Paste JSX or TSX</b>. Sheet turns supported markup into editable layers without running your JavaScript. If your component uses hooks or event handlers, paste just the part that renders the interface.',
   },
   {
     id: 'formats',
     title: 'Which formats can I export?',
-    answer: 'Export a page or a selection as React (JSX or TSX) or HTML with CSS or Tailwind. Choose PNG or JPG for a still image, or JSON for the whole document. Your original stays editable in Sheet.',
+    answer: 'Export a page or a selection as HTML, or ask your agent for React (JSX or TSX) or Tailwind. Choose PNG or JPG for a still image, or JSON for the whole document. Your original stays editable in Sheet.',
   },
   {
     id: 'install',
     title: 'How do I get the editor shown here?',
-    answer: <>This site previews the native editor. <a href={`${REPO}#run-from-source`}>Run Sheet from source</a> to try the newest features, or download the <a href={`${RELEASES}/latest`}>latest release</a> for your operating system.</>,
+    answer: 'This site previews the native editor. <source>Run Sheet from source</source> to try the newest features, or download the <latest>latest release</latest> for your operating system.',
   },
 ]
+
+const links = {
+  license: (text: string) => <a href={`${REPO}/blob/main/LICENSE`}>{text}</a>,
+  source: (text: string) => <a href={`${REPO}#run-from-source`}>{text}</a>,
+  latest: (text: string) => <a href={`${RELEASES}/latest`}>{text}</a>,
+}
 
 function linkedQuestion() {
   return questions.find(({ id }) => location.hash === `#faq-${id}`)?.id
@@ -78,7 +85,7 @@ export function Questions() {
 
   return (
     <section className="questions" id="faq" aria-labelledby="faq-title">
-      <h2 id="faq-title">Frequently asked questions</h2>
+      <h2 id="faq-title">{t('Frequently asked questions')}</h2>
       <div className="faq-list" onPointerLeave={() => setHovered(undefined)}>
         {questions.map(({ id, title, answer }, index) => {
           const expanded = id === open
@@ -119,13 +126,13 @@ export function Questions() {
                     document.getElementById(`faq-${questions[(next + count) % count].id}`)?.querySelector('button')?.focus()
                   }}
                 >
-                  {title}
+                  {t(title)}
                   <span className="question-toggle" aria-hidden="true" />
                 </button>
               </h3>
               <div className="answer" id={`answer-${id}`} inert={!expanded}>
                 <div>
-                  <p>{answer}</p>
+                  <p>{rich(answer, links)}</p>
                 </div>
               </div>
             </div>

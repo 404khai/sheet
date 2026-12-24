@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, mpsc};
 
-use sheet_db::{Db, DbError, VersionSummary};
-use sheet_model::{Document, NodeId, PageId};
+use sheet_db::{Db, DbError};
+use sheet_model::{NodeId, PageId};
 
-use super::{Editor, TextEdit};
+use super::Editor;
 
 type Completion<T> = mpsc::Receiver<Result<T, DbError>>;
 type Pending<S, T> = Option<(Arc<S>, Completion<T>)>;
@@ -26,27 +26,6 @@ fn completed<S, T>(pending: &mut Pending<S, T>, wait: bool) -> Option<(Arc<S>, R
     };
     let (state, _) = pending.take()?;
     Some((state, result.unwrap_or_else(|| Err(worker_stopped()))))
-}
-
-struct Version {
-    design: String,
-    draft: Option<String>,
-    target: String,
-    message: String,
-    document: Arc<Document>,
-}
-
-impl Version {
-    fn write(&self, db: &Db) -> Result<Option<VersionSummary>, DbError> {
-        let draft = self.draft.as_deref();
-        let name = self.message.trim();
-        let default;
-        let name = if name.is_empty() {
-            default = format!("Version {}", db.commits(&self.design, draft)?.len() + 1);
-            &default
-        } else { name };
-        db.commit(&self.design, draft, name, &self.document, true)
-    }
 }
 
 #[derive(Clone, Default)]
@@ -77,8 +56,6 @@ impl ViewState {
 pub(super) struct Saves {
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
     writing: Pending<ViewState, ViewErrors>,
-    version: Pending<Version, Option<VersionSummary>>,
-    version_error: Option<String>,
     retry: ViewState,
     next: ViewState,
 }
@@ -111,59 +88,6 @@ impl Editor {
         self.saves.wake = Some(wake);
     }
 
-    pub fn save_version(&mut self, db: &Db) {
-        if self.saves.version.is_some() {
-            self.status = Some("A version is still being saved. Wait for it to finish before saving another.".into());
-            return;
-        }
-        let version = Arc::new(Version {
-            design: self.design.id.clone(),
-            draft: self.branch.as_ref().map(|b| b.id.clone()),
-            target: self.target_name(),
-            message: self.version_name.text.clone(),
-            document: self.doc.clone(),
-        });
-        let task = version.clone();
-        if let Some(done) = self.saves.start(db, move |db| task.write(db)) {
-            self.saves.version = Some((version, done));
-            self.status = Some("Saving version…".into());
-            self.committing = false;
-        } else {
-            self.version_result(db, &version, version.write(db));
-        }
-    }
-
-    fn version_result(&mut self, db: &Db, version: &Version, result: Result<Option<VersionSummary>, DbError>) {
-        self.status_seen = None;
-        let target = &version.target;
-        self.status = Some(match result {
-            Ok(saved) => {
-                self.saves.version_error = None;
-                let mut message = match &saved {
-                    Some(v) => format!("Saved \u{201c}{}\u{201d} as a version of {target} (+{} \u{2212}{} ~{}).", v.message, v.added, v.removed, v.changed),
-                    None => format!("Nothing changed on {target} since its last saved version, so no version was saved."),
-                };
-                if self.design.id == version.design && self.branch.as_ref().map(|b| &b.id) == version.draft.as_ref() {
-                    let snapshot = saved.as_ref().map(|v| (v.id.as_str(), &version.document));
-                    if let Err(error) = self.load_versions(db, snapshot) {
-                        message.push_str(&format!(" Could not refresh version history: {error}"));
-                    }
-                    if saved.is_some() && self.version_name.text == version.message {
-                        self.version_name = TextEdit::new("");
-                        self.committing = false;
-                    }
-                }
-                message
-            }
-            Err(e) => {
-                let message = format!("Could not save a version of {target}: {e}");
-                eprintln!("Sheet: {message}");
-                self.saves.version_error = Some(message.clone());
-                message
-            }
-        });
-    }
-
     pub(super) fn save_folded(&mut self, db: &Db, ids: Vec<NodeId>) {
         self.saves.next.folded = Some(ids);
         self.poll_saves(db);
@@ -179,24 +103,13 @@ impl Editor {
         }
     }
 
-    fn take_version(&mut self, db: &Db, wait: bool) -> bool {
-        let Some((version, result)) = completed(&mut self.saves.version, wait) else { return false };
-        self.version_result(db, &version, result);
-        true
-    }
-
-    pub fn finish_version(&mut self, db: &Db) -> Option<String> {
-        self.take_version(db, true);
-        self.saves.version_error.take()
-    }
-
     fn take_view_result(&mut self, wait: bool) -> bool {
         let Some((state, result)) = completed(&mut self.saves.writing, wait) else { return false };
         self.save_result(&state, result).is_some()
     }
 
     pub fn poll_saves(&mut self, db: &Db) -> bool {
-        let changed = self.take_version(db, false) | self.take_view_result(false);
+        let changed = self.take_view_result(false);
         if self.saves.writing.is_some() || self.saves.next.is_empty() {
             return changed;
         }
@@ -211,14 +124,9 @@ impl Editor {
     }
 
     pub fn finish_saves(&mut self, db: &Db) -> Option<String> {
-        let version = self.finish_version(db);
         self.take_view_result(true);
         let next = self.saves.take_view();
-        let view = self.save_result(&next, Ok(next.write(db, &self.design.id)));
-        match (version, view) {
-            (Some(version), Some(view)) => Some(format!("{version} {view}")),
-            (version, view) => version.or(view),
-        }
+        self.save_result(&next, Ok(next.write(db, &self.design.id)))
     }
 
     fn save_result(&mut self, state: &ViewState, result: Result<ViewErrors, DbError>) -> Option<String> {

@@ -20,7 +20,9 @@ macro_rules! commands {
             pub const GROUPS: &'static [(&'static str, &'static str)] = &[$(($group, $icon),)*];
             pub const ALL: &'static [Self] = &[$($(Self::$cmd,)*)*];
             pub fn id(self) -> &'static str { match self { $($(Self::$cmd => $id,)*)* } }
-            pub fn title(self) -> &'static str { match self { $($(Self::$cmd => $title,)*)* } }
+            pub fn english(self) -> &'static str { match self { $($(Self::$cmd => $title,)*)* } }
+            /// The command's name in the interface language.
+            pub fn title(self) -> &'static str { crate::i18n::text(self.english()) }
             pub fn group(self) -> &'static str { match self { $($(Self::$cmd => $group,)*)* } }
             fn defaults(self) -> &'static [&'static str] { match self { $($(Self::$cmd => &[$($key),*],)*)* } }
         }
@@ -44,16 +46,15 @@ commands! {
     "Workspace" "window" {
         Search "search" "Search designs" "mod+k";
         New "new" "New design" "mod+n";
-        Save "save" "Save version" "mod+s";
+        Save "save" "Save" "mod+s";
         Rename "rename" "Rename design";
         Close "close" "Close design tab" "mod+w";
         Home "home" "All files";
         Settings "settings" "Settings" "mod+comma";
         Shortcuts "shortcuts" "Keyboard shortcuts";
         Theme "theme" "Toggle light and dark mode";
-        NewDraft "new-draft" "New draft";
-        Main "return-main" "Return to Main";
         Welcome "welcome" "Show welcome";
+        GitTour "git-tour" "Show version control tour";
     }
     "Canvas" "viewfinder" {
         ZoomIn "zoom-in" "Zoom in" "mod+equal" "mod+shift+equal";
@@ -80,8 +81,6 @@ commands! {
         Copy "copy" "Copy layers" "mod+c";
         Paste "paste" "Paste layers or HTML" "mod+v";
         PasteLocal "paste-local" "Paste HTML with local CSS";
-        React "react" "Copy as React";
-        Tailwind "tailwind" "Copy as Tailwind";
         Duplicate "duplicate" "Duplicate" "mod+d";
         Group "group" "Group" "mod+g";
         Ungroup "ungroup" "Ungroup" "mod+shift+g";
@@ -140,8 +139,9 @@ commands! {
         Shaders "shaders" "Show shaders";
         Design "design" "Show design inspector";
         Comments "comments" "Show comments";
-        History "history" "Show version history";
+        History "history" "Show history";
         Export "export" "Show export options";
+        ExportPng "export-png" "Export as PNG" "mod+shift+e";
         NewPage "new-page" "Add a page";
         NextPage "next-page" "Next page";
         PreviousPage "previous-page" "Previous page";
@@ -169,6 +169,12 @@ commands! {
 }
 
 impl Command {
+    /// Whether it can be used here. Tours and links to Figma stay on the desktop.
+    pub fn available(self) -> bool {
+        use Command::*;
+        !crate::LINKED || !matches!(self, Welcome | GitTour | FigmaLink)
+    }
+
     pub const TABS: [Self; 9] = [Self::Tab1, Self::Tab2, Self::Tab3, Self::Tab4, Self::Tab5,
         Self::Tab6, Self::Tab7, Self::Tab8, Self::LastTab];
 
@@ -193,7 +199,7 @@ impl Bindings {
     pub fn count(&self) -> usize { self.0.len() }
 
     pub fn owner(&self, key: &Shortcut) -> Option<Command> {
-        Command::ALL.iter().copied().find(|&cmd| self.keys(cmd).contains(key))
+        Command::ALL.iter().copied().find(|&cmd| cmd.available() && self.keys(cmd).contains(key))
     }
 
     /// The caller confirms conflicts before moving any keys. Preserve unrelated alternatives.

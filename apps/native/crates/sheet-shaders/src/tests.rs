@@ -140,6 +140,22 @@ fn pictures_reach_every_shader_that_takes_one() {
 }
 
 #[test]
+fn liquid_metal_clips_the_picture_to_its_fitted_bounds() {
+    let Some(gpu) = test_gpu() else { return };
+    let mut renderer = Renderer::new(&gpu);
+    let shader = get("liquid-metal").expect("shader");
+    let wide = rune::Pixels::from_rgba(80, 40, [255; 4].repeat(80 * 40));
+    for fit in ["contain", "cover"] {
+        let params = shader.parse_params(&json!({ "image": "asset:wide", "colorBack": "#00000000", "fit": fit, "scale": 1 }));
+        let draw = gpu::Draw::new(shader, &params, (80., 80.), 1., 4.).with_picture(Some(&wide));
+        let frame = renderer.render_batch(&[draw]).remove(0).expect("liquid metal");
+        let alpha = |y: usize| frame.rgba.as_chunks::<4>().0[y * 80 + 40][3];
+        assert_eq!(alpha(40), 255, "{fit} must shade the center");
+        assert_eq!(alpha(4), if fit == "contain" { 0 } else { 255 }, "{fit} at the top");
+    }
+}
+
+#[test]
 fn image_toggle_and_frame_params_are_kept() {
     let s = get("halftone-dots").expect("shader");
     let p = s.parse_params(&json!({ "image": " https://a.test/b.png ", "inverted": true, "originalColors": "yes", "frame": 1500, "speed": 2 }));
@@ -387,4 +403,21 @@ fn faded_backs_and_the_room_around_a_picture_stay_see_through() {
     let dithered = frame("image-dithering", json!({ "image": "asset:a", "originalColors": true, "fit": "contain", "size": 1 }), Some(&wide), (80.0, 80.0));
     assert_eq!(at(&dithered, 40, 4)[3], 0);
     assert_eq!(at(&dithered, 40, 40)[3], 255);
+}
+
+#[test]
+fn every_shader_fits_an_element_shader() {
+    for shader in all() {
+        let source = element::wgsl(shader).unwrap_or_else(|e| panic!("{}: {e}", shader.name));
+        let prelude = rune::ELEMENT_SHADER_PRELUDE_WGSL;
+        if shader.fragment.contains("textureGrad(") {
+            assert!(source.contains("textureSampleGrad("), "{}", shader.name);
+        }
+        let module = naga::front::wgsl::parse_str(&format!("{prelude}{source}")).unwrap_or_else(|e| panic!("{}: {}", shader.name, e.emit_to_string(&format!("{prelude}{source}"))));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module).unwrap_or_else(|e| panic!("{}: {e:?}", shader.name));
+        let drawn = element::element(shader, &shader.defaults(), &source.as_str().into(), None, true);
+        assert!(drawn.uniform_data().len() <= rune::MAX_SHADER_UNIFORM_FLOATS);
+        assert_eq!(drawn.uses_clock(), shader.animates(&shader.defaults()), "{}", shader.name);
+    }
 }

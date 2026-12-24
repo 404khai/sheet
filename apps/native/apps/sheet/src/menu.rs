@@ -3,8 +3,9 @@
 //! (`App::menu`); a press outside it, Escape, or a pick closes it.
 
 use std::rc::Rc;
+use std::time::Duration;
 
-use rune::{Align, Color, El, Side, Transition, Tx, col, el, row};
+use rune::{Align, Color, El, Key, Side, Transition, Tx, col, el, row};
 
 use crate::App;
 use crate::shortcuts::{Bindings, Command};
@@ -59,13 +60,22 @@ pub struct Item {
     pub label: String,
     mark: Option<Mark>,
     detail: Option<String>,
+    uncommitted: bool,
     pub enabled: bool,
     pub tone: Tone,
+    children: Vec<Item>,
 }
 
 impl Item {
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Item {
-        Item { id: id.into(), label: label.into(), mark: None, detail: None, enabled: true, tone: Tone::Plain }
+        Item { id: id.into(), label: label.into(), mark: None, detail: None, uncommitted: false, enabled: true, tone: Tone::Plain, children: Vec::new() }
+    }
+    pub fn submenu(mut self, children: impl Into<Vec<Item>>) -> Item {
+        self.children = children.into();
+        self
+    }
+    fn key(&self, n: usize) -> String {
+        format!("menu/item/{n}/{}", self.id)
     }
     pub fn icon(mut self, glyph: &'static rune::Icon) -> Item {
         self.mark = Some(Mark::Glyph(glyph));
@@ -78,6 +88,11 @@ impl Item {
     }
     pub fn detail(mut self, text: impl Into<String>) -> Item {
         self.detail = Some(text.into());
+        self
+    }
+    #[cfg(target_os = "macos")]
+    pub fn uncommitted(mut self, on: bool) -> Item {
+        self.uncommitted = on;
         self
     }
     pub fn keys(self, bindings: &Bindings, command: Command) -> Item {
@@ -124,122 +139,103 @@ pub(crate) const NEW_DESIGN: FileAction = ("file/new-design", "New Design", |app
 pub(crate) const FIGMA_LINK: FileAction = ("file/import-figma-link", "Import Figma Link…", App::show_figma_link_dialog);
 pub(crate) const FIGMA_FILE: FileAction = ("file/import-figma-file", "Import Figma File…", App::choose_figma_files);
 const RELINK: FileAction = ("file/relink", "Review Component Links…", crate::relink::open);
-const GIT: FileAction = ("file/open-git", "Open Design from Git…", crate::repository::open);
+const PROJECT: FileAction = ("file/open-project", "Open Folder…", crate::projects::open);
 
 pub(crate) const HTML: FileAction = ("file/import-html", "Import HTML…", |_, tx| {
-    tx.open_files(rune::FileDialogOptions { title: "Import HTML".into(), ..Default::default() }.filter("HTML", &["html", "htm"]),
-        |s: &mut App, result, tx| {
-            match result {
-                Ok(Some(paths)) => {
-                    if s.editor().is_none() {
-                        NEW_DESIGN.2(s, tx);
-                    }
-                    s.with_editor(|e, db| e.open_html(db, &paths));
-                }
-                Ok(None) => {}
-                Err(error) => match &mut s.screen {
+    crate::files::pick_into(tx, rune::FileDialogOptions { title: tr!("Import HTML").into(), ..Default::default() }.filter("HTML", &["html", "htm"]),
+        |s: &mut App, picked, tx| {
+            if let Err(error) = picked {
+                match &mut s.screen {
                     crate::Screen::Home(h) => h.error = Some(error.to_string()),
                     crate::Screen::Editor(e) => e.status = Some(error.to_string()),
-                },
+                }
+                return None;
             }
-        });
+            if s.editor().is_none() {
+                NEW_DESIGN.2(s, tx);
+            }
+            s.editor().map(crate::editor::Editor::paste_parent)
+        },
+        |s: &mut App, parent, files, _| { s.with_editor(|e, db| e.open_html(db, &files, parent.as_deref())); });
 });
 #[cfg(not(target_os = "macos"))]
-const IMPORTS: [FileAction; 5] = [FIGMA_LINK, FIGMA_FILE, RELINK, HTML, GIT];
-
-const FIGMA_IMPORTS: [FileAction; 2] = [FIGMA_LINK, FIGMA_FILE];
-
-/// The home screen's one import: Figma, by link or `.fig` file.
-pub fn import_button(t: &Theme) -> El {
-    crate::widgets::chip_shell(t, row().key("home/import").h(36.0).px(13.0).gap(7.0).radius(11.0).continuous_corners().items_center(), 11.0)
-        .label("Import from Figma")
-        .child(crate::icons::figma_logo(16.0))
-        .child(label("Import from Figma", ty::MEDIUM, t.ink))
-        .child(crate::icons::icon("chevron-down", 12.0, t.muted_fg))
-        .on_press(|s: &mut App| {
-            let mut menu = Menu::new("home/import", |s, id, tx| {
-                if let Some((_, _, action)) = FIGMA_IMPORTS.into_iter().find(|(key, _, _)| *key == id) {
-                    action(s, tx);
-                }
-            });
-            for ((id, title, _), glyph) in FIGMA_IMPORTS.into_iter().zip([&solid::LINK, &solid::FILE_IMPORT]) {
-                let cmd = if id == FIGMA_LINK.0 { Command::FigmaLink } else { Command::FigmaFile };
-                menu = menu.item(Item::new(id, title).icon(glyph).keys(&s.prefs.shortcuts, cmd));
-            }
-            s.open_menu(menu);
-        })
-}
+const IMPORTS: [FileAction; 5] = [PROJECT, FIGMA_LINK, FIGMA_FILE, RELINK, HTML];
 
 #[cfg(target_os = "macos")]
 pub fn install_file_menu(app: rune::App<App>) -> rune::App<App> {
-    let item = |(id, title, action): FileAction| rune::MenuItem::new(title, action).id(id).menu("File");
-    app.menu_item(rune::MenuItem::new("Check for Updates…", |s: &mut App, tx| {
+    menu_bar().into_iter().fold(app, rune::App::menu_item)
+}
+
+/// Sheet's menu bar items, in the current language. Menus keep their English names here: Rune
+/// matches its standard menus by them and shows the ones `i18n` gives.
+#[cfg(target_os = "macos")]
+pub fn menu_bar() -> Vec<rune::MenuItem<App>> {
+    let named = |(id, title, action): FileAction| rune::MenuItem::new(crate::i18n::text(title), action).id(id);
+    let item = |action: FileAction| named(action).menu("File");
+    vec![
+        rune::MenuItem::new(tr!("Check for Updates…"), |s: &mut App, tx| {
         s.check_for_updates();
         tx.animated();
-    }).id("app/updates").after("orderFrontStandardAboutPanel:"))
-        .menu_item(item(NEW_DESIGN))
-        .menu_item(item(GIT))
-        .menu_item(rune::MenuItem::separator().menu("File"))
-        .menu_item(item(FIGMA_LINK))
-        .menu_item(item(FIGMA_FILE))
-        .menu_item(item(RELINK))
-        .menu_item(item(HTML))
-        .menu_item(item(("file/close-tab", "Close Tab", |s, _| {
+    }).id("app/updates").after("orderFrontStandardAboutPanel:"),
+        item(NEW_DESIGN),
+        item(PROJECT),
+        rune::MenuItem::separator().menu("File"),
+        item(FIGMA_LINK),
+        item(FIGMA_FILE),
+        item(RELINK),
+        item(HTML),
+        item(("file/close-tab", "Close Tab", |s, _| {
             if let Some(id) = s.editor().map(|e| e.design.id.clone()) {
                 s.close_tab(&id);
             }
-        })))
-        .menu_item(item(("file/save-version", "Save Version…", |s, tx| {
-            s.with_editor(|e, db| e.toggle_commit(db));
-            if s.editor().is_some_and(|e| e.committing) {
-                tx.focus("version-name", false);
-            }
-        })))
-        .menu_item(item(("file/export", "Export…", |s, _| {
+        })),
+        item(("file/save", "Save", |s, _| crate::projects::save(s))),
+        item(("file/export", "Export…", |s, _| {
             s.with_editor(|e, db| e.set_right(db, crate::editor::RightTab::Export));
-        })))
-        .menu_item(rune::MenuItem::new("Zoom to Fit", |s: &mut App, _| {
+        })),
+        rune::MenuItem::new(tr!("Zoom to Fit"), |s: &mut App, _| {
             if let Some(e) = s.editor_mut() {
                 e.agent_motion.pause_follow();
                 e.fit();
             }
-        }).id("view/fit").menu("View"))
-        .menu_item(rune::MenuItem::new("Zoom to Selection", |s: &mut App, _| {
+        }).id("view/fit").menu("View"),
+        rune::MenuItem::new(tr!("Zoom to Selection"), |s: &mut App, _| {
             if let Some(e) = s.editor_mut() { e.zoom_to_selection(); }
-        }).id("view/selection").menu("View"))
-        .menu_item(rune::MenuItem::new("Actual Size", |s: &mut App, _| {
+        }).id("view/selection").menu("View"),
+        rune::MenuItem::new(tr!("Actual Size"), |s: &mut App, _| {
             if let Some(e) = s.editor_mut() {
                 e.zoom_about([e.viewport[2] * 0.5, e.viewport[3] * 0.5], 1.0 / e.zoom);
             }
-        }).id("view/actual-size").menu("View"))
-        .menu_item(rune::MenuItem::separator().menu("View"))
-        .menu_item(rune::MenuItem::new(RULERS.1, RULERS.2).id(RULERS.0).menu("View"))
-        .menu_item(rune::MenuItem::new(PIXEL_GRID.1, PIXEL_GRID.2).id(PIXEL_GRID.0).menu("View"))
-        .menu_item(rune::MenuItem::new(TOGGLE_UI.1, TOGGLE_UI.2).id(TOGGLE_UI.0).menu("View"))
-        .menu_item(rune::MenuItem::separator().menu("View"))
-        .menu_item(rune::MenuItem::new("Play", App::toggle_play).id("view/play").menu("View"))
-        .menu_item(rune::MenuItem::new("Group", |s: &mut App, _| {
+        }).id("view/actual-size").menu("View"),
+        rune::MenuItem::separator().menu("View"),
+        named(RULERS).menu("View"),
+        named(PIXEL_GRID).menu("View"),
+        named(TOGGLE_UI).menu("View"),
+        rune::MenuItem::separator().menu("View"),
+        rune::MenuItem::new(tr!("Play"), App::toggle_play).id("view/play").menu("View"),
+        rune::MenuItem::new(tr!("Group"), |s: &mut App, _| {
             s.with_editor(|e, db| e.group(db));
-        }).id("object/group").menu("Object"))
-        .menu_item(rune::MenuItem::new(FRAME_SELECTION.1, FRAME_SELECTION.2).id(FRAME_SELECTION.0).menu("Object"))
-        .menu_item(rune::MenuItem::new(WRAP_LAYOUT.1, WRAP_LAYOUT.2).id(WRAP_LAYOUT.0).menu("Object"))
-        .menu_item(rune::MenuItem::new("Bring Forward", |s: &mut App, _| {
+        }).id("object/group").menu("Object"),
+        named(FRAME_SELECTION).menu("Object"),
+        named(WRAP_LAYOUT).menu("Object"),
+        rune::MenuItem::new(tr!("Bring Forward"), |s: &mut App, _| {
             s.with_editor(|e, db| e.restack(db, true));
-        }).id("object/forward").menu("Object"))
-        .menu_item(rune::MenuItem::new("Ungroup", |s: &mut App, _| {
+        }).id("object/forward").menu("Object"),
+        rune::MenuItem::new(tr!("Ungroup"), |s: &mut App, _| {
             s.with_editor(|e, db| e.ungroup(db));
-        }).id("object/ungroup").menu("Object"))
-        .menu_item(rune::MenuItem::new("Align Left", |s: &mut App, _| {
+        }).id("object/ungroup").menu("Object"),
+        rune::MenuItem::new(tr!("Align Left"), |s: &mut App, _| {
             s.with_editor(|e, db| e.align_in_parent(db, true, 0.0));
-        }).id("object/align-left").menu("Object"))
-        .menu_item(rune::MenuItem::new("Keyboard Shortcuts", |s: &mut App, _| {
+        }).id("object/align-left").menu("Object"),
+        rune::MenuItem::new(tr!("Keyboard Shortcuts"), |s: &mut App, _| {
             s.open_settings();
             if let Some(settings) = &mut s.settings {
                 settings.section = crate::settings::Section::Shortcuts;
             }
-        }).id("help/shortcuts").menu("Help"))
-        .menu_item(rune::MenuItem::new(DOCS.1, DOCS.2).id(DOCS.0).menu("Help"))
-        .menu_item(rune::MenuItem::new(REPORT_BUG.1, REPORT_BUG.2).id(REPORT_BUG.0).menu("Help"))
+        }).id("help/shortcuts").menu("Help"),
+        named(DOCS).menu("Help"),
+        named(REPORT_BUG).menu("Help"),
+    ]
 }
 
 // View, Object and Help commands shared by the macOS menu bar and the File button elsewhere.
@@ -277,24 +273,29 @@ fn open_link(s: &mut App, tx: &mut Tx, url: &str) {
 // Rune's native menu bar is unavailable with Sheet's custom titlebar off macOS.
 #[cfg(not(target_os = "macos"))]
 pub fn file_button(t: &Theme) -> El {
-    crate::widgets::ghost(t, "file/menu", "File").on_press(|app: &mut App| {
-        let item = |(id, title, _): FileAction| Item::new(id, title);
+    crate::widgets::ghost(t, "file/menu", tr!("File")).on_press(|app: &mut App| {
+        let item = |(id, title, _): FileAction| Item::new(id, crate::i18n::text(title));
         let keys = &app.prefs.shortcuts;
         let editing = app.editor().is_some();
-        app.open_menu(Menu::new("file/menu", |app, picked, tx| {
+        let menu = Menu::new("file/menu", |app, picked, tx| {
             if let Some((_, _, action)) = std::iter::once(NEW_DESIGN).chain(IMPORTS).chain(MORE)
                 .find(|(id, _, _)| *id == picked)
             {
                 action(app, tx);
             }
-        })
-        .item(item(NEW_DESIGN).icon(&solid::FILE_PLUS).keys(keys, Command::New))
-        .item(item(GIT).icon(&solid::FOLDER_BRANCH))
-        .separator()
-        .item(item(FIGMA_LINK).icon(&solid::LINK).keys(keys, Command::FigmaLink))
-        .item(item(FIGMA_FILE).icon(&solid::FILE_IMPORT).keys(keys, Command::FigmaFile))
-        .item(item(RELINK).icon(&solid::LINK))
-        .item(item(HTML).icon(&solid::CODE_XML).keys(keys, Command::Html))
+        });
+        let menu = if crate::LINKED {
+            menu.item(item(NEW_DESIGN).icon(&solid::FILE_PLUS).keys(keys, Command::New))
+                .separator()
+                .item(item(FIGMA_FILE).icon(&solid::FILE_IMPORT).keys(keys, Command::FigmaFile))
+        } else {
+            menu.item(item(NEW_DESIGN).icon(&solid::FILE_PLUS).keys(keys, Command::New))
+                .separator()
+                .item(item(FIGMA_LINK).icon(&solid::LINK).keys(keys, Command::FigmaLink))
+                .item(item(FIGMA_FILE).icon(&solid::FILE_IMPORT).keys(keys, Command::FigmaFile))
+                .item(item(RELINK).icon(&solid::LINK))
+        };
+        let menu = menu.item(item(HTML).icon(&solid::CODE_XML).keys(keys, Command::Html))
         .separator()
         .item(item(RULERS).icon(&solid::RULER).keys(keys, Command::Rulers))
         .item(item(PIXEL_GRID).icon(&solid::GRID_3X3).keys(keys, Command::PixelGrid))
@@ -303,7 +304,8 @@ pub fn file_button(t: &Theme) -> El {
         .item(item(WRAP_LAYOUT).icon(&solid::FRAME).keys(keys, Command::Wrap).enabled(editing))
         .separator()
         .item(item(DOCS).icon(&solid::BOOK_OPEN))
-        .item(item(REPORT_BUG).icon(&solid::BUG)));
+        .item(item(REPORT_BUG).icon(&solid::BUG));
+        app.open_menu(menu);
     })
 }
 
@@ -311,11 +313,12 @@ pub struct Menu {
     pub anchor: Anchor,
     pub entries: Vec<Entry>,
     pub pick: Pick,
+    pub expanded: Option<String>,
 }
 
 impl Menu {
     pub fn new(anchor: impl Into<Anchor>, pick: impl Fn(&mut App, &str, &mut Tx) + 'static) -> Menu {
-        Menu { anchor: anchor.into(), entries: Vec::new(), pick: Rc::new(pick) }
+        Menu { anchor: anchor.into(), entries: Vec::new(), pick: Rc::new(pick), expanded: None }
     }
     pub fn item(mut self, item: Item) -> Menu {
         self.entries.push(Entry::Item(item));
@@ -340,9 +343,15 @@ impl Menu {
 }
 
 const POINT_KEY: &str = "menu/point";
+const SUBMENU: &str = "menu/submenu";
 const RADIUS: f32 = 15.0;
 const INSET: f32 = 6.0;
 const ROW_PAD: f32 = 9.0;
+const MAX_WIDTH: f32 = 320.0;
+/// Fits the longest right-click menu at the smallest window height.
+const MAX_HEIGHT: f32 = 540.0;
+const GAP: f32 = 6.0;
+const LABEL: rune::TextStyle = rune::TextStyle { weight: 475.0, ..ty::MEDIUM };
 
 /// Menus can sit over detailed artwork. Blur the canvas under the panel once,
 /// keeping the type and glyphs fully opaque even on a vibrant window.
@@ -360,11 +369,20 @@ fn surface(t: &Theme, panel: El) -> El {
 
 /// The open menu, drawn over everything: a clear layer that closes it on a press, the point it
 /// hangs from (for a right-click), and the panel.
-pub fn view(t: &Theme, menu: &Menu, app: &App) -> El {
+pub fn view(t: &Theme, menu: &Menu, app: &App, window: f32) -> El {
+    let height = 2.0 * INSET + menu.entries.iter().map(|e| match e {
+        Entry::Item(_) => 30.0,
+        Entry::Heading(_) => 24.0,
+        Entry::Separator => 9.0,
+    }).sum::<f32>();
+    // Near the bottom a right-click menu moves up instead of shrinking to a scroll.
+    let lowest = (window - height.min(MAX_HEIGHT) - GAP - 14.0).max(0.0);
     let (anchor_key, point) = match &menu.anchor {
         Anchor::Key(k) => (k.clone(), None),
-        Anchor::Point([x, y]) => (POINT_KEY.to_owned(), Some(el().key(POINT_KEY).absolute(*x, *y).size(1.0, 1.0))),
+        Anchor::Point([x, y]) => (POINT_KEY.to_owned(), Some(el().key(POINT_KEY).absolute(*x, y.min(lowest)).size(1.0, 1.0))),
     };
+    let branches = menu.entries.iter().any(|e| matches!(e, Entry::Item(i) if !i.children.is_empty()));
+    let mut flyout = None;
     let mut list = col().w_full().padding(INSET);
     let mut min_width: f32 = 178.0;
     for (n, entry) in menu.entries.iter().enumerate() {
@@ -373,18 +391,46 @@ pub fn view(t: &Theme, menu: &Menu, app: &App) -> El {
             Entry::Heading(title) => row().w_full().h(24.0).px(ROW_PAD).items_center()
                 .child(label(title.clone(), ty::LABEL, t.muted_fg)),
             Entry::Item(item) => {
+                let mut width = rune::text::measure(&item.label, &[], LABEL, None).0 + 2.0 * (INSET + ROW_PAD) + 4.0;
+                // A glyph and the check each take 16 points and a gap of 9.
+                if item.mark.is_some() { width += 25.0; }
+                if matches!(item.tone, Tone::Choice(_)) || !item.children.is_empty() { width += 25.0; }
+                if item.uncommitted { width += 15.0; }
                 if let Some(detail) = &item.detail {
-                    let text = rune::text::measure(&item.label, &[], ty::SM, None).0 + rune::text::measure(detail, &[], ty::XS, None).0;
-                    let space = if item.mark.is_some() { 80.0 } else { 58.0 };
-                    min_width = min_width.max((text + space).ceil().min(320.0));
+                    width += rune::text::measure(detail, &[], ty::SM, None).0 + 24.0;
                 }
-                item_row(t, item, n, menu.pick.clone(), app)
+                min_width = min_width.max(width.ceil().min(MAX_WIDTH));
+                let mut r = item_row(t, item, n, menu, app);
+                if branches {
+                    let expand = (item.enabled && !item.children.is_empty()).then(|| item.id.clone());
+                    let key = item.key(n);
+                    if expand.is_some() && menu.expanded == expand {
+                        flyout = Some(submenu(t, item, key.clone(), menu, app));
+                    }
+                    let delay = if expand.is_some() { 70 } else { 180 };
+                    r = r.hover_delays(Duration::from_millis(delay), Duration::ZERO)
+                        .on_hover_change(move |s: &mut App, inside, tx| {
+                            if inside && let Some(m) = &mut s.menu && m.expanded != expand {
+                                m.expanded = expand.clone();
+                                tx.focus(key.clone(), false);
+                            }
+                        });
+                }
+                r
             }
         });
     }
-    let panel = surface(t, col().key("menu/panel").role("menu").min_w(min_width).max_w(320.0))
-        .child(col().key("menu/scroll").w_full().shrink().min_h(0.0).max_h(440.0).scroll(rune::ScrollSpec::default()).child(list))
-        .anchored_fit(anchor_key, Side::Bottom, Align::Start, 6.0)
+    let mut panel = col().key("menu/panel").role("menu").min_w(min_width).max_w(MAX_WIDTH);
+    if branches {
+        panel = panel.focus_group().on_focus_group_move(|s: &mut App, _, _| {
+            if let Some(m) = &mut s.menu { m.expanded = None; }
+        }).on_escape(|s: &mut App, tx| {
+            if let Some(Menu { anchor: Anchor::Key(key), .. }) = s.menu.take() { tx.focus(key, true); }
+        });
+    }
+    let panel = surface(t, panel)
+        .child(col().key("menu/scroll").w_full().shrink().min_h(0.0).max_h(MAX_HEIGHT).scroll(rune::ScrollSpec::default()).child(list))
+        .anchored_fit(anchor_key, Side::Bottom, Align::Start, GAP)
         .animated_changes()
         .transition(Transition::scale(0.98).combined(Transition::opacity()))
         .transition_motion(mo::MENU_IN, mo::MENU_OUT)
@@ -396,13 +442,32 @@ pub fn view(t: &Theme, menu: &Menu, app: &App) -> El {
     if let Some(p) = point {
         layer = layer.child(p);
     }
-    layer.child(panel)
+    layer.child(panel).children(flyout)
 }
 
-fn item_row(t: &Theme, item: &Item, n: usize, pick: Pick, _app: &App) -> El {
+fn submenu(t: &Theme, parent: &Item, key: String, menu: &Menu, app: &App) -> El {
+    let items = parent.children.iter().enumerate().map(|(n, item)| item_row(t, item, n, menu, app));
+    let panel = surface(t, col().key(SUBMENU).role("menu").label(parent.label.clone()).focus_group()
+        .w(154.0).padding(INSET).children(items))
+        .anchored(key.clone(), Side::Right, Align::Center, INSET + 3.0);
+    let close = move |s: &mut App, tx: &mut Tx| {
+        if let Some(m) = &mut s.menu { m.expanded = None; }
+        tx.focus(key.clone(), true);
+    };
+    let back = close.clone();
+    panel.on_escape(close)
+        .on_key(move |s: &mut App, ev, tx| {
+            if ev.key != Key::Left { return false; }
+            back(s, tx);
+            true
+        })
+        .on_press(|_: &mut App| {})
+}
+
+fn item_row(t: &Theme, item: &Item, n: usize, menu: &Menu, _app: &App) -> El {
     let danger = item.enabled && item.tone == Tone::Destructive;
     let ink = if danger { t.destructive } else { t.ink };
-    let mut r = row().key(format!("menu/item/{n}/{}", item.id)).w_full().h(30.0)
+    let mut r = row().key(item.key(n)).w_full().h(30.0)
         .px(ROW_PAD).gap(9.0).radius(RADIUS - INSET).continuous_corners().items_center();
     r = match item.tone {
         Tone::Choice(on) => r.role("menuitemradio").checked(on),
@@ -424,9 +489,11 @@ fn item_row(t: &Theme, item: &Item, n: usize, pick: Pick, _app: &App) -> El {
         };
         r = r.child(glyph.opacity(if danger { 1.0 } else { 0.76 }));
     }
-    let style = rune::TextStyle { weight: 475.0, ..ty::MEDIUM };
-    r = r.child(label(item.label.clone(), style, ink)
+    r = r.child(label(item.label.clone(), LABEL, ink)
         .truncate().help_when_truncated(item.label.clone()).grow(1.0).min_w(0.0));
+    if item.uncommitted {
+        r = r.child(crate::widgets::uncommitted_dot(t));
+    }
     r = if let Some(detail) = &item.detail {
         let style = match item.tone {
             #[cfg(target_os = "macos")]
@@ -445,7 +512,25 @@ fn item_row(t: &Theme, item: &Item, n: usize, pick: Pick, _app: &App) -> El {
     }
     let hover = ink.alpha(if danger { 0.11 } else if t.dark { 0.09 } else { 0.06 });
     let id = item.id.clone();
-    r.felt().hover(hover).press(ink.alpha(0.15)).focusable(true).motion(mo::HOVER).on_press(move |s: &mut App, tx: &mut Tx| {
+    r = r.felt().hover(hover).press(ink.alpha(0.15)).focusable(true).motion(mo::HOVER);
+    if !item.children.is_empty() {
+        let open = menu.expanded.as_ref() == Some(&id);
+        let expand = move |s: &mut App, tx: &mut Tx| {
+            if let Some(m) = &mut s.menu { m.expanded = Some(id.clone()); }
+            tx.focus_when_shown(SUBMENU, tx.by_keys());
+        };
+        if open { r = r.fill(hover).controls(SUBMENU); }
+        return r.has_popup(rune::HasPopup::Menu).expanded(open)
+            .child(rune::icon(&solid::CHEVRON_RIGHT, 14.0).color(t.muted_fg).a11y_hidden())
+            .on_press(expand.clone())
+            .on_key(move |s: &mut App, ev, tx| {
+                if ev.key != Key::Right { return false; }
+                expand(s, tx);
+                true
+            });
+    }
+    let pick = menu.pick.clone();
+    r.on_press(move |s: &mut App, tx: &mut Tx| {
         s.menu = None;
         pick(s, &id, tx);
     })
@@ -455,5 +540,30 @@ impl App {
     /// Opens `menu`, closing any other.
     pub fn open_menu(&mut self, menu: Menu) {
         self.menu = Some(menu);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_right_click_near_the_bottom_shows_the_whole_menu() {
+        for (window, y) in [(800., 420.), (800., 780.), (620., 600.), (900., 20.)] {
+            let mut app = App::init_at(":memory:".into(), true);
+            let mut menu = Menu::new(Anchor::Point([640., y]), |_, _, _| {});
+            for i in 0..16 {
+                if i % 5 == 4 { menu = menu.separator(); }
+                menu = menu.item(Item::new(format!("i{i}"), format!("Item {i}")));
+            }
+            app.open_menu(menu);
+            let mut rt = rune::Runtime::new(app, crate::view, (1280., window), rune::Env::default());
+            rt.frame(0.);
+            rt.settle_all();
+            rt.frame(0.5);
+            let ([_, top, _, height], _) = rt.presented("menu/scroll").expect("menu");
+            let ([_, last, _, row], _) = rt.presented("menu/item/18/i15").expect("last item");
+            assert!(top >= 0. && last + row <= top + height && top + height <= window, "{window} {y}: {top} {height} {last}");
+        }
     }
 }

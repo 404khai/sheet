@@ -13,27 +13,343 @@ pub(crate) fn show_layers(rt: &mut rune::Runtime<App>) {
 }
 
 #[test]
-fn git_agent_errors_reach_only_the_focused_canvas_and_expire_once() {
-    let dir = tempfile::tempdir().expect("library");
-    let path = dir.path().join("git.db");
-    let mut app = App::init_at(path.clone(), true);
-    app.create();
-    let id = app.editor().expect("editor").design.id.clone();
-    app.git_notice_since = 0;
-    let step = |app: &mut App, clock| {
-        crate::poll(app, clock, &mut rune::Tx { clock, ..Default::default() });
+fn a_new_branch_marks_uncommitted_designs_and_a_conflicted_merge_asks_for_a_side() {
+    use sheet_db::repository::projects::Scope;
+    let tmp = tempfile::tempdir().expect("project");
+    let library = tempfile::tempdir().expect("library");
+    let git = |args: &[&str]| {
+        std::process::Command::new("git").current_dir(tmp.path())
+            .args(["-c", "user.name=Sheet Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+            .args(args).output().expect("git").status.success()
     };
-    step(&mut app, 0.0);
-    let agent = sheet_db::Db::open_worker(&path).expect("agent");
-    agent.notify_git(&id, None, Some("Access denied. Check your permissions.")).expect("notify");
-    step(&mut app, 1.0);
-    let message = app.editor().expect("editor").status.as_deref().expect("toast");
-    assert!(message.contains("Access denied"));
-    assert_eq!(crate::widgets::Notice::of(message), crate::widgets::Notice::Error);
-    step(&mut app, 7.1);
-    agent.notify_git(&id, Some("other"), Some("Wrong draft")).expect("wrong draft");
-    step(&mut app, 8.0);
-    assert!(app.editor().expect("editor").status.is_none());
+    let commit = |message: &str| assert!(git(&["add", "-A"]) && git(&["commit", "-qm", message]));
+    assert!(git(&["init", "-q", "-b", "main"]));
+    let mut app = App::init_at(library.path().join("sheet.db"), true);
+    app.create_named("Checkout");
+    let id = app.editor().expect("editor").design.id.clone();
+    app.with_editor(|ed, db| {
+        let project = db.open_project(tmp.path()).expect("open");
+        db.add_to_project(&id, &project.root).expect("add");
+        ed.add_frame(db, 300., 200., "Hero");
+        db.sync_projects(Scope::Edits).expect("sync");
+        ed.refresh_files(db);
+    });
+    commit("Add checkout");
+    let paint = |app: &mut App, colour: &str| app.with_editor(|ed, db| {
+        let frame = ed.doc.roots[0].clone();
+        ed.patch_styles(db, &frame, [("background-color".into(), Some(colour.into()))].into(), "Fill");
+        db.sync_projects(Scope::Edits).expect("sync");
+    });
+    let fill = |app: &App| {
+        let doc = &app.editor().expect("editor").doc;
+        doc.element(&doc.roots[0]).and_then(|e| e.styles.get("background-color")).map(ToString::to_string)
+    };
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    let settle = |rt: &mut rune::Runtime<App>, done: &dyn Fn(&App) -> bool| {
+        let end = rune::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !done(&rt.state) {
+            assert!(rune::time::Instant::now() < end, "{:?}", rt.state.editor().and_then(|e| e.status.clone()));
+            crate::repository::poll(&mut rt.state, &mut rune::Tx::default());
+            crate::repository::poll_uncommitted(&mut rt.state, &mut rune::Tx::default());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    rt.state.prefs.always_show_title_bar = true;
+    crate::repository::follow_branch(rt.state.editor_mut().expect("editor"));
+    rt.frame(0.);
+    let mut clock = 0.;
+    let mut frame = |rt: &mut rune::Runtime<App>| { clock += 0.4; rt.frame(clock); };
+    rt.click(crate::breadcrumb::BRANCH);
+    settle(&mut rt, &|a| a.git_job.is_none() && a.menu.is_some());
+    frame(&mut rt);
+    rt.click("menu/item/2/new");
+    frame(&mut rt);
+    rt.state.new_branch.as_mut().expect("dialog").name = rune::TextEdit::new("main");
+    rt.click("new-branch/create");
+    settle(&mut rt, &|a| a.git_job.is_none());
+    assert!(rt.state.new_branch.is_some(), "a taken name can be corrected");
+    rt.state.new_branch.as_mut().expect("dialog").name = rune::TextEdit::new("try red");
+    frame(&mut rt);
+    rt.click("new-branch/create");
+    settle(&mut rt, &|a| a.git_job.is_none());
+    assert_eq!(rt.state.editor().and_then(|e| e.git.branch.clone()).as_deref(), Some("try-red"));
+    assert!(rt.state.new_branch.is_none());
+
+    paint(&mut rt.state, "red");
+    rt.state.go_home();
+    settle(&mut rt, &|a| a.uncommitted.ids.contains(&id));
+    commit("Red");
+    rt.state.uncommitted.stale = true;
+    settle(&mut rt, &|a| a.uncommitted.ids.is_empty());
+
+    assert!(git(&["switch", "-q", "main"]));
+    let sync = |app: &App| app.db.as_ref().expect("db").sync_projects(Scope::Everything).expect("sync");
+    sync(&rt.state);
+    rt.state.open(&id);
+    paint(&mut rt.state, "blue");
+    commit("Blue");
+    assert!(!git(&["merge", "-q", "try-red"]), "Git leaves a conflict");
+    sync(&rt.state);
+    rt.state.with_editor(|ed, db| {
+        ed.refresh_files(db);
+        ed.set_right(db, crate::editor::RightTab::History);
+    });
+    frame(&mut rt);
+    rt.click("files/resolve");
+    settle(&mut rt, &|a| a.git_job.is_none());
+    assert!(rt.state.editor().is_some_and(|e| e.visual_review.is_some()), "{:?}", rt.state.editor().and_then(|e| e.status.clone()));
+    frame(&mut rt);
+    rt.click("conflict/theirs");
+    settle(&mut rt, &|a| a.git_job.is_none());
+    assert_eq!(fill(&rt.state).as_deref(), Some("red"));
+    let ed = rt.state.editor().expect("editor");
+    assert!(ed.visual_review.is_none() && ed.files.as_ref().is_some_and(|f| f.error.is_none()));
+    assert!(matches!(crate::widgets::Notice::of(ed.status.as_deref().unwrap_or_default()), crate::widgets::Notice::Success));
+}
+
+#[test]
+fn history_follows_git_and_puts_a_commit_back_after_confirming() {
+    use sheet_db::repository::{history::Changes, projects::Scope};
+    let tmp = tempfile::tempdir().expect("project");
+    let library = tempfile::tempdir().expect("library");
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git").current_dir(tmp.path())
+            .args(["-c", "user.name=Sheet Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+            .args(args).output().expect("git");
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    let mut app = App::init_at(library.path().join("sheet.db"), true);
+    app.create_named("Checkout");
+    let id = app.editor().expect("editor").design.id.clone();
+    app.with_editor(|ed, db| {
+        let project = db.open_project(tmp.path()).expect("open");
+        db.add_to_project(&id, &project.root).expect("add");
+        ed.add_frame(db, 300., 200., "Hero");
+        db.sync_projects(Scope::Edits).expect("sync");
+        ed.set_right(db, crate::editor::RightTab::History);
+    });
+    let settle = |app: &mut App, done: &dyn Fn(&App) -> bool| {
+        let end = rune::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !done(app) {
+            let ed = app.editor().expect("editor");
+            assert!(rune::time::Instant::now() < end, "{:?} {:?}", ed.git.read, ed.status);
+            crate::repository::poll(app, &mut rune::Tx::default());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    fn log(app: &App) -> Option<&sheet_db::repository::history::History> {
+        match &app.editor()?.git.read { Some(Ok(Some(log))) => Some(log), _ => None }
+    }
+    settle(&mut app, &|a| log(a).is_some_and(|l| l.changes == Changes::Uncommitted && l.commits.is_empty()));
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "Add checkout"]);
+    settle(&mut app, &|a| log(a).is_some_and(|l| l.changes == Changes::None && l.commits.len() == 1));
+    let first = log(&app).expect("log").commits[0].clone();
+    assert_eq!(first.subject, "Add checkout");
+
+    app.with_editor(|ed, db| {
+        ed.delete_selected(db);
+        assert!(ed.doc.nodes.is_empty());
+        db.sync_projects(Scope::Edits).expect("sync");
+        ed.set_right(db, crate::editor::RightTab::History);
+    });
+    settle(&mut app, &|a| log(a).is_some_and(|l| l.changes == Changes::Uncommitted));
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.frame(0.);
+    let key = format!("history/restore/{}", first.hash);
+    rt.click(&key);
+    rt.frame(0.016);
+    assert!(rt.state.git_job.is_none(), "the first press only asks");
+    rt.click(&key);
+    settle(&mut rt.state, &|a| a.git_job.is_none() && a.editor().is_some_and(|e| !e.doc.nodes.is_empty()));
+    let status = rt.state.editor().and_then(|e| e.status.clone()).unwrap_or_default();
+    assert!(status.starts_with("Restored “Add checkout”") && status.contains("Checkout (unsaved edits)"), "{status}");
+    rt.frame(0.032);
+    rt.click(&format!("history/compare/{}", first.hash));
+    settle(&mut rt.state, &|a| a.git_job.is_none());
+    let ed = rt.state.editor().expect("editor");
+    assert!(ed.visual_review.is_some(), "{:?}", ed.status);
+
+    git(&["branch", "try"]);
+    rt.state.with_editor(|ed, _| ed.visual_review = None);
+    assert!(crate::repository::follow_branch(rt.state.editor_mut().expect("editor")));
+    rt.state.prefs.always_show_title_bar = true;
+    rt.frame(0.04);
+    rt.click(crate::breadcrumb::BRANCH);
+    settle(&mut rt.state, &|a| a.git_job.is_none() && a.menu.is_some());
+    rt.frame(0.048);
+    rt.click("menu/item/1/branch/1");
+    settle(&mut rt.state, &|a| a.git_job.is_none() && a.editor().is_some_and(|e| e.git.branch.as_deref() == Some("try")));
+    assert_eq!(rt.state.editor().and_then(|e| e.status.clone()).as_deref(), Some("Switched to try."));
+
+    rt.state.go_home();
+    rt.state.with_home(|h, db| h.refresh(db));
+    rt.frame(0.064);
+    rt.click(crate::breadcrumb::BRANCH);
+    let end = rune::time::Instant::now() + std::time::Duration::from_secs(20);
+    let wait = |app: &mut App| while app.git_job.is_some() {
+        assert!(rune::time::Instant::now() < end, "Git finishes");
+        crate::repository::poll(app, &mut rune::Tx::default());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    wait(&mut rt.state);
+    rt.frame(0.08);
+    rt.click("menu/item/1/branch/1");
+    wait(&mut rt.state);
+    assert_eq!(crate::breadcrumb::checkout(&rt.state).1.as_deref(), Some("main"), "Home switches too");
+}
+
+#[test]
+fn restoring_a_commit_asks_again_when_an_outside_edit_arrives_after_the_first_press() {
+    use sheet_db::{Applied, repository::projects::Scope};
+    use sheet_model::{Operation, Transaction, html::Target};
+    let tmp = tempfile::tempdir().expect("project");
+    let library = tempfile::tempdir().expect("library");
+    let path = library.path().join("sheet.db");
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git").current_dir(tmp.path())
+            .args(["-c", "user.name=Sheet Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+            .args(args).output().expect("git");
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    let mut app = App::init_at(path.clone(), true);
+    let (wake, ready) = std::sync::mpsc::channel();
+    app.external_edits.on_ready(move || { let _ = wake.send(()); });
+    app.create_named("Checkout");
+    let id = app.editor().expect("editor").design.id.clone();
+    app.with_editor(|ed, db| {
+        let project = db.open_project(tmp.path()).expect("open");
+        db.add_to_project(&id, &project.root).expect("add");
+        ed.add_frame(db, 320., 160., "First");
+        db.sync_projects(Scope::Edits).expect("sync");
+    });
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "First"]);
+    app.with_editor(|ed, db| {
+        ed.add_frame(db, 320., 160., "Second");
+        ed.set_right(db, crate::editor::RightTab::History);
+    });
+    let settle = |app: &mut App, done: &dyn Fn(&App) -> bool| {
+        let end = rune::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.git_job.is_some() || !done(app) {
+            let ed = app.editor().expect("editor");
+            assert!(rune::time::Instant::now() < end, "{:?} {:?}", ed.git.read, ed.status);
+            crate::repository::poll(app, &mut rune::Tx::default());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let first = |app: &App| match &app.editor()?.git.read { Some(Ok(Some(log))) => log.commits.first().cloned(), _ => None };
+    settle(&mut app, &|a| first(a).is_some());
+    let restore = format!("history/restore/{}", first(&app).expect("commit").hash);
+
+    let agent = sheet_db::Db::open_worker(&path).expect("second connection");
+    let saved = || agent.current_design(&id).expect("design");
+    let append = || {
+        let (summary, doc) = saved();
+        let plan = doc.import_html("<main style='width:120px;height:100px'>Agent</main>", Target::Append { parent: None }).expect("import");
+        let added = plan.roots[0].clone();
+        let applied = agent.apply(&id, summary.revision, &Transaction::new("Append", plan.operations), "Claude");
+        assert!(matches!(applied, Ok(Applied::Applied { .. })));
+        added
+    };
+    let notice = |rt: &rune::Runtime<App>| rt.state.editor().and_then(|ed| ed.status.clone()).unwrap_or_default();
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.update(|app, tx| { crate::poll(app, 0., tx); });
+    rt.frame(0.);
+
+    // The agent's edit is on screen before the second press.
+    rt.click(&restore);
+    let added = append();
+    rt.update(|app, tx| { crate::poll(app, 0.1, tx); });
+    ready.recv_timeout(std::time::Duration::from_secs(5)).expect("agent edit laid out");
+    rt.update(|app, tx| { crate::poll(app, 0.2, tx); });
+    assert!(rt.state.editor().is_some_and(|ed| ed.doc.nodes.contains_key(&added)), "the agent's layer is on screen");
+    let withdrawn = notice(&rt);
+    rt.frame(0.216);
+    rt.click(&restore);
+    settle(&mut rt.state, &|_| true);
+    assert!(saved().1.nodes.contains_key(&added), "the second press replaced work that was never reviewed");
+    assert!(withdrawn.contains("Review"), "{withdrawn}");
+
+    // That press armed again. The next edit lands before the editor reads it.
+    let unread = append();
+    rt.click(&restore);
+    settle(&mut rt.state, &|_| true);
+    assert!(saved().1.nodes.contains_key(&unread), "the store refuses the older revision");
+    assert!(notice(&rt).contains("Review"), "{}", notice(&rt));
+    rt.state.with_editor(|ed, db| assert!(ed.reload(db)));
+
+    // A rename keeps the confirmation, and restoring keeps the new name.
+    rt.frame(0.232);
+    rt.click(&restore);
+    agent.rename(&id, "Billing").expect("another window renames the design");
+    rt.state.with_editor(|ed, db| assert!(ed.refresh_name(db, &mut false)));
+    rt.frame(0.248);
+    rt.click(&restore);
+    settle(&mut rt.state, &|_| true);
+    let (summary, doc) = saved();
+    assert_eq!((doc.roots.len(), summary.name.as_str()), (1, "Billing"), "{}", notice(&rt));
+    assert!(notice(&rt).starts_with("Restored “First”"), "{}", notice(&rt));
+
+    // An edit of one's own withdraws it too.
+    rt.state.with_editor(|ed, db| ed.set_right(db, crate::editor::RightTab::History));
+    rt.frame(0.264);
+    rt.click(&restore);
+    rt.state.with_editor(|ed, db| ed.transact(db, Transaction::new("Name", vec![Operation::PageSetName { name: Some("Mine".into()) }])));
+    rt.frame(0.28);
+    rt.click(&restore);
+    settle(&mut rt.state, &|_| true);
+    assert_eq!(saved().1.metadata.page_one_name.as_deref(), Some("Mine"));
+
+    // So does switching branches externally, even inside the 1 s branch polling throttle.
+    let hash = restore.trim_start_matches("history/restore/");
+    {
+        let ed = rt.state.editor_mut().expect("editor");
+        assert!(ed.confirming_restore(hash));
+        // Touch the branch throttle right now so the 1 s window is active.
+        crate::repository::follow_branch(ed);
+    }
+    git(&["switch", "-q", "-c", "other"]);
+    rt.frame(0.296);
+    rt.click(&restore);
+    settle(&mut rt.state, &|_| true);
+    assert_eq!(saved().1.metadata.page_one_name.as_deref(), Some("Mine"), "branch switch inside throttle must not restore");
+    assert!(notice(&rt).contains("Review"), "{}", notice(&rt));
+    assert!(!rt.state.editor().expect("editor").confirming_restore(hash));
+
+    // A conflicting in-place text draft stops Restore on both presses and keeps the recovery notice.
+    let frame = saved().1.roots[0].clone();
+    rt.state.with_editor(|ed, db| {
+        ed.transact(db, Transaction::new("Headline", vec![Operation::NodeInsert {
+            node: sheet_model::Node::Text(sheet_model::TextNode {
+                id: "headline".into(),
+                parent_id: Some(frame.clone()),
+                order: 1.0,
+                text: "Spring".into(),
+            }),
+        }]));
+        assert!(ed.begin_canvas_text("headline"));
+        ed.canvas_text.as_mut().expect("draft").edit = rune::TextEdit::new("Fall");
+    });
+    let (summary, _) = saved();
+    let patch = Transaction::new("Agent text", vec![Operation::NodePatch {
+        id: "headline".into(),
+        patch: sheet_model::ops::NodePatch::Text { text: "Summer".into() },
+    }]);
+    assert!(matches!(agent.apply(&id, summary.revision, &patch, "Claude"), Ok(Applied::Applied { .. })));
+    rt.state.with_editor(|ed, db| assert!(ed.reload(db)));
+    rt.frame(0.312);
+    rt.click(&restore);
+    rt.frame(0.328);
+    rt.click(&restore);
+    settle(&mut rt.state, &|_| true);
+    let ed = rt.state.editor().expect("editor");
+    assert_eq!(ed.canvas_text.as_ref().map(|c| c.edit.text.as_str()), Some("Fall"), "unsaved local draft must survive");
+    assert!(notice(&rt).contains("Text changed elsewhere"), "{}", notice(&rt));
+    assert!(!ed.confirming_restore(hash));
+    assert!(matches!(saved().1.nodes.get("headline"), Some(sheet_model::Node::Text(t)) if t.text == "Summer"), "conflicting draft must block restore");
 }
 
 #[test]
@@ -150,114 +466,6 @@ fn a_newer_fold_request_supersedes_a_failed_background_write() {
 }
 
 #[test]
-fn version_completion_reads_history_after_other_writers() {
-    let dir = tempfile::tempdir().expect("catalog");
-    let path = dir.path().join("history.db");
-    let mut app = App::init_at(path.clone(), true);
-    let other = sheet_db::Db::open_worker(&path).expect("second writer");
-    let (sent, ready) = std::sync::mpsc::channel();
-    app.save_wake = Some(std::sync::Arc::new(move || { let _ = sent.send(()); }));
-    app.create();
-    app.with_editor(|ed, db| {
-        let empty = ed.doc.clone();
-        ed.add_frame(db, 320., 200., "First");
-        ed.version_name.text = "From editor".into();
-        ed.save_version(db);
-        ready.recv_timeout(std::time::Duration::from_secs(5)).expect("save");
-        other.commit_version(&ed.design.id, "From MCP", &empty, false).expect("other commit");
-        assert!(ed.poll_saves(db));
-        assert_eq!(ed.versions.iter().map(|v| v.message.as_str()).collect::<Vec<_>>(), ["From MCP", "From editor"]);
-        assert!(!ed.head.as_ref().expect("head").differs(&empty));
-        assert!(ed.dirty);
-    });
-}
-
-#[test]
-fn closing_a_tab_reports_failed_version_saves_on_the_remaining_screen() {
-    for other_tab in [false, true] {
-        let dir = tempfile::tempdir().expect("catalog");
-        let mut app = App::init_at(dir.path().join("close.db"), true);
-        app.save_wake = Some(std::sync::Arc::new(|| {}));
-        if other_tab { app.create_named("Remaining"); }
-        app.create_named("Checkpoint");
-        let id = app.editor().expect("editor").design.id.clone();
-        app.with_editor(|ed, db| {
-            ed.add_frame(db, 320., 200., "First");
-            ed.version_name.text = "x".repeat(201);
-            ed.save_version(db);
-        });
-        app.close_tab(&id);
-        let notice = match &app.screen {
-            crate::Screen::Home(home) => home.error.as_ref(),
-            crate::Screen::Editor(ed) => ed.status.as_ref(),
-        }.expect("failed save notice");
-        assert!(notice.contains("Checkpoint") && notice.contains("version") && notice.contains("200"), "{notice}");
-        assert!(app.db.as_ref().expect("db").versions(&id).expect("versions").is_empty());
-    }
-}
-
-#[test]
-fn quitting_reports_failed_versions_before_teardown_and_keeps_the_name_for_retry() {
-    for parked in [false, true] {
-        let dir = tempfile::tempdir().expect("catalog");
-        let mut app = App::init_at(dir.path().join("quit.db"), true);
-        app.save_wake = Some(std::sync::Arc::new(|| {}));
-        app.create_named("Checkpoint");
-        let id = app.editor().expect("editor").design.id.clone();
-        app.with_editor(|ed, db| {
-            ed.add_frame(db, 320., 200., "Frame");
-            ed.version_name.text = "x".repeat(201);
-            ed.save_version(db);
-        });
-        if parked { app.close_editor(); }
-        let size = (1200., 800.);
-        let mut rt = rune::AppSpec::without_init("Sheet", size, crate::view).with_state(app)
-            .on_quit_request(crate::check_versions_on_quit)
-            .on_quit(crate::save_cameras_on_quit)
-            .headless_runtime(size, rune::Env::default());
-        assert_eq!(rt.request_quit(rune::QuitReason::User), rune::QuitResponse::Defer);
-        assert!(!rt.quitted() && !rt.window_closed());
-        let notice = match &rt.state.screen {
-            crate::Screen::Home(home) => home.error.as_deref(),
-            crate::Screen::Editor(ed) => ed.status.as_deref(),
-        }.expect("quit warning");
-        assert!(notice.contains("Checkpoint") && notice.contains("200"), "{notice}");
-        rt.state.open(&id);
-        rt.state.with_editor(|ed, db| {
-            assert_eq!(ed.version_name.text, "x".repeat(201));
-            ed.version_name.text = "Recovered".into();
-            ed.save_version(db);
-        });
-        assert_eq!(rt.request_quit(rune::QuitReason::User), rune::QuitResponse::Quit);
-        assert!(rt.quitted() && rt.window_closed());
-        assert_eq!(rt.state.db.as_ref().expect("db").versions(&id).expect("history")[0].message, "Recovered");
-    }
-}
-
-#[test]
-fn applying_a_draft_cannot_overtake_a_submitted_main_version() {
-    let dir = tempfile::tempdir().expect("catalog");
-    let mut app = App::init_at(dir.path().join("apply.db"), true);
-    app.save_wake = Some(std::sync::Arc::new(|| {}));
-    app.create();
-    app.with_editor(|ed, db| {
-        ed.add_frame(db, 320., 200., "First");
-        let draft = db.create_draft(&ed.design.id, "Second").expect("draft");
-        ed.switch_branch(db, Some(&draft.id));
-        ed.add_frame(db, 640., 400., "Second");
-        ed.switch_branch(db, None);
-        ed.review_branch(db, &draft.id, None);
-        ed.version_name.text = "Checkpoint".into();
-        ed.save_version(db);
-        ed.apply_branch(db);
-        assert!(ed.version_name.text.is_empty());
-        assert_eq!(ed.versions.iter().map(|v| v.message.as_str()).collect::<Vec<_>>(),
-            ["Applied branch: Second", "Before applying: Second", "Checkpoint"]);
-        assert!(!ed.dirty && !ed.head.as_ref().expect("head").differs(&ed.doc));
-    });
-}
-
-#[test]
 fn a_failed_parked_tab_name_read_redraws_without_acknowledging_the_refresh() {
     let dir = tempfile::tempdir().expect("catalog");
     let file = dir.path().join("uninitialized.db");
@@ -277,46 +485,6 @@ fn a_failed_parked_tab_name_read_redraws_without_acknowledging_the_refresh() {
     assert!(parked.refresh_name(db, &mut changed));
     assert!(changed);
     assert_eq!(parked.design.name, "Renamed");
-}
-
-#[test]
-fn background_versions_keep_the_submitted_document_and_target() {
-    let dir = tempfile::tempdir().expect("catalog");
-    let mut app = App::init_at(dir.path().join("versions.db"), true);
-    let (sent, ready) = std::sync::mpsc::channel();
-    app.save_wake = Some(std::sync::Arc::new(move || {
-        let _ = sent.send(std::thread::current().name().unwrap_or_default().to_owned());
-    }));
-    app.create();
-    app.with_editor(|ed, db| {
-        ed.add_frame(db, 500., 400., "First");
-        let first = ed.doc.clone();
-        ed.version_name.text = "Snapshot".into();
-        ed.save_version(db);
-        ed.version_name.text = "Second".into();
-        ed.add_frame(db, 320., 200., "Later");
-        assert!(ready.recv_timeout(std::time::Duration::from_secs(5)).expect("save").starts_with("sheet-bg-"));
-        assert!(ed.poll_saves(db));
-        assert!(ed.dirty);
-        assert_eq!(ed.version_name.text, "Second");
-        assert_eq!(ed.versions.len(), 1);
-        let version = &ed.versions[0];
-        assert_eq!(version.message, "Snapshot");
-        assert!(!db.version_document(&version.id).expect("snapshot").differs(&first));
-        ed.save_version(db);
-        ed.create_branch(db);
-        ed.finish_saves(db);
-        assert!(ed.branch.is_some());
-        assert!(ed.versions.is_empty());
-        assert_eq!(db.versions(&ed.design.id).expect("main").len(), 2);
-        ed.add_frame(db, 320., 200., "On branch");
-        ed.version_name.text = "x".repeat(201).into();
-        ed.save_version(db);
-        ed.finish_saves(db);
-        assert!(ed.status.as_ref().is_some_and(|s| s.contains("200")));
-        assert!(ed.versions.is_empty());
-        assert!(ed.dirty);
-    });
 }
 
 #[cfg(target_os = "macos")]
@@ -1521,17 +1689,16 @@ fn shift_click_nudges_and_groups_siblings_without_changing_their_order() {
 }
 
 #[test]
-fn selection_tracks_a_parked_draft_and_clears_on_close_and_quit() {
+fn selection_tracks_a_parked_design_and_clears_on_close_and_quit() {
     let mut app = editor_with_text();
     app.with_editor(|ed, db| {
-        ed.create_branch(db);
         ed.add_page(db);
         ed.add_rect(db, [70., 60., 92., 44.]);
         ed.publish_focus(db);
     });
     let focus = |app: &App| app.db.as_ref().expect("db").editor_focus().expect("focus").map(|f| f.0);
-    let original = focus(&app).expect("draft selection");
-    assert!(original.draft_id.is_some() && original.page_id.is_some());
+    let original = focus(&app).expect("selection");
+    assert!(original.page_id.is_some());
     assert_eq!(original.selection.len(), 1);
     app.go_home();
     assert!(focus(&app).is_none());
@@ -1568,43 +1735,6 @@ fn assigning_one_pin_leaves_the_other_open() {
         assert_eq!(c.status.agent(), (c.id == id).then_some("codex"));
         assert!(c.status.batch_id().is_none());
     }
-}
-
-#[test]
-fn a_standalone_proposal_can_be_reviewed_after_relaunch() {
-    use sheet_db::branches::Status;
-    let dir = tempfile::tempdir().expect("sandbox");
-    let path = dir.path().join("review.db");
-    let (design, draft) = {
-        let mut app = App::init_at(path.clone(), true);
-        app.create();
-        app.with_editor(|ed, db| {
-            ed.create_branch(db);
-            ed.add_frame(db, 360., 720., "Ticket");
-        });
-        let ed = app.editor().expect("editor");
-        let draft = ed.branch.as_ref().expect("branch");
-        app.db
-            .as_ref()
-            .expect("db")
-            .transition_draft(&ed.design.id, &draft.id, &[Status::Active], Status::Proposed, None)
-            .expect("propose");
-        (ed.design.id.clone(), draft.id.clone())
-    };
-    let mut app = App::init_at(path, true);
-    let files = app.db.as_ref().expect("db").design_heads(sheet_db::Listing::Active).expect("files");
-    assert!(files.iter().any(|f| f.id == design && f.has_proposal));
-    app.open(&design);
-    app.with_editor(|ed, db| ed.set_right(db, crate::editor::RightTab::History));
-    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
-    rt.frame(0.);
-    rt.click(&format!("draft/review/{draft}"));
-    rt.frame(0.016);
-    let ed = rt.state.editor().expect("editor");
-    assert!(ed.branch.is_none());
-    let review = ed.review.as_ref().expect("review");
-    assert_eq!(review.comparison.draft.id, draft);
-    assert!(review.changes.iter().any(|c| c.location.contains("Ticket") || c.detail.contains("Ticket")));
 }
 
 #[test]
@@ -1782,21 +1912,20 @@ fn native_exports_follow_the_page_and_rename_and_keep_images_without_the_databas
     app.create();
     let file = dir.path().join("offprint.html");
     app.with_editor(|ed, db| {
-        ed.import_images(db, &[poster], Some([120., 120.]));
+        ed.import_images(db, &[rune::FileHandle::from_path(poster)], Some([120., 120.]));
         let id = ed.selected.clone().expect("poster");
         let url = ed.assets[0].src();
         ed.patch_styles(db, &id, [("background-image".into(), Some(format!("url('{url}')")))].into(), "Backdrop");
         ed.add_page(db);
         ed.drop_text(db, [80., 80.], "Second page");
         db.rename(&ed.design.id, "Offprint").expect("rename");
+        ed.export_selection = false;
         ed.export_format = ExportFormat::Html;
         let (bytes, name) = ed.export_file(db).expect("export second");
         assert_eq!(name, "offprint.html");
         let second = String::from_utf8(bytes).expect("page");
         assert!(second.contains("Second page") && !second.contains("data:image"));
         ed.select(None);
-        let code = ed.selection_code(db, sheet_model::code::Styling::Inline).expect("React");
-        assert!(code.contains("Second page") && !code.contains("data:image"));
         ed.set_page(None);
         let (bytes, _) = ed.export_file(db).expect("export first");
         std::fs::write(&file, bytes).expect("move export");
@@ -1873,6 +2002,7 @@ fn export_file_webp_writes_a_riff_webp_when_gpu_is_available() {
     let mut app = editor_with_text();
     app.with_editor(|ed, db| {
         ed.export_format = ExportFormat::Webp;
+        ed.export_selection = false;
         ed.export_scale = 1.0;
         match ed.export_file(db) {
             Ok((bytes, name)) => {
@@ -1980,4 +2110,57 @@ fn a_layer_snapped_to_an_odd_centre_stays_where_the_preview_showed_it() {
     rt.frame(1.5);
     let ed = rt.state.editor().expect("editor");
     assert_eq!(ed.layout.boxes[ed.layout.by_node[&ids[1]]].rect[0], shown);
+}
+
+#[test]
+fn stale_undo_keeps_stacked_move_whose_temporary_cycle_breaks_on_retry() {
+    use sheet_model::{ElementNode, Namespace, Node, Operation, Transaction};
+    let dir = tempfile::tempdir().expect("sandbox");
+    let mut app = App::init_at(dir.path().join("test.db"), true);
+    app.create();
+    app.with_editor(|ed, db| {
+        let el = |id: &str, parent: Option<&str>| Operation::NodeInsert {
+            node: Node::Element(ElementNode {
+                id: id.into(), parent_id: parent.map(str::to_owned), order: 1.0,
+                namespace: Namespace::Html, tag: "div".into(), attributes: Default::default(), styles: Default::default(),
+            }),
+        };
+        let mv = |id: &str, parent: &str| Operation::NodeMove { id: id.into(), parent_id: Some(parent.into()), order: 1.0 };
+        ed.transact(db, Transaction::new("Setup", vec![el("home", None), el("away", None), el("card", Some("home")), el("box", None)]));
+        ed.transact(db, Transaction::new("Move card", vec![mv("card", "away")]));
+        ed.transact(db, Transaction::new("Move box", vec![mv("box", "card")]));
+        // Another client moves `home` inside `box` while the editor has not reloaded yet.
+        let design = ed.design.id.clone();
+        let rev = ed.design.revision;
+        let ext = Transaction::new("External move", vec![mv("home", "box")]);
+        assert!(matches!(db.apply(&design, rev, &ext, "agent"), Ok(sheet_db::Applied::Applied { .. })));
+
+        // Press Undo directly (stale revision triggers reload inside commit): `box` moves back
+        // to root, breaking the temporary cycle, so the second Undo still returns `card` to `home`.
+        ed.undo(db);
+        assert_eq!(ed.doc.nodes["box"].parent_id(), None, "first undo should move box back to root: {:?}", ed.status);
+        ed.undo(db);
+        assert_eq!(ed.doc.nodes["card"].parent_id(), Some("home"), "second undo should return card to home: {:?}", ed.status);
+    });
+}
+
+#[test]
+fn export_starts_with_the_selected_layer_and_its_name() {
+    use crate::editor::ExportFormat;
+    let mut app = editor_with_text();
+    app.with_editor(|ed, db| {
+        ed.export_format = ExportFormat::Html;
+        let id = ed.doc.roots[0].clone();
+        ed.select(Some(id.clone()));
+        let layer = ed.layer_file_base(&id);
+        assert_eq!(ed.export_file(db).expect("selection").1, format!("{layer}.html"));
+        ed.export_format = ExportFormat::Json;
+        assert_eq!(ed.export_file(db).expect("document").1, "untitled.json");
+        ed.export_format = ExportFormat::Html;
+        ed.export_selection = false;
+        assert_eq!(ed.export_file(db).expect("page").1, "untitled.html");
+        ed.export_selection = true;
+        ed.select(None);
+        assert_eq!(ed.export_file(db).expect("no selection").1, "untitled.html");
+    });
 }

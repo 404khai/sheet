@@ -1,10 +1,9 @@
-//! Canvas review gestures, anchored threads and the proposed-fix preview.
+//! Canvas review gestures and anchored threads.
 
 mod filters;
 pub(crate) mod pictures;
 
 use pictures::Composer;
-use std::sync::Arc;
 
 use rune::{Color, Drag, El, Phase, ScrollSpec, TextEdit, Tx, col, el, row, text_input};
 use sheet_db::{
@@ -67,27 +66,9 @@ pub struct ReviewUi {
     mark: Mark,
     markup: Vec<Markup>,
     marked: Vec<String>,
-    comparison: Option<Comparison>,
-}
-
-struct Comparison {
-    thread: String,
-    branch: String,
-    scope: String,
-    before: rune::Pixels,
-    after: rune::Pixels,
-    main_revision: i64,
-    draft_revision: i64,
-    conflicted: bool,
-    /// Whether it shows every image; one still loading redraws it when it arrives.
-    images: crate::panels::ImagesShown,
 }
 
 impl ReviewUi {
-    pub fn reviewed_revisions(&self, thread: &str, branch: &str) -> Option<(i64, i64)> {
-        self.comparison.as_ref().filter(|p| p.thread == thread && p.branch == branch)
-            .map(|p| (p.main_revision, p.draft_revision))
-    }
 
     fn focus(&mut self, thread: Option<String>) {
         if self.active != thread {
@@ -102,11 +83,6 @@ impl ReviewUi {
             self.focus(None);
         }
         self.marked.retain(|id| comments.iter().any(|c| c.id == *id && batch_eligible(c)));
-        if self.comparison.as_ref().is_some_and(|preview| !comments.iter().any(|c| {
-            c.id == preview.thread && matches!(&c.status, Status::Proposed { branch_id, .. } if branch_id == &preview.branch)
-        })) {
-            self.comparison = None;
-        }
     }
 
     pub fn clear_draft(&mut self) {
@@ -115,6 +91,26 @@ impl ReviewUi {
         self.track.clear();
         self.markup.clear();
         self.mark = Mark::Pin;
+    }
+}
+
+pub fn layer_label(doc: &Document, id: &str) -> String {
+    let text = match doc.nodes.get(id) {
+        Some(Node::Text(t)) => Some(&t.text),
+        Some(Node::Element(e)) if !e.attributes.contains_key(sheet_model::NAME_ATTRIBUTE) => {
+            match doc.index().children(id) {
+                [only] => match doc.nodes.get(only) {
+                    Some(Node::Text(t)) => Some(&t.text),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    match text.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(s) => s.chars().take(100).collect(),
+        None => doc.layer_name(id),
     }
 }
 
@@ -136,99 +132,6 @@ fn union([x, y, w, h]: [f32; 4], [rx, ry, rw, rh]: [f32; 4]) -> [f32; 4] {
         (x + w).max(rx + rw) - left,
         (y + h).max(ry + rh) - top,
     ]
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct ReviewCrop {
-    page: PageId,
-    rect: [f32; 4],
-}
-
-fn crop(doc: &Document, anchor: &Anchor, images: &sheet_render::Images) -> Option<ReviewCrop> {
-    match anchor {
-        Anchor::Region { page_id, rect, .. } => {
-            return Some(ReviewCrop {
-                page: page_id.clone(),
-                rect: *rect,
-            });
-        }
-        Anchor::Node { node_id, .. } | Anchor::Text { node_id, .. }
-            if doc.nodes.contains_key(node_id) =>
-        {
-            let page = sheet_render::page_of(doc, node_id);
-            let (styled, layout) = sheet_render::lay_out(doc, &page, images);
-            if let Anchor::Text { start, end, .. } = anchor
-                && let Some(Node::Text(text)) = doc.nodes.get(node_id)
-                && let Some(owner) = text.parent_id.as_ref().and_then(|id| styled.by_id.get(id))
-                && let Some(rect) =
-                    layout
-                        .boxes
-                        .iter()
-                        .filter(|b| b.styled == *owner)
-                        .find_map(|b| {
-                            let sheet_layout::Content::Text(run) = &b.content else {
-                                return None;
-                            };
-                            let [x, y, width, height] = b.rect;
-                            (run.text == text.text)
-                                .then(|| {
-                                    sheet_render::text_host::review_text_boxes(
-                                        run, [width, height], *start, *end,
-                                    )
-                                })?
-                                .into_iter()
-                                .map(|[left, top, w, h]| [x + left, y + top, w, h])
-                                .reduce(union)
-                        })
-            {
-                return Some(ReviewCrop { page, rect });
-            }
-            let element = match doc.nodes.get(node_id) {
-                Some(Node::Text(text)) => text.parent_id.as_ref().unwrap_or(node_id),
-                _ => node_id,
-            };
-            if let Some(&i) = layout.by_node.get(element) {
-                return Some(ReviewCrop {
-                    page,
-                    rect: layout.boxes[i].rect,
-                });
-            }
-        }
-        _ => {}
-    }
-    anchor.position().map(|p| ReviewCrop {
-        page: p.page_id,
-        rect: [p.at[0] - 100.0, p.at[1] - 75.0, 200.0, 150.0],
-    })
-}
-
-fn review_crops(
-    before: &Document,
-    after: &Document,
-    anchor: &Anchor,
-    images: &sheet_render::Images,
-) -> Option<[ReviewCrop; 2]> {
-    let first = crop(before, anchor, images);
-    let second = crop(after, anchor, images);
-    let a = first.clone().or_else(|| second.clone())?;
-    let b = second.unwrap_or_else(|| a.clone());
-    if a.page == b.page {
-        let [x, y, w, h] = union(a.rect, b.rect);
-        let shared = ReviewCrop {
-            page: a.page,
-            rect: [x - 20.0, y - 20.0, w + 40.0, h + 40.0],
-        };
-        return Some([shared.clone(), shared]);
-    }
-    let w = a.rect[2].max(b.rect[2]) + 40.0;
-    let h = a.rect[3].max(b.rect[3]) + 40.0;
-    Some([a, b].map(|c| {
-        let [x, y, ow, oh] = c.rect;
-        ReviewCrop {
-            page: c.page,
-            rect: [x + (ow - w) / 2.0, y + (oh - h) / 2.0, w, h],
-        }
-    }))
 }
 
 fn overlaps([x, y, w, h]: [f32; 4], [rx, ry, rw, rh]: [f32; 4]) -> bool {
@@ -367,7 +270,7 @@ pub fn position(ed: &Editor, anchor: &Anchor) -> Option<Point> {
 
 impl Editor {
     pub fn remember_comment_positions(&mut self, db: &Db) {
-        if self.branch.is_some() || self.motion_frame.is_some() {
+        if self.motion_frame.is_some() {
             return;
         }
         let page_id = self.page.clone();
@@ -445,7 +348,7 @@ impl Editor {
         };
         let label = match &anchor {
             Anchor::Node { node_id, .. } | Anchor::Text { node_id, .. } => {
-                crate::review::layer_label(&self.doc, node_id)
+                layer_label(&self.doc, node_id)
             }
             Anchor::Region { .. } => "Region".into(),
             Anchor::Canvas { .. } => "Canvas".into(),
@@ -551,102 +454,6 @@ impl Editor {
         self.refresh_comments(db);
     }
 
-    /// After an image arrives: redraws a comparison or canvas preview drawn without it.
-    /// Nothing to do (one check each) unless one was drawn while images were loading.
-    pub fn refresh_awaiting_previews(&mut self, db: &Db) {
-        if let Some((thread, branch)) = self.comment_ui.comparison.as_ref().filter(|c| c.images == crate::panels::ImagesShown::Loading).map(|c| (c.thread.clone(), c.branch.clone()))
-            && let Err(error) = self.compare_comment_fix(db, &thread, &branch)
-        {
-            self.status = Some(error);
-        }
-        crate::panels::refresh_awaiting_export_preview(self);
-    }
-
-    fn compare_comment_fix(&mut self, db: &Db, id: &str, branch: &str) -> Result<(), String> {
-        let c = db.comment(&self.design.id, id).map_err(|e| e.to_string())?;
-        if !matches!(&c.status, Status::Proposed { branch_id, .. } if branch_id == branch) {
-            return Err("The proposal changed. Open the updated comment and compare it again.".into());
-        }
-        let main = db.get(&self.design.id).map_err(|e| e.to_string())?;
-        let (draft, base, proposed) = db
-            .draft(&self.design.id, branch)
-            .map_err(|e| e.to_string())?;
-        let merged =
-            sheet_model::merge::merge(&base, &main.document, &proposed, &Default::default())
-                .map_err(|e| e.to_string())?;
-        let conflicted = !merged.unresolved.is_empty();
-        let scope = crate::review::summary(&crate::review::changes(&base, &proposed));
-        let after = if !conflicted {
-            merged.document
-        } else {
-            proposed
-        };
-        // Stored images decode now; a remote one not loaded yet is left out, not waited for.
-        let images = self.images.preview();
-        let capture = |doc, crop: ReviewCrop| {
-            let cap = sheet_render::capture::capture_region(
-                Arc::new(doc),
-                &crop.page,
-                crop.rect,
-                &[],
-                &images,
-            )
-            .map_err(|e| e.to_string())?;
-            let rgba = image::load_from_memory(&cap.bytes)
-                .map_err(|e| e.to_string())?
-                .into_rgba8();
-            Ok::<_, String>(rune::Pixels::from_rgba(
-                cap.width,
-                cap.height,
-                rgba.into_raw(),
-            ))
-        };
-        // One span from crops through both captures: an image landing between them still
-        // counts, so the stored comparison says whether it is complete.
-        let ((captured, awaiting), failed) = sheet_render::Images::failing(|| {
-            sheet_render::Images::awaiting(|| {
-                let [before, after_crop] = review_crops(&main.document, &after, &c.anchor, &images)
-                    .ok_or_else(|| "This comment has no area to preview.".to_owned())?;
-                Ok::<_, String>((capture(main.document, before)?, capture(after, after_crop)?))
-            })
-        });
-        let (before, after) = captured?;
-        self.comment_ui.comparison = Some(Comparison {
-            thread: id.into(),
-            branch: branch.into(),
-            scope,
-            conflicted,
-            images: crate::panels::ImagesShown::of(awaiting, failed),
-            before,
-            after,
-            main_revision: main.summary.revision,
-            draft_revision: draft.revision,
-        });
-        Ok(())
-    }
-
-    fn review_comment_fix(&mut self, db: &Db, id: &str, branch: &str) {
-        if !self.current_proposal(db, id, branch) {
-            return;
-        }
-        self.review_branch(db, branch, Some(id));
-    }
-
-    pub(crate) fn current_proposal(&mut self, db: &Db, id: &str, branch: &str) -> bool {
-        match db.comment(&self.design.id, id) {
-            Ok(c) if matches!(&c.status, Status::Proposed { branch_id, .. } if branch_id == branch) => true,
-            Ok(_) => {
-                self.refresh_comments(db);
-                self.status = Some("That proposal changed. Open the updated comment and try again.".into());
-                false
-            }
-            Err(error) => {
-                self.status = Some(error.to_string());
-                false
-            }
-        }
-    }
-
 }
 
 /// Handles comment gestures after the editor has given Space and middle-button panning priority.
@@ -732,33 +539,31 @@ fn tint(t: &Theme, status: &Status) -> Color {
     match status {
         Status::Assigned { .. } => t.component,
         Status::Working { expires, .. } if *expires > sheet_db::now_ms() => t.selection,
-        Status::Proposed { .. } => t.success,
         _ => t.accent,
     }
 }
 
 fn state_text(status: &Status) -> String {
     match status {
-        Status::Assigned { agent, .. } if agent == "any" => "Assigned to any agent".into(),
-        Status::Assigned { agent, .. } => format!("Assigned to {agent}"),
+        Status::Assigned { agent, .. } if agent == "any" => tr!("Assigned to any agent").into(),
+        Status::Assigned { agent, .. } => tr!("Assigned to {{0}}", agent),
         Status::Working { agent, expires, .. } if *expires > sheet_db::now_ms() => {
-            format!("{agent} is working")
+            tr!("{{0}} is working", agent)
         }
-        Status::Working { .. } => "Claim expired".into(),
-        Status::Proposed { .. } => "Proposed fix".into(),
-        Status::Resolved { .. } => "Resolved".into(),
-        Status::Dismissed { .. } => "Dismissed".into(),
-        Status::Open => "Open".into(),
+        Status::Working { .. } => tr!("Claim expired").into(),
+        Status::Resolved { .. } => tr!("Resolved").into(),
+        Status::Dismissed { .. } => tr!("Dismissed").into(),
+        Status::Open => tr!("Unresolved").into(),
     }
 }
 
 fn input(t: &Theme, ed: &Editor, key: &str) -> El {
     let input = text_input(&ed.comment_draft, ty::SM)
         .key(key)
-        .label("Write a comment")
+        .label(tr!("Write a comment"))
         .w_full()
         .color(t.ink)
-        .placeholder("Write a comment", t.muted_fg)
+        .placeholder(tr!("Write a comment"), t.muted_fg)
         .on_input_paste(|s: &mut App, content, tx| pictures::paste(s, Composer::Pin, content, tx))
         .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.comment_draft)))
         .on_submit(|s: &mut App, _| s.with_editor(|e, db| e.add_comment(db)));
@@ -894,11 +699,7 @@ pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
                 .fill(ink)
                 .center()
                 .border(if open { 2.0 } else { 0.0 }, t.surface)
-                .help(format!(
-                    "Comment {} · {}",
-                    index + 1,
-                    state_text(&comment.status)
-                ))
+                .help(tr!("Comment {{0}} · {{1}}", index + 1, state_text(&comment.status)))
                 .child(face)
                 .on_hover_change(move |s: &mut App, inside, _| {
                     if let Some(ed) = s.editor_mut() {
@@ -985,7 +786,7 @@ pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
                 .transition_motion(mo::ENTER, mo::EXIT)
                 .child(pictures::composer(
                     t, ed, Composer::Pin, input(t, ed, "comment-pin-draft"),
-                    primary(t, "comment/add", "Post")
+                    primary(t, "comment/add", tr!("Post"))
                         .on_press(|s: &mut App| s.with_editor(|e, db| e.add_comment(db))),
                 )),
         );
@@ -1030,8 +831,8 @@ pub fn panel(t: &Theme, ed: &Editor) -> El {
     let mut header = col().w_full().gap(8.0).px(12.0).py(10.0);
     if !ed.comments.is_empty() || filters.active() {
         header = header.child(segmented(t, "comments/status", vec![
-            Seg { id: "open".into(), icon: None, label: format!("Open {open}"), help: None },
-            Seg { id: "resolved".into(), icon: None, label: format!("Resolved {resolved}"), help: None },
+            Seg { id: "open".into(), icon: None, label: tr!("Open {{0}}", open), help: None },
+            Seg { id: "resolved".into(), icon: None, label: tr!("Resolved {{0}}", resolved), help: None },
         ], if ed.show_resolved { "resolved" } else { "open" }, |s, id, _| {
             if let Some(ed) = s.editor_mut() {
                 ed.show_resolved = id == "resolved";
@@ -1040,13 +841,13 @@ pub fn panel(t: &Theme, ed: &Editor) -> El {
     }
     if ed.tool == Tool::Comment {
         let mark = match ed.comment_ui.mark {
-            Mark::Pin => "Pin / Region",
-            Mark::Arrow => "Arrow",
-            Mark::Box => "Box",
-            Mark::Highlight => "Highlight",
-            Mark::Freehand => "Freehand",
+            Mark::Pin => tr!("Pin / Region"),
+            Mark::Arrow => tr!("Arrow"),
+            Mark::Box => tr!("Box"),
+            Mark::Highlight => tr!("Highlight"),
+            Mark::Freehand => tr!("Freehand"),
         };
-        header = header.child(ghost(t, "comments/markup", format!("Markup · {mark}")).on_press(|s: &mut App| {
+        header = header.child(ghost(t, "comments/markup", tr!("Markup · {{0}}", mark)).on_press(|s: &mut App| {
             use crate::menu::{Item, Menu};
             let current = s.editor().map(|ed| ed.comment_ui.mark);
             s.open_menu(Menu::new("comments/markup", |s, key, _| {
@@ -1060,26 +861,26 @@ pub fn panel(t: &Theme, ed: &Editor) -> El {
                     };
                 }
             })
-            .item(Item::new("pin", "Pin / Region").icon(&solid::MAP_PIN).checked(current == Some(Mark::Pin)))
-            .item(Item::new("arrow", "Arrow").icon(&solid::ARROW_UP_RIGHT).checked(current == Some(Mark::Arrow)))
-            .item(Item::new("box", "Box").icon(&solid::SQUARE).checked(current == Some(Mark::Box)))
-            .item(Item::new("highlight", "Highlight").icon(&solid::HIGHLIGHTER).checked(current == Some(Mark::Highlight)))
-            .item(Item::new("freehand", "Freehand").icon(&solid::PENCIL_LINE).checked(current == Some(Mark::Freehand))));
+            .item(Item::new("pin", tr!("Pin / Region")).icon(&solid::MAP_PIN).checked(current == Some(Mark::Pin)))
+            .item(Item::new("arrow", tr!("Arrow")).icon(&solid::ARROW_UP_RIGHT).checked(current == Some(Mark::Arrow)))
+            .item(Item::new("box", tr!("Box")).icon(&solid::SQUARE).checked(current == Some(Mark::Box)))
+            .item(Item::new("highlight", tr!("Highlight")).icon(&solid::HIGHLIGHTER).checked(current == Some(Mark::Highlight)))
+            .item(Item::new("freehand", tr!("Freehand")).icon(&solid::PENCIL_LINE).checked(current == Some(Mark::Freehand))));
         }));
     }
     let selected: Vec<_> = visible.iter().filter(|(_, c)| ed.comment_ui.marked.contains(&c.id) && batch_eligible(c))
         .map(|(_, c)| c.id.clone()).collect();
     if !selected.is_empty() {
-        header = header.child(ghost(t, "comments/assign", format!("Send {} to agent", selected.len())).on_press(move |s: &mut App| {
+        header = header.child(ghost(t, "comments/assign", tr!("Send {{0}} to agent", selected.len())).on_press(move |s: &mut App| {
             assign_menu(s, "comments/assign", selected.clone());
         }));
     }
     let mut body = col().w_full().gap(8.0).px(12.0).pb(10.0);
     if visible.is_empty() {
-        let title = if filters.active() { "No matching comments" }
-            else if ed.comments.is_empty() { "No comments yet" }
-            else if ed.show_resolved { "No resolved comments" } else { "No open comments" };
-        let hint = if ed.tool == Tool::Comment { "Click or drag on the canvas to comment." } else { "Press C, then click to leave a comment." };
+        let title = if filters.active() { tr!("No matching comments") }
+            else if ed.comments.is_empty() { tr!("No comments yet") }
+            else if ed.show_resolved { tr!("No resolved comments") } else { tr!("No open comments") };
+        let hint = if ed.tool == Tool::Comment { tr!("Click or drag on the canvas to comment.") } else { tr!("Press C, then click to leave a comment.") };
         body = body.child(
             col().w_full().py(24.0).gap(4.0).items_center()
                 .child(label(title, ty::SM, t.ink))
@@ -1094,6 +895,15 @@ pub fn panel(t: &Theme, ed: &Editor) -> El {
             .scroll(ScrollSpec::default()).child(body))
 }
 
+fn anchor_label(ed: &Editor, c: &Comment) -> String {
+    match c.anchor {
+        Anchor::Region { .. } => tr!("Region").into(),
+        Anchor::Canvas { .. } => tr!("Canvas").into(),
+        Anchor::Node { .. } | Anchor::Text { .. } if ed.doc.nodes.contains_key(&c.node_id) => layer_label(&ed.doc, &c.node_id),
+        _ => tr!("{{0}} · removed", c.node_label),
+    }
+}
+
 /// One comment: its layer, what was said and the replies, then Resolve. The open one also
 /// takes a reply.
 fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
@@ -1101,20 +911,12 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
     let pick = id.clone();
     let jump = id.clone();
     let focused = ed.comment_ui.active.as_deref() == Some(&id);
-    let removed = matches!(c.anchor, Anchor::Node { .. } | Anchor::Text { .. })
-        && !ed.doc.nodes.contains_key(&c.node_id);
-    let layer = if removed {
-        format!("{} · removed", c.node_label)
-    } else if matches!(c.anchor, Anchor::Node { .. } | Anchor::Text { .. }) {
-        crate::review::layer_label(&ed.doc, &c.node_id)
-    } else {
-        c.node_label.clone()
-    };
+    let layer = anchor_label(ed, c);
     let badge = el().size(18.0, 18.0).radius(9.0).center().fill(tint(t, &c.status))
         .child(label(number.to_string(), ty::XS, t.accent_fg));
     let page = filters::page_name(ed, &page_at(ed, &c.anchor));
     let target = format!("{page} · {layer}");
-    let jump_label = format!("Jump to {target}");
+    let jump_label = tr!("Jump to {{0}}", target);
     let mut card = col()
         .key(format!("comment/{id}"))
         .w_full()
@@ -1145,60 +947,27 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
         let reply_id = id.clone();
         let input = text_input(&ed.comment_ui.reply, ty::SM)
             .key("comment-reply")
-            .label("Reply")
+            .label(tr!("Reply"))
             .w_full()
             .color(t.ink)
-            .placeholder("Reply", t.muted_fg)
+            .placeholder(tr!("Reply"), t.muted_fg)
             .on_input_paste(|s: &mut App, content, tx| pictures::paste(s, Composer::Reply, content, tx))
             .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.comment_ui.reply)))
             .on_submit(move |s: &mut App, _| s.with_editor(|e, db| e.reply_comment(db, &reply_id)));
         let reply_id = id.clone();
-        let send = crate::widgets::icon_button(t, "comment-reply/send", "send", "Send reply")
-            .label("Send reply")
+        let send = crate::widgets::icon_button(t, "comment-reply/send", "send", tr!("Send reply"))
+            .label(tr!("Send reply"))
             .on_press(move |s: &mut App| s.with_editor(|e, db| e.reply_comment(db, &reply_id)));
         card = card.child(pictures::composer(t, ed, Composer::Reply, field_input(t, input, "comment-reply"), send));
-    }
-    if let Status::Proposed { branch_id, .. } = &c.status {
-        let (compare, apply) = (branch_id.clone(), branch_id.clone());
-        let (compare_thread, apply_thread) = (id.clone(), id.clone());
-        card = card.child(
-            row().gap(4.0)
-                .child(ghost(t, &format!("comment/compare/{id}"), "Compare").on_press(move |s: &mut App| {
-                    s.with_editor(|e, db| {
-                        // Compare is how a failed image is retried; it fetches in the background.
-                        e.images.retry_failed();
-                        if let Err(error) = e.compare_comment_fix(db, &compare_thread, &compare) {
-                            e.status = Some(error);
-                        }
-                    })
-                }))
-                .child(primary(t, &format!("comment/apply/{id}"), "Review draft").on_press(move |s: &mut App| {
-                    s.with_editor(|e, db| e.review_comment_fix(db, &apply_thread, &apply))
-                })),
-        );
-        if let Some(preview) = ed.comment_ui.comparison.as_ref().filter(|p| p.thread == id && &p.branch == branch_id) {
-            card = card.child(label(format!("{} in the full draft. These crops show only this pin.", preview.scope), ty::SM, t.ink).wrap().w_full());
-            for (title, pixels) in [
-                ("Before", &preview.before),
-                (if preview.conflicted { "Draft · conflicts pending" } else { "After" }, &preview.after),
-            ] {
-                card = card.child(label(title, ty::XS, t.muted_fg))
-                    .child(el().w_full().h(138.0).fill(t.well).pixels_fit(pixels, rune::SurfaceFit::Fit));
-            }
-            if let Some(note) = preview.images.note("Click Compare") {
-                card = card.child(label(note, ty::XS, t.muted_fg).wrap().w_full());
-            }
-        }
-        return card;
     }
     if batch_eligible(c) {
         let assign = id.clone();
         let key = format!("comment/assign/{id}");
-        card = card.child(ghost(t, &key, "Assign to agent")
+        card = card.child(ghost(t, &key, tr!("Assign to agent"))
             .on_press(move |s: &mut App| assign_menu(s, &key, vec![assign.clone()])));
         let marked = ed.comment_ui.marked.contains(&id);
         let mark = id.clone();
-        card = card.child(ghost(t, &format!("comment/mark/{id}"), if marked { "Unselect" } else { "Select for batch" })
+        card = card.child(ghost(t, &format!("comment/mark/{id}"), if marked { tr!("Unselect") } else { tr!("Select for batch") })
             .on_press(move |s: &mut App| {
                 if let Some(ed) = s.editor_mut() {
                     if ed.comment_ui.marked.contains(&mark) {
@@ -1214,7 +983,7 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
     let resolved = c.resolved_at.is_some();
     card.child(
         row().w_full().justify_end().child(
-            ghost(t, &format!("comment/resolve/{id}"), if resolved { "Reopen" } else { "Resolve" })
+            ghost(t, &format!("comment/resolve/{id}"), if resolved { tr!("Reopen") } else { tr!("Resolve") })
                 .on_press(move |s: &mut App| s.with_editor(|e, db| e.resolve_comment(db, &id, !resolved))),
         ),
     )
@@ -1231,7 +1000,7 @@ fn message_view(t: &Theme, ed: &Editor, thread: &str, message: &sheet_db::commen
 }
 
 fn author(author: &str) -> &str {
-    if author == "user" { "You" } else { author }
+    if author == "user" { tr!("You") } else { author }
 }
 
 #[cfg(test)]

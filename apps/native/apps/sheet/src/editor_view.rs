@@ -14,7 +14,7 @@ use crate::editor::{Editor, Gesture, IconFilter, LeftTab, RightTab, Tool};
 use crate::icons::{icon, solid};
 use crate::menu::{Item, Menu};
 use crate::theme::{Theme, mo, ty};
-use crate::widgets::{Notice, field_input, ghost, icon_button, label, modal, primary, toast, tool, vdivider};
+use crate::widgets::{Notice, field_input, ghost, icon_button, label, modal, primary, tool, vdivider, toast_with};
 #[cfg(not(target_os = "macos"))]
 use crate::widgets::{Seg, segmented};
 use sheet_render::{Paint, Skip};
@@ -24,6 +24,7 @@ pub(crate) mod navigation;
 mod macos;
 mod sidebars;
 use sidebars::Sidebar;
+use crate::files::{DropFiles, extension};
 
 #[cfg(not(target_os = "macos"))]
 const BAR: f32 = crate::window_material::HEADER;
@@ -40,8 +41,7 @@ const INDENT: f32 = 14.0;
 
 #[cfg(not(target_os = "macos"))]
 fn titlebar(t: &Theme, s: &App, ed: &Editor, chrome: rune::ChromeInsets, layers: bool, single_panel: bool) -> El {
-    // Flat chrome: plain icon buttons, flat tabs, and two 28pt actions on the right. Only
-    // Commit, when there is something to commit, takes colour.
+    // Flat chrome: plain icon buttons, flat tabs, and two 28pt actions on the right.
     let bar = row()
         .w_full()
         .h(BAR)
@@ -51,7 +51,7 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, chrome: rune::ChromeInsets, layers:
         .items_center()
         .window_drag();
     bar.child(crate::menu::file_button(t))
-        .child(bar_icon(t, "panel/left", "sidebar", layers, if layers { "Hide layers" } else { "Show layers" }).on_press(move |s: &mut App| {
+        .child(bar_icon(t, "panel/left", "sidebar", layers, if layers { tr!("Hide layers") } else { tr!("Show layers") }).on_press(move |s: &mut App| {
             if let Some(e) = s.editor_mut() {
                 e.prefer_layers = single_panel && !layers;
                 if !single_panel || !layers {
@@ -61,22 +61,28 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, chrome: rune::ChromeInsets, layers:
         }))
         .child(home_button(t))
         .child(el().w(1.0).h(16.0).mx(6.0).fill(t.line))
+        .children((!crate::LINKED).then(|| crate::breadcrumb::project(t, ed.files.as_ref().map(|f| &f.root), 140.0)))
+        .children(ed.git.branch.as_deref().map(|name| row().shrink().min_w(0.0).items_center().gap(2.0).child(crate::breadcrumb::slash(t)).child(crate::breadcrumb::branch(t, name, 140.0))))
         .child(crate::tabs::strip(t, s, Some(new_button(t)), ed.agent_motion.reduced.get()))
         .child(el().w(12.0))
         .children(page_button(t, ed, single_panel && layers))
-        .children(branch_button(t, ed))
         .children(play_button(t, ed, &s.prefs.shortcuts))
-        .child(crate::sharing::button(t, ed))
-        .child(commit_button(t, ed, &s.prefs.shortcuts).ml(2.0))
+        .children(connection(t, s, ed))
 }
 
+#[cfg(target_arch = "wasm32")]
+fn connection(t: &Theme, s: &App, ed: &Editor) -> Option<El> { Some(crate::web::button(t, s, ed)) }
+
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+fn connection(_: &Theme, _: &App, _: &Editor) -> Option<El> { None }
+
 fn home_button(t: &Theme) -> El {
-    bar_icon(t, "titlebar/home", "home", false, "All files").on_press(|s: &mut App| s.go_home())
+    bar_icon(t, "titlebar/home", "home", false, tr!("All files")).on_press(|s: &mut App| s.go_home())
 }
 
 #[cfg(not(target_os = "macos"))]
 fn new_button(t: &Theme) -> El {
-    bar_icon(t, "titlebar/new", "plus", false, "New design").on_press(|s: &mut App, tx: &mut Tx| {
+    bar_icon(t, "titlebar/new", "plus", false, tr!("New design")).on_press(|s: &mut App, tx: &mut Tx| {
         s.create();
         crate::tabs::reveal_active(s, tx);
     })
@@ -85,8 +91,8 @@ fn new_button(t: &Theme) -> El {
 fn page_button(t: &Theme, ed: &Editor, obscured: bool) -> Option<El> {
     if ed.selected.is_some() || ed.prototype.is_some() { return None; }
     let shown = ed.page_inspector && ed.right_open && !obscured;
-    Some(bar_icon(t, "titlebar/page", "file", shown, "Page colour and theme variables")
-        .label("Page and theme variables").checked(shown)
+    Some(bar_icon(t, "titlebar/page", "file", shown, tr!("Page colour and theme variables"))
+        .label(tr!("Page and theme variables")).checked(shown)
         .on_press(move |s: &mut App| {
             if shown {
                 if let Some(e) = s.editor_mut() { e.page_inspector = false; }
@@ -94,16 +100,6 @@ fn page_button(t: &Theme, ed: &Editor, obscured: bool) -> Option<El> {
                 open_right(s, RightTab::Design);
             }
         }))
-}
-
-fn branch_button(t: &Theme, ed: &Editor) -> Option<El> {
-    ed.branch.as_ref().map(|branch| {
-        #[cfg(target_os = "macos")]
-        let button = bar_icon(t, "titlebar/main", "branch", true, &format!("Editing {} · Return to Main", branch.name));
-        #[cfg(not(target_os = "macos"))]
-        let button = ghost(t, "titlebar/main", "Return to Main").help(format!("Editing {}", branch.name));
-        button.on_press(|s: &mut App| s.with_editor(|ed, db| ed.switch_branch(db, None)))
-    })
 }
 
 /// A 28pt titlebar icon: muted at rest, ink on hover or while `on`.
@@ -124,74 +120,12 @@ fn play_button(t: &Theme, ed: &Editor, keys: &Bindings) -> Option<El> {
     let button = row().key("titlebar/play").h(28.0).pl(8.0).pr(10.0).gap(5.0).radius(7.0).continuous_corners().items_center()
         .hover(t.hover).press(t.hover).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
         .hover_group_pointer()
-        .label(if playing { "Stop" } else { "Play" })
-        .help(if playing { "Stop playing  Esc".to_owned() } else { keys.hint(Command::Play, "Play selection") })
+        .label(if playing { tr!("Stop") } else { tr!("Play") })
+        .help(if playing { tr!("Stop playing  Esc").to_owned() } else { keys.hint(Command::Play, tr!("Play selection")) })
         .child(icon(if playing { "stop" } else { "play" }, 12.0, tint).group_color(t.ink))
-        .child(label(if playing { "Stop" } else { "Play" }, ty::SM, tint).group_color(t.ink));
+        .child(label(if playing { tr!("Stop") } else { tr!("Play") }, ty::SM, tint).group_color(t.ink));
     let button = if playing { button.fill(t.hover) } else { button };
     Some(button.on_press(|s: &mut App, tx: &mut Tx| s.toggle_play(tx)))
-}
-
-/// The titlebar's Commit button: records what is open (Main or the branch) in its history.
-fn commit_button(t: &Theme, ed: &Editor, keys: &Bindings) -> El {
-    let shape = row().key("commit/open").h(28.0).px(12.0).gap(5.0).radius(7.0).continuous_corners().items_center();
-    if !ed.dirty {
-        // Nothing to commit: quiet text, no slab.
-        return shape
-            .help("No changes since the last commit")
-            .child(icon("check", 12.0, t.muted_fg.alpha(0.55)))
-            .child(label("Committed", ty::SM, t.muted_fg.alpha(0.55)));
-    }
-    // The same glossy accent slab as every other primary action.
-    crate::widgets::accent_shell(t, shape)
-        .help(keys.hint(Command::Save, "Commit the design"))
-        .child(label("Commit", ty::SM, t.accent_fg))
-        .on_press(|s: &mut App, tx: &mut Tx| {
-            s.with_editor(|e, db| e.toggle_commit(db));
-            if s.editor().is_some_and(|e| e.committing) {
-                tx.focus("version-name", false);
-            }
-        })
-}
-
-/// The commit dialog: a message, what it goes to, and the last few commits there.
-fn commit_dialog(t: &Theme, ed: &Editor) -> El {
-    let input = text_input(&ed.version_name, ty::MEDIUM)
-        .key("version-name")
-        .w_full()
-        .color(t.ink)
-        .placeholder(format!("Version {}", ed.versions.len() + 1), t.muted_fg)
-        .label("Version name")
-        .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.version_name)))
-        .on_submit(|s: &mut App, _| s.with_editor(|e, db| e.save_version(db)));
-    let mut recent = col().w_full().gap(2.0);
-    for v in ed.versions.iter().take(4) {
-        recent = recent.child(
-            row().key(format!("commit/recent/{}", v.id)).w_full().h(26.0).gap(8.0).items_center()
-                .child(el().size(6.0, 6.0).radius(3.0).fill(t.muted_fg.alpha(0.6)))
-                .child(label(v.message.clone(), ty::SM, t.ink).truncate().grow(1.0).min_w(0.0))
-                .child(label(crate::panels::ago(v.created_at), ty::XS, t.muted_fg)),
-        );
-    }
-    if ed.versions.is_empty() {
-        recent = recent.child(label("No commits yet.", ty::XS, t.muted_fg));
-    }
-    col().w(420.0).padding(18.0).gap(12.0)
-        .child(label("Commit", ty::TITLE, t.ink))
-        .child(label("Records the design as it is now. Go back to any commit from History.", ty::SM, t.muted_fg).wrap().w_full())
-        .child(field_input(t, input, "version-name").h(34.0))
-        .child(col().w_full().gap(4.0).child(label("Recent", ty::LABEL, t.muted_fg)).child(recent))
-        .child(row().w_full().gap(6.0).pt(4.0)
-            .child(el().grow(1.0))
-            .child(ghost(t, "commit/cancel", "Cancel").on_press(|s: &mut App| {
-                if let Some(e) = s.editor_mut() {
-                    e.committing = false;
-                }
-            }))
-            .child(primary(t, "commit/save", "Commit").on_press(|s: &mut App, tx: &mut Tx| {
-                crate::widgets::bump(tx);
-                s.with_editor(|e, db| e.save_version(db));
-            })))
 }
 
 
@@ -345,11 +279,11 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
     });
     let mark = if has_kids {
         let fold_id = id.clone();
-        let action = if open { "Collapse" } else { "Expand" };
+        let action = if open { tr!("Collapse") } else { tr!("Expand") };
         mark.hit()
             .key(format!("layer-toggle/{id}"))
             .role("button")
-            .label(format!("{action} {name}")).help(if open { "Collapse layer" } else { "Expand layer · ⌥ click to expand all" })
+            .label(format!("{action} {name}")).help(if open { tr!("Collapse layer") } else { tr!("Expand layer · ⌥ click to expand all") })
             .expanded(open)
             .on_press(move |s: &mut App, tx: &mut Tx| s.with_editor(|e, db| e.toggle_collapsed(db, &fold_id, tx.mods().alt)))
     } else {
@@ -373,9 +307,9 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
         .a11y_selected(head);
     let item = if has_kids { item.expanded(open) } else { item };
     let item = if slot {
-        item.help("Select to paste here, or drop layers into this slot")
+        item.help(tr!("Select to paste here, or drop layers into this slot"))
     } else if bound {
-        item.help("Linked layer · edits override this instance only")
+        item.help(tr!("Linked layer · edits override this instance only"))
     } else if let Node::Element(e) = node && generic && e.tag != name {
         item.help(format!("{name} · <{}>", e.tag))
     } else {
@@ -419,7 +353,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
                         #[cfg(target_os = "macos")]
                         if !e.inspector_open() { tx.animated(); }
                         e.select_pointer(id, d.press_mods().shift);
-                        e.reveal_selection_now();
+                        e.go_to_selection();
                     }
                 }
                 Phase::Move => {
@@ -428,6 +362,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
                         e.layer_drop = None;
                         return;
                     }
+                    e.agent_motion.cancel_insert();
                     let rows = e.rows.clone();
                     let at = row_at as f32 + (d.y / LAYER_ROW).floor();
                     e.layer_drop = Some(if at < 0.0 {
@@ -464,7 +399,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
         })
         .child(mark)
         .child(text.key(format!("layer/{id}/name")).truncate().grow(1.0).min_w(0.0).opacity(if ed.doc.hidden_by(&id).is_some() { 0.5 } else { 1.0 }))
-        .children(slot.then(|| label(if kids.is_empty() { "Drop here" } else { "Slot" }, ty::XS, t.component).key(format!("layer/{id}/slot"))
+        .children(slot.then(|| label(if kids.is_empty() { tr!("Drop here") } else { tr!("Slot") }, ty::XS, t.component).key(format!("layer/{id}/slot"))
             .px(5.0).h(17.0).radius(5.0).fill(t.component.alpha(0.1))))
         .children(navigation::layer_controls(t, ed, &id, hovered || head))
 }
@@ -474,10 +409,10 @@ fn pages(t: &Theme, ed: &Editor, keys: &Bindings, page_control: Option<El>) -> E
     let expanded = ed.pages_expanded || ed.page_edit.is_some();
     let current = lists.pages.iter().find(|p| p.id == ed.page);
     let name = current.map_or("Page", |p| p.name.as_str());
-    let title = if expanded { "Pages" } else { name };
+    let title = if expanded { tr!("Pages") } else { name };
     let switch = row().key("pages/toggle").h(28.).min_w(0.).shrink().px(6.).gap(5.).radius(8.)
         .items_center().hover(t.hover).focusable(true).felt().expanded(expanded)
-        .label(format!("Pages · {name}")).help(if expanded { "Hide pages" } else { "Switch or add a page" })
+        .label(tr!("Pages · {{0}}", name)).help(if expanded { tr!("Hide pages") } else { tr!("Switch or add a page") })
         .children((!expanded && ed.agent_on_page(&ed.page, sheet_db::now_ms())).then(|| {
             crate::agent_motion::dither::dots("pages/active", 10., crate::agent_motion::dither::frame(ed.agent_motion.reduced.get()))
         }))
@@ -495,7 +430,7 @@ fn pages(t: &Theme, ed: &Editor, keys: &Bindings, page_control: Option<El>) -> E
     let mut header = row().w_full().h(36.).px(8.).items_center()
         .children(page_control).child(switch).child(el().grow(1.));
     if expanded {
-        header = header.child(bar_icon(t, "page/new", "plus", false, "Add a page")
+        header = header.child(bar_icon(t, "page/new", "plus", false, tr!("Add a page"))
             .on_press(|s: &mut App, tx: &mut Tx| {
                 s.with_editor(|e, db| e.add_page(db));
                 tx.scroll_to_bottom_instant("pages/list");
@@ -504,8 +439,8 @@ fn pages(t: &Theme, ed: &Editor, keys: &Bindings, page_control: Option<El>) -> E
         header = header.children(navigation::fold_button(t, ed));
     }
     if ed.layer_find.is_none() {
-        header = header.child(bar_icon(t, "layers/find", "search", false, &keys.hint(Command::Find, "Find layers"))
-            .label("Find layers").on_press(navigation::open_find));
+        header = header.child(bar_icon(t, "layers/find", "search", false, &keys.hint(Command::Find, tr!("Find layers")))
+            .label(tr!("Find layers")).on_press(navigation::open_find));
     }
     let section_box = col().key("pages").w_full().min_h(36.).shrink().child(header);
     if !expanded { return section_box; }
@@ -550,7 +485,7 @@ fn page_row(t: &Theme, ed: &Editor, i: usize) -> El {
             text_input(edit, ty::SM)
                 .key(format!("{key}/name"))
                 .autofocus()
-                .label("Page name")
+                .label(tr!("Page name"))
                 .w_full()
                 .color(t.ink)
                 .on_edit(|s: &mut App| s.editor_edit(|e| e.page_edit.as_mut().map(|(_, edit)| edit)))
@@ -568,7 +503,7 @@ fn page_row(t: &Theme, ed: &Editor, i: usize) -> El {
                 .focusable(true).label(page.name.clone()).a11y_selected(on)
                 .fill(if on { t.field } else { Color::TRANSPARENT })
                 .hover(t.hover)
-                .help("Double-click to rename. Right-click for more.")
+                .help(tr!("Double-click to rename. Right-click for more."))
                 .on_press(move |s: &mut App| {
                     s.with_editor(|e, db| {
                         e.rename_page(db);
@@ -609,22 +544,22 @@ fn page_menu(page: &sheet_model::PageId, deletable: bool, at: crate::menu::Ancho
         "delete" => s.with_editor(|e, db| e.delete_page(db, &page)),
         _ => {}
     })
-    .item(Item::new("rename", "Rename").icon(&solid::PENCIL))
+    .item(Item::new("rename", tr!("Rename")).icon(&solid::PENCIL))
     .separator()
-    .item(Item::new("delete", "Delete page").icon(&solid::TRASH).enabled(deletable).destructive())
+    .item(Item::new("delete", tr!("Delete page")).icon(&solid::TRASH).enabled(deletable).destructive())
 }
 
 fn layers(t: &Theme, ed: &Editor, keys: &Bindings, page_control: Option<El>) -> El {
     let tree = if ed.rows.is_empty() {
         row().key("empty/frame").w_full().h(32.).px(8.).gap(8.).items_center().radius(8.).hover(t.hover)
-            .focusable(true).felt().label("Add Desktop frame").help(keys.hint(Command::Frame, "Desktop · 1440 × 900 · More sizes"))
-            .child(icon("plus", 15., t.muted_fg)).child(label("Add Desktop frame", ty::SM, t.muted_fg))
+            .focusable(true).felt().label(tr!("Add Desktop frame")).help(keys.hint(Command::Frame, tr!("Desktop · 1440 × 900 · More sizes")))
+            .child(icon("plus", 15., t.muted_fg)).child(label(tr!("Add Desktop frame"), ty::SM, t.muted_fg))
             .on_press(|s: &mut App| s.with_editor(|e, db| e.add_frame(db, 1440., 900., "Desktop")))
     } else {
         let top_level = matches!(ed.layer_drop, Some(None));
         col().w_full()
             .child(
-                col().key("layer-rows").role("tree").label_static("Layers").w_full().growth(GrowthSpec::default())
+                col().key("layer-rows").role("tree").label_static(tr!("Layers")).w_full().growth(GrowthSpec::default())
                     .on_a11y_action(|s: &mut App, key, action, _| {
                         let Some(id) = key.strip_prefix("layer/") else { return false };
                         let Some(ed) = s.editor_mut() else { return false };
@@ -632,7 +567,7 @@ fn layers(t: &Theme, ed: &Editor, keys: &Bindings, page_control: Option<El>) -> 
                             return false;
                         }
                         ed.select(Some(id.to_owned()));
-                        ed.reveal_selection_now();
+                        ed.go_to_selection();
                         true
                     })
                     .virtual_rows(
@@ -661,7 +596,7 @@ fn components(t: &Theme, ed: &Editor, height: f32) -> El {
     let empty = ed.doc.components.is_empty();
     let open = !empty && !ed.components_collapsed;
     let selected = ed.can_define_component();
-    let add = bar_icon(t, "component/new", "plus", false, "New component").on_press(move |s: &mut App| {
+    let add = bar_icon(t, "component/new", "plus", false, tr!("New component")).on_press(move |s: &mut App| {
         let m = Menu::new("component/new", |s: &mut App, picked, tx| {
             let cmd = match picked {
                 "blank" => Command::NewComponent,
@@ -671,17 +606,17 @@ fn components(t: &Theme, ed: &Editor, height: f32) -> El {
             };
             cmd.run(s, tx);
         })
-        .item(Item::new("blank", "New component").icon(&solid::COMPONENT).keys(&s.prefs.shortcuts, Command::NewComponent))
-        .item(Item::new("selection", "From selection").icon(&solid::LAYERS).keys(&s.prefs.shortcuts, Command::Component).enabled(selected))
-        .item(Item::new("paste", "Paste JSX or TSX").icon(&solid::CODE_XML).keys(&s.prefs.shortcuts, Command::PasteComponent));
+        .item(Item::new("blank", tr!("New component")).icon(&solid::COMPONENT).keys(&s.prefs.shortcuts, Command::NewComponent))
+        .item(Item::new("selection", tr!("From selection")).icon(&solid::LAYERS).keys(&s.prefs.shortcuts, Command::Component).enabled(selected))
+        .item(Item::new("paste", tr!("Paste JSX or TSX")).icon(&solid::CODE_XML).keys(&s.prefs.shortcuts, Command::PasteComponent));
         s.open_menu(m);
     });
     let title = row().h(28.).items_center().gap(8.).px(8.).radius(8.)
         .child(icon(if empty { "component" } else if open { "chevron-down" } else { "chevron-right" }, 14., t.muted_fg))
-        .child(label("Components", ty::SM, if open { t.ink } else { t.muted_fg }));
+        .child(label(tr!("Components"), ty::SM, if open { t.ink } else { t.muted_fg }));
     let title = if empty { title } else {
         title.key("components/toggle").hover(t.hover).focusable(true).felt().expanded(open)
-            .label("Components").help(if open { "Collapse components" } else { "Show components" })
+            .label(tr!("Components")).help(if open { tr!("Collapse components") } else { tr!("Show components") })
             .on_press(move |s: &mut App| {
                 if let Some(e) = s.editor_mut() { e.components_collapsed = open; }
             })
@@ -694,7 +629,7 @@ fn components(t: &Theme, ed: &Editor, height: f32) -> El {
             .group_fill(t.muted_fg.alpha(0.45)));
     let panel = col().key("components/panel").w_full();
     if !open { return panel.child(grip).child(header); }
-    let grip = grip.hit().cursor(Cursor::ResizeNs).label("Resize components").hover_group_pointer()
+    let grip = grip.hit().cursor(Cursor::ResizeNs).label(tr!("Resize components")).hover_group_pointer()
         .on_drag(|s: &mut App, d: &mut Drag, _tx: &mut Tx| {
             let now = s.prefs.components_h;
             let Some(e) = s.editor_mut() else { return };
@@ -732,8 +667,8 @@ fn components(t: &Theme, ed: &Editor, height: f32) -> El {
 
 fn insert_destination(ed: &Editor) -> String {
     match ed.place_insert(0., 0.).0 {
-        Some(id) if ed.slots.contains(&id) => format!("{} · slot", ed.slot_name(&id).unwrap_or("Selected")),
-        Some(id) => format!("{} · free position", ed.doc.layer_name(&id)),
+        Some(id) if ed.slots.contains(&id) => tr!("{{0}} · slot", ed.slot_name(&id).unwrap_or(tr!("Selected"))),
+        Some(id) => tr!("{{0}} · free position", ed.doc.layer_name(&id)),
         None => ed.doc.metadata.page_one_name.clone().unwrap_or_else(|| sheet_model::pages::IMPLICIT_PAGE_NAME.into()),
     }
 }
@@ -751,7 +686,7 @@ fn component_row(t: &Theme, ed: &Editor, i: usize) -> El {
             text_input(edit, ty::SM)
                 .key(key.clone())
                 .autofocus()
-                .label("Component name")
+                .label(tr!("Component name"))
                 .w_full()
                 .color(t.ink)
                 .on_edit(|s: &mut App| s.editor_edit(|e| e.component_edit.as_mut().map(|(_, edit)| edit)))
@@ -765,15 +700,15 @@ fn component_row(t: &Theme, ed: &Editor, i: usize) -> El {
     let generic = matches!(c.name.as_str(), "div" | "span" | "a" | "p" | "svg" | "nav" | "button");
     el().w_full().pb(1.0).child(
         row().key(format!("component/{}", c.id)).w_full().h(LAYER_ROW).px(6.0).gap(7.0).items_center().radius(6.0).hover(t.component.alpha(0.08)).focusable(true).felt().press_scale(mo::PRESS)
-            .help("Drag to insert · click to find the next use · right-click for more")
+            .help(tr!("Drag to insert · click to find the next use · right-click for more"))
             .child(el().size(14.0, 14.0).center().child(icon("component", 12.0, t.component)))
             .child(label(c.name.clone(), ty::SM, t.ink).truncate().grow(1.0).min_w(0.0))
             .children(c.source().map(|source| icon("code-xml", 14.0, t.muted_fg).help(format!("{} · {}", source.path, source.symbol))))
             .children((duplicate || generic).then(|| icon("warning-triangle", 13.0, t.destructive)
-                .help(if duplicate { "Another component has this name" } else { "Name this component for what it does" })))
+                .help(if duplicate { tr!("Another component has this name") } else { tr!("Name this component for what it does") })))
             .child(label(format!("{uses}"), ty::MONO_XS, t.muted_fg).px(5.0).h(16.0).radius(5.0).fill(t.field))
             .child(el().key(format!("component/{id}/insert")).size(22.0, 22.0).radius(6.0).center().hover(t.component.alpha(0.12))
-            .focusable(true).label(format!("Insert {} instance", c.name)).help(format!("Insert {} into {}", c.name, insert_destination(ed)))
+            .focusable(true).label(tr!("Insert {{0}} instance", c.name)).help(tr!("Insert {{0}} into {{1}}", c.name, insert_destination(ed)))
                 .child(icon("plus", 14.0, t.component))
                 .on_press(move |s: &mut App| s.with_editor(|e, db| e.insert_instance(db, &insert_id))))
             .on_press(move |s: &mut App| s.with_editor(|e, db| e.go_to_component(db, &id)))
@@ -837,21 +772,21 @@ fn component_menu(id: &str, at: crate::menu::Anchor) -> Menu {
         "delete" => s.with_editor(|e, db| e.delete_component(db, &id)),
         _ => {}
     })
-    .item(Item::new("insert", "Insert instance").icon(&solid::PLUS))
-    .item(Item::new("rename", "Rename").icon(&solid::PENCIL))
-    .item(Item::new("tsx", "Copy as TSX").icon(&solid::CODE_XML))
-    .item(Item::new("code", "Copy as HTML").icon(&solid::CODE_XML))
+    .item(Item::new("insert", tr!("Insert instance")).icon(&solid::PLUS))
+    .item(Item::new("rename", tr!("Rename")).icon(&solid::PENCIL))
+    .item(Item::new("tsx", tr!("Copy as TSX")).icon(&solid::CODE_XML))
+    .item(Item::new("code", tr!("Copy as HTML")).icon(&solid::CODE_XML))
     .separator()
-    .item(Item::new("delete", "Delete component").icon(&solid::TRASH).destructive())
+    .item(Item::new("delete", tr!("Delete component")).icon(&solid::TRASH).destructive())
 }
 
 fn left_panel(t: &Theme, ed: &Editor, keys: &Bindings, width: f32, components_h: f32, page_control: Option<El>) -> El {
-    let mut tabs = sidebars::tabs("left-tabs", "Navigator").w_full().px(10.);
+    let mut tabs = sidebars::tabs("left-tabs", tr!("Navigator")).w_full().px(10.);
     for (tab, key, glyph, name) in [
-        (LeftTab::Layers, "left-tabs/layers", "layers", "Layers"),
-        (LeftTab::Assets, "left-tabs/assets", "images", "Assets"),
-        (LeftTab::Icons, "left-tabs/icons", "shapes", "Icons"),
-        (LeftTab::Shaders, "left-tabs/shaders", "sparkles", "Shaders"),
+        (LeftTab::Layers, "left-tabs/layers", "layers", tr!("Layers")),
+        (LeftTab::Assets, "left-tabs/assets", "images", tr!("Assets")),
+        (LeftTab::Icons, "left-tabs/icons", "shapes", tr!("Icons")),
+        (LeftTab::Shaders, "left-tabs/shaders", "sparkles", tr!("Shaders")),
     ] {
         tabs = tabs.child(sidebars::tab(t, "left-tabs/pill", key, glyph, name, ed.left == tab)
             .on_press(move |s: &mut App| s.with_editor(|e, db| {
@@ -899,7 +834,7 @@ fn comments_label(ed: &Editor) -> (String, bool) {
     let open = ed.comments.iter().filter(|c| c.resolved_at.is_none()).count();
     let unanswered = ed.comments.iter().any(|c| c.author != "user" && c.resolved_at.is_none()
         && c.messages.last().is_some_and(|m| m.author != "user"));
-    let comments_label = if unanswered { format!("Comments {open} ·") } else if open > 0 { format!("Comments {open}") } else { "Comments".into() };
+    let comments_label = if unanswered { tr!("Comments {{0}} ·", open) } else if open > 0 { tr!("Comments {{0}}", open) } else { tr!("Comments").into() };
     (comments_label, unanswered)
 }
 
@@ -907,10 +842,10 @@ fn comments_label(ed: &Editor) -> (String, bool) {
 fn right_tabs(t: &Theme, ed: &Editor) -> El {
     let (comments_label, unanswered) = comments_label(ed);
     let segs = vec![
-        Seg { id: "design".into(), icon: None, label: "Design".into(), help: None },
-        Seg { id: "comments".into(), icon: None, label: comments_label, help: unanswered.then_some("Agent feedback is waiting for your reply.".into()) },
-        Seg { id: "history".into(), icon: None, label: "History".into(), help: None },
-        Seg { id: "export".into(), icon: None, label: "Export".into(), help: None },
+        Seg { id: "design".into(), icon: None, label: tr!("Design").into(), help: None },
+        Seg { id: "comments".into(), icon: None, label: comments_label, help: unanswered.then_some(tr!("Agent feedback is waiting for your reply.").into()) },
+        Seg { id: "history".into(), icon: None, label: tr!("History").into(), help: None },
+        Seg { id: "export".into(), icon: None, label: tr!("Export").into(), help: None },
     ];
     let chosen = match ed.right {
         RightTab::Design => "design",
@@ -956,13 +891,13 @@ fn frame_menu() -> Menu {
             s.with_editor(|e, db| e.add_preset_frame(db, preset));
         }
     })
-    .heading("Free frame · add Auto layout for flow")
-    .item(Item::new("quick:Desktop", "Desktop").detail("1440 × 900"))
+    .heading(tr!("Free frame · add Auto layout for flow"))
+    .item(Item::new("quick:Desktop", tr!("Desktop")).detail("1440 × 900"))
     .item(Item::new(format!("quick:{}", phone.name), phone.name).detail(format!("{} × {}", phone.width, phone.height)));
     for g in sheet_model::frames::FRAME_PRESET_GROUPS {
-        m = m.separator().heading(g.label);
+        m = m.separator().heading(crate::i18n::text(g.label));
         for p in g.presets {
-            m = m.item(Item::new(format!("frame:{}", p.name), p.name).detail(format!("{} × {}", p.width, p.height)));
+            m = m.item(Item::new(format!("frame:{}", p.name), crate::i18n::text(p.name)).detail(format!("{} × {}", p.width, p.height)));
         }
     }
     m
@@ -980,7 +915,7 @@ fn toolbar(t: &Theme, ed: &Editor, keys: &Bindings) -> El {
         t.accent_fg.b.to_bits(),
         t.accent_fg.a.to_bits(),
     );
-    memo("toolbar", (active, t.dark, t.vibrant_window(), accent_key, keys), || {
+    memo("toolbar", (active, t.dark, t.vibrant_window(), accent_key, keys, crate::i18n::current()), || {
         let pick = |kind: Tool| {
             move |s: &mut App, _tx: &mut Tx| {
                 s.with_editor(|e, db| e.set_tool(db, kind));
@@ -992,19 +927,19 @@ fn toolbar(t: &Theme, ed: &Editor, keys: &Bindings) -> El {
         #[cfg(not(target_os = "macos"))]
         let bar = crate::theme::glass(t, bar, 24.0, crate::lens::Glass::chrome(t.dark));
         bar
-            .child(tool(t, "tool/select", "pointer", active == Tool::Select).help(keys.hint(Command::Select, "Select")).on_press(pick(Tool::Select)))
-            .child(tool(t, "tool/hand", "hand", active == Tool::Hand).help(keys.hint(Command::Hand, "Hand")).on_press(pick(Tool::Hand)))
+            .child(tool(t, "tool/select", "pointer", active == Tool::Select).help(keys.hint(Command::Select, tr!("Select"))).on_press(pick(Tool::Select)))
+            .child(tool(t, "tool/hand", "hand", active == Tool::Hand).help(keys.hint(Command::Hand, tr!("Hand"))).on_press(pick(Tool::Hand)))
             .child(el().w(4.0))
             .child(vdivider(t))
             .child(el().w(4.0))
-            .child(tool(t, "tool/frame", "hash", false).help(keys.hint(Command::Frame, "Frame")).on_press(|s: &mut App| s.open_frame_menu()))
-            .child(tool(t, "tool/rect", "square", active == Tool::Rect).help(keys.hint(Command::Rectangle, "Rectangle")).on_press(pick(Tool::Rect)))
-            .child(tool(t, "tool/pen", "pen-tool", active == Tool::Pen).help(keys.hint(Command::Pen, "Pen")).on_press(pick(Tool::Pen)))
-            .child(tool(t, "tool/text", "type", active == Tool::Text).help(keys.hint(Command::Text, "Text")).on_press(pick(Tool::Text)))
+            .child(tool(t, "tool/frame", "hash", false).help(keys.hint(Command::Frame, tr!("Frame"))).on_press(|s: &mut App| s.open_frame_menu()))
+            .child(tool(t, "tool/rect", "square", active == Tool::Rect).help(keys.hint(Command::Rectangle, tr!("Rectangle"))).on_press(pick(Tool::Rect)))
+            .child(tool(t, "tool/pen", "pen-tool", active == Tool::Pen).help(keys.hint(Command::Pen, tr!("Pen"))).on_press(pick(Tool::Pen)))
+            .child(tool(t, "tool/text", "type", active == Tool::Text).help(keys.hint(Command::Text, tr!("Text"))).on_press(pick(Tool::Text)))
             .child(el().w(4.0))
             .child(vdivider(t))
             .child(el().w(4.0))
-            .child(tool(t, "tool/comment", "comment", active == Tool::Comment).help(keys.hint(Command::Comment, "Comment")).on_press(|s: &mut App| s.with_editor(|e, db| e.begin_comment_mode(db))))
+            .child(tool(t, "tool/comment", "comment", active == Tool::Comment).help(keys.hint(Command::Comment, tr!("Comment"))).on_press(|s: &mut App| s.with_editor(|e, db| e.begin_comment_mode(db))))
     })
 }
 
@@ -1019,7 +954,7 @@ fn zoom_pill(t: &Theme, ed: &Editor, keys: &Bindings) -> El {
     #[cfg(not(target_os = "macos"))]
     let pill = crate::theme::glass(t, pill.h(40.0).px(6.0).radius(20.0).continuous_corners(), 20.0, crate::lens::Glass::chrome(t.dark));
     pill
-        .child(stepper("zoom/out", "minus", &keys.hint(Command::ZoomOut, "Zoom out")).on_press(|s: &mut App| {
+        .child(stepper("zoom/out", "minus", &keys.hint(Command::ZoomOut, tr!("Zoom out"))).on_press(|s: &mut App| {
             if let Some(e) = s.editor_mut() {
                 let c = [e.viewport[2] / 2.0, e.viewport[3] / 2.0];
                 e.zoom_about(c, 1.0 / crate::editor::ZOOM_STEP);
@@ -1027,7 +962,7 @@ fn zoom_pill(t: &Theme, ed: &Editor, keys: &Bindings) -> El {
         }))
         .child(
             row().key("zoom/menu").h(28.0).w(52.0).radius(6.0).center().hover(t.hover).focusable(true).felt().motion(mo::HOVER)
-                .label("Zoom")
+                .label(tr!("Zoom"))
                 .child(label(pct, if cfg!(target_os = "macos") { ty::MEDIUM } else { ty::MONO_SM }, t.ink))
                 .on_press(|s: &mut App| {
                     let Some(ed) = s.editor() else { return };
@@ -1047,8 +982,8 @@ fn zoom_pill(t: &Theme, ed: &Editor, keys: &Bindings) -> El {
                             e.zoom_about(c, z / e.zoom);
                         }
                     })
-                    .item(Item::new("fit", "Zoom to fit").keys(&s.prefs.shortcuts, Command::Fit))
-                    .item(Item::new("selection", "Zoom to selection").keys(&s.prefs.shortcuts, Command::ZoomSelection).enabled(selection))
+                    .item(Item::new("fit", tr!("Zoom to fit")).keys(&s.prefs.shortcuts, Command::Fit))
+                    .item(Item::new("selection", tr!("Zoom to selection")).keys(&s.prefs.shortcuts, Command::ZoomSelection).enabled(selection))
                     .separator()
                     .item(Item::new("0.5", "50%").checked(percent == 50))
                     .item(Item::new("1", "100%").keys(&s.prefs.shortcuts, Command::ActualSize).checked(percent == 100))
@@ -1056,7 +991,7 @@ fn zoom_pill(t: &Theme, ed: &Editor, keys: &Bindings) -> El {
                     s.open_menu(menu);
                 }),
         )
-        .child(stepper("zoom/in", "plus", &keys.hint(Command::ZoomIn, "Zoom in")).on_press(|s: &mut App| {
+        .child(stepper("zoom/in", "plus", &keys.hint(Command::ZoomIn, tr!("Zoom in"))).on_press(|s: &mut App| {
             if let Some(e) = s.editor_mut() {
                 let c = [e.viewport[2] / 2.0, e.viewport[3] / 2.0];
                 e.zoom_about(c, crate::editor::ZOOM_STEP);
@@ -1070,24 +1005,23 @@ fn layer_menu(ed: &Editor, keys: &Bindings, at: rune::PointerPress) -> Menu {
     let movable = any && ed.selection().all(|id| ed.can_move(id));
     let item = |cmd: Command, title: &str| Item::new(cmd.id(), title).keys(keys, cmd);
     Menu::new(at, |s: &mut App, id, tx| s.layer_action(id, tx))
-        .item(item(Command::Copy, "Copy").icon(&solid::COPY).enabled(any))
-        .item(item(Command::Paste, "Paste").icon(&solid::PASTE))
-        .item(item(Command::PasteLocal, "Paste HTML with local CSS").icon(&solid::CODE_XML))
-        .item(item(Command::React, "Copy as React").icon(&solid::ATOM))
-        .item(item(Command::Tailwind, "Copy as Tailwind").icon(&solid::WIND))
-        .item(item(Command::Duplicate, "Duplicate").icon(&solid::COPY_PLUS).enabled(movable))
+        .item(item(Command::Copy, tr!("Copy")).icon(&solid::COPY).enabled(any))
+        .item(item(Command::Paste, tr!("Paste")).icon(&solid::PASTE))
+        .item(item(Command::PasteLocal, tr!("Paste HTML with local CSS")).icon(&solid::CODE_XML))
+        .item(item(Command::Duplicate, tr!("Duplicate")).icon(&solid::COPY_PLUS).enabled(movable))
         .separator()
-        .item(item(Command::Group, "Group").icon(&solid::GROUP).enabled(movable))
-        .item(item(Command::Wrap, "Wrap in auto layout").icon(&solid::FRAME).enabled(movable))
-        .item(item(Command::Ungroup, "Ungroup").icon(&solid::UNGROUP).enabled(movable && ed.selected_instance().is_none()))
-        .item(item(Command::Forward, "Bring forward").icon(&solid::BRING_FRONT).enabled(movable))
-        .item(item(Command::Backward, "Send backward").icon(&solid::SEND_BACK).enabled(movable))
+        .item(item(Command::Group, tr!("Group")).icon(&solid::GROUP).enabled(movable))
+        .item(item(Command::Wrap, tr!("Wrap in auto layout")).icon(&solid::FRAME).enabled(movable))
+        .item(item(Command::Ungroup, tr!("Ungroup")).icon(&solid::UNGROUP).enabled(movable && ed.selected_instance().is_none()))
+        .item(item(Command::Forward, tr!("Bring forward")).icon(&solid::BRING_FRONT).enabled(movable))
+        .item(item(Command::Backward, tr!("Send backward")).icon(&solid::SEND_BACK).enabled(movable))
         .separator()
-        .item(item(Command::Component, "Create component").icon(&solid::COMPONENT).enabled(ed.can_define_component()))
-        .item(item(Command::Detach, "Detach instance").icon(&solid::INSTANCE_DETACH).enabled(ed.selected_instance().is_some_and(|(i, _)| ed.can_move(&i.root_id))))
-        .item(item(Command::CommentSelection, "Comment").icon(&solid::MESSAGE_SQUARE).enabled(any))
+        .item(item(Command::Component, tr!("Create component")).icon(&solid::COMPONENT).enabled(ed.can_define_component()))
+        .item(item(Command::Detach, tr!("Detach instance")).icon(&solid::INSTANCE_DETACH).enabled(ed.selected_instance().is_some_and(|(i, _)| ed.can_move(&i.root_id))))
+        .item(item(Command::CommentSelection, tr!("Comment")).icon(&solid::MESSAGE_SQUARE).enabled(any))
+        .item(item(Command::ExportPng, tr!("Export as PNG…")).icon(&solid::IMAGE).enabled(any && ed.additional_selection.is_empty()))
         .separator()
-        .item(item(Command::Delete, "Delete").icon(&solid::TRASH).enabled(movable).destructive())
+        .item(item(Command::Delete, tr!("Delete")).icon(&solid::TRASH).enabled(movable).destructive())
 }
 
 impl App {
@@ -1171,9 +1105,11 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
         .children(crate::inspector::text_range_bar(t, ed))
         .child(dock
             .child(match &ed.status {
-                Some(msg) => toast(t, "status", msg, Notice::of(msg), |s: &mut App| {
+                Some(msg) => toast_with(t, "status", ed.status_text(msg), Notice::of(msg), ed.files.as_ref()
+                    .filter(|f| f.conflicted() && msg.starts_with("Files not synced"))
+                    .map(|_| ghost(t, "status/resolve", tr!("Resolve…")).on_press(crate::repository::resolve)), |s: &mut App| {
                     if let Some(e) = s.editor_mut() {
-                        e.status = None;
+                        e.set_notice(None);
                     }
                 }),
                 None => el(),
@@ -1191,20 +1127,6 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     } else {
         center = center.child(crate::prototype::play_bar(t, ed));
     }
-    // Keep the same bottom-right anchor when the live toast expands. Leave the
-    // toolbar usable where a full sharing panel doesn't fit alongside it.
-    #[cfg(target_os = "macos")]
-    let (right, bottom) = {
-        let right = layout.floating.map_or(14., |width| width + 28.);
-        let room = (layout.canvas - 306. - layout.inspector.unwrap_or_default() + layout.layers.unwrap_or_default()) * 0.5;
-        (right, if room >= right + 380. && !playing { 16. } else { 76. })
-    };
-    #[cfg(not(target_os = "macos"))]
-    let (right, bottom) = (14., if stack_zoom { 118. } else { 76. });
-    let height = cx.window_height() - GUTTER * 2. - bottom - 16.;
-    #[cfg(not(target_os = "macos"))]
-    let height = height - BAR;
-    center = center.children(crate::sharing::panel(t, ed, layout.canvas - right - 14., height, right, bottom));
     #[cfg(target_os = "macos")]
     let mut root = macos::workspace(t, s, ed, cx, &layout, center);
     #[cfg(not(target_os = "macos"))]
@@ -1216,23 +1138,9 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     if let Some(preview) = &ed.reset_preview {
         root = root.child(crate::component_props::reset_dialog(t, preview));
     }
-    if ed.committing {
-        root = root.child(modal(t, "commit", commit_dialog(t, ed), |s: &mut App| {
-            if let Some(e) = s.editor_mut() {
-                e.committing = false;
-            }
-        }));
-    }
     if let Some(d) = &ed.svg_draft {
         // No dismiss on the backdrop: a stray click must not throw away pasted markup.
         root = root.child(modal(t, "svg", crate::inspector::svg_dialog(t, d), |_: &mut App| {}));
-    }
-    if ed.review.is_some() && let Some(r) = crate::panels::review(t, ed, cx.window_size()) {
-        root = root.child(modal(t, "review", r, |s: &mut App| {
-            if let Some(e) = s.editor_mut() {
-                e.review = None;
-            }
-        }));
     }
     if let Some(review) = &ed.visual_review {
         root = root.child(crate::repository::dialog(t, review, cx.window_size()));
@@ -1270,13 +1178,13 @@ fn icons(t: &Theme, ed: &Editor) -> El {
             .key("icon-search")
             .w_full()
             .color(t.ink)
-            .placeholder("Search icons", t.muted_fg)
-            .label("Search icons")
+            .placeholder(tr!("Search icons"), t.muted_fg)
+            .label(tr!("Search icons"))
             .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.icon_query))),
         "icon-search",
     );
     let mut libs = row().gap(2.0);
-    let filters = [(IconFilter::All, "All".to_owned())]
+    let filters = [(IconFilter::All, tr!("All").to_owned())]
         .into_iter()
         .chain(sheet_icons::Library::ALL.map(|l| (IconFilter::Library(l), l.label().to_owned())))
         .chain([(IconFilter::Svg, "SVG".to_owned())]);
@@ -1298,10 +1206,10 @@ fn icons(t: &Theme, ed: &Editor) -> El {
     let query = &ed.icon_query.text;
     let ink = t.ink;
     let hover = t.hover;
-    let grid = memo("icon-grid", (query, library, t.dark), || {
+    let grid = memo("icon-grid", (query, library, t.dark, crate::i18n::current()), || {
         let found = std::rc::Rc::new(sheet_icons::search(query, library, usize::MAX));
         if found.is_empty() {
-            return label("No icons match.", ty::SM, ink.alpha(0.5)).px(12.0);
+            return label(tr!("No icons match."), ty::SM, ink.alpha(0.5)).px(12.0);
         }
         let keys = found.clone();
         col().w_full().gap(2.0).px(8.0).pb(12.0)
@@ -1330,9 +1238,9 @@ fn icons(t: &Theme, ed: &Editor) -> El {
 }
 
 pub(crate) fn upload_assets(_: &mut App, tx: &mut Tx) {
-    let options = rune::FileDialogOptions { title: "Upload assets".into(), ..Default::default() }.filter("Images", &["png", "jpg", "jpeg", "gif", "webp"]);
-    tx.open_files(options, |s: &mut App, result, _| match result {
-        Ok(Some(paths)) => s.with_editor(|e, db| e.import_images(db, &paths, None)),
+    let options = rune::FileDialogOptions { title: tr!("Upload assets").into(), ..Default::default() }.filter("Images", &["png", "jpg", "jpeg", "gif", "webp"]);
+    crate::files::pick(tx, options, |s: &mut App, result, _| match result {
+        Ok(Some(files)) => s.with_editor(|e, db| e.import_images(db, &files, None)),
         Ok(None) => {}
         Err(err) => {
             if let Some(e) = s.editor_mut() {
@@ -1344,9 +1252,9 @@ pub(crate) fn upload_assets(_: &mut App, tx: &mut Tx) {
 
 /// The Assets tab: upload files or insert a file already in the library.
 fn assets(t: &Theme, ed: &Editor, width: f32) -> El {
-    let upload = primary(t, "assets/upload", "Upload assets").on_press(upload_assets);
+    let upload = primary(t, "assets/upload", tr!("Upload assets")).on_press(upload_assets);
     let grid = if ed.assets.is_empty() {
-        col().w_full().px(12.0).child(label("Upload an image.", ty::XS, t.muted_fg).wrap().w_full())
+        col().w_full().px(12.0).child(label(tr!("Upload an image."), ty::XS, t.muted_fg).wrap().w_full())
     } else {
         // Only the rows in view are built, so a library of thousands opens as fast as one of ten.
         let ids = {
@@ -1388,13 +1296,23 @@ fn asset_row(t: &Theme, ed: &Editor, i: usize, columns: usize) -> El {
         let (item, del) = (a.clone(), a.id.clone());
         cells = cells.child(
             col().key(format!("asset/{}", a.id)).gap(4.0)
-                .child(tile.focusable(true).help(format!("{} · {} KB", a.name, a.size / 1024)).on_press(move |s: &mut App| s.with_editor(|e, db| e.insert_asset(db, &item))))
+                .child(tile.focusable(true).help(tr!("{{0}} · {{1}} KB", a.name, a.size / 1024)).on_press(move |s: &mut App| s.with_editor(|e, db| e.insert_asset(db, &item))))
                 .child(row().w(w).h(16.0).items_center().gap(4.0)
                     .child(label(a.name.clone(), ty::XS, t.muted_fg).truncate().grow(1.0).min_w(0.0))
-                    .child(el().child(crate::icons::icon("trash", 14.0, t.muted_fg)).key(format!("asset-delete/{}", a.id)).help("Delete this asset").on_press(move |s: &mut App| s.with_editor(|e, db| e.delete_asset(db, &del))))),
+                    .child(el().child(crate::icons::icon("trash", 14.0, t.muted_fg)).key(format!("asset-delete/{}", a.id)).help(tr!("Delete this asset")).on_press(move |s: &mut App| s.with_editor(|e, db| e.delete_asset(db, &del))))),
         );
     }
     cells
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn shader_tile(frame: &rune::Pixels, w: f32, h: f32) -> El {
+    el().size(w, h).pixels_fit(frame, rune::SurfaceFit::Fill)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn shader_tile(frame: &rune::ElementShader, w: f32, h: f32) -> El {
+    el().size(w, h).shader(frame.clone())
 }
 
 /// Keep the gallery usable when the CPU painter can't show live shaders.
@@ -1402,14 +1320,14 @@ fn shaders(t: &Theme, ed: &Editor) -> El {
     let (w, h) = crate::editor::GALLERY_TILE;
     let mut grid = row().w_full().flex_wrap().gap(8.0).px(12.0).py(12.0);
     if ed.shader_frames.gallery.is_empty() {
-        grid = grid.child(label("Shader previews need a compatible GPU. You can still add and edit shaders.", ty::SM, t.muted_fg).wrap().w_full());
+        grid = grid.child(label(tr!("Shader previews need a compatible GPU. You can still add and edit shaders."), ty::SM, t.muted_fg).wrap().w_full());
     }
     for shader in sheet_shaders::all() {
         let name = shader.name.clone();
         let item = if let Some(px) = ed.shader_frames.gallery.get(shader.name.as_str()) {
             col().gap(4.0)
                 .child(el().size(w, h).radius(8.0).clip_rounded(8.0).fill(t.well)
-                    .child(el().size(w, h).pixels_fit(px, rune::SurfaceFit::Fill)))
+                    .child(shader_tile(px, w, h)))
                 .child(label(shader.label.clone(), ty::XS, t.muted_fg).w(w).truncate())
         } else {
             row().w_full().h(28.).items_center().px(8.).radius(8.).hover(t.hover).felt()
@@ -1458,7 +1376,6 @@ fn ribboned(w: f32) -> bool {
     w >= 96.0
 }
 
-const DETAIL_ZOOM: f32 = 0.45;
 
 /// Prefer a complete screen name over a row of identical "Mobile - …" prefixes.
 fn overview_title(name: &str, width: f32) -> Option<String> {
@@ -1498,7 +1415,7 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     let busy = ed.agent_frames(sheet_db::now_ms());
     let dither_frame = (!busy.is_empty()).then(|| crate::agent_motion::dither::frame(ed.agent_motion.reduced.get()));
     let view_key = view.map(|v| v.map(|c| (c * 0.25).round() as i32));
-    let overview = ed.zoom < DETAIL_ZOOM;
+    let overview = ed.zoom < sheet_render::DETAIL_ZOOM;
     // A page can override the stage independently of the app's light or dark theme.
     let stage = ed.stage_fill(t.canvas);
     let bg = t.canvas.mix(stage, stage.a).luminance();
@@ -1623,7 +1540,9 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
             group = group.child(if ed.tool == Tool::Select {
                 title.hit().on_press(move |s: &mut App, tx: &mut Tx| {
                     if let Some(e) = s.editor_mut() {
-                        e.select_pointer(id.clone(), tx.mods().shift);
+                        let shift = tx.mods().shift;
+                        e.select_pointer(id.clone(), shift);
+                        if !shift { e.approach_click(); }
                     }
                 })
             } else {
@@ -1691,7 +1610,7 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
                         input
                             .key("canvas-text")
                             .autofocus()
-                            .label("Text")
+                            .label(tr!("Text"))
                             .absolute(4.0, 2.0)
                             .w(fw)
                             .color(ink)
@@ -1735,8 +1654,8 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
                 .border(1.0, tint.alpha(if over { 0.9 } else { 0.4 })).center();
             if empty {
                 let slot = id.clone();
-                target = target.hit().label(format!("Empty {} slot", ed.slot_name(id).unwrap_or("content")))
-                    .help("Select the slot to paste layers here").hover(tint.alpha(0.14))
+                target = target.hit().label(tr!("Empty {{0}} slot", ed.slot_name(id).unwrap_or("content")))
+                    .help(tr!("Select the slot to paste layers here")).hover(tint.alpha(0.14))
                     .on_press(move |s: &mut App| {
                         if let Some(ed) = s.editor_mut() {
                             ed.select(Some(slot.clone()));
@@ -1745,7 +1664,7 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
                     })
                     .child(row().items_center().gap(5.0)
                         .child(icon("plus", 12.0, tint))
-                        .child(label("Drop here", ty::XS, tint)));
+                        .child(label(tr!("Drop here"), ty::XS, tint)));
             }
             layer = layer.child(target);
         }
@@ -1850,7 +1769,7 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     if let Gesture::Drawing { start, now } = &ed.gesture {
         let [x, y, w, h] = drag_rect(*start, *now);
         let z = ed.zoom;
-        let placement = if ed.slot_at([x, y], &Default::default()).is_some() { "Flow" } else { "Free" };
+        let placement = if ed.slot_at([x, y], &Default::default()).is_some() { tr!("Flow") } else { tr!("Free") };
         layer = layer
             .child(el().absolute(x * z, y * z).size((w * z).max(1.0), (h * z).max(1.0)).fill(t.selection.alpha(0.08)).border(1.0, t.selection))
             .child(el().absolute(x * z + w * z / 2.0 - 72.0, (y + h) * z + 6.0).w(144.0).center().child(
@@ -1880,12 +1799,12 @@ fn spacing_handles(t: &Theme, ed: &Editor, mut layer: El, bounds: [f32; 4]) -> E
         let (pill, cursor) = if handle.along_x { ([4.0, (h - 4.0).min(16.0)], Cursor::ResizeEw) } else { ([(w - 4.0).min(16.0), 4.0], Cursor::ResizeNs) };
         let (kind, along_x) = (handle.kind, handle.along_x);
         let name = match kind {
-            Spacing::Gap if along_x => "Column gap",
-            Spacing::Gap => "Row gap",
-            Spacing::Pad(side) => ["Top padding", "Right padding", "Bottom padding", "Left padding"][side],
+            Spacing::Gap if along_x => tr!("Column gap"),
+            Spacing::Gap => tr!("Row gap"),
+            Spacing::Pad(side) => [tr!("Top padding"), tr!("Right padding"), tr!("Bottom padding"), tr!("Left padding")][side],
         };
         let value = crate::editor::fmt_px(handle.value);
-        let help = if kind == Spacing::Gap { format!("{name} · {value}") } else { format!("{name} · {value} · Alt-drag for both sides") };
+        let help = if kind == Spacing::Gap { format!("{name} · {value}") } else { tr!("{{0}} · {{1}} · Alt-drag for both sides", name, value) };
         layer = layer.child(
             el().key(format!("spacing:{}", handle.key)).absolute(x, y).size(w, h).center().cursor(cursor).label(name).help(help)
                 .child(el().size(pill[0], pill[1]).radius(2.0).fill(t.selection).border(1.0, Color::WHITE))
@@ -1982,8 +1901,8 @@ fn guides(t: &Theme, ed: &Editor) -> El {
     let selected = ed.selected.as_deref().and_then(|id| ed.displayed_rect(id));
     // The top ruler starts right of the left one, which is wide enough for `-2.5k`.
     let (side, high) = (RULER_SIDE, RULER);
-    let mut top = el().key("ruler/top").pin(Some(side), Some(0.0), Some(0.0), None).h(high).fill(t.card).border_sides([0.0, 0.0, 1.0, 0.0], edge).clip_rounded(0.0).label("Horizontal ruler");
-    let mut left = el().key("ruler/left").pin(Some(0.0), Some(high), None, Some(0.0)).w(side).fill(t.card).border_sides([0.0, 1.0, 0.0, 0.0], edge).clip_rounded(0.0).label("Vertical ruler");
+    let mut top = el().key("ruler/top").pin(Some(side), Some(0.0), Some(0.0), None).h(high).fill(t.card).border_sides([0.0, 0.0, 1.0, 0.0], edge).clip_rounded(0.0).label(tr!("Horizontal ruler"));
+    let mut left = el().key("ruler/left").pin(Some(0.0), Some(high), None, Some(0.0)).w(side).fill(t.card).border_sides([0.0, 1.0, 0.0, 0.0], edge).clip_rounded(0.0).label(tr!("Vertical ruler"));
     if let Some([x, y, w, h]) = selected {
         top = top.child(el().absolute(x * zoom + px - side, 0.0).size((w * zoom).max(1.0), high).fill(t.selection.alpha(0.18)));
         left = left.child(el().absolute(0.0, y * zoom + py - high).size(side, (h * zoom).max(1.0)).fill(t.selection.alpha(0.18)));
@@ -2027,34 +1946,12 @@ fn can_live_zoom(ed: &Editor, prev_zoom: f32) -> bool {
         return false;
     }
     let same_pct = (prev_zoom * 100.0).round() as i32 == (ed.zoom * 100.0).round() as i32;
-    let same_lod = canvas_lod(prev_zoom, 999).map(f32::to_bits) == canvas_lod(ed.zoom, 999).map(f32::to_bits);
+    let same_lod = sheet_render::canvas_lod(prev_zoom, 999).map(f32::to_bits) == sheet_render::canvas_lod(ed.zoom, 999).map(f32::to_bits);
     #[cfg(target_os = "macos")]
     let same_dots = prev_zoom.log2().round() == ed.zoom.log2().round();
     #[cfg(not(target_os = "macos"))]
     let same_dots = true;
     same_pct && same_lod && same_dots
-}
-
-/// Quantize camera zoom into coarse LOD tiers so `memo` keys only invalidate when
-/// crossing a detail threshold, never on every continuous pinch/wheel tick.
-fn canvas_lod(zoom: f32, visible_roots: usize) -> Option<f32> {
-    if zoom >= DETAIL_ZOOM || visible_roots <= 8 {
-        None
-    } else if zoom >= 0.22 {
-        Some(0.25)
-    } else if zoom >= 0.09 {
-        Some(0.12)
-    } else {
-        Some(0.06)
-    }
-}
-
-/// Rune checks a cold cache against the root's own rectangle. On an open page
-/// that box can be offscreen while a child thousands of points away is in view.
-fn paint_fits_box(b: &sheet_layout::LaidBox) -> bool {
-    let [x, y, w, h] = b.rect;
-    let [left, top, right, bottom] = b.paint_bounds;
-    !b.unclipped_svg && left >= x && top >= y && right <= x + w && bottom <= y + h
 }
 
 fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -> El {
@@ -2109,7 +2006,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
     let lod = if playing.is_some() || ed.motion_frame.is_some() {
         None
     } else {
-        canvas_lod(effective_zoom, visible.len())
+        sheet_render::canvas_lod(effective_zoom, visible.len())
     };
     // Only cache frames into offscreen textures when the visible set fits inside Rune's
     // layer cache budget; caching hundreds of zoomed-out frames thrashes GPU memory.
@@ -2135,7 +2032,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
         let wrap = |id: &str, rect, clips, content| {
             let content = ed.frame_grids.paint(ed, id, rect, content);
             match doc.nodes.get(id).and_then(sheet_model::frames::DeviceFrame::of) {
-                Some(device) => crate::device_preview::wrap(device, rect, clips, content, (selected.as_deref() == Some(id)).then_some(t.selection)),
+                Some(device) => sheet_render::device::wrap(device, rect, clips, content, (selected.as_deref() == Some(id)).then_some(t.selection)),
                 None => content,
             }
         };
@@ -2172,7 +2069,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
                 let painted = painted.unwrap_or_else(el).key(key);
                 // Settled frames rasterize once and composite as a texture while the camera pans,
                 // zooms or another frame resizes; the frame being dragged draws live.
-                if cache_frame && live_gen == 0 && motion_gen == 0 && paint_fits_box(&paint.layout.boxes[r]) {
+                if cache_frame && live_gen == 0 && motion_gen == 0 && paint.layout.boxes[r].paints_inside() {
                     painted.cache()
                 } else {
                     painted
@@ -2210,17 +2107,16 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
         .fill(stage)
         .clip_soft(0.0)
         // A canvas drop puts the image on the design as well as in Assets.
-        .on_drop_files(|s: &mut App, files, tx| {
-            let ext = |p: &std::path::PathBuf| p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-            let (figma, other): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|p| ext(p) == "fig");
-            let (code, images): (Vec<_>, Vec<_>) = other.into_iter().partition(|p| matches!(ext(p).as_str(), "html" | "htm"));
+        .on_files(|s: &mut App, _, at, _| s.editor().map(|e| (at.map(|at| e.landing(at)), e.paste_parent())), |s: &mut App, begun, files, _| {
+            let Some((landing, parent)) = begun else { return };
+            let (figma, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| extension(f) == "fig");
+            let (code, images): (Vec<_>, Vec<_>) = other.into_iter().partition(|f| matches!(extension(f).as_str(), "html" | "htm"));
             s.with_editor(|e, db| {
                 if !images.is_empty() {
-                    let at = tx.drop_point().map(|p| e.to_page([p.x, p.y]));
-                    e.drop_images(db, &images, at);
+                    e.drop_images(db, &images, landing.as_ref());
                 }
                 if !code.is_empty() {
-                    e.open_html(db, &code);
+                    e.open_html(db, &code, parent.as_deref());
                 }
             });
             s.open_figma_files(figma);
@@ -2249,7 +2145,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
                 #[cfg(not(target_os = "macos"))]
                 let inspector_changed = false;
                 let keep_fit = cfg!(target_os = "macos") && resized && !inspector_changed && e.fitted
-                    && e.prototype.is_none() && matches!(e.gesture, Gesture::Idle)
+                    && e.prototype.is_none() && matches!(e.gesture, Gesture::Idle) && !e.agent_motion.moving_camera()
                     && e.fit_camera() == Some((e.pan, e.zoom));
                 e.viewport = r;
                 let comment = e.comment_reveal.take();
@@ -2560,6 +2456,8 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
             let slot_drop = ed.slot_drop.take();
             ed.drag_live.set([0.0, 0.0]);
             ed.drag_screen.set([0.0, 0.0]);
+            let clicked = matches!(gesture, Gesture::Moving { .. } | Gesture::Reordering { .. } | Gesture::Inert)
+                && !d.cancelled() && !d.press_mods().shift && d.dx.hypot(d.dy) <= crate::snapping::SLOP;
             match gesture {
                 Gesture::Moving { id, left, top, rest, moved, .. } if !d.cancelled() && (moved[0].abs() > 0.01 || moved[1].abs() > 0.01) => {
                     crate::widgets::thud(tx);
@@ -2595,6 +2493,9 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
                     ed.add_rect(db, drag_rect(start, now));
                 }
                 _ => {}
+            }
+            if clicked {
+                ed.approach_click();
             }
         }
     }
@@ -2698,7 +2599,6 @@ mod tests {
             rt.frame(0.064);
             let ed = rt.state.editor().expect("editor");
             assert!(ed.gesture.is_idle());
-            assert_eq!(ed.dirty, apply);
             assert_eq!(ed.revision(), revision + i64::from(apply));
             assert_eq!(ed.stage_rgba().map(|c| c.to_hex()), apply.then(|| preview.to_hex()));
         }
@@ -2782,7 +2682,7 @@ mod tests {
     fn bench_switches() {
         let (Ok(dir), Ok(design)) = (std::env::var("SHEET_BENCH_DIR"), std::env::var("SHEET_BENCH_DESIGN")) else { return };
         let mut app = crate::App::init_at(std::path::Path::new(&dir).join("sheet.db"), true);
-        let t = std::time::Instant::now();
+        let t = rune::time::Instant::now();
         app.open(&design);
         eprintln!("open design\t{:.1} ms", t.elapsed().as_secs_f64() * 1e3);
         let Some(ed) = app.editor() else { panic!("design {design} did not open") };
@@ -2792,7 +2692,7 @@ mod tests {
         let mut now = 0.0;
         // What a press does, then the frame that shows it (view, layout, paint).
         let mut step = |rt: &mut rune::Runtime<crate::App>, label: &str, act: &dyn Fn(&mut crate::App)| {
-            let t = std::time::Instant::now();
+            let t = rune::time::Instant::now();
             rt.update(|app, _| act(app));
             now += 0.5;
             rt.frame(now);

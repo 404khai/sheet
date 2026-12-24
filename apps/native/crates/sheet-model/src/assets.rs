@@ -22,6 +22,10 @@ pub fn css_references(value: &str) -> impl Iterator<Item = &str> {
 
 /// Local references and their exact byte ranges, excluding CSS quotes.
 pub fn css_urls(value: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &str)> {
+    urls(value).filter_map(|(range, url)| Some((range, id(url)?)))
+}
+
+pub fn urls(value: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &str)> {
     let mut quote = None;
     let mut escaped = false;
     let mut previous = None;
@@ -54,8 +58,81 @@ pub fn css_urls(value: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &s
             _ => tail.split_once(')')?.0.trim_end(),
         };
         let start = value.len() - tail.len() + usize::from(tail.starts_with(['\'', '"']));
-        Some((start..start + url.len(), id(url)?))
+        Some((start..start + url.len(), url))
     })
+}
+
+/// Points every reference to asset `from` in `value` at `to`.
+fn swap(value: &mut String, from: &str, to: &str) {
+    for prefix in ["/api/asset/", "asset:"] {
+        let mut at = 0;
+        while let Some(found) = value[at..].find(&format!("{prefix}{from}")) {
+            let start = at + found + prefix.len();
+            at = start + from.len();
+            // A longer ID can start with this one.
+            if !value[at..].starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+                value.replace_range(start..at, to);
+                at = start + to.len();
+            }
+        }
+    }
+}
+
+/// Points everything [`references`] finds under `from` at `to`.
+pub fn replace(doc: &mut Document, from: &str, to: &str) {
+    for (_, node) in doc.nodes.iter_mut() {
+        let Node::Element(element) = node else { continue };
+        for (key, value) in &mut element.attributes {
+            if matches!(key.as_str(), "src" | "href" | "xlink:href" | "poster" | "srcset" | "data-shader-params") {
+                swap(value, from, to);
+            }
+        }
+        element.styles.values_mut().for_each(|value| swap(value, from, to));
+    }
+    for sheet in doc.stylesheets.values_mut() {
+        for rule in sheet.rules.values_mut() {
+            rule.declarations.values_mut().for_each(|value| swap(value, from, to));
+        }
+    }
+}
+
+/// What a custom property holds, when `url()` could take it as a picture's address.
+fn held<'a>(key: &str, value: &'a str) -> Option<&'a str> {
+    let value = value.trim().trim_matches(['"', '\'']).trim();
+    (key.starts_with("--") && value.contains(['/', '\\', '.'])).then_some(value)
+}
+
+/// Every picture `doc` names that is neither an asset nor written into it: web addresses and
+/// paths, also ones a custom property holds.
+pub fn outside(doc: &Document) -> BTreeSet<Cow<'_, str>> {
+    let mut found: BTreeSet<Cow<'_, str>> = BTreeSet::new();
+    for node in doc.nodes.values() {
+        let Node::Element(element) = node else { continue };
+        for (key, value) in &element.attributes {
+            match key.as_str() {
+                "src" | "poster" => { found.insert(value.trim().into()); }
+                "href" | "xlink:href" if element.tag == "image" => { found.insert(value.trim().into()); }
+                "srcset" => found.extend(value.split(',').filter_map(|item| Some(item.split_ascii_whitespace().next()?.into()))),
+                "data-shader-params" => {
+                    let params = serde_json::from_str::<serde_json::Value>(value).ok();
+                    found.extend(params.as_ref().and_then(|p| p.get("image")?.as_str()).map(|src| Cow::Owned(src.trim().to_owned())));
+                }
+                _ => {}
+            }
+        }
+        for (key, value) in &element.styles {
+            found.extend(urls(value).map(|(_, url)| url.trim().into()));
+            found.extend(held(key, value).map(Cow::Borrowed));
+        }
+    }
+    for rule in doc.stylesheets.values().flat_map(|sheet| sheet.rules.values()) {
+        for (key, value) in &rule.declarations {
+            found.extend(urls(value).map(|(_, url)| url.trim().into()));
+            found.extend(held(key, value).map(Cow::Borrowed));
+        }
+    }
+    found.retain(|src| !src.is_empty() && !src.starts_with(['#']) && !src.starts_with("data:") && id(src).is_none());
+    found
 }
 
 pub fn references(doc: &Document) -> BTreeSet<Cow<'_, str>> {

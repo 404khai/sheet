@@ -9,39 +9,69 @@ Keep workspace crates acyclic (`sheet-model` imports no database, rendering, or 
 | Path | Role |
 | --- | --- |
 | `apps/native/apps/sheet` | The Rune desktop app: design browser with live thumbnails, editor (layers, canvas, inspector, components, icons, shaders, comments, history, export, Play), settings, macOS menus; starts `sheet-server` and reloads when agents write |
-| `apps/native/crates/sheet-model` | Document source of truth (nodes, stylesheets, pages, frames, components, variable modes, interactions) matching the SQLite JSON shape; typed transactions with inverses; three-way branch merge; JSX/TSX compiler & sync refresh; HTML/CSS/React/Tailwind export |
+| `apps/native/crates/sheet-model` | Document source of truth (nodes, stylesheets, pages, frames, components, variable modes, interactions) matching the SQLite JSON shape; typed transactions with inverses; JSX/TSX compiler & sync refresh; HTML/CSS/React/Tailwind export |
 | `apps/native/crates/sheet-jsx` | Parses named JSX/TSX functions and locates source ranges without executing JavaScript |
 | `apps/native/crates/sheet-css` | CSS engine: values (colors, lengths, `calc()`, gradients, shadows, transforms), selectors & specificity, cascade with `!important`, custom properties and `var()`, media and `@container` queries, UA stylesheet, computed styles |
 | `apps/native/crates/sheet-layout` | CSS layout on [Taffy](https://github.com/DioxusLabs/taffy): block, flex, grid, absolute, two-pass `calc()`, replaced elements, and inline formatting for styled rich text |
 | `apps/native/crates/sheet-render` | Paints laid-out boxes as Rune elements (`paint.rs`) for the canvas, thumbnails, and icon previews, plus offscreen GPU PNG/JPG/WebP captures of a page or node |
-| `apps/native/crates/sheet-db` | SQLite schema (`rusqlite`), designs, branches (drafts), versions, comments & attachments, content-addressed large assets (`> 8 MiB`), compare-and-swap saves, idempotent `canvas_transaction` log |
-| `apps/native/crates/sheet-server` | Loopback Streamable HTTP (port 4101 in dev, 4100 in release) and `--stdio` MCP server (`sheet-mcp`), 72 tools (`tools.json`), agent sessions & presence, `/ready`, `/api/asset/:id`, `/api/handoff/:token`, `/api/play/:token`, `/api/capture` |
+| `apps/native/crates/sheet-db` | SQLite schema (`rusqlite`), designs, project files and their Git history, comments & attachments, content-addressed large assets (`> 8 MiB`), compare-and-swap saves, idempotent `canvas_transaction` log |
+| `apps/native/crates/sheet-server` | Loopback Streamable HTTP (port 4101 in dev, 4100 in release) and `--stdio` MCP server (`sheet-mcp`), 56 tools (`tools.json`), agent sessions & presence, `/ready`, `/api/asset/:id`, `/api/handoff/:token`, `/api/play/:token`, `/api/capture` |
 | `apps/native/crates/sheet-figma` | Figma clipboard, `.fig` file, and REST API import into editable layers, components, and variable modes |
 | `apps/native/crates/sheet-icons` | Compressed Hugeicons (6,990) and Lucide (2,100) data: search, editable `svg` node generation, restyling |
 | `apps/native/crates/sheet-shaders` | 30 Paper shaders: parameter registry, GLSL-to-WGSL translation via `naga`, GPU renderer, live player thread |
 | `apps/native/crates/sheet-setup` | Atomic user-level MCP configuration for 8 agents and installation of the embedded `sheet-design-guide` skill |
-| `apps/native/crates/sheet-updates` | macOS update feed (`sheet-macos.json`, `latest.json`), Ed25519/Minisign verification, and release packager example |
+| `apps/native/crates/sheet-updates` | In-app updates on macOS, Windows and Linux: signed feeds, install checks, and the `package-updates` release packager |
 | `apps/native/crates/sheet-appkit` | Minimal `unsafe` macOS AppKit integrations isolated behind safe Rust functions |
 | `apps/native/vendor/grafta-figfile` | Vendored patched Figma `.fig` decoder (pinned via `[patch.crates-io]`) |
 | `apps/native/vendor/rune-fx` | Vendored patched Rune GPU effects crate (pinned via `[patch."https://github.com/anomalyco/rune"]`) |
 
-### View-only sharing
+### Web version
 
-Shared tabs reuse a single loopback viewer and Cloudflare connection. Each tab owns one revocable credential scoped to a design and branch. The viewer opens the selected page first via `/fast`. The response carries one line of JSON metadata followed by a PNG or WebP image at up to 2× resolution, capped at 4,194,304 pixels and 8,192 pixels per side.
+`apps/native/apps/web-editor` is the desktop app itself (`apps/sheet`) compiled to WebAssembly. `sheet::LINKED` is true in that build and hides what needs a library, a file system or Cloudflare. Rune draws it on one WebGPU canvas. `index.html` and `boot.js` are plain HTML around it: the code form, the download progress and the reason when a browser can't run it, so the page is never blank.
 
-When zoom and display density exceed the decoded resolution, the viewer requests visible 1,024-pixel PNG tiles. Panning reuses overlapping downloads and recently decoded tiles. The desktop caches up to 24 prepared layouts and 128 MiB of responses per link. A single worker handles versioned `/session` waits across guests, waking on database commits and rechecking external changes every 250 ms. The viewer coalesces saves, decodes the current page before swapping it in, and retires the previous revision's tiles.
+`apps/web` hosts the editor and routes requests to `sheet_server::web::Web` through an outbound secure WebSocket. The desktop forwards only the web API to its own random loopback port, never MCP. The marketing site is a separate Worker.
 
-Versioned `/shader` requests return the built-in program name, numeric drawing inputs and an optional PNG mask for foreground artwork. The browser compiles only the bundled Paper programs. A single WebGL 2 canvas draws up to 24 visible effects within a 2.5-megapixel budget. The still page remains available during loading and when playback is disabled.
+- **Pairing:** `POST /pair` trades a one-time code for a token. The Worker limits attempts by IP and looks up the code digest in a short-lived Durable Object. The desktop verifies and consumes the code. The browser receives a routing prefix and bearer token. The library stores only the token's hash in `paired_browser`. Removing a browser ends its streams and refuses its edits.
+- **Visibility:** `/d/<device>/<id>` opens the editor only for a browser paired to that device. Otherwise it opens the read-only Rune view with no bearer header. Only `GET /public/<device>/<id>/{live,image}` reaches the public handlers. The desktop checks `public_design`, filters the document and checks image references independently of the UI.
+- **Library:** `GET /library` is an event stream of the design list. `GET /design/<id>/live` streams one design: the whole document first, then what changed. A worker wakes on database commits and rechecks external writers every 250 ms. A slow browser skips intermediate states, and reconnecting starts with a fresh document.
+- **Edits:** The page holds its designs in an in-memory SQLite database, so the editor runs unchanged. `Db::record_edits` keeps each change as a typed `sheet_db::remote::Edit`, and `apps/sheet/src/remote.rs` sends them in order to `POST /design/<id>/edit`. The desktop applies each through the same checked transactions, or refuses it with a reason, which undoes it on the page. Edits carry ids, so a resend is not applied twice.
+- **The desktop's copy is the truth.** Each state from the stream carries a `turn`, and the page shows that state with the edits it doesn't have yet applied on top.
+- **Exports** run on the desktop (`sheet_server::export`), because a page can't read its GPU back. Web pictures in them are fetched only from public addresses.
 
-Opening Share reads the saved address from `sheet.sharing.json` beside the library. Start checks the tunnel, reads the route and requests a connector token in parallel. Only explicit setup can write to Cloudflare. Before issuing a link, Sheet requires an HTTPS response containing the current listener’s random probe value. For a new address it checks public DNS first to avoid caching a missing record locally. For saved addresses it falls back to public DNS if the system lookup fails.
+`apps/sheet/src/pairing.rs` owns the Pair panel. Sheet reconnects at launch if any browser is paired or any design is public. A library's random key in `web_device` authenticates the desktop to the relay. Only its SHA-256 digest appears in links. A separate Durable Object per digest holds the socket and multiplexes requests by ID. The relay does not persist design contents. Do not connect two copies of the same database: they share a key.
 
-The React client in `apps/site/viewer` uses Vite and shares the site's build dependencies and the desktop app's Glyphwork solid SVGs. From `apps/site`, run `bun install --frozen-lockfile`, `bun run check`, `node --test viewer/*.test.mjs` and `bun run build:viewer` after client changes. Commit the regenerated `viewer.js.gz` alongside its sources. Cargo embeds that script, the HTML, CSS and Geist font, so native builds and installed apps need no JavaScript toolchain. The marketing site serves no design traffic.
+Run these from `apps/native` after changing the web version or Rust code it uses. Install `esbuild` and clang. Match `wasm-bindgen-cli` to `Cargo.lock`.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+scripts/build-web.sh
+cargo test --workspace
+```
+
+Commit the regenerated `crates/sheet-server/web/` alongside its sources. Cargo embeds the page, compressed bindings and Wasm, so ordinary native builds and installed apps need no browser build tools. To stage the same assets with fonts and shaders for the hosted Worker:
+
+```sh
+cargo run -p sheet-server --example web_assets
+cd ../web
+wrangler dev --port 8790
+# In a second terminal in apps/web:
+bun test worker.test.mjs
+```
+
+Maintainers deploy from `apps/web` with `wrangler deploy`. To test against the deployed Worker with a fresh, isolated test library, pass `--hosted` after the database path in the next command.
+
+To try it without Cloudflare, serve a **copy** of a library on `localhost:4177`. The command prints the code:
+
+```sh
+cargo run -p sheet-server --example web -- /path/to/copy/sheet.db
+```
 
 ### Rendering and compositor notes
 
 - `crates/sheet-render/src/paint.rs` translates every laid-out box into Rune elements with fills, per-side borders, border radii, shadows, linear/radial/conic gradients (tiled when `background-size` requests it), opacity layers, clipping, transforms, blur, inline SVG vector shapes, rich text with horizontally padded inline boxes (inline boxes use text line-height and omit top/bottom padding), and live shader frames.
 - `@container` rules resolve after a first layout pass measures each query container; resized query containers and combined CSS states restyle in Play without redundant hover layout passes.
-- **Compositor:** `LIQUID_GLASS_SETTING` is currently `false` on `main`, so `apps/sheet/src/main.rs` skips installing the inactive glass compositor at startup. Vibrancy (macOS per-view materials, Windows Mica, Linux Blur) is controlled independently via the **Vibrancy** switch in **Settings → General**.
+- **Compositor:** `LIQUID_GLASS_SETTING` is currently `false` on `main`, so `apps/sheet/src/lib.rs` skips installing the inactive glass compositor at startup. Vibrancy (macOS per-view materials, Windows Mica, Linux Blur) is controlled independently via the **Vibrancy** switch in **Settings → General**.
 
 ## Common commands
 
@@ -51,7 +81,7 @@ Run Rust commands from `apps/native` (the workspace pins Rust `1.99.1` in [apps/
 cd apps/native
 cargo check --workspace                                # typecheck every crate
 cargo test --workspace                                 # run all unit and workflow tests
-cargo test -p sheet-updates                            # test macOS update verification with disposable keys
+cargo test -p sheet-updates                            # install a signed update with a disposable key
 cargo run -p sheet                                     # launch desktop app + loopback MCP server
 cargo run -p sheet-server --bin sheet-mcp              # launch standalone HTTP MCP server
 cargo run -p sheet-server --bin sheet-mcp -- --stdio   # launch stdio MCP server
@@ -98,7 +128,7 @@ SHEET_SCENE_DESIGN="Crypto Profile Card" target/debug/sheet --snap editor.png --
 target/debug/sheet --script drag.json --scene editor --snap after.png --at 2
 ```
 
-- `--scene <name>` selects a built-in scene (for example `editor`, `inspector`, `component`, `layers`, `motion`, `settings`, `palette`, `dark`, `welcome`, `update-offer`, `update-progress`).
+- `--scene <name>` selects a built-in scene (for example `editor`, `inspector`, `component`, `layers`, `motion`, `settings`, `palette`, `dark`, `welcome`, `git-tour`, `update-offer`, `update-progress`).
 - `SHEET_SCENE_DESIGN` picks the design by name or ID (otherwise the most recently edited design opens).
 - `--realtime` lets live Paper shaders step on wall-clock time during a snapshot.
 
@@ -138,7 +168,7 @@ bun run build
 [.github/workflows/release.yml](../.github/workflows/release.yml) runs only when a `vX.Y.Z` tag is pushed:
 
 1. **Verify** checks the tag equals `[workspace.package] version` in `apps/native/Cargo.toml` and that every Sheet crate in `apps/native/Cargo.lock` carries the same version. A mismatch fails in seconds, before any build starts.
-2. **Build** packages macOS arm64, macOS x64 (cross-compiled on Apple silicon), Windows x64 and Linux x64 in parallel (and signs macOS arm64 updates with `TAURI_SIGNING_PRIVATE_KEY`). One failed platform cancels the others.
+2. **Build** packages macOS arm64, macOS x64 (cross-compiled on Apple silicon), Windows x64 and Linux x64 in parallel (and signs each platform's updates with `TAURI_SIGNING_PRIVATE_KEY`). One failed platform cancels the others.
 3. **Publish** creates the GitHub release with all artifacts in one step, so a release never appears half-built. A rerun finishes and publishes a draft left by a cancelled run, but refuses to touch an already published release (delete it or release a new version). Only the highest version is marked Latest, so an older tag published late never replaces it.
 
 To release:
@@ -160,7 +190,7 @@ new imports against each other and earlier imports in both directions on a worke
 Nothing opens when there are no matches. A single direction is recommended with
 file names, counts, **Review** and **Link all verified** actions. Multiple directions
 require choosing a direction to review. **Not now** leaves the design untouched;
-links are only applied after explicit consent. Changing the design, tab, branch or
+links are only applied after explicit consent. Changing the design, tab or
 revision dismisses an outdated review.
 
 On Main, choose **File → Review Component Links…**

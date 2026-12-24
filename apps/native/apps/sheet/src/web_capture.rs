@@ -72,21 +72,21 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
 fn details(t: &Theme, store: &Store) -> El {
     static STORE_ICON: Icon = Icon::svg("chrome-web-store", include_str!("../icons/chrome-web-store.svg"));
     let hint = match store {
-        Store::Failed => label("Couldn’t open the Chrome Web Store. Try again.", ty::SM, t.destructive).role("alert"),
-        Store::Opening(_) => label("Opening the Chrome Web Store…", ty::SM, t.muted_fg),
-        Store::Ready => label("Turn web pages into editable layers in Sheet.", ty::SM, t.muted_fg),
+        Store::Failed => label(tr!("Couldn’t open the Chrome Web Store. Try again."), ty::SM, t.destructive).role("alert"),
+        Store::Opening(_) => label(tr!("Opening the Chrome Web Store…"), ty::SM, t.muted_fg),
+        Store::Ready => label(tr!("Turn web pages into editable layers in Sheet."), ty::SM, t.muted_fg),
     };
     row().w_full().items_center().gap(12.0)
         .child(rune::icon(&STORE_ICON, 34.0).a11y_hidden())
         .child(col().grow(1.0).min_w(0.0).gap(3.0)
-            .child(label("Sheet Web Capture for Chrome", ty::MEDIUM, t.ink))
+            .child(label(tr!("Sheet Web Capture for Chrome"), ty::MEDIUM, t.ink))
             .child(hint.wrap().w_full()))
 }
 
 fn install_button(t: &Theme, key: &str, store: &Store) -> El {
-    primary(t, key, "Install").gap(5.0).pr(11.0)
+    primary(t, key, tr!("Install")).gap(5.0).pr(11.0)
         .child(icon("arrow-up-right", 13.0, t.accent_fg).a11y_hidden())
-        .label("Install Sheet Web Capture").help("Open the Chrome Web Store")
+        .label(tr!("Install Sheet Web Capture")).help(tr!("Open the Chrome Web Store"))
         .disabled(matches!(store, Store::Opening(_))).on_press(install)
 }
 
@@ -96,7 +96,7 @@ pub fn setting(t: &Theme, store: &Store) -> El {
 }
 
 pub fn prompt(app: &App, t: &Theme, height: f32) -> Option<El> {
-    if app.web_capture_snoozed || app.prefs.web_capture_opened || app.onboarding.is_some()
+    if app.web_capture_snoozed || app.prefs.web_capture_opened || app.onboarding.is_some() || app.git_tour.is_some()
         || app.settings.is_some() || app.palette.is_some() || app.db.is_err()
         || !matches!(&app.screen, Screen::Home(home) if home.confirm_delete.is_none())
     {
@@ -104,7 +104,7 @@ pub fn prompt(app: &App, t: &Theme, height: f32) -> Option<El> {
     }
     let store = &app.web_capture_store;
     let actions = row().justify_end().items_center().gap(8.0)
-        .child(ghost(t, "capture/later", "Not now").h(30.0)
+        .child(ghost(t, "capture/later", tr!("Not now")).h(30.0)
             .on_press(|app: &mut App| app.web_capture_snoozed = true))
         .child(install_button(t, "capture/install", store));
     // At high interface scales a second row would cover Home’s New design button.

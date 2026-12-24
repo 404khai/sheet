@@ -108,7 +108,7 @@ fn sidebar_button(t: &Theme, side: Sidebar, open: bool, help: &str) -> El {
 
 fn inspector_button(t: &Theme, ed: &Editor, open: bool) -> El {
     let waiting = !open && super::comments_label(ed).1;
-    let help = if open { "Hide inspector" } else if waiting { "Show inspector · Comments need a reply" } else { "Show inspector" };
+    let help = if open { tr!("Hide inspector") } else if waiting { tr!("Show inspector · Comments need a reply") } else { tr!("Show inspector") };
     sidebar_button(t, Sidebar::Inspector, open, help)
         .children(waiting.then(|| el().absolute(24., 4.).size(6., 6.).radius(3.).fill(t.selection)))
         .on_press(move |s: &mut App| {
@@ -148,12 +148,12 @@ pub(super) fn dock(dock: El, layout: &Layout) -> El {
 }
 
 fn inspector_tabs(t: &Theme, ed: &Editor) -> El {
-    let mut buttons = sidebars::tabs("right-tabs", "Inspector");
+    let mut buttons = sidebars::tabs("right-tabs", tr!("Inspector"));
     for (tab, key, name, glyph) in [
-        (RightTab::Design, "right-tabs/design", "Design", "sliders"),
-        (RightTab::Comments, "right-tabs/comments", "Comments", "comment"),
-        (RightTab::History, "right-tabs/history", "History", "history"),
-        (RightTab::Export, "right-tabs/export", "Export", "arrow-up-right"),
+        (RightTab::Design, "right-tabs/design", tr!("Design"), "sliders"),
+        (RightTab::Comments, "right-tabs/comments", tr!("Comments"), "comment"),
+        (RightTab::History, "right-tabs/history", tr!("History"), "history"),
+        (RightTab::Export, "right-tabs/export", tr!("Export"), "arrow-up-right"),
     ] {
         let on = ed.right == tab;
         let mut button = sidebars::tab(t, "right-tabs/pill", key, glyph, name, on);
@@ -170,15 +170,15 @@ fn inspector_tabs(t: &Theme, ed: &Editor) -> El {
 }
 
 fn inspector_card(t: &Theme, s: &App, ed: &Editor, width: f32, canvas: f32, top: f32) -> El {
-    let card = col().key("right-island").w_full().shrink().min_h(0.).pt(9.).pb(5.).hit().clip_rounded(17.)
+    let card = col().key("right-island").w_full().shrink().min_h(0.).pt(9.).pb(5.).hit().clip_rounded(24.)
         .animated_changes().motion(rune::Spring::NONE).frame_motion(sidebars::SWITCH)
         .transition(rune::Transition::offset(0., -5.).combined(rune::Transition::opacity()))
         .transition_motion(sidebars::SWITCH, mo::FADE_OUT).enter_in_instant()
-        .child(inspector_tabs(t, ed).w_full().px(10.))
+        .child(inspector_tabs(t, ed).w_full().px(9.))
         .child(super::right_content(t, ed, &s.prefs.shortcuts))
         .child(Sidebar::Inspector.divider(t, width, canvas - width).absolute(0., 0.));
     col().key("inspector-card").pin(None, Some(top), Some(INSET), Some(76.)).w(width)
-        .child(control(t, card, 17.).fill(t.float.mix(t.canvas, 0.42)))
+        .child(control(t, card, 24.).fill(t.float.mix(t.canvas, 0.42)))
 }
 
 pub(super) fn inspector(t: &Theme, ed: &Editor, width: f32, content: El) -> El {
@@ -193,16 +193,11 @@ fn layers(t: &Theme, s: &App, ed: &Editor, width: f32, layout: &Layout) -> El {
     let header = row().w_full().h(HEADER).pr(8.).gap(4.).items_center().window_drag()
         .child(el().grow(1.))
         .child(super::home_button(t));
-    let footer = row().w_full().px(6.).py(8.).items_center()
-        .child(crate::sharing::button(t, ed))
-        .children(super::branch_button(t, ed))
-        .child(el().grow(1.)).child(super::commit_button(t, ed, &s.prefs.shortcuts));
     let page = super::page_button(t, ed, layout.floating.is_none())
         .unwrap_or_else(|| el().size(28., 28.).center().child(crate::icons::icon("file", 14., t.muted_fg)));
     let body = col()
         .child(header)
-        .child(el().w_full().min_h(0.).grow(1.).child(super::left_panel(t, ed, &s.prefs.shortcuts, width, s.prefs.components_h, Some(page))))
-        .child(footer);
+        .child(el().w_full().min_h(0.).grow(1.).child(super::left_panel(t, ed, &s.prefs.shortcuts, width, s.prefs.components_h, Some(page))));
     panel(t, Sidebar::Layers, width, body)
 }
 
@@ -228,7 +223,7 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     let fullscreen = cx.is_full_screen();
     let top = GUTTER + (HEADER - PILL) * 0.5;
     let top = if open { top } else { top.max(cx.full_screen_top_inset() + GAP) };
-    let picking = s.prefs.always_show_title_bar || s.editor_corner_hovered || crate::tabs::picking(s) || ed.name_edit.is_some();
+    let picking = s.prefs.always_show_title_bar || s.editor_corner_hovered || crate::breadcrumb::picking(s) || ed.name_edit.is_some();
     let show = open || picking || playing;
     let width = PILL + 2. * rune::Chrome::TRAFFIC_PITCH / scale;
     cx.set_titlebar(window_material::titlebar(scale, top + PILL / 2.).controls(show || fullscreen));
@@ -245,7 +240,7 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     let wrap = available < 156.;
     let tab_x = if wrap { canvas_x + GAP } else { leading };
     let tab_y = if wrap { top + PILL + GAP + 4. } else { top };
-    let tab_width = if wrap { 176. } else { available.min(220.) };
+    let path = crate::breadcrumb::Fit::new(ed, if wrap { 176. } else { available });
     // Cover the entire top-left control strip (traffic lights, sidebar button, and tab picker)
     // so hovering any control's resting position reveals the strip without reaching deep into
     // the canvas. When narrow windows wrap the tab picker onto a second row, keep the resting
@@ -253,9 +248,9 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
     let (hot_w, hot_h) = if playing {
         (origin + width, top + PILL)
     } else if wrap && !picking {
-        ((button_x + CONTROL).max(tab_x + tab_width), button_y + CONTROL)
+        ((button_x + CONTROL).max(tab_x + path.width), button_y + CONTROL)
     } else {
-        (tab_x + tab_width, (tab_y + PILL).max(button_y + CONTROL))
+        (tab_x + path.width, (tab_y + PILL).max(button_y + CONTROL))
     };
     let mut corner = el().key("editor/corner").absolute(0., 0.)
         .size(hot_w + GAP, hot_h + 12.)
@@ -278,7 +273,7 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
         corner = corner.child(control(t, lights, PILL / 2.));
     }
     if playing { return corner; }
-    let help = if open { "Hide layers" } else { "Show layers" };
+    let help = if open { tr!("Hide layers") } else { tr!("Show layers") };
     let button = sidebar_button(t, Sidebar::Layers, open, help).absolute(button_x, button_y)
         .animated_changes().transition(rune::Transition::opacity()).transition_motion(mo::FADE_IN, mo::FADE_OUT)
         .on_press(move |s: &mut App, tx: &mut Tx| toggle_layers(s, tx, open));
@@ -288,7 +283,7 @@ fn window_controls(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layout: &L
                 .animated_changes().frame_motion(SLIDE)
                 .transition(rune::Transition::offset(0., -4.).combined(rune::Transition::opacity()))
                 .transition_motion(mo::ENTER, mo::FADE_OUT).enter_in_instant();
-            crate::tabs::picker(t, s, ed, control(t, pill, PILL / 2.), tab_width)
+            crate::breadcrumb::view(t, s, ed, control(t, pill, PILL / 2.), &path)
         }))
 }
 
@@ -350,7 +345,7 @@ mod tests {
         let presence = rt.state.presence.clone();
         let agent = Agent { session: "c".into(), kind: AgentKind::Claude, name: "Claude".into() };
         presence.begin(&current, &agent, "writeHtml", &[], Some(Intent {
-            draft: None, page: Some(page.clone()), target: Target::Canvas,
+            page: Some(page.clone()), target: Target::Canvas,
         }));
         rt.frame(0.016);
         rt.frame(0.25);

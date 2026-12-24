@@ -274,12 +274,16 @@ fn wash(tint: Color, area: Area, w: f32, h: f32, age: f32, phase: Beat) -> El {
 fn cursor(t: &Theme, trace: &Trace, [x, y]: [f32; 2], [_, _, vw, vh]: [f32; 4]) -> El {
     let color = t.selection;
     let ink = if color.luminance() > 0.179 { Color::BLACK } else { Color::WHITE };
-    let width = ((trace.name.chars().count() + trace.action.chars().count()) as f32 * 6.5 + 30.).min(245.);
+    let action = crate::i18n::text(trace.action);
+    let name_width = rune::text::measure(&trace.name, &[], ty::MEDIUM, None).0.ceil();
+    let action_width = rune::text::measure(action, &[], ty::XS, None).0.ceil();
+    let width = (name_width + action_width + 2. * 9. + 2. * 6. + 3.).min((vw - 12.).max(0.));
     let left = (vw - x - width - 6.).min(16.).max(6. - x);
     let top = if y + 55. > vh { -29. } else { 19. };
     let caption = row()
+        .key("agent/caption")
         .absolute(left, top)
-        .h(24.)
+        .size(width, 24.)
         .px(9.)
         .gap(6.)
         .items_center()
@@ -287,8 +291,26 @@ fn cursor(t: &Theme, trace: &Trace, [x, y]: [f32; 2], [_, _, vw, vh]: [f32; 4]) 
         .continuous_corners()
         .fill(color)
         .box_shadow(Shadow { x: 0., y: 3., blur: 10., spread: -1., color: Color::BLACK.alpha(0.18), inset: false })
-        .child(label(trace.name.clone(), ty::MEDIUM, ink))
+        .child(label(trace.name.clone(), ty::MEDIUM, ink).min_w(0.).shrink().truncate())
         .child(el().size(3., 3.).radius(1.5).fill(ink.alpha(0.55)))
-        .child(label(trace.action, ty::XS, ink));
+        .child(label(action, ty::XS, ink).min_w(0.).shrink().truncate());
     cursor_mark(27., color).key("agent/cursor").child(caption)
+}
+
+#[test]
+fn localized_caption_fits_the_right_edge() {
+    crate::i18n::Language::Japanese.apply();
+    let trace = Trace {
+        call: None, name: "Claude".into(), action: "Wiring controls", start: std::time::Instant::now(),
+        from: [0., 0.], start_alpha: 1., rects: vec![], phase: Beat::Working, follows: false,
+    };
+    let mut rt = rune::Runtime::new(trace, |trace, _| {
+        el().size(400., 240.).child(cursor(&Theme::of(false), trace, [378., 100.], [0., 0., 400., 240.]).absolute(376., 98.))
+    }, (400., 240.), rune::Env::default());
+    rt.frame(0.);
+    let elements = rt.elements();
+    let caption = elements.iter().find(|e| e.key.as_deref() == Some("agent/caption")).expect("caption");
+    let action = elements.iter().find(|e| e.text.as_deref() == Some("コントロールを接続中")).expect("action");
+    assert!(caption.rect[0] + caption.rect[2] <= 400.);
+    assert!(action.rect[0] + action.rect[2] <= 400.);
 }

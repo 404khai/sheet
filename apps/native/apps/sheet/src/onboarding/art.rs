@@ -97,6 +97,30 @@ fn scaled(art: El, k: f32, width: f32, height: f32) -> El {
         .child(art.absolute(width * (k - 1.) / 2., height * (k - 1.) / 2.).size(width, height).scale(k))
 }
 
+/// A print at `k` of its size for something that moves. Its mark is a picture drawn once:
+/// as an icon, the overlapping shapes are drawn again at each new position.
+pub(super) fn poster(which: Print, k: f32) -> El {
+    static MARKS: std::sync::OnceLock<[Option<Pixels>; 2]> = std::sync::OnceLock::new();
+    let marks = MARKS.get_or_init(|| {
+        [include_str!("forma.svg"), include_str!("offset.svg")].map(|svg| {
+            let (w, h, rgba) = rune::svg_rgba_with_options(svg.as_bytes(), &rune::SvgRasterOptions::new(448)).ok()?;
+            Some(Pixels::from_rgba(w, h, rgba))
+        })
+    });
+    let (paper, text, index, mark) = match which {
+        Print::Offset => ("#ff692a", "#241b17", "01", &marks[1]),
+        _ => ("#254afd", "#fffdeb", "02", &marks[0]),
+    };
+    let title = TextStyle::new(41. * k, 600.).family(HEAD).tracking(-2. * k);
+    el().size(196. * k, 244. * k)
+        .radius(3.)
+        .fill(ink(paper))
+        .box_shadow(shade(6., 18., 0.16))
+        .child(label(which.name(), title, ink(text)).absolute(12. * k, 5. * k))
+        .child(label(index, ty::MONO_XS, ink(text)).absolute(169. * k - 3., 15. * k))
+        .children(mark.as_ref().map(|mark| el().absolute(0., 48. * k).size(196. * k, 196. * k).pixels_fit(mark, rune::SurfaceFit::Fit)))
+}
+
 pub(super) fn collection(t: &Theme, active: Print, k: f32) -> El {
     let mut art = el().child(canvas(t));
     let mut deck = [(Print::Offset, 86., 37., -0.18), (Print::Bloom, 378., 37., 0.18), (Print::Forma, 232., 18., 0.)];
@@ -120,7 +144,7 @@ pub(super) fn collection(t: &Theme, active: Print, k: f32) -> El {
         }
         art = art.child(
             card.role("button")
-                .label(format!("Explore {}", which.name()))
+                .label(tr!("Explore {{0}}", which.name()))
                 .a11y_selected(on)
                 .focusable(true)
                 .felt()
@@ -175,7 +199,7 @@ pub(super) fn workspace(t: &Theme, active: Print, k: f32) -> El {
                 .child(selected(112., 140., t.selection).absolute(115., 21.))
                 .child(cursor_mark(22., t.selection).absolute(222., 150.)),
         )
-        .child(label("Studio", ty::SM, t.ink).absolute(105., 9.))
+        .child(label(tr!("Studio"), ty::SM, t.ink).absolute(105., 9.))
         .child(icon("play", 12., t.muted_fg).absolute(398., 10.))
         .child(el().absolute(418., 8.).size(16., 16.).radius(8.).fill(t.accent).center().child(icon(
             "check",
@@ -186,7 +210,7 @@ pub(super) fn workspace(t: &Theme, active: Print, k: f32) -> El {
         preview = preview.child(el().size(7., 7.).radius(4.).absolute(14. + n as f32 * 12., 13.).fill(ink(color)));
     }
     for (n, (symbol, name)) in
-        [("frame", "Poster"), ("type", active.name()), ("shapes", "Artwork")].into_iter().enumerate()
+        [("frame", tr!("Poster")), ("type", active.name()), ("shapes", tr!("Artwork"))].into_iter().enumerate()
     {
         let color = if n == 0 { t.selection } else { t.muted_fg };
         preview = preview.child(

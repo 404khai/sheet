@@ -13,7 +13,7 @@ use crate::{App, Screen, ThemeChoice};
 /// Replay the welcome once per interactive launch while testing the flow.
 pub const ALWAYS: bool = false;
 
-const TEXT: rune::Family = rune::Family::Named("Allo Variable, Stack Sans Text, Geist, SF Pro Text");
+const TEXT: rune::Family = rune::Family::Named("Allo Variable, Stack Sans Text, Geist");
 const HEAD: rune::Family = rune::Family::Named("Allo Variable, Stack Sans Headline, Stack Sans Text, Geist");
 const MEDIUM: TextStyle = TextStyle::new(13.0, 500.0).family(TEXT).tracking(-0.1);
 const BODY: TextStyle = TextStyle::new(16.0, 400.0).family(TEXT).tracking(-0.16);
@@ -22,6 +22,19 @@ const ACTION: TextStyle = TextStyle::new(15.0, 500.0).family(TEXT).tracking(-0.1
 /// The welcome prints, at rest, before the library has its own covers.
 pub fn library_art(t: &Theme, scale: f32) -> El {
     art::collection(t, Print::Forma, scale).inert().a11y_hidden()
+}
+
+/// Two of the prints as one small design with two looks, for the version control tour.
+pub mod poster {
+    const SCALE: f32 = 0.76;
+
+    pub fn size() -> (f32, f32) {
+        (196. * SCALE, 244. * SCALE)
+    }
+
+    pub fn art(new_look: bool) -> rune::El {
+        super::art::poster(if new_look { super::Print::Offset } else { super::Print::Forma }, SCALE).inert().a11y_hidden()
+    }
 }
 
 /// Registers the bundled Stack Sans faces. Call once, before the first frame.
@@ -55,9 +68,9 @@ impl Print {
 
     fn caption(self) -> &'static str {
         match self {
-            Self::Forma => "An infinite canvas for you and your agents. Built with HTML and CSS.",
-            Self::Offset => "Paste HTML as editable layers. Change the layout, type and color right on the canvas.",
-            Self::Bloom => "Pin a comment to a layer and attach a reference image. Your agent can see both.",
+            Self::Forma => tr!("An infinite canvas for you and your agents. Built with HTML and CSS."),
+            Self::Offset => tr!("Paste HTML as editable layers. Change the layout, type and color right on the canvas."),
+            Self::Bloom => tr!("Pin a comment to a layer and attach a reference image. Your agent can see both."),
         }
     }
 }
@@ -74,9 +87,9 @@ impl Page {
 
     fn name(self) -> &'static str {
         match self {
-            Self::Tour => "Welcome",
-            Self::Setup => "Appearance",
-            Self::Agents => "Agents",
+            Self::Tour => tr!("Welcome"),
+            Self::Setup => tr!("Appearance"),
+            Self::Agents => tr!("Agents"),
         }
     }
 
@@ -95,7 +108,7 @@ pub struct Onboarding {
     scene: art::Scene,
     started: bool,
     /// Keep the parent mounted while Rune fades out the stage.
-    leaving: Option<std::time::Instant>,
+    leaving: Option<rune::time::Instant>,
     configs: [Configuration; Agent::ALL.len()],
     pub message: Option<String>,
 }
@@ -134,7 +147,7 @@ impl App {
         }
     }
 
-    fn cue(&self, c: Cue) {
+    pub(crate) fn cue(&self, c: Cue) {
         if !self.headless {
             sound::play(c);
         }
@@ -163,7 +176,7 @@ impl App {
 
     fn welcome_finish(&mut self, tx: &mut Tx) {
         let Some(o) = self.onboarding.as_mut().filter(|o| o.leaving.is_none()) else { return };
-        o.leaving = Some(std::time::Instant::now());
+        o.leaving = Some(rune::time::Instant::now());
         tick(tx);
         self.cue(Cue::Finish);
         if !self.prefs.onboarded {
@@ -268,22 +281,22 @@ fn navigation(t: &Theme, page: Page, leading: f32, trailing: f32) -> El {
     let mut bar = row().w_full().h(NAV_HEIGHT).items_center().pl(leading.max(4.) + 10.).pr(trailing + 14.).window_drag();
     if let Some(back) = page.back() {
         bar = bar.child(
-            button("welcome/back", "Back")
+            button("welcome/back", tr!("Back"))
                 .child(icon("chevron-right", 13., t.muted_fg).rotate(std::f32::consts::PI))
-                .child(label("Back", MEDIUM, t.muted_fg))
+                .child(label(tr!("Back"), MEDIUM, t.muted_fg))
                 .on_press(move |s: &mut App, tx: &mut Tx| s.welcome_page(back, tx)),
         );
     }
     if page == Page::Agents {
         return bar;
     }
-    let skip = "Skip setup";
+    let skip = tr!("Skip setup");
     bar.child(el().grow(1.))
         .child(button("welcome/skip", skip).child(label(skip, MEDIUM, t.muted_fg)).on_press(App::welcome_finish))
 }
 
 fn steps(t: &Theme, page: Page) -> El {
-    row().h(38.).items_center().role("group").label("Setup progress").children(Page::ALL.map(|step| {
+    row().h(38.).items_center().role("group").label(tr!("Setup progress")).children(Page::ALL.map(|step| {
         let active = page == step;
         el().key(format!("welcome/step/{step:?}"))
             .size(26., 32.)
@@ -309,9 +322,9 @@ fn steps(t: &Theme, page: Page) -> El {
 
 fn next(t: &Theme, page: Page, in_editor: bool) -> El {
     let (key, text) = match page {
-        Page::Tour => ("welcome/next", "Get started"),
-        Page::Setup => ("welcome/continue", "Continue"),
-        Page::Agents => ("welcome/start", if in_editor { "Back to canvas" } else { "Go to Home" }),
+        Page::Tour => ("welcome/next", tr!("Get started")),
+        Page::Setup => ("welcome/continue", tr!("Continue")),
+        Page::Agents => ("welcome/start", if in_editor { tr!("Back to canvas") } else { tr!("Go to Home") }),
     };
     row()
         .key(key)
@@ -350,10 +363,11 @@ fn appearance(s: &App, t: &Theme) -> El {
         .radius(13.)
         .continuous_corners()
         .role("radiogroup")
-        .label("Appearance")
+        .label(tr!("Appearance"))
         .fill(t.field)
         .children(themes.map(|(theme, name, glyph)| {
             let selected = theme == s.prefs.theme;
+            let title = crate::i18n::text(name);
             let fg = if selected { t.ink } else { t.muted_fg };
             row()
                 .key(format!("welcome/look/{name}"))
@@ -361,7 +375,7 @@ fn appearance(s: &App, t: &Theme) -> El {
                 .radius(9.)
                 .continuous_corners()
                 .role("radio")
-                .label(name)
+                .label(title)
                 .checked(selected)
                 .focusable(true)
                 .items_center()
@@ -374,7 +388,7 @@ fn appearance(s: &App, t: &Theme) -> El {
                 .press_scale(mo::PRESS)
                 .motion(mo::HOVER)
                 .child(icon(glyph, 15., fg))
-                .child(label(name, MEDIUM, fg))
+                .child(label(title, MEDIUM, fg))
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     if s.prefs.theme != theme {
                         s.set_prefs(|p| p.theme = theme);
@@ -383,18 +397,19 @@ fn appearance(s: &App, t: &Theme) -> El {
                     }
                 })
         }));
-    let colors = row().gap(9.).role("radiogroup").label("Accent color").children(Accent::ALL.map(|accent| {
+    let colors = row().gap(9.).role("radiogroup").label(tr!("Accent color")).children(Accent::ALL.map(|accent| {
         let selected = accent == s.prefs.accent;
         let color = accent.swatch(t.dark);
+        let title = crate::i18n::text(accent.id());
         el().key(format!("welcome/accent/{}", accent.id()))
             .size(34., 34.)
             .radius(17.)
             .center()
             .focusable(true)
             .role("radio")
-            .label(accent.id())
+            .label(title)
             .checked(selected)
-            .help(accent.id())
+            .help(title)
             .border(1.8, if selected { color } else { Color::TRANSPARENT })
             .felt()
             .hover_scale(1.09)
@@ -427,10 +442,10 @@ fn agents(s: &App, o: &Onboarding, t: &Theme, compact: bool) -> El {
             .unwrap_or(Configuration::Missing);
         let name = if agent == Agent::VsCode { "VS Code / Copilot" } else { agent.label() };
         let (glyph, action, color) = match state {
-            Configuration::Current => ("check", "Configured", t.success),
-            Configuration::NeedsUpdate => ("reset", "Update", t.ink),
-            Configuration::Invalid => ("warning-triangle", "Check configuration", t.destructive),
-            Configuration::Missing => ("plus", "Add", t.muted_fg),
+            Configuration::Current => ("check", tr!("Configured"), t.success),
+            Configuration::NeedsUpdate => ("reset", tr!("Update"), t.ink),
+            Configuration::Invalid => ("warning-triangle", tr!("Check configuration"), t.destructive),
+            Configuration::Missing => ("plus", tr!("Add"), t.muted_fg),
         };
         let enabled = url.is_some() && state != Configuration::Current;
         let key = format!("welcome/agent/{}", agent.id());
@@ -446,7 +461,7 @@ fn agents(s: &App, o: &Onboarding, t: &Theme, compact: bool) -> El {
             .fill(t.surface)
             .border(1., t.edge)
             .role("button")
-            .label(format!("{name}, {}", if url.is_some() { action } else { "Server offline" }))
+            .label(format!("{name}, {}", if url.is_some() { action } else { tr!("Server offline") }))
             .child(agent_logo_color(agent, 21., t.ink))
             .child(label(name, MEDIUM, t.ink).grow(1.));
         if url.is_some() {
@@ -482,7 +497,7 @@ fn agents(s: &App, o: &Onboarding, t: &Theme, compact: bool) -> El {
             row()
                 .key("welcome/copy")
                 .role("button")
-                .label("Copy MCP address")
+                .label(tr!("Copy MCP address"))
                 .focusable(true)
                 .items_center()
                 .gap(8.)
@@ -503,10 +518,10 @@ fn agents(s: &App, o: &Onboarding, t: &Theme, compact: bool) -> El {
                 }),
         )
     } else {
-        grid.child(label("MCP is offline. You can connect later in Settings.", MEDIUM, t.muted_fg).mt(4.))
+        grid.child(label(tr!("MCP is offline. You can connect later in Settings."), MEDIUM, t.muted_fg).mt(4.))
     };
     if let Some(message) = &o.message {
-        grid = grid.child(label(message.clone(), ty::SM, t.ink).w(432.).wrap().align(rune::Align::Center));
+        grid = grid.child(label(crate::i18n::message(message), ty::SM, t.ink).w(432.).wrap().align(rune::Align::Center));
     }
     grid
 }
@@ -533,7 +548,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .fill(t.background)
         .role("dialog")
-        .label(format!("Sheet · {}", o.page.name()))
+        .label(tr!("Sheet · {{0}}", o.page.name()))
         .modal_tx(false, App::welcome_finish)
         .window_drag()
         .transition(Transition::opacity())
@@ -566,14 +581,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     body = match o.page {
         Page::Tour => body
             .child(art::collection(&t, o.print, k))
-            .child(enter(heading(&t, "Welcome to Sheet", o.print.caption(), compact, max_w), 0.06)),
+            .child(enter(heading(&t, tr!("Welcome to Sheet"), o.print.caption(), compact, max_w), 0.06)),
         Page::Setup => body
             .children((!tight).then(|| enter(art::workspace(&t, o.print, (k * 0.86).min(1.05)), 0.)))
             .child(enter(
                 heading(
                     &t,
-                    "Make it yours",
-                    "Pick an appearance and accent color. You can change both in Settings.",
+                    tr!("Make it yours"),
+                    tr!("Pick an appearance and accent color. You can change both in Settings."),
                     compact,
                     max_w,
                 ),
@@ -585,8 +600,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             .child(enter(
                 heading(
                     &t,
-                    "Connect your agents",
-                    "Choose an app to add Sheet to its local MCP configuration. This step is optional.",
+                    tr!("Connect your agents"),
+                    tr!("Choose an app to add Sheet to its local MCP configuration. This step is optional."),
                     compact,
                     max_w.min(470.),
                 ),

@@ -595,7 +595,7 @@ pub(crate) fn clip_path(shape: &ClipShape, w: f32, h: f32) -> (String, bool) {
             let (left, right) = (l.resolve(w).unwrap_or(0.0), r.resolve(w).unwrap_or(0.0));
             let (iw, ih) = ((w - left - right).max(0.0), (h - top - bottom).max(0.0));
             let radii = radii.map(|r| r.resolve(w).unwrap_or(0.0).max(0.0).min(iw.min(ih) / 2.0));
-            (crate::vector::rounded_path([left, top, iw, ih], radii), false)
+            (crate::path::rounded_path([left, top, iw, ih], radii), false)
         }
         ClipShape::Ellipse { circle, radii, center } => {
             let [cx, cy] = point(*center);

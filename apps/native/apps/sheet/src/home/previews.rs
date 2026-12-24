@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use rune::time::Instant;
 
 use sheet_db::Db;
 use sheet_render::Images;
@@ -160,8 +161,23 @@ impl Home {
         self.loader.wake = Some(Arc::new(wake));
     }
 
+    /// Visible designs without a current thumbnail, which a page has its desktop draw.
+    #[cfg(target_arch = "wasm32")]
+    pub fn wanted(&self) -> Vec<(String, i64)> {
+        self.preview_designs()
+            .filter(|d| self.previews.get(&d.id).is_none_or(|t| t.revision != d.revision))
+            .map(|d| (d.id.clone(), d.revision))
+            .collect()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn supply(&mut self, id: String, revision: i64, preview: Option<Preview>) {
+        self.install(Finished { id, revision, awaiting: None, preview });
+        self.redraw_rows();
+    }
+
     pub fn needs_preview_step(&self) -> bool {
-        self.loader.wake.is_none() && self.previews_pending()
+        !crate::LINKED && self.loader.wake.is_none() && self.previews_pending()
     }
 
     pub(super) fn viewport_changed(&mut self) {
@@ -260,6 +276,7 @@ impl Home {
     /// Live windows wake on completion. Headless snapshots and in-memory
     /// databases can finish synchronously before the requested frame.
     pub fn build_previews(&mut self, db: &Db, budget: Duration) -> bool {
+        if crate::LINKED { return false; }
         let changed = self.receive_previews();
         if self.loader.batch.is_some() {
             return changed;

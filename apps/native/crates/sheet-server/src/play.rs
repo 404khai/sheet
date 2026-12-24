@@ -30,6 +30,8 @@ static CAPTURE: Mutex<()> = Mutex::new(());
 #[derive(Deserialize, Serialize)]
 struct Claims {
     design: String,
+    /// Links made for a draft by older releases. They must not open the design.
+    #[serde(default, skip_serializing)]
     draft: Option<String>,
     root: String,
     expires: i64,
@@ -56,17 +58,16 @@ fn read(secret: &str, token: &str) -> Option<Claims> {
     mac.update(payload.as_bytes());
     mac.verify_slice(&b64::decode(signature)?).ok()?;
     let claims: Claims = serde_json::from_slice(&b64::decode(payload)?).ok()?;
-    (claims.expires > now_ms() / 1000).then_some(claims)
+    (claims.draft.is_none() && claims.expires > now_ms() / 1000).then_some(claims)
 }
 
 pub fn url(
     addr: SocketAddr,
     data_dir: &Path,
     design: &str,
-    draft: Option<&str>,
     root: &str,
 ) -> Result<String, String> {
-    url_until(addr, data_dir, design, draft, root, now_ms() / 1000 + TTL)
+    url_until(addr, data_dir, design, root, now_ms() / 1000 + TTL)
 }
 
 /// [`url`] with the signed expiry, in seconds since the epoch, chosen by the caller.
@@ -74,7 +75,6 @@ pub(crate) fn url_until(
     addr: SocketAddr,
     data_dir: &Path,
     design: &str,
-    draft: Option<&str>,
     root: &str,
     expires: i64,
 ) -> Result<String, String> {
@@ -86,7 +86,7 @@ pub(crate) fn url_until(
     }
     let claims = Claims {
         design: design.into(),
-        draft: draft.map(str::to_owned),
+        draft: None,
         root: root.into(),
         expires,
     };
@@ -450,7 +450,7 @@ fn events(request: Request, db_path: PathBuf, claims: Claims) {
             let next = if claims.expires <= now_ms() / 1000 {
                 Ok(None)
             } else {
-                db.live_design_revision(&claims.design, claims.draft.as_deref())
+                db.live_design_revision(&claims.design)
             };
             let sent = match next {
                 Ok(None) => {
@@ -500,7 +500,7 @@ pub(super) fn serve(request: Request, db: &Db, db_path: &Path, bound: SocketAddr
         return missing(request);
     };
     if matches!(route, "revision" | "events") {
-        let revision = match db.live_design_revision(&claims.design, claims.draft.as_deref()) {
+        let revision = match db.live_design_revision(&claims.design) {
             Ok(Some(revision)) => revision,
             Ok(None) => return missing(request),
             Err(_) => return crate::respond(request, 503, "null".into(), Vec::new()),
@@ -517,7 +517,7 @@ pub(super) fn serve(request: Request, db: &Db, db_path: &Path, bound: SocketAddr
                 .collect(),
         );
     }
-    let (revision, doc) = match db.live_document(&claims.design, claims.draft.as_deref()) {
+    let (revision, doc) = match db.live_document(&claims.design) {
         Ok(snapshot) => snapshot,
         Err(sheet_db::DbError::NotFound { .. }) => return missing(request),
         Err(_) => return crate::respond(request, 503, "null".into(), Vec::new()),
@@ -649,7 +649,7 @@ mod tests {
         };
         let expired = sign(secret, &claims).expect("sign old claim");
         assert!(read(secret, &expired).is_none());
-        let handoff = crate::handoff::create(secret, "d", None)
+        let handoff = crate::handoff::create(secret, "d")
             .expect("handoff token")
             .0;
         assert!(read(secret, &handoff).is_none());

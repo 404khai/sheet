@@ -40,6 +40,7 @@ impl Command {
 
     pub fn run(self, s: &mut App, tx: &mut Tx) -> bool {
         use Command::*;
+        if !self.available() { return false; }
         match self {
             Settings | Shortcuts => {
                 s.palette = None;
@@ -51,6 +52,7 @@ impl Command {
             New => (menu::NEW_DESIGN.2)(s, tx),
             Search => s.open_palette(tx),
             Welcome => s.open_onboarding(tx),
+            GitTour => s.open_git_tour(),
             Theme => s.toggle_theme(s.view_theme.get().dark, tx),
             FigmaLink => (menu::FIGMA_LINK.2)(s, tx),
             FigmaFile => (menu::FIGMA_FILE.2)(s, tx),
@@ -60,8 +62,6 @@ impl Command {
             }
             _ if s.editor().is_none() => return false,
             Home => s.go_home(),
-            NewDraft => s.with_editor(|e, db| e.create_branch(db)),
-            Main => s.with_editor(|e, db| { if e.branch.is_some() { e.switch_branch(db, None); } }),
             Close => {
                 if let Some(id) = s.editor().map(|e| e.design.id.clone()) { s.close_tab(&id); }
             }
@@ -71,10 +71,7 @@ impl Command {
                     tx.focus("design-name", true);
                 }
             }
-            Save => {
-                s.with_editor(|e, db| { if !e.committing { e.toggle_commit(db); } });
-                tx.focus("version-name", false);
-            }
+            Save => crate::projects::save(s),
             Play => {
                 s.toggle_play(tx);
                 tx.wake_after(std::time::Duration::ZERO);
@@ -131,12 +128,10 @@ impl Command {
             Undo => s.with_editor(|e, db| e.undo(db)),
             Redo => s.with_editor(|e, db| e.redo(db)),
             FrameSelection => (menu::FRAME_SELECTION.2)(s, tx),
-            Wrap if s.editor().is_some_and(|e| e.canvas_text.is_some() || e.committing) => return false,
+            Wrap if s.editor().is_some_and(|e| e.canvas_text.is_some()) => return false,
             Copy => s.copy_layers(tx),
             Paste => s.paste_layers(tx),
             PasteLocal => s.paste_local_html(tx),
-            React => s.copy_code(sheet_model::code::Styling::Inline, tx),
-            Tailwind => s.copy_code(sheet_model::code::Styling::Tailwind, tx),
             Duplicate => s.with_editor(|e, db| e.duplicate(db)),
             Group => s.with_editor(|e, db| e.group(db)),
             Wrap => (menu::WRAP_LAYOUT.2)(s, tx),
@@ -207,6 +202,7 @@ impl Command {
             Comments => editor_view::open_right(s, RightTab::Comments),
             History => editor_view::open_right(s, RightTab::History),
             Export => editor_view::open_right(s, RightTab::Export),
+            ExportPng => crate::panels::export_png(s, tx),
             NewPage => s.with_editor(|e, db| e.add_page(db)),
             NextPage | PreviousPage => {
                 if let Some(e) = s.editor_mut() {

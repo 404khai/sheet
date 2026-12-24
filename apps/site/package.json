@@ -6,7 +6,6 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "build:viewer": "node viewer/build.mjs",
     "deploy": "vite build && wrangler deploy",
     "check": "tsc --noEmit"
   },

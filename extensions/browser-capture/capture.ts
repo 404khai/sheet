@@ -19,6 +19,9 @@ interface Layer {
 interface Snapshot {
   width: number
   height: number
+  // Where the captured part starts on the page.
+  left: number
+  top: number
   scrollX: number
   scrollY: number
   name: string
@@ -34,7 +37,7 @@ interface Window {
 
 // Walk the page once so lazy content loads and scroll reveals play, then hold it still for measuring.
 // Everything is undone by restoreSheetPage, or by a timer if the popup closes midway.
-async function preparePage(maxHeight: number) {
+async function preparePage(maxHeight: number, from = 0, to = Infinity) {
   window.restoreSheetPage?.()
   const { scrollX, scrollY } = window
   const marker = `data-sheet-capture-${crypto.getRandomValues(new Uint32Array(2)).join('-')}`
@@ -66,6 +69,7 @@ async function preparePage(maxHeight: number) {
       root.adoptedStyleSheets.push(sheet)
     }
     for (const el of root.querySelectorAll('*')) {
+      if (el === window.sheetPanel?.host) continue
       if (el.shadowRoot) pin(position, el.shadowRoot)
       if (getComputedStyle(el).position === position && !marked.has(el) && pinnedToViewport(el, position)) {
         marked.add(el)
@@ -106,8 +110,8 @@ async function preparePage(maxHeight: number) {
   }
   keepAlive()
   // Follow sections that mount late, but do not chase an endless feed.
-  const end = Math.min(maxHeight, pageHeight() + 10 * innerHeight)
-  for (let top = 0; top < Math.min(end, pageHeight()); top += innerHeight) {
+  const end = Math.min(maxHeight, to, pageHeight() + 10 * innerHeight)
+  for (let top = Math.max(0, from - innerHeight); top < Math.min(end, pageHeight()); top += innerHeight) {
     keepAlive()
     go(0, top)
     await pause(120)
@@ -122,7 +126,9 @@ async function preparePage(maxHeight: number) {
     Promise.allSettled([...loading.map(image => image.decode()), ...settling.map(a => a.finished)]),
     pause(3000),
   ])
+  if (stopped) return
   await pause(300)
+  if (stopped) return
   // Freeze what still moves, such as logo marquees, so image crops match the measured boxes.
   sheet.insertRule('*, ::before, ::after { animation-play-state: paused !important }')
   // A newer capture may have restored the page during that wait; nothing would remove the hold.
@@ -132,8 +138,54 @@ async function preparePage(maxHeight: number) {
   keepAlive()
 }
 
+// A fixed background is placed against the screen, so a full-page screenshot leaves it blank further
+// down. Redraw each as it looks with its element on screen. Only for the agent's disposable browser,
+// as nothing restores this; the extension scrolls to each image instead.
+async function placeFixedBackgrounds() {
+  const root = document.documentElement
+  // One wait for every image together, so slow ones cannot use up the capture.
+  const deadline = new Promise(resolve => setTimeout(resolve, 1500))
+  await Promise.all([...document.querySelectorAll<HTMLElement>('body *')].map(async el => {
+    const s = getComputedStyle(el)
+    if (!s.backgroundAttachment.includes('fixed') || !s.backgroundImage.includes('url(')) return
+    const shown = el.getBoundingClientRect()
+    // Unseen elements, including those under a transparent one, are not measured.
+    if (!shown.width || !shown.height || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return
+    const { backgroundImage, backgroundSize: fit, backgroundPosition } = s
+    // Several layers or other sizing keep their own values, measured against the element.
+    const url = /^url\("(.*)"\)$/.exec(backgroundImage)?.[1]
+    const position = backgroundPosition.split(' ')
+    if (!url || (fit !== 'cover' && fit !== 'contain') || position.length !== 2) {
+      // Those already on the first screen show as they are.
+      if (shown.top + scrollY >= innerHeight) el.style.setProperty('background-attachment', 'scroll', 'important')
+      return
+    }
+    const image = new Image()
+    image.src = url
+    await Promise.race([image.decode().catch(() => {}), deadline])
+    if (!image.naturalWidth || !image.naturalHeight) return
+    const scale = (fit === 'cover' ? Math.max : Math.min)(root.clientWidth / image.naturalWidth, innerHeight / image.naturalHeight)
+    const size = [image.naturalWidth * scale, image.naturalHeight * scale]
+    const box = el.getBoundingClientRect()
+    const top = box.top + scrollY
+    // Anything on the first screen as it loads; lower down as it looks scrolled to the middle.
+    const scroll = top < innerHeight ? 0
+      : Math.max(0, Math.min(root.scrollHeight - innerHeight, top - (innerHeight - box.height) / 2))
+    const corner = [box.left + el.clientLeft, top - scroll + el.clientTop]
+    const offset = [root.clientWidth, innerHeight].map((screen, axis) => {
+      const value = parseFloat(position[axis]!)
+      return (position[axis]!.endsWith('%') ? (screen - size[axis]!) * value / 100 : value) - corner[axis]!
+    })
+    el.style.setProperty('background-attachment', 'scroll', 'important')
+    // Fixed backgrounds ignore the origin; scrolling ones measure from it.
+    el.style.setProperty('background-origin', 'padding-box', 'important')
+    el.style.setProperty('background-size', `${size[0]}px ${size[1]}px`, 'important')
+    el.style.setProperty('background-position', `${offset[0]}px ${offset[1]}px`, 'important')
+  }))
+}
+
 // Runs in an isolated world, both via activeTab and the agent's temporary Chrome profile.
-async function measurePage(fullPage = false, preparePixels = false, maxArea = 16000000, maxHeight = 16000): Promise<Snapshot | { error: string }> {
+async function measurePage(fullPage = false, preparePixels = false, maxArea = 16000000, maxHeight = 16000, pickedOnly = false): Promise<Snapshot | { error: string }> {
   // Where a box hangs: its nearest layer, the area it can show in and the layers that clip it.
   interface Place { parent: Parent; clip: Bounds; clippers: number[] }
   // `flow`, `absolute` and `fixed` are where children of each position go. `order` and `stack` are paint-order
@@ -156,16 +208,18 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
 
   window.restoreSheetText?.()
   await Promise.race([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 1500))])
-  const width = innerWidth
-  const height = fullPage ? Math.max(innerHeight, document.documentElement.scrollHeight) : innerHeight
   const { scrollX, scrollY } = window
+  const picked = pickedOnly ? window.sheetPanel?.picked : null
+  if (pickedOnly && !picked?.isConnected) return { error: 'That part of the page is gone. Pick it again.' }
+  const frame = picked ? pickedArea(picked) : new DOMRect(0, 0, innerWidth, fullPage ? Math.max(innerHeight, document.documentElement.scrollHeight) : innerHeight)
+  const { width, height } = frame
+  if (width <= 0 || height <= 0) return { error: 'Nothing shows there. Pick something else.' }
   if (width * height > maxArea || height > maxHeight) return { error: 'Page too large. Try a smaller viewport.' }
   let layers: Layer[] = []
   // Alongside `layers`: paint order, the part that shows and the layers that clip it.
   let placed: { order: number[]; shown: Bounds; clippers: number[] }[] = []
   let marks: Mark[] = []
   const faded = new Map<number, Element>()
-  const viewport = new DOMRect(0, 0, width, height)
   const everywhere: Bounds = { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 }
   const roots: (Document | ShadowRoot)[] = [document]
   const range = document.createRange()
@@ -187,7 +241,9 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
   const rectOf = (a: Bounds) => new DOMRect(a.left, a.top, a.right - a.left, a.bottom - a.top)
   const px = (value: string) => parseFloat(value) || 0
   const label = (value: string, length: number) => value.slice(0, length).replace(/[\uD800-\uDBFF]$/, '')
-  const parentOf = (el: Element) => el.assignedSlot || el.parentElement || (el.getRootNode() as ShadowRoot).host
+  function parentOf(el: Element): Element | null {
+    return el.assignedSlot || el.parentElement || (el.getRootNode() as ShadowRoot).host || null
+  }
   const media = new Set(['svg', 'img', 'canvas', 'video', 'iframe', 'object', 'embed', 'progress', 'meter'])
   // Drawn by the browser itself, so there is nothing in CSS to rebuild them from.
   const drawn = new Set(['checkbox', 'radio', 'range', 'color', 'file', 'image'])
@@ -522,7 +578,22 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
     return true
   }
 
+  // The part of an element its scrolling ancestors and the page's width let through, in whole pixels.
+  function pickedArea(el: Element) {
+    const r = el.getBoundingClientRect()
+    let { left, top, right, bottom } = r
+    for (let up = parentOf(el); up && up !== document.body && up !== document.documentElement; up = parentOf(up)) {
+      const s = getComputedStyle(up), box = up.getBoundingClientRect()
+      if (s.overflowX !== 'visible') [left, right] = [Math.max(left, box.left), Math.min(right, box.right)]
+      if (s.overflowY !== 'visible') [top, bottom] = [Math.max(top, box.top), Math.min(bottom, box.bottom)]
+    }
+    left = Math.floor(Math.max(0, left))
+    top = Math.floor(top)
+    return new DOMRect(left, top, Math.ceil(Math.min(innerWidth, right)) - left, Math.ceil(bottom) - top)
+  }
+
   function visit(el: Element, context: Context, depth: number, upright = false) {
+    if (el === window.sheetPanel?.host) return
     const s = getComputedStyle(el)
     if (s.display === 'none' || s.opacity === '0' || s.contentVisibility === 'hidden') return
     if (s.display !== 'contents' && !el.checkVisibility()) return
@@ -605,7 +676,7 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
           if (s.backgroundImage !== 'none') fill['background-image'] = scaled(s.backgroundImage, scale)
           if (!clear(s.backgroundColor)) fill['background-color'] = plainColors(s.backgroundColor)
           ink = { rect: r, styles: fill, el }
-        } else return addImage(place, order, r, el.textContent?.trim() || name)
+        } else return addImage(place, order, r, (!field && !el.querySelector('[contenteditable]') && el.textContent?.trim()) || name)
       }
       const bitmap = media.has(tag) || (input && drawn.has(el.type)) || (tag === 'textarea' && el.matches(':placeholder-shown')) ||
         (leaf && !root && !complete)
@@ -842,7 +913,8 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
     }
     const out: Layer[] = []
     const write = (i: number, parent: Parent) => {
-      const at = out.push({ ...layers[i]!, parent }) - 1
+      const { x, y } = layers[i]!
+      const at = out.push({ ...layers[i]!, x: x - frame.x, y: y - frame.y, parent }) - 1
       for (const child of children.get(i)!) write(child, at)
     }
     for (const i of children.get(null)!) write(i, null)
@@ -854,22 +926,37 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
   const plain = (s: CSSStyleDeclaration) => clear(s.backgroundColor) && s.backgroundImage === 'none'
   const painter = !plain(rootStyle) || !document.body ? document.documentElement : document.body
   try {
-    const page: Place = { parent: null, clip: viewport, clippers: [] }
-    const painted = getComputedStyle(painter)
-    const { styles, complete } = paint(painted, 1)
-    const background = Object.fromEntries(Object.entries(styles).filter(([key]) => key.startsWith('background')))
-    const dark = /dark/.test(rootStyle.colorScheme) && (!/light/.test(rootStyle.colorScheme) || matchMedia('(prefers-color-scheme: dark)').matches)
-    if (dark && !background['background-color']) background['background-color'] = 'rgb(18, 18, 18)'
-    if (Object.keys(background).length) add(page, [], viewport, 'Page background', background)
-    if (!complete && painted.backgroundImage !== 'none') addImage(page, [], viewport, 'Page background')
-    visit(document.documentElement, {
+    const page: Place = { parent: null, clip: frame, clippers: [] }
+    const context: Context = {
       flow: page, absolute: page, fixed: page, block: null, order: [], stack: [], item: false, scale: 1, lines: {}, ink: null, cut: null,
-    }, 0)
+    }
+    if (picked) {
+      // Light text picked out of a dark section still needs the dark behind it.
+      const parent = parentOf(picked)
+      let behind = parent
+      while (behind && clear(getComputedStyle(behind).backgroundColor)) behind = parentOf(behind)
+      if (behind) add(page, [], frame, 'Background', { 'background-color': plainColors(getComputedStyle(behind).backgroundColor) })
+      context.item = !!parent && /flex|grid/.test(getComputedStyle(parent).display)
+      context.scale = (parent && scaleOf(parent)?.x) ?? 1
+      visit(picked, context, 0)
+      // The backdrop alone is nothing to save.
+      if (layers.length === (behind ? 1 : 0)) layers.length = placed.length = 0
+    } else {
+      const painted = getComputedStyle(painter)
+      const { styles, complete } = paint(painted, 1)
+      const background = Object.fromEntries(Object.entries(styles).filter(([key]) => key.startsWith('background')))
+      const dark = /dark/.test(rootStyle.colorScheme) && (!/light/.test(rootStyle.colorScheme) || matchMedia('(prefers-color-scheme: dark)').matches)
+      if (dark && !background['background-color']) background['background-color'] = 'rgb(18, 18, 18)'
+      if (Object.keys(background).length) add(page, [], frame, 'Page background', background)
+      if (!complete && painted.backgroundImage !== 'none') addImage(page, [], frame, 'Page background')
+      visit(document.documentElement, context, 0)
+    }
     mergeTwins()
     settle()
     if (!layers.length) return { error: 'No visible layers found. Let the page load and try again.' }
     if (preparePixels) await hideOverImages()
-    return { width, height, scrollX, scrollY, name: label(document.title, 120) || location.hostname, layers: arrange() }
+    const title = label(document.title, 120) || location.hostname
+    return { width, height, left: frame.x + scrollX, top: frame.y + scrollY, scrollX, scrollY, name: title, layers: arrange() }
   } catch (error) {
     window.restoreSheetText?.()
     return { error: error instanceof Error ? error.message : 'Could not measure the page.' }
@@ -1002,7 +1089,15 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
         }
       } else mark(source, kind)
     }
-    for (const el of typed) mark(el, 'text')
+    for (const el of typed) {
+      mark(el, 'text')
+      // A background cut to the shape of the text shows the words even without their own colour.
+      const around: Element[] = []
+      for (let up = parentOf(el); up; up = parentOf(up)) around.push(up)
+      for (const part of [el, ...el.querySelectorAll('*'), ...around]) {
+        if (getComputedStyle(part).backgroundClip.includes('text')) mark(part, 'cutout')
+      }
+    }
     // Sheet masks these pictures itself.
     for (const el of veiled) mark(el, 'fade')
     const mask = new CSSStyleSheet()
@@ -1024,6 +1119,7 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
         background-color: transparent !important; background-image: none !important; border-color: transparent !important;
         box-shadow: none !important; outline-color: transparent !important; backdrop-filter: none !important;
       }
+      ${on('cutout')} { background-color: transparent !important; background-image: none !important }
       ${on('before')}::before, ${on('after')}::after { opacity: 0 !important; transition: none !important }
       ${on('fade')} { mask-image: none !important }
       [${marker}] { transition: none !important }`)
@@ -1037,7 +1133,8 @@ async function measurePage(fullPage = false, preparePixels = false, maxArea = 16
       }
       delete window.restoreSheetText
     }
-    const timer = window.restoreSheetPage ? undefined : setTimeout(restore, 1500)
+    // Only a fallback, so leave room for a screenshot that has to wait its turn.
+    const timer = window.restoreSheetPage ? undefined : setTimeout(restore, 8000)
     window.restoreSheetText = restore
     CSS.highlights.set(id, ranges)
     for (const [el, kinds] of marked) el.setAttribute(marker, [...kinds].join(' '))

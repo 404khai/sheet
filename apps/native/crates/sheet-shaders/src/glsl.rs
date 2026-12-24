@@ -191,6 +191,18 @@ fn without_sampler_arguments(body: &mut [String]) {
     }
 }
 
+/// The few lines of Paper's that WGSL or a graphics API reads differently.
+fn portable(line: &str) -> String {
+    line.replace("gl_FragCoord.xy", "sheet_frag_coord()")
+        .replace("getImgFrame(v_imageUV, 0.)", "(all(greaterThanEqual(v_imageUV, vec2(0.))) && all(lessThan(v_imageUV, vec2(1.))) ? 1. : 0.)")
+        // Halftone CMYK hands its parts to an `inout` one by one, which WGSL allows of an
+        // array and not of a vector.
+        .replace("vec4 outMask = vec4(0.);", "float outMask[4] = float[4](0., 0., 0., 0.);")
+        // Metal drops every colour after the first when Color Panels leaves the loop that
+        // copies them early; going round to its end copies the same ones.
+        .replace("if (i >= colorsCount) break;", "if (i >= colorsCount) continue;")
+}
+
 /// Rewrites Paper's vertex and fragment sources for naga. `mipmaps`: the picture has them.
 pub fn rewrite(vertex: &str, fragment: &str, mipmaps: bool) -> Result<Rewritten, RewriteError> {
     let vs = split(vertex)?;
@@ -253,13 +265,7 @@ pub fn rewrite(vertex: &str, fragment: &str, mipmaps: bool) -> Result<Rewritten,
             f.push_str(&format!("layout(location = 0) {t}\n"));
             continue;
         }
-        let mut l = line.replace("gl_FragCoord.xy", "sheet_frag_coord()")
-            // Halftone CMYK hands its parts to an `inout` one by one, which WGSL allows of an
-            // array and not of a vector.
-            .replace("vec4 outMask = vec4(0.);", "float outMask[4] = float[4](0., 0., 0., 0.);")
-            // Metal drops every colour after the first when Color Panels leaves the loop that
-            // copies them early; going round to its end copies the same ones.
-            .replace("if (i >= colorsCount) break;", "if (i >= colorsCount) continue;");
+        let mut l = portable(line);
         for s in &fs.samplers {
             l = l.replace(&format!("texture({s},"), &format!("sheet_sample_{s}("));
             for call in ["textureLod", "textureGrad", "textureSize"] {
@@ -270,6 +276,66 @@ pub fn rewrite(vertex: &str, fragment: &str, mipmaps: bool) -> Result<Rewritten,
         f.push('\n');
     }
     Ok(Rewritten { vertex: v, fragment: f, block, samplers: fs.samplers })
+}
+
+/// Every uniform the two stages declare, once each, without the samplers.
+pub(crate) fn uniforms(vertex: &str, fragment: &str) -> Vec<(String, Ty)> {
+    let mut out: Vec<(String, Ty)> = Vec::new();
+    for source in [vertex, fragment] {
+        let Ok(stage) = split(source) else { continue };
+        for (name, ty) in stage.uniforms.into_iter().chain(stage.samplers.into_iter().map(|s| (format!("{s}AspectRatio"), Ty::Float))) {
+            if out.iter().all(|(known, _)| *known != name) {
+                out.push((name, ty));
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn samplers(fragment: &str) -> Vec<String> {
+    split(fragment).map(|s| s.samplers).unwrap_or_default()
+}
+
+/// Both stages as functions of one fragment shader, `sheet_vertex` then `sheet_fragment`, with
+/// the varyings as globals between them.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn stages(vertex: &str, fragment: &str, samplers: &[String]) -> Result<String, RewriteError> {
+    let mut out = String::new();
+    for line in &split(vertex)?.body {
+        let t = line.trim();
+        if t.contains("in vec4 a_position") {
+            continue;
+        }
+        match varying(t, "out") {
+            Some(decl) => out.push_str(decl),
+            None => out.push_str(&line
+                .replace("void main()", "void sheet_vertex()")
+                .replace("gl_Position = a_position;", "vec2 position = vec2(sheet_at.x * 2. - 1., 1. - sheet_at.y * 2.);")
+                .replace("gl_Position.xy", "position")),
+        }
+        out.push('\n');
+    }
+    let mut fs = split(fragment)?;
+    without_sampler_arguments(&mut fs.body);
+    for line in &fs.body {
+        let t = line.trim();
+        if varying(t, "in").is_some() {
+            continue;
+        }
+        if t.starts_with("out vec4 ") {
+            out.push_str(&format!("layout(location = 0) {t}\n"));
+            continue;
+        }
+        let mut l = portable(line).replace("void main()", "void sheet_fragment()");
+        for s in samplers {
+            for (call, helper) in [("texture", "sample"), ("textureLod", "lod"), ("textureGrad", "grad"), ("textureSize", "size")] {
+                l = l.replace(&format!("{call}({s},"), &format!("sheet_{helper}_{s}("));
+            }
+        }
+        out.push_str(&l);
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 /// The block's bytes for `values`; members without a value stay zero.

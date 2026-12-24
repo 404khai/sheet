@@ -9,16 +9,21 @@
 //! attributes set props, `style` places it, and its children fill the `children` slot (or the
 //! slot an element's `slot="name"` names).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::components::{PropKind, PropValue};
 use crate::ops::Operation;
-use crate::{Condition, Document, ElementNode, Namespace, Node, NodeId, StyleRule, StyleSheet, TextNode, new_id};
+use crate::{Condition, Document, ElementNode, MAX_ELEMENT_DEPTH, Namespace, Node, NodeId, StyleRule, StyleSheet, TextNode, new_id};
 
 /// At most this many nodes per import, so one call cannot fill the document.
 pub const MAX_IMPORT_NODES: usize = 5_000;
 /// The stylesheet `<style>` rules go to.
 pub const IMPORT_STYLESHEET: &str = "Imported CSS";
+/// The renderer's identity attribute: `to_html` writes it, an import reads it back, and no
+/// node stores it.
+const NODE_ATTRIBUTE: &str = "data-sheet-node";
+/// How the attribute that marks a local import's roots starts; its rules match under it.
+const SCOPE_MARKER: &str = "data-scope_";
 const GAP: f64 = 80.0;
 
 /// Where imported markup goes.
@@ -26,7 +31,9 @@ const GAP: f64 = 80.0;
 pub enum Target<'a> {
     /// After the children of `parent` (Page 1's top level when `None`).
     Append { parent: Option<&'a str> },
-    /// In place of node `id`, which is deleted.
+    /// In place of node `id`. Markup that names layers of its subtree (`data-sheet-node`)
+    /// keeps their ids, and one layer in its place keeps `id`; the rest of it is deleted,
+    /// along with the scoped rules only it could match.
     Replace { id: &'a str },
 }
 
@@ -69,7 +76,7 @@ pub(crate) enum Raw {
     Text(String),
 }
 
-const VOID: [&str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
+pub const VOID: [&str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
 const DROPPED: [&str; 6] = ["script", "noscript", "template", "iframe", "object", "title"];
 
 fn expand_icon(attrs: &mut Vec<(String, String)>, children: &mut Vec<Raw>, resolve: IconResolver, remaining: &mut usize) -> Result<(), String> {
@@ -274,6 +281,9 @@ fn parse(html: &str, warnings: &mut Vec<String>, icons: Option<IconResolver>) ->
             warnings.push("A <link rel=stylesheet> was left out: put the CSS in a <style> block.".into());
             continue;
         }
+        if stack.len() > MAX_ELEMENT_DEPTH {
+            return Err(format!("The markup exceeds {MAX_ELEMENT_DEPTH} nested elements. Flatten the wrappers and try again. Nothing was imported."));
+        }
         if self_closing || VOID.contains(&low.as_str()) {
             push(&mut stack, Raw::El { tag, attrs, children: Vec::new() })?;
         } else {
@@ -467,6 +477,58 @@ fn block_end(s: &str, open: usize) -> usize {
     s.len()
 }
 
+/// The index of the bracket closing the one `s` starts with.
+fn bracket_end(s: &str) -> Option<usize> {
+    let (mut depth, mut quote, mut escaped) = (0, None::<char>, false);
+    for (i, c) in s.char_indices() {
+        if std::mem::take(&mut escaped) { continue; }
+        match (quote, c) {
+            (_, '\\') => escaped = true,
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(' | '[') => depth += 1,
+            (None, ')' | ']') => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether every alternative of `selector` needs a layer that carries one of `markers`, so it
+/// matches nothing once none does. `:not([marker])` needs no such layer.
+pub(crate) fn needs_marker(selector: &str, markers: &HashSet<&str>) -> bool {
+    split_top(selector, ',').into_iter().all(|mut rest| {
+        while let Some(open) = rest.find(['[', '(', '\\']) {
+            let (before, group) = rest.split_at(open);
+            if group.starts_with('\\') {
+                let mut after = group.chars();
+                after.nth(1);
+                rest = after.as_str();
+                continue;
+            }
+            let Some(close) = bracket_end(group) else { return false };
+            let inner = &group[1..close];
+            let needed = if group.starts_with('[') {
+                markers.contains(inner.trim())
+            } else {
+                let before = before.to_ascii_lowercase();
+                [":where", ":is", ":has"].iter().any(|name| before.ends_with(name)) && needs_marker(inner, markers)
+            };
+            if needed {
+                return true;
+            }
+            rest = &group[close + 1..];
+        }
+        false
+    })
+}
+
 fn strip_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
     let mut rest = css;
@@ -636,6 +698,22 @@ fn remap_imported_interactions(nodes: &mut [Node], operations: &mut [Operation],
     }
 }
 
+/// Whether `raw` or markup inside it names layer `id`.
+fn names_layer(raw: &Raw, id: &str) -> bool {
+    let Raw::El { attrs, children, .. } = raw else { return false };
+    attrs.iter().any(|(k, v)| k.eq_ignore_ascii_case(NODE_ATTRIBUTE) && v == id) || children.iter().any(|c| names_layer(c, id))
+}
+
+/// The local imports `node` is a root of, by their marker attributes.
+pub(crate) fn scope_markers(node: &Node) -> impl Iterator<Item = &str> {
+    node.as_element().into_iter().flat_map(|e| e.attributes.keys()).map(|k| k.as_str()).filter(|k| k.starts_with(SCOPE_MARKER))
+}
+
+/// The layers instance creations carry for their slots.
+fn slot_layers(operations: &[Operation]) -> impl Iterator<Item = &Node> {
+    operations.iter().filter_map(|op| if let Operation::InstanceCreate { slots, .. } = op { Some(slots.values().flatten()) } else { None }).flatten()
+}
+
 fn px(v: Option<&String>) -> Option<f64> {
     v.and_then(|v| v.trim().strip_suffix("px")).and_then(|n| n.trim().parse().ok())
 }
@@ -649,6 +727,10 @@ struct Builder<'d> {
     later: Vec<Operation>,
     /// Each instance's root, record id and inline `style` (its placement override).
     placed: Vec<(NodeId, String, crate::Props)>,
+    /// Element ids the replaced subtree frees, each for the first element that names it.
+    freed: HashSet<NodeId>,
+    /// The replaced layer's id, while the layer that takes its place is built.
+    successor: Option<NodeId>,
     count: usize,
     warnings: Vec<String>,
 }
@@ -659,7 +741,194 @@ impl Builder<'_> {
         for component in doc.components.values() {
             components.entry(squash(&component.name)).and_modify(|id| *id = None).or_insert_with(|| Some(component.id.clone()));
         }
-        Builder { doc, components, nodes: Vec::new(), later: Vec::new(), placed: Vec::new(), count: 0, warnings: Vec::new() }
+        Builder { doc, components, nodes: Vec::new(), later: Vec::new(), placed: Vec::new(), freed: HashSet::new(), successor: None, count: 0, warnings: Vec::new() }
+    }
+
+    /// Lets `raws` keep the ids of the layers in the subtree of `old`, which this import
+    /// deletes. A component answers for the ids in its template and its instances, so those
+    /// are never handed on: the layers that replace them are new.
+    ///
+    /// Returns which of `raws` takes the place of `old` and so its id: the only layer, when it
+    /// is of the same kind and the markup does not put `old` elsewhere (inside a wrapper, say).
+    fn replacing(&mut self, old: &Node, raws: &[Raw]) -> Option<usize> {
+        if self.doc.template_owner(old.id()).is_some() {
+            return None;
+        }
+        let bound = self.doc.bound_index();
+        self.freed = crate::components::subtree(self.doc, old.id()).into_iter()
+            .filter(|id| self.doc.element(id).is_some() && !bound.contains_key(id)).collect();
+        let mut layers = raws.iter().enumerate().filter(|(_, raw)| !matches!(raw, Raw::Text(t) if t.trim().is_empty()));
+        let (Some((at, raw)), None) = (layers.next(), layers.next()) else { return None };
+        match (old, raw) {
+            (Node::Element(e), Raw::El { children, .. }) => self.freed.contains(&e.id) && !children.iter().any(|c| names_layer(c, &e.id)),
+            (Node::Text(_), Raw::Text(_)) => true,
+            _ => false,
+        }
+        .then_some(at)
+    }
+
+    /// The id for an element with `attrs`: the freed one it names, else `successor`, else new.
+    fn element_id(&mut self, attrs: &[(String, String)], successor: Option<NodeId>) -> NodeId {
+        attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(NODE_ATTRIBUTE))
+            .and_then(|(_, id)| self.freed.take(id))
+            .or(successor)
+            .unwrap_or_else(|| new_id("element"))
+    }
+
+    /// Markup cannot name a text, so the texts of element `id`, which kept its id, are matched
+    /// to the ones it held: first those that read the same, then the rest in order.
+    fn keep_text_ids(&mut self, id: &str, from: usize) {
+        let mut old: Vec<&TextNode> = self.doc.index().children(id).iter()
+            .filter_map(|child| if let Some(Node::Text(t)) = self.doc.nodes.get(child) { Some(t) } else { None }).collect();
+        let mut new: Vec<&mut TextNode> = self.nodes[from..].iter_mut()
+            .filter_map(|node| if let Node::Text(t) = node { Some(t) } else { None })
+            .filter(|t| t.parent_id.as_deref() == Some(id)).collect();
+        new.retain_mut(|text| {
+            let Some(same) = old.iter().position(|t| t.text == text.text) else { return true };
+            text.id.clone_from(&old.remove(same).id);
+            false
+        });
+        for (text, was) in new.into_iter().zip(old) {
+            text.id.clone_from(&was.id);
+        }
+    }
+
+    /// Keeps existing `order` values for surviving direct children of `parent_id` whose relative
+    /// order is unchanged (preferring locked siblings if orders invert), and allocates orders for
+    /// new or reordered siblings around them so `check_locks` sees unchanged locked layers.
+    fn keep_child_orders(&mut self, parent_id: &str, first_node: usize, first_later: usize) {
+        #[derive(Clone, Copy)]
+        enum Slot {
+            Node(usize),
+            Instance(usize),
+        }
+        let mut items: Vec<(f64, Slot, String)> = Vec::new();
+        for (idx, node) in self.nodes[first_node..].iter().enumerate() {
+            if node.parent_id() == Some(parent_id) {
+                items.push((node.order(), Slot::Node(first_node + idx), node.id().to_owned()));
+            }
+        }
+        for (idx, op) in self.later[first_later..].iter().enumerate() {
+            if let Operation::InstanceCreate { root_id: Some(rid), parent_id: Some(pid), order, .. } = op
+                && pid == parent_id
+            {
+                items.push((*order, Slot::Instance(first_later + idx), rid.clone()));
+            }
+        }
+        if items.is_empty() {
+            return;
+        }
+        items.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let candidates: Vec<Option<(f64, (usize, usize))>> = items
+            .iter()
+            .map(|(_, _, id)| {
+                let old = self.doc.nodes.get(id)?;
+                if old.parent_id() != Some(parent_id) {
+                    return None;
+                }
+                let locked = usize::from(self.doc.layer_state(id).locked);
+                Some((old.order(), (locked, 1)))
+            })
+            .collect();
+        let can_fit = |oj: f64, oi: f64, j: usize, i: usize| -> bool {
+            if oj == oi {
+                return i == j + 1 && items[j].2 < items[i].2;
+            }
+            if oj > oi {
+                return false;
+            }
+            let gap = i - j - 1;
+            if gap == 0 {
+                return true;
+            }
+            let step = (oi - oj) / (gap + 1) as f64;
+            let max_ulp = oi.abs().max(oj.abs()) * f64::EPSILON + f64::MIN_POSITIVE;
+            if step > 4.0 * max_ulp && oj + step > oj && oj + step * (gap as f64) < oi {
+                return true;
+            }
+            let mut prev = oj;
+            for k in 1..=gap {
+                let next = oj + step * k as f64;
+                if !(next > prev && next < oi) {
+                    return false;
+                }
+                prev = next;
+            }
+            true
+        };
+        let n = items.len();
+        let mut best_w = vec![(0usize, 0usize); n];
+        let mut prev = vec![None::<usize>; n];
+        let mut best_end = None::<usize>;
+        for i in 0..n {
+            let Some((oi, wi)) = candidates[i] else { continue };
+            best_w[i] = wi;
+            for j in (0..i).rev() {
+                let Some((oj, _)) = candidates[j] else { continue };
+                let score = (best_w[j].0 + wi.0, best_w[j].1 + wi.1);
+                if score > best_w[i] && can_fit(oj, oi, j, i) {
+                    best_w[i] = score;
+                    prev[i] = Some(j);
+                }
+            }
+            if best_end.is_none_or(|e| best_w[i] > best_w[e]) {
+                best_end = Some(i);
+            }
+        }
+        let Some(mut cur) = best_end else { return };
+        let mut anchors: Vec<Option<f64>> = vec![None; n];
+        loop {
+            if let Some((order, _)) = candidates[cur] {
+                anchors[cur] = Some(order);
+            }
+            match prev[cur] {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+        let anchor_positions: Vec<usize> = anchors.iter().enumerate().filter_map(|(i, a)| a.map(|_| i)).collect();
+        let mut assigned = vec![0.0_f64; n];
+        for &pos in &anchor_positions {
+            if let Some(order) = anchors[pos] {
+                assigned[pos] = order;
+            }
+        }
+        if let Some(&first_pos) = anchor_positions.first() {
+            let a = assigned[first_pos];
+            for (k, slot) in assigned[..first_pos].iter_mut().enumerate() {
+                *slot = a - (first_pos - k) as f64;
+            }
+        }
+        for pair in anchor_positions.windows(2) {
+            let (left, right) = (pair[0], pair[1]);
+            let gap = right - left - 1;
+            if gap > 0 {
+                let (a, b) = (assigned[left], assigned[right]);
+                let step = (b - a) / (gap + 1) as f64;
+                for (k, slot) in assigned[(left + 1)..right].iter_mut().enumerate() {
+                    *slot = a + step * (k + 1) as f64;
+                }
+            }
+        }
+        if let Some(&last_pos) = anchor_positions.last() {
+            let a = assigned[last_pos];
+            for (k, slot) in assigned[(last_pos + 1)..].iter_mut().enumerate() {
+                *slot = a + (k + 1) as f64;
+            }
+        }
+        for ((_, slot, _), order) in items.into_iter().zip(assigned) {
+            match slot {
+                Slot::Node(idx) => match &mut self.nodes[idx] {
+                    Node::Element(e) => e.order = order,
+                    Node::Text(t) => t.order = order,
+                },
+                Slot::Instance(idx) => {
+                    if let Operation::InstanceCreate { order: slot_order, .. } = &mut self.later[idx] {
+                        *slot_order = order;
+                    }
+                }
+            }
+        }
     }
 
     fn too_many(&mut self) -> bool {
@@ -668,7 +937,7 @@ impl Builder<'_> {
     }
 
     /// Element attributes split into attributes and inline styles, dropping what Sheet does
-    /// not keep (event handlers, its own node ids).
+    /// not keep (event handlers, its own node ids: see `element_id`).
     fn attributes(&mut self, attrs: &[(String, String)], svg: bool) -> (crate::Props, crate::Props) {
         let mut a = crate::Props::new();
         let mut styles = crate::Props::new();
@@ -678,7 +947,7 @@ impl Builder<'_> {
                 styles = parse_declarations(v);
             } else if key.to_ascii_lowercase().starts_with("on") {
                 self.warnings.push(format!("The {key} handler was left out: designs hold no scripts."));
-            } else if key == "data-sheet-node" {
+            } else if key.eq_ignore_ascii_case(NODE_ATTRIBUTE) {
             } else if key == "layer-name" {
                 a.entry(crate::NAME_ATTRIBUTE.into()).or_insert_with(|| v.clone());
             } else {
@@ -690,13 +959,14 @@ impl Builder<'_> {
 
     /// Adds `raw` under `parent` at `order`; returns the new node's id.
     fn node(&mut self, raw: &Raw, parent: Option<NodeId>, order: f64, svg: bool, verbatim: Verbatim) -> Option<NodeId> {
+        let successor = self.successor.take();
         match raw {
             Raw::Text(t) => {
                 let text = if verbatim.inside { verbatim_text(t, verbatim.leading)? } else { clean_text(t)? };
                 if self.too_many() {
                     return None;
                 }
-                let id = new_id("text");
+                let id = successor.unwrap_or_else(|| new_id("text"));
                 self.nodes.push(Node::Text(TextNode { id: id.clone(), parent_id: parent, order, text }));
                 Some(id)
             }
@@ -717,7 +987,9 @@ impl Builder<'_> {
                 let svg = svg || tag.eq_ignore_ascii_case("svg");
                 let tag_name = if svg { tag.clone() } else { tag.to_ascii_lowercase() };
                 let (attributes, styles) = self.attributes(attrs, svg);
-                let id = new_id("element");
+                let id = self.element_id(attrs, successor);
+                let first = self.nodes.len();
+                let first_later = self.later.len();
                 let namespace = if svg { Namespace::Svg } else { Namespace::Html };
                 let pre = !svg && tag_name == "pre";
                 self.nodes.push(Node::Element(ElementNode { id: id.clone(), parent_id: parent, order, namespace, tag: tag_name, attributes, styles }));
@@ -730,6 +1002,10 @@ impl Builder<'_> {
                         Verbatim { inside: verbatim.inside, leading: false }
                     };
                     self.node(child, Some(id.clone()), n, svg, verbatim);
+                }
+                if self.doc.nodes.contains_key(&id) {
+                    self.keep_text_ids(&id, first);
+                    self.keep_child_orders(&id, first, first_later);
                 }
                 Some(id)
             }
@@ -860,6 +1136,29 @@ impl Document {
         }
     }
 
+    /// Deletions for the scoped rules that can match nothing once `planned` has replaced `root`
+    /// (including plain nodes, slot layers, and rendered component instances). Only markers that
+    /// leave with `root`'s subtree count, and a rule that also names a marker still in use stays.
+    fn dead_rules(&self, root: &str, planned: &[Operation]) -> Vec<Operation> {
+        let removed = crate::components::subtree(self, root);
+        let mut gone: HashSet<&str> = removed.iter().filter_map(|id| self.nodes.get(id)).flat_map(scope_markers).collect();
+        if gone.is_empty() {
+            return Vec::new();
+        }
+        // Apply the planned replacement on a scratch copy so template deletions, rendered
+        // component instances, and root overrides all reflect the final live markers. Locks are
+        // judged on the whole transaction once it is applied.
+        let mut left = self.clone();
+        left.metadata.layer_states.clear();
+        let Ok(left) = left.apply_owned(&crate::Transaction::new("Probe", planned.to_vec())) else { return Vec::new() };
+        let live: HashSet<&str> = left.document.nodes.values().flat_map(scope_markers).collect();
+        gone.retain(|marker| !live.contains(marker));
+        self.stylesheets.values().flat_map(|sheet| sheet.rules.values().map(move |rule| (sheet, rule)))
+            .filter(|(_, rule)| needs_marker(&rule.selector, &gone) && !live.iter().any(|marker| rule.selector.contains(marker)))
+            .map(|(sheet, rule)| Operation::RuleDelete { stylesheet_id: sheet.id.clone(), id: rule.id.clone() })
+            .collect()
+    }
+
     /// Plans `html` (markup with optional `<style>` blocks) as one transaction at `target`.
     pub fn import_html(&self, html: &str, target: Target<'_>) -> Result<Import, String> {
         self.import_html_with_scope(html, target, CssScope::Global)
@@ -906,9 +1205,28 @@ impl Document {
         let mut rules = parse_css(css, &mut warnings);
         let mut b = Builder::new(self);
         let mut roots = Vec::new();
-        let step = if replaced.is_some() { 1.0 / (raws.len() as f64 + 1.0) } else { 1024.0 };
+        let step = if let Some(old) = &replaced {
+            let index = self.index();
+            let siblings = match parent.as_deref() {
+                Some(p) => index.children(p),
+                None => self.roots.as_slice(),
+            };
+            let gap = siblings
+                .iter()
+                .position(|id| id == old.id())
+                .and_then(|pos| siblings.get(pos + 1))
+                .and_then(|next| self.nodes.get(next))
+                .map(|next| next.order() - base_order)
+                .filter(|g| *g > 0.0)
+                .map_or(1.0, |g| g.min(1.0));
+            gap / (raws.len() as f64 + 1.0)
+        } else {
+            1024.0
+        };
         let mut order = base_order;
-        for raw in raws {
+        let successor = replaced.as_ref().and_then(|old| b.replacing(old, raws));
+        for (i, raw) in raws.iter().enumerate() {
+            b.successor = replaced.as_ref().filter(|_| successor == Some(i)).map(|old| old.id().to_owned());
             let len = b.nodes.len() + b.later.len();
             if let Some(id) = b.node(raw, parent.clone(), order, false, Verbatim::default()) {
                 roots.push(id);
@@ -939,7 +1257,7 @@ impl Document {
             if roots.is_empty() || nodes.iter().any(|node| matches!(node, Node::Text(_)) && roots.contains(&node.id().to_owned())) {
                 return Err("Local CSS needs element roots. Wrap the markup in an element or explicitly choose global CSS.".into());
             }
-            let marker = format!("data-{}", new_id("scope"));
+            let marker = new_id(SCOPE_MARKER.trim_end_matches('_'));
             for (selector, _, conditions) in &mut rules {
                 if conditions.iter().any(|c| matches!(c, Condition::Keyframes { .. })) {
                     return Err("Keyframes are document-wide. Remove them or explicitly choose global CSS.".into());
@@ -1004,11 +1322,18 @@ impl Document {
             place(&mut e.styles, 1440.);
         }
         let mut operations = Vec::new();
+        let mut states = Vec::new();
         if let Some(old) = &replaced {
-            operations.push(match self.instance_rooted_at(old.id()) {
+            let removal = match self.instance_rooted_at(old.id()) {
                 Some(inst) => Operation::InstanceDelete { id: inst.id.clone() },
                 None => Operation::NodeDelete { id: old.id().to_owned() },
-            });
+            };
+            operations.push(removal);
+            // Deleting a layer drops its lock and visibility; one that stays takes them back.
+            states.extend(nodes.iter().chain(slot_layers(&b.later)).filter_map(|node| {
+                let state = *self.metadata.layer_states.get(node.id())?;
+                Some(Operation::LayerSetState { id: node.id().to_owned(), state })
+            }));
         }
 
         // Rules go to the import stylesheet, after its rules.
@@ -1031,6 +1356,10 @@ impl Document {
                 operations.push(Operation::InstanceSetOverride { instance_id, id: root, value });
             }
         }
+        if let Some(old) = &replaced {
+            operations.extend(self.dead_rules(old.id(), &operations));
+        }
+        operations.extend(states);
         if operations.is_empty() {
             return Err("The markup holds nothing to import (no elements, text or CSS rules). Nothing was imported.".into());
         }

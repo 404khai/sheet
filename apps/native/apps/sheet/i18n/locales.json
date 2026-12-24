@@ -1,0 +1,27 @@
+{
+  "layers": [
+    "app"
+  ],
+  "locales": [
+    {
+      "id": "en",
+      "tag": "en",
+      "label": "English"
+    },
+    {
+      "id": "ko",
+      "tag": "ko",
+      "label": "한국어"
+    },
+    {
+      "id": "ja",
+      "tag": "ja",
+      "label": "日本語"
+    },
+    {
+      "id": "zh-Hans",
+      "tag": "zh-Hans",
+      "label": "简体中文"
+    }
+  ]
+}

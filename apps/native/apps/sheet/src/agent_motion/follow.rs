@@ -2,7 +2,8 @@
 //! back for a long jump, the way you would watch over someone's shoulder. Any pan
 //! or zoom of your own pauses it. Pick an agent beside zoom to follow again.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use rune::time::Instant;
 
 mod insert;
 pub(super) use insert::InsertReveal;
@@ -36,6 +37,8 @@ pub(super) struct Glide {
     /// How far the camera pulls back at mid-flight: 0 for a short hop.
     lift: f32,
     length: f32,
+    /// The target moves straight across the screen to its place, so it stays in view.
+    steady: bool,
 }
 
 fn ease(t: f32) -> f32 {
@@ -58,7 +61,12 @@ impl Glide {
             to,
             lift: ((screens - 0.6) * 0.6).clamp(0., 0.9),
             length: 0.55 + 0.3 * (screens / 3.).min(1.),
+            steady: false,
         }
+    }
+
+    fn approach(from: ([f32; 2], f32), to: ([f32; 2], f32), viewport: [f32; 2]) -> Self {
+        Self { lift: 0., steady: true, ..Self::new(from, to, viewport) }
     }
 
     fn follow(from: ([f32; 2], f32), to: ([f32; 2], f32), viewport: [f32; 2]) -> Self {
@@ -69,6 +77,7 @@ impl Glide {
             to,
             lift: ((screens - 0.65) * 0.7).clamp(0., 12.),
             length: 0.34 + 0.32 * (screens / 4.).min(1.),
+            steady: false,
         }
     }
 
@@ -77,9 +86,10 @@ impl Glide {
         let p = ease(age / self.length);
         let ([a, b], z0) = self.from;
         let ([c, d], z1) = self.to;
-        let center = [a + (c - a) * p, b + (d - b) * p];
         let zoom = (z0.ln() + (z1.ln() - z0.ln()) * p).exp() / (1. + self.lift * 4. * p * (1. - p));
         let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let left = if self.steady { (1. - p) * z0 / zoom } else { 1. - p };
+        let center = [c - (c - a) * left, d - (d - b) * left];
         ([vw * 0.5 - center[0] * zoom, vh * 0.5 - center[1] * zoom], zoom, age >= self.length)
     }
 }

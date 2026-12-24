@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use sheet_model::{Condition, Document, Node, Override, PropKind, StyleRule, code::Styling, interactions::Action};
@@ -164,4 +165,141 @@ pub(super) fn compact(doc: &mut Document, styling: Styling, react: bool) -> bool
         });
     }
     uncertain
+}
+
+/// Serializes the CSS that `root`'s subtree (and its inherited ancestors) can use without cloning the document or its rules.
+pub(super) fn scoped_css(doc: &Document, root: &str) -> String {
+    let index = doc.index();
+    let mut ids = super::subtree_ids(&index, root);
+    let mut parent = doc.nodes.get(root).and_then(Node::parent_id);
+    while let Some(ancestor) = parent {
+        ids.push(ancestor);
+        parent = doc.nodes.get(ancestor).and_then(Node::parent_id);
+    }
+    let mut tags = HashSet::<Cow<'_, str>>::new();
+    let mut classes = HashSet::<Cow<'_, str>>::new();
+    let mut attr_ids = HashSet::<&str>::new();
+    for &id in &ids {
+        let Some(element) = doc.element(id) else { continue };
+        if element.tag.bytes().any(|b| b.is_ascii_uppercase()) {
+            tags.insert(Cow::Owned(element.tag.to_ascii_lowercase()));
+        } else {
+            tags.insert(Cow::Borrowed(element.tag.as_str()));
+        }
+        if let Some(attr_id) = element.attributes.get("id") {
+            attr_ids.insert(attr_id.as_str());
+        }
+        if let Some(class) = element.attributes.get("class") {
+            classes.extend(class.split_ascii_whitespace().map(Cow::Borrowed));
+        }
+    }
+    let mut incoming_animations = Vec::<String>::new();
+    let mut id_set = None::<HashSet<&str>>;
+    for element in doc.nodes.values().filter_map(Node::as_element) {
+        if !element.attributes.contains_key(sheet_model::interactions::ATTRIBUTE) { continue; }
+        let set = id_set.get_or_insert_with(|| ids.iter().copied().collect());
+        for interaction in doc.interactions(&element.id) {
+            match interaction.action {
+                Action::ToggleClass { target, class } if set.contains(target.as_str()) => {
+                    classes.insert(Cow::Owned(class));
+                }
+                Action::PlayAnimation { target, name } if set.contains(target.as_str()) => {
+                    incoming_animations.push(name);
+                }
+                _ => {}
+            }
+        }
+    }
+    let possible = |selector: &str| {
+        let Some(list) = sheet_css::selector::parse_list(selector).filter(|_| !selector.contains('\\')) else {
+            return true;
+        };
+        list.iter().any(|s| {
+            let subject = &s.parts[0].0;
+            subject.tag.as_deref().is_none_or(|tag| matches!(tag, "*" | "div" | "html" | "body") || tags.contains(tag))
+                && subject.id.as_deref().is_none_or(|id| attr_ids.contains(id))
+                && subject.classes.iter().all(|name| classes.contains(name.as_str()))
+        })
+    };
+    let mut definitions = HashMap::<&str, Vec<&str>>::new();
+    let mut pending = Vec::new();
+    let mut kept_rules = HashSet::<&str>::new();
+    let mut uncertain_deps = false;
+    for sheet in doc.stylesheets.values() {
+        for rule in sheet.rules.values() {
+            if keyframe(rule).is_none() && !possible(&rule.selector) { continue; }
+            kept_rules.insert(rule.id.as_str());
+            if uncertain_deps { continue; }
+            for condition in &rule.conditions {
+                match condition {
+                    Condition::Keyframes { .. } => {}
+                    Condition::Media { query } | Condition::Container { query } | Condition::Supports { query } => pending.push(query.as_str()),
+                }
+            }
+            let animation = keyframe(rule);
+            if animation.is_some_and(|name| name.contains(delimiter)) { uncertain_deps = true; continue; }
+            for (property, value) in &rule.declarations {
+                if let Some(name) = animation.or_else(|| property.starts_with("--").then_some(property.as_str())) {
+                    if name.contains('\\') { uncertain_deps = true; break; }
+                    definitions.entry(name).or_default().push(value.as_str());
+                } else {
+                    pending.push(value.as_str());
+                }
+            }
+        }
+    }
+    let needed: Option<HashSet<&str>> = if uncertain_deps {
+        None
+    } else if definitions.is_empty() {
+        Some(HashSet::new())
+    } else {
+        for &id in &ids {
+            let Some(element) = doc.element(id) else { continue };
+            pending.extend(element.styles.values().map(String::as_str));
+            for (name, value) in &element.attributes {
+                if !matches!(name.as_str(), "src" | "href" | "srcset" | "poster" | "xlink:href") {
+                    pending.push(value.as_str());
+                }
+            }
+        }
+        pending.extend(incoming_animations.iter().map(String::as_str));
+        if !doc.instances.is_empty() {
+            let id_set = id_set.get_or_insert_with(|| ids.iter().copied().collect());
+            for instance in doc.instances.values().filter(|i| id_set.contains(i.root_id.as_str())) {
+                pending.extend(instance.props.values().filter_map(|prop| prop.as_text()));
+                for patch in instance.overrides.values() {
+                    if let Override::Attributes { properties, .. } | Override::CustomProperties { properties } = patch {
+                        pending.extend(properties.values().filter_map(Option::as_deref));
+                    }
+                    if let Override::Attributes { attributes, .. } = patch {
+                        pending.extend(attributes.values().filter_map(Option::as_deref));
+                    }
+                }
+            }
+        }
+        let mut needed = HashSet::new();
+        let mut escape = false;
+        while let Some(value) = pending.pop() {
+            if value.contains('\\') { escape = true; break; }
+            for word in value.split(delimiter) {
+                if let Some(values) = definitions.get(word) && needed.insert(word) {
+                    pending.extend(values);
+                }
+            }
+        }
+        if escape { None } else { Some(needed) }
+    };
+    doc.to_css_filtered(
+        |rule| {
+            if !kept_rules.contains(rule.id.as_str()) { return false; }
+            match (&needed, keyframe(rule)) {
+                (Some(needed), Some(name)) => needed.contains(name),
+                _ => true,
+            }
+        },
+        |_, name| match &needed {
+            Some(needed) => !name.starts_with("--") || needed.contains(name),
+            None => true,
+        },
+    )
 }

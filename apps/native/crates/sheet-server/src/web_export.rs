@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use serde_json::{Value, json};
 use sheet_db::Db;
 use sheet_model::{
-    Document, Node, Override, PropKind, PropValue, assets,
+    Document, Index, Node, Override, PropKind, PropValue, assets,
     code::{Lang, Styling},
 };
 
@@ -103,10 +103,26 @@ pub fn export(
     Ok(Export { code, fonts, warnings })
 }
 
+/// Serializes only the rules and variables that `root`'s subtree can use, without cloning `doc`.
+pub(crate) fn scoped_css(doc: &Document, root: &str) -> String {
+    projection::scoped_css(doc, root)
+}
+
 /// Check the same active text styles as an HTML export, without reading any image assets.
 pub fn font_requirements(doc: &Document, root: Option<&str>, embed_fonts: bool) -> Result<Vec<FontRequirement>, String> {
     let projected = project(doc, root, false)?;
     Ok(fonts::requirements(&projected, embed_fonts))
+}
+
+/// Collects `root` and all of its descendants as borrowed `&str` references without cloning IDs.
+pub(crate) fn subtree_ids<'a>(index: &'a Index, root: &'a str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(next) = stack.pop() {
+        out.push(next);
+        stack.extend(index.children(next).iter().rev().map(String::as_str));
+    }
+    out
 }
 
 fn project(doc: &Document, root: Option<&str>, react: bool) -> Result<Document, String> {

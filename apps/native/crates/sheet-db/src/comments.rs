@@ -1,13 +1,11 @@
 //! Review threads are stored separately from the authored document and its undo history.
 
-use std::collections::{BTreeMap, HashSet};
-
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use sheet_model::merge::{Merged, Scope, Side};
 use sheet_model::{Document, Node, NodeId, new_id, pages::PageId};
 
-use crate::{Db, DbError, LOCAL_USER, branches::Status as BranchStatus, now_ms, sql};
+use crate::remote::{self, Edit, Outgoing};
+use crate::{Db, DbError, LOCAL_USER, now_ms, sql};
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS comment_thread (
@@ -88,15 +86,9 @@ WHEN json_valid(OLD.status) AND json_valid(NEW.status)
     INSERT INTO comment_activity(design_id, user_id, thread_id, author, event, created_at)
     VALUES (NEW.design_id, NEW.user_id, NEW.id, CASE json_extract(NEW.status, '$.kind')
                 WHEN 'working' THEN coalesce(json_extract(NEW.status, '$.agent'), 'Agent')
-                WHEN 'proposed' THEN coalesce(json_extract(NEW.status, '$.agent'), 'Agent')
                 ELSE coalesce(json_extract(NEW.status, '$.by'), 'user') END,
             json_object('kind', 'status', 'previous', json_remove(OLD.status, '$.session', '$.since', '$.expires'),
                         'current', json_remove(NEW.status, '$.session', '$.since', '$.expires')), NEW.updated_at);
-END;
-CREATE TRIGGER IF NOT EXISTS comment_direct_changed AFTER UPDATE OF allow_direct ON comment_thread
-WHEN OLD.allow_direct <> NEW.allow_direct BEGIN
-    INSERT INTO comment_activity(design_id, user_id, thread_id, author, event, created_at)
-    VALUES (NEW.design_id, NEW.user_id, NEW.id, 'user', json_object('kind', 'directFix', 'allowed', json(iif(NEW.allow_direct, 'true', 'false'))), NEW.updated_at);
 END;
 CREATE TRIGGER IF NOT EXISTS comment_thread_deleted BEFORE DELETE ON comment_thread
 WHEN EXISTS(SELECT 1 FROM design WHERE id = OLD.design_id AND user_id = OLD.user_id) BEGIN
@@ -307,6 +299,8 @@ pub use sheet_model::annotations::Markup;
     rename_all_fields = "camelCase"
 )]
 pub enum Status {
+    /// Older releases linked a proposed fix to a draft. Those threads are open again.
+    #[serde(alias = "proposed")]
     Open,
     Assigned {
         agent: String,
@@ -323,18 +317,11 @@ pub enum Status {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         batch_id: Option<String>,
     },
-    Proposed {
-        branch_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        agent: Option<String>,
-    },
     Resolved {
         by: String,
         at: i64,
         #[serde(default)]
         transaction_ids: Vec<String>,
-        #[serde(default)]
-        version_id: Option<String>,
     },
     Dismissed {
         by: String,
@@ -346,7 +333,6 @@ impl Status {
     pub fn agent(&self) -> Option<&str> {
         match self {
             Self::Assigned { agent, .. } | Self::Working { agent, .. } => Some(agent),
-            Self::Proposed { agent, .. } => agent.as_deref(),
             _ => None,
         }
     }
@@ -363,7 +349,6 @@ impl Status {
             Self::Open => "open",
             Self::Assigned { .. } => "assigned",
             Self::Working { .. } => "working",
-            Self::Proposed { .. } => "proposed",
             Self::Resolved { .. } => "resolved",
             Self::Dismissed { .. } => "dismissed",
         }
@@ -435,6 +420,10 @@ pub enum ImageSize {
     Thumbnail,
 }
 
+fn picture_ids(images: &[NewImage]) -> Vec<String> {
+    images.iter().map(|_| new_id("picture")).collect()
+}
+
 fn dimensions(png: &[u8], max: u32) -> Result<(u32, u32), DbError> {
     if let Some(header) = png.get(..24)
         && header.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
@@ -463,7 +452,6 @@ pub struct Comment {
     pub status: Status,
     pub messages: Vec<Message>,
     pub markup: Vec<Markup>,
-    pub allow_direct: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -505,146 +493,6 @@ pub fn mention(body: &str) -> Option<&'static str> {
         })
 }
 
-/// Which of a draft's edits an apply put on Main, to tell the comments it answered from those
-/// whose fix was turned down.
-pub(crate) struct Landing<'a> {
-    base: &'a Document,
-    draft: &'a Document,
-    merged: &'a Document,
-    /// Layers with a conflict that kept Main.
-    kept_main: HashSet<&'a str>,
-    /// Layers that copy a component. A conflict over one is filed under the template or the
-    /// instance record, so what they hold is compared instead. Empty when no conflict kept Main.
-    bound: HashSet<NodeId>,
-    lost_css: bool,
-    lost_any: bool,
-}
-
-impl<'a> Landing<'a> {
-    pub(crate) fn new(
-        base: &'a Document,
-        draft: &'a Document,
-        merged: &'a Merged,
-        picks: &BTreeMap<String, Side>,
-    ) -> Self {
-        let lost: Vec<_> = merged
-            .conflicts
-            .iter()
-            .filter(|c| picks.get(&c.id) != Some(&Side::Branch))
-            .collect();
-        let kept_main: HashSet<&str> = lost
-            .iter()
-            .filter(|c| c.scope == Scope::Node)
-            .map(|c| c.target_id.as_str())
-            .collect();
-        let lost_components: HashSet<&str> = lost
-            .iter()
-            .filter(|c| c.scope == Scope::Component)
-            .map(|c| c.target_id.as_str())
-            .collect();
-        let lost_instances: HashSet<&str> = lost
-            .iter()
-            .filter(|c| c.scope == Scope::Instance)
-            .map(|c| c.target_id.as_str())
-            .collect();
-        let mut bound = HashSet::new();
-        for doc in [base, draft] {
-            for (live, binding) in doc.bound_index() {
-                let comp_lost = doc
-                    .instances
-                    .get(&binding.instance)
-                    .is_some_and(|inst| lost_components.contains(inst.component_id.as_str()));
-                if kept_main.contains(binding.template.as_str())
-                    || lost_instances.contains(binding.instance.as_str())
-                    || comp_lost
-                {
-                    bound.insert(live);
-                }
-            }
-        }
-        let dropped_stylesheet = draft.stylesheets.iter().any(|(id, after)| {
-            !merged.document.stylesheets.contains_key(id)
-                && base.stylesheets.get(id).is_none_or(|before| {
-                    before.name != after.name
-                        || before.order != after.order
-                        || before.rules != after.rules
-                })
-        });
-        let lost_css = dropped_stylesheet
-            || lost
-                .iter()
-                .any(|c| matches!(c.scope, Scope::Stylesheet | Scope::Rule));
-        let mut landing = Self {
-            base,
-            draft,
-            merged: &merged.document,
-            kept_main,
-            bound,
-            lost_css,
-            lost_any: dropped_stylesheet || lost.iter().any(|c| c.scope != Scope::Node),
-        };
-        landing.lost_any |= base
-            .nodes
-            .keys()
-            .chain(draft.nodes.keys())
-            .any(|id| landing.edited(id) && landing.lost(id));
-        landing
-    }
-
-    fn edited(&self, id: &str) -> bool {
-        self.base.nodes.get(id) != self.draft.nodes.get(id)
-            || self.base.layer_state(id) != self.draft.layer_state(id)
-    }
-
-    /// Whether Main went without the draft's edit to layer `id`.
-    fn lost(&self, id: &str) -> bool {
-        match (self.draft.nodes.get(id), self.merged.nodes.get(id)) {
-            (None, None) => false,
-            (Some(draft), Some(merged)) => {
-                draft != merged && (self.kept_main.contains(id) || self.bound.contains(id))
-            }
-            _ => true,
-        }
-    }
-
-    /// Whether the fix for a comment at `anchor` is on Main. The draft's edits to the layers it
-    /// points at decide. When there are none the fix is somewhere else in the draft, and only a
-    /// draft that landed whole is sure to include it. A lost CSS edit or lost ancestor edit could
-    /// have carried inherited styling for this layer. When in doubt the comment stays open:
-    /// closing it again takes a click, and nobody reads a resolved one again.
-    fn answers(&self, anchor: &Anchor) -> bool {
-        if !self.lost_any {
-            return self.base.differs(self.draft);
-        }
-        let mut edits = HashSet::new();
-        let mut ancestors = HashSet::new();
-        for doc in [self.base, self.draft] {
-            for id in anchor.node_ids().iter().filter(|id| doc.nodes.contains_key(id)) {
-                edits.insert(id.clone());
-                edits.extend(doc.descendants(&doc.index(), id));
-            }
-        }
-        for doc in [self.base, self.draft, self.merged] {
-            let mut seen = HashSet::new();
-            for id in anchor.node_ids().iter().filter(|id| doc.nodes.contains_key(id)) {
-                let mut cur = doc.nodes.get(id).and_then(sheet_model::Node::parent_id);
-                while let Some(parent) = cur {
-                    if !seen.insert(parent) {
-                        break;
-                    }
-                    ancestors.insert(parent.to_owned());
-                    cur = doc.nodes.get(parent).and_then(sheet_model::Node::parent_id);
-                }
-            }
-        }
-        edits.retain(|id| self.edited(id));
-        !self.lost_css
-            && !edits.is_empty()
-            && !edits.iter().any(|id| self.lost(id))
-            && !ancestors.iter().any(|id| self.edited(id) && self.lost(id))
-    }
-}
-
 pub struct NewComment<'a> {
     pub anchor: Anchor,
     pub label: &'a str,
@@ -654,7 +502,7 @@ pub struct NewComment<'a> {
     pub assign: Option<&'a str>,
 }
 
-type ThreadRow = (String, String, String, String, String, i64, bool);
+type ThreadRow = (String, String, String, String, String, i64);
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadRow> {
     Ok((
@@ -664,7 +512,6 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadRow> {
         r.get(3)?,
         r.get(4)?,
         r.get(5)?,
-        r.get(6)?,
     ))
 }
 
@@ -709,7 +556,7 @@ fn assigned(agent: &str) -> Result<Status, DbError> {
 }
 
 impl Db {
-    /// The assigned or working members of a job. A proposal links them to one branch.
+    /// The assigned or working members of a job. They are claimed together.
     pub fn comment_batch(&self, design: &str, batch: &str) -> Result<Vec<String>, DbError> {
         let mut stmt = self.conn.prepare(
             "SELECT id FROM comment_thread WHERE design_id = ?1 AND user_id = ?2
@@ -827,6 +674,12 @@ impl Db {
     pub fn create_comment_with_images(
         &self, design: &str, new: NewComment<'_>, images: &[NewImage],
     ) -> Result<Comment, DbError> {
+        self.add_comment(design, (&new_id("comment"), &new_id("reply")), new, images, &picture_ids(images))
+    }
+
+    pub(super) fn add_comment(
+        &self, design: &str, (id, message): (&str, &str), new: NewComment<'_>, images: &[NewImage], ids: &[String],
+    ) -> Result<Comment, DbError> {
         let text = message_body(new.body, images)?;
         if new.markup.len() > 64 || new.markup.iter().any(|mark| !mark.valid()) {
             return Err(DbError::Invalid(
@@ -838,11 +691,9 @@ impl Db {
             .map(assigned)
             .transpose()?
             .unwrap_or(Status::Open);
-        let id = new_id("comment");
         let now = now_ms();
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
-            .map_err(sql("begin comment"))?;
-        tx.execute(
+        let tx = self.write("begin comment")?;
+        self.conn.execute(
             "INSERT INTO comment_thread (id, design_id, user_id, anchor, label, status, markup, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
             params![
                 id,
@@ -856,9 +707,16 @@ impl Db {
             ],
         )
         .map_err(sql("save comment thread"))?;
-        self.insert_message(&id, new.author, text, now, images)?;
-        let thread = self.comment(design, &id)?;
-        tx.commit().map_err(sql("commit comment"))?;
+        self.insert_message(id, message, new.author, text, now, images, ids)?;
+        let thread = self.comment(design, id)?;
+        self.commit(tx, "commit comment")?;
+        self.outbox.push(design, || {
+            let (pictures, files) = remote::pictures(images, ids);
+            Outgoing::new(Edit::Comment {
+                id: id.into(), message: message.into(), anchor: new.anchor.clone(), label: new.label.into(), body: text.into(),
+                markup: new.markup.clone(), pictures, assign: new.assign.map(str::to_owned),
+            }, files)
+        });
         Ok(thread)
     }
 
@@ -869,6 +727,7 @@ impl Db {
                 params![id, design, LOCAL_USER],
             )
             .map_err(sql("delete comment"))?;
+        self.outbox.push(design, || Outgoing::new(Edit::DeleteComment { thread: id.into() }, Vec::new()));
         Ok(())
     }
 
@@ -888,7 +747,7 @@ impl Db {
 
     pub fn comments(&self, design: &str) -> Result<Vec<Comment>, DbError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, anchor, label, status, markup, created_at, allow_direct FROM comment_thread WHERE design_id = ?1 AND user_id = ?2 ORDER BY created_at, rowid"
+            "SELECT id, anchor, label, status, markup, created_at FROM comment_thread WHERE design_id = ?1 AND user_id = ?2 ORDER BY created_at, rowid"
         ).map_err(sql("list comments"))?;
         let rows = stmt
             .query_map(params![design, LOCAL_USER], row)
@@ -911,7 +770,7 @@ impl Db {
 
     pub fn comment(&self, design: &str, id: &str) -> Result<Comment, DbError> {
         let thread = self.conn.query_row(
-            "SELECT id, anchor, label, status, markup, created_at, allow_direct FROM comment_thread WHERE design_id = ?1 AND user_id = ?2 AND id = ?3",
+            "SELECT id, anchor, label, status, markup, created_at FROM comment_thread WHERE design_id = ?1 AND user_id = ?2 AND id = ?3",
             params![design, LOCAL_USER, id], row,
         ).optional().map_err(sql("read comment thread"))?;
         match thread {
@@ -924,7 +783,7 @@ impl Db {
 
     fn read_thread(
         &self,
-        (id, anchor, node_label, status, markup, created_at, allow_direct): ThreadRow,
+        (id, anchor, node_label, status, markup, created_at): ThreadRow,
     ) -> Result<Comment, DbError> {
         let anchor: Anchor = decode(&anchor, &id)?;
         let status: Status = decode(&status, &id)?;
@@ -976,38 +835,22 @@ impl Db {
             status,
             messages,
             markup,
-            allow_direct,
         })
     }
 
-    pub fn set_comment_direct_fix(
-        &self,
-        design: &str,
-        id: &str,
-        allow: bool,
-    ) -> Result<(), DbError> {
-        let written = self.conn.execute(
-            "UPDATE comment_thread SET allow_direct = ?1, updated_at = ?2 WHERE design_id = ?3 AND user_id = ?4 AND id = ?5",
-            params![allow, now_ms(), design, LOCAL_USER, id],
-        ).map_err(sql("save direct fix preference"))?;
-        if written == 0 {
-            return Err(DbError::Invalid(format!(
-                "Comment {id} is no longer in this design."
-            )));
-        }
-        Ok(())
-    }
-
+    #[allow(clippy::too_many_arguments)]
     fn insert_message(
         &self,
         id: &str,
+        message: &str,
         author: &str,
         text: &str,
         at: i64,
         images: &[NewImage],
+        ids: &[String],
     ) -> Result<Message, DbError> {
         let mut message = Message {
-            id: new_id("reply"),
+            id: message.into(),
             author: display_author(author.into()),
             body: text.into(),
             created_at: at,
@@ -1021,10 +864,9 @@ impl Db {
                 params![message.id, id, LOCAL_USER, author, text, at],
             )
             .map_err(sql("save reply"))?;
-        for image in images {
+        for (image, id) in images.iter().zip(ids.iter().cloned()) {
             let (width, height) = dimensions(&image.png, IMAGE_EDGE)?;
             dimensions(&image.thumbnail, 256)?;
-            let id = new_id("picture");
             self.conn.execute(
                 "INSERT INTO comment_image (id, message_id, user_id, name, width, height, png, thumbnail)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -1109,12 +951,18 @@ impl Db {
     pub fn reply_with_images(
         &self, design: &str, id: &str, author: &str, text: &str, images: &[NewImage],
     ) -> Result<Message, DbError> {
+        self.add_reply(design, id, &new_id("reply"), author, text, images, &picture_ids(images))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn add_reply(
+        &self, design: &str, id: &str, message: &str, author: &str, text: &str, images: &[NewImage], ids: &[String],
+    ) -> Result<Message, DbError> {
         let text = message_body(text, images)?;
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
-            .map_err(sql("begin reply"))?;
+        let tx = self.write("begin reply")?;
         let thread = self.comment(design, id)?;
         let now = now_ms();
-        let message = self.insert_message(id, author, text, now, images)?;
+        let message = self.insert_message(id, message, author, text, now, images, ids)?;
         if author == "user"
             && matches!(thread.status, Status::Open | Status::Assigned { .. })
             && let Some(agent) = mention(text)
@@ -1129,7 +977,11 @@ impl Db {
                 )
                 .map_err(sql("update comment thread"))?;
         }
-        tx.commit().map_err(sql("commit reply"))?;
+        self.commit(tx, "commit reply")?;
+        self.outbox.push(design, || {
+            let (pictures, files) = remote::pictures(images, ids);
+            Outgoing::new(Edit::Reply { thread: id.into(), message: message.id.clone(), body: text.into(), pictures }, files)
+        });
         Ok(message)
     }
 
@@ -1147,22 +999,29 @@ impl Db {
         id: &str,
         next: impl FnOnce(Status) -> Result<Status, DbError>,
     ) -> Result<Status, DbError> {
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
-            .map_err(sql("begin comment update"))?;
+        let tx = self.write("begin comment update")?;
         let status = next(self.comment(design, id)?.status)?;
         self.write_comment_status(design, id, &status)?;
-        tx.commit().map_err(sql("commit comment update"))?;
+        self.commit(tx, "commit comment update")?;
         Ok(status)
     }
 
     pub fn assign_comments(&self, design: &str, ids: &[&str], agent: &str) -> Result<(), DbError> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(sql("begin comment assignment"))?;
+        self.assign_each(design, ids, agent)?;
+        tx.commit().map_err(sql("commit comment assignment"))?;
+        self.outbox.push(design, || Outgoing::new(Edit::Assign { threads: ids.iter().map(|id| id.to_string()).collect(), agent: agent.into() }, Vec::new()));
+        Ok(())
+    }
+
+    /// Runs in the caller's transaction.
+    pub(crate) fn assign_each(&self, design: &str, ids: &[&str], agent: &str) -> Result<(), DbError> {
         if !(1..=100).contains(&ids.len()) {
             return Err(DbError::Invalid(
                 "Assign between 1 and 100 comments at a time.".into(),
             ));
         }
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
-            .map_err(sql("begin comment assignment"))?;
         let mut target = assigned(agent)?;
         if let Status::Assigned { batch_id, .. } = &mut target {
             *batch_id = (ids.len() > 1).then(|| new_id("review"));
@@ -1182,7 +1041,7 @@ impl Db {
                 }
             }
         }
-        tx.commit().map_err(sql("commit comment assignment"))
+        Ok(())
     }
 
     pub fn claim_comment(
@@ -1263,84 +1122,19 @@ impl Db {
         Ok(claimed)
     }
 
-    pub fn propose_comment_fix(
-        &self,
-        design: &str,
-        ids: &[&str],
-        branch: &str,
-        session: &str,
-    ) -> Result<(), DbError> {
-        if !(1..=100).contains(&ids.len()) {
-            return Err(DbError::Invalid(
-                "Propose a fix for between 1 and 100 comments.".into(),
-            ));
-        }
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
-            .map_err(sql("begin comment proposal"))?;
-        let threads = ids
-            .iter()
-            .map(|id| self.comment(design, id))
-            .collect::<Result<Vec<_>, _>>()?;
-        self.require_comment_batches(design, ids, &threads)?;
-        let (draft, _, _) = self.draft(design, branch)?;
-        if !matches!(draft.status, BranchStatus::Active | BranchStatus::Proposed) {
-            return Err(DbError::Invalid(
-                "Choose a branch that is still open.".into(),
-            ));
-        }
-        for Comment { id, status, .. } in threads {
-            let agent = match status {
-                Status::Working {
-                    session: owner,
-                    expires,
-                    agent,
-                    ..
-                } if owner == session && expires > now_ms() => agent,
-                Status::Proposed { branch_id, .. } if branch_id == branch => continue,
-                _ => {
-                    return Err(DbError::Invalid(format!(
-                        "Claim comment {id} before proposing a fix."
-                    )));
-                }
-            };
-            self.write_comment_status(
-                design,
-                &id,
-                &Status::Proposed {
-                    branch_id: branch.into(),
-                    agent: Some(agent),
-                },
-            )?;
-        }
-        if draft.status == BranchStatus::Active {
-            self.set_draft_status(
-                design,
-                branch,
-                &[BranchStatus::Active],
-                BranchStatus::Proposed,
-                None,
-            )?;
-        }
-        tx.commit().map_err(sql("commit comment proposal"))
-    }
-
     pub fn set_comment_resolved(
         &self,
         design: &str,
         id: &str,
         resolved: bool,
     ) -> Result<(), DbError> {
-        self.resolve_comment_thread(design, id, resolved, "user", None, &[])
-            .map(|_| ())
+        self.resolve_comment_thread(design, id, resolved, "user", None, &[])?;
+        self.outbox.push(design, || Outgoing::new(Edit::Resolve { thread: id.into(), resolved }, Vec::new()));
+        Ok(())
     }
 
     pub fn dismiss_comment(&self, design: &str, id: &str) -> Result<(), DbError> {
-        self.change_comment(design, id, |prior| {
-            if matches!(prior, Status::Proposed { .. }) {
-                return Err(DbError::Invalid(
-                    "Discard the proposed branch before dismissing this comment.".into(),
-                ));
-            }
+        self.change_comment(design, id, |_| {
             Ok(Status::Dismissed {
                 by: "user".into(),
                 at: now_ms(),
@@ -1359,9 +1153,6 @@ impl Db {
         transaction_ids: &[String],
     ) -> Result<Status, DbError> {
         self.change_comment(design, id, |prior| {
-            if matches!(prior, Status::Proposed { .. }) {
-                return Err(DbError::Invalid("Apply or discard the proposed branch first.".into()));
-            }
             if session.is_some_and(|session| matches!(&prior, Status::Working { session: owner, expires, .. } if owner != session && *expires > now_ms())) {
                 return Err(DbError::Invalid("Another agent is working on this comment.".into()));
             }
@@ -1375,74 +1166,16 @@ impl Db {
                 if !matches!(&prior, Status::Working { session: owner, expires, .. } if owner == session && *expires > now_ms()) {
                     return Err(DbError::Invalid("Claim the comment before resolving it.".into()));
                 }
-                if !self.comment(design, id)?.allow_direct || transaction_ids.is_empty() {
-                    return Err(DbError::Invalid("Propose a draft fix. Direct resolution requires the reviewer's permission and the Main transaction IDs.".into()));
-                }
             }
             for txn in transaction_ids {
                 if !self.conn.query_row(
                     "SELECT EXISTS(SELECT 1 FROM canvas_transaction WHERE design_id = ?1 AND user_id = ?2 AND target_key = 'main' AND transaction_id = ?3)",
                     params![design, LOCAL_USER, txn], |r| r.get::<_, bool>(0),
                 ).map_err(sql("check comment transaction"))? {
-                    return Err(DbError::Invalid(format!("Transaction {txn} is not on Main in this design.")));
+                    return Err(DbError::Invalid(format!("Transaction {txn} is not in this design.")));
                 }
             }
-            Ok(Status::Resolved { by: by.into(), at: now_ms(), transaction_ids: transaction_ids.to_vec(), version_id: None })
+            Ok(Status::Resolved { by: by.into(), at: now_ms(), transaction_ids: transaction_ids.to_vec() })
         })
-    }
-
-    /// Settles the comments proposed on `branch`. The ones answered by `applied`, a version of Main
-    /// and what the branch landed in it, are resolved. The rest reopen, as they all do when the
-    /// branch was reopened or closed instead.
-    pub(crate) fn finish_branch_comments(
-        &self,
-        design: &str,
-        branch: &str,
-        applied: Option<(&str, &Landing<'_>)>,
-    ) -> Result<(), DbError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, anchor FROM comment_thread WHERE design_id = ?1 AND user_id = ?2
-             AND CASE WHEN json_valid(status) THEN CASE WHEN json_extract(status, '$.kind') = 'proposed' THEN json_extract(status, '$.branchId') END END = ?3"
-        ).map_err(sql("find branch comments"))?;
-        let threads = stmt
-            .query_map(params![design, LOCAL_USER, branch], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })
-            .map_err(sql("find branch comments"))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sql("read branch comments"))?;
-        if threads.is_empty() {
-            return Ok(());
-        }
-        let resolved = if let Some((version_id, landing)) = applied {
-            let mut stmt = self.conn.prepare(
-                "SELECT transaction_id FROM canvas_transaction WHERE design_id = ?1 AND user_id = ?2 AND target_key = ?3 ORDER BY revision"
-            ).map_err(sql("read proposed transactions"))?;
-            let transaction_ids = stmt
-                .query_map(
-                    params![design, LOCAL_USER, format!("draft:{branch}")],
-                    |r| r.get::<_, String>(0),
-                )
-                .map_err(sql("read proposed transactions"))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(sql("read proposed transactions"))?;
-            let status = Status::Resolved {
-                by: "user".into(),
-                at: now_ms(),
-                transaction_ids,
-                version_id: Some(version_id.into()),
-            };
-            Some((status, landing))
-        } else {
-            None
-        };
-        for (id, anchor) in threads {
-            let status = match &resolved {
-                Some((status, landing)) if landing.answers(&decode(&anchor, &id)?) => status,
-                _ => &Status::Open,
-            };
-            self.write_comment_status(design, &id, status)?;
-        }
-        Ok(())
     }
 }

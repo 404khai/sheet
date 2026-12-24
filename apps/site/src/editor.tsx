@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { animate, motion, useMotionValue, useReducedMotion, useTransform, type MotionValue } from 'motion/react'
 import { CopyButton } from './copy-button'
+import { t } from './i18n'
 import { Icon, type IconName } from './icons'
 import { AgentMark, PresenceMark, type Agent } from './marks'
 import { Picker } from './picker'
 import type { Scene } from './showcase'
+import { isChristmasWeek } from './theme'
 
 type PanelProps = {
   scene: Scene
@@ -21,7 +23,7 @@ const typography = [
   { family: 'Geist Serif', weight: 'Regular', size: 187, font: '400 13cqw/1.18 Geist Serif, serif' },
   { family: 'Satoshi', weight: 'Medium', size: 187, font: '500 13cqw/1.18 Satoshi, sans-serif' },
   { family: 'Geist Mono', weight: 'Medium', size: 158, font: '500 11cqw/1.18 Geist Mono, monospace' },
-]
+] as const
 const families = typography.map(({ family }) => family)
 
 type TitleStyle = { font: string; color: string }
@@ -39,7 +41,7 @@ function CanvasHeader({ scene, select, agent }: PanelProps) {
     <div className="canvas-header">
       <span className="file-tab raised" aria-hidden="true">Alpine Journal <Icon name="down" /></span>
       <button className="preview-action raised" onClick={() => select(playing ? 'Design' : 'Play')}>
-        <Icon name={playing ? 'stop' : 'play'} />{playing ? 'Stop' : 'Play'}
+        <Icon name={playing ? 'stop' : 'play'} />{t(playing ? 'Stop' : 'Play')}
       </button>
       <div className="participants raised" aria-hidden="true">
         <PresenceMark name={agent === 'Codex' ? 'Claude Code' : 'Codex'} />
@@ -56,11 +58,11 @@ function Inspector({ scene, select, children }: Pick<PanelProps, 'scene' | 'sele
     <div className="inspector panel" data-open={open}>
       <div className="inspector-tabs">
         {tabs.map(([tab, icon, label]) => (
-          <button key={tab} aria-label={label} title={label} aria-pressed={scene === tab} onClick={() => select(tab)}>
-            <Icon name={icon} />{scene === tab && label}
+          <button key={tab} aria-label={t(label)} title={t(label)} aria-pressed={scene === tab} onClick={() => select(tab)}>
+            <Icon name={icon} />{scene === tab && t(label)}
           </button>
         ))}
-        <button className="inspector-toggle raised" aria-label="Inspector" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button className="inspector-toggle raised" aria-label={t('Inspector')} aria-expanded={open} onClick={() => setOpen(!open)}>
           <Icon name="sidebar" />
         </button>
       </div>
@@ -74,13 +76,13 @@ function Layers({ scene }: { scene: Scene }) {
     <div className="layers-panel panel" aria-hidden="true">
       <div className="panel-home"><Icon name="home" /></div>
       <div className="tools-strip">
-        <span className="raised"><Icon name="layers" /> Layers</span>
+        <span className="raised"><Icon name="layers" /> {t('Layers')}</span>
         <Icon name="images" />
         <Icon name="shapes" />
         <Icon name="sparkles" />
       </div>
       <div className="page-row">
-        <Icon name="file" />Page 1<Icon name="next" />
+        <Icon name="file" />{t('Page 1')}<Icon name="next" />
         <span><Icon name="down" /><Icon name="down" /></span>
         <Icon name="search" />
       </div>
@@ -98,7 +100,7 @@ function Layers({ scene }: { scene: Scene }) {
         ))}
       </div>
       <div className="components-list">
-        <h4><Icon name="down" />Components<Icon name="plus" /></h4>
+        <h4><Icon name="down" />{t('Components')}<Icon name="plus" /></h4>
         <span><Icon name="component" />Logo</span>
         <span><Icon name="component" />Arrows</span>
       </div>
@@ -107,9 +109,9 @@ function Layers({ scene }: { scene: Scene }) {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.35" strokeLinecap="round" strokeLinejoin="round">
             <path d="M12 14.5V2.2m-4.2 4.2L12 2.2l4.2 4.2M7 9.7H6a2.5 2.5 0 0 0-2.5 2.5v7A2.5 2.5 0 0 0 6 21.7h12a2.5 2.5 0 0 0 2.5-2.5v-7A2.5 2.5 0 0 0 18 9.7h-1" />
           </svg>
-          Share
+          {t('Share')}
         </span>
-        <span><Icon name="check" /> Committed</span>
+        <span><Icon name="check" /> {t('Committed')}</span>
       </div>
     </div>
   )
@@ -147,13 +149,13 @@ function Properties({ x, y, font, color, changeFont, changeColor }: {
   const reduce = useReducedMotion()
   const face = typography[font]
   return (
-    <div className="properties" role="group" aria-label="Title properties">
+    <div className="properties" role="group" aria-label={t('Title properties')}>
       <div className="layer-info" aria-hidden="true">
         <span>Desktop <Icon name="next" /> Hero <Icon name="next" /></span>
-        <h4><Icon name="type" /> Dolomites <code>Text</code></h4>
+        <h4><Icon name="type" /> Dolomites <code>{t('Text')}</code></h4>
       </div>
       <div aria-hidden="true">
-        <h4>Layout
+        <h4>{t('Layout')}
           <span className="layout-icons">
             <Icon name="alignStart" /><Icon name="alignHorizontal" /><Icon name="alignEnd" />
             <Icon name="alignTop" /><Icon name="alignVertical" /><Icon name="alignBottom" />
@@ -169,32 +171,32 @@ function Properties({ x, y, font, color, changeFont, changeColor }: {
         </div>
       </div>
       <div aria-hidden="true">
-        <h4>Opacity <code>100%</code></h4>
+        <h4>{t('Opacity')} <code>100%</code></h4>
         <div className="opacity-track" />
       </div>
       <div>
-        <strong className="panel-heading">Fill <Icon name="sliders" /></strong>
+        <strong className="panel-heading">{t('Fill')} <Icon name="sliders" /></strong>
         <label className="color-control">
           <b style={{ backgroundColor: color }} />
           <span className="control"><i>#</i>{color.slice(1).toUpperCase()}</span>
           <span className="control"><i>%</i>100</span>
-          <input type="color" aria-label="Title color" value={color} onChange={(event) => changeColor(event.target.value)} />
+          <input type="color" aria-label={t('Title color')} value={color} onChange={(event) => changeColor(event.target.value)} />
         </label>
-        <span className="style-source" aria-hidden="true"><Icon name="info" />Inline<Icon name="next" /></span>
+        <span className="style-source" aria-hidden="true"><Icon name="info" />{t('Inline')}<Icon name="next" /></span>
       </div>
       <div>
-        <strong className="panel-heading">Text</strong>
+        <strong className="panel-heading">{t('Text')}</strong>
         <span className="control" aria-hidden="true">Dolomites</span>
         <Picker
           className="control family"
-          label="Title font"
+          label={t('Title font')}
           value={face.family}
           options={families}
           onChange={(family) => changeFont(families.indexOf(family))}
         />
-        <span className="style-source" aria-hidden="true"><Icon name="info" />Family · Inline<Icon name="next" /></span>
+        <span className="style-source" aria-hidden="true"><Icon name="info" />{t('Family · Inline')}<Icon name="next" /></span>
         <div className="control-pair font-fields" aria-hidden="true">
-          <span>{face.weight} {font === 0 ? 400 : 500} <Icon name="down" /></span><span><i>Sz</i> {face.size}</span>
+          <span>{t(face.weight)} {font === 0 ? 400 : 500} <Icon name="down" /></span><span><i>Sz</i> {face.size}</span>
         </div>
         <div className="control-pair" aria-hidden="true">
           <span><i>Lh</i> 1.18</span><span><i>Ls</i> {Math.round(-0.055 * face.size)}</span>
@@ -204,7 +206,7 @@ function Properties({ x, y, font, color, changeFont, changeColor }: {
           {(['alignLeft', 'alignCenter', 'alignRight'] as const).map((icon, index) => (
             <button
               key={icon}
-              aria-label={`Position title ${['left', 'center', 'right'][index]}`}
+              aria-label={t(`Position title ${(['left', 'center', 'right'] as const)[index]}`)}
               onClick={() => {
                 const value = (index - 1) * 20
                 if (reduce) x.jump(value)
@@ -216,8 +218,8 @@ function Properties({ x, y, font, color, changeFont, changeColor }: {
           ))}
         </div>
       </div>
-      <h4 aria-hidden="true">Shadow <Icon name="plus" /></h4>
-      <h4 aria-hidden="true">Effects <Icon name="plus" /></h4>
+      <h4 aria-hidden="true">{t('Shadow')} <Icon name="plus" /></h4>
+      <h4 aria-hidden="true">{t('Effects')} <Icon name="plus" /></h4>
     </div>
   )
 }
@@ -225,15 +227,15 @@ function Properties({ x, y, font, color, changeFont, changeColor }: {
 function Discussion({ agent, onApply }: { agent: Agent; onApply: () => void }) {
   return (
     <div className="discussion">
-      <strong className="panel-heading">Comments <span>1</span></strong>
+      <strong className="panel-heading">{t('Comments')} <span>1</span></strong>
       <div className="thread">
         <b>1 · Landscape</b>
-        <strong>You</strong>
-        <p>Can we try the winter photo for the cover?</p>
+        <strong>{t('You')}</strong>
+        <p>{t('Can we try the winter photo for the cover?')}</p>
         <strong><AgentMark name={agent} /> {agent}</strong>
-        <p>I swapped the photo in a draft. Slide across to compare.</p>
-        <img src="/art/winter.webp" alt="Winter draft" />
-        <button className="mini-primary" onClick={onApply}>Apply draft</button>
+        <p>{t('I swapped the photo. Slide across to compare.')}</p>
+        <img src="/art/winter.webp" alt={t('Winter cover')} />
+        <button className="mini-primary" onClick={onApply}>{t('Resolve')}</button>
       </div>
     </div>
   )
@@ -242,11 +244,11 @@ function Discussion({ agent, onApply }: { agent: Agent; onApply: () => void }) {
 function History({ cover, change }: { cover: number; change: (index: number) => void }) {
   return (
     <div className="versions">
-      <strong className="panel-heading">Version history</strong>
+      <strong className="panel-heading">{t('History')}</strong>
       {covers.map((label, index) => (
         <button key={label} aria-pressed={index === cover} onClick={() => change(index)}>
           <Icon name="history" />
-          {label} cover
+          {t(`${label} cover`)}
           <img src={`/art/${label.toLowerCase()}.webp`} alt="" />
         </button>
       ))}
@@ -290,13 +292,13 @@ function Export({ cover, x, y, title }: { cover: number; x: number; y: number; t
 
   return (
     <div className="export-panel">
-      <strong className="panel-heading">Export cover</strong>
+      <strong className="panel-heading">{t('Export cover')}</strong>
       <div className="export-tabs">
         <button aria-pressed={react} onClick={() => setReact(true)}>React</button>
         <button aria-pressed={!react} onClick={() => setReact(false)}>HTML</button>
       </div>
       <pre tabIndex={0}><code>{snippet}</code></pre>
-      <CopyButton key={snippet} text={snippet} label={react ? 'Copy React' : 'Copy HTML'} />
+      <CopyButton key={snippet} text={snippet} label={t(react ? 'Copy React' : 'Copy HTML')} />
     </div>
   )
 }
@@ -327,7 +329,7 @@ function Compare({ playing, stop }: { playing: boolean; stop: () => void }) {
       </motion.div>
       <input
         ref={control}
-        aria-label="Compare summer and winter covers"
+        aria-label={t('Compare summer and winter covers')}
         type="range"
         min="0"
         max="100"
@@ -394,7 +396,7 @@ function LandingTitle({ x, y, active, stop, title }: {
       <motion.div className="title-position" style={{ x: left, y: top }}>
         <button
           disabled={!active}
-          aria-label="Dolomites title. Drag or use arrow keys to move. Enter to center."
+          aria-label={t('Dolomites title. Drag or use arrow keys to move. Enter to center.')}
           className="design-title"
           style={title}
           onKeyDown={move}
@@ -436,7 +438,7 @@ function LandingTitle({ x, y, active, stop, title }: {
 
 export function Editor({ scene, select, playing, agent }: PanelProps & { playing: boolean }) {
   const [layersOpen, setLayersOpen] = useState(true)
-  const [cover, setCover] = useState(0)
+  const [cover, setCover] = useState(() => isChristmasWeek() ? covers.indexOf('Winter') : 0)
   const [font, setFont] = useState(0)
   const [color, setColor] = useState('#e5e5e5')
   const title = { font: typography[font].font, color }
@@ -480,7 +482,7 @@ export function Editor({ scene, select, playing, agent }: PanelProps & { playing
       >
         <div className="window-controls">
           <span className="lights raised" aria-hidden="true"><i /><i /><i /></span>
-          <button className="raised" aria-label="Layers" aria-expanded={layersOpen} onClick={() => setLayersOpen(!layersOpen)}>
+          <button className="raised" aria-label={t('Layers')} aria-expanded={layersOpen} onClick={() => setLayersOpen(!layersOpen)}>
             <Icon name="sidebar" />
           </button>
         </div>
@@ -502,7 +504,7 @@ export function Editor({ scene, select, playing, agent }: PanelProps & { playing
                   data-visible={index === current}
                   src={`/art/${name.toLowerCase()}.webp`}
                   fetchPriority={index ? 'low' : 'high'}
-                  alt={index === current ? `${name} in the Italian Dolomites` : ''}
+                  alt={index === current ? t(`${name} in the Italian Dolomites`) : ''}
                 />
               ))}
               {comparing && <Compare playing={playing} stop={() => select(scene)} />}
@@ -520,14 +522,14 @@ export function Editor({ scene, select, playing, agent }: PanelProps & { playing
               {designing && (
                 <div className="agent-cursor" aria-hidden="true">
                   <span>{agent === 'Claude Code' ? 'Claude' : agent === 'GitHub Copilot' ? 'Copilot' : agent}</span>
-                  <small>Editing text</small>
+                  <small>{t('Editing text')}</small>
                 </div>
               )}
               {showSlides && (
                 <div className="season">
                   <span aria-hidden="true">0{current + 1}<i />03</span>
-                  <button aria-label="Previous season" onClick={() => step(-1)}><Icon name="arrow" /></button>
-                  <button aria-label="Next season" onClick={() => step(1)}><Icon name="arrow" /></button>
+                  <button aria-label={t('Previous season')} onClick={() => step(-1)}><Icon name="arrow" /></button>
+                  <button aria-label={t('Next season')} onClick={() => step(1)}><Icon name="arrow" /></button>
                 </div>
               )}
             </motion.div>

@@ -65,7 +65,6 @@ solid_icons! {
     ARROW_DOWN => "arrow-down",
     ARROW_RIGHT => "arrow-right",
     ARROW_UP_RIGHT => "arrow-up-right",
-    ATOM => "atom",
     BOOK_OPEN => "book-open",
     BOT => "bot",
     BRING_FRONT => "bring-front",
@@ -147,7 +146,6 @@ solid_icons! {
     USERS => "users",
     VIEWFINDER => "viewfinder",
     WARNING_TRIANGLE => "warning-triangle",
-    WIND => "wind",
     WINDOW => "window" | "app-window",
     X => "x" | "close",
 }
@@ -158,12 +156,6 @@ glyphwork!(color,
     KEYBOARD => "keyboard",
     INFO_CIRCLE => "info-circle",
 );
-
-/// Figma's mark in its own colours.
-pub fn figma_logo(size: f32) -> El {
-    static FIGMA: Icon = Icon::svg("figma", include_str!("../icons/figma.svg"));
-    rune::icon(&FIGMA, size)
-}
 
 pub fn agent_logo(agent: sheet_setup::Agent, size: f32, ink: Color) -> El {
     use sheet_setup::Agent;
