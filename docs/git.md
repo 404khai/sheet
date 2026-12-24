@@ -4,6 +4,8 @@ Git is the version history for your designs. Open your repository as a [project 
 
 Designs outside a project save in your library and have undo, but no history.
 
+The first launch after the update shows a short tour of this. To see it again, press `⌘K` and choose **Show version control tour**.
+
 ## See and restore commits
 
 Open **History** in a design.

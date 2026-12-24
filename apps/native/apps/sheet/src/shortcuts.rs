@@ -52,6 +52,7 @@ commands! {
         Shortcuts "shortcuts" "Keyboard shortcuts";
         Theme "theme" "Toggle light and dark mode";
         Welcome "welcome" "Show welcome";
+        GitTour "git-tour" "Show version control tour";
     }
     "Canvas" "viewfinder" {
         ZoomIn "zoom-in" "Zoom in" "mod+equal" "mod+shift+equal";

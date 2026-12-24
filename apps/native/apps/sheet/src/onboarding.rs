@@ -24,6 +24,19 @@ pub fn library_art(t: &Theme, scale: f32) -> El {
     art::collection(t, Print::Forma, scale).inert().a11y_hidden()
 }
 
+/// Two of the prints as one small design with two looks, for the version control tour.
+pub mod poster {
+    const SCALE: f32 = 0.76;
+
+    pub fn size() -> (f32, f32) {
+        (196. * SCALE, 244. * SCALE)
+    }
+
+    pub fn art(new_look: bool) -> rune::El {
+        super::art::poster(if new_look { super::Print::Offset } else { super::Print::Forma }, SCALE).inert().a11y_hidden()
+    }
+}
+
 /// Registers the bundled Stack Sans faces. Call once, before the first frame.
 pub fn register_fonts() {
     let faces: [(&str, &'static [u8]); 2] = [
@@ -134,7 +147,7 @@ impl App {
         }
     }
 
-    fn cue(&self, c: Cue) {
+    pub(crate) fn cue(&self, c: Cue) {
         if !self.headless {
             sound::play(c);
         }

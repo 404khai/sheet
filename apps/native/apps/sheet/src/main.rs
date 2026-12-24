@@ -29,6 +29,7 @@ mod crash;
 mod text_keys;
 mod variable_modes;
 mod editor;
+mod git_tour;
 mod history;
 mod repository;
 mod editor_view;
@@ -175,6 +176,8 @@ pub struct App {
     pub palette: Option<palette::Palette>,
     /// The welcome, while it is up (`onboarding.rs`).
     pub onboarding: Option<onboarding::Onboarding>,
+    /// The version control tour, while it is up (`git_tour.rs`).
+    git_tour: Option<git_tour::Tour>,
     /// A snapshot or script run, with no real windows to open.
     headless: bool,
 }
@@ -254,6 +257,7 @@ impl App {
         };
         let onboarding = (!headless && (onboarding::ALWAYS || !prefs.onboarded))
             .then(|| onboarding::Onboarding::new(&server));
+        let git_tour = (!headless && db.is_ok() && onboarding.is_none() && git_tour::due(&prefs)).then(git_tour::Tour::new);
         App {
             db,
             presence,
@@ -309,6 +313,7 @@ impl App {
             tab_order: Vec::new(),
             palette: None,
             onboarding,
+            git_tour,
             headless,
         }
     }
@@ -698,6 +703,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let now = sheet_db::now_ms();
     let presence = s.presence.clone();
     let mut changed = onboarding::poll(s, tx);
+    changed |= git_tour::poll(s, tx);
     changed |= s.poll_figma_import(tx);
     changed |= relink::poll(s, tx);
     // The import owns the write transaction on a worker. Avoid focus/autosave
@@ -908,6 +914,8 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     // The welcome covers the window while it is up, and fades off the file list at the end.
     if s.onboarding.is_some() {
         root = root.child(onboarding::view(s, cx));
+    } else if let Some(tour) = &s.git_tour {
+        root = root.child(git_tour::view(s, &s.theme(cx), tour, cx.window_size()));
     }
     if let Some(p) = &s.palette {
         root = root.child(palette::view(&s.theme(cx), p, &s.prefs.shortcuts));
@@ -952,6 +960,9 @@ fn on_key_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.onboarding.is_some() {
         return matches!(ev.key, Key::Escape | Key::Enter | Key::Left | Key::Right)
             && onboarding::on_key(s, ev, tx);
+    }
+    if s.git_tour.is_some() {
+        return matches!(ev.key, Key::Escape | Key::Left | Key::Right) && git_tour::on_key(s, ev, tx);
     }
     if s.editor().is_some_and(|e| e.comment_picture_open()) {
         if ev.key == Key::Escape {
@@ -1041,7 +1052,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.new_branch.is_some() || s.figma_import.link_dialog.is_some() || s.figma_import.review.as_ref().is_some_and(relink::Dialog::visible) {
         return false;
     }
-    if onboarding::on_key(s, ev, tx) {
+    if onboarding::on_key(s, ev, tx) || git_tour::on_key(s, ev, tx) {
         return true;
     }
     if let Some(ed) = s.editor_mut() && ed.reset_preview.is_some() {
@@ -1367,6 +1378,12 @@ fn scene_welcome_ready(s: &mut App) {
     s.onboarding = Some(onboarding::Onboarding::new(&s.server).at(onboarding::Page::Agents));
 }
 
+/// The version control tour; each step after its change, as people leave it.
+fn scene_git_tour(s: &mut App, step: git_tour::Step, choice: ThemeChoice) {
+    s.theme_choice = choice;
+    s.git_tour = Some(git_tour::Tour::at(step, true));
+}
+
 fn scene_palette_dark(s: &mut App) {
     scene_palette(s);
     s.theme_choice = ThemeChoice::Dark;
@@ -1468,7 +1485,7 @@ fn main() {
     let maximize = cfg!(any(target_os = "linux", target_os = "windows")) && !rune::is_headless();
     let size = if maximize { (1120., 660.) } else { (1440., 900.) };
     let spec = AppSpec::<App> {
-        scenes: &[("web-capture", |s| s.web_capture_snoozed = false), ("about", scene_about), ("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("history", scene_history), ("history-menu", scene_history_menu), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("update-checking", scene_update_checking), ("update-offer", scene_update_offer), ("update-progress", scene_update_progress), ("update-ready", scene_update_ready), ("update-current", scene_update_current), ("update-failed", scene_update_failed), ("update-settings", scene_update_settings), ("update-offer-dark", scene_update_offer_dark), ("update-progress-dark", scene_update_progress_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("project-menu", |s| breadcrumb::pick_project(s, breadcrumb::PROJECT)), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
+        scenes: &[("web-capture", |s| s.web_capture_snoozed = false), ("about", scene_about), ("editor", scene_editor), ("inspector", scene_inspector), ("inspector-text", scene_inspector_text), ("layers", scene_layers), ("history", scene_history), ("history-menu", scene_history_menu), ("layers-light", scene_layers_light),("layers-dark", scene_layers_dark), ("motion", scene_motion),("component", scene_component), ("panels", scene_panels), ("toast", scene_toast), ("toast-dark", scene_toast_dark), ("update-checking", scene_update_checking), ("update-offer", scene_update_offer), ("update-progress", scene_update_progress), ("update-ready", scene_update_ready), ("update-current", scene_update_current), ("update-failed", scene_update_failed), ("update-settings", scene_update_settings), ("update-offer-dark", scene_update_offer_dark), ("update-progress-dark", scene_update_progress_dark), ("dark", scene_dark), ("settings", scene_settings), ("palette", scene_palette), ("palette-dark", scene_palette_dark), ("home-light", scene_home_light), ("project-menu", |s| breadcrumb::pick_project(s, breadcrumb::PROJECT)), ("welcome", scene_welcome), ("welcome-setup", scene_welcome_setup), ("welcome-ready", scene_welcome_ready), ("welcome-intro", scene_welcome_intro), ("git-tour", |s| scene_git_tour(s, git_tour::Step::Intro, ThemeChoice::Light)), ("git-tour-project", |s| scene_git_tour(s, git_tour::Step::Project, ThemeChoice::Light)), ("git-tour-branch", |s| scene_git_tour(s, git_tour::Step::Branch, ThemeChoice::Dark)), ("git-tour-commit", |s| scene_git_tour(s, git_tour::Step::Commit, ThemeChoice::Light)), ("git-tour-history", |s| scene_git_tour(s, git_tour::Step::History, ThemeChoice::Dark)), ("settings-dark", scene_settings_dark), ("svg", scene_svg), ("svg-dark", scene_svg_dark)],
         min_size: Some((960.0, 620.0)),
         on_key: Some(on_key),
         poll: Some(poll),

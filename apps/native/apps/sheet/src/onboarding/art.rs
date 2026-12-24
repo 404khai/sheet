@@ -97,6 +97,10 @@ fn scaled(art: El, k: f32, width: f32, height: f32) -> El {
         .child(art.absolute(width * (k - 1.) / 2., height * (k - 1.) / 2.).size(width, height).scale(k))
 }
 
+pub(super) fn poster(which: Print, k: f32) -> El {
+    scaled(print(which), k, 196., 244.)
+}
+
 pub(super) fn collection(t: &Theme, active: Print, k: f32) -> El {
     let mut art = el().child(canvas(t));
     let mut deck = [(Print::Offset, 86., 37., -0.18), (Print::Bloom, 378., 37., 0.18), (Print::Forma, 232., 18., 0.)];

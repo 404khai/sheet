@@ -30,6 +30,7 @@ pub enum Hit {
     New,
     Settings,
     Welcome,
+    GitTour,
 }
 
 impl Palette {
@@ -68,6 +69,9 @@ impl Palette {
         if matches("show welcome") || matches("onboarding") {
             out.push(Hit::Welcome);
         }
+        if matches("show version control tour") || matches("git") {
+            out.push(Hit::GitTour);
+        }
         out
     }
 }
@@ -91,6 +95,7 @@ impl App {
             Hit::New => self.create(),
             Hit::Settings => self.open_settings(),
             Hit::Welcome => self.open_onboarding(tx),
+            Hit::GitTour => self.open_git_tour(),
         }
     }
 
@@ -140,6 +145,7 @@ fn hit_row(t: &Theme, hit: &Hit, n: usize, bindings: &Bindings) -> El {
         Hit::New => ("plus", "New design".into(), bindings.display(Command::New)),
         Hit::Settings => ("settings", "Settings".into(), bindings.display(Command::Settings)),
         Hit::Welcome => ("sparkles", "Show welcome".into(), bindings.display(Command::Welcome)),
+        Hit::GitTour => ("branch", "Show version control tour".into(), bindings.display(Command::GitTour)),
     };
     let pick = hit.clone();
     let r = row().key(format!("palette/hit/{n}")).w_full().h(ROW).px(10.0).gap(10.0).items_center().focusable(true).felt()

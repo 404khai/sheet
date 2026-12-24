@@ -51,6 +51,7 @@ impl Command {
             New => (menu::NEW_DESIGN.2)(s, tx),
             Search => s.open_palette(tx),
             Welcome => s.open_onboarding(tx),
+            GitTour => s.open_git_tour(),
             Theme => s.toggle_theme(s.view_theme.get().dark, tx),
             FigmaLink => (menu::FIGMA_LINK.2)(s, tx),
             FigmaFile => (menu::FIGMA_FILE.2)(s, tx),
