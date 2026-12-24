@@ -29,7 +29,6 @@ use sheet_model::{ElementNode, Namespace, Node, NodeId, Operation};
 pub use gpu::{RenderError, Renderer};
 pub use picture::sample;
 pub use player::Frames;
-#[cfg(not(target_arch = "wasm32"))]
 pub use player::{Job, JobKey, Player};
 
 /// Seconds into a shader's animation a still frame shows (captures, still shaders), as the

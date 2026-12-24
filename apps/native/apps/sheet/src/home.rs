@@ -71,7 +71,7 @@ pub struct Home {
     pub projects: Vec<sheet_db::repository::projects::Project>,
     /// The current project's checked-out branch.
     pub branch: Option<String>,
-    pub branch_checked: Option<std::time::Instant>,
+    pub branch_checked: Option<rune::time::Instant>,
     pub by_name: bool,
     pub list_view: bool,
     /// Thumbnails by design id.
@@ -171,11 +171,13 @@ impl Home {
         self.error = None;
         // Drop stale thumbnails, including designs deleted by another client.
         if !self.previews.is_empty() && let Ok(revisions) = db.design_revisions() {
-            self.previews.retain(|id, thumb| revisions.get(id) == Some(&thumb.revision));
+            // A page keeps showing the last one while its desktop draws the next.
+            self.previews.retain(|id, thumb| revisions.get(id).is_some_and(|r| crate::LINKED || *r == thumb.revision));
         }
     }
 
     /// Drop the preview only after the confirmed deletion commits.
+    #[cfg(not(target_arch = "wasm32"))]
     fn delete_forever(&mut self, db: &sheet_db::Db, id: &str) -> Result<(), sheet_db::DbError> {
         db.delete_with_files(id)?;
         self.previews.remove(id);
@@ -270,7 +272,7 @@ fn remove_thumbs(dir: &Path, id: &str, keep: Option<&str>) {
 }
 
 /// How long ago `ms` was, in the fewest words: "just now", "5m ago", "3w ago".
-fn ago(ms: i64) -> String {
+pub(crate) fn ago(ms: i64) -> String {
     let secs = ((sheet_db::now_ms() - ms) / 1000).max(0);
     const DAY: i64 = 86_400;
     match secs {
@@ -284,9 +286,14 @@ fn ago(ms: i64) -> String {
     }
 }
 
-fn file_menu(anchor: Anchor, id: String, projects: &[sheet_db::repository::projects::Project]) -> Menu {
-    let mut menu = Menu::new(anchor, move |s: &mut App, action, _| s.file_action(&id, action))
-        .item(Item::new("open", "Open").icon(&solid::FOLDER_OPEN));
+fn file_menu(anchor: Anchor, id: String, public: Option<bool>, projects: &[sheet_db::repository::projects::Project]) -> Menu {
+    let mut menu = Menu::new(anchor, move |s: &mut App, action, tx| s.file_action(&id, action, tx))
+        .item(Item::new("open", "Open").icon(&solid::FOLDER_OPEN))
+        .item(Item::new("visibility", "Visibility").icon(&solid::EYE).enabled(public.is_some()).submenu([
+            Item::new("private", "Private").icon(&solid::EYE_OFF).checked(public == Some(false)),
+            Item::new("public", "Public").icon(&solid::GLOBE).checked(public == Some(true)),
+        ]))
+        .item(Item::new("copy-link", "Copy design link").icon(&solid::LINK));
     for (i, project) in projects.iter().enumerate() {
         menu = menu.item(Item::new(format!("add/{i}"), format!("Add to {}", project.name())).icon(&solid::FILE_IMPORT));
     }
@@ -296,9 +303,18 @@ fn file_menu(anchor: Anchor, id: String, projects: &[sheet_db::repository::proje
 }
 
 impl App {
-    fn file_action(&mut self, id: &str, action: &str) {
+    fn file_action(&mut self, id: &str, action: &str, tx: &mut rune::Tx) {
         match action {
             "open" => self.open(id),
+            "private" | "public" => self.set_visibility(id, action == "public"),
+            "copy-link" => {
+                let Some(link) = self.design_link(id) else {
+                    return self.show_error("Connect Sheet to the web to copy a design link.".into());
+                };
+                tx.copy_then(link, |s: &mut App, result, _| {
+                    s.show_error(if result.is_ok() { "Copied design link." } else { "Could not copy the design link. Check clipboard access and try again." }.into());
+                });
+            }
             "delete" => self.ask_delete(id),
             _ => {
                 let Some(at) = action.strip_prefix("add/").and_then(|i| i.parse::<usize>().ok()) else { return };
@@ -317,7 +333,11 @@ impl App {
             (crate::Screen::Home(h), Ok(db)) if matches!(db.design_files(&id), Ok(None)) => h.projects.clone(),
             _ => Vec::new(),
         };
-        self.open_menu(file_menu(anchor, id, &projects));
+        let public = self.db.as_ref().ok().and_then(|db| db.is_public(&id).ok());
+        if public.is_none() {
+            self.show_error("Could not read this design’s visibility. Refresh the library and try again.".into());
+        }
+        self.open_menu(file_menu(anchor, id, public, &projects));
     }
 
     /// Asks before deleting design `id` for good.
@@ -337,6 +357,12 @@ impl App {
         if self.tab_order.iter().any(|t| *t == id) {
             self.close_tab(&id);
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.with_home(|h, _| h.confirm_delete = None);
+            return crate::web::delete(self, &id);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         self.with_home(|h, db| {
             h.confirm_delete = None;
             let result = h.delete_forever(db, &id);
@@ -357,6 +383,23 @@ impl App {
             }
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn scene_visibility(app: &mut App) {
+    if matches!(&app.screen, crate::Screen::Home(h) if h.designs.is_empty()) {
+        let Ok(db) = sheet_db::Db::in_memory() else { return };
+        if db.create("Untitled").is_err() { return; }
+        app.db = Ok(db);
+        app.with_home(|h, db| {
+            h.refresh(db);
+            h.settle_previews(db);
+        });
+    }
+    let crate::Screen::Home(h) = &app.screen else { return };
+    let Some(d) = h.design_at(0) else { return };
+    app.open_file_menu(d.id.clone(), Anchor::Key(format!("more/{}", d.id)));
+    if let Some(menu) = &mut app.menu { menu.expanded = Some("visibility".into()); }
 }
 
 /// Covers meet the edges of the grid. A thin inner rim keeps white and dark
@@ -403,7 +446,11 @@ fn more_button(t: &Theme, d: &DesignHead, open: bool) -> El {
         .fill(if open { t.hover } else { Color::TRANSPARENT })
         .group_opacity(if open { 1.0 } else { 0.62 }, 1.0)
         .label(format!("More options for {}", d.name))
-        .on_press(move |s: &mut App| s.open_file_menu(id.clone(), Anchor::Key(key.clone())))
+        .has_popup(rune::HasPopup::Menu).expanded(open).press_on_return()
+        .on_press(move |s: &mut App, tx: &mut rune::Tx| {
+            s.open_file_menu(id.clone(), Anchor::Key(key.clone()));
+            tx.focus("menu/item/0/open", tx.by_keys());
+        })
 }
 
 fn tile(t: &Theme, d: &DesignHead, thumb: Option<&Thumb>, lifted: bool, uncommitted: bool, more: El, order: usize) -> El {
@@ -447,13 +494,17 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
     let compact = window_w < 800.0 || cx.window_size().1 < 540.0;
     let current = home.projects.iter().find(|p| p.current).map(|p| &p.root);
     let place = row().h(30.0).min_w(0.0).shrink().gap(2.0).items_center()
-        .child(crate::breadcrumb::project(t, current, 200.0))
+        .child(if crate::LINKED { label("All designs", ty::MEDIUM, t.muted_fg).px(8.0) } else { crate::breadcrumb::project(t, current, 200.0) })
         .children(home.branch.as_deref().map(|name| row().min_w(0.0).shrink().gap(2.0).items_center()
             .child(crate::breadcrumb::slash(t)).child(crate::breadcrumb::branch(t, name, 180.0))));
     let tools = row().h(32.0).gap(2.0).items_center()
         .child(icon_button(t, "search", "search", &s.prefs.shortcuts.hint(crate::Command::Search, "Search designs")).on_press(|s: &mut App, tx: &mut rune::Tx| s.open_palette(tx)))
         .child(icon_button(t, "settings", "settings", &s.prefs.shortcuts.hint(crate::Command::Settings, "Settings")).on_press(|s: &mut App| s.open_settings()))
         .child(header::options(t, home));
+    #[cfg(target_arch = "wasm32")]
+    let tools = row().gap(8.0).items_center().children(crate::web::connection(t, s)).child(tools);
+    #[cfg(not(target_arch = "wasm32"))]
+    let tools = row().gap(8.0).items_center().child(crate::pairing::button(t, s, compact)).child(tools);
     let bar = row().w_full().h(HEADER).items_center().gap(10.0).window_drag();
     #[cfg(not(target_os = "macos"))]
     let bar = bar.pl(leading + 12.).pr(cx.chrome_insets().trailing + 12.);
@@ -479,8 +530,9 @@ pub fn view(s: &App, home: &Home, cx: &mut Cx<App>) -> El {
         main = main.pt(if home.list_view { 6.0 } else { GAP }).pb(36.0);
     }
     if let Some(err) = &home.error {
-        main = main.child(row().w_full().mb(16.0).px(12.0).py(8.0).radius(10.0).continuous_corners().fill(t.destructive.alpha(0.1))
-            .child(label(err.clone(), ty::SM, t.destructive).wrap().grow(1.0).min_w(0.0)));
+        let ink = if crate::widgets::Notice::of(err) == crate::widgets::Notice::Success { t.success } else { t.destructive };
+        main = main.child(row().w_full().mb(16.0).px(12.0).py(8.0).radius(10.0).continuous_corners().fill(ink.alpha(0.1))
+            .child(label(err.clone(), ty::SM, ink).wrap().grow(1.0).min_w(0.0)));
     }
     main = main.child(if empty {
         header::empty(t, home, compact)
@@ -537,7 +589,10 @@ fn design_cell(t: &Theme, s: &App, home: &Home, d: &DesignHead, order: usize) ->
     let (id, menu_id) = (d.id.clone(), d.id.clone());
     entry.key(key).hover_group_pointer().focusable(true).label(d.name.clone()).felt()
         .on_press(move |s: &mut App| s.open(&id))
-        .on_secondary_press(move |s: &mut App, p: rune::PointerPress, _tx: &mut rune::Tx| s.open_file_menu(menu_id.clone(), p.into()))
+        .on_secondary_press(move |s: &mut App, p: rune::PointerPress, tx: &mut rune::Tx| {
+            s.open_file_menu(menu_id.clone(), p.into());
+            tx.focus("menu/item/0/open", tx.by_keys());
+        })
 }
 
 /// Virtual rows have the same dimensions and design indices as the small grid.
@@ -601,7 +656,7 @@ fn delete_dialog(t: &Theme, name: &str) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+    use rune::time::Instant;
 
     fn home_with(db: &sheet_db::Db) -> Home {
         let mut home = Home::new(sheet_render::Images::default(), sheet_shaders::Player::spawn(), None);
@@ -611,6 +666,78 @@ mod tests {
 
     fn listed(home: &Home) -> Vec<&str> {
         home.designs.iter().map(|d| d.name.as_str()).collect()
+    }
+
+    #[test]
+    fn visibility_from_more_supports_keyboard_navigation_and_escape() {
+        use rune::Key;
+        let mut app = App::init_at(":memory:".into(), true);
+        let id = app.db.as_ref().expect("db").create("Board").expect("design").id;
+        app.with_home(|h, db| h.refresh(db));
+        let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
+        rt.on_key = Some(crate::on_key);
+        rt.frame(0.);
+        let more = format!("more/{id}");
+        rt.update(|_, tx| tx.focus(&more, true));
+        rt.frame(0.016);
+        for (key, expected) in [
+            (Key::Enter, "menu/item/0/open"),
+            (Key::Down, "menu/item/1/visibility"),
+            (Key::Right, "menu/item/0/private"),
+            (Key::Down, "menu/item/1/public"),
+            (Key::Left, "menu/item/1/visibility"),
+            (Key::Enter, "menu/item/0/private"),
+            (Key::Escape, "menu/item/1/visibility"),
+            (Key::Escape, more.as_str()),
+        ] {
+            rt.key(rune::KeyEvent { key, mods: Default::default() });
+            rt.frame(0.016);
+            let focused = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+            assert_eq!(focused.as_deref(), Some(expected));
+        }
+        assert!(rt.state.menu.is_none());
+        assert!(!rt.state.db.as_ref().expect("db").is_public(&id).expect("visibility"));
+        let (x, y) = rt.find(&format!("tile/{id}")).expect("design");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.016);
+        rt.click("menu/item/1/visibility");
+        rt.frame(0.016);
+        assert!(rt.find("menu/item/2/copy-link").is_some());
+        assert!(rt.find("menu/item/0/private").is_some() && rt.find("menu/item/1/public").is_some());
+    }
+
+    #[test]
+    fn visibility_flips_at_the_right_edge_and_marks_the_current_choice() {
+        use rune::rune_json::Value;
+        fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
+            if tree["key"] == key { return Some(tree); }
+            tree["children"].as_array()?.iter().find_map(|child| node(child, key))
+        }
+        for public in [false, true] {
+            let mut app = App::init_at(":memory:".into(), true);
+            let mut menu = file_menu(Anchor::Point([950., 610.]), "board".into(), Some(public), &[]);
+            menu.pick = Rc::new(|s, id, _| s.show_error(id.into()));
+            app.open_menu(menu);
+            let mut rt = rune::Runtime::new(app, crate::view, (960., 620.), rune::Env::default());
+            rt.frame(0.);
+            rt.settle_all();
+            let (x, y) = rt.find("menu/item/1/visibility").expect("visibility");
+            rt.pointer_move(x, y);
+            for _ in 0..16 { rt.frame(0.016); }
+            let ([left, top, width, height], _) = rt.presented("menu/submenu").expect("flyout");
+            let ([main, ..], _) = rt.presented("menu/panel").expect("main menu");
+            assert!(left >= 0. && left + width <= main && top >= 0. && top + height <= 620.);
+            let tree = rt.accessibility_json();
+            for (key, checked) in [("menu/item/0/private", !public), ("menu/item/1/public", public)] {
+                let choice = node(&tree, key).expect("choice");
+                assert_eq!(choice["role"], "menu-item-radio");
+                assert_eq!(choice["states"].as_array().expect("states").iter().any(|v| v == "checked"), checked);
+            }
+            rt.click("menu/item/1/public");
+            assert!(rt.state.menu.is_none());
+            assert!(matches!(&rt.state.screen, crate::Screen::Home(h) if h.error.as_deref() == Some("public")));
+        }
     }
 
     #[test]
@@ -640,8 +767,8 @@ mod tests {
         let more = format!("more/{id}");
         rt.click(&more);
         rt.frame(0.016);
-        assert_eq!(rt.state.menu.as_ref().expect("file menu").ids().collect::<Vec<_>>(), ["open", "delete"]);
-        rt.click("menu/item/2/delete");
+        assert_eq!(rt.state.menu.as_ref().expect("file menu").ids().collect::<Vec<_>>(), ["open", "visibility", "copy-link", "delete"]);
+        rt.click("menu/item/4/delete");
         rt.frame(0.032);
         rt.click("home/confirm-delete/cancel");
         rt.frame(0.048);
@@ -654,7 +781,7 @@ mod tests {
         assert!(matches!(&rt.state.screen, crate::Screen::Home(h) if h.list_view));
         rt.click(&more);
         rt.frame(0.096);
-        rt.click("menu/item/2/delete");
+        rt.click("menu/item/4/delete");
         rt.frame(0.112);
         assert!(rt.state.db.as_ref().expect("db").get(&id).is_ok());
         rt.click("home/confirm-delete/ok");

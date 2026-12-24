@@ -1249,6 +1249,16 @@ enum BrowserPlay {
     Compare,
 }
 
+#[cfg(target_arch = "wasm32")]
+impl App {
+    fn prototype_browser(&mut self, _frame: &str, _mode: BrowserPlay, _tx: &mut Tx) {
+        if let Some(ed) = self.editor_mut() {
+            ed.status = Some("Open this design in Sheet on the desktop to play it as a web page.".into());
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl App {
     fn prototype_browser(&mut self, frame: &str, mode: BrowserPlay, tx: &mut Tx) {
         let result = (|| {

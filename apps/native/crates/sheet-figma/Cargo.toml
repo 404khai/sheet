@@ -11,9 +11,14 @@ base64 = "0.22"
 grafta-figfile = "0.7.1"
 grafta_model = { package = "grafta-model", version = "0.7.1" }
 grafta_schema = { package = "grafta-schema", version = "0.7.1" }
-ureq = { version = "2.12", features = ["json"] }
 url = "2"
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ureq = { version = "2.12", features = ["json"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-time = "1"
 
 [dev-dependencies]
 flate2 = "1"

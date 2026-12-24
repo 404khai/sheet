@@ -181,6 +181,9 @@ fn fit_supplied(pixels: &Pixels, side: u32) -> Option<Pixels> {
     Some(Pixels::from_rgba(width, height, bytes))
 }
 
+/// Says which addresses and paths someone else put in a design.
+type Untrusted = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Images {
     slots: Arc<Mutex<Slots>>,
@@ -198,6 +201,9 @@ pub struct Images {
     remote_via: Option<Box<Images>>,
     /// Asks the owner for an image, which arrives through [`Images::supply`].
     ask: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    /// Fetches web images in place of this process's own client.
+    download: Option<AssetSource>,
+    untrusted: Option<Untrusted>,
 }
 
 impl Default for Images {
@@ -209,7 +215,7 @@ impl Default for Images {
 impl Images {
     /// `background`: load remote images on a thread instead of inline.
     pub fn new(assets: AssetSource, background: bool) -> Images {
-        Images { slots: Arc::default(), sync_done: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, decode_side: MAX_SIDE, sources: Sources::All, remote_via: None, ask: None }
+        Images { slots: Arc::default(), sync_done: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, decode_side: MAX_SIDE, sources: Sources::All, remote_via: None, ask: None, download: None, untrusted: None }
     }
 
     /// A store that decodes nothing itself: `ask` is told each source once, and the owner
@@ -250,6 +256,16 @@ impl Images {
     /// Agent screenshots may resolve web images, but not paths on the host filesystem.
     pub fn web(assets: AssetSource) -> Images {
         Images { sources: Sources::Web, ..Images::new(assets, false) }
+    }
+
+    /// [`Images::web`] with web images fetched by `download`, which decides the addresses it reaches.
+    pub fn web_through(assets: AssetSource, download: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static) -> Images {
+        Images { download: Some(Arc::new(download)), ..Images::web(assets) }
+    }
+
+    /// Loads the sources `untrusted` names only from public addresses, never from this computer.
+    pub fn guarded(self, untrusted: impl Fn(&str) -> bool + Send + Sync + 'static) -> Images {
+        Images { untrusted: Some(Arc::new(untrusted)), ..self }
     }
 
     /// Resolve only this revision's assets inline. Remote images use the
@@ -349,7 +365,7 @@ impl Images {
     /// A store reading the same assets that decodes inline, for exports: they need every
     /// image now, not on a later frame. It starts with the images this one has decoded.
     pub fn synchronous(&self) -> Images {
-        let warm = Images { sources: self.sources, ..Images::new(self.assets.clone(), false) };
+        let warm = Images { sources: self.sources, download: self.download.clone(), untrusted: self.untrusted.clone(), ..Images::new(self.assets.clone(), false) };
         if let (Ok(mine), Ok(mut theirs)) = (self.slots.lock(), warm.slots.lock()) {
             for (&side, entries) in mine.iter() {
                 let ready = entries.iter().filter(|(_, e)| matches!(e.slot, Slot::Ready { .. }));
@@ -376,7 +392,7 @@ impl Images {
         Images {
             wake: self.wake.clone(),
             sources: self.sources,
-            ..Images::new(self.assets.clone(), self.background)
+            download: self.download.clone(), untrusted: self.untrusted.clone(), ..Images::new(self.assets.clone(), self.background)
         }
     }
 
@@ -389,7 +405,7 @@ impl Images {
             remote_via: Some(Box::new(self.clone())),
             // A tile waiting on an HTTP image observes the batch's generation.
             generation: self.generation.clone(),
-            ..Images::new(self.assets.clone(), false)
+            download: self.download.clone(), untrusted: self.untrusted.clone(), ..Images::new(self.assets.clone(), false)
         }
     }
 
@@ -533,6 +549,8 @@ impl Images {
             let store = Arc::downgrade(&self.slots);
             let sync_done = self.sync_done.clone();
             let assets = Arc::downgrade(&self.assets);
+            let download = self.download.clone();
+            let untrusted = self.untrusted.clone();
             let generation = self.generation.clone();
             let wake = self.wake.clone();
             Decoders::queue(remote, Box::new(move |started| {
@@ -542,7 +560,7 @@ impl Images {
                     return;
                 }
                 let slot = if started {
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(&key, &assets, side)))
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(&key, &assets, download.as_ref(), untrusted.as_ref(), side)))
                         .unwrap_or_else(|_| Slot::Failed(Failure { reason: "decoding", detail: format!("decoding {} stopped unexpectedly", short(&key)) }))
                 } else {
                     Slot::Failed(Failure { reason: "unavailable", detail: format!("could not start an image worker for {}", short(&key)) })
@@ -564,7 +582,7 @@ impl Images {
         let key: Arc<str> = Arc::from(src);
         entries.insert(key.clone(), Entry { slot: Slot::Loading(token), used });
         drop(slots);
-        let slot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(src, &self.assets, side)))
+        let slot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(src, &self.assets, self.download.as_ref(), self.untrusted.as_ref(), side)))
             .unwrap_or_else(|_| Slot::Failed(Failure { reason: "decoding", detail: format!("decoding {} stopped unexpectedly", short(src)) }));
         let out = match &slot {
             Slot::Ready { pixels, size } => Some((pixels.clone(), *size)),
@@ -663,10 +681,46 @@ pub fn download(src: &str) -> Option<Vec<u8>> {
     fetch_remote(src).ok().filter(|bytes| (bytes.len() as u64) < MAX_REMOTE_BYTES)
 }
 
+/// Only the owner's desktop can read pictures from other sites, so a page asks it for them.
+#[cfg(target_arch = "wasm32")]
+pub fn download(_: &str) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Whether an address is on the open internet, not this computer or a network it is on.
+pub fn public_address(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => !ip.is_private() && !ip.is_loopback() && !ip.is_link_local() && !ip.is_documentation()
+            && !matches!(ip.octets(), [0 | 224.., ..] | [100, 64..=127, ..] | [192, 0, 0, _] | [192, 88, 99, _]
+                | [198, 18..=19, ..] | [168, 63, 129, 16]),
+        std::net::IpAddr::V6(ip) => matches!(ip.segments()[0], 0x2000..=0x3fff)
+            && !matches!(ip.segments(), [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x2002, ..] | [0x3fff, 0..=0xfff, ..]),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// A client that reaches only public addresses, also when it is redirected.
+pub fn public_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().try_proxy_from_env(false).timeout(Duration::from_secs(15))
+        .resolver(|netloc: &str| {
+            use std::{io, net::ToSocketAddrs};
+            let addresses: Vec<_> = netloc.to_socket_addrs()?.collect();
+            if addresses.is_empty() || addresses.iter().any(|addr| !public_address(addr.ip())) {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            Ok(addresses)
+        }).build()
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn fetch_remote(src: &str) -> Result<Vec<u8>, Failure> {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    let agent = AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).max_idle_connections_per_host(8).build());
+    fetch_with(AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).max_idle_connections_per_host(8).build()), src)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fetch_with(agent: &ureq::Agent, src: &str) -> Result<Vec<u8>, Failure> {
     let response = agent.get(src).call().map_err(|e| Failure {
         reason: match &e {
             ureq::Error::Status(401 | 403, _) => "blocked",
@@ -692,15 +746,24 @@ fn inline_bytes(rest: &str) -> Result<Vec<u8>, Failure> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn bytes_of(src: &str, assets: &AssetSource) -> Result<Vec<u8>, Failure> {
+fn bytes_of(src: &str, assets: &AssetSource, download: Option<&AssetSource>, untrusted: Option<&Untrusted>) -> Result<Vec<u8>, Failure> {
     if let Some(id) = asset_id(src) {
         return assets(id).ok_or_else(|| Failure { reason: "missing", detail: format!("asset {id} is not in this database") });
     }
     if let Some(rest) = src.strip_prefix("data:") {
         return inline_bytes(rest);
     }
-    if src.starts_with("http://") || src.starts_with("https://") {
-        return fetch_remote(src);
+    let web = src.starts_with("http://") || src.starts_with("https://");
+    if untrusted.is_some_and(|untrusted| untrusted(src)) {
+        static PUBLIC: OnceLock<ureq::Agent> = OnceLock::new();
+        if web { return fetch_with(PUBLIC.get_or_init(public_agent), src); }
+        return Err(Failure { reason: "blocked", detail: format!("{} came from a shared page, which cannot show this computer's files", short(src)) });
+    }
+    if web {
+        return match download {
+            Some(download) => download(src).ok_or_else(|| Failure { reason: "unavailable", detail: format!("could not fetch {src}") }),
+            None => fetch_remote(src),
+        };
     }
     let path = src.strip_prefix("file://").unwrap_or(src);
     std::fs::read(path).map_err(|e| Failure {
@@ -779,11 +842,6 @@ pub fn intrinsic_size(bytes: &[u8]) -> Result<(f32, f32), ImageError> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn inline_size(src: &str) -> Option<(f32, f32)> {
-    intrinsic_size(&inline_bytes(src.strip_prefix("data:")?).ok()?).ok()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 /// Draws an SVG picture with its own size. Its shapes stay sharp when zoomed in, up to four
 /// times that size, without holding a full-size bitmap for a small drawing.
 fn drawn_svg(bytes: &[u8], side: u32) -> Result<(Pixels, (f32, f32)), ImageError> {
@@ -797,8 +855,8 @@ fn drawn_svg(bytes: &[u8], side: u32) -> Result<(Pixels, (f32, f32)), ImageError
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Decodes `src`, scaled down to fit `side` px a side.
-fn load(src: &str, assets: &AssetSource, side: u32) -> Slot {
-    let bytes = match bytes_of(src, assets) {
+fn load(src: &str, assets: &AssetSource, download: Option<&AssetSource>, untrusted: Option<&Untrusted>, side: u32) -> Slot {
+    let bytes = match bytes_of(src, assets, download, untrusted) {
         Ok(b) => b,
         Err(e) => return Slot::Failed(e),
     };
@@ -821,7 +879,7 @@ fn load(src: &str, assets: &AssetSource, side: u32) -> Slot {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn load(src: &str, _: &AssetSource, _: u32) -> Slot {
+fn load(src: &str, _: &AssetSource, _: Option<&AssetSource>, _: Option<&Untrusted>, _: u32) -> Slot {
     Slot::Failed(Failure { reason: "unavailable", detail: format!("could not load {} in a browser", short(src)) })
 }
 

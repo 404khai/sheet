@@ -1,7 +1,8 @@
 //! Introduces Git version control, once after the update that brings it. One small design
 //! stays on stage while the breadcrumb above it points at the part each step is about.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use rune::time::Instant;
 
 use rune::{Color, El, Key, KeyEvent, Spring, Transition, Tx, col, el, row};
 

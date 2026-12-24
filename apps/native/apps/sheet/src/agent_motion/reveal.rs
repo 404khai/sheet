@@ -2,7 +2,7 @@
 //! are final from the first frame, even while their placeholders are visible.
 
 use std::collections::{HashMap, VecDeque};
-use std::time::Instant;
+use rune::time::Instant;
 
 use rune::{Color, Live};
 use sheet_layout::Content;

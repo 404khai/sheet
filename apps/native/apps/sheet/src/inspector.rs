@@ -230,50 +230,19 @@ fn export_section(t: &Theme, ed: &Editor, id: &str) -> El {
     let export = ghost(t, "export-layer/save", if n == 1 { "Export layer…".to_owned() } else { format!("Export {n} files…") })
         .on_press(|s: &mut App, tx: &mut Tx| {
             let Some(e) = s.editor_mut() else { return };
-            let files = match e.export_layer_files() {
+            let files = match e.layer_export_requests() {
                 Ok(f) => f,
                 Err(err) => {
                     e.status = Some(format!("The layer could not be exported: {err} The design is unchanged."));
                     return;
                 }
             };
-            let options = rune::FileDialogOptions { title: "Export layer to folder".into(), ..Default::default() };
-            tx.open_folder(options, move |s: &mut App, result, _| {
-                let message = match result {
-                    Ok(Some(dir)) => {
-                        let failed: Vec<String> = files.iter()
-                            .filter_map(|(name, bytes)| write_layer_export(&dir, name, bytes).err().map(|e| format!("{name} ({e})")))
-                            .collect();
-                        Some(if failed.is_empty() {
-                            format!("Exported {} to {}.", files.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "), dir.display())
-                        } else {
-                            format!("Could not write {} in {}. Check the folder is writable; other files were saved.", failed.join(", "), dir.display())
-                        })
-                    }
-                    Ok(None) => None,
-                    Err(err) => Some(format!("The folder dialog could not open ({err}). Nothing was exported.")),
-                };
-                if let Some(e) = s.editor_mut() {
-                    e.status = message;
-                }
+            crate::files::export(s, tx, files, |s, made, tx| match made {
+                Ok(made) => crate::files::save_all(s, tx, made),
+                Err(err) => s.show_error(format!("The layer could not be exported: {err} The design is unchanged.")),
             });
         });
     section(t, "Export", true, Some(add), Some(body.children(crate::panels::export_check(t, ed, Some(id), false)).child(export)))
-}
-
-fn write_layer_export(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-
-    let target = dir.join(name);
-    let temporary = dir.join(format!(".{}.tmp", sheet_model::new_id("export")));
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
-    let result = file.write_all(bytes);
-    drop(file);
-    let result = result.and_then(|()| std::fs::rename(&temporary, target));
-    if result.is_err() {
-        let _ = std::fs::remove_file(temporary);
-    }
-    result
 }
 
 fn styles(pairs: &[(&str, &str)]) -> BTreeMap<String, Option<String>> {

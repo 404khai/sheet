@@ -1,10 +1,14 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Read;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use rune::{El, Tx, col, row};
-use serde_json::{Value, json};
+#[cfg(not(target_arch = "wasm32"))]
+use serde_json::Value;
+use serde_json::json;
 use sheet_server::{AgentKind, presence::Phase};
 use sheet_setup::{Agent, Configuration};
 
@@ -30,6 +34,12 @@ pub(super) struct Report {
     check: Check,
 }
 
+#[cfg(target_arch = "wasm32")]
+fn ping(_: SocketAddr) -> Check {
+    Check::Unavailable
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn ping(addr: SocketAddr) -> Check {
     if !addr.ip().is_loopback() {
         return Check::NotLocal;

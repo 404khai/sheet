@@ -367,7 +367,7 @@ fn update_settings(t: &Theme, app: &App) -> El {
     let toggle = switch(t, "settings/update/automatic", "Check automatically", app.prefs.automatic_updates, |app, enabled, _| {
         app.set_prefs(|p| p.automatic_updates = enabled);
         if let Some(updates) = &mut app.updates {
-            updates.service.set_auto_check_enabled(enabled);
+            updates.set_automatic(enabled);
         }
     });
     col().w_full()
@@ -416,6 +416,7 @@ fn header(t: &Theme, current: Section, compact: bool) -> El {
         (Section::Shortcuts, &color::KEYBOARD),
         (Section::Updates, &color::INFO_CIRCLE),
     ] {
+        if crate::LINKED && matches!(sec, Section::Agents | Section::Updates) { continue; }
         let name = sec.name();
         let selected = current == sec;
         let item = row().key(format!("settings/nav/{name}")).role("tab").label(name)

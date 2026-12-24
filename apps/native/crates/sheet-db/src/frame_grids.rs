@@ -4,6 +4,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use sheet_model::NodeId;
 
+use crate::remote::{Edit, Outgoing};
 use crate::{Db, DbError, LOCAL_USER, sql};
 
 pub const LIMIT: usize = 8;
@@ -60,6 +61,7 @@ impl Db {
                 params![design, LOCAL_USER, frame, json],
             ).map_err(sql("save frame grids"))?;
         }
+        self.outbox.push(design, || Outgoing::new(Edit::Grids { frame: frame.into(), grids: grids.to_vec() }, Vec::new()));
         Ok(())
     }
 }

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="color-scheme" content="light dark">
+    <meta name="robots" content="noindex,nofollow">
+    <title>Sheet</title>
+    <link rel="icon" href="data:,">
+    <style>
+      html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: none }
+      body { background: light-dark(#f4f4f2, #161616) }
+      #boot { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 24px; box-sizing: border-box;
+        font: 14px/1.5 ui-sans-serif, -apple-system, "Segoe UI", sans-serif; color: light-dark(#1b1b1a, #ededec); background: light-dark(#f4f4f2, #161616) }
+      #boot[hidden], #boot [hidden] { display: none }
+      #boot main { width: 100%; max-width: 340px; text-align: center }
+      #boot h1 { margin: 0 0 6px; font-size: 20px; font-weight: 600; letter-spacing: -.02em }
+      #boot p { margin: 0; color: light-dark(#6b6b68, #9c9c99) }
+      #boot form { margin-top: 22px; display: grid; gap: 10px }
+      #boot input { box-sizing: border-box; width: 100%; height: 52px; border: 1px solid light-dark(#d9d9d5, #383836); border-radius: 12px; background: light-dark(#fff, #212120);
+        color: inherit; font: 600 22px ui-monospace, Menlo, monospace; letter-spacing: .12em; text-align: center; text-transform: uppercase; outline: none }
+      #boot input::placeholder { color: light-dark(#c4c4c0, #4d4d4a) }
+      #boot input:focus { border-color: light-dark(#1b1b1a, #ededec) }
+      #boot button { height: 42px; border: 0; border-radius: 12px; background: light-dark(#1b1b1a, #ededec); color: light-dark(#fff, #161616); font: 600 14px inherit; font-family: inherit; cursor: pointer }
+      #boot button:disabled { opacity: .5; cursor: default }
+      #boot button:focus-visible { outline: 2px solid light-dark(#1b1b1a, #ededec); outline-offset: 2px }
+      #boot [role=alert] { min-height: 21px; color: light-dark(#b3261e, #ff8a80) }
+      #bar { height: 4px; margin: 20px auto 10px; width: 220px; border-radius: 2px; overflow: hidden; background: light-dark(#dfdfdb, #30302e) }
+      #bar i { display: block; height: 100%; width: 0; border-radius: 2px; background: light-dark(#1b1b1a, #ededec); transition: width .2s }
+    </style>
+    <script type="module" src="/app.js?v=BUILD_ID" data-wasm="/app.wasm?v=BUILD_ID" data-bytes="APP_BYTES"></script>
+  </head>
+  <body>
+    <div id="boot">
+      <main id="pair" hidden>
+        <h1>Pair this browser</h1>
+        <p>In Sheet on your computer, click Pair on the home screen and type the code it shows.</p>
+        <form>
+          <input name="code" aria-label="Pairing code" placeholder="ABCD-EFGH" maxlength="12" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" required>
+          <button>Pair</button>
+          <div role="alert"></div>
+        </form>
+      </main>
+      <main id="loading" role="status">
+        <h1>Opening Sheet</h1>
+        <div id="bar"><i></i></div>
+        <p id="progress">Connecting…</p>
+      </main>
+      <main id="failed" role="alert" hidden>
+        <h1>Sheet can’t open here</h1>
+        <p id="reason"></p>
+        <form><button>Try again</button></form>
+      </main>
+      <noscript><main><h1>Sheet can’t open here</h1><p>Turn on JavaScript for this page and reload it.</p></main></noscript>
+    </div>
+  </body>
+</html>

@@ -66,10 +66,10 @@ impl Palette {
         if matches("settings") {
             out.push(Hit::Settings);
         }
-        if matches("show welcome") || matches("onboarding") {
+        if !crate::LINKED && (matches("show welcome") || matches("onboarding")) {
             out.push(Hit::Welcome);
         }
-        if matches("show version control tour") || matches("git") {
+        if !crate::LINKED && (matches("show version control tour") || matches("git")) {
             out.push(Hit::GitTour);
         }
         out

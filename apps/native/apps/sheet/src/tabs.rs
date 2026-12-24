@@ -60,7 +60,6 @@ pub(crate) fn working_mark(app: &App, id: &str, surface: &str, reduced: bool) ->
 /// design, the working mark leads the name, on tabs in the background as well.
 fn design_tab(t: &Theme, app: &App, id: &str, name: &str, on: bool, reduced: bool) -> El {
     let mark = working_mark(app, id, "tab", reduced).map(|mark| mark.mr(2.));
-    let sharing = !on && app.background.iter().any(|e| e.design.id == id && e.sharing.live());
     let open_id = id.to_owned();
     let close_id = id.to_owned();
     let name_el = match app.editor().filter(|_| on).and_then(|e| e.name_edit.as_ref()) {
@@ -76,7 +75,6 @@ fn design_tab(t: &Theme, app: &App, id: &str, name: &str, on: bool, reduced: boo
     tab_shell(t, format!("tab/{id}"), on).pl(10.0).pr(5.0).w(180.0).min_w(64.0).shrink()
         .help(if on { "Double-click to rename".to_owned() } else { name.to_owned() })
         .children(mark)
-        .children(sharing.then(|| icon("share", 12., t.success).help("Sharing a view-only link")))
         .child(name_el.grow(1.0))
         .child(close)
         .on_press(move |s: &mut App| s.open(&open_id))

@@ -155,7 +155,10 @@ pub enum MediaFrame {
 
 impl Media for sheet_shaders::Frames {
     fn frame(&self, node: &str) -> Option<MediaFrame> {
-        self.nodes.get(node).cloned().map(MediaFrame::Pixels)
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.nodes.get(node).cloned().map(MediaFrame::Pixels);
+        #[cfg(target_arch = "wasm32")]
+        self.nodes.get(node).cloned().map(MediaFrame::Shader)
     }
 }
 

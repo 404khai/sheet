@@ -418,12 +418,28 @@ impl Document {
 /// A fresh id with `prefix`, unique within this process and across restarts.
 pub fn new_id(prefix: &str) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
+    #[cfg(not(target_arch = "wasm32"))]
     use std::time::{SystemTime, UNIX_EPOCH};
+    #[cfg(target_arch = "wasm32")]
+    use web_time::{SystemTime, UNIX_EPOCH};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let mixed = (nanos as u64) ^ (u64::from(std::process::id()) << 32) ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mixed = (nanos as u64) ^ (u64::from(process_salt()) << 32) ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     format!("{prefix}_{:016x}{:016x}", mixed, n.wrapping_add(nanos as u64).rotate_left(17))
+}
+
+/// Keeps ids apart when two processes make one at the same moment.
+#[cfg(not(target_arch = "wasm32"))]
+fn process_salt() -> u32 {
+    std::process::id()
+}
+
+/// Two guests' pages can start in the same millisecond, and a page has no process id.
+#[cfg(target_arch = "wasm32")]
+fn process_salt() -> u32 {
+    static SALT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *SALT.get_or_init(|| (js_sys::Math::random() * f64::from(u32::MAX)) as u32)
 }
 
 #[cfg(test)]

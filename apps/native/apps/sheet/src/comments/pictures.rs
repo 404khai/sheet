@@ -3,18 +3,19 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
-use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
-use rune::{ClipboardContent, El, Pixels, SurfaceFit, Tx, col, el, row};
+use rune::{ClipboardContent, El, FileHandle, Pixels, SurfaceFit, Tx, col, el, row};
 use sheet_db::{
     Comment, Db,
     comments::{Attachment, IMAGE_EDGE, ImageSize, MAX_IMAGES, NewImage},
 };
 
 use super::{App, Editor, Theme, label, mo, ty};
+use crate::files::DropFiles;
 use crate::icons::icon;
 use crate::widgets::{icon_button, modal};
 
@@ -51,17 +52,24 @@ pub(super) struct Pictures {
     pub(super) reply: Draft,
     saved: HashMap<String, Pixels>,
     preview: Option<(Attachment, Pixels)>,
+    /// The picture last asked for at full size, until it comes or is closed.
+    #[cfg(target_arch = "wasm32")]
+    opening: Option<String>,
 }
 
 #[derive(Default)]
 pub(super) struct Draft {
     images: Vec<NewImage>,
     thumbs: Vec<Pixels>,
-    loading: Option<Receiver<Result<Vec<NewImage>, String>>>,
+    loading: Option<Receiver<Loaded>>,
+    /// Tells this draft from the one that takes its place.
+    key: Arc<()>,
 }
 
+type Loaded = Result<Vec<NewImage>, String>;
+
 enum Source {
-    Files(Vec<PathBuf>),
+    Files(Vec<FileHandle>),
     Paste(rune::ClipboardImage),
 }
 
@@ -104,10 +112,10 @@ fn load(source: Source) -> Result<Vec<NewImage>, String> {
         Source::Paste(image) => Ok(vec![prepare("Pasted image.png".into(), image.png())?]),
         Source::Files(files) => files
             .into_iter()
-            .map(|path| {
-                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            .map(|file| {
+                let name = file.name().to_owned();
                 let mut bytes = Vec::new();
-                std::fs::File::open(&path)
+                file.reader()
                     .and_then(|file| file.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes))
                     .map_err(|e| format!("Could not read {name} ({e}). Choose the file again."))?;
                 prepare(name, &bytes)
@@ -132,11 +140,9 @@ impl Draft {
         self.loading.is_some() || !self.images.is_empty()
     }
 
-    fn start(&mut self, source: Source, tx: &mut Tx) -> Result<(), String> {
-        let count = match &source {
-            Source::Files(files) => files.len(),
-            Source::Paste(_) => 1,
-        };
+    /// Makes room for `count` pictures. They arrive through what this returns, and a message
+    /// can't be posted until they do.
+    fn reserve(&mut self, count: usize, tx: &mut Tx) -> Result<SyncSender<Loaded>, String> {
         if self.loading.is_some() {
             return Err(WAIT.into());
         }
@@ -146,12 +152,9 @@ impl Draft {
         // A dismissed composer drops its receiver. A late result can never
         // attach to the next comment, even if it has the same anchor.
         let (send, receive) = mpsc::sync_channel(1);
-        sheet_render::workers::spawn_background(move || {
-            let _ = send.send(load(source));
-        }).map_err(|e| format!("Could not start loading pictures ({e}). Try attaching them again."))?;
         self.loading = Some(receive);
         tx.wake_after(Duration::from_millis(16));
-        Ok(())
+        Ok(send)
     }
 
     fn poll(&mut self, tx: &mut Tx) -> Result<bool, String> {
@@ -206,6 +209,8 @@ impl Editor {
                     Ok(px) => {
                         pics.saved.insert(pic.id.clone(), px);
                     }
+                    // A page asks the owner for it, and draws it when it comes.
+                    Err(_) if crate::LINKED => {}
                     Err(e) => self.status = Some(e),
                 }
             }
@@ -216,47 +221,96 @@ impl Editor {
         }
     }
 
+    /// Comment pictures this copy has no bytes for, with the thread each is in.
+    #[cfg(target_arch = "wasm32")]
+    pub fn missing_pictures(&self) -> Vec<(String, Attachment)> {
+        let saved = &self.comment_ui.pictures.saved;
+        self.comments.iter().flat_map(|c| c.messages.iter().flat_map(|m| &m.attachments).map(|pic| (c.id.clone(), pic.clone())))
+            .filter(|(_, pic)| !saved.contains_key(&pic.id)).collect()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn show_picture(&mut self, thumbnail: bool, pic: Attachment, png: &[u8]) {
+        match pixels(png) {
+            Ok(px) if thumbnail => { self.comment_ui.pictures.saved.insert(pic.id, px); }
+            // Another was opened since, or this one was closed.
+            Ok(_) if self.comment_ui.pictures.opening.as_ref() != Some(&pic.id) => {}
+            Ok(px) => {
+                self.comment_ui.pictures.opening = None;
+                self.comment_ui.pictures.preview = Some((pic, px));
+            }
+            Err(e) => self.status = Some(e),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn open_picture(&mut self, id: Option<&str>) {
+        self.comment_ui.pictures.opening = id.map(str::to_owned);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn opening_picture(&self, id: &str) -> bool {
+        self.comment_ui.pictures.opening.as_deref() == Some(id)
+    }
+
     pub fn comment_picture_open(&self) -> bool {
         self.comment_ui.pictures.preview.is_some()
     }
 }
 
-fn attach(s: &mut App, slot: Composer, source: Source, tx: &mut Tx) {
-    if let Some(ed) = s.editor_mut() {
-        if let Err(e) = slot.draft(ed).start(source, tx) {
-            ed.status = Some(e);
-        }
-        tx.focus(slot.key(), false);
+fn reserve(s: &mut App, slot: Composer, count: usize, tx: &mut Tx) -> Option<SyncSender<Loaded>> {
+    let ed = s.editor_mut()?;
+    tx.focus(slot.key(), false);
+    slot.draft(ed).reserve(count, tx).map_err(|e| ed.status = Some(e)).ok()
+}
+
+fn fill(s: &mut App, send: SyncSender<Loaded>, source: Source) {
+    let started = sheet_render::workers::spawn_background(move || {
+        let _ = send.send(load(source));
+    });
+    if let (Err(e), Some(ed)) = (started, s.editor_mut()) {
+        ed.status = Some(format!("Could not start loading pictures ({e}). Try attaching them again."));
     }
 }
 
+fn attach(s: &mut App, slot: Composer, source: Source, tx: &mut Tx) {
+    let count = match &source {
+        Source::Files(files) => files.len(),
+        Source::Paste(_) => 1,
+    };
+    if let Some(send) = reserve(s, slot, count, tx) { fill(s, send, source); }
+}
+
 fn choose(s: &mut App, slot: Composer, tx: &mut Tx) {
-    let Some(ed) = s.editor() else { return };
+    let Some(ed) = s.editor_mut() else { return };
+    let draft = Arc::downgrade(&slot.draft(ed).key);
     let design = ed.design.id.clone();
     let thread = ed.comment_ui.active.clone();
     let anchor = ed.comment_ui.pending.clone();
     let opts =
         rune::FileDialogOptions { title: "Attach pictures".into(), ..Default::default() }.filter("Images", TYPES);
-    tx.open_files(opts, move |s: &mut App, result, tx| {
-        let Some(ed) = s.editor_mut() else { return };
-        if ed.design.id != design || ed.comment_ui.active != thread || ed.comment_ui.pending != anchor {
-            return;
+    crate::files::pick_into(tx, opts, move |s: &mut App, chosen, tx| {
+        let ed = s.editor_mut()?;
+        if ed.design.id != design || ed.comment_ui.active != thread || ed.comment_ui.pending != anchor
+            || !Weak::ptr_eq(&draft, &Arc::downgrade(&slot.draft(ed).key))
+        {
+            return None;
         }
-        match result {
-            Ok(Some(paths)) => attach(s, slot, Source::Files(paths), tx),
-            Ok(None) => {}
+        match chosen {
+            Ok(count) => reserve(s, slot, count, tx),
             Err(e) => {
-                ed.status = Some(format!("Could not open the picker ({e}). Drop a picture on the comment instead."))
+                ed.status = Some(format!("Could not open the picker ({e}). Drop a picture on the comment instead."));
+                None
             }
         }
-    });
+    }, |s, send, files, _| fill(s, send, Source::Files(files)));
 }
 
 pub(super) fn paste(s: &mut App, slot: Composer, content: &ClipboardContent, tx: &mut Tx) -> bool {
     if let Some(image) = content.image() {
         attach(s, slot, Source::Paste(image.clone()), tx);
     } else if !content.files().is_empty() {
-        attach(s, slot, Source::Files(content.files().to_vec()), tx);
+        attach(s, slot, Source::Files(content.files().iter().map(FileHandle::from_path).collect()), tx);
     } else {
         return false;
     }
@@ -289,7 +343,9 @@ pub(super) fn composer(t: &Theme, ed: &Editor, slot: Composer, field: El, send: 
     let mut form = col()
         .w_full()
         .gap(6.)
-        .on_drop_files(move |s: &mut App, files, tx| attach(s, slot, Source::Files(files.to_vec()), tx))
+        .on_files(move |s: &mut App, count, _, tx| reserve(s, slot, count, tx), |s: &mut App, send, files, _| {
+            if let Some(send) = send { fill(s, send, Source::Files(files)); }
+        })
         .accepts_extensions(TYPES);
     if draft.has_row() {
         let mut strip = row().w_full().gap(6.).items_center();
@@ -350,6 +406,8 @@ pub(super) fn attachments(t: &Theme, ed: &Editor, thread: &str, pics: &[Attachme
             None => icon_button(t, &key, "image", "Try opening this picture"),
         };
         strip = strip.child(button.on_press(move |s: &mut App| {
+            #[cfg(target_arch = "wasm32")]
+            if crate::web::fetch_picture(s, &id, &image) { return; }
             s.with_editor(|ed, db| {
                 match db
                     .comment_image(&ed.design.id, &id, &image.id, ImageSize::Full)
@@ -368,6 +426,8 @@ pub(super) fn attachments(t: &Theme, ed: &Editor, thread: &str, pics: &[Attachme
 pub fn dismiss(s: &mut App) {
     if let Some(ed) = s.editor_mut() {
         ed.comment_ui.pictures.preview = None;
+        #[cfg(target_arch = "wasm32")]
+        ed.open_picture(None);
     }
 }
 
@@ -403,12 +463,12 @@ mod tests {
     #[track_caller]
     fn finish(rt: &mut Runtime<App>, slot: Composer, time: f64) {
         rt.frame(time);
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let deadline = rune::time::Instant::now() + Duration::from_secs(3);
         rt.update(|app, tx| {
             let ed = app.editor_mut().expect("editor");
             assert!(slot.draft(ed).loading.is_some(), "the input accepted the image");
             while !ed.poll_comment_pictures(tx) {
-                assert!(std::time::Instant::now() < deadline, "thumbnail took too long");
+                assert!(rune::time::Instant::now() < deadline, "thumbnail took too long");
                 std::thread::yield_now();
             }
             assert_eq!(slot.draft(ed).images.len(), 1, "{:?}", ed.status);

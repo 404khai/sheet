@@ -24,6 +24,7 @@ pub(crate) mod navigation;
 mod macos;
 mod sidebars;
 use sidebars::Sidebar;
+use crate::files::{DropFiles, extension};
 
 #[cfg(not(target_os = "macos"))]
 const BAR: f32 = crate::window_material::HEADER;
@@ -60,14 +61,20 @@ fn titlebar(t: &Theme, s: &App, ed: &Editor, chrome: rune::ChromeInsets, layers:
         }))
         .child(home_button(t))
         .child(el().w(1.0).h(16.0).mx(6.0).fill(t.line))
-        .child(crate::breadcrumb::project(t, ed.files.as_ref().map(|f| &f.root), 140.0))
+        .children((!crate::LINKED).then(|| crate::breadcrumb::project(t, ed.files.as_ref().map(|f| &f.root), 140.0)))
         .children(ed.git.branch.as_deref().map(|name| row().shrink().min_w(0.0).items_center().gap(2.0).child(crate::breadcrumb::slash(t)).child(crate::breadcrumb::branch(t, name, 140.0))))
         .child(crate::tabs::strip(t, s, Some(new_button(t)), ed.agent_motion.reduced.get()))
         .child(el().w(12.0))
         .children(page_button(t, ed, single_panel && layers))
         .children(play_button(t, ed, &s.prefs.shortcuts))
-        .child(crate::sharing::button(t, ed))
+        .children(connection(t, s, ed))
 }
+
+#[cfg(target_arch = "wasm32")]
+fn connection(t: &Theme, s: &App, ed: &Editor) -> Option<El> { Some(crate::web::button(t, s, ed)) }
+
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+fn connection(_: &Theme, _: &App, _: &Editor) -> Option<El> { None }
 
 fn home_button(t: &Theme) -> El {
     bar_icon(t, "titlebar/home", "home", false, "All files").on_press(|s: &mut App| s.go_home())
@@ -1120,20 +1127,6 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     } else {
         center = center.child(crate::prototype::play_bar(t, ed));
     }
-    // Keep the same bottom-right anchor when the live toast expands. Leave the
-    // toolbar usable where a full sharing panel doesn't fit alongside it.
-    #[cfg(target_os = "macos")]
-    let (right, bottom) = {
-        let right = layout.floating.map_or(14., |width| width + 28.);
-        let room = (layout.canvas - 306. - layout.inspector.unwrap_or_default() + layout.layers.unwrap_or_default()) * 0.5;
-        (right, if room >= right + 380. && !playing { 16. } else { 76. })
-    };
-    #[cfg(not(target_os = "macos"))]
-    let (right, bottom) = (14., if stack_zoom { 118. } else { 76. });
-    let height = cx.window_height() - GUTTER * 2. - bottom - 16.;
-    #[cfg(not(target_os = "macos"))]
-    let height = height - BAR;
-    center = center.children(crate::sharing::panel(t, ed, layout.canvas - right - 14., height, right, bottom));
     #[cfg(target_os = "macos")]
     let mut root = macos::workspace(t, s, ed, cx, &layout, center);
     #[cfg(not(target_os = "macos"))]
@@ -1246,8 +1239,8 @@ fn icons(t: &Theme, ed: &Editor) -> El {
 
 pub(crate) fn upload_assets(_: &mut App, tx: &mut Tx) {
     let options = rune::FileDialogOptions { title: "Upload assets".into(), ..Default::default() }.filter("Images", &["png", "jpg", "jpeg", "gif", "webp"]);
-    tx.open_files(options, |s: &mut App, result, _| match result {
-        Ok(Some(paths)) => s.with_editor(|e, db| e.import_images(db, &paths, None)),
+    crate::files::pick(tx, options, |s: &mut App, result, _| match result {
+        Ok(Some(files)) => s.with_editor(|e, db| e.import_images(db, &files, None)),
         Ok(None) => {}
         Err(err) => {
             if let Some(e) = s.editor_mut() {
@@ -1312,6 +1305,16 @@ fn asset_row(t: &Theme, ed: &Editor, i: usize, columns: usize) -> El {
     cells
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn shader_tile(frame: &rune::Pixels, w: f32, h: f32) -> El {
+    el().size(w, h).pixels_fit(frame, rune::SurfaceFit::Fill)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn shader_tile(frame: &rune::ElementShader, w: f32, h: f32) -> El {
+    el().size(w, h).shader(frame.clone())
+}
+
 /// Keep the gallery usable when the CPU painter can't show live shaders.
 fn shaders(t: &Theme, ed: &Editor) -> El {
     let (w, h) = crate::editor::GALLERY_TILE;
@@ -1324,7 +1327,7 @@ fn shaders(t: &Theme, ed: &Editor) -> El {
         let item = if let Some(px) = ed.shader_frames.gallery.get(shader.name.as_str()) {
             col().gap(4.0)
                 .child(el().size(w, h).radius(8.0).clip_rounded(8.0).fill(t.well)
-                    .child(el().size(w, h).pixels_fit(px, rune::SurfaceFit::Fill)))
+                    .child(shader_tile(px, w, h)))
                 .child(label(shader.label.clone(), ty::XS, t.muted_fg).w(w).truncate())
         } else {
             row().w_full().h(28.).items_center().px(8.).radius(8.).hover(t.hover).felt()
@@ -2104,17 +2107,16 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
         .fill(stage)
         .clip_soft(0.0)
         // A canvas drop puts the image on the design as well as in Assets.
-        .on_drop_files(|s: &mut App, files, tx| {
-            let ext = |p: &std::path::PathBuf| p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-            let (figma, other): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|p| ext(p) == "fig");
-            let (code, images): (Vec<_>, Vec<_>) = other.into_iter().partition(|p| matches!(ext(p).as_str(), "html" | "htm"));
+        .on_files(|s: &mut App, _, at, _| s.editor().map(|e| (at.map(|at| e.landing(at)), e.paste_parent())), |s: &mut App, begun, files, _| {
+            let Some((landing, parent)) = begun else { return };
+            let (figma, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| extension(f) == "fig");
+            let (code, images): (Vec<_>, Vec<_>) = other.into_iter().partition(|f| matches!(extension(f).as_str(), "html" | "htm"));
             s.with_editor(|e, db| {
                 if !images.is_empty() {
-                    let at = tx.drop_point().map(|p| e.to_page([p.x, p.y]));
-                    e.drop_images(db, &images, at);
+                    e.drop_images(db, &images, landing.as_ref());
                 }
                 if !code.is_empty() {
-                    e.open_html(db, &code);
+                    e.open_html(db, &code, parent.as_deref());
                 }
             });
             s.open_figma_files(figma);
@@ -2680,7 +2682,7 @@ mod tests {
     fn bench_switches() {
         let (Ok(dir), Ok(design)) = (std::env::var("SHEET_BENCH_DIR"), std::env::var("SHEET_BENCH_DESIGN")) else { return };
         let mut app = crate::App::init_at(std::path::Path::new(&dir).join("sheet.db"), true);
-        let t = std::time::Instant::now();
+        let t = rune::time::Instant::now();
         app.open(&design);
         eprintln!("open design\t{:.1} ms", t.elapsed().as_secs_f64() * 1e3);
         let Some(ed) = app.editor() else { panic!("design {design} did not open") };
@@ -2690,7 +2692,7 @@ mod tests {
         let mut now = 0.0;
         // What a press does, then the frame that shows it (view, layout, paint).
         let mut step = |rt: &mut rune::Runtime<crate::App>, label: &str, act: &dyn Fn(&mut crate::App)| {
-            let t = std::time::Instant::now();
+            let t = rune::time::Instant::now();
             rt.update(|app, _| act(app));
             now += 0.5;
             rt.frame(now);

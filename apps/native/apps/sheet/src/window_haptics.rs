@@ -1,4 +1,5 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use rune::time::Instant;
 
 #[cfg(target_os = "macos")]
 use objc2::{MainThreadMarker, rc::Retained};

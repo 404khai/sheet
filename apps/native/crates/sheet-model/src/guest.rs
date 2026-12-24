@@ -1,25 +1,13 @@
-//! What a shared link sends a guest: the part of a document that draws, and what changed in it.
-//! Hidden layers, component templates, interactions, export settings and code stay with the owner.
-
-use std::collections::BTreeMap;
+//! What a page of the web version is sent: a design, then what changed in it.
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Document, Instance, Metadata, Node, NodeId};
-
-const PRIVATE: [&str; 5] = [crate::interactions::ATTRIBUTE, crate::interactions::ID_ATTRIBUTE, crate::export_presets::ATTRIBUTE, "title", "alt"];
+use crate::{Document, ElementNode, Metadata, Namespace, Node, NodeId};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Guest {
     pub name: String,
     pub color: usize,
-}
-
-/// Layers following the owner's pointer, and how far from where the document has them.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Held {
-    pub layers: Vec<NodeId>,
-    pub by: [f32; 2],
 }
 
 /// Where the design stands in Git. All empty outside a repository.
@@ -40,7 +28,7 @@ pub struct Commit {
     pub at_ms: i64,
 }
 
-/// One message to a guest. Only what changed since the last one is present.
+/// One message to a page. Only what changed since the last one is present.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Update {
@@ -48,11 +36,6 @@ pub struct Update {
     pub document: Option<Box<Document>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change: Option<Change>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub held: Option<Held>,
-    /// The page to open first, sent with the document. Page 1 is empty.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub page: Option<String>,
     /// Moves when a stored image changes, so one that was missing is asked for again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assets: Option<i64>,
@@ -62,8 +45,13 @@ pub struct Update {
     pub guests: Option<Vec<Guest>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub you: Option<String>,
+    /// Moves with every state sent, so the page knows which of its edits
+    /// this one has.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub accent: Option<String>,
+    pub turn: Option<u64>,
+    /// The comments, grids and assets, as the library writes them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub beside: Option<serde_json::Value>,
 }
 
 /// The difference between two documents.
@@ -89,9 +77,11 @@ impl Change {
             change.gone = old.nodes.keys().filter(|id| !new.nodes.contains_key(id)).cloned().collect();
         }
         if old.name != new.name || old.roots != new.roots || old.metadata != new.metadata || old.instances != new.instances
+            || old.components != new.components
             || old.stylesheet_order != new.stylesheet_order || old.stylesheets != new.stylesheets
         {
-            change.rest = Some(Box::new(new.project(new.roots.clone(), [])));
+            // A projection keeps no state for the layers it leaves out, and this one leaves out all.
+            change.rest = Some(Box::new(Document { metadata: new.metadata.clone(), ..new.project(new.roots.clone(), []) }));
         }
         (change != Change::default()).then_some(change)
     }
@@ -116,39 +106,66 @@ impl Change {
     }
 }
 
+fn picture(src: &str) -> bool {
+    let src = src.trim();
+    crate::assets::id(src).is_some() || src.starts_with("data:image/")
+        || src.starts_with("https://") || src.starts_with("http://") || src.starts_with('#')
+}
+
+fn draws(e: &ElementNode, key: &str, value: &str) -> bool {
+    match key {
+        "src" => e.tag == "img" && picture(value),
+        "poster" => e.tag == "video" && picture(value),
+        "href" | "xlink:href" => e.namespace == Namespace::Svg && (value.starts_with('#') || e.tag == "image" && picture(value)),
+        "id" | "class" | "width" | "height" | "colspan" | "rowspan" | "dir" | "lang" | "type" | "checked" | "disabled"
+        | "data-name" | "data-sheet-page" | "data-sheet-device" | "data-theme" | "data-tailwind"
+        | "data-shader" | "data-shader-params" => true,
+        _ if key.starts_with("data-scope_") => true,
+        _ => e.namespace == Namespace::Svg && !key.starts_with("data-") && !key.starts_with("aria-")
+            && !key.to_ascii_lowercase().starts_with("on") && !matches!(key, "title" | "alt" | "style"),
+    }
+}
+
 impl Document {
     pub fn for_guests(&self) -> Document {
         let index = self.index();
-        let mut keep = Vec::with_capacity(self.nodes.len());
-        let hidden = |id: &str| self.layer_state(id).hidden;
-        let roots: Vec<NodeId> = self.roots.iter().filter(|id| self.nodes.contains_key(id) && !hidden(id)).cloned().collect();
+        let visible = |id: &str| !self.layer_state(id).hidden && self.nodes.get(id).is_some_and(|node| {
+            node.as_element().is_none_or(|e| !matches!(e.tag.as_str(), "script" | "style" | "template" | "metadata")
+                && !e.attributes.contains_key("hidden") && !e.styles.get("display").is_some_and(|s| s.trim().eq_ignore_ascii_case("none")))
+        });
+        let roots: Vec<NodeId> = self.roots.iter().filter(|id| visible(id)).cloned().collect();
         let mut stack: Vec<&str> = roots.iter().map(String::as_str).collect();
+        let mut keep = Vec::with_capacity(self.nodes.len());
         while let Some(id) = stack.pop() {
             keep.push(id.to_owned());
-            stack.extend(index.children(id).iter().map(String::as_str).filter(|id| !hidden(id)));
+            stack.extend(index.children(id).iter().map(String::as_str).filter(|id| visible(id)));
         }
         let mut nodes = self.nodes.subset(keep);
-        let private = |name: &str| PRIVATE.contains(&name) || name.starts_with("on");
-        let marked: Vec<NodeId> = nodes.iter()
-            .filter(|(_, n)| n.as_element().is_some_and(|e| e.attributes.keys().any(|k| private(k))))
-            .map(|(id, _)| id.clone()).collect();
-        for id in &marked {
-            if let Some(Node::Element(e)) = nodes.content_mut(id) {
-                e.attributes.retain(|k, _| !private(k));
+        let safe = |value: &str| crate::assets::urls(value).all(|(_, src)| picture(src));
+        for (id, node) in nodes.iter_mut() {
+            let Node::Element(e) = node else { continue };
+            if let Some(original) = self.element(id) {
+                e.attributes.retain(|key, value| draws(original, key, value));
+            }
+            e.styles.retain(|_, value| safe(value));
+        }
+        let mut stylesheets = self.stylesheets.clone();
+        for sheet in stylesheets.values_mut() {
+            if sheet.name != crate::tailwind::STYLESHEET { sheet.name.clear(); }
+            for rule in sheet.rules.values_mut() {
+                rule.declarations.retain(|_, value| safe(value));
             }
         }
-        // The layer list marks instances; nothing else about them is drawn.
-        let instances = self.instances.iter().filter(|(_, i)| nodes.contains_key(&i.root_id)).map(|(id, i)| (id.clone(), Instance {
-            id: i.id.clone(), component_id: String::new(), root_id: i.root_id.clone(), bindings: BTreeMap::new(),
-            overrides: BTreeMap::new(), props: BTreeMap::new(), source: None, populated: false,
-        })).collect();
+        let mut stage_colors = self.metadata.stage_colors.clone();
+        if let Some(colors) = &mut stage_colors {
+            colors.retain(|id, _| id == crate::STAGE_MAIN_KEY || nodes.contains_key(id) && self.is_page_node(id));
+        }
         Document {
             model: self.model.clone(), schema_version: self.schema_version, id: String::new(), name: self.name.clone(),
-            nodes, roots, stylesheets: self.stylesheets.clone(), stylesheet_order: self.stylesheet_order.clone(),
-            components: BTreeMap::new(), instances,
+            nodes, roots, stylesheets, stylesheet_order: self.stylesheet_order.clone(),
+            components: Default::default(), instances: Default::default(),
             metadata: Metadata {
-                page: self.metadata.page, page_one_name: self.metadata.page_one_name.clone(),
-                stage_colors: self.metadata.stage_colors.clone(), ..Metadata::default()
+                page: self.metadata.page, page_one_name: self.metadata.page_one_name.clone(), stage_colors, ..Metadata::default()
             },
         }
     }

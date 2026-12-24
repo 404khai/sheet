@@ -182,6 +182,7 @@ dependencies = [
  "fast-float2",
  "futures-concurrency",
  "futures-lite",
+ "getrandom 0.4.3",
  "hashbrown 0.17.2",
  "icu_normalizer",
  "indexmap",
@@ -207,6 +208,7 @@ dependencies = [
  "thin-vec",
  "thiserror",
  "time",
+ "web-time",
 ]
 
 [[package]]
@@ -821,12 +823,6 @@ dependencies = [
 
 [[package]]
 name = "foldhash"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
-
-[[package]]
-name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
@@ -838,6 +834,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "futures-channel"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
+dependencies = [
+ "futures-core",
 ]
 
 [[package]]
@@ -1031,20 +1036,11 @@ checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
 
 [[package]]
 name = "hashbrown"
-version = "0.15.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
-dependencies = [
- "foldhash 0.1.5",
-]
-
-[[package]]
-name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
 dependencies = [
- "foldhash 0.2.0",
+ "foldhash",
 ]
 
 [[package]]
@@ -1055,16 +1051,16 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "allocator-api2",
  "equivalent",
- "foldhash 0.2.0",
+ "foldhash",
 ]
 
 [[package]]
 name = "hashlink"
-version = "0.10.0"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7382cf6263419f2d8df38c55d7da83da5c18aef87fc7a7fc1fb1e344edfe14c1"
+checksum = "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae"
 dependencies = [
- "hashbrown 0.15.5",
+ "hashbrown 0.17.2",
 ]
 
 [[package]]
@@ -1402,12 +1398,13 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "libsqlite3-sys"
-version = "0.35.0"
+version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "133c182a6a2c87864fe97778797e46c7e999672690dc9fa3ee8e241aa4a9c13f"
+checksum = "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa"
 dependencies = [
  "cc",
  "pkg-config",
+ "sqlite-wasm-rs",
  "vcpkg",
 ]
 
@@ -2023,6 +2020,15 @@ dependencies = [
  "libc",
  "rtoolbox",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rsqlite-vfs"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]
@@ -2890,9 +2896,9 @@ source = "git+https://github.com/anomalyco/rune?rev=af5ce6e7c3c487d66afcb4704091
 
 [[package]]
 name = "rusqlite"
-version = "0.37.0"
+version = "0.44.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "165ca6e57b20e1351573e3729b958bc62f0e48025386970b6e4d29e7a7e71f3f"
+checksum = "18c59678a9392184cbb205d0b162dd5a96950101ed44679c7afbe676dd6e2cb9"
 dependencies = [
  "bitflags",
  "fallible-iterator",
@@ -3195,6 +3201,7 @@ name = "sheet"
 version = "1.0.4"
 dependencies = [
  "embed-resource",
+ "futures-channel",
  "image",
  "objc2",
  "objc2-app-kit",
@@ -3212,6 +3219,7 @@ dependencies = [
  "sheet-db",
  "sheet-figma",
  "sheet-icons",
+ "sheet-jsx",
  "sheet-layout",
  "sheet-model",
  "sheet-paper",
@@ -3220,8 +3228,12 @@ dependencies = [
  "sheet-setup",
  "sheet-shaders",
  "sheet-updates",
+ "sheet-web",
  "tempfile",
  "ureq 2.12.1",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -3252,7 +3264,9 @@ dependencies = [
  "sha2 0.10.9",
  "sheet-appkit",
  "sheet-model",
+ "sqlite-wasm-rs",
  "tempfile",
+ "web-time",
 ]
 
 [[package]]
@@ -3268,6 +3282,7 @@ dependencies = [
  "sheet-model",
  "ureq 2.12.1",
  "url",
+ "web-time",
  "zip",
 ]
 
@@ -3308,11 +3323,13 @@ version = "1.0.4"
 name = "sheet-model"
 version = "1.0.4"
 dependencies = [
+ "js-sys",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "sheet-jsx",
  "unicode-segmentation",
+ "web-time",
 ]
 
 [[package]]
@@ -3322,6 +3339,7 @@ dependencies = [
  "boa_engine",
  "serde_json",
  "sheet-css",
+ "web-time",
 ]
 
 [[package]]
@@ -3342,6 +3360,7 @@ dependencies = [
  "sheet-model",
  "sheet-shaders",
  "ureq 2.12.1",
+ "wasm-bindgen-futures",
  "webp",
 ]
 
@@ -3411,20 +3430,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "sheet-viewer"
+name = "sheet-web"
 version = "1.0.4"
 dependencies = [
  "js-sys",
  "rune",
+ "serde",
  "serde_json",
- "sheet-css",
- "sheet-layout",
- "sheet-model",
- "sheet-render",
- "sheet-shaders",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "sheet-web-editor"
+version = "1.0.4"
+dependencies = [
+ "sheet",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -3498,6 +3521,18 @@ checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sqlite-wasm-rs"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "96a699020b511fe064f00451f05c8730f19da4d06a1c979e601737569e8ab468"
+dependencies = [
+ "cc",
+ "js-sys",
+ "rsqlite-vfs",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -3647,6 +3682,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134"
 dependencies = [
  "deranged",
+ "js-sys",
  "libc",
  "num-conv",
  "num_threads",
@@ -3795,8 +3831,11 @@ dependencies = [
  "httparse",
  "log",
  "rand",
+ "rustls",
+ "rustls-pki-types",
  "sha1 0.11.0",
  "thiserror",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -4043,6 +4082,16 @@ name = "web-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "web-time"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",

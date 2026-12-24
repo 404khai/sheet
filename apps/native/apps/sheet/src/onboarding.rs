@@ -108,7 +108,7 @@ pub struct Onboarding {
     scene: art::Scene,
     started: bool,
     /// Keep the parent mounted while Rune fades out the stage.
-    leaving: Option<std::time::Instant>,
+    leaving: Option<rune::time::Instant>,
     configs: [Configuration; Agent::ALL.len()],
     pub message: Option<String>,
 }
@@ -176,7 +176,7 @@ impl App {
 
     fn welcome_finish(&mut self, tx: &mut Tx) {
         let Some(o) = self.onboarding.as_mut().filter(|o| o.leaving.is_none()) else { return };
-        o.leaving = Some(std::time::Instant::now());
+        o.leaving = Some(rune::time::Instant::now());
         tick(tx);
         self.cue(Cue::Finish);
         if !self.prefs.onboarded {
