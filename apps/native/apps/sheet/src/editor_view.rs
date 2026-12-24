@@ -419,7 +419,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
                         #[cfg(target_os = "macos")]
                         if !e.inspector_open() { tx.animated(); }
                         e.select_pointer(id, d.press_mods().shift);
-                        e.reveal_selection_now();
+                        e.go_to_selection();
                     }
                 }
                 Phase::Move => {
@@ -428,6 +428,7 @@ fn layer_row(t: &Theme, ed: &Editor, row_at: usize) -> El {
                         e.layer_drop = None;
                         return;
                     }
+                    e.agent_motion.cancel_insert();
                     let rows = e.rows.clone();
                     let at = row_at as f32 + (d.y / LAYER_ROW).floor();
                     e.layer_drop = Some(if at < 0.0 {
@@ -632,7 +633,7 @@ fn layers(t: &Theme, ed: &Editor, keys: &Bindings, page_control: Option<El>) -> 
                             return false;
                         }
                         ed.select(Some(id.to_owned()));
-                        ed.reveal_selection_now();
+                        ed.go_to_selection();
                         true
                     })
                     .virtual_rows(
@@ -1623,7 +1624,9 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
             group = group.child(if ed.tool == Tool::Select {
                 title.hit().on_press(move |s: &mut App, tx: &mut Tx| {
                     if let Some(e) = s.editor_mut() {
-                        e.select_pointer(id.clone(), tx.mods().shift);
+                        let shift = tx.mods().shift;
+                        e.select_pointer(id.clone(), shift);
+                        if !shift { e.approach_click(); }
                     }
                 })
             } else {
@@ -2249,7 +2252,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
                 #[cfg(not(target_os = "macos"))]
                 let inspector_changed = false;
                 let keep_fit = cfg!(target_os = "macos") && resized && !inspector_changed && e.fitted
-                    && e.prototype.is_none() && matches!(e.gesture, Gesture::Idle)
+                    && e.prototype.is_none() && matches!(e.gesture, Gesture::Idle) && !e.agent_motion.moving_camera()
                     && e.fit_camera() == Some((e.pan, e.zoom));
                 e.viewport = r;
                 let comment = e.comment_reveal.take();
@@ -2560,6 +2563,8 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
             let slot_drop = ed.slot_drop.take();
             ed.drag_live.set([0.0, 0.0]);
             ed.drag_screen.set([0.0, 0.0]);
+            let clicked = matches!(gesture, Gesture::Moving { .. } | Gesture::Reordering { .. } | Gesture::Inert)
+                && !d.cancelled() && !d.press_mods().shift && d.dx.hypot(d.dy) <= crate::snapping::SLOP;
             match gesture {
                 Gesture::Moving { id, left, top, rest, moved, .. } if !d.cancelled() && (moved[0].abs() > 0.01 || moved[1].abs() > 0.01) => {
                     crate::widgets::thud(tx);
@@ -2595,6 +2600,9 @@ pub fn canvas_drag(ed: &mut Editor, db: &sheet_db::Db, d: &Drag, tx: &mut Tx, sp
                     ed.add_rect(db, drag_rect(start, now));
                 }
                 _ => {}
+            }
+            if clicked {
+                ed.approach_click();
             }
         }
     }
