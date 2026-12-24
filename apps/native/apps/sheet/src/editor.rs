@@ -744,74 +744,6 @@ pub(crate) fn next_frame_gen() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// The one top-level frame of `page` that differs between `old` and `new`, when nothing else
-/// does: a commit inside it lays out and repaints that frame alone. `None` when stylesheets,
-/// components, the page's roots or more than one frame changed, or a change is off this page.
-/// The top-level frames an edit touched, when each is placed by its own insets and so lays
-/// out alone; `None` when the edit reaches beyond frames (roots, rules, components) or
-/// touches more than half of them, where one parallel layout of the page wins.
-fn changed_frames(old: &Document, new: &Document, page: &PageId, layout: &Layout) -> Option<Vec<NodeId>> {
-    // Of the metadata only the page size lays anything out; `updated_at` moves on every save.
-    if old.roots != new.roots
-        || old.stylesheet_order != new.stylesheet_order
-        || old.metadata.page != new.metadata.page
-        || old.components != new.components
-        || old.instances != new.instances
-        || old.stylesheets != new.stylesheets
-    {
-        return None;
-    }
-    let tops = &layout.boxes.first()?.children;
-    let visible = new.visible_roots(page);
-    let top_of = |doc: &Document, id: &str| -> Option<NodeId> {
-        let mut at = id;
-        loop {
-            if layout.by_node.get(at).is_some_and(|b| tops.contains(b)) {
-                return visible.iter().any(|v| v == at).then(|| at.to_owned());
-            }
-            at = doc.nodes.get(at)?.parent_id()?;
-        }
-    };
-    let most = (tops.len() / 2).max(1);
-    let mut frames: Vec<NodeId> = Vec::new();
-    let mut note = |top: Option<NodeId>| -> Option<()> {
-        let top = top?;
-        if !frames.contains(&top) {
-            if frames.len() == most {
-                return None;
-            }
-            frames.push(top);
-        }
-        Some(())
-    };
-    for (id, node) in new.nodes.iter() {
-        match old.nodes.get(id) {
-            Some(before) if std::ptr::eq(before, node) || before == node => {}
-            Some(_) => {
-                note(top_of(old, id))?;
-                note(top_of(new, id))?;
-            }
-            None => note(top_of(new, id))?,
-        }
-    }
-    if !Arc::ptr_eq(&old.index(), &new.index()) {
-        for id in old.nodes.keys().filter(|id| !new.nodes.contains_key(*id)) {
-            note(top_of(old, id))?;
-        }
-    }
-    // A frame without an inset on each axis takes its static position from the siblings
-    // before it, which a layout of the frame alone doesn't have.
-    (!frames.is_empty() && frames.iter().all(|f| placed(old, f) && placed(new, f))).then_some(frames)
-}
-
-/// Whether `id` has an inset on both axes in its own styles, so it sits where they say
-/// whatever its siblings are. Insets from rules aren't read: such frames lay the page out.
-fn placed(doc: &Document, id: &str) -> bool {
-    let Some(Node::Element(e)) = doc.nodes.get(id) else { return false };
-    let set = |k: &str| e.styles.get(k).is_some_and(|v| !v.trim().is_empty() && v.trim() != "auto");
-    set("inset") || ((set("top") || set("bottom")) && (set("left") || set("right")))
-}
-
 pub(crate) fn fmt_px(v: f32) -> String {
     let r = (v * 100.0).round() / 100.0;
     if r.fract() == 0.0 { format!("{}px", r as i64) } else { format!("{r}px") }
@@ -5737,7 +5669,7 @@ mod tests {
             .filter_map(|(id, w)| style_operation(&ed.doc, id, BTreeMap::from([("width".into(), Some(w.to_owned()))])))
             .collect();
         ed.transact(&db, Transaction::new("Resize two", ops));
-        let mut touched = changed_frames(&before, &ed.doc, &ed.page, &layout).unwrap_or_default();
+        let mut touched = sheet_render::changed_frames(&before, &ed.doc, &ed.page, &layout).unwrap_or_default();
         touched.sort();
         let mut want = vec![ids[1].clone(), ids[3].clone()];
         want.sort();
@@ -5747,7 +5679,7 @@ mod tests {
         let ops = ids.iter().take(3).filter_map(|id| style_operation(&ed.doc, id, BTreeMap::from([("height".into(), Some("90px".to_owned()))]))).collect();
         let (before, layout) = (ed.doc.clone(), ed.layout.clone());
         ed.transact(&db, Transaction::new("Resize three", ops));
-        assert_eq!(changed_frames(&before, &ed.doc, &ed.page, &layout), None);
+        assert_eq!(sheet_render::changed_frames(&before, &ed.doc, &ed.page, &layout), None);
         assert_same_as_full_layout(&ed);
     }
 

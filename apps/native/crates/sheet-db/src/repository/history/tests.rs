@@ -50,6 +50,28 @@ fn a_renamed_design_keeps_its_history() {
 }
 
 #[test]
+fn history_checks_the_design_at_each_changed_path_even_after_reuse() {
+    let (_tmp, root, db, id) = fixture();
+    db.rename(&id, "Payment").expect("rename");
+    sync(&db);
+    commit(&root, "Move checkout");
+    let old = root.join("designs/checkout");
+    std::fs::create_dir(&old).expect("reuse");
+    std::fs::write(old.join("document.json"), r#"{"id":"design_other"}"#).expect("other");
+    commit(&root, "Another design");
+    std::fs::write(old.join("note.txt"), "secret").expect("unrelated file");
+    commit(&root, "Private note");
+    std::fs::write(root.join("designs/payment/note.txt"), "shared").expect("file");
+    commit(&root, "Shared file only");
+    assert_eq!(subjects(&log(&root, "payment")), ["Shared file only", "Move checkout", "Add checkout"]);
+    assert_eq!(subjects(&log(&root, "checkout")), ["Private note", "Another design"]);
+    std::fs::write(old.join("document.json"), r#"{"id":"design_new"}"#).expect("replacement");
+    assert!(log(&root, "checkout").commits.is_empty());
+    commit(&root, "Replace the occupant");
+    assert_eq!(subjects(&log(&root, "checkout")), ["Replace the occupant"]);
+}
+
+#[test]
 fn folders_without_git_commits_or_tracked_files_are_not_errors() {
     let tmp = tempfile::tempdir().expect("folder");
     std::fs::create_dir_all(tmp.path().join("designs/home")).expect("folder");

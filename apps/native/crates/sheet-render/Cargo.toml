@@ -10,6 +10,9 @@ sheet-css = { workspace = true }
 sheet-layout = { workspace = true }
 sheet-shaders = { workspace = true }
 rune = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune = { workspace = true, features = ["default"] }
 rune-host = { workspace = true, features = ["cpu-boot"] }
 rune-image = { workspace = true }
 rune-staging = { workspace = true }

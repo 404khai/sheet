@@ -1376,7 +1376,6 @@ fn ribboned(w: f32) -> bool {
     w >= 96.0
 }
 
-const DETAIL_ZOOM: f32 = 0.45;
 
 /// Prefer a complete screen name over a row of identical "Mobile - …" prefixes.
 fn overview_title(name: &str, width: f32) -> Option<String> {
@@ -1416,7 +1415,7 @@ fn overlay(t: &Theme, ed: &Editor, scale: f32) -> El {
     let busy = ed.agent_frames(sheet_db::now_ms());
     let dither_frame = (!busy.is_empty()).then(|| crate::agent_motion::dither::frame(ed.agent_motion.reduced.get()));
     let view_key = view.map(|v| v.map(|c| (c * 0.25).round() as i32));
-    let overview = ed.zoom < DETAIL_ZOOM;
+    let overview = ed.zoom < sheet_render::DETAIL_ZOOM;
     // A page can override the stage independently of the app's light or dark theme.
     let stage = ed.stage_fill(t.canvas);
     let bg = t.canvas.mix(stage, stage.a).luminance();
@@ -1947,35 +1946,13 @@ fn can_live_zoom(ed: &Editor, prev_zoom: f32) -> bool {
         return false;
     }
     let same_pct = (prev_zoom * 100.0).round() as i32 == (ed.zoom * 100.0).round() as i32;
-    let same_lod = canvas_lod(prev_zoom, 999).map(f32::to_bits) == canvas_lod(ed.zoom, 999).map(f32::to_bits);
+    let same_lod = sheet_render::canvas_lod(prev_zoom, 999).map(f32::to_bits) == sheet_render::canvas_lod(ed.zoom, 999).map(f32::to_bits);
     let same_raster = !ed.frame_cache.enabled() || frame_cache::zoom_tier(prev_zoom) == frame_cache::zoom_tier(ed.zoom);
     #[cfg(target_os = "macos")]
     let same_dots = prev_zoom.log2().round() == ed.zoom.log2().round();
     #[cfg(not(target_os = "macos"))]
     let same_dots = true;
     same_pct && same_lod && same_raster && same_dots
-}
-
-/// Quantize camera zoom into coarse LOD tiers so `memo` keys only invalidate when
-/// crossing a detail threshold, never on every continuous pinch/wheel tick.
-fn canvas_lod(zoom: f32, visible_roots: usize) -> Option<f32> {
-    if zoom >= DETAIL_ZOOM || visible_roots <= 8 {
-        None
-    } else if zoom >= 0.22 {
-        Some(0.25)
-    } else if zoom >= 0.09 {
-        Some(0.12)
-    } else {
-        Some(0.06)
-    }
-}
-
-/// Rune checks a cold cache against the root's own rectangle. On an open page
-/// that box can be offscreen while a child thousands of points away is in view.
-fn paint_fits_box(b: &sheet_layout::LaidBox) -> bool {
-    let [x, y, w, h] = b.rect;
-    let [left, top, right, bottom] = b.paint_bounds;
-    !b.unclipped_svg && left >= x && top >= y && right <= x + w && bottom <= y + h
 }
 
 fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, raster_allowed: bool) -> El {
@@ -2030,7 +2007,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let lod = if playing.is_some() || ed.motion_frame.is_some() {
         None
     } else {
-        canvas_lod(effective_zoom, visible.len())
+        sheet_render::canvas_lod(effective_zoom, visible.len())
     };
     // Only cache frames into offscreen textures when the visible set fits inside Rune's
     // layer cache budget; caching hundreds of zoomed-out frames thrashes GPU memory.
@@ -2061,7 +2038,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
         let wrap = |id: &str, rect, clips, content| {
             let content = ed.frame_grids.paint(ed, id, rect, content);
             match doc.nodes.get(id).and_then(sheet_model::frames::DeviceFrame::of) {
-                Some(device) => crate::device_preview::wrap(device, rect, clips, content, (selected.as_deref() == Some(id)).then_some(t.selection)),
+                Some(device) => sheet_render::device::wrap(device, rect, clips, content, (selected.as_deref() == Some(id)).then_some(t.selection)),
                 None => content,
             }
         };
@@ -2089,7 +2066,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
             let use_raster = allow_raster && cache_frame && live_gen == 0 && motion_gen == 0
                 && lifting.is_none() && editing.is_none()
                 && holds_selection.is_none_or(|(_, dragged)| dragged.len() == 1 && id == dragged.first().map(String::as_str))
-                && paint_fits_box(&layout.boxes[r])
+                && layout.boxes[r].paints_inside()
                 && frame_cache::raster_size(rect, raster_scale).is_some_and(|area| {
                     if area > raster_budget || !frame_cache::eligible(paint, r) { return false; }
                     raster_budget -= area;
@@ -2138,7 +2115,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                 let painted = painted.unwrap_or_else(el).key(key);
                 // Settled frames rasterize once and composite as a texture while the camera pans,
                 // zooms or another frame resizes; the frame being dragged draws live.
-                if cache_frame && live_gen == 0 && motion_gen == 0 && paint_fits_box(&paint.layout.boxes[r]) {
+                if cache_frame && live_gen == 0 && motion_gen == 0 && paint.layout.boxes[r].paints_inside() {
                     painted.cache()
                 } else {
                     painted

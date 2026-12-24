@@ -4,12 +4,20 @@
 #![forbid(unsafe_code)]
 
 pub mod annotations;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod capture;
+pub mod device;
 pub mod fonts;
 pub mod images;
+pub mod outline;
 pub mod paint;
+mod path;
 pub mod restyle;
 pub mod text_host;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod workers;
+#[cfg(target_arch = "wasm32")]
+#[path = "workers_web.rs"]
 pub mod workers;
 
 use std::collections::HashMap;
@@ -19,10 +27,13 @@ use sheet_css::{Env, StyledTree};
 use sheet_layout::Layout;
 use sheet_model::{Document, Node, PageId};
 
-pub use capture::{CaptureError, CaptureOptions, Captured, Frames, ImageFormat, capture, thumbnail};
+#[cfg(not(target_arch = "wasm32"))]
+pub use capture::{CaptureError, CaptureOptions, Captured, ImageFormat, capture, thumbnail};
+#[cfg(not(target_arch = "wasm32"))]
 pub mod vector;
 pub use images::{AssetSource, Images, asset_ids_in};
-pub use paint::{DisplayLists, Media, NoMedia, Paint, Skip, SvgPaintKind, content_bounds, icon_el, icon_el_in, shape_d, svg_paints};
+pub use paint::{DisplayLists, Media, MediaFrame, NoMedia, Paint, Skip, SvgPaintKind, content_bounds, icon_el, icon_el_in, shape_d, svg_paints};
+pub use sheet_shaders::Frames;
 pub use restyle::{paint_only, restyle_paint_only};
 pub use text_host::{RuneHost, color};
 
@@ -233,6 +244,11 @@ pub fn style_page(doc: &Document, roots: &[String], viewport: (f32, f32)) -> Sty
         return merge_parts(parts.into_iter().map(|st| (st, None)).collect(), viewport).0;
     }
     StyledTree::build_live(doc, roots, env, &Default::default(), Default::default())
+}
+
+pub fn style_with_containers(doc: &Document, roots: &[String], viewport: (f32, f32), images: &dyn Fn(&str) -> Option<(f32, f32)>) -> StyledTree {
+    fonts::register();
+    style_and_lay_out(doc, roots, viewport, &mut RuneHost { images }, Default::default()).0
 }
 
 /// Resolve container queries against the same content boxes that layout produced.
@@ -518,6 +534,88 @@ pub fn relayout_root_live(doc: &Document, _page: &PageId, images: &Images, style
     Arc::make_mut(&mut lay.by_node).extend(one.by_node.iter().filter(|&(_, &j)| j != 0 && new_b[j] != usize::MAX).map(|(id, &j)| (id.clone(), new_b[j])));
     lay.recompute_root_bounds();
     Some((st, lay))
+}
+
+/// The top-level frames an edit touched, when each is placed by its own insets and so lays
+/// out alone; `None` when the edit reaches beyond frames (roots, rules, components) or
+/// touches more than half of them, where one parallel layout of the page wins.
+pub fn changed_frames(old: &Document, new: &Document, page: &PageId, layout: &Layout) -> Option<Vec<sheet_model::NodeId>> {
+    // Of the metadata only the page size lays anything out; `updated_at` moves on every save.
+    if old.roots != new.roots
+        || old.stylesheet_order != new.stylesheet_order
+        || old.metadata.page != new.metadata.page
+        || old.components != new.components
+        || old.instances != new.instances
+        || old.stylesheets != new.stylesheets
+    {
+        return None;
+    }
+    let tops = &layout.boxes.first()?.children;
+    let visible = new.visible_roots(page);
+    let top_of = |doc: &Document, id: &str| -> Option<sheet_model::NodeId> {
+        let mut at = id;
+        loop {
+            if layout.by_node.get(at).is_some_and(|b| tops.contains(b)) {
+                return visible.iter().any(|v| v == at).then(|| at.to_owned());
+            }
+            at = doc.nodes.get(at)?.parent_id()?;
+        }
+    };
+    let most = (tops.len() / 2).max(1);
+    let mut frames: Vec<sheet_model::NodeId> = Vec::new();
+    let mut note = |top: Option<sheet_model::NodeId>| -> Option<()> {
+        let top = top?;
+        if !frames.contains(&top) {
+            if frames.len() == most {
+                return None;
+            }
+            frames.push(top);
+        }
+        Some(())
+    };
+    for (id, node) in new.nodes.iter() {
+        match old.nodes.get(id) {
+            Some(before) if std::ptr::eq(before, node) || before == node => {}
+            Some(_) => {
+                note(top_of(old, id))?;
+                note(top_of(new, id))?;
+            }
+            None => note(top_of(new, id))?,
+        }
+    }
+    if !Arc::ptr_eq(&old.index(), &new.index()) {
+        for id in old.nodes.keys().filter(|id| !new.nodes.contains_key(*id)) {
+            note(top_of(old, id))?;
+        }
+    }
+    // A frame without an inset on each axis takes its static position from the siblings
+    // before it, which a layout of the frame alone doesn't have.
+    (!frames.is_empty() && frames.iter().all(|f| placed(old, f) && placed(new, f))).then_some(frames)
+}
+
+/// Whether `id` has an inset on both axes in its own styles, so it sits where they say
+/// whatever its siblings are. Insets from rules aren't read: such frames lay the page out.
+fn placed(doc: &Document, id: &str) -> bool {
+    let Some(Node::Element(e)) = doc.nodes.get(id) else { return false };
+    let set = |k: &str| e.styles.get(k).is_some_and(|v| !v.trim().is_empty() && v.trim() != "auto");
+    set("inset") || ((set("top") || set("bottom")) && (set("left") || set("right")))
+}
+
+/// Below this zoom the canvas paints an overview.
+pub const DETAIL_ZOOM: f32 = 0.45;
+
+/// Quantize camera zoom into coarse LOD tiers so `memo` keys only invalidate when
+/// crossing a detail threshold, never on every continuous pinch/wheel tick.
+pub fn canvas_lod(zoom: f32, visible_roots: usize) -> Option<f32> {
+    if zoom >= DETAIL_ZOOM || visible_roots <= 8 {
+        None
+    } else if zoom >= 0.22 {
+        Some(0.25)
+    } else if zoom >= 0.09 {
+        Some(0.12)
+    } else {
+        Some(0.06)
+    }
 }
 
 /// The box a page's roots lay out in: a bounded page's own size, else the document's page box.

@@ -2249,3 +2249,66 @@ fn an_svg_picture_is_known_past_its_header() {
         assert_eq!(images.get("asset:a").map(|(_, size)| size), Some((30.0, 20.0)), "{}", &header[..header.len().min(30)]);
     }
 }
+
+#[test]
+fn the_viewer_asks_for_each_face_by_the_name_it_has() {
+    use rune::text::fonts::{blob::FontBlob, collection::FontCollection};
+    for face in crate::fonts::FACE_FILES {
+        let data = crate::fonts::file(face.file).expect(face.file);
+        let mut collection = FontCollection::new();
+        let (family, _) = collection.register_fonts(FontBlob::from_static(data), None).into_iter().next().expect("a face");
+        assert_eq!(collection.family_name(family).as_deref(), Some(face.family), "{}", face.file);
+    }
+}
+
+#[test]
+fn supplied_thumbnails_share_an_answer_and_settle_after_failure() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let log = calls.clone();
+    let store = Images::supplied(move |_| { log.fetch_add(1, std::sync::atomic::Ordering::Relaxed); });
+    assert!(store.thumb("asset:edge", 1).is_none());
+    assert!(store.thumb("asset:edge", 64).is_none());
+    assert!(store.get("asset:edge").is_none());
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let px = rune::Pixels::from_rgba(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 0]);
+    store.supply("asset:edge", Some((px, (200., 100.))));
+    assert_eq!(store.thumb("asset:edge", 1).expect("thumbnail").rgba(), [255, 0, 0, 128]);
+    assert_eq!(store.thumb("asset:edge", 64).expect("small").size(), (2, 1));
+    assert_eq!(store.get("asset:edge").expect("natural size").1, (200., 100.));
+    assert!(store.thumb("asset:photo", 64).is_none());
+    store.supply("asset:photo", None);
+    assert!(!Images::awaiting(|| store.thumb("asset:photo", 64)).1);
+    assert!(Images::failing(|| store.thumb("asset:photo", 64)).1);
+    assert!(store.retry_failed());
+    assert!(store.thumb("asset:photo", 64).is_none());
+    store.supply("asset:photo", Some((rune::Pixels::from_rgba(256, 128, vec![255; 256 * 128 * 4]), (256., 128.))));
+    assert_eq!(store.thumb("asset:photo", 64).expect("scaled").size(), (64, 32));
+}
+
+#[test]
+fn a_later_supplied_thumbnail_reuses_the_best_ready_pixels() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let log = calls.clone();
+    let store = Images::supplied(move |_| { log.fetch_add(1, std::sync::atomic::Ordering::Relaxed); });
+    assert!(store.get("asset:photo").is_none());
+    store.supply("asset:photo", Some((rune::Pixels::from_rgba(256, 128, vec![255; 256 * 128 * 4]), (400., 200.))));
+    for side in [32, 64, 16] {
+        assert_eq!(store.thumb("asset:photo", side).expect("cached thumbnail").size(), (side, side / 2));
+    }
+    assert_eq!(store.get("asset:photo").expect("original").1, (400., 200.));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_supplied_store_asks_once_and_lays_out_with_the_size_it_is_given() {
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let images = crate::Images::supplied(move |src| log.lock().expect("log").push(src.to_owned()));
+    let (_, awaits) = crate::Images::awaiting(|| images.get("asset:0"));
+    assert!(awaits && images.get("asset:0").is_none());
+    assert_eq!(*asked.lock().expect("log"), ["asset:0"]);
+    let before = images.generation();
+    images.supply("asset:0", Some((rune::Pixels::from_rgba(1, 1, vec![255; 4]), (40., 20.))));
+    assert_ne!(images.generation(), before);
+    assert_eq!(images.get("asset:0").map(|(_, size)| size), Some((40., 20.)));
+}

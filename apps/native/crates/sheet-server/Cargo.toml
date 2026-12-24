@@ -13,6 +13,8 @@ sheet-render = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tiny_http = "0.12"
+socket2 = "0.6"
+flate2 = "1"
 # Runs the scripts of code mode, without its locale data.
 boa_engine = { version = "0.22", default-features = false }
 hmac = "0.12"
@@ -21,6 +23,7 @@ getrandom = "0.2"
 tempfile = "3"
 tungstenite = "0.30"
 url = "2"
+ureq = "2.12"
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 sheet-css.workspace = true
 sheet-layout.workspace = true

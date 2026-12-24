@@ -89,7 +89,7 @@ fn actions(t: &Theme, submit: El) -> El {
 fn access(t: &Theme) -> El {
     row().key("share/access").w_full().gap(9.)
         .child(icon("eye", 15., t.muted_fg))
-        .child(label("Anyone with the link can view every page and live edit in this design. Closing the tab ends sharing.", ty::SM, t.muted_fg)
+        .child(label("Anyone with the link can inspect all pages, live edits and this design’s Git history. Closing the tab ends sharing.", ty::SM, t.muted_fg)
             .grow(1.).min_w(0.).wrap())
 }
 

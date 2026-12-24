@@ -33,7 +33,6 @@ mod git_tour;
 mod history;
 mod repository;
 mod editor_view;
-mod device_preview;
 mod frame_cache;
 mod frame_grids;
 mod home;
@@ -370,6 +369,7 @@ impl App {
         let App { db, screen, .. } = self;
         if let (Ok(db), Screen::Editor(e)) = (db, screen) {
             f(e, db);
+            sharing::Sharing::show(e);
         }
         self.publish_play();
     }

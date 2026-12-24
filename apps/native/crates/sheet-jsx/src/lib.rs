@@ -6,14 +6,26 @@
 use std::collections::BTreeMap;
 
 mod expr;
+#[cfg(not(target_arch = "wasm32"))]
 mod lower;
+#[cfg(not(target_arch = "wasm32"))]
 mod props;
+mod source;
+#[cfg(not(target_arch = "wasm32"))]
 mod syntax;
+#[cfg(target_arch = "wasm32")]
+mod unparsed;
 
 pub use expr::{Expr, Value, attribute_prop, identifier, prop_local};
+pub use source::{Parameters, StyleValue, Usage, VariantParameter};
+#[cfg(not(target_arch = "wasm32"))]
 pub use lower::parse;
-pub use props::{Parameters, VariantParameter, locals, parameters, variant_parameter};
-pub use syntax::{StyleValue, Usage, function_range, single_component_name, usage};
+#[cfg(not(target_arch = "wasm32"))]
+pub use props::{locals, parameters, variant_parameter};
+#[cfg(not(target_arch = "wasm32"))]
+pub use syntax::{function_range, single_component_name, usage};
+#[cfg(target_arch = "wasm32")]
+pub use unparsed::{function_range, locals, parameters, parse, single_component_name, usage, variant_parameter};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Definition {
@@ -62,5 +74,5 @@ pub struct Element {
     pub location: Usage,
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

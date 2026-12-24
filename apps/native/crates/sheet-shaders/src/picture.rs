@@ -177,6 +177,9 @@ fn heat_map(picture: RgbaImage) -> RgbaImage {
     }
     let (w, h) = (w as usize, h as usize);
     let blurred = |radius: usize, passes: usize| (1..passes).fold(box_blur(&gray, w, h, radius), |from, _| box_blur(&from, w, h, radius));
+    #[cfg(target_arch = "wasm32")]
+    let (contour, wide, inner) = (blurred(5, 1), blurred(BLUR, 3), blurred(18, 3));
+    #[cfg(not(target_arch = "wasm32"))]
     let (contour, wide, inner) = std::thread::scope(|scope| {
         let wide = scope.spawn(|| blurred(BLUR, 3));
         let (contour, inner) = (blurred(5, 1), blurred(18, 3));
@@ -218,6 +221,7 @@ pub(crate) fn box_blur(from: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// `picture` and its halvings down to one px, as a graphics card makes mipmaps.
 pub(crate) fn mips(picture: RgbaImage) -> Vec<RgbaImage> {
     let mut out = vec![picture];

@@ -8,6 +8,7 @@
 //! (captures, the MCP server) decodes inline.
 
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -16,7 +17,8 @@ use std::time::Duration;
 use rune::{ImageError, ImageLimits, Pixels, RasterFormat};
 
 /// Remote images larger than this are refused, as a browser tab would struggle with them too.
-const MAX_REMOTE_BYTES: u64 = 25 * 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
+pub const MAX_REMOTE_BYTES: u64 = 25 * 1024 * 1024;
 /// Decoded images are scaled down to this many pixels a side.
 const MAX_SIDE: u32 = 4096;
 const MAX_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
@@ -31,18 +33,21 @@ pub type AssetSource = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 type Job = Box<dyn FnOnce(bool) + Send>;
 
 /// Decodes waiting for a decoder, run newest first.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct Decoders {
     queue: Mutex<DecodeQueue>,
     ready: Condvar,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct DecodeQueue {
     jobs: Vec<Job>,
     active: usize,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Decoders {
     fn queue(remote: bool, job: Job) {
         // Network waits cannot starve local assets, and a page full of URLs
@@ -106,6 +111,17 @@ impl Decoders {
     }
 }
 
+/// A browser page has no decoder threads: its images come from [`Images::supplied`].
+#[cfg(target_arch = "wasm32")]
+struct Decoders;
+
+#[cfg(target_arch = "wasm32")]
+impl Decoders {
+    fn queue(_: bool, job: Job) {
+        job(false);
+    }
+}
+
 thread_local! {
     /// Set when a [`Images::get`] on this thread asked for an image still loading.
     static AWAITED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -154,6 +170,17 @@ struct Entry {
 // Group by decode side so even thumbnail lookups can borrow a long data URL.
 type Slots = HashMap<u32, HashMap<Arc<str>, Entry>>;
 
+fn fit_supplied(pixels: &Pixels, side: u32) -> Option<Pixels> {
+    let (w, h) = pixels.size();
+    let longest = w.max(h);
+    if longest <= side { return Some(pixels.clone()); }
+    let scale = |n: u32| ((n as f64 * side as f64 / longest as f64).round() as u32).max(1);
+    let (width, height) = (scale(w), scale(h));
+    let (_, _, rgba) = pixels.to_rgba()?;
+    let bytes = rune::downsample_rgba(w, h, &rgba, width, height).ok()?;
+    Some(Pixels::from_rgba(width, height, bytes))
+}
+
 #[derive(Clone)]
 pub struct Images {
     slots: Arc<Mutex<Slots>>,
@@ -169,6 +196,8 @@ pub struct Images {
     /// Where a remote image this store lacks is asked for instead of fetched inline: the
     /// shared store, which fetches it in the background. Set on [`Images::preview`] stores.
     remote_via: Option<Box<Images>>,
+    /// Asks the owner for an image, which arrives through [`Images::supply`].
+    ask: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 }
 
 impl Default for Images {
@@ -180,7 +209,32 @@ impl Default for Images {
 impl Images {
     /// `background`: load remote images on a thread instead of inline.
     pub fn new(assets: AssetSource, background: bool) -> Images {
-        Images { slots: Arc::default(), sync_done: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, decode_side: MAX_SIDE, sources: Sources::All, remote_via: None }
+        Images { slots: Arc::default(), sync_done: Arc::default(), wake: Arc::default(), assets, generation: Arc::default(), epoch: Arc::default(), background, decode_side: MAX_SIDE, sources: Sources::All, remote_via: None, ask: None }
+    }
+
+    /// A store that decodes nothing itself: `ask` is told each source once, and the owner
+    /// answers with [`Images::supply`].
+    pub fn supplied(ask: impl Fn(&str) + Send + Sync + 'static) -> Images {
+        Images { ask: Some(Arc::new(ask)), ..Images::new(Arc::new(|_| None), true) }
+    }
+
+    /// Answers an `ask` with the image and its natural size, or `None` when it can't be shown.
+    pub fn supply(&self, src: &str, image: Option<(Pixels, (f32, f32))>) {
+        let Ok(mut slots) = self.slots.lock() else { return };
+        let mut settled = false;
+        for (&side, entries) in slots.iter_mut() {
+            let Some(entry) = entries.get_mut(src).filter(|e| matches!(e.slot, Slot::Loading(_))) else { continue };
+            entry.slot = match image.as_ref().and_then(|(px, size)| Some((fit_supplied(px, side)?, *size))) {
+                Some((pixels, size)) => Slot::Ready { pixels, size },
+                None => Slot::Failed(Failure { reason: "unavailable", detail: format!("could not load {}", short(src)) }),
+            };
+            settled = true;
+        }
+        if !settled { return; }
+        drop(slots);
+        self.sync_done.notify_all();
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        if let Some(wake) = self.wake.get() { wake(); }
     }
 
     /// Wake the UI when an asynchronous result is ready. Rune coalesces wakes.
@@ -227,13 +281,17 @@ impl Images {
 
     /// Forgets every image that failed to load, so the next ask loads it again (in the
     /// background for this store). Decoded and loading ones stay.
-    pub fn retry_failed(&self) {
+    pub fn retry_failed(&self) -> bool {
+        let mut cleared = false;
         if let Ok(mut slots) = self.slots.lock() {
             slots.retain(|_, entries| {
+                let before = entries.len();
                 entries.retain(|_, e| !matches!(e.slot, Slot::Failed(_)));
+                cleared |= before != entries.len();
                 !entries.is_empty()
             });
         }
+        cleared
     }
 
     /// How many images are held, decoded or not.
@@ -337,6 +395,7 @@ impl Images {
 
     /// Runs `f` and returns what each image it asked for drew as, fixed when it was asked for.
     /// A load that finishes later does not change what this frame recorded.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn painted<R>(f: impl FnOnce() -> R) -> (R, Painted) {
         let before = PAINTED.replace(Some(Painted::new()));
         let out = f();
@@ -363,6 +422,7 @@ impl Images {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn at_most(&self, side: u32) -> Self {
         Images { decode_side: side.clamp(1, MAX_SIDE), ..self.clone() }
     }
@@ -445,6 +505,23 @@ impl Images {
         if remote && let Some(via) = &self.remote_via {
             drop(slots);
             return via.fetch(src, side);
+        }
+        if let Some(ask) = &self.ask {
+            let ready = slots.iter().filter(|(limit, _)| **limit > side).filter_map(|(&limit, entries)| {
+                let Slot::Ready { pixels, size } = &entries.get(src)?.slot else { return None };
+                Some((limit, pixels, *size))
+            }).max_by_key(|(limit, ..)| *limit);
+            if let Some((_, pixels, size)) = ready && let Some(pixels) = fit_supplied(pixels, side) {
+                let slot = Slot::Ready { pixels: pixels.clone(), size };
+                slots.entry(side).or_default().insert(Arc::from(src), Entry { slot, used });
+                return Some((pixels, size));
+            }
+            let pending = slots.values().any(|m| m.get(src).is_some_and(|e| matches!(e.slot, Slot::Loading(_))));
+            slots.entry(side).or_default().insert(Arc::from(src), Entry { slot: Slot::Loading(LOADS.fetch_add(1, Ordering::Relaxed)), used });
+            drop(slots);
+            if !pending { ask(src); }
+            AWAITED.set(true);
+            return None;
         }
         let entries = slots.entry(side).or_default();
         if self.background {
@@ -580,11 +657,13 @@ pub fn asset_id(src: &str) -> Option<&str> {
     src.strip_prefix("/api/asset/").or_else(|| src.strip_prefix("asset:")).map(|id| id.split(['?', '#']).next().unwrap_or(id)).filter(|id| !id.is_empty())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The bytes at a web address, unless it can't be reached or holds more than a picture should.
 pub fn download(src: &str) -> Option<Vec<u8>> {
     fetch_remote(src).ok().filter(|bytes| (bytes.len() as u64) < MAX_REMOTE_BYTES)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fetch_remote(src: &str) -> Result<Vec<u8>, Failure> {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     let agent = AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).max_idle_connections_per_host(8).build());
@@ -602,17 +681,23 @@ fn fetch_remote(src: &str) -> Result<Vec<u8>, Failure> {
     Ok(buf)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn inline_bytes(rest: &str) -> Result<Vec<u8>, Failure> {
+    let (meta, body) = rest.split_once(',').ok_or_else(|| Failure { reason: "decoding", detail: "a data URL without a comma".into() })?;
+    if meta.ends_with(";base64") {
+        sheet_db::b64::decode(body).ok_or_else(|| Failure { reason: "decoding", detail: "a data URL with broken base64".into() })
+    } else {
+        Ok(percent_decode(body))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn bytes_of(src: &str, assets: &AssetSource) -> Result<Vec<u8>, Failure> {
     if let Some(id) = asset_id(src) {
         return assets(id).ok_or_else(|| Failure { reason: "missing", detail: format!("asset {id} is not in this database") });
     }
     if let Some(rest) = src.strip_prefix("data:") {
-        let (meta, body) = rest.split_once(',').ok_or_else(|| Failure { reason: "decoding", detail: "a data URL without a comma".into() })?;
-        return if meta.ends_with(";base64") {
-            sheet_db::b64::decode(body).ok_or_else(|| Failure { reason: "decoding", detail: "a data URL with broken base64".into() })
-        } else {
-            Ok(percent_decode(body))
-        };
+        return inline_bytes(rest);
     }
     if src.starts_with("http://") || src.starts_with("https://") {
         return fetch_remote(src);
@@ -624,7 +709,7 @@ fn bytes_of(src: &str, assets: &AssetSource) -> Result<Vec<u8>, Failure> {
     })
 }
 
-pub(crate) fn percent_decode(s: &str) -> Vec<u8> {
+pub fn percent_decode(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -653,8 +738,9 @@ pub fn natural_size(bytes: &[u8]) -> Result<(u32, u32), ImageError> {
     Ok((w, h))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Whether a file is an SVG document: its first tag, past any declarations and comments, is `svg`.
-fn is_svg(bytes: &[u8]) -> bool {
+pub fn is_svg(bytes: &[u8]) -> bool {
     let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes).trim_ascii_start();
     loop {
         let end: &[u8] = match rest {
@@ -682,17 +768,34 @@ fn is_svg(bytes: &[u8]) -> bool {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub fn intrinsic_size(bytes: &[u8]) -> Result<(f32, f32), ImageError> {
+    if is_svg(bytes) {
+        let (_, _, [w, h], _) = rune_image::native_svg::svg_rgba_with_size_and_limits(bytes, 1, IMAGE_LIMITS)?;
+        Ok((w, h))
+    } else {
+        natural_size(bytes).map(|(w, h)| (w as f32, h as f32))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn inline_size(src: &str) -> Option<(f32, f32)> {
+    intrinsic_size(&inline_bytes(src.strip_prefix("data:")?).ok()?).ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 /// Draws an SVG picture with its own size. Its shapes stay sharp when zoomed in, up to four
 /// times that size, without holding a full-size bitmap for a small drawing.
 fn drawn_svg(bytes: &[u8], side: u32) -> Result<(Pixels, (f32, f32)), ImageError> {
     let fonts = crate::fonts::for_svg(&String::from_utf8_lossy(bytes));
     let draw = |side| rune::svg_rgba_with_options(bytes, &fonts.iter().cloned().fold(rune::SvgRasterOptions::new(side), rune::SvgRasterOptions::font_bytes));
     // One px is enough to read the size, before anything larger is drawn.
-    let (_, _, [w, h], _) = rune_image::native_svg::svg_rgba_with_size_and_limits(bytes, 1, IMAGE_LIMITS)?;
+    let (w, h) = intrinsic_size(bytes)?;
     let (pw, ph, rgba) = draw(((w.max(h) * 4.0).ceil() as u32).clamp(512, 2048).min(side))?;
     Ok((Pixels::from_rgba(pw, ph, rgba), (w, h)))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Decodes `src`, scaled down to fit `side` px a side.
 fn load(src: &str, assets: &AssetSource, side: u32) -> Slot {
     let bytes = match bytes_of(src, assets) {
@@ -715,6 +818,11 @@ fn load(src: &str, assets: &AssetSource, side: u32) -> Slot {
         Err(e) => return failed(e),
     };
     Slot::Ready { pixels, size: (w as f32, h as f32) }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load(src: &str, _: &AssetSource, _: u32) -> Slot {
+    Slot::Failed(Failure { reason: "unavailable", detail: format!("could not load {} in a browser", short(src)) })
 }
 
 fn short(src: &str) -> String {
