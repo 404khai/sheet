@@ -1799,8 +1799,8 @@ fn spacing_handles(t: &Theme, ed: &Editor, mut layer: El, bounds: [f32; 4]) -> E
         let (pill, cursor) = if handle.along_x { ([4.0, (h - 4.0).min(16.0)], Cursor::ResizeEw) } else { ([(w - 4.0).min(16.0), 4.0], Cursor::ResizeNs) };
         let (kind, along_x) = (handle.kind, handle.along_x);
         let name = match kind {
-            Spacing::Gap if along_x => "Column gap",
-            Spacing::Gap => "Row gap",
+            Spacing::Gap if along_x => tr!("Column gap"),
+            Spacing::Gap => tr!("Row gap"),
             Spacing::Pad(side) => [tr!("Top padding"), tr!("Right padding"), tr!("Bottom padding"), tr!("Left padding")][side],
         };
         let value = crate::editor::fmt_px(handle.value);

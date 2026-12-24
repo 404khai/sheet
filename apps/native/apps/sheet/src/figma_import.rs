@@ -37,6 +37,7 @@ pub struct Report {
     pub summary: String,
     pub details: Vec<String>,
     pub advisories: Vec<String>,
+    pub file_names: Vec<String>,
 }
 
 impl Report {
@@ -416,20 +417,20 @@ impl App {
         if new_design {
             if let Err(error) = &result {
                 job.failures += 1;
-                job.reports.push(format!("{}: {error}", name.unwrap_or("Figma")));
+                job.reports.extend([name.unwrap_or("Figma").to_owned(), error.clone()]);
                 self.figma_error(error.clone());
                 return;
             }
             let previous = self.editor().map(|editor| editor.design.id.clone());
-            let name = result.as_ref().ok().and_then(FigmaImport::name)
+            let design_name = result.as_ref().ok().and_then(FigmaImport::name)
                 .map(str::trim).filter(|name| !name.is_empty()).unwrap_or("Untitled");
-            self.create_named(name);
+            self.create_named(design_name);
             let Some(editor) = self
                 .editor()
                 .filter(|editor| Some(&editor.design.id) != previous.as_ref())
             else {
                 job.failures += 1;
-                job.reports.push(format!("{name}: Couldn't create a design for the Figma import."));
+                job.reports.extend([name.unwrap_or("Figma").to_owned(), "Couldn't create a design for the Figma import.".into()]);
                 self.figma_error("Couldn't create a design for the Figma import.".into());
                 return;
             };
@@ -502,6 +503,7 @@ impl App {
 
     fn finish_figma_apply(&mut self, job: &mut Job, result: Result<Completed, String>) {
         let name = job.names.get(job.imported + job.failures).map(String::as_str).unwrap_or("Figma");
+        job.reports.push(name.to_owned());
         let editor = job.target.as_ref().and_then(|target| {
             let editor = match &mut self.screen {
                 Screen::Editor(editor) if editor.design.id == target.design => Some(editor.as_mut()),
@@ -518,18 +520,18 @@ impl App {
                     editor.reveal_figma_root(&done.root, &job.into);
                     if done.assets { editor.refresh_assets(db); }
                     editor.status = Some(format!("{} See the import report in Export.", done.report.summary));
-                    job.reports.push(format!("{name}: {}", done.report.summary));
+                    job.reports.push(done.report.summary.clone());
                     job.reports.extend(done.report.details.iter().cloned());
                     job.advisories.extend(done.report.advisories.iter().cloned());
                     editor.figma_report = Some(done.report);
                 } else {
-                    job.reports.push(format!("{name}: Saved successfully. Reopen the design to see the imported layers."));
+                    job.reports.push("Saved successfully. Reopen the design to see the imported layers.".into());
                 }
                 job.imported += 1;
             }
             Err(reason) => {
                 job.failures += 1;
-                job.reports.push(format!("{name}: {reason}"));
+                job.reports.push(reason.clone());
                 if job.new_design {
                     if let Some(target) = job.target.take() { self.close_tab(&target.design); }
                     self.figma_error(reason);
@@ -555,7 +557,7 @@ impl App {
             } else {
                 format!("{summary} See the import report in Export.")
             });
-            ed.figma_report = Some(Report { summary, details: job.reports, advisories: job.advisories });
+            ed.figma_report = Some(Report { summary, details: job.reports, advisories: job.advisories, file_names: job.names });
         } else {
             self.figma_error(format!("{summary} {}", job.reports.join(" ")));
         }
@@ -613,7 +615,7 @@ fn apply_figma(db: &Db, target: &Target, import: &FigmaImport, into: &Destinatio
                     plan.layer_count, plan.flex_count
                 );
                 set_progress(progress, "Preparing the imported page…", 0, 0);
-                let mut report = Report { summary, details, advisories: plan.advisories };
+                let mut report = Report { summary, details, advisories: plan.advisories, ..Default::default() };
                 report.check_fonts(&document, &plan.roots);
                 let display = Editor::prepare_import_display(&document, &root, images);
                 return Ok(Completed { base, revision, document, inverse, root, report, assets: !assets.is_empty(), display });
@@ -682,19 +684,20 @@ pub fn progress_dialog(t: &Theme, state: &ImportState) -> Option<El> {
         Progress { stage: "Reading Figma data…", ..Default::default() }
     };
     let fraction = (progress.total > 0).then(|| progress.completed.min(progress.total) as f64 / progress.total as f64);
+    let stage = crate::i18n::text(progress.stage);
     let elapsed = job.started.elapsed().as_secs();
     let mut track = rune::el().key("figma/progress").w(360.).h(6.).radius(3.).clip_rounded(3.)
-        .fill(t.ink.alpha(0.10)).role("progressbar").label(progress.stage);
+        .fill(t.ink.alpha(0.10)).role("progressbar").label(stage);
     let stage = match fraction {
         Some(share) => {
             track = track.range_value(share * 100., 0., 100.).child(rune::el().key("figma/progress/fill")
                 .w(360. * share as f32).h(6.).radius(3.).fill(t.accent_fill));
-            format!("{} {:.0}%", progress.stage, (share * 100.).floor())
+            format!("{stage} {:.0}%", (share * 100.).floor())
         }
         None => {
             track = track.child(rune::el().key("figma/progress/sweep").absolute(0., 0.).w(110.).h(6.).radius(3.).fill(t.accent_fill)
                 .looping(rune::LoopSpec::slide(1.3, [-1., 0.], [3.3, 0.]).essential(true)));
-            progress.stage.to_owned()
+            stage.to_owned()
         }
     };
     let panel = col().w(400.).padding(20.).gap(12.)
@@ -790,8 +793,13 @@ pub fn controls(t: &Theme, report: Option<&Report>) -> El {
             body = body.child(label(crate::i18n::message(advisory), ty::SM, t.ink).key(format!("figma/report/advisory/{index}")).wrap().w_full());
         }
         let details: Vec<_> = report.details.iter().filter(|detail| !report.advisories.contains(detail)).collect();
-        for detail in details.iter().take(100) {
-            body = body.child(label(crate::i18n::message(detail), ty::XS, t.muted_fg).wrap().w_full());
+        for &detail in details.iter().take(100) {
+            let line = if report.file_names.contains(detail) {
+                label(detail.clone(), ty::MEDIUM, t.ink)
+            } else {
+                label(crate::i18n::message(detail), ty::XS, t.muted_fg)
+            };
+            body = body.child(line.wrap().w_full());
         }
         if details.len() > 100 {
             body = body.child(label(
@@ -808,6 +816,34 @@ pub fn controls(t: &Theme, report: Option<&Report>) -> El {
 mod tests {
     use super::*;
     use rune::Runtime;
+
+    #[test]
+    fn import_reports_translate_counts_but_not_file_names() {
+        use crate::i18n::{Language, message};
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        let name = "Imported 4 Figma layers. 1 use auto layout.";
+        let summary = "Imported 12 Figma layers. 7 use auto layout.";
+        let missing = format!("{summary} 3 missing font families.");
+        app.editor_mut().expect("editor").figma_report = Some(Report {
+            summary: "Imported 1 Figma files. 0 failed.".into(),
+            details: vec![name.into(), missing.clone()],
+            file_names: vec![name.into()],
+            ..Default::default()
+        });
+        let mut rt = Runtime::new(app, |s, cx| controls(&s.theme(cx), s.editor().and_then(|e| e.figma_report.as_ref())), (800., 600.), rune::Env::default());
+        for language in [Language::Korean, Language::Japanese, Language::Chinese] {
+            rt.update(|s, _| s.choose_language(language));
+            rt.frame(0.3);
+            let shown = message(&missing);
+            assert!(["12", "7", "3"].iter().all(|n| shown.contains(n)));
+            assert!(!shown.contains("Imported") && !shown.contains("missing font"));
+            assert!(!message(summary).contains("use auto layout"));
+            assert!(!message(&format!("{summary} 1 missing font family.")).contains("missing font"));
+            assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(name)));
+            assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(&shown)));
+        }
+    }
 
     #[test]
     fn figma_text_report_only_names_missing_families_from_this_import() {

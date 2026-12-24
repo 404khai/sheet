@@ -1805,7 +1805,7 @@ fn border(t: &Theme, ed: &Editor) -> El {
     };
     let style = row().key("border/style").h(26.0).px(8.0).gap(6.0).items_center().radius(7.0).fill(t.field).border(1.0, t.field_edge)
         .focusable(true).label(tr!("Border style"))
-        .child(label(selected, ty::SM, t.ink).grow(1.0))
+        .child(label(crate::i18n::text(selected), ty::SM, t.ink).grow(1.0))
         .child(icon("chevron-down", 10.0, t.muted_fg))
         .on_press(move |s: &mut App| {
             let mut menu = Menu::new("border/style", |s, id, _| s.with_editor(|e, db| e.set_style(db, "border-style", Some(id.to_owned()))));
