@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Agents } from './agents'
+import { Christmas } from './christmas'
 import { detectPlatform, REPO } from './download'
 import { Credits } from './credits'
 import { DownloadDialog } from './download-dialog'
@@ -147,6 +148,7 @@ function Header({ onDownload }: { onDownload: () => void }) {
         <a href="#agents">Agents</a>
         <a href="#faq">FAQ</a>
         <GitHub />
+        <Christmas />
         <ThemeToggle />
         <button className="small-download" aria-haspopup="dialog" onClick={onDownload}>
           Download <DownloadIcon />
