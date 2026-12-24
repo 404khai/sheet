@@ -2084,3 +2084,528 @@ fn a_shader_picture_is_a_use_of_its_asset_however_its_json_is_written() {
         assert_eq!(crate::assets::references(&doc).into_iter().collect::<Vec<_>>(), ["asset_A"], "{params}");
     }
 }
+
+/// One section as an agent sends it: ids from `getWebHTML` on the layers it means to keep.
+fn section(ids: [&str; 3], title: &str, padding: u32) -> String {
+    let [root, card, heading] = ids;
+    format!(
+        "<style>.card{{padding:{padding}px}}</style>\
+         <section data-sheet-node='{root}' data-name='Plans'><div class='card' data-sheet-node='{card}'><h2 data-sheet-node='{heading}'>{title}</h2></div></section>"
+    )
+}
+
+fn scoped_rules(doc: &Document, class: &str) -> Vec<String> {
+    doc.stylesheets.values().flat_map(|s| s.rules.values()).filter(|r| r.selector.starts_with(class)).map(|r| r.selector.clone()).collect()
+}
+
+/// A page with an unrelated `aside`, and the section with its root, card and heading ids.
+fn plans() -> (Document, [NodeId; 3]) {
+    use crate::html::{CssScope, Target};
+    let doc = Document::empty("d", "Plans", 0.);
+    let aside = doc.import_html("<aside><b>Outside</b></aside>", Target::Append { parent: None }).expect("aside");
+    let doc = doc.apply(&Transaction::new("Aside", aside.operations)).expect("apply").document;
+    let plan = doc.import_html_with_scope(&section(["", "", ""], "Pro", 1), Target::Append { parent: None }, CssScope::Local).expect("section");
+    let doc = doc.apply(&Transaction::new("Section", plan.operations)).expect("apply").document;
+    let index = doc.index();
+    let root = plan.roots[0].clone();
+    let card = index.children(&root)[0].clone();
+    let heading = index.children(&card)[0].clone();
+    (doc, [root, card, heading])
+}
+
+fn replaced(doc: &Document, id: &str, html: &str) -> (TransactionResult, crate::html::Import) {
+    use crate::html::{CssScope, Target};
+    let plan = doc.import_html_with_scope(html, Target::Replace { id }, CssScope::Local).expect("replacement");
+    let done = doc.apply(&Transaction::new("Replace", plan.operations.clone())).expect("apply");
+    let reopened = Document::parse(&done.document.to_json()).expect("the document reopens");
+    assert_eq!(reopened, done.document);
+    assert!(!done.document.nodes.values().filter_map(Node::as_element).any(|e| e.attributes.contains_key("data-sheet-node")), "node ids stay out of the attributes");
+    let undone = done.document.apply(&done.inverse).expect("undo");
+    assert_eq!(undone.document, *doc, "undo restores the exact layers, states and rules");
+    assert_eq!(undone.document.apply(&undone.inverse).expect("redo").document, done.document);
+    (done, plan)
+}
+
+#[test]
+fn repeated_section_rewrites_keep_layer_ids_and_one_copy_of_the_scoped_rules() {
+    let (original, ids) = plans();
+    let [root, card, heading] = &ids;
+    let text = original.index().children(heading)[0].clone();
+    let refs = [root.as_str(), card.as_str(), heading.as_str()];
+    let mut doc = original.clone();
+    for edit in 2..=6 {
+        let (done, plan) = replaced(&doc, root, &section(refs, &format!("Pro {edit}"), edit));
+        assert_eq!(plan.roots, vec![root.clone()]);
+        // The section's marker, the heading's words and the one rule swapped for its successor.
+        let diff = doc.diff(&done.document);
+        assert_eq!((diff.added, diff.removed, diff.changed), (1, 1, 2), "edit {edit}");
+        doc = done.document;
+        assert_eq!(scoped_rules(&doc, ".card").len(), 1, "edit {edit}: {:?}", scoped_rules(&doc, ".card"));
+    }
+    let before: std::collections::BTreeSet<_> = original.nodes.keys().collect();
+    assert_eq!(doc.nodes.keys().collect::<std::collections::BTreeSet<_>>(), before);
+    assert!(matches!(&doc.nodes[&text], Node::Text(t) if t.text == "Pro 6" && t.parent_id.as_ref() == Some(heading)));
+    let marker = doc.element(root).expect("section").attributes.keys().find(|k| k.starts_with("data-scope_")).expect("marker");
+    assert!(scoped_rules(&doc, ".card")[0].contains(marker.as_str()));
+
+    // A draft that rewrote the section merges with an edit Main made to a layer inside it.
+    let patch = Operation::NodePatch { id: card.clone(), patch: NodePatch::Element { tag: None, attributes: Default::default(), styles: [("color".to_owned(), Some("red".to_owned()))].into() } };
+    let main = original.apply(&Transaction::new("Main", vec![patch])).expect("main").document;
+    let merged = merge::merge(&original, &main, &doc, &BTreeMap::new()).expect("merge");
+    assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
+    assert_eq!(merged.document.element(card).expect("card").styles["color"], "red");
+    assert!(merged.document.to_html().contains("Pro 6"));
+}
+
+#[test]
+fn a_single_layer_replacement_is_the_same_layer_unless_its_id_moves() {
+    let (doc, ids) = plans();
+    let [root, card, heading] = &ids;
+    // No ids given: the layer that takes the section's place keeps its id, the rest are new.
+    let (bare, plan) = replaced(&doc, root, "\n  <article><p>New</p></article>\n");
+    assert_eq!(plan.roots, vec![root.clone()]);
+    assert_eq!(bare.document.element(root).expect("article").tag, "article");
+    assert!(!bare.document.nodes.contains_key(card));
+    // Wrapped: the section keeps its id inside a new wrapper.
+    let (wrapped, plan) = replaced(&doc, root, &format!("<main><section data-sheet-node='{root}'></section></main>"));
+    assert_ne!(plan.roots, vec![root.clone()]);
+    assert_eq!(wrapped.document.element(root).expect("section").parent_id.as_ref(), Some(&plan.roots[0]));
+    // Unwrapped: the card takes the section's place under its own id.
+    let (unwrapped, plan) = replaced(&doc, root, &format!("<div data-sheet-node='{card}'></div>"));
+    assert_eq!(plan.roots, vec![card.clone()]);
+    assert!(!unwrapped.document.nodes.contains_key(root));
+    // Two layers for one: neither is the section.
+    let (_, plan) = replaced(&doc, root, "<i></i><b></b>");
+    assert!(!plan.roots.contains(root));
+    // Texts of a kept layer are matched by what they say, then by where they stand.
+    let text = doc.index().children(heading)[0].clone();
+    let (words, _) = replaced(&doc, heading, "<h2>New <b>and</b>Pro</h2>");
+    assert!(matches!(&words.document.nodes[&text], Node::Text(t) if t.text == "Pro"));
+    let (words, plan) = replaced(&doc, &text, "Max");
+    assert_eq!((plan.roots, words.document.layer_name(&text).as_str()), (vec![text], "Max"));
+}
+
+#[test]
+fn a_replacement_cannot_take_an_id_from_elsewhere_or_use_one_twice() {
+    let (doc, ids) = plans();
+    let [root, card, heading] = &ids;
+    let aside = doc.roots.iter().find(|id| *id != root).expect("aside").clone();
+    let outside = doc.index().children(&aside)[0].clone();
+    let html = format!(
+        "<section data-sheet-node='{aside}'><b data-sheet-node='{outside}'>Hijack</b>\
+         <div data-sheet-node='{card}'>First</div><div data-sheet-node='{card}'>Second</div>\
+         <h2 data-sheet-node='{heading}'>Kept</h2><i data-sheet-node='made-up'>Unknown</i></section>"
+    );
+    let (done, plan) = replaced(&doc, root, &html);
+    let after = &done.document;
+    for id in [&aside, &outside] {
+        assert_eq!(after.nodes[id], doc.nodes[id], "a layer outside the section is untouched");
+    }
+    assert_eq!(plan.roots, vec![root.clone()]);
+    let index = after.index();
+    let children = index.children(root);
+    assert_eq!(children.len(), 5);
+    assert_eq!(children.iter().collect::<std::collections::HashSet<_>>().len(), 5);
+    assert_eq!((&children[1], &children[3]), (card, heading));
+    assert!(after.node_html(&children[1]).contains("First") && after.node_html(&children[2]).contains("Second"));
+    for id in [&children[0], &children[2], &children[4]] {
+        assert!(!doc.nodes.contains_key(id) && id.as_str() != "made-up", "{id} is fresh");
+    }
+    // Appended markup names no layer it replaces, so every id is new.
+    let copy = doc.import_html(&doc.node_html(root), crate::html::Target::Append { parent: None }).expect("copy");
+    let copied = doc.apply(&Transaction::new("Copy", copy.operations)).expect("apply").document;
+    assert_eq!(copied.nodes.len(), doc.nodes.len() + 4);
+}
+
+#[test]
+fn layers_that_keep_their_id_keep_their_lock_and_visibility() {
+    let (doc, ids) = plans();
+    let [root, card, heading] = &ids;
+    let set = |id: &NodeId, locked, hidden| Operation::LayerSetState { id: id.clone(), state: LayerState { locked, hidden } };
+    let hidden = doc.apply(&Transaction::new("Hide", vec![set(card, false, true)])).expect("hide").document;
+    let (done, _) = replaced(&hidden, root, &section([root, card, heading], "Pro", 2));
+    assert_eq!(done.document.layer_state(card), LayerState { locked: false, hidden: true });
+    // A locked layer sent back as it was stays locked; a changed one is refused.
+    let locked = doc.apply(&Transaction::new("Lock", vec![set(heading, true, false)])).expect("lock").document;
+    let (done, _) = replaced(&locked, root, &section([root, card, heading], "Pro", 2));
+    assert!(done.document.layer_state(heading).locked);
+    assert_eq!(scoped_rules(&done.document, ".card").len(), 1);
+    let plan = locked.import_html(&section([root, card, heading], "Max", 2), crate::html::Target::Replace { id: root }).expect("plan");
+    assert!(matches!(locked.apply(&Transaction::new("Replace", plan.operations)), Err(ApplyError::Locked { id }) if id == *heading));
+}
+
+#[test]
+fn replacing_a_section_keeps_scoped_rules_that_can_still_match() {
+    let (doc, ids) = plans();
+    let [root, card, _] = &ids;
+    let marker = doc.element(root).expect("section").attributes.keys().find(|k| k.starts_with("data-scope_")).expect("marker").clone();
+    let sheet = doc.stylesheets.values().next().expect("stylesheet").id.clone();
+    let rule = |id: &str, selector: String| Operation::RuleInsert {
+        stylesheet_id: sheet.clone(),
+        rule: StyleRule { id: id.into(), selector, declarations: [("color".into(), "red".to_owned())].into(), conditions: Vec::new(), order: 10. },
+    };
+    // The aside carries a marker of its own, which stays in use throughout.
+    let aside = doc.roots.iter().find(|id| *id != root).expect("aside").clone();
+    let mark = NodePatch::Element { tag: None, attributes: [("data-scope_aside".to_owned(), Some(String::new()))].into(), styles: Default::default() };
+    let doc = doc.apply(&Transaction::new("Rules", vec![
+        Operation::NodePatch { id: aside, patch: mark },
+        rule("both", format!("[data-scope_aside] ~ [{marker}] .note")),
+        rule("dead", format!("[{marker}] > .note, .tip:is([{marker}] *)")),
+        rule("shared", format!("[{marker}] .note, .legal")),
+        rule("negated", format!(".note:not([{marker}] *)")),
+        rule("escaped", format!(".a\\:where([{marker}])")),
+        rule("global", ".card".into()),
+    ])).expect("rules").document;
+    let left = |doc: &Document| {
+        let mut ids: Vec<_> = doc.stylesheets[&sheet].rules.values().filter(|r| r.order == 10. || r.selector.contains(marker.as_str())).map(|r| r.id.clone()).collect();
+        ids.retain(|id| !id.starts_with("rule_"));
+        ids.sort();
+        ids
+    };
+    let html = "<style>.card{padding:9px}</style><section><div class='card'></div></section>";
+
+    // The only layer with the marker goes: rules that need it go, the others stay.
+    let (done, _) = replaced(&doc, root, html);
+    assert_eq!(left(&done.document), ["both", "escaped", "global", "negated", "shared"]);
+    assert_eq!(scoped_rules(&done.document, ".card:where").len(), 1);
+
+    // A duplicate still carries the marker, so every rule it needs stays.
+    let copy = crate::clipboard::Layers::capture(&doc, std::slice::from_ref(root)).fresh_copy().expect("copy");
+    let twin = copy.nodes[0].id().to_owned();
+    let shared = doc.apply(&Transaction::new("Duplicate", vec![copy.into_operation()])).expect("duplicate").document;
+    let (done, _) = replaced(&shared, root, html);
+    assert_eq!(left(&done.document), ["both", "dead", "escaped", "global", "negated", "shared"]);
+    assert_eq!(scoped_rules(&done.document, ".card:where").len(), 2);
+    // Its last carrier takes them along.
+    let (done, _) = replaced(&done.document, &twin, "<p>Gone</p>");
+    assert_eq!(left(&done.document), ["both", "escaped", "global", "negated", "shared"]);
+    assert_eq!(scoped_rules(&done.document, ".card:where").len(), 1);
+
+    // Markup that carries the marker on keeps them, and so does replacing a layer below it.
+    let (done, _) = replaced(&doc, root, &format!("<section {marker}=''></section>"));
+    assert_eq!(left(&done.document).len(), 6);
+    let (done, _) = replaced(&doc, card, "<div class='card'></div>");
+    assert_eq!(left(&done.document).len(), 6);
+}
+
+#[test]
+fn component_layers_never_lend_their_ids_to_a_replacement() {
+    use crate::html::Target;
+    let input = crate::jsx::Import {
+        symbol: "Panel".into(), path: Some("Panel.tsx".into()),
+        code: "function Panel({children}) {return <article><b>Label</b><div>{children}</div></article>}".into(), ..Default::default()
+    };
+    let blank = Document::empty("d", "Panels", 0.);
+    let component = blank.import_component(&input).expect("component");
+    let doc = blank.apply(&Transaction::new("Component", component.operations)).expect("apply").document;
+    let plan = doc.import_html("<main><p>Intro</p><Panel><i>Slot</i></Panel></main>", Target::Append { parent: None }).expect("page");
+    let doc = doc.apply(&Transaction::new("Page", plan.operations)).expect("apply").document;
+    let main = &plan.roots[0];
+    let instance = doc.instances.values().next().expect("instance");
+    let slot = doc.nodes.values().filter_map(Node::as_element).find(|e| e.tag == "i" && !doc.is_bound(&e.id)).expect("slot layer").id.clone();
+
+    // `getWebHTML` writes an instance as plain elements. Sent back, those are new layers: an
+    // id the component's record answers for would no longer mean the same thing. The slot's
+    // own layers belong to the page, so they keep theirs.
+    let (done, _) = replaced(&doc, main, &doc.node_html(main));
+    assert!(done.document.instances.is_empty());
+    assert!(instance.bindings.keys().all(|id| !done.document.nodes.contains_key(id)));
+    assert!(done.document.nodes.contains_key(main) && done.document.nodes.contains_key(&slot));
+    let (swapped, plan) = replaced(&doc, &instance.root_id, "<article>Plain</article>");
+    assert!(!plan.roots.contains(&instance.root_id) && swapped.document.instances.is_empty());
+
+    // Template layers are cloned into every instance, so replacing one still makes new layers.
+    let owner = &doc.components[&instance.component_id];
+    let label = doc.index().children(&owner.template_root_ids[0])[0].clone();
+    let plan = doc.import_html(&format!("<b data-sheet-node='{label}'>New</b>"), Target::Replace { id: &label }).expect("template");
+    assert_ne!(plan.roots, vec![label]);
+}
+
+#[test]
+fn a_merge_keeps_scoped_rules_a_duplicated_section_still_needs() {
+    let (base, ids) = plans();
+    let [root, card, heading] = &ids;
+    let copy = crate::clipboard::Layers::capture(&base, std::slice::from_ref(root)).fresh_copy().expect("copy");
+    let twin = copy.nodes[0].id().to_owned();
+    let duplicated = base.apply(&Transaction::new("Duplicate", vec![copy.into_operation()])).expect("duplicate").document;
+    let rewritten = replaced(&base, root, &section([root, card, heading], "Max", 9)).0.document;
+    assert_eq!(scoped_rules(&rewritten, ".card").len(), 1);
+    for (main, branch) in [(&duplicated, &rewritten), (&rewritten, &duplicated)] {
+        let merged = merge::merge(&base, main, branch, &BTreeMap::new()).expect("merge");
+        assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
+        let marker = merged.document.element(&twin).expect("twin").attributes.keys().find(|k| k.starts_with("data-scope_")).expect("marker").clone();
+        let rules = scoped_rules(&merged.document, ".card");
+        assert!(rules.len() == 2 && rules.iter().any(|r| r.contains(marker.as_str())), "{rules:?}");
+        assert_eq!(Document::parse(&merged.document.to_json()).expect("reopens"), merged.document);
+    }
+    // A rule someone deleted while its layers were still there stays deleted.
+    let (sheet, rule) = base.stylesheets.values().find_map(|s| Some((s.id.clone(), s.rules.keys().next()?.clone()))).expect("rule");
+    let deleted = base.apply(&Transaction::new("Delete rule", vec![Operation::RuleDelete { stylesheet_id: sheet.clone(), id: rule }])).expect("delete").document;
+    let merged = merge::merge(&base, &duplicated, &deleted, &BTreeMap::new()).expect("merge");
+    assert!(scoped_rules(&merged.document, ".card").is_empty());
+
+    // A mixed global+scoped rule explicitly deleted when its carrier was replaced stays deleted
+    // even if the other side duplicated the carrier, because `dead_rules` never removes it.
+    let marker = base.element(root).expect("section").attributes.keys().find(|k| k.starts_with("data-scope_")).expect("marker").clone();
+    let mixed_base = base.apply(&Transaction::new("Add mixed rule", vec![Operation::RuleInsert {
+        stylesheet_id: sheet.clone(),
+        rule: StyleRule {
+            id: "mixed_notice".into(),
+            selector: format!(".notice, [{marker}] .card"),
+            declarations: [("color".into(), "navy".to_owned())].into(),
+            conditions: Vec::new(),
+            order: 20.0,
+        },
+    }])).expect("mixed").document;
+    let mixed_copy = crate::clipboard::Layers::capture(&mixed_base, std::slice::from_ref(root)).fresh_copy().expect("mixed copy");
+    let mixed_dup = mixed_base.apply(&Transaction::new("Duplicate", vec![mixed_copy.into_operation()])).expect("mixed dup").document;
+    let mixed_main = replaced(&mixed_base, root, "<p>Plain</p>").0.document
+        .apply(&Transaction::new("Delete mixed rule", vec![Operation::RuleDelete { stylesheet_id: sheet, id: "mixed_notice".into() }]))
+        .expect("delete mixed").document;
+    let mixed_merged = merge::merge(&mixed_base, &mixed_main, &mixed_dup, &BTreeMap::new()).expect("mixed merge");
+    assert!(mixed_merged.conflicts.is_empty(), "{:?}", mixed_merged.conflicts);
+    assert!(scoped_rules(&mixed_merged.document, ".notice").is_empty(), "explicitly deleted mixed global+scoped rule must stay deleted");
+
+    // When two roots share a scope marker and Main replaces one while the draft replaces the
+    // other, each side kept the rule for the remaining root, yet the merge has neither carrier.
+    let shared_plan = Document::empty("d", "Shared", 0.)
+        .import_html_with_scope("<style>.chip{padding:4px}</style><div class='chip'>A</div><div class='chip'>B</div>", crate::html::Target::Append { parent: None }, crate::html::CssScope::Local)
+        .expect("two roots");
+    let shared_base = Document::empty("d", "Shared", 0.).apply(&Transaction::new("Init", shared_plan.operations)).expect("apply").document;
+    let (first, second) = (&shared_plan.roots[0], &shared_plan.roots[1]);
+    let main_side = replaced(&shared_base, first, "<p>Main replacement</p>").0.document;
+    let branch_side = replaced(&shared_base, second, "<p>Branch replacement</p>").0.document;
+    assert_eq!(scoped_rules(&main_side, ".chip").len(), 1);
+    assert_eq!(scoped_rules(&branch_side, ".chip").len(), 1);
+    let merged = merge::merge(&shared_base, &main_side, &branch_side, &BTreeMap::new()).expect("merge");
+    assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
+    assert!(scoped_rules(&merged.document, ".chip").is_empty(), "orphaned base scoped rule should be pruned after both carriers leave");
+}
+
+#[test]
+fn replacing_a_parent_preserves_non_sequential_orders_of_unchanged_locked_children() {
+    use crate::html::Target;
+    let blank = Document::empty("d", "LockedOrder", 0.);
+    let parent_plan = blank.import_html("<section><p>Intro</p></section>", Target::Append { parent: None }).expect("parent");
+    let doc = blank.apply(&Transaction::new("Parent", parent_plan.operations)).expect("apply").document;
+    let section = &parent_plan.roots[0];
+    // Appending via writeHtml(parentId) assigns order = 1024.0 (next_order).
+    let append_plan = doc.import_html("<h2>Locked heading</h2>", Target::Append { parent: Some(section) }).expect("append");
+    let doc = doc.apply(&Transaction::new("Append", append_plan.operations)).expect("apply").document;
+    let heading = &append_plan.roots[0];
+    let heading_order = doc.nodes[heading].order();
+    assert!(heading_order > 100.0, "appended child has sparse order {heading_order}");
+    let doc = doc.apply(&Transaction::new("Lock", vec![Operation::LayerSetState {
+        id: heading.clone(),
+        state: crate::LayerState { locked: true, hidden: false },
+    }])).expect("lock").document;
+
+    let edited_html = doc.node_html(section).replace("Intro", "Updated intro");
+    let plan = doc.import_html(&edited_html, Target::Replace { id: section }).expect("plan");
+    let applied = doc.apply(&Transaction::new("Replace", plan.operations)).expect("locked child order must stay intact");
+    assert_eq!(applied.document.nodes[heading].order(), heading_order);
+    assert!(applied.document.layer_state(heading).locked);
+    assert!(applied.document.to_html().contains("Updated intro"));
+
+    // Equal-order locked siblings (e.g. merged concurrent appends at order 1024) stay intact too.
+    let a = Node::Element(crate::ElementNode {
+        id: "element_a".into(), parent_id: Some(section.clone()), order: 1024.0,
+        namespace: crate::Namespace::Html, tag: "h3".into(), attributes: Default::default(), styles: Default::default(),
+    });
+    let b = Node::Element(crate::ElementNode {
+        id: "element_b".into(), parent_id: Some(section.clone()), order: 1024.0,
+        namespace: crate::Namespace::Html, tag: "h4".into(), attributes: Default::default(), styles: Default::default(),
+    });
+    let tied = doc.apply(&Transaction::new("Tied", vec![
+        Operation::NodeInsert { node: a },
+        Operation::NodeInsert { node: b },
+        Operation::LayerSetState { id: "element_a".into(), state: crate::LayerState { locked: true, hidden: false } },
+        Operation::LayerSetState { id: "element_b".into(), state: crate::LayerState { locked: true, hidden: false } },
+    ])).expect("tied").document;
+    let plan = tied.import_html(&tied.node_html(section).replace("Intro", "Tied intro"), Target::Replace { id: section }).expect("plan tied");
+    let applied = tied.apply(&Transaction::new("Replace tied", plan.operations)).expect("equal-order locked siblings must stay intact");
+    assert_eq!(applied.document.nodes["element_a"].order(), 1024.0);
+    assert_eq!(applied.document.nodes["element_b"].order(), 1024.0);
+}
+
+#[test]
+fn multi_root_replacement_stays_within_interpolated_sibling_gap() {
+    use crate::html::Target;
+    let blank = Document::empty("d", "Gap", 0.);
+    let init = blank.import_html("<section><div>A</div><div>B</div></section>", Target::Append { parent: None }).expect("init");
+    let doc = blank.apply(&Transaction::new("Init", init.operations)).expect("apply").document;
+    let section = &init.roots[0];
+    let children = doc.index().children(section).to_vec();
+    let (a_id, b_id) = (&children[0], &children[1]);
+    let expanded_html = format!("<section data-sheet-node='{section}'><div data-sheet-node='{a_id}'>A</div><div>X</div><div>Y</div><div>Z</div><div data-sheet-node='{b_id}'>B</div></section>");
+    let plan = doc.import_html(&expanded_html, Target::Replace { id: section }).expect("expand");
+    let doc = doc.apply(&Transaction::new("Expand", plan.operations)).expect("apply expand").document;
+    let swap = doc.import_html("<div>P</div><div>Q</div>", Target::Replace { id: a_id }).expect("swap");
+    let doc = doc.apply(&Transaction::new("Swap", swap.operations)).expect("apply swap").document;
+    let labels: Vec<String> = doc.index().children(section).iter().map(|id| doc.node_html(id)).collect();
+    let texts: Vec<&str> = labels.iter().map(|h| {
+        if h.contains(">P<") { "P" }
+        else if h.contains(">Q<") { "Q" }
+        else if h.contains(">X<") { "X" }
+        else if h.contains(">Y<") { "Y" }
+        else if h.contains(">Z<") { "Z" }
+        else if h.contains(">B<") { "B" }
+        else { "?" }
+    }).collect();
+    assert_eq!(texts, vec!["P", "Q", "X", "Y", "Z", "B"]);
+}
+
+#[test]
+fn exhausted_sibling_float_gap_preserves_markup_order_and_locked_anchor() {
+    use crate::html::Target;
+    let blank = Document::empty("d", "ExhaustedGap", 0.);
+    let init = blank.import_html("<section></section>", Target::Append { parent: None }).expect("init");
+    let base_section = blank.apply(&Transaction::new("Init", init.operations)).expect("apply").document;
+    let section = &init.roots[0];
+    // Adjacent f64 orders with an ID that sorts after any fresh `element_*` UUID so a rounded
+    // interpolation onto `1.0` would sort the new child before `zzz_a`.
+    let a = Node::Element(crate::ElementNode {
+        id: "zzz_a".into(), parent_id: Some(section.clone()), order: 1.0,
+        namespace: crate::Namespace::Html, tag: "div".into(), attributes: Default::default(), styles: Default::default(),
+    });
+    let b = Node::Element(crate::ElementNode {
+        id: "zzz_b".into(), parent_id: Some(section.clone()), order: 1.0 + f64::EPSILON,
+        namespace: crate::Namespace::Html, tag: "div".into(), attributes: Default::default(), styles: Default::default(),
+    });
+    let doc = base_section.apply(&Transaction::new("Seed", vec![
+        Operation::NodeInsert { node: a },
+        Operation::NodeInsert { node: b },
+        Operation::LayerSetState { id: "zzz_b".into(), state: crate::LayerState { locked: true, hidden: false } },
+    ])).expect("seed").document;
+
+    let html = format!("<section data-sheet-node='{section}'><div data-sheet-node='zzz_a'></div><div>Mid</div><div data-sheet-node='zzz_b'></div></section>");
+    let plan = doc.import_html(&html, Target::Replace { id: section }).expect("plan");
+    let applied = doc.apply(&Transaction::new("Insert mid", plan.operations)).expect("apply");
+    let children = applied.document.index().children(section).to_vec();
+    assert_eq!(children.len(), 3);
+    assert_eq!(children[0], "zzz_a", "zzz_a must stay before Mid, got {children:?}");
+    assert_eq!(children[2], "zzz_b", "zzz_b must stay after Mid, got {children:?}");
+    assert_eq!(applied.document.nodes["zzz_b"].order(), 1.0 + f64::EPSILON);
+    assert!(applied.document.nodes["zzz_a"].order() < applied.document.nodes[&children[1]].order());
+    assert!(applied.document.nodes[&children[1]].order() < applied.document.nodes["zzz_b"].order());
+
+    // Two unlocked siblings before a locked third at consecutive floats (1, 1+ε, 1+2ε) must not
+    // outvote the locked anchor when inserting between the second and third siblings.
+    let c = Node::Element(crate::ElementNode {
+        id: "zzz_c".into(), parent_id: Some(section.clone()), order: 1.0 + 2.0 * f64::EPSILON,
+        namespace: crate::Namespace::Html, tag: "div".into(), attributes: Default::default(), styles: Default::default(),
+    });
+    let doc3 = base_section.apply(&Transaction::new("Seed3", vec![
+        Operation::NodeInsert { node: Node::Element(crate::ElementNode {
+            id: "zzz_a".into(), parent_id: Some(section.clone()), order: 1.0,
+            namespace: crate::Namespace::Html, tag: "div".into(), attributes: Default::default(), styles: Default::default(),
+        }) },
+        Operation::NodeInsert { node: Node::Element(crate::ElementNode {
+            id: "zzz_b".into(), parent_id: Some(section.clone()), order: 1.0 + f64::EPSILON,
+            namespace: crate::Namespace::Html, tag: "div".into(), attributes: Default::default(), styles: Default::default(),
+        }) },
+        Operation::NodeInsert { node: c },
+        Operation::LayerSetState { id: "zzz_c".into(), state: crate::LayerState { locked: true, hidden: false } },
+    ])).expect("seed3").document;
+    let html3 = format!("<section data-sheet-node='{section}'><div data-sheet-node='zzz_a'></div><div data-sheet-node='zzz_b'></div><div>Mid</div><div data-sheet-node='zzz_c'></div></section>");
+    let plan3 = doc3.import_html(&html3, Target::Replace { id: section }).expect("plan3");
+    let applied3 = doc3.apply(&Transaction::new("Insert mid 3", plan3.operations)).expect("locked third anchor must win over two unlocked siblings");
+    let children3 = applied3.document.index().children(section).to_vec();
+    assert_eq!(children3.len(), 4);
+    assert_eq!((children3[0].as_str(), children3[1].as_str(), children3[3].as_str()), ("zzz_a", "zzz_b", "zzz_c"));
+    assert_eq!(applied3.document.nodes["zzz_c"].order(), 1.0 + 2.0 * f64::EPSILON);
+    assert!(applied3.document.nodes["zzz_a"].order() < applied3.document.nodes["zzz_b"].order());
+    assert!(applied3.document.nodes["zzz_b"].order() < applied3.document.nodes[&children3[2]].order());
+    assert!(applied3.document.nodes[&children3[2]].order() < applied3.document.nodes["zzz_c"].order());
+}
+
+#[test]
+fn replacing_with_component_carrying_scope_marker_keeps_scoped_rule() {
+    let (doc, ids) = plans();
+    let [root, _, _] = &ids;
+    let marker = doc.element(root).expect("section").attributes.keys().find(|k| k.starts_with("data-scope_")).expect("marker").to_string();
+    let tpl_root = Node::Element(crate::ElementNode {
+        id: "tpl_card".into(), parent_id: None, order: 100.0,
+        namespace: crate::Namespace::Html, tag: "article".into(),
+        attributes: Default::default(), styles: Default::default(),
+    });
+    let doc = doc.apply(&Transaction::new("Define component", vec![
+        Operation::ComponentDefine {
+            component: crate::Component {
+                id: "cmp_scoped".into(),
+                name: "ScopedCard".into(),
+                template_root_ids: vec!["tpl_card".into()],
+                stylesheet_id: None,
+                description: None,
+                props: vec![crate::PropDef {
+                    name: "keepScope".into(),
+                    kind: crate::PropKind::Attribute { target: "tpl_card".into(), attribute: marker },
+                }],
+                program: None,
+            },
+            template: vec![tpl_root],
+            stylesheet: None,
+        },
+    ])).expect("define").document;
+
+    let (done, _) = replaced(&doc, root, "<ScopedCard keepScope='' />");
+    assert_eq!(scoped_rules(&done.document, ".card").len(), 1, "scoped rule must stay when the replacement component renders its marker");
+}
+
+#[test]
+fn merge_keeps_scoped_rule_when_branch_adds_marker_via_instance_override() {
+    let (doc, ids) = plans();
+    let [root, _, _] = &ids;
+    let marker = doc.element(root).expect("section").attributes.keys().find(|k| k.starts_with("data-scope_")).expect("marker").to_string();
+    let tpl_root = Node::Element(crate::ElementNode {
+        id: "tpl_badge".into(), parent_id: None, order: 100.0,
+        namespace: crate::Namespace::Html, tag: "div".into(),
+        attributes: Default::default(), styles: Default::default(),
+    });
+    let base = doc.apply(&Transaction::new("Define and instantiate", vec![
+        Operation::ComponentDefine {
+            component: crate::Component {
+                id: "cmp_badge".into(),
+                name: "Badge".into(),
+                template_root_ids: vec!["tpl_badge".into()],
+                stylesheet_id: None,
+                description: None,
+                props: Vec::new(),
+                program: None,
+            },
+            template: vec![tpl_root],
+            stylesheet: None,
+        },
+        Operation::InstanceCreate {
+            id: Some("inst_badge".into()),
+            root_id: Some("inst_badge_root".into()),
+            component_id: "cmp_badge".into(),
+            parent_id: None,
+            order: 200.0,
+            props: Default::default(),
+            slots: Default::default(),
+        },
+    ])).expect("base").document;
+
+    let main = replaced(&base, root, "<p>Replaced on Main</p>").0.document;
+    assert!(scoped_rules(&main, ".card").is_empty());
+
+    let branch = base.apply(&Transaction::new("Override marker", vec![
+        Operation::InstanceSetOverride {
+            instance_id: "inst_badge".into(),
+            id: "inst_badge_root".into(),
+            value: crate::Override::Attributes {
+                attributes: [(marker.clone(), Some(String::new()))].into(),
+                properties: Default::default(),
+            },
+        },
+    ])).expect("branch").document;
+    assert!(branch.element("inst_badge_root").expect("inst").attributes.contains_key(marker.as_str()));
+
+    let merged = merge::merge(&base, &main, &branch, &BTreeMap::new()).expect("merge");
+    assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
+    assert!(merged.document.element("inst_badge_root").expect("inst").attributes.contains_key(marker.as_str()));
+    let rules = scoped_rules(&merged.document, ".card");
+    assert_eq!(rules.len(), 1, "scoped rule must survive when merged instance override carries {marker}");
+    assert_eq!(Document::parse(&merged.document.to_json()).expect("reopens"), merged.document);
+}

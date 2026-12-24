@@ -1,0 +1,60 @@
+name: Bug report
+description: Something doesn't work the way it should.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+      placeholder: I dragged a frame onto another page and its text disappeared.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The shortest steps that show it. Leave out what doesn't matter.
+      placeholder: |
+        1. Open a design
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Sheet version
+      description: The version you're running, shown in Settings → About.
+      placeholder: 1.0.4
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS (Apple silicon)
+        - macOS (Intel)
+        - Windows (x64)
+        - Linux (x64)
+        - Other (built from source)
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS version
+      placeholder: macOS 15.4, Windows 11 24H2, Ubuntu 24.04 (Wayland)
+  - type: input
+    id: agent
+    attributes:
+      label: Agent or browser
+      description: If it involves an MCP agent or Sheet Web Capture, which one and its version.
+      placeholder: Claude Code, Codex, Cursor, Chrome
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, screenshots or a recording
+      description: |
+        A screenshot or recording helps a lot for anything you can see. For crashes on Windows, attach
+        `%APPDATA%\Sheet\crash.log`. On macOS and Linux, paste the crash report or the terminal output.
