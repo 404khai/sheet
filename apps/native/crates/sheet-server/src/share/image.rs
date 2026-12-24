@@ -1,12 +1,13 @@
 //! The pictures a shared design shows. A guest names one by the source its layers have, and gets
 //! nothing the design doesn't use.
+use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read};
 use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::mpsc::{SyncSender, sync_channel};
 
 use sheet_css::{paint::Image, style::Display};
-use sheet_render::images::MAX_REMOTE_BYTES;
+use sheet_render::images::{MAX_REMOTE_BYTES, asset_id, inline_size, intrinsic_size};
 
 use super::*;
 
@@ -64,6 +65,10 @@ pub(super) fn workers(state: &Arc<State>, open: impl Fn() -> Result<Db, &'static
                 let checked = design.check_image(&db, &src);
                 let bytes = checked.ok().and_then(|_| download(&agent, &src));
                 let waiting = lock(&design.remote).finish(&src, bytes.clone());
+                if bytes.is_some() {
+                    let mut sources = lock(&design.sources);
+                    if sources.sizes.remove(&src).is_some() { sources.doc = None; }
+                }
                 for req in waiting {
                     if state.stopped.load(Ordering::Acquire) { return; }
                     match checked {
@@ -95,27 +100,58 @@ fn mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-pub(super) type Sources = HashSet<String>;
+#[derive(Default)]
+pub(super) struct Sources {
+    doc: Option<Arc<Document>>,
+    assets: i64,
+    allowed: HashSet<String>,
+    sizes: HashMap<String, Option<(f32, f32)>>,
+}
 
-fn sources(doc: &Document) -> Sources {
-    let mut pictures = Sources::new();
+impl Sources {
+    fn refresh(&mut self, doc: &Arc<Document>, assets: i64, db: &Db, remote: &Mutex<Remote>) {
+        if self.doc.as_ref().is_some_and(|old| Arc::ptr_eq(old, doc)) && self.assets == assets { return; }
+        let sizes = RefCell::new(HashMap::new());
+        let natural = |src: &str| {
+            let src = src.trim();
+            if let Some(size) = sizes.borrow().get(src) { return *size; }
+            let size = if let Some(id) = asset_id(src) {
+                db.asset_bytes(id).ok().flatten().and_then(|(_, bytes)| intrinsic_size(&bytes).ok())
+            } else if src.starts_with("data:") {
+                inline_size(src)
+            } else {
+                let cached = lock(remote).kept.iter().find(|(url, _)| url == src).map(|(_, data)| data.clone());
+                cached.and_then(|data| intrinsic_size(&data).ok()).or_else(|| self.sizes.get(src).copied().flatten())
+            };
+            sizes.borrow_mut().insert(src.to_owned(), size);
+            size
+        };
+        let allowed = sources(doc, &natural);
+        *self = Self { doc: Some(doc.clone()), assets, allowed, sizes: sizes.into_inner() };
+    }
+}
+
+fn sources(doc: &Document, natural: &dyn Fn(&str) -> Option<(f32, f32)>) -> HashSet<String> {
+    let mut pictures = HashSet::new();
     let mut add = |src: &str| {
         let src = src.trim();
-        if sheet_render::images::asset_id(src).is_some() || src.starts_with("https://") || src.starts_with("http://") {
+        if asset_id(src).is_some() || src.starts_with("https://") || src.starts_with("http://") {
             pictures.insert(src.to_owned());
         }
     };
     for page in doc.pages() {
         let roots = doc.visible_roots(&page.id);
-        let mut styled = sheet_render::style_page(doc, &roots, sheet_render::page_box(doc, &page.id));
+        let viewport = sheet_render::page_box(doc, &page.id);
+        let mut styled = sheet_render::style_page(doc, &roots, viewport);
         if styled.container_queries {
-            styled = sheet_render::lay_out(doc, &page.id, &sheet_render::Images::supplied(|_| {})).0;
+            styled = sheet_render::style_with_containers(doc, &roots, viewport, natural);
         }
         let mut pending: Vec<_> = styled.nodes.iter().enumerate().filter_map(|(i, n)| n.parent.is_none().then_some(i)).collect();
         while let Some(i) = pending.pop() {
             let node = &styled.nodes[i];
             let style = &node.style;
-            if style.display == Display::None || !style.visible || style.opacity <= 0.001 { continue; }
+            if style.display == Display::None { continue; }
+            if style.display != Display::Contents && (!style.visible || style.opacity <= 0.001) { continue; }
             pending.extend(node.children.iter().copied());
             if style.display == Display::Contents { continue; }
             let attr = |key: &str| node.attributes.get(key);
@@ -160,15 +196,17 @@ impl Design {
     fn check_image(&self, db: &Db, src: &str) -> Result<(), u16> {
         if self.revoked.load(Ordering::Acquire) { return Err(410); }
         self.refresh(db)?;
-        let current = lock(&self.scene).document().map(|(doc, _)| doc.clone()).ok_or(410u16)?;
+        let scene = lock(&self.scene);
+        let current = scene.document().map(|(doc, _)| doc.clone()).ok_or(410u16)?;
+        let assets = scene.assets;
+        drop(scene);
         let doc = self.strip(&current);
         let mut cache = lock(&self.sources);
-        if !cache.as_ref().is_some_and(|(old, _)| Arc::ptr_eq(old, &doc)) {
-            *cache = Some((doc.clone(), sources(&doc)));
-        }
-        if !cache.as_ref().is_some_and(|(_, set)| set.contains(src)) { return Err(404); }
+        cache.refresh(&doc, assets, db, &self.remote);
+        if !cache.allowed.contains(src) { return Err(404); }
         drop(cache);
-        lock(&self.scene).document().is_some_and(|(doc, _)| Arc::ptr_eq(doc, &current)).then_some(()).ok_or(404)
+        let scene = lock(&self.scene);
+        (scene.assets == assets && scene.document().is_some_and(|(doc, _)| Arc::ptr_eq(doc, &current))).then_some(()).ok_or(404)
     }
 
     fn send_image(&self, db: &Db, req: Request, src: &str, bytes: Option<Arc<[u8]>>) {
@@ -186,7 +224,7 @@ impl Design {
     pub(super) fn image(self: &Arc<Self>, db: &Db, req: Request, downloads: &Downloads) {
         let Some(encoded) = header(&req, "X-Sheet-Image") else { let _ = req.respond(error(400)); return };
         let src = String::from_utf8_lossy(&sheet_render::images::percent_decode(encoded)).into_owned();
-        let asset = sheet_render::images::asset_id(&src);
+        let asset = asset_id(&src);
         if asset.is_none() && !src.starts_with("https://") && !src.starts_with("http://") {
             let _ = req.respond(error(404));
             return;

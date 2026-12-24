@@ -507,6 +507,15 @@ impl Images {
             return via.fetch(src, side);
         }
         if let Some(ask) = &self.ask {
+            let ready = slots.iter().filter(|(limit, _)| **limit > side).filter_map(|(&limit, entries)| {
+                let Slot::Ready { pixels, size } = &entries.get(src)?.slot else { return None };
+                Some((limit, pixels, *size))
+            }).max_by_key(|(limit, ..)| *limit);
+            if let Some((_, pixels, size)) = ready && let Some(pixels) = fit_supplied(pixels, side) {
+                let slot = Slot::Ready { pixels: pixels.clone(), size };
+                slots.entry(side).or_default().insert(Arc::from(src), Entry { slot, used });
+                return Some((pixels, size));
+            }
             let pending = slots.values().any(|m| m.get(src).is_some_and(|e| matches!(e.slot, Slot::Loading(_))));
             slots.entry(side).or_default().insert(Arc::from(src), Entry { slot: Slot::Loading(LOADS.fetch_add(1, Ordering::Relaxed)), used });
             drop(slots);
@@ -673,17 +682,22 @@ fn fetch_remote(src: &str) -> Result<Vec<u8>, Failure> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn inline_bytes(rest: &str) -> Result<Vec<u8>, Failure> {
+    let (meta, body) = rest.split_once(',').ok_or_else(|| Failure { reason: "decoding", detail: "a data URL without a comma".into() })?;
+    if meta.ends_with(";base64") {
+        sheet_db::b64::decode(body).ok_or_else(|| Failure { reason: "decoding", detail: "a data URL with broken base64".into() })
+    } else {
+        Ok(percent_decode(body))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn bytes_of(src: &str, assets: &AssetSource) -> Result<Vec<u8>, Failure> {
     if let Some(id) = asset_id(src) {
         return assets(id).ok_or_else(|| Failure { reason: "missing", detail: format!("asset {id} is not in this database") });
     }
     if let Some(rest) = src.strip_prefix("data:") {
-        let (meta, body) = rest.split_once(',').ok_or_else(|| Failure { reason: "decoding", detail: "a data URL without a comma".into() })?;
-        return if meta.ends_with(";base64") {
-            sheet_db::b64::decode(body).ok_or_else(|| Failure { reason: "decoding", detail: "a data URL with broken base64".into() })
-        } else {
-            Ok(percent_decode(body))
-        };
+        return inline_bytes(rest);
     }
     if src.starts_with("http://") || src.starts_with("https://") {
         return fetch_remote(src);
@@ -755,13 +769,28 @@ pub fn is_svg(bytes: &[u8]) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub fn intrinsic_size(bytes: &[u8]) -> Result<(f32, f32), ImageError> {
+    if is_svg(bytes) {
+        let (_, _, [w, h], _) = rune_image::native_svg::svg_rgba_with_size_and_limits(bytes, 1, IMAGE_LIMITS)?;
+        Ok((w, h))
+    } else {
+        natural_size(bytes).map(|(w, h)| (w as f32, h as f32))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn inline_size(src: &str) -> Option<(f32, f32)> {
+    intrinsic_size(&inline_bytes(src.strip_prefix("data:")?).ok()?).ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 /// Draws an SVG picture with its own size. Its shapes stay sharp when zoomed in, up to four
 /// times that size, without holding a full-size bitmap for a small drawing.
 fn drawn_svg(bytes: &[u8], side: u32) -> Result<(Pixels, (f32, f32)), ImageError> {
     let fonts = crate::fonts::for_svg(&String::from_utf8_lossy(bytes));
     let draw = |side| rune::svg_rgba_with_options(bytes, &fonts.iter().cloned().fold(rune::SvgRasterOptions::new(side), rune::SvgRasterOptions::font_bytes));
     // One px is enough to read the size, before anything larger is drawn.
-    let (_, _, [w, h], _) = rune_image::native_svg::svg_rgba_with_size_and_limits(bytes, 1, IMAGE_LIMITS)?;
+    let (w, h) = intrinsic_size(bytes)?;
     let (pw, ph, rgba) = draw(((w.max(h) * 4.0).ceil() as u32).clamp(512, 2048).min(side))?;
     Ok((Pixels::from_rgba(pw, ph, rgba), (w, h)))
 }

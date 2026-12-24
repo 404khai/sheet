@@ -356,6 +356,27 @@ fn parse_attr(c: &mut Cursor<'_>) -> Option<(String, AttrOp)> {
     }))
 }
 
+type Predicate = (std::ops::Range<usize>, String, AttrOp);
+const MARKER: &str = "data-sheet-guest-match-";
+
+fn private_predicates(src: &str, reserved: &mut std::collections::HashSet<String>) -> Option<Vec<Predicate>> {
+    let mut c = Cursor { s: src.as_bytes(), src, i: 0 };
+    let mut private = Vec::new();
+    while let Some(ch) = c.peek() {
+        c.i += 1;
+        if ch == b'\\' { c.i += 1; continue; }
+        if ch != b'[' { continue; }
+        let at = c.i - 1;
+        let (name, op) = parse_attr(&mut c)?;
+        if matches!(name.as_str(), "title" | "alt") {
+            private.push((at..c.i, name, op));
+        } else if name.starts_with(MARKER) {
+            reserved.insert(name);
+        }
+    }
+    Some(private)
+}
+
 /// Replace predicates on private text with equally specific presence tests. Only the result
 /// of each test travels to the guest, not the original title or alternative text.
 pub fn guest_document(doc: &sheet_model::Document) -> sheet_model::Document {
@@ -364,34 +385,25 @@ pub fn guest_document(doc: &sheet_model::Document) -> sheet_model::Document {
         .flat_map(|s| s.rules.values_mut().map(|r| (&s.id, r)))
         .filter(|(_, r)| r.selector.contains('[')).collect();
     if rules.is_empty() { return guest; }
-    const PREFIX: &str = "data-sheet-guest-match-";
     let mut reserved = std::collections::HashSet::new();
     rules.sort_unstable_by(|(a, x), (b, y)| (a, &x.id).cmp(&(b, &y.id)));
     let mut edits = Vec::new();
-    'rules: for (_, rule) in rules {
-        let src = &rule.selector;
-        let mut c = Cursor { s: src.as_bytes(), src, i: 0 };
-        let mut private = Vec::new();
-        while let Some(ch) = c.peek() {
-            c.i += 1;
-            if ch == b'\\' { c.i += 1; continue; }
-            if ch != b'[' { continue; }
-            let at = c.i - 1;
-            let Some((name, op)) = parse_attr(&mut c) else {
-                rule.selector.clear();
-                continue 'rules;
-            };
-            if matches!(name.as_str(), "title" | "alt") {
-                private.push((at..c.i, name, op));
-            } else if name.starts_with(PREFIX) {
-                reserved.insert(name);
-            }
+    for (_, rule) in rules {
+        let mut private = private_predicates(&rule.selector, &mut reserved);
+        if private.is_none() && parse_list(&rule.selector).is_some() {
+            rule.selector = crate::tokens::split_top(&rule.selector, ',').into_iter()
+                .filter(|part| private_predicates(part, &mut reserved).is_some()).collect::<Vec<_>>().join(", ");
+            private = private_predicates(&rule.selector, &mut reserved);
         }
+        let Some(private) = private else {
+            rule.selector.clear();
+            continue;
+        };
         if !private.is_empty() { edits.push((rule, private)); }
     }
     if edits.is_empty() { return guest; }
     for el in doc.nodes.values().filter_map(sheet_model::Node::as_element) {
-        for key in el.attributes.keys().filter(|k| k.get(..PREFIX.len()).is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))) {
+        for key in el.attributes.keys().filter(|k| k.get(..MARKER.len()).is_some_and(|p| p.eq_ignore_ascii_case(MARKER))) {
             reserved.insert(key.to_ascii_lowercase());
         }
     }
@@ -403,7 +415,7 @@ pub fn guest_document(doc: &sheet_model::Document) -> sheet_model::Document {
         let mut rewritten = String::new();
         for (range, name, op) in private {
             let marker = loop {
-                let candidate = format!("{PREFIX}{next}");
+                let candidate = format!("{MARKER}{next}");
                 next += 1;
                 if !reserved.contains(&candidate) { break candidate; }
             };

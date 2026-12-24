@@ -67,7 +67,7 @@ impl State {
 
     pub(super) fn admit(self: &Arc<Self>, design: Arc<Design>, key: &str) -> Result<Stream, u16> {
         let mut count = lock(&self.streams.0);
-        if *count >= LISTENER_STREAMS { return Err(429); }
+        if *count >= LISTENER_STREAMS { return Err(503); }
         let you = lock(&design.room).join(key, Instant::now()).ok_or(429u16)?.name;
         *count += 1;
         self.streams.1.notify_all();

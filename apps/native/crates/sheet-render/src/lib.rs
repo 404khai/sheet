@@ -246,6 +246,11 @@ pub fn style_page(doc: &Document, roots: &[String], viewport: (f32, f32)) -> Sty
     StyledTree::build_live(doc, roots, env, &Default::default(), Default::default())
 }
 
+pub fn style_with_containers(doc: &Document, roots: &[String], viewport: (f32, f32), images: &dyn Fn(&str) -> Option<(f32, f32)>) -> StyledTree {
+    fonts::register();
+    style_and_lay_out(doc, roots, viewport, &mut RuneHost { images }, Default::default()).0
+}
+
 /// Resolve container queries against the same content boxes that layout produced.
 pub fn container_sizes(styled: &StyledTree, layout: &Layout) -> sheet_css::ContainerSizes {
     styled.container_sizes(|id| {

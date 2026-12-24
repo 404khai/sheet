@@ -35,6 +35,7 @@ struct Access {
 enum Trouble {
     /// Asking again won't help.
     Fatal(&'static str),
+    Busy,
     Lost,
 }
 
@@ -178,6 +179,11 @@ async fn follow(handle: Handle, access: Access) {
     while !access.closed.load(Ordering::Relaxed) {
         let message = match listen(&handle, &access, &mut failures).await {
             Trouble::Fatal(message) => message,
+            Trouble::Busy => {
+                handle.update(|s, _| s.reconnecting = true);
+                let _ = JsFuture::from(pause(2_000 + (js_sys::Math::random() * 500.) as i32)).await;
+                continue;
+            }
             Trouble::Lost => {
                 failures += 1;
                 if failures < 3 {
@@ -221,6 +227,7 @@ async fn read(handle: &Handle, access: &Access, failures: &mut u32, stop: &Abort
         200 => {}
         403 | 410 => return Err(Trouble::Fatal("This link is no longer active. Ask the owner for a new one.")),
         429 => return Err(Trouble::Fatal("This design has reached its guest limit. Try again in a moment.")),
+        503 if response.headers().has("Retry-After")? => return Err(Trouble::Busy),
         _ => return Err(Trouble::Lost),
     }
     let reader: web_sys::ReadableStreamDefaultReader = response.body().ok_or(Trouble::Lost)?.get_reader().unchecked_into();

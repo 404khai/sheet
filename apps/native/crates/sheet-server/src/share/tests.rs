@@ -114,6 +114,8 @@ fn writer_capacity_is_shared_across_links_and_released_on_drop() {
     let admit = |n: usize, key: usize| viewer.state.admit(links[n].design.clone(), &format!("{key:032x}"));
     let mut streams: Vec<_> = (0..LINK_STREAMS).map(|i| admit(0, i).expect("first link")).collect();
     assert_eq!(admit(0, 100).err(), Some(429));
+    let route = format!("/design/{id}/live");
+    assert_eq!(request(&viewer, "GET", viewer.host(), &route, &links[0].token, 101, "").0, 429);
     assert_eq!(links[0].guests().len(), LINK_STREAMS);
     streams.extend((LINK_STREAMS..LISTENER_STREAMS - 1).map(|i| admit(1, i).expect("second link")));
     let last = std::thread::scope(|scope| {
@@ -122,8 +124,7 @@ fn writer_capacity_is_shared_across_links_and_released_on_drop() {
     });
     assert_eq!(last.len(), 1);
     assert_eq!(links[2].guests().len(), 1);
-    let route = format!("/design/{id}/live");
-    assert_eq!(request(&viewer, "GET", viewer.host(), &route, &links[2].token, 101, "").0, 429);
+    assert_eq!(request(&viewer, "GET", viewer.host(), &route, &links[2].token, 101, "").0, 503);
     drop(last);
     assert!(links[2].guests().is_empty());
     assert!(event(&mut join(&viewer, &links[2], 101)).is_some());
@@ -213,6 +214,64 @@ fn unused_and_hidden_styles_do_not_authorize_picture_bytes() {
     assert_eq!(get(&other), 404);
     link.show(revision, &visible, Vec::new, [0.; 2]);
     assert_eq!(get(&other), 200);
+}
+
+#[test]
+fn a_boxless_layer_allows_its_painted_children_but_not_its_background() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sheet.db");
+    let db = Db::open(&path).expect("db");
+    let id = db.create("Shared").expect("design").id;
+    let picture = include_bytes!("../../../sheet-shaders/data/noise.png");
+    let child = db.create_asset(Some(&id), "child", "image/png", picture).expect("child");
+    let wrapper = db.create_asset(Some(&id), "wrapper", "image/png", picture).expect("wrapper");
+    let html = format!("<div style='display:contents;opacity:0;background-image:url(asset:{wrapper})'><img src='asset:{child}' width='40' height='40'></div>");
+    let doc = db.live_document(&id).expect("initial").1;
+    let plan = doc.import_html(&html, html::Target::Append { parent: None }).expect("import");
+    db.apply(&id, 0, &Transaction::new("Insert", plan.operations), "test").expect("insert");
+    let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
+    let link = share(&viewer, &id);
+    let get = |asset: &str| request(&viewer, "GET", viewer.host(), &format!("/design/{id}/image"), &link.token, 0, &format!("asset:{asset}")).0;
+    assert_eq!(get(&child), 200);
+    assert_eq!(get(&wrapper), 404);
+}
+
+#[test]
+fn guest_container_queries_use_the_intrinsic_height_of_pictures() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sheet.db");
+    let db = Db::open(&path).expect("db");
+    let id = db.create("Shared").expect("design").id;
+    let picture = include_bytes!("../../../sheet-shaders/data/noise.png");
+    let first = db.create_asset(Some(&id), "first", "image/png", picture).expect("first");
+    let tall = db.create_asset(Some(&id), "tall", "image/png", picture).expect("tall");
+    let short = db.create_asset(Some(&id), "short", "image/png", picture).expect("short");
+    let html = format!("<style>
+        .caption {{height:1px;background-image:url(asset:{short})}}
+        @container (min-height:32px) {{.caption {{background-image:url(asset:{tall})}}}}
+        </style><div style='width:300px;height:340px'><div style='container-type:size;width:300px'><img style='display:block' src='asset:{first}'><div class='caption'></div></div></div>");
+    let doc = db.live_document(&id).expect("initial").1;
+    let plan = doc.import_html(&html, html::Target::Append { parent: None }).expect("import");
+    db.apply(&id, 0, &Transaction::new("Insert", plan.operations), "test").expect("insert");
+    let doc = db.live_document(&id).expect("saved").1.for_guests();
+    let images = sheet_render::Images::supplied(|_| {});
+    let height = || {
+        let (styled, layout) = sheet_render::lay_out(&doc, &None, &images);
+        sheet_render::container_sizes(&styled, &layout)[&doc.index().children(&doc.roots[0])[0]].1
+    };
+    let before = height();
+    assert!(before < 32., "empty height: {before}");
+    let decoded = sheet_render::Images::embedded(Arc::new(|_| Some(picture.to_vec())));
+    let src = format!("asset:{first}");
+    images.supply(&src, decoded.get(&src));
+    let after = height();
+    assert!(after >= 32., "resolved height: {after}");
+    let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
+    let link = share(&viewer, &id);
+    let get = |asset: &str| request(&viewer, "GET", viewer.host(), &format!("/design/{id}/image"), &link.token, 0, &format!("asset:{asset}")).0;
+    assert_eq!(get(&first), 200);
+    assert_eq!(get(&tall), 200);
+    assert_eq!(get(&short), 404);
 }
 
 #[test]

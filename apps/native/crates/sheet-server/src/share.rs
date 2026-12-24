@@ -129,7 +129,7 @@ struct Design {
     wire: Mutex<Option<(Arc<Document>, Arc<Document>, Arc<str>)>>,
     git: Mutex<git::Seen>,
     remote: Mutex<image::Remote>,
-    sources: Mutex<Option<(Arc<Document>, image::Sources)>>,
+    sources: Mutex<image::Sources>,
     revoked: AtomicBool,
 }
 
@@ -357,6 +357,11 @@ impl State {
             _ if !self.accepts(&req) => error(404),
             Some((id, "live")) => match self.open_stream(db, &req, id) {
                 Ok(stream) => return stream.run(req),
+                Err(503) => {
+                    let mut busy = error(503);
+                    if let Some(h) = crate::header("Retry-After", "2") { busy.add_header(h); }
+                    busy
+                }
                 Err(status) => error(status),
             },
             Some((id, "image")) => match self.authorized(&req, id) {

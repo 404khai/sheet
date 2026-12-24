@@ -2245,6 +2245,20 @@ fn supplied_thumbnails_share_an_answer_and_settle_after_failure() {
 }
 
 #[test]
+fn a_later_supplied_thumbnail_reuses_the_best_ready_pixels() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let log = calls.clone();
+    let store = Images::supplied(move |_| { log.fetch_add(1, std::sync::atomic::Ordering::Relaxed); });
+    assert!(store.get("asset:photo").is_none());
+    store.supply("asset:photo", Some((rune::Pixels::from_rgba(256, 128, vec![255; 256 * 128 * 4]), (400., 200.))));
+    for side in [32, 64, 16] {
+        assert_eq!(store.thumb("asset:photo", side).expect("cached thumbnail").size(), (side, side / 2));
+    }
+    assert_eq!(store.get("asset:photo").expect("original").1, (400., 200.));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
 fn a_supplied_store_asks_once_and_lays_out_with_the_size_it_is_given() {
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = asked.clone();
