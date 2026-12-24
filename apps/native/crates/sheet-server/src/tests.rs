@@ -2607,6 +2607,26 @@ fn heavy_reads_take_fields_a_scope_and_a_budget() {
     let label_id = themed["namedIds"]["Label"].as_str().expect("label");
     let nested_css = read("getWebCSS", json!({"rootId":label_id}))["css"].as_str().expect("css").to_owned();
     assert!(nested_css.contains(".theme{--accent:green}") && nested_css.contains(".label{color:var(--accent)}") && !nested_css.contains(".other") && !nested_css.contains(".two"), "{nested_css}");
+
+    // Incoming sibling interactions (toggleClass / playAnimation) keep targeted rules, keyframes and their variables.
+    let interactive = tool("writeHtml", json!({"designId":design,"html":
+        "<style>:root{--pulse-bg:purple;--unused-bg:black}.active{color:red}@keyframes pulse{to{background:var(--pulse-bg)}}@keyframes unused{to{opacity:0}}</style><button data-name='Trigger'>Go</button><div data-name='Panel'>Body</div>"
+    }));
+    let trigger = interactive["namedIds"]["Trigger"].as_str().expect("trigger");
+    let panel = interactive["namedIds"]["Panel"].as_str().expect("panel");
+    tool("setInteractions", json!({"designId":design,"nodeId":trigger,"interactions":[
+        {"id":"a","trigger":{"kind":"click"},"action":{"kind":"toggleClass","target":panel,"class":"active"}},
+        {"id":"b","trigger":{"kind":"focus"},"action":{"kind":"playAnimation","target":panel,"name":"pulse"}}
+    ]}));
+    let panel_css = read("getWebCSS", json!({"rootId":panel}))["css"].as_str().expect("css").to_owned();
+    assert!(
+        panel_css.contains(".active{color:red}")
+            && panel_css.contains("@keyframes pulse")
+            && panel_css.contains("--pulse-bg:purple")
+            && !panel_css.contains("@keyframes unused")
+            && !panel_css.contains("--unused-bg"),
+        "{panel_css}"
+    );
     for (name, args) in [
         ("getWebDocument", json!({"fields":[]})),
         ("getWebDocument", json!({"fields":["revision"]})),

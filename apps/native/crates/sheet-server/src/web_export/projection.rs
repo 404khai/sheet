@@ -192,9 +192,21 @@ pub(super) fn scoped_css(doc: &Document, root: &str) -> String {
         if let Some(class) = element.attributes.get("class") {
             classes.extend(class.split_ascii_whitespace().map(Cow::Borrowed));
         }
+    }
+    let mut incoming_animations = Vec::<String>::new();
+    let mut id_set = None::<HashSet<&str>>;
+    for element in doc.nodes.values().filter_map(Node::as_element) {
+        if !element.attributes.contains_key(sheet_model::interactions::ATTRIBUTE) { continue; }
+        let set = id_set.get_or_insert_with(|| ids.iter().copied().collect());
         for interaction in doc.interactions(&element.id) {
-            if let Action::ToggleClass { class, .. } = interaction.action {
-                classes.insert(Cow::Owned(class));
+            match interaction.action {
+                Action::ToggleClass { target, class } if set.contains(target.as_str()) => {
+                    classes.insert(Cow::Owned(class));
+                }
+                Action::PlayAnimation { target, name } if set.contains(target.as_str()) => {
+                    incoming_animations.push(name);
+                }
+                _ => {}
             }
         }
     }
@@ -250,8 +262,9 @@ pub(super) fn scoped_css(doc: &Document, root: &str) -> String {
                 }
             }
         }
+        pending.extend(incoming_animations.iter().map(String::as_str));
         if !doc.instances.is_empty() {
-            let id_set: HashSet<&str> = ids.iter().copied().collect();
+            let id_set = id_set.get_or_insert_with(|| ids.iter().copied().collect());
             for instance in doc.instances.values().filter(|i| id_set.contains(i.root_id.as_str())) {
                 pending.extend(instance.props.values().filter_map(|prop| prop.as_text()));
                 for patch in instance.overrides.values() {
