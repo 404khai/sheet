@@ -2271,3 +2271,30 @@ fn a_supplied_store_asks_once_and_lays_out_with_the_size_it_is_given() {
     assert_ne!(images.generation(), before);
     assert_eq!(images.get("asset:0").map(|(_, size)| size), Some((40., 20.)));
 }
+
+
+fn moni60_import(html: &str) -> Document {
+    let doc = Document::empty("moni60", "MONI-60", 0.);
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    doc.apply(&sheet_model::Transaction::new("MONI-60", plan.operations)).expect("insert").document
+}
+
+/// `transform-origin: 0 0` must pivot about the top-left corner (CSS Transforms 1 §2.2), not the
+/// center the `%`-only parser falls back to.
+#[test]
+fn moni60_transform_origin_zero_rotates_about_the_top_left() {
+    let doc = moni60_import(
+        "<div style='width:300px;height:300px;background:#fff'>\
+         <div style='position:absolute;left:20px;top:20px;width:200px;height:80px;background:#000;transform-origin:0 0;transform:rotate(90deg)'></div></div>",
+    );
+    let root = doc.roots.first().cloned().expect("one root");
+    let o = CaptureOptions { root: Some(&root), width: 300., pixel_ratio: 1.0, format: ImageFormat::Png, images: no_images() };
+    let img = match capture(Arc::new(doc), &o) {
+        Ok(c) => image::load_from_memory(&c.bytes).expect("png").to_rgba8(),
+        Err(e) => panic!("capture: {e}"),
+    };
+    let ink = img.get_pixel(10, 100).0;
+    assert!(ink[..3].iter().all(|c| *c < 60), "rotated about 0 0, ink covers x 0..20, y 20..220 (got {ink:?})");
+    let empty = img.get_pixel(120, 100).0;
+    assert!(empty[..3].iter().all(|c| *c > 200), "nothing paints at x 120 (got {empty:?})");
+}

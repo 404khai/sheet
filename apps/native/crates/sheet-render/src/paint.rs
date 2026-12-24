@@ -25,6 +25,8 @@ use record::{Frame, Leaf, Op, Text};
 /// `transform` list composed into one 2×3 matrix about `transform-origin`.
 pub struct BoxTransform {
     pub(crate) pivot: [f32; 2],
+    /// The resolved origin as fractions of the box, for Rune's `origin`.
+    pub(crate) origin: [f32; 2],
     /// `[a, b, c, d, e, f]`, mapping `(x, y)` relative to `pivot` to `(a x + c y + e, b x + d y + f)`.
     pub(crate) matrix: [f32; 6],
 }
@@ -43,8 +45,9 @@ impl BoxTransform {
         Self::of(rect, style.transforms(), style.transform_origin())
     }
 
-    pub(crate) fn of(rect: [f32; 4], transforms: &[Transform], origin: [f32; 2]) -> Self {
+    pub(crate) fn of(rect: [f32; 4], transforms: &[Transform], origin: [Length; 2]) -> Self {
         let [x, y, w, h] = rect;
+        let resolved = [origin[0].resolve(w).unwrap_or(w * 0.5), origin[1].resolve(h).unwrap_or(h * 0.5)];
         let matrix = transforms.iter().fold(Self::IDENTITY, |m, transform| {
             let next = match *transform {
                 Transform::Translate(tx, ty) => [1.0, 0.0, 0.0, 1.0, tx.resolve(w).unwrap_or(0.0), ty.resolve(h).unwrap_or(0.0)],
@@ -59,7 +62,8 @@ impl BoxTransform {
             multiply(m, next)
         });
         Self {
-            pivot: [x + w * origin[0], y + h * origin[1]],
+            pivot: [x + resolved[0], y + resolved[1]],
+            origin: [if w != 0.0 { resolved[0] / w } else { 0.5 }, if h != 0.0 { resolved[1] / h } else { 0.5 }],
             matrix: if matrix.iter().all(|v| v.is_finite()) { matrix } else { Self::IDENTITY },
         }
     }
@@ -74,12 +78,12 @@ impl BoxTransform {
     }
 
     /// Applies this transform to a rune element.
-    pub(crate) fn apply(&self, e: El, origin: [f32; 2]) -> El {
+    pub(crate) fn apply(&self, e: El) -> El {
         let e = match self.similarity() {
             Some(s) => e.scale(s.scale).rotate(s.rotation).offset(s.offset[0], s.offset[1]),
             None => e.transform_matrix(self.matrix),
         };
-        e.origin(origin[0], origin[1])
+        e.origin(self.origin[0], self.origin[1])
     }
 
     pub fn project(&self, [x, y]: [f32; 2]) -> [f32; 2] {
@@ -1722,7 +1726,7 @@ impl Paint<'_> {
         }
         if !b.anonymous && !s.transforms().is_empty() {
             let transform = BoxTransform::new(b.rect, s);
-            e = transform.apply(e, s.transform_origin());
+            e = transform.apply(e);
         }
         if let Some(wrapper) = id.and_then(live) {
             e = wrapper.child(e);
@@ -1894,7 +1898,7 @@ impl Paint<'_> {
             e = wrap(id, rect, group.clips, e);
         }
         if !b.anonymous && let Some(transform) = group.transform {
-            e = transform.apply(e, s.transform_origin());
+            e = transform.apply(e);
         }
         if let Some(wrapper) = id.and_then(live) {
             e = wrapper.child(e);

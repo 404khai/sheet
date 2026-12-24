@@ -620,7 +620,7 @@ fn union_aabb(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
 
-fn transform_aabb(rect: [f32; 4], aabb: [f32; 4], transforms: &[Transform], origin: [f32; 2]) -> [f32; 4] {
+fn transform_aabb(rect: [f32; 4], aabb: [f32; 4], transforms: &[Transform], origin: [Length; 2]) -> [f32; 4] {
     let [rx, ry, rw, rh] = rect;
     let mut m = [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0];
     for t in transforms {
@@ -646,8 +646,8 @@ fn transform_aabb(rect: [f32; 4], aabb: [f32; 4], transforms: &[Transform], orig
     if !m.iter().all(|v| v.is_finite()) {
         return aabb;
     }
-    let px = rx + rw * origin[0];
-    let py = ry + rh * origin[1];
+    let px = rx + origin[0].resolve(rw).unwrap_or(rw * 0.5);
+    let py = ry + origin[1].resolve(rh).unwrap_or(rh * 0.5);
     let proj = |[x, y]: [f32; 2]| {
         let (dx, dy) = (x - px, y - py);
         [px + m[0] * dx + m[2] * dy + m[4], py + m[1] * dx + m[3] * dy + m[5]]

@@ -568,7 +568,7 @@ pub struct EffectsStyle {
     /// `filter: drop-shadow(…)` layers, drawn under the shape itself.
     pub drop_shadows: Vec<Shadow>,
     pub transforms: Vec<Transform>,
-    pub transform_origin: [f32; 2],
+    pub transform_origin: [Length; 2],
     pub filter_blur: f32,
     /// `filter: brightness(…)` as a factor; 1 leaves colours unchanged.
     pub brightness: f32,
@@ -600,7 +600,7 @@ impl Default for EffectsStyle {
             text_shadows: Vec::new(),
             drop_shadows: Vec::new(),
             transforms: Vec::new(),
-            transform_origin: [0.5, 0.5],
+            transform_origin: [Length::pct(50.0); 2],
             filter_blur: 0.0,
             brightness: 1.0,
             backdrop_blur: 0.0,
@@ -791,8 +791,8 @@ impl ComputedStyle {
     }
 
     #[inline]
-    pub fn transform_origin(&self) -> [f32; 2] {
-        self.effects.as_deref().map_or([0.5, 0.5], |e| e.transform_origin)
+    pub fn transform_origin(&self) -> [Length; 2] {
+        self.effects.as_deref().map_or([Length::pct(50.0); 2], |e| e.transform_origin)
     }
 
     #[inline]
@@ -1417,16 +1417,8 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                 }
             }
             "transform-origin" => {
-                let mut o = [0.5, 0.5];
-                for (i, w) in split_ws(v).into_iter().take(2).enumerate() {
-                    o[i] = match w {
-                        "left" | "top" => 0.0,
-                        "right" | "bottom" => 1.0,
-                        "center" => 0.5,
-                        x => x.strip_suffix('%').and_then(|p| p.parse::<f32>().ok()).map(|p| p / 100.0).unwrap_or(0.5),
-                    };
-                }
-                if o != [0.5, 0.5] || s.effects.is_some() {
+                let o = parse_position(v, &u);
+                if o != [Length::pct(50.0); 2] || s.effects.is_some() {
                     s.effects_mut().transform_origin = o;
                 }
             }
