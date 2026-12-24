@@ -11,6 +11,7 @@ use sheet_model::{Document, Node, Operation, Transaction};
 
 use sheet_render::ImageFormat;
 
+use crate::budget;
 use crate::canvas_tools::{check_selection_args, discovery, selection_guard};
 use crate::presence::{Activity, Agent, Commit, FramePlacement, Intent, Phase, Presence, Target as CanvasTarget};
 
@@ -727,9 +728,15 @@ impl Call<'_> {
                 if args.get("nodeIds").is_some() && (root.is_some() || args["nodesOnly"] == false || discovery::paging_requested(args)) {
                     return Err(ToolError("For exact `nodeIds`, omit rootId, nodesOnly:false and paging options.".into()));
                 }
-                if !nodes_only && discovery::paging_requested(args) {
+                if !nodes_only && ["limit", "cursor"].iter().any(|key| args.get(key).is_some()) {
                     return Err(ToolError("Pass `nodesOnly:true` and `rootId` for a paged inspection.".into()));
                 }
+                if nodes_only && args.get("fields").is_some() {
+                    return Err(ToolError("`nodesOnly` and `nodeIds` already return only nodes. Omit `fields`, or omit them to choose fields.".into()));
+                }
+                // Checked first, so a bad request fails even when nothing changed.
+                let fields = budget::Fields::from_args(&document, args)?.map(|f| f.names);
+                let max = if nodes_only { None } else { budget::limit(args)? };
                 if let Some(previous) = args.get("ifChangedSince") {
                     let previous = previous.as_i64().filter(|rev| *rev >= 0).ok_or("Pass a non-negative `ifChangedSince` revision.")?;
                     if previous == revision && args.get("cursor").is_none() {
@@ -748,17 +755,26 @@ impl Call<'_> {
                 };
                 #[derive(serde::Serialize)]
                 #[serde(rename_all = "camelCase")]
-                struct Ready<'a> {
+                struct Ready<'a, T> {
                     status: &'static str,
                     design_id: &'a str,
                     name: String,
                     revision: i64,
-                    document: &'a Document,
+                    document: T,
                 }
-                document_block(&Ready { status: "ready", design_id: id, name, revision, document: &document })
+                let block = match fields {
+                    Some(names) => document_block(&Ready { status: "ready", design_id: id, name, revision, document: budget::Fields { doc: &document, names } }),
+                    None => document_block(&Ready { status: "ready", design_id: id, name, revision, document: &*document }),
+                }?;
+                let bytes = block[CONTENT_KEY][0]["text"].as_str().map_or(0, str::len);
+                match max.filter(|&max| bytes > max) {
+                    Some(max) => budget::too_large(&document, revision, args, bytes, max, "Scope with rootId, choose fields, page one subtree with nodesOnly, or raise maxBytes."),
+                    None => Ok(block),
+                }
             }
             "getWebHTML" => {
                 let (document, revision) = load(db, str_arg(args, "designId")?)?;
+                let max = budget::limit(args)?;
                 let html = match discovery::optional_id(args, "rootId")? {
                     Some(root) => {
                         check_subtree_root(&document, root)?;
@@ -766,11 +782,28 @@ impl Call<'_> {
                     }
                     None => document.to_html(),
                 };
-                Ok(json!({ "revision": revision, "html": html }))
+                let bytes = html.len();
+                match max.filter(|&max| bytes > max) {
+                    Some(max) => budget::too_large(&document, revision, args, bytes, max, "Scope with rootId, or raise maxBytes."),
+                    None => Ok(json!({ "revision": revision, "html": html })),
+                }
             }
             "getWebCSS" => {
                 let (document, revision) = load(db, str_arg(args, "designId")?)?;
-                Ok(json!({ "revision": revision, "css": document.to_css() }))
+                let max = budget::limit(args)?;
+                let css = match discovery::optional_id(args, "rootId")? {
+                    Some(root) => {
+                        let mut scoped = subtree(&document, root)?;
+                        crate::web_export::used_css(&mut scoped);
+                        scoped.to_css()
+                    }
+                    None => document.to_css(),
+                };
+                let bytes = css.len();
+                match max.filter(|&max| bytes > max) {
+                    Some(max) => budget::too_large(&document, revision, args, bytes, max, "Scope with rootId, or raise maxBytes."),
+                    None => Ok(json!({ "revision": revision, "css": css })),
+                }
             }
             "applyWebTransaction" => self.apply_web_transaction(args),
             "getPlayState" => {

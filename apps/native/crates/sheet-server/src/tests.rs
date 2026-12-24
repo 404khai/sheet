@@ -2547,3 +2547,56 @@ fn a_replacement_agent_under_a_reused_name_is_noted_on_the_next_read() {
     assert_eq!(notes(&observer), 1, "a new session took the released name");
     assert_eq!(notes(&observer), 0);
 }
+
+#[test]
+fn heavy_reads_take_fields_a_scope_and_a_budget() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    let tool = |name: &str, args: Value| {
+        let (value, err) = call(addr, &sid, name, args);
+        assert!(!err, "{name}: {value}");
+        value
+    };
+    let design = tool("createDesign", json!({"name":"Budget"}))["id"].clone();
+    let write = |class: &str| tool("writeHtml", json!({"designId":design,"html":format!(
+        "<style>:root{{--{class}:red;--{class}-idle:blue}}.{class}{{color:var(--{class})}}</style><main data-name='{class}'><p class='{class}'>{}</p></main>", "Copy ".repeat(200),
+    )}))["rootIds"][0].as_str().expect("root").to_owned();
+    let (first, second) = (write("one"), write("two"));
+    let read = |name: &str, mut args: Value| { args["designId"] = design.clone(); tool(name, args) };
+
+    let whole = read("getWebDocument", json!({}));
+    let some = read("getWebDocument", json!({"fields":["stylesheets","roots","roots"]}));
+    assert_eq!(some["revision"], whole["revision"]);
+    assert_eq!(some["document"], json!({"roots":whole["document"]["roots"],"stylesheets":whole["document"]["stylesheets"],"stylesheetOrder":whole["document"]["stylesheetOrder"]}));
+    let nodes = read("getWebDocument", json!({"rootId":first,"fields":["nodes"]}))["document"].clone();
+    assert_eq!(nodes.as_object().expect("document").len(), 1);
+    assert_eq!(nodes["nodes"].as_object().expect("nodes").len(), 3);
+
+    // A rule or variable the subtree cannot use is left out.
+    let css = read("getWebCSS", json!({"rootId":first}))["css"].as_str().expect("css").to_owned();
+    assert!(css.contains("--one:red") && css.contains(".one{") && !css.contains("two") && !css.contains("idle"), "{css}");
+    assert!(read("getWebCSS", json!({}))["css"].as_str().is_some_and(|css| css.contains(".two{") && css.contains("--one-idle")));
+
+    for name in ["getWebDocument", "getWebHTML"] {
+        let over = read(name, json!({"maxBytes":600}));
+        assert_eq!((&over["status"], &over["revision"]), (&json!("tooLarge"), &whole["revision"]), "{name}: {over}");
+        assert!(over["bytes"].as_u64() > Some(600) && over.to_string().len() <= 600, "{name}: {over}");
+        assert_eq!(over["layers"], json!([{"id":first,"name":"one","layers":3},{"id":second,"name":"two","layers":3}]), "{name}");
+        let within = read(name, json!({"maxBytes":100_000}));
+        assert_eq!(within, read(name, json!({})), "{name}");
+    }
+    for (name, args) in [
+        ("getWebDocument", json!({"fields":[]})),
+        ("getWebDocument", json!({"fields":["revision"]})),
+        ("getWebDocument", json!({"fields":["nodes"],"rootId":first,"nodesOnly":true})),
+        ("getWebDocument", json!({"cursor":"1.a"})),
+        ("getWebHTML", json!({"maxBytes":1})),
+        ("getWebCSS", json!({"maxBytes":"all"})),
+        ("getWebCSS", json!({"rootId":"nope"})),
+    ] {
+        let mut args = args;
+        args["designId"] = design.clone();
+        assert!(call(addr, &sid, name, args.clone()).1, "{name} {args}");
+    }
+}

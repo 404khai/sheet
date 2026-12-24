@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use crate::{Condition, Document, Namespace, Node, NodeId, Props, StyleSheet, frames, interactions};
+use crate::{Condition, Document, Namespace, Node, NodeId, Props, StyleRule, StyleSheet, frames, interactions};
 
 fn escape_text(s: &str, out: &mut String) {
     for c in s.chars() {
@@ -227,8 +227,9 @@ impl Document {
     }
 
     /// Every stylesheet in cascade order; rules sharing conditions share one at-rule block.
+    /// A declaration that a later rule repeats exactly is written once, where it takes effect.
     pub fn to_css(&self) -> String {
-        self.ordered_stylesheets().into_iter().map(sheet_css).collect()
+        sheets_css(&self.ordered_stylesheets().into_iter().map(StyleSheet::ordered_rules).collect::<Vec<_>>())
     }
 
     /// Every stylesheet but Sheet's Tailwind ones, which real Tailwind replaces.
@@ -237,13 +238,14 @@ impl Document {
     }
 
     pub(crate) fn browser_css(&self, tailwind: bool) -> String {
-        self.ordered_stylesheets().into_iter().filter(|s| !tailwind || s.name != crate::tailwind::BASE_STYLESHEET).map(|sheet| {
-            if !tailwind || sheet.name != crate::tailwind::STYLESHEET {
-                return sheet_css(sheet);
+        let sheets: Vec<_> = self.ordered_stylesheets().into_iter().filter(|s| !tailwind || s.name != crate::tailwind::BASE_STYLESHEET).map(|sheet| {
+            let mut rules = sheet.ordered_rules();
+            if tailwind && sheet.name == crate::tailwind::STYLESHEET {
+                rules.retain(|r| r.conditions.iter().any(|c| matches!(c, Condition::Keyframes { .. })));
             }
-            let rules: Vec<_> = sheet.ordered_rules().into_iter().filter(|r| r.conditions.iter().any(|c| matches!(c, Condition::Keyframes { .. }))).collect();
-            rule_css(&rules)
-        }).collect()
+            rules
+        }).collect();
+        sheets_css(&sheets)
     }
 
     /// A self-contained page: the document's CSS (scoped as the editor scopes it) and DOM.
@@ -338,25 +340,43 @@ fn prelude(c: &Condition) -> String {
     }
 }
 
-fn sheet_css(sheet: &StyleSheet) -> String {
-    rule_css(&sheet.ordered_rules())
+type Declaration<'a> = (&'a str, &'a [Condition], &'a str, &'a str);
+
+/// The last rule to make each declaration under one selector and one set of conditions. An
+/// earlier copy can never win, since only the order of the two differs. Keyframes are left out:
+/// a later `@keyframes` replaces an earlier one whole.
+fn last_declared<'a>(rules: impl Iterator<Item = &'a StyleRule>) -> HashMap<Declaration<'a>, usize> {
+    let mut last = HashMap::new();
+    for (at, rule) in rules.enumerate() {
+        for (name, value) in &rule.declarations {
+            last.insert((rule.selector.as_str(), rule.conditions.as_slice(), &**name, value.as_str()), at);
+        }
+    }
+    last
 }
 
-fn rule_css(rules: &[&crate::StyleRule]) -> String {
+fn sheets_css(sheets: &[Vec<&StyleRule>]) -> String {
+    let last = last_declared(sheets.iter().flatten().copied());
     let mut out = String::new();
-    let mut i = 0;
-    while i < rules.len() {
-        let conditions = &rules[i].conditions;
-        let mut j = i;
-        let mut inner = String::new();
-        while j < rules.len() && &rules[j].conditions == conditions {
-            let styles = &rules[j].declarations;
-            let css = declarations(styles);
-            inner.push_str(&format!("{}{{{css}}}", rules[j].selector));
-            j += 1;
+    let mut at = 0;
+    for rules in sheets {
+        for run in rules.chunk_by(|a, b| a.conditions == b.conditions) {
+            let conditions = &run[0].conditions;
+            let keyframes = conditions.iter().any(|c| matches!(c, Condition::Keyframes { .. }));
+            let mut inner = String::new();
+            for rule in run {
+                let kept: Vec<_> = rule.declarations.iter()
+                    .filter(|(name, value)| keyframes || last[&(rule.selector.as_str(), conditions.as_slice(), &***name, value.as_str())] == at)
+                    .map(|(name, value)| format!("{name}:{value}")).collect();
+                if !kept.is_empty() || rule.declarations.is_empty() {
+                    inner.push_str(&format!("{}{{{}}}", rule.selector, kept.join(";")));
+                }
+                at += 1;
+            }
+            if !inner.is_empty() {
+                out.push_str(&conditions.iter().rev().fold(inner, |wrapped, c| format!("{}{{{wrapped}}}", prelude(c))));
+            }
         }
-        out.push_str(&conditions.iter().rev().fold(inner, |wrapped, c| format!("{}{{{wrapped}}}", prelude(c))));
-        i = j;
     }
     out
 }

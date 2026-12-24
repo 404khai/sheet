@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+mod budget;
 mod canvas_layout;
 pub mod canvas_tools;
 mod comment_tools;

@@ -103,6 +103,11 @@ pub fn export(
     Ok(Export { code, fonts, warnings })
 }
 
+/// Drops the rules that cannot match a layer of `doc` and the variables nothing left uses.
+pub(crate) fn used_css(doc: &mut Document) {
+    projection::compact(doc, Styling::Inline, false);
+}
+
 /// Check the same active text styles as an HTML export, without reading any image assets.
 pub fn font_requirements(doc: &Document, root: Option<&str>, embed_fonts: bool) -> Result<Vec<FontRequirement>, String> {
     let projected = project(doc, root, false)?;
