@@ -4,7 +4,7 @@ const API = 'https://api.github.com'
 const NAME = new URL(REPO).pathname.slice(1)
 const CACHE_KEY = 'sheet-site:contributors'
 const FRESH_MS = 5 * 60_000
-const excluded = new Set(['claude', 'capy-ai', 'cursoragent', 'cursor', 'lasseglv'])
+const excluded = new Set(['claude', 'capy', 'capy-ai', 'cursoragent', 'cursor', 'lasseglv'])
 
 type Account = { login: string; avatar_url: string; type: string }
 export type Contributor = { login: string; avatar: string; score: number }

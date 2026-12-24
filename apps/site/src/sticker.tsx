@@ -2,7 +2,7 @@ import { motion, useMotionValue, useReducedMotion, useTransform, type MotionStyl
 import { useRef, type ReactNode } from 'react'
 import './sticker.css'
 
-export function Sticker({ name, children, style }: { name: 'pointer' | 'chat' | 'plane'; children?: ReactNode; style?: MotionStyle }) {
+export function Sticker({ name, children, style }: { name: 'pointer' | 'chat' | 'plane' | 'star' | 'heart'; children?: ReactNode; style?: MotionStyle }) {
   const reduce = useReducedMotion()
   return (
     <motion.span
@@ -19,7 +19,7 @@ export function Sticker({ name, children, style }: { name: 'pointer' | 'chat' | 
       transition={{ type: 'spring', stiffness: 530, damping: 30 }}
     >
       <span className="sticker-art">
-        <img src={`/art/stickers/${name}.webp`} draggable={false} loading={name === 'plane' ? 'lazy' : 'eager'} alt="" />
+        <img src={`/art/stickers/${name}.webp`} draggable={false} loading={name === 'pointer' || name === 'chat' ? 'eager' : 'lazy'} alt="" />
         {children}
       </span>
     </motion.span>

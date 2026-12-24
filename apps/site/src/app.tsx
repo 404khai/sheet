@@ -214,9 +214,9 @@ export function App() {
           <Handoff />
         </div>
         <Questions />
+        <Credits />
         <Closing onDownload={open} />
       </main>
-      <Credits />
       {downloading && <DownloadDialog initial={platform ?? 'macOS'} onClose={() => setDownloading(false)} />}
     </>
   )

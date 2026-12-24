@@ -1,5 +1,9 @@
 import { useEffect, useState } from 'react'
 import { getContributors, isFresh, pullRequestsBy, readContributors } from './contributors'
+import { REPO } from './download'
+import { Icon } from './icons'
+import { GitHubMark } from './marks'
+import { Sticker } from './sticker'
 import './credits.css'
 
 export function Credits() {
@@ -28,18 +32,37 @@ export function Credits() {
 
   if (!people.length) return null
   return (
-    <footer className="credits">
-      <h2 id="credits-title">Made by our contributors</h2>
+    <section className="credits" id="contributors" aria-labelledby="credits-title">
+      <div className="credits-heading">
+        <Sticker name="star">
+          <svg viewBox="0 0 56 45" aria-hidden="true">
+            <path d="M44 22 Q39 12 37 4 M29 30 Q20 22 12 19 M21 42 Q12 39 4 40" />
+          </svg>
+        </Sticker>
+        <h2 id="credits-title">Meet our <span>contributors.
+          <svg viewBox="0 0 320 20" aria-hidden="true">
+            <path d="M4 14C84 1 230 0 314 9C286 8 221 11 189 17" />
+          </svg>
+        </span></h2>
+        <Sticker name="heart">
+          <svg viewBox="0 0 50 46" aria-hidden="true">
+            <path d="M6 19 Q9 9 13 4 M19 27 Q28 15 37 11 M27 40 Q39 35 46 35" />
+          </svg>
+        </Sticker>
+      </div>
       <ul aria-labelledby="credits-title">
         {people.map(({ login, avatar }) => (
           <li key={login}>
             <a href={pullRequestsBy(login)} aria-label={`${login}'s pull requests`}>
-              <img src={`${avatar}${avatar.includes('?') ? '&' : '?'}s=88`} width="44" height="44" loading="lazy" alt="" />
-              <span aria-hidden="true">{login}</span>
+              <img src={`${avatar}${avatar.includes('?') ? '&' : '?'}s=200`} width="92" height="92" loading="lazy" alt="" />
+              <span aria-hidden="true">@{login}</span>
             </a>
           </li>
         ))}
       </ul>
-    </footer>
+      <a className="credits-join" href={REPO}>
+        <GitHubMark /> Contribute on GitHub <Icon name="external" />
+      </a>
+    </section>
   )
 }
