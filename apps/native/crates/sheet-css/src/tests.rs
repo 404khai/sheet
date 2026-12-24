@@ -252,6 +252,23 @@ fn guest_selectors_keep_title_and_alt_matches_without_their_values() {
 }
 
 #[test]
+fn guest_markers_avoid_case_and_escape_normalized_selectors() {
+    let base = Document::empty("private", "Shared", 0.);
+    let html = r#"<style>
+        [title] {color:#123456}
+        [DATA-SHEET-GUEST-MATCH-0] {color:#654321}
+        :is([data\-sheet\-guest\-match-1]) {color:#112233}
+        </style><div title="card"></div>"#;
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let original = base.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let guest = crate::selector::guest_document(&original);
+    for d in [&original, &guest] {
+        let tree = StyledTree::build(d, &d.roots, Env { viewport: (640., 360.) });
+        assert_eq!(tree.nodes[tree.by_id[&d.roots[0]]].style.color.to_hex(), "#123456");
+    }
+}
+
+#[test]
 fn nth_child_of_counts_only_matching_siblings() {
     let base = doc();
     let html = "<style>.row > :nth-child(2 of .item){color:#123456}</style><div class='row'><p class='item'>A</p><p class='other'>B</p><p class='item'>C</p></div>";

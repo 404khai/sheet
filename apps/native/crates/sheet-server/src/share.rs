@@ -2,11 +2,11 @@
 //! Each tab owns a revocable link. Neither a design ID nor another tab's
 //! credential grants access to a design. Guests hold one stream each, which
 //! carries the design's drawable layers and then every change to them.
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,8 @@ mod tests;
 const GUEST_TTL: Duration = Duration::from_secs(18);
 const WORKERS: usize = 8;
 const MAX_STREAMS: usize = 4;
+const LINK_STREAMS: usize = 32;
+const LISTENER_STREAMS: usize = 64;
 // Other processes and link revocation do not signal local commits.
 const RECHECK: Duration = Duration::from_millis(250);
 
@@ -79,6 +81,7 @@ impl Room {
 
     /// A guest with an open stream. Leaving the last one frees the name at once.
     fn join(&mut self, key: &str, now: Instant) -> Option<Guest> {
+        if self.0.iter().map(|v| v.streams).sum::<usize>() >= LINK_STREAMS { return None; }
         let guest = self.visit(key, now)?;
         let visitor = self.0.iter_mut().find(|v| v.key == key).filter(|v| v.streams < MAX_STREAMS)?;
         visitor.streams += 1;
@@ -104,9 +107,8 @@ struct State {
     links: Mutex<HashMap<String, Arc<Design>>>,
     stopped: AtomicBool,
     accent: Mutex<String>,
-    streams: AtomicUsize,
     /// Signalled when the first stream opens, so a library nobody views is never polled.
-    joined: (Mutex<()>, Condvar),
+    streams: (Mutex<usize>, Condvar),
 }
 
 pub struct Link {
@@ -126,7 +128,7 @@ struct Design {
     /// The last change written out, which guests at the same point share.
     wire: Mutex<Option<(Arc<Document>, Arc<Document>, Arc<str>)>>,
     git: Mutex<git::Seen>,
-    remote: Mutex<VecDeque<(String, Arc<[u8]>)>>,
+    remote: Mutex<image::Remote>,
     revoked: AtomicBool,
 }
 
@@ -177,8 +179,7 @@ impl Viewer {
             links: Mutex::default(),
             stopped: AtomicBool::new(false),
             accent: Mutex::new("mono".into()),
-            streams: AtomicUsize::new(0),
-            joined: Default::default(),
+            streams: Default::default(),
         });
         let viewer = Self { state, server };
         let open = || Db::open_worker(path).map_err(|_| "Could not open the design library. Reopen this file and try again.");
@@ -188,14 +189,16 @@ impl Viewer {
         let (db, state) = (open()?, viewer.state.clone());
         std::thread::Builder::new().name("sheet-viewer-git".into()).spawn(move || state.follow_git(&db))
             .map_err(|_| "Could not start live updates. Close unused tabs and try again.")?;
+        let downloads = image::workers(&viewer.state, open)?;
         for _ in 0..WORKERS {
             let db = open()?;
             let state = viewer.state.clone();
             let server = viewer.server.clone();
+            let downloads = downloads.clone();
             std::thread::Builder::new().name("sheet-viewer".into()).spawn(move || {
                 while !state.stopped.load(Ordering::Acquire) {
                     let Ok(req) = server.recv() else { break };
-                    state.respond(&db, req);
+                    state.respond(&db, req, &downloads);
                 }
             }).map_err(|_| "Could not start the viewer. Close unused tabs and try again.")?;
         }
@@ -269,10 +272,13 @@ impl Drop for Link {
 impl Drop for Viewer {
     fn drop(&mut self) {
         self.state.stopped.store(true, Ordering::Release);
-        let waiting = lock(&self.state.joined.0);
-        self.state.joined.1.notify_all();
+        let waiting = lock(&self.state.streams.0);
+        self.state.streams.1.notify_all();
         drop(waiting);
-        for design in lock(&self.state.links).values() { design.touch(); }
+        for design in lock(&self.state.links).values() {
+            design.revoked.store(true, Ordering::Release);
+            design.touch();
+        }
         for _ in 0..WORKERS { self.server.unblock(); }
     }
 }
@@ -339,26 +345,28 @@ impl State {
         lock(&self.links).get(token).filter(|d| d.target.design == id).cloned()
     }
 
-    fn respond(self: &Arc<Self>, db: &Db, req: Request) {
-        let live = self.accepts(&req).then(|| req.url().strip_prefix("/design/")?.strip_suffix("/live")).flatten().map(str::to_owned);
-        let reply = match live {
-            Some(id) => match self.open_stream(db, &req, &id) {
+    fn respond(self: &Arc<Self>, db: &Db, req: Request, downloads: &image::Downloads) {
+        let action = req.url().strip_prefix("/design/").and_then(|p| p.split_once('/'));
+        let reply = match action {
+            _ if !self.accepts(&req) => error(404),
+            Some((id, "live")) => match self.open_stream(db, &req, id) {
                 Ok(stream) => return stream.run(req),
                 Err(status) => error(status),
             },
-            None => self.handle(db, &req),
+            Some((id, "image")) => match self.authorized(&req, id) {
+                Some(design) => return design.image(db, req, downloads),
+                None => error(403),
+            },
+            _ => self.handle(&req),
         };
         if !self.stopped.load(Ordering::Acquire) {
             let _ = req.respond(reply);
         }
     }
 
-    fn handle(&self, db: &Db, req: &Request) -> Reply {
+    fn handle(&self, req: &Request) -> Reply {
         static JS: OnceLock<Arc<[u8]>> = OnceLock::new();
         static WASM: OnceLock<Arc<[u8]>> = OnceLock::new();
-        if !self.accepts(req) {
-            return error(404);
-        }
         let url = req.url();
         match url.split_once('?').map_or(url, |(path, _)| path) {
             "/viewer.js" => return packed("text/javascript", JS.get_or_init(|| include_bytes!("../viewer/viewer.js.gz").as_slice().into()).clone()),
@@ -378,20 +386,13 @@ impl State {
         if valid_id(path) {
             return reply(200, "text/html; charset=utf-8", &include_bytes!("../viewer/index.html")[..]);
         }
-        let Some((id, action)) = path.split_once('/') else { return error(404) };
-        let Some(design) = self.authorized(req, id) else { return error(403) };
-        if !matches!(db.live_design_revision(id), Ok(Some(_))) { return error(410); }
-        let response = match action {
-            "image" => header(req, "X-Sheet-Image").map_or_else(|| error(400), |src| design.image(db, src)),
-            _ => error(404),
-        };
-        if design.revoked.load(Ordering::Acquire) { error(410) } else { response }
+        error(404)
     }
 
     fn wait_for_guests(&self) {
-        let waiting = lock(&self.joined.0);
-        let idle = |_: &mut ()| self.streams.load(Ordering::Acquire) == 0 && !self.stopped.load(Ordering::Acquire);
-        drop(self.joined.1.wait_while(waiting, idle).unwrap_or_else(|e| e.into_inner()));
+        let waiting = lock(&self.streams.0);
+        let idle = |count: &mut usize| *count == 0 && !self.stopped.load(Ordering::Acquire);
+        drop(self.streams.1.wait_while(waiting, idle).unwrap_or_else(|e| e.into_inner()));
     }
 
     fn viewed(&self) -> Vec<Arc<Design>> {

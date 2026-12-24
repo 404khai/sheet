@@ -67,6 +67,43 @@ fn an_asset_retry_remeasures_intrinsic_image_size_without_an_edit() {
 }
 
 #[test]
+fn restored_references_retry_stale_replies_but_not_missing_pictures() {
+    use std::sync::{Arc, Mutex};
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let record = asked.clone();
+    let images = Images::supplied(move |src| record.lock().expect("requests").push(src.to_owned()));
+    let mut v = Viewer::new(images, |_| {}, "mono".into());
+    let blank = Document::empty("local", "Studio", 0.);
+    let plan = blank.import_html("<img src='asset:portrait'><img src='asset:missing'>", html::Target::Append { parent: None }).expect("import");
+    let doc = blank.apply(&Transaction::new("Images", plan.operations)).expect("insert").document;
+    let hide = || Update { change: Change::between(&doc, &blank), ..Default::default() };
+    let restore = || Update { change: Change::between(&blank, &doc), ..Default::default() };
+    let count = |src: &str| asked.lock().expect("requests").iter().filter(|s| *s == src).count();
+    v.apply(Update { document: Some(Box::new(doc.clone())), ..Default::default() });
+    v.supply_image("asset:missing", None);
+    assert_eq!(count("asset:portrait"), 1);
+    v.apply_updates([hide(), restore()]);
+    v.stale_image("asset:portrait".into());
+    assert_eq!(count("asset:portrait"), 2);
+    v.stale_image("asset:portrait".into());
+    v.settle();
+    assert_eq!(count("asset:portrait"), 2);
+    v.apply(hide());
+    v.apply(restore());
+    assert_eq!(count("asset:portrait"), 3);
+    v.apply(hide());
+    v.stale_image("asset:portrait".into());
+    assert_eq!(count("asset:portrait"), 3);
+    v.apply(restore());
+    assert_eq!(count("asset:portrait"), 4);
+    v.supply_image("asset:portrait", Some((rune::Pixels::from_rgba(1, 1, vec![255; 4]), (40., 80.))));
+    assert!(v.settle());
+    let layout = &v.page.as_ref().expect("ready").layout;
+    assert_eq!(layout.boxes[layout.by_node[&doc.roots[0]]].rect[2..], [40., 80.]);
+    assert_eq!(count("asset:missing"), 1);
+}
+
+#[test]
 fn opening_a_page_retries_a_failed_shader_but_not_a_pending_one() {
     use std::rc::Rc;
     use std::cell::Cell;

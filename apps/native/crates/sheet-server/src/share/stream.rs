@@ -30,7 +30,7 @@ pub(super) struct Stream {
 impl Drop for Stream {
     fn drop(&mut self) {
         lock(&self.design.room).leave(&self.key);
-        self.state.streams.fetch_sub(1, Ordering::AcqRel);
+        *lock(&self.state.streams.0) -= 1;
         self.design.touch();
     }
 }
@@ -62,11 +62,16 @@ impl State {
         let design = self.authorized(req, id).ok_or(403u16)?;
         let key = header(req, "X-Sheet-Guest").filter(|k| valid_guest(k)).ok_or(400u16)?;
         design.refresh(db)?;
+        self.admit(design, key)
+    }
+
+    pub(super) fn admit(self: &Arc<Self>, design: Arc<Design>, key: &str) -> Result<Stream, u16> {
+        let mut count = lock(&self.streams.0);
+        if *count >= LISTENER_STREAMS { return Err(429); }
         let you = lock(&design.room).join(key, Instant::now()).ok_or(429u16)?.name;
-        self.streams.fetch_add(1, Ordering::AcqRel);
-        let waiting = lock(&self.joined.0);
-        self.joined.1.notify_all();
-        drop(waiting);
+        *count += 1;
+        self.streams.1.notify_all();
+        drop(count);
         design.touch();
         Ok(Stream { state: self.clone(), design, key: key.to_owned(), you })
     }

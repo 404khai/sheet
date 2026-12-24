@@ -1,5 +1,6 @@
 //! What a guest sees and how the owner's updates change it.
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use rune::Live;
@@ -35,6 +36,11 @@ pub enum Tab {
 
 type Ask = Arc<dyn Fn(&'static str)>;
 
+enum Stale {
+    Retrying,
+    WaitingForDocument,
+}
+
 pub struct Viewer {
     pub phase: Phase,
     pub reconnecting: bool,
@@ -42,6 +48,7 @@ pub struct Viewer {
     pub page: Option<PageView>,
     pub shaders: Shaders,
     pub images: Images,
+    stale: HashMap<String, Stale>,
     ask_shader: Ask,
     first: PageId,
     pub held: Held,
@@ -83,6 +90,7 @@ impl Viewer {
             page: None,
             shaders: Shaders::default(),
             images,
+            stale: HashMap::new(),
             ask_shader: Arc::new(ask_shader),
             first: None,
             held: Held::default(),
@@ -145,13 +153,43 @@ impl Viewer {
             }
             self.apply_status(update);
         }
+        if before.is_some() || retry_images {
+            for (src, state) in self.stale.drain() {
+                if matches!(state, Stale::WaitingForDocument) {
+                    self.images.forget(&src);
+                    retry_images = true;
+                }
+            }
+        }
         if let Some(before) = before {
             self.show_document(&before, retry_images);
-        } else if retry_images && let Some(page) = &self.page {
+        } else if retry_images {
+            self.retry_images();
+        }
+        shown
+    }
+
+    pub fn supply_image(&mut self, src: &str, image: Option<(rune::Pixels, (f32, f32))>) {
+        self.stale.remove(src);
+        self.images.supply(src, image);
+    }
+
+    pub fn stale_image(&mut self, src: String) {
+        if let Some(state) = self.stale.get_mut(&src) {
+            *state = Stale::WaitingForDocument;
+            self.images.supply(&src, None);
+        } else {
+            self.images.forget(&src);
+            self.stale.insert(src, Stale::Retrying);
+            self.retry_images();
+        }
+    }
+
+    fn retry_images(&mut self) {
+        if let Some(page) = &self.page {
             self.relayout(page.id.clone());
             self.sync_shaders();
         }
-        shown
     }
 
     fn apply_status(&mut self, update: Update) {

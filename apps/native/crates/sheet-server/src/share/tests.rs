@@ -85,6 +85,115 @@ fn share(viewer: &Viewer, design: &str) -> Link {
 }
 
 #[test]
+fn writer_capacity_is_shared_across_links_and_released_on_drop() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sheet.db");
+    let id = Db::open(&path).expect("db").create("Shared").expect("design").id;
+    let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
+    let links = [share(&viewer, &id), share(&viewer, &id), share(&viewer, &id)];
+    let admit = |n: usize, key: usize| viewer.state.admit(links[n].design.clone(), &format!("{key:032x}"));
+    let mut streams: Vec<_> = (0..LINK_STREAMS).map(|i| admit(0, i).expect("first link")).collect();
+    assert_eq!(admit(0, 100).err(), Some(429));
+    assert_eq!(links[0].guests().len(), LINK_STREAMS);
+    streams.extend((LINK_STREAMS..LISTENER_STREAMS - 1).map(|i| admit(1, i).expect("second link")));
+    let last = std::thread::scope(|scope| {
+        let attempts: Vec<_> = (0..WORKERS).map(|i| scope.spawn(move || admit(2, i))).collect();
+        attempts.into_iter().filter_map(|a| a.join().expect("admission").ok()).collect::<Vec<_>>()
+    });
+    assert_eq!(last.len(), 1);
+    assert_eq!(links[2].guests().len(), 1);
+    let route = format!("/design/{id}/live");
+    assert_eq!(request(&viewer, "GET", viewer.host(), &route, &links[2].token, 101, "").0, 429);
+    drop(last);
+    assert!(links[2].guests().is_empty());
+    assert!(event(&mut join(&viewer, &links[2], 101)).is_some());
+}
+
+#[test]
+fn a_stale_picture_is_distinct_from_a_missing_file_without_disclosing_either() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sheet.db");
+    let db = Db::open(&path).expect("db");
+    let id = db.create("Shared").expect("design").id;
+    let empty = db.live_document(&id).expect("initial").1;
+    let plan = empty.import_html("<img src='asset:missing'>", html::Target::Append { parent: None }).expect("import");
+    db.apply(&id, 0, &Transaction::new("Insert", plan.operations), "test").expect("insert");
+    let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
+    let link = share(&viewer, &id);
+    let stale = || {
+        let mut stream = TcpStream::connect(viewer.server.server_addr().to_ip().expect("loopback")).expect("connect");
+        stream.set_read_timeout(Some(Duration::from_secs(4))).expect("timeout");
+        write!(stream, "GET /design/{id}/image HTTP/1.1\r\nHost: viewer.example\r\nAuthorization: Bearer {}\r\nX-Sheet-Image: asset:missing\r\nConnection: close\r\n\r\n", link.token).expect("request");
+        let mut response = String::new();
+        stream.read_to_string(&mut response).expect("response");
+        let (head, body) = response.split_once("\r\n\r\n").expect("headers");
+        assert!(head.starts_with("HTTP/1.1 404 "));
+        assert_eq!(body, "Unavailable");
+        head.to_ascii_lowercase().contains("x-sheet-stale: 1")
+    };
+    assert!(!stale());
+    link.show(1, &empty, Vec::new, [0.; 2]);
+    assert!(stale());
+}
+
+#[test]
+fn slow_pictures_share_a_download_without_holding_http_workers_or_stale_access() {
+    let upstream = Server::http("127.0.0.1:0").expect("image host");
+    let src = format!("http://{}/image.png", upstream.server_addr());
+    let picture = include_bytes!("../../../sheet-shaders/data/noise.png");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sheet.db");
+    let db = Db::open(&path).expect("db");
+    let id = db.create("Shared").expect("design").id;
+    let empty = db.live_document(&id).expect("initial").1;
+    let plan = empty.import_html(&format!("<img src='{src}'>"), html::Target::Append { parent: None }).expect("import");
+    db.apply(&id, 0, &Transaction::new("Insert", plan.operations), "test").expect("insert");
+    let (revision, saved) = db.live_document(&id).expect("saved");
+    let viewer = Viewer::start(&path, "viewer.example".into(), 0).expect("viewer");
+    let link = share(&viewer, &id);
+    let other = share(&viewer, &db.create("Other").expect("design").id);
+    let get = |token: &str| request(&viewer, "GET", viewer.host(), &format!("/design/{id}/image"), token, 0, &src);
+    let receive = || upstream.recv_timeout(Duration::from_secs(2)).expect("receive").expect("download");
+    let send = |req: Request| req.respond(Response::from_data(picture.to_vec())).expect("picture");
+    std::thread::scope(|scope| {
+        let waiting: Vec<_> = (0..=WORKERS).map(|_| scope.spawn(|| get(&link.token))).collect();
+        let download = receive();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while lock(&link.design.remote).waiting.get(&src).map(Vec::len) != Some(waiting.len()) {
+            assert!(Instant::now() < deadline, "all requests coalesced");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(event(&mut join(&viewer, &other, 1)).is_some());
+        send(download);
+        for task in waiting {
+            let (status, mut body) = task.join().expect("response");
+            let mut bytes = Vec::new();
+            body.read_to_end(&mut bytes).expect("read");
+            assert_eq!(status, 200);
+            assert_eq!(bytes, picture);
+        }
+        assert!(upstream.try_recv().expect("single request").is_none());
+        let preview = share(&viewer, &id);
+        let token = preview.token.clone();
+        let pending = scope.spawn(move || get(&token));
+        let download = receive();
+        preview.show(revision, &empty, Vec::new, [0.; 2]);
+        send(download);
+        assert_eq!(pending.join().expect("response").0, 404);
+        assert_eq!(get(&preview.token).0, 404);
+        preview.show(revision, &saved, Vec::new, [0.; 2]);
+        assert_eq!(get(&preview.token).0, 200);
+        let revoked = share(&viewer, &id);
+        let token = revoked.token.clone();
+        let pending = scope.spawn(move || get(&token));
+        let download = receive();
+        drop(revoked);
+        send(download);
+        assert_eq!(pending.join().expect("response").0, 410);
+    });
+}
+
+#[test]
 fn waiting_guests_leave_render_workers_free_and_wake_on_the_shared_commit() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("sheet.db");
@@ -266,6 +375,27 @@ fn git_project(root: &std::path::Path) -> (Db, String, Viewer) {
 fn run_git(root: &std::path::Path, args: &[&str]) {
     let result = std::process::Command::new("git").current_dir(root).args(args).output().expect("git");
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+}
+
+#[test]
+fn a_guest_cannot_see_previous_occupants_of_the_shared_folder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().canonicalize().expect("project");
+    let (db, id, viewer) = git_project(&root);
+    let files = db.design_files(&id).expect("files").expect("project");
+    let header = root.join("designs").join(files.folder.expect("folder")).join("document.json");
+    let saved = std::fs::read(&header).expect("shared header");
+    std::fs::write(&header, r#"{"id":"design_other"}"#).expect("old header");
+    run_git(&root, &["add", "designs"]);
+    run_git(&root, &["commit", "-qm", "Private subject"]);
+    std::fs::write(&header, saved).expect("replace");
+    run_git(&root, &["commit", "-qam", "Shared subject"]);
+    let link = share(&viewer, &id);
+    let mut stream = join(&viewer, &link, 1);
+    let update = until(&mut stream, |u| u.git.as_ref().is_some_and(|g| !g.commits.is_empty()));
+    let commits = update.git.expect("history").commits;
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].subject, "Shared subject");
 }
 
 #[test]

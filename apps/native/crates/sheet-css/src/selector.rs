@@ -364,38 +364,54 @@ pub fn guest_document(doc: &sheet_model::Document) -> sheet_model::Document {
         .flat_map(|s| s.rules.values_mut().map(|r| (&s.id, r)))
         .filter(|(_, r)| r.selector.contains('[')).collect();
     if rules.is_empty() { return guest; }
-    let mut prefix = String::from("data-sheet-guest-match-");
-    while rules.iter().any(|(_, r)| r.selector.contains(&prefix))
-        || doc.nodes.values().filter_map(sheet_model::Node::as_element).any(|el| el.attributes.keys().any(|k| k.starts_with(&prefix)))
-    {
-        prefix.push('-');
-    }
+    const PREFIX: &str = "data-sheet-guest-match-";
+    let mut reserved = std::collections::HashSet::new();
     rules.sort_unstable_by(|(a, x), (b, y)| (a, &x.id).cmp(&(b, &y.id)));
-    let mut tests = Vec::new();
+    let mut edits = Vec::new();
     for (_, rule) in rules {
         let src = &rule.selector;
         let mut c = Cursor { s: src.as_bytes(), src, i: 0 };
-        let mut start = 0;
-        let mut rewritten = String::new();
+        let mut private = Vec::new();
         while let Some(ch) = c.peek() {
             c.i += 1;
             if ch == b'\\' { c.i += 1; continue; }
             if ch != b'[' { continue; }
             let at = c.i - 1;
             let Some((name, op)) = parse_attr(&mut c) else { break };
-            if !matches!(name.as_str(), "title" | "alt") { continue; }
-            let marker = format!("{prefix}{}", tests.len());
-            rewritten.push_str(&src[start..at]);
-            rewritten.push_str(&format!("[{marker}]"));
-            tests.push((name, op, marker));
-            start = c.i;
+            if matches!(name.as_str(), "title" | "alt") {
+                private.push((at..c.i, name, op));
+            } else if name.starts_with(PREFIX) {
+                reserved.insert(name);
+            }
         }
-        if start > 0 {
-            rewritten.push_str(&src[start..]);
-            rule.selector = rewritten;
+        if !private.is_empty() { edits.push((rule, private)); }
+    }
+    if edits.is_empty() { return guest; }
+    for el in doc.nodes.values().filter_map(sheet_model::Node::as_element) {
+        for key in el.attributes.keys().filter(|k| k.get(..PREFIX.len()).is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))) {
+            reserved.insert(key.to_ascii_lowercase());
         }
     }
-    if tests.is_empty() { return guest; }
+    let mut next = 0;
+    let mut tests = Vec::new();
+    for (rule, private) in edits {
+        let src = &rule.selector;
+        let mut start = 0;
+        let mut rewritten = String::new();
+        for (range, name, op) in private {
+            let marker = loop {
+                let candidate = format!("{PREFIX}{next}");
+                next += 1;
+                if !reserved.contains(&candidate) { break candidate; }
+            };
+            rewritten.push_str(&src[start..range.start]);
+            rewritten.push_str(&format!("[{marker}]"));
+            tests.push((name, op, marker));
+            start = range.end;
+        }
+        rewritten.push_str(&src[start..]);
+        rule.selector = rewritten;
+    }
     for (id, node) in doc.nodes.iter() {
         let Some(el) = node.as_element() else { continue };
         if !el.attributes.contains_key("title") && !el.attributes.contains_key("alt") { continue; }

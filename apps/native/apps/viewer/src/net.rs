@@ -94,8 +94,13 @@ pub fn start() {
         let images = Images::supplied(move |src| {
             let ((handle, Some(access)), src) = (ask.clone(), src.to_owned()) else { return };
             spawn_local(async move {
-                let image = picture(&access, &src).await.ok();
-                handle.update(move |s, _| s.images.supply(&src, image));
+                match picture(&access, &src).await {
+                    Ok(None) => {
+                        let _ = JsFuture::from(pause(150)).await;
+                        handle.update(move |s, _| s.stale_image(src));
+                    }
+                    result => handle.update(move |s, _| s.supply_image(&src, result.ok().flatten())),
+                }
             });
         });
         let mut viewer = Viewer::new(images, move |name| {
@@ -262,7 +267,7 @@ async fn shader(name: &str) -> Result<String, JsValue> {
 
 /// Fetches and decodes a picture. The browser's own decoders do the work, on an image and a
 /// canvas that are never part of the page.
-async fn picture(access: &Access, src: &str) -> Result<(Pixels, (f32, f32)), JsValue> {
+async fn picture(access: &Access, src: &str) -> Result<Option<(Pixels, (f32, f32))>, JsValue> {
     let image = web_sys::HtmlImageElement::new()?;
     let blob = if src.starts_with("data:") {
         image.set_src(src);
@@ -270,7 +275,15 @@ async fn picture(access: &Access, src: &str) -> Result<(Pixels, (f32, f32)), JsV
     } else {
         let bearer = format!("Bearer {}", access.token);
         let name = String::from(js_sys::encode_uri_component(src));
-        let response = fetch(&format!("{}/image", access.path), &[("Authorization", &bearer), ("X-Sheet-Image", &name)], None).await?;
+        let url = format!("{}/image", access.path);
+        let headers = [("Authorization", bearer.as_str()), ("X-Sheet-Image", name.as_str())];
+        let mut response = fetch(&url, &headers, None).await?;
+        for delay in [250, RETRY_MS] {
+            if response.status() != 503 { break; }
+            let _ = JsFuture::from(pause(delay)).await;
+            response = fetch(&url, &headers, None).await?;
+        }
+        if response.status() == 404 && response.headers().has("X-Sheet-Stale")? { return Ok(None); }
         if !response.ok() { return Err(JsValue::NULL); }
         let blob = JsFuture::from(response.blob()?).await?.unchecked_into::<web_sys::Blob>();
         let vector = blob.type_() == "image/svg+xml";
@@ -282,7 +295,7 @@ async fn picture(access: &Access, src: &str) -> Result<(Pixels, (f32, f32)), JsV
     let vector = blob.as_ref().map_or_else(|| src.starts_with("data:image/svg"), |(_, vector)| *vector);
     let out = decoded.and_then(|_| pixels(&image, vector));
     if let Some((url, _)) = blob { let _ = web_sys::Url::revoke_object_url(&url); }
-    out
+    out.map(Some)
 }
 
 fn pixels(image: &web_sys::HtmlImageElement, vector: bool) -> Result<(Pixels, (f32, f32)), JsValue> {

@@ -99,20 +99,33 @@ fn paths(root: &Path, folder: &str, id: &str) -> Result<Vec<String>> {
 
 fn commits(root: &Path, folder: &str, id: &str) -> Result<Vec<Commit>> {
     let paths = paths(root, folder, id)?;
-    let mut args = vec!["-c", "log.showSignature=false", "log", "-z", "--format=%H%x1f%an%x1f%ct%x1f%s", "-n", LIMIT, "--"];
+    let mut args = vec!["-c", "log.showSignature=false", "log", "-z", "--format=%x00%H%x00%an%x00%ct%x00%s",
+        "--relative", "--name-only", "--no-renames", "--diff-merges=first-parent", "-n", LIMIT, "--"];
     args.extend(paths.iter().map(String::as_str));
-    Ok(git(root, &args)?
-        .split('\0')
-        .filter_map(|line| {
-            let mut parts = line.splitn(4, '\u{1f}');
-            Some(Commit {
-                hash: parts.next().filter(|h| !h.is_empty())?.to_owned(),
-                author: parts.next()?.to_owned(),
-                at_ms: parts.next()?.parse::<i64>().ok()?.saturating_mul(1000),
-                subject: parts.next()?.to_owned(),
-            })
-        })
-        .collect())
+    let log = git(root, &args)?;
+    if log.is_empty() { return Ok(Vec::new()); }
+    revisions::batch(root, |blobs| {
+        let mut fields = log.split_terminator('\0').peekable();
+        let mut commits = Vec::new();
+        while let Some("") = fields.next() {
+            let (Some(hash), Some(author), Some(seconds), Some(subject)) = (fields.next(), fields.next(), fields.next(), fields.next()) else { break };
+            let mut changed = BTreeSet::new();
+            while let Some(file) = fields.next_if(|f| !f.is_empty()) {
+                let file = file.strip_prefix('\n').unwrap_or(file);
+                if let Some(path) = paths.iter().find(|p| file.strip_prefix(p.as_str()).is_some_and(|s| s.starts_with('/'))) {
+                    changed.insert(path);
+                }
+            }
+            for path in changed {
+                if blobs.header_id(hash, path)?.as_deref() == Some(id) {
+                    let at_ms = seconds.parse::<i64>().map_err(error)?.saturating_mul(1000);
+                    commits.push(Commit { hash: hash.into(), author: author.into(), at_ms, subject: subject.into() });
+                    break;
+                }
+            }
+        }
+        Ok(commits)
+    })
 }
 
 pub type Stamps = [Option<SystemTime>; 3];

@@ -43,7 +43,7 @@ impl State {
             self.wait_for_guests();
             for design in self.viewed() { design.refresh_git(db); }
             // A guest who just joined doesn't wait for the next look.
-            drop(self.joined.1.wait_timeout(lock(&self.joined.0), EVERY));
+            drop(self.streams.1.wait_timeout(lock(&self.streams.0), EVERY));
         }
     }
 }
