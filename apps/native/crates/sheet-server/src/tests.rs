@@ -2762,3 +2762,69 @@ fn dry_run_reports_new_frame_overflow_without_writing() {
     assert!(run(&args).1);
     assert_eq!(json!(db.current_design(&design).unwrap().0.revision), initial["revision"]);
 }
+
+#[test]
+fn dry_run_frame_overflow_handles_multipage_and_moves_across_frames() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).expect("db");
+    let design = db.create("MultiOverflow").expect("design").id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).expect("server");
+    let sid = client(addr, "codex");
+
+    // Multi-frame Page 1: moving a tall child from F0 into F1 must report overflow on F1.
+    let (p1, err) = call(addr, &sid, "writeHtml", json!({
+        "designId": design,
+        "html": "<div data-name='F0' style='position:absolute;left:0px;top:0px;width:200px;height:200px'><div data-name='Tall' style='height:150px'>t</div></div>\
+                 <div data-name='F1' style='position:absolute;left:240px;top:0px;width:200px;height:100px'><div data-name='Base' style='height:40px'>b</div></div>"
+    }));
+    assert!(!err, "{p1}");
+    let (moved, err) = call(addr, &sid, "applyWebTransaction", json!({
+        "designId": design, "expectedRevision": p1["revision"], "dryRun": true,
+        "checkOverflowIn": p1["namedIds"]["F1"],
+        "transaction": {"id": "mv", "label": "Move in", "operations": [
+            {"type": "node.move", "id": p1["namedIds"]["Tall"], "parentId": p1["namedIds"]["F1"], "order": 1000}
+        ]}
+    }));
+    assert!(!err, "{moved}");
+    assert_eq!(moved["frameOverflow"], json!({
+        "frameId": p1["namedIds"]["F1"],
+        "total": 1,
+        "warnings": [{"nodeId": p1["namedIds"]["Tall"], "edge": "bottom", "pixels": 90.0}]
+    }));
+
+    // Page 2 frame: repeated checks preserve Page 2 parent context.
+    let (p2, err) = call(addr, &sid, "createPage", json!({"designId": design, "name": "Page 2", "width": 800, "height": 600}));
+    assert!(!err, "{p2}");
+    let (p2w, err) = call(addr, &sid, "writeHtml", json!({
+        "designId": design, "pageId": p2["pageId"],
+        "html": "<div data-name='P2F' style='width:200px;height:100px'><div data-name='A' style='height:40px'>a</div><div data-name='B' style='height:40px'>b</div></div>"
+    }));
+    assert!(!err, "{p2w}");
+    let grow = |h, revision: &Value| json!({
+        "designId": design, "expectedRevision": revision,
+        "transaction": {"id": format!("p2_{h}"), "label": "Grow", "operations": [
+            {"type": "node.patch", "id": p2w["namedIds"]["A"], "patch": {"kind": "element", "styles": {"height": format!("{h}px")}}}
+        ]}
+    });
+    let preview = |h, revision: &Value| {
+        let mut args = grow(h, revision);
+        args["dryRun"] = json!(true);
+        args["checkOverflowIn"] = p2w["namedIds"]["P2F"].clone();
+        let (out, err) = call(addr, &sid, "applyWebTransaction", args);
+        assert!(!err && out["fresh"] == true, "{out}");
+        out["frameOverflow"].clone()
+    };
+    for h in [80, 90] {
+        assert_eq!(preview(h, &p2w["revision"]), json!({
+            "frameId": p2w["namedIds"]["P2F"],
+            "total": 1,
+            "warnings": [{"nodeId": p2w["namedIds"]["B"], "edge": "bottom", "pixels": (h + 40 - 100) as f64}]
+        }));
+    }
+
+    // Once saved, B already crosses the bottom edge. The old baseline must expire.
+    let (saved, err) = call(addr, &sid, "applyWebTransaction", grow(80, &p2w["revision"]));
+    assert!(!err && saved["applied"] == true, "{saved}");
+    assert_eq!(preview(90, &saved["revision"])["total"], 0);
+}

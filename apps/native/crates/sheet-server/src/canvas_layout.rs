@@ -46,6 +46,7 @@ struct Entry {
 #[derive(Default)]
 pub(super) struct PageCache {
     recent: Mutex<Vec<Entry>>,
+    pub(super) overflow: crate::frame_overflow::OverflowCache,
 }
 
 impl PageCache {

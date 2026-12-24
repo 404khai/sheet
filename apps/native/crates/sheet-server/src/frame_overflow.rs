@@ -1,12 +1,48 @@
 //! Compare layout boxes, including siblings displaced by an edit.
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::json;
 use sheet_model::Document;
 
 use crate::tools::{Ctx, Out, ToolError, design_images};
 use sheet_render::Images;
+
+type Edges = HashMap<String, [f32; 4]>;
+
+struct Baseline {
+    document: Weak<Document>,
+    frame: String,
+    edges: Arc<Edges>,
+}
+
+// Agents often try several edits against the same saved frame. Keep just the
+// last baseline. Neither the document nor image pixels are retained.
+#[derive(Default)]
+pub(super) struct OverflowCache(Mutex<Option<Baseline>>);
+
+impl OverflowCache {
+    fn get(&self, doc: &Arc<Document>, frame: &str) -> Option<Arc<Edges>> {
+        let cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = cache.as_ref()?;
+        (entry.frame == frame && entry.document.ptr_eq(&Arc::downgrade(doc)))
+            .then(|| entry.edges.clone())
+    }
+}
+
+fn walk_descendants(doc: &Document, frame: &str, mut visit: impl FnMut(&str)) {
+    let index = doc.index();
+    let mut stack: Vec<&str> = index
+        .children(frame)
+        .iter()
+        .rev()
+        .map(String::as_str)
+        .collect();
+    while let Some(id) = stack.pop() {
+        visit(id);
+        stack.extend(index.children(id).iter().rev().map(String::as_str));
+    }
+}
 
 fn distances([x, y, w, h]: [f32; 4], [left, top, width, height]: [f32; 4]) -> [f32; 4] {
     [
@@ -33,16 +69,16 @@ fn crossings(
         ToolError("The frame needs a layout box before and after the edit.".into())
     })?;
     let mut result = Vec::new();
-    for id in doc.descendants(&doc.index(), frame) {
-        if doc.element(&id).is_none() {
-            continue;
+    walk_descendants(doc, frame, |id| {
+        if doc.element(id).is_none() {
+            return;
         }
-        let Some(rect) = rect(&id) else { continue };
+        let Some(rect) = rect(id) else { return };
         let edges = distances(rect, bounds);
         if edges.iter().any(|&px| px > 0.0) {
-            result.push((id, edges));
+            result.push((id.to_owned(), edges));
         }
-    }
+    });
     Ok(result)
 }
 
@@ -87,8 +123,23 @@ impl Ctx<'_> {
         let images = Images::embedded(Arc::new(move |id| {
             old_assets(id).or_else(|| new_assets(id))
         }));
-        let (old, old_incomplete) = measure(|| crossings(before, frame, &images));
-        let existing: HashMap<_, _> = old?.into_iter().collect();
+        let cache = &self.pages.overflow;
+        let (existing, old_incomplete) = if let Some(edges) = cache.get(before, frame) {
+            (edges, false)
+        } else {
+            let (old, incomplete) = measure(|| crossings(before, frame, &images));
+            let edges = Arc::new(old?.into_iter().collect::<Edges>());
+            // Image availability can change without a document revision.
+            // Recompute both layouts with shared images whenever one was used.
+            if !incomplete && images.is_empty() {
+                *cache.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Baseline {
+                    document: Arc::downgrade(before),
+                    frame: frame.to_owned(),
+                    edges: edges.clone(),
+                });
+            }
+            (edges, incomplete)
+        };
         let (new, new_incomplete) = measure(|| crossings(&after, frame, &images));
         let mut warnings = Vec::new();
         let mut total = 0;
