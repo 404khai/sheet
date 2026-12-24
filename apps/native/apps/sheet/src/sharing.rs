@@ -251,7 +251,15 @@ impl Sharing {
         }
     }
 
+    /// Sends guests what the canvas shows, once per change, while a drag is still going too.
+    pub fn show(ed: &Editor) {
+        if let Phase::Live(session) = &ed.sharing.phase {
+            session.link.show(ed.revision(), &ed.doc, || ed.dragged(), ed.drag_live.get());
+        }
+    }
+
     pub fn poll(ed: &mut Editor, db: &sheet_db::Db, tx: &mut rune::Tx, accent: crate::theme::Accent, visible: bool) -> bool {
+        Self::show(ed);
         let sharing = &mut ed.sharing;
         let busy = matches!(sharing.phase, Phase::Discovering(_) | Phase::Preparing(_) | Phase::SettingUp(_) | Phase::Connecting(..));
         let animate = busy && visible && !ed.agent_motion.reduced.get();

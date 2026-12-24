@@ -3,14 +3,14 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use rune::{El, Pixels, TextEdit, Tx, col, el, row, text_input};
 use sheet_db::Db;
 use sheet_db::repository::Snapshot;
 use sheet_db::repository::branch;
 use sheet_db::repository::conflict::Conflict;
-use sheet_db::repository::history::{self, Commit, History, Restored};
+use sheet_db::repository::history::{self, Commit, History, Restored, Stamps, stamps};
 use sheet_model::Document;
 use sheet_render::capture::{decode_png, review};
 
@@ -40,7 +40,6 @@ pub struct Job {
 }
 
 type Read = Result<Option<History>, String>;
-type Stamps = [Option<SystemTime>; 3];
 
 /// The open design's Git log. `None` inside means the project is not in a repository.
 #[derive(Default)]
@@ -149,11 +148,6 @@ pub fn uncommitted_now(app: &mut App) {
         app.uncommitted.ids = ids;
         app.uncommitted.reading = None;
     }
-}
-
-/// Commits, staging and switching branches each touch one of these.
-fn stamps(git_dir: &Path) -> Stamps {
-    ["HEAD", "index", "logs/HEAD"].map(|f| std::fs::metadata(git_dir.join(f)).and_then(|m| m.modified()).ok())
 }
 
 fn git_dir(read: Option<&Read>, root: &Path) -> PathBuf {

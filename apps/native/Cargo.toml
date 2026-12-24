@@ -12,6 +12,7 @@
 # crates/sheet-appkit  the few unsafe AppKit calls (macOS), behind safe functions
 # crates/sheet-mcp-launcher  the `sheet-mcp` shipped beside the app: runs `sheet mcp`
 # apps/sheet           the Rune desktop app
+# apps/viewer          the shared-link viewer: the same canvas, as WebAssembly
 
 [workspace]
 resolver = "3"
@@ -32,6 +33,7 @@ members = [
   "crates/sheet-setup",
   "crates/sheet-updates",
   "apps/sheet",
+  "apps/viewer",
 ]
 
 [workspace.package]
@@ -55,7 +57,7 @@ sheet-server = { path = "crates/sheet-server" }
 sheet-setup = { path = "crates/sheet-setup" }
 sheet-updates = { path = "crates/sheet-updates" }
 
-rune = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd", features = ["native-file-dialog", "svg-text"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd", default-features = false, features = ["svg-text"] }
 rune-host = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd", default-features = false }
 rune-window = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd" }
 rune-image = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd", default-features = false, features = ["svg"] }

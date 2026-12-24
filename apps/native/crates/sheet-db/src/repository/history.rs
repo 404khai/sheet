@@ -2,6 +2,7 @@
 //! writes to Git: putting a commit back only edits the design.
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use rusqlite::TransactionBehavior;
 use sheet_model::Document;
@@ -67,9 +68,9 @@ fn is_repository(root: &Path) -> Result<bool> {
     Err(process::failure(&output, "Git could not read this folder. Check the repository and try again."))
 }
 
-fn has_commits(root: &Path) -> Result<bool> {
+pub fn resolved_head(root: &Path) -> Result<Option<String>> {
     let output = command(root).args(["rev-parse", "--verify", "--quiet", "HEAD"]).output().map_err(error)?;
-    Ok(output.status.success())
+    Ok(output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()))
 }
 
 /// The folder under every name it had, so a renamed design keeps its history.
@@ -98,20 +99,40 @@ fn paths(root: &Path, folder: &str, id: &str) -> Result<Vec<String>> {
 
 fn commits(root: &Path, folder: &str, id: &str) -> Result<Vec<Commit>> {
     let paths = paths(root, folder, id)?;
-    let mut args = vec!["-c", "log.showSignature=false", "log", "-z", "--format=%H%x1f%an%x1f%ct%x1f%s", "-n", LIMIT, "--"];
+    let mut args = vec!["-c", "log.showSignature=false", "log", "-z", "--format=%x00%H%x00%an%x00%ct%x00%s",
+        "--relative", "--name-only", "--no-renames", "--diff-merges=first-parent", "-n", LIMIT, "--"];
     args.extend(paths.iter().map(String::as_str));
-    Ok(git(root, &args)?
-        .split('\0')
-        .filter_map(|line| {
-            let mut parts = line.splitn(4, '\u{1f}');
-            Some(Commit {
-                hash: parts.next().filter(|h| !h.is_empty())?.to_owned(),
-                author: parts.next()?.to_owned(),
-                at_ms: parts.next()?.parse::<i64>().ok()?.saturating_mul(1000),
-                subject: parts.next()?.to_owned(),
-            })
-        })
-        .collect())
+    let log = git(root, &args)?;
+    if log.is_empty() { return Ok(Vec::new()); }
+    revisions::batch(root, |blobs| {
+        let mut fields = log.split_terminator('\0').peekable();
+        let mut commits = Vec::new();
+        while let Some("") = fields.next() {
+            let (Some(hash), Some(author), Some(seconds), Some(subject)) = (fields.next(), fields.next(), fields.next(), fields.next()) else { break };
+            let mut changed = BTreeSet::new();
+            while let Some(file) = fields.next_if(|f| !f.is_empty()) {
+                let file = file.strip_prefix('\n').unwrap_or(file);
+                if let Some(path) = paths.iter().find(|p| file.strip_prefix(p.as_str()).is_some_and(|s| s.starts_with('/'))) {
+                    changed.insert(path);
+                }
+            }
+            for path in changed {
+                if blobs.header_id(hash, path)?.as_deref() == Some(id) {
+                    let at_ms = seconds.parse::<i64>().map_err(error)?.saturating_mul(1000);
+                    commits.push(Commit { hash: hash.into(), author: author.into(), at_ms, subject: subject.into() });
+                    break;
+                }
+            }
+        }
+        Ok(commits)
+    })
+}
+
+pub type Stamps = [Option<SystemTime>; 3];
+
+/// Commits, staging and switching branches each touch one of these.
+pub fn stamps(git_dir: &Path) -> Stamps {
+    ["HEAD", "index", "logs/HEAD"].map(|f| std::fs::metadata(git_dir.join(f)).and_then(|m| m.modified()).ok())
 }
 
 /// Reads the log of design `id`, kept in `designs/<folder>` of `root`. `None` outside a repository.
@@ -129,7 +150,7 @@ pub fn read(root: &Path, folder: &str, id: &str) -> Result<Option<History>> {
     };
     let branch = command(root).args(["symbolic-ref", "--quiet", "--short", "HEAD"]).output().map_err(error)?;
     let branch = branch.status.success().then(|| String::from_utf8_lossy(&branch.stdout).trim().to_owned());
-    let commits = if has_commits(root)? { commits(root, folder, id)? } else { Vec::new() };
+    let commits = if resolved_head(root)?.is_some() { commits(root, folder, id)? } else { Vec::new() };
     let git_dir = PathBuf::from(git(root, &["rev-parse", "--absolute-git-dir"])?);
     Ok(Some(History { branch, changes, commits, git_dir }))
 }

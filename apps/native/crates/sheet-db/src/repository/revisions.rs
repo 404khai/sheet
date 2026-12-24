@@ -72,8 +72,13 @@ pub(super) fn header_id(root: &Path, rev: &str, path: &str) -> Result<Option<Str
         header = bytes;
         Ok(())
     })?;
-    let header: Option<serde_json::Value> = serde_json::from_slice(&header).ok();
-    Ok(header.as_ref().and_then(|h| h.get("id")?.as_str()).filter(|id| safe_key(id) && id.starts_with("design_")).map(str::to_owned))
+    Ok(design_id(&header))
+}
+
+fn design_id(header: &[u8]) -> Option<String> {
+    let header: serde_json::Value = serde_json::from_slice(header).ok()?;
+    let id = header.get("id")?.as_str()?;
+    (safe_key(id) && id.starts_with("design_")).then(|| id.to_owned())
 }
 
 pub(super) fn read(root: &Path, rev: &str, path: &str) -> Result<Option<Snapshot>> {
@@ -110,32 +115,56 @@ fn visit(root: &Path, rev: &str, path: &str, wanted: impl Fn(&str) -> bool, mut 
     if entries.len() > sheet_model::MAX_NODES * 2 + 4 {
         return Err(error("Too many files in one design."));
     }
-    let mut child = super::command(root).args(["cat-file", "--batch"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(error)?;
-    let result = (|| {
-        let mut input = child.stdin.take().ok_or_else(|| error("Git input unavailable."))?;
-        let mut output = BufReader::new(child.stdout.take().ok_or_else(|| error("Git output unavailable."))?);
-        let mut budget = MAX_BYTES;
+    batch(root, |blobs| {
         for (key, oid) in entries {
-            writeln!(input, "{oid}").map_err(error)?;
-            let mut line = String::new();
-            output.read_line(&mut line).map_err(error)?;
-            let size: usize = line.trim().strip_prefix(&format!("{oid} blob ")).ok_or_else(invalid)?.parse().map_err(error)?;
-            budget = budget.checked_sub(size as u64).ok_or_else(|| error("Design exceeds 512 MiB."))?;
-            let mut bytes = vec![0; size];
-            output.read_exact(&mut bytes).map_err(error)?;
-            let mut newline = [0];
-            output.read_exact(&mut newline).map_err(error)?;
-            if newline != [b'\n'] {
-                return Err(invalid());
-            }
-            file(key, bytes)?;
+            file(key, blobs.read(oid)?.ok_or_else(invalid)?)?;
         }
-        Ok(())
-    })();
+        Ok(true)
+    })
+}
+
+pub(super) struct Blobs {
+    input: std::process::ChildStdin,
+    output: BufReader<std::process::ChildStdout>,
+    budget: u64,
+}
+
+impl Blobs {
+    pub(super) fn header_id(&mut self, hash: &str, folder: &str) -> Result<Option<String>> {
+        if !hash.bytes().all(|b| b.is_ascii_hexdigit()) || folder.contains(['\r', '\n']) { return Ok(None); }
+        Ok(self.read(&format!("{hash}:./{folder}/document.json"))?.and_then(|b| design_id(&b)))
+    }
+
+    fn read(&mut self, object: &str) -> Result<Option<Vec<u8>>> {
+        writeln!(self.input, "{object}").map_err(error)?;
+        let mut line = String::new();
+        self.output.read_line(&mut line).map_err(error)?;
+        if line.strip_suffix(" missing\n") == Some(object) { return Ok(None); }
+        let invalid = || error("Unexpected Git object. Check the design's files and try again.");
+        let (oid, size) = line.trim_end().split_once(" blob ").ok_or_else(invalid)?;
+        if !object.contains(':') && oid != object { return Err(invalid()); }
+        let size: usize = size.parse().map_err(error)?;
+        self.budget = self.budget.checked_sub(size as u64).ok_or_else(|| error("Design exceeds 512 MiB."))?;
+        let mut bytes = vec![0; size];
+        self.output.read_exact(&mut bytes).map_err(error)?;
+        let mut newline = [0];
+        self.output.read_exact(&mut newline).map_err(error)?;
+        if newline != [b'\n'] { return Err(invalid()); }
+        Ok(Some(bytes))
+    }
+}
+
+pub(super) fn batch<T>(root: &Path, read: impl FnOnce(&mut Blobs) -> Result<T>) -> Result<T> {
+    let mut child = super::command(root).args(["cat-file", "--batch"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(error)?;
+    let result = read(&mut Blobs {
+        input: child.stdin.take().ok_or_else(|| error("Git input unavailable."))?,
+        output: BufReader::new(child.stdout.take().ok_or_else(|| error("Git output unavailable."))?),
+        budget: MAX_BYTES,
+    });
     let status = child.wait().map_err(error)?;
-    result?;
+    let result = result?;
     if !status.success() {
         return Err(error("Could not read Git objects. Fetch the complete design and try again."));
     }
-    Ok(true)
+    Ok(result)
 }

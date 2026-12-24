@@ -10,7 +10,7 @@ use sheet_layout::Layout;
 use sheet_model::{Document, NodeId, PageId};
 use sheet_render::{DisplayLists, Images, lay_out_visible};
 
-use super::{Editor, changed_frames, say};
+use super::{Editor, say};
 
 struct Revision {
     head: DesignSummary,
@@ -120,7 +120,7 @@ impl PageLayout {
         styled: &StyledTree,
         layout: &Layout,
     ) -> Option<Self> {
-        let frames = changed_frames(before, doc, page, layout)?;
+        let frames = sheet_render::changed_frames(before, doc, page, layout)?;
         let (result, awaits) = Images::awaiting(|| {
             let (first, rest) = frames.split_first()?;
             let (styled, layout) = sheet_render::relayout_root(doc, page, images, styled, layout, first)?;

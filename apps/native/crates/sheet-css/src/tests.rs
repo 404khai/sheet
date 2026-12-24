@@ -231,6 +231,78 @@ fn feature_queries_validate_tracks_opacity_ratios_filters_and_nested_variables()
 }
 
 #[test]
+fn guest_selectors_keep_title_and_alt_matches_without_their_values() {
+    let base = Document::empty("private", "Shared", 0.);
+    let html = r#"<style>div[title] {color:#123456}
+        div[title^='card'] > img:is([alt~='hero']) {color:#654321}
+        div:not([title]) {color:#112233}</style>
+        <div title='card private-note'><img alt='hero private-caption' src='asset:picture'></div>
+        <div data-sheet-guest-match-0=''></div>"#;
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let original = base.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let guest = crate::selector::guest_document(&original);
+    assert!(!guest.to_json().contains("private-"));
+    for d in [&original, &guest] {
+        let tree = StyledTree::build(d, &d.roots, Env { viewport: (640., 360.) });
+        let color = |id: &String| tree.nodes[tree.by_id[id]].style.color.to_hex();
+        assert_eq!(color(&d.roots[0]), "#123456");
+        assert_eq!(color(&d.index().children(&d.roots[0])[0]), "#654321");
+        assert_eq!(color(&d.roots[1]), "#112233");
+    }
+}
+
+#[test]
+fn guest_selectors_discard_unreadable_private_predicates() {
+    let base = Document::empty("local", "Shared", 0.);
+    let html = r#"<style>
+        [title][alt="private\"caption"] {color:red}
+        [bad?][title='private-note'] {color:blue}
+        .card {color:#123456}
+        </style><div class="card"></div>"#;
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let original = base.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    assert!(original.to_json().contains("private"));
+    let guest = crate::selector::guest_document(&original);
+    assert!(!guest.to_json().contains("private"));
+    let tree = StyledTree::build(&guest, &guest.roots, Env { viewport: (640., 360.) });
+    assert_eq!(tree.nodes[tree.by_id[&guest.roots[0]]].style.color.to_hex(), "#123456");
+}
+
+#[test]
+fn guest_private_predicates_keep_other_matching_alternatives() {
+    let base = Document::empty("local", "Shared", 0.);
+    let html = r#"<style>
+        .card {color:blue}
+        :has([alt="private\"caption"]), .card[title='private-title'] {color:red}
+        </style><div class="card" title="private-title"></div>"#;
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let original = base.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let guest = crate::selector::guest_document(&original);
+    assert!(!guest.to_json().contains("private"));
+    for doc in [&original, &guest] {
+        let tree = StyledTree::build(doc, &doc.roots, Env { viewport: (640., 360.) });
+        assert_eq!(tree.nodes[tree.by_id[&doc.roots[0]]].style.color.to_hex(), "#ff0000");
+    }
+}
+
+#[test]
+fn guest_markers_avoid_case_and_escape_normalized_selectors() {
+    let base = Document::empty("private", "Shared", 0.);
+    let html = r#"<style>
+        [title] {color:#123456}
+        [DATA-SHEET-GUEST-MATCH-0] {color:#654321}
+        :is([data\-sheet\-guest\-match-1]) {color:#112233}
+        </style><div title="card"></div>"#;
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let original = base.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let guest = crate::selector::guest_document(&original);
+    for d in [&original, &guest] {
+        let tree = StyledTree::build(d, &d.roots, Env { viewport: (640., 360.) });
+        assert_eq!(tree.nodes[tree.by_id[&d.roots[0]]].style.color.to_hex(), "#123456");
+    }
+}
+
+#[test]
 fn nth_child_of_counts_only_matching_siblings() {
     let base = doc();
     let html = "<style>.row > :nth-child(2 of .item){color:#123456}</style><div class='row'><p class='item'>A</p><p class='other'>B</p><p class='item'>C</p></div>";

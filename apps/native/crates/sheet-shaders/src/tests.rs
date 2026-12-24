@@ -388,3 +388,20 @@ fn faded_backs_and_the_room_around_a_picture_stay_see_through() {
     assert_eq!(at(&dithered, 40, 4)[3], 0);
     assert_eq!(at(&dithered, 40, 40)[3], 255);
 }
+
+#[test]
+fn every_shader_fits_an_element_shader() {
+    for shader in all() {
+        let source = element::wgsl(shader).unwrap_or_else(|e| panic!("{}: {e}", shader.name));
+        let prelude = rune::ELEMENT_SHADER_PRELUDE_WGSL;
+        if shader.fragment.contains("textureGrad(") {
+            assert!(source.contains("textureSampleGrad("), "{}", shader.name);
+        }
+        let module = naga::front::wgsl::parse_str(&format!("{prelude}{source}")).unwrap_or_else(|e| panic!("{}: {}", shader.name, e.emit_to_string(&format!("{prelude}{source}"))));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module).unwrap_or_else(|e| panic!("{}: {e:?}", shader.name));
+        let drawn = element::element(shader, &shader.defaults(), &source.as_str().into(), None, true);
+        assert!(drawn.uniform_data().len() <= rune::MAX_SHADER_UNIFORM_FLOATS);
+        assert_eq!(drawn.uses_clock(), shader.animates(&shader.defaults()), "{}", shader.name);
+    }
+}

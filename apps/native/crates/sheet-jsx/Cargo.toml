@@ -5,8 +5,11 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
-html-escape = "0.3"
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+# The parser is C. The browser viewer draws documents and never reads TSX.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+html-escape = "0.3"
 tree-sitter = "0.27"
 tree-sitter-typescript = "0.23"

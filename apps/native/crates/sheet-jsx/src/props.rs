@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::ops::Range;
 
 use tree_sitter::Node;
 
@@ -7,7 +6,7 @@ use crate::expr::{attribute_prop, identifier};
 use crate::syntax::{
     children, declarations, error, field, first, function, literal, text, tree, validate,
 };
-use crate::{Kind, Prop, Value};
+use crate::{Kind, Parameters, Prop, Value, VariantParameter};
 
 #[derive(Default)]
 pub(super) struct Inputs<'t> {
@@ -199,14 +198,6 @@ fn parameter(function: Node<'_>) -> Result<Option<Node<'_>>, String> {
     Ok(Some(param))
 }
 
-/// Byte ranges of the destructuring pattern and its inline type, including
-/// their braces but not the separating colon.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Parameters {
-    pub pattern: Range<usize>,
-    pub annotation: Option<Range<usize>>,
-}
-
 /// Refuse named props types: changing a shared type is not a local function edit.
 pub fn parameters(source: &str, symbol: &str) -> Result<Parameters, String> {
     let tree = tree(source)?;
@@ -230,13 +221,6 @@ fn parameter_ranges(param: Node<'_>) -> Result<Parameters, String> {
         pattern: field(param, "pattern")?.byte_range(),
         annotation: annotation.map(|ty| ty.byte_range()),
     })
-}
-
-pub enum VariantParameter {
-    Empty(usize),
-    New(Parameters),
-    Extend(usize),
-    Untyped,
 }
 
 pub fn variant_parameter(

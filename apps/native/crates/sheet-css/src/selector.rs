@@ -17,6 +17,20 @@ pub enum AttrOp {
     Substring(String),
 }
 
+impl AttrOp {
+    fn matches(&self, v: &str) -> bool {
+        match self {
+            Self::Exists => true,
+            Self::Equals(x) => v == x,
+            Self::Includes(x) => v.split_ascii_whitespace().any(|w| w == x),
+            Self::DashMatch(x) => v == x || v.starts_with(&format!("{x}-")),
+            Self::Prefix(x) => !x.is_empty() && v.starts_with(x.as_str()),
+            Self::Suffix(x) => !x.is_empty() && v.ends_with(x.as_str()),
+            Self::Substring(x) => !x.is_empty() && v.contains(x.as_str()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pseudo {
     Scope,
@@ -342,6 +356,91 @@ fn parse_attr(c: &mut Cursor<'_>) -> Option<(String, AttrOp)> {
     }))
 }
 
+type Predicate = (std::ops::Range<usize>, String, AttrOp);
+const MARKER: &str = "data-sheet-guest-match-";
+
+fn private_predicates(src: &str, reserved: &mut std::collections::HashSet<String>) -> Option<Vec<Predicate>> {
+    let mut c = Cursor { s: src.as_bytes(), src, i: 0 };
+    let mut private = Vec::new();
+    while let Some(ch) = c.peek() {
+        c.i += 1;
+        if ch == b'\\' { c.i += 1; continue; }
+        if ch != b'[' { continue; }
+        let at = c.i - 1;
+        let (name, op) = parse_attr(&mut c)?;
+        if matches!(name.as_str(), "title" | "alt") {
+            private.push((at..c.i, name, op));
+        } else if name.starts_with(MARKER) {
+            reserved.insert(name);
+        }
+    }
+    Some(private)
+}
+
+/// Replace predicates on private text with equally specific presence tests. Only the result
+/// of each test travels to the guest, not the original title or alternative text.
+pub fn guest_document(doc: &sheet_model::Document) -> sheet_model::Document {
+    let mut guest = doc.for_guests();
+    let mut rules: Vec<_> = guest.stylesheets.values_mut()
+        .flat_map(|s| s.rules.values_mut().map(|r| (&s.id, r)))
+        .filter(|(_, r)| r.selector.contains('[')).collect();
+    if rules.is_empty() { return guest; }
+    let mut reserved = std::collections::HashSet::new();
+    rules.sort_unstable_by(|(a, x), (b, y)| (a, &x.id).cmp(&(b, &y.id)));
+    let mut edits = Vec::new();
+    for (_, rule) in rules {
+        let mut private = private_predicates(&rule.selector, &mut reserved);
+        if private.is_none() && parse_list(&rule.selector).is_some() {
+            rule.selector = crate::tokens::split_top(&rule.selector, ',').into_iter()
+                .filter(|part| private_predicates(part, &mut reserved).is_some()).collect::<Vec<_>>().join(", ");
+            private = private_predicates(&rule.selector, &mut reserved);
+        }
+        let Some(private) = private else {
+            rule.selector.clear();
+            continue;
+        };
+        if !private.is_empty() { edits.push((rule, private)); }
+    }
+    if edits.is_empty() { return guest; }
+    for el in doc.nodes.values().filter_map(sheet_model::Node::as_element) {
+        for key in el.attributes.keys().filter(|k| k.get(..MARKER.len()).is_some_and(|p| p.eq_ignore_ascii_case(MARKER))) {
+            reserved.insert(key.to_ascii_lowercase());
+        }
+    }
+    let mut next = 0;
+    let mut tests = Vec::new();
+    for (rule, private) in edits {
+        let src = &rule.selector;
+        let mut start = 0;
+        let mut rewritten = String::new();
+        for (range, name, op) in private {
+            let marker = loop {
+                let candidate = format!("{MARKER}{next}");
+                next += 1;
+                if !reserved.contains(&candidate) { break candidate; }
+            };
+            rewritten.push_str(&src[start..range.start]);
+            rewritten.push_str(&format!("[{marker}]"));
+            tests.push((name, op, marker));
+            start = range.end;
+        }
+        rewritten.push_str(&src[start..]);
+        rule.selector = rewritten;
+    }
+    for (id, node) in doc.nodes.iter() {
+        let Some(el) = node.as_element() else { continue };
+        if !el.attributes.contains_key("title") && !el.attributes.contains_key("alt") { continue; }
+        for (name, op, marker) in &tests {
+            if el.attributes.get(name.as_str()).is_some_and(|v| op.matches(v))
+                && let Some(sheet_model::Node::Element(e)) = guest.nodes.get_mut(id)
+            {
+                e.attributes.insert(marker.as_str().into(), String::new());
+            }
+        }
+    }
+    guest
+}
+
 fn parse_nth(arg: &str) -> Option<(i32, i32, Option<Vec<Selector>>)> {
     let lower = arg.to_ascii_lowercase();
     let bytes = lower.as_bytes();
@@ -444,16 +543,7 @@ fn compound_matches<E: Element>(c: &Compound, e: E, budget: &mut usize) -> bool 
     }
     for (name, op) in &c.attrs {
         let Some(v) = e.attr(name) else { return false };
-        let ok = match op {
-            AttrOp::Exists => true,
-            AttrOp::Equals(x) => v == x,
-            AttrOp::Includes(x) => v.split_ascii_whitespace().any(|w| w == x),
-            AttrOp::DashMatch(x) => v == x || v.starts_with(&format!("{x}-")),
-            AttrOp::Prefix(x) => !x.is_empty() && v.starts_with(x.as_str()),
-            AttrOp::Suffix(x) => !x.is_empty() && v.ends_with(x.as_str()),
-            AttrOp::Substring(x) => !x.is_empty() && v.contains(x.as_str()),
-        };
-        if !ok {
+        if !op.matches(v) {
             return false;
         }
     }
