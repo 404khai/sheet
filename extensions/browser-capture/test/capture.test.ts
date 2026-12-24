@@ -386,8 +386,8 @@ async function receiver(t: TestContext, html: string, reply: (posts: Post[]) => 
   t.after(() => { server.close(); server.closeAllConnections() })
   const extension = await browser.installExtension(resolve('dist'))
   // Chrome drops a press of its toolbar button until the worker listens for one.
-  const worker = await (await browser.waitForTarget(target => target.type() === 'service_worker')).worker()
-  const listening = await worker!.evaluate(async () => {
+  const worker = (await (await browser.waitForTarget(target => target.type() === 'service_worker')).worker())!
+  const listening = await worker.evaluate(async () => {
     for (let i = 0; i < 1000 && !chrome.action.onClicked.hasListeners(); i++) await new Promise(done => setTimeout(done, 10))
     // Chrome answers in order, so by now it knows about the listener too.
     await chrome.action.getBadgeText({})
@@ -397,7 +397,7 @@ async function receiver(t: TestContext, html: string, reply: (posts: Post[]) => 
   const tab = await browser.newPage()
   t.after(() => tab.close())
   await tab.goto('http://localhost:4100/')
-  return { posts, extension, tab }
+  return { posts, extension, worker, tab }
 }
 
 test('saves the viewport, retries a failed save and posts only needed pixels', async t => {
@@ -529,6 +529,19 @@ test('says how a save ended when it was closed too late to stop it', async t => 
   await tab.keyboard.press('Escape')
   await openPanel(tab, extension)
   assert.doesNotMatch(await words(tab), /Last save/, 'it is said once')
+})
+
+test('opens when the tab hears of its access after the click', async t => {
+  const { extension, worker, tab } = await receiver(t, '<main>Editable</main>')
+  // Chrome does this now and then on a busy computer. Refuse the first try the same way.
+  await worker.evaluate(() => {
+    const { executeScript } = chrome.scripting
+    chrome.scripting.executeScript = async () => {
+      chrome.scripting.executeScript = executeScript
+      throw Error('Cannot access contents of the page. Extension manifest must request permission to access the respective host.')
+    }
+  })
+  await openPanel(tab, extension)
 })
 
 test('gives focus back once, then leaves it alone', async t => {

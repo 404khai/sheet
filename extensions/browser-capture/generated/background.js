@@ -197,11 +197,24 @@ async function capture(tab, documentId, area, job) {
         throw Error(saved?.error || 'Update Sheet and try again.');
     return typeof saved.addedTo === 'string' ? `Added to ${saved.addedTo}` : 'Saved as a new design in Sheet';
 }
+async function load(tabId) {
+    const deadline = Date.now() + 500;
+    while (true) {
+        try {
+            return await chrome.scripting.executeScript({ target: { tabId }, files: ['capture.js', 'picker.js'] });
+        }
+        catch (error) {
+            if (Date.now() > deadline || !/cannot access contents/i.test(String(error)))
+                throw error;
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+    }
+}
 chrome.action.onClicked.addListener(async (tab) => {
     if (tab.id == null || running?.tab === tab.id)
         return;
     try {
-        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['capture.js', 'picker.js'] });
+        await load(tab.id);
         await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => openPicker() });
     }
     catch {
