@@ -1,20 +1,21 @@
 #![forbid(unsafe_code)]
 
-#[cfg(not(target_os = "macos"))]
-fn main() -> Result<(), &'static str> {
-    Err("Build the macOS updates on a Mac.")
-}
+//! Packs one platform's build into the archive in-app updates download, and signs its manifest.
+//!
+//! `package-updates <build> <directory>`, where the directory holds `Sheet.app` or the `Sheet` folder.
 
-#[cfg(target_os = "macos")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     package::run()
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64", test))]
-#[path = "package-macos/tests.rs"]
+#[path = "package-updates/macos.rs"]
 mod tests;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64", test))]
+#[path = "package-updates/folder.rs"]
+mod tests;
+
 mod package {
     use std::fs;
     use std::path::Path;
@@ -24,11 +25,13 @@ mod package {
     use minisign::{PublicKey, SecretKey, SecretKeyBox};
     use rune_update::packaging::{ManifestBuildInput, TargetArtifactInput, build_and_sign_manifest, sha256_checksum};
     use rune_update::tar_zst::{PackOptions, pack_dir};
-    use sheet_updates::{ARTIFACT, BUNDLE_ID, MANIFEST, PUBLIC_KEY, RELEASES, VERSION, ed25519_key};
+    use sheet_updates::{BANNER, BUILDS, BUNDLE_ID, Build, MACOS_ARM64, PUBLIC_KEY, RELEASES, VERSION, ed25519_key};
     use zeroize::Zeroizing;
 
     type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
     pub(super) const LEGACY: &str = "Sheet_aarch64.app.tar.gz";
+    const KEY: &str = "TAURI_SIGNING_PRIVATE_KEY";
+    const KEY_PASSWORD: &str = "TAURI_SIGNING_PRIVATE_KEY_PASSWORD";
     const MINISIGN_ED25519_SEED: std::ops::Range<usize> = 62..94;
 
     pub(super) fn signing_key(encoded: &str, password: String, public: &PublicKey) -> Result<SecretKey> {
@@ -44,17 +47,15 @@ mod package {
         Ok(key)
     }
 
-    pub(super) fn write_updates(dir: &Path, key: &SecretKey, sequence: u64) -> Result<()> {
+    pub(super) fn write_updates(build: &Build, dir: &Path, key: &SecretKey, sequence: u64) -> Result<()> {
         let url = |file| format!("{RELEASES}/download/v{VERSION}/{file}");
-        let archive = dir.join(ARTIFACT);
-        pack_dir(
-            &dir.join("Sheet.app"),
-            &archive,
-            &PackOptions { root_prefix: Some("Sheet.app"), zstd_level: 6, ..Default::default() },
-        )?;
+        let archive = dir.join(build.archive);
+        // Rune wants the bundle itself on macOS, and what is inside the folder elsewhere.
+        let root_prefix = (!build.folder).then_some("Sheet.app");
+        pack_dir(&dir.join(root_prefix.unwrap_or("Sheet")), &archive, &PackOptions { root_prefix, zstd_level: 6, ..Default::default() })?;
         let release = ManifestBuildInput {
             app: BUNDLE_ID.into(),
-            artifact: ARTIFACT.into(),
+            artifact: build.archive.into(),
             channel: "stable".into(),
             sequence,
             version: VERSION.into(),
@@ -62,8 +63,8 @@ mod package {
             required: false,
             notes: None,
             targets: vec![TargetArtifactInput {
-                target_key: "darwin-aarch64".into(),
-                url: url(ARTIFACT),
+                target_key: build.key.into(),
+                url: url(build.archive),
                 size: archive.metadata()?.len(),
                 checksum: sha256_checksum(&fs::read(archive)?),
                 patches: Vec::new(),
@@ -76,7 +77,10 @@ mod package {
             return Err("Invalid Ed25519 seed for Sheet".into());
         }
         let manifest = build_and_sign_manifest(&release, Some(seed))?;
-        fs::write(dir.join(MANIFEST), manifest)?;
+        fs::write(dir.join(build.manifest), manifest)?;
+        if *build != MACOS_ARM64 {
+            return Ok(());
+        }
 
         let comment = format!("timestamp:{sequence}\tfile:{LEGACY}\tversion:{VERSION}");
         let signature = minisign::sign(Some(&public), key, fs::File::open(dir.join(LEGACY))?, Some(&comment), None)?;
@@ -93,16 +97,47 @@ mod package {
         Ok(())
     }
 
-    pub fn run() -> Result<()> {
-        let dir = std::env::args_os().nth(1).ok_or("Expected the directory containing Sheet.app")?;
-        let dir = Path::new(&dir);
-        let (id, version) = rune_update::macos::bundle::read_plist_identity(&dir.join("Sheet.app"))?;
-        if id != BUNDLE_ID || version != VERSION {
-            return Err("Sheet.app bundle identity or version does not match this build".into());
+    /// Refuses a build the updater would refuse later, on people's computers.
+    fn check(build: &Build, dir: &Path) -> Result<()> {
+        if !build.folder {
+            #[cfg(target_os = "macos")]
+            {
+                let (id, version) = rune_update::macos::bundle::read_plist_identity(&dir.join("Sheet.app"))?;
+                if id != BUNDLE_ID || version != VERSION {
+                    return Err("Sheet.app bundle identity or version does not match this build".into());
+                }
+                return Ok(());
+            }
+            #[cfg(not(target_os = "macos"))]
+            return Err("Build the macOS updates on a Mac".into());
         }
-        let encoded = Zeroizing::new(std::env::var("TAURI_SIGNING_PRIVATE_KEY").map_err(|_| "Missing release signing key")?);
-        let password = std::env::var("TAURI_SIGNING_PRIVATE_KEY_PASSWORD").unwrap_or_default();
+        let root = dir.join("Sheet");
+        if !build.owns(&root) {
+            return Err("The Sheet folder does not match its files.txt. Run scripts/list-files.sh after adding files to it".into());
+        }
+        let app = root.join(if cfg!(windows) { "Sheet.exe" } else { "bin/sheet" });
+        // The app has no business with the key this process signs with.
+        let output = std::process::Command::new(app)
+            .arg("--version")
+            .env_remove(KEY)
+            .env_remove(KEY_PASSWORD)
+            .output()?;
+        if String::from_utf8_lossy(&output.stdout).trim() != BANNER {
+            return Err("The packaged app's version does not match this build".into());
+        }
+        Ok(())
+    }
+
+    pub fn run() -> Result<()> {
+        let mut args = std::env::args().skip(1);
+        let name = args.next().unwrap_or_default();
+        let build = BUILDS.into_iter().find(|build| build.name == name).ok_or("Expected a build, such as linux-x64")?;
+        let dir = args.next().ok_or("Expected the directory containing the packaged app")?;
+        let dir = Path::new(&dir);
+        check(build, dir)?;
+        let encoded = Zeroizing::new(std::env::var(KEY).map_err(|_| "Missing release signing key")?);
+        let password = std::env::var(KEY_PASSWORD).unwrap_or_default();
         let key = signing_key(&encoded, password, &PublicKey::from_base64(PUBLIC_KEY)?)?;
-        write_updates(dir, &key, SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+        write_updates(build, dir, &key, SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
     }
 }

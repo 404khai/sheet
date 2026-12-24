@@ -52,7 +52,6 @@ mod shortcuts;
 use shortcuts::Command;
 #[cfg(target_os = "macos")]
 mod store_watch;
-#[cfg(target_os = "macos")]
 mod updates;
 mod update_toast;
 mod sound;
@@ -147,7 +146,6 @@ pub struct App {
     pub prefs_file: Option<std::path::PathBuf>,
     /// The Settings sheet, while it is open.
     pub settings: Option<settings::Settings>,
-    #[cfg(target_os = "macos")]
     updates: Option<updates::Updates>,
     update_toast: update_toast::UpdateToast,
     /// “Not now” lasts only until the next launch.
@@ -289,7 +287,6 @@ impl App {
             window: None,
             prefs_file,
             settings: None,
-            #[cfg(target_os = "macos")]
             updates: None,
             update_toast: Default::default(),
             web_capture_snoozed: headless,
@@ -1037,7 +1034,6 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
         .on_visibility(|s, visible, _| s.player.set_live_visibility(visible))
         .on_focus(|s, focused, _| {
             s.player.refresh_visibility();
-            #[cfg(target_os = "macos")]
             if let Some(updates) = &mut s.updates {
                 updates.service.set_app_focused(focused);
             }
@@ -1471,7 +1467,6 @@ fn main() {
     }
     #[cfg(windows)]
     crash::install();
-    #[cfg(target_os = "macos")]
     updates::init();
     onboarding::register_fonts();
     // Allo Variable and Geist Mono (the interface's type, `theme::ty`) ship with the renderer; load
@@ -1540,9 +1535,9 @@ fn main() {
     let app = app.init_send(move || startup.open(), move |opened| {
         let mut state = App::from_startup(opened, rune::is_headless());
         if !state.headless {
+            state.updates = updates::Updates::start(state.prefs.automatic_updates, handle.clone());
             #[cfg(target_os = "macos")]
             {
-                state.updates = updates::Updates::start(state.prefs.automatic_updates, handle.clone());
                 if let Ok(db) = &state.db && Db::editor_session_start().is_some() {
                     let store = handle.clone();
                     match store_watch::StoreWatch::start(db, move || store.wake()) {
@@ -1610,7 +1605,6 @@ fn save_cameras_on_quit(app: &mut App, _: &mut Tx) {
     // reason and what was on screen in the log.
     let playing = app.editor().is_some_and(|e| e.prototype.is_some());
     eprintln!("sheet: quitting ({:?}){}", rune::quit_reason(), if playing { " while playing a prototype" } else { "" });
-    #[cfg(target_os = "macos")]
     if let Some(updates) = &mut app.updates {
         updates.service.quitting();
         updates.service.finish_quit();

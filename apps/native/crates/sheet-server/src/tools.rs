@@ -964,7 +964,7 @@ impl Call<'_> {
                 ))
             }
             "captureWebsite" => {
-                let (result, applied) = crate::capture::capture(db, args)?;
+                let (result, applied) = crate::capture::capture(db, &self.agent.name, args)?;
                 if let Applied::Applied { revision, changed, .. } = &applied {
                     self.record(str_arg(args, "designId")?, opt_str(args, "draftId"), *revision, changed);
                 }

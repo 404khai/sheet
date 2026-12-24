@@ -10,7 +10,7 @@ use ureq::{Proxy, ProxyProtocol};
 use super::*;
 
 #[test]
-fn verifies_certificates_with_macos() {
+fn verifies_certificates_with_the_system() {
     let client = ReleaseTransport::new();
     let tls = client.0.config().tls_config();
     assert!(matches!(tls.root_certs(), RootCerts::PlatformVerifier));

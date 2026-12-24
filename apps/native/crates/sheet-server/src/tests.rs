@@ -1896,6 +1896,30 @@ fn browser_capture_accepts_only_the_extension_and_imports_typed_layers() {
 }
 
 #[test]
+fn browser_capture_is_logged_under_the_agent_or_person_who_made_it() {
+    let db = sheet_db::Db::in_memory().expect("database");
+    let body = json!({"name":"Fixture","width":400,"height":200,"layers":[
+        {"name":"box","x":10,"y":20,"width":300,"height":120,"styles":{},"raster":false}
+    ]});
+    let design = db.create("Canvas").expect("design").id;
+    let draft = db.create_draft(&design, "Draft").expect("draft").id;
+    for branch in [None, Some(draft.as_str())] {
+        let args = match branch {
+            Some(draft) => json!({"designId":design,"draftId":draft}),
+            None => json!({"designId":design}),
+        };
+        let (result, _) = crate::capture::capture_with(&db, "Codex", &args, |_| Ok(serde_json::from_value(body.clone())?)).unwrap_or_else(|e| panic!("{}", e.0));
+        let revision = result["revision"].as_i64().expect("revision");
+        assert_eq!(db.recent_agent_edit(&design, branch, revision).expect("recent edit").as_deref(), Some("Codex"));
+    }
+
+    let result = crate::capture::extension(&db, body.to_string().as_bytes(), false).unwrap_or_else(|e| panic!("{}", e.0));
+    let (design, revision) = (result["designId"].as_str().expect("id"), result["revision"].as_i64().expect("revision"));
+    assert_eq!(db.revision(design).expect("revision"), Some(revision));
+    assert_eq!(db.recent_agent_edit(design, None, revision).expect("recent edit"), None, "a person's capture is not agent activity");
+}
+
+#[test]
 fn browser_capture_joins_the_open_design_only_when_asked() {
     let db = sheet_db::Db::in_memory().expect("database");
     let body = json!({"name":"Card","width":40,"height":20,"layers":[
@@ -1982,7 +2006,7 @@ fn measured_page(text: &str, width: u32, height: u32) -> Value {
 
 /// `captureWebsite` with `page` in place of Chrome. `meanwhile` runs while Chrome would.
 fn capture_page(db: &sheet_db::Db, args: &Value, page: Value, meanwhile: impl FnOnce()) -> Result<(Value, sheet_db::Applied), String> {
-    crate::capture::capture_with(db, args, |_| {
+    crate::capture::capture_with(db, "Agent", args, |_| {
         meanwhile();
         Ok(serde_json::from_value(page)?)
     }).map_err(|e| e.0)
@@ -2275,8 +2299,9 @@ fn chrome_captures_a_rendered_page_into_one_frame() {
     let db = sheet_db::Db::in_memory().expect("database");
     let design = db.create("Canvas").expect("design");
     let args = json!({"designId":design.id,"url":url,"width":640,"height":480,"fullPage":true});
-    let (result, _) = crate::capture::capture(&db, &args).unwrap_or_else(|e| panic!("{}", e.0));
+    let (result, _) = crate::capture::capture(&db, "Codex", &args).unwrap_or_else(|e| panic!("{}", e.0));
     fixture.join().expect("fixture");
+    assert_eq!(db.recent_agent_edit(&design.id, None, design.revision + 1).expect("recent edit").as_deref(), Some("Codex"));
     assert_eq!(result["images"], 1);
     assert_eq!(result["textRuns"], 4);
     assert_eq!(result["revision"], design.revision + 1);

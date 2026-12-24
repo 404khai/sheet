@@ -10,17 +10,18 @@ use crate::App;
 use crate::update_toast::{Phase, Work};
 
 pub fn init() {
-    rune_update::macos::run_if_asked(|| None);
+    sheet_updates::run_if_asked();
     let banner = if cfg!(debug_assertions) {
         concat!("Sheet Dev ", env!("CARGO_PKG_VERSION"))
     } else {
-        concat!("Sheet ", env!("CARGO_PKG_VERSION"), " (stable)")
+        sheet_updates::BANNER
     };
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--version") {
         println!("{banner}");
         std::process::exit(0);
     }
     rune::handoff::Handoff::new().stage_warm_banner(banner).init();
+    #[cfg(target_os = "macos")]
     if !cfg!(debug_assertions) && !rune::is_headless() && std::env::var_os("RUNE_DIRS_ROOT").is_none() {
         let cache = crate::settings::home().join("Library/Caches").join(sheet_updates::BUNDLE_ID);
         rune::handoff::ask_image_pages(Some(&cache));
@@ -152,7 +153,7 @@ impl Updates {
             View::Installing(version) => Some(Phase::Restarting { version: version.clone() }),
             View::Ready(version) | View::Installed(version) => Some(Phase::Ready { version: version.clone() }),
             View::DownloadRequired(version) => {
-                Some(Phase::Offer { version: version.clone(), page: Some(format!("{}/latest/download/Sheet.dmg", sheet_updates::RELEASES)) })
+                Some(Phase::Offer { version: version.clone(), page: Some(sheet_updates::download_page()) })
             }
             View::Starting | View::Checking if self.pending.is_some() => Some(match self.consent.accepted() {
                 Some(version) => Phase::Working { version, work: Work::Starting },

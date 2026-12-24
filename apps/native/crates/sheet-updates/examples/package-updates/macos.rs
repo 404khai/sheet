@@ -13,9 +13,12 @@ use rune_update::macos::{MacPlatform, MacUpdateConfig, bundle_info};
 use rune_update::platform::Platform;
 use rune_update::store::MemoryUpdateStore;
 use rune_update::transport::{HttpRequest, HttpResponse, Transport, TransportError};
-use sheet_updates::{ARTIFACT, BUNDLE_ID, MANIFEST, PUBLIC_KEY, RELEASES, VERSION, feed};
+use sheet_updates::{BUNDLE_ID, MACOS_ARM64, PUBLIC_KEY, RELEASES, VERSION};
 
 use super::package::{LEGACY, signing_key, write_updates};
+
+const MANIFEST: &str = MACOS_ARM64.manifest;
+const ARTIFACT: &str = MACOS_ARM64.archive;
 
 struct Release(PathBuf);
 
@@ -69,7 +72,7 @@ fn signs_for_both_clients_and_replaces_only_the_verified_bundle() {
     let production = PublicKey::from_base64(PUBLIC_KEY).expect("Sheet key");
     assert!(signing_key(&encoded, String::new(), &production).is_err());
     let key = signing_key(&encoded, String::new(), &pair.pk).expect("load test key");
-    write_updates(dir, &key, 42).expect("package");
+    write_updates(&MACOS_ARM64, dir, &key, 42).expect("package");
 
     let legacy: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("latest.json")).expect("manifest")).expect("JSON");
     let target = &legacy["platforms"]["darwin-aarch64"];
@@ -87,7 +90,7 @@ fn signs_for_both_clients_and_replaces_only_the_verified_bundle() {
     cfg.trust.enforce_monotonic_sequence = true;
     let engine = Arc::new(UpdateEngine::new(
         cfg.clone(),
-        Arc::new(feed()),
+        Arc::new(MACOS_ARM64.feed()),
         Arc::new(Release(dir.into())),
         Arc::new(MemoryUpdateStore::default()),
     ));

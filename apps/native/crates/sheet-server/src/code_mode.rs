@@ -119,7 +119,8 @@ impl Drop for Worker {
 /// Runs `body` in a worker and serves its calls here, where `call` can borrow the request.
 fn run_script(prelude: String, body: String, mut call: impl FnMut(&str, &str) -> String) -> Result<String, String> {
     let start_error = |e: std::io::Error| format!("the script engine could not start ({e})");
-    let program = std::env::current_exe().map_err(start_error)?;
+    // On Linux this still names the running program after an update replaced its file.
+    let program = if cfg!(target_os = "linux") { "/proc/self/exe".into() } else { std::env::current_exe().map_err(start_error)? };
     // Both `sheet-mcp` and the app (`sheet mcp`) reach the server's arguments this way.
     let mut worker = Worker(Command::new(program).args(["mcp", WORKER]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(start_error)?);
     let pid = worker.0.id();

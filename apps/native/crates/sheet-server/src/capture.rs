@@ -354,7 +354,7 @@ impl Snapshot {
     }
 
     /// Saves the capture as one undoable transaction, in a new design without a `target`.
-    fn import(self, db: &Db, target: Option<Target<'_>>) -> Saved {
+    fn import(self, db: &Db, author: &str, target: Option<Target<'_>>) -> Saved {
         self.validate()?;
         let images = self.images()?;
         let assets: BTreeMap<_, _> = images
@@ -501,7 +501,7 @@ impl Snapshot {
         }
         let assets: Vec<_> = assets.into_values().collect();
         let tx = Transaction::new("Capture website", ops);
-        let mut applied = db.apply_import(target.design, target.draft, revision, &tx, &assets)?;
+        let mut applied = db.apply_import_as(target.design, target.draft, revision, &tx, author, &assets)?;
         match &mut applied {
             Applied::Applied { revision, changed, document, .. } => {
                 changed.sort_by_key(|id| (*id != frame_id, !document.nodes.contains_key(id)));
@@ -517,11 +517,12 @@ impl Snapshot {
     }
 }
 
+/// A person clicked the extension, so the capture is theirs, not an agent's.
 /// `into_open` adds the capture to the design open in the editor, if there is one.
 pub(super) fn extension(db: &Db, body: &[u8], into_open: bool) -> Out {
     let snapshot = serde_json::from_slice::<Snapshot>(body)?;
     let Some((focus, _)) = into_open.then(|| db.editor_focus()).transpose()?.flatten() else {
-        return snapshot.import(db, None).map(|(reply, _)| reply);
+        return snapshot.import(db, "editor", None).map(|(reply, _)| reply);
     };
     let target = Target {
         design: &focus.design_id,
@@ -530,17 +531,22 @@ pub(super) fn extension(db: &Db, body: &[u8], into_open: bool) -> Out {
         replace: None,
         base: None,
     };
-    let (mut saved, _) = snapshot.import(db, Some(target))?;
+    let (mut saved, _) = snapshot.import(db, "editor", Some(target))?;
     saved["addedTo"] = json!(db.design_name(&focus.design_id)?);
     Ok(saved)
 }
 
-pub(super) fn capture(db: &Db, args: &Value) -> Saved {
-    capture_with(db, args, chrome::capture)
+pub(super) fn capture(db: &Db, author: &str, args: &Value) -> Saved {
+    capture_with(db, author, args, chrome::capture)
 }
 
 /// Chrome takes seconds to `measure` a page, and other people can edit the design meanwhile.
-pub(super) fn capture_with(db: &Db, args: &Value, measure: impl FnOnce(&Value) -> Result<Snapshot, ToolError>) -> Saved {
+pub(super) fn capture_with(
+    db: &Db,
+    author: &str,
+    args: &Value,
+    measure: impl FnOnce(&Value) -> Result<Snapshot, ToolError>,
+) -> Saved {
     let target = Target::open(db, args)?;
-    measure(args)?.import(db, Some(target))
+    measure(args)?.import(db, author, Some(target))
 }
