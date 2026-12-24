@@ -6,7 +6,7 @@ Welcome to Sheet's documentation. Start with the root [README](../README.md) for
 
 | Guide | Audience | Summary |
 | --- | --- | --- |
-| [Installation & Packaging](./installation.md) | Users & maintainers | Release artifacts, OS prerequisites, building from source, macOS DMG and signed updates, Linux desktop entry, and optional website setup |
+| [Installation & Packaging](./installation.md) | Users & maintainers | Release artifacts, OS prerequisites, building from source, macOS DMG, signed in-app updates, Linux desktop entry, and optional website setup |
 | [Editor Workflows](./workflows.md) | Designers & developers | Canvas & CSS layout, pages, frames, variables, icons, shaders, components & JSX/TSX code sync, Play & motion, Figma/HTML import, reviews, drafts, exports, settings, and keyboard shortcuts |
 | [Git & visual review](./git.md) | Designers, developers & agents | Share a checkpoint, open another branch as a draft, and compare changed frames in a pull request |
 | [MCP Server & Agents](./mcp-and-agents.md) | AI-assisted users & integrators | Streamable HTTP and stdio MCP server, connecting all 7 supported agents, installing the design skill, 72-tool overview, local endpoints, data files, environment variables, and backups |

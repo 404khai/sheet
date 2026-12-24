@@ -363,7 +363,6 @@ fn update_settings(t: &Theme, app: &App) -> El {
     let check = secondary(t, "settings/update/check", "Check now").on_press(App::check_for_updates);
     let toggle = switch(t, "settings/update/automatic", "Check automatically", app.prefs.automatic_updates, |app, enabled, _| {
         app.set_prefs(|p| p.automatic_updates = enabled);
-        #[cfg(target_os = "macos")]
         if let Some(updates) = &mut app.updates {
             updates.service.set_auto_check_enabled(enabled);
         }

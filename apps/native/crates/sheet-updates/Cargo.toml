@@ -4,12 +4,12 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[dependencies]
 base64 = "0.22"
 rune-update = { workspace = true }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls", "platform-verifier"] }
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+[dev-dependencies]
 minisign = "0.11"
 minisign-verify = "0.2.5"
 rune-update = { workspace = true, features = ["packaging"] }
@@ -18,5 +18,9 @@ tempfile = "3"
 zeroize = "1"
 
 [[example]]
-name = "package-macos"
+name = "package-updates"
 test = true
+
+# Stands in for Sheet when the tests install an update.
+[[example]]
+name = "update-probe"

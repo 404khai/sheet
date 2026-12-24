@@ -31,7 +31,8 @@ fn main() {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        let e = cmd.exec();
+        // An update closes other running copies of Sheet, but leaves any named `sheet-mcp` alone.
+        let e = cmd.arg0("sheet-mcp").exec();
         eprintln!("[sheet-mcp] could not start {} ({e})", app.display());
         std::process::exit(1);
     }
