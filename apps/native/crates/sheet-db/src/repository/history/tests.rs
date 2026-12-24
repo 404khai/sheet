@@ -107,3 +107,33 @@ fn a_design_does_not_inherit_the_history_of_one_it_resembles() {
     assert_eq!(subjects(&log(&root, "checkous")), ["Add twin"]);
     assert_eq!(subjects(&log(&root, "plain")), ["Rename blank", "Add blank"]);
 }
+
+#[test]
+fn restoring_brings_back_replaced_images_and_leaves_other_designs_theirs() {
+    let (_tmp, root, db, id) = fixture();
+    let first = log(&root, "checkout").commits[0].hash.clone();
+    let image = |id: &str| {
+        let doc = db.get(id).expect("design").document;
+        let asset = sheet_model::assets::references(&doc).into_iter().next().expect("image").into_owned();
+        db.asset_bytes(&asset).expect("read").expect("asset").1
+    };
+    let file = std::fs::read_dir(root.join("designs/checkout/assets")).expect("assets").next().expect("image").expect("entry").path();
+    let twin = db.duplicate(&id).expect("duplicate").id;
+    sync(&db);
+
+    std::fs::write(&file, b"replaced").expect("replace");
+    sync(&db);
+    assert_eq!((image(&id), image(&twin)), (b"replaced".to_vec(), b"asset".to_vec()), "the duplicate keeps its picture");
+    commit(&root, "Replace the image");
+
+    std::fs::write(&file, b"uncommitted").expect("replace again");
+    sync(&db);
+    let revision = db.revision(&id).expect("revision").expect("design");
+    let restored = db.restore_commit(&id, &first, revision).expect("restore");
+    let kept = restored.kept.expect("the uncommitted picture is kept");
+    sync(&db);
+    let copy = db.list(Listing::Active).expect("designs").into_iter().find(|d| d.name == kept).expect("copy").id;
+    assert_eq!((image(&id), image(&copy), image(&twin)), (b"asset".to_vec(), b"uncommitted".to_vec(), b"asset".to_vec()));
+    assert_eq!(std::fs::read(&file).expect("file"), b"asset", "the restored picture reaches the project");
+    assert_eq!(log(&root, "checkout").changes, Changes::Uncommitted);
+}

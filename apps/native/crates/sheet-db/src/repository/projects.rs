@@ -159,6 +159,13 @@ fn hash_file(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
+impl Link {
+    /// Whether `disk` is what Sheet last wrote, or part of a write that was cut short.
+    fn wrote(&self, disk: &Files) -> bool {
+        *disk == self.files || self.pending.as_ref().is_some_and(|p| interrupted(disk, &self.files, p))
+    }
+}
+
 /// Unknown files, dotfiles and images `document.json` does not list are the user's.
 fn scan(dir: &Path) -> Result<Option<Files>> {
     if !is_dir(dir) {
@@ -433,17 +440,26 @@ impl Db {
         self.sync_projects(Scope::Edits).map(|_| ())
     }
 
-    /// Deletes a design for good, with the files Sheet wrote for it. Files that
-    /// changed since the last sync stay, along with anything else in the folder.
+    /// Deletes a design for good, with the files Sheet wrote for it. Anything else in the
+    /// folder stays. Files that changed since the last sync refuse the deletion: kept, they
+    /// would bring the design back; removed, they would take work Sheet never saw.
     pub fn delete_with_files(&self, id: &str) -> Result<()> {
         let _lock = self.project_lock()?;
         let link = self.links(Some(id))?.pop();
-        self.delete_confirmed(id)?;
-        let Some((link, dir)) = link.and_then(|l| Some((l.root.join(FOLDER).join(l.folder.as_ref()?), l)).map(|(d, l)| (l, d))) else { return Ok(()) };
-        if scan(&dir)?.as_ref() != Some(&link.files) {
-            return Ok(());
+        let mut synced = None;
+        if let Some(link) = &link
+            && let Some(folder) = &link.folder
+        {
+            let dir = link.root.join(FOLDER).join(folder);
+            if let Some(disk) = scan(&dir)? {
+                if !link.wrote(&disk) {
+                    return Err(error(format!("The files in {FOLDER}/{folder} changed outside Sheet, so nothing was deleted. Open the design to load them, or remove that folder, then delete it again.")));
+                }
+                synced = Some((dir, disk));
+            }
         }
-        remove_files(&dir, link.files.keys())
+        self.delete_confirmed(id)?;
+        synced.map_or(Ok(()), |(dir, disk)| remove_files(&dir, disk.keys()))
     }
 
     fn links(&self, id: Option<&str>) -> Result<Vec<Link>> {
@@ -452,7 +468,7 @@ impl Db {
             .prepare_cached(
                 "SELECT p.design_id, p.root, p.folder, p.name, p.revision, p.files, p.pending FROM project_design p
                  JOIN design d ON d.id = p.design_id AND d.user_id = p.user_id
-                 WHERE p.user_id = ?1 AND d.archived_at IS NULL AND (?2 IS NULL OR p.design_id = ?2) ORDER BY p.design_id",
+                 WHERE p.user_id = ?1 AND (p.design_id = ?2 OR (?2 IS NULL AND d.archived_at IS NULL)) ORDER BY p.design_id",
             )
             .map_err(sql("read project links"))?;
         stmt.query_map(params![LOCAL_USER, id], |r| {
@@ -641,8 +657,7 @@ impl Db {
             self.report(&link.id, true, None)?;
             return Ok(false);
         };
-        let ours = disk == link.files || link.pending.as_ref().is_some_and(|p| interrupted(&disk, &link.files, p));
-        if !ours {
+        if !link.wrote(&disk) {
             return self.load_design(link, disk);
         }
         let (summary, _) = self.current_design(&link.id)?;
@@ -693,13 +708,13 @@ impl Db {
         let mut contents = Vec::new();
         for id in images {
             let path = asset_path(&id)?;
-            if let Some(known) = disk.get(&path) {
-                next.insert(path, known.clone());
-            } else {
-                let (_, bytes) = self.asset_bytes(&id)?.ok_or_else(|| error(format!("Image {id} is missing from the library. Replace it to sync this design.")))?;
-                next.insert(path.clone(), digest(&bytes));
-                contents.push((path, bytes));
+            let missing = || error(format!("Image {id} is missing from the library. Replace it to sync this design."));
+            let hash = self.asset_digest(&id)?.ok_or_else(missing)?;
+            // Restoring a commit can bring back other bytes under the same ID.
+            if disk.get(&path) != Some(&hash) {
+                contents.push((path.clone(), self.asset_bytes(&id)?.ok_or_else(missing)?.1));
             }
+            next.insert(path, hash);
         }
         let mut documents = Vec::new();
         snapshot::write_document(&doc, types, |path, bytes| {
@@ -790,11 +805,60 @@ impl Db {
         Ok(())
     }
 
-    /// Saves an image under its own ID, replacing one that differs.
+    /// Whether the library holds exactly this image.
+    pub(super) fn has_asset(&self, id: &str, mime: &str, bytes: &[u8]) -> Result<bool> {
+        Ok(self.asset_bytes(id)?.is_some_and(|(m, b)| m == mime && b == bytes))
+    }
+
+    fn asset_digest(&self, id: &str) -> Result<Option<String>> {
+        let key: Option<String> = self
+            .conn
+            .query_row("SELECT storage_key FROM asset WHERE id = ?1 AND user_id = ?2", [id, LOCAL_USER], |r| r.get(0))
+            .optional()
+            .map_err(sql("read image key"))?
+            .flatten();
+        // Large images are already stored under their digest.
+        if key.as_deref().is_some_and(crate::asset_files::is_key) {
+            return Ok(key);
+        }
+        Ok(self.asset_bytes(id)?.map(|(_, bytes)| digest(&bytes)))
+    }
+
+    /// Moves the image under `id` to a new ID for every design but `design` that uses it.
+    fn split_asset(&self, design: &str, id: &str) -> Result<()> {
+        let designs: Vec<String> = self
+            .conn
+            .prepare("SELECT id FROM design WHERE user_id = ?1 AND id <> ?2 AND instr(canvas_document, ?3) > 0 ORDER BY created_at, id")
+            .and_then(|mut stmt| stmt.query_map([LOCAL_USER, design, id], |r| r.get(0))?.collect())
+            .map_err(sql("find designs sharing an image"))?;
+        let mut sharing = Vec::new();
+        for other in designs {
+            let (summary, doc) = self.current_design(&other)?;
+            if assets::references(&doc).contains(id) {
+                sharing.push((summary, doc));
+            }
+        }
+        let Some((first, _)) = sharing.first() else { return Ok(()) };
+        let fresh = sheet_model::new_id("asset");
+        // An image no single design owns shows in each of them.
+        let owner = (sharing.len() == 1).then_some(&first.id);
+        self.conn
+            .execute("UPDATE asset SET id = ?1, design_id = ?2 WHERE id = ?3 AND user_id = ?4", params![fresh, owner, id, LOCAL_USER])
+            .map_err(sql("keep the earlier image"))?;
+        for (summary, doc) in sharing {
+            let mut doc = (*doc).clone();
+            assets::replace(&mut doc, id, &fresh);
+            self.save(&summary.id, &doc, summary.revision)?;
+        }
+        Ok(())
+    }
+
+    /// Saves an image under its own ID. Other designs using a different one keep theirs.
     pub(super) fn put_asset(&self, design: &str, id: &str, mime: &str, bytes: &[u8], staged: &mut Vec<String>) -> Result<()> {
-        if self.asset_bytes(id)?.is_some_and(|(m, b)| m == mime && b == bytes) {
+        if self.has_asset(id, mime, bytes)? {
             return Ok(());
         }
+        self.split_asset(design, id)?;
         self.conn.execute("DELETE FROM asset WHERE id = ?1 AND user_id = ?2", [id, LOCAL_USER]).map_err(sql("replace image"))?;
         self.save_asset(Some(design), id, id, mime, bytes, staged)
     }

@@ -188,7 +188,11 @@ impl Db {
             }
             // Renaming would also move the folder in Git.
             document.name.clone_from(&summary.name);
-            if same(&now, &document) {
+            let mut images = false;
+            for (key, (mime, bytes)) in &assets {
+                images |= !self.has_asset(key, mime, bytes)?;
+            }
+            if same(&now, &document) && !images {
                 return Ok(Restored { revision: summary.revision, document: (*now).clone(), kept: None });
             }
             let kept = if uncommitted || self.unwritten(id)? { self.keep_copy(id)? } else { None };

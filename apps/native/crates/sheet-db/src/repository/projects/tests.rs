@@ -232,6 +232,23 @@ fn deleting_removes_synced_files_but_not_the_users() {
 }
 
 #[test]
+fn a_design_with_unseen_file_changes_is_not_deleted_and_an_archived_one_stays_gone() {
+    let (_tmp, root, db) = setup();
+    let id = design(&db, &root, "Home");
+    edit(&frame_file(&root.join("designs/home")), "300px", "640px");
+    assert!(db.delete_with_files(&id).expect_err("changed files").to_string().contains("designs/home"));
+    assert!(root.join("designs/home/document.json").is_file());
+    sync(&db);
+    assert!(text(&db, &id).contains("640px"), "the design and its new files are still here");
+
+    db.set_archived(&id, true).expect("archive");
+    db.delete_with_files(&id).expect("delete");
+    sync(&db);
+    assert!(!root.join("designs/home").exists());
+    assert!(db.project_heads().expect("heads").is_empty());
+}
+
+#[test]
 fn a_running_git_operation_is_left_alone() {
     let (_tmp, root, db) = setup();
     let id = design(&db, &root, "Home");
