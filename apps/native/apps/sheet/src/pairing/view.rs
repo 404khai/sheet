@@ -11,14 +11,14 @@ use crate::widgets::{accent_shell, ghost, icon_button, label, modal, primary, pr
 pub fn button(t: &Theme, s: &App, compact: bool) -> El {
     let open = s.pairing.browsers().iter().filter(|b| b.connected()).count();
     let help = match open {
-        0 => "Open Sheet in a browser".to_owned(),
-        1 => "Open in 1 browser now".to_owned(),
-        n => format!("Open in {n} browsers now"),
+        0 => tr!("Open Sheet in a browser").to_owned(),
+        1 => tr!("Open in 1 browser now").to_owned(),
+        n => tr!("Open in {{0}} browsers now", n),
     };
     accent_shell(t, row().key("home/pair").h(30.).px(if compact { 8. } else { 12. }).gap(6.).radius(10.).continuous_corners().items_center())
-        .label("Pair a browser").help(help)
+        .label(tr!("Pair a browser")).help(help)
         .child(icon("globe", 14., t.accent_fg))
-        .children((!compact).then(|| label("Pair", ty::MEDIUM, t.accent_fg)))
+        .children((!compact).then(|| label(tr!("Pair"), ty::MEDIUM, t.accent_fg)))
         .on_press(|s: &mut App| Pairing::open(s))
 }
 
@@ -29,7 +29,7 @@ fn title(t: &Theme, heading: &str, hint: &str) -> El {
         .child(col().grow(1.).min_w(0.).gap(3.)
             .child(label(heading.to_owned(), TextStyle { size: 15., ..ty::TITLE }, t.ink).role("heading").truncate())
             .child(label(hint.to_owned(), ty::SM, t.muted_fg).truncate()))
-        .child(icon_button(t, "pair/close", "close", "Close").on_press(|s: &mut App| s.pairing.close()))
+        .child(icon_button(t, "pair/close", "close", tr!("Close")).on_press(|s: &mut App| s.pairing.close()))
 }
 
 fn step(t: &Theme, number: &'static str, text: &'static str, control: El) -> El {
@@ -43,31 +43,36 @@ fn live(t: &Theme, pairing: &Pairing, web: &Web) -> El {
     let address = row().w_full().gap(8.).items_center()
         .child(row().grow(1.).min_w(0.).h(34.).px(10.).radius(10.).continuous_corners().fill(t.field).border(1., t.field_edge).items_center()
             .child(label(HOST.to_owned(), ty::MEDIUM, t.ink).truncate().help_when_truncated(HOST).grow(1.).min_w(0.)))
-        .child(primary_icon(t, "pair/copy", if copied { "check" } else { "copy" }, if copied { "Copied" } else { "Copy" }).on_press(copy));
+        .child(primary_icon(t, "pair/copy", if copied { "check" } else { "copy" }, if copied { tr!("Copied") } else { tr!("Copy") }).on_press(copy));
     let (code, left) = web.ready_code().unzip();
-    let left = left.map_or_else(|| if web.online() { "Getting a new code…".into() } else { "Connecting… Check your internet connection.".into() }, |left| match left.as_secs().div_ceil(60) { 1 => "Works once, for 1 more minute".into(), n => format!("Works once, for {n} more minutes") });
+    let left = match left.map(|left| left.as_secs().div_ceil(60)) {
+        Some(1) => tr!("Works once, for 1 more minute").into(),
+        Some(n) => tr!("Works once, for {{0}} more minutes", n),
+        None if web.online() => tr!("Getting a new code…").into(),
+        None => tr!("Connecting… Check your internet connection.").into(),
+    };
     let code = col().w_full().gap(6.)
         .child(row().w_full().h(58.).radius(12.).continuous_corners().center().fill(t.selection.alpha(if t.dark { 0.16 } else { 0.08 }))
             .child(label(code.clone().unwrap_or_else(|| "····-····".into()), TextStyle { size: 28., weight: 600., tracking: 2., ..ty::MONO_SM }, t.ink)
-                .key("pair/code").label(format!("Pairing code {}", code.unwrap_or_default()))))
+                .key("pair/code").label(tr!("Pairing code {{0}}", code.unwrap_or_default()))))
         .child(row().w_full().items_center().justify_between().child(label(left, ty::SM, t.muted_fg))
-            .child(ghost(t, "pair/new-code", "New code").on_press(|s: &mut App| s.pairing.renew())));
+            .child(ghost(t, "pair/new-code", tr!("New code")).on_press(|s: &mut App| s.pairing.renew())));
     let mut panel = col().key("pair/live").w_full().gap(16.)
-        .child(step(t, "1", "Open this address in the browser", address))
-        .children(matches!(pairing.copied, Some(Err(()))).then(|| label("Couldn’t copy the address. Check clipboard access and try again.", ty::SM, t.destructive).wrap().w_full()))
-        .child(step(t, "2", "Type this code there", code))
+        .child(step(t, "1", tr!("Open this address in the browser"), address))
+        .children(matches!(pairing.copied, Some(Err(()))).then(|| label(tr!("Couldn’t copy the address. Check clipboard access and try again."), ty::SM, t.destructive).wrap().w_full()))
+        .child(step(t, "2", tr!("Type this code there"), code))
         .child(el().w_full().h(1.).fill(t.line));
     let browsers = web.browsers();
     if browsers.is_empty() {
-        panel = panel.child(label("No browsers are paired yet. A paired browser can open, change and delete every design here.", ty::SM, t.muted_fg).key("pair/none").wrap().w_full());
+        panel = panel.child(label(tr!("No browsers are paired yet. A paired browser can open, change and delete every design here."), ty::SM, t.muted_fg).key("pair/none").wrap().w_full());
     } else {
         let mut list = col().key("pair/browsers").w_full().max_h(170.).gap(2.).scroll(ScrollSpec::default()).scroll_edge_fade(6.);
         for browser in &browsers { list = list.child(paired(t, browser)); }
-        panel = panel.child(col().w_full().gap(6.).child(label("Paired browsers", ty::MEDIUM, t.ink)).child(list));
+        panel = panel.child(col().w_full().gap(6.).child(label(tr!("Paired browsers"), ty::MEDIUM, t.ink)).child(list));
     }
     panel
-        .children(pairing.problem.as_ref().map(|e| label(e.clone(), ty::SM, t.destructive).wrap().w_full()))
-        .child(label("Keep Sheet open on this computer while using the web version.", ty::SM, t.muted_fg).wrap().w_full())
+        .children(pairing.problem.as_ref().map(|e| label(crate::i18n::message(e), ty::SM, t.destructive).wrap().w_full()))
+        .child(label(tr!("Keep Sheet open on this computer while using the web version."), ty::SM, t.muted_fg).wrap().w_full())
 }
 
 fn paired(t: &Theme, browser: &Browser) -> El {
@@ -77,8 +82,8 @@ fn paired(t: &Theme, browser: &Browser) -> El {
         .child(el().size(7., 7.).radius(4.).fill(if open { t.success } else { t.line }))
         .child(col().grow(1.).min_w(0.).gap(1.)
             .child(label(browser.name.clone(), ty::MEDIUM, t.ink).truncate())
-            .child(label(if open { "Open now".into() } else { format!("Paired {}", crate::home::ago(browser.created_at)) }, ty::XS, t.muted_fg)))
-        .child(ghost(t, &format!("pair/remove/{}", browser.id), "Remove").on_press(move |s: &mut App| s.pairing.remove(&id)))
+            .child(label(if open { tr!("Open now").into() } else { tr!("Paired {{0}}", crate::home::ago(browser.created_at)) }, ty::XS, t.muted_fg)))
+        .child(ghost(t, &format!("pair/remove/{}", browser.id), tr!("Remove")).on_press(move |s: &mut App| s.pairing.remove(&id)))
 }
 
 fn copy(_: &mut App, tx: &mut Tx) {
@@ -92,30 +97,30 @@ fn failed(t: &Theme, reason: &str) -> El {
     col().key("pair/error").w_full().shrink().min_h(0.).gap(14.)
         .child(row().w_full().gap(9.).padding(11.).radius(11.).continuous_corners().fill(t.destructive.alpha(0.065))
             .child(icon("alert-circle", 16., t.destructive))
-            .child(label(reason.to_owned(), ty::SM, t.ink).grow(1.).min_w(0.).wrap()))
+            .child(label(crate::i18n::message(reason), ty::SM, t.ink).grow(1.).min_w(0.).wrap()))
         .child(row().w_full().gap(8.).items_center()
             .child(el().grow(1.))
-            .child(primary(t, "pair/retry", "Try again").on_press(Pairing::begin)))
+            .child(primary(t, "pair/retry", tr!("Try again")).on_press(Pairing::begin)))
 }
 
 fn progress(t: &Theme, pairing: &Pairing, message: &'static str) -> El {
     row().key("pair/loading").w_full().h(32.).gap(9.).items_center()
         .child(icon("loader-ring", 16., t.muted_fg).rotate(pairing.angle))
         .child(label(message, ty::SM, t.muted_fg).grow(1.).min_w(0.))
-        .child(ghost(t, "pair/cancel", "Cancel").on_press(|s: &mut App| s.pairing.close()))
+        .child(ghost(t, "pair/cancel", tr!("Cancel")).on_press(|s: &mut App| s.pairing.close()))
 }
 
 pub fn view(t: &Theme, s: &App, height: f32) -> Option<El> {
     let pairing = &s.pairing;
     if !pairing.shown { return None; }
-    let hint = "Your designs, in any browser";
+    let hint = tr!("Your designs, in any browser");
     let (heading, body) = match &pairing.phase {
         Phase::Idle => return None,
-        Phase::Preparing(_) => ("Pair a browser", progress(t, pairing, "Connecting to Sheet…")),
-        Phase::Live(web) => ("Pair a browser", live(t, pairing, web)),
-        Phase::Failed(reason) => ("Couldn’t connect", failed(t, reason)),
+        Phase::Preparing(_) => (tr!("Pair a browser"), progress(t, pairing, tr!("Connecting to Sheet…"))),
+        Phase::Live(web) => (tr!("Pair a browser"), live(t, pairing, web)),
+        Phase::Failed(reason) => (tr!("Couldn’t connect"), failed(t, reason)),
     };
-    let dialog = col().key("pair/dialog").w(400.).max_h(height - 48.).padding(18.).gap(16.).role("dialog").label("Pair a browser")
+    let dialog = col().key("pair/dialog").w(400.).max_h(height - 48.).padding(18.).gap(16.).role("dialog").label(tr!("Pair a browser"))
         .modal(true, |s: &mut App| s.pairing.close())
         .child(title(t, heading, hint))
         .child(col().w_full().shrink().min_h(0.).scroll(ScrollSpec::default()).child(body));

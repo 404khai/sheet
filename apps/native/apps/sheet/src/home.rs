@@ -289,11 +289,11 @@ pub(crate) fn ago(ms: i64) -> String {
 fn file_menu(anchor: Anchor, id: String, public: Option<bool>, projects: &[sheet_db::repository::projects::Project]) -> Menu {
     let mut menu = Menu::new(anchor, move |s: &mut App, action, tx| s.file_action(&id, action, tx))
         .item(Item::new("open", tr!("Open")).icon(&solid::FOLDER_OPEN))
-        .item(Item::new("visibility", "Visibility").icon(&solid::EYE).enabled(public.is_some()).submenu([
-            Item::new("private", "Private").icon(&solid::EYE_OFF).checked(public == Some(false)),
-            Item::new("public", "Public").icon(&solid::GLOBE).checked(public == Some(true)),
+        .item(Item::new("visibility", tr!("Visibility")).icon(&solid::EYE).enabled(public.is_some()).submenu([
+            Item::new("private", tr!("Private")).icon(&solid::EYE_OFF).checked(public == Some(false)),
+            Item::new("public", tr!("Public")).icon(&solid::GLOBE).checked(public == Some(true)),
         ]))
-        .item(Item::new("copy-link", "Copy design link").icon(&solid::LINK));
+        .item(Item::new("copy-link", tr!("Copy design link")).icon(&solid::LINK));
     for (i, project) in projects.iter().enumerate() {
         menu = menu.item(Item::new(format!("add/{i}"), tr!("Add to {{0}}", project.name())).icon(&solid::FILE_IMPORT));
     }

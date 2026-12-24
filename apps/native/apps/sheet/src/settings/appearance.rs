@@ -212,9 +212,11 @@ pub(super) fn general(t: &Theme, app: &App, width: f32) -> El {
         .child(app_icons(t, prefs.app_icon, width))
         .child(super::heading(t, tr!("Appearance")).pt(20.0).pb(10.0))
         .child(theme_choices(t, prefs, width).mb(4.0))
-        .child(setting(t, tr!("Accent color"), "", accents(t, prefs.accent)))
-        .child(rule(t))
-        .children((!crate::LINKED).then(|| setting(t, tr!("Language"), "", languages(t, prefs.language))))
+        .child(setting(t, tr!("Accent color"), "", accents(t, prefs.accent)));
+    if !crate::LINKED {
+        body = body.child(rule(t)).child(setting(t, tr!("Language"), "", languages(t, prefs.language)));
+    }
+    body = body
         .child(rule(t))
         .child(setting(t, tr!("Interface size"), "", interface_size(t, app)));
     #[cfg(target_os = "macos")]
