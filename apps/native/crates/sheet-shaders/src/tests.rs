@@ -140,6 +140,22 @@ fn pictures_reach_every_shader_that_takes_one() {
 }
 
 #[test]
+fn liquid_metal_clips_the_picture_to_its_fitted_bounds() {
+    let Some(gpu) = test_gpu() else { return };
+    let mut renderer = Renderer::new(&gpu);
+    let shader = get("liquid-metal").expect("shader");
+    let wide = rune::Pixels::from_rgba(80, 40, [255; 4].repeat(80 * 40));
+    for fit in ["contain", "cover"] {
+        let params = shader.parse_params(&json!({ "image": "asset:wide", "colorBack": "#00000000", "fit": fit, "scale": 1 }));
+        let draw = gpu::Draw::new(shader, &params, (80., 80.), 1., 4.).with_picture(Some(&wide));
+        let frame = renderer.render_batch(&[draw]).remove(0).expect("liquid metal");
+        let alpha = |y: usize| frame.rgba.as_chunks::<4>().0[y * 80 + 40][3];
+        assert_eq!(alpha(40), 255, "{fit} must shade the center");
+        assert_eq!(alpha(4), if fit == "contain" { 0 } else { 255 }, "{fit} at the top");
+    }
+}
+
+#[test]
 fn image_toggle_and_frame_params_are_kept() {
     let s = get("halftone-dots").expect("shader");
     let p = s.parse_params(&json!({ "image": " https://a.test/b.png ", "inverted": true, "originalColors": "yes", "frame": 1500, "speed": 2 }));
