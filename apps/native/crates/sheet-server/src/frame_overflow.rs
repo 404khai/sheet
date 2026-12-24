@@ -8,6 +8,10 @@ use sheet_model::Document;
 use crate::tools::{Ctx, Out, ToolError, design_images};
 use sheet_render::Images;
 
+// Nested layout accumulates f32 offsets. Use the same threshold on both
+// snapshots so a tiny residual at a flush edge is not a new crossing.
+const EDGE_TOLERANCE_PX: f32 = 0.001;
+
 type Edges = HashMap<String, [f32; 4]>;
 
 struct Baseline {
@@ -45,11 +49,15 @@ fn walk_descendants(doc: &Document, frame: &str, mut visit: impl FnMut(&str)) {
 }
 
 fn distances([x, y, w, h]: [f32; 4], [left, top, width, height]: [f32; 4]) -> [f32; 4] {
+    // Keep frame-relative differences precise until the final distance.
+    // Rounding an intermediate page coordinate can move a flush edge past the tolerance.
+    let dx = f64::from(x) - f64::from(left);
+    let dy = f64::from(y) - f64::from(top);
     [
-        left - x,
-        top - y,
-        x + w - (left + width),
-        y + h - (top + height),
+        -dx as f32,
+        -dy as f32,
+        (dx - (f64::from(width) - f64::from(w))) as f32,
+        (dy - (f64::from(height) - f64::from(h))) as f32,
     ]
 }
 
@@ -59,12 +67,8 @@ fn crossings(
     images: &Images,
 ) -> Result<Vec<(String, [f32; 4])>, ToolError> {
     let (_, layout) = sheet_render::lay_out(doc, &sheet_render::page_of(doc, frame), images);
-    let rect = |id: &str| {
-        layout
-            .by_node
-            .get(id)
-            .map(|&i| layout.boxes[i].rect.map(f32::round))
-    };
+    // Rounding page coordinates here can turn a translation into a new crossing.
+    let rect = |id: &str| layout.by_node.get(id).map(|&i| layout.boxes[i].rect);
     let bounds = rect(frame).ok_or_else(|| {
         ToolError("The frame needs a layout box before and after the edit.".into())
     })?;
@@ -75,7 +79,7 @@ fn crossings(
         }
         let Some(rect) = rect(id) else { return };
         let edges = distances(rect, bounds);
-        if edges.iter().any(|&px| px > 0.0) {
+        if edges.iter().any(|&px| px > EDGE_TOLERANCE_PX) {
             result.push((id.to_owned(), edges));
         }
     });
@@ -146,7 +150,7 @@ impl Ctx<'_> {
         for (id, edges) in new? {
             let previous = existing.get(&id).copied().unwrap_or_default();
             for (i, pixels) in edges.into_iter().enumerate() {
-                if pixels > 0.0 && previous[i] <= 0.0 {
+                if pixels > EDGE_TOLERANCE_PX && previous[i] <= EDGE_TOLERANCE_PX {
                     total += 1;
                     if warnings.len() < 20 {
                         let edge = ["left", "top", "right", "bottom"][i];

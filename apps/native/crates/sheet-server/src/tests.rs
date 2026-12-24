@@ -2828,3 +2828,49 @@ fn dry_run_frame_overflow_handles_multipage_and_moves_across_frames() {
     assert!(!err && saved["applied"] == true, "{saved}");
     assert_eq!(preview(90, &saved["revision"])["total"], 0);
 }
+
+#[test]
+fn dry_run_frame_overflow_preserves_fractional_offsets() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).expect("db");
+    let design = db.create("Fractional positions").expect("design").id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    let (initial, error) = call(addr, &sid, "writeHtml", json!({
+        "designId":design,
+        "html":"<div style='position:relative;left:0px;width:100px;height:100px'>\
+                <div style='position:relative;left:64.001px;width:36px;height:10px'></div>\
+                <div data-name='outside' style='position:relative;left:0.25px;width:100px;height:20px'></div>\
+                <div data-name='inset' style='position:relative;left:10px;width:90px;height:20px'></div>\
+                <div data-name='flush' style='position:relative;width:100px;height:20px'></div>\
+                <div style='position:relative;left:32px;width:68px;height:20px'>\
+                <div data-name='nested' style='position:relative;left:32px;width:36px;height:20px'></div></div></div>"
+    }));
+    assert!(!error, "{initial}");
+    let frame = &initial["rootIds"][0];
+    let flush = &initial["namedIds"]["flush"];
+    let preview = |id: &Value, left: &str| {
+        let (out, error) = call(addr, &sid, "applyWebTransaction", json!({
+            "designId":design,"expectedRevision":initial["revision"],"dryRun":true,"checkOverflowIn":frame,
+            "transaction":{"id":"move","label":"Move","operations":[
+                {"type":"node.patch","id":id,"patch":{"kind":"element","styles":{"position":"relative","left":left}}}
+            ]}
+        }));
+        assert!(!error, "{out}");
+        out["frameOverflow"].clone()
+    };
+    // Translating the frame leaves the existing quarter-pixel crossing unchanged.
+    assert_eq!(preview(frame, "0.375px")["total"], 0);
+    // Both inset layers fit even when adding nested offsets loses precision.
+    for left in ["64.02px", "0.02px", "120.1px"] {
+        assert_eq!(preview(frame, left)["total"], 0, "{left}");
+    }
+    let nested = &initial["namedIds"]["nested"];
+    assert_eq!(preview(nested, "32.25px")["warnings"], json!([
+        {"nodeId":nested,"edge":"right","pixels":0.25}
+    ]));
+    assert_eq!(preview(flush, "0.25px")["warnings"], json!([
+        {"nodeId":flush,"edge":"right","pixels":0.25}
+    ]));
+}
