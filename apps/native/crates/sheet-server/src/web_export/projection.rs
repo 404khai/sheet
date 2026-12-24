@@ -216,7 +216,7 @@ pub(super) fn scoped_css(doc: &Document, root: &str) -> String {
         };
         list.iter().any(|s| {
             let subject = &s.parts[0].0;
-            subject.tag.as_deref().is_none_or(|tag| matches!(tag, "*" | "div") || tags.contains(tag))
+            subject.tag.as_deref().is_none_or(|tag| matches!(tag, "*" | "div" | "html" | "body") || tags.contains(tag))
                 && subject.id.as_deref().is_none_or(|id| attr_ids.contains(id))
                 && subject.classes.iter().all(|name| classes.contains(name.as_str()))
         })

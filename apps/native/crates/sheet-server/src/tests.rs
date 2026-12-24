@@ -2600,13 +2600,20 @@ fn heavy_reads_take_fields_a_scope_and_a_budget() {
     assert_eq!(scoped["document"]["nodes"].as_object().expect("nodes").len(), 3);
     assert_eq!(scoped["document"]["stylesheets"], whole["document"]["stylesheets"]);
 
-    // Scoped CSS on a nested layer preserves inherited ancestor rules while pruning unrelated siblings.
+    // Scoped CSS on a nested layer preserves inherited ancestor and html/body wrapper rules while pruning unrelated siblings.
     let themed = tool("writeHtml", json!({"designId":design,"html":
-        "<style>.theme{--accent:green}.label{color:var(--accent)}.other{color:orange}</style><section class='theme'><span data-name='Label' class='label'>Hi</span></section>"
+        "<style>body{--body-ink:teal}.theme{--accent:green}.label{color:var(--accent);border-color:var(--body-ink)}.other{color:orange}</style><section class='theme'><span data-name='Label' class='label'>Hi</span></section>"
     }));
     let label_id = themed["namedIds"]["Label"].as_str().expect("label");
     let nested_css = read("getWebCSS", json!({"rootId":label_id}))["css"].as_str().expect("css").to_owned();
-    assert!(nested_css.contains(".theme{--accent:green}") && nested_css.contains(".label{color:var(--accent)}") && !nested_css.contains(".other") && !nested_css.contains(".two"), "{nested_css}");
+    assert!(
+        nested_css.contains("body{--body-ink:teal}")
+            && nested_css.contains(".theme{--accent:green}")
+            && nested_css.contains(".label{")
+            && !nested_css.contains(".other")
+            && !nested_css.contains(".two"),
+        "{nested_css}"
+    );
 
     // Incoming sibling interactions (toggleClass / playAnimation) keep targeted rules, keyframes and their variables.
     let interactive = tool("writeHtml", json!({"designId":design,"html":
