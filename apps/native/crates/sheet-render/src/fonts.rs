@@ -207,6 +207,36 @@ pub fn line_width(text: &str, family: &str, weight: f32, size: f32, italic: bool
     crate::text_host::with_system(|system| system.layout_rich(text, &[], style, 1.0, None).full_width())
 }
 
+/// Where the letters of a one-line `text` stand, from the top of a line `height` tall.
+pub fn baseline(text: &str, family: &str, weight: f32, size: f32, height: f32) -> Option<f32> {
+    let style = rune::TextStyle::new(size, weight).family(crate::text_host::family(family)).lh(height);
+    crate::text_host::with_system(|system| system.layout_rich(text, &[], style, 1.0, None).lines().next().map(|line| line.baseline()))
+}
+
+/// The first family in a CSS list Sheet can draw. Sites rename the fonts they serve
+/// (`Inter Variable`, `__Inter_d65c78`, `plexMono`), so a bundled face is also found by those names.
+pub fn available(list: &str) -> Option<String> {
+    let plain = |name: &str| -> String { name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_ascii_lowercase() };
+    for part in sheet_css::tokens::split_top(list, ',') {
+        let name = part.trim().trim_matches(['"', '\'']).trim();
+        if name.is_empty() { continue; }
+        if crate::text_host::system_family(name).is_some() { return Some(name.to_owned()); }
+        let hashed = name.strip_prefix("__").and_then(|n| n.rsplit_once('_')).map_or(name, |(n, _)| n);
+        let plain_name = plain(hashed);
+        let short = ["variable", "vf", "var"].iter().find_map(|end| plain_name.strip_suffix(end)).unwrap_or(&plain_name);
+        let same = |family: &str| {
+            let known = plain(family);
+            let known = known.strip_suffix("variable").unwrap_or(&known);
+            known == short || known.strip_prefix("ibm") == Some(short) || short.strip_suffix("sans") == Some(known)
+        };
+        if let Some(family) = bundled().iter().find(|family| same(&family.name)) { return Some(family.name.clone()); }
+        if resolve(["a"], name, 400., 16., false).iter().any(|font| font.family.eq_ignore_ascii_case(name)) {
+            return Some(name.to_owned());
+        }
+    }
+    None
+}
+
 fn resolve<'a>(texts: impl IntoIterator<Item = &'a str>, family: &str, weight: f32, size: f32, italic: bool) -> Vec<ResolvedFont> {
     let requested = sheet_css::tokens::split_top(family, ',').into_iter().next().unwrap_or("").trim().trim_matches(['"', '\'']);
     let mut style = rune::TextStyle::new(size, weight).family(crate::text_host::family(family));

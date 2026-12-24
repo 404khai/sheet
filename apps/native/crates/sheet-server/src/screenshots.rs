@@ -14,6 +14,8 @@ use crate::tools::{CONTENT_KEY, ToolError, design_images, load, opt_str, str_arg
 #[cfg(test)]
 mod tests;
 
+const PREVIEW_PIXELS: u32 = 1_600_000;
+
 #[derive(Clone, PartialEq)]
 pub(super) struct View {
     width: f32,
@@ -61,7 +63,6 @@ struct Request {
     view: View,
     preview: PreviewOptions,
     revision: i64,
-    draft: Option<String>,
 }
 
 impl Request {
@@ -74,9 +75,13 @@ impl Request {
             None => 1.,
             Some(v) => v.as_f64().ok_or("Pass previewScale as a number from 0.01 to 1.")? as f32,
         };
-        let limit = args.get("maxPixels").map(|v| {
+        let mut limit = args.get("maxPixels").map(|v| {
             v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("Pass maxPixels as a positive integer.")
         }).transpose()?;
+        // A caller that names no output size gets the same budget as an inline preview.
+        if ["maxPixels", "previewScale", "pixelRatio"].iter().all(|k| args.get(k).is_none()) {
+            limit = Some(PREVIEW_PIXELS);
+        }
         let region = args.get("region").map(|v| {
             v.as_object().and_then(|_| serde::Deserialize::deserialize(v).ok())
                 .map(|r: Region| [r.x, r.y, r.width, r.height])
@@ -86,7 +91,6 @@ impl Request {
             view: View::from_args(args),
             preview: PreviewOptions::new(scale, limit, region)?,
             revision,
-            draft: opt_str(args, "draftId").map(str::to_owned),
         })
     }
 }
@@ -159,8 +163,7 @@ impl Screenshots {
 
     fn written_frame(&self, db: &Db, args: &Value, result: &Value) -> Result<(String, Arc<Preview>), ToolError> {
         let design = str_arg(args, "designId")?;
-        let draft = opt_str(args, "draftId");
-        let (doc, revision) = load(db, design, draft)?;
+        let (doc, revision) = load(db, design)?;
         if result["revision"] != revision {
             return Err(ToolError(format!("the design is now at revision {revision}")));
         }
@@ -174,7 +177,7 @@ impl Screenshots {
         if root == first && result["rootIds"].as_array().is_some_and(|ids| ids.len() > 1) {
             return Err(ToolError("the original edit spans multiple frames".into()));
         }
-        let request = json!({ "rootId":root, "draftId":draft, "maxPixels":1_600_000 });
+        let request = json!({ "rootId":root, "maxPixels":PREVIEW_PIXELS });
         Ok((root.to_owned(), self.png(db, &doc, revision, &request)?))
     }
 

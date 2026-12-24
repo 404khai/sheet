@@ -1,111 +1,220 @@
-//! History owns the connection, one per Main or draft. Keep Git, file IO,
-//! database reads of historical canvases and GPU comparisons off the UI thread.
-pub mod approval;
-pub mod picker;
-
-use std::path::PathBuf;
+//! Work with a project's files and Git off the UI thread: saving and opening
+//! folders, and the commits History shows. Switching and creating branches is all Sheet changes in Git.
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant, SystemTime};
 
-use rune::{El, Pixels, Tx, col, el, row};
-use sheet_db::{
-    Db, VersionSummary,
-    branches::Draft,
-    repository::{Link, Opened, Status},
-};
+use rune::{El, Pixels, TextEdit, Tx, col, el, row, text_input};
+use sheet_db::Db;
+use sheet_db::repository::Snapshot;
+use sheet_db::repository::branch;
+use sheet_db::repository::conflict::Conflict;
+use sheet_db::repository::history::{self, Commit, History, Restored};
 use sheet_model::Document;
 use sheet_render::capture::{decode_png, review};
 
 use crate::{
     App, Screen,
-    editor::{Editor, RightTab},
+    editor::RightTab,
     icons::{icon, solid},
     menu::{Item, Menu},
     theme::{Theme, ty},
-    widgets::{ghost, icon_button, label, modal},
+    widgets::{field_input, icon_button, label, modal, primary, secondary},
 };
 
-#[derive(Clone, PartialEq)]
-struct Target {
-    design: String,
-    draft: Option<String>,
-}
-
-impl Target {
-    fn of(ed: &Editor) -> Self {
-        Self { design: ed.design.id.clone(), draft: ed.branch.as_ref().map(|b| b.id.clone()) }
-    }
-}
-
 enum Done {
-    Open(Opened),
-    Linked(String),
     Compare(VisualReview),
+    Restored { subject: String, restored: Restored },
+    Branches { root: PathBuf, names: Vec<String>, anchor: &'static str },
+    Switched(String),
+    Resolved,
+    Project,
+    Saved,
 }
 
 pub struct Job {
-    target: Option<Target>,
+    design: Option<String>,
     pub progress: &'static str,
     done: mpsc::Receiver<Result<Done, String>>,
 }
 
-type Inspection = Result<(Status, Vec<String>), String>;
+type Read = Result<Option<History>, String>;
+type Stamps = [Option<SystemTime>; 3];
 
+/// The open design's Git log. `None` inside means the project is not in a repository.
 #[derive(Default)]
-pub enum Checkout {
-    #[default]
-    Unknown,
-    Checking(mpsc::Receiver<Inspection>),
-    Ready(Inspection),
+pub struct Log {
+    pub stale: bool,
+    /// The checked-out branch, shown beside the design's name.
+    pub branch: Option<String>,
+    branch_checked: Option<Instant>,
+    pub read: Option<Read>,
+    reading: Option<mpsc::Receiver<(Read, Stamps)>>,
+    stamps: Stamps,
+    checked: Option<Instant>,
 }
 
-fn inspect(app: &mut App, tx: &mut Tx) -> bool {
+/// Follows a switch made outside Sheet. One small file read, at most once a second.
+pub fn follow(root: Option<&Path>, branch: &mut Option<String>, checked: &mut Option<Instant>) -> bool {
+    if checked.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+        return false;
+    }
+    *checked = Some(Instant::now());
+    let now = root.and_then(branch::current);
+    let changed = now != *branch;
+    *branch = now;
+    changed
+}
+
+pub fn follow_branch(ed: &mut crate::editor::Editor) -> bool {
+    follow(ed.files.as_ref().map(|f| f.root.as_path()), &mut ed.git.branch, &mut ed.git.branch_checked)
+}
+
+/// Which designs of a project have uncommitted changes, for the dots beside their names.
+#[derive(Default)]
+pub struct Uncommitted {
+    root: Option<PathBuf>,
+    pub ids: BTreeSet<String>,
+    pub stale: bool,
+    reading: Option<mpsc::Receiver<BTreeSet<String>>>,
+}
+
+/// Asks Git about the project on screen. Without an answer there are no dots.
+fn read_uncommitted(app: &mut App) {
+    let (root, _) = crate::breadcrumb::checkout(app);
+    let state = &mut app.uncommitted;
+    state.stale = false;
+    if state.root != root {
+        state.ids.clear();
+    }
+    state.root.clone_from(&root);
+    state.reading = None;
+    let (Some(root), Some(path)) = (root, app.db.as_ref().ok().and_then(Db::database_path).map(PathBuf::from)) else { return };
+    let (send, reading) = mpsc::channel();
+    let wake = app.save_wake.clone();
+    if sheet_render::workers::spawn_background(move || {
+        let ids = Db::open_worker(&path).and_then(|db| db.uncommitted(&root)).unwrap_or_default();
+        let _ = send.send(ids);
+        if let Some(wake) = wake {
+            wake();
+        }
+    }).is_ok() {
+        state.reading = Some(reading);
+    }
+}
+
+/// Keeps Home's dots current. It asks again when the library, the project or the window's focus changed.
+pub fn poll_uncommitted(app: &mut App, tx: &mut Tx) -> bool {
+    let Screen::Home(_) = &app.screen else {
+        app.uncommitted.stale = true;
+        return false;
+    };
+    if let Some(reading) = &app.uncommitted.reading {
+        match reading.try_recv() {
+            Ok(ids) => {
+                app.uncommitted.reading = None;
+                if app.uncommitted.ids != ids {
+                    app.uncommitted.ids = ids;
+                    app.with_home(|h, _| h.redraw_rows());
+                    return true;
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) if app.save_wake.is_none() => tx.wake_after(Duration::from_millis(100)),
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => app.uncommitted.reading = None,
+        }
+        return false;
+    }
+    if app.uncommitted.stale || app.uncommitted.root != crate::breadcrumb::checkout(app).0 {
+        read_uncommitted(app);
+        // The reader wakes a window itself; headless runs have to look.
+        if app.uncommitted.reading.is_some() && app.save_wake.is_none() {
+            tx.wake_after(Duration::from_millis(100));
+        }
+    }
+    false
+}
+
+/// The dots for a menu about to open: Git's answer if it comes at once, else the last one.
+#[cfg(target_os = "macos")]
+pub fn uncommitted_now(app: &mut App) {
+    read_uncommitted(app);
+    if let Some(ids) = app.uncommitted.reading.as_ref().and_then(|r| r.recv_timeout(MENU_WAIT).ok()) {
+        app.uncommitted.ids = ids;
+        app.uncommitted.reading = None;
+    }
+}
+
+/// Commits, staging and switching branches each touch one of these.
+fn stamps(git_dir: &Path) -> Stamps {
+    ["HEAD", "index", "logs/HEAD"].map(|f| std::fs::metadata(git_dir.join(f)).and_then(|m| m.modified()).ok())
+}
+
+fn git_dir(read: Option<&Read>, root: &Path) -> PathBuf {
+    match read {
+        Some(Ok(Some(history))) => history.git_dir.clone(),
+        _ => root.join(".git"),
+    }
+}
+
+/// Keeps the log current while History is on screen, checking at most once a second.
+fn poll_log(app: &mut App, tx: &mut Tx) -> bool {
+    const EVERY: Duration = Duration::from_secs(1);
     let wake = app.save_wake.clone();
     let Some(ed) = app.editor_mut().filter(|e| e.right_open && e.right == RightTab::History) else { return false };
-    let Some(link) = ed.repository.as_ref() else { return false };
-    match &ed.checkout {
-        Checkout::Unknown => {
-            let (send, done) = mpsc::channel();
-            let (link, id) = (link.clone(), ed.design.id.clone());
-            ed.checkout = match sheet_render::workers::spawn_background(move || {
-                let _ = send.send(link.inspect(&id).map_err(|e| e.to_string()));
-                if let Some(wake) = wake {
-                    wake();
-                }
-            }) {
-                Ok(()) => Checkout::Checking(done),
-                Err(e) => Checkout::Ready(Err(e.to_string())),
-            };
-            tx.wake_after(std::time::Duration::from_millis(100));
-        }
-        Checkout::Checking(receiver) => match receiver.try_recv() {
-            Ok(result) => ed.checkout = Checkout::Ready(result),
-            Err(mpsc::TryRecvError::Disconnected) => ed.checkout = Checkout::Ready(Err("Refresh to check Git again.".into())),
+    let Some((root, folder)) = ed.files.as_ref().filter(|f| !f.missing).and_then(|f| Some((f.root.clone(), f.folder.clone()?))) else {
+        return ed.git.read.take().is_some();
+    };
+    let id = ed.design.id.clone();
+    let log = &mut ed.git;
+    if let Some(done) = &log.reading {
+        let (read, stamps) = match done.try_recv() {
+            Ok(done) => done,
             Err(mpsc::TryRecvError::Empty) => {
-                tx.wake_after(std::time::Duration::from_millis(100));
+                tx.wake_after(Duration::from_millis(100));
                 return false;
             }
-        },
-        Checkout::Ready(_) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => (Err("Reading Git stopped. Reopen History to try again.".into()), log.stamps),
+        };
+        log.reading = None;
+        log.stamps = stamps;
+        let changed = log.read.as_ref() != Some(&read);
+        log.read = Some(read);
+        tx.wake_after(EVERY);
+        return changed;
     }
-    if let Checkout::Ready(Err(message)) = &ed.checkout {
-        ed.status = Some(format!("Git error. {message}"));
-        ed.status_seen = None;
+    if log.read.is_some() {
+        if let Some(rest) = log.checked.and_then(|at| EVERY.checked_sub(at.elapsed())) {
+            tx.wake_after(rest);
+            return false;
+        }
+        log.checked = Some(Instant::now());
+        if !log.stale && stamps(&git_dir(log.read.as_ref(), &root)) == log.stamps {
+            tx.wake_after(EVERY);
+            return false;
+        }
     }
-    true
-}
-
-pub fn agent_notice(ed: &mut Editor, db: &Db, since: &mut i64) -> Result<bool, sheet_db::DbError> {
-    let Some((stamp, error)) = db.git_notice(&ed.design.id, ed.branch.as_ref().map(|b| b.id.as_str()), *since)? else { return Ok(false) };
-    *since = stamp;
-    ed.checkout = Checkout::Unknown;
-    if ed.right_open && ed.right == RightTab::History {
-        ed.refresh_versions(db);
+    log.stale = false;
+    log.checked = Some(Instant::now());
+    let watched = git_dir(log.read.as_ref(), &root);
+    let (send, done) = mpsc::channel();
+    match sheet_render::workers::spawn_background(move || {
+        // Stamps first: a commit made during the read is picked up by the next check.
+        let before = stamps(&watched);
+        let read = history::read(&root, &folder, &id).map_err(|e| e.to_string());
+        let dir = git_dir(Some(&read), &root);
+        let before = if dir == watched { before } else { stamps(&dir) };
+        let _ = send.send((read, before));
+        if let Some(wake) = wake {
+            wake();
+        }
+    }) {
+        Ok(()) => log.reading = Some(done),
+        Err(e) => log.read = Some(Err(e.to_string())),
     }
-    if let Some(message) = error {
-        ed.status = Some(format!("Git error. {message}"));
-        ed.status_seen = None;
-    }
-    Ok(true)
+    tx.wake_after(Duration::from_millis(100));
+    false
 }
 
 fn status(app: &mut App, message: String) {
@@ -119,99 +228,120 @@ fn status(app: &mut App, message: String) {
 }
 
 fn run(app: &mut App, message: &'static str, work: impl FnOnce(&Db) -> Result<Done, String> + Send + 'static) {
-    if app.git_job.is_some() {
-        status(app, "Wait for the current History action to finish.".into());
-        return;
-    }
     let Some(path) = app.db.as_ref().ok().and_then(Db::database_path).map(PathBuf::from) else {
-        status(app, "Open a saved library to work with Git.".into());
+        status(app, "Open a saved library to work with files.".into());
         return;
     };
+    start(app, message, move || {
+        sheet_render::workers::background_thread();
+        Db::open_worker(&path).map_err(|e| e.to_string()).and_then(|db| work(&db))
+    });
+}
+
+fn start(app: &mut App, message: &'static str, work: impl FnOnce() -> Result<Done, String> + Send + 'static) {
+    if app.git_job.is_some() {
+        status(app, "Wait for the current action to finish.".into());
+        return;
+    }
     let (send, done) = mpsc::channel();
     let wake = app.save_wake.clone();
-    // A slow clone must leave the shared thumbnail and rendering workers free.
+    // Slow disks and Git must leave the shared thumbnail and rendering workers free.
     match std::thread::Builder::new().name("sheet-history".into()).stack_size(8 * 1024 * 1024).spawn(move || {
-        sheet_render::workers::background_thread();
-        let result = Db::open_worker(&path).map_err(|e| e.to_string()).and_then(|db| work(&db));
-        let _ = send.send(result);
+        let _ = send.send(work());
         if let Some(wake) = wake {
             wake();
         }
     }) {
         Ok(_) => {
-            app.git_job = Some(Job { target: app.editor().map(Target::of), progress: message, done });
-            if app.editor().is_some() {
+            app.git_job = Some(Job { design: app.editor().map(|e| e.design.id.clone()), progress: message, done });
+            if app.editor().is_some() && !message.is_empty() {
                 status(app, message.into());
             }
         }
-        Err(e) => status(app, format!("Could not start the History action ({e}). Try again.")),
+        Err(e) => status(app, format!("Could not start that ({e}). Try again.")),
     }
 }
 
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
-    let Some(job) = &app.git_job else { return inspect(app, tx) };
+    let Some(job) = &app.git_job else { return poll_log(app, tx) };
     if app.editor().is_some_and(|e| !e.gesture.is_idle()) {
-        tx.wake_after(std::time::Duration::from_millis(80));
+        tx.wake_after(Duration::from_millis(80));
         return false;
     }
     let result = match job.done.try_recv() {
         Ok(done) => done,
         Err(mpsc::TryRecvError::Empty) => {
             if app.save_wake.is_none() {
-                tx.wake_after(std::time::Duration::from_millis(80));
+                tx.wake_after(Duration::from_millis(80));
             }
             return false;
         }
-        Err(_) => Err("History stopped unexpectedly. Reopen History and try again.".into()),
+        Err(_) => Err("That stopped unexpectedly. Try again.".into()),
     };
-    let target = job.target.clone();
-    let current = target == app.editor().map(Target::of);
+    let current = job.design == app.editor().map(|e| e.design.id.clone());
     app.git_job = None;
-    if !current {
-        // A connection may finish while its tab is parked. Keep its History
-        // and progress notice in sync without switching the active design.
-        if let Some(target) = target
-            && let Some(ed) = app.background.iter_mut().find(|ed| Target::of(ed) == target)
-            && let Ok(db) = &app.db
-        {
-            ed.checkout = Checkout::Unknown;
-            ed.status_seen = None;
-            ed.status = match result {
-                Ok(Done::Linked(message)) => Some(message),
-                Err(message) => Some(format!("Git error. {message}")),
-                _ => None,
-            };
-            ed.refresh_versions(db);
-            return true;
+    app.uncommitted.stale = true;
+    if let Some(dialog) = app.new_branch.as_mut().filter(|d| d.creating) {
+        dialog.creating = false;
+        match &result {
+            Err(message) => {
+                dialog.error = Some(message.clone());
+                return true;
+            }
+            Ok(_) => app.new_branch = None,
         }
+    }
+    if let Ok(Done::Project) = result {
+        app.go_home();
+        app.with_home(|h, db| h.refresh(db));
+        return true;
+    }
+    if !current {
         if let Err(error) = result {
-            status(app, format!("Git error. {error}"));
+            status(app, error);
         }
         return true;
     }
     match result {
-        Ok(Done::Open(opened)) => {
-            app.open(&opened.design);
-            app.with_editor(|ed, db| {
-                if ed.design.id != opened.design {
-                    return;
-                }
-                if ed.branch.as_ref().map(|d| &d.id) != opened.draft.as_ref() {
-                    ed.switch_branch(db, opened.draft.as_deref());
-                    if ed.branch.as_ref().map(|d| &d.id) != opened.draft.as_ref() {
-                        return;
-                    }
-                }
-                ed.set_right(db, RightTab::History);
-                ed.status = Some(if opened.draft.is_some() { "Opened the Git draft. Main is unchanged." } else { "Opened from Git." }.into());
+        Ok(Done::Project) => {}
+        Ok(Done::Branches { root, names, anchor }) => branch_menu(app, root, names, anchor),
+        Ok(Done::Switched(_)) if app.editor().is_none() => app.with_home(|h, db| h.refresh(db)),
+        Ok(Done::Switched(name)) => app.with_editor(|ed, db| {
+            ed.reload(db);
+            ed.refresh_files(db);
+            ed.git.stale = true;
+            ed.git.branch_checked = None;
+            follow_branch(ed);
+            ed.status = Some(if ed.files.as_ref().is_some_and(|f| f.missing) {
+                format!("On {name}. This design is not on that branch.")
+            } else {
+                format!("Switched to {name}.")
             });
-            crate::tabs::reveal_active(app, tx);
-        }
-        Ok(Done::Linked(message)) => app.with_editor(|ed, db| {
-            ed.checkout = Checkout::Unknown;
-            ed.status = Some(message);
             ed.status_seen = None;
-            ed.refresh_versions(db);
+        }),
+        Ok(Done::Restored { subject, restored }) => app.with_editor(|ed, db| {
+            if ed.revision() < restored.revision {
+                ed.reload(db);
+            }
+            ed.git.stale = true;
+            ed.status = Some(match restored.kept {
+                Some(copy) => format!("Restored “{subject}”. Edits Git did not have are in “{copy}” in your Library."),
+                None => format!("Restored “{subject}”. Git shows it as an uncommitted change."),
+            });
+            ed.status_seen = None;
+        }),
+        Ok(Done::Resolved) => app.with_editor(|ed, db| {
+            ed.reload(db);
+            ed.refresh_files(db);
+            ed.git.stale = true;
+            ed.visual_review = None;
+            ed.status = Some("Resolved the conflict. Commit to finish the merge.".into());
+            ed.status_seen = None;
+        }),
+        Ok(Done::Saved) => app.with_editor(|ed, db| {
+            ed.refresh_files(db);
+            ed.status = Some(crate::projects::saved_message(ed));
+            ed.status_seen = None;
         }),
         Ok(Done::Compare(view)) => {
             if let Some(ed) = app.editor_mut() {
@@ -219,225 +349,206 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 ed.visual_review = Some(view);
             }
         }
-        Err(message) => {
-            if let Some(ed) = app.editor_mut() {
-                ed.checkout = Checkout::Unknown;
-            }
-            status(app, format!("Git error. {message}"));
-        }
+        Err(message) => status(app, message),
     }
-    inspect(app, tx);
+    poll_log(app, tx);
     true
 }
 
-pub fn open(_: &mut App, tx: &mut Tx) {
-    tx.open_folder(rune::FileDialogOptions { title: "Open a Git repository or design folder".into(), ..Default::default() }, |app: &mut App, result, _| {
-        match result {
-            Ok(Some(dir)) => read(app, dir),
-            Ok(None) => {}
-            Err(e) => status(app, format!("Could not open the folder picker ({e}).")),
-        }
+pub fn save_files(app: &mut App) {
+    run(app, "Saving…", |db| db.sync_projects(sheet_db::repository::projects::Scope::Edits).map(|_| Done::Saved).map_err(|e| e.to_string()));
+}
+
+pub fn open_project(app: &mut App, dir: PathBuf) {
+    run(app, "Opening project…", move |db| db.open_project(&dir).map(|_| Done::Project).map_err(|e| e.to_string()));
+}
+
+/// Shows what `commit` changed: against `before`, the commit under it, or an empty canvas.
+pub fn compare_commit(app: &mut App, commit: Commit, before: Option<Commit>) {
+    let Some((root, folder, id)) = place(app) else { return };
+    run(app, "Comparing…", move |_| {
+        let read = |c: &Commit| history::at(&root, &folder, &id, &c.hash).map(side).map_err(|e| e.to_string());
+        let (old, name) = match &before {
+            Some(c) => (read(c)?, c.subject.clone()),
+            None => (side(None), "Nothing yet".into()),
+        };
+        compare([name, commit.subject.clone()], old, read(&commit)?)
     });
 }
 
-fn read(app: &mut App, dir: PathBuf) {
-    run(app, "Opening from Git…", move |db| db.open_repository(&dir).map(Done::Open).map_err(|e| e.to_string()));
-}
-
-fn connect_folder(app: &mut App, tx: &mut Tx) {
-    let Some(target) = app.editor().map(Target::of) else { return };
-    tx.open_folder(rune::FileDialogOptions { title: "Connect a Git repository or worktree".into(), ..Default::default() }, move |app: &mut App, result, _| {
-        if app.editor().map(Target::of).as_ref() != Some(&target) {
-            return;
-        }
-        match result {
-            Ok(Some(dir)) => {
-                let target = target.clone();
-                run(app, "Connecting…", move |db| {
-                    let link = db.connect_repository(&target.design, target.draft.as_deref(), &dir).map_err(|e| e.to_string())?;
-                    Ok(Done::Linked(format!("Connected to {}. Saved versions stay local until you write them.", link.tree.branch)))
-                });
-            }
-            Ok(None) => {}
-            Err(e) => status(app, format!("Could not open the folder picker ({e}).")),
-        }
+/// Shows what changed on the canvas since `commit`.
+pub fn compare_now(app: &mut App, commit: Commit) {
+    let Some((root, folder, id)) = place(app) else { return };
+    let Some(current) = app.editor().map(|e| e.doc.clone()) else { return };
+    run(app, "Comparing…", move |db| {
+        let path = db.database_path().ok_or("The design library closed.")?.to_owned();
+        let images = sheet_render::Images::embedded(Arc::new(move |id| Db::read_asset_at(&path, id).ok().flatten().map(|(_, bytes)| bytes)));
+        let old = history::at(&root, &folder, &id, &commit.hash).map(side).map_err(|e| e.to_string())?;
+        compare([commit.subject, "Now".into()], old, (current, images))
     });
 }
 
-fn publish(app: &mut App, link: Link, version: String) {
-    let Some(target) = app.editor().map(Target::of) else { return };
-    run(app, "Writing checkpoint…", move |db| {
-        db.publish_version(&target.design, target.draft.as_deref(), &version, &link).map_err(|e| e.to_string())?;
-        Ok(Done::Linked(format!("Written to {}. Commit the design folder with your code.", link.tree.branch)))
-    });
-}
-
-fn menu(app: &mut App) {
-    if app.git_job.is_some() {
-        status(app, "Wait for the current History action to finish.".into());
+/// Puts `commit` back on the second press; the first asks.
+pub fn restore(app: &mut App, commit: Commit) {
+    let Some(ed) = app.editor_mut() else { return };
+    if ed.confirm_restore.as_ref() != Some(&commit.hash) {
+        ed.confirm_restore = Some(commit.hash);
         return;
     }
-    let Some(ed) = app.editor() else { return };
-    let Some(link) = ed.repository.as_ref() else { return };
-    let dir = link.tree.root.join("design").join(&ed.design.id);
-    let mut menu = Menu::new("git/options", move |app, action, tx| match action {
-        "refresh" => app.with_editor(|e, db| e.set_right(db, RightTab::History)),
-        "commit" => {
-            let Some(ed) = app.editor() else { return };
-            let Some(link) = ed.repository.clone() else { return };
-            let target = Target::of(ed);
-            run(app, "Committing design…", move |db| {
-                let hash = db.commit_repository(&target.design, target.draft.as_deref(), &link).map_err(|e| e.to_string())?;
-                Ok(Done::Linked(format!("Committed {hash:.8} on {}. Push from your Git client.", link.tree.branch)))
-            });
-        }
-        "read" => read(app, dir.clone()),
-        "link" => picker::open(app, tx),
-        "copy" => {
-            let Some(link) = app.editor().and_then(|e| e.repository.as_ref()) else { return };
-            tx.copy_then(link.tree.root.display().to_string(), |app: &mut App, result, _| {
-                status(app, if result.is_ok() { "Copied checkout path." } else { "Could not copy the checkout path. Check clipboard access." }.into());
-            });
-        }
-        "disconnect" => app.with_editor(|ed, db| {
-            ed.status = Some(match db.disconnect_repository(&ed.design.id, ed.branch.as_ref().map(|b| b.id.as_str())) {
-                Ok(()) => {
-                    ed.repository = None;
-                    ed.checkout = Checkout::Unknown;
-                    "Disconnected. The files in Git are unchanged.".into()
-                }
-                Err(e) => e.to_string(),
-            });
-        }),
-        _ => {}
-    });
-    if matches!(ed.checkout, Checkout::Ready(Ok((Status::Written, _)))) && ed.versions.first().is_some_and(|v| Some(&v.id) == link.version.as_ref()) {
-        menu = menu.item(Item::new("commit", "Commit only this design").icon(&solid::GIT_BRANCH)).separator();
-    }
-    if link.version.is_some() {
-        menu = menu.item(Item::new("read", "Open changes from Git").icon(&solid::FILE_IMPORT));
-    }
-    app.open_menu(
-        menu.item(Item::new("refresh", "Refresh Git status").icon(&solid::HISTORY))
-            .item(Item::new("copy", "Copy checkout path").icon(&solid::COPY))
-            .item(Item::new("link", "Change repository…").icon(&solid::FOLDER_OPEN))
-            .separator()
-            .item(Item::new("disconnect", "Disconnect").icon(&solid::LINK)),
-    );
-}
-
-pub fn connection(t: &Theme, ed: &Editor) -> El {
-    let line = row().w_full().items_center().gap(6.).child(icon("folder-branch", 15., t.muted_fg));
-    let Some(link) = &ed.repository else {
-        return line
-            .child(label("Git repository", ty::MEDIUM, t.ink).grow(1.))
-            .child(ghost(t, "git/connect", "Connect…").help("Choose a GitHub repository, paste a URL or open a local checkout").on_press(picker::open));
-    };
-    let name = link.tree.root.file_name().unwrap_or_default().to_string_lossy();
-    let title = format!("{name} / {}", link.tree.branch);
-    let mut location = link.tree.root.display().to_string();
-    if let Checkout::Ready(Ok((_, remote))) = &ed.checkout
-        && !remote.is_empty()
-    {
-        location.push_str(&format!(" · {}", remote.join(", ")));
-    }
-    let mut group = col().w_full().gap(4.).child(
-        line.child(label(title, ty::MEDIUM, t.ink).truncate().min_w(0.).grow(1.).help(location))
-            .child(icon_button(t, "git/options", "more", "Repository options").label("Repository options").on_press(menu)),
-    );
-    let note = match &ed.checkout {
-        Checkout::Ready(Ok((Status::Switched(branch), _))) => {
-            let folder = link.tree.root.clone();
-            return group.child(label(format!("Checked out · {branch}"), ty::XS, t.muted_fg).truncate().w_full()).child(
-                ghost(t, "git/branch", "Open current branch").on_press(move |a: &mut App| {
-                    let Some(target) = a.editor().map(Target::of) else { return };
-                    let folder = folder.clone();
-                    run(a, "Opening branch…", move |db| {
-                        db.repository_draft(&target.design, target.draft.as_deref(), &folder).map(Done::Open).map_err(|e| e.to_string())
-                    });
-                }),
-            );
-        }
-        Checkout::Ready(Ok((Status::Incoming, _))) => {
-            let folder = link.tree.root.join("design").join(&ed.design.id);
-            return group.child(ghost(t, "git/incoming", "Review changes from Git").on_press(move |a: &mut App| read(a, folder.clone())));
-        }
-        Checkout::Ready(Ok((Status::Missing, _))) => {
-            return group.child(label("Design folder missing. Restore it in Git or reconnect to write a new copy.", ty::XS, t.muted_fg).wrap().w_full());
-        }
-        Checkout::Ready(Ok((Status::ReviewIndex, _))) => {
-            return group.child(label("Review staged, ignored or conflicted files in Git.", ty::XS, t.muted_fg).wrap().w_full());
-        }
-        Checkout::Ready(Ok((Status::Written, _))) => "Ready to commit",
-        Checkout::Ready(Ok((Status::Committed, _))) => "Committed to Git",
-        Checkout::Ready(Ok((Status::Local, _))) => "Save a version to write it to Git.",
-        Checkout::Ready(Err(error)) => return group.child(label(error.clone(), ty::XS, t.muted_fg).wrap().w_full()),
-        _ => return group.child(label("Checking Git…", ty::XS, t.muted_fg)),
-    };
-    if let Some(v) = ed.versions.first() {
-        let version = v.id.clone();
-        let connected = link.clone();
-        group = group.child(if link.version.as_ref() == Some(&v.id) {
-            label(note, ty::XS, t.muted_fg).wrap().w_full()
-        } else {
-            ghost(t, "git/write", "Write version to Git folder")
-                .help(format!("Write “{}” to design/{} without staging or committing.", v.message, ed.design.id))
-                .on_press(move |a: &mut App| publish(a, connected.clone(), version.clone()))
-        });
-    } else {
-        group = group.child(label(note, ty::XS, t.muted_fg));
-    }
-    group
-}
-
-pub fn compare_draft(t: &Theme, draft: &Draft) -> El {
-    let id = draft.id.clone();
-    let revision = draft.revision;
-    let name = draft.name.clone();
-    icon_button(t, &format!("draft/compare/{id}"), "split-diff", "Compare draft with its starting point").label("Compare draft").on_press(move |a: &mut App| {
-        let Some(e) = a.editor() else { return };
-        let design = e.design.id.clone();
-        let (id, name) = (id.clone(), name.clone());
-        run(a, "Comparing draft…", move |db| {
-            let (draft, base, doc) = db.draft(&design, &id).map_err(|e| e.to_string())?;
-            if revision != draft.revision {
-                return Err("The draft changed. Reopen History and compare again.".into());
-            }
-            compare(db, ["Starting point".into(), name], Arc::new(base), Arc::new(doc))
-        });
-    })
-}
-
-pub fn compare_version(t: &Theme, ed: &Editor, index: usize) -> El {
-    let selected = ed.versions[index].clone();
-    let previous = ed.versions.get(index + 1).cloned();
-    let tip = if previous.is_some() { "Compare with previous version" } else { "Compare with current canvas" };
-    icon_button(t, &format!("version/compare/{}", selected.id), "split-diff", tip)
-        .label(tip)
-        .on_press(move |a: &mut App| show_version(a, previous.clone(), selected.clone()))
-}
-
-fn show_version(app: &mut App, previous: Option<VersionSummary>, selected: VersionSummary) {
-    let Some(current) = app.editor().map(|e| e.doc.clone()) else { return };
-    run(app, "Comparing versions…", move |db| {
-        let read = |v: &VersionSummary| db.version_document(&v.id).map(Arc::new).map_err(|e| e.to_string());
-        let doc = read(&selected)?;
-        match previous {
-            Some(v) => compare(db, [v.message.clone(), selected.message], read(&v)?, doc),
-            None => compare(db, [selected.message, "Current canvas".into()], doc, current),
-        }
+    ed.confirm_restore = None;
+    app.with_editor(|ed, db| ed.commit_canvas_text(db));
+    let Some((id, revision)) = app.editor().map(|e| (e.design.id.clone(), e.revision())) else { return };
+    run(app, "Restoring…", move |db| {
+        let restored = db.restore_commit(&id, &commit.hash, revision).map_err(|e| e.to_string())?;
+        Ok(Done::Restored { subject: commit.subject, restored })
     });
 }
 
-fn compare(db: &Db, names: [String; 2], a: Arc<Document>, b: Arc<Document>) -> Result<Done, String> {
-    let path = db.database_path().ok_or("The design library closed.")?.to_owned();
-    let images = sheet_render::Images::embedded(Arc::new(move |id| Db::read_asset_at(&path, id).ok().flatten().map(|(_, bytes)| bytes)));
+/// Shows how the design looks with either side of a merge, or settles it when they agree.
+pub fn resolve(app: &mut App) {
+    let Some(id) = app.editor().map(|e| e.design.id.clone()) else { return };
+    run(app, "Reading both sides…", move |db| {
+        let conflict = db.conflict(&id).map_err(|e| e.to_string())?;
+        if conflict.settled {
+            return db.resolve_conflict(&id, &conflict, 0).map(|()| Done::Resolved).map_err(|e| e.to_string());
+        }
+        let [ours, theirs] = conflict.outcomes.clone().map(|s| side(Some(s)));
+        let mut done = compare(conflict.names.clone(), ours, theirs)?;
+        if let Done::Compare(view) = &mut done {
+            view.conflict = Some(Arc::new(conflict));
+        }
+        Ok(done)
+    });
+}
+
+fn keep(app: &mut App, side: usize) {
+    app.with_editor(|ed, db| ed.commit_canvas_text(db));
+    let Some((id, conflict)) = app.editor().and_then(|e| Some((e.design.id.clone(), e.visual_review.as_ref()?.conflict.clone()?))) else { return };
+    run(app, "Resolving…", move |db| db.resolve_conflict(&id, &conflict, side).map(|()| Done::Resolved).map_err(|e| e.to_string()));
+}
+
+/// Git usually answers within a frame or two; past this the menu opens when it does.
+const MENU_WAIT: Duration = Duration::from_millis(60);
+
+/// Opens the branch menu at `anchor` once Git has listed the branches.
+pub fn pick_branch(app: &mut App, anchor: &'static str) {
+    let (Some(root), _) = crate::breadcrumb::checkout(app) else { return };
+    if app.git_job.is_some() {
+        return status(app, "Wait for the current action to finish.".into());
+    }
+    start(app, "", move || {
+        sheet_render::workers::interactive_thread();
+        let names = branch::list(&root).map_err(|e| e.to_string())?;
+        Ok(Done::Branches { root, names, anchor })
+    });
+    let Some(answer) = app.git_job.as_ref().and_then(|job| job.done.recv_timeout(MENU_WAIT).ok()) else { return };
+    app.git_job = None;
+    match answer {
+        Ok(Done::Branches { root, names, anchor }) => branch_menu(app, root, names, anchor),
+        Ok(_) => {}
+        Err(message) => status(app, message),
+    }
+}
+
+fn branch_menu(app: &mut App, root: PathBuf, names: Vec<String>, anchor: &'static str) {
+    let (_, current) = crate::breadcrumb::checkout(app);
+    let picked = names.clone();
+    let here = root.clone();
+    let mut menu = Menu::new(anchor, move |app, id, tx| {
+        if id == "new" {
+            app.new_branch = Some(NewBranch { root: here.clone(), name: TextEdit::new(""), error: None, creating: false });
+            return tx.focus("new-branch/name", true);
+        }
+        let Some(name) = id.strip_prefix("branch/").and_then(|i| i.parse::<usize>().ok()).and_then(|i| picked.get(i)).cloned() else { return };
+        if crate::breadcrumb::checkout(app).1.as_ref() == Some(&name) {
+            return;
+        }
+        app.with_editor(|ed, db| ed.commit_canvas_text(db));
+        let root = root.clone();
+        run(app, "Switching branch…", move |db| {
+            db.switch_branch(&root, &name).map_err(|e| e.to_string())?;
+            Ok(Done::Switched(name))
+        });
+    });
+    for (i, name) in names.into_iter().enumerate() {
+        let on = current.as_ref() == Some(&name);
+        menu = menu.item(Item::new(format!("branch/{i}"), name).icon(&solid::GIT_BRANCH).checked(on));
+    }
+    app.open_menu(menu.separator().item(Item::new("new", "New Branch…").icon(&solid::PLUS)));
+}
+
+pub struct NewBranch {
+    root: PathBuf,
+    pub(crate) name: TextEdit,
+    error: Option<String>,
+    creating: bool,
+}
+
+fn create_branch(app: &mut App) {
+    let Some(dialog) = &mut app.new_branch else { return };
+    // Git has no spaces in branch names; people type them.
+    let name = dialog.name.text.split_whitespace().collect::<Vec<_>>().join("-");
+    if name.is_empty() || app.git_job.is_some() {
+        return;
+    }
+    dialog.error = None;
+    dialog.creating = true;
+    let root = dialog.root.clone();
+    start(app, "", move || branch::create(&root, &name).map(|()| Done::Switched(name)).map_err(|e| e.to_string()));
+}
+
+pub fn new_branch(t: &Theme, dialog: &NewBranch) -> El {
+    let close = |app: &mut App| app.new_branch = None;
+    let name = text_input(&dialog.name, ty::SM)
+        .key("new-branch/name")
+        .w_full()
+        .color(t.ink)
+        .label("Branch name")
+        .on_edit(|s: &mut App| match s.new_branch.as_mut() {
+            Some(dialog) => &mut dialog.name,
+            None => &mut s.scratch,
+        })
+        .on_submit(|app: &mut App, _: &mut Tx| create_branch(app));
+    let content = col()
+        .w(340.)
+        .padding(20.)
+        .gap(14.)
+        .child(label("New Branch", ty::HEADING, t.ink))
+        .child(field_input(t, name, "new-branch/name").h(34.))
+        .children(dialog.error.as_ref().map(|e| label(e.clone(), ty::SM, t.destructive).key("new-branch/error").wrap().w_full()))
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(8.)
+                .child(secondary(t, "new-branch/cancel", "Cancel").on_press(close))
+                .child(primary(t, "new-branch/create", "Create").on_press(create_branch)),
+        );
+    modal(t, "new-branch", content, |_| {}).role("dialog").label("New Branch").modal(false, close)
+}
+
+fn place(app: &App) -> Option<(PathBuf, String, String)> {
+    let ed = app.editor()?;
+    let files = ed.files.as_ref()?;
+    Some((files.root.clone(), files.folder.clone()?, ed.design.id.clone()))
+}
+
+type Side = (Arc<Document>, sheet_render::Images);
+
+fn side(snapshot: Option<Snapshot>) -> Side {
+    match snapshot {
+        Some(s) => (Arc::new(s.document), sheet_render::Images::embedded(Arc::new(move |id| s.assets.get(id).map(|(_, bytes)| bytes.clone())))),
+        None => (Arc::new(Document::empty("empty", "", 0.)), sheet_render::Images::embedded(Arc::new(|_| None))),
+    }
+}
+
+fn compare(names: [String; 2], (a, old_images): Side, (b, new_images): Side) -> Result<Done, String> {
     let diff = a.diff(&b);
     let records = diff.added + diff.removed + diff.changed;
-    let result = review::compare(a, &images, b, &images).map_err(|e| e.to_string())?;
+    let result = review::compare(a, &old_images, b, &new_images).map_err(|e| e.to_string())?;
     let frames = result.changes.len();
     let summary = format!("{records} {} · {frames} {}", if records == 1 { "change" } else { "changes" }, if frames == 1 { "frame" } else { "frames" });
-    let mut view = VisualReview { names, summary, result, at: 0, pictures: [None, None] };
+    let mut view = VisualReview { names, summary, result, at: 0, pictures: [None, None], conflict: None };
     view.show(0)?;
     Ok(Done::Compare(view))
 }
@@ -448,6 +559,8 @@ pub struct VisualReview {
     result: review::Comparison,
     at: usize,
     pictures: [Option<Pixels>; 2],
+    /// Set when the two sides are the ways to finish a merge.
+    conflict: Option<Arc<Conflict>>,
 }
 
 impl VisualReview {
@@ -475,8 +588,14 @@ pub fn step(app: &mut App, by: isize) {
     }
 }
 
+fn keep_button(t: &Theme, view: &VisualReview, side: usize) -> El {
+    let name = format!("Keep {}", view.names[side]);
+    primary(t, if side == 0 { "conflict/ours" } else { "conflict/theirs" }, name).max_w(260.).on_press(move |app: &mut App| keep(app, side))
+}
+
 pub fn dialog(t: &Theme, view: &VisualReview, window: (f32, f32)) -> El {
     let total = view.result.changes.len();
+    let title = if view.conflict.is_some() { "Resolve Conflict" } else { "Compare" };
     let mut panel = col()
         .key("visual/content")
         .role("dialog")
@@ -490,7 +609,7 @@ pub fn dialog(t: &Theme, view: &VisualReview, window: (f32, f32)) -> El {
         .items_center()
         .gap(8.)
         .child(icon("split-diff", 17., t.muted_fg))
-        .child(label("Compare", ty::TITLE, t.ink))
+        .child(label(title, ty::TITLE, t.ink))
         .child(label(view.summary.clone(), ty::SM, t.muted_fg).truncate().min_w(0.).grow(1.));
     if total > 1 {
         let start = view.at == 0;
@@ -530,10 +649,11 @@ pub fn dialog(t: &Theme, view: &VisualReview, window: (f32, f32)) -> El {
                             .w_full()
                             .gap(6.)
                             .items_center()
-                            .child(label(side, ty::SM, t.muted_fg))
+                            .children(view.conflict.is_none().then(|| label(side, ty::SM, t.muted_fg)))
                             .child(label(view.names[i].clone(), ty::MEDIUM, t.ink).truncate().min_w(0.).grow(1.)),
                     )
-                    .child(canvas),
+                    .child(canvas)
+                    .children(view.conflict.is_some().then(|| row().w_full().justify_center().child(keep_button(t, view, i)))),
             );
         }
         panel = panel.child(pair).child(
@@ -552,7 +672,8 @@ pub fn dialog(t: &Theme, view: &VisualReview, window: (f32, f32)) -> El {
                 .center()
                 .gap(6.)
                 .child(label("No visible frame changes", ty::MEDIUM, t.ink))
-                .child(label(format!("{}  →  {}", view.names[0], view.names[1]), ty::SM, t.muted_fg).truncate().max_w(window.0 * 0.6)),
+                .child(label(format!("{}  →  {}", view.names[0], view.names[1]), ty::SM, t.muted_fg).truncate().max_w(window.0 * 0.6))
+                .children(view.conflict.is_some().then(|| row().pt(8.).gap(8.).child(keep_button(t, view, 0)).child(keep_button(t, view, 1)))),
         );
     }
     if view.result.incomplete {

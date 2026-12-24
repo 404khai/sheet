@@ -246,7 +246,7 @@ pricing card, a button with variants. Not because two rectangles look alike.
 **Read, don't run.** Take the current source from the checked-out repo. Pass
 the module text to Sheet; the MCP server doesn't load imports or touch repo
 files. Use a logical `repository` name (e.g. `team/dashboard`) and paths
-relative to that repo, never a user's home directory. Keep `draftId` consistent.
+relative to that repo, never a user's home directory.
 
 1. Check `listComponents` for the same repository, path and symbol. Start
    with dependencies, then their parents. Use the current **Sheet revision**
@@ -345,8 +345,9 @@ use simple shapes and `currentColor`. Inspect the actual render.
 
 Paper shaders give animated gradients and textures for backdrops and accents.
 
-1. `listShaders` to see names, params, ranges, and defaults.
-2. `insertShader { designId, draftId?, shader, parentId?, left?, top?, width?, height?, params? }`.
+1. `listShaders` for names, then `listShaders {shader}` for one shader's params,
+   ranges, and defaults.
+2. `insertShader { designId, shader, parentId?, left?, top?, width?, height?, params? }`.
    It inserts a `div` with `data-shader` and `data-shader-params`. With no
    `parentId` it is its own free-positioned object on the page, set beside the
    other top-level objects, so the person can move and resize it like a frame;

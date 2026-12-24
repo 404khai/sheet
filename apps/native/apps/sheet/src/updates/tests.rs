@@ -284,8 +284,14 @@ fn staged_app(failed: Option<&str>) -> rune::Runtime<App> {
     });
     while !rig.rt.state.updates.as_ref().expect("updates").staged() {
         rig.wakes.recv_timeout(Duration::from_secs(5)).expect("updater wake");
-        consent.accept("1.3.0");
         rig.poll();
+        rig.rt.update(|app, _| {
+            let updates = app.updates.as_mut().expect("updates");
+            // The first check may have answered before there was an offer to accept.
+            if consent.accepted().is_none() && consent.accept("1.3.0") && updates.pending.is_none() {
+                updates.pending = Some(updates.service.check());
+            }
+        });
     }
     rig.rt
 }

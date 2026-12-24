@@ -44,10 +44,6 @@ fn handoff_links_open_on_the_bound_server() {
     assert!(link["expiresAt"].as_str().is_some());
     let served = get(addr, url);
     assert!(served.starts_with("HTTP/1.1 200") && served.contains("sheet.design-handoff"), "{served}");
-
-    let branch = db.create_draft(&design, "Branch").expect("branch");
-    let link = call(&db, Some(addr), "createHandOffLink", json!({ "designId": design, "draftId": branch.id })).expect("branch link");
-    assert!(get(addr, link["url"].as_str().expect("url")).starts_with("HTTP/1.1 200"));
 }
 
 #[test]
@@ -120,18 +116,15 @@ fn a_stdio_link_is_never_sent_to_an_unproven_listener() {
     let secret = crate::handoff::secret(dir.path()).expect("key");
     let agent = Agent { session: String::new(), kind: AgentKind::Other, name: "Agent".into() };
     let ctx = Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
-    let url = format!("http://{server}/api/handoff/{}", crate::handoff::create(&secret, &design, None).expect("token").0);
+    let url = format!("http://{server}/api/handoff/{}", crate::handoff::create(&secret, &design).expect("token").0);
     assert!(super::check_served(&ctx, server, &secret, &url).is_err());
     let request = seen.join().expect("listener thread");
     assert!(request.starts_with("GET /ready?challenge=") && !request.contains("/api/"), "{request}");
 }
 
 #[test]
-fn finished_branches_get_no_preview_link() {
+fn archived_designs_get_no_preview_link() {
     let (_dir, db, addr, design, frame) = library();
-    let branch = db.create_draft(&design, "Branch").expect("branch");
-    let args = json!({ "designId": design, "draftId": branch.id, "rootId": frame });
-    call(&db, Some(addr), "getPlayUrl", args.clone()).expect("open branch");
-    call(&db, Some(addr), "closeBranch", json!({ "designId": design, "draftId": branch.id, "confirmed": true })).expect("close");
-    assert!(call(&db, Some(addr), "getPlayUrl", args).expect_err("closed").contains("closed"));
+    db.set_archived(&design, true).expect("archive");
+    assert!(call(&db, Some(addr), "getPlayUrl", json!({ "designId": design, "rootId": frame })).expect_err("archived").contains("archived"));
 }

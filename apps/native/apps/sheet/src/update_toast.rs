@@ -1,7 +1,7 @@
 //! The update toast: one card in the bottom-right corner that carries an update from the check,
 //! through the download, to the restart.
 //!
-//! Where Sheet can install its own updates (`updates.rs`: bundled Apple silicon builds) the card
+//! Where Sheet can install its own updates (`updates.rs`) the card
 //! follows that service. Everywhere else it asks GitHub for the latest release and links to it.
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -21,7 +21,6 @@ const RELEASES_PAGE: &str = "https://github.com/DeepanshuMishraa/sheet/releases/
 const CURRENT_FOR: f64 = 4.0;
 
 /// How far a running update has come.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Work {
     Starting,
@@ -29,8 +28,7 @@ pub enum Work {
     Unpacking,
 }
 
-/// What the card shows. Only macOS installs updates itself, so only it gets past an offer.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// What the card shows. Where Sheet can't install updates itself, it stops at an offer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
     Checking,
@@ -170,7 +168,6 @@ impl App {
         self.update_toast.dismissed = None;
         self.update_toast.blocked = None;
         self.update_toast.leaves_at = None;
-        #[cfg(target_os = "macos")]
         if let Some(updates) = &mut self.updates {
             updates.check();
             self.refresh_update_toast();
@@ -182,7 +179,6 @@ impl App {
 
     /// The check at launch, for builds without the updater service (which runs its own).
     pub fn check_release_at_launch(&mut self) {
-        #[cfg(target_os = "macos")]
         if self.updates.is_some() {
             return;
         }
@@ -192,7 +188,6 @@ impl App {
     }
 
     fn update_phase(&self) -> Option<Phase> {
-        #[cfg(target_os = "macos")]
         if let Some(updates) = &self.updates {
             return updates.phase();
         }
@@ -218,7 +213,6 @@ impl App {
                 }
                 self.dismiss_update();
             }
-            #[cfg(target_os = "macos")]
             Some(Phase::Offer { version, .. }) => {
                 if let Some(updates) = &mut self.updates {
                     updates.accept(&version);
@@ -229,10 +223,9 @@ impl App {
         }
     }
 
-    fn retry_update(&mut self, _tx: &mut Tx) {
-        #[cfg(target_os = "macos")]
+    fn retry_update(&mut self, tx: &mut Tx) {
         if self.updates.as_ref().is_some_and(crate::updates::Updates::staged) {
-            self.restart_to_update(_tx);
+            self.restart_to_update(tx);
             return;
         }
         self.check_for_updates();
@@ -244,7 +237,6 @@ impl App {
         self.update_toast.blocked = None;
         self.update_toast.leaves_at = None;
         self.update_toast.dismiss(&phase);
-        #[cfg(target_os = "macos")]
         if let Some(updates) = &mut self.updates
             && let Some(hidden) = updates.dismiss()
         {
@@ -256,7 +248,6 @@ impl App {
 
 /// Follows the updater. True when the card must redraw.
 pub fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
-    #[cfg(target_os = "macos")]
     if let Some(updates) = &mut app.updates {
         updates.poll(tx);
     }
@@ -304,7 +295,7 @@ fn shiny(t: &Theme, key: &str, text: &str) -> El {
 
 /// The glossy accent tile at the card's left, or a spinning ring while work is under way.
 fn badge(t: &Theme, phase: &Phase) -> El {
-    let tile = el().key(format!("updates/badge/{}", phase.step())).size(36.0, 36.0).radius(11.0).continuous_corners().center().a11y_hidden();
+    let tile = el().key(format!("updates/badge/{}", phase.step())).size(36.0, 36.0).radius(10.0).continuous_corners().center().a11y_hidden();
     let ring = || icon("loader-ring", 18.0, t.accent).looping(LoopSpec::rotation(0.85).essential(true));
     let soft = |tint: Color| tint.alpha(if t.dark { 0.16 } else { 0.09 });
     match phase {
@@ -399,10 +390,7 @@ pub fn view(app: &App, t: &Theme) -> Option<El> {
             Some(actions(vec![not_now(), shiny(t, "updates/accept", text).on_press(App::accept_update)]))
         }
         Phase::Working { work, .. } => Some(progress(t, *work)),
-        #[cfg(target_os = "macos")]
         Phase::Ready { .. } => Some(actions(vec![not_now(), shiny(t, "updates/restart", "Restart").on_press(App::restart_to_update)])),
-        #[cfg(not(target_os = "macos"))]
-        Phase::Ready { .. } => None,
         Phase::Failed { .. } => Some(actions(vec![
             ghost(t, "updates/manual", "Download").h(30.0).on_press(|_: &mut App, tx: &mut Tx| {
                 if let Err(error) = tx.open_url(RELEASES_PAGE) {

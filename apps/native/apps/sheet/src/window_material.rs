@@ -5,8 +5,9 @@ use crate::theme::Theme;
 
 pub(crate) const GUTTER: f32 = if cfg!(target_os = "macos") { 8. } else { 10. };
 pub(crate) const HEADER: f32 = if cfg!(target_os = "macos") { 42. } else { 48. };
+/// AppKit rounds the window by 16 points; the inset pane shares that centre.
 #[cfg(target_os = "macos")]
-pub(crate) const RADIUS: f32 = 14.;
+pub(crate) const RADIUS: f32 = 16. - GUTTER;
 
 pub(crate) fn window(t: &Theme, content: El) -> El {
     let screen = el().w_full().h_full();

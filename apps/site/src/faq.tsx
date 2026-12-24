@@ -27,7 +27,7 @@ const questions = [
   {
     id: 'undo',
     title: 'Can I undo an agent’s changes?',
-    answer: <>Yes. Undo an agent’s edits just as you would your own. To keep a version you can return to, choose <strong>Commit</strong> and give it a name. You’ll find it in <strong>History</strong>.</>,
+    answer: <>Yes. Undo an agent’s edits just as you would your own. Keep designs in your repository and every Git commit is a version you can return to from <strong>History</strong>.</>,
   },
   {
     id: 'components',
@@ -37,7 +37,7 @@ const questions = [
   {
     id: 'formats',
     title: 'Which formats can I export?',
-    answer: 'Export a page or a selection as React (JSX or TSX) or HTML with CSS or Tailwind. Choose PNG or JPG for a still image, or JSON for the whole document. Your original stays editable in Sheet.',
+    answer: 'Export a page or a selection as HTML, or ask your agent for React (JSX or TSX) or Tailwind. Choose PNG or JPG for a still image, or JSON for the whole document. Your original stays editable in Sheet.',
   },
   {
     id: 'install',

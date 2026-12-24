@@ -171,7 +171,7 @@ fn design(addr: SocketAddr, dir: &Path) -> (String, String, String, String, i64,
         .expect("edit target");
     let revision = read["revision"].as_i64().expect("initial revision");
     let link =
-        crate::play::url(addr, dir, design, None, &roots[0]).expect("sign the real Play link");
+        crate::play::url(addr, dir, design, &roots[0]).expect("sign the real Play link");
     let path = link
         .strip_prefix(&format!("http://{addr}"))
         .expect("local preview path");

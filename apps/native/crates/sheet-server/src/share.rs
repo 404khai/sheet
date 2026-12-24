@@ -29,8 +29,6 @@ const MAX_WARM_BYTES: usize = 96 * 1024 * 1024;
 
 pub struct Target {
     pub design: String,
-    pub branch: Option<String>,
-    pub branch_name: String,
     pub page: sheet_model::PageId,
 }
 
@@ -403,7 +401,7 @@ impl State {
                 WarmJob::Discover(weak) => {
                     let Some(design) = weak.upgrade() else { continue };
                     if design.revoked.load(Ordering::Acquire) { continue; }
-                    let Ok(Some(revision)) = db.live_design_revision(&design.target.design, design.target.branch.as_deref()) else { continue };
+                    let Ok(Some(revision)) = db.live_design_revision(&design.target.design) else { continue };
                     let Ok(version) = design.version(db, revision) else { continue };
                     if design.ensure_doc(db, revision, &version).is_err() { continue; }
                     let pages_to_warm = {
@@ -519,7 +517,7 @@ impl Design {
     fn presence(self: &Arc<Self>, state: &State, db: &Db, key: Option<&str>) -> Reply {
         let Some(key) = key.filter(|s| valid_guest(s)) else { return error(400) };
         let t = &self.target;
-        let Ok(Some(revision)) = db.live_design_revision(&t.design, t.branch.as_deref()) else { return error(410) };
+        let Ok(Some(revision)) = db.live_design_revision(&t.design) else { return error(410) };
         let Ok(version) = self.version(db, revision) else { return error(503) };
         let now = Instant::now();
         let mut room = self.room.lock().unwrap_or_else(|e| e.into_inner());
@@ -549,7 +547,7 @@ impl Design {
                 }
             }
             let t = &self.target;
-            let Ok((doc_rev, doc)) = db.live_document(&t.design, t.branch.as_deref()) else { return Err(410) };
+            let Ok((doc_rev, doc)) = db.live_document(&t.design) else { return Err(410) };
             let Ok((doc_stamp, doc_version)) = self.version_stamp(db, doc_rev) else { return Err(503) };
             let pages = doc.pages();
             let default_index = pages.iter().position(|p| p.id == t.page).unwrap_or(0);
@@ -642,7 +640,7 @@ impl Design {
                 }
             } else {
                 let mut meta = json!({
-                    "name": doc_name, "branch": self.target.branch_name, "version": version,
+                    "name": doc_name, "version": version,
                     "pages": page_names, "index": index, "more": false,
                 });
                 let image = if let Some((Some(doc), ids)) = atlas {
@@ -679,7 +677,7 @@ impl Design {
 
     fn page(self: &Arc<Self>, state: &State, db: &Db, requested: Option<usize>, artwork: Artwork, expected: Option<&str>) -> Reply {
         let t = &self.target;
-        let Ok(Some(revision)) = db.live_design_revision(&t.design, t.branch.as_deref()) else { return error(410) };
+        let Ok(Some(revision)) = db.live_design_revision(&t.design) else { return error(410) };
         let Ok(version) = self.version(db, revision) else { return error(503) };
         if artwork.versioned() && expected != Some(version.as_str()) {
             return error(409);

@@ -1,12 +1,11 @@
-//! The right panel's other tabs: comments pinned to layers, saved versions, and export.
+//! The right panel's other tabs: comments pinned to layers, and export.
 
-use rune::{Color, El, ScrollSpec, col, el, row, text_input};
+use rune::{Color, El, ScrollSpec, col, el, row};
 
 use crate::App;
 use crate::editor::{Editor, ExportFormat};
 use crate::theme::{Theme, ty};
-use crate::icons::icon;
-use crate::widgets::{Seg, field_input, ghost, label, primary, segmented};
+use crate::widgets::{Seg, ghost, label, primary, segmented};
 
 pub fn ago(ms: i64) -> String {
     let secs = ((sheet_db::now_ms() - ms) / 1000).max(0);
@@ -18,91 +17,89 @@ pub fn ago(ms: i64) -> String {
     }
 }
 
-fn card(t: &Theme) -> El {
-    col().w_full().gap(6.0).padding(10.0).radius(8.0).fill(t.well)
+fn rule(t: &Theme) -> El {
+    el().w_full().h(1.0).my(4.0).fill(t.line)
 }
 
+fn note(t: &Theme, text: &str) -> El {
+    label(text.to_owned(), ty::XS, t.muted_fg).wrap().w_full()
+}
+
+/// Git's view of the design: what is uncommitted, then the commits that touched it.
 pub fn history(t: &Theme, ed: &Editor) -> El {
-    let input = text_input(&ed.version_name, ty::SM)
-        .key("version-name")
-        .label("Version name")
-        .w_full()
-        .color(t.ink)
-        .placeholder("Version name", t.muted_fg)
-        .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.version_name)))
-        .on_submit(|s: &mut App, _| s.with_editor(|e, db| e.save_version(db)));
-    let target = ed.target_name();
-    let versions = if ed.versions.len() == 1 { "1 version".to_owned() } else { format!("{} versions", ed.versions.len()) };
-    let mut body = col().w_full().gap(8.0).px(12.0).py(10.0)
-        .child(row().w_full().gap(6.0).items_center()
-            .child(icon("branch", 13.0, t.muted_fg))
-            .child(label(target.clone(), ty::MEDIUM, t.ink).truncate().grow(1.0).min_w(0.0))
-            .child(label(versions, ty::XS, t.muted_fg)))
-        .child(field_input(t, input, "version-name"))
-        .child(if ed.dirty {
-            primary(t, "version/save", format!("Save version of {target}")).on_press(|s: &mut App| s.with_editor(|e, db| e.save_version(db)))
-        } else {
-            row().key("version/save").h(28.0).px(12.0).radius(8.0).items_center().justify_center().fill(t.well).child(label("No changes to commit", ty::MEDIUM, t.muted_fg.alpha(0.7)))
-        });
-    body = body.child(crate::repository::connection(t, ed));
-    body = body.child(row().w_full().items_center()
-        .child(label("Drafts", ty::MEDIUM, t.ink).grow(1.0))
-        .child(ghost(t, "draft/new", "New draft").on_press(|a: &mut App| a.with_editor(|e, db| e.create_branch(db)))));
-    for draft in &ed.branches {
-        let current = ed.branch.as_ref().is_some_and(|b| b.id == draft.id);
-        let proposed = draft.status == sheet_db::branches::Status::Proposed;
-        let open = draft.id.clone();
-        let review = open.clone();
-        body = body.child(card(t)
-            .child(label(draft.name.clone(), ty::MEDIUM, t.ink).wrap().w_full())
-            .child(label(if proposed { "Proposed" } else { "In progress" }, ty::XS, if proposed { t.accent } else { t.muted_fg }))
-            .children((!draft.description.is_empty()).then(|| label(draft.description.clone(), ty::SM, t.muted_fg).wrap().w_full()))
-            .child(row().w_full().gap(4.0).items_center()
-                .child(ghost(t, &format!("draft/open/{open}"), if current { "Back to Main" } else { "Open" })
-                    .on_press(move |a: &mut App| a.with_editor(|e, db| e.switch_branch(db, (!current).then_some(open.as_str())))))
-                .child(ghost(t, &format!("draft/review/{review}"), "Review")
-                    .on_press(move |a: &mut App| a.with_editor(|e, db| e.review_branch(db, &review, None))))
-                .child(el().grow(1.0))
-                .child(crate::repository::compare_draft(t, draft))));
-    }
-    body = body.child(label("Versions", ty::MEDIUM, t.ink));
-    if ed.versions.is_empty() {
-        let hint = if ed.branch.is_some() { "No saved versions in this draft yet. Save one to keep a point you can go back to." } else { "No saved versions yet. Save one to keep a point you can go back to; applying a draft saves one too." };
-        body = body.child(label(hint, ty::XS, t.muted_fg).wrap().w_full());
-    }
-    // A timeline: a dot per commit on a rail, newest at the top.
-    let last = ed.versions.len().saturating_sub(1);
-    for (k, v) in ed.versions.iter().enumerate() {
-        let id = v.id.clone();
-        let confirming = ed.confirming_restore(&v.id);
-        let rail = col().w(14.0).h_full().items_center()
-            .child(el().w(1.5).h(10.0).fill(if k == 0 { Color::TRANSPARENT } else { t.line }))
-            .child(el().size(9.0, 9.0).radius(5.0).fill(if k == 0 { t.accent } else { t.surface }).border(1.5, if k == 0 { t.accent } else { t.muted_fg.alpha(0.6) }))
-            .child(el().w(1.5).grow(1.0).fill(if k == last { Color::TRANSPARENT } else { t.line }));
-        let mut entry = col().grow(1.0).min_w(0.0).gap(4.0).py(6.0)
-            .child(row().w_full().items_center().gap(6.0)
-                .child(label(v.message.clone(), ty::SM, t.ink).truncate().grow(1.0).min_w(0.0))
-                .child(label(ago(v.created_at), ty::XS, t.muted_fg)))
-            .child(row().w_full().items_center().gap(8.0)
-                .child(label(format!("+{}", v.added), ty::MONO_XS, t.success))
-                .child(label(format!("−{}", v.removed), ty::MONO_XS, t.destructive))
-                .child(label(format!("~{}", v.changed), ty::MONO_XS, t.muted_fg))
-                .child(el().grow(1.0))
-                .child(crate::repository::compare_version(t, ed, k))
-                .child(ghost(t, &format!("version/restore/{}", v.id), if confirming { "Check out now?" } else { "Check out" })
-                    .help("Put the design back as it was in this version. Save a version first to keep what is there now.")
-                    .fill(if confirming { t.destructive.alpha(0.15) } else { Color::TRANSPARENT })
-                    .on_press(move |s: &mut App| s.with_editor(|e, db| e.restore_version(db, &id)))));
-        for comment in ed.comments.iter().filter(|c| matches!(
-            &c.status, sheet_db::comments::Status::Resolved { version_id: Some(version), .. } if version == &v.id
-        )) {
-            let comment_id = comment.id.clone();
-            entry = entry.child(ghost(t, &format!("version/comment/{comment_id}"), format!("Resolved · {}", comment.node_label))
-                .on_press(move |s: &mut App| s.with_editor(|e, db| e.open_comment(db, &comment_id))));
+    let body = col().w_full().gap(8.0).px(12.0).py(10.0);
+    let body = match &ed.files {
+        None => body.child(crate::projects::library_only(t, ed)),
+        Some(files) => {
+            let place = crate::projects::connection(t, ed, files);
+            if files.missing || (files.folder.is_none() && files.error.is_none()) {
+                body.child(place)
+            } else if files.error.is_some() {
+                body.child(place).child(rule(t)).child(commits(t, ed))
+            } else {
+                body.child(commits(t, ed)).child(rule(t)).child(place)
+            }
         }
-        body = body.child(row().key(format!("version/{}", v.id)).w_full().gap(8.0).child(rail).child(entry));
-    }
+    };
     col().key("history").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body)
+}
+
+/// The dot and line that join one row of the timeline to the next.
+fn rail(t: &Theme, dot: El, first: bool, last: bool) -> El {
+    let line = |hidden: bool| if hidden { Color::TRANSPARENT } else { t.line };
+    col().w(14.0).h_full().items_center()
+        .child(el().w(1.5).h(10.0).fill(line(first)))
+        .child(dot.size(9.0, 9.0).radius(5.0))
+        .child(el().w(1.5).grow(1.0).fill(line(last)))
+}
+
+fn commits(t: &Theme, ed: &Editor) -> El {
+    use sheet_db::repository::history::Changes;
+    let log = match &ed.git.read {
+        Some(Ok(Some(log))) => log,
+        Some(Ok(None)) => return note(t, "Not a Git repository"),
+        Some(Err(error)) => return label(error.clone(), ty::XS, t.destructive).wrap().w_full(),
+        None => return note(t, "Reading Git…"),
+    };
+    let (now, colour) = match log.changes {
+        Changes::Uncommitted => ("Uncommitted changes", t.accent),
+        Changes::None => ("Everything is committed", t.muted_fg.alpha(0.6)),
+        Changes::Ignored => ("Ignored by .gitignore", t.destructive),
+    };
+    let on = log.branch.as_ref().map_or_else(|| "No branch checked out".to_owned(), |b| format!("On {b}"));
+    let mut top = row().grow(1.0).min_w(0.0).items_center().gap(6.0).py(4.0)
+        .child(col().grow(1.0).min_w(0.0).gap(2.0)
+            .child(label(now, ty::MEDIUM, t.ink))
+            .child(label(on.clone(), ty::XS, t.muted_fg).truncate().help_when_truncated(&on)));
+    if let Some(last) = log.commits.first().filter(|_| log.changes == Changes::Uncommitted).cloned() {
+        top = top.child(crate::widgets::icon_button(t, "history/compare-now", "split-diff", "See what changed since the last commit")
+            .label("See uncommitted changes")
+            .on_press(move |s: &mut App| crate::repository::compare_now(s, last.clone())));
+    }
+    let mut body = col().w_full().gap(8.0)
+        .child(row().key("history/now").w_full().gap(8.0).child(rail(t, el().fill(colour), true, log.commits.is_empty())).child(top));
+    let last = log.commits.len().saturating_sub(1);
+    for (k, commit) in log.commits.iter().enumerate() {
+        let confirming = ed.confirm_restore.as_ref() == Some(&commit.hash);
+        let (shown, before, restored) = (commit.clone(), log.commits.get(k + 1).cloned(), commit.clone());
+        let short: String = commit.hash.chars().take(7).collect();
+        let entry = col().grow(1.0).min_w(0.0).gap(4.0).py(6.0)
+            .child(row().w_full().items_center().gap(6.0)
+                .child(label(commit.subject.clone(), ty::SM, t.ink).truncate().grow(1.0).min_w(0.0).help_when_truncated(&commit.subject))
+                .child(label(ago(commit.at_ms), ty::XS, t.muted_fg)))
+            .child(row().w_full().items_center().gap(8.0)
+                .child(label(format!("{short} · {}", commit.author), ty::XS, t.muted_fg).truncate().grow(1.0).min_w(0.0))
+                .child(crate::widgets::icon_button(t, &format!("history/compare/{}", commit.hash), "split-diff", "See what this commit changed")
+                    .label("See what this commit changed")
+                    .on_press(move |s: &mut App| crate::repository::compare_commit(s, shown.clone(), before.clone())))
+                .child(ghost(t, &format!("history/restore/{}", commit.hash), if confirming { "Restore now?" } else { "Restore" })
+                    .help("Put the design back as it was in this commit. Nothing is committed.")
+                    .fill(if confirming { t.destructive.alpha(0.15) } else { Color::TRANSPARENT })
+                    .on_press(move |s: &mut App| crate::repository::restore(s, restored.clone()))));
+        let dot = el().fill(t.surface).border(1.5, t.muted_fg.alpha(0.6));
+        body = body.child(row().key(format!("history/{}", commit.hash)).w_full().gap(8.0).child(rail(t, dot, false, k == last)).child(entry));
+    }
+    body
 }
 
 /// Text-only options for a segmented control.
@@ -123,7 +120,6 @@ pub struct CodePreview {
     doc: std::sync::Weak<sheet_model::Document>,
     root: Option<String>,
     format: ExportFormat,
-    tailwind: bool,
     embed_fonts: bool,
     text: String,
 }
@@ -154,13 +150,12 @@ impl CodePreview {
         }
         Ok(CodePreview {
             doc: std::sync::Arc::downgrade(&ed.doc), root: export_root(ed), format: ed.export_format,
-            tailwind: ed.export_tailwind, embed_fonts: ed.export_embed_fonts, text: shown,
+            embed_fonts: ed.export_embed_fonts, text: shown,
         })
     }
 
     fn current(&self, ed: &Editor) -> bool {
         self.format == ed.export_format
-            && self.tailwind == ed.export_tailwind
             && self.embed_fonts == ed.export_embed_fonts
             && self.root == export_root(ed)
             && std::sync::Weak::ptr_eq(&self.doc, &std::sync::Arc::downgrade(&ed.doc))
@@ -280,9 +275,45 @@ fn image_preview(ed: &Editor, root: Option<&str>) -> Result<rune::Pixels, String
     Ok(rune::Pixels::from_rgba(rgba.width(), rgba.height(), rgba.into_raw()))
 }
 
+/// Exports the selection, or the page when nothing is selected, as a PNG.
+pub fn export_png(s: &mut App, tx: &mut rune::Tx) {
+    let Some(e) = s.editor_mut() else { return };
+    let before = (e.export_format, e.export_selection);
+    (e.export_format, e.export_selection) = (ExportFormat::Png, true);
+    save_export(s, tx);
+    if let Some(e) = s.editor_mut() { (e.export_format, e.export_selection) = before; }
+}
+
+fn save_export(s: &mut App, tx: &mut rune::Tx) {
+    let Some(e) = s.editor() else { return };
+    let Ok(db) = &s.db else { return };
+    let (bytes, name) = match e.export_file(db) {
+        Ok(export) => export,
+        Err(err) => {
+            if let Some(e) = s.editor_mut() {
+                e.status = Some(format!("The export could not be made ({err}). The design is unchanged."));
+            }
+            return;
+        }
+    };
+    let options = rune::FileDialogOptions { title: "Export".into(), file_name: Some(name), ..Default::default() };
+    tx.save_file(options, move |s: &mut App, result, _| {
+        let message = match result {
+            Ok(Some(path)) => Some(match std::fs::write(&path, &bytes) {
+                Ok(()) => format!("Exported {}.", path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()),
+                Err(e) => format!("Could not write {} ({e}).", path.display()),
+            }),
+            Ok(None) => None,
+            Err(err) => Some(format!("The save dialog could not open ({err}).")),
+        };
+        if let Some(e) = s.editor_mut() {
+            e.status = message;
+        }
+    });
+}
+
 pub fn export(t: &Theme, ed: &Editor) -> El {
     let image = ed.export_format.is_image();
-    let code = matches!(ed.export_format, ExportFormat::Tsx | ExportFormat::Jsx);
     let group = segmented(t, "export/group", segs(&[("image", "Image"), ("code", "Code")]),
         if image { "image" } else { "code" }, |s: &mut App, id, _| {
             if let Some(e) = s.editor_mut() {
@@ -302,15 +333,7 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
         }
     });
     let mut body = col().key("export/body").w_full().gap(10.0).px(12.0).py(10.0).child(group).child(formats);
-    if matches!(ed.export_format, ExportFormat::Html | ExportFormat::Tsx | ExportFormat::Jsx) {
-        let styling = segmented(t, "export/styling", segs(&[("css", "CSS"), ("tailwind", "Tailwind")]), if ed.export_tailwind { "tailwind" } else { "css" }, |s: &mut App, id, _| {
-            if let Some(e) = s.editor_mut() {
-                e.export_tailwind = id == "tailwind";
-            }
-        });
-        body = body.child(label("Styling", ty::LABEL, t.muted_fg).key("export/styling-label")).child(styling);
-    }
-    if image || code || ed.export_format == ExportFormat::Html {
+    if image || ed.export_format == ExportFormat::Html {
         let what = segmented(t, "export/what", segs(&[("page", "Page"), ("selection", "Selection")]), if ed.export_selection { "selection" } else { "page" }, |s: &mut App, id, _| {
             if let Some(e) = s.editor_mut() {
                 e.export_selection = id == "selection";
@@ -332,7 +355,7 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
         };
         if ed.export_selection && !ed.additional_selection.is_empty() {
             body = body.child(label("Group the selected layers to export them together, or choose Page.", ty::SM, t.ink).key("export/group-note").wrap().w_full())
-                .child(ghost(t, "export/group", "Group selection").on_press(|a: &mut App| a.with_editor(|e, db| e.group(db))));
+                .child(ghost(t, "export/group-layers", "Group selection").on_press(|a: &mut App| a.with_editor(|e, db| e.group(db))));
             return col().key("export").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body);
         }
         if !image {
@@ -343,16 +366,9 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
                 format!("Only {page}.")
             };
             body = body.child(label(format!("{scope} Local images are embedded."), ty::XS, t.muted_fg).key("export/scope-label").wrap().w_full());
-            if code {
-                body = body.child(label("React components keep their props. TSX includes types.", ty::XS, t.muted_fg).key("export/code-note").wrap().w_full());
-            } else {
-                body = body.child(crate::inspector::checkbox(t, "export/embed-fonts", "Embed licensed fonts", ed.export_embed_fonts, |s, on| {
-                    if let Some(e) = s.editor_mut() { e.export_embed_fonts = on; }
-                }).key("export/embed-fonts-row").help("Package supported Inter, IBM Plex Mono and Space Mono faces with their licenses. System fonts are never copied."));
-                if ed.export_tailwind {
-                    body = body.child(label("The Tailwind browser script needs an internet connection.", ty::XS, t.muted_fg).key("export/tailwind-note").wrap().w_full());
-                }
-            }
+            body = body.child(crate::inspector::checkbox(t, "export/embed-fonts", "Embed licensed fonts", ed.export_embed_fonts, |s, on| {
+                if let Some(e) = s.editor_mut() { e.export_embed_fonts = on; }
+            }).key("export/embed-fonts-row").help("Package supported Inter, IBM Plex Mono and Space Mono faces with their licenses. System fonts are never copied."));
             if ed.export_selection && ed.selected.as_deref().and_then(|id| ed.doc.nodes.get(id)).and_then(sheet_model::Node::parent_id).is_some() {
                 body = body.child(label("The parent isn’t included. Check inherited styles and layout in the destination.", ty::XS, t.muted_fg).key("export/parent-note").wrap().w_full());
             }
@@ -361,30 +377,7 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
     } else {
         body = body.child(label("The full document, including every page. Local assets remain references.", ty::XS, t.muted_fg).key("export/full-document-label").wrap().w_full());
     }
-    let save = primary(t, "export/save", "Export…").on_press(|s: &mut App, tx: &mut rune::Tx| {
-        let Some(e) = s.editor() else { return };
-        let Ok(db) = &s.db else { return };
-        let (bytes, name) = match e.export_file(db) {
-            Ok(export) => export,
-            Err(err) => {
-                if let Some(e) = s.editor_mut() {
-                    e.status = Some(format!("The export could not be made ({err}). The design is unchanged."));
-                }
-                return;
-            }
-        };
-        let options = rune::FileDialogOptions { title: "Export".into(), file_name: Some(name), ..Default::default() };
-        tx.save_file(options, move |s: &mut App, result, _| {
-            let message = match result {
-                Ok(Some(path)) => std::fs::write(&path, &bytes).map_err(|e| format!("Could not write {} ({e}).", path.display())).err(),
-                Ok(None) => None,
-                Err(err) => Some(format!("The save dialog could not open ({err}).")),
-            };
-            if let Some(e) = s.editor_mut() {
-                e.status = message;
-            }
-        });
-    });
+    let save = primary(t, "export/save", "Export…").on_press(save_export);
     let mut actions = row().key("export/actions").gap(6.0).flex_wrap().child(save);
     if ed.export_format == ExportFormat::Png {
         actions = actions.child(ghost(t, "export/copy", "Copy PNG").on_press(|s: &mut App, tx: &mut rune::Tx| {
@@ -436,100 +429,4 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
     }
     body = body.child(actions).child(crate::figma_import::controls(t, ed.figma_report.as_ref()).key("export/import-report"));
     col().key("export").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body)
-}
-
-fn short_value(v: Option<&serde_json::Value>) -> String {
-    match v {
-        None | Some(serde_json::Value::Null) => "removed".into(),
-        Some(serde_json::Value::String(s)) => s.clone(),
-        Some(other) => {
-            let t = other.to_string();
-            if t.chars().count() > 80 { format!("{}…", t.chars().take(79).collect::<String>()) } else { t }
-        }
-    }
-}
-
-/// The shared modal supplies the backdrop. Its child needs a definite height
-/// so the list can scroll without displacing the decision buttons.
-pub fn review(t: &Theme, ed: &Editor, window: (f32, f32)) -> Option<El> {
-    use crate::review::{PAGE_SIZE, summary};
-    use sheet_model::merge::Side;
-    let r = ed.review.as_ref()?;
-    let open = r.comparison.unresolved.iter().filter(|id| !r.picks.contains_key(*id)).count();
-    let mut list = col().w_full().gap(8.0);
-    for c in r.comparison.conflicts.iter().filter(|c| r.comparison.unresolved.contains(&c.id)) {
-        let picked = r.picks.get(&c.id).copied();
-        let what = if ed.doc.nodes.contains_key(&c.target_id) { ed.doc.layer_name(&c.target_id) } else { c.target_id.clone() };
-        let side = |key: &str, name: &str, value: String, s: Side| {
-            let id = c.id.clone();
-            col().key(format!("review/{key}/{}", c.id)).grow(1.0).min_w(0.0).gap(4.0).padding(8.0).radius(6.0).focusable(true)
-                .role("button").label(format!("{name} · {value}")).a11y_selected(picked == Some(s))
-                .fill(if picked == Some(s) { t.accent.alpha(0.14) } else { t.surface })
-                .border(1.0, if picked == Some(s) { t.accent } else { t.line })
-                .child(label(if picked == Some(s) { format!("✓ {name}") } else { name.to_owned() }, ty::XS, t.muted_fg))
-                .child(label(value, ty::SM, t.ink).wrap().w_full())
-                .on_press(move |a: &mut App| {
-                    if let Some(e) = a.editor_mut() {
-                        e.pick_side(Some(&id), s);
-                    }
-                })
-        };
-        list = list.child(
-            card(t)
-                .child(label(format!("{what} · {}", c.path), ty::XS, t.muted_fg).truncate().w_full())
-                .child(row().w_full().gap(6.0)
-                    .child(side("main", "Main design", short_value(c.main.as_ref()), Side::Main))
-                    .child(side("branch", "This draft", short_value(c.draft.as_ref()), Side::Branch))),
-        );
-    }
-    let conflicts = r.comparison.unresolved.len();
-    let pages = r.changes.len().div_ceil(PAGE_SIZE);
-    list = list.child(label("All proposed changes", ty::MEDIUM, t.ink));
-    for change in r.changes.iter().skip(r.page * PAGE_SIZE).take(PAGE_SIZE) {
-        list = list.child(card(t)
-            .child(label(change.location.clone(), ty::XS, t.muted_fg).wrap().w_full())
-            .child(label(change.detail.clone(), ty::SM, t.ink).wrap().w_full()));
-    }
-    let dismiss = |a: &mut App| {
-        if let Some(e) = a.editor_mut() { e.review = None; }
-    };
-    let heading = format!("Review {}", r.comparison.draft.name);
-    let mut panel = col().size((window.0 - 32.0).clamp(300.0, 640.0), (window.1 - 32.0).clamp(280.0, 620.0))
-        .key("review/content").role("dialog").label(heading.clone()).modal(true, dismiss)
-        .padding(18.0).gap(10.0)
-        .child(label(heading, ty::TITLE, t.ink).truncate().w_full())
-        .child(label(format!("{} · Applying merges the whole draft into Main.", summary(&r.changes)), ty::SM, t.muted_fg).wrap().w_full());
-    if conflicts > 0 {
-        panel = panel.child(row().w_full().gap(6.0).items_center()
-            .child(ghost(t, "review/all-main", "Keep all Main").on_press(|a: &mut App| {
-                if let Some(e) = a.editor_mut() { e.pick_side(None, Side::Main); }
-            }))
-            .child(ghost(t, "review/all-branch", "Use all draft").on_press(|a: &mut App| {
-                if let Some(e) = a.editor_mut() { e.pick_side(None, Side::Branch); }
-            }))
-            .child(label(format!("{open} of {conflicts} unresolved"), ty::XS, t.muted_fg)));
-    }
-    panel = panel.child(col().key(format!("review-list/{}", r.page)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list));
-    if pages > 1 {
-        let mut nav = row().w_full().gap(6.0).items_center();
-        for (text, target) in [("Previous", r.page.checked_sub(1)), ("Next", (r.page + 1 < pages).then_some(r.page + 1))] {
-            if let Some(page) = target {
-                nav = nav.child(ghost(t, &format!("review/{text}"), text).on_press(move |a: &mut App| {
-                    if let Some(r) = a.editor_mut().and_then(|e| e.review.as_mut()) { r.page = page; }
-                }));
-            }
-        }
-        panel = panel.child(nav.child(label(format!("Page {} of {pages}", r.page + 1), ty::XS, t.muted_fg)));
-    }
-    let mut actions = row().w_full().gap(6.0).items_center()
-        .child(ghost(t, "review/discard", if r.confirm_discard { "Confirm discard" } else { "Discard draft" })
-            .on_press(|a: &mut App| a.with_editor(|e, db| e.close_branch(db))))
-        .child(el().grow(1.0))
-        .child(ghost(t, "review/cancel", "Cancel").on_press(dismiss));
-    if open == 0 {
-        actions = actions.child(primary(t, "review/apply", "Apply draft to Main").on_press(|a: &mut App| a.with_editor(|e, db| e.apply_branch(db))));
-    } else {
-        actions = actions.child(label("Resolve conflicts to apply", ty::XS, t.muted_fg));
-    }
-    Some(panel.child(actions))
 }

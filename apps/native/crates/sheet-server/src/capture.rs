@@ -19,7 +19,7 @@ pub(super) const STORE_ORIGIN: &str = "chrome-extension://icmnokbonindkmpchfhdep
 pub(super) const LIMIT: usize = 32 * 1024 * 1024;
 
 #[derive(Deserialize)]
-struct Snapshot {
+pub(super) struct Snapshot {
     name: String,
     width: u32,
     height: u32,
@@ -37,6 +37,8 @@ struct Layer {
     height: f64,
     styles: sheet_model::Props,
     text: Option<String>,
+    #[serde(default)]
+    baseline: Option<f64>,
     raster: bool,
 }
 
@@ -45,6 +47,24 @@ fn safe_style(key: &str, value: &str) -> bool {
         key,
         "background-color"
             | "background-image"
+            | "background-size"
+            | "background-position"
+            | "background-repeat"
+            | "background-clip"
+            | "mask-image"
+            | "mask-size"
+            | "mask-position"
+            | "mask-repeat"
+            | "clip-path"
+            | "transform"
+            | "transform-origin"
+            | "filter"
+            | "backdrop-filter"
+            | "mix-blend-mode"
+            | "outline-width"
+            | "outline-style"
+            | "outline-color"
+            | "outline-offset"
             | "opacity"
             | "overflow"
             | "overflow-x"
@@ -60,6 +80,15 @@ fn safe_style(key: &str, value: &str) -> bool {
             | "text-align"
             | "text-transform"
             | "text-decoration-line"
+            | "text-decoration-color"
+            | "text-decoration-style"
+            | "text-decoration-thickness"
+            | "text-underline-offset"
+            | "word-spacing"
+            | "font-variant-numeric"
+            | "font-feature-settings"
+            | "-webkit-text-stroke-width"
+            | "-webkit-text-stroke-color"
             | "text-shadow"
             | "line-height"
             | "white-space"
@@ -79,7 +108,7 @@ fn safe_style(key: &str, value: &str) -> bool {
         && !value.contains([';', '{', '}', '<', '>', '\\', '@'])
         && !value.contains("/*")
         && !value.to_ascii_lowercase().contains("url")
-        && (key != "background-image"
+        && (!matches!(key, "background-image" | "mask-image")
             || ["linear-gradient(", "radial-gradient(", "conic-gradient(", "repeating-linear-gradient(", "repeating-radial-gradient("]
                 .iter().any(|prefix| value.starts_with(prefix))
                 && !value.contains('"')
@@ -91,11 +120,22 @@ fn joins(c: char) -> bool {
     matches!(c, '\u{0590}'..='\u{109F}' | '\u{1780}'..='\u{18AF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}')
 }
 
-/// Sheet may draw a page's font with a wider local one, which would run the line into its
-/// neighbours. Tighten the letters, then shrink the type, until it fits the measured width.
+/// Name the font Sheet will really draw first, keeping the page's own list behind it.
+fn pick_font(styles: &mut sheet_model::Props) {
+    let Some(list) = styles.get("font-family") else { return };
+    let first = sheet_css::tokens::split_top(list, ',').first().map_or("", |f| f.trim().trim_matches(['"', '\'']));
+    if let Some(family) = sheet_render::fonts::available(list).filter(|family| !family.eq_ignore_ascii_case(first)) {
+        let named = if family.contains(' ') { format!("\"{family}\"") } else { family };
+        styles.insert("font-family".into(), format!("{named}, {list}"));
+    }
+}
+
+/// Sheet may draw a page's font with a local one that is wider or narrower, which would run the line
+/// into its neighbours or leave a gap. Space the letters, then shrink the type, until it fits the
+/// measured width.
 fn fit_text(styles: &mut sheet_model::Props, text: &str, width: f64) {
     use sheet_css::style::TextTransform;
-    const TIGHTEST_EM: f32 = 0.04;
+    const LIMIT_EM: f32 = 0.04;
     const SMALLEST: f32 = 0.5;
     let px = |key: &str| styles.get(key).and_then(|v| v.strip_suffix("px")?.parse::<f32>().ok());
     let Some(size) = px("font-size").filter(|v| *v > 0.) else { return };
@@ -110,17 +150,32 @@ fn fit_text(styles: &mut sheet_model::Props, text: &str, width: f64) {
     let weight = get("font-weight").parse().unwrap_or(400.);
     let italic = get("font-style") == "italic";
     let width = width as f32;
-    let natural = sheet_render::fonts::line_width(&text, get("font-family"), weight, size, italic, spacing);
-    if natural <= width + (width * 0.005).max(0.5) { return; }
+    let words = px("word-spacing").unwrap_or(0.);
+    let natural = sheet_render::fonts::line_width(&text, get("font-family"), weight, size, italic, spacing)
+        + words * text.matches([' ', '\u{a0}']).count() as f32;
+    if natural <= 0. || (natural - width).abs() <= 0.5 { return; }
     let count = text.chars().count() as f32;
-    let tighten = if text.chars().any(joins) { 0. } else { ((natural - width) / count).min(size * TIGHTEST_EM) };
-    let scale = width / (natural - tighten * count);
+    let limit = if text.chars().any(joins) { 0. } else { size * LIMIT_EM };
+    let tighten = ((natural - width) / count).clamp(-limit, limit);
+    let scale = (width / (natural - tighten * count)).min(1.);
     // A line this far off was rotated or scaled by a transform, not substituted.
     if scale < SMALLEST { return; }
-    styles.insert("letter-spacing".into(), format!("{:.3}px", (spacing - tighten) * scale.min(1.)));
+    styles.insert("letter-spacing".into(), format!("{:.3}px", (spacing - tighten) * scale));
     if scale < 0.999 {
         styles.insert("font-size".into(), format!("{:.3}px", size * scale));
+        if words != 0. { styles.insert("word-spacing".into(), format!("{:.3}px", words * scale)); }
     }
+}
+
+/// How far down to move a line so a substituted font stands where the page's font stood.
+fn drop_to_baseline(styles: &sheet_model::Props, text: &str, height: f64, measured: Option<f64>) -> f64 {
+    let px = |key: &str| styles.get(key).and_then(|v| v.strip_suffix("px")?.parse::<f32>().ok());
+    let (Some(measured), Some(size)) = (measured, px("font-size")) else { return 0. };
+    let weight = styles.get("font-weight").and_then(|w| w.parse().ok()).unwrap_or(400.);
+    let family = styles.get("font-family").map_or("", String::as_str);
+    let drawn = sheet_render::fonts::baseline(text, family, weight, size, px("line-height").unwrap_or(height as f32));
+    let by = drawn.map_or(0., |drawn| measured - f64::from(drawn));
+    if by.is_finite() && by.abs() >= 0.5 && by.abs() < height / 2. { by } else { 0. }
 }
 
 impl Snapshot {
@@ -149,6 +204,7 @@ impl Snapshot {
             if depth > 104
                 || l.name.len() > 1024
                 || l.text.as_ref().is_some_and(|s| s.len() > 65536 || l.raster)
+                || l.baseline.is_some_and(|v| !v.is_finite())
                 || l.width <= 0.
                 || l.height <= 0.
                 || [l.x, l.y, l.width, l.height]
@@ -210,7 +266,7 @@ impl Snapshot {
         Ok(images)
     }
 
-    fn import(self, db: &Db, target: Option<&str>, draft: Option<&str>, page: Option<&str>) -> Out {
+    pub(super) fn import(self, db: &Db, author: &str, target: Option<&str>, page: Option<&str>) -> Out {
         self.validate()?;
         let images = self.images()?;
         let assets: BTreeMap<_, _> = images
@@ -224,9 +280,9 @@ impl Snapshot {
             .collect();
         let design = match target {
             Some(id) => id.to_owned(),
-            None => db.create(&self.name)?.id,
+            None => db.create_in_project(&self.name, db.current_project()?.as_ref().map(|p| p.root.as_path()))?.id,
         };
-        let (doc, rev) = load(db, &design, draft)?;
+        let (doc, rev) = load(db, &design)?;
         if page.is_some_and(|id| !doc.is_page_node(id)) {
             return Err("Choose an existing page with listPages.".into());
         }
@@ -294,7 +350,10 @@ impl Snapshot {
             }
             // Keep the measured anchor and let an edited line grow instead of ellipsizing.
             if let Some(text) = l.text.as_deref().filter(|_| !styles.contains_key("text-align")) {
+                pick_font(&mut styles);
                 fit_text(&mut styles, text, w);
+                let by = drop_to_baseline(&styles, text, h, l.baseline);
+                if by != 0. { styles.insert("top".into(), format!("{}px", y - py + by)); }
                 styles.insert("min-width".into(), format!("{w}px"));
                 styles.insert("width".into(), "max-content".into());
             }
@@ -327,7 +386,7 @@ impl Snapshot {
         let assets: Vec<_> = assets.into_values().collect();
         let tx = Transaction::new("Capture website", ops);
         let Applied::Applied { revision, .. } =
-            db.apply_import(&design, draft, rev, &tx, &assets)?
+            db.apply_import_as(&design, rev, &tx, author, &assets)?
         else {
             return Err("Design changed during capture. Retry the import.".into());
         };
@@ -338,13 +397,20 @@ impl Snapshot {
     }
 }
 
-pub(super) fn extension(db: &Db, body: &[u8]) -> Out {
-    serde_json::from_slice::<Snapshot>(body)?.import(db, None, None, None)
+/// A person clicked the extension, so the capture is theirs, not an agent's.
+/// `into_open` adds the capture to the design open in the editor, if there is one.
+pub(super) fn extension(db: &Db, body: &[u8], into_open: bool) -> Out {
+    let snapshot = serde_json::from_slice::<Snapshot>(body)?;
+    let Some((focus, _)) = into_open.then(|| db.editor_focus()).transpose()?.flatten() else {
+        return snapshot.import(db, "editor", None, None);
+    };
+    let mut saved = snapshot.import(db, "editor", Some(&focus.design_id), focus.page_id.as_deref())?;
+    saved["addedTo"] = json!(db.design_name(&focus.design_id)?);
+    Ok(saved)
 }
 
-pub(super) fn capture(db: &Db, args: &Value) -> Out {
+pub(super) fn capture(db: &Db, author: &str, args: &Value) -> Out {
     let design = str_arg(args, "designId")?;
-    let draft = opt_str(args, "draftId");
-    load(db, design, draft)?;
-    chrome::capture(args)?.import(db, Some(design), draft, opt_str(args, "pageId"))
+    load(db, design)?;
+    chrome::capture(args)?.import(db, author, Some(design), opt_str(args, "pageId"))
 }

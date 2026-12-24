@@ -5,54 +5,30 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak, mpsc};
 
 use sheet_css::StyledTree;
-use sheet_db::{Db, DbError, DesignSummary, branches::Draft};
+use sheet_db::{Db, DbError, DesignSummary};
 use sheet_layout::Layout;
 use sheet_model::{Document, NodeId, PageId};
 use sheet_render::{DisplayLists, Images, lay_out_visible};
 
 use super::{Editor, changed_frames, say};
 
-enum Head {
-    Main(DesignSummary),
-    Branch(Draft),
-}
-
 struct Revision {
-    head: Head,
+    head: DesignSummary,
     doc: Arc<Document>,
 }
 
 impl Revision {
-    fn read(db: &Db, design: &str, branch: Option<&str>) -> Result<Self, DbError> {
-        let (head, doc) = match branch {
-            Some(id) => {
-                let (draft, doc) = db.current_draft(design, id)?;
-                (Head::Branch(draft), doc)
-            }
-            None => {
-                let (summary, doc) = db.current_design(design)?;
-                (Head::Main(summary), doc)
-            }
-        };
+    fn read(db: &Db, design: &str) -> Result<Self, DbError> {
+        let (head, doc) = db.current_design(design)?;
         Ok(Self { head, doc })
     }
 
-    fn number(&self) -> i64 {
-        match &self.head {
-            Head::Main(s) => s.revision,
-            Head::Branch(d) => d.revision,
-        }
-    }
 }
 
 impl Editor {
     /// Local retries and reopening a tab need the current document synchronously.
     pub fn reload(&mut self, db: &Db) -> bool {
-        match Revision::read(
-            db,
-            &self.design.id,
-            self.branch.as_ref().map(|b| b.id.as_str()),
-        ) {
+        match Revision::read(db, &self.design.id) {
             Ok(next) => self.accept_revision(next, None),
             Err(e) => {
                 self.status = Some(say(&e));
@@ -77,18 +53,12 @@ impl Editor {
     }
 
     fn accept_revision(&mut self, next: Revision, page: Option<PageLayout>) -> bool {
-        if next.number() != self.revision() {
+        if next.head.revision != self.revision() {
             self.rebase_history(&next.doc);
-        } else if next.doc.name == self.doc.name
-            && !matches!(&next.head, Head::Branch(d) if self.branch.as_ref() != Some(d))
-        {
+        } else if next.doc.name == self.doc.name {
             return false;
         }
-        match next.head {
-            Head::Main(summary) => self.design = summary,
-            Head::Branch(draft) => self.branch = Some(draft),
-        }
-        self.withdraw_stale_restore();
+        self.design = next.head;
         if let Some(page) = page {
             self.agent_motion.clear();
             self.stop_motion();
@@ -176,7 +146,6 @@ type Snapshot = (Arc<Document>, Arc<StyledTree>, Arc<Layout>);
 
 struct Request {
     design: String,
-    branch: Option<String>,
     page: PageId,
     bounds: Option<[f32; 4]>,
     images: Images,
@@ -195,7 +164,6 @@ impl Request {
             .map(|(doc, layout)| (doc.clone(), ed.styled.clone(), layout.clone()));
         Self {
             design: ed.design.id.clone(),
-            branch: ed.branch.as_ref().map(|b| b.id.clone()),
             page: ed.page.clone(),
             bounds: ed.padded_view(),
             images: ed.images.clone(),
@@ -205,7 +173,7 @@ impl Request {
     }
 
     fn prepare(self, db: &Db) -> Result<(Revision, PageLayout), DbError> {
-        let next = Revision::read(db, &self.design, self.branch.as_deref())?;
+        let next = Revision::read(db, &self.design)?;
         let page = self.page.filter(|id| next.doc.is_page_node(id));
         let layout = self
             .base
@@ -328,7 +296,7 @@ impl ExternalEdits {
         self.retry_at = None;
         let mut changed = false;
         if let (Some(worker), Some(pending)) = (&self.worker, &self.pending) {
-            // Camera and selection changes are fine. A tab, page, branch, local commit,
+            // Camera and selection changes are fine. A tab, page, local commit,
             // or replacement layout invalidates the base of the prepared page.
             let current = std::ptr::eq(pending.doc.as_ptr(), Arc::as_ptr(&ed.doc))
                 && std::ptr::eq(pending.layout.as_ptr(), Arc::as_ptr(&ed.layout));
@@ -372,10 +340,7 @@ impl ExternalEdits {
             return changed;
         }
         self.last_poll = Some((generation, clock));
-        let revision = match &ed.branch {
-            Some(b) => db.draft_revision(&ed.design.id, &b.id),
-            None => db.revision(&ed.design.id),
-        };
+        let revision = db.revision(&ed.design.id);
         match revision {
             Ok(Some(rev)) if rev != ed.revision() => {}
             Err(e) => return self.retry(ed, e, clock, tx) || changed,

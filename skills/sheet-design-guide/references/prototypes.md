@@ -18,7 +18,7 @@ handles visual states and animation. A prototype is still an editable design.
    to replace the complete list on one element. Send `[]` to clear it. Use
    `interaction.add`, `interaction.update`, or `interaction.remove` in a
    transaction when another binding on the element must survive.
-4. Include `draftId` for a draft and the revision you read when relying on
+4. Include the revision you read when relying on
    compare-and-swap. A convenience call can return `applied: false` with no
    error when the requested list already matches.
 
@@ -27,7 +27,6 @@ This `setInteractions` call opens the details frame.
 ```json
 {
   "designId": "design_demo",
-  "draftId": "draft_demo",
   "nodeId": "button_start",
   "expectedRevision": 12,
   "interactions": [
@@ -45,7 +44,7 @@ This `setInteractions` call opens the details frame.
 ```
 
 Use the live button's **element** ID, not its text child. Read back the
-binding and verify the destination frame exists on the same draft. For a
+binding and verify the destination frame exists in the same design. For a
 round trip, put a `click` → `{"kind":"back"}` binding on the return control.
 If someone can start directly on the detail screen, provide a destination
 that doesn't depend on prior history.
@@ -97,7 +96,7 @@ source element, while the changes they make in Play are temporary.
   Don't publish that URL. Share the design ID or `openUrl` when returned.
 - Use `getPlayState { designId }` to observe native Play in the focused Sheet
   editor. It returns `{ playing, state }`; when playing, the state identifies
-  the design, draft, current frame, hovered node, and focused node. It cannot
+  the design, current frame, hovered node, and focused node. It cannot
   start Play, drive input, or inspect a browser tab.
 - `getWebScreenshot` captures the authored default state. It does not prove a
   click, navigation, delayed trigger, focus order, browser renderer, or CSS

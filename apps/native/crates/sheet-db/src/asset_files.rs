@@ -79,7 +79,7 @@ mod tests {
         let staged = crate::ImportAsset::new("one.png".into(), "image/png", &bytes);
         let bad = crate::ImportAsset::new("rejected".into(), "application/octet-stream", &[0]);
         let tx = sheet_model::Transaction::new("Import", Vec::new());
-        assert!(db.apply_import(&design.id, None, 0, &tx, &[staged, bad]).is_err());
+        assert!(db.apply_import(&design.id, 0, &tx, &[staged, bad]).is_err());
         assert_eq!(fs::read_dir(&assets).expect("after rollback").count(), 0);
 
         let a = db.create_asset(None, "one.png", "image/png", &bytes).expect("store bytes");

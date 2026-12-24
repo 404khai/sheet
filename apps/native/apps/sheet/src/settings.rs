@@ -106,6 +106,8 @@ pub struct Prefs {
     pub inspector_w: f32,
     /// Whether the welcome overlay has been seen (or skipped), so it shows once.
     pub onboarded: bool,
+    /// Whether the version control tour has appeared, so it shows once.
+    pub git_tour_seen: bool,
     /// The store opened from Sheet. Installation itself happens in Chrome.
     pub web_capture_opened: bool,
     /// The interface size, as a page zoom: 1 is 100%, within [`UI_SCALE`].
@@ -156,7 +158,7 @@ impl Default for Prefs {
             shortcuts: Default::default(),
             theme: ThemeChoice::System, accent: Accent::Mono, app_icon: AppIcon::default(), automatic_updates: true, vibrancy: true,
             liquid_glass: true, always_show_title_bar: true, global_assets: false, components_h: COMPONENTS_H, layers_w: LAYERS_W,
-            inspector_w: INSPECTOR_W, onboarded: false, web_capture_opened: false, ui_scale: 1.0,
+            inspector_w: INSPECTOR_W, onboarded: false, git_tour_seen: false, web_capture_opened: false, ui_scale: 1.0,
         }
     }
 }
@@ -186,6 +188,7 @@ impl Prefs {
             layers_w: dimension("layersWidth", LAYERS_W),
             inspector_w: dimension("inspectorWidth", INSPECTOR_W),
             onboarded: v["onboarded"].as_bool().unwrap_or(false),
+            git_tour_seen: v["gitTourSeen"].as_bool().unwrap_or(false),
             web_capture_opened: v["webCaptureOpened"].as_bool().unwrap_or(false),
             ui_scale: v["uiScale"].as_f64().map_or(1.0, |k| ui_scale(k as f32)),
         }
@@ -204,7 +207,7 @@ impl Prefs {
             "vibrancy": self.vibrancy, "liquidGlass": self.liquid_glass, "globalAssets": self.global_assets,
             "alwaysShowTitleBar": self.always_show_title_bar,
             "componentsHeight": self.components_h.round(), "layersWidth": self.layers_w.round(),
-            "inspectorWidth": self.inspector_w.round(), "onboarded": self.onboarded, "uiScale": self.ui_scale,
+            "inspectorWidth": self.inspector_w.round(), "onboarded": self.onboarded, "gitTourSeen": self.git_tour_seen, "uiScale": self.ui_scale,
             "webCaptureOpened": self.web_capture_opened,
         })).map_err(|e| e.to_string())?;
         sheet_setup::write_atomic(path, &format!("{text}\n")).map_err(|e| format!("Settings could not be saved ({e}); they apply until Sheet quits."))
@@ -290,7 +293,7 @@ fn heading(t: &Theme, title: &str) -> El {
 }
 
 fn icon_canvas(t: &Theme, height: f32) -> El {
-    crate::widgets::blank_canvas(t).h(height).radius(17.0).continuous_corners()
+    crate::widgets::blank_canvas(t).h(height).radius(18.0).continuous_corners()
         .fill(if t.dark { t.well } else { t.surface_2 }).pixels_tint(t.ink.alpha(0.095))
 }
 
@@ -354,7 +357,7 @@ fn agents(t: &Theme, app: &App, settings: &Settings) -> El {
         .child(rule(t))
         .children(app.editor().map(|ed| agents::starter(t, ed)))
         .child(list).child(rule(t))
-        .child(setting(t, "Design skill", "Add Sheet’s design guide to your local agents.",
+        .child(setting(t, "Design skill", "",
             secondary(t, "settings/skill", skill).on_press(|s: &mut App| s.install_skill())))
 }
 
@@ -363,14 +366,13 @@ fn update_settings(t: &Theme, app: &App) -> El {
     let check = secondary(t, "settings/update/check", "Check now").on_press(App::check_for_updates);
     let toggle = switch(t, "settings/update/automatic", "Check automatically", app.prefs.automatic_updates, |app, enabled, _| {
         app.set_prefs(|p| p.automatic_updates = enabled);
-        #[cfg(target_os = "macos")]
         if let Some(updates) = &mut app.updates {
             updates.service.set_auto_check_enabled(enabled);
         }
     });
     col().w_full()
-        .child(setting(t, "Updates", "See whether a newer version of Sheet is out.", check))
-        .child(setting(t, "Check automatically", "Look for a new version when Sheet starts. You choose when to download.", toggle))
+        .child(setting(t, "Updates", "", check))
+        .child(setting(t, "Check for updates when Sheet starts", "", toggle))
 }
 
 fn about(t: &Theme, app: &App) -> El {
@@ -388,7 +390,6 @@ fn about(t: &Theme, app: &App) -> El {
             .child(label(concat!("Version ", env!("CARGO_PKG_VERSION")), ty::SM, t.muted_fg).mt(2.0)));
     let data = col().w_full().gap(5.0).pt(16.0)
         .child(label("Local data", ty::MEDIUM, t.ink))
-        .child(label("Your designs live in one SQLite file on this device.", ty::SM, t.muted_fg).wrap().w_full())
         .child(copy_field(t, "settings/path/copy", "Copy database path", &display.display().to_string(), path.display().to_string())
             .w_full().mt(6.0));
     col().w_full().child(identity.mb(8.0))

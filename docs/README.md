@@ -6,10 +6,11 @@ Welcome to Sheet's documentation. Start with the root [README](../README.md) for
 
 | Guide | Audience | Summary |
 | --- | --- | --- |
-| [Installation & Packaging](./installation.md) | Users & maintainers | Release artifacts, OS prerequisites, building from source, macOS DMG and signed updates, Linux desktop entry, and optional website setup |
-| [Editor Workflows](./workflows.md) | Designers & developers | Canvas & CSS layout, pages, frames, variables, icons, shaders, components & JSX/TSX code sync, Play & motion, Figma/HTML import, reviews, drafts, exports, settings, and keyboard shortcuts |
-| [Git & visual review](./git.md) | Designers, developers & agents | Share a checkpoint, open another branch as a draft, and compare changed frames in a pull request |
-| [MCP Server & Agents](./mcp-and-agents.md) | AI-assisted users & integrators | Streamable HTTP and stdio MCP server, connecting all 7 supported agents, installing the design skill, 72-tool overview, local endpoints, data files, environment variables, and backups |
+| [Installation & Packaging](./installation.md) | Users & maintainers | Release artifacts, OS prerequisites, building from source, macOS DMG, signed in-app updates, Linux desktop entry, and optional website setup |
+| [Editor Workflows](./workflows.md) | Designers & developers | Canvas & CSS layout, pages, frames, variables, icons, shaders, components & JSX/TSX code sync, Play & motion, Figma/HTML import, reviews, history, exports, settings, and keyboard shortcuts |
+| [Project folders](./projects.md) | Everyone | Keep designs as files in `designs/` next to your code, and how files and canvas stay in sync |
+| [Git & visual review](./git.md) | Designers, developers & agents | Version designs with Git, see and restore commits in History, and compare changed frames in a pull request |
+| [MCP Server & Agents](./mcp-and-agents.md) | AI-assisted users & integrators | Streamable HTTP and stdio MCP server, connecting all 7 supported agents, installing the design skill, 56-tool overview, local endpoints, data files, environment variables, and backups |
 | [Browser Capture](./browser-capture.md) | Designers & agents | Using the Sheet Web Capture Chrome extension and the `captureWebsite` MCP tool, plus fidelity limits |
 | [Developer & Testing Guide](./development.md) | Contributors | Native Rust + Rune workspace architecture, crate map, rendering & compositor behavior, test suites, headless snapshot tooling, Play smoke replay, and CI release workflow |
 | [Figma Acceptance Checks](./figma-acceptance.md) | Contributors | Optional external corpus checks for Figma clipboard paste, `.fig` Auto Layout geometry, and PNG thumbnail comparison |

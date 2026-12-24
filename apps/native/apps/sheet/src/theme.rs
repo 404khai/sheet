@@ -259,13 +259,19 @@ pub fn frosted(t: &Theme, e: rune::El) -> rune::El {
         .box_shadow(ambient)
 }
 
+/// A lit one-point edge. Inset shadows, not `border_linear_gradient`: Rune triangulates
+/// that ring again on every frame, which was most of the interface's paint time.
+fn lit_edge(e: rune::El, top: Color, ring: Color, bottom: Color) -> rune::El {
+    let line = |y, spread, color| rune::Shadow { x: 0., y, blur: 0., spread, color, inset: true };
+    e.box_shadow(line(0., 1., ring)).box_shadow(line(1., 0., top)).box_shadow(line(-1., 0., bottom))
+}
+
 pub fn rim(t: &Theme, e: rune::El) -> rune::El {
-    let edge = if t.dark {
-        [Color::WHITE.alpha(0.16), Color::WHITE.alpha(0.075), Color::WHITE.alpha(0.045)]
+    if t.dark {
+        lit_edge(e, Color::WHITE.alpha(0.09), Color::WHITE.alpha(0.07), Color::TRANSPARENT)
     } else {
-        [Color::WHITE, Color::BLACK.alpha(0.055), Color::BLACK.alpha(0.11)]
-    };
-    e.border_linear_gradient(1., std::f32::consts::PI, [(0., edge[0]), (0.45, edge[1]), (1., edge[2])])
+        lit_edge(e, Color::WHITE, Color::BLACK.alpha(0.06), Color::BLACK.alpha(0.05))
+    }
 }
 
 pub fn control(t: &Theme, e: rune::El, radius: f32) -> rune::El {
@@ -276,14 +282,10 @@ pub fn control(t: &Theme, e: rune::El, radius: f32) -> rune::El {
 }
 
 pub fn gloss(t: &Theme, base: Color, e: rune::El) -> rune::El {
-    e.fill(base)
+    lit_edge(e, Color::WHITE.alpha(0.46), Color::WHITE.alpha(0.09), Color::BLACK.alpha(0.24)).fill(base)
         .linear_gradient(std::f32::consts::PI, [
             (0., base.mix(Color::WHITE, 0.10)), (0.18, base.mix(Color::WHITE, 0.012)),
             (0.44, base), (1., base.mix(Color::BLACK, 0.18)),
-        ])
-        .border_linear_gradient(1., std::f32::consts::PI, [
-            (0., Color::WHITE.alpha(0.52)), (0.24, Color::WHITE.alpha(0.18)),
-            (0.64, Color::WHITE.alpha(0.045)), (1., Color::BLACK.alpha(0.19)),
         ])
         .box_shadow(rune::Shadow { x: 0., y: 1., blur: 2., spread: 0., color: Color::BLACK.alpha(if t.dark { 0.32 } else { 0.12 }), inset: false })
         .box_shadow(rune::Shadow { x: 0., y: 2., blur: 6., spread: -1., color: base.alpha(0.32), inset: false })
@@ -365,8 +367,9 @@ impl Accent {
 pub mod ty {
     use super::TextStyle;
     use rune::Family;
-    const UI: Family = Family::Named("Allo Variable, Geist, SF Pro Text, Helvetica Neue");
-    const CODE: Family = Family::Named("Geist Mono, SF Mono, Menlo");
+    // Every listed family is loaded whole: installed SF Pro Text alone is 18 files, 112 MB.
+    const UI: Family = Family::Named("Allo Variable, Geist, Helvetica Neue");
+    const CODE: Family = Family::Named("Geist Mono, Menlo");
     const TRACK: f32 = -0.15;
     pub const XS: TextStyle = TextStyle::new(11.0, 400.0).family(UI).tracking(TRACK);
     pub const SM: TextStyle = TextStyle::new(12.0, 400.0).family(UI).tracking(TRACK);
@@ -376,10 +379,6 @@ pub mod ty {
     pub const TITLE: TextStyle = TextStyle::new(17.0, 600.0).family(UI).tracking(-0.3);
     /// A screen's one headline (the file browser's "Recent").
     pub const HEADING: TextStyle = TextStyle::new(24.0, 600.0).family(UI).tracking(-0.6);
-    /// The home screen's title: large Allo Variable, set tight.
-    pub const DISPLAY: TextStyle = TextStyle::new(30.0, 600.0).family(UI).tracking(-1.1);
-    /// Small Geist Mono in capitals, tracked out: an eyebrow or a quiet line of facts.
-    pub const MONO_CAPS: TextStyle = TextStyle::new(10.5, 450.0).family(CODE).tracking(0.7);
     pub const MONO_XS: TextStyle = TextStyle::new(11.0, 400.0).family(CODE).tracking(TRACK);
     pub const MONO_SM: TextStyle = TextStyle::new(12.0, 400.0).family(CODE).tracking(TRACK);
 }

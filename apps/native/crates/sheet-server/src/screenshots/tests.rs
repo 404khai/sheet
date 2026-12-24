@@ -38,7 +38,7 @@ fn cache_requires_same_crop_scale_budget_target_revision_and_assets() {
     for (args, revision) in [
         (json!({"previewScale":0.5}), 1), (json!({"maxPixels":10}), 1),
         (json!({"region":{"x":1,"y":2,"width":3,"height":4}}), 1),
-        (json!({"rootId":"other"}), 1), (json!({"draftId":"draft"}), 1), (json!({}), 2),
+        (json!({"rootId":"other"}), 1), (json!({}), 2),
     ] {
         let first = capture(json!({}), 1, false);
         assert!(Arc::ptr_eq(&first, &capture(json!({}), 1, false)));
@@ -178,4 +178,18 @@ fn web_images_still_render_and_http_failures_do_not_expose_the_request() {
     assert!(!meta.to_string().contains("http") && !meta.to_string().contains("PRIVATE"));
     let image = image::load_from_memory(&capture.image.bytes).expect("PNG").to_rgb8();
     assert_eq!(image.get_pixel(40, 40).0, [0, 0, 255]);
+}
+
+#[test]
+fn an_unsized_screenshot_stays_within_the_preview_budget() {
+    let db = Db::in_memory().expect("db");
+    let cache = Screenshots::default();
+    let (doc, root) = sample(r#"<div style="width:2000px;height:1600px;background:white"></div>"#);
+    let shot = |mut args: Value| {
+        args["rootId"] = json!(root);
+        let shot = cache.png(&db, &doc, 1, &args).unwrap_or_else(|e| panic!("{}", e.0));
+        shot.image.width * shot.image.height
+    };
+    assert!(shot(json!({})) <= super::PREVIEW_PIXELS);
+    assert_eq!(shot(json!({"previewScale":1})), 3_200_000);
 }
