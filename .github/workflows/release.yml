@@ -105,12 +105,15 @@ jobs:
           # macOS and Linux ship `sheet-mcp` as a launcher for `sheet mcp`: one copy of the
           # engine. Windows has no exec, so it keeps the standalone server.
           case "$RUNNER_OS" in
-            Windows) cargo build --locked --release -p sheet -p sheet-server ;;
+            Windows) cargo build --locked --release -p sheet -p sheet-server -p sheet-updates --bins --example package-updates ;;
             macOS)
-              # Only the arm64 job signs updates, so only it needs package-macos.
               cargo build --locked --release --bin sheet --bin sheet-mcp-launcher \
-                ${{ !matrix.target && '--example package-macos' || '' }} ;;
-            Linux)   cargo build --locked --release --bin sheet --bin sheet-mcp-launcher ;;
+                ${{ !matrix.target && '--example package-updates' || '' }}
+              # This runs on the runner, whichever Mac the app is for.
+              if [[ -n "${CARGO_BUILD_TARGET:-}" ]]; then
+                cargo build --locked --release -p sheet-updates --example package-updates --target aarch64-apple-darwin
+              fi ;;
+            Linux)   cargo build --locked --release --bin sheet --bin sheet-mcp-launcher --example package-updates ;;
           esac
 
       - name: Package
@@ -143,26 +146,29 @@ jobs:
               (cd dist && 7z a -bd -mx=3 -mmt=on ../out/Sheet-windows-x64.zip Sheet)
               ;;
             Linux)
-              mkdir -p dist/Sheet
-              cp apps/native/target/release/sheet dist/Sheet/
-              cp apps/native/target/release/sheet-mcp-launcher dist/Sheet/sheet-mcp
-              cp apps/native/apps/sheet/icons/icon.png dist/Sheet/sheet.png
-              cp -R apps/native/apps/sheet/icons/linux dist/Sheet/icons
-              install -m755 apps/native/scripts/install-linux-desktop.sh dist/Sheet/install-desktop.sh
-              bash apps/native/scripts/package-licenses.sh dist/Sheet
+              apps/native/scripts/package-linux.sh apps/native/target/release dist/Sheet
               tar -C dist -cf - Sheet | pigz -3 > out/Sheet-linux-x64.tar.gz
               ;;
           esac
 
-      - name: Sign macOS updates
-        if: runner.os == 'macOS' && !matrix.target
-        working-directory: apps/native/target
+      - name: Sign in-app updates
         env:
+          BUILD: ${{ matrix.artifact }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          release/examples/package-macos bundle
-          cd bundle
+          target=apps/native/target
+          case "$BUILD" in
+            macos-arm64) dir=$target/bundle ;;
+            macos-x64)   dir=$target/bundle; target=$target/aarch64-apple-darwin ;;
+            *)           dir=dist ;;
+          esac
+          "$target/release/examples/package-updates" "$BUILD" "$dir"
+          cd "$dir"
+          if [[ "$BUILD" != macos-arm64 ]]; then
+            mv "Sheet-$BUILD.tar.zst" "sheet-$BUILD.json" "$GITHUB_WORKSPACE/out/"
+            exit 0
+          fi
           # Sheet 1.0.0's updater and the Homebrew cask download Sheet-macos-arm64.dmg.
           cp Sheet.dmg Sheet-macos-arm64.dmg
           mv Sheet.dmg Sheet-macos-arm64.dmg Sheet-macos-arm64.tar.zst Sheet_aarch64.app.tar.gz sheet-macos.json latest.json \

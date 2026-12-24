@@ -1,9 +1,15 @@
-#![cfg(target_os = "macos")]
+//! In-app updates: what each platform downloads, how it is verified, and when Sheet may replace itself.
+
 #![forbid(unsafe_code)]
 
 mod consent;
+#[cfg_attr(target_os = "macos", path = "macos.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
+#[cfg_attr(not(any(target_os = "macos", windows)), path = "linux.rs")]
+mod platform;
 mod transport;
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,38 +17,122 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rune_update::config::UpdaterConfig;
 use rune_update::engine::UpdateEngine;
 use rune_update::feed::StaticJsonFeed;
-use rune_update::hooks::DefaultHooks;
-use rune_update::macos::{self, MacPlatform, MacUpdateConfig};
+use rune_update::platform::Platform;
 use rune_update::service::{QuitRequester, UpdaterService};
 use rune_update::store::FileUpdateStore;
+use rune_update::transport::Transport;
 use rune_update::trust::{SignatureMode, TrustPolicy};
 
 pub use consent::{AskFirst, Consent, Offer};
+pub use platform::run_if_asked;
 use transport::ReleaseTransport;
 
 pub const BUNDLE_ID: &str = "design.sheet.desktop";
 pub const PUBLIC_KEY: &str = "RWSK/r2755JEvaveAHJPm8K3ECoResM0oiF+iKz+sSzdJH+/7d50UAwZ";
 pub const RELEASES: &str = "https://github.com/DeepanshuMishraa/sheet/releases";
-pub const MANIFEST: &str = "sheet-macos.json";
-pub const ARTIFACT: &str = "Sheet-macos-arm64.tar.zst";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// What `sheet --version` prints. The updater runs a downloaded build and compares this.
+pub const BANNER: &str = concat!("Sheet ", env!("CARGO_PKG_VERSION"), " (stable)");
+
+/// One platform's release: its signed manifest, the archive that names, and the file people download by hand.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Build {
+    pub name: &'static str,
+    /// Rune's key for the platform in the manifest.
+    pub key: &'static str,
+    pub manifest: &'static str,
+    pub archive: &'static str,
+    pub download: &'static str,
+    /// Everything at the top of the installed folder. Empty on macOS, where the app is a bundle.
+    pub contents: &'static [&'static str],
+}
+
+pub const MACOS_ARM64: Build = Build {
+    name: "macos-arm64",
+    key: "darwin-aarch64",
+    manifest: "sheet-macos.json",
+    archive: "Sheet-macos-arm64.tar.zst",
+    download: "Sheet.dmg",
+    contents: &[],
+};
+pub const MACOS_X64: Build = Build {
+    name: "macos-x64",
+    key: "darwin-x86_64",
+    manifest: "sheet-macos-x64.json",
+    archive: "Sheet-macos-x64.tar.zst",
+    download: "Sheet-macos-x64.dmg",
+    contents: &[],
+};
+pub const LINUX_X64: Build = Build {
+    name: "linux-x64",
+    key: "linux-x64-zst",
+    manifest: "sheet-linux-x64.json",
+    archive: "Sheet-linux-x64.tar.zst",
+    download: "Sheet-linux-x64.tar.gz",
+    contents: &[
+        "bin", "icons", "install-desktop.sh", "install.json", "LICENSE", "LICENSE-paper-shaders", "licenses", "sheet", "sheet-mcp", "sheet.png",
+    ],
+};
+pub const WINDOWS_X64: Build = Build {
+    name: "windows-x64",
+    key: "windows-x64-zst",
+    manifest: "sheet-windows-x64.json",
+    archive: "Sheet-windows-x64.tar.zst",
+    download: "Sheet-windows-x64.zip",
+    contents: &["LICENSE", "LICENSE-paper-shaders", "licenses", "sheet-mcp.exe", "Sheet.exe"],
+};
+pub const BUILDS: [&Build; 4] = [&MACOS_ARM64, &MACOS_X64, &LINUX_X64, &WINDOWS_X64];
+
+/// The release this build updates from, where one is published.
+pub const BUILD: Option<&Build> = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    Some(&MACOS_ARM64)
+} else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+    Some(&MACOS_X64)
+} else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    Some(&LINUX_X64)
+} else if cfg!(all(windows, target_arch = "x86_64")) {
+    Some(&WINDOWS_X64)
+} else {
+    None
+};
+
+impl Build {
+    pub fn feed(&self) -> StaticJsonFeed {
+        StaticJsonFeed::new(format!("{RELEASES}/latest/download/{}", self.manifest)).with_expected_identity(BUNDLE_ID, self.archive, "stable")
+    }
+
+    /// Whether `root` holds Sheet and nothing else. An update replaces the whole folder, so
+    /// anything a person keeps there, such as a Desktop Sheet was unzipped onto, would go with it.
+    pub fn owns(&self, root: &Path) -> bool {
+        const FILE_MANAGERS: [&str; 3] = [".directory", "desktop.ini", "Thumbs.db"];
+        std::fs::read_dir(root).is_ok_and(|entries| {
+            entries.into_iter().all(|entry| {
+                entry.is_ok_and(|entry| {
+                    let name = entry.file_name();
+                    self.contents.iter().chain(&FILE_MANAGERS).any(|known| name.eq_ignore_ascii_case(known))
+                })
+            })
+        })
+    }
+}
+
+/// Where people get the latest release when Sheet cannot install it.
+pub fn download_page() -> String {
+    BUILD.map_or_else(|| format!("{RELEASES}/latest"), |build| format!("{RELEASES}/latest/download/{}", build.download))
+}
 
 pub fn ed25519_key(minisign: &[u8]) -> Option<[u8; 32]> {
     let key_id_len = 8;
     minisign.strip_prefix(b"Ed")?.get(key_id_len..)?.try_into().ok()
 }
 
-pub fn feed() -> StaticJsonFeed {
-    StaticJsonFeed::new(format!("{RELEASES}/latest/download/{MANIFEST}")).with_expected_identity(BUNDLE_ID, ARTIFACT, "stable")
-}
-
-fn config(automatic: bool) -> Option<UpdaterConfig> {
+pub fn config(automatic: bool) -> Option<UpdaterConfig> {
     let minisign = STANDARD.decode(PUBLIC_KEY).ok()?;
     let public_key = ed25519_key(&minisign)?;
     let mut config = UpdaterConfig::new("Sheet", VERSION);
     config.bundle_id = BUNDLE_ID.into();
-    config.gui_exe_names = vec!["Sheet".into()];
-    config.excluded_sibling_binaries = vec!["sheet-mcp".into()];
+    config.gui_exe_names = vec![platform::APP.into()];
+    config.excluded_sibling_binaries = vec![platform::MCP.into()];
     config.auto_check = automatic;
     // Only a download the person asked for is ever staged, so quitting may finish it.
     config.install_on_quit = true;
@@ -58,32 +148,42 @@ fn config(automatic: bool) -> Option<UpdaterConfig> {
     Some(config)
 }
 
+/// One installed Sheet and where its updates come from.
+pub struct Installed {
+    exe: PathBuf,
+    engine: Arc<UpdateEngine>,
+}
+
+impl Installed {
+    /// The Sheet that `exe` runs from, or none where Sheet cannot replace itself.
+    pub fn find(exe: PathBuf, mut config: UpdaterConfig, transport: Arc<dyn Transport>) -> Option<Self> {
+        let build = BUILD?;
+        let dir = platform::updates_dir(&exe, build)?;
+        config.updates_dir = Some(dir.clone());
+        let store = Arc::new(FileUpdateStore::new(dir.join("updater-store.json")));
+        let engine = Arc::new(UpdateEngine::new(config, Arc::new(build.feed()), transport, store));
+        Some(Self { exe, engine })
+    }
+
+    pub fn updater(self) -> Option<Arc<dyn Platform>> {
+        platform::updater(&self.exe, self.engine)
+    }
+}
+
 /// Starts the updater: `automatic` checks at launch and every ten minutes. A release
 /// it finds waits in [`Consent`] until accepted.
 pub fn start(automatic: bool, quit: QuitRequester, wake: impl Fn() + Send + Sync + 'static) -> Option<(UpdaterService, Consent)> {
-    if cfg!(debug_assertions) || !cfg!(target_arch = "aarch64") || std::env::var_os("RUNE_DIRS_ROOT").is_some() {
+    if cfg!(debug_assertions) || std::env::var_os("RUNE_DIRS_ROOT").is_some() {
         return None;
     }
-    let exe = std::env::current_exe().ok()?;
-    macos::bundle_root_from_exe(&exe)?;
     let config = config(automatic)?;
-    let dir = macos::receipt::default_updates_dir(BUNDLE_ID);
-    let store = Arc::new(FileUpdateStore::new(dir.join("updater-store.json")));
-    let engine = Arc::new(UpdateEngine::new(config.clone(), Arc::new(feed()), Arc::new(ReleaseTransport::new()), store.clone()));
+    let installed = Installed::find(std::env::current_exe().ok()?, config.clone(), Arc::new(ReleaseTransport::new()))?;
+    let store = installed.engine.store().clone();
     let consent = Consent::default();
     let gate = consent.clone();
     let service = UpdaterService::start(
         &config,
-        Box::new(move || {
-            let platform = MacPlatform::with_engine(
-                &exe,
-                engine.config().clone(),
-                MacUpdateConfig::default(),
-                engine,
-                Arc::new(DefaultHooks),
-            )?;
-            Some(Arc::new(AskFirst::new(Arc::new(platform), gate)))
-        }),
+        Box::new(move || Some(Arc::new(AskFirst::new(installed.updater()?, gate)))),
         Some(store),
         None,
         Some(quit),

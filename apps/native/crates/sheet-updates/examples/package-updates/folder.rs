@@ -1,0 +1,101 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+use minisign::{KeyAlgorithm, KeyPair};
+use sheet_updates::{BUILD, Build, ed25519_key};
+
+use super::package::write_updates;
+
+const APP: &str = if cfg!(windows) { "Sheet.exe" } else { "bin/sheet" };
+
+fn build() -> &'static Build {
+    BUILD.expect("a published platform")
+}
+
+/// Cargo builds the examples before it runs their tests, next to this one.
+fn probe() -> PathBuf {
+    let tests = std::env::current_exe().expect("test binary");
+    tests.with_file_name(if cfg!(windows) { "update-probe.exe" } else { "update-probe" })
+}
+
+fn install(parent: &Path, release: &str) -> PathBuf {
+    let root = parent.join("Sheet");
+    fs::create_dir_all(root.join(APP).parent().expect("folder")).expect("install");
+    fs::copy(probe(), root.join(APP)).expect("probe");
+    fs::write(root.join("LICENSE"), release).expect("release marker");
+    if cfg!(target_os = "linux") {
+        fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/linux-install.json"), root.join("install.json")).expect("receipt");
+    }
+    root
+}
+
+struct Fixture {
+    temp: tempfile::TempDir,
+    root: PathBuf,
+    key: String,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().expect("temp directory");
+        let root = install(&temp.path().join("installed"), "old");
+        let release = temp.path().join("release");
+        install(&release, "new");
+        let pair = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).expect("test key");
+        write_updates(build(), &release, &pair.sk, 42).expect("package");
+        let key = serde_json::to_string(&ed25519_key(&pair.pk.to_bytes()).expect("public key")).expect("key");
+        Self { temp, root, key }
+    }
+
+    fn update(&self) -> Output {
+        let home = self.temp.path().join("home");
+        fs::create_dir_all(&home).expect("home");
+        Command::new(self.root.join(APP))
+            .arg(self.temp.path().join("release"))
+            .arg(&self.key)
+            .current_dir(&home)
+            .env("HOME", &home)
+            .env("LOCALAPPDATA", &home)
+            .env_remove("XDG_CACHE_HOME")
+            .output()
+            .expect("run the installed app")
+    }
+
+    fn installed(&self) -> String {
+        // The folder is briefly missing while it is swapped.
+        fs::read_to_string(self.root.join("LICENSE")).unwrap_or_default()
+    }
+}
+
+#[test]
+fn quitting_installs_the_signed_release() {
+    let fixture = Fixture::new();
+    let output = fixture.update();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let started = Instant::now();
+    while fixture.installed() != "new" {
+        assert!(started.elapsed() < Duration::from_secs(60), "the update was not installed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let version = Command::new(fixture.root.join(APP)).output().expect("run the new app");
+    assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), sheet_updates::BANNER);
+}
+
+#[test]
+fn a_changed_archive_is_refused() {
+    let fixture = Fixture::new();
+    fs::write(fixture.temp.path().join("release").join(build().archive), "not the signed archive").expect("tamper");
+    assert!(!fixture.update().status.success());
+    assert_eq!(fixture.installed(), "old");
+}
+
+#[test]
+fn a_folder_with_other_files_is_left_alone() {
+    let fixture = Fixture::new();
+    fs::write(fixture.root.join("holiday.jpg"), "mine").expect("someone's file");
+    let output = fixture.update();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not updatable"));
+    assert_eq!(fixture.installed(), "old");
+}
