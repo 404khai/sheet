@@ -29,10 +29,10 @@ Sheet is a native desktop design app for macOS, Windows, and Linux built in Rust
 - **Test interactions and motion in Play.** Select any interactive layer or frame and launch **Play** (`⌘↩` on macOS) to exercise navigation flows, native controls, combined CSS states (`:hover`, `:focus`), `@container` resizes, and `transition`/`@keyframes` animations on the canvas — or open a live-refreshing loopback browser preview with side-by-side **Compare**.
 - **Import existing designs and websites.** Paste layers from Figma, drop a local `.fig` file, import a Figma Design URL with a personal access token, import HTML, or capture live websites into editable layers with the Chrome extension or the `captureWebsite` MCP tool.
 - **Use built-in icons, GPU shaders, and local assets.** Search 6,990 Hugeicons and 2,100 Lucide icons, drop in 30 live GPU Paper shaders, and manage per-design or shared image assets locally.
-- **Review with comments, drafts, and version history.** Pin comments, regions, markup, and image attachments to the canvas, assign threads to an agent, review proposals in isolated drafts (`active → proposed → applied | closed`) with conflict-by-conflict merge, and save named version commits.
-- **[Track designs alongside code](./docs/git.md).** Connect a Git checkout in History, write a saved version as readable JSON and images, and compare affected frames before merging a draft or pull request.
+- **Review with comments.** Pin comments, regions, markup, and image attachments to the canvas and assign threads to an agent, which fixes the design and resolves them.
+- **[Version designs with Git](./docs/git.md).** Open your project folder and Sheet keeps each design in `designs/` as readable files, always in sync. Commit them with your code, see and restore those commits in History, and compare changed frames in a pull request.
 - **[Share a live, view-only link](docs/workflows.md#share-a-view-only-link).** Set up one address on your Cloudflare domain and share several designs from your desktop. See guests join under random names and revoke each link independently.
-- **Export one-way or share a local hand-off link.** Export PNG, JPG, WebP, SVG, PDF, HTML, React (`.tsx`/`.jsx`) with CSS or Tailwind, or whole-document JSON — or generate a signed, expiring local hand-off link for external tools.
+- **Export one-way or share a local hand-off link.** Export PNG, JPG, WebP, SVG, PDF, HTML or whole-document JSON — or generate a signed, expiring local hand-off link for external tools. Agents can also export React (`.tsx`/`.jsx`) and Tailwind.
 
 ## Install
 
@@ -48,15 +48,16 @@ Or download a release archive from [GitHub Releases](https://github.com/Deepansh
 
 | Platform | Release artifacts |
 | --- | --- |
-| **macOS (Apple Silicon)** | `Sheet.dmg` + signed in-app updates (`sheet-macos.json`, `Sheet-macos-arm64.tar.zst`) |
-| **macOS (Intel)** | `Sheet-macos-x64.dmg` (update by downloading the new DMG) |
+| **macOS (Apple Silicon)** | `Sheet.dmg` |
+| **macOS (Intel)** | `Sheet-macos-x64.dmg` |
 | **Windows (x64)** | `Sheet-windows-x64.zip` (`Sheet.exe` + `sheet-mcp.exe`) |
 | **Linux (x64)** | `Sheet-linux-x64.tar.gz` (`sheet`, `sheet-mcp`, `install-desktop.sh`) |
 
-- **macOS:** Requires macOS 13.0+. Drag `Sheet.app` into a writable Applications folder (not the mounted DMG). In-app updates work on Apple Silicon only.
+- **macOS:** Requires macOS 13.0+. Drag `Sheet.app` into a writable Applications folder (not the mounted DMG).
 - **Linux:** From an extracted native `.tar.gz` release, run `./Sheet/install-desktop.sh` to register Sheet and its icons in your desktop app menu.
+- **Updates:** Sheet installs signed updates itself on every platform. On Windows and Linux, keep the extracted `Sheet` folder free of other files, because an update replaces it.
 
-See [docs/installation.md](./docs/installation.md) for platform prerequisites, packaging scripts, signed macOS updates, and the optional website build.
+See [docs/installation.md](./docs/installation.md) for platform prerequisites, packaging scripts, signed in-app updates, and the optional website build.
 
 ## Run from source
 
@@ -98,7 +99,7 @@ cargo run -p sheet-server --bin sheet-mcp -- --stdio # MCP over stdio
 1. **Create a design.** Open Sheet and click **New design** from the Home grid (or press `⌘K` / `Ctrl+K` to search existing designs).
 2. **Add a frame and layers.** Press **F** to place a frame from the device preset list (Phone, Tablet, Desktop, Slide, Smartwatch, Paper, Social media), then use **R** (Rectangle), **T** (Text), **P** (Pen), or the **Icons**, **Shaders**, and **Assets** tabs. Use the right-hand inspector for flex/grid layout, CSS rules, variables, and motion.
 3. **Preview with Play.** Add a hover rule, animation, or prototype interaction, select the interactive layer or frame, and press **Play** (`⌘↩`) to test it on the canvas or in a live browser window. Press `Esc` to return to editing.
-4. **Collaborate or export.** Press **C** to pin a review comment for a connected AI agent, or open **Export** to save PNG, JPG, WebP, SVG, PDF, HTML, React/Tailwind, or JSON.
+4. **Collaborate or export.** Press **C** to pin a review comment for a connected AI agent, or open **Export** to save PNG, JPG, WebP, SVG, PDF, HTML, or JSON.
 
 ## Connect an AI agent (MCP)
 
@@ -112,7 +113,7 @@ For manual MCP configuration, point your client at the loopback Streamable HTTP 
 http://127.0.0.1:4100/mcp
 ```
 
-Use **Install skill** in **Settings → Agents** to copy the bundled [Sheet Design Guide](./skills/sheet-design-guide/SKILL.md) into your local agent skill directories so agents follow Sheet's authoring, visual-verification, and draft-review workflows.
+Use **Install skill** in **Settings → Agents** to copy the bundled [Sheet Design Guide](./skills/sheet-design-guide/SKILL.md) into your local agent skill directories so agents follow Sheet's authoring, visual-verification, and review workflows.
 
 ## Agent & native benchmarks
 
@@ -144,7 +145,7 @@ Back up both `sheet.db` and the adjacent `assets/` directory (which stores conte
 | --- | --- |
 | [Documentation Index](./docs/README.md) | Map of every guide, benchmark, skill reference, and legal page |
 | [Installation & Packaging](./docs/installation.md) | OS prerequisites, building from source, macOS DMG/updates, Linux desktop install, optional website |
-| [Editor Workflows](./docs/workflows.md) | Canvas, CSS/Taffy layout, components & JSX/TSX sync, Play & motion, Figma/HTML import, comments, branches, exports, shortcuts |
+| [Editor Workflows](./docs/workflows.md) | Canvas, CSS/Taffy layout, components & JSX/TSX sync, Play & motion, Figma/HTML import, comments, history, exports, shortcuts |
 | [MCP Server & Agents](./docs/mcp-and-agents.md) | HTTP & stdio MCP setup, all 7 agent configs, skill installation, tool catalog, data storage, environment variables |
 | [Browser Capture](./docs/browser-capture.md) | [Sheet Web Capture](https://chromewebstore.google.com/detail/sheet-web-capture/icmnokbonindkmpchfhdepkjoeahejjh) Chrome extension and `captureWebsite` MCP tool |
 | [Developer & Testing Guide](./docs/development.md) | Rust + Rune workspace, crate map, rendering & compositor notes, tests, headless snapshots, Play smoke replay |

@@ -169,16 +169,12 @@ fn byte_budget_handles_escapes_oversized_rows_and_cursor_changes() {
         args["cursor"] = result["nextCursor"].clone();
     }
     assert_eq!(ids.len(), 12);
-    let draft = f.call("createBranch", json!({"name":"Separate"}));
-    let draft_page = f.call("getTreeSummary", json!({"draftId":draft["id"],"limit":1}));
-    assert!(f.request("getTreeSummary", json!({"cursor":draft_page["nextCursor"]})).is_err());
     let changed = f.call("writeHtml", json!({"html":"<div>Another</div>"}));
     assert!(f.request("getTreeSummary", json!({"query":"row","cursor":cursor})).is_err());
     assert!(f.request("getWebDocument", json!({"rootId":root,"nodesOnly":true,"cursor":subtree["nextCursor"]})).is_err());
     assert!(f.request("getWebDocument", json!({
         "rootId":root,"nodesOnly":true,"cursor":subtree["nextCursor"],"ifChangedSince":changed["revision"]
     })).is_err());
-    assert_eq!(f.call("getTreeSummary", json!({"draftId":draft["id"],"cursor":draft_page["nextCursor"]}))["revision"], draft_page["revision"]);
 }
 
 #[test]
@@ -237,8 +233,6 @@ fn partial_styles_are_opt_in_and_compact_selection_is_guarded() {
     f.shared.presence.begin(&f.design, &other, "setText", &focus.selection, None);
     let mismatch = f.call("getSelection", json!({"designId":"another","strict":true}));
     assert_eq!(mismatch, json!({"open":true,"status":"mismatch","reason":"design","selection":[]}));
-    let mismatch = f.call("getSelection", json!({"designId":f.design,"draftId":"another","strict":true}));
-    assert_eq!(mismatch["reason"], "draft");
     assert!(!mismatch.to_string().contains("Secret"));
     f.shared.presence.disconnect(&other.session);
     let mut args = json!({"strict":true,"designId":f.design,"draftId":null,"compact":true,"limit":1});
@@ -359,7 +353,7 @@ fn invalid_read_options_fail_closed_and_cannot_turn_into_a_write() {
     assert_eq!(before, f.call("listVariables", json!({})));
     for args in [
         json!({"limit":0}), json!({"maxBytes":0}), json!({"pageId":"missing"}), json!({"rootId":"missing"}),
-        json!({"draftId":null}), json!({"query":"  "}), json!({"field":"style"}), json!({"query":"text","field":"bad"}),
+        json!({"query":"  "}), json!({"field":"style"}), json!({"query":"text","field":"bad"}),
     ] {
         assert!(f.request("getTreeSummary", args).is_err());
     }

@@ -62,10 +62,12 @@ jobs:
         working-directory: apps/native
         run: |
           case "$RUNNER_OS" in
-            Windows) cargo build --locked --release -p sheet -p sheet-server ;;
+            Windows) cargo build --locked --release -p sheet -p sheet-server -p sheet-updates --bins --example package-updates ;;
             macOS)
-              # Only the arm64 job signs updates, so only it needs package-macos.
               cargo build --locked --release --bin sheet --bin sheet-mcp-launcher \
-                ${{ !matrix.target && '--example package-macos' || '' }} ;;
-            Linux)   cargo build --locked --release --bin sheet --bin sheet-mcp-launcher ;;
+                ${{ !matrix.target && '--example package-updates' || '' }}
+              if [[ -n "${CARGO_BUILD_TARGET:-}" ]]; then
+                cargo build --locked --release -p sheet-updates --example package-updates --target aarch64-apple-darwin
+              fi ;;
+            Linux)   cargo build --locked --release --bin sheet --bin sheet-mcp-launcher --example package-updates ;;
           esac

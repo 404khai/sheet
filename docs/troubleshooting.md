@@ -21,12 +21,15 @@ sudo apt-get update && sudo apt-get install -y \
 
 Sheet uses **Rust 2024** and pins toolchain `1.99.1` in [apps/native/rust-toolchain.toml](../apps/native/rust-toolchain.toml). Run Cargo commands from inside `apps/native` with [rustup](https://rustup.rs/) installed so the pinned toolchain is selected automatically.
 
-## macOS updates
+## In-app updates
 
 ### The update card says "Download" instead of "Update now"
 
-- In-app signed updates run only in bundled Apple Silicon `Sheet.app` release builds launched from a **writable Applications folder** — not when launched directly from the mounted `.dmg`, and not in debug/unbundled `cargo run` builds or headless runs.
-- Drag `Sheet.app` into `/Applications` (or `~/Applications`) and relaunch it from there.
+Sheet installs updates itself only in release builds that it can safely replace:
+
+- **macOS:** Drag `Sheet.app` into `/Applications` (or `~/Applications`) and relaunch it from there, not from the mounted `.dmg`.
+- **Windows and Linux:** Run Sheet from the extracted release folder, somewhere you can write to. An update replaces that folder, so move any files of your own out of it, then relaunch Sheet.
+- **Sheet 1.0.4 and earlier** on Intel Macs, Windows and Linux: download the latest release once. Later updates install in the app.
 
 ## Play and editor UI
 

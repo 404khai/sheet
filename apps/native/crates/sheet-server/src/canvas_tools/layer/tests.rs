@@ -37,7 +37,7 @@ fn cloning_an_anchored_frame_keeps_its_size_and_clears_the_original() {
 }
 
 #[test]
-fn day_shift_receipt_survives_a_restart_and_the_draft_leaves_night_shift_alone() {
+fn day_shift_receipt_survives_a_restart_and_leaves_night_shift_alone() {
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("design.db");
     let db = Db::open(&path).expect("db");
@@ -75,31 +75,30 @@ fn day_shift_receipt_survives_a_restart_and_the_draft_leaves_night_shift_alone()
         }),
     );
     let main = db.get(&design).expect("main").document;
-    let draft = db.create_draft(&design, "Alternative").expect("draft").id;
     let request = json!({
-        "designId":design, "draftId":draft, "nodeId":night, "action":"clone", "expectedRevision":0,
+        "designId":design, "nodeId":night, "action":"clone", "expectedRevision":3,
         "mapIds":[poster, bill, title, disc, text, episode, date, time], "idempotencyKey":"day-shift",
     });
     let copy = tool(&db, "editLayer", request.clone());
     let day = copy["rootIds"][0].as_str().expect("day");
     let map = &copy["idMap"];
     assert_eq!(map.as_object().expect("requested IDs").len(), 8);
-    assert_eq!(copy["revision"], 1);
+    assert_eq!(copy["revision"], 4);
     assert_eq!(copy["position"], json!({"left":"768px","top":"80px"}));
     assert_eq!(copy["parents"][0]["childIds"], json!([night, day]));
     assert!(copy.get("changedNodeIds").is_none());
     let move_disc = json!({
-        "designId":design,"draftId":draft,"action":"move","nodeId":map[disc],"targetId":map[title],
-        "position":"before","expectedRevision":1,"idempotencyKey":"place-disc",
+        "designId":design,"action":"move","nodeId":map[disc],"targetId":map[title],
+        "position":"before","expectedRevision":4,"idempotencyKey":"place-disc",
     });
     let moved = tool(&db, "editLayer", move_disc.clone());
-    assert_eq!(moved["revision"], 2);
+    assert_eq!(moved["revision"], 5);
     assert_eq!(moved["parents"], json!([{"parentId":map[bill],"childIds":[map[disc],map[title]]}]));
     let edit = tool(
         &db,
         "applyWebTransaction",
         json!({
-            "designId":design, "draftId":draft, "expectedRevision":2,
+            "designId":design, "expectedRevision":5,
             "transaction":{"id":"rename","label":"Day Shift","operations":[
                 {"type":"node.patch","id":day,"patch":{"kind":"element","attributes":{"data-name":"Day Shift"}}},
                 {"type":"node.patch","id":map[poster],"patch":{"kind":"element","styles":{"background":"var(--signal)"}}},
@@ -111,13 +110,13 @@ fn day_shift_receipt_survives_a_restart_and_the_draft_leaves_night_shift_alone()
             ]}
         }),
     );
-    assert_eq!(edit["revision"], 3);
+    assert_eq!(edit["revision"], 6);
     drop(db);
     let db = Db::open(&path).expect("reopen");
     for (args, result) in [(&request, &copy), (&move_disc, &moved)] {
         let replay = tool(&db, "editLayer", args.clone());
         assert_eq!(replay["duplicate"], true);
-        assert_eq!(replay["currentRevision"], 3);
+        assert_eq!(replay["currentRevision"], 6);
         for field in ["rootIds", "idMap", "revision", "parents"] {
             assert_eq!(replay[field], result[field]);
         }
@@ -127,9 +126,8 @@ fn day_shift_receipt_survives_a_restart_and_the_draft_leaves_night_shift_alone()
     assert!(call(&db, "editLayer", &changed).is_err());
     changed["idempotencyKey"] = json!("another");
     assert_eq!(tool(&db, "editLayer", changed)["reason"], "stale");
-    let (branch, after) = db.current_draft(&design, &draft).expect("draft");
-    assert_eq!(branch.revision, 3);
-    assert_eq!(db.get(&design).expect("main").document, main);
+    let (head, after) = db.current_design(&design).expect("design");
+    assert_eq!(head.revision, 6);
     assert_eq!(after.node_html(night), main.node_html(night));
     let html = after.node_html(day);
     for label in ["Day Shift", "MORNING SET / 09", "SAT 19 DEC", "10:00 — 11:30"] {

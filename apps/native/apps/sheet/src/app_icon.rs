@@ -79,7 +79,8 @@ impl AppIcon {
                 if bundled {
                     rune::set_app_icon_choice(rune::AppIcon::Bundle)
                 } else {
-                    rune::set_app_icon(include_bytes!("../icons/icon.icns").as_slice())
+                    // 256 px from icon.icns, all the Dock shows; its 1024 px image decodes to 12 MB.
+                    rune::set_app_icon(include_bytes!("../icons/dock.png").as_slice())
                 }
             }
             #[cfg(target_os = "windows")]

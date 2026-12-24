@@ -26,7 +26,6 @@ use rune::{Live, TextEdit};
 use crate::motion::Motion;
 use crate::history::{Step, can_rebase};
 use sheet_css::StyledTree;
-use sheet_db::branches::{Draft, Status};
 use sheet_db::{Db, DesignSummary, ImportAsset};
 use sheet_layout::Layout;
 use sheet_model::ops::NodePatch;
@@ -212,10 +211,6 @@ pub struct Editor {
     pub agents: Vec<sheet_server::presence::Badge>,
     pub sharing: crate::sharing::Sharing,
     pub agent_motion: crate::agent_motion::AgentMotion,
-    /// The branch being edited, or `None` for Main.
-    pub branch: Option<Draft>,
-    /// Open branches of this design (active or proposed).
-    pub branches: Vec<Draft>,
     /// What the left panel shows.
     pub left: LeftTab,
     pub pages_expanded: bool,
@@ -246,12 +241,13 @@ pub struct Editor {
     /// Lists every design's uploads instead of this design's (Settings → Shared assets).
     pub global_assets: bool,
     pub right: RightTab,
-    pub versions: Vec<sheet_db::VersionSummary>,
-    pub repository: Option<sheet_db::repository::Link>,
-    pub checkout: crate::repository::Checkout,
+    pub git: crate::repository::Log,
+    /// The project files this design syncs with.
+    pub files: Option<sheet_db::repository::projects::DesignFiles>,
+    /// The open project a library-only design could move to.
+    pub nearby_project: Option<sheet_db::repository::projects::Project>,
     pub visual_review: Option<crate::repository::VisualReview>,
-    pub version_name: TextEdit,
-    /// A version whose Restore was pressed once; the second press restores.
+    /// A commit whose Restore was pressed once; the second press restores.
     pub confirm_restore: Option<String>,
     pub comments: Vec<sheet_db::Comment>,
     pub comment_ui: crate::comments::ReviewUi,
@@ -265,8 +261,6 @@ pub struct Editor {
     pub figma_report: Option<crate::figma_import::Report>,
     /// Export the selection alone (else the page).
     pub export_selection: bool,
-    /// HTML, TSX and JSX exports use Tailwind classes instead of inline styles.
-    pub export_tailwind: bool,
     pub export_embed_fonts: bool,
     /// Text being edited in place on the canvas.
     pub canvas_text: Option<CanvasText>,
@@ -287,7 +281,6 @@ pub struct Editor {
     pub live_gen: u64,
     /// The page's shader boxes (id, page rect, shader, params) for a layout version.
     pub shader_boxes: (u64, Vec<(NodeId, [f32; 4], &'static sheet_shaders::Shader, sheet_shaders::Params)>),
-    pub review: Option<Review>,
     /// Where a dragged layer would land: the row under the pointer and the zone, or `None` with
     /// the pointer past the last row (the page's top level).
     pub layer_drop: Option<Option<(usize, sheet_model::pages::DropZone)>>,
@@ -385,14 +378,8 @@ pub struct Editor {
     /// The stylesheet rules that style the inspector's target, and the `@keyframes` its
     /// animation plays, for the CSS list.
     pub rules: Vec<sheet_css::rules::Matched>,
-    /// Whether the commit dialog is open.
-    pub committing: bool,
     /// Only a scratch file created in this session is eligible for automatic archival.
     pub created_here: bool,
-    /// The document the next commit counts from (the last commit, or where it began).
-    pub head: Option<Arc<Document>>,
-    /// Whether anything changed since `head`: Commit is enabled only then.
-    pub dirty: bool,
 }
 
 /// A layer a drawing tool makes: where it goes (page points), whether it takes that size or
@@ -416,17 +403,6 @@ impl<'a> Drawn<'a> {
     }
 }
 
-/// A branch under review before it applies: the comparison and the side picked per conflict.
-#[derive(Clone, Debug)]
-pub struct Review {
-    pub comparison: sheet_db::branches::Comparison,
-    pub picks: BTreeMap<String, sheet_model::merge::Side>,
-    pub changes: Vec<crate::review::Change>,
-    pub page: usize,
-    pub thread: Option<String>,
-    pub confirm_discard: bool,
-}
-
 /// A database error as the person reads it in a toast: what happened and what to do, in
 /// sentences, without ids or operation names (those stay in the agent-facing message).
 pub fn say(e: &sheet_db::DbError) -> String {
@@ -446,7 +422,6 @@ pub fn say(e: &sheet_db::DbError) -> String {
             A::TooManyNodes => format!("This design is at its {} layer limit. Delete some layers first. {nothing}", sheet_model::MAX_NODES),
             _ => format!("The design changed under this edit, so it wasn't applied. Try it again. {nothing}"),
         },
-        sheet_db::DbError::Branch { detail, .. } => format!("{} {nothing}", sentences(detail)),
         other => other.to_string(),
     }
 }
@@ -511,7 +486,6 @@ pub struct CanvasText {
     pub edit: TextEdit,
     runs: Option<sheet_model::text_range::InlineText>,
     revision: i64,
-    branch: Option<String>,
     formatted: bool,
     pub preview_color: Option<sheet_css::Rgba>,
 }
@@ -622,21 +596,17 @@ pub enum ExportFormat {
     Svg,
     Pdf,
     Html,
-    Tsx,
-    Jsx,
     Json,
 }
 
 impl ExportFormat {
-    pub const ALL: [ExportFormat; 9] = [
+    pub const ALL: [ExportFormat; 7] = [
         ExportFormat::Png,
         ExportFormat::Jpg,
         ExportFormat::Webp,
         ExportFormat::Svg,
         ExportFormat::Pdf,
         ExportFormat::Html,
-        ExportFormat::Tsx,
-        ExportFormat::Jsx,
         ExportFormat::Json,
     ];
 
@@ -648,8 +618,6 @@ impl ExportFormat {
             ExportFormat::Svg => "svg",
             ExportFormat::Pdf => "pdf",
             ExportFormat::Html => "html",
-            ExportFormat::Tsx => "tsx",
-            ExportFormat::Jsx => "jsx",
             ExportFormat::Json => "json",
         }
     }
@@ -900,8 +868,6 @@ impl Editor {
             agents: Vec::new(),
             sharing: Default::default(),
             agent_motion: Default::default(),
-            branch: None,
-            branches: Vec::new(),
             left: LeftTab::Layers,
             pages_expanded: false,
             components_collapsed: false,
@@ -917,11 +883,10 @@ impl Editor {
             assets: Vec::new(),
             global_assets: false,
             right: RightTab::Design,
-            versions: Vec::new(),
-            repository: None,
-            checkout: Default::default(),
+            files: None,
+            nearby_project: None,
+            git: Default::default(),
             visual_review: None,
-            version_name: TextEdit::new(""),
             confirm_restore: None,
             comments: Vec::new(),
             comment_ui: crate::comments::ReviewUi::default(),
@@ -933,8 +898,7 @@ impl Editor {
             export_code_preview: None,
             export_check: Default::default(),
             figma_report: None,
-            export_selection: false,
-            export_tailwind: false,
+            export_selection: true,
             export_embed_fonts: false,
             canvas_text: None,
             parked: false,
@@ -945,7 +909,6 @@ impl Editor {
             live_root: None,
             live_gen: 0,
             shader_boxes: (0, Vec::new()),
-            review: None,
             layer_drop: None,
             page_edit: None,
             stage_edit,
@@ -1004,10 +967,7 @@ impl Editor {
             common_styles: Vec::new(),
             selection_colors: None,
             rules: Vec::new(),
-            committing: false,
             created_here: false,
-            head: None,
-            dirty: true,
         };
         ed.sync_shaders();
         ed.refresh_rows();
@@ -1120,97 +1080,36 @@ impl Editor {
         match tab {
             RightTab::Comments => { self.refresh_comments(db); }
             RightTab::History => {
-                self.checkout = Default::default();
-                self.refresh_versions(db);
-                self.refresh_branches(db);
+                self.refresh_files(db);
+                self.git.stale = true;
             }
             _ => {}
         }
     }
 
-    /// The commits of what is open (Main's, or the open branch's) and what the next commit
-    /// counts from, so Commit knows whether anything changed.
-    pub fn refresh_versions(&mut self, db: &Db) {
-        if let Err(error) = self.load_versions(db, None) {
-            self.status = Some(error.to_string());
-        }
-    }
-
-    fn load_versions(&mut self, db: &Db, saved: Option<(&str, &Arc<Document>)>) -> Result<(), sheet_db::DbError> {
-        let target = self.branch.as_ref().map(|b| b.id.as_str());
-        let connection = db.repository(&self.design.id, target)?;
-        if connection != self.repository {
-            self.checkout = Default::default();
-            self.repository = connection;
-        }
-        let head = db.commits(&self.design.id, target).and_then(|versions| {
-            self.versions = versions;
-            if let Some((id, snapshot)) = saved && self.versions.first().is_some_and(|v| v.id == id) {
-                return Ok(snapshot.clone());
-            }
-            db.head(&self.design.id, target, &self.doc).map(Arc::new)
-        });
-        self.head = head.as_ref().ok().cloned();
-        self.sync_dirty();
-        head.map(drop)
-    }
-
-    /// Whether the document differs from the last commit. Unknown (no head read) counts as
-    /// changed, so Commit is never wrongly disabled.
-    fn sync_dirty(&mut self) {
-        self.dirty = self.head.as_ref().is_none_or(|h| h.differs(&self.doc));
-    }
-
-    /// What is open, as people read it: "Main" or the branch's name.
-    pub fn target_name(&self) -> String {
-        self.branch.as_ref().map_or_else(|| "Main design".to_owned(), |b| b.name.clone())
-    }
-
-    /// Opens or closes the commit dialog.
-    pub fn toggle_commit(&mut self, db: &Db) {
-        if self.committing {
-            self.committing = false;
-            return;
-        }
-        self.refresh_versions(db);
-        if self.dirty {
-            self.committing = true;
-        } else {
-            self.status = Some(format!("Nothing changed on {} since its last saved version.", self.target_name()));
-        }
-    }
-
-    /// Checks out a commit of what is open, Main or the branch (the second press; the first
-    /// asks to confirm). The document before it stays reachable: commit it first to keep it.
-    pub fn restore_version(&mut self, db: &Db, id: &str) {
-        if self.confirm_restore.as_deref() != Some(id) {
-            self.confirm_restore = Some(id.to_owned());
-            return;
-        }
-        self.confirm_restore = None;
-        let restored = match &self.branch {
-            Some(b) => db.restore_draft_version(&self.design.id, &b.id, id, b.revision),
-            None => db.restore_version(&self.design.id, id, self.design.revision),
+    /// Announces a new sync problem once; History keeps showing it.
+    pub fn refresh_files(&mut self, db: &Db) -> bool {
+        let Ok(files) = db.design_files(&self.design.id) else { return false };
+        let nearby = if files.is_some() { None } else {
+            db.projects().ok().and_then(|p| p.iter().find(|p| p.current).or(p.first()).cloned())
         };
-        match restored {
-            Ok((revision, doc)) => {
-                match &mut self.branch {
-                    Some(b) => b.revision = revision,
-                    None => {
-                        self.design.revision = revision;
-                        self.design.name.clone_from(&doc.name);
-                    }
-                }
-                self.doc = doc.into();
-                // The restore replaced the document wholesale; old inverses no longer apply.
-                self.undo.clear();
-                self.redo.clear();
-                self.selected = None;
-                self.relayout();
-                self.status = None;
-            }
-            Err(e) => self.status = Some(format!("{e}. The version was not restored; {} is as it was.", self.target_name())),
+        let moved = std::mem::replace(&mut self.nearby_project, nearby.clone()) != nearby;
+        if files == self.files {
+            return moved;
         }
+        let problem = |f: &Option<sheet_db::repository::projects::DesignFiles>| f.as_ref().and_then(|f| f.error.clone());
+        if let Some(error) = problem(&files).filter(|e| problem(&self.files).as_ref() != Some(e)) {
+            self.status = Some(format!("Files not synced. {error}"));
+            self.status_seen = None;
+        } else if let (Some(was), Some(now)) = (&self.files, &files)
+            && was.folder != now.folder
+            && let Some(place) = now.place()
+        {
+            self.status = Some(format!("Saved to {place}. {}", if was.folder.is_none() { "Edits save there automatically." } else { "The folder follows the design’s name." }));
+            self.status_seen = None;
+        }
+        self.files = files;
+        true
     }
 
     pub fn refresh_comments(&mut self, db: &Db) -> bool {
@@ -1257,26 +1156,23 @@ impl Editor {
         // Exports need every image now; the shared store would leave decoding ones out.
         let images = self.images.synchronous();
         let current_name = db.design_name(&self.design.id).map_err(|e| say(&e))?;
-        let base = slug(&current_name);
-        let root = if self.export_selection { self.selected.clone().or_else(|| self.page.clone()) } else { self.page.clone() };
+        let selected = self.selected.clone().filter(|_| self.export_selection);
+        let base = selected.as_deref().map_or_else(|| slug(&current_name), |id| self.layer_file_base(id));
+        let root = selected.or_else(|| self.page.clone());
         let name = |ext: &str| format!("{base}.{ext}");
         match self.export_format {
-            f @ (ExportFormat::Html | ExportFormat::Tsx | ExportFormat::Jsx) => {
-                use sheet_model::code::{Lang, Styling};
-                let styling = if self.export_tailwind { Styling::Tailwind } else { Styling::Inline };
-                let lang = match f { ExportFormat::Tsx => Some(Lang::Tsx), ExportFormat::Jsx => Some(Lang::Jsx), _ => None };
-                let file = if lang.is_some() { format!("{}.{}", sheet_model::code::pascal(&current_name), f.ext()) } else { name("html") };
+            ExportFormat::Html => {
                 let mut doc = self.doc.clone();
                 if doc.name != current_name { Arc::make_mut(&mut doc).name = current_name; }
-                let embed_fonts = lang.is_none() && self.export_embed_fonts;
-                let options = sheet_server::web_export::Options { embed_fonts, full_css: false };
-                let export = sheet_server::web_export::export(db, &doc, root.as_deref(), styling, lang, options)?;
-                Ok((export.code.into_bytes(), file))
+                let options = sheet_server::web_export::Options { embed_fonts: self.export_embed_fonts, full_css: false };
+                let export = sheet_server::web_export::export(db, &doc, root.as_deref(), sheet_model::code::Styling::Inline, None, options)?;
+                Ok((export.code.into_bytes(), name("html")))
             }
             ExportFormat::Json => {
+                let base = slug(&current_name);
                 let mut doc = self.doc.clone();
                 if doc.name != current_name { Arc::make_mut(&mut doc).name = current_name; }
-                serde_json::to_vec_pretty(&*doc).map(|b| (b, name("json"))).map_err(|e| e.to_string())
+                serde_json::to_vec_pretty(&*doc).map(|b| (b, format!("{base}.json"))).map_err(|e| e.to_string())
             }
             ExportFormat::Svg => {
                 let opts = sheet_render::CaptureOptions { root: root.as_deref(), width: 1440.0, pixel_ratio: self.export_scale, format: sheet_render::ImageFormat::Png, images: &images };
@@ -1673,7 +1569,6 @@ impl Editor {
         self.version += 1;
         self.live_base = None;
         self.live_root = None;
-        self.sync_dirty();
         self.sync_shaders();
         if let Some(id) = &self.selected
             && !self.doc.nodes.contains_key(id)
@@ -2325,22 +2220,20 @@ impl Editor {
         self.parked = false;
         self.published_focus = None;
         // A Git client or an agent may have changed the checkout while away.
-        self.checkout = Default::default();
+        self.git.stale = true;
     }
 
-    /// Writes the open design, branch, page and selection for agents' `getSelection`, when
+    /// Writes the open design, page and selection for agents' `getSelection`, when
     /// they changed since the last write. A failed write keeps the old one and tries again.
     pub fn publish_focus(&mut self, db: &Db) -> bool {
         if self.published_focus.as_ref().is_some_and(|old| {
             old.design_id == self.design.id && old.page_id == self.page
-                && old.draft_id.as_ref() == self.branch.as_ref().map(|b| &b.id)
                 && old.selection.iter().eq(self.selection())
         }) {
             return db.refresh_editor_focus().is_ok();
         }
         let focus = sheet_db::EditorFocus {
             design_id: self.design.id.clone(),
-            draft_id: self.branch.as_ref().map(|b| b.id.clone()),
             page_id: self.page.clone(),
             selection: self.selection().cloned().collect(),
         };
@@ -2884,13 +2777,9 @@ impl Editor {
     pub(crate) fn commit_with_assets(&mut self, db: &Db, tx: &Transaction, assets: &[ImportAsset<'_>], allow_rebase: bool) -> Option<Transaction> {
         for _ in 0..2 {
             let applied = if assets.is_empty() {
-                match &self.branch {
-                    Some(b) => db.apply_draft_tx(&self.design.id, &b.id, b.revision, tx),
-                    None => db.apply(&self.design.id, self.design.revision, tx, "editor"),
-                }
+                db.apply(&self.design.id, self.design.revision, tx, "editor")
             } else {
-                let branch = self.branch.as_ref().map(|branch| branch.id.as_str());
-                db.apply_import(&self.design.id, branch, self.revision(), tx, assets)
+                db.apply_import(&self.design.id, self.revision(), tx, assets)
             };
             match applied {
                 Ok(sheet_db::Applied::Applied { revision, document, inverse, .. }) => {
@@ -2950,10 +2839,7 @@ impl Editor {
     }
 
     pub(crate) fn accept_import(&mut self, db: &Db, revision: i64, document: Arc<Document>, display: ImportDisplay) {
-        match &mut self.branch {
-            Some(branch) => branch.revision = revision,
-            None => self.design.revision = revision,
-        }
+        self.design.revision = revision;
         self.status = None;
         self.stop_motion();
         self.doc = document;
@@ -2963,10 +2849,7 @@ impl Editor {
     }
 
     pub(crate) fn accept_commit(&mut self, db: &Db, revision: i64, document: Arc<Document>) {
-        match &mut self.branch {
-            Some(branch) => branch.revision = revision,
-            None => self.design.revision = revision,
-        }
+        self.design.revision = revision;
         self.status = None;
         self.accept_document(document);
         self.remember_comment_positions(db);
@@ -3015,166 +2898,8 @@ impl Editor {
         }
     }
 
-    /// The revision of what the editor shows: Main's, or the open branch's.
     pub fn revision(&self) -> i64 {
-        self.branch.as_ref().map_or(self.design.revision, |b| b.revision)
-    }
-
-    /// Opens Main (`None`) or a branch for editing. History restarts: undo is per target.
-    pub fn switch_branch(&mut self, db: &Db, id: Option<&str>) {
-        self.agent_motion.clear();
-        self.stop_prototype();
-        let loaded = match id {
-            Some(id) => db.current_draft(&self.design.id, id).map(|(d, doc)| (Some(d), doc)),
-            None => db.current_design(&self.design.id).map(|(summary, doc)| {
-                self.design = summary;
-                (None, doc)
-            }),
-        };
-        match loaded {
-            Ok((branch, doc)) => {
-                self.review = None;
-                self.visual_review = None;
-                self.repository = None;
-                self.checkout = Default::default();
-                let reduced = self.agent_motion.reduced.get();
-                self.agent_motion = Default::default();
-                self.agent_motion.reduced.set(reduced);
-                self.agents.clear();
-                self.branch = branch;
-                self.doc = doc;
-                self.undo.clear();
-                self.redo.clear();
-                self.page = None;
-                self.selected = None;
-                self.relayout();
-                self.refresh_branches(db);
-                self.refresh_versions(db);
-            }
-            Err(e) => self.status = Some(e.to_string()),
-        }
-    }
-
-    pub fn refresh_branches(&mut self, db: &Db) -> bool {
-        match db.drafts(&self.design.id) {
-            Ok(list) => {
-                self.branches = list.into_iter().filter(|d| matches!(d.status, Status::Active | Status::Proposed)).collect();
-                true
-            }
-            Err(e) => {
-                self.status = Some(e.to_string());
-                false
-            }
-        }
-    }
-
-    /// A new branch of what is open: of Main, or of the open branch (with its work so far).
-    pub fn create_branch(&mut self, db: &Db) {
-        let name = format!("Draft {}", self.branches.len() + 1);
-        let from = self.branch.as_ref().map(|b| b.id.clone());
-        match db.create_draft_from(&self.design.id, &name, from.as_deref()) {
-            Ok(d) => self.switch_branch(db, Some(&d.id)),
-            Err(e) => self.status = Some(e.to_string()),
-        }
-    }
-
-    /// Review without changing the active tab, target, camera or undo history.
-    pub fn review_branch(&mut self, db: &Db, id: &str, thread: Option<&str>) {
-        let (comparison, base, draft) = match db.review_draft(&self.design.id, id) {
-            Ok(parts) => parts,
-            Err(e) => {
-                self.status = Some(say(&e));
-                return;
-            }
-        };
-        if !matches!(comparison.draft.status, Status::Active | Status::Proposed) {
-            self.status = Some("This draft is no longer open. Check History for the latest version.".into());
-            self.refresh_branches(db);
-            return;
-        }
-        if let Some(expected) = thread.and_then(|t| self.comment_ui.reviewed_revisions(t, id))
-            && expected != (comparison.main_revision, comparison.draft.revision)
-        {
-            self.status = Some("Main or the proposed fix changed. Compare it again before applying.".into());
-            return;
-        }
-        self.review = Some(Review {
-            changes: crate::review::changes(&base, &draft),
-            comparison,
-            thread: thread.map(str::to_owned),
-            picks: BTreeMap::new(),
-            page: 0,
-            confirm_discard: false,
-        });
-    }
-
-    pub fn apply_branch(&mut self, db: &Db) {
-        let Some(r) = &self.review else { return };
-        if r.comparison.unresolved.iter().any(|id| !r.picks.contains_key(id)) {
-            return;
-        }
-        if let Some(error) = self.finish_version(db) {
-            self.status = Some(format!("{error} Resolve the save error or apply the draft again without that version."));
-            self.status_seen = None;
-            return;
-        }
-        let Some(r) = self.review.take() else { return };
-        let c = r.comparison;
-        let id = &c.draft.id;
-        if let Some(thread) = &r.thread && !self.current_proposal(db, thread, id) {
-            return;
-        }
-        // Apply the reviewed revisions only. Never substitute a newer comparison.
-        match db.apply_draft(&self.design.id, id, c.main_revision, c.draft.revision, Some(&c.main_name), &r.picks) {
-            Ok(sheet_db::branches::BranchApply::Applied { .. }) => {
-                let page = self.page.clone();
-                self.switch_branch(db, None);
-                self.set_page(page.filter(|id| self.doc.is_page_node(id)));
-                self.refresh_comments(db);
-                self.show_resolved = r.thread.is_some();
-                self.status = Some(format!("Applied {}. The previous version is in History.", c.draft.name));
-            }
-            Ok(sheet_db::branches::BranchApply::Unresolved { .. }) => {
-                self.status = Some("Some conflicts remain. Review the latest draft before applying.".into());
-            }
-            Err(e) => self.status = Some(say(&e)),
-        }
-    }
-
-    /// Picks a side for one conflict, or for every conflict at once (`id` = None).
-    pub fn pick_side(&mut self, id: Option<&str>, side: sheet_model::merge::Side) {
-        let Some(r) = self.review.as_mut() else { return };
-        match id {
-            Some(id) => {
-                r.picks.insert(id.to_owned(), side);
-            }
-            None => {
-                for c in &r.comparison.unresolved {
-                    r.picks.insert(c.clone(), side);
-                }
-            }
-        }
-    }
-
-    pub fn close_branch(&mut self, db: &Db) {
-        let Some(r) = &mut self.review else { return };
-        if !r.confirm_discard {
-            r.confirm_discard = true;
-            return;
-        }
-        let b = r.comparison.draft.clone();
-        self.review = None;
-        match db.discard_reviewed_draft(&self.design.id, &b) {
-            Ok(()) => {
-                if self.branch.as_ref().is_some_and(|open| open.id == b.id) {
-                    self.switch_branch(db, None);
-                }
-                self.refresh_branches(db);
-                self.refresh_comments(db);
-                self.status = Some(format!("Discarded {}. Main is unchanged.", b.name));
-            }
-            Err(e) => self.status = Some(e.to_string()),
-        }
+        self.design.revision
     }
 
     pub fn undo(&mut self, db: &Db) {
@@ -4554,8 +4279,7 @@ impl Editor {
             self.save_inline_text(db, ct, None);
             return;
         }
-        if ct.branch.as_deref() != self.branch.as_ref().map(|b| b.id.as_str())
-            || !matches!(self.doc.nodes.get(&ct.text), Some(Node::Text(t)) if t.parent_id.as_ref() == Some(&ct.owner) && (t.text == ct.original || t.text == ct.edit.text))
+        if !matches!(self.doc.nodes.get(&ct.text), Some(Node::Text(t)) if t.parent_id.as_ref() == Some(&ct.owner) && (t.text == ct.original || t.text == ct.edit.text))
         {
             self.status = Some("Text changed elsewhere. Copy your unsaved text and press Escape to see the saved version.".into());
             self.canvas_text = Some(ct);
@@ -4725,10 +4449,7 @@ impl Editor {
     }
 
     fn update_name(&mut self, name: String) {
-        if self.branch.as_ref().is_none_or(|draft| draft.proposed_name.is_none()) {
-            Arc::make_mut(&mut self.doc).name.clone_from(&name);
-            self.sync_dirty();
-        }
+        Arc::make_mut(&mut self.doc).name.clone_from(&name);
         self.design.name = name;
     }
 
@@ -5467,55 +5188,6 @@ mod tests {
         ed.select(Some(a.clone()));
         ed.cycle_frame(false);
         assert_eq!(ed.selected.as_deref(), Some(c.as_str()));
-    }
-
-    #[test]
-    fn reactivating_a_branch_drops_queued_git_status_and_preserves_proposed_names() {
-        let dir = tempfile::tempdir().expect("library");
-        let path = dir.path().join("sheet.db");
-        let db = Db::open(&path).expect("db");
-        let design = db.create("Checkout").expect("design");
-        let id = &design.id;
-        let draft = db.create_draft(id, "Git").expect("draft");
-        rusqlite::Connection::open(&path).expect("db")
-            .execute("UPDATE design_draft SET proposed_name='Billing' WHERE id=?1", [&draft.id]).expect("import rename");
-        let rec = db.get(id).expect("get");
-        let mut ed = Editor::open(rec.summary, rec.document, sheet_shaders::Player::spawn(), sheet_render::Images::default());
-        ed.switch_branch(&db, Some(&draft.id));
-        let (send, done) = std::sync::mpsc::channel();
-        ed.checkout = crate::repository::Checkout::Checking(done);
-        send.send(Err("stale result".into())).expect("inspection");
-        ed.reactivated();
-        assert!(matches!(ed.checkout, crate::repository::Checkout::Unknown));
-        ed.reload(&db);
-        assert_eq!(ed.design.name, "Checkout");
-        for name in ["Billing", "Shop"] {
-            db.rename(id, name).expect("rename");
-            assert!(ed.refresh_name(&db, &mut false));
-            assert_eq!(ed.design.name, name);
-            assert_eq!(ed.doc.name, "Billing");
-        }
-    }
-
-    #[test]
-    fn restoring_a_version_requires_confirmation_and_clears_undo() {
-        let (db, mut ed) = editor();
-        ed.add_frame(&db, 120.0, 80.0, "Card");
-        let frame = ed.selected.clone().unwrap_or_default();
-        ed.version_name = TextEdit::new("First");
-        ed.save_version(&db);
-        assert_eq!(ed.versions.len(), 1, "{:?}", ed.status);
-        ed.delete_selected(&db);
-        assert!(ed.doc.nodes.is_empty());
-        let v = ed.versions[0].id.clone();
-        db.rename(&ed.design.id, "Renamed").expect("rename");
-        ed.update_name("Renamed".into());
-        ed.restore_version(&db, &v);
-        assert!(ed.doc.nodes.is_empty(), "the first press only asks");
-        ed.restore_version(&db, &v);
-        assert_eq!(ed.design.name, "Test");
-        assert!(ed.doc.nodes.contains_key(&frame), "{:?}", ed.status);
-        assert!(ed.undo.is_empty());
     }
 
     fn style(ed: &Editor, id: &str, k: &str) -> Option<String> {

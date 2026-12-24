@@ -89,7 +89,7 @@ fn actions(t: &Theme, submit: El) -> El {
 fn access(t: &Theme) -> El {
     row().key("share/access").w_full().gap(9.)
         .child(icon("eye", 15., t.muted_fg))
-        .child(label("Anyone with the link can view every page and live edit on this branch. Closing the tab ends sharing.", ty::SM, t.muted_fg)
+        .child(label("Anyone with the link can view every page and live edit in this design. Closing the tab ends sharing.", ty::SM, t.muted_fg)
             .grow(1.).min_w(0.).wrap())
 }
 
@@ -102,7 +102,6 @@ fn address(t: &Theme, host: &str, live: bool) -> El {
 
 fn title(t: &Theme, ed: &Editor, heading: &str) -> El {
     let share = &ed.sharing;
-    let branch = if share.branch.is_none() { "Main" } else { &share.title };
     let mark = if share.live() { "link" } else { "share" };
     row().key("share/title").w_full().gap(10.).items_center()
         .child(el().size(34., 34.).radius(11.).continuous_corners().center()
@@ -111,9 +110,7 @@ fn title(t: &Theme, ed: &Editor, heading: &str) -> El {
         .child(col().grow(1.).min_w(0.).gap(3.)
             .child(label(heading.to_owned(), TextStyle { size: 15., ..ty::TITLE }, t.ink).truncate())
             .child(row().w_full().items_center().gap(5.)
-                .child(label(ed.design.name.clone(), ty::SM, t.muted_fg).help(ed.design.name.clone()).shrink().min_w(0.).truncate())
-                .child(icon("branch", 12., t.muted_fg))
-                .child(label(branch.to_owned(), ty::SM, t.muted_fg).help(branch.to_owned()).max_w(96.).truncate())))
+                .child(label(ed.design.name.clone(), ty::SM, t.muted_fg).help(ed.design.name.clone()).shrink().min_w(0.).truncate())))
         .children((!share.live()).then(|| icon_button(t, "share/close", "close", "Close").on_press(dismiss)))
 }
 
@@ -121,7 +118,7 @@ fn details(t: &Theme, ed: &Editor, session: &Session, compact: bool) -> El {
     let copied = matches!(session.copy, Some((_, Ok(()))));
     let copy_button = primary_icon(t, "share/copy", if copied { "check" } else { "copy" }, if copied { "Copied" } else { "Copy link" })
         .w(100.).on_press(copy);
-    let mut panel = col().key("share/details").w_full().shrink().min_h(0.).px(14.).pt(14.).pb(11.).gap(12.)
+    let mut panel = col().key("share/details").w_full().shrink().min_h(0.).px(14.).py(14.).gap(12.)
         .child(title(t, ed, "View-only link"))
         .child(row().w_full().gap(8.).items_center()
             .child(address(t, session.connection.viewer.host(), true)).child(copy_button))
@@ -146,7 +143,7 @@ fn details(t: &Theme, ed: &Editor, session: &Session, compact: bool) -> El {
 }
 
 fn stop(t: &Theme) -> El {
-    row().key("share/stop").h(28.).px(9.).radius(9.).items_center().gap(6.).focusable(true).felt()
+    row().key("share/stop").h(28.).px(9.).radius(10.).items_center().gap(6.).focusable(true).felt()
         .fill(t.destructive.alpha(0.07)).hover(t.destructive.alpha(0.13)).label("Stop sharing")
         .press_scale(mo::PRESS).motion(mo::HOVER)
         .child(icon("stop", 12., t.destructive)).child(label("Stop sharing", ty::SM, t.destructive))
@@ -343,7 +340,7 @@ pub fn panel(t: &Theme, ed: &Editor, available: f32, height: f32, right: f32, bo
     let [highlight, contact, ambient] = elevation(t);
     let shell = col().key("share/panel").pin(None, None, Some(right), Some(bottom))
         .w(width.min(available)).max_h(height).min_h(0.).hit().role("group").label("Share design")
-        .radius(16.).continuous_corners().shadow_outside()
+        .radius(24.).continuous_corners().shadow_outside()
         .box_shadow(contact).box_shadow(ambient).box_shadow(highlight)
         .box_shadow(rune::Shadow { x: 0., y: 16., blur: 42., spread: -12.,
             color: Color::BLACK.alpha(if t.dark { 0.46 } else { 0.13 }), inset: false });
@@ -357,7 +354,7 @@ pub fn panel(t: &Theme, ed: &Editor, available: f32, height: f32, right: f32, bo
             shell.gradient(top, t.background)
         }
     };
-    let shell = rim(t, shell).child(col().w_full().shrink().min_h(0.).clip_rounded(16.).child(body));
+    let shell = rim(t, shell).child(col().w_full().shrink().min_h(0.).clip_rounded(24.).child(body));
     Some(if ed.agent_motion.reduced.get() {
         shell.instant_changes().instant_entrances()
     } else {

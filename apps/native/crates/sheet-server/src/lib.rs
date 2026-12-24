@@ -16,6 +16,7 @@ pub mod handoff;
 mod links;
 pub mod play;
 pub mod presence;
+pub mod projects;
 pub mod share;
 mod screenshots;
 pub mod tools;
@@ -45,11 +46,18 @@ pub fn cli_main(args: impl IntoIterator<Item = String>) -> i32 {
     if args.peek().is_some_and(|a| a == "git") {
         return git::run(args.skip(1));
     }
+    if args.peek().is_some_and(|a| a == "project") {
+        return projects::run(args.skip(1));
+    }
     let flags: Vec<String> = args.collect();
     if flags.iter().any(|a| a == code_mode::WORKER) {
         return code_mode::worker();
     }
     let path = sheet_db::default_path();
+    // Opening first creates the library a new installation does not have yet.
+    let _projects = Db::open(&path)
+        .and_then(|_| sheet_db::repository::projects::SyncWorker::start(&path))
+        .inspect_err(|e| eprintln!("[sheet-mcp] project folders are not syncing ({e})"));
     if flags.iter().any(|a| a == "--stdio") {
         let code = flags.iter().any(|a| a == "--code");
         eprintln!("[sheet-mcp] stdio ready, database {}", path.display());
@@ -80,12 +88,12 @@ static TOOLS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| serde_jso
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const WORKERS: usize = 16;
 
-pub const INSTRUCTIONS: &str = r#"Use getSelection for the current editor or selection, listDesigns for a named design. Keep draftId on every call for a branch, omit for Main.
+pub const INSTRUCTIONS: &str = r#"Use getSelection for the current editor or selection, listDesigns for a named design.
 
 Design: one dominant idea, 2-3 restrained grounds plus one accent, aligned spacing, clear type hierarchy, >=4.5:1 body contrast, no decorative clutter. Size frames with no dead space or clipping.
 
 Build in few calls:
-- New design, or blank:true on Main: skip discovery and go straight to writeHtml.
+- New design, or blank:true: skip discovery and go straight to writeHtml.
 - Desktop screen: one writeHtml with a sized root (<div data-name="…" style="width:1200px;height:800px">), shared <style> classes and preview:"final".
 - Mobile or multi-section: createFrame (omit left/top; respect device.safeArea), then 1-2 writeHtml calls inside frameId, preview:"final" on the last.
 - Keep markup lean: <sheet-icon name='search'/> for icons, <i class='bar' data-sheet-repeat='height:14 28 20'/> for repeated marks, CSS gradients, and simple inline <svg> (no <defs>, url(#...) or clip-path).
@@ -93,7 +101,7 @@ Build in few calls:
 
 Inspect the returned PNG once and fix a real defect in at most one targeted call. When preview:"final" returns finished:true, stop; do not call finishWork.
 
-Read narrowly (getTreeSummary, or rootId/nodeIds). Use expectedRevision for dependent writes; reuse idempotency keys only on identical retries. Website copies: captureWebsite. Code sync: previewComponentSync first. Review comments: claim, fix on a branch, proposeFix."#;
+Read narrowly (getTreeSummary, or rootId/nodeIds). Use expectedRevision for dependent writes; reuse idempotency keys only on identical retries. Website copies: captureWebsite. Code sync: previewComponentSync first. Review comments: claim, fix, resolveComment. Sheet keeps no versions: designs in a project are files in its Git repository (listDesigns shows the folder), so commit or branch there with Git when the user asks."#;
 
 #[derive(Debug)]
 pub enum ServeError {

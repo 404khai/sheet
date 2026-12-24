@@ -44,16 +44,15 @@ commands! {
     "Workspace" "window" {
         Search "search" "Search designs" "mod+k";
         New "new" "New design" "mod+n";
-        Save "save" "Save version" "mod+s";
+        Save "save" "Save" "mod+s";
         Rename "rename" "Rename design";
         Close "close" "Close design tab" "mod+w";
         Home "home" "All files";
         Settings "settings" "Settings" "mod+comma";
         Shortcuts "shortcuts" "Keyboard shortcuts";
         Theme "theme" "Toggle light and dark mode";
-        NewDraft "new-draft" "New draft";
-        Main "return-main" "Return to Main";
         Welcome "welcome" "Show welcome";
+        GitTour "git-tour" "Show version control tour";
     }
     "Canvas" "viewfinder" {
         ZoomIn "zoom-in" "Zoom in" "mod+equal" "mod+shift+equal";
@@ -80,8 +79,6 @@ commands! {
         Copy "copy" "Copy layers" "mod+c";
         Paste "paste" "Paste layers or HTML" "mod+v";
         PasteLocal "paste-local" "Paste HTML with local CSS";
-        React "react" "Copy as React";
-        Tailwind "tailwind" "Copy as Tailwind";
         Duplicate "duplicate" "Duplicate" "mod+d";
         Group "group" "Group" "mod+g";
         Ungroup "ungroup" "Ungroup" "mod+shift+g";
@@ -140,8 +137,9 @@ commands! {
         Shaders "shaders" "Show shaders";
         Design "design" "Show design inspector";
         Comments "comments" "Show comments";
-        History "history" "Show version history";
+        History "history" "Show history";
         Export "export" "Show export options";
+        ExportPng "export-png" "Export as PNG" "mod+shift+e";
         NewPage "new-page" "Add a page";
         NextPage "next-page" "Next page";
         PreviousPage "previous-page" "Previous page";

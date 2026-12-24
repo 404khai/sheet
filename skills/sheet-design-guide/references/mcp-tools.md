@@ -51,17 +51,17 @@ For payloads that the advertised schema describes as generic objects, read
 | Tool | Required arguments | Optional arguments |
 |---|---|---|
 | `listDesigns` | — | — |
-| `getSelection` | — | `designId`, `draftId`, `strict`, `compact`, `limit`, `maxBytes`, `cursor` |
-| `getTreeSummary` | `designId` | `draftId`, `rootId`, `depth`, `pageId`, `query`, `field`, `property`, `limit`, `maxBytes`, `cursor` |
-| `getWebDocument` | `designId` | `draftId`, `rootId`, `nodesOnly`, `nodeIds`, `ifChangedSince`, `limit`, `maxBytes`, `cursor` |
-| `getWebHTML` | `designId` | `draftId`, `rootId` |
-| `getWebCSS` | `designId` | `draftId` |
-| `getComputedStyles` | `designId`, `nodeIds` | `draftId`, `includeSources`, `partial` |
+| `getSelection` | — | `designId`, `strict`, `compact`, `limit`, `maxBytes`, `cursor` |
+| `getTreeSummary` | `designId` | `rootId`, `depth`, `pageId`, `query`, `field`, `property`, `limit`, `maxBytes`, `cursor` |
+| `getWebDocument` | `designId` | `rootId`, `nodesOnly`, `nodeIds`, `ifChangedSince`, `limit`, `maxBytes`, `cursor` |
+| `getWebHTML` | `designId` | `rootId` |
+| `getWebCSS` | `designId` | — |
+| `getComputedStyles` | `designId`, `nodeIds` | `includeSources`, `partial` |
 | `checkFonts` | `families` | `weight`, `style`, `sample` |
 | `listAgents` | `designId` | — |
 | `getPlayState` | `designId` | — |
-| `getPlayUrl` | `designId`, `rootId` | `draftId`, `device`, `compare` |
-| `createHandOffLink` | `designId` | `draftId` |
+| `getPlayUrl` | `designId`, `rootId` | `device`, `compare` |
+| `createHandOffLink` | `designId` | — |
 
 `getPlayUrl` (top-level frame, 8 hours) and `createHandOffLink` (7 days, cannot be
 revoked) return links that open only on this computer. Do not present them as web
@@ -71,21 +71,21 @@ share links, and create a hand-off link only when the person asks for one.
 
 | Tool | Required arguments | Optional arguments |
 |---|---|---|
-| `applyWebTransaction` | `designId`, `expectedRevision`, `transaction` | `draftId`, `dryRun`, `verbose` |
-| `writeHtml` | `designId`, `html` | `draftId`, `parentId`, `pageId`, `replaceId`, `label`, `expectedRevision`, `idempotencyKey`, `cssScope`, `preview` |
-| `editLayer` | `designId`, `expectedRevision`, `nodeId`, `action` | `draftId`, `idempotencyKey`, `mapIds`, `targetId`, `position` |
-| `setText` | `designId`, `nodeId`, `text` | `draftId`, `expectedRevision`, `idempotencyKey` |
-| `styleTextRange` | `designId`, `nodeId`, `start`, `end`, `expectedRevision`, `idempotencyKey` | `draftId`, `color`, `fontWeight` |
-| `setInteractions` | `designId`, `nodeId`, `interactions` | `draftId`, `expectedRevision` |
-| `listVariables` | `designId` | `draftId` |
-| `setVariables` | `designId` | `modes`, `deleteModes`, `draftId`, `variables`, `rename`, `changedOnly` |
-| `listComponents` | `designId` | `draftId` |
-| `getComponent` | `designId` | `draftId`, `componentId`, `instanceId`, `includeCode` |
-| `importComponent` | `designId`, `symbol`, `code`, `expectedRevision` | `draftId`, `repository`, `path`, `componentId`, `baseRevision`, `css`, `dependencies`, `defaults`, `options`, `reviewedBaseline`, `confirmed` |
-| `linkComponentUsage` | `designId`, `instanceId`, `expectedRevision` | `draftId`, `path`, `owner`, `code`, `tag`, `key`, `baseRevision`, `unlink`, `confirmed` |
-| `previewComponentSync` | `designId`, `scope`, `code` | `draftId`, `instanceId`, `componentId`, `usageCode`, `variantName`, `variantValue`, `proposedDefinition`, `includeSlots` |
-| `confirmComponentSync` | `designId`, `scope`, `code`, `previewId`, `expectedRevision`, `confirmed`, `appliedFiles` | `draftId`, `instanceId`, `componentId`, `usageCode`, `variantName`, `variantValue`, `proposedDefinition`, `includeSlots` |
-| `resetInstance` | `designId`, `instanceId`, `expectedRevision` | `draftId`, `slot`, `dryRun`, `confirmed` |
+| `applyWebTransaction` | `designId`, `expectedRevision`, `transaction` | `dryRun`, `verbose` |
+| `writeHtml` | `designId`, `html` | `parentId`, `pageId`, `replaceId`, `label`, `expectedRevision`, `idempotencyKey`, `cssScope`, `preview` |
+| `editLayer` | `designId`, `expectedRevision`, `nodeId`, `action` | `idempotencyKey`, `mapIds`, `targetId`, `position` |
+| `setText` | `designId`, `nodeId`, `text` | `expectedRevision`, `idempotencyKey` |
+| `styleTextRange` | `designId`, `nodeId`, `start`, `end`, `expectedRevision`, `idempotencyKey` | `color`, `fontWeight` |
+| `setInteractions` | `designId`, `nodeId`, `interactions` | `expectedRevision` |
+| `listVariables` | `designId` | — |
+| `setVariables` | `designId` | `modes`, `deleteModes`, `variables`, `rename`, `changedOnly` |
+| `listComponents` | `designId` | — |
+| `getComponent` | `designId` | `componentId`, `instanceId`, `includeCode` |
+| `importComponent` | `designId`, `symbol`, `code`, `expectedRevision` | `repository`, `path`, `componentId`, `baseRevision`, `css`, `dependencies`, `defaults`, `options`, `reviewedBaseline`, `confirmed` |
+| `linkComponentUsage` | `designId`, `instanceId`, `expectedRevision` | `path`, `owner`, `code`, `tag`, `key`, `baseRevision`, `unlink`, `confirmed` |
+| `previewComponentSync` | `designId`, `scope`, `code` | `instanceId`, `componentId`, `usageCode`, `variantName`, `variantValue`, `proposedDefinition`, `includeSlots` |
+| `confirmComponentSync` | `designId`, `scope`, `code`, `previewId`, `expectedRevision`, `confirmed`, `appliedFiles` | `instanceId`, `componentId`, `usageCode`, `variantName`, `variantValue`, `proposedDefinition`, `includeSlots` |
+| `resetInstance` | `designId`, `instanceId`, `expectedRevision` | `slot`, `dryRun`, `confirmed` |
 
 The table lists unconditional schema requirements. Choose the other inputs by intent:
 
@@ -101,33 +101,18 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 - Preview `instance` with `instanceId` and the usage file as `code`. Preview `component` with `componentId` (or `instanceId` to promote its overrides) and the definition file. For `variant`, pass `instanceId`, a new `variantValue`, the definition file as `code` and `usageCode` if the usage is in another file. `variantName` defaults to `variant`.
 - After approval and applying the exact preview, repeat **all original preview inputs** with `previewId`, `expectedRevision`, `confirmed:true` and `appliedFiles` mapping each edited path to its complete updated contents.
 
-## Designs, pages, versions, and branches
+## Designs and pages
 
 | Tool | Required arguments | Optional arguments |
 |---|---|---|
-| `createDesign` | `name` | — |
+| `createDesign` | `name` | `project` (your working folder, when the user has it open in Sheet) |
 | `renameDesign` | `designId`, `name` | — |
 | `deleteDesign` | `designId`, `confirmed` | — |
-| `listPages` | `designId` | `draftId` |
-| `createPage` | `designId` | `draftId`, `name`, `width`, `height`, `background`, `open` |
+| `listPages` | `designId` | — |
+| `createPage` | `designId` | `name`, `width`, `height`, `background`, `open` |
 | `listFramePresets` | — | `group` |
-| `captureWebsite` | `designId`, `url` | `draftId`, `pageId`, `width`, `height`, `fullPage`, `waitMs` |
-| `createFrame` | `designId` | `draftId`, `preset`, `width`, `height`, `name`, `pageId`, `left`, `top` |
-| `listVersions` | `designId` | `draftId`, `limit` |
-| `commitVersion` | `designId`, `message` | `draftId` |
-| `gitStatus` | `designId` | `draftId` |
-| `openGitChanges` | `designId`, `expectedTarget`, `expectedBranch`, `confirmed` | `draftId` |
-| `writeGitVersion` | `designId`, `expectedTarget`, `expectedBranch`, `versionId`, `confirmed` | `draftId` |
-| `commitGitVersion` | `designId`, `expectedTarget`, `expectedBranch`, `versionId`, `confirmed` | `draftId` |
-| `pushGitBranch` | `designId`, `expectedTarget`, `expectedBranch`, `expectedHead`, `remote`, `confirmed` | `draftId` |
-| `createGitPullRequest` | `designId`, `expectedTarget`, `expectedBranch`, `expectedHead`, `remote`, `base`, `title`, `confirmed` | `draftId`, `body` |
-| `listBranches` | `designId` | — |
-| `createBranch` | `designId`, `name` | — |
-| `compareBranch` | `designId`, `draftId` | — |
-| `proposeBranch` | `designId`, `draftId` | `description` |
-| `reopenBranch` | `designId`, `draftId` | — |
-| `applyBranch` | `designId`, `draftId`, `expectedMainRevision`, `expectedDraftRevision` | `expectedMainName`, `resolutions` |
-| `closeBranch` | `designId`, `draftId`, `confirmed` | — |
+| `captureWebsite` | `designId`, `url` | `pageId`, `replaceId`, `expectedRevision`, `width`, `height`, `fullPage`, `waitMs` |
+| `createFrame` | `designId` | `preset`, `width`, `height`, `name`, `pageId`, `left`, `top` |
 | `finishWork` | `designId` | — |
 
 ## Shaders and assets
@@ -135,42 +120,39 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 | Tool | Required arguments | Optional arguments |
 |---|---|---|
 | `searchIcons` | — | `query`, `library`, `limit` |
-| `insertIcon` | `designId`, `library`, `name` | `draftId`, `parentId`, `pageId`, `color`, `size`, `strokeWidth` |
-| `insertSvg` | `designId`, `svg` | `draftId`, `name`, `parentId`, `pageId`, `size`, `color`, `left`, `top` |
-| `styleIcon` | `designId`, `nodeId` | `draftId`, `color`, `size`, `strokeWidth` |
+| `insertIcon` | `designId`, `library`, `name` | `parentId`, `pageId`, `color`, `size`, `strokeWidth` |
+| `insertSvg` | `designId`, `svg` | `name`, `parentId`, `pageId`, `size`, `color`, `left`, `top` |
+| `styleIcon` | `designId`, `nodeId` | `color`, `size`, `strokeWidth` |
 | `listShaders` | — | `compact`, `shader` |
-| `insertShader` | `designId`, `shader` | `draftId`, `parentId`, `pageId`, `width`, `height`, `left`, `top`, `params` |
-| `styleShader` | `designId`, `nodeId` | `draftId`, `width`, `height`, `params` |
+| `insertShader` | `designId`, `shader` | `parentId`, `pageId`, `width`, `height`, `left`, `top`, `params` |
+| `styleShader` | `designId`, `nodeId` | `width`, `height`, `params` |
 | `listAssets` | — | `designId` |
 
 ## Review and delivery
 
 | Tool | Required arguments | Optional arguments |
 |---|---|---|
-| `listComments` | `designId` | `draftId`, `nodeId`, `pageId`, `author`, `status`, `agent`, `includeHtml` |
-| `waitForComments` | `designId` | `draftId`, `nodeId`, `pageId`, `author`, `timeoutMs`, `agent`, `includeImage` |
-| `getCommentContext` | `designId` | `commentId`, `threadId`, `draftId`, `includeImage`, `includeActivity`, `attachmentId` |
-| `createComment` | `designId`, `body` | `nodeId`, `draftId`, `anchor`, `markup` |
+| `listComments` | `designId` | `nodeId`, `pageId`, `author`, `status`, `agent`, `includeHtml` |
+| `waitForComments` | `designId` | `nodeId`, `pageId`, `author`, `timeoutMs`, `agent`, `includeImage` |
+| `getCommentContext` | `designId` | `commentId`, `threadId`, `includeImage`, `includeActivity`, `attachmentId` |
+| `createComment` | `designId`, `body` | `nodeId`, `anchor`, `markup` |
 | `replyToComment` | `designId`, `commentId`, `body` | — |
 | `editCommentMessage` | `designId`, `commentId`, `messageId`, `body` | — |
 | `reactToComment` | `designId`, `commentId`, `messageId` | `agree` |
 | `claimComment` | `designId` | `commentId`, `commentIds` |
-| `proposeFix` | `designId`, `draftId` | `commentId`, `commentIds` |
 | `resolveComment` | `designId`, `commentId` | `resolved`, `transactionIds` |
-| `getWebScreenshot` | `designId` | `draftId`, `rootId`, `width`, `pixelRatio`, `previewScale`, `maxPixels`, `region` |
-| `exportDesign` | `designId`, `format` | `draftId`, `styling`, `path`, `confirmed`, `rootId`, `width`, `pixelRatio`, `embedFonts`, `fullCss` |
-| `exportCode` | `designId` | `draftId`, `rootId`, `format`, `language`, `path`, `fullCss` |
+| `getWebScreenshot` | `designId` | `rootId`, `width`, `pixelRatio`, `previewScale`, `maxPixels`, `region` |
+| `exportDesign` | `designId`, `format` | `styling`, `path`, `confirmed`, `rootId`, `width`, `pixelRatio`, `embedFonts`, `fullCss` |
+| `exportCode` | `designId` | `rootId`, `format`, `language`, `path`, `fullCss` |
 
 ## Read results before continuing
 
 - `listDesigns` returns an array with each design’s `id`, `name`, `revision`,
-  and agents. `blank: true` marks an empty Main canvas; revision 0
-  alone doesn't, since a design opened from Git starts there with its layers.
+  and agents. `blank: true` marks an empty canvas.
   The macOS app bundle also returns a local `openUrl`
   for the design. You can always open a design by pasting its ID into Sheet’s
   search palette (⌘K on macOS, Ctrl+K elsewhere). `getWebDocument` returns `status: "ready"`,
-  `designId`, `name`, `revision`, and `document`. Read a branch’s revision
-  from a branch-scoped result.
+  `designId`, `name`, `revision`, and `document`.
 - `applyWebTransaction` returns `applied`, `revision`, and on success
   `changedNodeIds`. Read the full result when `applied` is false. A valid dry
   run, a stale revision, and a convenience tool no-op are distinct results.

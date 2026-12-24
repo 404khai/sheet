@@ -15,11 +15,10 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(crate) fn handoff(ctx: &Ctx<'_>, args: &Value) -> Out {
     let design = str_arg(args, "designId")?;
-    let draft = opt_str(args, "draftId");
-    let (_, revision) = load(ctx.db, design, draft)?;
+    let (_, revision) = load(ctx.db, design)?;
     let addr = address(ctx)?;
     let secret = crate::handoff::secret(data_dir(ctx)?)?;
-    let (token, expires) = crate::handoff::create(&secret, design, draft)?;
+    let (token, expires) = crate::handoff::create(&secret, design)?;
     let url = format!("http://{addr}/api/handoff/{token}");
     check_served(ctx, addr, &secret, &url)?;
     Ok(json!({ "url": url, "expiresAt": iso(expires), "revision": revision, "localOnly": true }))
@@ -27,7 +26,6 @@ pub(crate) fn handoff(ctx: &Ctx<'_>, args: &Value) -> Out {
 
 pub(crate) fn play(ctx: &Ctx<'_>, args: &Value) -> Out {
     let design = str_arg(args, "designId")?;
-    let draft = opt_str(args, "draftId");
     let root = str_arg(args, "rootId")?;
     let device = match opt_str(args, "device") {
         None => None,
@@ -42,10 +40,10 @@ pub(crate) fn play(ctx: &Ctx<'_>, args: &Value) -> Out {
         None => false,
         Some(value) => value.as_bool().ok_or_else(|| ToolError("Pass `compare` as true or false. No link was made.".into()))?,
     };
-    load(ctx.db, design, draft)?;
-    // The preview refuses archived designs and finished branches, so no link to one.
-    let (revision, document) = ctx.db.live_document(design, draft).map_err(|_| {
-        ToolError("This design is archived, or the branch is applied or closed, so it has no preview. Restore or reopen it first. No link was made.".into())
+    load(ctx.db, design)?;
+    // The preview refuses archived designs, so no link to one.
+    let (revision, document) = ctx.db.live_document(design).map_err(|_| {
+        ToolError("This design is archived, so it has no preview. Restore it first. No link was made.".into())
     })?;
     if !crate::play::is_frame(&document, root) {
         return Err(ToolError(format!("`rootId` must be a top-level frame, and \"{root}\" is not one. Use getTreeSummary to find frame ids. No link was made.")));
@@ -53,7 +51,7 @@ pub(crate) fn play(ctx: &Ctx<'_>, args: &Value) -> Out {
     let addr = address(ctx)?;
     let expires = sheet_db::now_ms() / 1000 + crate::play::TTL;
     let dir = data_dir(ctx)?;
-    let mut url = crate::play::url_until(addr, dir, design, draft, root, expires)?;
+    let mut url = crate::play::url_until(addr, dir, design, root, expires)?;
     check_served(ctx, addr, &crate::handoff::secret(dir)?, &url)?;
     if compare {
         url.push_str("/compare");

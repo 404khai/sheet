@@ -1,6 +1,8 @@
 //! The ⌘K palette: a floating search over every design, with New design and Settings beside
 //! them. Arrows move, Return opens, Escape or a press outside closes.
 
+use std::collections::HashMap;
+
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, Transition, Tx, col, el, row, text_input};
 use sheet_db::{DesignHead, Listing};
 
@@ -17,15 +19,18 @@ pub struct Palette {
     pub at: usize,
     /// Every active design, newest first, as listed when the palette opened.
     pub designs: Vec<DesignHead>,
+    /// The project each design belongs to, by design id.
+    pub projects: HashMap<String, String>,
 }
 
 /// One row the palette offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hit {
-    Design { id: String, name: String, updated_at: i64 },
+    Design { id: String, name: String, project: Option<String> },
     New,
     Settings,
     Welcome,
+    GitTour,
 }
 
 impl Palette {
@@ -36,7 +41,7 @@ impl Palette {
         if trimmed.is_empty() {
             let mut out = Vec::with_capacity(self.designs.len().min(50) + 2);
             for d in self.designs.iter().take(50) {
-                out.push(Hit::Design { id: d.id.clone(), name: d.name.clone(), updated_at: d.updated_at });
+                out.push(Hit::Design { id: d.id.clone(), name: d.name.clone(), project: self.projects.get(&d.id).cloned() });
             }
             out.push(Hit::New);
             out.push(Hit::Settings);
@@ -53,7 +58,7 @@ impl Palette {
             .iter()
             .filter(|d| d.id.eq_ignore_ascii_case(&q) || matches(&d.name))
             .take(50)
-            .map(|d| Hit::Design { id: d.id.clone(), name: d.name.clone(), updated_at: d.updated_at })
+            .map(|d| Hit::Design { id: d.id.clone(), name: d.name.clone(), project: self.projects.get(&d.id).cloned() })
             .collect();
         if matches("new design") {
             out.push(Hit::New);
@@ -64,6 +69,9 @@ impl Palette {
         if matches("show welcome") || matches("onboarding") {
             out.push(Hit::Welcome);
         }
+        if matches("show version control tour") || matches("git") {
+            out.push(Hit::GitTour);
+        }
         out
     }
 }
@@ -72,11 +80,11 @@ impl App {
     /// Opens the palette over whatever is on screen, with the field focused.
     pub fn open_palette(&mut self, tx: &mut Tx) {
         self.menu = None;
-        let designs = match &self.db {
-            Ok(db) => db.design_heads(Listing::Active).unwrap_or_default(),
-            Err(_) => Vec::new(),
+        let (designs, projects) = match &self.db {
+            Ok(db) => (db.design_heads(Listing::Active).unwrap_or_default(), db.project_names().unwrap_or_default()),
+            Err(_) => Default::default(),
         };
-        self.palette = Some(Palette { query: TextEdit::new(""), at: 0, designs });
+        self.palette = Some(Palette { query: TextEdit::new(""), at: 0, designs, projects });
         tx.focus("palette/input", false);
     }
 
@@ -87,6 +95,7 @@ impl App {
             Hit::New => self.create(),
             Hit::Settings => self.open_settings(),
             Hit::Welcome => self.open_onboarding(tx),
+            Hit::GitTour => self.open_git_tour(),
         }
     }
 
@@ -132,10 +141,11 @@ fn row_top(n: usize, designs: usize) -> f32 {
 
 fn hit_row(t: &Theme, hit: &Hit, n: usize, bindings: &Bindings) -> El {
     let (glyph, title, meta): (&'static str, String, String) = match hit {
-        Hit::Design { name, updated_at, .. } => ("file", name.clone(), crate::panels::ago(*updated_at)),
+        Hit::Design { name, project, .. } => ("file", name.clone(), project.clone().unwrap_or_default()),
         Hit::New => ("plus", "New design".into(), bindings.display(Command::New)),
         Hit::Settings => ("settings", "Settings".into(), bindings.display(Command::Settings)),
         Hit::Welcome => ("sparkles", "Show welcome".into(), bindings.display(Command::Welcome)),
+        Hit::GitTour => ("branch", "Show version control tour".into(), bindings.display(Command::GitTour)),
     };
     let pick = hit.clone();
     let r = row().key(format!("palette/hit/{n}")).w_full().h(ROW).px(10.0).gap(10.0).items_center().focusable(true).felt()

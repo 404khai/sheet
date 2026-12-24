@@ -39,8 +39,7 @@ fn confirmed(args: &Value) -> Result<(), ToolError> {
 impl Call<'_> {
     pub(crate) fn component_tool(&self, name: &str, args: &Value) -> Out {
         let design = str_arg(args, "designId")?;
-        let draft = optional_id(args, "draftId")?;
-        let (doc, revision) = load(self.db, design, draft)?;
+        let (doc, revision) = load(self.db, design)?;
         if name == "getComponent" {
             let include_code = args.get("includeCode").is_none() || flag(args, "includeCode")?;
             let selected = optional_id(args, "instanceId")?.map(|id| {
@@ -110,7 +109,7 @@ impl Call<'_> {
             "previewComponentSync" | "confirmComponentSync" => {
                 let request: Sync = serde_json::from_value(args.clone())?;
                 let preview = doc.preview_component_sync(&request)?;
-                let token = digest(&serde_json::to_string(&(design, draft, revision, &request, &preview))?);
+                let token = digest(&serde_json::to_string(&(design, revision, &request, &preview))?);
                 if name == "previewComponentSync" {
                     let mut result = serde_json::to_value(&preview)?;
                     result["revision"] = json!(revision);
@@ -130,7 +129,7 @@ impl Call<'_> {
         };
         let applied = !ops.is_empty();
         let (revision, changed) = if applied {
-            self.apply_ops(design, draft, revision, label, ops)?
+            self.apply_ops(design, revision, label, ops)?
         } else {
             (revision, Vec::new())
         };

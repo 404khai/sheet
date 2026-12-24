@@ -13,7 +13,7 @@ use crate::{App, Screen, ThemeChoice};
 /// Replay the welcome once per interactive launch while testing the flow.
 pub const ALWAYS: bool = false;
 
-const TEXT: rune::Family = rune::Family::Named("Allo Variable, Stack Sans Text, Geist, SF Pro Text");
+const TEXT: rune::Family = rune::Family::Named("Allo Variable, Stack Sans Text, Geist");
 const HEAD: rune::Family = rune::Family::Named("Allo Variable, Stack Sans Headline, Stack Sans Text, Geist");
 const MEDIUM: TextStyle = TextStyle::new(13.0, 500.0).family(TEXT).tracking(-0.1);
 const BODY: TextStyle = TextStyle::new(16.0, 400.0).family(TEXT).tracking(-0.16);
@@ -22,6 +22,19 @@ const ACTION: TextStyle = TextStyle::new(15.0, 500.0).family(TEXT).tracking(-0.1
 /// The welcome prints, at rest, before the library has its own covers.
 pub fn library_art(t: &Theme, scale: f32) -> El {
     art::collection(t, Print::Forma, scale).inert().a11y_hidden()
+}
+
+/// Two of the prints as one small design with two looks, for the version control tour.
+pub mod poster {
+    const SCALE: f32 = 0.76;
+
+    pub fn size() -> (f32, f32) {
+        (196. * SCALE, 244. * SCALE)
+    }
+
+    pub fn art(new_look: bool) -> rune::El {
+        super::art::poster(if new_look { super::Print::Offset } else { super::Print::Forma }, SCALE).inert().a11y_hidden()
+    }
 }
 
 /// Registers the bundled Stack Sans faces. Call once, before the first frame.
@@ -134,7 +147,7 @@ impl App {
         }
     }
 
-    fn cue(&self, c: Cue) {
+    pub(crate) fn cue(&self, c: Cue) {
         if !self.headless {
             sound::play(c);
         }

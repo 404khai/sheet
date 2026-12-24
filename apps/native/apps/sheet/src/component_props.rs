@@ -34,8 +34,8 @@ pub struct Bound {
     pub component: Component,
 }
 
-/// The document revision and branch a pending edit was planned against.
-pub type Base = (i64, Option<String>);
+/// The document revision a pending edit was planned against.
+pub type Base = i64;
 
 pub struct ResetPreview {
     base: Base,
@@ -78,8 +78,7 @@ impl Editor {
     pub fn component_request(&self, id: &str, action: &str) -> Result<String, String> {
         let instance = self.doc.instances.get(id).ok_or("Select the instance again before copying a request.")?;
         let component = self.doc.components.get(&instance.component_id).ok_or("The component is no longer available.")?;
-        let draft = self.branch.as_ref().map(|b| format!(", draftId {}", b.id)).unwrap_or_default();
-        let read = format!("Read getComponent for Sheet designId {}{draft}, instanceId {id}.", self.design.id);
+        let read = format!("Read getComponent for Sheet designId {}, instanceId {id}.", self.design.id);
         if action == "connect" {
             return Ok(format!("{read} Help me connect this component to my project. Compare the definition with the repository, preserve the existing Sheet componentId and instances, and show me any differences before using importComponent. Don't edit files or replace local work without my approval."));
         }
@@ -152,7 +151,7 @@ impl Editor {
     }
 
     fn edit_base(&self) -> Base {
-        (self.revision(), self.branch.as_ref().map(|b| b.id.clone()))
+        self.revision()
     }
 
     pub fn apply_reset(&mut self, db: &Db) {

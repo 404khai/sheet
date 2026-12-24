@@ -1,10 +1,9 @@
-//! Canvas review gestures, anchored threads and the proposed-fix preview.
+//! Canvas review gestures and anchored threads.
 
 mod filters;
 pub(crate) mod pictures;
 
 use pictures::Composer;
-use std::sync::Arc;
 
 use rune::{Color, Drag, El, Phase, ScrollSpec, TextEdit, Tx, col, el, row, text_input};
 use sheet_db::{
@@ -67,27 +66,9 @@ pub struct ReviewUi {
     mark: Mark,
     markup: Vec<Markup>,
     marked: Vec<String>,
-    comparison: Option<Comparison>,
-}
-
-struct Comparison {
-    thread: String,
-    branch: String,
-    scope: String,
-    before: rune::Pixels,
-    after: rune::Pixels,
-    main_revision: i64,
-    draft_revision: i64,
-    conflicted: bool,
-    /// Whether it shows every image; one still loading redraws it when it arrives.
-    images: crate::panels::ImagesShown,
 }
 
 impl ReviewUi {
-    pub fn reviewed_revisions(&self, thread: &str, branch: &str) -> Option<(i64, i64)> {
-        self.comparison.as_ref().filter(|p| p.thread == thread && p.branch == branch)
-            .map(|p| (p.main_revision, p.draft_revision))
-    }
 
     fn focus(&mut self, thread: Option<String>) {
         if self.active != thread {
@@ -102,11 +83,6 @@ impl ReviewUi {
             self.focus(None);
         }
         self.marked.retain(|id| comments.iter().any(|c| c.id == *id && batch_eligible(c)));
-        if self.comparison.as_ref().is_some_and(|preview| !comments.iter().any(|c| {
-            c.id == preview.thread && matches!(&c.status, Status::Proposed { branch_id, .. } if branch_id == &preview.branch)
-        })) {
-            self.comparison = None;
-        }
     }
 
     pub fn clear_draft(&mut self) {
@@ -115,6 +91,26 @@ impl ReviewUi {
         self.track.clear();
         self.markup.clear();
         self.mark = Mark::Pin;
+    }
+}
+
+pub fn layer_label(doc: &Document, id: &str) -> String {
+    let text = match doc.nodes.get(id) {
+        Some(Node::Text(t)) => Some(&t.text),
+        Some(Node::Element(e)) if !e.attributes.contains_key(sheet_model::NAME_ATTRIBUTE) => {
+            match doc.index().children(id) {
+                [only] => match doc.nodes.get(only) {
+                    Some(Node::Text(t)) => Some(&t.text),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    match text.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(s) => s.chars().take(100).collect(),
+        None => doc.layer_name(id),
     }
 }
 
@@ -136,99 +132,6 @@ fn union([x, y, w, h]: [f32; 4], [rx, ry, rw, rh]: [f32; 4]) -> [f32; 4] {
         (x + w).max(rx + rw) - left,
         (y + h).max(ry + rh) - top,
     ]
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct ReviewCrop {
-    page: PageId,
-    rect: [f32; 4],
-}
-
-fn crop(doc: &Document, anchor: &Anchor, images: &sheet_render::Images) -> Option<ReviewCrop> {
-    match anchor {
-        Anchor::Region { page_id, rect, .. } => {
-            return Some(ReviewCrop {
-                page: page_id.clone(),
-                rect: *rect,
-            });
-        }
-        Anchor::Node { node_id, .. } | Anchor::Text { node_id, .. }
-            if doc.nodes.contains_key(node_id) =>
-        {
-            let page = sheet_render::page_of(doc, node_id);
-            let (styled, layout) = sheet_render::lay_out(doc, &page, images);
-            if let Anchor::Text { start, end, .. } = anchor
-                && let Some(Node::Text(text)) = doc.nodes.get(node_id)
-                && let Some(owner) = text.parent_id.as_ref().and_then(|id| styled.by_id.get(id))
-                && let Some(rect) =
-                    layout
-                        .boxes
-                        .iter()
-                        .filter(|b| b.styled == *owner)
-                        .find_map(|b| {
-                            let sheet_layout::Content::Text(run) = &b.content else {
-                                return None;
-                            };
-                            let [x, y, width, height] = b.rect;
-                            (run.text == text.text)
-                                .then(|| {
-                                    sheet_render::text_host::review_text_boxes(
-                                        run, [width, height], *start, *end,
-                                    )
-                                })?
-                                .into_iter()
-                                .map(|[left, top, w, h]| [x + left, y + top, w, h])
-                                .reduce(union)
-                        })
-            {
-                return Some(ReviewCrop { page, rect });
-            }
-            let element = match doc.nodes.get(node_id) {
-                Some(Node::Text(text)) => text.parent_id.as_ref().unwrap_or(node_id),
-                _ => node_id,
-            };
-            if let Some(&i) = layout.by_node.get(element) {
-                return Some(ReviewCrop {
-                    page,
-                    rect: layout.boxes[i].rect,
-                });
-            }
-        }
-        _ => {}
-    }
-    anchor.position().map(|p| ReviewCrop {
-        page: p.page_id,
-        rect: [p.at[0] - 100.0, p.at[1] - 75.0, 200.0, 150.0],
-    })
-}
-
-fn review_crops(
-    before: &Document,
-    after: &Document,
-    anchor: &Anchor,
-    images: &sheet_render::Images,
-) -> Option<[ReviewCrop; 2]> {
-    let first = crop(before, anchor, images);
-    let second = crop(after, anchor, images);
-    let a = first.clone().or_else(|| second.clone())?;
-    let b = second.unwrap_or_else(|| a.clone());
-    if a.page == b.page {
-        let [x, y, w, h] = union(a.rect, b.rect);
-        let shared = ReviewCrop {
-            page: a.page,
-            rect: [x - 20.0, y - 20.0, w + 40.0, h + 40.0],
-        };
-        return Some([shared.clone(), shared]);
-    }
-    let w = a.rect[2].max(b.rect[2]) + 40.0;
-    let h = a.rect[3].max(b.rect[3]) + 40.0;
-    Some([a, b].map(|c| {
-        let [x, y, ow, oh] = c.rect;
-        ReviewCrop {
-            page: c.page,
-            rect: [x + (ow - w) / 2.0, y + (oh - h) / 2.0, w, h],
-        }
-    }))
 }
 
 fn overlaps([x, y, w, h]: [f32; 4], [rx, ry, rw, rh]: [f32; 4]) -> bool {
@@ -367,7 +270,7 @@ pub fn position(ed: &Editor, anchor: &Anchor) -> Option<Point> {
 
 impl Editor {
     pub fn remember_comment_positions(&mut self, db: &Db) {
-        if self.branch.is_some() || self.motion_frame.is_some() {
+        if self.motion_frame.is_some() {
             return;
         }
         let page_id = self.page.clone();
@@ -445,7 +348,7 @@ impl Editor {
         };
         let label = match &anchor {
             Anchor::Node { node_id, .. } | Anchor::Text { node_id, .. } => {
-                crate::review::layer_label(&self.doc, node_id)
+                layer_label(&self.doc, node_id)
             }
             Anchor::Region { .. } => "Region".into(),
             Anchor::Canvas { .. } => "Canvas".into(),
@@ -551,102 +454,6 @@ impl Editor {
         self.refresh_comments(db);
     }
 
-    /// After an image arrives: redraws a comparison or canvas preview drawn without it.
-    /// Nothing to do (one check each) unless one was drawn while images were loading.
-    pub fn refresh_awaiting_previews(&mut self, db: &Db) {
-        if let Some((thread, branch)) = self.comment_ui.comparison.as_ref().filter(|c| c.images == crate::panels::ImagesShown::Loading).map(|c| (c.thread.clone(), c.branch.clone()))
-            && let Err(error) = self.compare_comment_fix(db, &thread, &branch)
-        {
-            self.status = Some(error);
-        }
-        crate::panels::refresh_awaiting_export_preview(self);
-    }
-
-    fn compare_comment_fix(&mut self, db: &Db, id: &str, branch: &str) -> Result<(), String> {
-        let c = db.comment(&self.design.id, id).map_err(|e| e.to_string())?;
-        if !matches!(&c.status, Status::Proposed { branch_id, .. } if branch_id == branch) {
-            return Err("The proposal changed. Open the updated comment and compare it again.".into());
-        }
-        let main = db.get(&self.design.id).map_err(|e| e.to_string())?;
-        let (draft, base, proposed) = db
-            .draft(&self.design.id, branch)
-            .map_err(|e| e.to_string())?;
-        let merged =
-            sheet_model::merge::merge(&base, &main.document, &proposed, &Default::default())
-                .map_err(|e| e.to_string())?;
-        let conflicted = !merged.unresolved.is_empty();
-        let scope = crate::review::summary(&crate::review::changes(&base, &proposed));
-        let after = if !conflicted {
-            merged.document
-        } else {
-            proposed
-        };
-        // Stored images decode now; a remote one not loaded yet is left out, not waited for.
-        let images = self.images.preview();
-        let capture = |doc, crop: ReviewCrop| {
-            let cap = sheet_render::capture::capture_region(
-                Arc::new(doc),
-                &crop.page,
-                crop.rect,
-                &[],
-                &images,
-            )
-            .map_err(|e| e.to_string())?;
-            let rgba = image::load_from_memory(&cap.bytes)
-                .map_err(|e| e.to_string())?
-                .into_rgba8();
-            Ok::<_, String>(rune::Pixels::from_rgba(
-                cap.width,
-                cap.height,
-                rgba.into_raw(),
-            ))
-        };
-        // One span from crops through both captures: an image landing between them still
-        // counts, so the stored comparison says whether it is complete.
-        let ((captured, awaiting), failed) = sheet_render::Images::failing(|| {
-            sheet_render::Images::awaiting(|| {
-                let [before, after_crop] = review_crops(&main.document, &after, &c.anchor, &images)
-                    .ok_or_else(|| "This comment has no area to preview.".to_owned())?;
-                Ok::<_, String>((capture(main.document, before)?, capture(after, after_crop)?))
-            })
-        });
-        let (before, after) = captured?;
-        self.comment_ui.comparison = Some(Comparison {
-            thread: id.into(),
-            branch: branch.into(),
-            scope,
-            conflicted,
-            images: crate::panels::ImagesShown::of(awaiting, failed),
-            before,
-            after,
-            main_revision: main.summary.revision,
-            draft_revision: draft.revision,
-        });
-        Ok(())
-    }
-
-    fn review_comment_fix(&mut self, db: &Db, id: &str, branch: &str) {
-        if !self.current_proposal(db, id, branch) {
-            return;
-        }
-        self.review_branch(db, branch, Some(id));
-    }
-
-    pub(crate) fn current_proposal(&mut self, db: &Db, id: &str, branch: &str) -> bool {
-        match db.comment(&self.design.id, id) {
-            Ok(c) if matches!(&c.status, Status::Proposed { branch_id, .. } if branch_id == branch) => true,
-            Ok(_) => {
-                self.refresh_comments(db);
-                self.status = Some("That proposal changed. Open the updated comment and try again.".into());
-                false
-            }
-            Err(error) => {
-                self.status = Some(error.to_string());
-                false
-            }
-        }
-    }
-
 }
 
 /// Handles comment gestures after the editor has given Space and middle-button panning priority.
@@ -732,7 +539,6 @@ fn tint(t: &Theme, status: &Status) -> Color {
     match status {
         Status::Assigned { .. } => t.component,
         Status::Working { expires, .. } if *expires > sheet_db::now_ms() => t.selection,
-        Status::Proposed { .. } => t.success,
         _ => t.accent,
     }
 }
@@ -745,7 +551,6 @@ fn state_text(status: &Status) -> String {
             format!("{agent} is working")
         }
         Status::Working { .. } => "Claim expired".into(),
-        Status::Proposed { .. } => "Proposed fix".into(),
         Status::Resolved { .. } => "Resolved".into(),
         Status::Dismissed { .. } => "Dismissed".into(),
         Status::Open => "Open".into(),
@@ -1106,7 +911,7 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
     let layer = if removed {
         format!("{} · removed", c.node_label)
     } else if matches!(c.anchor, Anchor::Node { .. } | Anchor::Text { .. }) {
-        crate::review::layer_label(&ed.doc, &c.node_id)
+        layer_label(&ed.doc, &c.node_id)
     } else {
         c.node_label.clone()
     };
@@ -1157,39 +962,6 @@ fn thread(t: &Theme, ed: &Editor, c: &Comment, number: usize) -> El {
             .label("Send reply")
             .on_press(move |s: &mut App| s.with_editor(|e, db| e.reply_comment(db, &reply_id)));
         card = card.child(pictures::composer(t, ed, Composer::Reply, field_input(t, input, "comment-reply"), send));
-    }
-    if let Status::Proposed { branch_id, .. } = &c.status {
-        let (compare, apply) = (branch_id.clone(), branch_id.clone());
-        let (compare_thread, apply_thread) = (id.clone(), id.clone());
-        card = card.child(
-            row().gap(4.0)
-                .child(ghost(t, &format!("comment/compare/{id}"), "Compare").on_press(move |s: &mut App| {
-                    s.with_editor(|e, db| {
-                        // Compare is how a failed image is retried; it fetches in the background.
-                        e.images.retry_failed();
-                        if let Err(error) = e.compare_comment_fix(db, &compare_thread, &compare) {
-                            e.status = Some(error);
-                        }
-                    })
-                }))
-                .child(primary(t, &format!("comment/apply/{id}"), "Review draft").on_press(move |s: &mut App| {
-                    s.with_editor(|e, db| e.review_comment_fix(db, &apply_thread, &apply))
-                })),
-        );
-        if let Some(preview) = ed.comment_ui.comparison.as_ref().filter(|p| p.thread == id && &p.branch == branch_id) {
-            card = card.child(label(format!("{} in the full draft. These crops show only this pin.", preview.scope), ty::SM, t.ink).wrap().w_full());
-            for (title, pixels) in [
-                ("Before", &preview.before),
-                (if preview.conflicted { "Draft · conflicts pending" } else { "After" }, &preview.after),
-            ] {
-                card = card.child(label(title, ty::XS, t.muted_fg))
-                    .child(el().w_full().h(138.0).fill(t.well).pixels_fit(pixels, rune::SurfaceFit::Fit));
-            }
-            if let Some(note) = preview.images.note("Click Compare") {
-                card = card.child(label(note, ty::XS, t.muted_fg).wrap().w_full());
-            }
-        }
-        return card;
     }
     if batch_eligible(c) {
         let assign = id.clone();

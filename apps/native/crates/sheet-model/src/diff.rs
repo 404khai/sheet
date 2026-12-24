@@ -1,4 +1,4 @@
-//! Versions and branch reviews count nodes, stylesheets and rules, components and instances by
+//! Merges and visual reviews count nodes, stylesheets and rules, components and instances by
 //! id, plus the design's name and page settings. Bound instance nodes follow the template and
 //! the override journal, which are counted where they change.
 

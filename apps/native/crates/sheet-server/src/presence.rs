@@ -91,7 +91,6 @@ pub struct FramePlacement {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Intent {
-    pub draft: Option<String>,
     pub page: Option<String>,
     pub target: Target,
 }
@@ -121,7 +120,6 @@ pub type Badge = Arc<Activity>;
 #[serde(rename_all = "camelCase")]
 pub struct PlayState {
     pub design_id: String,
-    pub draft_id: Option<String>,
     pub frame_id: String,
     pub hovered_node_id: Option<String>,
     pub focused_node_id: Option<String>,
@@ -129,7 +127,6 @@ pub struct PlayState {
 
 #[derive(Clone)]
 pub(crate) struct Commit {
-    pub draft: Option<String>,
     pub revision: i64,
     pub nodes: Vec<String>,
 }
@@ -166,7 +163,7 @@ impl Room {
     /// Records a committed edit once, so a later writer sees it whatever order calls conclude in.
     fn claim(&mut self, session: &str, now: i64, commit: &Commit) {
         let known = self.edits.iter().any(|e| {
-            e.session == session && e.commit.draft == commit.draft && e.commit.revision == commit.revision
+            e.session == session && e.commit.revision == commit.revision
         });
         if !known {
             self.edits.push(Edit { session: session.to_owned(), at_ms: now, commit: commit.clone() });
@@ -177,7 +174,7 @@ impl Room {
         let mut hits = BTreeMap::<&str, Vec<&str>>::new();
         let nodes: HashSet<_> = commit.nodes.iter().map(String::as_str).collect();
         for edit in &self.edits {
-            if edit.session == session || edit.commit.draft != commit.draft || edit.commit.revision >= commit.revision {
+            if edit.session == session || edit.commit.revision >= commit.revision {
                 continue;
             }
             let Some(other) = self.badges.iter().find(|a| a.agent.session == edit.session) else { continue };

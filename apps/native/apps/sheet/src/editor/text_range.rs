@@ -159,7 +159,7 @@ impl Editor {
         if let Some(range) = selection { edit.set_selection(range.start, range.end); }
         self.canvas_text = Some(CanvasText {
             edit, original, text, owner, runs,
-            revision: self.revision(), branch: self.branch.as_ref().map(|b| b.id.clone()), formatted: false, preview_color: None,
+            revision: self.revision(), formatted: false, preview_color: None,
         });
         true
     }
@@ -196,7 +196,7 @@ impl Editor {
     }
 
     pub(super) fn save_inline_text(&mut self, db: &Db, mut ct: CanvasText, style: Option<(&str, &str)>) {
-        if ct.revision != self.revision() || ct.branch.as_deref() != self.branch.as_ref().map(|b| b.id.as_str()) {
+        if ct.revision != self.revision() {
             self.status = Some("The design changed. Copy any unsaved text, press Escape and reopen the text before editing it.".into());
             self.canvas_text = Some(ct);
             return;

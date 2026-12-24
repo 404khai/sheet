@@ -8,7 +8,7 @@ use crate::tools::{Call, Out, ToolError, design_images, str_arg};
 impl Call<'_> {
     pub(crate) fn style_text_range(&self, args: &Value) -> Out {
         if let Some(key) = args.as_object().and_then(|args| args.keys().find(|key| !matches!(key.as_str(),
-            "designId" | "draftId" | "nodeId" | "start" | "end" | "color" | "fontWeight" | "expectedRevision" | "idempotencyKey"
+            "designId" | "nodeId" | "start" | "end" | "color" | "fontWeight" | "expectedRevision" | "idempotencyKey"
         ))) {
             return Err(ToolError(format!("`styleTextRange` does not accept `{key}`. Only color and fontWeight can be changed.")));
         }
