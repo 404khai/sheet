@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { getContributors, isFresh, pullRequestsBy, readContributors } from './contributors'
 import { REPO } from './download'
+import { rich, t } from './i18n'
 import { Icon } from './icons'
 import { GitHubMark } from './marks'
 import { Sticker } from './sticker'
@@ -39,11 +40,13 @@ export function Credits() {
             <path d="M44 22 Q39 12 37 4 M29 30 Q20 22 12 19 M21 42 Q12 39 4 40" />
           </svg>
         </Sticker>
-        <h2 id="credits-title">Meet our <span>contributors.
+        <h2 id="credits-title">{rich('Meet our <mark>contributors.</mark>', { mark: (text) => (
+          <span>{text}
           <svg viewBox="0 0 320 20" aria-hidden="true">
             <path d="M4 14C84 1 230 0 314 9C286 8 221 11 189 17" />
           </svg>
-        </span></h2>
+          </span>
+        ) })}</h2>
         <Sticker name="heart">
           <svg viewBox="0 0 50 46" aria-hidden="true">
             <path d="M6 19 Q9 9 13 4 M19 27 Q28 15 37 11 M27 40 Q39 35 46 35" />
@@ -53,7 +56,7 @@ export function Credits() {
       <ul aria-labelledby="credits-title">
         {people.map(({ login, avatar }) => (
           <li key={login}>
-            <a href={pullRequestsBy(login)} aria-label={`${login}'s pull requests`}>
+            <a href={pullRequestsBy(login)} aria-label={t('{0}’s pull requests', login)}>
               <img src={`${avatar}${avatar.includes('?') ? '&' : '?'}s=200`} width="92" height="92" loading="lazy" alt="" />
               <span aria-hidden="true">@{login}</span>
             </a>
@@ -61,7 +64,7 @@ export function Credits() {
         ))}
       </ul>
       <a className="credits-join" href={REPO}>
-        <GitHubMark /> Contribute on GitHub <Icon name="external" />
+        <GitHubMark /> {t('Contribute on GitHub')} <Icon name="external" />
       </a>
     </section>
   )

@@ -111,7 +111,7 @@ impl Scene {
             field = field.child(object);
         }
         for (i, (name, color, left, top)) in
-            [("Agent", "#8651eb", x - 3., high + 22.), ("You", "#1769f5", w - x - 25., low + 7.)]
+            [(tr!("Agent"), "#8651eb", x - 3., high + 22.), (tr!("You"), "#1769f5", w - x - 25., low + 7.)]
                 .into_iter()
                 .enumerate()
         {

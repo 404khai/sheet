@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { t } from './i18n'
 import { Icon } from './icons'
 
 export function CopyButton({ text, label, keycap = false }: { text: string; label: string; keycap?: boolean }) {
@@ -29,7 +30,7 @@ export function CopyButton({ text, label, keycap = false }: { text: string; labe
       {keycap
         ? <img src="/art/stickers/command.webp" loading="lazy" draggable={false} alt="" />
         : <span className="copy-symbols"><Icon name="copy" /><Icon name="check" /></span>}
-      <span aria-live="polite"><span className="copy-text" key={status ?? label}>{status ?? label}</span></span>
+      <span aria-live="polite"><span className="copy-text" key={status ?? label}>{status ? t(status) : label}</span></span>
     </button>
   )
 }

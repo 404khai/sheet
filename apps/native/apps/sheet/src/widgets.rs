@@ -203,7 +203,7 @@ pub fn field_input(t: &Theme, input: El, key: &str) -> El {
 
 /// Beside a design's name: Git has changes to commit.
 pub fn uncommitted_dot(t: &Theme) -> El {
-    el().size(6.0, 6.0).radius(3.0).fill(t.accent).label("Uncommitted changes").help("Uncommitted changes")
+    el().size(6.0, 6.0).radius(3.0).fill(t.accent).label(tr!("Uncommitted changes")).help(tr!("Uncommitted changes"))
 }
 
 /// A key as a keycap.
@@ -466,7 +466,7 @@ pub fn modal(t: &Theme, key: &str, panel: El, dismiss: impl Fn(&mut App) + 'stat
 /// Settings keeps the window material behind its tab bar and inset reading pane.
 pub fn settings_modal(t: &Theme, panel: El) -> El {
     let dismiss = |s: &mut App| s.settings = None;
-    let sheet = col().key("settings/dialog").role("dialog").label("Settings").modal(true, dismiss)
+    let sheet = col().key("settings/dialog").role("dialog").label(tr!("Settings")).modal(true, dismiss)
         .radius(20.0).continuous_corners().clip_rounded(20.0).shadow_outside()
         .box_shadow(rune::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.5, color: t.ink.alpha(0.12), inset: false })
         .box_shadow(rune::Shadow { x: 0.0, y: 3.0, blur: 10.0, spread: -2.0, color: t.shadow, inset: false })
@@ -568,11 +568,11 @@ impl Notice {
 /// (one line when it fits, wrapping up to 420 points), a tinted mark, and a dismiss button
 /// that stays beside the text, never across the canvas.
 pub fn toast(t: &Theme, key: &str, message: &str, notice: Notice, close: impl Fn(&mut App) + 'static) -> El {
-    toast_with(t, key, message, notice, None, close)
+    toast_with(t, key, crate::i18n::message(message), notice, None, close)
 }
 
 /// A [`toast`] with an action (such as Undo) between the message and the dismiss button.
-pub fn toast_with(t: &Theme, key: &str, message: &str, notice: Notice, action: Option<El>, close: impl Fn(&mut App) + 'static) -> El {
+pub fn toast_with(t: &Theme, key: &str, message: String, notice: Notice, action: Option<El>, close: impl Fn(&mut App) + 'static) -> El {
     let (mark, tint) = match notice {
         Notice::Success => ("check", t.success),
         Notice::Info => ("info", t.ink),
@@ -586,8 +586,8 @@ pub fn toast_with(t: &Theme, key: &str, message: &str, notice: Notice, action: O
         .child(icon(mark, 15.0, tint));
     let close = pressable(t, el().size(26.0, 26.0).radius(7.0).center())
         .key(format!("{key}/close"))
-        .label("Dismiss")
-        .help("Dismiss")
+        .label(tr!("Dismiss"))
+        .help(tr!("Dismiss"))
         .child(icon("close", 11.0, t.muted_fg))
         .on_press(close);
     // An error carries a hairline of its tint around the card, so it reads at a glance.
@@ -626,7 +626,7 @@ pub fn toast_with(t: &Theme, key: &str, message: &str, notice: Notice, action: O
         .transition(Transition::offset(0.0, 10.0).combined(Transition::scale(0.96)).combined(Transition::opacity()))
         .transition_motion(mo::ENTER, mo::EXIT)
         .child(badge)
-        .child(label(message.to_owned(), ty::SM, t.ink).wrap().max_w(420.0).min_w(0.0).shrink().py(3.0))
+        .child(label(message, ty::SM, t.ink).wrap().max_w(420.0).min_w(0.0).shrink().py(3.0))
         .children(action)
         .child(close)
 }

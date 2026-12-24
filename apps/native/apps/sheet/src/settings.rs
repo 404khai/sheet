@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use sheet_setup::Configuration;
 
 use crate::app_icon::AppIcon;
+use crate::i18n::Language;
 use crate::icons::{agent_logo_color, color, icon};
 use crate::theme::{Accent, Theme, mo, ty};
 use crate::widgets::{Felt, icon_button, label, secondary, settings_modal, switch};
@@ -89,6 +90,7 @@ pub struct Prefs {
     pub shortcuts: crate::shortcuts::Bindings,
     pub theme: ThemeChoice,
     pub accent: Accent,
+    pub language: Language,
     pub app_icon: AppIcon,
     pub automatic_updates: bool,
     /// Windows and Linux window effects. Mac follows Reduce Transparency.
@@ -156,7 +158,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Prefs {
             shortcuts: Default::default(),
-            theme: ThemeChoice::System, accent: Accent::Mono, app_icon: AppIcon::default(), automatic_updates: true, vibrancy: true,
+            theme: ThemeChoice::System, accent: Accent::Mono, language: Language::default(), app_icon: AppIcon::default(), automatic_updates: true, vibrancy: true,
             liquid_glass: true, always_show_title_bar: true, global_assets: false, components_h: COMPONENTS_H, layers_w: LAYERS_W,
             inspector_w: INSPECTOR_W, onboarded: false, git_tour_seen: false, web_capture_opened: false, ui_scale: 1.0,
         }
@@ -178,6 +180,7 @@ impl Prefs {
                 _ => ThemeChoice::System,
             },
             accent: v["accent"].as_str().and_then(Accent::parse).unwrap_or_default(),
+            language: v["language"].as_str().and_then(Language::parse).unwrap_or_default(),
             app_icon: v["appIcon"].as_str().and_then(AppIcon::parse).unwrap_or_default(),
             automatic_updates: v["automaticUpdates"].as_bool().unwrap_or(true),
             vibrancy: v["vibrancy"].as_bool().unwrap_or(true),
@@ -203,7 +206,7 @@ impl Prefs {
         };
         let text = serde_json::to_string_pretty(&json!({
             "shortcuts": self.shortcuts.save(),
-            "theme": theme, "accent": self.accent.id(), "appIcon": self.app_icon.id(), "automaticUpdates": self.automatic_updates,
+            "theme": theme, "accent": self.accent.id(), "language": self.language.id(), "appIcon": self.app_icon.id(), "automaticUpdates": self.automatic_updates,
             "vibrancy": self.vibrancy, "liquidGlass": self.liquid_glass, "globalAssets": self.global_assets,
             "alwaysShowTitleBar": self.always_show_title_bar,
             "componentsHeight": self.components_h.round(), "layersWidth": self.layers_w.round(),
@@ -237,6 +240,19 @@ impl App {
         let Some(path) = &self.prefs_file else { return };
         if let Err(e) = self.prefs.save_at(path) {
             self.show_error(e);
+        }
+    }
+
+    /// Switches the interface to `language` at once and remembers it.
+    pub fn choose_language(&mut self, language: Language) {
+        if self.prefs.language == language {
+            return;
+        }
+        language.apply();
+        self.set_prefs(|p| p.language = language);
+        #[cfg(target_os = "macos")]
+        if let Some(refresh) = &self.refresh_menu_bar {
+            refresh();
         }
     }
 
@@ -334,45 +350,45 @@ fn agents(t: &Theme, app: &App, settings: &Settings) -> El {
         let action = match report.map(|r| r.configured[i]) {
             _ if app.server.is_err() => el(),
             Some(Configuration::Current) => row().gap(5.0).items_center()
-                .child(icon("check", 14.0, t.muted_fg)).child(label("Configured", ty::SM, t.muted_fg)),
-            Some(Configuration::NeedsUpdate) => secondary(t, &key, "Repair").min_w(76.0)
-                .label(format!("Repair {} configuration", agent.label()))
-                .help("Set the current Sheet URL and enable this entry")
+                .child(icon("check", 14.0, t.muted_fg)).child(label(tr!("Configured"), ty::SM, t.muted_fg)),
+            Some(Configuration::NeedsUpdate) => secondary(t, &key, tr!("Repair")).min_w(76.0)
+                .label(tr!("Repair {{0}} configuration", agent.label()))
+                .help(tr!("Set the current Sheet URL and enable this entry"))
                 .on_press(move |s: &mut App| s.connect_agent(agent)),
-            Some(Configuration::Invalid) => label("Check config", ty::SM, t.destructive)
-                .help(format!("Check {} and test again. Sheet won’t change this file.", agent.config_path(&home()).display())),
-            Some(Configuration::Missing) => secondary(t, &key, "Set up").min_w(76.0)
-                .label(format!("Set up {}", agent.label()))
-                .help(format!("Add Sheet’s MCP address to the {} configuration", agent.label()))
+            Some(Configuration::Invalid) => label(tr!("Check config"), ty::SM, t.destructive)
+                .help(tr!("Check {{0}} and test again. Sheet won’t change this file.", agent.config_path(&home()).display())),
+            Some(Configuration::Missing) => secondary(t, &key, tr!("Set up")).min_w(76.0)
+                .label(tr!("Set up {{0}}", agent.label()))
+                .help(tr!("Add Sheet’s MCP address to the {{0}} configuration", agent.label()))
                 .on_press(move |s: &mut App| s.connect_agent(agent)),
-            None => label("Checking…", ty::SM, t.muted_fg),
+            None => label(tr!("Checking…"), ty::SM, t.muted_fg),
         };
         list = list.child(row().w_full().h(41.0).gap(10.0).items_center()
             .child(el().size(26.0, 26.0).center().child(agent_logo_color(agent, 20.0, t.ink)))
             .child(agents::client(t, app, settings, agent))
             .child(action));
     }
-    let skill = if settings.skill_changes.is_empty() { "Install skill" } else { "Back up and update" };
+    let skill = if settings.skill_changes.is_empty() { tr!("Install skill") } else { tr!("Back up and update") };
     col().w_full().child(agents::diagnostics(t, app, settings, report))
         .child(rule(t))
         .children(app.editor().map(|ed| agents::starter(t, ed)))
         .child(list).child(rule(t))
-        .child(setting(t, "Design skill", "",
+        .child(setting(t, tr!("Design skill"), "",
             secondary(t, "settings/skill", skill).on_press(|s: &mut App| s.install_skill())))
 }
 
 /// What a check finds shows in the update toast, so this row never changes under the pointer.
 fn update_settings(t: &Theme, app: &App) -> El {
-    let check = secondary(t, "settings/update/check", "Check now").on_press(App::check_for_updates);
-    let toggle = switch(t, "settings/update/automatic", "Check automatically", app.prefs.automatic_updates, |app, enabled, _| {
+    let check = secondary(t, "settings/update/check", tr!("Check now")).on_press(App::check_for_updates);
+    let toggle = switch(t, "settings/update/automatic", tr!("Check automatically"), app.prefs.automatic_updates, |app, enabled, _| {
         app.set_prefs(|p| p.automatic_updates = enabled);
         if let Some(updates) = &mut app.updates {
             updates.set_automatic(enabled);
         }
     });
     col().w_full()
-        .child(setting(t, "Updates", "", check))
-        .child(setting(t, "Check for updates when Sheet starts", "", toggle))
+        .child(setting(t, tr!("Updates"), "", check))
+        .child(setting(t, tr!("Check for updates when Sheet starts"), "", toggle))
 }
 
 fn about(t: &Theme, app: &App) -> El {
@@ -387,10 +403,10 @@ fn about(t: &Theme, app: &App) -> El {
         .child(col().items_center()
             .child(artwork.child(crate::icons::cursor_mark(18.0, t.selection).absolute(61.0, 58.0)))
             .child(label("Sheet", ty::HEADING, t.ink).role("heading").mt(8.0))
-            .child(label(concat!("Version ", env!("CARGO_PKG_VERSION")), ty::SM, t.muted_fg).mt(2.0)));
+            .child(label(tr!("Version {{0}}", env!("CARGO_PKG_VERSION")), ty::SM, t.muted_fg).mt(2.0)));
     let data = col().w_full().gap(5.0).pt(16.0)
-        .child(label("Local data", ty::MEDIUM, t.ink))
-        .child(copy_field(t, "settings/path/copy", "Copy database path", &display.display().to_string(), path.display().to_string())
+        .child(label(tr!("Local data"), ty::MEDIUM, t.ink))
+        .child(copy_field(t, "settings/path/copy", tr!("Copy database path"), &display.display().to_string(), path.display().to_string())
             .w_full().mt(6.0));
     col().w_full().child(identity.mb(8.0))
         .child(crate::web_capture::setting(t, &app.web_capture_store)).child(rule(t))
@@ -409,7 +425,7 @@ impl Section {
 }
 
 fn header(t: &Theme, current: Section, compact: bool) -> El {
-    let mut tabs = row().role("tablist").label("Settings sections").focus_group().gap(4.0).animated_changes();
+    let mut tabs = row().role("tablist").label(tr!("Settings sections")).focus_group().gap(4.0).animated_changes();
     for (sec, glyph) in [
         (Section::Appearance, &color::GEAR),
         (Section::Agents, &color::BOT),
@@ -419,7 +435,7 @@ fn header(t: &Theme, current: Section, compact: bool) -> El {
         if crate::LINKED && matches!(sec, Section::Agents | Section::Updates) { continue; }
         let name = sec.name();
         let selected = current == sec;
-        let item = row().key(format!("settings/nav/{name}")).role("tab").label(name)
+        let item = row().key(format!("settings/nav/{name}")).role("tab").label(crate::i18n::text(name))
             .a11y_selected(selected).focus_selected(selected).focusable(true)
             .h(34.0).px(if compact { 9.0 } else { 12.0 }).gap(6.0).items_center()
             .radius(11.0).continuous_corners().hover_group_pointer().felt().press_scale(mo::PRESS).motion(mo::HOVER);
@@ -434,7 +450,7 @@ fn header(t: &Theme, current: Section, compact: bool) -> El {
         // The highlight joins the selected tab as its first child, so the icon and name need keys
         // to stay the same elements, in place, when the selection moves.
         tabs = tabs.child(item.child(rune::icon(glyph, 20.0).key(format!("settings/nav/{name}/icon")).a11y_hidden())
-            .child(label(name, ty::MEDIUM, if selected { t.ink } else { t.ink.alpha(0.72) })
+            .child(label(crate::i18n::text(name), ty::MEDIUM, if selected { t.ink } else { t.ink.alpha(0.72) })
                 .key(format!("settings/nav/{name}/name")).group_color(t.ink))
             .on_press(move |a: &mut App| {
                 if let Some(st) = a.settings.as_mut() && st.section != sec {
@@ -445,10 +461,10 @@ fn header(t: &Theme, current: Section, compact: bool) -> El {
                 }
             }));
     }
-    let close = icon_button(t, "settings/close", "close", "Close  Esc")
-        .radius(14.0).label("Close Settings").on_press(|a: &mut App| a.settings = None);
+    let close = icon_button(t, "settings/close", "close", tr!("Close  Esc"))
+        .radius(14.0).label(tr!("Close Settings")).on_press(|a: &mut App| a.settings = None);
     row().w_full().h(if compact { 54.0 } else { 60.0 }).px(16.0).items_center().justify_between()
-        .child(label("Settings", ty::TITLE, t.ink).role("heading").pl(6.0))
+        .child(label(tr!("Settings"), ty::TITLE, t.ink).role("heading").pl(6.0))
         .child(tabs)
         .child(close)
 }
@@ -468,7 +484,7 @@ pub fn view(t: &Theme, app: &App, s: &Settings, window: (f32, f32)) -> El {
         Section::Shortcuts => shortcuts::view(t, &app.prefs.shortcuts, &s.shortcuts, compact),
         Section::Updates => about(t, app),
     };
-    let mut pane = col().w_full().grow(1.0).min_h(0.0).role("tabpanel").label(name)
+    let mut pane = col().w_full().grow(1.0).min_h(0.0).role("tabpanel").label(crate::i18n::text(name))
         .radius(14.0).continuous_corners().clip_rounded(14.0)
         .fill(if t.vibrancy { t.surface.alpha(0.94) } else { t.surface })
         .child(if s.section == Section::Shortcuts { body } else {
@@ -479,7 +495,7 @@ pub fn view(t: &Theme, app: &App, s: &Settings, window: (f32, f32)) -> El {
     if !s.messages.is_empty() {
         let mut notes = col().w_full().gap(4.0).py(12.0);
         for message in &s.messages {
-            notes = notes.child(label(message.clone(), ty::SM, t.ink).wrap().w_full());
+            notes = notes.child(label(crate::i18n::message(message), ty::SM, t.ink).wrap().w_full());
         }
         pane = pane.child(col().w_full().px(pad).fill(t.field).child(rule(t))
             .child(col().key("settings/messages").role("status").w_full().max_h(height * 0.27)

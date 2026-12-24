@@ -35,21 +35,21 @@ impl Step {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Intro => "Introducing version control",
-            Self::Project => "Start with a project folder",
-            Self::Branch => "Try an idea on a branch",
-            Self::Commit => "Commit what you want to keep",
-            Self::History => "Go back whenever you like",
+            Self::Intro => tr!("Introducing version control"),
+            Self::Project => tr!("Start with a project folder"),
+            Self::Branch => tr!("Try an idea on a branch"),
+            Self::Commit => tr!("Commit what you want to keep"),
+            Self::History => tr!("Go back whenever you like"),
         }
     }
 
     fn body(self) -> &'static str {
         match self {
-            Self::Intro => "Your designs can now live beside your code, with Git keeping their history. Branch, compare and restore a design the way you do code.",
-            Self::Project => "Choose Open Folder… and pick the folder you’re building in. Sheet saves each design as readable files in its designs folder.",
-            Self::Branch => "Click the branch at the top to switch, or to start a new one. Once committed, each branch keeps its own version of the design.",
-            Self::Commit => "A dot marks changes you haven’t committed. They follow you between branches until you do. Commit from your terminal, Git app or agent.",
-            Self::History => "History lists every commit that changed the design. Compare any of them, or restore one. Versions saved in earlier releases aren’t listed.",
+            Self::Intro => tr!("Your designs can now live beside your code, with Git keeping their history. Branch, compare and restore a design the way you do code."),
+            Self::Project => tr!("Choose Open Folder… and pick the folder you’re building in. Sheet saves each design as readable files in its designs folder."),
+            Self::Branch => tr!("Click the branch at the top to switch, or to start a new one. Once committed, each branch keeps its own version of the design."),
+            Self::Commit => tr!("A dot marks changes you haven’t committed. They follow you between branches until you do. Commit from your terminal, Git app or agent."),
+            Self::History => tr!("History lists every commit that changed the design. Compare any of them, or restore one. Versions saved in earlier releases aren’t listed."),
         }
     }
 
@@ -194,7 +194,7 @@ fn path(t: &Theme, tour: &Tour) -> El {
     let slash = || label("/", ty::MEDIUM, t.muted_fg.alpha(0.5));
     let (project, design, branch) = (tour.step == Step::Project, matches!(tour.step, Step::Commit | Step::History), tour.step == Step::Branch);
     let name = if tour.idea() { "new-look" } else { "main" };
-    let mut title = vec![label("Poster", ty::MEDIUM, ink(design))];
+    let mut title = vec![label(tr!("Poster"), ty::MEDIUM, ink(design))];
     if tour.uncommitted() {
         title.push(uncommitted_dot(t).key("git-tour/dot").transition(Transition::scale(0.4).combined(Transition::opacity())).transition_motion(mo::ENTER, mo::EXIT));
     }
@@ -245,7 +245,7 @@ fn terminal(t: &Theme, committed: bool) -> El {
     };
     let done = committed.then(|| {
         row().key("git-tour/committed").gap(6.).items_center()
-            .child(icon("check", 12., t.success)).child(label("Kept on new-look", ty::SM, t.muted_fg))
+            .child(icon("check", 12., t.success)).child(label(tr!("Kept on new-look"), ty::SM, t.muted_fg))
             .transition(Transition::opacity().combined(Transition::offset(0., 4.))).transition_motion(mo::ENTER, mo::EXIT)
     });
     panel(t, 236.).child(line("git add designs")).child(line("git commit -m \"New look\"")).child(row().h(24.).items_center().children(done))
@@ -255,14 +255,14 @@ fn timeline(t: &Theme, restored: bool) -> El {
     let entry = |key: &'static str, title: &'static str, meta: &'static str, on: bool, last: bool| {
         row().key(format!("git-tour/commit/{key}")).w_full().h(46.).px(8.).gap(10.).radius(8.).items_center()
             .fill(if on { t.hover } else { Color::TRANSPARENT })
-            .hover(t.hover).role("button").label(format!("Show {title}")).focusable(true).felt().motion(mo::HOVER)
+            .hover(t.hover).role("button").label(tr!("Show {{0}}", title)).focusable(true).felt().motion(mo::HOVER)
             .on_press(move |s: &mut App, tx: &mut Tx| s.git_tour_show(last, tx))
             .child(el().size(9., 9.).radius(5.).border(1.5, if on { t.accent } else { t.muted_fg.alpha(0.6) }).fill(if on { t.accent } else { Color::TRANSPARENT }).motion(mo::HOVER))
             .child(col().grow(1.).gap(1.).child(label(title, ty::MEDIUM, t.ink)).child(label(meta, ty::XS, t.muted_fg)))
     };
     panel(t, 222.).padding(6.).gap(2.)
-        .child(entry("new", "New look", "Just now", !restored, false))
-        .child(entry("first", "First poster", "Yesterday", restored, true))
+        .child(entry("new", tr!("New look"), tr!("Just now"), !restored, false))
+        .child(entry("first", tr!("First poster"), tr!("Yesterday"), restored, true))
 }
 
 fn branches(t: &Theme, idea: bool) -> El {
@@ -275,7 +275,7 @@ fn branches(t: &Theme, idea: bool) -> El {
             .child(icon("branch", 13., ink)).child(label(name, ty::MEDIUM, ink))
             .on_press(move |s: &mut App, tx: &mut Tx| s.git_tour_show(to, tx))
     };
-    panel(t, 132.).padding(5.).gap(2.).role("radiogroup").label("Example branch").child(pick("main", false)).child(pick("new-look", true))
+    panel(t, 132.).padding(5.).gap(2.).role("radiogroup").label(tr!("Example branch")).child(pick("main", false)).child(pick("new-look", true))
 }
 
 fn stage(t: &Theme, tour: &Tour, width: f32, height: f32) -> El {
@@ -302,7 +302,7 @@ fn stage(t: &Theme, tour: &Tour, width: f32, height: f32) -> El {
 }
 
 fn dots(t: &Theme, at: Step) -> El {
-    row().items_center().role("group").label("Tour progress").children(Step::ALL.map(|step| {
+    row().items_center().role("group").label(tr!("Tour progress")).children(Step::ALL.map(|step| {
         let on = step == at;
         el().key(format!("git-tour/step/{step:?}")).size(if on { 24. } else { 14. }, 28.).center().focusable(true).role("button")
             .label(step.title()).a11y_selected(on).motion(Spring::new(0.26, 0.))
@@ -323,26 +323,26 @@ pub fn view(app: &App, t: &Theme, tour: &Tour, (window_w, window_h): (f32, f32))
     let first = tour.step == Step::Intro;
     let mut actions = row().w_full().items_center().gap(8.).child(dots(t, tour.step)).child(el().grow(1.));
     actions = if first {
-        actions.child(secondary(t, "git-tour/skip", "Skip").on_press(close))
+        actions.child(secondary(t, "git-tour/skip", tr!("Skip")).on_press(close))
     } else {
-        actions.child(secondary(t, "git-tour/back", "Back").on_press(|s: &mut App, tx: &mut Tx| s.git_tour_move(false, tx)))
+        actions.child(secondary(t, "git-tour/back", tr!("Back")).on_press(|s: &mut App, tx: &mut Tx| s.git_tour_move(false, tx)))
     };
     actions = if !last {
-        let next = if first { "Show me how" } else { "Next" };
+        let next = if first { tr!("Show me how") } else { tr!("Next") };
         actions.child(primary(t, "git-tour/next", next).on_press(|s: &mut App, tx: &mut Tx| s.git_tour_move(true, tx)))
     } else if crate::breadcrumb::checkout(app).0.is_none() {
-        actions.child(secondary(t, "git-tour/done", "Done").on_press(close)).child(primary(t, "git-tour/open", "Open Folder…").on_press(|s: &mut App, tx: &mut Tx| {
+        actions.child(secondary(t, "git-tour/done", tr!("Done")).on_press(close)).child(primary(t, "git-tour/open", tr!("Open Folder…")).on_press(|s: &mut App, tx: &mut Tx| {
             s.git_tour = None;
             crate::projects::open(s, tx);
         }))
     } else {
-        actions.child(primary(t, "git-tour/done", "Done").on_press(close))
+        actions.child(primary(t, "git-tour/done", tr!("Done")).on_press(close))
     };
     let content = col().w(width)
         .children(picture.then(|| stage(t, tour, width, STAGE)))
         .child(col().w_full().h(WORDS).padding(24.).child(words).child(el().grow(1.)).child(actions));
     // One stray click outside should not end a tour that shows once.
-    modal(t, "git-tour", content, |_| {}).role("dialog").label("Introducing version control").modal(false, close)
+    modal(t, "git-tour", content, |_| {}).role("dialog").label(tr!("Introducing version control")).modal(false, close)
 }
 
 #[cfg(test)]

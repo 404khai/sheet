@@ -5,6 +5,8 @@
 
 #![forbid(unsafe_code)]
 
+#[macro_use]
+mod i18n;
 #[cfg(test)]
 mod benchmarks;
 #[cfg(test)]
@@ -126,6 +128,9 @@ pub struct App {
     uncommitted: repository::Uncommitted,
     new_branch: Option<repository::NewBranch>,
     save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// Rebuilds the menu bar in the current language.
+    #[cfg(target_os = "macos")]
+    pub refresh_menu_bar: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// Syncs project folders while the app runs.
     _projects: Option<sheet_db::repository::projects::SyncWorker>,
     last_press_haptic: Option<f64>,
@@ -302,6 +307,8 @@ impl App {
             uncommitted: Default::default(),
             new_branch: None,
             save_wake: None,
+            #[cfg(target_os = "macos")]
+            refresh_menu_bar: None,
             _projects: projects,
             last_press_haptic: None,
             pan_key: None,
@@ -862,8 +869,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                 (Some(m), _) if s.git_job.as_ref().is_some_and(|job| job.progress == m) => {}
                 (Some(m), Some((seen, at))) if m == seen => {
                     if clock - at >= 6.0 {
-                        e.status = None;
-                        e.status_seen = None;
+                        e.set_notice(None);
                         changed = true;
                     } else {
                         tx.wake_at(at + 6.0);
@@ -1082,7 +1088,11 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.figma_import.is_importing() { return true; }
     if s.settings.is_some() {
         if settings::shortcuts::capture(s, ev, tx) { return true; }
-        if ev.key == Key::Escape { s.settings = None; return true; }
+        if ev.key == Key::Escape {
+            // The language menu closes before the settings under it.
+            if s.menu.take().is_none() { s.settings = None; }
+            return true;
+        }
         return false;
     }
     if matches!(&s.screen, Screen::Home(h) if h.confirm_delete.is_some()) {
@@ -1582,6 +1592,7 @@ pub fn main() {
     let titlebar = titlebar.traffic_lights(18., 17.);
     #[cfg(target_os = "linux")]
     let titlebar = titlebar.own_frame(true);
+    prefs.language.apply();
     let app = with_window_input(rune::App::new(spec))
         .window_options(options)
         .maximized(maximize)
@@ -1630,6 +1641,15 @@ pub fn main() {
                         Err(error) => eprintln!("Sheet could not watch the database ({error}); checking periodically instead."),
                     }
                 }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let bar = handle.clone();
+                state.refresh_menu_bar = Some(std::sync::Arc::new(move || {
+                    if let Err(error) = bar.set_menu(menu::menu_bar()) {
+                        eprintln!("Sheet could not translate the menu bar ({error:?}).");
+                    }
+                }));
             }
             state.check_release_at_launch();
             pairing::Pairing::resume(&mut state);

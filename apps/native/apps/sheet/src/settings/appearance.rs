@@ -4,7 +4,9 @@ use rune::{Color, El, Key, KeyEvent, Shadow, Tx, col, el, row};
 
 use super::{LIQUID_GLASS_SETTING, Prefs, UI_SCALE, rule, setting, ui_scale};
 use crate::app_icon::AppIcon;
+use crate::i18n::Language;
 use crate::icons::icon;
+use crate::menu::{Item, Menu};
 use crate::theme::{Accent, Theme, mo, ty};
 use crate::widgets::{Felt, Slide, label, slider_track, switch};
 use crate::{App, ThemeChoice};
@@ -50,7 +52,7 @@ fn check(t: &Theme, size: f32) -> El {
 fn theme_choices(t: &Theme, prefs: &Prefs, width: f32) -> El {
     let w = if width <= 560.0 { 60.0 } else { 80.0 };
     let h = w * 0.55;
-    let mut choices = row().role("radiogroup").label("Appearance").focus_group().w_full().gap(10.0);
+    let mut choices = row().role("radiogroup").label(tr!("Appearance")).focus_group().w_full().gap(10.0);
     for (choice, name) in [(ThemeChoice::System, "System"), (ThemeChoice::Light, "Light"), (ThemeChoice::Dark, "Dark")] {
         let selected = prefs.theme == choice;
         let scene = |dark, offset| miniature(Theme::of(dark).with_accent(prefs.accent), w, offset);
@@ -62,12 +64,12 @@ fn theme_choices(t: &Theme, prefs: &Prefs, width: f32) -> El {
                 .child(scene(false, 0.0))
                 .child(el().absolute(w / 2.0, 0.0).size(w / 2.0, h).clip_rounded(0.0).child(scene(true, -w / 2.0))),
         };
-        let option = row().key(format!("settings/theme/{name}")).role("radio").label(name)
+        let option = row().key(format!("settings/theme/{name}")).role("radio").label(crate::i18n::text(name))
             .checked(selected).focus_selected(selected).focusable(true).felt().press_scale(mo::PRESS).motion(mo::HOVER)
             .w(0.0).grow(1.0).min_w(0.0).h(h + 16.0).pl(8.0).pr(12.0).gap(10.0).items_center()
             .radius(15.0).continuous_corners().hover_group_pointer()
             .child(preview.child(el().absolute(0.0, 0.0).size(w, h).radius(7.0).continuous_corners().border(0.75, t.edge)))
-            .child(label(name, ty::MEDIUM, t.ink).grow(1.0));
+            .child(label(crate::i18n::text(name), ty::MEDIUM, t.ink).grow(1.0));
         let option = if selected {
             option.fill(t.accent.alpha(0.045)).border(1.5, t.accent).child(check(t, 16.0))
         } else {
@@ -84,11 +86,11 @@ fn theme_choices(t: &Theme, prefs: &Prefs, width: f32) -> El {
 }
 
 fn accents(t: &Theme, current: Accent) -> El {
-    row().gap(6.0).role("radiogroup").label("Accent color").focus_group().children(Accent::ALL.map(|a| {
+    row().gap(6.0).role("radiogroup").label(tr!("Accent color")).focus_group().children(Accent::ALL.map(|a| {
         let fill = a.swatch(t.dark);
         let selected = current == a;
         el().key(format!("settings/accent/{}", a.id())).size(30.0, 30.0).center().radius(15.0)
-            .role("radio").label(a.id()).checked(selected).focus_selected(selected).focusable(true).felt().help(a.id())
+            .role("radio").label(crate::i18n::text(a.id())).checked(selected).focus_selected(selected).focusable(true).felt().help(crate::i18n::text(a.id()))
             .press_scale(0.9).hover_scale(1.08).motion(mo::HOVER)
             .border(1.5, if selected { t.accent } else { Color::TRANSPARENT })
             .child(if selected { check(t, 22.0) } else { el().size(22.0, 22.0).radius(11.0).fill(fill) })
@@ -100,15 +102,15 @@ fn accents(t: &Theme, current: Accent) -> El {
 
 fn app_icons(t: &Theme, current: AppIcon, width: f32) -> El {
     let size = if width <= 560.0 { 76.0 } else { 92.0 };
-    let choices = row().role("radiogroup").label("App icon").focus_group().w_full().h_full().padding(6.0).gap(4.0)
+    let choices = row().role("radiogroup").label(tr!("App icon")).focus_group().w_full().h_full().padding(6.0).gap(4.0)
         .children(AppIcon::ALL.map(|choice| {
             let selected = current == choice;
             let mut tile = col().key(format!("settings/app-icon/{}", choice.id())).role("radio")
-                .label(choice.name()).checked(selected).focus_selected(selected).focusable(true)
+                .label(crate::i18n::text(choice.name())).checked(selected).focus_selected(selected).focusable(true)
                 .w(0.0).grow(1.0).min_w(0.0).h_full().center().radius(12.0).continuous_corners()
                 .felt().hover_group_pointer().press_scale(mo::PRESS).motion(mo::HOVER);
             if choice == AppIcon::default() {
-                tile = tile.help("Default app icon");
+                tile = tile.help(tr!("Default app icon"));
             }
             let mut art = choice.view(size).group_scale(1.07).group_motion(mo::LIFT, mo::HOVER);
             if selected {
@@ -119,7 +121,7 @@ fn app_icons(t: &Theme, current: AppIcon, width: f32) -> El {
                 tile = tile.hover(t.hover);
             }
             tile.child(art)
-                .child(label(choice.name(), rune::TextStyle { weight: if selected { 600.0 } else { 450.0 }, ..ty::SM },
+                .child(label(crate::i18n::text(choice.name()), rune::TextStyle { weight: if selected { 600.0 } else { 450.0 }, ..ty::SM },
                     if selected { t.ink } else { t.muted_fg }).group_color(t.ink).a11y_hidden())
                 .on_press(move |app: &mut App| app.choose_app_icon(choice))
         }));
@@ -133,7 +135,7 @@ fn interface_size(t: &Theme, app: &App) -> El {
     let k = draft.unwrap_or(app.prefs.ui_scale);
     let fraction = (k - lo) / (hi - lo);
     let steps = ((hi - lo) / 0.05).round() as i32;
-    let slider = slider_track(t, "settings/ui-scale", "Interface size", fraction, steps, move |s, value, phase, _| {
+    let slider = slider_track(t, "settings/ui-scale", tr!("Interface size"), fraction, steps, move |s, value, phase, _| {
         let next = ui_scale(lo + value * (hi - lo));
         let Some(st) = s.settings.as_mut() else { return };
         match phase {
@@ -160,7 +162,7 @@ fn interface_size(t: &Theme, app: &App) -> El {
             true
         });
     let reset = el().key("settings/ui-scale/reset").size(24.0, 24.0).center().radius(7.0)
-        .label("Reset interface size to 100%").help("Reset to 100%").child(icon("reset", 14.0, t.muted_fg));
+        .label(tr!("Reset interface size to 100%")).help(tr!("Reset to 100%")).child(icon("reset", 14.0, t.muted_fg));
     let reset = if k == 1.0 {
         reset.disabled(true).opacity(0.45)
     } else {
@@ -170,6 +172,26 @@ fn interface_size(t: &Theme, app: &App) -> El {
     row().gap(8.0).items_center().child(slider)
         .child(label(format!("{}%", (k * 100.0).round()), ty::MONO_SM, t.ink).w(38.0).align(rune::Align::Center))
         .child(reset)
+}
+
+/// The chosen language and a chevron; pressing it lists the languages, each in its own name.
+fn languages(t: &Theme, current: Language) -> El {
+    const KEY: &str = "settings/language";
+    row().key(KEY).w(178.0).h(32.0).pl(12.0).pr(10.0).gap(8.0).items_center().radius(10.0).continuous_corners()
+        .fill(t.field).hover(t.hover).focusable(true).felt().motion(mo::HOVER)
+        .role("button").label(format!("{}, {}", tr!("Language"), current.name()))
+        .child(label(current.name(), ty::MEDIUM, t.ink).grow(1.0).min_w(0.0).truncate())
+        .child(icon("chevron-down", 11.0, t.muted_fg))
+        .on_press(move |s: &mut App| {
+            let menu = Menu::new(KEY, |s, id, _| {
+                if let Some(language) = Language::parse(id) {
+                    s.choose_language(language);
+                }
+            });
+            s.open_menu(Language::ALL.into_iter().fold(menu, |menu, l| {
+                menu.item(Item::new(l.id(), l.name()).checked(l == current))
+            }));
+        })
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -184,31 +206,35 @@ fn set_vibrancy(app: &mut App, on: bool, tx: &mut Tx) {
 
 pub(super) fn general(t: &Theme, app: &App, width: f32) -> El {
     let prefs = &app.prefs;
-    let shared = switch(t, "settings/global-assets", "Shared assets", prefs.global_assets, |s, on, _| s.set_prefs(|p| p.global_assets = on));
+    let shared = switch(t, "settings/global-assets", tr!("Shared assets"), prefs.global_assets, |s, on, _| s.set_prefs(|p| p.global_assets = on));
     let mut body = col().w_full()
-        .child(super::heading(t, "App icon").pb(10.0))
+        .child(super::heading(t, tr!("App icon")).pb(10.0))
         .child(app_icons(t, prefs.app_icon, width))
-        .child(super::heading(t, "Appearance").pt(20.0).pb(10.0))
+        .child(super::heading(t, tr!("Appearance")).pt(20.0).pb(10.0))
         .child(theme_choices(t, prefs, width).mb(4.0))
-        .child(setting(t, "Accent color", "", accents(t, prefs.accent)))
+        .child(setting(t, tr!("Accent color"), "", accents(t, prefs.accent)));
+    if !crate::LINKED {
+        body = body.child(rule(t)).child(setting(t, tr!("Language"), "", languages(t, prefs.language)));
+    }
+    body = body
         .child(rule(t))
-        .child(setting(t, "Interface size", "", interface_size(t, app)));
+        .child(setting(t, tr!("Interface size"), "", interface_size(t, app)));
     #[cfg(target_os = "macos")]
     {
-        let title = "Always show editor title bar";
+        let title = tr!("Always show editor title bar");
         let toggle = switch(t, "settings/title-bar", title, prefs.always_show_title_bar,
             |s, on, _| s.set_prefs(|p| p.always_show_title_bar = on));
         body = body.child(rule(t)).child(setting(t, title, "", toggle));
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let vibrancy = switch(t, "settings/vibrancy", "Vibrancy", prefs.vibrancy, set_vibrancy);
-        body = body.child(rule(t)).child(setting(t, "Vibrancy", "", vibrancy));
+        let vibrancy = switch(t, "settings/vibrancy", tr!("Vibrancy"), prefs.vibrancy, set_vibrancy);
+        body = body.child(rule(t)).child(setting(t, tr!("Vibrancy"), "", vibrancy));
     }
     if LIQUID_GLASS_SETTING {
-        let glass = switch(t, "settings/liquid-glass", "Liquid Glass", prefs.liquid_glass, |s, on, _| s.set_prefs(|p| p.liquid_glass = on));
-        body = body.child(rule(t)).child(setting(t, "Liquid Glass", "", glass));
+        let glass = switch(t, "settings/liquid-glass", tr!("Liquid Glass"), prefs.liquid_glass, |s, on, _| s.set_prefs(|p| p.liquid_glass = on));
+        body = body.child(rule(t)).child(setting(t, tr!("Liquid Glass"), "", glass));
     }
     body.child(rule(t))
-        .child(setting(t, "Show uploads from every design in Assets", "", shared))
+        .child(setting(t, tr!("Show uploads from every design in Assets"), "", shared))
 }

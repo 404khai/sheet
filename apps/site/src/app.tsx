@@ -7,9 +7,11 @@ import { DownloadDialog } from './download-dialog'
 import { Handoff } from './handoff'
 import { ImportDesign, Review } from './workflow'
 import { Questions } from './faq'
+import { chooseLanguage, languages, t, useLanguage, type LanguageName } from './i18n'
 import { Icon, DownloadIcon } from './icons'
 import { HomebrewInstall } from './install-command'
 import { GitHubMark, PlatformMark, type Agent } from './marks'
+import { Picker } from './picker'
 import { Prototype } from './prototype'
 import { Showcase } from './showcase'
 import { PaperPlane } from './sticker'
@@ -19,7 +21,7 @@ const platform = detectPlatform()
 
 function Brand() {
   return (
-    <a className="brand" href="#main" aria-label="Sheet home">
+    <a className="brand" href="#main" aria-label={t('Sheet home')}>
       <img src="/sheet.png?v=kit" width="36" height="36" alt="" />
       Sheet
     </a>
@@ -33,7 +35,7 @@ function ThemeToggle() {
   return (
     <button
       className="icon-button theme"
-      aria-label={`Switch to ${next} theme`}
+      aria-label={t(`Switch to ${next} theme`)}
       onClick={() => {
         chooseTheme(next)
         setTheme(next)
@@ -42,6 +44,22 @@ function ThemeToggle() {
       <Icon name="moon" />
       <Icon name="sun" />
     </button>
+  )
+}
+
+const languageNames = Object.keys(languages) as LanguageName[]
+
+function LanguagePicker() {
+  return (
+    <Picker
+      className="icon-button language"
+      label={t('Language')}
+      value={useLanguage()}
+      displayValue=""
+      options={languageNames}
+      onChange={chooseLanguage}
+      icon={(name, chosen) => chosen && <Icon key={name} name="globe" />}
+    />
   )
 }
 
@@ -69,7 +87,7 @@ function GitHub() {
     return () => controller.abort()
   }, [])
   return (
-    <a className="github" href={REPO} aria-label={count ? `GitHub ${count} stars, Sheet source code` : 'Sheet on GitHub'}>
+    <a className="github" href={REPO} aria-label={count ? t('GitHub {0} stars, Sheet source code', count) : t('Sheet on GitHub')}>
       <GitHubMark />
       {count ? (
         <span className="star-count">
@@ -123,7 +141,7 @@ function Header({ onDownload }: { onDownload: () => void }) {
   return (
     <header className="mast" ref={mast}>
       <Brand />
-      <nav aria-label="Main">
+      <nav aria-label={t('Main')}>
         <details
           ref={menu}
           className="more"
@@ -136,22 +154,23 @@ function Header({ onDownload }: { onDownload: () => void }) {
             if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
           }}
         >
-          <summary><span>Features</span><span>Menu</span><Icon name="down" /></summary>
+          <summary><span>{t('Features')}</span><span>{t('Menu')}</span><Icon name="down" /></summary>
           <div className="section-links">
             {links.map(([id, icon, title]) => (
               <a key={id} href={`#${id}`} onClick={() => { if (menu.current) menu.current.open = false }}>
-                <Icon name={icon} />{title}
+                <Icon name={icon} />{t(title)}
               </a>
             ))}
           </div>
         </details>
-        <a href="#agents">Agents</a>
-        <a href="#faq">FAQ</a>
+        <a href="#agents">{t('Agents')}</a>
+        <a href="#faq">{t('FAQ')}</a>
         <GitHub />
         <Christmas />
+        <LanguagePicker />
         <ThemeToggle />
         <button className="small-download" aria-haspopup="dialog" onClick={onDownload}>
-          Download <DownloadIcon />
+          {t('Download')} <DownloadIcon />
         </button>
       </nav>
     </header>
@@ -162,7 +181,7 @@ function DownloadButton({ onClick }: { onClick: () => void }) {
   return (
     <button className="button primary" aria-haspopup="dialog" onClick={onClick}>
       {platform ? <PlatformMark target={platform} /> : <DownloadIcon />}
-      {platform ? `Download for ${platform === 'macOS' ? 'Mac' : platform}` : 'Download Sheet'}
+      {platform ? t('Download for {0}', platform === 'macOS' ? 'Mac' : platform) : t('Download Sheet')}
     </button>
   )
 }
@@ -173,18 +192,19 @@ function Closing({ onDownload }: { onDownload: () => void }) {
       <img className="closing-art" loading="lazy" src="/art/murmur-type.webp" alt="" />
       <PaperPlane />
       <img className="closing-logo" src="/sheet.png?v=kit" width="80" height="80" alt="" />
-      <h2>Start with a blank Sheet.</h2>
-      <p className="intro">Free and open source. No account needed.</p>
+      <h2>{t('Start with a blank Sheet.')}</h2>
+      <p className="intro">{t('Free and open source. No account needed.')}</p>
       <DownloadButton onClick={onDownload} />
       <HomebrewInstall />
       <div id="platforms">
-        <button onClick={onDownload} aria-haspopup="dialog">macOS, Windows &amp; Linux <Icon name="next" /></button>
+        <button onClick={onDownload} aria-haspopup="dialog">{t('macOS, Windows & Linux')} <Icon name="next" /></button>
       </div>
     </section>
   )
 }
 
 export function App() {
+  useLanguage()
   const [downloading, setDownloading] = useState(false)
   const [agent, setAgent] = useState<Agent>('Claude Code')
   const open = () => setDownloading(true)
@@ -204,7 +224,7 @@ export function App() {
 
   return (
     <>
-      <a href="#main" className="skip">Skip to content</a>
+      <a href="#main" className="skip">{t('Skip to content')}</a>
       <Header onDownload={open} />
       <main id="main">
         <Showcase download={<DownloadButton onClick={open} />} agent={agent} />

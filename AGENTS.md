@@ -106,6 +106,7 @@ Conventional Commits with scopes: `feat(native): …`, `fix(server): …`, `chor
 | Editor state and actions | `apps/native/apps/sheet/src/editor.rs` |
 | Editor views | `apps/native/apps/sheet/src/editor_view.rs`, `panels.rs` |
 | Settings | `apps/native/apps/sheet/src/settings.rs` |
+| Interface languages | `apps/native/apps/sheet/src/i18n.rs` and `i18n/app/*.json` (wrap new UI text in `tr!` and add it to every catalog); the website's are in `apps/site/src/messages.ts` |
 | MCP tools | `apps/native/crates/sheet-server/src/tools.rs` (+ `tools.json`) |
 | Hand-off links | `apps/native/crates/sheet-server/src/handoff.rs` |
 | Project folders, file sync | `apps/native/crates/sheet-db/src/repository/projects.rs`, `apps/native/apps/sheet/src/projects.rs` |

@@ -1,4 +1,5 @@
 import { CopyButton } from './copy-button'
+import { rich, t } from './i18n'
 import { Icon } from './icons'
 import { AgentMark, type Agent } from './marks'
 import { Picker } from './picker'
@@ -26,11 +27,11 @@ export function Agents({ active, select }: { active: Agent; select: (agent: Agen
     <section className="agents" id="agents" aria-labelledby="agents-title">
       <div className="agent-setup">
         <div>
-          <h2 id="agents-title">Connect your agent.</h2>
+          <h2 id="agents-title">{t('Connect your agent.')}</h2>
           <p className="description">
-            Choose the tool you already use. Once connected, your agent can read and edit layers while Sheet is open.
+            {t('Choose the tool you already use. Once connected, your agent can read and edit layers while Sheet is open.')}
           </p>
-          <div className="clients" role="group" aria-label="Supported agents">
+          <div className="clients" role="group" aria-label={t('Supported agents')}>
             {clients.map((name) => (
               <button
                 key={name}
@@ -48,7 +49,7 @@ export function Agents({ active, select }: { active: Agent; select: (agent: Agen
           <div className="connection-bar">
             <Picker
               className="agent-picker"
-              label="Choose agent"
+              label={t('Choose agent')}
               value={active}
               displayValue={client}
               options={clients}
@@ -56,19 +57,19 @@ export function Agents({ active, select }: { active: Agent; select: (agent: Agen
               icon={(name) => <AgentMark key={name} name={name} />}
             />
             {command
-              ? <CopyButton key={active} text={command} label="Copy command" />
-              : <a className="copy-button" href={cursorLink}>Open in Cursor <Icon name="external" /></a>}
+              ? <CopyButton key={active} text={command} label={t('Copy command')} />
+              : <a className="copy-button" href={cursorLink}>{t('Open in Cursor')} <Icon name="external" /></a>}
           </div>
           <div className="connection-body">
             {command
               ? <pre key={active}><code>{command}</code></pre>
-              : <p>Or open <strong>Settings → Agents</strong> in Sheet and choose <strong>Connect</strong> next to Cursor.</p>}
+              : <p>{rich('Or open <b>Settings → Agents</b> in Sheet and choose <b>Connect</b> next to Cursor.')}</p>}
           </div>
           <p className="connection-tip" aria-live="polite">
             <span key={active}>
               {command
-                ? <>Run this in {active === 'VS Code' ? 'Bash or PowerShell' : 'your terminal'}, then restart {client}.</>
-                : 'Restart Cursor after connecting to use Sheet’s tools.'}
+                ? t(active === 'VS Code' ? 'Run this in Bash or PowerShell, then restart {0}.' : 'Run this in your terminal, then restart {0}.', client)
+                : t('Restart Cursor after connecting to use Sheet’s tools.')}
             </span>
           </p>
         </div>

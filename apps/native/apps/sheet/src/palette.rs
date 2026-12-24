@@ -53,6 +53,7 @@ impl Palette {
             let n = name.to_lowercase();
             words.iter().all(|w| n.contains(w))
         };
+        let action = |name: &'static str| matches(name) || matches(crate::i18n::text(name));
         let mut out: Vec<Hit> = self
             .designs
             .iter()
@@ -60,16 +61,16 @@ impl Palette {
             .take(50)
             .map(|d| Hit::Design { id: d.id.clone(), name: d.name.clone(), project: self.projects.get(&d.id).cloned() })
             .collect();
-        if matches("new design") {
+        if action("New design") {
             out.push(Hit::New);
         }
-        if matches("settings") {
+        if action("Settings") {
             out.push(Hit::Settings);
         }
-        if !crate::LINKED && (matches("show welcome") || matches("onboarding")) {
+        if !crate::LINKED && (action("Show welcome") || matches("onboarding")) {
             out.push(Hit::Welcome);
         }
-        if !crate::LINKED && (matches("show version control tour") || matches("git")) {
+        if !crate::LINKED && (action("Show version control tour") || matches("git")) {
             out.push(Hit::GitTour);
         }
         out
@@ -142,10 +143,10 @@ fn row_top(n: usize, designs: usize) -> f32 {
 fn hit_row(t: &Theme, hit: &Hit, n: usize, bindings: &Bindings) -> El {
     let (glyph, title, meta): (&'static str, String, String) = match hit {
         Hit::Design { name, project, .. } => ("file", name.clone(), project.clone().unwrap_or_default()),
-        Hit::New => ("plus", "New design".into(), bindings.display(Command::New)),
-        Hit::Settings => ("settings", "Settings".into(), bindings.display(Command::Settings)),
-        Hit::Welcome => ("sparkles", "Show welcome".into(), bindings.display(Command::Welcome)),
-        Hit::GitTour => ("branch", "Show version control tour".into(), bindings.display(Command::GitTour)),
+        Hit::New => ("plus", tr!("New design").into(), bindings.display(Command::New)),
+        Hit::Settings => ("settings", tr!("Settings").into(), bindings.display(Command::Settings)),
+        Hit::Welcome => ("sparkles", tr!("Show welcome").into(), bindings.display(Command::Welcome)),
+        Hit::GitTour => ("branch", tr!("Show version control tour").into(), bindings.display(Command::GitTour)),
     };
     let pick = hit.clone();
     let r = row().key(format!("palette/hit/{n}")).w_full().h(ROW).px(10.0).gap(10.0).items_center().focusable(true).felt()
@@ -170,8 +171,8 @@ pub fn view(t: &Theme, p: &Palette, bindings: &Bindings) -> El {
         .key("palette/input")
         .w_full()
         .color(t.ink)
-        .placeholder("Search designs and actions", t.muted_fg)
-        .label("Search designs")
+        .placeholder(tr!("Search designs and actions"), t.muted_fg)
+        .label(tr!("Search designs"))
         .on_edit(|s: &mut App| match s.palette.as_mut() {
             Some(p) => &mut p.query,
             None => &mut s.scratch,
@@ -196,16 +197,16 @@ pub fn view(t: &Theme, p: &Palette, bindings: &Bindings) -> El {
     }
     let caption = |s: &'static str| row().h(CAPTION).px(10.0).pt(6.0).items_center().child(label(s, ty::LABEL, t.muted_fg));
     if designs > 0 {
-        list = list.child(caption(if p.query.text.trim().is_empty() { "Recent" } else { "Designs" }));
+        list = list.child(caption(if p.query.text.trim().is_empty() { tr!("Recent") } else { tr!("Designs") }));
     }
     for (n, h) in hits.iter().enumerate() {
         if n == designs {
-            list = list.child(caption("Actions"));
+            list = list.child(caption(tr!("Actions")));
         }
         list = list.child(hit_row(t, h, n, bindings));
     }
     if hits.is_empty() {
-        list = list.child(label(format!("Nothing is named like \u{201c}{}\u{201d}.", p.query.text.trim()), ty::SM, t.muted_fg).px(10.0).py(14.0));
+        list = list.child(label(tr!("Nothing is named like “{{0}}”.", p.query.text.trim()), ty::SM, t.muted_fg).px(10.0).py(14.0));
     }
     let panel = frosted_sheet(t, col().key("palette").w(540.0).clip_rounded(14.0), 14.0, 0.76)
         .child(row().w_full().h(48.0).px(16.0).gap(10.0).items_center()

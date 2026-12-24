@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
 import { motion, useReducedMotion, useSpring } from 'motion/react'
+import { t } from './i18n'
 import { Icon } from './icons'
 import './prototype.css'
 
@@ -7,7 +8,7 @@ const trails = [
   { name: 'Seceda', location: 'Val Gardena', image: 'seceda', time: '3 h 20', distance: '8.9 km', ascent: '560 m', detail: 'Follow the grassy ridge above Val Gardena, with the Odle peaks just ahead.' },
   { name: 'Lago di Braies', location: 'Val Pusteria', image: 'braies', time: '1 h 15', distance: '3.6 km', ascent: '80 m', detail: 'Start at the boathouse and follow the water through the spruce forest.' },
   { name: 'Tre Cime', location: 'Lavaredo', image: 'lavaredo', time: '4 h 30', distance: '10.2 km', ascent: '420 m', detail: 'A high loop below the three peaks, with a stop at the Locatelli hut.' },
-]
+] as const
 
 function Bookmark({ saved }: { saved: boolean }) {
   return (
@@ -87,8 +88,8 @@ export function Prototype() {
       if (playing && event.key === 'Escape') stop()
     }}>
       <div className="feature-heading">
-        <h2 id="prototype-title">Try the flow before you build it.</h2>
-        <p className="description">Link frames and test transitions on the canvas or in a browser. Try it here: pick a trail, save it, then go back to the list.</p>
+        <h2 id="prototype-title">{t('Try the flow before you build it.')}</h2>
+        <p className="description">{t('Link frames and test transitions on the canvas or in a browser. Try it here: pick a trail, save it, then go back to the list.')}</p>
       </div>
       <div
         className="flow"
@@ -104,14 +105,14 @@ export function Prototype() {
           ))}
         </div>
         <div className="flow-toolbar">
-          <span><Icon name="frame" />Alto · Mobile</span>
+          <span><Icon name="frame" />{t('Alto · Mobile')}</span>
           <button ref={player} className="button primary" onClick={() => playing ? stop() : setScreen('list')} aria-pressed={playing}>
-            <Icon name={playing ? 'stop' : 'play'} />{playing ? 'Stop' : 'Play prototype'}
+            <Icon name={playing ? 'stop' : 'play'} />{t(playing ? 'Stop' : 'Play prototype')}
           </button>
         </div>
         <div className="artboards">
           <div className="trail-list trail-screen" inert={screen === 'trail'}>
-            <span className="device-label">01 · Explore</span>
+            <span className="device-label">01 · {t('Explore')}</span>
             <div className="phone">
               <div className="status-bar"><span>9:41</span><span /></div>
               <div className="explore-head">
@@ -119,13 +120,15 @@ export function Prototype() {
                 Alto
                 <span><Bookmark saved={saved.length > 0} />{saved.length}</span>
               </div>
-              <div className="trips-title">Explore trails</div>
+              <div className="trips-title">{t('Explore trails')}</div>
               {trails.map((item, index) => (
                 <button
                   key={item.name}
                   className="trail"
                   ref={index === selection ? row : undefined}
-                  aria-label={`${item.name} ${item.distance} · ${item.time}${saved.includes(item.name) ? ', saved' : ''}`}
+                  aria-label={saved.includes(item.name)
+                    ? t('{0}, saved', `${item.name} ${item.distance} · ${item.time}`)
+                    : `${item.name} ${item.distance} · ${item.time}`}
                   onPointerEnter={(event) => {
                     if (!playing && event.pointerType === 'mouse') setSelection(index)
                   }}
@@ -141,7 +144,7 @@ export function Prototype() {
           </div>
           <Connection selection={selection} />
           <div className="trail-detail trail-screen" inert={screen === 'list'}>
-            <span className="device-label">02 · Trail details</span>
+            <span className="device-label">02 · {t('Trail details')}</span>
             <div className="phone">
               <div className="status-bar"><span>9:41</span><span /></div>
               <div className="trail-cover">
@@ -149,14 +152,14 @@ export function Prototype() {
                   <img key={item.name} src={`/art/${item.image}.webp`} loading="lazy" alt="" data-active={index === selection} />
                 ))}
               </div>
-              <button ref={back} className="back-trail" aria-label="Back to trails" onClick={() => setScreen('list')}>
+              <button ref={back} className="back-trail" aria-label={t('Back to trails')} onClick={() => setScreen('list')}>
                 <Icon name="arrow" />
               </button>
               <div className="trail-title"><span>{trail.location}</span>{trail.name}</div>
               <div className="route-stats">
-                <span>Distance<b>{trail.distance}</b></span><span>Ascent<b>{trail.ascent}</b></span><span>Duration<b>{trail.time}</b></span>
+                <span>{t('Distance')}<b>{trail.distance}</b></span><span>{t('Ascent')}<b>{trail.ascent}</b></span><span>{t('Duration')}<b>{trail.time}</b></span>
               </div>
-              <p>{trail.detail}</p>
+              <p>{t(trail.detail)}</p>
               <button
                 className="save-trail"
                 aria-pressed={favorite}
@@ -164,7 +167,7 @@ export function Prototype() {
                   setSaved(favorite ? saved.filter((item) => item !== trail.name) : [...saved, trail.name])
                 }}
               >
-                <Bookmark key={String(favorite)} saved={favorite} /> {favorite ? 'Trail saved' : 'Save trail'}
+                <Bookmark key={String(favorite)} saved={favorite} /> {t(favorite ? 'Trail saved' : 'Save trail')}
               </button>
             </div>
           </div>
