@@ -13,7 +13,7 @@ symlinks = {"Applications": "/Applications"}
 # dmgbuild pairs this with background@2x.png for Retina screens.
 background = os.path.join(here, "background.png")
 # The height includes Finder's title bar.
-window_rect = ((200, 160), (720, 472))
+window_rect = ((200, 160), (720, 492))
 icon_size = 128
 text_size = 13
-icon_locations = {"Sheet.app": (178, 212), "Applications": (542, 212)}
+icon_locations = {"Sheet.app": (178, 192), "Applications": (542, 192)}
