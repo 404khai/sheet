@@ -71,7 +71,7 @@ pub fn follow_branch(ed: &mut crate::editor::Editor) -> bool {
     let changed = follow(ed.files.as_ref().map(|f| f.root.as_path()), &mut ed.git.branch, &mut ed.git.branch_checked);
     if changed {
         // Restoring was confirmed for the other branch's files, even if this one's are the same.
-        ed.withdraw_restore();
+        ed.withdraw_stale_branch();
     }
     changed
 }
@@ -407,8 +407,8 @@ pub fn restore(app: &mut App, commit: Commit) {
     let Some(confirmed) = ed.press_restore(&commit.hash, current_branch) else { return };
     let id = ed.design.id.clone();
     run(app, "Restoring…", move |db| {
-        let restored = db.restore_commit(&id, &confirmed.commit, confirmed.revision).map_err(|e| match e {
-            // Another client's write landed before this editor read it.
+        let restored = db.restore_commit(&id, &confirmed.commit, confirmed.revision, confirmed.branch.as_deref()).map_err(|e| match e {
+            // Another client's write or branch switch landed before this restore ran.
             sheet_db::DbError::Conflict { .. } => RESTORE_STALE.into(),
             e => e.to_string(),
         })?;

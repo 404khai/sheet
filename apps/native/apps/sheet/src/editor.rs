@@ -1130,6 +1130,15 @@ impl Editor {
         self.confirm_restore = None;
     }
 
+    /// Withdraws a confirmation armed on another Git branch once polling catches up, and says why.
+    pub fn withdraw_stale_branch(&mut self) {
+        if self.confirm_restore.as_ref().is_some_and(|c| c.branch != self.git.branch) {
+            self.confirm_restore = None;
+            self.status = Some(RESTORE_STALE.into());
+            self.status_seen = None;
+        }
+    }
+
     /// Withdraws a confirmation given for work that someone else has since changed, and says why.
     fn withdraw_stale_restore(&mut self) {
         if self.confirm_restore.as_ref().is_some_and(|c| c.revision != self.revision()) {
@@ -5283,6 +5292,18 @@ mod tests {
         assert_eq!(ed.press_restore("a", Some("other".into())), None, "a branch switch withdraws confirmation");
         assert!(!ed.confirming_restore("a"));
         assert_eq!(ed.status.as_deref(), Some(RESTORE_STALE));
+
+        armed(&mut ed);
+        ed.git.branch = Some("main".into());
+        ed.withdraw_stale_branch();
+        assert!(ed.confirming_restore("a") && ed.status.is_none(), "polling the already-confirmed branch keeps it armed");
+        ed.git.branch = Some("other".into());
+        ed.withdraw_stale_branch();
+        assert!(!ed.confirming_restore("a") && ed.status.as_deref() == Some(RESTORE_STALE), "a polled switch reports why it withdrew");
+        ed.status = None;
+        ed.git.branch = Some("third".into());
+        ed.withdraw_stale_branch();
+        assert!(ed.status.is_none(), "a polled switch stays silent when nothing is armed");
 
         armed(&mut ed);
         ed.add_frame(&db, 120.0, 80.0, "Mine");

@@ -72,16 +72,17 @@ fn restoring_a_commit_is_an_uncommitted_change_and_keeps_uncommitted_edits() {
     commit(&root, "Second");
     let revision = || db.revision(&id).expect("revision").expect("design");
 
-    let restored = db.restore_commit(&id, &first, revision()).expect("restore");
+    let restored = db.restore_commit(&id, &first, revision(), Some("main")).expect("restore");
     assert_eq!((restored.document.nodes.len(), restored.kept), (1, None));
     sync(&db);
     let history = log(&root, "checkout");
     assert_eq!((history.commits.len(), history.changes), (2, Changes::Uncommitted));
 
     insert(&db, &id, frame("Never committed"));
-    assert!(db.restore_commit(&id, &first, revision() - 1).is_err(), "a stale revision is refused");
+    assert!(db.restore_commit(&id, &first, revision() - 1, Some("main")).is_err(), "a stale revision is refused");
+    assert!(matches!(db.restore_commit(&id, &first, revision(), Some("other")), Err(crate::DbError::Conflict { .. })), "a stale branch is refused");
     let second = history.commits[0].hash.clone();
-    let restored = db.restore_commit(&id, &second, revision()).expect("restore");
+    let restored = db.restore_commit(&id, &second, revision(), Some("main")).expect("restore");
     let kept = restored.kept.expect("copy");
     let copy = db.list(Listing::Active).expect("designs").into_iter().find(|d| d.name == kept).expect("in the library");
     assert!(db.get(&copy.id).expect("copy").document.to_json().contains("Never committed"));
@@ -129,7 +130,7 @@ fn restoring_brings_back_replaced_images_and_leaves_other_designs_theirs() {
     std::fs::write(&file, b"uncommitted").expect("replace again");
     sync(&db);
     let revision = db.revision(&id).expect("revision").expect("design");
-    let restored = db.restore_commit(&id, &first, revision).expect("restore");
+    let restored = db.restore_commit(&id, &first, revision, Some("main")).expect("restore");
     let kept = restored.kept.expect("the uncommitted picture is kept");
     sync(&db);
     let copy = db.list(Listing::Active).expect("designs").into_iter().find(|d| d.name == kept).expect("copy").id;
