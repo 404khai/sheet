@@ -33,8 +33,8 @@ export const messages = {
   'Resume snowfall': ['눈 다시 내리기', '雪を再開', '继续下雪'],
 
   // Hero and editor tour
-  'Design#hero': ['코딩 에이전트와', 'コーディングエージェントと', '与你的编程'],
-  ' with your#hero': ['', '', '智能体'],
+  'Design#hero': ['코딩 에이전트와', 'コーディングエージェントと', '与编程智能体'],
+  ' with your#hero': ['', '', ''],
   'coding agent.#hero': ['함께 디자인하세요.', '一緒にデザイン。', '一起设计。'],
   'Sheet is an open-source canvas for designing interfaces. Ask your agent for a layout, then edit every layer by hand.': ['Sheet은 인터페이스 디자인을 위한 오픈소스 캔버스입니다. 에이전트에게 레이아웃을 요청한 뒤 모든 레이어를 직접 편집하세요.', 'Sheetはインターフェイスをデザインするためのオープンソースのキャンバスです。エージェントにレイアウトを頼み、すべてのレイヤーを自分の手で編集できます。', 'Sheet 是用于界面设计的开源画布。让智能体生成布局，然后亲手编辑每个图层。'],
   'or': ['또는', 'または', '或'],
