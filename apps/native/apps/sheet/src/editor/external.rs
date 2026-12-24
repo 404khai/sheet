@@ -59,6 +59,7 @@ impl Editor {
             return false;
         }
         self.design = next.head;
+        self.withdraw_stale_restore();
         if let Some(page) = page {
             self.agent_motion.clear();
             self.stop_motion();

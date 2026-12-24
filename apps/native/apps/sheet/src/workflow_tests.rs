@@ -201,6 +201,122 @@ fn history_follows_git_and_puts_a_commit_back_after_confirming() {
 }
 
 #[test]
+fn restoring_a_commit_asks_again_when_an_outside_edit_arrives_after_the_first_press() {
+    use sheet_db::{Applied, repository::projects::Scope};
+    use sheet_model::{Operation, Transaction, html::Target};
+    let tmp = tempfile::tempdir().expect("project");
+    let library = tempfile::tempdir().expect("library");
+    let path = library.path().join("sheet.db");
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git").current_dir(tmp.path())
+            .args(["-c", "user.name=Sheet Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+            .args(args).output().expect("git");
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    let mut app = App::init_at(path.clone(), true);
+    let (wake, ready) = std::sync::mpsc::channel();
+    app.external_edits.on_ready(move || { let _ = wake.send(()); });
+    app.create_named("Checkout");
+    let id = app.editor().expect("editor").design.id.clone();
+    app.with_editor(|ed, db| {
+        let project = db.open_project(tmp.path()).expect("open");
+        db.add_to_project(&id, &project.root).expect("add");
+        ed.add_frame(db, 320., 160., "First");
+        db.sync_projects(Scope::Edits).expect("sync");
+    });
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "First"]);
+    app.with_editor(|ed, db| {
+        ed.add_frame(db, 320., 160., "Second");
+        ed.set_right(db, crate::editor::RightTab::History);
+    });
+    let settle = |app: &mut App, done: &dyn Fn(&App) -> bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.git_job.is_some() || !done(app) {
+            let ed = app.editor().expect("editor");
+            assert!(std::time::Instant::now() < end, "{:?} {:?}", ed.git.read, ed.status);
+            crate::repository::poll(app, &mut rune::Tx::default());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let first = |app: &App| match &app.editor()?.git.read { Some(Ok(Some(log))) => log.commits.first().cloned(), _ => None };
+    settle(&mut app, &|a| first(a).is_some());
+    let restore = format!("history/restore/{}", first(&app).expect("commit").hash);
+
+    let agent = sheet_db::Db::open_worker(&path).expect("second connection");
+    let saved = || agent.current_design(&id).expect("design");
+    let append = || {
+        let (summary, doc) = saved();
+        let plan = doc.import_html("<main style='width:120px;height:100px'>Agent</main>", Target::Append { parent: None }).expect("import");
+        let added = plan.roots[0].clone();
+        let applied = agent.apply(&id, summary.revision, &Transaction::new("Append", plan.operations), "Claude");
+        assert!(matches!(applied, Ok(Applied::Applied { .. })));
+        added
+    };
+    let notice = |rt: &rune::Runtime<App>| rt.state.editor().and_then(|ed| ed.status.clone()).unwrap_or_default();
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.update(|app, tx| { crate::poll(app, 0., tx); });
+    rt.frame(0.);
+
+    // The agent's edit is on screen before the second press.
+    rt.click(&restore);
+    let added = append();
+    rt.update(|app, tx| { crate::poll(app, 0.1, tx); });
+    ready.recv_timeout(std::time::Duration::from_secs(5)).expect("agent edit laid out");
+    rt.update(|app, tx| { crate::poll(app, 0.2, tx); });
+    assert!(rt.state.editor().is_some_and(|ed| ed.doc.nodes.contains_key(&added)), "the agent's layer is on screen");
+    let withdrawn = notice(&rt);
+    rt.frame(0.216);
+    rt.click(&restore);
+    settle(&mut rt.state, &|_| true);
+    assert!(saved().1.nodes.contains_key(&added), "the second press replaced work that was never reviewed");
+    assert!(withdrawn.contains("Review"), "{withdrawn}");
+
+    // That press armed again. The next edit lands before the editor reads it.
+    let unread = append();
+    rt.click(&restore);
+    settle(&mut rt.state, &|_| true);
+    assert!(saved().1.nodes.contains_key(&unread), "the store refuses the older revision");
+    assert!(notice(&rt).contains("Review"), "{}", notice(&rt));
+    rt.state.with_editor(|ed, db| assert!(ed.reload(db)));
+
+    // A rename keeps the confirmation, and restoring keeps the new name.
+    rt.frame(0.232);
+    rt.click(&restore);
+    agent.rename(&id, "Billing").expect("another window renames the design");
+    rt.state.with_editor(|ed, db| assert!(ed.refresh_name(db, &mut false)));
+    rt.frame(0.248);
+    rt.click(&restore);
+    settle(&mut rt.state, &|_| true);
+    let (summary, doc) = saved();
+    assert_eq!((doc.roots.len(), summary.name.as_str()), (1, "Billing"), "{}", notice(&rt));
+    assert!(notice(&rt).starts_with("Restored “First”"), "{}", notice(&rt));
+
+    // An edit of one's own withdraws it too.
+    rt.state.with_editor(|ed, db| ed.set_right(db, crate::editor::RightTab::History));
+    rt.frame(0.264);
+    rt.click(&restore);
+    rt.state.with_editor(|ed, db| ed.transact(db, Transaction::new("Name", vec![Operation::PageSetName { name: Some("Mine".into()) }])));
+    rt.frame(0.28);
+    rt.click(&restore);
+    settle(&mut rt.state, &|_| true);
+    assert_eq!(saved().1.metadata.page_one_name.as_deref(), Some("Mine"));
+
+    // So does switching branches, even with the same files.
+    let hash = restore.trim_start_matches("history/restore/");
+    let ed = rt.state.editor_mut().expect("editor");
+    assert!(ed.confirming_restore(hash));
+    git(&["switch", "-q", "-c", "other"]);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !crate::repository::follow_branch(ed) {
+        assert!(std::time::Instant::now() < end, "{:?}", ed.git.branch);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!ed.confirming_restore(hash));
+}
+
+#[test]
 fn quiet_home_and_editor_request_no_poll_or_redraw_after_a_notice_expires() {
     let mut app = App::init_at(":memory:".into(), true);
     let step = |app: &mut App, clock| {

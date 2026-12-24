@@ -247,8 +247,9 @@ pub struct Editor {
     /// The open project a library-only design could move to.
     pub nearby_project: Option<sheet_db::repository::projects::Project>,
     pub visual_review: Option<crate::repository::VisualReview>,
-    /// A commit whose Restore was pressed once; the second press restores.
-    pub confirm_restore: Option<String>,
+    /// A commit whose Restore was pressed once; the second press restores, but only onto the
+    /// work that was reviewed at the first.
+    confirm_restore: Option<RestoreConfirmation>,
     pub comments: Vec<sheet_db::Comment>,
     pub comment_ui: crate::comments::ReviewUi,
     pub comment_draft: TextEdit,
@@ -382,6 +383,14 @@ pub struct Editor {
     pub created_here: bool,
 }
 
+/// What pressing Restore a second time does: `commit` replaces the design as it was at `revision`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreConfirmation {
+    pub commit: String,
+    pub revision: i64,
+}
+
+pub const RESTORE_STALE: &str = "The design changed after you pressed Restore, so the commit was not restored. Review the newer work, then press Restore again.";
 const SUPERSEDED: &str = "This edit was superseded by a change from another client. The newer work was kept.";
 
 /// A layer a drawing tool makes: where it goes (page points), whether it takes that size or
@@ -1086,6 +1095,33 @@ impl Editor {
                 self.git.stale = true;
             }
             _ => {}
+        }
+    }
+
+    /// Whether the next press of Restore on `commit` replaces what is open.
+    pub fn confirming_restore(&self, commit: &str) -> bool {
+        self.confirm_restore.as_ref().is_some_and(|c| c.commit == commit && c.revision == self.revision())
+    }
+
+    /// The first press on `commit` asks; the second takes the confirmation to restore with.
+    pub fn press_restore(&mut self, commit: &str) -> Option<RestoreConfirmation> {
+        if self.confirming_restore(commit) {
+            return self.confirm_restore.take();
+        }
+        self.confirm_restore = Some(RestoreConfirmation { commit: commit.to_owned(), revision: self.revision() });
+        None
+    }
+
+    pub fn withdraw_restore(&mut self) {
+        self.confirm_restore = None;
+    }
+
+    /// Withdraws a confirmation given for work that someone else has since changed, and says why.
+    fn withdraw_stale_restore(&mut self) {
+        if self.confirm_restore.as_ref().is_some_and(|c| c.revision != self.revision()) {
+            self.confirm_restore = None;
+            self.status = Some(RESTORE_STALE.into());
+            self.status_seen = None;
         }
     }
 
@@ -2210,6 +2246,7 @@ impl Editor {
         self.agent_motion.clear();
         self.agent_motion.land();
         self.parked = true;
+        self.confirm_restore = None;
         self.shader_plan = None;
         if !self.shader_frames.is_empty() {
             self.shader_frames = sheet_render::Frames::default();
@@ -2848,6 +2885,7 @@ impl Editor {
         }
         self.design.revision = revision;
         self.status = None;
+        self.withdraw_stale_restore();
         self.stop_motion();
         self.doc = document;
         self.reset_page(display.page);
@@ -2858,6 +2896,7 @@ impl Editor {
     pub(crate) fn accept_commit(&mut self, db: &Db, revision: i64, document: Arc<Document>) {
         self.design.revision = revision;
         self.status = None;
+        self.confirm_restore = None;
         self.accept_document(document);
         self.remember_comment_positions(db);
     }
@@ -5206,6 +5245,38 @@ mod tests {
         ed.select(Some(a.clone()));
         ed.cycle_frame(false);
         assert_eq!(ed.selected.as_deref(), Some(c.as_str()));
+    }
+
+    #[test]
+    fn a_restore_confirmation_covers_one_commit_at_the_revision_on_screen() {
+        let (db, mut ed) = editor();
+        let armed = |ed: &mut Editor| {
+            ed.status = None;
+            ed.withdraw_restore();
+            assert_eq!(ed.press_restore("a"), None, "the first press only asks");
+            assert!(ed.confirming_restore("a") && !ed.confirming_restore("b"));
+        };
+        armed(&mut ed);
+        assert_eq!(ed.press_restore("b"), None, "another commit asks for itself");
+        assert_eq!(ed.press_restore("b"), Some(RestoreConfirmation { commit: "b".into(), revision: ed.revision() }));
+        assert!(!ed.confirming_restore("b"), "a confirmation is used once");
+
+        armed(&mut ed);
+        ed.add_frame(&db, 120.0, 80.0, "Mine");
+        assert!(!ed.confirming_restore("a") && ed.status.is_none(), "one's own edit needs no notice: {:?}", ed.status);
+
+        armed(&mut ed);
+        let agent = Transaction::new("Agent", vec![Operation::PageSetName { name: Some("Agent".into()) }]);
+        db.apply(&ed.design.id, ed.revision(), &agent, "agent").expect("agent edit");
+        assert!(ed.reload(&db));
+        assert!(!ed.confirming_restore("a"));
+        assert_eq!(ed.status.as_deref(), Some(RESTORE_STALE));
+        assert_eq!(ed.press_restore("a"), None, "the newer work is confirmed separately");
+
+        armed(&mut ed);
+        ed.park();
+        ed.reactivated();
+        assert!(!ed.confirming_restore("a"), "leaving the design withdraws it");
     }
 
     #[test]

@@ -16,7 +16,7 @@ use sheet_render::capture::{decode_png, review};
 
 use crate::{
     App, Screen,
-    editor::RightTab,
+    editor::{RESTORE_STALE, RightTab},
     icons::{icon, solid},
     menu::{Item, Menu},
     theme::{Theme, ty},
@@ -68,7 +68,12 @@ pub fn follow(root: Option<&Path>, branch: &mut Option<String>, checked: &mut Op
 }
 
 pub fn follow_branch(ed: &mut crate::editor::Editor) -> bool {
-    follow(ed.files.as_ref().map(|f| f.root.as_path()), &mut ed.git.branch, &mut ed.git.branch_checked)
+    let changed = follow(ed.files.as_ref().map(|f| f.root.as_path()), &mut ed.git.branch, &mut ed.git.branch_checked);
+    if changed {
+        // Restoring was confirmed for the other branch's files, even if this one's are the same.
+        ed.withdraw_restore();
+    }
+    changed
 }
 
 /// Which designs of a project have uncommitted changes, for the dots beside their names.
@@ -390,16 +395,17 @@ pub fn compare_now(app: &mut App, commit: Commit) {
 
 /// Puts `commit` back on the second press; the first asks.
 pub fn restore(app: &mut App, commit: Commit) {
-    let Some(ed) = app.editor_mut() else { return };
-    if ed.confirm_restore.as_ref() != Some(&commit.hash) {
-        ed.confirm_restore = Some(commit.hash);
-        return;
-    }
-    ed.confirm_restore = None;
+    // Text still being edited is part of the work to confirm replacing.
     app.with_editor(|ed, db| ed.commit_canvas_text(db));
-    let Some((id, revision)) = app.editor().map(|e| (e.design.id.clone(), e.revision())) else { return };
+    let Some(ed) = app.editor_mut() else { return };
+    let Some(confirmed) = ed.press_restore(&commit.hash) else { return };
+    let id = ed.design.id.clone();
     run(app, "Restoring…", move |db| {
-        let restored = db.restore_commit(&id, &commit.hash, revision).map_err(|e| e.to_string())?;
+        let restored = db.restore_commit(&id, &confirmed.commit, confirmed.revision).map_err(|e| match e {
+            // Another client's write landed before this editor read it.
+            sheet_db::DbError::Conflict { .. } => RESTORE_STALE.into(),
+            e => e.to_string(),
+        })?;
         Ok(Done::Restored { subject: commit.subject, restored })
     });
 }
