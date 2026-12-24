@@ -63,6 +63,12 @@ impl Fixture {
             .expect("run the installed app")
     }
 
+    /// What Rune wrote while it swapped the folders.
+    fn log(&self) -> String {
+        let updates = if cfg!(windows) { "home/Sheet/updates/apply.log" } else { "home/.cache/sheet/updates/apply.log" };
+        fs::read_to_string(self.temp.path().join(updates)).unwrap_or_else(|error| format!("no apply.log ({error})"))
+    }
+
     fn installed(&self) -> String {
         // The folder is briefly missing while it is swapped.
         fs::read_to_string(self.root.join("LICENSE")).unwrap_or_default()
@@ -76,7 +82,7 @@ fn quitting_installs_the_signed_release() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let started = Instant::now();
     while fixture.installed() != "new" {
-        assert!(started.elapsed() < Duration::from_secs(60), "the update was not installed");
+        assert!(started.elapsed() < Duration::from_secs(60), "the update was not installed\n{}{}", String::from_utf8_lossy(&output.stderr), fixture.log());
         std::thread::sleep(Duration::from_millis(50));
     }
     let version = Command::new(fixture.root.join(APP)).output().expect("run the new app");
