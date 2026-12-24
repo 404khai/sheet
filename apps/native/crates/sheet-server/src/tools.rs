@@ -11,6 +11,7 @@ use sheet_model::{Document, Node, Operation, Transaction};
 
 use sheet_render::ImageFormat;
 
+use crate::budget;
 use crate::canvas_tools::{check_selection_args, discovery, selection_guard};
 use crate::presence::{Activity, Agent, Commit, FramePlacement, Intent, Phase, Presence, Target as CanvasTarget};
 
@@ -136,13 +137,7 @@ fn refuse_draft(args: &Value) -> Result<(), ToolError> {
 /// rather than as one JSON text block.
 pub const CONTENT_KEY: &str = "$content";
 
-/// Large documents are already serializable. Building a second tree of JSON
-/// values before encoding it duplicates every key, style and string.
-fn document_block(value: &impl serde::Serialize) -> Out {
-    let mut out = json!({ CONTENT_KEY: [{ "type": "text" }] });
-    out[CONTENT_KEY][0]["text"] = Value::String(serde_json::to_string(value)?);
-    Ok(out)
-}
+
 
 /// A file name from a design name, as the TS export names its downloads.
 fn slug(name: &str) -> String {
@@ -238,12 +233,7 @@ fn check_subtree_root(doc: &Document, root: &str) -> Result<(), ToolError> {
     Ok(())
 }
 
-fn subtree(doc: &Document, root: &str) -> Result<Document, ToolError> {
-    check_subtree_root(doc, root)?;
-    let index = doc.index();
-    let ids = std::iter::once(root.to_owned()).chain(doc.descendants(&index, root));
-    Ok(doc.project(vec![root.to_owned()], ids))
-}
+
 
 /// Where `exportDesign` may write: an absolute path in a folder that already exists.
 pub(super) fn export_path(raw: &str) -> Result<std::path::PathBuf, ToolError> {
@@ -727,9 +717,15 @@ impl Call<'_> {
                 if args.get("nodeIds").is_some() && (root.is_some() || args["nodesOnly"] == false || discovery::paging_requested(args)) {
                     return Err(ToolError("For exact `nodeIds`, omit rootId, nodesOnly:false and paging options.".into()));
                 }
-                if !nodes_only && discovery::paging_requested(args) {
+                if !nodes_only && ["limit", "cursor"].iter().any(|key| args.get(key).is_some()) {
                     return Err(ToolError("Pass `nodesOnly:true` and `rootId` for a paged inspection.".into()));
                 }
+                if nodes_only && args.get("fields").is_some() {
+                    return Err(ToolError("`nodesOnly` and `nodeIds` already return only nodes. Omit `fields`, or omit them to choose fields.".into()));
+                }
+                // Checked first, so a bad request fails even when nothing changed.
+                let fields = budget::parse_fields(args)?;
+                let max = if nodes_only { None } else { budget::limit(args)? };
                 if let Some(previous) = args.get("ifChangedSince") {
                     let previous = previous.as_i64().filter(|rev| *rev >= 0).ok_or("Pass a non-negative `ifChangedSince` revision.")?;
                     if previous == revision && args.get("cursor").is_none() {
@@ -742,23 +738,29 @@ impl Call<'_> {
                     }
                 }
                 if nodes_only { return discovery::read_nodes(&document, revision, args); }
-                let document = match root {
-                    Some(root) => Arc::new(subtree(&document, root)?),
-                    None => document,
-                };
+                if let Some(root) = root {
+                    check_subtree_root(&document, root)?;
+                }
+                let index = root.map(|_| document.index());
+                let scoped = budget::ScopedDocument::new(&document, index.as_deref(), root, fields.as_deref());
+                let capacity = scoped.estimated_bytes();
                 #[derive(serde::Serialize)]
                 #[serde(rename_all = "camelCase")]
                 struct Ready<'a> {
                     status: &'static str,
                     design_id: &'a str,
-                    name: String,
+                    name: &'a str,
                     revision: i64,
-                    document: &'a Document,
+                    document: budget::ScopedDocument<'a>,
                 }
-                document_block(&Ready { status: "ready", design_id: id, name, revision, document: &document })
+                match budget::serialize_bounded(&Ready { status: "ready", design_id: id, name: &name, revision, document: scoped }, max, capacity)? {
+                    Ok(block) => Ok(block),
+                    Err(bytes) => budget::too_large(&document, revision, args, bytes, max.unwrap_or(0), "Scope with rootId, choose fields, page one subtree with nodesOnly, or raise maxBytes."),
+                }
             }
             "getWebHTML" => {
                 let (document, revision) = load(db, str_arg(args, "designId")?)?;
+                let max = budget::limit(args)?;
                 let html = match discovery::optional_id(args, "rootId")? {
                     Some(root) => {
                         check_subtree_root(&document, root)?;
@@ -766,11 +768,31 @@ impl Call<'_> {
                     }
                     None => document.to_html(),
                 };
+                if let Some(max) = max {
+                    let bytes = budget::reply_json_bytes("html", revision, &html);
+                    if bytes > max {
+                        return budget::too_large(&document, revision, args, bytes, max, "Scope with rootId, or raise maxBytes.");
+                    }
+                }
                 Ok(json!({ "revision": revision, "html": html }))
             }
             "getWebCSS" => {
                 let (document, revision) = load(db, str_arg(args, "designId")?)?;
-                Ok(json!({ "revision": revision, "css": document.to_css() }))
+                let max = budget::limit(args)?;
+                let css = match discovery::optional_id(args, "rootId")? {
+                    Some(root) => {
+                        check_subtree_root(&document, root)?;
+                        crate::web_export::scoped_css(&document, root)
+                    }
+                    None => document.to_css(),
+                };
+                if let Some(max) = max {
+                    let bytes = budget::reply_json_bytes("css", revision, &css);
+                    if bytes > max {
+                        return budget::too_large(&document, revision, args, bytes, max, "Scope with rootId, or raise maxBytes.");
+                    }
+                }
+                Ok(json!({ "revision": revision, "css": css }))
             }
             "applyWebTransaction" => self.apply_web_transaction(args),
             "getPlayState" => {

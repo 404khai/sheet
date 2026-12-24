@@ -103,6 +103,11 @@ pub fn export(
     Ok(Export { code, fonts, warnings })
 }
 
+/// Serializes only the rules and variables that `root`'s subtree can use, without cloning `doc`.
+pub(crate) fn scoped_css(doc: &Document, root: &str) -> String {
+    projection::scoped_css(doc, root)
+}
+
 /// Check the same active text styles as an HTML export, without reading any image assets.
 pub fn font_requirements(doc: &Document, root: Option<&str>, embed_fonts: bool) -> Result<Vec<FontRequirement>, String> {
     let projected = project(doc, root, false)?;

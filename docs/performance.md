@@ -36,6 +36,28 @@ Elapsed time starts immediately before launching Claude and ends when the final 
 | **Meridian** (1440×900 editorial landing page) | `bd8cece9` (baseline) | 119.4s | 428,116 | 10,389 | 15 | 0 |
 | **Meridian** (1440×900) | `aa79c2c1` | — *(parallel run)* | **134,151** | 7,030 | 3 | 0 |
 
+### MCP response sizes
+
+`apps/native/scripts/mcp-tokens.py` builds one three-frame design (24 cards each, the same `:root` tokens sent with each frame) and counts the characters of each response. It makes no model calls. Four characters are roughly one token. Pass a second `sheet-mcp` to compare two builds:
+
+```sh
+cd apps/native
+cargo build --locked --release -p sheet-server
+python3 scripts/mcp-tokens.py target/release/sheet-mcp
+```
+
+Measured on Linux x64 on 24 December 2026, against `35dd1f8`:
+
+| Read | Before | After |
+| --- | ---: | ---: |
+| `getWebDocument`, whole design | 94,494 | 94,494 |
+| Only its stylesheets (`fields`) | 94,494 | 7,150 |
+| With `maxBytes: 8192` | 94,494 *(option refused)* | 466 |
+| `getWebCSS`, whole design | 3,002 | 1,096 |
+| `getWebCSS` for one frame (`rootId`) | 3,002 | 532 |
+| `exportDesign` TSX | 21,383 | 20,445 |
+| `tools/list` | 24,418 | 24,801 |
+
 ### Reproduce the Signal benchmark
 
 ```sh
