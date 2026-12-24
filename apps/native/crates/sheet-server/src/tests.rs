@@ -2530,6 +2530,60 @@ fn comment_context_describes_one_revision_while_another_agent_writes() {
 }
 
 #[test]
+fn repeated_section_rewrites_keep_comments_ids_and_one_copy_of_the_rules() {
+    let dir = tempfile::tempdir().expect("directory");
+    let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    let run = |name: &str, args: Value| {
+        let (reply, failed) = call(addr, &sid, name, args);
+        assert!(!failed, "{name}: {reply}");
+        reply
+    };
+    let design = run("createDesign", json!({"name": "Rewrites"}))["id"].clone();
+    let section = |ids: [&str; 3], edit: usize| format!(
+        "<style>.card{{padding:{edit}px}}</style><section data-name='Plans' data-sheet-node='{}'>\
+         <div class='card' data-name='Card' data-sheet-node='{}'><h2 data-name='Title' data-sheet-node='{}'>Pro {edit}</h2></div></section>",
+        ids[0], ids[1], ids[2],
+    );
+    let first = run("writeHtml", json!({"designId": design, "html": section(["", "", ""], 0), "cssScope": "local"}));
+    let named = |reply: &Value, name: &str| reply["namedIds"][name].as_str().unwrap_or_default().to_owned();
+    let [plans, card, title] = ["Plans", "Card", "Title"].map(|name| named(&first, name));
+    run("createComment", json!({"designId": design, "nodeId": title, "body": "Shorter name?"}));
+    let document = || run("getWebDocument", json!({"designId": design}));
+    let before = document();
+    let ids = |read: &Value| read["document"]["nodes"].as_object().expect("nodes").keys().cloned().collect::<Vec<_>>();
+    // A comment elsewhere names a layer this section does not own.
+    let aside = run("writeHtml", json!({"designId": design, "html": "<aside>Aside</aside>"}))["rootIds"][0].clone();
+
+    for edit in 1..=5 {
+        let reply = run("writeHtml", json!({
+            "designId": design, "replaceId": plans, "html": section([&plans, &card, &title], edit), "cssScope": "local",
+        }));
+        assert_eq!(reply["rootIds"], json!([plans]), "edit {edit}");
+        assert_eq!([named(&reply, "Card"), named(&reply, "Title")], [card.clone(), title.clone()]);
+    }
+    let css = run("getWebCSS", json!({"designId": design}))["css"].as_str().expect("css").to_owned();
+    assert_eq!(css.matches(".card").count(), 1, "{css}");
+    assert!(css.contains("padding:5px"), "{css}");
+    let html = run("getWebHTML", json!({"designId": design}))["html"].as_str().expect("html").to_owned();
+    assert!(html.contains(&format!("data-sheet-node=\"{title}\"")) && html.contains("Pro 5"), "{html}");
+    let threads = run("listComments", json!({"designId": design, "includeHtml": true}));
+    let thread = &threads.as_array().or_else(|| threads["comments"].as_array()).expect("threads")[0];
+    assert_eq!(thread["nodeExists"], true, "{thread}");
+    assert!(thread["html"].as_str().is_some_and(|html| html.contains("Pro 5")), "{thread}");
+
+    // The section cannot claim the aside.
+    let reply = run("writeHtml", json!({
+        "designId": design, "replaceId": plans, "cssScope": "local",
+        "html": format!("<section><b data-name='Taken' data-sheet-node={aside}>Taken</b></section>"),
+    }));
+    assert_ne!(named(&reply, "Taken"), aside.as_str().expect("aside"));
+    let after = document();
+    assert!(ids(&after).iter().any(|id| *id == aside), "{after}");
+    assert!(ids(&before).contains(&plans) && ids(&after).contains(&plans));
+}
+
+#[test]
 fn reads_stay_lean_unless_more_is_asked_for() {
     let dir = tempfile::tempdir().expect("directory");
     let addr = crate::spawn("127.0.0.1:0", dir.path().join("sheet.db"), Default::default()).expect("server");
