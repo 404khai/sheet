@@ -131,6 +131,7 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 | `insertShader` | `designId`, `shader` | `parentId`, `pageId`, `width`, `height`, `left`, `top`, `params` |
 | `styleShader` | `designId`, `nodeId` | `width`, `height`, `params` |
 | `listAssets` | — | `designId` |
+| `uploadAsset` | `designId`, `name`, `data` | — |
 
 ## Review and delivery
 

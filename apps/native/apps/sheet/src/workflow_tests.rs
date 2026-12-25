@@ -353,6 +353,65 @@ fn restoring_a_commit_asks_again_when_an_outside_edit_arrives_after_the_first_pr
 }
 
 #[test]
+fn an_open_assets_tab_follows_mcp_uploads_without_a_canvas_edit() {
+    let dir = tempfile::tempdir().expect("library");
+    let path = dir.path().join("sheet.db");
+    let mut app = App::init_at(path.clone(), true);
+    app.create();
+    let ed = app.editor().expect("editor");
+    let design = ed.design.id.clone();
+    let revision = ed.revision();
+    let mut rt = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::default());
+    rt.frame(0.);
+    show_layers(&mut rt);
+    rt.click("left-tabs/assets");
+    rt.frame(0.016);
+    assert!(rt.find("assets").is_some());
+    rt.update(|app, tx| { crate::poll(app, 0., tx); });
+
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(2, 3).write_to(&mut png, image::ImageFormat::Png).expect("encode PNG");
+    let request = serde_json::json!({
+        "jsonrpc":"2.0", "id":1, "method":"tools/call",
+        "params":{"name":"uploadAsset","arguments":{
+            "designId":design, "name":"tile.png", "data":sheet_db::b64::encode(png.get_ref())
+        }}
+    });
+    let mut response = Vec::new();
+    sheet_server::serve_stdio(path.clone(), Default::default(), request.to_string().as_bytes(), &mut response).expect("MCP");
+    let reply: serde_json::Value = serde_json::from_slice(&response).expect("reply");
+    let receipt: serde_json::Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().expect("receipt")).expect("upload");
+    let asset = receipt["id"].as_str().expect("id");
+    rt.update(|app, tx| { assert!(crate::poll(app, 3., tx)); });
+    rt.frame(0.016);
+    assert!(rt.find(&format!("asset/{asset}")).is_some());
+    assert_eq!(rt.state.editor().expect("editor").revision(), revision);
+
+    let other = sheet_db::Db::open_worker(&path).expect("worker");
+    let second = other.create("Other design").expect("other design");
+    other.create_live_asset(&second.id, "other.png", "image/png", png.get_ref()).expect("other upload");
+    rt.state.with_editor(|ed, db| {
+        let mut changed = false;
+        assert!(ed.refresh_open_assets(db, &mut changed));
+        assert!(!changed, "an upload elsewhere must not redraw this design's list");
+        assert_eq!(ed.assets.len(), 1);
+        ed.global_assets = true;
+        ed.refresh_assets(db);
+        assert_eq!(ed.assets.len(), 2);
+        ed.global_assets = false;
+        ed.refresh_assets(db);
+        assert_eq!(ed.assets.len(), 1);
+    });
+    rt.state.open(&second.id);
+    other.delete_asset(asset).expect("remove while parked");
+    rt.update(|app, tx| { crate::poll(app, 6., tx); });
+    rt.state.open(&design);
+    let ed = rt.state.editor().expect("reopened");
+    assert!(ed.assets.is_empty());
+    assert_eq!(ed.revision(), revision);
+}
+
+#[test]
 fn quiet_home_and_editor_request_no_poll_or_redraw_after_a_notice_expires() {
     let mut app = App::init_at(":memory:".into(), true);
     let step = |app: &mut App, clock| {

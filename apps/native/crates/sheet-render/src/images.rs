@@ -792,6 +792,22 @@ pub fn percent_decode(s: &str) -> Vec<u8> {
     out
 }
 
+/// Confirm that an uploaded raster can be drawn by the same decoder as `load`.
+/// A header probe alone can succeed on a truncated file.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn validate_raster(bytes: &[u8], max_side: u32, max_pixels: u64) -> Result<(u32, u32), ImageError> {
+    let limits = IMAGE_LIMITS
+        .with_max_source_side(max_side)
+        .with_max_source_pixels(max_pixels)
+        .with_max_source_alloc(128 * 1024 * 1024);
+    let (w, h) = natural_size(bytes)?;
+    if w == 0 || h == 0 || w > max_side || h > max_side || u64::from(w) * u64::from(h) > max_pixels {
+        return Err(ImageError("Image dimensions exceed the upload limits.".into()));
+    }
+    rune::raster_rgba_contain(bytes, MAX_SIDE, MAX_SIDE, limits)?;
+    Ok((w, h))
+}
+
 pub fn natural_size(bytes: &[u8]) -> Result<(u32, u32), ImageError> {
     let (info, format) = rune::probe_raster_with_format(bytes, IMAGE_LIMITS)?;
     if !matches!(format, RasterFormat::Png | RasterFormat::Jpeg | RasterFormat::Gif | RasterFormat::Webp) {

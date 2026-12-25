@@ -665,6 +665,70 @@ fn drafts_and_versions_are_gone_and_a_named_draft_never_reaches_the_design() {
 }
 
 #[test]
+fn upload_asset_belongs_to_one_live_design_and_leaves_the_canvas_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).unwrap();
+    let design = db.create("Artwork").unwrap().id;
+    let other = db.create("Other").unwrap().id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).unwrap();
+    let sid = client(addr, "codex");
+    let revision = db.revision(&design).unwrap();
+    let stamp = db.asset_stamp().unwrap();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(24, 12).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let bytes = png.into_inner();
+    let args = json!({"designId":design,"name":"  Cover  ","data":sheet_db::b64::encode(&bytes)});
+    let upload = |args: &Value| call(addr, &sid, "uploadAsset", args.clone());
+    let (saved, err) = upload(&args);
+    assert!(!err, "{saved}");
+    let id = saved["id"].as_str().unwrap();
+    assert_eq!(saved, json!({"id":id,"name":"Cover","mediaType":"image/png","size":bytes.len(),
+        "url":format!("/api/asset/{id}"),"width":24,"height":12}));
+    assert_eq!(db.asset_bytes(id).unwrap().unwrap().1, bytes);
+    assert!(db.asset_stamp().unwrap() > stamp);
+    assert_eq!(db.revision(&design).unwrap(), revision);
+    assert_eq!(call(addr, &sid, "listAssets", json!({"designId":other})).0, json!([]));
+    let listed = call(addr, &sid, "listAssets", json!({"designId":design})).0;
+    assert_eq!(listed[0]["url"], saved["url"]);
+
+    for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg, image::ImageFormat::WebP] {
+        let mut file = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(24, 12).write_to(&mut file, format).unwrap();
+        let encoded = file.into_inner();
+        let stamp = db.asset_stamp().unwrap();
+        let truncated = sheet_db::b64::encode(&encoded[..encoded.len() - 2]);
+        assert!(upload(&json!({"designId":design,"name":"Broken","data":truncated})).1, "{format:?}");
+        assert_eq!(db.asset_stamp().unwrap(), stamp);
+        let (asset, err) = upload(&json!({"designId":design,"name":"Cover.png","data":sheet_db::b64::encode(&encoded)}));
+        assert!(!err, "{asset}");
+        assert_eq!(asset["mediaType"], format.to_mime_type());
+    }
+    assert_eq!(db.revision(&design).unwrap(), revision);
+
+    let stamp = db.asset_stamp().unwrap();
+    let mut wide = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(8193, 1).write_to(&mut wide, image::ImageFormat::Png).unwrap();
+    for (key, value) in [
+        ("data", json!(sheet_db::b64::encode(wide.get_ref()))),
+        ("designId", json!("missing")), ("name", json!("  ")), ("name", json!("bad\nname")),
+        ("name", json!("x".repeat(256))), ("data", json!("Zg===")), ("data", json!("aGVsbG8=")),
+        ("data", json!(format!("{}=", args["data"].as_str().unwrap()))),
+        ("data", json!(sheet_db::b64::encode(&bytes[..32]))),
+        ("data", json!("file:///tmp/cover.png")), ("data", json!("https://example.invalid/cover.png")),
+    ] {
+        let mut invalid = args.clone();
+        invalid[key] = value;
+        let (message, err) = upload(&invalid);
+        assert!(err, "{key}: {message}");
+        assert!(!message.to_string().contains(args["data"].as_str().unwrap()));
+    }
+    db.set_archived(&design, true).unwrap();
+    assert!(upload(&args).1);
+    assert_eq!(db.asset_stamp().unwrap(), stamp);
+}
+
+#[test]
 fn mcp_export_design_is_not_read_only() {
     let input = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
     let mut output = Vec::new();
