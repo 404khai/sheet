@@ -16,6 +16,7 @@ use crate::App;
 use crate::editor::{Editor, Gesture};
 use crate::icons::{icon, solid};
 use crate::menu::{Item, Menu};
+use sheet_icons::{Library, Variant};
 use crate::motion::Motion;
 use crate::props::{Paint, ShadowLayer, dimension, replace_drop_shadow, shadow_parts};
 use crate::theme::{Theme, mo, ty};
@@ -878,6 +879,9 @@ fn selection(t: &Theme, ed: &Editor, id: String, keys: &crate::shortcuts::Bindin
     if let Some(selection) = text_range::selection(t, ed, &id) {
         return body.child(selection.key("selection/text-range"));
     }
+    if let Some(style) = icon_style(t, ed, &id) {
+        body = body.child(style.key("selection/icon-style"));
+    }
     body = body.child(layout(t, ed, &target, text, svg).key("selection/layout"));
     if !svg && (!text || ed.target_style().is_some_and(|s| s.display.is_flex() || s.display.is_grid())) {
         body = body.child(auto_layout::section_view(t, ed, keys).key("selection/auto-layout"));
@@ -1399,12 +1403,56 @@ fn captioned(t: &Theme, caption: &str, field: El) -> El {
 
 /// A dropdown well: the current choice and a chevron; pressing it runs `open`, which opens a
 /// menu anchored to `key`.
-fn dropdown(t: &Theme, key: &'static str, text: String, help: &str, open: impl Fn(&mut App) + 'static) -> El {
+pub(crate) fn dropdown(t: &Theme, key: &'static str, text: String, help: &str, open: impl Fn(&mut App) + 'static) -> El {
     row().key(key).w_full().h(28.0).px(8.0).gap(6.0).items_center().radius(7.0).fill(t.field).border(1.0, t.field_edge)
         .focusable(true).label(help.to_owned()).cursor(Cursor::Pointer)
         .child(label(text, ty::SM, t.ink).truncate().grow(1.0).min_w(0.0))
         .child(icon("chevron-down", 10.0, t.muted_fg))
         .on_press(open)
+}
+
+fn icon_variant_name(variant: Variant) -> &'static str {
+    match variant {
+        Variant::Thin => tr!("Thin"),
+        Variant::Light => tr!("Light weight"),
+        Variant::Regular => tr!("Regular"),
+        Variant::Bold => tr!("Bold"),
+        Variant::Fill => tr!("Fill"),
+        Variant::Duotone => tr!("Duotone"),
+    }
+}
+
+/// The icon style control the Icons tab and a selected icon share.
+pub(crate) fn icon_variant_menu(t: &Theme, key: &'static str, chosen: Variant, library: Option<Library>, name: String, pick: fn(&mut App, Variant)) -> El {
+    dropdown(t, key, icon_variant_name(chosen).to_owned(), tr!("Icon style"), move |s: &mut App| {
+        let mut menu = Menu::new(key, move |s, id, _| {
+            if let Some(variant) = Variant::parse(id) {
+                pick(s, variant);
+            }
+        });
+        let sample = library.unwrap_or(Library::Phosphor);
+        for &v in sample.variants() {
+            let mut item = Item::new(v.id(), icon_variant_name(v)).checked(v == chosen).library_icon(sample, &name, v);
+            if library.is_none() && Library::ALL.into_iter().filter(|l| l.has(v)).count() == 1 {
+                item = item.detail(sample.label());
+            }
+            menu = menu.item(item);
+        }
+        s.open_menu(menu);
+    }).has_popup(rune::HasPopup::Menu)
+}
+
+/// The style of a selected library icon, when its library draws more than one.
+fn icon_style(t: &Theme, ed: &Editor, id: &str) -> Option<El> {
+    let node = ed.doc.nodes.get(id);
+    let (library, name) = sheet_icons::info(node)?;
+    (library.variants().len() > 1).then(|| {
+        row().w_full().px(12.0).py(10.0).gap(8.0).items_center().border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+            .child(label(tr!("Icon style"), ty::SM, t.muted_fg).grow(1.0))
+            .child(col().w(120.0).child(icon_variant_menu(t, "selection/icon-variant", sheet_icons::variant(node), Some(library), name, |s, v| {
+                s.with_editor(|e, db| e.set_icon_variant(db, v));
+            })))
+    })
 }
 
 /// Sets part `index` of the selection's `transition` or `animation` as one undo step.

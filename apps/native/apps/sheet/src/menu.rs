@@ -49,6 +49,7 @@ pub enum Tone {
 #[derive(Clone, Debug)]
 enum Mark {
     Glyph(&'static rune::Icon),
+    Library(sheet_icons::Library, String, sheet_icons::Variant),
     Agent(sheet_setup::Agent),
     #[cfg(target_os = "macos")]
     Tab(String),
@@ -79,6 +80,10 @@ impl Item {
     }
     pub fn icon(mut self, glyph: &'static rune::Icon) -> Item {
         self.mark = Some(Mark::Glyph(glyph));
+        self
+    }
+    pub fn library_icon(mut self, library: sheet_icons::Library, name: &str, variant: sheet_icons::Variant) -> Item {
+        self.mark = Some(Mark::Library(library, name.to_owned(), variant));
         self
     }
     pub fn agent(id: &'static str, agent: sheet_setup::Agent) -> Item {
@@ -481,6 +486,7 @@ fn item_row(t: &Theme, item: &Item, n: usize, menu: &Menu, _app: &App) -> El {
     if let Some(mark) = &item.mark {
         let glyph = match mark {
             Mark::Glyph(symbol) => rune::icon(symbol, 16.0).color(ink),
+            Mark::Library(lib, name, variant) => crate::icons::library_icon(*lib, name, *variant, 16.0, ink),
             Mark::Agent(agent) => agent_logo(*agent, 16.0, ink),
             #[cfg(target_os = "macos")]
             Mark::Tab(id) => el().size(16., 16.).center().children(crate::tabs::working_mark(

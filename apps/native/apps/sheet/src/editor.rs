@@ -218,6 +218,8 @@ pub struct Editor {
     pub icon_query: TextEdit,
     /// What the Icons tab shows: every library, one, or the design's own SVG icons.
     pub icon_filter: IconFilter,
+    /// The variant the Icons tab shows and inserts, where a library draws it.
+    pub icon_variant: sheet_icons::Variant,
     /// Draws the shaders on screen; its frames are what the canvas shows for them.
     pub player: sheet_shaders::Player,
     pub shader_frames: sheet_render::Frames,
@@ -788,6 +790,7 @@ impl Editor {
             components_collapsed: false,
             icon_query: TextEdit::new(""),
             icon_filter: IconFilter::All,
+            icon_variant: Default::default(),
             player,
             shader_frames: sheet_render::Frames::default(),
             images_seen,
@@ -4876,8 +4879,19 @@ impl Editor {
         (self.page.clone(), x, y)
     }
 
+    /// Redraws the selected library icon in `variant`.
+    pub fn set_icon_variant(&mut self, db: &Db, variant: sheet_icons::Variant) {
+        let Some(id) = self.selected.clone() else { return };
+        match sheet_icons::variant_operations(&self.doc, &id, variant) {
+            Ok(ops) if ops.is_empty() => {}
+            Ok(ops) => self.transact(db, Transaction::new("Change icon style", ops)),
+            Err(error) => self.status = Some(error),
+        }
+    }
+
     pub fn insert_icon(&mut self, db: &Db, library: sheet_icons::Library, name: &str) {
-        let Some(nodes) = sheet_icons::nodes(library, name, &Default::default()) else {
+        let variant = if library.has(self.icon_variant) { self.icon_variant } else { Default::default() };
+        let Some(nodes) = sheet_icons::nodes(library, name, &sheet_icons::Options { variant, ..Default::default() }) else {
             self.status = Some(format!("The {} icon \"{name}\" could not be found. Nothing was inserted.", library.id()));
             return;
         };

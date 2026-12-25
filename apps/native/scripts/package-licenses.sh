@@ -13,6 +13,7 @@ for notice in \
   apps/sheet/icons/agents/LICENSE-LobeHub \
   crates/sheet-icons/data/LICENSE-hugeicons.md \
   crates/sheet-icons/data/LICENSE-lucide \
+  crates/sheet-icons/data/LICENSE-phosphor \
   crates/sheet-render/fonts/OFL.txt \
   vendor/grafta-figfile/LICENSE
 do

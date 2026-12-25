@@ -57,7 +57,8 @@ receive the enclosing frame PNG for inspection without an extra screenshot call.
 
 - `<sheet-icon name='search' size='18'/>` expands into the same editable SVG
   as inserting a bundled icon. Defaults are Lucide and 24 px. For Hugeicons
-  use `library='hugeicons'`. Check unfamiliar names with `searchIcons`.
+  use `library='hugeicons'`; for Phosphor `library='phosphor'`, with
+  `variant='thin|light|regular|bold|fill|duotone'`. Check unfamiliar names with `searchIcons`.
 - Turn an empty `i`, `b`, `div` or `span` into independent sibling layers with
   `data-sheet-repeat='6'` or `data-sheet-repeat='width:10% 30% 60%'`.
   Only `class`, `style` and `data-name` may accompany it (1 KiB combined).
@@ -321,11 +322,27 @@ strip behavior, call a static drawing linked, or use `exportCode` as sync.
 Use a library for common UI glyphs. Reserve original SVG for artwork and
 custom marks; don't approximate familiar icons with emoji or text characters.
 
-1. `searchIcons { query, library? }` (libraries: `hugeicons`, `lucide`).
+**Choose by action, then by drawing.** Read the selected SVG’s `icon` in `getSelection` or look at its neighbours with `getWebScreenshot`. Match the same library, optical size, weight, colour and active-state convention. Keep one family per toolbar. If the action is already clear, don't add an icon just to fill space.
+
+- Name the action first: magnifier for search, sliders for filters, pencil for edit, bookmark for save-for-later, heart for favourite, trash for delete. Don't use a gear for every configuration task or a heart for every save action. Use text alongside unfamiliar or destructive actions.
+- Check `listIconLibraries {}` for supported variants. Search for a **shape** as well as a verb: `searchIcons {"library":"phosphor","query":"magnifying glass","limit":4}`. Names vary by family; a generic magnifier is not the zoom-in icon. Use returned names, not guesses.
+- Compare unfamiliar candidates at the intended size before inserting. `previewIcons` returns a PNG left to right, plus a legend; it writes nothing. For example:
+
+```json
+{"size":20,"icons":[{"library":"phosphor","name":"Bookmark","variant":"regular"},{"library":"phosphor","name":"Bookmark","variant":"fill"}]}
+```
+
+- Start with regular at 16–20 px for dense controls or 20–24 px in navigation. Use fill for a selected state only when the system uses it; keep the same silhouette. Check thin strokes and duotone at actual size on the real background. Give icon-only controls an action label (`aria-label`), a comfortable target, and a visible state that doesn't rely on colour alone.
+
+**Place or edit:**
+
+1. `searchIcons { query, library?, variant? }` (libraries: `hugeicons`, `lucide`, `phosphor`). A variant filters out libraries that do not offer it.
 2. `insertIcon` with the returned `library` and `name`, plus `parentId`, `size`,
-   `color`, `strokeWidth`.
-3. Restyle with `styleIcon`. Icons draw with `currentColor`, so `color` (or the
+   `color`, `strokeWidth`. Phosphor takes `variant` (`thin`, `light`, `regular`,
+   `bold`, `fill`, `duotone`) instead of `strokeWidth`.
+3. Restyle with `styleIcon` (`variant` redraws a Phosphor icon in place). Icons draw with `currentColor`, so `color` (or the
    parent's text color) tints them.
+4. For a different glyph, preview first and get confirmation. `replaceIcon {designId,nodeId,expectedRevision,confirmed:true,library,name,variant}` swaps the drawing without replacing the SVG layer. Pass the desired variant explicitly; the default is regular. Don't overwrite custom SVGs or manually edited paths. Check the enclosing frame with `getWebScreenshot` afterwards.
 
 The result is an `svg` node with child shape nodes; treat it as one unit and
 move or delete the `svg` node id returned as `nodeId`.

@@ -23,7 +23,7 @@ apps/native/crates/sheet-layout CSS layout on Taffy; inline formatting
 apps/native/crates/sheet-render Painting laid-out boxes as Rune elements; offscreen PNG/JPG/WebP captures
 apps/native/crates/sheet-db     SQLite schema, designs, project files, Git history (read only), comments, assets, transaction log
 apps/native/crates/sheet-server MCP over Streamable HTTP (127.0.0.1:4100) and stdio; presence; /ready, /api/asset/:id, /api/handoff/:token
-apps/native/crates/sheet-icons  Hugeicons and Lucide data, search, svg nodes
+apps/native/crates/sheet-icons  Hugeicons, Lucide and Phosphor data, search, svg nodes
 apps/native/crates/sheet-shaders Paper shaders: GLSL → WGSL via naga, GPU renderer, live player
 apps/native/crates/sheet-setup  Writes MCP config for Claude Code, Codex, Cursor, opencode, VS Code, Pi, …
 apps/native/apps/web-editor     The web version: apps/sheet compiled to WebAssembly, plus its pairing and loading page
