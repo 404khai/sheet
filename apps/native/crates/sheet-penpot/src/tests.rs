@@ -1,0 +1,432 @@
+use std::io::{Cursor, Write};
+
+use serde_json::{Value, json};
+use sheet_model::{Document, NAME_ATTRIBUTE, Node, Transaction};
+
+use super::*;
+
+fn archive(manifest: Value, entries: &[(&str, Value)]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("manifest.json", options).unwrap();
+    zip.write_all(manifest.to_string().as_bytes()).unwrap();
+    for (name, value) in entries {
+        zip.start_file(*name, options).unwrap();
+        zip.write_all(value.to_string().as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn manifest(version: u32) -> Value {
+    json!({
+        "type": "penpot/export-files",
+        "version": version,
+        "generatedBy": "penpot-library/1.3.0",
+        "refer": "penpot",
+        "files": [{ "id": "file", "name": "Test File", "features": [] }],
+        "relations": []
+    })
+}
+
+fn shape(id: &str, kind: &str, name: &str, x: f64, y: f64, width: f64, height: f64) -> Value {
+    json!({
+        "id": id,
+        "name": name,
+        "type": kind,
+        "x": x,
+        "y": y,
+        "width": width,
+        "height": height,
+        "selrect": { "x": x, "y": y, "width": width, "height": height, "x1": x, "y1": y, "x2": x + width, "y2": y + height },
+        "points": [],
+        "transform": { "a": 1, "b": 0, "c": 0, "d": 1, "e": 0, "f": 0 },
+        "transformInverse": { "a": 1, "b": 0, "c": 0, "d": 1, "e": 0, "f": 0 },
+        "parentId": ROOT_ID,
+        "frameId": ROOT_ID
+    })
+}
+
+fn page_entry(id: &str, name: &str) -> (&'static str, Value) {
+    let _ = id;
+    (
+        "files/file/pages/page.json",
+        json!({ "id": "page", "name": name, "index": 0 }),
+    )
+}
+
+fn apply(import: &PenpotImport) -> (Document, Vec<String>) {
+    let doc = Document::empty("design", "Design", 1.0);
+    let plan = import.plan(&doc, Placement::Pages).expect("plan");
+    let warnings = plan.warnings.clone();
+    let applied = doc
+        .apply(&Transaction::new("Import Penpot", plan.operations))
+        .expect("apply");
+    (applied.document, warnings)
+}
+
+fn element<'a>(doc: &'a Document, name: &str) -> &'a sheet_model::ElementNode {
+    doc.nodes
+        .values()
+        .filter_map(Node::as_element)
+        .find(|node| node.attributes.get(NAME_ATTRIBUTE).map(String::as_str) == Some(name))
+        .unwrap_or_else(|| panic!("layer {name} exists"))
+}
+
+#[test]
+fn imports_penpot_library_sample_as_editable_layers() {
+    let import = from_bytes(include_bytes!(
+        "../tests/fixtures/penpot-library-card.penpot"
+    ))
+    .expect("Penpot fixture");
+    assert_eq!(import.file_name(), Some("Sheet Sample"));
+    assert_eq!(import.page_names(), vec!["Page 1"]);
+    assert!(import.warnings().is_empty(), "{:?}", import.warnings());
+
+    let doc = Document::empty("design", "Design", 1.0);
+    let plan = import.plan(&doc, Placement::Pages).expect("plan");
+    assert_eq!(plan.layer_count, 4, "Card, Accent, Dot and Title");
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    let applied = doc
+        .apply(&Transaction::new("Import Penpot", plan.operations))
+        .expect("apply");
+    let doc = applied.document;
+    assert_eq!(
+        Document::parse(&doc.to_json()).expect("reopen imported document"),
+        doc
+    );
+
+    let pages = doc.pages();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].name, "Page 1");
+
+    let card = element(&doc, "Card");
+    assert_eq!(
+        card.styles.get("position").map(String::as_str),
+        Some("absolute")
+    );
+    assert_eq!(card.styles.get("left").map(String::as_str), Some("0px"));
+    assert_eq!(card.styles.get("top").map(String::as_str), Some("0px"));
+    assert_eq!(card.styles.get("width").map(String::as_str), Some("400px"));
+    assert_eq!(card.styles.get("height").map(String::as_str), Some("300px"));
+    assert_eq!(
+        card.styles.get("background").map(String::as_str),
+        Some("#FFFFFF")
+    );
+    assert_eq!(
+        card.styles.get("overflow").map(String::as_str),
+        Some("hidden")
+    );
+
+    let accent = element(&doc, "Accent");
+    assert_eq!(accent.parent_id.as_deref(), Some(card.id.as_str()));
+    assert_eq!(accent.styles.get("left").map(String::as_str), Some("20px"));
+    assert_eq!(accent.styles.get("top").map(String::as_str), Some("20px"));
+    assert_eq!(
+        accent.styles.get("width").map(String::as_str),
+        Some("120px")
+    );
+    assert_eq!(
+        accent.styles.get("height").map(String::as_str),
+        Some("60px")
+    );
+    assert_eq!(
+        accent.styles.get("background").map(String::as_str),
+        Some("#0D99FF")
+    );
+    assert_eq!(
+        accent.styles.get("border-radius").map(String::as_str),
+        Some("8px")
+    );
+
+    let dot = element(&doc, "Dot");
+    assert_eq!(
+        dot.styles.get("border-radius").map(String::as_str),
+        Some("50%")
+    );
+    assert_eq!(
+        dot.styles.get("background").map(String::as_str),
+        Some("#FF5500")
+    );
+
+    let title = element(&doc, "Title");
+    assert_eq!(
+        title.styles.get("font-size").map(String::as_str),
+        Some("24px")
+    );
+    assert_eq!(
+        title.styles.get("font-weight").map(String::as_str),
+        Some("700")
+    );
+    assert_eq!(
+        title.styles.get("color").map(String::as_str),
+        Some("#111111")
+    );
+    assert_eq!(
+        title.styles.get("font-family").map(String::as_str),
+        Some("\"sourcesanspro\", sans-serif")
+    );
+    let text = doc
+        .nodes
+        .values()
+        .filter_map(|node| match node {
+            Node::Text(text) if text.parent_id.as_deref() == Some(title.id.as_str()) => Some(text),
+            _ => None,
+        })
+        .next()
+        .expect("Title holds a text node");
+    assert_eq!(text.text, "Hello Penpot");
+}
+
+#[test]
+fn nested_layers_are_positioned_relative_to_their_parent() {
+    let mut root = shape(ROOT_ID, "frame", "Root Frame", 0.0, 0.0, 0.01, 0.01);
+    root["shapes"] = json!(["board"]);
+    let mut board = shape("board", "frame", "Board", 100.0, 50.0, 300.0, 200.0);
+    board["shapes"] = json!(["kid", "group"]);
+    board["fills"] = json!([{ "fillColor": "#ffffff", "fillOpacity": 1 }]);
+    let mut kid = shape("kid", "rect", "Kid", 120.0, 70.0, 30.0, 40.0);
+    kid["parentId"] = json!("board");
+    kid["frameId"] = json!("board");
+    let mut group = shape("group", "group", "Group", 150.0, 90.0, 40.0, 40.0);
+    group["parentId"] = json!("board");
+    group["shapes"] = json!(["grandkid"]);
+    let mut grandkid = shape("grandkid", "rect", "Grandkid", 170.0, 110.0, 20.0, 20.0);
+    grandkid["parentId"] = json!("group");
+
+    let bytes = archive(
+        manifest(1),
+        &[
+            ("files/file.json", json!({ "id": "file", "name": "Nested" })),
+            page_entry("page", "Page 1"),
+            (
+                "files/file/pages/page/00000000-0000-0000-0000-000000000000.json",
+                root,
+            ),
+            ("files/file/pages/page/board.json", board),
+            ("files/file/pages/page/kid.json", kid),
+            ("files/file/pages/page/group.json", group),
+            ("files/file/pages/page/grandkid.json", grandkid),
+        ],
+    );
+    let import = from_bytes(&bytes).expect("nested archive");
+    let (doc, warnings) = apply(&import);
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let board = element(&doc, "Board");
+    assert_eq!(board.styles.get("left").map(String::as_str), Some("0px"));
+    assert_eq!(board.styles.get("top").map(String::as_str), Some("0px"));
+    let kid = element(&doc, "Kid");
+    assert_eq!(kid.parent_id.as_deref(), Some(board.id.as_str()));
+    assert_eq!(kid.styles.get("left").map(String::as_str), Some("20px"));
+    assert_eq!(kid.styles.get("top").map(String::as_str), Some("20px"));
+    let group = element(&doc, "Group");
+    assert_eq!(group.styles.get("left").map(String::as_str), Some("50px"));
+    assert_eq!(group.styles.get("top").map(String::as_str), Some("40px"));
+    let grandkid = element(&doc, "Grandkid");
+    assert_eq!(grandkid.parent_id.as_deref(), Some(group.id.as_str()));
+    assert_eq!(
+        grandkid.styles.get("left").map(String::as_str),
+        Some("20px")
+    );
+    assert_eq!(grandkid.styles.get("top").map(String::as_str), Some("20px"));
+}
+
+#[test]
+fn unsupported_penpot_features_are_dropped_with_warnings() {
+    let mut root = shape(ROOT_ID, "frame", "Root Frame", 0.0, 0.0, 0.01, 0.01);
+    root["shapes"] = json!(["board"]);
+    let mut board = shape("board", "frame", "Board", 0.0, 0.0, 400.0, 300.0);
+    board["shapes"] = json!([
+        "path", "gradient", "rotated", "corners", "hidden", "stroked"
+    ]);
+    let mut path = shape("path", "path", "Icon", 0.0, 0.0, 10.0, 10.0);
+    path["parentId"] = json!("board");
+    let mut gradient = shape("gradient", "rect", "Wash", 0.0, 0.0, 10.0, 10.0);
+    gradient["parentId"] = json!("board");
+    gradient["fills"] = json!([{ "fillColorGradient": { "type": "linear" } }]);
+    let mut rotated = shape("rotated", "rect", "Tilted", 0.0, 0.0, 10.0, 10.0);
+    rotated["parentId"] = json!("board");
+    rotated["rotation"] = json!(30);
+    rotated["shadow"] = json!([{ "id": "s1", "hidden": false }]);
+    rotated["fills"] = json!([
+        { "fillColor": "#111111", "fillOpacity": 1 },
+        { "fillColor": "#222222", "fillOpacity": 1 }
+    ]);
+    rotated["r1"] = json!(4);
+    rotated["r2"] = json!(8);
+    rotated["r3"] = json!(4);
+    rotated["r4"] = json!(4);
+    let mut hidden = shape("hidden", "rect", "Ghost", 0.0, 0.0, 10.0, 10.0);
+    hidden["parentId"] = json!("board");
+    hidden["hidden"] = json!(true);
+    let mut stroked = shape("stroked", "rect", "Outline", 0.0, 0.0, 10.0, 10.0);
+    stroked["parentId"] = json!("board");
+    stroked["strokes"] = json!([
+        { "strokeColor": "#000000", "strokeWidth": 2, "strokeOpacity": 0.5, "strokeStyle": "solid", "strokeAlignment": "center" },
+        { "strokeColor": "#ffffff", "strokeWidth": 1 }
+    ]);
+
+    let bytes = archive(
+        manifest(1),
+        &[
+            (
+                "files/file.json",
+                json!({ "id": "file", "name": "Features" }),
+            ),
+            page_entry("page", "Page 1"),
+            (
+                "files/file/pages/page/00000000-0000-0000-0000-000000000000.json",
+                root,
+            ),
+            ("files/file/pages/page/board.json", board),
+            ("files/file/pages/page/path.json", path),
+            ("files/file/pages/page/gradient.json", gradient),
+            ("files/file/pages/page/rotated.json", rotated),
+            ("files/file/pages/page/hidden.json", hidden),
+            ("files/file/pages/page/stroked.json", stroked),
+        ],
+    );
+    let import = from_bytes(&bytes).expect("feature archive");
+    let (doc, warnings) = apply(&import);
+    assert!(!doc.nodes.values().any(|node| {
+        node.as_element()
+            .is_some_and(|e| e.attributes.get(NAME_ATTRIBUTE).map(String::as_str) == Some("Icon"))
+    }));
+    let has = |phrase: &str| warnings.iter().any(|warning| warning.contains(phrase));
+    assert!(
+        has("Icon: path layers are not imported yet."),
+        "{warnings:?}"
+    );
+    assert!(
+        has("Wash: gradient and image fills are not imported yet."),
+        "{warnings:?}"
+    );
+    assert!(
+        has("Tilted: rotation and skew are not imported yet"),
+        "{warnings:?}"
+    );
+    assert!(has("Tilted: shadows are not imported yet."), "{warnings:?}");
+    assert!(has("Tilted: additional fills were dropped"), "{warnings:?}");
+    assert!(
+        has("Tilted: per-corner radii are not imported yet"),
+        "{warnings:?}"
+    );
+    assert!(
+        has("Outline: additional strokes were dropped"),
+        "{warnings:?}"
+    );
+    assert!(
+        has("Outline: the Penpot stroke alignment was approximated"),
+        "{warnings:?}"
+    );
+    assert_eq!(
+        element(&doc, "Ghost")
+            .styles
+            .get("display")
+            .map(String::as_str),
+        Some("none")
+    );
+    assert_eq!(
+        element(&doc, "Tilted")
+            .styles
+            .get("background")
+            .map(String::as_str),
+        Some("#111111")
+    );
+    assert_eq!(
+        element(&doc, "Outline")
+            .styles
+            .get("border")
+            .map(String::as_str),
+        Some("2px solid rgba(0, 0, 0, 0.5)")
+    );
+}
+
+#[test]
+fn rejects_compact_layouts_with_an_actionable_message() {
+    let bytes = archive(manifest(3), &[("files/file.json", json!({ "id": "file" }))]);
+    let error = from_bytes(&bytes).err().expect("unsupported version");
+    assert!(error.contains("compact layout"), "{error}");
+    assert!(error.contains("manifest version 3"), "{error}");
+}
+
+#[test]
+fn rejects_archives_that_are_not_penpot_exports() {
+    assert!(
+        from_bytes(b"not a zip")
+            .err()
+            .expect("garbage")
+            .contains("Penpot .penpot")
+    );
+    let bytes = archive(json!({ "type": "other", "version": 1, "files": [] }), &[]);
+    assert!(
+        from_bytes(&bytes)
+            .err()
+            .expect("manifest type")
+            .contains("Penpot export")
+    );
+    let bytes = archive(
+        json!({ "type": "penpot/export-files", "version": 1, "files": [] }),
+        &[],
+    );
+    assert!(
+        from_bytes(&bytes)
+            .err()
+            .expect("no files")
+            .contains("no files")
+    );
+}
+
+#[test]
+fn pastes_a_page_into_the_selected_sheet_page() {
+    let bytes = archive(
+        manifest(1),
+        &[
+            ("files/file.json", json!({ "id": "file", "name": "Paste" })),
+            page_entry("page", "Page 1"),
+            (
+                "files/file/pages/page/00000000-0000-0000-0000-000000000000.json",
+                {
+                    let mut root = shape(ROOT_ID, "frame", "Root Frame", 0.0, 0.0, 0.01, 0.01);
+                    root["shapes"] = json!(["dot"]);
+                    root
+                },
+            ),
+            ("files/file/pages/page/dot.json", {
+                let mut rect = shape("dot", "rect", "Dot", 15.0, 25.0, 40.0, 40.0);
+                rect["fills"] = json!([{ "fillColor": "#ff0000", "fillOpacity": 1 }]);
+                rect
+            }),
+        ],
+    );
+    let import = from_bytes(&bytes).expect("paste archive");
+    let mut doc = Document::empty("design", "Design", 1.0);
+    let page = sheet_model::frames::page_node(sheet_model::frames::PageSpec {
+        name: "Board",
+        order: 1024.0,
+        width: 800.0,
+        height: 600.0,
+        background: None,
+        open: true,
+    });
+    let page_id = page.id().to_owned();
+    doc.nodes.insert(page_id.clone(), page);
+    doc.roots.push(page_id.clone());
+    let plan = import
+        .plan(
+            &doc,
+            Placement::Selection {
+                page: Some(&page_id),
+                origin: [100.0, 200.0],
+            },
+        )
+        .expect("plan");
+    assert_eq!(plan.roots.len(), 1);
+    let applied = doc
+        .apply(&Transaction::new("Paste Penpot", plan.operations))
+        .expect("apply");
+    let dot = element(&applied.document, "Dot");
+    assert_eq!(dot.parent_id.as_deref(), Some(page_id.as_str()));
+    assert_eq!(dot.styles.get("left").map(String::as_str), Some("100px"));
+    assert_eq!(dot.styles.get("top").map(String::as_str), Some("200px"));
+}

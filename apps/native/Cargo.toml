@@ -28,6 +28,7 @@ members = [
   "crates/sheet-icons",
   "crates/sheet-kits",
   "crates/sheet-figma",
+  "crates/sheet-penpot",
   "crates/sheet-paper",
   "crates/sheet-render",
   "crates/sheet-shaders",
