@@ -7,7 +7,8 @@ Designs in a [project folder](./projects.md) are files. Agents version them [wit
 ## Starting the MCP server
 
 - **Automatic (recommended)** — Sheet starts its MCP server at `http://127.0.0.1:4100/mcp`. [Sheet Dev](./development.md#sheet-dev) uses `http://127.0.0.1:4101/mcp` and a separate library. The commands below start the development server.
-- **Standalone HTTP (desktop window closed):**
+- **When Sheet is closed** — The same address keeps working. See [below](#when-sheet-is-closed).
+- **Standalone HTTP (no desktop app):**
   ```sh
   cd apps/native
   cargo run -p sheet-server --bin sheet-mcp
@@ -20,6 +21,18 @@ Designs in a [project folder](./projects.md) are files. Agents version them [wit
   In packaged releases, invoke the bundled `sheet-mcp` binary directly (`sheet-mcp --stdio`).
 
 After updating Sheet, restart standalone MCP servers with the matching build. Older servers treat a selection as closed after 30 seconds without a timestamp update. On macOS, Sheet keeps the timestamp fresh for Sheet processes that already had the same database open at launch. An older server started **after** the editor won’t get this compatibility behavior.
+
+### When Sheet is closed
+
+Quitting Sheet leaves its server running without a window, at the same address, so agent configurations need no change. It also keeps paired browsers connected: what an agent changes appears there as it happens. Opening Sheet takes the address back, and agents keep their sessions.
+
+- It runs only if an agent is configured or has connected, a browser is paired, or a design is public. Installed releases also start it when you log in.
+- The computer must be on and awake. Pairing a browser needs the app.
+- Turn off **Settings → Agents → Stay connected when Sheet is closed** to stop everything when you quit. This removes the login entry too. Turn it off before uninstalling Sheet.
+- Quitting to install an update doesn't start it. Open Sheet once afterwards.
+- Development builds never start at login, nor does Sheet with `SHEET_DATA_DIR`, `SHEET_SQLITE_PATH` or `SHEET_MCP_ADDR` set.
+
+When started as Sheet quits, the server writes its messages to `background.log` beside the database. Login-started servers write to stderr.
 
 ## Connecting supported agents
 
@@ -79,9 +92,13 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 
 Call `exportDesign` with `designId`, `format: "svg"` or `"pdf"`, and an optional `rootId`. Omit the root for Page 1. SVG exports the subtree as vectors where supported. PDF captures the visible region as a single flattened JPEG page, including overlapping artwork. A device frame is captured alone, without artwork that overlaps it on the canvas. SVG dimensions are canvas units. PDF dimensions are raster pixels at the requested `pixelRatio` (1 to 3).
 
-For a multi-page PDF, pass `rootIds` instead of `rootId`. For example, `{"designId":"…","format":"pdf","rootIds":["cover","details",null]}` exports two layers and then Page 1. Use actual layer, frame or page IDs from the same design. The list accepts 1 to 32 entries in order, including repeats. Each entry uses the same capture rules as an individual PDF. Check `pageCount` and `pages` for each 1-based page number, root, raster width and height, `complete`, `skippedImages` and any `limitation`. The overall `complete` is true only when every page is complete. The summary lists each skipped node and reason once, in first-seen order.
+For a **PDF deck**, check the current connection’s `exportDesign` schema for both `pdf-deck` in the `format` enum and the `rootIds` property. Use `tools/list` or, in Code mode, call `search` with `return tools.find(t => t.name === 'exportDesign')`. If either is missing, report that the server needs updating. The original `pdf` plus `rootIds` call remains supported for existing clients. Never fall back to it on an older server, which can ignore `rootIds` and export only Page 1.
 
-The list is limited to 64 million raster pixels in total, including repeats. The PDF can be up to 8 MiB inline before base64 encoding or 64 MiB with a path. If a page fails or a limit is exceeded, no file is written. Reduce `pixelRatio` or split the list.
+Use `{"designId":"…","format":"pdf-deck","rootIds":["cover","details",null]}` to export two layers followed by Page 1. Supply 1 to 32 entries from one design in presentation order, including repeats. Each layer, frame or page ID uses the same capture rules as a single PDF. Use `null` for Page 1, omit `rootId` and keep the `.pdf` file extension.
+
+Each page can be up to 8,192 raster pixels per side. Lower `pixelRatio` to a minimum of 1. If the page is still too large, choose a smaller root or get permission to resize the layer. `width` only affects Page 1 layout. Split the list for totals over 64 million raster pixels, counting repeats. The finished PDF can be up to 8 MiB inline before base64 encoding or 64 MiB with a path. If a page fails or a limit is exceeded, no file is written.
+
+Before delivery, verify that `pageCount` matches the list length and `pages[].rootId` matches `rootIds` in order. Check each 1-based page number, raster width and height, `complete`, `skippedImages` and any `limitation`. The overall `complete` is true only when every page is complete. The summary lists each skipped node and reason once, in first-seen order.
 
 Inline results contain `data` with `encoding: "utf8"` for SVG or `"base64"` for PDF. For large results, especially in Code mode, use an absolute `path` to receive metadata only. Replacing an existing file requires user approval and `confirmed: true`. Inspect `complete`, `skippedImages`, SVG `warnings` and any PDF `limitation`. Unsupported inline SVG content, including external image references, is omitted with a warning. Nested SVG images are flagged as `unverified` because their pixels cannot be confirmed by the normal image loader.
 
@@ -109,7 +126,11 @@ Send `uploadAsset` a live `designId`, a display `name` (1 to 255 characters with
 
 Use the returned `url` as the image source in `writeHtml`. The receipt also includes `id`, `name`, `mediaType`, `size` in bytes, `width` and `height`. Uploading leaves the canvas and its revision unchanged.
 
+Before the first keyed call and after reconnecting, check that the connected server lists `idempotencyKey` on `uploadAsset` using `tools/list` or Code mode's `search`. If support is absent, stop. Never remove the key to retry. Keep standalone servers on the same build as Sheet.
+
 For safe retries, include a fresh `idempotencyKey` (1 to 256 characters, nonblank, no controls) on the first call. If the response is lost, repeat the same request with the same key. Within the same Sheet library and design, the same trimmed name and image bytes return the original receipt with `duplicate: true`, even after restarting Sheet. Changed inputs, a missing or replaced asset, or an archived design cause an error. Check the design before starting a new upload with a new key.
+
+Permanent design deletion removes upload receipts. Sheet keeps a local one-way fingerprint of the user, design ID and key to reject stale retries if project files restore the same design ID. This safeguard cannot recover receipts already lost before the upgrade or moved to a different library. Reconcile outstanding uploads before a rollback or library restore. A key identifies a request, not its author.
 
 Without a key every successful call creates a new asset. Save the IDs from `listAssets` for the target design before uploading without a key. If that response is lost, call `listAssets` again for the same design. Compare only new IDs against the trimmed `name`, detected `mediaType` and original byte `size`. Even one match could be another caller’s upload. If authorised, compare the candidate’s bytes from its returned Sheet URL with the original before reusing it. Identical bytes confirm the content. They cannot establish who uploaded it. If ownership matters or you cannot verify a match, ask the user before choosing an asset or retrying. Do not guess or retry automatically, even if no match appears.
 
@@ -164,6 +185,8 @@ Everything Sheet saves lives in your OS application-data folder:
 - `ui-kits/` — The UI kits you added, one `.kit` file each. Without them, designs keep the components they already use, but you must add the kits again to place more.
 - `settings.json` — UI preferences (theme, accent, interface size, vibrancy, shared assets, onboarding state).
 - `handoff.key` — Random 32-byte local secret created on demand to sign hand-off and browser Play tokens.
+- `mcp-sessions.json` — Open agent sessions, handed over when Sheet opens or closes.
+- `background.log` — Messages from the background server started when Sheet quits.
 - `thumbnails*` — Cached Home grid thumbnails (safe to regenerate).
 
 Never write to `sheet.db` directly from external scripts while Sheet or `sheet-mcp` is running; use MCP tools or work on a copy pointed to by `SHEET_DATA_DIR`.

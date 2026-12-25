@@ -155,7 +155,7 @@
   "Bring Forward": "前面へ移動",
   "Bring forward": "前面へ移動",
   "Browser previews": "ブラウザプレビュー",
-  "Browsers sign out after 7 days. Without cloud sync, keep Sheet open on this computer.": "ブラウザは 7 日後にログアウトします。クラウド同期を使わない場合は、このコンピュータで Sheet を開いたままにしてください。",
+  "Browsers sign out after 7 days. Without cloud sync, keep Sheet running on this computer.": "ブラウザは 7 日後にログアウトします。クラウド同期を使わない場合は、このコンピュータで Sheet を起動したままにしてください。",
   "Bundled": "同梱",
   "CSS  {{0}}": "CSS  {{0}}",
   "Cancel": "キャンセル",
@@ -1569,5 +1569,7 @@
   "Sheet reads the registry at this link and adds what it can draw.": "Sheet がこのリンクのレジストリを読み取り、描画できるものを追加します。",
   "Add from link": "リンクから追加",
   "Loading shadcn’s directory…": "shadcn のディレクトリを読み込み中…",
-  "No kit matches. Paste the kit’s registry link to add it.": "一致するキットはありません。レジストリのリンクを貼り付けて追加できます。"
+  "No kit matches. Paste the kit’s registry link to add it.": "一致するキットはありません。レジストリのリンクを貼り付けて追加できます。",
+  "Stay connected when Sheet is closed": "Sheetを閉じても接続を維持",
+  "Agents and paired browsers keep working without a window. Installed releases also start in the background at login when needed.": "ウインドウがなくても、エージェントとペアリング済みのブラウザは動作し続けます。インストール版のリリースは、必要に応じてログイン時にバックグラウンドでも起動します。"
 }

@@ -62,9 +62,7 @@ impl Pairing {
     }
 
     fn needed(app: &App) -> bool {
-        app.db.as_ref().is_ok_and(|db| db.paired_browsers().is_ok_and(|b| !b.is_empty())
-            || db.pending_web_removal().is_ok_and(|id| id.is_some())
-            || db.public_designs().is_ok_and(|ids| !ids.is_empty()))
+        app.db.as_ref().is_ok_and(Web::needed)
     }
 
     pub fn resume(app: &mut App) {

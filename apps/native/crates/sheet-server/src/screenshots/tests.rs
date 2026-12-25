@@ -10,6 +10,28 @@ fn sample(html: &str) -> (Arc<Document>, String) {
 }
 
 #[test]
+fn deck_budget_counts_repeated_images_and_the_final_pdf_structure() {
+    let db = Db::in_memory().unwrap();
+    let (doc, id) = sample("<div style='width:80px;height:40px;background:red'></div><div style='width:8200px;height:1px'></div>");
+    let view = View::from_args(&json!({"rootId":id}));
+    let render = |roots: Value, inline, limit| {
+        view.pdf_pages_with_limits(&db, doc.clone(), &roots, inline, 64_000_000, limit, &mut json!({})).map_err(|e| e.0)
+    };
+    assert!(render(json!([null]), true, usize::MAX).unwrap_err().contains("8192"));
+    let roots = json!([id, id]);
+    let pdf = render(roots.clone(), true, usize::MAX).unwrap();
+    let jpeg = preview(doc.clone(), &view.options(ImageFormat::Jpeg, &design_images(&db, &doc)), PreviewOptions::for_pdf()).unwrap();
+    let image_size = jpeg.image.bytes.len();
+    for (inline, message) in [(true, "8 MiB inline"), (false, "64 MiB")] {
+        // Page 1 exceeds the side limit. The byte check must stop before reaching it.
+        let err = render(json!([id, id, null]), inline, 2 * image_size - 1).unwrap_err();
+        assert!(err.contains(message), "{err}");
+        assert!(render(roots.clone(), inline, pdf.len() - 1).unwrap_err().contains(message));
+        assert_eq!(render(roots.clone(), inline, pdf.len()).unwrap().len(), pdf.len());
+    }
+}
+
+#[test]
 fn preview_inputs_require_real_numbers_a_positive_crop_and_a_bounded_budget() {
     for args in [
         json!({"previewScale":0}), json!({"previewScale":1.1}), json!({"previewScale":"0.5"}),

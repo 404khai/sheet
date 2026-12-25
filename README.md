@@ -32,7 +32,7 @@ Sheet is a native desktop design app for macOS, Windows, and Linux built in Rust
 - **Use built-in icons, GPU shaders, and local assets.** Search 6,990 Hugeicons, 2,100 Lucide and 1,512 Phosphor icons (in all six weights), drop in 30 live GPU Paper shaders, and manage per-design or shared image assets locally.
 - **Review with comments.** Pin comments, regions, markup, and image attachments to the canvas and assign threads to an agent, which fixes the design and resolves them.
 - **[Version designs with Git](./docs/git.md).** Open your project folder and Sheet keeps each design in `designs/` as readable files, always in sync. Commit them with your code, see and restore those commits in History, and compare changed frames in a pull request.
-- **[Use Sheet in a browser](docs/workflows.md#open-sheet-in-a-browser).** Pair [web.sheet.dipxsy.app](https://web.sheet.dipxsy.app) with a one-time code for seven days. Turn on cloud sync for that code to browse, create, edit, export and delete designs while Sheet is closed. Public links still require a running desktop.
+- **[Use Sheet in a browser](docs/workflows.md#open-sheet-in-a-browser).** Pair [web.sheet.dipxsy.app](https://web.sheet.dipxsy.app) with a one-time code for seven days. Agent and browser edits stay live after you close Sheet's window. Turn on cloud sync for that code to keep working while the computer is off. Public links need the computer on.
 - **Export one-way or share a local hand-off link.** Export PNG, JPG, WebP, SVG, PDF, HTML or whole-document JSON — or generate a signed, expiring local hand-off link for external tools. Agents can also export React (`.tsx`/`.jsx`) and Tailwind.
 
 ## Install

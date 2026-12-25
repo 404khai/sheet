@@ -30,6 +30,19 @@ fn serve_in(dir: &Path, input: &[String]) -> Vec<Value> {
 }
 
 #[test]
+fn code_mode_discovers_and_exports_a_pdf_deck() {
+    let replies = serve(&[
+        run(1, "search", "const p = tools.find(t => t.name === 'exportDesign').inputSchema.properties; return [p.format.enum.includes('pdf-deck'), p.rootIds.maxItems]"),
+        run(2, "execute", r#"const d = sheet.createDesign({name:'Deck'});
+            const w = sheet.writeHtml({designId:d.id, html:'<div style="width:40px;height:40px;background:red"></div>'});
+            const result = sheet.exportDesign({designId:d.id, format:'pdf-deck', rootIds:[w.rootIds[0],null]});
+            return [result.pageCount,result.mimeType,result.encoding,result.pages[1].rootId]"#),
+    ]);
+    assert_eq!(replies[0]["result"]["content"][0]["text"], "[true,32]");
+    assert_eq!(replies[1]["result"]["content"][0]["text"], r#"[2,"application/pdf","base64",null]"#);
+}
+
+#[test]
 fn two_tools_reach_every_operation() {
     let replies = serve(&[
         request(1, "initialize", json!({"clientInfo":{"name":"codex"}})),

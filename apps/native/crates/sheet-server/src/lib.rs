@@ -7,6 +7,8 @@
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod background;
+#[cfg(not(target_arch = "wasm32"))]
 mod budget;
 #[cfg(not(target_arch = "wasm32"))]
 mod canvas_layout;
@@ -53,10 +55,12 @@ use std::io::Read;
 #[cfg(not(target_arch = "wasm32"))]
 use std::net::SocketAddr;
 #[cfg(not(target_arch = "wasm32"))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::{Value, json};
@@ -91,6 +95,9 @@ pub fn cli_main(args: impl IntoIterator<Item = String>) -> i32 {
         return sheet_kits::engine::worker();
     }
     let path = sheet_db::default_path();
+    if flags.iter().any(|a| a == "--background") {
+        return background::run(path);
+    }
     // Opening first creates the library a new installation does not have yet.
     let _projects = Db::open(&path)
         .and_then(|_| sheet_db::repository::projects::SyncWorker::start(&path))
@@ -252,6 +259,10 @@ struct Shared {
     sessions: Arc<Mutex<Sessions>>,
     /// The bound HTTP address; `None` over stdio.
     addr: Option<SocketAddr>,
+    /// Ends a background server when the app wants its address.
+    stop: Option<background::Stop>,
+    closing: AtomicBool,
+    in_flight: AtomicUsize,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -259,8 +270,16 @@ impl Shared {
     fn agent(&self, sid: &str) -> Option<Arc<Agent>> {
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let session = sessions.active.get_mut(sid)?;
-        session.last_seen = sheet_db::now_ms();
-        Some(session.agent.clone())
+        let now = sheet_db::now_ms();
+        let returning = matches!(session.participation, Participation::Established)
+            && now.saturating_sub(session.last_seen) >= presence::IDLE_MS;
+        session.last_seen = now;
+        let agent = session.agent.clone();
+        // A replay can restore the connection without changing a design badge.
+        // Observers may read the session registry in response.
+        drop(sessions);
+        if returning { self.presence.changed(); }
+        Some(agent)
     }
 
     fn disconnect(&self, sid: &str) -> bool {
@@ -277,7 +296,7 @@ impl Shared {
     fn new(db_path: PathBuf, presence: Presence) -> Shared {
         let sessions = Arc::default();
         presence.watch_sessions(&sessions);
-        Shared { db_path, presence, pages: Default::default(), screenshots: Default::default(), sessions, addr: None }
+        Shared { db_path, presence, pages: Default::default(), screenshots: Default::default(), sessions, addr: None, stop: None, closing: AtomicBool::new(false), in_flight: AtomicUsize::new(0) }
     }
 }
 
@@ -313,8 +332,39 @@ fn serve_stdio_as(db_path: PathBuf, presence: Presence, input: impl std::io::Buf
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct ServerHandle {
+    shared: Arc<Shared>,
+    server: Mutex<Option<Arc<Server>>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ServerHandle {
+    /// Stops admitting requests, waits for in-flight calls to finish, saves sessions, and closes the listener.
+    pub(crate) fn finish(&self) -> Result<(), String> {
+        self.shared.closing.store(true, Ordering::Release);
+        if let Some(server) = self.server.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned() {
+            for _ in 0..WORKERS {
+                server.unblock();
+            }
+        }
+        let until = std::time::Instant::now() + background::DRAIN;
+        while self.shared.in_flight.load(Ordering::Acquire) > 0 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let saved = background::save(&self.shared.db_path, &self.shared.sessions);
+        self.server.lock().unwrap_or_else(|e| e.into_inner()).take();
+        saved
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 /// Starts the server on its own threads; returns the bound address.
 pub fn spawn(addr: &str, db_path: PathBuf, presence: Presence) -> Result<SocketAddr, ServeError> {
+    serve(addr, db_path, presence, None).map(|(bound, _)| bound)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn serve(addr: &str, db_path: PathBuf, presence: Presence, stop: Option<background::Stop>) -> Result<(SocketAddr, Arc<ServerHandle>), ServeError> {
     // Open once up front so a bad path fails here, not on the first request.
     let first = Db::open(&db_path).map_err(ServeError::Db)?;
     // A private in-memory database cannot be shared by the pool or Play's
@@ -329,6 +379,8 @@ pub fn spawn(addr: &str, db_path: PathBuf, presence: Presence) -> Result<SocketA
     let bound = server.server_addr().to_ip().ok_or_else(|| ServeError::Bind { addr: addr.into(), detail: "not an IP socket".into() })?;
     let mut shared = Shared::new(db_path, presence);
     shared.addr = Some(bound);
+    shared.stop = stop;
+    background::restore(&shared.db_path, &shared.sessions);
     let shared = Arc::new(shared);
     let server = Arc::new(server);
     // Enough workers that two comment waits, a slow render and several agents' edits never
@@ -342,7 +394,13 @@ pub fn spawn(addr: &str, db_path: PathBuf, presence: Presence) -> Result<SocketA
             // SQLite page cache even when they land on different workers. Borrow
             // exclusively and never hold the pool lock across a request or open.
             const MAX_IDLE: usize = 8;
-            for request in server.incoming_requests() {
+            while !shared.closing.load(Ordering::Acquire) {
+                let Ok(request) = server.recv() else { break };
+                let _call = background::InFlight::begin(&shared.in_flight);
+                if shared.closing.load(Ordering::Acquire) {
+                    respond(request, 503, json!({ "error": "Sheet is handing over its server. Retry in a moment." }).to_string(), Vec::new());
+                    break;
+                }
                 let available = idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
                 let db = match available.map_or_else(|| Db::open_worker(&shared.db_path), Ok) {
                     Ok(db) => db,
@@ -360,7 +418,9 @@ pub fn spawn(addr: &str, db_path: PathBuf, presence: Presence) -> Result<SocketA
             }
         });
     }
-    Ok(bound)
+    let handle = Arc::new(ServerHandle { shared: shared.clone(), server: Mutex::new(Some(server)) });
+    shared.presence.attach_server(handle.clone());
+    Ok((bound, handle))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -448,6 +508,18 @@ fn handle(shared: &Shared, db: &Db, bound: SocketAddr, mut request: Request) {
                 None => json!({ "ready": true }),
             };
             respond(request, 200, body.to_string(), Vec::new())
+        }
+        (Method::Post, background::STOP) if let Some(stop) = &shared.stop => {
+            let requested = request.headers().iter()
+                .find(|h| h.field.equiv(background::LIBRARY_HEADER))
+                .map(|h| h.value.as_str());
+            if requested != Some(background::library_id(&shared.db_path).as_str()) {
+                respond(request, 409, json!({ "error": "This server belongs to another library." }).to_string(), Vec::new());
+                return;
+            }
+            shared.closing.store(true, Ordering::Release);
+            respond(request, 200, "{}".into(), Vec::new());
+            let _ = stop.try_send(());
         }
         (Method::Post, "/mcp") => {
             let mut body = String::new();

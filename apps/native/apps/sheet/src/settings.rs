@@ -93,6 +93,8 @@ pub struct Prefs {
     pub language: Language,
     pub app_icon: AppIcon,
     pub automatic_updates: bool,
+    /// Whether agents and paired browsers stay connected after Sheet closes.
+    pub background_agents: bool,
     /// Windows and Linux window effects. Mac follows Reduce Transparency.
     pub vibrancy: bool,
     /// Retained separately so turning vibrancy off preserves the glass preference.
@@ -158,7 +160,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Prefs {
             shortcuts: Default::default(),
-            theme: ThemeChoice::System, accent: Accent::Mono, language: Language::default(), app_icon: AppIcon::default(), automatic_updates: true, vibrancy: true,
+            theme: ThemeChoice::System, accent: Accent::Mono, language: Language::default(), app_icon: AppIcon::default(), automatic_updates: true, background_agents: true, vibrancy: true,
             liquid_glass: true, always_show_title_bar: true, global_assets: false, components_h: COMPONENTS_H, layers_w: LAYERS_W,
             inspector_w: INSPECTOR_W, onboarded: false, git_tour_seen: false, web_capture_opened: false, ui_scale: 1.0,
         }
@@ -183,6 +185,7 @@ impl Prefs {
             language: v["language"].as_str().and_then(Language::parse).unwrap_or_default(),
             app_icon: v["appIcon"].as_str().and_then(AppIcon::parse).unwrap_or_default(),
             automatic_updates: v["automaticUpdates"].as_bool().unwrap_or(true),
+            background_agents: v["backgroundAgents"].as_bool().unwrap_or(true),
             vibrancy: v["vibrancy"].as_bool().unwrap_or(true),
             liquid_glass: v["liquidGlass"].as_bool().unwrap_or(true),
             always_show_title_bar: v["alwaysShowTitleBar"].as_bool().unwrap_or(true),
@@ -206,7 +209,7 @@ impl Prefs {
         };
         let text = serde_json::to_string_pretty(&json!({
             "shortcuts": self.shortcuts.save(),
-            "theme": theme, "accent": self.accent.id(), "language": self.language.id(), "appIcon": self.app_icon.id(), "automaticUpdates": self.automatic_updates,
+            "theme": theme, "accent": self.accent.id(), "language": self.language.id(), "appIcon": self.app_icon.id(), "automaticUpdates": self.automatic_updates, "backgroundAgents": self.background_agents,
             "vibrancy": self.vibrancy, "liquidGlass": self.liquid_glass, "globalAssets": self.global_assets,
             "alwaysShowTitleBar": self.always_show_title_bar,
             "componentsHeight": self.components_h.round(), "layersWidth": self.layers_w.round(),
@@ -373,8 +376,19 @@ fn agents(t: &Theme, app: &App, settings: &Settings) -> El {
         .child(rule(t))
         .children(app.editor().map(|ed| agents::starter(t, ed)))
         .child(list).child(rule(t))
+        .children(background(t, app))
         .child(setting(t, tr!("Design skill"), "",
             secondary(t, "settings/skill", skill).on_press(|s: &mut App| s.install_skill())))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn background(_: &Theme, _: &App) -> Option<El> { None }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn background(t: &Theme, app: &App) -> Option<El> {
+    let name = tr!("Stay connected when Sheet is closed");
+    let toggle = switch(t, "settings/agents/background", name, app.prefs.background_agents, |app, on, _| crate::background::choose(app, on));
+    Some(setting(t, name, tr!("Agents and paired browsers keep working without a window. Installed releases also start in the background at login when needed."), toggle))
 }
 
 /// What a check finds shows in the update toast, so this row never changes under the pointer.

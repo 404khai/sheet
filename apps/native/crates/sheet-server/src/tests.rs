@@ -177,7 +177,7 @@ fn abandoned_helpers_release_their_labels_without_expiring_active_clients() {
     let helper = open("helper");
     let busy = open("busy");
     let author = open("author");
-    let call = |agent: &crate::Agent, tool: &str| shared.begin_call(agent, "d", tool, &[], None);
+    let call = |agent: &crate::Agent, tool: &str| shared.begin_call(agent, "d", tool, &[], None, false);
     assert!(call(&helper, "listPages").is_none());
     assert!(call(&busy, "writeHtml").is_none());
     assert!(call(&author, "createComment").is_some());
@@ -678,14 +678,24 @@ fn upload_asset_retries_are_scoped_and_survive_restarts() {
         sheet_db::b64::encode(&file.into_inner())
     };
     let mut args = json!({"designId":design,"name":" Cover ","data":png(2),"idempotencyKey":"one"});
-    let addr = crate::spawn("127.0.0.1:0", path.clone(), Default::default()).unwrap();
+    let presence = crate::Presence::default();
+    let addr = crate::spawn("127.0.0.1:0", path.clone(), presence.clone()).unwrap();
     let sid = client(addr, "codex");
+    assert!(!call(addr, &sid, "listPages", json!({"designId":design})).1);
     let (saved, err) = call(addr, &sid, "uploadAsset", args.clone());
     assert!(!err, "{saved}");
     let stamp = db.asset_stamp().unwrap();
     assert!(saved.get("duplicate").is_none());
     let mut replay = saved.clone();
     replay["duplicate"] = json!(true);
+    let before = presence.in_design(&design, sheet_db::now_ms());
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].tool, "uploadAsset");
+    assert_eq!(call(addr, &sid, "uploadAsset", args.clone()).0, replay);
+    assert_eq!(presence.in_design(&design, sheet_db::now_ms()), before);
+    assert!(presence.in_design(&design, before[0].at_ms + crate::presence::IDLE_MS).is_empty());
+    assert_eq!(call(addr, &sid, "uploadAsset", args.clone()).0, replay);
+    assert!(presence.in_design(&design, sheet_db::now_ms()).is_empty());
     let reopened = sheet_db::Db::open(&path).unwrap();
     let upload = |a: &Value| crate::upload::upload(&reopened, a).map_err(|e| e.0);
     args["name"] = json!("Cover");
@@ -3117,8 +3127,14 @@ fn mcp_pdf_pages_preserve_order_scope_and_file_safety() {
     let roots = json!([ids[1], ids[0], ids[1], null]);
     let export = |args| call(addr, &sid, "exportDesign", args);
     let mut args = json!({"designId":design,"format":"pdf","rootIds":roots,"pixelRatio":2});
+    let (legacy, err) = export(args.clone());
+    assert!(!err && legacy["pageCount"] == 4);
+    args["format"] = json!("pdf-deck");
     let (file, err) = export(args.clone());
     assert!(!err && file["pageCount"] == 4);
+    assert_eq!(file["data"], legacy["data"]);
+    assert_eq!(file["mimeType"], "application/pdf");
+    assert!(file["filename"].as_str().unwrap().ends_with(".pdf"));
     assert_eq!(file["revision"], written["revision"]);
     assert_eq!(file["complete"], false);
     assert_eq!(file["encoding"], "base64");
@@ -3145,6 +3161,9 @@ fn mcp_pdf_pages_preserve_order_scope_and_file_safety() {
     assert!(export(args.clone()).1);
     args["confirmed"] = json!(true);
     std::fs::write(&target, b"original").unwrap();
+    let mut missing = args.clone();
+    missing.as_object_mut().unwrap().remove("rootIds");
+    assert!(export(missing).1);
     for bad in [json!([]), Value::Null, json!("one"), json!([1]), json!([" "]), json!([ids[0],"missing"]), json!(vec![Value::Null; 33])] {
         let mut invalid = args.clone();
         invalid["rootIds"] = bad;
@@ -3156,7 +3175,23 @@ fn mcp_pdf_pages_preserve_order_scope_and_file_safety() {
         assert!(export(invalid).1);
     }
     assert_eq!(std::fs::read(&target).unwrap(), b"original");
-    assert!(!export(args).1);
+    assert!(!export(args.clone()).1);
+    assert_eq!(std::fs::read(&target).unwrap(), pdf);
+
+    // The first page leaves too few pixels for the second, which fits by itself.
+    let (large, err) = call(addr, &sid, "writeHtml", json!({
+        "designId":design, "html":"<div style='width:4000px;height:4000px'></div>"
+    }));
+    assert!(!err);
+    let mut over = args.clone();
+    over["rootIds"] = json!([ids[0], large["rootIds"][0]]);
+    let missing = dir.path().join("not-created.pdf");
+    let mut new_file = over.clone();
+    new_file["path"] = json!(missing);
+    assert!(export(new_file).1);
+    assert!(!missing.exists());
+    let (message, err) = export(over);
+    assert!(err && message.as_str().unwrap().contains("PDF page 2: PDF pixel budget exceeded"));
     assert_eq!(std::fs::read(&target).unwrap(), pdf);
 }
 
@@ -3475,4 +3510,52 @@ fn mcp_document_exports_replace_invalid_xml_characters_with_a_warning() {
         assert!(file["warnings"][0].as_str().unwrap().contains("XML"));
         assert!(file["data"].as_str().unwrap().contains(char::REPLACEMENT_CHARACTER));
     }
+}
+
+#[test]
+fn the_app_takes_the_address_from_a_background_server_and_agents_keep_their_sessions() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("sheet.db");
+    let other = dir.path().join("other.db");
+    assert_ne!(crate::background::sessions_path(&path), crate::background::sessions_path(&other));
+    let (stop, stopped) = std::sync::mpsc::sync_channel(1);
+    let (addr, handle) = crate::serve("127.0.0.1:0", path.clone(), Default::default(), Some(stop)).expect("background");
+    let codex = client(addr, "codex");
+    let claude = client(addr, "claude-code");
+    disconnect(addr, &claude);
+    assert!(!crate::background::used(&path));
+
+    let foreign = ureq::post(&format!("http://{addr}{}", crate::background::STOP)).set("Origin", "https://example.com").call();
+    assert!(matches!(foreign, Err(ureq::Error::Status(403, _))));
+    assert!(stopped.try_recv().is_err());
+
+    // Another library must not stop this background server or steal its address.
+    assert!(crate::background::claim(&addr.to_string(), other.clone(), Default::default()).is_err());
+    assert!(stopped.try_recv().is_err());
+
+    ureq::post(&format!("http://{addr}{}", crate::background::STOP))
+        .set(crate::background::LIBRARY_HEADER, &crate::background::library_id(&path))
+        .call().expect("asked to stop");
+    stopped.recv_timeout(std::time::Duration::from_secs(2)).expect("stopping");
+    handle.finish().expect("saved");
+    assert!(crate::background::used(&path));
+
+    let presence = crate::Presence::default();
+    let next = crate::spawn("127.0.0.1:0", path.clone(), presence.clone()).expect("app");
+    let read = json!({"id":1, "method":"tools/call", "params":{"name":"listDesigns"}}).to_string();
+    assert_eq!(mcp_http(next, "POST", Some(&codex), &read).0, 200);
+    assert_eq!(mcp_http(next, "POST", Some(&claude), &read).0, 404);
+    assert!(presence.connected_clients(sheet_db::now_ms()).contains(&crate::AgentKind::Codex));
+    // Snapshot was consumed on restore: an ungraceful restart after DELETE must not revive codex.
+    disconnect(next, &codex);
+    let after_crash = crate::spawn("127.0.0.1:0", path.clone(), Default::default()).expect("after crash");
+    assert_eq!(mcp_http(after_crash, "POST", Some(&codex), &read).0, 404);
+    assert!(crate::background::used(&path));
+
+    // Only a background server gives its address away.
+    let refused = ureq::post(&format!("http://{next}{}", crate::background::STOP))
+        .set(crate::background::LIBRARY_HEADER, &crate::background::library_id(&path))
+        .call();
+    assert!(matches!(refused, Err(ureq::Error::Status(404, _))));
+    assert!(crate::background::claim(&next.to_string(), path, Default::default()).is_err());
 }
