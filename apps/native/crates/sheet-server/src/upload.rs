@@ -3,7 +3,7 @@
 use std::io::Cursor;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{ImageDecoder, ImageFormat, Limits};
+use image::{ImageFormat, Limits};
 use serde_json::{Value, json};
 
 use crate::tools::{Out, ToolError, str_arg};
@@ -23,41 +23,23 @@ fn validate(bytes: &[u8]) -> Result<(&'static str, u32, u32), ToolError> {
     limits.max_alloc = Some(128 * 1024 * 1024);
     let reader = Cursor::new(bytes);
     let format = image::guess_format(bytes).map_err(invalid)?;
-    let mut decoder: Box<dyn ImageDecoder + '_> = match format {
-        ImageFormat::Png => {
-            let png = image::codecs::png::PngDecoder::with_limits(reader, limits.clone())
-                .map_err(invalid)?;
-            if png.is_apng().map_err(invalid)? {
-                return Err(ToolError("Upload a still PNG instead of APNG.".into()));
-            }
-            Box::new(png)
-        }
-        ImageFormat::Jpeg => {
-            Box::new(image::codecs::jpeg::JpegDecoder::new(reader).map_err(invalid)?)
-        }
-        ImageFormat::WebP => {
-            let webp = image::codecs::webp::WebPDecoder::new(reader).map_err(invalid)?;
-            if webp.has_animation() {
-                return Err(ToolError(
-                    "Upload a still WebP instead of an animation.".into(),
-                ));
-            }
-            Box::new(webp)
-        }
+    let animated = match format {
+        ImageFormat::Png => image::codecs::png::PngDecoder::with_limits(reader, limits)
+            .and_then(|png| png.is_apng())
+            .map_err(invalid)?,
+        ImageFormat::Jpeg => false,
+        ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(reader)
+            .map_err(invalid)?
+            .has_animation(),
         _ => return Err(ToolError("Upload a PNG, JPEG or WebP image.".into())),
     };
-    let (w, h) = decoder.dimensions();
-    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS
-    {
+    if animated {
         return Err(ToolError(
-            "Use at most 8192 pixels per side and 16 million pixels in total.".into(),
+            "Upload a still image instead of an animation.".into(),
         ));
     }
-    decoder.set_limits(limits).map_err(invalid)?;
-    // A valid header alone doesn't establish that the pixels are readable.
-    image::DynamicImage::from_decoder(decoder).map_err(invalid)?;
-    let (width, height) = sheet_render::images::natural_size(bytes)
-        .map_err(|_| ToolError("Sheet could not read this image.".into()))?;
+    let (width, height) = sheet_render::images::validate_raster(bytes, MAX_SIDE, MAX_PIXELS)
+        .map_err(|_| ToolError("Use a complete image with at most 8192 pixels per side and 16 million pixels in total.".into()))?;
     Ok((format.to_mime_type(), width, height))
 }
 

@@ -692,10 +692,15 @@ fn upload_asset_belongs_to_one_live_design_and_leaves_the_canvas_alone() {
     let listed = call(addr, &sid, "listAssets", json!({"designId":design})).0;
     assert_eq!(listed[0]["url"], saved["url"]);
 
-    for format in [image::ImageFormat::Jpeg, image::ImageFormat::WebP] {
+    for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg, image::ImageFormat::WebP] {
         let mut file = std::io::Cursor::new(Vec::new());
         image::RgbImage::new(24, 12).write_to(&mut file, format).unwrap();
-        let (asset, err) = upload(&json!({"designId":design,"name":"Cover.png","data":sheet_db::b64::encode(file.get_ref())}));
+        let encoded = file.into_inner();
+        let stamp = db.asset_stamp().unwrap();
+        let truncated = sheet_db::b64::encode(&encoded[..encoded.len() - 2]);
+        assert!(upload(&json!({"designId":design,"name":"Broken","data":truncated})).1, "{format:?}");
+        assert_eq!(db.asset_stamp().unwrap(), stamp);
+        let (asset, err) = upload(&json!({"designId":design,"name":"Cover.png","data":sheet_db::b64::encode(&encoded)}));
         assert!(!err, "{asset}");
         assert_eq!(asset["mediaType"], format.to_mime_type());
     }
