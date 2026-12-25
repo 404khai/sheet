@@ -3100,6 +3100,22 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     assert_eq!(root["complete"], false);
     let unused = export(&format!(r#"{pattern}<g visibility="hidden" fill="url(#p)"><rect width="20" height="20"/></g>"#), "pdf");
     assert_eq!(unused["complete"], true);
+    for (inner, complete) in [
+        (r#"<g fill="url(#p)"><rect fill="lime" width="20" height="20"/></g>"#, true),
+        (r#"<g fill="url(#p)"><rect width="20" height="20"/></g>"#, false),
+        (r#"<g fill="url(#p)"><g fill="none"><rect fill="inherit" width="20" height="20"/></g></g>"#, true),
+        (r#"<g stroke="url(#p)"><line x2="20" y2="20"/></g>"#, false),
+        (r#"<g fill="url(#p)"><line x2="20" y2="20"/></g>"#, true),
+        (r#"<g fill="url(#p)"><text y="20">A</text></g>"#, false),
+        (r##"<defs><rect id="r" width="20" height="20"/></defs><use href="#r" fill="url(#p)"/>"##, false),
+        (r##"<defs><rect id="r" width="20" height="20"/></defs><g fill="url(#p)"><use href="#r" fill="lime"/></g>"##, true),
+        (r##"<defs><pattern id="q"><rect width="20" height="20"/></pattern></defs><g fill="url(#p)"><rect fill="url(#q)" width="20" height="20"/></g>"##, true),
+    ] {
+        assert_eq!(export(&format!("{pattern}{inner}"), "pdf")["complete"], complete, "{inner}");
+    }
+    let hidden = export(r#"<style>.gone{display:none}</style><rect width="5" height="5"/><circle class="gone" r="5"/>"#, "svg");
+    assert_eq!(hidden["complete"], true, "{hidden}");
+    assert!(!hidden["data"].as_str().unwrap().contains("<circle"));
     for tag in ["defs", "symbol", "pattern", "mask", "marker"] {
         let unused = export(&format!(r#"<{tag}><image href="/api/asset/missing"/></{tag}>"#), "pdf");
         assert_eq!(unused["complete"], true, "{tag}");

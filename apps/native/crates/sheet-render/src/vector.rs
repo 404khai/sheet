@@ -9,14 +9,16 @@
 //! The PDF is one page holding the capture as a JPEG at the chosen scale: exact pixels, no
 //! editable vectors.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
 use sheet_css::Rgba;
+use sheet_css::cascade::Source;
 use sheet_css::paint::Image;
-use sheet_css::style::{BorderStyle, ComputedStyle};
+use sheet_css::style::{BorderStyle, ComputedStyle, Display};
 use sheet_layout::{Content, TextRun};
-use sheet_model::Document;
+use sheet_model::{Document, Node};
 
 use crate::path::{num, rounded_path};
 use crate::capture::{CaptureError, CaptureOptions, ImageFormat, Scene, encode, scene};
@@ -50,7 +52,9 @@ pub fn svg_filtered(
     if w <= 0.0 || h <= 0.0 {
         return Err(CaptureError::NotDrawn(opts.root.unwrap_or("Page 1").to_owned()));
     }
-    let mut out = Writer { allow, scene: &scene, images: opts.images, defs: String::new(), body: String::new(), next_id: 0, notes: Vec::new() };
+    let authored = scene.doc.nodes.values().filter_map(Node::as_element)
+        .filter_map(|e| e.attributes.get("id")).map(|id| id.trim().to_owned()).collect();
+    let mut out = Writer { authored, claimed: HashSet::new(), allow, scene: &scene, images: opts.images, defs: String::new(), body: String::new(), next_id: 0, notes: Vec::new() };
     let bg = scene.background;
     if bg.a > 0.001 {
         let encode = |linear: f32| {
@@ -156,6 +160,10 @@ fn top_boxes(scene: &Scene) -> Vec<usize> {
 }
 
 struct Writer<'a> {
+    /// Ids the design's elements carry, which generated ones avoid.
+    authored: HashSet<String>,
+    /// Authored ids an SVG already in the file defines.
+    claimed: HashSet<String>,
     allow: Option<fn(&Document, &str) -> bool>,
     scene: &'a Scene,
     images: &'a crate::Images,
@@ -167,8 +175,77 @@ struct Writer<'a> {
 
 impl Writer<'_> {
     fn id(&mut self, kind: &str) -> String {
-        self.next_id += 1;
-        format!("{kind}{}", self.next_id)
+        loop {
+            self.next_id += 1;
+            let id = format!("{kind}{}", self.next_id);
+            if !self.authored.contains(&id) { return id; }
+        }
+    }
+
+    /// The SVG at `root` as the canvas shows it: hidden elements gone, and paints and visibility
+    /// from stylesheets written on the elements, since the file has no stylesheet.
+    fn resolved_svg(&self, root: usize) -> Document {
+        let scene = self.scene;
+        let mut out = Document::empty("svg", "SVG", 0.0);
+        let mut pending = vec![root];
+        while let Some(i) = pending.pop() {
+            let node = &scene.styled.nodes[i];
+            let id = match &node.source {
+                Source::Element { id, .. } | Source::Text { id, .. } => id,
+                Source::Scope => continue,
+            };
+            let Some(mut source) = scene.doc.nodes.get(id).cloned() else { continue };
+            if let Node::Element(e) = &mut source {
+                if node.style.display == Display::None { continue; }
+                // An authored `none` lost to a stylesheet, which the file can't repeat.
+                if let Some(display) = e.styles.get_mut("display") { *display = "inline".into(); }
+                for &name in sheet_model::variables::SVG_PAINT_ATTRIBUTES {
+                    if let Some(value) = node.attributes.get(name) {
+                        e.styles.remove(name);
+                        e.attributes.insert(name.into(), value.clone());
+                    }
+                }
+                if i == root {
+                    e.parent_id = None;
+                    // The group around the SVG already has its opacity.
+                    e.attributes.remove("opacity");
+                    e.styles.remove("opacity");
+                }
+            }
+            out.nodes.insert(id.clone(), source);
+            pending.extend(&node.children);
+        }
+        out
+    }
+
+    /// Keeps each SVG's ids and references its own: the canvas draws every SVG alone, but the
+    /// file holds them all in one document.
+    fn own_ids(&mut self, svg: &mut Document) {
+        let mut ids: Vec<String> = svg.nodes.values().filter_map(Node::as_element)
+            .filter_map(|e| e.attributes.get("id")).map(|id| id.trim().to_owned()).filter(|id| !id.is_empty()).collect();
+        ids.sort();
+        ids.dedup();
+        let mut names: HashMap<String, String> = ids.into_iter().map(|id| {
+            let name = if self.claimed.insert(id.clone()) { id.clone() } else { self.id(&format!("{id}-")) };
+            (id, name)
+        }).collect();
+        // A reference this SVG doesn't define draws nothing, so it gets a name nothing has.
+        let mut rename = |id: &str| names.entry(id.to_owned()).or_insert_with(|| self.id("missing")).clone();
+        let mut order: Vec<_> = svg.nodes.keys().cloned().collect();
+        order.sort();
+        for id in order {
+            let Some(Node::Element(e)) = svg.nodes.get_mut(&id) else { continue };
+            for (name, value) in e.attributes.iter_mut() {
+                match name.as_str() {
+                    "id" if !value.trim().is_empty() => *value = rename(value.trim()),
+                    "href" | "xlink:href" => if let Some(target) = value.trim().strip_prefix('#').filter(|t| !t.is_empty()) {
+                        *value = format!("#{}", rename(target));
+                    },
+                    _ => rename_urls(value, &mut rename),
+                }
+            }
+            for value in e.styles.values_mut() { rename_urls(value, &mut rename); }
+        }
     }
 
     fn boxed(&mut self, i: usize) {
@@ -356,12 +433,15 @@ impl Writer<'_> {
         let [x, y, w, h] = rect;
         match content {
             Content::Svg => {
-                if self.allow.is_some_and(|allow| !allow(&self.scene.doc, id)) {
+                let Some(root) = self.scene.layout.by_node.get(id).map(|&i| self.scene.layout.boxes[i].styled) else { return };
+                let mut svg = self.resolved_svg(root);
+                if self.allow.is_some_and(|allow| !allow(&svg, id)) {
                     self.notes.push("Inline SVG with unsupported content or references was omitted.".into());
                     return;
                 }
-                let inner = self.scene.doc.portable_node_html(id);
-                let _ = write!(self.body, r#"<svg x="{}" y="{}" width="{}" height="{}" overflow="visible">{}</svg>"#, num(x), num(y), num(w), num(h), strip_outer_svg(&inner));
+                self.own_ids(&mut svg);
+                let inner = svg.portable_node_html(id);
+                let _ = write!(self.body, r#"<svg x="{}" y="{}" width="{}" height="{}" overflow="visible" color="{}">{}</svg>"#, num(x), num(y), num(w), num(h), paint(s.color), strip_outer_svg(&inner));
             }
             Content::Image { src } => {
                 self.image(src, rect, &rounded_path(rect, radii), s.object_fit);
@@ -511,6 +591,22 @@ fn decoration(run: &TextRun) -> &'static str {
         (true, false) => r#" text-decoration="underline""#,
         (false, true) => r#" text-decoration="line-through""#,
         (false, false) => "",
+    }
+}
+
+/// Renames the target of every local `url(#…)` in a CSS value.
+fn rename_urls(value: &mut String, rename: &mut impl FnMut(&str) -> String) {
+    let mut at = 0;
+    while let Some(open) = value.get(at..).and_then(|rest| rest.to_ascii_lowercase().find("url(")) {
+        let start = at + open + 4;
+        let Some(end) = value[start..].find(')').map(|n| start + n) else { return };
+        at = end;
+        let target = value[start..end].trim().trim_matches(['\'', '"']).trim();
+        if let Some(id) = target.strip_prefix('#').filter(|id| !id.is_empty()) {
+            let name = format!("#{}", rename(id));
+            value.replace_range(start..end, &name);
+            at = start + name.len();
+        }
     }
 }
 

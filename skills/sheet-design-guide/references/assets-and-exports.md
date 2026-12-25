@@ -25,7 +25,7 @@ Large library files live alongside the database, so backups need both
 | React / Tailwind | `exportCode` with `format: "react"` or `"tailwind"`, `language: "tsx"` or `"jsx"`, and optional `rootId`. Or use `exportDesign` with `format: "tsx"` or `"jsx"` and optional `styling` |
 | Effect UI | `exportCode` with `format: "effect-ui"` (or `format: "tailwind"`, `language: "effect-ui"`), or `exportDesign` with `format: "effect-ui"` and optional `styling: "css"` or `"tailwind"`. Outputs TypeScript for `effect/ui` and `effect/ui/html` |
 | JSON | `exportDesign` with `format: "json"` for the **whole document** including other pages, regardless of `rootId`. Local assets stay references. Don't send it for a frame-only request. |
-| SVG / PDF | Use `exportDesign` with `format: "svg"` or `"pdf"` and optional `rootId`. SVG retains supported vectors. PDF captures the region as a flattened image on one page, including overlapping artwork |
+| SVG / PDF | Use `exportDesign` with `format: "svg"` or `"pdf"` and optional `rootId`. SVG retains supported vectors. PDF captures the region as a flattened image on one page, including overlapping artwork. A device frame is captured alone, without artwork that overlaps it |
 
 An absolute `path` in an existing folder on **Sheet's machine** lets file
 exports return metadata instead of embedding content in the MCP response.

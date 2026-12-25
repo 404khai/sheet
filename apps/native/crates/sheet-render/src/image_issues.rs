@@ -54,11 +54,12 @@ pub(crate) fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout
 }
 
 fn nested_svg_images(doc: &sheet_model::Document, styled: &sheet_css::StyledTree, root: usize, id: &str, skipped: &mut Vec<SkippedImage>) {
-    let mut pending = vec![(root, true, false)];
+    let mut pending = vec![(root, true, false, [None; 2])];
     let (index, restored, elements) = svg_references(doc, styled, root);
     if !elements.values().any(|e| matches!(e.tag, "image" | "feImage")) { return; }
     let mut visited = HashSet::new();
-    while let Some((i, inherited, referenced)) = pending.pop() {
+    let mut reported = HashSet::new();
+    while let Some((i, inherited, referenced, above)) = pending.pop() {
         let child = &styled.nodes[i];
         let Some(element) = elements.get(&i) else { continue };
         let tag = element.tag;
@@ -71,19 +72,59 @@ fn nested_svg_images(doc: &sheet_model::Document, styled: &sheet_css::StyledTree
         let paint = (resource && tag != "symbol") || tag == "feImage";
         let visible = paint || element.visibility.unwrap_or(inherited);
         if !paint && element.suppressed { continue; }
-        if !visited.insert((i, visible)) { continue; }
-        if matches!(tag, "image" | "feImage") && visible {
+        let inks = element.inks(above, &index);
+        if !visited.insert((i, visible, inks)) { continue; }
+        if matches!(tag, "image" | "feImage") && visible && reported.insert(i) {
             skipped.push(SkippedImage { node_id: child.node_id().unwrap_or(id).to_owned(), reason: "unverified" });
         }
         // Local references can instantiate descendants of hidden groups.
         if let Some(&j) = element.target.and_then(|name| index.get(name)) {
-            pending.push((j, tag != "use" || visible, true));
+            let inks = if tag == "use" { inks } else { inherited_inks(styled, &elements, &index, root, j) };
+            pending.push((j, tag != "use" || visible, true, inks));
         }
         for (property, target) in &element.paints {
             if !visible && property.as_str() != "filter" && !restored.contains(&i) { continue; }
-            if let Some(&j) = index.get(target.as_str()) { pending.push((j, true, true)); }
+            if let Some(&j) = index.get(target.as_str()) {
+                pending.push((j, true, true, inherited_inks(styled, &elements, &index, root, j)));
+            }
         }
-        pending.extend(child.children.iter().map(|&i| (i, visible, false)));
+        // A group's fill and stroke only draw where a shape or text below it takes them.
+        if visible {
+            let drawn = drawn_inks(styled, i, tag);
+            for j in inks.into_iter().zip(drawn).filter_map(|(ink, drawn)| ink.filter(|_| drawn)) {
+                pending.push((j, true, true, inherited_inks(styled, &elements, &index, root, j)));
+            }
+        }
+        pending.extend(child.children.iter().map(|&i| (i, visible, false, inks)));
+    }
+}
+
+/// The elements that fill and stroke refer to, in that order.
+type Inks = [Option<usize>; 2];
+
+/// What a paint server inherits: its content follows its own ancestors, not the shape using it.
+fn inherited_inks(styled: &sheet_css::StyledTree, elements: &HashMap<usize, SvgElement<'_>>, index: &HashMap<&str, usize>, root: usize, i: usize) -> Inks {
+    // Clip paths use only the geometry of their content.
+    if i == root || elements.get(&i).is_some_and(|e| e.tag == "clipPath") { return [None; 2]; }
+    let mut above = Vec::new();
+    let mut at = styled.nodes[i].parent;
+    while let Some(j) = at {
+        above.extend(elements.get(&j));
+        if j == root { break; }
+        at = styled.nodes[j].parent;
+    }
+    above.iter().rev().fold([None; 2], |inks, e| e.inks(inks, index))
+}
+
+/// Whether an element itself draws a fill and a stroke.
+fn drawn_inks(styled: &sheet_css::StyledTree, i: usize, tag: &str) -> [bool; 2] {
+    match tag {
+        "path" | "rect" | "circle" | "ellipse" | "polyline" | "polygon" | "tref" => [true; 2],
+        "line" => [false, true],
+        "text" | "tspan" | "textPath" | "a" => [styled.nodes[i].children.iter().any(|&c| {
+            matches!(&styled.nodes[c].source, sheet_css::cascade::Source::Text { text, .. } if !text.trim().is_empty())
+        }); 2],
+        _ => [false; 2],
     }
 }
 
@@ -150,9 +191,26 @@ struct SvgElement<'a> {
     tag: &'a str,
     id: Option<&'a str>,
     target: Option<&'a str>,
+    /// Its own fill and stroke, `None` where inherited.
+    inks: [Option<Ink>; 2],
     paints: Vec<(String, String)>,
     visibility: Option<bool>,
     suppressed: bool,
+}
+
+enum Ink {
+    Plain,
+    Server(String),
+}
+
+impl SvgElement<'_> {
+    fn inks(&self, above: Inks, index: &HashMap<&str, usize>) -> Inks {
+        std::array::from_fn(|k| match &self.inks[k] {
+            None => above[k],
+            Some(Ink::Plain) => None,
+            Some(Ink::Server(target)) => index.get(target.as_str()).copied(),
+        })
+    }
 }
 
 fn svg_element<'a>(styled: &'a sheet_css::StyledTree, root: usize, i: usize, tag: &'a str) -> SvgElement<'a> {
@@ -161,6 +219,7 @@ fn svg_element<'a>(styled: &'a sheet_css::StyledTree, root: usize, i: usize, tag
     let mut inline = None;
     let mut visibility = None;
     let mut paints: Vec<(String, String)> = Vec::new();
+    let mut inks = [None, None];
     let mut hidden = false;
     let mut transparent = node.style.opacity <= 0.001;
     let mut apply = |name: &str, value: &str| {
@@ -177,7 +236,17 @@ fn svg_element<'a>(styled: &'a sheet_css::StyledTree, root: usize, i: usize, tag
                     .or_else(|| v.parse::<f32>().ok());
                 transparent = alpha.is_some_and(|a| a.is_finite() && a <= 0.001);
             }
-            "fill" | "stroke" | "mask" | "filter" | "clip-path" | "marker" | "marker-start" | "marker-mid" | "marker-end" => {
+            "fill" | "stroke" => {
+                let ink = &mut inks[usize::from(name == "stroke")];
+                if let Some(target) = paint_target(v) {
+                    *ink = Some(Ink::Server(target.to_owned()));
+                } else if matches!(v.to_ascii_lowercase().as_str(), "inherit" | "unset") {
+                    *ink = None;
+                } else if matches!(v.to_ascii_lowercase().as_str(), "none" | "initial") || sheet_css::color::parse_color(v).is_some() {
+                    *ink = Some(Ink::Plain);
+                }
+            }
+            "mask" | "filter" | "clip-path" | "marker" | "marker-start" | "marker-mid" | "marker-end" => {
                 paints.retain(|(property, _)| property != name);
                 if let Some(target) = paint_target(v) { paints.push((name.to_owned(), target.to_owned())); }
             }
@@ -220,7 +289,7 @@ fn svg_element<'a>(styled: &'a sheet_css::StyledTree, root: usize, i: usize, tag
         "use" | "pattern" | "filter" => href.or(xlink).and_then(|v| v.strip_prefix('#')),
         _ => None,
     };
-    SvgElement { tag, id: id.filter(|s| !s.is_empty()), target, paints, visibility, suppressed: hidden || transparent }
+    SvgElement { tag, id: id.filter(|s| !s.is_empty()), target, inks, paints, visibility, suppressed: hidden || transparent }
 }
 
 // The model's declaration map loses duplicate keys before priority is resolved.
