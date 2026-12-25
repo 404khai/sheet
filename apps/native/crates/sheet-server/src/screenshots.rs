@@ -53,7 +53,13 @@ impl View {
     pub fn svg(&self, db: &Db, doc: Arc<Document>, meta: &mut Value) -> Result<Vec<u8>, ToolError> {
         let images = design_images(db, &doc);
         let opts = self.options(ImageFormat::Png, &images);
-        let (file, skipped) = sheet_render::vector::svg_filtered(doc, &opts, Some(sheet_icons::svg::portable_subtree))?;
+        let (mut file, skipped) = sheet_render::vector::svg_filtered(doc, &opts, Some(sheet_icons::svg::portable_subtree))?;
+        // HTML character references can produce controls forbidden in XML 1.0.
+        let invalid = |c: char| matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}');
+        if file.svg.contains(invalid) {
+            file.svg = file.svg.replace(invalid, "\u{fffd}");
+            file.notes.push("Characters unsupported in XML were replaced.".into());
+        }
         meta["width"] = json!(file.width);
         meta["height"] = json!(file.height);
         meta["complete"] = json!(skipped.is_empty() && file.notes.is_empty());

@@ -3068,4 +3068,30 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     assert_eq!(pdf["complete"], false);
     assert_eq!(pdf["skippedImages"][0]["reason"], "unverified");
     assert!(!pdf.to_string().contains("/api/asset/missing"));
+    let filter = export(r#"<defs><filter id="f"><feImage href="/api/asset/missing"/></filter></defs><rect width="20" height="20" filter="url(#f)"/>"#, "pdf");
+    assert_eq!(filter["complete"], false);
+    assert_eq!(filter["skippedImages"][0]["reason"], "unverified");
+    for attr in [r#"style="opacity:0""#, r#"display="none""#] {
+        let hidden = export(&format!(r#"<g {attr}><image href="/api/asset/missing" width="30" height="30"/></g>"#), "pdf");
+        assert_eq!(hidden["complete"], true);
+        assert_eq!(hidden["skippedImages"], json!([]));
+    }
+}
+
+#[test]
+fn mcp_document_exports_replace_invalid_xml_characters_with_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sheet.db");
+    let design = sheet_db::Db::open(&path).unwrap().create("XML").unwrap().id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).unwrap();
+    let sid = client(addr, "codex");
+    for inner in ["A&#27;B", r#"<svg width="20" height="20"><rect width="10" height="10" aria-label="first&#12;second"/></svg>"#] {
+        let html = format!(r#"<div style="width:80px;height:80px">{inner}</div>"#);
+        let (written, err) = call(addr, &sid, "writeHtml", json!({"designId":design,"html":html}));
+        assert!(!err, "{written}");
+        let (file, err) = call(addr, &sid, "exportDesign", json!({"designId":design,"rootId":written["rootIds"][0],"format":"svg"}));
+        assert!(!err && file["complete"] == false, "{file}");
+        assert!(file["warnings"][0].as_str().unwrap().contains("XML"));
+        assert!(file["data"].as_str().unwrap().contains(char::REPLACEMENT_CHARACTER));
+    }
 }

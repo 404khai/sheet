@@ -31,8 +31,13 @@ pub(crate) fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout
             let mut pending = node.children.clone();
             while let Some(i) = pending.pop() {
                 let child = &styled.nodes[i];
-                if child.style.display == sheet_css::style::Display::None { continue; }
-                if child.tag() == Some("image") && child.style.visible && child.style.opacity > 0.001 {
+                if child.style.display == sheet_css::style::Display::None
+                    || child.attributes.get("display").is_some_and(|v| v.trim() == "none")
+                    || (child.tag() != Some("defs") && child.style.opacity <= 0.001)
+                {
+                    continue;
+                }
+                if matches!(child.tag(), Some("image" | "feimage")) && child.style.visible {
                     skipped.push(SkippedImage { node_id: child.node_id().unwrap_or(id).to_owned(), reason: "unverified" });
                 }
                 pending.extend_from_slice(&child.children);
