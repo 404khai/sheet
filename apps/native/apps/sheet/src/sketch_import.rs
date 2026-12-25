@@ -39,7 +39,13 @@ pub(crate) fn choose_file(app: &mut App, tx: &mut rune::Tx) {
             }
             Some(())
         },
-        |s, _, files, _| s.with_editor(|editor, db| editor.open_sketch_files(db, &files)),
+        |s, _, files, _| {
+            if s.figma_import.is_importing() {
+                set_status(s, "Wait for the Figma import to finish, then import the Sketch file.".into());
+                return;
+            }
+            s.with_editor(|editor, db| editor.open_sketch_files(db, &files));
+        },
     );
 }
 
@@ -47,6 +53,8 @@ impl crate::editor::Editor {
     pub(crate) fn open_sketch_files(&mut self, db: &Db, files: &[FileHandle]) {
         let mut problems = Vec::new();
         let mut opened = 0;
+        let mut reports = Vec::new();
+        let multiple = files.len() > 1;
         for file in files {
             let name = file.name();
             let bytes = match file.read_bytes() {
@@ -58,9 +66,34 @@ impl crate::editor::Editor {
             };
             if self.open_sketch(db, name, &bytes) {
                 opened += 1;
+                if multiple {
+                    let mut report = self.figma_report.take().unwrap_or_default();
+                    if report.summary.is_empty() {
+                        report.summary = self.status.clone().unwrap_or_default();
+                    }
+                    reports.push(report);
+                }
             } else if let Some(status) = self.status.take() {
                 problems.push(format!("{name}: {status}"));
             }
+        }
+        if multiple && opened > 0 {
+            let warnings: Vec<String> = reports.iter().flat_map(|report| report.details.iter().cloned()).collect();
+            let summary = format!("Imported {opened} Sketch files.");
+            self.status = Some(if warnings.is_empty() {
+                summary.clone()
+            } else {
+                format!("{summary} See the import report in Export.")
+            });
+            self.figma_report = (!warnings.is_empty()).then(|| {
+                let details = reports
+                    .iter()
+                    .flat_map(|report| {
+                        std::iter::once(report.summary.clone()).chain(report.details.iter().cloned())
+                    })
+                    .collect();
+                crate::figma_import::Report { summary, details, ..Default::default() }
+            });
         }
         if !problems.is_empty() {
             self.status = Some(format!("{}. {opened} other file(s) opened.", problems.join("; ")));
@@ -90,13 +123,13 @@ impl crate::editor::Editor {
             db,
             &Transaction::new("Import from Sketch", plan.operations),
             &[],
-            true,
+            false,
         ) else {
             return false;
         };
         self.record_undo(inverse);
         if let Some(root) = plan.roots.first().filter(|root| self.doc.nodes.contains_key(*root)).cloned() {
-            self.select(Some(root));
+            self.reveal(&root);
         }
         let summary = format!("Imported {} Sketch layers from {name}.", plan.layer_count);
         if plan.warnings.is_empty() {
@@ -144,5 +177,34 @@ mod tests {
         assert!(added >= 8, "expected the card frame, shapes and text to be inserted");
         assert_eq!(page_name, "Screens");
         assert!(report_warnings.iter().any(|warning| warning.contains("gradient fill omitted")));
+    }
+
+    #[test]
+    fn multiple_sketch_files_keep_every_warning_and_show_the_new_page() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/sheet-sketch/fixtures/sample.sketch");
+        let handles = vec![FileHandle::from_path(&path), FileHandle::from_path(&path)];
+        let mut app = App::init_at(":memory:".into(), true);
+        app.create();
+        let mut pages = 0;
+        let mut current_page = None;
+        let mut second_page = None;
+        let mut gradient_warnings = 0;
+        app.with_editor(|editor, db| {
+            editor.open_sketch_files(db, &handles);
+            let list = editor.doc.pages();
+            pages = list.len();
+            second_page = list.get(1).and_then(|page| page.id.clone());
+            current_page = editor.page.clone();
+            gradient_warnings = editor
+                .figma_report
+                .as_ref()
+                .map(|report| report.details.iter().filter(|warning| warning.contains("gradient fill omitted")).count())
+                .unwrap_or_default();
+        });
+        assert_eq!(pages, 2);
+        assert!(second_page.is_some());
+        assert_eq!(current_page, second_page, "the imported page should be shown");
+        assert_eq!(gradient_warnings, 2, "both files' warnings should remain in the report");
     }
 }

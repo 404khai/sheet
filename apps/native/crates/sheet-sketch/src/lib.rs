@@ -17,7 +17,8 @@ use model::{MetaFile, RawPage, SketchDocument};
 pub use mapping::Placement;
 
 const MAX_FILE: u64 = 512 * 1024 * 1024;
-const MAX_PAGE: u64 = 64 * 1024 * 1024;
+const MAX_JSON: u64 = 64 * 1024 * 1024;
+const MAX_META: u64 = 4 * 1024 * 1024;
 
 pub struct ImportPlan {
     pub operations: Vec<Operation>,
@@ -60,11 +61,14 @@ pub fn from_sketch(bytes: &[u8]) -> Result<SketchImport, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|err| {
         format!("Couldn't open the .sketch archive ({err}). Save a local copy from Sketch and try again.")
     })?;
-    let meta: MetaFile = read_json(&mut archive, "meta.json", MAX_PAGE)
+    // The archive is compressed, so cap the total uncompressed bytes across every entry as
+    // well as each entry individually (a small zip can otherwise expand without bound).
+    let mut budget = MAX_FILE;
+    let meta: MetaFile = read_json(&mut archive, "meta.json", &mut budget, MAX_META)
         .ok()
         .flatten()
         .unwrap_or_default();
-    let document: SketchDocument = read_json(&mut archive, "document.json", MAX_FILE)?
+    let document: SketchDocument = read_json(&mut archive, "document.json", &mut budget, MAX_JSON)?
         .ok_or("This .sketch archive has no document.json. Export a design file from Sketch and try again.")?;
     let mut warnings = Vec::new();
     let mut pages = Vec::new();
@@ -72,7 +76,7 @@ pub fn from_sketch(bytes: &[u8]) -> Result<SketchImport, String> {
         let path = page_path(&reference.reference).ok_or_else(|| {
             "The .sketch document lists an invalid page reference. Export the file again from Sketch.".to_owned()
         })?;
-        let mut page: RawPage = read_json(&mut archive, &path, MAX_PAGE)?
+        let mut page: RawPage = read_json(&mut archive, &path, &mut budget, MAX_JSON)?
             .ok_or_else(|| format!("The .sketch archive is missing {path}. Export the file again from Sketch."))?;
         if page.name.trim().is_empty() {
             if let Some(meta_page) = meta.pages_and_artboards.get(&page.id) {
@@ -127,14 +131,22 @@ fn page_path(reference: &str) -> Option<String> {
 fn read_json<T: serde::de::DeserializeOwned>(
     archive: &mut ZipArchive<Cursor<&[u8]>>,
     name: &str,
-    limit: u64,
+    budget: &mut u64,
+    cap: u64,
 ) -> Result<Option<T>, String> {
     let entry = match archive.by_name(name) {
         Ok(entry) => entry,
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
         Err(err) => return Err(format!("Couldn't read {name} from the .sketch archive ({err}).")),
     };
+    let limit = cap.min(*budget);
+    if entry.size() > limit {
+        return Err(format!(
+            "{name} exceeds the .sketch import size limit. Save a smaller file and try again."
+        ));
+    }
     let bytes = read_bounded(entry, limit, name)?;
+    *budget -= bytes.len() as u64;
     let value = serde_json::from_slice(&bytes)
         .map_err(|err| format!("Couldn't read {name} in the .sketch archive ({err})."))?;
     Ok(Some(value))

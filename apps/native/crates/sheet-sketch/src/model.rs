@@ -232,6 +232,8 @@ pub(crate) struct RawColor {
 pub(crate) struct RawCurvePoint {
     #[serde(default)]
     pub corner_radius: f64,
+    #[serde(default)]
+    pub point: String,
 }
 
 fn visible() -> bool {

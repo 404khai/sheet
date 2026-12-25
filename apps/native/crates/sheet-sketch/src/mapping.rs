@@ -284,7 +284,7 @@ impl Mapper {
         if oval {
             styles.insert("border-radius".into(), "50%".into());
         } else if let Some(radius) = geometry.and_then(corner_radius) {
-            styles.insert("border-radius".into(), px(radius));
+            styles.insert("border-radius".into(), radius);
         }
         self.element(layer, parent, order, styles)
     }
@@ -326,6 +326,7 @@ impl Mapper {
         if let Some(attributes) = attributes {
             self.text_appearance(layer, attributes, &mut styles);
         }
+        self.effects(layer);
         let id = self.element(layer, parent, order, styles)?;
         let id_text = new_id("text");
         let node = Node::Text(TextNode {
@@ -393,6 +394,10 @@ impl Mapper {
     fn appearance(&mut self, layer: &RawLayer, styles: &mut Props) {
         self.fills(layer, &layer.style, styles);
         self.borders(layer, &layer.style, styles);
+        self.effects(layer);
+    }
+
+    fn effects(&mut self, layer: &RawLayer) {
         if layer.style.shadows.iter().any(|effect| effect.is_enabled) {
             self.warn(layer, "drop shadows omitted.");
         }
@@ -440,10 +445,14 @@ impl Mapper {
                     }
                     let Some(color) = border.color.as_ref().and_then(css_color) else { continue };
                     let width = px(border.thickness);
-                    if border.position == 1 {
-                        shadows.push(format!("inset 0 0 0 {width} {color}"));
-                    } else {
-                        shadows.push(format!("0 0 0 {width} {color}"));
+                    match border.position {
+                        1 => shadows.push(format!("inset 0 0 0 {width} {color}")),
+                        0 => {
+                            let half = px(border.thickness / 2.0);
+                            shadows.push(format!("0 0 0 {half} {color}"));
+                            shadows.push(format!("inset 0 0 0 {half} {color}"));
+                        }
+                        _ => shadows.push(format!("0 0 0 {width} {color}")),
                     }
                 }
                 1 => self.warn(layer, "gradient border omitted: gradients are not imported yet."),
@@ -513,16 +522,59 @@ fn paragraph_styles(paragraph: &RawParagraphStyle, styles: &mut Props) {
     }
 }
 
-fn corner_radius(geometry: &RawLayer) -> Option<f64> {
+fn corner_radius(geometry: &RawLayer) -> Option<String> {
     if geometry.fixed_radius > 0.0 {
-        return Some(geometry.fixed_radius);
+        return Some(px(geometry.fixed_radius));
     }
-    geometry
-        .points
-        .iter()
-        .map(|point| point.corner_radius)
-        .filter(|radius| *radius > 0.0)
-        .reduce(f64::max)
+    if geometry.points.is_empty() {
+        return None;
+    }
+    let mut radii = [0.0_f64; 4];
+    let mut mapped = false;
+    for point in &geometry.points {
+        if let Some(index) = corner_index(&point.point) {
+            radii[index] = point.corner_radius;
+            mapped = true;
+        }
+    }
+    if !mapped {
+        let max = geometry
+            .points
+            .iter()
+            .map(|point| point.corner_radius)
+            .fold(0.0, f64::max);
+        return (max > 0.0).then(|| px(max));
+    }
+    if radii.iter().all(|radius| *radius <= 0.0) {
+        return None;
+    }
+    if radii.iter().all(|radius| (radius - radii[0]).abs() < 0.001) {
+        Some(px(radii[0]))
+    } else {
+        Some(format!(
+            "{} {} {} {}",
+            px(radii[0]),
+            px(radii[1]),
+            px(radii[2]),
+            px(radii[3])
+        ))
+    }
+}
+
+fn corner_index(point: &str) -> Option<usize> {
+    let inner = point.trim().trim_start_matches('{').trim_end_matches('}');
+    let (x, y) = inner.split_once(',')?;
+    let x: f64 = x.trim().parse().ok()?;
+    let y: f64 = y.trim().parse().ok()?;
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    Some(match (x < 0.5, y < 0.5) {
+        (true, true) => 0,
+        (false, true) => 1,
+        (false, false) => 2,
+        (true, false) => 3,
+    })
 }
 
 fn css_color(color: &RawColor) -> Option<String> {
@@ -601,6 +653,21 @@ mod tests {
         assert_eq!(font_style("TimesNewRomanPSMT"), ("Times New Roman".into(), 400, false));
         assert_eq!(font_style("Inter-SemiBoldItalic"), ("Inter".into(), 600, true));
         assert_eq!(font_style("SFProText-Regular"), ("SF Pro Text".into(), 400, false));
+    }
+
+    #[test]
+    fn individually_rounded_corners_stay_distinct() {
+        use crate::model::RawCurvePoint;
+        let mut layer = RawLayer::default();
+        layer.points = vec![
+            RawCurvePoint { corner_radius: 4.0, point: "{0, 0}".into() },
+            RawCurvePoint { corner_radius: 8.0, point: "{1, 0}".into() },
+            RawCurvePoint { corner_radius: 12.0, point: "{1, 1}".into() },
+            RawCurvePoint { corner_radius: 16.0, point: "{0, 1}".into() },
+        ];
+        assert_eq!(corner_radius(&layer).as_deref(), Some("4px 8px 12px 16px"));
+        layer.fixed_radius = 6.0;
+        assert_eq!(corner_radius(&layer).as_deref(), Some("6px"));
     }
 
     #[test]
