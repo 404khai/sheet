@@ -150,7 +150,7 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 | `claimComment` | `designId` | `commentId`, `commentIds` |
 | `resolveComment` | `designId`, `commentId` | `resolved`, `transactionIds` |
 | `getWebScreenshot` | `designId` | `rootId`, `width`, `pixelRatio`, `previewScale`, `maxPixels`, `region` |
-| `exportDesign` | `designId`, `format` | `styling`, `path`, `confirmed`, `rootId`, `rootIds` (PDF only), `width`, `pixelRatio`, `embedFonts`, `fullCss` |
+| `exportDesign` | `designId`, `format` | `styling`, `path`, `confirmed`, `rootId`, `rootIds` (PDF decks only), `width`, `pixelRatio`, `embedFonts`, `fullCss` |
 | `exportCode` | `designId` | `rootId`, `format`, `language`, `path`, `fullCss` |
 
 ## Read results before continuing
@@ -188,7 +188,8 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 - `listAssets` returns asset IDs, URLs, media types, names, and sizes. The
   optional `designId` narrows the library to that design’s uploads and shared
   assets. Asset uploads and comment writes do not advance canvas revisions.
-- `exportDesign` returns inline SVG as UTF-8 and PDF as base64 in `data`. Pass an absolute `path` for file output and inspect `complete` before delivery. For a multi-page PDF pass `rootIds` instead of `rootId` and inspect `pages` for issues.
+- `exportDesign` returns inline SVG as UTF-8 and PDF as base64 in `data`. Pass an absolute `path` for file output and inspect `complete` before delivery. Use `pdf` for a single page.
+- For a [PDF deck](assets-and-exports.md#pick-an-export), verify `pdf-deck` and `rootIds` in the current schema via `tools/list` or Code mode’s `search`. Use `format: "pdf-deck"` with `rootIds` and omit `rootId`. Never fall back to `pdf`. Before delivery, check `pageCount` and `pages[].rootId` against the requested count and order.
 - `finishWork` accepts only `designId` and ends your presence for that design.
 
 ## Local protocol recipe

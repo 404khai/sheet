@@ -3117,8 +3117,14 @@ fn mcp_pdf_pages_preserve_order_scope_and_file_safety() {
     let roots = json!([ids[1], ids[0], ids[1], null]);
     let export = |args| call(addr, &sid, "exportDesign", args);
     let mut args = json!({"designId":design,"format":"pdf","rootIds":roots,"pixelRatio":2});
+    let (legacy, err) = export(args.clone());
+    assert!(!err && legacy["pageCount"] == 4);
+    args["format"] = json!("pdf-deck");
     let (file, err) = export(args.clone());
     assert!(!err && file["pageCount"] == 4);
+    assert_eq!(file["data"], legacy["data"]);
+    assert_eq!(file["mimeType"], "application/pdf");
+    assert!(file["filename"].as_str().unwrap().ends_with(".pdf"));
     assert_eq!(file["revision"], written["revision"]);
     assert_eq!(file["complete"], false);
     assert_eq!(file["encoding"], "base64");
@@ -3145,6 +3151,9 @@ fn mcp_pdf_pages_preserve_order_scope_and_file_safety() {
     assert!(export(args.clone()).1);
     args["confirmed"] = json!(true);
     std::fs::write(&target, b"original").unwrap();
+    let mut missing = args.clone();
+    missing.as_object_mut().unwrap().remove("rootIds");
+    assert!(export(missing).1);
     for bad in [json!([]), Value::Null, json!("one"), json!([1]), json!([" "]), json!([ids[0],"missing"]), json!(vec![Value::Null; 33])] {
         let mut invalid = args.clone();
         invalid["rootIds"] = bad;
@@ -3156,7 +3165,23 @@ fn mcp_pdf_pages_preserve_order_scope_and_file_safety() {
         assert!(export(invalid).1);
     }
     assert_eq!(std::fs::read(&target).unwrap(), b"original");
-    assert!(!export(args).1);
+    assert!(!export(args.clone()).1);
+    assert_eq!(std::fs::read(&target).unwrap(), pdf);
+
+    // The first page leaves too few pixels for the second, which fits by itself.
+    let (large, err) = call(addr, &sid, "writeHtml", json!({
+        "designId":design, "html":"<div style='width:4000px;height:4000px'></div>"
+    }));
+    assert!(!err);
+    let mut over = args.clone();
+    over["rootIds"] = json!([ids[0], large["rootIds"][0]]);
+    let missing = dir.path().join("not-created.pdf");
+    let mut new_file = over.clone();
+    new_file["path"] = json!(missing);
+    assert!(export(new_file).1);
+    assert!(!missing.exists());
+    let (message, err) = export(over);
+    assert!(err && message.as_str().unwrap().contains("PDF page 2: PDF pixel budget exceeded"));
     assert_eq!(std::fs::read(&target).unwrap(), pdf);
 }
 
