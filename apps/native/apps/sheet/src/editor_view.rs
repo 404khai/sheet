@@ -11,7 +11,7 @@ use crate::window_material::GUTTER;
 use crate::App;
 use crate::shortcuts::{Bindings, Command};
 use crate::editor::{Editor, Gesture, IconFilter, LeftTab, RightTab, Tool};
-use sheet_icons::Variant;
+use sheet_icons::{Library, Variant};
 use crate::icons::{icon, solid};
 use crate::menu::{Item, Menu};
 use crate::theme::{Theme, mo, ty};
@@ -1199,31 +1199,43 @@ fn icons(t: &Theme, ed: &Editor) -> El {
         IconFilter::Library(l) => Some(l),
         IconFilter::All | IconFilter::Svg => None,
     };
-    let variants: Vec<Variant> = Variant::ALL.into_iter()
-        .filter(|v| ed.icon_filter != IconFilter::Svg && sheet_icons::Library::ALL.into_iter().any(|l| library.is_none_or(|only| only == l) && l.has(*v)))
-        .collect();
-    let variant = if variants.contains(&ed.icon_variant) { ed.icon_variant } else { Variant::Regular };
-    let mut find = row().w_full().gap(6.0).items_center().child(col().grow(1.0).min_w(0.0).child(search));
-    if variants.len() > 1 {
-        find = find.child(col().w(92.0).child(crate::inspector::icon_variant_menu(t, "icon-variant", variant, variants, |s, v| {
+    let filter = ed.icon_filter;
+    let title = match filter {
+        IconFilter::All => tr!("All libraries"),
+        IconFilter::Library(l) => l.label(),
+        IconFilter::Svg => "SVG",
+    };
+    let libraries = crate::inspector::dropdown(t, "icon-library", title.to_owned(), tr!("Library"), move |s| {
+        let mut menu = Menu::new("icon-library", |s, id, _| {
+            if let Some(e) = s.editor_mut() {
+                e.icon_filter = match id {
+                    "all" => IconFilter::All,
+                    "svg" => IconFilter::Svg,
+                    _ => {
+                        let Some(l) = Library::parse(id) else { return };
+                        if !l.has(e.icon_variant) {
+                            e.icon_variant = Variant::Regular;
+                        }
+                        IconFilter::Library(l)
+                    }
+                };
+            }
+        }).item(Item::new("all", tr!("All libraries")).checked(filter == IconFilter::All));
+        for l in Library::ALL {
+            menu = menu.item(Item::new(l.id(), l.label()).checked(library == Some(l)));
+        }
+        s.open_menu(menu.separator().item(Item::new("svg", "SVG").checked(filter == IconFilter::Svg)));
+    }).has_popup(rune::HasPopup::Menu);
+    let mut filters = row().w_full().gap(6.0).child(col().grow(1.0).min_w(0.0).child(libraries));
+    let variant = ed.icon_variant;
+    if filter != IconFilter::Svg && library.is_none_or(|l| l.variants().len() > 1) {
+        filters = filters.child(col().w(106.0).child(crate::inspector::icon_variant_menu(t, "icon-variant", variant, library, "Heart".into(), |s, v| {
             if let Some(e) = s.editor_mut() {
                 e.icon_variant = v;
             }
         })));
     }
-    let mut libs = row().w_full().flex_wrap().gap(2.0);
-    let filters = [(IconFilter::All, tr!("All").to_owned())]
-        .into_iter()
-        .chain(sheet_icons::Library::ALL.map(|l| (IconFilter::Library(l), l.label().to_owned())))
-        .chain([(IconFilter::Svg, "SVG".to_owned())]);
-    for (filter, name) in filters {
-        libs = libs.child(ghost(t, &format!("icon-lib/{name}"), name).fill(if ed.icon_filter == filter { t.hover } else { Color::TRANSPARENT }).on_press(move |s: &mut App| {
-            if let Some(e) = s.editor_mut() {
-                e.icon_filter = filter;
-            }
-        }));
-    }
-    let top = col().w_full().gap(6.0).px(12.0).pt(8.0).pb(8.0).child(find).child(libs);
+    let top = col().w_full().gap(6.0).px(12.0).pt(8.0).pb(8.0).child(search).child(filters);
     if ed.icon_filter == IconFilter::Svg {
         return col().w_full().grow(1.0).min_h(0.0).child(top).child(col().key("icons").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(crate::inspector::svg_icons(t, ed)));
     }
@@ -1243,10 +1255,9 @@ fn icons(t: &Theme, ed: &Editor) -> El {
                 move |_: &App, i| format!("icon/{}/{}", keys[i].library.id(), keys[i].name).into(),
                 move |_: &App, i| {
                     let (lib, name) = (found[i].library, found[i].name.clone());
-                    let Some(icon) = sheet_icons::icon(lib, &name, variant) else { return el() };
                     el().size(36.0, 36.0).radius(8.0).center().hover(hover).press(hover).focusable(true)
                         .help(format!("{name} · {}", lib.label()))
-                        .child(sheet_render::icon_el_in(&icon.shapes, (lib.view_box(), lib.view_box()), 20.0, lib.stroke().unwrap_or_default() as f32, ink))
+                        .child(crate::icons::library_icon(lib, &name, variant, 20.0, ink))
                         .on_press(move |s: &mut App| s.with_editor(|e, db| e.insert_icon(db, lib, &name)))
                 },
             )
@@ -2703,25 +2714,48 @@ mod tests {
         use sheet_icons::{Library, Variant};
         let mut app = crate::App::init_at(":memory:".into(), true);
         app.create();
+        app.editor_mut().expect("editor").icon_query = rune::TextEdit::new("heart");
         let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
         rt.frame(0.);
         crate::workflow_tests::show_layers(&mut rt);
         rt.click("left-tabs/icons");
         rt.frame(0.016);
-        rt.click("icon-lib/Lucide");
+        rt.click("icon-library");
         rt.frame(0.032);
-        assert!(rt.find("icon-variant").is_none(), "one style needs no menu");
-        rt.click("icon-lib/Phosphor");
+        rt.click("menu/item/2/lucide");
         rt.frame(0.048);
+        assert!(rt.find("icon-variant").is_none(), "one style needs no menu");
+        rt.click("icon-library");
+        rt.frame(0.064);
+        rt.click("menu/item/3/phosphor");
+        rt.frame(0.080);
         assert!(rt.find("icon-variant").is_some());
+        rt.click("icon-variant");
+        rt.frame(0.096);
+        rt.click("menu/item/4/fill");
+        rt.frame(0.112);
+        assert_eq!(rt.state.editor().expect("editor").icon_variant, Variant::Fill);
+        rt.click("icon/phosphor/Heart");
+        rt.frame(0.128);
+        let ed = rt.state.editor().expect("editor");
+        let id = ed.selected.clone().expect("placed icon");
+        assert_eq!(sheet_icons::variant(ed.doc.nodes.get(&id)), Variant::Fill);
         rt.update(|s, _| s.with_editor(|e, db| {
-            e.icon_variant = Variant::Fill;
-            e.insert_icon(db, Library::Phosphor, "Heart");
-            assert_eq!(sheet_icons::variant(e.selected.as_ref().and_then(|id| e.doc.nodes.get(id))), Variant::Fill);
-            let id = e.selected.clone();
-            e.set_icon_variant(db, Variant::Duotone);
-            assert_eq!(e.selected, id, "the icon keeps its layer");
-            assert_eq!(sheet_icons::variant(id.as_ref().and_then(|id| e.doc.nodes.get(id))), Variant::Duotone);
+            e.set_svg_paint(db, sheet_render::SvgPaintKind::Fill, None, "#ff4400");
+        }));
+        rt.frame(0.144);
+        rt.click("selection/icon-variant");
+        rt.frame(0.160);
+        rt.click("menu/item/5/duotone");
+        rt.frame(0.176);
+        rt.update(|s, _| s.with_editor(|e, db| {
+            assert_eq!(e.selected.as_ref(), Some(&id), "the icon keeps its layer");
+            assert_eq!(sheet_icons::variant(e.doc.nodes.get(&id)), Variant::Duotone);
+            for path in e.doc.index().children(&id) {
+                assert_eq!(e.doc.element(path).expect("path").styles.get("fill").map(String::as_str), Some("#ff4400"));
+            }
+            e.undo(db);
+            assert_eq!(sheet_icons::variant(e.doc.nodes.get(&id)), Variant::Fill);
             e.insert_icon(db, Library::Lucide, "Heart");
             assert_eq!(sheet_icons::variant(e.selected.as_ref().and_then(|id| e.doc.nodes.get(id))), Variant::Regular, "Lucide has no fill");
         }));

@@ -39,7 +39,7 @@
 
   {"name":"createFrame","description":"Add a frame by preset or size; omit left/top for free space.","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"preset":{"type":"string"},"width":{"type":"number","exclusiveMinimum":0},"height":{"type":"number","exclusiveMinimum":0},"name":{"type":"string"},"pageId":{"type":"string"},"left":{"type":"number"},"top":{"type":"number"}},"required":["designId"]}},
 
-  {"name":"searchIcons","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"library":{"type":"string","enum":["hugeicons","lucide","phosphor"]},"limit":{"type":"integer","maximum":100,"default":20,"minimum":1}}},"annotations":{"readOnlyHint":true}},
+  {"name":"searchIcons","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"library":{"type":"string","enum":["hugeicons","lucide","phosphor"]},"variant":{"type":"string","enum":["thin","light","regular","bold","fill","duotone"]},"limit":{"type":"integer","maximum":100,"default":20,"minimum":1}}},"annotations":{"readOnlyHint":true}},
 
   {"name":"insertIcon","inputSchema":{"type":"object","properties":{"designId":{"type":"string"},"library":{"type":"string","enum":["hugeicons","lucide","phosphor"]},"name":{"type":"string"},"parentId":{"type":"string"},"pageId":{"type":"string"},"color":{"type":"string"},"size":{"type":"number","exclusiveMinimum":0,"maximum":2048},"variant":{"type":"string","enum":["thin","light","regular","bold","fill","duotone"],"description":"Phosphor only; others have regular."},"strokeWidth":{"type":"number","exclusiveMinimum":0,"maximum":8}},"required":["designId","library","name"]}},
 

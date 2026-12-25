@@ -322,7 +322,7 @@ strip behavior, call a static drawing linked, or use `exportCode` as sync.
 Use a library for common UI glyphs. Reserve original SVG for artwork and
 custom marks; don't approximate familiar icons with emoji or text characters.
 
-1. `searchIcons { query, library? }` (libraries: `hugeicons`, `lucide`, `phosphor`).
+1. `searchIcons { query, library?, variant? }` (libraries: `hugeicons`, `lucide`, `phosphor`). A variant filters out libraries that do not offer it.
 2. `insertIcon` with the returned `library` and `name`, plus `parentId`, `size`,
    `color`, `strokeWidth`. Phosphor takes `variant` (`thin`, `light`, `regular`,
    `bold`, `fill`, `duotone`) instead of `strokeWidth`.

@@ -187,9 +187,9 @@ pub(crate) fn design_images(db: &Db, doc: &Arc<Document>) -> sheet_render::Image
 }
 
 fn icon_variant(args: &Value) -> Result<Option<sheet_icons::Variant>, ToolError> {
-    opt_str(args, "variant")
-        .map(|v| sheet_icons::Variant::parse(v).ok_or_else(|| ToolError(format!("`variant` must be thin, light, regular, bold, fill or duotone, not \"{v}\". Nothing was changed."))))
-        .transpose()
+    let Some(v) = args.get("variant") else { return Ok(None) };
+    v.as_str().and_then(sheet_icons::Variant::parse).map(Some)
+        .ok_or_else(|| ToolError(format!("`variant` must be thin, light, regular, bold, fill or duotone, not {v}. Nothing was changed.")))
 }
 
 fn no_stroke(library: sheet_icons::Library) -> String {
@@ -1078,7 +1078,8 @@ impl Call<'_> {
                     None => None,
                 };
                 let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 100) as usize;
-                let found = sheet_icons::search(args.get("query").and_then(Value::as_str).unwrap_or(""), library, limit);
+                let variant = icon_variant(args)?.unwrap_or_default();
+                let found = sheet_icons::search_variant(args.get("query").and_then(Value::as_str).unwrap_or(""), library, variant, limit);
                 Ok(Value::Array(found.into_iter().map(|m| json!({ "library": m.library.id(), "name": m.name })).collect()))
             }
             "insertIcon" => self.insert_icon(args),
@@ -1103,12 +1104,16 @@ impl Call<'_> {
                 if style.stroke_width.is_some() && let Some((library, _)) = sheet_icons::info(doc.nodes.get(node)) && library.stroke().is_none() {
                     return Err(ToolError(no_stroke(library)));
                 }
-                let mut ops = match icon_variant(args)? {
+                let variant = icon_variant(args)?;
+                let mut ops = match variant {
                     Some(variant) => sheet_icons::variant_operations(&doc, node, variant).map_err(ToolError)?,
                     None => Vec::new(),
                 };
                 ops.extend(sheet_icons::style_operation(node, &style));
                 if ops.is_empty() {
+                    if variant.is_some() {
+                        return Ok(json!({ "applied": false, "revision": read_at, "changedNodeIds": [] }));
+                    }
                     return Err(ToolError("Pass at least one of color, size, strokeWidth or variant. Nothing was changed.".into()));
                 }
                 let (revision, changed) = self.apply_ops(design, read_at, "Style icon", ops)?;

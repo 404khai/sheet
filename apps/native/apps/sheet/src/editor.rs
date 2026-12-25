@@ -4883,6 +4883,7 @@ impl Editor {
     pub fn set_icon_variant(&mut self, db: &Db, variant: sheet_icons::Variant) {
         let Some(id) = self.selected.clone() else { return };
         match sheet_icons::variant_operations(&self.doc, &id, variant) {
+            Ok(ops) if ops.is_empty() => {}
             Ok(ops) => self.transact(db, Transaction::new("Change icon style", ops)),
             Err(error) => self.status = Some(error),
         }
