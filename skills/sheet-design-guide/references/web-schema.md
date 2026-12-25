@@ -296,7 +296,7 @@ Path, Link, Button, Input. Set it with `node.patch`
 
 Prefer dedicated tools over hand-built nodes.
 
-- `searchIcons { query, library?, limit? }` then
+- `searchIcons { query, library?, variant?, limit? }` then
   `insertIcon { designId, library, name, parentId?, color?, size?, strokeWidth?, variant? }`
   inserts a validated `svg` node tagged `data-icon-library` / `data-icon-name`.
   Restyle with `styleIcon { designId, nodeId, color?, size?, strokeWidth?, variant? }`.
