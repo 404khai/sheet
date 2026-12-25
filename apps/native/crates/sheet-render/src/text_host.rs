@@ -511,6 +511,21 @@ fn with_box_layout<T>(
     align: Alignment,
     read: impl FnOnce(&BrokenParagraph) -> T,
 ) -> T {
+    with_scaled_layout(run, spans, style, boxes, width, align, 1.0, |_, layout| read(layout))
+}
+
+/// [`with_box_layout`] on a screen with `scale` pixels to a point, which it is measured in.
+#[allow(clippy::too_many_arguments)]
+fn with_scaled_layout<T>(
+    run: &TextRun,
+    spans: &[Span],
+    style: TextStyle,
+    boxes: &[SpanBoxRun],
+    width: Option<f32>,
+    align: Alignment,
+    scale: f32,
+    read: impl FnOnce(&rune::text::TextSystem, &BrokenParagraph) -> T,
+) -> T {
     use rune::text::{self, TextInput};
     let styles = span_styles(run);
     let unwrapped = [(0, run.text.len() as u32)];
@@ -525,7 +540,8 @@ fn with_box_layout<T>(
         language: None,
     };
     with_system(|system| {
-        read(&system.layout_for_spec(&spec, 1.0, width.map(fit_width), align))
+        let layout = system.layout_for_spec(&spec, scale, width.map(|w| fit_width(w) * scale), align);
+        read(system, &layout)
     })
 }
 
@@ -549,6 +565,75 @@ pub(crate) fn cut_to_limit(run: &TextRun, width: f32) -> Option<TextRun> {
     with_review_text(&cut, width, |layout, _| layout.len() <= limit && layout.width() <= fit_width(width)).then_some(cut)
 }
 
+/// `run` as it shows in lines `length` long: cut off at its line limit or the end of its line, with
+/// an ellipsis that looks like the text it stands for.
+pub(crate) fn shown_run(run: &TextRun, length: f32) -> Cow<'_, TextRun> {
+    if let Some(cut) = cut_to_limit(run, length) {
+        return Cow::Owned(cut);
+    }
+    let one_line = !run.wrap && run.ellipsis;
+    let limit = if one_line { 1 } else { run.line_clamp.filter(|_| run.wrap).map_or(usize::MAX, |n| n.max(1) as usize) };
+    // Rune lets a line stick out this much before it trims it.
+    const LEEWAY: f32 = 0.5;
+    let fits = |run: &TextRun| with_review_text(run, length, |layout, _| layout.len() <= limit && (!one_line || layout.width() <= length + LEEWAY));
+    if limit == usize::MAX || fits(run) {
+        return Cow::Borrowed(run);
+    }
+    // Where each letter starts, up to the end of the last line that shows.
+    let ends: Vec<usize> = with_review_text(run, length, |layout, _| {
+        let end = layout.get(limit.min(layout.len()).saturating_sub(1)).map_or(0, |line| line.text_range().end);
+        (0..layout.len().min(limit)).filter_map(|i| layout.get(i)).flat_map(|line| line.glyph_runs()).flat_map(|glyphs| {
+            glyphs.clusters().filter(|c| c.raw().is_grapheme_start()).map(|c| c.text_range().start).collect::<Vec<_>>()
+        }).chain([end]).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+    });
+    let cut = |end: usize| {
+        let kept = run.text[..end].trim_end();
+        let end = kept.len();
+        let mut cut = run.clone();
+        cut.text = format!("{kept}…");
+        cut.spans.retain_mut(|span| {
+            // The ellipsis belongs to what it is the first letter of.
+            span.end = if span.end > end { end + '…'.len_utf8() } else { span.end };
+            span.start <= end && span.start < span.end
+        });
+        cut.boxes.retain_mut(|part| {
+            part.end = if part.end > end { end + '…'.len_utf8() } else { part.end };
+            part.start <= end && part.start < part.end
+        });
+        cut
+    };
+    let most = ends.partition_point(|&end| fits(&cut(end)));
+    Cow::Owned(cut(ends.get(most.saturating_sub(1)).copied().unwrap_or(0)))
+}
+
+/// The lines under and through `run`, in lines `length` long from `origin` on: on a screen with
+/// `scale` pixels to a point, which they are measured in and drawn on.
+pub(crate) fn rules(run: &TextRun, length: f32, origin: [f32; 2], scale: f32) -> Vec<rune::text::PaintedDeco> {
+    if !run.underline && !run.line_through && run.spans.iter().all(|s| s.underline.is_none() && !s.line_through) {
+        return Vec::new();
+    }
+    let boxes: Vec<_> = span_boxes(run, false).into_iter().map(|(range, style)| SpanBoxRun {
+        start: range.start as u32, end: range.end as u32, style,
+    }).collect();
+    let styled = decorations(run, length, None);
+    let mut marked = spans(run);
+    if run.underline {
+        let mut whole = Span::new(0, run.text.len());
+        whole.underline = Some(color(run.base.color));
+        marked.push(whole);
+    }
+    with_scaled_layout(run, &spans(run), style(run), &boxes, Some(length), alignment(run), scale, |system, layout| {
+        let lines = 0..visible_lines(run, layout.len());
+        let mut out = Vec::new();
+        if styled.is_empty() {
+            system.decorations_with_rings_in_lines(layout, lines, &marked, &[], 0.0, scale, origin, &mut out);
+        } else {
+            system.styled_decorations_in_lines(layout, lines, &marked, &styled, color(run.base.color), scale, origin, &mut out);
+        }
+        out
+    })
+}
+
 fn visible_lines(run: &TextRun, count: usize) -> usize {
     if !run.wrap && run.ellipsis { return count.min(1); }
     run.line_clamp.map_or(count, |n| count.min(n as usize))
@@ -556,11 +641,17 @@ fn visible_lines(run: &TextRun, count: usize) -> usize {
 
 /// Hit tests and highlights use the same shaping and alignment as the canvas renderer.
 pub(crate) fn with_review_text<T>(run: &TextRun, width: f32, read: impl FnOnce(&BrokenParagraph, usize) -> T) -> T {
+    with_scaled_text(run, width, 1.0, read)
+}
+
+/// [`with_review_text`] on a screen with `scale` pixels to a point, which it is measured in: a
+/// line of text stands on a whole one of them.
+pub(crate) fn with_scaled_text<T>(run: &TextRun, width: f32, scale: f32, read: impl FnOnce(&BrokenParagraph, usize) -> T) -> T {
     let boxes: Vec<_> = span_boxes(run, false).into_iter().map(|(range, style)| SpanBoxRun {
         start: range.start as u32, end: range.end as u32, style,
     }).collect();
     let align = alignment(run);
-    with_box_layout(run, &spans(run), style(run), &boxes, Some(width), align, |layout| {
+    with_scaled_layout(run, &spans(run), style(run), &boxes, Some(width), align, scale, |_, layout| {
         read(layout, visible_lines(run, layout.len()))
     })
 }

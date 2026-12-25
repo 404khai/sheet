@@ -1,10 +1,11 @@
 //! Vector exports: SVG drawn from the same layout the canvas paints, and PDF.
 //!
-//! The SVG keeps boxes, borders, radii, shadows, gradients, inline SVG, images and text as
-//! vector elements, with text broken into the lines Rune shapes, so the file opens in browsers
-//! and design tools. Live surfaces (shaders) and blur filters have no SVG
-//! equivalent; they are drawn as their still frame or skipped, and [`VectorExport::notes`]
-//! says which.
+//! The SVG is strict SVG 1.1 that keeps boxes, borders, radii, shadows, gradients, filters, inline
+//! SVG, images and text as vector elements, with text broken into the lines Rune shapes, so the
+//! file opens in browsers and design tools. It has the shapes CSS describes, worked out by
+//! [`crate::css_geom`] for the canvas and the file alike. What SVG 1.1 has no way to draw (shaders,
+//! smooth conic gradients, blended backgrounds, some repeating patterns) is embedded as a picture,
+//! and [`VectorExport::notes`] says which.
 //!
 //! Each PDF page holds one JPEG capture at the chosen scale, with no editable vectors.
 
@@ -12,17 +13,33 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use sheet_css::Rgba;
 use sheet_css::cascade::Source;
-use sheet_css::paint::Image;
-use sheet_css::style::{BorderStyle, ComputedStyle, Display};
-use sheet_layout::{Content, TextRun};
+use sheet_css::paint::{BackgroundClip, Blend, BoxArea, FilterOp};
+use sheet_css::style::{ComputedStyle, Display, EffectsStyle, Position};
+use sheet_layout::Content;
 use sheet_model::{Document, Node};
 
+use crate::capture::{CaptureError, CaptureOptions, ImageFormat, Scene, Selection, SkippedImage, scene_for_roots};
+use crate::css_geom::{Radii, area_box, area_insets, border_widths, corners_elliptical, fit_radii, inner_radii, inset, padding_box, shadow_spread_radii};
+use crate::paint::{blends, border_hides, effect, has_layers, in_paint_order, own_fill};
 use crate::path::num;
-use crate::capture::{CaptureError, CaptureOptions, ImageFormat, Scene, encode, scene};
-use crate::css_geom::{Radii, corners_elliptical, inner_radii, linear_gradient_line, object_fit_rect, rounded_rect_path, shadow_spread_radii};
-use crate::paint::{BoxTransform, gradient_stops, in_paint_order};
+
+mod border;
+mod effects;
+mod fill;
+pub(crate) mod ink;
+mod lettering;
+pub(crate) mod media;
+mod space;
+mod svg11;
+mod text;
+mod typeset;
+mod xml;
+
+use border::Stroke;
+use fill::{Area, Paint, painted};
+use space::shape;
+use xml::{Element, Ids, XmlWriter};
 
 /// An SVG document, with what it could not draw as vectors.
 #[derive(Clone, Debug)]
@@ -34,64 +51,111 @@ pub struct VectorExport {
     pub notes: Vec<String>,
 }
 
-/// `opts.root` (or Page 1) as an SVG. `opts.format` and `opts.pixel_ratio` only affect the
-/// images embedded in it.
-pub fn svg(doc: Arc<Document>, opts: &CaptureOptions<'_>) -> Result<VectorExport, CaptureError> {
-    svg_filtered(doc, opts, None).map(|(file, _)| file)
+/// What an SVG export holds, and how it draws text.
+#[derive(Clone, Debug)]
+pub struct SvgOptions<'a> {
+    /// Explicit node ids to export. Empty falls back to `CaptureOptions::root` (or Page 1).
+    pub roots: &'a [&'a str],
+    /// Whether to emit the page's stage background `<rect>`.
+    /// `false` for layer/selection exports & copies; `true` for full-page exports.
+    pub include_stage_background: bool,
+    /// Emit shaped glyph `<path>` outlines instead of editable `<text>`/`<tspan>` when true.
+    pub outline_text: bool,
 }
 
-/// Allow callers to decline authored SVG subtrees before copying them into the file.
-/// Report missing images from this same layout without a second render.
+impl Default for SvgOptions<'_> {
+    fn default() -> Self {
+        Self { roots: &[], include_stage_background: true, outline_text: false }
+    }
+}
+
+/// How many pixels to a point the pictures in an SVG have, and its lines of text are placed for.
+pub(crate) fn density(opts: &CaptureOptions<'_>) -> f32 {
+    opts.pixel_ratio.clamp(1.0, 3.0).max(2.0)
+}
+
+/// `opts.root` (or Page 1) as an SVG. `opts.pixel_ratio` only affects how fine the pictures in it
+/// are and which part of a point its lines of text stand on, and `opts.format` nothing.
+pub fn svg(doc: Arc<Document>, opts: &CaptureOptions<'_>) -> Result<VectorExport, CaptureError> {
+    svg_with(doc, opts, &SvgOptions::default())
+}
+
+/// The layers in `svg_opts.roots` as an SVG that holds everything they draw and nothing else, each
+/// in the place and order it has on the page.
+pub fn svg_with(doc: Arc<Document>, opts: &CaptureOptions<'_>, svg_opts: &SvgOptions<'_>) -> Result<VectorExport, CaptureError> {
+    export(doc, opts, svg_opts, None).map(|(file, _)| file)
+}
+
+/// [`svg`] for a file that leaves the person's hands. Callers can decline an inline SVG before any of
+/// it is copied, and what it says about itself without drawing it stays: labels and custom
+/// properties. Missing images are reported from this same layout, without a second render.
 pub fn svg_filtered(
     doc: Arc<Document>,
     opts: &CaptureOptions<'_>,
     allow: Option<fn(&Document, &str) -> bool>,
-) -> Result<(VectorExport, Vec<crate::capture::SkippedImage>), CaptureError> {
-    let scene = scene(doc, opts, false)?;
-    let [rx, ry, w, h] = scene.region;
-    if w <= 0.0 || h <= 0.0 {
-        return Err(CaptureError::NotDrawn(opts.root.unwrap_or("Page 1").to_owned()));
-    }
-    let authored = scene.doc.nodes.values().filter_map(Node::as_element)
-        .filter_map(|e| e.attributes.get("id")).map(|id| id.trim().to_owned()).collect();
-    let mut out = Writer { authored, claimed: HashSet::new(), allow, scene: &scene, images: opts.images, defs: String::new(), body: String::new(), next_id: 0, notes: Vec::new() };
-    let bg = scene.background;
-    if bg.a > 0.001 {
-        let encode = |linear: f32| {
-            if linear <= 0.0031308 { linear * 12.92 } else { 1.055 * linear.powf(1.0 / 2.4) - 0.055 }
-        };
-        let _ = write!(out.body, r#"<rect width="{}" height="{}" fill="{}"/>"#, num(w), num(h), rgb(encode(bg.r), encode(bg.g), encode(bg.b), bg.a));
-    }
-    let roots: Vec<usize> = match opts.root.and_then(|id| scene.layout.by_node.get(id).copied()) {
-        Some(i) => vec![i],
-        None => top_boxes(&scene),
+) -> Result<(VectorExport, Vec<SkippedImage>), CaptureError> {
+    export(doc, opts, &SvgOptions::default(), allow)
+}
+
+fn export(doc: Arc<Document>, opts: &CaptureOptions<'_>, svg_opts: &SvgOptions<'_>, allow: Option<fn(&Document, &str) -> bool>) -> Result<(VectorExport, Vec<SkippedImage>), CaptureError> {
+    let mut selection = scene_for_roots(doc, opts, svg_opts.roots)?;
+    let ratio = density(opts);
+    selection.draw_shaders(ratio);
+    let [x, y, w, h] = selection.scene.region;
+    let scene = &selection.scene;
+    let mut writer = Writer {
+        scene, images: opts.images, origin: [exact(x), exact(y)], ratio, outline_text: svg_opts.outline_text, allow,
+        declared: &selection.declared, picked: selection.boxes.iter().copied().collect(), holds: HashSet::new(),
+        ids: Ids::default(), defs: Vec::new(), made: HashMap::new(), notes: Vec::new(), inlined: 0, own_masks: HashMap::new(),
     };
-    let _ = write!(out.body, r#"<g transform="translate({} {})">"#, num(-rx), num(-ry));
-    for &i in in_paint_order(&scene.layout, &scene.styled, &roots).iter() {
-        out.boxed(i);
+    for id in &selection.hidden {
+        writer.note(&format!("\"{}\" shows nothing and was left out.", scene.doc.layer_name(id)));
     }
-    out.body.push_str("</g>");
-    let mut svg = String::new();
-    let _ = write!(
-        svg,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{w}" height="{h}" viewBox="0 0 {w} {h}">"#,
-        w = num(w),
-        h = num(h)
-    );
-    if !out.defs.is_empty() {
-        let _ = write!(svg, "<defs>{}</defs>", out.defs);
+    let around = ink::Ink::new(scene, &selection.declared, ratio);
+    writer.holds = selection.boxes.iter().flat_map(|&i| around.around(i)).collect();
+    let mut body = Vec::new();
+    if svg_opts.include_stage_background && scene.background.a > 0.001 {
+        let ground = Paint::Color(typeset::css(scene.background));
+        body.push(painted(shape([0.0, 0.0, w, h], [[0.0; 2]; 4]), Some(&ground)));
     }
-    svg.push_str(&out.body);
-    svg.push_str("</svg>");
-    let mut notes = out.notes;
+    if let Some(page) = scene.layout.boxes.first() {
+        for &i in in_paint_order(&scene.layout, &scene.styled, &page.children).iter() {
+            body.extend(writer.scoped(i));
+        }
+    }
+    let mut root = Element::new("svg").with("xmlns", "http://www.w3.org/2000/svg").with("xmlns:xlink", "http://www.w3.org/1999/xlink")
+        .with("version", "1.1").with("width", w).with("height", h).with("viewBox", format!("0 0 {} {}", xml::num(w), xml::num(h)));
+    if let Some(title) = title(&selection) {
+        root.push(Element::new("title").text(&title));
+    }
+    if !writer.defs.is_empty() {
+        root.push(Element::new("defs").children(std::mem::take(&mut writer.defs)));
+    }
+    let root = root.children(body);
+    if root.replaces_characters() {
+        writer.note("Characters unsupported in XML were replaced.");
+    }
+    let mut notes = writer.notes;
     notes.sort();
-    notes.dedup();
     let skipped = if allow.is_some() {
         crate::capture::export_image_issues(&scene.styled, &scene.layout, opts.images, opts.root)
     } else {
         Vec::new()
     };
-    Ok((VectorExport { svg, width: w, height: h, notes }, skipped))
+    Ok((VectorExport { svg: XmlWriter::document(&root), width: w, height: h, notes }, skipped))
+}
+
+/// What the file is called inside: the design's name, or its page's.
+fn title(selection: &Selection) -> Option<String> {
+    let doc = &selection.scene.doc;
+    let page = || {
+        let id = selection.boxes.first().and_then(|&i| selection.scene.styled.nodes[selection.scene.layout.boxes[i].styled].node_id())?;
+        match crate::page_of(doc, id) {
+            Some(page) => Some(doc.layer_name(&page)),
+            None => doc.metadata.page_one_name.clone(),
+        }
+    };
+    [Some(doc.name.clone()), page()].into_iter().flatten().map(|name| name.trim().to_owned()).find(|name| !name.is_empty())
 }
 
 /// `opts.root` (or Page 1) as a one-page PDF holding the capture as a JPEG. The page is the
@@ -160,44 +224,43 @@ pub fn pdf_from_jpegs(shots: &[crate::Captured], pixel_ratio: f32) -> Vec<u8> {
     out
 }
 
-/// Boxes with no parent box: the page's top level.
-fn top_boxes(scene: &Scene) -> Vec<usize> {
-    let mut child = vec![false; scene.layout.boxes.len()];
-    for b in &scene.layout.boxes {
-        for &c in &b.children {
-            if let Some(slot) = child.get_mut(c) {
-                *slot = true;
-            }
-        }
-    }
-    (0..scene.layout.boxes.len()).filter(|&i| !child[i]).collect()
+/// The number `v` was written as: `0.1` and not the closest one with 24 bits to it.
+fn exact(v: f32) -> f64 {
+    v.to_string().parse().unwrap_or(f64::from(v))
 }
 
+const BLENDED: &str = "Blended backgrounds were flattened to pictures: SVG 1.1 can't mix the layers of one box.";
+
 struct Writer<'a> {
-    /// Ids the design's elements carry, which generated ones avoid.
-    authored: HashSet<String>,
-    /// Authored ids an SVG already in the file defines.
-    claimed: HashSet<String>,
-    allow: Option<fn(&Document, &str) -> bool>,
     scene: &'a Scene,
     images: &'a crate::Images,
-    defs: String,
-    body: String,
-    next_id: usize,
+    /// Where the top left of the file is on the page.
+    origin: [f64; 2],
+    /// Pixels to a point in the pictures it holds.
+    ratio: f32,
+    outline_text: bool,
+    /// Whether an inline SVG may go out, for the node it is.
+    allow: Option<fn(&Document, &str) -> bool>,
+    /// What CSS declares inside inline SVGs, by node.
+    declared: &'a media::Declared,
+    /// The boxes to draw, and all the boxes around them.
+    picked: HashSet<usize>,
+    holds: HashSet<usize>,
+    ids: Ids,
+    defs: Vec<Element>,
+    /// The id of each definition, by what it holds, so that equal ones are there once.
+    made: HashMap<String, String>,
     notes: Vec<String>,
+    /// How many inline SVGs went out.
+    inlined: usize,
+    /// What each `<mask>` in an inline SVG that masks its own box is drawn as, by that box and the
+    /// name CSS has for it. Only those that went out with their SVG are here.
+    own_masks: HashMap<(usize, String), Element>,
 }
 
 impl Writer<'_> {
-    fn id(&mut self, kind: &str) -> String {
-        loop {
-            self.next_id += 1;
-            let id = format!("{kind}{}", self.next_id);
-            if !self.authored.contains(&id) { return id; }
-        }
-    }
-
-    /// The SVG at `root` as the canvas shows it: hidden elements gone, and paints and visibility
-    /// from stylesheets written on the elements, since the file has no stylesheet.
+    /// The SVG at `root` as the canvas shows it, for `allow` to judge: hidden elements gone, and paints
+    /// and visibility from stylesheets written on the elements.
     fn resolved_svg(&self, root: usize) -> Document {
         let scene = self.scene;
         let mut out = Document::empty("svg", "SVG", 0.0);
@@ -232,451 +295,222 @@ impl Writer<'_> {
         out
     }
 
-    /// Keeps each SVG's ids and references its own: the canvas draws every SVG alone, but the
-    /// file holds them all in one document.
-    fn own_ids(&mut self, svg: &mut Document) {
-        let mut ids: Vec<String> = svg.nodes.values().filter_map(Node::as_element)
-            .filter_map(|e| e.attributes.get("id")).map(|id| id.trim().to_owned()).filter(|id| !id.is_empty()).collect();
-        ids.sort();
-        ids.dedup();
-        let mut names: HashMap<String, String> = ids.into_iter().map(|id| {
-            let name = if self.claimed.insert(id.clone()) { id.clone() } else { self.id(&format!("{id}-")) };
-            (id, name)
-        }).collect();
-        // A reference this SVG doesn't define draws nothing, so it gets a name nothing has.
-        let mut rename = |id: &str| names.entry(id.to_owned()).or_insert_with(|| self.id("missing")).clone();
-        let mut order: Vec<_> = svg.nodes.keys().cloned().collect();
-        order.sort();
-        for id in order {
-            let Some(Node::Element(e)) = svg.nodes.get_mut(&id) else { continue };
-            for (name, value) in e.attributes.iter_mut() {
-                match name.as_str() {
-                    "id" if !value.trim().is_empty() => *value = rename(value.trim()),
-                    "href" | "xlink:href" => if let Some(target) = value.trim().strip_prefix('#').filter(|t| !t.is_empty()) {
-                        *value = format!("#{}", rename(target));
-                    },
-                    _ => rename_urls(value, &mut rename),
-                }
-            }
-            for value in e.styles.values_mut() { rename_urls(value, &mut rename); }
+    fn note(&mut self, text: &str) {
+        if !self.notes.iter().any(|note| note == text) {
+            self.notes.push(text.to_owned());
         }
     }
 
-    fn boxed(&mut self, i: usize) {
+    /// Puts `e` in `<defs>` and returns its id.
+    fn define(&mut self, kind: &str, e: Element) -> String {
+        let key = XmlWriter::document(&e);
+        if let Some(id) = self.made.get(&key) {
+            return id.clone();
+        }
+        let id = self.ids.made(kind);
+        self.defs.push(e.with("id", &id));
+        self.made.insert(key, id.clone());
+        id
+    }
+
+    /// The value that cuts something off at a box.
+    fn clip(&mut self, rect: [f32; 4], radii: Radii) -> String {
+        let id = self.define("clip", Element::new("clipPath").child(shape(rect, radii)));
+        format!("url(#{id})")
+    }
+
+    /// Where a box of the page is in the file.
+    fn place(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+        [(exact(x) - self.origin[0]) as f32, (exact(y) - self.origin[1]) as f32, w, h]
+    }
+
+    /// Box `i` if it was picked, or else the picked ones inside it, seen through the transforms,
+    /// clips and opacity around them.
+    fn scoped(&mut self, i: usize) -> Vec<Element> {
+        if self.picked.contains(&i) {
+            return self.boxed(i);
+        }
+        if !self.holds.contains(&i) {
+            return Vec::new();
+        }
+        let scene = self.scene;
+        let b = &scene.layout.boxes[i];
+        let mut inside = Vec::new();
+        for &child in in_paint_order(&scene.layout, &scene.styled, &b.children).iter() {
+            inside.extend(self.scoped(child));
+        }
+        if b.anonymous || inside.is_empty() {
+            return inside;
+        }
+        let s = &scene.styled.nodes[b.styled].style;
+        let rect = self.place(b.rect);
+        if ink::clips(s) {
+            inside = self.cut(s, rect, inside);
+        }
+        // Its shadow is of all it holds, and that isn't all here.
+        let casts = |op: &FilterOp| !matches!(op, FilterOp::DropShadow(_));
+        self.group(s, rect, i, casts).children(inside).flattened()
+    }
+
+    /// `content` cut off along the inside of a border.
+    fn cut(&mut self, s: &ComputedStyle, rect: [f32; 4], content: Vec<Element>) -> Vec<Element> {
+        if content.is_empty() {
+            return content;
+        }
+        let radii = inner_radii(corners_elliptical(s, rect[2], rect[3]), border_widths(s));
+        let clip = self.clip(padding_box(rect, s), radii);
+        Element::new("g").with("clip-path", clip).children(content).flattened()
+    }
+
+    /// Box `i` and everything in it.
+    fn boxed(&mut self, i: usize) -> Vec<Element> {
         let scene = self.scene;
         let b = &scene.layout.boxes[i];
         let node = &scene.styled.nodes[b.styled];
         let s = &node.style;
-        let [x, y, w, h] = b.rect;
+        let rect = self.place(b.rect);
         if let Content::Text(run) = &b.content {
-            self.text(run, s, [x, y, w, h]);
-            return;
+            // Anonymous text belongs to the box around it, whose background may fill it.
+            let owner = node.node_id().and_then(|id| scene.layout.by_node.get(id)).map_or(b, |&owner| &scene.layout.boxes[owner]);
+            return self.text(run, rect, s, (self.place(owner.rect), owner.padding), true);
         }
-        if !b.anonymous && (!s.visible || s.opacity <= 0.001) {
-            return;
+        if b.anonymous {
+            return self.children(i);
         }
-        let mut group = String::from("<g");
-        if !b.anonymous {
-            if s.opacity < 0.999 {
-                let _ = write!(group, r#" opacity="{}""#, num(s.opacity));
-            }
-            if !s.transforms().is_empty() {
-                let t = BoxTransform::new(b.rect, s);
-                let [px, py] = t.pivot;
-                let [a, b, c, d, e, f] = t.matrix;
-                let _ = write!(
-                    group,
-                    r#" transform="translate({} {}) matrix({} {} {} {} {} {}) translate({} {})""#,
-                    num(px), num(py), num(a), num(b), num(c), num(d), num(e), num(f), num(-px), num(-py)
-                );
-            }
-            if s.filter_blur() > 0.0 || s.backdrop_blur() > 0.0 || (s.brightness() - 1.0).abs() > 0.001 {
-                self.notes.push("Blur and brightness filters were left out (SVG viewers draw them differently).".into());
-            }
+        if !ink::shows(s) {
+            return Vec::new();
         }
-        group.push('>');
-        self.body.push_str(&group);
-        let radii = if b.anonymous { [[0.0; 2]; 4] } else { corners_elliptical(s, w, h) };
-        if !b.anonymous {
-            self.decorate(s, [x, y, w, h], radii);
+        let id = node.node_id().map(|id| self.ids.layer(&scene.doc.layer_name(id)));
+        let radii = corners_elliptical(s, rect[2], rect[3]);
+        let mut inside = self.shell(s, rect, b.padding, &radii);
+        let mut content = Vec::new();
+        if let Some(own) = node.node_id().filter(|_| node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE)) {
+            content.extend(self.still(own, rect, &radii));
         }
-        let clips = s.overflow_x != sheet_css::style::Overflow::Visible || s.overflow_y != sheet_css::style::Overflow::Visible;
-        let clip = (!b.anonymous && clips).then(|| {
-            let id = self.id("clip");
-            let _ = write!(self.defs, r#"<clipPath id="{id}"><path d="{}"/></clipPath>"#, rounded_rect_path([x, y, w, h], radii));
-            id
-        });
-        if let Some(id) = &clip {
-            let _ = write!(self.body, r#"<g clip-path="url(#{id})">"#);
-        }
-        if !b.anonymous && let Some(id) = node.node_id() {
-            self.content(id, &b.content, s, [x, y, w, h], radii);
-        }
-        for &c in in_paint_order(&scene.layout, &scene.styled, &b.children).iter() {
-            self.boxed(c);
-        }
-        if clip.is_some() {
-            self.body.push_str("</g>");
-        }
-        self.body.push_str("</g>");
-    }
-
-    /// Shadows, background colour and images, and borders.
-    fn decorate(&mut self, s: &ComputedStyle, rect: [f32; 4], radii: Radii) {
-        let shape = rounded_rect_path(rect, radii);
-        for sh in s.shadows().iter().filter(|sh| !sh.inset).rev() {
-            let c = sh.color.resolve(s.color);
-            if !c.is_visible() {
-                continue;
-            }
-            let id = self.id("shadow");
-            let _ = write!(
-                self.defs,
-                r#"<filter id="{id}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="{}"/></filter>"#,
-                num(sh.blur / 2.0)
-            );
-            let [x, y, w, h] = rect;
-            let grown = [x + sh.x - sh.spread, y + sh.y - sh.spread, w + sh.spread * 2.0, h + sh.spread * 2.0];
-            let grown_radii = shadow_spread_radii(radii, sh.spread);
-            let _ = write!(self.body, r#"<path d="{}" fill="{}" filter="url(#{id})"/>"#, rounded_rect_path(grown, grown_radii), paint(c));
-        }
-        if s.background_color.is_visible() {
-            let _ = write!(self.body, r#"<path d="{shape}" fill="{}"/>"#, paint(s.background_color));
-        }
-        for img in s.background_images().iter().rev() {
-            match self.gradient(img, s, rect) {
-                Some(fill) => {
-                    let _ = write!(self.body, r#"<path d="{shape}" fill="{fill}"/>"#);
-                }
-                None => {
-                    if let Image::Url(src) = img {
-                        self.image(src, rect, &shape, sheet_css::style::ObjectFit::Cover, [sheet_css::Length::pct(50.0); 2]);
-                    }
-                }
-            }
-        }
-        let sides = [s.border.top, s.border.right, s.border.bottom, s.border.left];
-        let widths = sides.map(|b| b.used_width());
-        let Some(side) = sides.iter().find(|b| b.used_width() > 0.0 && b.color.is_visible()) else { return };
-        let dash = match side.style {
-            BorderStyle::Dashed => format!(r#" stroke-dasharray="{} {}""#, num(side.width * 3.0), num(side.width * 3.0)),
-            BorderStyle::Dotted => format!(r#" stroke-dasharray="{} {}""#, num(side.width), num(side.width)),
-            _ => String::new(),
-        };
-        let [x, y, w, h] = rect;
-        if widths.iter().all(|w| (*w - widths[0]).abs() < 0.01) {
-            let bw = widths[0];
-            let inset = [x + bw / 2.0, y + bw / 2.0, (w - bw).max(0.0), (h - bw).max(0.0)];
-            let inner = inner_radii(radii, [bw / 2.0; 4]);
-            let _ = write!(self.body, r#"<path d="{}" fill="none" stroke="{}" stroke-width="{}"{dash}/>"#, rounded_rect_path(inset, inner), paint(side.color), num(bw));
-        } else {
-            // Uneven sides: one straight stroke per side, as most borders of this kind are square.
-            let ink = paint(side.color);
-            let [t, r, bo, l] = widths;
-            for (on, x1, y1, x2, y2, sw) in [
-                (t, x, y + t / 2.0, x + w, y + t / 2.0, t),
-                (r, x + w - r / 2.0, y, x + w - r / 2.0, y + h, r),
-                (bo, x, y + h - bo / 2.0, x + w, y + h - bo / 2.0, bo),
-                (l, x + l / 2.0, y, x + l / 2.0, y + h, l),
-            ] {
-                if on > 0.0 {
-                    let _ = write!(self.body, r#"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="{ink}" stroke-width="{}"{dash}/>"#, num(x1), num(y1), num(x2), num(y2), num(sw));
-                }
-            }
-        }
-    }
-
-    /// A gradient fill reference, or `None` for a `url()` image.
-    fn gradient(&mut self, img: &Image, s: &ComputedStyle, [x, y, w, h]: [f32; 4]) -> Option<String> {
-        // SVG repeats the whole gradient vector, so a repeating gradient's is one period long.
-        let period = |list: &sheet_css::paint::Stops, len: f32, repeating: bool| {
-            if repeating { crate::paint::period(list, s.color, len) } else { None }
-        };
-        let stops = |stops: &sheet_css::paint::Stops, len: f32, period: Option<f32>| {
-            let mut out = String::new();
-            let ramp = match period {
-                Some(period) => crate::paint::repeated(stops, s.color, len, 0.0, period),
-                None => gradient_stops(stops, s.color, len),
-            };
-            for (at, c) in ramp {
-                let _ = write!(out, r#"<stop offset="{}" stop-color="{}" stop-opacity="{}"/>"#, num(at), rgb_hex(c), num(c.a));
-            }
-            out
-        };
-        match img {
-            Image::Linear { direction, stops: list, repeating } => {
-                let id = self.id("grad");
-                let (dx, dy, line) = linear_gradient_line(*direction, w, h);
-                let half = line / 2.0;
-                let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-                let spread = if *repeating { r#" spreadMethod="repeat""# } else { "" };
-                let period = period(list, half * 2.0, *repeating);
-                let end = period.unwrap_or(half * 2.0) - half;
-                let _ = write!(
-                    self.defs,
-                    r#"<linearGradient id="{id}" gradientUnits="userSpaceOnUse" x1="{}" y1="{}" x2="{}" y2="{}"{spread}>{}</linearGradient>"#,
-                    num(cx - dx * half), num(cy - dy * half), num(cx + dx * end), num(cy + dy * end), stops(list, half * 2.0, period)
-                );
-                Some(format!("url(#{id})"))
-            }
-            Image::Radial { center, circle, reach, stops: list, repeating } => {
-                let id = self.id("grad");
-                let (cx, cy) = (x + w * center[0], y + h * center[1]);
-                let [r, ry] = reach.radii(*center, *circle, w, h);
-                let scale_y = if r > 0.0 { ry / r } else { 1.0 };
-                let spread = if *repeating { r#" spreadMethod="repeat""# } else { "" };
-                let period = period(list, r, *repeating);
-                let _ = write!(
-                    self.defs,
-                    r#"<radialGradient id="{id}" gradientUnits="userSpaceOnUse" cx="{}" cy="{}" r="{}" gradientTransform="translate({} {}) scale(1 {}) translate({} {})"{spread}>{}</radialGradient>"#,
-                    num(cx), num(cy), num(period.unwrap_or(r)), num(cx), num(cy), num(scale_y), num(-cx), num(-cy), stops(list, r, period)
-                );
-                Some(format!("url(#{id})"))
-            }
-            Image::Conic { stops: list, .. } => {
-                // SVG has no conic gradient: the first stop's colour stands in.
-                self.notes.push("Conic gradients were replaced by their first colour.".into());
-                list.list.first().map(|stop| paint(stop.color.resolve(s.color)))
-            }
-            Image::Url(_) => None,
-        }
-    }
-
-    fn content(&mut self, id: &str, content: &Content, s: &ComputedStyle, rect: [f32; 4], radii: Radii) {
-        let [x, y, w, h] = rect;
-        match content {
-            Content::Svg => {
-                let Some(root) = self.scene.layout.by_node.get(id).map(|&i| self.scene.layout.boxes[i].styled) else { return };
-                let mut svg = self.resolved_svg(root);
-                if self.allow.is_some_and(|allow| !allow(&svg, id)) {
-                    self.notes.push("Inline SVG with unsupported content or references was omitted.".into());
-                    return;
-                }
-                self.own_ids(&mut svg);
-                let inner = svg.portable_node_html(id);
-                let _ = write!(self.body, r#"<svg x="{}" y="{}" width="{}" height="{}" overflow="visible" color="{}">{}</svg>"#, num(x), num(y), num(w), num(h), paint(s.color), strip_outer_svg(&inner));
-            }
-            Content::Image { src } => {
-                self.image(src, rect, &rounded_rect_path(rect, radii), s.object_fit, s.object_position);
-            }
-            Content::Field(run) => {
-                let pl = s.padding.left.fixed().unwrap_or(0.0) + s.border.left.used_width();
-                let pt = s.padding.top.fixed().unwrap_or(0.0) + s.border.top.used_width();
-                let pr = s.padding.right.fixed().unwrap_or(0.0) + s.border.right.used_width();
-                let line = run.base.line_height;
-                let top = if run.wrap { pt } else { ((h - line) / 2.0).max(0.0) };
-                self.text(run, s, [x + pl, y + top, (w - pl - pr).max(0.0), line]);
-            }
+        match &b.content {
+            Content::Svg => content.extend(self.svg(i, rect)),
+            Content::Image { src } => content.extend(self.img(src, s, rect, b.padding, &radii)),
+            Content::Field(run) => content.extend(self.text(run, ink::field(run, s, rect, b.padding), s, (rect, b.padding), false)),
             Content::Box | Content::Text(_) => {}
         }
-        if self.scene.doc.element(id).is_some_and(|e| e.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE)) {
-            self.notes.push("Shaders were left out; export PNG to see them.".into());
+        content.extend(self.children(i));
+        // An inline SVG on its own already ends at its box.
+        let whole = matches!(b.content, Content::Svg) && b.children.is_empty() && border_widths(s) == [0.0; 4] && radii == [[0.0; 2]; 4];
+        inside.extend(if ink::clips(s) && !whole { self.cut(s, rect, content) } else { content });
+        if inside.is_empty() {
+            return inside;
         }
+        let mut group = self.group(s, rect, i, |_| true);
+        if let Some(id) = id {
+            group.set("id", id);
+        }
+        group.children(inside).flattened()
     }
 
-    /// An `<image>` with the decoded pixels inlined as PNG, clipped to `shape`.
-    fn image(&mut self, src: &str, [x, y, w, h]: [f32; 4], shape: &str, fit: sheet_css::style::ObjectFit, pos: [sheet_css::Length; 2]) {
-        let Some((px, natural)) = self.images.get(src) else {
-            self.notes.push("Images that were still loading or broken were left out.".into());
-            return;
-        };
-        let (pw, ph) = px.size();
-        let Ok(png) = encode(&px.rgba(), pw, ph, ImageFormat::Png) else {
-            self.notes.push("An image could not be encoded and was left out.".into());
-            return;
-        };
-        let clip = self.id("clip");
-        let [dx, dy, w, h] = object_fit_rect(fit, pos, natural, w, h);
-        let (x, y) = (x + dx, y + dy);
-        let _ = write!(self.defs, r#"<clipPath id="{clip}"><path d="{shape}"/></clipPath>"#);
-        let _ = write!(
-            self.body,
-            r#"<image x="{}" y="{}" width="{}" height="{}" preserveAspectRatio="none" clip-path="url(#{clip})" href="data:image/png;base64,{}"/>"#,
-            num(x), num(y), num(w), num(h), sheet_db::b64::encode(&png)
-        );
+    fn children(&mut self, i: usize) -> Vec<Element> {
+        let scene = self.scene;
+        let mut out = Vec::new();
+        for &child in in_paint_order(&scene.layout, &scene.styled, &scene.layout.boxes[i].children).iter() {
+            out.extend(self.boxed(child));
+        }
+        out
     }
 
-    /// A text run broken into the lines Rune shapes, one `<text>` per line with a `<tspan>` per
-    /// styled span.
-    fn text(&mut self, run: &TextRun, s: &ComputedStyle, [x, y, w, _]: [f32; 4]) {
-        if run.is_blank() {
-            return;
+    /// Whether anything in box `i` mixes with what is behind it.
+    fn mixes(&self, i: usize) -> bool {
+        self.scene.layout.boxes[i].children.iter().any(|&child| {
+            let b = &self.scene.layout.boxes[child];
+            let own = !b.anonymous && self.scene.styled.nodes[b.styled].style.effects.as_deref().is_some_and(|fx| fx.blend != Blend::Normal);
+            own || self.mixes(child)
+        })
+    }
+
+    /// Whether CSS keeps what mixes inside box `i` from reaching past it, where a group in SVG
+    /// would let it.
+    fn isolates(&self, i: usize, s: &ComputedStyle) -> bool {
+        let stacks = !s.transforms().is_empty() || s.position != Position::Static && s.z_index.is_some();
+        stacks && self.mixes(i)
+    }
+
+    /// What a box draws besides its content: its shadows, backgrounds, border and outline.
+    fn shell(&mut self, s: &ComputedStyle, rect: [f32; 4], padding: [f32; 4], radii: &Radii) -> Vec<Element> {
+        let sides = ink::sides(s);
+        let widths = border_widths(s);
+        let fill = own_fill(s, padding);
+        let mut out = self.outer_shadows(s, rect, radii, fill.is_none_or(|c| c.a < 0.999));
+        let fill = fill.map(Paint::Color);
+        let sinks = s.shadows().iter().any(|shadow| shadow.inset && shadow.color.resolve(s.color).is_visible());
+        let stroke = Stroke::of(&sides, rect, radii).filter(Stroke::opaque);
+        if let Some(stroke) = stroke && !has_layers(s, padding) && !sinks {
+            // A border that hides what is under it and the fill are one shape.
+            out.push(stroke.draw(fill.as_ref()));
+        } else {
+            out.extend(self.coat(s, rect, padding, radii));
+            out.extend(self.inner_shadows(s, padding_box(rect, s), &inner_radii(*radii, widths)));
+            out.extend(border::border(&sides, rect, radii));
         }
-        let lines: Vec<(std::ops::Range<usize>, f32, f32)> = crate::text_host::with_review_text(run, w, |layout, visible| {
-            (0..visible)
-                .filter_map(|i| layout.get(i))
-                .map(|line| {
-                    let m = line.metrics();
-                    (line.text_range(), m.offset + m.indent, m.baseline)
-                })
-                .collect()
-        });
-        let base = &run.base;
-        let family = xml(&base.family);
-        let mut shadow = String::new();
-        if let Some(sh) = s.text_shadows().first() {
-            let c = sh.color.resolve(base.color);
-            let id = self.id("tshadow");
-            let _ = write!(
-                self.defs,
-                r#"<filter id="{id}" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="{}" dy="{}" stdDeviation="{}" flood-color="{}" flood-opacity="{}"/></filter>"#,
-                num(sh.x), num(sh.y), num(sh.blur / 2.0), rgb_hex(c), num(c.a)
-            );
-            shadow = format!(r#" filter="url(#{id})""#);
-        }
-        for (range, left, baseline) in lines {
-            let Some(line_text) = run.text.get(range.clone()) else { continue };
-            let line_text = line_text.trim_end_matches(['\n', '\r']);
-            if line_text.trim().is_empty() {
-                continue;
+        if let Some(line) = s.effects.as_deref().map(|fx| fx.outline).filter(|line| line.used_width() > 0.0 && line.color.is_visible()) {
+            let reach = line.width + s.effects.as_deref().map_or(0.0, |fx| fx.outline_offset);
+            let around = inset(rect, [-reach; 4]);
+            if around[2] > 0.0 && around[3] > 0.0 {
+                out.extend(border::border(&[line; 4], around, &fit_radii(shadow_spread_radii(*radii, reach), around[2], around[3])));
             }
-            let _ = write!(
-                self.body,
-                r#"<text x="{}" y="{}"{} font-family="{family}" font-size="{}" font-weight="{}"{}{}{} fill="{}" xml:space="preserve"{shadow}{}>"#,
-                num(x + left),
-                num(y + baseline),
-                // Right to left, the line's end is its left edge, where layout put it.
-                if run.direction.is_rtl() { r#" direction="rtl" unicode-bidi="embed" text-anchor="end""# } else { "" },
-                num(base.size),
-                num(base.weight),
-                if base.italic { r#" font-style="italic""# } else { "" },
-                if base.letter_spacing.abs() > 0.001 { format!(r#" letter-spacing="{}""#, num(base.letter_spacing)) } else { String::new() },
-                base.features.as_deref().map(features).unwrap_or_default(),
-                paint(base.color),
-                decoration(run),
-            );
-            let mut at = range.start;
-            let end = range.start + line_text.len();
-            while at < end {
-                let span = run.spans.iter().find(|sp| sp.start <= at && sp.end > at);
-                let next = span.map_or_else(
-                    || run.spans.iter().filter(|sp| sp.start > at).map(|sp| sp.start).min().unwrap_or(end),
-                    |sp| sp.end,
-                ).min(end);
-                let next = if next <= at { end } else { next };
-                let piece = run.text.get(at..next).unwrap_or("");
-                match span {
-                    Some(sp) => {
-                        let mut attrs = String::new();
-                        if let Some(c) = sp.color {
-                            let _ = write!(attrs, r#" fill="{}""#, paint(c));
-                        }
-                        if let Some(size) = sp.size {
-                            let _ = write!(attrs, r#" font-size="{}""#, num(size));
-                        }
-                        if let Some(weight) = sp.weight {
-                            let _ = write!(attrs, r#" font-weight="{}""#, num(weight));
-                        }
-                        if sp.italic {
-                            attrs.push_str(r#" font-style="italic""#);
-                        }
-                        if let Some(family) = &sp.family {
-                            let _ = write!(attrs, r#" font-family="{}""#, xml(family));
-                        }
-                        if let Some(spacing) = sp.letter_spacing {
-                            let _ = write!(attrs, r#" letter-spacing="{}""#, num(spacing));
-                        }
-                        if let Some(css) = &sp.features {
-                            attrs.push_str(&features(css));
-                        }
-                        if sp.underline.is_some() {
-                            attrs.push_str(r#" text-decoration="underline""#);
-                        }
-                        let _ = write!(self.body, "<tspan{attrs}>{}</tspan>", xml(piece));
-                    }
-                    None => self.body.push_str(&xml(piece)),
-                }
-                at = next;
+        }
+        out
+    }
+
+    /// What a box paints below its content and border: its fill, then its backgrounds.
+    fn coat(&mut self, s: &ComputedStyle, rect: [f32; 4], padding: [f32; 4], radii: &Radii) -> Vec<Element> {
+        // Two edges in the same place would both show in the pixels they cross. So what is
+        // under a border that hides it ends halfway in, but goes on under the seams between
+        // sides of their own colors: to the outer edge, or almost to a round one.
+        let widths = border_widths(s);
+        let hides = widths.iter().any(|w| *w > 0.0) && border_hides(s);
+        let half = match border::seams(&ink::sides(s)) {
+            _ if !hides => [0.0; 4],
+            true if *radii == [[0.0; 2]; 4] => [0.0; 4],
+            true => widths.map(|w| (w / 2.0).min(1.0)),
+            false => widths.map(|w| w / 2.0),
+        };
+        let under = Area { rect: inset(rect, half), radii: inner_radii(*radii, half), seen: if hides { padding_box(rect, s) } else { rect } };
+        let mut out: Vec<Element> = own_fill(s, padding).map(|fill| painted(under.shape(), Some(&Paint::Color(fill)))).into_iter().collect();
+        if let Some(fx) = s.effects.as_deref().filter(|_| has_layers(s, padding)) {
+            out.extend(self.backdrop(s, fx, rect, padding, radii, under));
+        }
+        out
+    }
+
+    /// The backgrounds of a box beyond its plain fill. Those in its letters come with the text.
+    fn backdrop(&mut self, s: &ComputedStyle, fx: &EffectsStyle, rect: [f32; 4], padding: [f32; 4], radii: &Radii, under: Area) -> Vec<Element> {
+        if blends(fx) {
+            self.note(BLENDED);
+            let Some(pixels) = effect::blended(s, rect[2], rect[3], padding, self.images) else { return Vec::new() };
+            let (w, h) = pixels.size();
+            let Some(data) = self.png(&pixels.rgba(), w, h) else { return Vec::new() };
+            let e = media::image(rect, data);
+            let whole = under.rect == rect && *radii == [[0.0; 2]; 4];
+            return vec![if whole { e } else { e.with("clip-path", self.clip(under.rect, under.radii)) }];
+        }
+        let within = |area: BoxArea| match area {
+            BoxArea::Border => under,
+            area => {
+                let rect = area_box(area, rect, s, padding);
+                Area { rect, radii: inner_radii(*radii, area_insets(area, s, padding)), seen: rect }
             }
-            self.body.push_str("</text>");
+        };
+        let mut out = Vec::new();
+        if own_fill(s, padding).is_none() && let (Some(color), BackgroundClip::Box(area)) = (s.box_color(), fx.color_clip()) {
+            out.push(painted(within(area).shape(), Some(&Paint::Color(color))));
         }
+        out.extend(self.backgrounds(s, fx, rect, padding, within));
+        out
     }
-}
-
-/// SVG has no attribute for OpenType features, only the CSS property.
-fn features(css: &str) -> String {
-    format!(r#" style="font-feature-settings:{}""#, xml(css))
-}
-
-fn decoration(run: &TextRun) -> &'static str {
-    match (run.underline, run.line_through) {
-        (true, true) => r#" text-decoration="underline line-through""#,
-        (true, false) => r#" text-decoration="underline""#,
-        (false, true) => r#" text-decoration="line-through""#,
-        (false, false) => "",
-    }
-}
-
-/// Renames the target of every local `url(#…)` in a CSS value.
-fn rename_urls(value: &mut String, rename: &mut impl FnMut(&str) -> String) {
-    let mut at = 0;
-    while let Some(open) = value.get(at..).and_then(|rest| rest.to_ascii_lowercase().find("url(")) {
-        let start = at + open + 4;
-        let Some(end) = value[start..].find(')').map(|n| start + n) else { return };
-        at = end;
-        let target = value[start..end].trim().trim_matches(['\'', '"']).trim();
-        if let Some(id) = target.strip_prefix('#').filter(|id| !id.is_empty()) {
-            let name = format!("#{}", rename(id));
-            value.replace_range(start..end, &name);
-            at = start + name.len();
-        }
-    }
-}
-
-/// Places a serialized SVG inside the layout box while preserving its root presentation.
-fn strip_outer_svg(html: &str) -> String {
-    let Some(mut rest) = html.strip_prefix("<svg") else { return String::new() };
-    let mut svg = String::from(r#"<svg width="100%" height="100%""#);
-    loop {
-        rest = rest.trim_start();
-        if rest.starts_with('>') || rest.starts_with("/>") {
-            svg.push_str(rest);
-            return svg;
-        }
-        // The document serializer double-quotes and escapes each attribute value.
-        let Some((name, value)) = rest.split_once("=\"") else { return String::new() };
-        let Some(end) = value.find('"') else { return String::new() };
-        if !matches!(name, "x" | "y" | "width" | "height") {
-            let _ = write!(svg, r#" {name}="{}""#, &value[..end]);
-        }
-        rest = &value[end + 1..];
-    }
-}
-
-fn paint(c: Rgba) -> String {
-    rgb(c.r, c.g, c.b, c.a)
-}
-
-fn rgb(r: f32, g: f32, b: f32, a: f32) -> String {
-    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    if a >= 0.999 {
-        format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b))
-    } else {
-        format!("rgba({},{},{},{})", byte(r), byte(g), byte(b), num(a.clamp(0.0, 1.0)))
-    }
-}
-
-fn rgb_hex(c: Rgba) -> String {
-    rgb(c.r, c.g, c.b, 1.0)
-}
-
-fn xml(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 #[cfg(test)]
 mod pdf_tests {
     use super::*;
+    use crate::capture::encode;
 
     fn jpeg(width: u32, height: u32) -> crate::Captured {
         let format = ImageFormat::Jpeg;

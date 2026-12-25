@@ -87,6 +87,8 @@ pub enum CaptureError {
     /// The node exists but lays out to nothing (hidden, or zero-sized).
     NotDrawn(String),
     InvalidPreview(&'static str),
+    /// Layers of more than one page were asked for together: one on each of two pages.
+    MixedPages { first: String, other: String },
     TooLarge { width: u32, height: u32 },
     Gpu(String),
     /// No usable GPU, and Rune's software painter cannot draw this frame.
@@ -100,6 +102,7 @@ impl std::fmt::Display for CaptureError {
             CaptureError::MissingNode(id) => write!(f, "Web node \"{id}\" does not exist. Read the tree with getWebDocument for current ids. Nothing was rendered."),
             CaptureError::NotDrawn(id) => write!(f, "Web node \"{id}\" is not drawn (hidden, display: none, or zero-sized), so there is nothing to capture. Nothing was rendered."),
             CaptureError::InvalidPreview(message) => write!(f, "{message} Nothing was rendered."),
+            CaptureError::MixedPages { first, other } => write!(f, "\"{first}\" and \"{other}\" are on different pages, which don't fit in one picture. Export the layers of each page on their own. Nothing was rendered."),
             CaptureError::TooLarge { width, height } => write!(f, "The image would be {width}×{height} pixels, over the {MAX_SIDE}px limit per side. Use a smaller width, pixelRatio, or a rootId. Nothing was rendered."),
             CaptureError::Gpu(e) => write!(f, "No GPU was available to render the capture ({e}). The design is untouched; retry, or read it with getWebDocument."),
             CaptureError::Cpu(e) => write!(f, "This machine has no usable GPU and its software painter could not draw the capture ({e}). The design is untouched; read it with getWebDocument, or capture it on a machine with a GPU."),
@@ -122,8 +125,8 @@ pub(crate) struct Scene {
     pub(crate) region: [f32; 4],
     pub(crate) background: Color,
     /// Each shader box's still frame, rendered before the scene is drawn.
-    shaders: Frames,
-    images: crate::Images,
+    pub(crate) shaders: Frames,
+    pub(crate) images: crate::Images,
     markup: Vec<Markup>,
 }
 
@@ -183,7 +186,7 @@ pub fn thumbnail_prepared(doc: Arc<Document>, prepared: (StyledTree, Layout, Dis
     let gpu = gpu().ok();
     #[cfg(not(target_arch = "wasm32"))]
     let shaders = gpu.as_deref()
-        .map(|gpu| surface_stills(gpu, &doc, &styled, &layout, images, (k * ratio).clamp(0.25, 2.0), screen, Some(region)))
+        .map(|gpu| surface_stills(gpu, &doc, &styled, &layout, images, (k * ratio).clamp(0.25, 2.0), screen.as_slice(), Some(region)))
         .unwrap_or_default();
     #[cfg(target_arch = "wasm32")]
     let shaders = Frames::default();
@@ -272,8 +275,9 @@ fn straight_alpha(pixels: &mut [u8]) {
     }
 }
 
+/// Every shader's still frame, or only of the boxes in `within` when it names any.
 #[cfg(not(target_arch = "wasm32"))]
-fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layout, images: &crate::Images, scale: f32, screen: Option<usize>, region: Option<[f32; 4]>) -> Frames {
+fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layout, images: &crate::Images, scale: f32, within: &[usize], region: Option<[f32; 4]>) -> Frames {
     let mut out = Frames::default();
     let mut shaders = Vec::new();
     for b in layout.boxes.iter().filter(|b| !b.anonymous) {
@@ -294,9 +298,9 @@ fn surface_stills(gpu: &Gpu, doc: &Document, styled: &StyledTree, layout: &Layou
             }
         }
         // Only the isolated frame's shaders need a still at its larger scale.
-        if let Some(root) = screen
+        if !within.is_empty()
             && !std::iter::successors(Some(b.styled), |&i| styled.nodes[i].parent)
-                .any(|i| i == layout.boxes[root].styled)
+                .any(|i| within.iter().any(|&root| i == layout.boxes[root].styled))
         {
             continue;
         }
@@ -368,6 +372,112 @@ fn retain_gpu(gpu: &Arc<Gpu>) {
     LOCAL.with_borrow_mut(|slot| *slot = Some(gpu.clone()));
 }
 
+/// The box `page` lays out in: Page 1 takes the width a capture asks for.
+fn viewport(doc: &Document, page: &PageId, opts: &CaptureOptions<'_>) -> (f32, f32) {
+    match page {
+        None => (opts.width, page_box(doc, &None).1),
+        Some(_) => page_box(doc, page),
+    }
+}
+
+fn stage(doc: &Document, page: &PageId) -> Option<Color> {
+    doc.stage_color(page).and_then(parse_color).map(|c| color(c.resolve(sheet_css::Rgba::BLACK)))
+}
+
+/// Layers taken out of their page, each to be drawn with everything in it and nothing else.
+pub(crate) struct Selection {
+    pub(crate) scene: Scene,
+    /// The boxes of the layers, none of them inside another.
+    pub(crate) boxes: Vec<usize>,
+    /// Layers that were asked for but show nothing.
+    pub(crate) hidden: Vec<String>,
+    /// What CSS declares inside the inline SVGs of their page.
+    pub(crate) declared: crate::vector::media::Declared,
+}
+
+/// `roots`, or the layer or page `opts.root` names, or Page 1. The region of a selection of layers
+/// holds everything they draw, shadows and all, where the transforms around them put it.
+pub(crate) fn scene_for_roots(doc: Arc<Document>, opts: &CaptureOptions<'_>, roots: &[&str]) -> Result<Selection, CaptureError> {
+    let asked = if roots.is_empty() { opts.root.as_slice() } else { roots };
+    let mut layers: Vec<&str> = Vec::new();
+    for &id in asked {
+        if !doc.nodes.contains_key(id) {
+            return Err(CaptureError::MissingNode(id.to_owned()));
+        }
+        if !layers.contains(&id) {
+            layers.push(id);
+        }
+    }
+    let page = layers.first().and_then(|id| page_of(&doc, id));
+    if let Some(&other) = layers.iter().find(|id| page_of(&doc, id) != page) {
+        return Err(CaptureError::MixedPages { first: doc.layer_name(layers[0]), other: doc.layer_name(other) });
+    }
+    // A layer already comes with the ones inside it.
+    let inside = |id: &str| {
+        let above = std::iter::successors(doc.nodes.get(id).and_then(|n| n.parent_id()), |&at| doc.nodes.get(at).and_then(|n| n.parent_id()));
+        above.into_iter().any(|at| layers.contains(&at))
+    };
+    let layers: Vec<&str> = layers.iter().copied().filter(|id| !inside(id)).collect();
+    let whole = layers.is_empty() || page.as_deref().is_some_and(|page| layers == [page]);
+    let viewport = viewport(&doc, &page, opts);
+    let (styled, layout) = lay_out_in(&doc, &page, viewport, opts.images);
+    let boxes: Vec<usize> = match layers.as_slice() {
+        [] => layout.boxes.first().map(|page| page.children.clone()).unwrap_or_default(),
+        ids => ids.iter().filter_map(|id| layout.by_node.get(*id).copied()).collect(),
+    };
+    let one_screen = matches!(layers.as_slice(), [id] if doc.nodes.get(*id).and_then(sheet_model::frames::DeviceFrame::of).is_some());
+    let background = if one_screen { Color::TRANSPARENT } else { stage(&doc, &page).unwrap_or(Color::WHITE) };
+    let named = |ids: &[&str]| ids.first().map_or_else(|| "Page 1".to_owned(), |id| (*id).to_owned());
+    let scene = Scene {
+        doc, styled, layout, lists: Default::default(), record_page: false, screen: None, region: [0.0; 4], background,
+        shaders: Frames::default(), images: opts.images.clone(), markup: Vec::new(),
+    };
+    let declared = crate::vector::media::declarations(&scene, &page, viewport);
+    let mut selection = Selection { scene, boxes, hidden: Vec::new(), declared };
+    let scene = &mut selection.scene;
+    if whole {
+        let bounded = page.is_some() && scene.doc.is_bounded_page(&page);
+        let own = selection.boxes.first().filter(|_| bounded).map(|&i| scene.layout.boxes[i].rect);
+        scene.region = own.unwrap_or_else(|| page_region(&scene.doc, &page, &scene.layout, viewport));
+    } else {
+        let ink = crate::vector::ink::Ink::new(scene, &selection.declared, crate::vector::density(opts));
+        let mut region = None;
+        for id in &layers {
+            match scene.layout.by_node.get(*id).and_then(|&i| ink.region(i)) {
+                Some(own) => region = crate::vector::ink::union(region, Some(own)),
+                None => selection.hidden.push((*id).to_owned()),
+            }
+        }
+        scene.region = region.map_or([0.0; 4], |region| region.rect());
+        selection.boxes.retain(|&i| scene.styled.nodes[scene.layout.boxes[i].styled].node_id().is_none_or(|id| !selection.hidden.iter().any(|hidden| hidden == id)));
+    }
+    if scene.region[2] <= 0.0 || scene.region[3] <= 0.0 {
+        return Err(CaptureError::NotDrawn(named(&layers)));
+    }
+    Ok(selection)
+}
+
+impl Selection {
+    /// Draws the still frame of every shader in the selection, `scale` pixels to a point. There are
+    /// none where no GPU could.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn draw_shaders(&mut self, scale: f32) {
+        let scene = &mut self.scene;
+        if !scene.styled.nodes.iter().any(|node| node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE)) {
+            return;
+        }
+        let Ok(gpu) = gpu() else { return };
+        scene.shaders = surface_stills(&gpu, &scene.doc, &scene.styled, &scene.layout, &scene.images, scale, &self.boxes, None);
+        if gpu.device.poll(wgpu::PollType::Poll).is_ok() && !gpu.is_lost() {
+            retain_gpu(&gpu);
+        }
+    }
+
+    /// Captures in a browser have no GPU of their own to draw them with.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn draw_shaders(&mut self, _scale: f32) {}
+}
+
 /// The region and background a capture of `opts.root` shows, with the layout it comes from.
 pub(crate) fn scene(doc: Arc<Document>, opts: &CaptureOptions<'_>, record: bool) -> Result<Scene, CaptureError> {
     let page = match opts.root {
@@ -375,16 +485,13 @@ pub(crate) fn scene(doc: Arc<Document>, opts: &CaptureOptions<'_>, record: bool)
         Some(id) => page_of(&doc, id),
         None => None,
     };
-    let size = match &page {
-        None => (opts.width, page_box(&doc, &None).1),
-        Some(_) => page_box(&doc, &page),
-    };
+    let size = viewport(&doc, &page, opts);
     let (styled, layout) = lay_out_in(&doc, &page, size, opts.images);
     let record_page = record && opts.root.is_none() && doc.nodes.len() >= crate::PARALLEL_NODES && crate::independent_part(&styled);
     let screen = opts.root
         .filter(|id| doc.nodes.get(*id).and_then(sheet_model::frames::DeviceFrame::of).is_some())
         .and_then(|id| layout.by_node.get(id).copied());
-    let stage = doc.stage_color(&page).and_then(parse_color).map(|c| color(c.resolve(sheet_css::Rgba::BLACK)));
+    let stage = stage(&doc, &page);
     let region = match opts.root {
         Some(id) if Some(id) != page.as_deref() || doc.is_bounded_page(&page) => layout
             .boxes
@@ -448,7 +555,7 @@ pub fn capture_surface(doc: &Document, id: &str, viewport: (f32, f32), images: &
     let scale = (1_200.0 / laid.rect[2].max(laid.rect[3])).min(1.0);
     let single = Layout { boxes: vec![laid], by_node: Arc::default(), size: layout.size, page_size: layout.page_size };
     let device = gpu()?;
-    let pixels = surface_stills(&device, doc, &styled, &single, images, scale, None, None)
+    let pixels = surface_stills(&device, doc, &styled, &single, images, scale, &[], None)
         .nodes.remove(id).ok_or_else(|| CaptureError::NotDrawn(id.into()))?;
     retain_gpu(&device);
     let (width, height) = pixels.size();
@@ -512,7 +619,7 @@ pub(crate) fn draw_with<T>(gpu: Result<Arc<Gpu>, CaptureError>, mut scene: Scene
     // The pictures it samples are read here, not in the frame, so what they gave is kept too.
     let (adapter, sampled) = crate::Images::painted(|| gpu.ok().inspect(|adapter| {
         if scene.shaders.is_empty() {
-            scene.shaders = surface_stills(adapter, &scene.doc, &scene.styled, &scene.layout, &scene.images, ratio.max(2.0), scene.screen, Some(scene.region));
+            scene.shaders = surface_stills(adapter, &scene.doc, &scene.styled, &scene.layout, &scene.images, ratio.max(2.0), scene.screen.as_slice(), Some(scene.region));
         }
     }));
     let shader_missing = preview::shader_missing(&scene);

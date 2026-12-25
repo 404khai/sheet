@@ -1539,14 +1539,22 @@ fn translucent_repeating_rings_do_not_stack_and_keep_their_phase() {
 }
 
 #[test]
-fn svg_repeats_one_period_of_a_repeating_gradient() {
+fn svg_writes_out_every_period_of_a_repeating_gradient() {
     let html = r#"<div style="position:absolute;left:0;top:0;width:200px;height:100px;background-image:repeating-linear-gradient(90deg,#111 0 10px,#fff 10px 20px),repeating-radial-gradient(circle,#111 0 6px,#fff 6px 14px)"></div>"#;
     let doc = Document::empty("svg", "Svg", 0.);
     let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
     let doc = doc.apply(&sheet_model::Transaction::new("svg", plan.operations)).expect("insert").document;
     let svg = crate::vector::svg(std::sync::Arc::new(doc), &opts(None, 1.0)).expect("svg").svg;
-    assert!(svg.contains(r#"x1="0" y1="50" x2="20" y2="50" spreadMethod="repeat""#), "{svg}");
-    assert!(svg.contains(r#"r="14""#) && svg.matches("spreadMethod").count() == 2, "{svg}");
+    assert!(!svg.contains("spreadMethod"), "{svg}");
+    let gradient = |tag: &str| svg.split(&format!("<{tag} ")).nth(1).and_then(|rest| rest.split("</").next()).unwrap_or_else(|| panic!("no {tag} in {svg}"));
+    // Ten periods of 20px, each with a dark and a light band of two stops.
+    let linear = gradient("linearGradient");
+    assert!(linear.starts_with(r#"gradientUnits="userSpaceOnUse" x1="0" y1="50" x2="200" y2="50""#), "{linear}");
+    assert_eq!(linear.matches("<stop ").count(), 40, "{linear}");
+    // Periods of 14px as far as the corner, 111.8px away. The last one is cut in its light band.
+    let radial = gradient("radialGradient");
+    assert!(radial.contains(r#"r="111.8034""#), "{radial}");
+    assert_eq!(radial.matches("<stop ").count(), 32, "{radial}");
 }
 
 fn layers_of(decl: &str, w: f32, h: f32) -> Vec<crate::paint::Layer> {
@@ -1693,6 +1701,56 @@ fn svg_pictures_draw_at_their_own_size_and_keep_outside_references_out() {
     assert_eq!(at(400, 128)[3], 0);
     assert_eq!(store.thumb("asset:city", 64).expect("preview").size(), (64, 32));
     assert!(store.get("asset:broken").is_none());
+}
+
+#[test]
+fn an_svg_file_is_fetched_once_and_exported_as_it_was_drawn() {
+    use std::io::{Read as _, Write as _};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let url = format!("http://{}/logo.svg", listener.local_addr().expect("address"));
+    let file = |width: usize| format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="20"><rect width="{width}" height="20" fill="#1450c8"/></svg>"##);
+    let requests = Arc::new(AtomicUsize::new(0));
+    let served = requests.clone();
+    // Each answer is another file, as from a site that has changed in between.
+    std::thread::spawn(move || for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { continue };
+        let mut request = Vec::new();
+        let mut chunk = [0; 512];
+        while !request.ends_with(b"\r\n\r\n") {
+            match stream.read(&mut chunk) {
+                Ok(read) if read > 0 => request.extend_from_slice(&chunk[..read]),
+                _ => break,
+            }
+        }
+        let body = file(40 + served.fetch_add(1, Ordering::SeqCst));
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    });
+    let store = Images::new(Arc::new(|_| None), false);
+    assert!(store.svg_file(&url).is_none(), "asking for the file doesn't load it");
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    assert_eq!(store.get(&url).expect("drawn").1, (40.0, 20.0));
+    for _ in 0..3 {
+        assert_eq!(store.svg_file(&url).as_deref(), Some(file(40).as_bytes()));
+    }
+    // The stores of exports, previews and thumbnails find it where they find the picture.
+    for other in [store.synchronous(), store.preview(), store.for_thumbnail(), store.inline_local()] {
+        assert!(other.get(&url).is_some());
+        assert_eq!(other.svg_file(&url).as_deref(), Some(file(40).as_bytes()));
+    }
+
+    let doc = Document::empty("logos", "Logos", 0.);
+    let html = format!("<div><img src='{url}'><img src='{url}'><img src='{url}' style='width:80px'></div>");
+    let plan = doc.import_html(&html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("Logos", plan.operations)).expect("insert").document;
+    let svg = crate::vector::svg(Arc::new(doc), &CaptureOptions { images: &store, ..opts(None, 1.0) }).expect("svg").svg;
+    assert_eq!(svg.matches(&sheet_db::b64::encode(file(40).as_bytes())).count(), 3, "{svg}");
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(2, 1).write_to(&mut png, image::ImageFormat::Png).expect("png");
+    let store = Images::new(Arc::new(move |_| Some(png.get_ref().clone())), false);
+    assert!(store.get("asset:photo").is_some() && store.svg_file("asset:photo").is_none());
 }
 
 #[test]
@@ -1906,6 +1964,90 @@ fn svg_layers_draw_gradients_clips_masks_transforms_and_text() {
         assert!(near(&at(tile, x, 20), want), "tile {tile} at {x}: {:?}", at(tile, x, 20));
     }
     assert!((0..40).any(|x| near(&at(3, x, 20), [0, 0, 255])), "SVG text draws at its own size");
+}
+
+/// CSS keeps `mask:url(#m)` as an image, and no picture is called that.
+#[test]
+fn css_masks_of_an_svg_with_the_mask_inside_it() {
+    let svg = |css: &str| format!("<svg width='40' height='40' viewBox='0 0 20 20' style='display:block;mask:{css}'><mask id='m'><rect width='10' height='20' fill='#fff'/></mask><rect id='r' width='20' height='20' fill='#00f'/></svg>");
+    let tiles = [svg("url(#m)"), svg("none"), svg("url(#gone)"), svg("url(#r)"), svg("linear-gradient(90deg,transparent 50%,#000 50%)"), svg("url(#gone),url(#m)")];
+    let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+    let (blue, white) = ([0, 0, 255], [255; 3]);
+    for (tile, left, right) in [(0, blue, white), (1, blue, blue), (2, white, white), (3, white, white), (4, white, blue), (5, blue, white)] {
+        assert!(near(&at(tile, 10, 20), left) && near(&at(tile, 30, 20), right), "{}: {:?} {:?}", tiles[tile], at(tile, 10, 20), at(tile, 30, 20));
+    }
+}
+
+/// Nobody may call a mask that is drawn a missing image, even where something else asks for one.
+#[test]
+fn a_mask_inside_an_svg_is_no_missing_image() {
+    let base = Document::empty("mask", "Mask", 0.);
+    let html = "<main style='width:80px;height:40px;background:#fff;display:flex'><svg width='40' height='40' style='mask:url(#m)'><mask id='m'><rect width='20' height='40' fill='#fff'/></mask><rect width='40' height='40'/></svg>\
+        <div style='width:40px;height:40px;background:red;mask:url(#m)'></div></main>";
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = base.apply(&sheet_model::Transaction::new("Mask", plan.operations)).expect("insert").document;
+    let images = Images::default();
+    let request = crate::capture::PreviewOptions::new(1., None, None).expect("options");
+    let seen = match crate::capture::preview(Arc::new(doc.clone()), &CaptureOptions { images: &images, ..opts(None, 1.0) }, request) {
+        Err(CaptureError::Gpu(_)) if std::env::var_os("RUNE_ALLOW_NO_GPU").is_some() => return,
+        seen => seen.expect("preview"),
+    };
+    let missing: Vec<&str> = seen.skipped_images.iter().map(|image| doc.element(&image.node_id).expect("layer").tag.as_str()).collect();
+    assert_eq!(missing, ["div"]);
+}
+
+/// A shape that a `<use>` draws takes its line from there, and the picture draws four pixels for each.
+#[test]
+fn lines_that_stay_as_wide_are_as_wide_as_what_uses_them_says() {
+    let svg = |body: &str| format!("<svg width='40' height='40' viewBox='0 0 20 20' style='display:block'>{body}</svg>");
+    let line = |own: &str| format!("<path id='p' d='M0 10H20' stroke='#f00' vector-effect='non-scaling-stroke' {own}/>");
+    // What is in the SVG, and how many pixels its line is wide.
+    let cases = [
+        (format!("<defs>{}</defs><use href='#p' stroke-width='6'/>", line("")), 6),
+        (format!("<defs>{}</defs><use xlink:href='#p' style='stroke-width:6px'/>", line("")), 6),
+        (format!("<symbol id='s'>{}</symbol><g stroke-width='6'><use href='#s'/></g>", line("")), 6),
+        (format!("<defs>{}</defs><use href='#p'/><use href='#p' stroke-width='10'/>", line("stroke-width='4'")), 4),
+        (format!("<defs>{}</defs><use href='#p'/>", line("stroke-width='inherit'")), 1),
+        // Not what is around the shape where it is defined, but around what uses it.
+        (format!("<defs stroke-width='12'>{}</defs><use href='#p' stroke-width='6'/>", line("")), 6),
+        (format!("<defs>{}<g id='q'><use href='#p' stroke-width='6'/></g></defs><use href='#q' stroke-width='12'/>", line("")), 6),
+        (format!("<defs>{}<g id='q'><use href='#p'/></g></defs><use href='#q' stroke-width='6'/>", line("")), 6),
+        // Two of them, each with its own, one under the other.
+        (format!("<defs>{}</defs><use href='#p' stroke-width='2'/><use href='#p' stroke-width='8'/>", line("")), 8),
+        // A line next to it that scales: three units are six pixels.
+        ("<defs><g id='p' stroke='#f00'><path d='M0 10H20'/><path d='M0 10H20' vector-effect='non-scaling-stroke'/></g></defs><use href='#p' stroke-width='3'/>".to_owned(), 6),
+        ("<defs><path id='p' d='M0 10H20' stroke='#f00'/></defs><use href='#p' stroke-width='3' vector-effect='non-scaling-stroke'/>".to_owned(), 6),
+        // What uses itself draws nothing more.
+        (format!("<g id='g'>{}<use href='#g' stroke-width='6'/></g>", line("")), 1),
+    ];
+    for cases in cases.chunks(4) {
+        let tiles: Vec<String> = cases.iter().map(|(body, _)| svg(body)).collect();
+        let Some(at) = tiles_or_skip(&tiles.iter().map(String::as_str).collect::<Vec<_>>()) else { return };
+        for (tile, (body, wide)) in cases.iter().enumerate() {
+            // How much of the column is red, in pixels, whatever row its edges fall on.
+            let found: f32 = (0..40).map(|y| 1.0 - f32::from(at(tile, 20, y).0[1]) / 255.0).sum();
+            assert!((found - *wide as f32).abs() < 0.1, "{body}: {found} and not {wide}");
+        }
+    }
+    // Dashes are measured like the width: twelve pixels on and eight off, from two into the first.
+    let dashed = svg(&format!("<defs>{}</defs><use href='#p' stroke-width='6' stroke-dasharray='12 8' stroke-dashoffset='2'/>", line("")));
+    let Some(at) = tiles_or_skip(&[&dashed]) else { return };
+    for (x, red) in [(1, true), (8, true), (12, false), (16, false), (20, true), (28, true), (32, false), (36, false), (39, true)] {
+        assert_eq!(near(&at(0, x, 20), [255, 0, 0]), red, "{x}: {:?}", at(0, x, 20));
+        assert!(red || near(&at(0, x, 20), [255; 3]), "{x}: {:?}", at(0, x, 20));
+    }
+}
+
+/// Each `<use>` with a line of its own draws its own copy, whatever the design itself calls things.
+#[test]
+fn copies_for_lines_keep_clear_of_the_names_in_the_design() {
+    for taken in ["copy0", "copy1", "copy2"] {
+        let tile = format!("<svg width='40' height='40' viewBox='0 0 20 20' style='display:block'><defs><rect id='{taken}' width='1' height='1'/>\
+            <path id='p' d='M0 0H20' stroke='#f00' vector-effect='non-scaling-stroke'/></defs><use href='#p' y='5' stroke-width='4'/><use href='#p' y='15' stroke-width='12'/></svg>");
+        let Some(at) = tiles_or_skip(&[&tile]) else { return };
+        let wide = |rows: std::ops::Range<u32>| rows.map(|y| 1.0 - f32::from(at(0, 20, y).0[1]) / 255.0).sum::<f32>();
+        assert!((wide(0..20) - 4.0).abs() < 0.1 && (wide(20..40) - 12.0).abs() < 0.1, "{taken}: {} and {}", wide(0..20), wide(20..40));
+    }
 }
 
 #[test]
@@ -2427,17 +2569,30 @@ fn svg_of(html: &str) -> String {
 fn svg_exports_keep_each_pictures_ids_apart() {
     let icon = |ink: &str| format!(r##"<svg width="20" height="20"><defs><linearGradient id="grad1"><stop stop-color="{ink}"/></linearGradient></defs><rect width="20" height="20" fill="url(#grad1)"/><path d="M0 0H9" style="stroke:url('#grad1')"/></svg>"##);
     let svg = svg_of(&format!(
-        r##"<div style="width:90px;height:40px;background:linear-gradient(red,red)">{}{}<svg width="9" height="9"><rect width="9" height="9" fill="url(#grad1)"/></svg></div>"##,
+        r##"<div style="width:90px;height:40px;background:linear-gradient(red,blue)">{}{}<svg width="9" height="9"><rect width="9" height="9" fill="url(#grad1)"/></svg></div>"##,
         icon("blue"), icon("lime"),
     ));
-    let ids: Vec<&str> = svg.split(r#" id=""#).skip(1).filter_map(|rest| rest.split('"').next()).collect();
-    assert_eq!(ids.len(), 3, "{svg}");
-    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 3, "{svg}");
-    for id in &ids {
-        let uses = if svg.contains(&format!(r#"id="{id}" gradientUnits"#)) { 1 } else { 2 };
-        assert_eq!(svg.matches(&format!("url(#{id})")).count(), uses, "{id}: {svg}");
+    let parsed = roxmltree::Document::parse(&svg).expect("XML");
+    let all: Vec<_> = parsed.descendants().filter(|n| n.is_element()).collect();
+    let ids: Vec<&str> = all.iter().filter_map(|n| n.attribute("id")).collect();
+    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len(), "{svg}");
+    assert_eq!(all.iter().filter(|n| n.has_tag_name("linearGradient")).count(), 3, "the page's own and one for each icon: {svg}");
+    // What a paint points at in the file, as the color it starts with.
+    let ink = |paint: &str| paint.strip_prefix("url(#").and_then(|rest| rest.strip_suffix(')')).map(|id| {
+        let server = all.iter().find(|n| n.attribute("id") == Some(id)).unwrap_or_else(|| panic!("{id} points at nothing: {svg}"));
+        server.first_element_child().and_then(|stop| stop.attribute("stop-color")).expect("a color").to_owned()
+    });
+    let inner: Vec<_> = all.iter().filter(|n| n.has_tag_name("svg") && n.parent_element().is_some()).collect();
+    assert_eq!(inner.len(), 3, "{svg}");
+    for (icon, own) in inner.iter().zip([Some("#0000ff"), Some("#00ff00"), None]) {
+        let paint = |tag: &str, name: &str| icon.children().find(|n| n.has_tag_name(tag)).map(|n| n.attribute(name).expect("a paint"));
+        let filled = paint("rect", "fill").expect("a rectangle");
+        assert_eq!(ink(filled).as_deref(), own, "{svg}");
+        match own {
+            Some(_) => assert_eq!(ink(paint("path", "stroke").expect("a path")).as_deref(), own, "{svg}"),
+            None => assert_eq!(filled, "none", "another picture's gradient stays out of reach: {svg}"),
+        }
     }
-    assert_eq!(svg.matches("url(#missing").count(), 1, "another picture's gradient stays out of reach: {svg}");
 }
 
 #[test]
@@ -2445,11 +2600,15 @@ fn svg_exports_keep_inherited_color_and_stylesheet_visibility() {
     let svg = svg_of(r##"<style>.gone{display:none}.off{visibility:hidden}.ink{fill:#00ff00}.half{opacity:.5}</style>
         <div style="width:90px;height:40px;color:#ff0000"><svg class="half" width="20" height="20">
         <rect width="5" height="5" fill="currentColor"/><circle class="gone" r="5"/><ellipse class="off" rx="5" ry="5"/><path class="ink" d="M0 0H9V9"/></svg></div>"##);
-    assert!(svg.contains(r##"overflow="visible" color="#ff0000""##), "{svg}");
-    assert!(svg.contains(r#"fill="currentColor""#) && !svg.contains("<circle"), "{svg}");
-    let tag = |name: &str| svg.split(name).nth(1).and_then(|rest| rest.split('>').next()).unwrap_or_default();
-    assert!(tag("<ellipse").contains(r#"visibility="hidden""#), "{svg}");
-    assert!(tag("<path class").contains(r##"fill="#00ff00""##), "{svg}");
+    let parsed = roxmltree::Document::parse(&svg).expect("XML");
+    let icon = parsed.descendants().find(|n| n.has_tag_name("svg") && n.parent_element().is_some()).expect("the inline SVG");
+    assert_eq!(icon.attribute("overflow"), Some("visible"), "{svg}");
+    let said = |tag: &str, name: &str| icon.descendants().find(|n| n.has_tag_name(tag)).unwrap_or_else(|| panic!("no {tag}: {svg}")).attribute(name);
+    // Programs that don't know `currentColor` or stylesheets read what those come to.
+    assert_eq!(said("rect", "fill"), Some("#ff0000"), "{svg}");
+    assert_eq!(said("path", "fill"), Some("#00ff00"), "{svg}");
+    assert_eq!(said("ellipse", "visibility"), Some("hidden"), "{svg}");
+    assert!(!svg.contains("currentColor") && !svg.contains("class=") && !svg.contains("<circle"), "{svg}");
     assert_eq!(svg.matches("opacity=").count(), 1, "the root's opacity applies once: {svg}");
 }
 
@@ -3326,13 +3485,13 @@ fn shadows_show_while_the_blurred_box_that_casts_them_is_out_of_view() {
 
 #[test]
 fn elliptical_radii_apply_to_inline_backgrounds_and_svg_export() {
-    // SVG export carries both axes of elliptical corners (`200x40` with `border-radius: 50%` -> `100 20`).
+    // SVG export carries both axes of elliptical corners (`200x40` with `border-radius: 50%` -> `100` and `20`).
     let base = Document::empty("ell", "Ell", 0.0);
     let html = r#"<main style="width:200px;height:40px;background:#f00;border-radius:50%"></main>"#;
     let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
     let doc = base.apply(&sheet_model::Transaction::new("Ell", plan.operations)).expect("apply").document;
     let out = crate::vector::svg(Arc::new(doc), &opts(None, 1.0)).expect("svg");
-    assert!(out.svg.contains("A100 20"), "expected elliptical arc radii 100 20 in svg: {}", out.svg);
+    assert!(out.svg.contains(r##"width="200" height="40" rx="100" ry="20" fill="#ff0000""##), "expected elliptical radii 100 and 20 in svg: {}", out.svg);
 
     // Inline span keeps both axes of `border-radius: 40px / 10px` through layout and chip painting.
     let base = Document::empty("inline-ell", "InlineEll", 0.0);

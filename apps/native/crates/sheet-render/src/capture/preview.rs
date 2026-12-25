@@ -116,7 +116,7 @@ fn page_atlas_with(gpu: Option<Arc<rune::render::Gpu>>, doc: Arc<Document>, page
         let crop = [i as u32 % cols * side + 2, i as u32 / cols * side + 2,
             (w * scale).ceil().max(1.) as u32, (h * scale).ceil().max(1.) as u32];
         if let Some(gpu) = &gpu {
-            scene.shaders = super::surface_stills(gpu, &doc, &scene.styled, &scene.layout, &images, scale, None, Some(scene.region));
+            scene.shaders = super::surface_stills(gpu, &doc, &scene.styled, &scene.layout, &images, scale, &[], Some(scene.region));
         }
         shaders_missing |= shader_missing(&scene);
         metadata.push(AtlasPage { region: scene.region, crop, layers });
@@ -141,7 +141,7 @@ impl PagePreview {
         let shaders = if self.shader_pixels > 0. && let Ok(gpu) = super::gpu() {
             self.stills.get_or_init(|| {
                 let scale = (2_500_000. / self.shader_pixels).sqrt().min(2.);
-                super::surface_stills(&gpu, &s.doc, &s.styled, &s.layout, &s.images, scale, None, Some(s.region))
+                super::surface_stills(&gpu, &s.doc, &s.styled, &s.layout, &s.images, scale, &[], Some(s.region))
             }).clone()
         } else {
             super::Frames::default()

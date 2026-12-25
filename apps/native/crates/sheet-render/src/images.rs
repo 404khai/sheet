@@ -144,7 +144,8 @@ static LOADS: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone)]
 enum Slot {
     Loading(u64),
-    Ready { pixels: Pixels, size: (f32, f32) },
+    /// `svg` is the file the pixels were drawn from, if that is an SVG.
+    Ready { pixels: Pixels, size: (f32, f32), svg: Option<Arc<[u8]>> },
     Failed(Failure),
 }
 
@@ -231,7 +232,7 @@ impl Images {
         for (&side, entries) in slots.iter_mut() {
             let Some(entry) = entries.get_mut(src).filter(|e| matches!(e.slot, Slot::Loading(_))) else { continue };
             entry.slot = match image.as_ref().and_then(|(px, size)| Some((fit_supplied(px, side)?, *size))) {
-                Some((pixels, size)) => Slot::Ready { pixels, size },
+                Some((pixels, size)) => Slot::Ready { pixels, size, svg: None },
                 None => Slot::Failed(Failure { reason: "unavailable", detail: format!("could not load {}", short(src)) }),
             };
             settled = true;
@@ -462,6 +463,17 @@ impl Images {
         out
     }
 
+    /// The SVG file a picture [`Self::get`] returned was drawn from, as it was read then. `None` for
+    /// any other picture. This never reads a source, which may be slow or have changed since.
+    pub(crate) fn svg_file(&self, src: &str) -> Option<Arc<[u8]>> {
+        let src = src.trim();
+        let own = self.slots.lock().ok()?.values().find_map(|entries| match entries.get(src).map(|e| &e.slot) {
+            Some(Slot::Ready { svg, .. }) => svg.clone(),
+            _ => None,
+        });
+        own.or_else(|| self.remote_via.as_ref()?.svg_file(src))
+    }
+
     fn denied(&self, src: &str) -> Option<&'static str> {
         if src.is_empty() {
             return Some("missing");
@@ -491,7 +503,7 @@ impl Images {
             if let Some(e) = entries.get_mut(src) {
                 e.used = used;
                 match &e.slot {
-                    Slot::Ready { pixels, size } => return Some((pixels.clone(), *size)),
+                    Slot::Ready { pixels, size, .. } => return Some((pixels.clone(), *size)),
                     Slot::Loading(_) if !self.background && !(remote && self.remote_via.is_some()) => {
                         let end = *deadline.get_or_insert_with(|| std::time::Instant::now() + Duration::from_secs(5));
                         let Some(remaining) = end.checked_duration_since(std::time::Instant::now()) else {
@@ -524,11 +536,11 @@ impl Images {
         }
         if let Some(ask) = &self.ask {
             let ready = slots.iter().filter(|(limit, _)| **limit > side).filter_map(|(&limit, entries)| {
-                let Slot::Ready { pixels, size } = &entries.get(src)?.slot else { return None };
+                let Slot::Ready { pixels, size, .. } = &entries.get(src)?.slot else { return None };
                 Some((limit, pixels, *size))
             }).max_by_key(|(limit, ..)| *limit);
             if let Some((_, pixels, size)) = ready && let Some(pixels) = fit_supplied(pixels, side) {
-                let slot = Slot::Ready { pixels: pixels.clone(), size };
+                let slot = Slot::Ready { pixels: pixels.clone(), size, svg: None };
                 slots.entry(side).or_default().insert(Arc::from(src), Entry { slot, used });
                 return Some((pixels, size));
             }
@@ -585,7 +597,7 @@ impl Images {
         let slot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(src, &self.assets, self.download.as_ref(), self.untrusted.as_ref(), side)))
             .unwrap_or_else(|_| Slot::Failed(Failure { reason: "decoding", detail: format!("decoding {} stopped unexpectedly", short(src)) }));
         let out = match &slot {
-            Slot::Ready { pixels, size } => Some((pixels.clone(), *size)),
+            Slot::Ready { pixels, size, .. } => Some((pixels.clone(), *size)),
             Slot::Failed(_) => {
                 FAILED.set(true);
                 None
@@ -879,7 +891,7 @@ fn load(src: &str, assets: &AssetSource, download: Option<&AssetSource>, untrust
     let failed = |e| Slot::Failed(Failure { reason: "decoding", detail: format!("could not decode {}: {e}", short(src)) });
     if is_svg(&bytes) {
         return match drawn_svg(&bytes, side) {
-            Ok((pixels, size)) => Slot::Ready { pixels, size },
+            Ok((pixels, size)) => Slot::Ready { pixels, size, svg: Some(bytes.into()) },
             Err(e) => failed(e),
         };
     }
@@ -891,7 +903,7 @@ fn load(src: &str, assets: &AssetSource, download: Option<&AssetSource>, untrust
         Ok((width, height, rgba)) => Pixels::from_rgba(width, height, rgba),
         Err(e) => return failed(e),
     };
-    Slot::Ready { pixels, size: (w as f32, h as f32) }
+    Slot::Ready { pixels, size: (w as f32, h as f32), svg: None }
 }
 
 #[cfg(target_arch = "wasm32")]

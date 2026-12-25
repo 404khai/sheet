@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use rune::{Color, El, LineCap, Path, Shadow, Shape, StrokeStyle, el, rich};
-use sheet_css::cascade::StyledTree;
+use sheet_css::cascade::{Styled, StyledTree};
 use sheet_css::color::{ColorValue, parse_color};
 use sheet_css::length::{Length, Units, parse_length};
 use sheet_css::paint::{BackgroundClip, Blend, BoxArea, Image, Mix, Stops, Transform};
@@ -20,12 +20,12 @@ use crate::css_geom::{
 use crate::text_host::{color, span_boxes, spans, style};
 
 pub(crate) mod effect;
-mod picture;
-mod record;
+pub(crate) mod picture;
+pub(crate) mod record;
 pub use record::DisplayLists;
 use effect::{Placement, Tiles};
 pub(crate) use record::Layer;
-use record::{Chip, Frame, Leaf, Op, Text};
+use record::{Chip, Fill, Frame, Leaf, Op, Text};
 
 /// The transform the canvas painter applies to a laid-out box and its subtree: the CSS
 /// `transform` list composed into one 2×3 matrix about `transform-origin`.
@@ -213,7 +213,7 @@ fn radial_stops(stops: &Stops, current: sheet_css::Rgba, r: f32) -> (f32, Vec<(f
 /// One tile of a layer under `background-size`, or `None` when it names no size the painter
 /// resolves. Percentages are of the box. An `auto` side keeps an image's proportions; a gradient
 /// has none, so it takes the box's side.
-fn tile_size(size: &str, w: f32, h: f32, natural: Option<(f32, f32)>) -> Option<(f32, f32)> {
+pub(crate) fn tile_size(size: &str, w: f32, h: f32, natural: Option<(f32, f32)>) -> Option<(f32, f32)> {
     let side = |v: &str, full: f32| -> Option<Option<f32>> {
         if v.eq_ignore_ascii_case("auto") {
             return Some(None);
@@ -253,24 +253,24 @@ fn color_lies_under(s: &ComputedStyle, b: &LaidBox, [left, top, right, bottom]: 
 }
 
 /// The color drawn as the box's own fill, unless its backgrounds need it.
-fn own_fill(s: &ComputedStyle, padding: [f32; 4]) -> Option<sheet_css::Rgba> {
+pub(crate) fn own_fill(s: &ComputedStyle, padding: [f32; 4]) -> Option<sheet_css::Rgba> {
     s.box_color().filter(|_| color_fills_box(s, padding) && !s.effects.as_deref().is_some_and(blends))
 }
 
 /// The background images that show in the box around its letters, each with the box it ends at.
-fn box_images(fx: &EffectsStyle) -> impl DoubleEndedIterator<Item = (usize, &Image, BoxArea)> {
+pub(crate) fn box_images(fx: &EffectsStyle) -> impl DoubleEndedIterator<Item = (usize, &Image, BoxArea)> {
     fx.background_images.iter().enumerate().filter_map(|(k, image)| match fx.image_clip(k) {
         BackgroundClip::Box(area) => Some((k, image, area)),
         BackgroundClip::Text => None,
     })
 }
 
-fn blends(fx: &EffectsStyle) -> bool {
+pub(crate) fn blends(fx: &EffectsStyle) -> bool {
     !fx.background_blend.is_empty() && fx.has_box_image()
 }
 
 /// Whether nothing under the border of a box shows through it.
-fn border_hides(s: &ComputedStyle) -> bool {
+pub(crate) fn border_hides(s: &ComputedStyle) -> bool {
     [s.border.top, s.border.right, s.border.bottom, s.border.left].iter()
         .all(|side| side.used_width() <= 0.0 || side.style == BorderStyle::Solid && side.color.a >= 1.0)
 }
@@ -281,7 +281,7 @@ fn cuts(area: BoxArea, s: &ComputedStyle, padding: [f32; 4]) -> bool {
 }
 
 /// Whether a box paints backgrounds beyond its own fill.
-fn has_layers(s: &ComputedStyle, padding: [f32; 4]) -> bool {
+pub(crate) fn has_layers(s: &ComputedStyle, padding: [f32; 4]) -> bool {
     s.effects.as_deref().is_some_and(EffectsStyle::has_box_image) || s.box_color().is_some() && !color_fills_box(s, padding)
 }
 
@@ -650,7 +650,7 @@ fn mat_mul(p: [f32; 6], c: [f32; 6]) -> [f32; 6] {
     ]
 }
 
-fn parse_svg_transform(raw: Option<&String>) -> [f32; 6] {
+pub(crate) fn parse_svg_transform(raw: Option<&String>) -> [f32; 6] {
     let Some(mut s) = raw.map(|v| v.as_str()) else { return IDENTITY_MATRIX };
     let mut m = IDENTITY_MATRIX;
     while let Some(open) = s.find('(') {
@@ -683,7 +683,12 @@ fn parse_svg_transform(raw: Option<&String>) -> [f32; 6] {
     m
 }
 
-fn transform_svg_path(d: &str, m: [f32; 6]) -> String {
+/// Path data moved by `[x, y]`.
+pub(crate) fn moved_path(d: &str, [x, y]: [f32; 2]) -> String {
+    transform_svg_path(d, [1.0, 0.0, 0.0, 1.0, x, y])
+}
+
+pub(crate) fn transform_svg_path(d: &str, m: [f32; 6]) -> String {
     use std::fmt::Write;
     let bytes = d.as_bytes();
     let mut i = 0;
@@ -723,7 +728,8 @@ fn transform_svg_path(d: &str, m: [f32; 6]) -> String {
             None
         }
     };
-    let pt = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+    // Adding zero drops the sign of a negative one.
+    let pt = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4] + 0.0, m[1] * x + m[3] * y + m[5] + 0.0);
     let sx = m[0].hypot(m[1]);
     let sy = m[2].hypot(m[3]);
     let rot = m[1].atan2(m[0]).to_degrees();
@@ -932,9 +938,20 @@ struct SvgInherit<'a> {
 }
 
 /// A finite SVG length in user units, its `px` optional and in any case.
-fn svg_length(value: &str) -> Option<f32> {
+pub(crate) fn svg_length(value: &str) -> Option<f32> {
     let value = value.trim().to_ascii_lowercase();
     value.strip_suffix("px").unwrap_or(&value).parse().ok().filter(|v: &f32| v.is_finite())
+}
+
+/// The value an element of an SVG sets an inherited attribute to.
+fn svg_own<'a>(node: &'a Styled, name: &str) -> Option<&'a str> {
+    node.attributes.get(name).map(|v| v.trim()).filter(|v| !v.eq_ignore_ascii_case("inherit") && !v.eq_ignore_ascii_case("unset"))
+}
+
+/// The value element `i` of an SVG has for an inherited attribute, its own or that of the closest
+/// element around it.
+pub(crate) fn svg_inherited<'a>(styled: &'a StyledTree, i: usize, name: &str) -> Option<&'a str> {
+    std::iter::successors(Some(i), |&at| styled.nodes[at].parent).find_map(|at| svg_own(&styled.nodes[at], name))
 }
 
 /// `stroke-dasharray` lengths. Empty (a solid line) for `none` and for lists that don't parse;
@@ -1115,27 +1132,27 @@ impl SvgPaintKind {
     }
 }
 
-struct SvgPath<'a> {
-    id: &'a str,
+pub(crate) struct SvgPath<'a> {
+    pub id: &'a str,
     data: String,
-    fill: Option<sheet_css::Rgba>,
-    stroke: Option<sheet_css::Rgba>,
+    pub fill: Option<sheet_css::Rgba>,
+    pub stroke: Option<sheet_css::Rgba>,
     editable_fill: bool,
     editable_stroke: bool,
-    width: f32,
+    pub width: f32,
     round: bool,
     dashes: Option<&'a str>,
     dash_offset: f32,
     /// The length its author gave it, which dashes are measured against.
     path_length: Option<f32>,
     /// The transforms `data` is drawn through.
-    matrix: [f32; 6],
+    pub matrix: [f32; 6],
     opacity: f32,
     fill_alpha: f32,
     stroke_alpha: f32,
 }
 
-fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut impl FnMut(SvgPath<'a>)) {
+pub(crate) fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut impl FnMut(SvgPath<'a>)) {
     let gradients = collect_svg_gradients(styled, root);
     fn walk<'a>(
         styled: &'a StyledTree,
@@ -1216,6 +1233,31 @@ pub fn svg_paints(styled: &StyledTree, id: &str) -> Vec<(String, SvgPaintKind, O
         });
     }
     paints
+}
+
+/// The size of the view of an SVG with these attributes in a `w`×`h` box, and what fits that view to
+/// the box.
+pub(crate) fn svg_view(attributes: &sheet_model::Props, w: f32, h: f32) -> ([f32; 2], [f32; 6]) {
+    let numbers: Vec<f32> = attributes.get("viewBox").map(|v| {
+        v.split(|c: char| c == ',' || c.is_whitespace()).filter_map(|n| n.parse().ok()).collect()
+    }).unwrap_or_default();
+    let [vx, vy, vw, vh] = match numbers[..] {
+        [vx, vy, vw, vh] if vw > 0.0 && vh > 0.0 => [vx, vy, vw, vh],
+        _ => return ([w, h], IDENTITY_MATRIX),
+    };
+    let aspect = attributes.get("preserveAspectRatio").map_or("", |v| v.trim());
+    let scales = [w / vw, h / vh];
+    let k = if aspect.contains("slice") { scales[0].max(scales[1]) } else { scales[0].min(scales[1]) };
+    let [kx, ky] = if aspect.starts_with("none") { scales } else { [k; 2] };
+    let spare = |low: &str, high: &str| if aspect.contains(low) { 0.0 } else if aspect.contains(high) { 1.0 } else { 0.5 };
+    let (left, top) = ((w - vw * kx) * spare("xMin", "xMax"), (h - vh * ky) * spare("YMin", "YMax"));
+    ([vw, vh], [kx, 0.0, 0.0, ky, left - vx * kx, top - vy * ky])
+}
+
+/// All of a `w`×`h` box, in the units of the view that an SVG with these attributes has there.
+pub(crate) fn svg_box(attributes: &sheet_model::Props, w: f32, h: f32) -> [f32; 4] {
+    let (_, [kx, _, _, ky, left, top]) = svg_view(attributes, w, h);
+    [-left / kx, -top / ky, w / kx, h / ky]
 }
 
 fn svg(doc: &Document, styled: &StyledTree, b: &LaidBox) -> Leaf {
@@ -1412,7 +1454,7 @@ impl Paint<'_> {
         let whole = run;
         let run = cut.as_deref().unwrap_or(run);
         let strokes = record::strokes(run);
-        if text.chips.is_empty() && text.fills.is_empty() && !text.filled && strokes.is_empty() {
+        if text.apart.chips.is_empty() && text.apart.fills.is_empty() && !text.filled && strokes.is_empty() {
             return text_el(text, whole, w, h, self.scale);
         }
         let ink = || text_el(record::Text::plain(run), run, w, h, self.scale);
@@ -1436,9 +1478,9 @@ impl Paint<'_> {
         }
         // The boxes of inline elements lie below the letters their backgrounds fill. CSS puts their
         // borders around the lines, so a box in another never covers the border of that.
-        let chips = std::mem::take(&mut text.chips);
+        let record::Apart { chips, fills, .. } = std::mem::take(&mut text.apart);
         out = out.children(chips.iter().map(|chip| self.chip(chip))).children(chips.iter().filter_map(chip_border));
-        for ([x, y, across, down], Chip { rect: [left, top, w, h], padding, style }) in &text.fills {
+        for Fill { rect: [x, y, across, down], chip: Chip { rect: [left, top, w, h], padding, style }, .. } in &fills {
             let letters = el().absolute(x - left, y - top).size(*across, *down).clip_corners([0.0; 4]).child(ink().absolute(-x, -y));
             let letters = el().absolute(*left, *top).size(*w, *h).child(letters);
             out = out.children(effect::fill_text(letters, style, *w, *h, *padding, self.images));
@@ -1958,7 +2000,7 @@ impl Paint<'_> {
             };
             let effects = effect::Effects::new(s, true, effect::Keep::Never, || self.holds_pictures(i));
             let layered = holds || has_svg || has_bg_layers || shell.layered(w, h);
-            e = effects.apply(shell.around(e, s, w, h, content), w, h, self.images, layered, el);
+            e = effects.apply(shell.around(e, s, w, h, content), w, h, &effect::masks(self.doc, self.styled, b, self.images), layered, el);
         }
         if let Some(id) = id {
             e = wrap(id, rect, clips, e);
@@ -2087,7 +2129,7 @@ impl Paint<'_> {
             shell.soft = effects.soft();
             let own = if nested { el().absolute(0.0, 0.0).size(w.max(0.0), h.max(0.0)) } else { base() };
             let layered = layered || shell.layered(w, h);
-            let e = effects.apply(shell.around(own, s, w, h, content), w, h, self.images, layered, &base);
+            let e = effects.apply(shell.around(own, s, w, h, content), w, h, &effect::masks(self.doc, self.styled, b, self.images), layered, &base);
             match s.backdrop_blur() {
                 // The outermost element is the one with something behind it.
                 blur if blur > 0.0 => (if nested { e.corners(circular(&radii)) } else { e }).backdrop_blur(blur),

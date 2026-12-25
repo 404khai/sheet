@@ -3494,6 +3494,57 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     assert_eq!(cycle["skippedImages"], json!([]));
 }
 
+/// CSS on an SVG can name a `<mask>` inside it, which then cuts the whole box: `mask:url(#m)`.
+#[test]
+fn mcp_document_exports_check_the_masks_that_css_names_in_an_svg() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sheet.db");
+    let design = sheet_db::Db::open(&path).unwrap().create("Masked artwork").unwrap().id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).unwrap();
+    let sid = client(addr, "codex");
+    let export = |attrs: &str, inner: &str, format: &str| {
+        let html = format!(r#"<div style="width:80px;height:80px"><svg width="50" height="50" {attrs}>{inner}<rect width="50" height="50"/></svg></div>"#);
+        let (written, err) = call(addr, &sid, "writeHtml", json!({"designId":design,"html":html}));
+        assert!(!err, "{written}");
+        let (file, err) = call(addr, &sid, "exportDesign", json!({"designId":design,"rootId":written["rootIds"][0],"format":format}));
+        assert!(!err, "{file}");
+        file
+    };
+    let masks = r#"<defs><mask id="m"><image href="/api/asset/missing"/></mask><mask id="n"><rect width="25" height="50" fill="white"/></mask></defs>"#;
+    for format in ["pdf", "svg"] {
+        let file = export(r#"style="mask:url(#m)""#, masks, format);
+        assert_eq!(file["complete"], false, "{format}");
+        assert!(!file.to_string().contains("/api/asset/missing"));
+    }
+    let file = export(r#"style="mask:url(#m)""#, masks, "pdf");
+    assert_eq!(file["skippedImages"].as_array().unwrap().len(), 1);
+    assert_eq!(file["skippedImages"][0]["reason"], "unverified");
+    for (attrs, complete) in [
+        ("", true),
+        (r#"style="mask:url(#n)""#, true),
+        // Any of its layers counts.
+        (r#"style="mask-image:url(#n),linear-gradient(#000,#000),url(#m)""#, false),
+        (r#"style="-webkit-mask:url('#m') no-repeat""#, false),
+        // CSS wins over the attribute, whatever it names instead.
+        (r#"mask="url(#m)""#, false),
+        (r#"mask="url(#n)" style="mask:url(#m)""#, false),
+        (r#"mask="url(#m)" style="mask:url(#n)""#, true),
+        (r#"mask="url(#m)" style="mask:linear-gradient(#000,#000)""#, true),
+    ] {
+        assert_eq!(export(attrs, masks, "pdf")["complete"], complete, "{attrs}");
+    }
+    // What the mask is made of counts too, wherever it is, and what is around it can't hide it.
+    for (inner, complete) in [
+        (r##"<image id="p" visibility="hidden" href="/api/asset/missing"/><mask id="m"><use href="#p" visibility="visible"/></mask>"##, true),
+        (r##"<defs><image id="p" href="/api/asset/missing"/></defs><mask id="m"><use href="#p"/></mask>"##, false),
+        (r#"<mask id="n"><image href="/api/asset/missing"/></mask><mask id="m"><rect width="50" height="50" fill="white" mask="url(#n)"/></mask>"#, false),
+        (r#"<g visibility="hidden" opacity="0"><mask id="m"><image href="/api/asset/missing"/></mask></g>"#, false),
+        (r#"<mask id="m"><image visibility="hidden" href="/api/asset/missing"/></mask>"#, true),
+    ] {
+        assert_eq!(export(r#"style="mask:url(#m)""#, inner, "pdf")["complete"], complete, "{inner}");
+    }
+}
+
 #[test]
 fn mcp_document_exports_replace_invalid_xml_characters_with_a_warning() {
     let dir = tempfile::tempdir().unwrap();
