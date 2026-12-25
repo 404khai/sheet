@@ -98,11 +98,26 @@ impl Remote {
     }
 
     /// What to keep of a design fetched before it is opened.
-    pub fn preview(&mut self, update: Update, edits: Vec<Outgoing>) -> Option<Kept> {
-        self.base = update.document;
-        self.beside = update.beside.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    pub fn preview(&mut self, updates: Vec<Update>, edits: Vec<Outgoing>) -> Option<Kept> {
+        for update in updates { self.take(update).ok()?; }
         self.durable = edits;
         self.kept()
+    }
+
+    /// Moves the owner's state on by one update.
+    fn take(&mut self, update: Update) -> Result<(), DbError> {
+        if let Some(turn) = update.turn { self.turn = turn; }
+        if let Some(document) = update.document {
+            self.base = Some(document);
+        } else if let Some(change) = update.change && let Some(base) = &mut self.base {
+            change.apply(base);
+        }
+        if let Some(beside) = update.beside {
+            self.beside = serde_json::from_value(beside)
+                .map_err(|_| DbError::Invalid("Sheet sent comments this page can't read. Reload it to reconnect.".into()))?;
+            self.beside_moved = true;
+        }
+        Ok(())
     }
 
     /// What to keep for the next visit: what the owner or the cloud has, without edits only this page knows.
@@ -167,7 +182,8 @@ impl Remote {
     }
 
     pub fn receive_snapshot(&mut self, db: &Db, updates: Vec<Update>, edits: Option<Vec<Outgoing>>) -> Result<(), DbError> {
-        self.line = Line::Live;
+        // Part of an answer is not one yet, and edits wait for the owner's.
+        if !updates.is_empty() { self.line = Line::Live; }
         for update in &updates {
             if let Some(guests) = &update.guests { self.guests.clone_from(guests); }
             if let Some(you) = &update.you { self.you.clone_from(you); }
@@ -197,19 +213,7 @@ impl Remote {
             }
             updates.extend(batch);
         }
-        for update in updates {
-            if let Some(turn) = update.turn { self.turn = turn; }
-            if let Some(document) = update.document {
-                self.base = Some(document);
-            } else if let Some(change) = update.change && let Some(base) = &mut self.base {
-                change.apply(base);
-            }
-            if let Some(beside) = update.beside {
-                self.beside = serde_json::from_value(beside)
-                    .map_err(|_| DbError::Invalid("Sheet sent comments this page can't read. Reload it to reconnect.".into()))?;
-                self.beside_moved = true;
-            }
-        }
+        for update in updates { self.take(update)?; }
         let Some(base) = &self.base else { return Ok(()) };
         let turn = self.turn;
         self.waiting.retain(|w| {

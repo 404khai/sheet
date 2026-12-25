@@ -62,7 +62,18 @@ async function keepProgram(store, response) {
 /** What this page was last shown, so the next visit starts with it. It goes with the pairing. */
 const kept = {
   store: null,
-  open() { return this.store ??= caches.open(KEPT) },
+  ended: false,
+  open() { return this.store ??= this.find(owner) },
+  /** Named after the pairing, so one library is never shown to another's. */
+  async find(token) {
+    const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)))
+    const name = `${KEPT}-${Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('')}`
+    await this.drop(name)
+    return caches.open(name)
+  },
+  async drop(except) {
+    for (const name of await caches.keys()) if (name.startsWith(KEPT) && name !== except) await caches.delete(name)
+  },
   async read(key) {
     try {
       const found = await (await this.open()).match(`/kept/${key}`)
@@ -74,7 +85,7 @@ const kept = {
     const body = bytes.slice()
     try {
       const store = await this.open()
-      if (localStorage.getItem(TOKEN) === owner) await store.put(`/kept/${key}`, new Response(body))
+      if (!this.ended && localStorage.getItem(TOKEN) === owner) await store.put(`/kept/${key}`, new Response(body))
     } catch {}
   },
   /** Drops what belongs to designs that are no longer listed. */
@@ -90,7 +101,7 @@ const kept = {
   },
   async clear() {
     this.store = null
-    try { await caches.delete(KEPT) } catch {}
+    try { await this.drop() } catch {}
   },
 }
 
@@ -225,6 +236,10 @@ window.sheetPage = {
   fail,
   read: key => kept.read(key),
   write: (key, bytes) => { kept.write(key, bytes) },
+  end: () => {
+    kept.ended = true
+    kept.clear()
+  },
   prune: designs => { kept.prune(designs) },
   early: path => {
     const asked = early.get(path)

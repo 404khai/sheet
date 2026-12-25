@@ -68,8 +68,8 @@ pub fn cover(t: &Theme, s: &App, page: &Page) -> Option<El> {
         return Some(shell().fill(t.background.alpha(0.7)).child(card));
     }
     let Some((id, session)) = page.opening.as_ref().and_then(|id| Some((id, page.sessions.get(id)?))) else {
-        // The list is on its way for the first time.
-        return (!page.listed).then(|| shell().fill(t.background).child(waiting(t, tr!("Opening your designs…"))));
+        // The list is on its way for the first time. Without the desktop, the home screen says so.
+        return (!page.listed && page.line != Line::Reconnecting).then(|| shell().fill(t.background).child(waiting(t, tr!("Opening your designs…"))));
     };
     // A design that is here in a moment opens with nothing in between.
     if !page.slow && page.listed { return None; }

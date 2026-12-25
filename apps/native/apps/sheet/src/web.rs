@@ -43,6 +43,8 @@ const FETCHING: usize = 2;
 const KEEP_MS: i32 = 2_000;
 /// A design that opens faster than this never shows that it is opening.
 const SLOW_MS: i32 = 180;
+/// Marks a kept copy whose revision isn't known, so it is fetched again when there is time.
+const UNKNOWN: i64 = -1;
 
 type Handle = AppHandle<App>;
 
@@ -172,6 +174,11 @@ fn state(access: Access, handle: Handle) -> App {
     if let Some(library) = sheet_web::kept_library().and_then(|bytes| serde_json::from_slice(&bytes).ok()) { app.show_library(library); }
     if let Some(id) = addressed() { app.open(&id); }
     app
+}
+
+/// Whether the browser or its system asks for dark pages.
+pub(crate) fn system_dark() -> Option<bool> {
+    Some(window().match_media("(prefers-color-scheme: dark)").ok()??.matches())
 }
 
 fn reduced_motion(handle: &Handle, app: &App) {
@@ -466,10 +473,13 @@ async fn fetch_ahead(handle: Handle, access: Access, design: String, revision: i
     let key = format!("design/{design}");
     if recalled(&key).await.is_none_or(|(of, _)| of != revision) {
         listen(&access, &format!("/design/{design}/live"), |updates: Vec<Update>, info| {
-            let Some(document) = updates.into_iter().find(|u| u.document.is_some()) else { return true };
+            if !updates.iter().any(|u| u.document.is_some()) { return true; }
             let mut remote = Remote::new(design.clone());
             let edits = info.edits.iter().filter_map(|s| Outgoing::decode(&sheet_db::b64::decode(s)?).ok()).collect();
-            if let Some(bytes) = remote.preview(document, edits).and_then(|kept| serde_json::to_vec(&kept).ok()) { keep_at(&key, revision, &bytes); }
+            if let Some(bytes) = remote.preview(updates, edits).and_then(|kept| serde_json::to_vec(&kept).ok()) {
+                // The cloud's list and designs are copied apart, so its copy may be older than the list says.
+                keep_at(&key, if info.cloud { UNKNOWN } else { revision }, &bytes);
+            }
             false
         }).await;
     }
@@ -599,6 +609,8 @@ impl App {
         // Nothing would be lost, so the code screen can come straight back.
         if page.unsaved() == 0 { return sheet_web::unpair(); }
         page.removed = true;
+        // The edits stay in memory, but nothing of the library stays in the browser.
+        sheet_web::end_keeping();
     }
 
     /// The desktop no longer has this design.
@@ -659,13 +671,13 @@ impl App {
     }
 
     fn keep_now(&mut self, design: &str) {
-        let App { page: Some(page), db: Ok(db), .. } = self else { return };
+        let Some(page) = &mut self.page else { return };
         let Some(session) = page.sessions.get_mut(design) else { return };
         if !std::mem::take(&mut session.keeping) { return; }
-        let revision = db.listed(design).map_or(-1, |d| d.revision);
         if let Some(bytes) = session.remote.kept().and_then(|kept| serde_json::to_vec(&kept).ok()) {
-            keep_at(&format!("design/{design}"), revision, &bytes);
-            page.ahead.insert(design.to_owned(), revision);
+            // The design's stream doesn't say its revision, and the list's may be ahead of it.
+            keep_at(&format!("design/{design}"), UNKNOWN, &bytes);
+            page.ahead.remove(design);
         }
     }
 
@@ -685,7 +697,7 @@ impl App {
     fn receive(&mut self, design: &str, updates: Vec<Update>, info: sheet_web::StreamInfo) -> bool {
         let App { page: Some(page), db: Ok(db), images, .. } = self else { return false };
         let Some(Session { remote, .. }) = page.sessions.get_mut(design) else { return false };
-        if updates.is_empty() && remote.line == Line::Live { return false; }
+        if updates.is_empty() { return false; }
         let before = (remote.line.clone(), remote.guests.clone(), remote.cloud, remote.conflict);
         remote.conflict = info.conflict;
         let assets = remote.open() && updates.iter().any(|u| u.assets.is_some());

@@ -264,7 +264,7 @@ export class Relay extends DurableObject {
   standIn(id, path, hash, signal) {
     const entry = this.pending.get(id)
     if (!entry || entry.stream || entry.late || !this.sync?.session(hash) || !this.sync.state(path)) return
-    const copy = this.watch(path, hash, signal)
+    const copy = this.watch(path, hash, signal, entry)
     if (!copy.ok) return
     entry.late = true
     entry.resolve(copy)
@@ -275,7 +275,7 @@ export class Relay extends DurableObject {
     return this.next
   }
 
-  watch(path, hash, signal) {
+  watch(path, hash, signal, entry) {
     const data = this.sync.event(path)
     if (!data) return reply(503)
     if (this.viewers.size >= 64) return reply(429)
@@ -287,6 +287,7 @@ export class Relay extends DurableObject {
       try { viewer.stream.close() } catch {}
     }
     viewer.end = end
+    if (entry) entry.end = end
     const stream = new ReadableStream({
       start: controller => {
         viewer.stream = controller
@@ -446,6 +447,7 @@ export class Relay extends DurableObject {
     if (msg.done || msg.failed) {
       clearTimeout(entry.timeout)
       this.pending.delete(msg.id)
+      entry.end?.()
       if (!entry.stream) entry.resolve(reply(502))
       else if (msg.failed) entry.stream.error(new Error('Connection lost'))
       else {
@@ -457,6 +459,7 @@ export class Relay extends DurableObject {
     if (entry.stream) return
     if (entry.late) {
       // It answers after all, so the pages on the cloud copy come back to it.
+      this.refused(entry, msg.status)
       this.stop(msg.id)
       return this.refresh()
     }
@@ -474,8 +477,7 @@ export class Relay extends DurableObject {
         entry.capture = msg.gzip ? unpacked(capture) : capture
       }
     }
-    if (entry.hash && status === 403) this.sync.revoke(entry.hash)
-    if (entry.hash && status === 410) this.sync.forget(entry.key)
+    this.refused(entry, status)
     if ([204, 205, 304].includes(status)) {
       this.pending.delete(msg.id)
       return entry.resolve(new Response(null, { status, headers }))
@@ -488,12 +490,19 @@ export class Relay extends DurableObject {
     entry.resolve(new Response(body, { status, headers, encodeBody: msg.gzip ? 'manual' : 'automatic' }))
   }
 
+  /** The desktop's word on who may read, and what is left to, holds for the cloud copies too. */
+  refused(entry, status) {
+    if (entry.hash && status === 403) this.sync.revoke(entry.hash)
+    if (entry.hash && status === 410) this.sync.forget(entry.key)
+  }
+
   stop(id, status = 503) {
     const entry = this.pending.get(id)
     if (!entry) return
     if (entry.replay) return this.replayed(id, entry, 503)
     this.pending.delete(id)
     clearTimeout(entry.timeout)
+    entry.end?.()
     if (!entry.stream) entry.resolve(reply(status))
     else entry.stream.error(new Error('Disconnected'))
     if (entry.socket.readyState === 1) entry.socket.send(JSON.stringify({ id, cancel: true }))

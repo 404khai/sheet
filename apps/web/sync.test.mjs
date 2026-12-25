@@ -79,6 +79,11 @@ function library() {
           const body = data({ designs: [{ id: 'design_test', name: 'Draft' }], public: [], accent: 'blue', language: 'ja', kits })
           const gzip = desktop.gzip && req.gzip
           const answer = () => {
+            if (desktop.fail) return send({ id, failed: true })
+            if (desktop.status) {
+              send({ id, status: desktop.status })
+              return send({ id, done: true })
+            }
             send({ id, status: 200, mime: 'text/event-stream', gzip })
             write(id, gzip ? Bun.gzipSync(body) : body)
             send({ id, done: true })
@@ -182,12 +187,20 @@ test('compressed answers keep a readable cloud copy, which stands in for a slow 
     expect(copy.headers.get('X-Sheet-Sync')).toBe('cloud')
     // The copy ends once the desktop is back, so the browser asks again.
     expect(await copy.text()).toContain('"name":"Draft"')
+    // It ends too when the desktop gives up on the request.
+    app.desktop.fail = true
+    const failed = await app.get('/library')
+    expect(failed.headers.get('X-Sheet-Sync')).toBe('cloud')
+    await failed.text()
+    // A refusal that comes late still ends access to the copies.
+    app.desktop.fail = false
+    app.desktop.status = 403
+    await (await app.get('/library')).text()
     app.desktop.wait = 0
-    const live = await app.get('/library')
-    expect(live.headers.has('X-Sheet-Sync')).toBeFalse()
-    await live.text()
+    expect((await app.get('/library')).status).toBe(403)
   } finally { await down() }
-}, 15000)
+  expect((await app.get('/library')).status).toBe(503)
+}, 30000)
 
 test('added kits stay with the desktop closed, until they are removed', async () => {
   const app = library()

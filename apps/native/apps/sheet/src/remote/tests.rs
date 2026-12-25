@@ -290,6 +290,16 @@ fn a_design_made_on_the_page_keeps_edits_from_before_the_owner_had_it() {
 }
 
 #[test]
+fn a_design_fetched_ahead_has_every_update_that_came_with_it() {
+    let mut owner = Owner::new();
+    let mut updates = owner.state();
+    owner.edit("Moved on");
+    updates.extend(owner.state());
+    let kept = Remote::new(owner.design.clone()).preview(updates, Vec::new()).expect("kept");
+    assert_eq!(kept.document.pages()[0].name, "Moved on");
+}
+
+#[test]
 fn a_kept_design_opens_at_once_and_its_edits_wait_for_the_owner() {
     let mut owner = Owner::new();
     let mut mine = Db::in_memory().expect("page");
@@ -309,6 +319,9 @@ fn a_kept_design_opens_at_once_and_its_edits_wait_for_the_owner() {
     assert!(remote.open() && remote.line == Line::Opening);
     let revision = mine.revision(&owner.design).expect("read").expect("here");
     assert!(matches!(mine.apply(&owner.design, revision, &stage("#123456"), "user"), Ok(Applied::Applied { .. })));
+    assert!(remote.next(&mine).is_none());
+    // The start of the owner's answer is not an answer yet.
+    remote.receive(&mine, Vec::new()).expect("part");
     assert!(remote.next(&mine).is_none());
     assert_eq!(remote.unsaved(), 1);
     // Only what the owner has is kept again.

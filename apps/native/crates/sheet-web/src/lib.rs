@@ -125,6 +125,9 @@ fn early(url: &str) -> Option<(Promise, AbortController)> {
     Some((part("response")?.dyn_into().ok()?, part("stop")?.dyn_into().ok()?))
 }
 
+/// Drops all that was kept and keeps nothing more, once this browser may not go on.
+pub fn end_keeping() { page("end", &JsValue::UNDEFINED); }
+
 /// Uncovers the app, which has something to show.
 pub fn ready() { page("ready", &JsValue::UNDEFINED); }
 

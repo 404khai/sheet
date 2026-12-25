@@ -351,13 +351,17 @@ impl Accent {
     /// The fill and the ink on it as the web version's page writes them, for what shows before the app does.
     #[cfg(target_arch = "wasm32")]
     pub fn css(self) -> String {
-        let (light, dark, ink) = self.colors();
-        format!("light-dark({light}, {dark});light-dark(#ffffff, {ink})")
+        let ink = self.colors().2;
+        format!("light-dark(#{:06x}, #{:06x});light-dark(#ffffff, {ink})", self.fill(false), self.fill(true))
     }
 
     /// The swatch shown in Settings.
     pub fn swatch(self, dark: bool) -> Color {
-        Color::srgb(match self {
+        Color::srgb(self.fill(dark))
+    }
+
+    fn fill(self, dark: bool) -> u32 {
+        match self {
             Accent::Mono => if dark { 0xe5e5e5 } else { 0x171717 },
             Accent::Orange => 0xce4604,
             Accent::Blue => 0x0b5fff,
@@ -365,7 +369,7 @@ impl Accent {
             Accent::Green => 0x008349,
             Accent::Pink => 0xd31570,
             Accent::Teal => 0x007f75,
-        })
+        }
     }
 }
 
