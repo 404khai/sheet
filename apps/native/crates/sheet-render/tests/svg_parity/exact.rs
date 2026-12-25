@@ -775,6 +775,15 @@ fn text_placed_by_what_is_around_it_stays_text() {
     let doc = Document::parse(&inherited.svg).expect("XML");
     assert!(texts(&doc).is_empty(), "expected outlined text when CSS inherit overrides tb: {}", inherited.svg);
     assert!(!inherited.svg.contains("writing-mode=\"tb\""), "stale writing-mode leaked: {}", inherited.svg);
+    // `sideways-lr` runs bottom-to-top, so it must not be mapped to top-to-bottom `tb-rl` or inherit it.
+    let sideways = lettered("", "", "<text x='100' y='30' style='writing-mode:sideways-lr'>abc</text>");
+    assert!(!sideways.svg.contains("tb-rl"), "sideways-lr must not map to tb-rl: {}", sideways.svg);
+    assert!(sideways.notes.iter().any(|note| note.contains("writing-mode")), "expected writing-mode note: {:?}", sideways.notes);
+    let nested = lettered("", "", "<g style='writing-mode:vertical-rl'><text x='100' y='30' style='writing-mode:sideways-lr'>abc</text></g>");
+    let doc = Document::parse(&nested.svg).expect("XML");
+    let text = texts(&doc)[0];
+    assert_eq!(text.attribute("writing-mode"), Some("lr-tb"), "sideways-lr must not inherit tb-rl: {}", nested.svg);
+    assert!(nested.notes.iter().any(|note| note.contains("writing-mode")), "expected writing-mode note: {:?}", nested.notes);
 }
 
 /// A picture has no place in a clip path, so letters that are pictures cut with a mask, which takes

@@ -50,7 +50,7 @@ fn svg_writing_mode(v: &str) -> Option<&'static str> {
         "rl" => Some("rl"),
         "rl-tb" => Some("rl-tb"),
         "tb" => Some("tb"),
-        "tb-rl" | "vertical-rl" | "vertical-lr" | "sideways-rl" | "sideways-lr" => Some("tb-rl"),
+        "tb-rl" | "vertical-rl" | "vertical-lr" | "sideways-rl" => Some("tb-rl"),
         _ => None,
     }
 }
@@ -586,8 +586,13 @@ impl Writer<'_> {
             }
             let Some(own) = value(name).filter(|v| !v.is_empty() && !matches!(*v, "inherit" | "unset" | "revert") && !v.starts_with("var(")) else { continue };
             if name == "writing-mode" {
-                if let Some(mapped) = svg_writing_mode(own) {
-                    e.set(name, mapped);
+                match svg_writing_mode(own) {
+                    Some(mapped) => e.set(name, mapped),
+                    None if own.eq_ignore_ascii_case("sideways-lr") => {
+                        e.set(name, "lr-tb");
+                        inline.beyond.insert("writing-mode".to_owned());
+                    }
+                    None => {}
                 }
                 continue;
             }
@@ -671,7 +676,11 @@ impl Writer<'_> {
                         e.set("word-spacing", detail.word_spacing);
                     }
                     if detail.is_vertical() && !effective("writing-mode") {
-                        e.set("writing-mode", "tb-rl");
+                        if detail.writing == sheet_css::style::Writing::SidewaysLr {
+                            inline.beyond.insert("writing-mode".to_owned());
+                        } else {
+                            e.set("writing-mode", "tb-rl");
+                        }
                     }
                 }
             }
