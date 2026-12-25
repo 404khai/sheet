@@ -145,6 +145,7 @@ struct Edit {
 struct Running {
     session: String,
     prior_at_ms: Option<i64>,
+    claimed: bool,
 }
 
 struct PendingUpload {
@@ -362,7 +363,7 @@ impl Presence {
                 room.pending_uploads.insert(call, PendingUpload { badge: next, started_with_badge });
             } else {
                 let prior_at_ms = room.publish(next, false);
-                room.running.insert(call, Running { session: agent.session.clone(), prior_at_ms });
+                room.running.insert(call, Running { session: agent.session.clone(), prior_at_ms, claimed: false });
             }
             call
         })
@@ -380,7 +381,9 @@ impl Presence {
         let now = sheet_db::now_ms();
         self.with(Some(now), |map| {
             let Some(room) = map.get_mut(design) else { return };
-            if let Some(session) = room.running.get(&call).map(|run| run.session.clone()) {
+            if let Some(run) = room.running.get_mut(&call) {
+                run.claimed = true;
+                let session = run.session.clone();
                 room.claim(&session, now, commit);
             }
         });
@@ -417,7 +420,7 @@ impl Presence {
                 room.publish(upload.badge, upload.started_with_badge);
                 return (true, Vec::new());
             }
-            let Some(Running { session, prior_at_ms }) = room.running.remove(&call) else { return (false, Vec::new()) };
+            let Some(Running { session, prior_at_ms, claimed }) = room.running.remove(&call) else { return (false, Vec::new()) };
             // A newer call from the same session may own the badge; this call's
             // committed edit still counts, but the badge stays the newer call's.
             let badge = room.badges.iter_mut().find(|a| a.call == call && a.phase == Phase::Running).map(|a| {
@@ -432,7 +435,8 @@ impl Presence {
             });
             let changed = badge.is_some();
             let Some(commit) = commit else { return (changed, Vec::new()) };
-            room.claim(&session, now, &commit);
+            // Rendering can outlast CLAIM_MS. Never restart a claim made at commit time.
+            if !claimed { room.claim(&session, now, &commit); }
             (changed, room.crossings(&session, &commit))
         });
         if changed { self.changed(); }
@@ -638,6 +642,22 @@ mod tests {
                 assert!(warnings.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn a_slow_preview_cannot_renew_an_expired_claim_through_an_upload() {
+        let presence = Presence::default();
+        let server = crate::Shared::new(Default::default(), presence.clone());
+        let agent = server.sessions.lock().unwrap().add("one", AgentKind::Codex);
+        let preview = presence.begin("d", &agent, "writeHtml", &[], None);
+        let edit = |revision| Commit { revision, nodes: vec!["x".into()] };
+        presence.claim("d", preview, &edit(1));
+        let upload = server.begin_call(&agent, "d", "uploadAsset", &[], None, true).unwrap();
+        presence.with(None, |map| map.get_mut("d").unwrap().edits[0].at_ms -= CLAIM_MS);
+        presence.conclude("d", Some(preview), true, false, Some(edit(1)));
+        presence.finish_if_current("d", preview);
+        presence.complete("d", upload, true);
+        assert!(presence.conclude("d", None, true, false, Some(edit(2))).is_empty());
     }
 
     #[test]
