@@ -101,11 +101,13 @@ shadcn/ui is built in. `listUiKits` names the kits in the library. With `kit` it
 
 ### Upload an image
 
-Before each upload, call `listAssets` with the target `designId` and keep the returned IDs. Send `uploadAsset` a live `designId`, a display `name` (1 to 255 characters without controls) and `data` (standard padded base64 without a data URL prefix). Sheet detects still PNG, JPEG and WebP from the bytes. The limits are 5 MiB decoded, 8192 pixels on either side and 16 million pixels total. The server never opens a file or downloads a URL for this tool.
+Send `uploadAsset` a live `designId`, a display `name` (1 to 255 characters without controls) and `data` (standard padded base64 without a data URL prefix). Sheet detects still PNG, JPEG and WebP from the bytes. The limits are 5 MiB decoded, 8192 pixels on either side and 16 million pixels total. The server never opens a file or downloads a URL for this tool.
 
-Use the returned `url` as the image source in `writeHtml`. The receipt also includes `id`, `name`, `mediaType`, `size` in bytes, `width` and `height`. Each upload creates an asset without editing the canvas or changing its revision.
+Use the returned `url` as the image source in `writeHtml`. The receipt also includes `id`, `name`, `mediaType`, `size` in bytes, `width` and `height`. Uploading leaves the canvas and its revision unchanged.
 
-If the response is lost, call `listAssets` again for the same design. Compare only new IDs against the trimmed `name`, detected `mediaType` and original byte `size`. Even one match could be another caller’s upload. If authorised, compare the candidate’s bytes from its returned Sheet URL with the original before reusing it. Identical bytes confirm the content. They cannot establish who uploaded it. If ownership matters or you cannot verify a match, ask the user before choosing an asset or retrying. Do not guess or retry automatically, even if no match appears.
+For safe retries, include a fresh `idempotencyKey` (1 to 256 characters, nonblank, no controls) on the first call. If the response is lost, repeat the same request with the same key. Within the same Sheet library and design, the same trimmed name and image bytes return the original receipt with `duplicate: true`, even after restarting Sheet. Changed inputs, a missing or replaced asset, or an archived design cause an error. Check the design before starting a new upload with a new key.
+
+Without a key every successful call creates a new asset. Save the IDs from `listAssets` for the target design before uploading without a key. If that response is lost, call `listAssets` again for the same design. Compare only new IDs against the trimmed `name`, detected `mediaType` and original byte `size`. Even one match could be another caller’s upload. If authorised, compare the candidate’s bytes from its returned Sheet URL with the original before reusing it. Identical bytes confirm the content. They cannot establish who uploaded it. If ownership matters or you cannot verify a match, ask the user before choosing an asset or retrying. Do not guess or retry automatically, even if no match appears.
 
 ### Working on an existing design
 

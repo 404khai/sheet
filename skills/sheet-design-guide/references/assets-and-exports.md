@@ -5,12 +5,15 @@
 1. Use `listAssets { designId }` for this design's uploads plus shared assets.
    Omitting `designId` lists the whole library; only do that when requested.
    Use the returned `url` (`/api/asset/<id>`) rather than guessing a filename.
-2. Before each upload, save the IDs from a fresh `listAssets { designId }`.
-   Call `uploadAsset` with the target `designId`, a display `name`
+2. Call `uploadAsset` with the target `designId`, a display `name`
    and raw standard base64 `data` from an authorised image. Use a still PNG,
    JPEG or WebP up to 5 MiB, 8192px per side and 16 million pixels. Never send
-   a path or URL. Uploading creates a new asset without placing it or changing
-   the canvas revision. If the response is lost, list the same design again.
+   a path or URL. Uploading leaves the canvas revision unchanged.
+   Choose a fresh `idempotencyKey` on the first call. If the reply is lost,
+   repeat the same key, design, name and bytes in the same library to recover
+   the original asset. Stop on a conflict or missing asset.
+   Without a key, save the IDs from `listAssets { designId }` first.
+   If the reply is lost, list the same design again.
    Only new IDs matching the trimmed name, media type and byte size are
    candidates. Even a single match could be another caller’s upload. If
    authorised, verify the bytes at the returned Sheet URL before reuse.

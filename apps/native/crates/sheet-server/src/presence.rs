@@ -142,13 +142,18 @@ struct Edit {
     commit: Commit,
 }
 
+struct Running {
+    session: String,
+    prior_at_ms: Option<i64>,
+}
+
 #[derive(Default)]
 struct Room {
     badges: Vec<Badge>,
     edits: Vec<Edit>,
     /// Calls that began and have not concluded, by session. A call's edits count as
     /// claims only while it is here: finishWork and disconnect drop it.
-    running: HashMap<u64, String>,
+    running: HashMap<u64, Running>,
 }
 
 impl Room {
@@ -156,13 +161,13 @@ impl Room {
         self.badges.retain(|a| now - a.at_ms < IDLE_MS);
         self.edits.retain(|e| now - e.at_ms < CLAIM_MS);
         let badges = &self.badges;
-        self.running.retain(|_, session| badges.iter().any(|a| a.agent.session == *session));
+        self.running.retain(|_, run| badges.iter().any(|a| a.agent.session == run.session));
     }
 
     fn remove(&mut self, session: &str) {
         self.badges.retain(|a| a.agent.session != session);
         self.edits.retain(|e| e.session != session);
-        self.running.retain(|_, s| s != session);
+        self.running.retain(|_, run| run.session != session);
     }
 
     /// Records a committed edit once, so a later writer sees it whatever order calls conclude in.
@@ -292,11 +297,12 @@ impl Presence {
             room.expire(now);
             let list = &mut room.badges;
             let slot = list.iter_mut().find(|a| a.agent.session == agent.session);
+            let prior_at_ms = slot.as_ref().map(|a| a.at_ms);
             let next = Arc::new(Activity {
                 agent: agent.clone(), tool: tool.to_owned(), node_ids: nodes.to_vec(), at_ms: now, call, phase: Phase::Running, intent,
             });
             if let Some(slot) = slot { *slot = next; } else { list.push(next); }
-            room.running.insert(call, agent.session.clone());
+            room.running.insert(call, Running { session: agent.session.clone(), prior_at_ms });
         });
         call
     }
@@ -313,7 +319,7 @@ impl Presence {
         let now = sheet_db::now_ms();
         self.with(Some(now), |map| {
             let Some(room) = map.get_mut(design) else { return };
-            if let Some(session) = room.running.get(&call).cloned() {
+            if let Some(session) = room.running.get(&call).map(|run| run.session.clone()) {
                 room.claim(&session, now, commit);
             }
         });
@@ -334,13 +340,13 @@ impl Presence {
             let Some(call) = call else {
                 return (false, commit.map_or_else(Vec::new, |c| room.crossings("", &c)));
             };
-            let Some(session) = room.running.remove(&call) else { return (false, Vec::new()) };
+            let Some(Running { session, prior_at_ms }) = room.running.remove(&call) else { return (false, Vec::new()) };
             // A newer call from the same session may own the badge; this call's
             // committed edit still counts, but the badge stays the newer call's.
             let badge = room.badges.iter_mut().find(|a| a.call == call && a.phase == Phase::Running).map(|a| {
                 let a = Arc::make_mut(a);
                 a.phase = if success { Phase::Complete } else { Phase::Failed };
-                a.at_ms = now;
+                a.at_ms = if inactive { prior_at_ms.unwrap_or(now) } else { now };
                 if inactive || !success {
                     a.node_ids.clear();
                     a.intent = None;
@@ -362,7 +368,7 @@ impl Presence {
         let removed = self.with(None, |map| {
             let Some(room) = map.get_mut(design) else { return false };
             let Some(badge) = room.badges.iter().find(|a| a.call == call) else { return false };
-            if room.running.values().any(|s| *s == badge.agent.session) { return false; }
+            if room.running.values().any(|run| run.session == badge.agent.session) { return false; }
             let session = badge.agent.session.clone();
             room.remove(&session);
             if room.badges.is_empty() { map.remove(design); }
@@ -492,6 +498,30 @@ mod tests {
         assert!(server.begin_call(&agent, "d", "writeHtml", &[], None).is_some());
         assert!(server.disconnect("one"));
         assert_eq!(*seen.lock().expect("log"), vec![1, 0]);
+    }
+
+    #[test]
+    fn inactive_replays_do_not_renew_badge_timestamp() {
+        let presence = Presence::default();
+        let agent = Agent { session: "one".into(), kind: AgentKind::Codex, name: "Codex".into() };
+        let first = presence.begin("doc", &agent, "uploadAsset", &[], None);
+        presence.complete("doc", first, true);
+        let prior = sheet_db::now_ms() - 60_000;
+        presence.with(None, |map| {
+            let badge = &mut map.get_mut("doc").expect("room").badges[0];
+            Arc::make_mut(badge).at_ms = prior;
+        });
+
+        let replay = presence.begin("doc", &agent, "uploadAsset", &[], None);
+        presence.conclude("doc", Some(replay), true, true, None);
+        let badges = presence.in_design("doc", sheet_db::now_ms());
+        assert_eq!(badges.len(), 1);
+        assert_eq!(badges[0].at_ms, prior);
+
+        let active = presence.begin("doc", &agent, "uploadAsset", &[], None);
+        presence.conclude("doc", Some(active), true, false, None);
+        let badges = presence.in_design("doc", sheet_db::now_ms());
+        assert!(badges[0].at_ms > prior);
     }
 
 }
