@@ -3102,6 +3102,111 @@ fn dry_run_frame_overflow_preserves_fractional_offsets() {
 }
 
 #[test]
+fn mcp_pdf_pages_preserve_order_scope_and_file_safety() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).unwrap();
+    let design = db.create("Deck").unwrap().id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).unwrap();
+    let sid = client(addr, "codex");
+    let (written, err) = call(addr, &sid, "writeHtml", json!({
+        "designId":design, "html":"<div style='width:120px;height:60px;background:red'></div><div style='width:40px;height:80px'><img src='/api/asset/missing' width='20' height='20'/></div>"
+    }));
+    assert!(!err, "{written}");
+    let ids = &written["rootIds"];
+    let roots = json!([ids[1], ids[0], ids[1], null]);
+    let export = |args| call(addr, &sid, "exportDesign", args);
+    let mut args = json!({"designId":design,"format":"pdf","rootIds":roots,"pixelRatio":2});
+    let (file, err) = export(args.clone());
+    assert!(!err && file["pageCount"] == 4);
+    assert_eq!(file["revision"], written["revision"]);
+    assert_eq!(file["complete"], false);
+    assert_eq!(file["encoding"], "base64");
+    assert!(file.get("width").is_none() && file.get("height").is_none());
+    for (i, page) in file["pages"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(page["page"], i + 1);
+        assert_eq!(page["rootId"], roots[i]);
+        assert_eq!(page["complete"], i == 1);
+    }
+    assert_eq!(file["pages"][0]["width"], 80);
+    assert_eq!(file["pages"][1]["height"], 120);
+    assert_eq!(file["skippedImages"].as_array().unwrap().len(), 1);
+    for i in [0, 2, 3] {
+        assert_eq!(file["pages"][i]["skippedImages"], file["skippedImages"]);
+    }
+    assert_eq!(file["pages"][1]["skippedImages"], json!([]));
+    let pdf = sheet_db::b64::decode(file["data"].as_str().unwrap()).unwrap();
+    assert!(String::from_utf8_lossy(&pdf).contains("/Count 4 "));
+    let target = dir.path().join("deck.pdf");
+    args["path"] = json!(target);
+    let (saved, err) = export(args.clone());
+    assert!(!err && saved.get("data").is_none());
+    assert_eq!(std::fs::read(&target).unwrap(), pdf);
+    assert!(export(args.clone()).1);
+    args["confirmed"] = json!(true);
+    std::fs::write(&target, b"original").unwrap();
+    for bad in [json!([]), Value::Null, json!("one"), json!([1]), json!([" "]), json!([ids[0],"missing"]), json!(vec![Value::Null; 33])] {
+        let mut invalid = args.clone();
+        invalid["rootIds"] = bad;
+        assert!(export(invalid).1);
+    }
+    for (key, value) in [("rootId", ids[0].clone()), ("format", json!("png")), ("format", json!("svg"))] {
+        let mut invalid = args.clone();
+        invalid[key] = value;
+        assert!(export(invalid).1);
+    }
+    assert_eq!(std::fs::read(&target).unwrap(), b"original");
+    assert!(!export(args).1);
+    assert_eq!(std::fs::read(&target).unwrap(), pdf);
+}
+
+#[test]
+fn mcp_pdf_pages_enforce_cumulative_pixel_and_byte_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).unwrap();
+    let design = db.create("DeckLimits").unwrap().id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).unwrap();
+    let sid = client(addr, "codex");
+    let (written, err) = call(addr, &sid, "writeHtml", json!({
+        "designId":design,
+        "html":"<div style='width:120px;height:60px;background:red'></div><div style='width:120px;height:60px;background:blue'></div><div style='width:100px;height:8200px;background:green'></div>"
+    }));
+    assert!(!err, "{written}");
+    let ids = &written["rootIds"];
+    let doc = std::sync::Arc::new(db.get(&design).unwrap().document);
+    let view = crate::screenshots::View::from_args(&json!({"pixelRatio": 1}));
+    let two = json!([ids[0], ids[1]]);
+
+    let mut meta = json!({});
+    let pixel_err = view.pdf_pages_with_limits(&db, doc.clone(), &two, true, 10_000, 8 * 1024 * 1024, &mut meta).unwrap_err().0;
+    assert!(pixel_err.starts_with("PDF page 2:"), "{pixel_err}");
+
+    let mut meta = json!({});
+    let inline_err = view.pdf_pages_with_limits(&db, doc.clone(), &two, true, 64_000_000, 100, &mut meta).unwrap_err().0;
+    assert_eq!(inline_err, "PDF exceeds 8 MiB inline. Pass an absolute path or export fewer pages.");
+
+    let mut meta = json!({});
+    let disk_err = view.pdf_pages_with_limits(&db, doc.clone(), &two, false, 64_000_000, 100, &mut meta).unwrap_err().0;
+    assert_eq!(disk_err, "PDF exceeds 64 MiB. Use fewer pages or a lower pixelRatio.");
+
+    let mut meta = json!({});
+    let full = view.pdf_pages_with_limits(&db, doc.clone(), &two, true, 64_000_000, 8 * 1024 * 1024, &mut meta).unwrap_or_else(|e| panic!("{}", e.0));
+    let mut meta = json!({});
+    let assembled_err = view.pdf_pages_with_limits(&db, doc, &two, true, 64_000_000, full.len() - 1, &mut meta).unwrap_err().0;
+    assert_eq!(assembled_err, "PDF exceeds 8 MiB inline. Pass an absolute path or export fewer pages.");
+
+    let target = dir.path().join("kept.pdf");
+    std::fs::write(&target, b"keep").unwrap();
+    let (res, err) = call(addr, &sid, "exportDesign", json!({
+        "designId":design,"format":"pdf","rootIds":[ids[0], ids[2]],"path":target,"confirmed":true
+    }));
+    assert!(err, "{res}");
+    assert!(res.as_str().unwrap_or_default().contains("PDF page 2:"), "{res}");
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+}
+
+#[test]
 fn mcp_export_design_svg_and_pdf_keep_scope_and_overwrite_guards() {
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("sheet.db");

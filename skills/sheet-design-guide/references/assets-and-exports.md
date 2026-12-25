@@ -41,6 +41,14 @@ Large library files live alongside the database, so backups need both
 
 An absolute `path` in an existing folder on **Sheet's machine** lets file
 exports return metadata instead of embedding content in the MCP response.
+For a PDF deck, use `rootIds` instead of `rootId`. Pass 1 to 32 IDs in
+presentation order. Each becomes one page, including repeats. Use `null`
+for Page 1. Check `pages` for dimensions and missing images. Allow up to
+64 million pixels across the deck. Each page also needs at most 8192 device
+pixels per side. A `pixelRatio` below 1 has no effect. For `null` Page 1, a
+smaller `width` (200 to 3840) can help. For a `rootId` page, resize or shorten
+that layer in Sheet. Keep the file under 8 MiB inline or 64 MiB with a path.
+
 Use a new filename. To replace a file with `exportDesign`, get the user's
 approval first, then pass `confirmed: true`. Check the returned path, bytes
 and revision. Deliver the file, not a path the recipient can't access.

@@ -79,6 +79,10 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 
 Call `exportDesign` with `designId`, `format: "svg"` or `"pdf"`, and an optional `rootId`. Omit the root for Page 1. SVG exports the subtree as vectors where supported. PDF captures the visible region as a single flattened JPEG page, including overlapping artwork. A device frame is captured alone, without artwork that overlaps it on the canvas. SVG dimensions are canvas units. PDF dimensions are raster pixels at the requested `pixelRatio` (1 to 3).
 
+For a multi-page PDF, pass `rootIds` instead of `rootId`. For example, `{"designId":"…","format":"pdf","rootIds":["cover","details",null]}` exports two layers and then Page 1. Use actual layer, frame or page IDs from the same design. The list accepts 1 to 32 entries in order, including repeats. Each entry uses the same capture rules as an individual PDF. Check `pageCount` and `pages` for each 1-based page number, root, raster width and height, `complete`, `skippedImages` and any `limitation`. The overall `complete` is true only when every page is complete. The summary lists each skipped node and reason once, in first-seen order.
+
+The list is limited to 64 million raster pixels in total, including repeats. The PDF can be up to 8 MiB inline before base64 encoding or 64 MiB with a path. If a page fails or a limit is exceeded, no file is written. Reduce `pixelRatio` or split the list.
+
 Inline results contain `data` with `encoding: "utf8"` for SVG or `"base64"` for PDF. For large results, especially in Code mode, use an absolute `path` to receive metadata only. Replacing an existing file requires user approval and `confirmed: true`. Inspect `complete`, `skippedImages`, SVG `warnings` and any PDF `limitation`. Unsupported inline SVG content, including external image references, is omitted with a warning. Nested SVG images are flagged as `unverified` because their pixels cannot be confirmed by the normal image loader.
 
 ### Building a frame
