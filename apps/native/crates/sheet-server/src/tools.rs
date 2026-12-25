@@ -829,11 +829,19 @@ impl Call<'_> {
             "exportDesign" => {
                 let design = str_arg(args, "designId")?;
                 let format = str_arg(args, "format")?;
-                if !matches!(format, "html" | "png" | "jpg" | "webp" | "svg" | "pdf" | "json" | "tsx" | "jsx" | "effect-ui") {
-                    return Err(ToolError(format!("`format` must be html, tsx, jsx, effect-ui, png, jpg, webp, svg, pdf or json, not \"{format}\". Nothing was exported.")));
-                }
+                // Older servers ignore unknown arguments but reject unknown formats.
+                // A deck must never silently become a Page 1 replacement.
+                let format = match format {
+                    "pdf-deck" if args.get("rootIds").is_none() => return Err(ToolError("Pass rootIds for a PDF deck.".into())),
+                    "pdf-deck" => "pdf",
+                    other => other,
+                };
+                // Retain pdf + rootIds for callers using the original deck API.
                 if args.get("rootIds").is_some() && (format != "pdf" || args.get("rootId").is_some()) {
-                    return Err(ToolError("Use rootIds only for PDF and omit rootId.".into()));
+                    return Err(ToolError("Use rootIds with pdf-deck and omit rootId.".into()));
+                }
+                if !matches!(format, "html" | "png" | "jpg" | "webp" | "svg" | "pdf" | "json" | "tsx" | "jsx" | "effect-ui") {
+                    return Err(ToolError(format!("`format` must be html, tsx, jsx, effect-ui, png, jpg, webp, svg, pdf, pdf-deck or json, not \"{format}\". Nothing was exported.")));
                 }
                 let tailwind = match opt_str(args, "styling").unwrap_or("css") {
                     "css" => false,
