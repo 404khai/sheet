@@ -1654,7 +1654,7 @@ fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
                 s.effects_mut().background_repeat = repeats;
             }
         }
-        "background-position" | "background-blend-mode" | "mix-blend-mode" | "clip-path" | "-webkit-clip-path" | "outline-width" | "outline-style"
+        "background-image" | "background-size" | "background-position" | "background-blend-mode" | "mix-blend-mode" | "clip-path" | "-webkit-clip-path" | "outline-width" | "outline-style"
         | "outline-color" | "outline-offset" | "mask-image" | "-webkit-mask-image" | "mask-size" | "-webkit-mask-size" | "mask-position"
         | "-webkit-mask-position" | "mask-repeat" | "-webkit-mask-repeat"
             if s.effects.is_some() || p.effects.is_some() =>
@@ -1662,6 +1662,11 @@ fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
             let from = p.effects.clone().unwrap_or_default();
             let fx = s.effects_mut();
             match name.trim_start_matches("-webkit-") {
+                "background-image" => {
+                    fx.background_images = from.background_images.clone();
+                    fx.background_layers = from.background_layers.clone();
+                }
+                "background-size" => fx.background_size = from.background_size.clone(),
                 "background-position" => fx.background_position = from.background_position.clone(),
                 "background-blend-mode" => fx.background_blend = from.background_blend.clone(),
                 "mix-blend-mode" => fx.blend = from.blend,

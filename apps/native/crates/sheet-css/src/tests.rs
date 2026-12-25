@@ -882,3 +882,30 @@ fn initial_wrapping_inherited_outlines_and_clear_hues_resolve() {
     assert!((hue(mixed) - hue(solid)).abs() < 3.0, "{} and {}", hue(mixed), hue(solid));
     assert_eq!(mixed.a, 0.5);
 }
+
+#[test]
+fn background_shorthand_inherits_its_size_and_drops_invalid_values() {
+    let base = Document::empty("b", "Background", 0.0);
+    let html = "<style>.size{background-size:20px}.reset{background:inherit}.bad{background:bogus}\
+        .late{background:var(--late)}.image{background-image:linear-gradient(red,blue)}</style>\
+        <div style='background:linear-gradient(red,blue) 0 0/30px'><p class='size reset'></p><p class='size reset image'></p></div>\
+        <div class='size bad image'></div><div class='size late image' style='--late:bogus'></div>";
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let d = base.apply(&sheet_model::Transaction::new("Background", plan.operations)).expect("insert").document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let effects = |id: &str| tree.nodes[tree.by_id[id]].style.effects.clone().expect("effects");
+    let size = |id: &str| effects(id).background_size_for(0).cloned();
+    let kids = d.index().children(&plan.roots[0]).to_vec();
+    assert_eq!(effects(&kids[0]).background_images, effects(&plan.roots[0]).background_images);
+    assert_eq!((size(&kids[0]).as_deref(), size(&kids[1]).as_deref()), (Some("30px"), Some("30px")), "inherit copies the parent's size");
+    assert_eq!(size(&plan.roots[1]).as_deref(), Some("20px"), "an invalid shorthand resets nothing");
+    assert!(size(&plan.roots[2]).is_none_or(|size| size == "auto"), "one its variables make invalid is unset");
+
+    for good in ["#fff", "NONE", "0 0", "url(/a/b.png) No-Repeat center / COVER, #fff", "linear-gradient(red, blue) 0 0/20px 20px",
+        "url(a) right 4px top 2px fixed padding-box", "repeating-conic-gradient(red, blue 10%), lab(50% 0 0)", "calc(100% - 4px) min(1px, 2px) red"] {
+        assert!(crate::shorthand::valid_background(good), "{good}");
+    }
+    for bad in ["", "bogus", "red bogus", "red, url(a)", "red blue", "url(a) / 20px", "url(a) 0 0 /", "url(a) url(b)", "10bogus", "url(a),"] {
+        assert!(!crate::shorthand::valid_background(bad), "{bad}");
+    }
+}
