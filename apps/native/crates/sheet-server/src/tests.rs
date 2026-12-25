@@ -1147,7 +1147,7 @@ fn agents_can_compare_candidates_and_replace_a_selected_library_icon() {
     let png = crate::base64_decode(blocks[0]["data"].as_str().expect("image")).expect("base64");
     let pixels = image::load_from_memory(&png).expect("png").to_rgb8();
     assert_eq!((pixels.width(), pixels.height()), (176, 88));
-    assert!(pixels.get_pixel(44, 44)[0] > 220 && pixels.get_pixel(132, 44)[0] < 40);
+    assert!(pixels.get_pixel(44, 37)[0] > 220 && pixels.get_pixel(132, 37)[0] < 40);
     assert!(ctx.call("previewIcons", &json!({"icons":[]})).is_err());
     assert!(ctx.call("previewIcons", &json!({"icons":[{"library":"lucide","name":"bell","variant":"fill"}]})).is_err());
     assert_eq!(db.revision(&design).expect("unchanged"), Some(0));
