@@ -181,12 +181,21 @@ impl Room {
 
     fn retire_badge(&mut self, session: &str) {
         self.badges.retain(|a| a.agent.session != session);
-        self.edits.retain(|e| e.session != session);
+        self.clear_unowned_edits(session);
+    }
+
+    // A pending upload may publish a new badge. Keep the original claim timestamps
+    // until the last upload settles or the claims expire.
+    fn clear_unowned_edits(&mut self, session: &str) {
+        if self.edits.is_empty() { return; }
+        if !self.badges.iter().chain(self.pending_uploads.values()).any(|a| a.agent.session == session) {
+            self.edits.retain(|e| e.session != session);
+        }
     }
 
     fn remove(&mut self, session: &str) {
-        self.retire_badge(session);
         self.pending_uploads.retain(|_, a| a.agent.session != session);
+        self.retire_badge(session);
         self.running.retain(|_, run| run.session != session);
     }
 
@@ -379,7 +388,11 @@ impl Presence {
                 return (false, commit.map_or_else(Vec::new, |c| room.crossings("", &c)));
             };
             if let Some(mut upload) = room.pending_uploads.remove(&call) {
-                if !success || inactive { return (false, Vec::new()); }
+                if !success || inactive {
+                    room.clear_unowned_edits(&upload.agent.session);
+                    if room.empty() { map.remove(design); }
+                    return (false, Vec::new());
+                }
                 let badge = Arc::make_mut(&mut upload);
                 badge.phase = Phase::Complete;
                 badge.at_ms = now;
@@ -580,6 +593,36 @@ mod tests {
     }
 
     #[test]
+    fn preview_claim_survives_only_if_an_overlapping_upload_commits() {
+        for (success, replay) in [(true, false), (true, true), (false, false)] {
+            let presence = Presence::default();
+            let server = crate::Shared::new(Default::default(), presence.clone());
+            let agent = server.sessions.lock().unwrap().add("one", AgentKind::Codex);
+            let other = server.sessions.lock().unwrap().add("two", AgentKind::Claude);
+            let edit = |revision| Some(Commit { revision, nodes: vec!["x".into()] });
+            let writer = presence.begin("d", &other, "writeHtml", &[], None);
+            let preview = presence.begin("d", &agent, "writeHtml", &[], None);
+            let start = || server.begin_call(&agent, "d", "uploadAsset", &[], None, true).unwrap();
+            let upload = start();
+            let duplicate = start();
+            presence.conclude("d", Some(preview), true, false, edit(1));
+            presence.finish_if_current("d", preview);
+            presence.conclude("d", Some(duplicate), true, true, None);
+            presence.conclude("d", Some(upload), success, replay, None);
+            if !success || replay {
+                // A later, unrelated call must not revive a retired claim.
+                presence.complete("d", start(), true);
+            }
+            let warnings = presence.conclude("d", Some(writer), true, false, edit(2));
+            if success && !replay {
+                assert_eq!(warnings, vec!["Codex edited x"]);
+            } else {
+                assert!(warnings.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn established_upload_replay_does_not_wake_badge_observers() {
         let presence = Presence::default();
         let server = crate::Shared::new(Default::default(), presence.clone());
@@ -589,7 +632,9 @@ mod tests {
         presence.on_change(move || { counter.fetch_add(1, Ordering::Relaxed); });
         let start = || server.begin_call(&agent, "d", "uploadAsset", &[], None, true).unwrap();
         presence.conclude("d", Some(start()), true, true, None);
+        presence.with(None, |map| assert!(!map.contains_key("d")));
         presence.complete("d", start(), false);
+        presence.with(None, |map| assert!(!map.contains_key("d")));
         assert_eq!(wakes.load(Ordering::Relaxed), 0);
         presence.complete("d", start(), true);
         assert_eq!(wakes.load(Ordering::Relaxed), 1);
