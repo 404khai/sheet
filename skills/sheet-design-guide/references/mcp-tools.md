@@ -188,6 +188,7 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 - `listAssets` returns asset IDs, URLs, media types, names, and sizes. The
   optional `designId` narrows the library to that design’s uploads and shared
   assets. Asset uploads and comment writes do not advance canvas revisions.
+- `exportDesign` returns inline SVG as UTF-8 and PDF as base64 in `data`. Pass an absolute `path` for file output and inspect `complete` before delivery.
 - `finishWork` accepts only `designId` and ends your presence for that design.
 
 ## Local protocol recipe

@@ -34,14 +34,17 @@ Large library files live alongside the database, so backups need both
 | React / Tailwind | `exportCode` with `format: "react"` or `"tailwind"`, `language: "tsx"` or `"jsx"`, and optional `rootId`. Or use `exportDesign` with `format: "tsx"` or `"jsx"` and optional `styling` |
 | Effect UI | `exportCode` with `format: "effect-ui"` (or `format: "tailwind"`, `language: "effect-ui"`), or `exportDesign` with `format: "effect-ui"` and optional `styling: "css"` or `"tailwind"`. Outputs TypeScript for `effect/ui` and `effect/ui/html` |
 | JSON | `exportDesign` with `format: "json"` for the **whole document** including other pages, regardless of `rootId`. Local assets stay references. Don't send it for a frame-only request. |
-| SVG / PDF | Use the native Export inspector. SVG retains supported vector shapes, gradients, images and text; shaders and blur need a raster capture. PDF is one page with a flattened raster image |
+| SVG / PDF | Use `exportDesign` with `format: "svg"` or `"pdf"` and optional `rootId`. SVG retains supported vectors. PDF captures the region as a flattened image on one page, including overlapping artwork. A device frame is captured alone, without artwork that overlaps it |
 
 An absolute `path` in an existing folder on **Sheet's machine** lets file
 exports return metadata instead of embedding content in the MCP response.
 Use a new filename. To replace a file with `exportDesign`, get the user's
 approval first, then pass `confirmed: true`. Check the returned path, bytes
 and revision. Deliver the file, not a path the recipient can't access.
-With no `path`, raster exports arrive as image blocks.
+With no `path`, raster exports arrive as image blocks. SVG and PDF return
+`data` as UTF-8 text and base64 respectively. Use a path for large files.
+Check `complete` and `skippedImages` for both. Inspect SVG `warnings` for
+omitted markup and effects, and PDF `limitation` for rendering differences.
 
 Check `complete` on PNG, JPG and WebP exports, even when the file was saved.
 `skippedImages` lists affected node IDs and reasons. Host paths and `file:`

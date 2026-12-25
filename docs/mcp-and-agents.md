@@ -72,6 +72,12 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 | **Screenshots & exports** | `getWebScreenshot`, `exportDesign`, `exportCode` |
 | **Local links** | `createHandOffLink`, `getPlayUrl` |
 
+### Export SVG or PDF
+
+Call `exportDesign` with `designId`, `format: "svg"` or `"pdf"`, and an optional `rootId`. Omit the root for Page 1. SVG exports the subtree as vectors where supported. PDF captures the visible region as a single flattened JPEG page, including overlapping artwork. A device frame is captured alone, without artwork that overlaps it on the canvas. SVG dimensions are canvas units. PDF dimensions are raster pixels at the requested `pixelRatio` (1 to 3).
+
+Inline results contain `data` with `encoding: "utf8"` for SVG or `"base64"` for PDF. For large results, especially in Code mode, use an absolute `path` to receive metadata only. Replacing an existing file requires user approval and `confirmed: true`. Inspect `complete`, `skippedImages`, SVG `warnings` and any PDF `limitation`. Unsupported inline SVG content, including external image references, is omitted with a warning. Nested SVG images are flagged as `unverified` because their pixels cannot be confirmed by the normal image loader.
+
 ### Building a frame
 
 - **Blank desktop single-screen frame:** Send one sized root element (`<div data-name="…" style="width:1200px;height:800px">`) plus shared `<style>` (`:root` variables and shared classes) in a single `writeHtml` call with `preview:"final"`.

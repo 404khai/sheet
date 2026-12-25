@@ -3009,3 +3009,274 @@ fn dry_run_frame_overflow_preserves_fractional_offsets() {
         {"nodeId":flush,"edge":"right","pixels":0.25}
     ]));
 }
+
+#[test]
+fn mcp_export_design_svg_and_pdf_keep_scope_and_overwrite_guards() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("sheet.db");
+    let design = sheet_db::Db::open(&path).unwrap().create("Documents").unwrap().id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).unwrap();
+    let sid = client(addr, "codex");
+    let (written, err) = call(addr, &sid, "writeHtml", json!({
+        "designId":design,
+        "html":"<div style='width:120px;height:60px;background:red'>Hello</div><div>Neighbour</div>"
+    }));
+    assert!(!err, "{written}");
+    for (format, mime, encoding) in [("svg", "image/svg+xml", "utf8"), ("pdf", "application/pdf", "base64")] {
+        let mut args = json!({"designId":design,"rootId":written["rootIds"][0],"format":format,"pixelRatio":2});
+        let export = |args: &Value| call(addr, &sid, "exportDesign", args.clone());
+        let (inline, error) = export(&args);
+        assert!(!error, "{inline}");
+        assert_eq!(inline["mimeType"], mime);
+        assert_eq!(inline["encoding"], encoding);
+        assert_eq!(inline["revision"], written["revision"]);
+        let data = inline["data"].as_str().unwrap();
+        let bytes = if format == "svg" {
+            assert!(data.contains("viewBox=\"0 0 120 60\"") && data.contains("Hello") && !data.contains("Neighbour"));
+            data.as_bytes().to_vec()
+        } else {
+            let pdf = sheet_db::b64::decode(data).unwrap();
+            assert!(pdf.starts_with(b"%PDF-1.4") && pdf.ends_with(b"%%EOF\n"));
+            assert!(String::from_utf8_lossy(&pdf).contains("/MediaBox [0 0 90 45]"));
+            pdf
+        };
+        assert_eq!(inline["bytes"], bytes.len());
+        let file = dir.path().join(format!("frame.{format}"));
+        args["path"] = json!(file);
+        let (saved, error) = export(&args);
+        assert!(!error && saved.get("data").is_none(), "{saved}");
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        std::fs::write(&file, b"original").unwrap();
+        assert!(export(&args).1);
+        assert_eq!(std::fs::read(&file).unwrap(), b"original");
+        args["confirmed"] = json!(true);
+        assert!(!export(&args).1);
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        args["rootId"] = json!("missing");
+        assert!(export(&args).1);
+    }
+}
+
+#[test]
+fn mcp_document_exports_report_omissions_without_repeating_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sheet.db");
+    let design = sheet_db::Db::open(&path).unwrap().create("References").unwrap().id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).unwrap();
+    let sid = client(addr, "codex");
+    let (written, err) = call(addr, &sid, "writeHtml", json!({
+        "designId":design,
+        "html":r#"<div style="width:140px;height:100px">
+            <img data-name="Missing" src="file:///private/fixture.png" style="width:30px;height:30px">
+            <svg width="40" height="40"><image href="file:///private/nested.png" width="20" height="20"/></svg>
+            <svg width="10" height="10"><circle cx="5" cy="5" r="4"/></svg>
+        </div>"#
+    }));
+    assert!(!err, "{written}");
+    for format in ["svg", "pdf"] {
+        let mut args = json!({"designId":design,"format":format,"rootId":written["rootIds"][0]});
+        let (inline, err) = call(addr, &sid, "exportDesign", args.clone());
+        assert!(!err && inline["complete"] == false, "{format}");
+        assert_eq!(inline["skippedImages"][0]["nodeId"], written["namedIds"]["Missing"]);
+        assert_eq!(inline["skippedImages"][0]["reason"], "blocked");
+        assert!(!inline.to_string().contains("/private/"));
+        if format == "svg" {
+            assert!(inline["data"].as_str().unwrap().contains("<circle"));
+            assert!(inline["warnings"].as_array().unwrap().iter().any(|note| note.as_str().unwrap().contains("Inline SVG")));
+            let file = dir.path().join("safe.svg");
+            args["path"] = json!(file);
+            let (saved, err) = call(addr, &sid, "exportDesign", args);
+            assert!(!err && saved["warnings"] == inline["warnings"]);
+            assert_eq!(std::fs::read_to_string(file).unwrap(), inline["data"]);
+        }
+    }
+}
+
+#[test]
+fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sheet.db");
+    let design = sheet_db::Db::open(&path).unwrap().create("Nested artwork").unwrap().id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).unwrap();
+    let sid = client(addr, "codex");
+    let png = dir.path().join("embedded.png");
+    image::RgbImage::from_pixel(2, 3, image::Rgb([255, 0, 0])).save(&png).unwrap();
+    let data = crate::base64_encode(&std::fs::read(png).unwrap());
+    let html = format!(r#"<div style="width:80px;height:80px"><svg width="50" height="50"><image href="data:image/png;base64,{data}" width="30" height="30"/></svg></div>"#);
+    let (written, err) = call(addr, &sid, "writeHtml", json!({"designId":design,"html":html,"preview":"final"}));
+    assert!(!err, "{written}");
+    assert_eq!(written["preview"]["complete"], true);
+    assert_eq!(written["finished"], true);
+    let with_attrs = |attrs: &str, inner: &str, format: &str| {
+        let html = format!(r#"<div style="width:80px;height:80px"><svg width="50" height="50" {attrs}>{inner}</svg></div>"#);
+        let (written, err) = call(addr, &sid, "writeHtml", json!({"designId":design,"html":html}));
+        assert!(!err, "{written}");
+        let (result, err) = call(addr, &sid, "exportDesign", json!({
+            "designId":design,"rootId":written["rootIds"][0],"format":format
+        }));
+        assert!(!err, "{format}");
+        result
+    };
+    let export = |inner: &str, format: &str| with_attrs("", inner, format);
+    for gap in ["", " "] {
+        let file = export(&format!(r#"<rect width="5" height="5"/>{gap}<circle cx="10" cy="10" r="5"/>"#), "svg");
+        assert_eq!(file["complete"], true);
+        assert!(file["data"].as_str().unwrap().contains("<circle"));
+    }
+    let styled = export(r#"<rect style="--ink:#111;color:var(--ink)" width="5" height="5"/>"#, "svg");
+    assert_eq!(styled["complete"], true);
+    assert!(styled["data"].as_str().unwrap().contains("--ink"));
+    let file = export(r#"<rect width="25" height="20" style="background-image:image-set('relative.png' 1x)"/>"#, "svg");
+    assert_eq!(file["complete"], false);
+    assert!(!file.to_string().contains("relative.png"));
+    let pdf = export(r#"<image href="/api/asset/missing" width="30" height="30"/>"#, "pdf");
+    assert_eq!(pdf["complete"], false);
+    assert_eq!(pdf["skippedImages"][0]["reason"], "unverified");
+    assert!(!pdf.to_string().contains("/api/asset/missing"));
+    let filter = export(r#"<defs><filter id="f"><feImage href="/api/asset/missing"/></filter></defs><rect width="20" height="20" filter="url(#f)"/>"#, "pdf");
+    assert_eq!(filter["complete"], false);
+    assert_eq!(filter["skippedImages"][0]["reason"], "unverified");
+    for (tag, attr) in [
+        ("g", r#"style="opacity:0""#), ("g", r#"display="none""#), ("defs", r#"display="none""#),
+        ("g", r#"visibility="hidden""#), ("g", r#"style="visibility:hidden""#),
+    ] {
+        let group = format!(r#"<{tag} {attr}><image id="p" href="/api/asset/missing" width="30" height="30"/></{tag}>"#);
+        let hidden = export(&group, "pdf");
+        assert_eq!(hidden["complete"], true);
+        assert_eq!(hidden["skippedImages"], json!([]));
+        let refs = r##"<use href="#p"/><use href="#p"/>"##;
+        for inner in [format!("{group}{refs}"), format!("{refs}{group}")] {
+            let used = export(&inner, "pdf");
+            assert_eq!(used["complete"], false);
+            assert_eq!(used["skippedImages"].as_array().unwrap().len(), 1);
+        }
+    }
+    for (attr, tag) in [("fill", "pattern"), ("stroke", "pattern"), ("mask", "mask"), ("filter", "filter"), ("marker-start", "marker")] {
+        let image = if tag == "filter" { "feImage" } else { "image" };
+        let inner = format!(r#"<defs display="none"><{tag} id="paint"><{image} href="/api/asset/missing"/></{tag}></defs><rect width="20" height="20" {attr}="url(#paint)"/>"#);
+        let file = export(&inner, "pdf");
+        assert_eq!(file["skippedImages"][0]["reason"], "unverified", "{attr}");
+    }
+    let chain = export(r##"<defs display="none"><pattern id="a"><image href="/api/asset/missing"/></pattern><pattern id="b" href="#a"/></defs><rect width="20" height="20" fill="url(#b)"/>"##, "pdf");
+    assert_eq!(chain["complete"], false);
+    let pattern = r#"<defs><pattern display="none" id="p"><image href="/api/asset/missing"/></pattern></defs>"#;
+    let root = with_attrs(r#"fill="url(#p)""#, &format!(r#"{pattern}<rect width="20" height="20"/>"#), "pdf");
+    assert_eq!(root["complete"], false);
+    let unused = export(&format!(r#"{pattern}<g visibility="hidden" fill="url(#p)"><rect width="20" height="20"/></g>"#), "pdf");
+    assert_eq!(unused["complete"], true);
+    for (inner, complete) in [
+        (r#"<g fill="url(#p)"><rect fill="lime" width="20" height="20"/></g>"#, true),
+        (r#"<g fill="url(#p)"><rect width="20" height="20"/></g>"#, false),
+        (r#"<g fill="url(#p)"><g fill="none"><rect fill="inherit" width="20" height="20"/></g></g>"#, true),
+        (r#"<g stroke="url(#p)"><line x2="20" y2="20"/></g>"#, false),
+        (r#"<g fill="url(#p)"><line x2="20" y2="20"/></g>"#, true),
+        (r#"<g fill="url(#p)"><text y="20">A</text></g>"#, false),
+        (r##"<defs><rect id="r" width="20" height="20"/></defs><use href="#r" fill="url(#p)"/>"##, false),
+        (r##"<defs><rect id="r" width="20" height="20"/></defs><g fill="url(#p)"><use href="#r" fill="lime"/></g>"##, true),
+        (r##"<defs><pattern id="q"><rect width="20" height="20"/></pattern></defs><g fill="url(#p)"><rect fill="url(#q)" width="20" height="20"/></g>"##, true),
+    ] {
+        assert_eq!(export(&format!("{pattern}{inner}"), "pdf")["complete"], complete, "{inner}");
+    }
+    let hidden = export(r#"<style>.gone{display:none}</style><rect width="5" height="5"/><circle class="gone" r="5"/>"#, "svg");
+    assert_eq!(hidden["complete"], true, "{hidden}");
+    assert!(!hidden["data"].as_str().unwrap().contains("<circle"));
+    for tag in ["defs", "symbol", "pattern", "mask", "marker"] {
+        let unused = export(&format!(r#"<{tag}><image href="/api/asset/missing"/></{tag}>"#), "pdf");
+        assert_eq!(unused["complete"], true, "{tag}");
+    }
+    let removed = export(r##"<defs style="display:none"><image id="p" href="/api/asset/missing"/></defs><use href="#p"/>"##, "pdf");
+    assert_eq!(removed["complete"], true);
+    let inherited = export(&format!(r#"{pattern}<g visibility="hidden" fill="url(#p)"><rect visibility="visible" width="20" height="20"/></g>"#), "pdf");
+    assert_eq!(inherited["complete"], false);
+    let restored = export(r##"<defs><g id="x" visibility="hidden"><image visibility="visible" href="/api/asset/missing"/></g></defs><use visibility="hidden" href="#x"/>"##, "pdf");
+    assert_eq!(restored["complete"], false);
+    let links = export(r##"<defs><rect id="ok" width="20" height="20"/><image id="bad" href="/api/asset/missing"/></defs><use href="#ok" xlink:href="#bad"/>"##, "pdf");
+    assert_eq!(links["complete"], true);
+    let symbol = export(r##"<symbol display="NONE" id="s"><image href="/api/asset/missing"/></symbol><use href="#s"/>"##, "pdf");
+    assert_eq!(symbol["complete"], true);
+    let upper = export(r#"<defs><mask id="m"><image href="/api/asset/missing"/></mask></defs><rect mask="URL(#m)" width="30" height="30"/>"#, "pdf");
+    assert_eq!(upper["complete"], false);
+    let via_use = export(&format!(r##"{pattern}<defs><g id="x" visibility="hidden"><rect visibility="visible" width="30" height="30"/></g></defs><g visibility="hidden" fill="url(#p)"><use href="#x"/></g>"##), "pdf");
+    assert_eq!(via_use["complete"], false);
+    let duplicate = export(r##"<defs><rect id="d"/><image id="d" href="/api/asset/missing"/></defs><use href="#d"/>"##, "pdf");
+    assert_eq!(duplicate["complete"], false);
+    let primitive = export(r#"<defs><filter id="f" visibility="hidden"><feImage display="none" href="/api/asset/missing"/></filter></defs><rect visibility="hidden" filter="url(#f)" width="30" height="30"/>"#, "pdf");
+    assert_eq!(primitive["complete"], false);
+    let paint = export(r#"<defs><pattern id="pat" visibility="hidden"><image href="/api/asset/missing"/></pattern></defs><rect fill="url(#pat)" width="30" height="30"/>"#, "pdf");
+    assert_eq!(paint["complete"], false);
+    let trimmed = export(r##"<defs><image id=" d " href="/api/asset/missing"/><view id="d"/></defs><use href="#d"/>"##, "pdf");
+    assert_eq!(trimmed["complete"], false);
+    for attr in [r#"display="NONE""#, r#"opacity="0""#] {
+        let suppressed = export(&format!(r##"{pattern}<defs><g id="x" visibility="hidden"><rect visibility="visible" width="30" height="30"/></g></defs><g visibility="hidden" fill="url(#p)"><use {attr} href="#x"/></g>"##), "pdf");
+        assert_eq!(suppressed["complete"], true);
+    }
+    for (attrs, tag, extra) in [
+        (r#"xmlns="""#, "g", ""),
+        (r#"xmlns:s="http://www.w3.org/2000/svg""#, "s:g", ""),
+        ("", "g", r#"<lineargradient id="r"/>"#),
+    ] {
+        let inner = format!(r##"<defs><{tag} id="r"><image href="/api/asset/missing"/></{tag}>{extra}</defs><use href="#r"/>"##);
+        assert_eq!(with_attrs(attrs, &inner, "pdf")["complete"], false, "{attrs}");
+    }
+    let foreign = export(&format!(r##"{pattern}<defs><g id="x" visibility="hidden"><rect visibility="visible"/></g></defs><g visibility="hidden" fill="url(#p)"><use xmlns="urn:other" href="#x"/></g>"##), "pdf");
+    assert_eq!(foreign["complete"], true);
+    let ns = r#"xmlns:s="http://www.w3.org/2000/svg" xmlns:l="http://www.w3.org/1999/xlink""#;
+    let alias = with_attrs(ns, r##"<defs><image s:id="t" href="/api/asset/missing"/><s:use id="r" l:href="#t"/></defs><use href="#r"/>"##, "pdf");
+    assert_eq!(alias["complete"], false);
+    let wrapped = with_attrs(ns, &format!(r##"{pattern}<defs><g id="x" visibility="hidden"><rect visibility="visible"/></g></defs><g visibility="hidden" fill="url(#p)"><g xmlns="urn:other"><s:use l:href="#x"/></g></g>"##), "pdf");
+    assert_eq!(wrapped["complete"], true);
+    // Props are serialized in key order. The prefix puts the alias before or after the plain key.
+    for (prefix, shown) in [("a", true), ("s", false)] {
+        let attrs = format!(r#"xmlns:{prefix}="http://www.w3.org/2000/svg""#);
+        let image = with_attrs(&attrs, &format!(r#"<image {prefix}:display="none" display="inline" href="/api/asset/missing" width="32" height="32"/>"#), "pdf");
+        assert_eq!(image["complete"], !shown);
+        let solid = with_attrs(&attrs, &format!(r#"{pattern}<rect {prefix}:fill="url(#p)" fill="lime" width="30" height="30"/>"#), "pdf");
+        assert_eq!(solid["complete"], shown);
+    }
+    let stripped = with_attrs(r#"xmlns:data-svg="http://www.w3.org/2000/svg""#, r##"<defs><rect id="ok"/><image id="r" href="/api/asset/missing"/></defs><use data-svg:href="#ok" href="#r"/>"##, "pdf");
+    assert_eq!(stripped["complete"], false);
+    for (opacity, hidden) in [("-inf", false), ("-infinity", false), ("-inf%", false), ("0 %", true), ("-1", true)] {
+        let image = with_attrs(ns, &format!(r#"<image s:opacity="{opacity}" href="/api/asset/missing" width="32" height="32"/>"#), "pdf");
+        assert_eq!(image["complete"], hidden, "{opacity}");
+    }
+    let opaque = with_attrs(ns, r#"<image s:opacity="0" s:style="opacity:1" href="/api/asset/missing" width="32" height="32"/>"#, "pdf");
+    assert_eq!(opaque["complete"], false);
+    let styled_paint = with_attrs(ns, &format!(r#"{pattern}<rect fill="url(#p)" s:fill="lime" s:style="fill:url(#p)" width="30" height="30"/>"#), "pdf");
+    assert_eq!(styled_paint["complete"], false);
+    for css in ["opacity:1!important;opacity:0", "opacity:0;/* comment */ opacity:1", "--x:[a;opacity:0!important;];opacity:1", "**opacity:0!important;opacity:1"] {
+        let file = with_attrs(ns, &format!(r#"<image s:style="{css}" href="/api/asset/missing" width="32" height="32"/>"#), "pdf");
+        assert_eq!(file["complete"], false);
+    }
+    let overridden = with_attrs(ns, &format!(r#"{pattern}<rect s:style="fill:url(#p) ! important;fill:lime" width="30" height="30"/>"#), "pdf");
+    assert_eq!(overridden["complete"], false);
+    let restored_inline = with_attrs(ns, &format!(r#"{pattern}<g s:style="visibility:hidden" fill="url(#p)"><rect s:style="visibility:visible" width="30" height="30"/></g>"#), "pdf");
+    assert_eq!(restored_inline["complete"], false);
+    let computed = with_attrs(ns, r#"<g visibility="hidden"><image visibility="visible" s:visibility="hidden" href="/api/asset/missing"/></g>"#, "pdf");
+    assert_eq!(computed["complete"], false);
+    for value in ["inherit", "unset"] {
+        let hidden = with_attrs(ns, &format!(r#"{pattern}<g visibility="hidden" fill="url(#p)"><rect s:style="visibility:{value}" width="30" height="30"/></g>"#), "pdf");
+        assert_eq!(hidden["complete"], true);
+    }
+    let invisible = export(r##"<image id="p" visibility="hidden" href="/api/asset/missing"/><use href="#p"/>"##, "pdf");
+    assert_eq!(invisible["complete"], true);
+    let cycle = export(r##"<use id="loop" href="#loop"/>"##, "pdf");
+    assert_eq!(cycle["skippedImages"], json!([]));
+}
+
+#[test]
+fn mcp_document_exports_replace_invalid_xml_characters_with_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sheet.db");
+    let design = sheet_db::Db::open(&path).unwrap().create("XML").unwrap().id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).unwrap();
+    let sid = client(addr, "codex");
+    for inner in ["A&#27;B", r#"<svg width="20" height="20"><rect width="10" height="10" aria-label="first&#12;second"/></svg>"#] {
+        let html = format!(r#"<div style="width:80px;height:80px">{inner}</div>"#);
+        let (written, err) = call(addr, &sid, "writeHtml", json!({"designId":design,"html":html}));
+        assert!(!err, "{written}");
+        let (file, err) = call(addr, &sid, "exportDesign", json!({"designId":design,"rootId":written["rootIds"][0],"format":"svg"}));
+        assert!(!err && file["complete"] == false, "{file}");
+        assert!(file["warnings"][0].as_str().unwrap().contains("XML"));
+        assert!(file["data"].as_str().unwrap().contains(char::REPLACEMENT_CHARACTER));
+    }
+}

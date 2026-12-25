@@ -50,6 +50,34 @@ impl View {
         }
     }
 
+    pub fn svg(&self, db: &Db, doc: Arc<Document>, meta: &mut Value) -> Result<Vec<u8>, ToolError> {
+        let images = design_images(db, &doc);
+        let opts = self.options(ImageFormat::Png, &images);
+        let (mut file, skipped) = sheet_render::vector::svg_filtered(doc, &opts, Some(sheet_icons::svg::portable_subtree))?;
+        // HTML character references can produce controls forbidden in XML 1.0.
+        let invalid = |c: char| matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}');
+        if file.svg.contains(invalid) {
+            file.svg = file.svg.replace(invalid, "\u{fffd}");
+            file.notes.push("Characters unsupported in XML were replaced.".into());
+        }
+        meta["width"] = json!(file.width);
+        meta["height"] = json!(file.height);
+        meta["complete"] = json!(skipped.is_empty() && file.notes.is_empty());
+        meta["skippedImages"] = skipped_images(&skipped);
+        meta["warnings"] = json!(file.notes);
+        Ok(file.svg.into_bytes())
+    }
+
+    pub fn pdf(&self, db: &Db, doc: Arc<Document>, meta: &mut Value) -> Result<Vec<u8>, ToolError> {
+        let images = design_images(db, &doc);
+        let preview = preview(doc, &self.options(ImageFormat::Jpeg, &images), PreviewOptions::for_pdf())?;
+        add_diagnostics(meta, &preview);
+        let shot = preview.image;
+        meta["width"] = json!(shot.width);
+        meta["height"] = json!(shot.height);
+        Ok(sheet_render::vector::pdf_from_jpeg(&shot, self.ratio))
+    }
+
     pub fn export(&self, db: &Db, doc: Arc<Document>, format: ImageFormat, meta: &mut Value) -> Result<Captured, ToolError> {
         let images = design_images(db, &doc);
         let shot = preview(doc, &self.options(format, &images), PreviewOptions::for_export())?;
@@ -106,11 +134,15 @@ pub(super) fn metadata(shot: &Preview) -> Value {
     metadata
 }
 
+fn skipped_images(images: &[sheet_render::capture::SkippedImage]) -> Value {
+    Value::Array(images.iter().map(|image| {
+        json!({ "nodeId": image.node_id, "reason": image.reason })
+    }).collect())
+}
+
 fn add_diagnostics(metadata: &mut Value, shot: &Preview) {
     metadata["complete"] = json!(shot.skipped_images.is_empty() && !shot.image.approximate);
-    metadata["skippedImages"] = Value::Array(shot.skipped_images.iter().map(|image| {
-        json!({ "nodeId": image.node_id, "reason": image.reason })
-    }).collect());
+    metadata["skippedImages"] = skipped_images(&shot.skipped_images);
     if shot.image.approximate {
         metadata["limitation"] = json!("Drawn without a usable GPU, so blur, rotation, skew or shaders may be missing from this image. The design is intact; don't edit it to fix them.");
     }

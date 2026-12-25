@@ -2415,3 +2415,40 @@ fn moni60_background_shorthand_resets_background_size() {
     let right = img.get_pixel(120, 50).0;
     assert!(right[2] > 200 && right[0] < 60, "x=120 is blue at auto size (got {right:?})");
 }
+
+fn svg_of(html: &str) -> String {
+    let doc = Document::empty("svg", "Svg", 0.);
+    let plan = doc.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let doc = doc.apply(&sheet_model::Transaction::new("svg", plan.operations)).expect("insert").document;
+    crate::vector::svg(Arc::new(doc), &opts(None, 1.0)).expect("svg").svg
+}
+
+#[test]
+fn svg_exports_keep_each_pictures_ids_apart() {
+    let icon = |ink: &str| format!(r##"<svg width="20" height="20"><defs><linearGradient id="grad1"><stop stop-color="{ink}"/></linearGradient></defs><rect width="20" height="20" fill="url(#grad1)"/><path d="M0 0H9" style="stroke:url('#grad1')"/></svg>"##);
+    let svg = svg_of(&format!(
+        r##"<div style="width:90px;height:40px;background:linear-gradient(red,red)">{}{}<svg width="9" height="9"><rect width="9" height="9" fill="url(#grad1)"/></svg></div>"##,
+        icon("blue"), icon("lime"),
+    ));
+    let ids: Vec<&str> = svg.split(r#" id=""#).skip(1).filter_map(|rest| rest.split('"').next()).collect();
+    assert_eq!(ids.len(), 3, "{svg}");
+    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 3, "{svg}");
+    for id in &ids {
+        let uses = if svg.contains(&format!(r#"id="{id}" gradientUnits"#)) { 1 } else { 2 };
+        assert_eq!(svg.matches(&format!("url(#{id})")).count(), uses, "{id}: {svg}");
+    }
+    assert_eq!(svg.matches("url(#missing").count(), 1, "another picture's gradient stays out of reach: {svg}");
+}
+
+#[test]
+fn svg_exports_keep_inherited_color_and_stylesheet_visibility() {
+    let svg = svg_of(r##"<style>.gone{display:none}.off{visibility:hidden}.ink{fill:#00ff00}.half{opacity:.5}</style>
+        <div style="width:90px;height:40px;color:#ff0000"><svg class="half" width="20" height="20">
+        <rect width="5" height="5" fill="currentColor"/><circle class="gone" r="5"/><ellipse class="off" rx="5" ry="5"/><path class="ink" d="M0 0H9V9"/></svg></div>"##);
+    assert!(svg.contains(r##"overflow="visible" color="#ff0000""##), "{svg}");
+    assert!(svg.contains(r#"fill="currentColor""#) && !svg.contains("<circle"), "{svg}");
+    let tag = |name: &str| svg.split(name).nth(1).and_then(|rest| rest.split('>').next()).unwrap_or_default();
+    assert!(tag("<ellipse").contains(r#"visibility="hidden""#), "{svg}");
+    assert!(tag("<path class").contains(r##"fill="#00ff00""##), "{svg}");
+    assert_eq!(svg.matches("opacity=").count(), 1, "the root's opacity applies once: {svg}");
+}
