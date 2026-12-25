@@ -460,20 +460,32 @@ pub fn portable_subtree(doc: &Document, root: &str) -> bool {
         match doc.nodes.get(id) {
             Some(Node::Text(t)) => t.text.trim().is_empty(),
             Some(Node::Element(e)) => KEPT.contains(&e.tag.as_str())
-                && e.attributes.iter().chain(&e.styles).all(|(name, value)| portable_attribute(name.as_str(), value)),
+                && e.attributes.iter().all(|(name, value)| portable_attribute(name.as_str(), value, false))
+                && e.styles.iter().all(|(name, value)| portable_attribute(name.as_str(), value, true)),
             None => false,
         }
     })
 }
 
-fn portable_attribute(key: &str, value: &str) -> bool {
+fn portable_attribute(key: &str, value: &str, css: bool) -> bool {
     if key == "xmlns" && value == "http://www.w3.org/2000/svg" { return true; }
     if key == "xmlns:xlink" && value == "http://www.w3.org/1999/xlink" { return true; }
     let lower = value.to_ascii_lowercase();
-    key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+    (key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        || (css && key.starts_with("--") && key.len() > 2))
         && (key == "xlink:href" || key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
         && !matches!(key.to_ascii_lowercase().as_str(), "src" | "srcset" | "style")
         && !lower.contains('\\') && !lower.contains("/*")
-        && !["image-set(", "image(", "src("].iter().any(|f| lower.contains(f))
+        && !["image-set(", "image(", "src(", "cross-fade(", "expression(", "@import"].iter().any(|f| lower.contains(f))
         && keep_attribute(key, &lower)
+}
+
+#[test]
+fn portable_styles_keep_custom_properties_without_allowing_duplicate_attributes() {
+    assert!(portable_attribute("--ink", "#111", true));
+    assert!(!portable_attribute("--ink", "#111", false));
+    assert!(!portable_attribute("style", "fill:red", false));
+    for value in ["image-set('a.png' 1x)", "-webkit-image-set('a.png' 1x)", "cross-fade(a,b)", "expression(x)", "@import 'a.css'"] {
+        assert!(!portable_attribute("--paint", value, true), "{value}");
+    }
 }

@@ -3035,6 +3035,14 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     let design = sheet_db::Db::open(&path).unwrap().create("Nested artwork").unwrap().id;
     let addr = crate::spawn("127.0.0.1:0", path, Default::default()).unwrap();
     let sid = client(addr, "codex");
+    let png = dir.path().join("embedded.png");
+    image::RgbImage::from_pixel(2, 3, image::Rgb([255, 0, 0])).save(&png).unwrap();
+    let data = crate::base64_encode(&std::fs::read(png).unwrap());
+    let html = format!(r#"<div style="width:80px;height:80px"><svg width="50" height="50"><image href="data:image/png;base64,{data}" width="30" height="30"/></svg></div>"#);
+    let (written, err) = call(addr, &sid, "writeHtml", json!({"designId":design,"html":html,"preview":"final"}));
+    assert!(!err, "{written}");
+    assert_eq!(written["preview"]["complete"], true);
+    assert_eq!(written["finished"], true);
     let export = |inner: &str, format: &str| {
         let html = format!(r#"<div style="width:80px;height:80px"><svg width="50" height="50">{inner}</svg></div>"#);
         let (written, err) = call(addr, &sid, "writeHtml", json!({"designId":design,"html":html}));
@@ -3050,6 +3058,9 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
         assert_eq!(file["complete"], true);
         assert!(file["data"].as_str().unwrap().contains("<circle"));
     }
+    let styled = export(r#"<rect style="--ink:#111;color:var(--ink)" width="5" height="5"/>"#, "svg");
+    assert_eq!(styled["complete"], true);
+    assert!(styled["data"].as_str().unwrap().contains("--ink"));
     let file = export(r#"<rect width="25" height="20" style="background-image:image-set('relative.png' 1x)"/>"#, "svg");
     assert_eq!(file["complete"], false);
     assert!(!file.to_string().contains("relative.png"));

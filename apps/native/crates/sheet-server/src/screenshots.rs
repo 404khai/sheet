@@ -63,7 +63,10 @@ impl View {
     }
 
     pub fn pdf(&self, db: &Db, doc: Arc<Document>, meta: &mut Value) -> Result<Vec<u8>, ToolError> {
-        let shot = self.export(db, doc, ImageFormat::Jpeg, meta)?;
+        let images = design_images(db, &doc);
+        let preview = preview(doc, &self.options(ImageFormat::Jpeg, &images), PreviewOptions::for_pdf())?;
+        add_diagnostics(meta, &preview);
+        let shot = preview.image;
         meta["width"] = json!(shot.width);
         meta["height"] = json!(shot.height);
         Ok(sheet_render::vector::pdf_from_jpeg(&shot, self.ratio))

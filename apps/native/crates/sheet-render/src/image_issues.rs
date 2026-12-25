@@ -10,7 +10,7 @@ pub struct SkippedImage {
 }
 
 pub fn export_image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout, images: &crate::Images, root: Option<&str>) -> Vec<SkippedImage> {
-    image_issues(styled, layout, |src| images.skipped(src), |id, _| {
+    image_issues(styled, layout, false, |src| images.skipped(src), |id, _| {
         for i in std::iter::successors(Some(id), |&i| styled.nodes[i].parent) {
             let node = &styled.nodes[i];
             if !node.style.visible || node.style.opacity <= 0.001 { return false; }
@@ -20,14 +20,14 @@ pub fn export_image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout
     })
 }
 
-pub(crate) fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout, reason_for: impl Fn(&str) -> Option<&'static str>, visible: impl Fn(usize, [f32; 4]) -> bool) -> Vec<SkippedImage> {
+pub(crate) fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout, check_nested_svg: bool, reason_for: impl Fn(&str) -> Option<&'static str>, visible: impl Fn(usize, [f32; 4]) -> bool) -> Vec<SkippedImage> {
     let mut skipped = Vec::new();
     for b in layout.boxes.iter().filter(|b| !b.anonymous) {
         let node = &styled.nodes[b.styled];
         let Some(id) = node.node_id() else { continue };
         // SVG is drawn as one picture. Its nested image references bypass
         // the ordinary image loader, so it cannot vouch for their pixels.
-        if matches!(b.content, Content::Svg) && visible(b.styled, b.rect) {
+        if check_nested_svg && matches!(b.content, Content::Svg) && visible(b.styled, b.rect) {
             let mut pending = node.children.clone();
             while let Some(i) = pending.pop() {
                 let child = &styled.nodes[i];

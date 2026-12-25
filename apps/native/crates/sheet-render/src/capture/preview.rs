@@ -18,6 +18,7 @@ pub struct PreviewOptions {
     max_pixels: Option<u32>,
     region: Option<[f32; 4]>,
     preserve_alpha: bool,
+    check_nested_svg: bool,
 }
 
 #[derive(Debug)]
@@ -207,7 +208,9 @@ pub fn preview(doc: Arc<Document>, opts: &CaptureOptions<'_>, request: PreviewOp
         page.as_deref() != Some(id) && scene.doc.stage_color(&page).is_none()
     });
     if transparent { scene.background = rune::Color::TRANSPARENT; }
-    let (image, skipped_images) = draw_observed(scene, scale, opts.format, transparent, skipped_images)?;
+    let (image, skipped_images) = draw_observed(scene, scale, opts.format, transparent, |scene, painted| {
+        skipped_images(scene, painted, request.check_nested_svg)
+    })?;
     Ok(Preview { image, scale, region, skipped_images })
 }
 
@@ -215,7 +218,12 @@ impl PreviewOptions {
     /// Full-size capture with the same layer transparency as `capture`, plus
     /// diagnostics from the frame that produced the exported bytes.
     pub fn for_export() -> Self {
-        Self { scale: 1., max_pixels: None, region: None, preserve_alpha: true }
+        Self { scale: 1., max_pixels: None, region: None, preserve_alpha: true, check_nested_svg: false }
+    }
+
+    /// Report nested SVG images whose presence in a flattened PDF cannot be verified.
+    pub fn for_pdf() -> Self {
+        Self { check_nested_svg: true, ..Self::for_export() }
     }
 
     pub fn new(scale: f32, max_pixels: Option<u32>, region: Option<[f32; 4]>) -> Result<Self, CaptureError> {
@@ -228,7 +236,7 @@ impl PreviewOptions {
         if region.is_some_and(|r| r.iter().any(|n| !n.is_finite()) || r[2] <= 0. || r[3] <= 0.) {
             return Err(CaptureError::InvalidPreview("Use finite region coordinates and positive width and height in CSS pixels."));
         }
-        Ok(Self { scale, max_pixels, region, preserve_alpha: false })
+        Ok(Self { scale, max_pixels, region, preserve_alpha: false, check_nested_svg: false })
     }
 
     fn fit(self, width: f32, height: f32, ratio: f32) -> Result<([f32; 4], f32), CaptureError> {
@@ -296,12 +304,12 @@ pub(super) fn shader_missing(scene: &Scene) -> bool {
     })
 }
 
-fn skipped_images(scene: &Scene, painted: &crate::images::Painted) -> Vec<SkippedImage> {
+fn skipped_images(scene: &Scene, painted: &crate::images::Painted, check_nested_svg: bool) -> Vec<SkippedImage> {
     let reason = |src: &str| match painted.get(src.trim()) {
         Some(reason) => *reason,
         None => scene.images.skipped(src),
     };
-    image_issues(&scene.styled, &scene.layout, reason, |id, rect| in_frame(scene, id, rect))
+    image_issues(&scene.styled, &scene.layout, check_nested_svg, reason, |id, rect| in_frame(scene, id, rect))
 }
 
 #[cfg(test)]
