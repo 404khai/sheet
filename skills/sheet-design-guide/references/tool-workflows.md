@@ -87,7 +87,20 @@ read its `templateRootId` from `listComponents` and scope a document read there.
 
 Use one labeled transaction per coherent change. `dryRun: true` checks against
 the **current stored document** without saving. It isn't a lock or a visual
-preview. Check `valid` and `fresh`, then remove `dryRun` to commit.
+preview. For an overflow check, confirm that the connected server advertises
+`checkOverflowIn` on `applyWebTransaction` via `tools/list` or Code mode's
+`search`. Pass the ID of a frame that stays top-level and has a layout box
+before and after the edit. Deleting the frame,
+nesting it under another element or hiding it with `display:none` fails the check.
+
+If you requested a check, require a `frameOverflow` report for that frame. A
+missing report means no check was confirmed, even when `valid` and `fresh` are
+true. Review `warnings` for new edge crossings. If `incomplete` is true, image
+sizes may be missing. Only the first 20 warnings are listed. If `total` exceeds
+the list length, review the remaining crossings with smaller previews or a
+separate layout inspection. Resolve any gaps before relying on the check.
+
+Check `valid` and `fresh`, then remove both `dryRun` and `checkOverflowIn` to commit.
 Inspect success and warnings before continuing. Writes already save.
 
 ## Version designs with Git
