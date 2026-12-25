@@ -83,8 +83,8 @@ fn nested_svg_images(doc: &sheet_model::Document, styled: &sheet_css::StyledTree
         if let Some(&j) = element.target.and_then(|name| index.get(name)) {
             pending.push((j, tag != "use" || visible, true));
         }
-        for &(target, filter) in &element.paints {
-            if !visible && !filter && !restored.contains(&i) { continue; }
+        for &(property, target) in &element.paints {
+            if !visible && property != "filter" && !restored.contains(&i) { continue; }
             if let Some(&j) = index.get(target) { pending.push((j, true, true)); }
         }
         pending.extend(child.children.iter().map(|&i| (i, visible, false)));
@@ -156,7 +156,7 @@ struct SvgElement<'a> {
     tag: &'a str,
     id: Option<&'a str>,
     target: Option<&'a str>,
-    paints: Vec<(&'a str, bool)>,
+    paints: Vec<(&'a str, &'a str)>,
     suppressed: bool,
 }
 
@@ -164,9 +164,18 @@ fn svg_element<'a>(styled: &'a sheet_css::StyledTree, root: usize, i: usize, tag
     let node = &styled.nodes[i];
     let (mut id, mut href, mut xlink) = (None, None, None);
     let mut paints = Vec::new();
-    let mut suppressed = node.style.opacity <= 0.001;
+    let mut hidden = false;
+    let mut transparent = node.style.opacity <= 0.001;
     for (key, value) in &node.attributes {
-        let name = match key.as_str().split_once(':') {
+        // picture::write strips event and data attributes before namespace resolution.
+        let raw = key.as_str();
+        if raw.starts_with("on") || raw.starts_with("data-") { continue; }
+        if matches!(raw, "fill" | "stroke") && value.trim() != "none"
+            && !value.trim().starts_with("url(") && sheet_css::color::parse_color(value.trim()).is_none()
+        {
+            continue;
+        }
+        let name = match raw.split_once(':') {
             None => key.as_str(),
             Some(("xmlns", _)) => continue,
             Some((prefix, local)) => match namespace(styled, root, i, prefix) {
@@ -178,9 +187,17 @@ fn svg_element<'a>(styled: &'a sheet_css::StyledTree, root: usize, i: usize, tag
         match name {
             "id" if id.is_none() => id = Some(value.trim()),
             "href" if href.is_none() => href = Some(value.trim()),
-            "display" => suppressed |= value.trim().eq_ignore_ascii_case("none"),
+            // Rune takes the first id and href, but the last presentation attribute.
+            "display" => hidden = value.trim().eq_ignore_ascii_case("none"),
+            "opacity" if i != root => {
+                let v = value.trim();
+                let alpha = v.strip_suffix('%').and_then(|s| s.parse::<f32>().ok()).map(|p| p / 100.)
+                    .or_else(|| v.parse::<f32>().ok());
+                transparent = alpha.is_some_and(|a| a <= 0.001);
+            }
             "fill" | "stroke" | "mask" | "filter" | "clip-path" | "marker" | "marker-start" | "marker-mid" | "marker-end" => {
-                if let Some(target) = paint_target(value) { paints.push((target, name == "filter")); }
+                paints.retain(|&(property, _)| property != name);
+                if let Some(target) = paint_target(value) { paints.push((name, target)); }
             }
             _ => {}
         }
@@ -189,7 +206,7 @@ fn svg_element<'a>(styled: &'a sheet_css::StyledTree, root: usize, i: usize, tag
         "use" | "pattern" | "filter" => href.or(xlink).and_then(|v| v.strip_prefix('#')),
         _ => None,
     };
-    SvgElement { tag, id: id.filter(|s| !s.is_empty()), target, paints, suppressed }
+    SvgElement { tag, id: id.filter(|s| !s.is_empty()), target, paints, suppressed: hidden || transparent }
 }
 
 // Match Rune's SVG definition table. Unknown elements must not shadow a valid target.
