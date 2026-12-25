@@ -253,6 +253,13 @@ CREATE TABLE IF NOT EXISTS canvas_receipt (
         REFERENCES canvas_transaction (user_id, design_id, target_key, transaction_id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS `asset` (`id` text PRIMARY KEY NOT NULL, `user_id` text NOT NULL, `name` text NOT NULL, `media_type` text NOT NULL, `size` integer NOT NULL, `storage_key` text, `data` text, `created_at` integer NOT NULL, FOREIGN KEY (`user_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade);
+-- Keep the receipt after asset removal so a delayed retry cannot recreate it.
+CREATE TABLE IF NOT EXISTS asset_upload_receipt (
+    design_id TEXT NOT NULL, user_id TEXT NOT NULL, retry_key TEXT NOT NULL,
+    asset_id TEXT NOT NULL, fingerprint BLOB NOT NULL,
+    PRIMARY KEY (design_id, user_id, retry_key),
+    FOREIGN KEY (design_id, user_id) REFERENCES design (id, user_id) ON DELETE CASCADE
+);
 -- The asset list orders by created_at. Layout and thumbnail validity require
 -- an exact change counter, including same-sized replacements by other processes.
 CREATE TABLE IF NOT EXISTS asset_clock (id INTEGER PRIMARY KEY CHECK (id = 1), stamp INTEGER NOT NULL);
@@ -1144,6 +1151,51 @@ impl Db {
         {
             return Err(DbError::NotFound { design: design.into() });
         }
+        self.finish_asset(write, design, id, name, media_type, bytes)
+    }
+
+    /// A receipt belongs to this library and design, independently of canvas revisions.
+    pub fn create_live_asset_once(&self, design: &str, key: &str, name: &str, media_type: &str, bytes: &[u8]) -> Result<String, DbError> {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for field in [name.as_bytes(), media_type.as_bytes(), bytes] {
+            hash.update((field.len() as u64).to_be_bytes());
+            hash.update(field);
+        }
+        let fingerprint: [u8; 32] = hash.finalize().into();
+        let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql("begin keyed upload"))?;
+        if self.live_design_revision(design)?.is_none() {
+            return Err(DbError::NotFound { design: design.into() });
+        }
+        let receipt = write.query_row(
+            "SELECT asset_id, fingerprint FROM asset_upload_receipt WHERE design_id = ?1 AND user_id = ?2 AND retry_key = ?3",
+            params![design, LOCAL_USER, key], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
+        ).optional().map_err(sql("read upload receipt"))?;
+        if let Some((id, original)) = receipt {
+            if original != fingerprint { return Err(reused_key()); }
+            // Project sync may replace the contents of an existing asset ID.
+            let matches: bool = write.query_row(
+                "SELECT EXISTS(SELECT 1 FROM asset WHERE id = ?1 AND user_id = ?2 AND design_id = ?3
+                    AND name = ?4 AND media_type = ?5 AND size = ?6)",
+                params![id, LOCAL_USER, design, name, media_type, bytes.len() as i64], |r| r.get(0),
+            ).map_err(sql("check uploaded asset"))?;
+            if !matches || !self.asset_bytes(&id)?.is_some_and(|(_, data)| data == bytes) {
+                return Err(DbError::Invalid("The original upload is missing or changed. Check the design before starting a new upload.".into()));
+            }
+            write.commit().map_err(sql("finish upload retry"))?;
+            return Ok(id);
+        }
+        let id = sheet_model::new_id("asset");
+        write.execute(
+            "INSERT INTO asset_upload_receipt (design_id, user_id, retry_key, asset_id, fingerprint) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![design, LOCAL_USER, key, id, fingerprint.as_slice()],
+        ).map_err(sql("save upload receipt"))?;
+        self.finish_asset(Some(write), Some(design), &id, name, media_type, bytes)?;
+        Ok(id)
+    }
+
+    fn finish_asset(&self, write: Option<rusqlite::Transaction<'_>>, design: Option<&str>, id: &str, name: &str, media_type: &str, bytes: &[u8]) -> Result<(), DbError> {
         let mut files = Vec::new();
         let result = (|| {
             self.save_asset(design, id, name, media_type, bytes, &mut files)?;
@@ -1287,6 +1339,45 @@ mod tests {
             assert_eq!(dev, root.join("sheet-dev/sheet.db"));
         }
         assert_ne!(release.with_file_name("assets"), dev.with_file_name("assets"));
+    }
+
+    #[test]
+    fn concurrent_uploads_commit_one_receipt_and_one_asset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sheet.db");
+        let db = Db::open(&path).unwrap();
+        let design = db.create("Artwork").unwrap().id;
+        let stamp = db.asset_stamp().unwrap();
+        let start = std::sync::Barrier::new(2);
+        let upload = || {
+            let worker = Db::open_worker(&path).unwrap();
+            start.wait();
+            worker.create_live_asset_once(&design, "one", "Cover", "image/png", b"original").unwrap()
+        };
+        let id = std::thread::scope(|scope| {
+            let other = scope.spawn(upload);
+            let id = upload();
+            assert_eq!(other.join().unwrap(), id);
+            id
+        });
+        assert_eq!(db.asset_stamp().unwrap(), stamp + 1);
+        db.conn.execute("UPDATE asset SET data = ?1 WHERE id = ?2", params![b64::encode(b"replaced"), id]).unwrap();
+        for bytes in [b"original", b"replaced"] {
+            assert!(db.create_live_asset_once(&design, "one", "Cover", "image/png", bytes).is_err());
+        }
+        db.delete_confirmed(&design).unwrap();
+        assert_eq!(db.conn.query_row("SELECT count(*) FROM asset_upload_receipt", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn failed_upload_does_not_reserve_a_retry_key() {
+        let db = Db::in_memory().unwrap();
+        let design = db.create("Artwork").unwrap().id;
+        db.conn.execute_batch("CREATE TRIGGER refuse_asset BEFORE INSERT ON asset BEGIN SELECT RAISE(ABORT, 'refused'); END;").unwrap();
+        assert!(db.create_live_asset_once(&design, "one", "Cover", "image/png", b"original").is_err());
+        db.conn.execute_batch("DROP TRIGGER refuse_asset").unwrap();
+        let id = db.create_live_asset_once(&design, "one", "Other", "image/png", b"changed").unwrap();
+        assert_eq!(db.asset_bytes(&id).unwrap().unwrap().1, b"changed");
     }
 
     #[test]

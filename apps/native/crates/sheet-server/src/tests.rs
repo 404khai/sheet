@@ -665,6 +665,58 @@ fn drafts_and_versions_are_gone_and_a_named_draft_never_reaches_the_design() {
 }
 
 #[test]
+fn upload_asset_retries_are_scoped_and_survive_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).unwrap();
+    let design = db.create("Artwork").unwrap().id;
+    let other = db.create("Other").unwrap().id;
+    let revision = db.revision(&design).unwrap();
+    let png = |width| {
+        let mut file = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(width, 2).write_to(&mut file, image::ImageFormat::Png).unwrap();
+        sheet_db::b64::encode(&file.into_inner())
+    };
+    let mut args = json!({"designId":design,"name":" Cover ","data":png(2),"idempotencyKey":"one"});
+    let addr = crate::spawn("127.0.0.1:0", path.clone(), Default::default()).unwrap();
+    let sid = client(addr, "codex");
+    let (saved, err) = call(addr, &sid, "uploadAsset", args.clone());
+    assert!(!err, "{saved}");
+    let stamp = db.asset_stamp().unwrap();
+    let reopened = sheet_db::Db::open(&path).unwrap();
+    let upload = |a: &Value| crate::upload::upload(&reopened, a).map_err(|e| e.0);
+    args["name"] = json!("Cover");
+    assert_eq!(upload(&args).unwrap(), saved);
+    for (field, value) in [
+        ("name", json!("Other")), ("data", json!(png(3))),
+        ("idempotencyKey", Value::Null), ("idempotencyKey", json!(42)),
+        ("idempotencyKey", json!("  ")), ("idempotencyKey", json!("a\nb")),
+        ("idempotencyKey", json!("x".repeat(257))),
+    ] {
+        let mut invalid = args.clone();
+        invalid[field] = value;
+        assert!(upload(&invalid).is_err(), "{field}");
+    }
+    assert_eq!(db.asset_stamp().unwrap(), stamp);
+    assert_eq!(db.revision(&design).unwrap(), revision);
+    db.set_archived(&design, true).unwrap();
+    assert!(upload(&args).is_err());
+    db.set_archived(&design, false).unwrap();
+    assert_eq!(upload(&args).unwrap(), saved);
+    db.delete_asset(saved["id"].as_str().unwrap()).unwrap();
+    let deleted = db.asset_stamp().unwrap();
+    assert!(upload(&args).is_err());
+    assert_eq!(db.asset_stamp().unwrap(), deleted);
+    args["designId"] = json!(other);
+    let other_id = upload(&args).unwrap()["id"].clone();
+    assert_ne!(other_id, saved["id"]);
+    args["idempotencyKey"] = json!("two");
+    assert_ne!(upload(&args).unwrap()["id"], other_id);
+    args.as_object_mut().unwrap().remove("idempotencyKey");
+    assert_ne!(upload(&args).unwrap()["id"], upload(&args).unwrap()["id"]);
+}
+
+#[test]
 fn upload_asset_belongs_to_one_live_design_and_leaves_the_canvas_alone() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sheet.db");

@@ -52,6 +52,10 @@ pub(super) fn upload(db: &sheet_db::Db, args: &Value) -> Out {
             "Use a display name of 1 to 255 characters without control characters.".into(),
         ));
     }
+    let key = args.get("idempotencyKey").map(|_| str_arg(args, "idempotencyKey")).transpose()?;
+    if key.is_some_and(|k| k.trim().is_empty() || k.chars().count() > 256 || k.chars().any(char::is_control)) {
+        return Err(ToolError("Use a nonblank idempotencyKey of at most 256 characters without controls.".into()));
+    }
     let data = str_arg(args, "data")?;
     if data.len() > MAX_BYTES.div_ceil(3) * 4 {
         return Err(ToolError("Upload an image of at most 5 MiB.".into()));
@@ -63,7 +67,10 @@ pub(super) fn upload(db: &sheet_db::Db, args: &Value) -> Out {
         return Err(ToolError("Upload an image of at most 5 MiB.".into()));
     }
     let (media_type, width, height) = validate(&bytes)?;
-    let id = db.create_live_asset(design, name, media_type, &bytes)?;
+    let id = match key {
+        Some(key) => db.create_live_asset_once(design, key, name, media_type, &bytes)?,
+        None => db.create_live_asset(design, name, media_type, &bytes)?,
+    };
     Ok(
         json!({"id":id,"name":name,"mediaType":media_type,"size":bytes.len(),
         "width":width,"height":height,"url":format!("/api/asset/{id}")}),
