@@ -62,10 +62,6 @@ fn nested_svg_images(doc: &sheet_model::Document, styled: &sheet_css::StyledTree
         let child = &styled.nodes[i];
         let Some(element) = elements.get(&i) else { continue };
         let tag = element.tag;
-        // picture::write serializes only changes from the original parent.
-        // A reused subtree inherits visibility from its use instead.
-        let parent_visible = child.parent.is_none_or(|p| styled.nodes[p].style.visible);
-        let inherited_visible = if child.style.visible == parent_visible { inherited } else { child.style.visible };
         // Resources are instantiated by references, not drawn at their definition site.
         let resource = matches!(tag, "pattern" | "mask" | "filter" | "marker" | "clipPath" | "symbol");
         if child.style.display == sheet_css::style::Display::None || tag == "defs" { continue; }
@@ -73,7 +69,7 @@ fn nested_svg_images(doc: &sheet_model::Document, styled: &sheet_css::StyledTree
         // Paint servers and filter primitives are evaluated independently
         // of the visibility of the element that references them.
         let paint = (resource && tag != "symbol") || tag == "feImage";
-        let visible = paint || element.visibility.unwrap_or(inherited_visible);
+        let visible = paint || element.visibility.unwrap_or(inherited);
         if !paint && element.suppressed { continue; }
         if !visited.insert((i, visible)) { continue; }
         if matches!(tag, "image" | "feImage") && visible {
@@ -119,10 +115,8 @@ fn svg_references<'a>(doc: &'a sheet_model::Document, styled: &'a sheet_css::Sty
         let element = svg_element(styled, root, i, tag);
         if let Some(name) = element.id { index.insert(name, i); }
         if tag == "use" && let Some(target) = element.target { uses.entry(target).or_default().push(i); }
+        if element.visibility == Some(true) { visible.push(i); }
         elements.insert(i, element);
-        if node.style.visible && node.parent.is_some_and(|p| !styled.nodes[p].style.visible) {
-            visible.push(i);
-        }
     }
     let mut restored = HashSet::new();
     while let Some(i) = visible.pop() {
@@ -212,18 +206,53 @@ fn svg_element<'a>(styled: &'a sheet_css::StyledTree, root: usize, i: usize, tag
             _ => {}
         }
     }
-    // Rune applies inline declarations after presentation attributes.
-    if let Some(css) = inline {
-        for (name, value) in sheet_model::html::parse_declarations(css) {
-            let value = value.strip_suffix("!important").unwrap_or(&value).trim();
-            apply(name.as_str(), value);
-        }
+    // picture::write emits computed visibility after authored attributes.
+    let parent_visible = node.parent.filter(|_| i != root).is_none_or(|p| styled.nodes[p].style.visible);
+    if node.style.visible != parent_visible {
+        apply("visibility", if node.style.visible { "visible" } else { "hidden" });
     }
+    if let Some(css) = inline { apply_inline_style(css, apply); }
     let target = match tag {
         "use" | "pattern" | "filter" => href.or(xlink).and_then(|v| v.strip_prefix('#')),
         _ => None,
     };
     SvgElement { tag, id: id.filter(|s| !s.is_empty()), target, paints, visibility, suppressed: hidden || transparent }
+}
+
+// The model's declaration map loses duplicate keys before priority is resolved.
+fn apply_inline_style(css: &str, mut apply: impl FnMut(&str, &str)) {
+    let mut clean = String::new();
+    let mut chars = css.chars().peekable();
+    let mut quote = None;
+    while let Some(c) = chars.next() {
+        if c == '/' && quote.is_none() && chars.next_if_eq(&'*').is_some() {
+            while let Some(c) = chars.next() {
+                if c == '*' && chars.next_if_eq(&'/').is_some() { break; }
+            }
+            clean.push(' ');
+            continue;
+        }
+        clean.push(c);
+        if c == '\\' {
+            if let Some(next) = chars.next() { clean.push(next); }
+        } else if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && matches!(c, '\'' | '"') {
+            quote = Some(c);
+        }
+    }
+    let mut important = Vec::new();
+    for declaration in sheet_css::tokens::split_top(&clean, ';') {
+        let Some((name, value)) = declaration.split_once(':') else { continue };
+        let name = name.trim().trim_start_matches('*').to_ascii_lowercase();
+        let value = value.trim();
+        if let Some((v, priority)) = value.rsplit_once('!') && priority.trim().eq_ignore_ascii_case("important") {
+            if !v.trim().is_empty() { important.push((name, v.trim())); }
+        } else if !value.is_empty() {
+            apply(&name, value);
+        }
+    }
+    for (name, value) in important { apply(&name, value); }
 }
 
 // Match Rune's SVG definition table. Unknown elements must not shadow a valid target.
