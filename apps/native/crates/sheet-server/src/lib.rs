@@ -34,6 +34,8 @@ mod kit_tools;
 #[cfg(not(target_arch = "wasm32"))]
 mod links;
 #[cfg(not(target_arch = "wasm32"))]
+mod share;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod play;
 pub mod presence;
 #[cfg(not(target_arch = "wasm32"))]

@@ -827,6 +827,9 @@ impl Call<'_> {
             }
             "setInteractions" => self.set_interactions(args),
             "createHandOffLink" => crate::links::handoff(self, args),
+            "shareDesign" => crate::share::share(self, args),
+            "stopSharing" => crate::share::stop(self, args),
+            "listShares" => crate::share::list(self, args),
             "getPlayUrl" => crate::links::play(self, args),
             "exportDesign" => {
                 let design = str_arg(args, "designId")?;
