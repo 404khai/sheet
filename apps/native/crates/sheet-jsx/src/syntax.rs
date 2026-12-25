@@ -127,6 +127,58 @@ pub(super) struct Function<'t> {
     pub node: Node<'t>,
 }
 
+/// If `value` is an Effect UI `Html.component(...).make({ ..., view: ... })` call,
+/// return the `view` function node.
+pub(super) fn effect_component_view<'t>(source: &str, value: Node<'t>) -> Option<Node<'t>> {
+    let value = unwrap_expr(value).ok()?;
+    if value.kind() != "call_expression" {
+        return None;
+    }
+    let callee = value.child_by_field_name("function")?;
+    if callee.kind() != "member_expression" {
+        return None;
+    }
+    let method = callee.child_by_field_name("property")?;
+    if text(source, method) != "make" {
+        return None;
+    }
+    let receiver = unwrap_expr(callee.child_by_field_name("object")?).ok()?;
+    if receiver.kind() != "call_expression" {
+        return None;
+    }
+    let ctor = receiver.child_by_field_name("function")?;
+    let ctor_ok = match ctor.kind() {
+        "member_expression" => ctor
+            .child_by_field_name("property")
+            .is_some_and(|p| matches!(text(source, p), "component" | "define")),
+        _ => false,
+    };
+    if !ctor_ok {
+        return None;
+    }
+    let args = value.child_by_field_name("arguments")?;
+    let spec = unwrap_expr(children(args).next()?).ok()?;
+    if spec.kind() != "object" {
+        return None;
+    }
+    for entry in children(spec) {
+        if entry.kind() == "pair"
+            && entry.child_by_field_name("key").is_some_and(|k| text(source, k) == "view")
+        {
+            let view = unwrap_expr(entry.child_by_field_name("value")?).ok()?;
+            if matches!(view.kind(), "arrow_function" | "function_expression") {
+                return Some(view);
+            }
+        }
+        if entry.kind() == "method_definition"
+            && entry.child_by_field_name("name").is_some_and(|k| text(source, k) == "view")
+        {
+            return Some(entry);
+        }
+    }
+    None
+}
+
 pub fn single_component_name(source: &str) -> Result<String, String> {
     let tree = tree(source)?;
     let mut found = None;
@@ -138,10 +190,10 @@ pub fn single_component_name(source: &str) -> Result<String, String> {
                 let Some(value) = binding.child_by_field_name("value") else {
                     continue;
                 };
-                if !matches!(
-                    unwrap_expr(value)?.kind(),
-                    "arrow_function" | "function_expression"
-                ) {
+                let unwrapped = unwrap_expr(value)?;
+                if !matches!(unwrapped.kind(), "arrow_function" | "function_expression")
+                    && effect_component_view(source, unwrapped).is_none()
+                {
                     continue;
                 }
                 binding
@@ -159,7 +211,7 @@ pub fn single_component_name(source: &str) -> Result<String, String> {
             return Err("Copy one component at a time, starting with its dependencies.".into());
         }
     }
-    found.ok_or_else(|| "Copy a named JSX or TSX component, for example `function Badge() { return <b>New</b> }`.".into())
+    found.ok_or_else(|| "Copy a named JSX, TSX, or Effect UI component, for example `function Badge() { return <b>New</b> }`.".into())
 }
 
 pub(super) fn function<'t>(
@@ -183,16 +235,22 @@ pub(super) fn function<'t>(
                     continue;
                 };
                 let value = unwrap_expr(field(binding, "value")?)?;
-                if !matches!(value.kind(), "arrow_function" | "function_expression")
-                    || field(declaration, "kind")?.kind() != "const"
-                    || children(declaration).count() != 1
-                {
+                if field(declaration, "kind")?.kind() != "const" || children(declaration).count() != 1 {
                     return Err(error(
                         binding,
                         "Use a named function or a standalone const function declaration",
                     ));
                 }
-                value
+                if matches!(value.kind(), "arrow_function" | "function_expression") {
+                    value
+                } else if let Some(view) = effect_component_view(source, value) {
+                    view
+                } else {
+                    return Err(error(
+                        binding,
+                        "Use a named function or a standalone const function declaration",
+                    ));
+                }
             }
             _ => continue,
         };
@@ -304,6 +362,68 @@ pub(super) fn location(source: &str, node: Node<'_>) -> Result<(Usage, Option<St
     ))
 }
 
+/// Locate an Effect UI component call `Tag(h)` or `Tag(h, { ... })`.
+pub(super) fn effect_call_location(source: &str, node: Node<'_>) -> Result<(Usage, Option<String>), String> {
+    let mut attrs = BTreeMap::new();
+    let mut literals = BTreeMap::new();
+    let mut key = None;
+    let args = field(node, "arguments")?;
+    let mut arg_iter = children(args);
+    let _helper = arg_iter.next();
+    let mut insert_at = args.end_byte().saturating_sub(1);
+    if let Some(props_arg) = arg_iter.next() {
+        let props_obj = unwrap_expr(props_arg)?;
+        if props_obj.kind() != "object" {
+            return Err(error(
+                props_arg,
+                "Pass component props as a literal object to link or sync this Effect UI call",
+            ));
+        }
+        insert_at = props_obj.end_byte().saturating_sub(1);
+        for pair in children(props_obj) {
+            let (name, value_node) = match pair.kind() {
+                "pair" => {
+                    let k = field(pair, "key")?;
+                    let name = if k.kind() == "string" {
+                        match literal(source, k)? {
+                            Value::Text(s) => s,
+                            _ => continue,
+                        }
+                    } else {
+                        text(source, k).to_owned()
+                    };
+                    (name, Some(field(pair, "value")?))
+                }
+                "shorthand_property_identifier" => (text(source, pair).to_owned(), None),
+                _ => continue,
+            };
+            attrs.insert(name.clone(), pair.byte_range());
+            if let Some(vnode) = value_node
+                && let Ok(val) = literal(source, vnode)
+            {
+                if name == "key" {
+                    if let Value::Text(_) | Value::Number(_) = &val {
+                        key = Some(val.clone().string());
+                    }
+                }
+                literals.insert(name, val);
+            }
+        }
+    }
+    Ok((
+        Usage {
+            range: node.byte_range(),
+            attrs,
+            literals,
+            insert_at,
+            children: None,
+            style_insert: None,
+            style_values: BTreeMap::new(),
+        },
+        key,
+    ))
+}
+
 /// Find one syntactic occurrence without evaluating the owner or requiring its
 /// unrelated code to be expressible as a static component.
 pub fn usage(source: &str, owner: &str, tag: &str, key: Option<&str>) -> Result<Usage, String> {
@@ -346,6 +466,32 @@ pub fn usage(source: &str, owner: &str, tag: &str, key: Option<&str>) -> Result<
                         return Err(error(
                             node,
                             format!("Ambiguous <{tag}> in {owner}; supply a unique literal key"),
+                        ));
+                    }
+                    found = Some(usage);
+                }
+            }
+            "call_expression"
+                if node
+                    .child_by_field_name("function")
+                    .is_some_and(|f| f.kind() == "identifier" && text(source, f) == tag)
+                    && node
+                        .child_by_field_name("arguments")
+                        .and_then(|a| children(a).next())
+                        .is_some_and(|first_arg| first_arg.kind() == "identifier") =>
+            {
+                let (usage, actual_key) = effect_call_location(source, node)?;
+                if key.is_none() || key == actual_key.as_deref() {
+                    if repeated {
+                        return Err(error(
+                            node,
+                            "A callback or loop may render this usage more than once. Link an individual call outside the loop instead",
+                        ));
+                    }
+                    if found.is_some() {
+                        return Err(error(
+                            node,
+                            format!("Ambiguous {tag}(...) in {owner}; supply a unique literal key"),
                         ));
                     }
                     found = Some(usage);

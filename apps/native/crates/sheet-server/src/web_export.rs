@@ -19,6 +19,19 @@ pub use fonts::FontRequirement;
 
 const FRAGMENT_CONTEXT: &str = "This fragment omits its ancestors. Check parent layout, container queries, inherited variables and ancestor selectors in the destination.";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Html,
+    React(Lang),
+    EffectUi,
+}
+
+impl Target {
+    pub fn is_component_code(self) -> bool {
+        !matches!(self, Self::Html)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
     pub embed_fonts: bool,
@@ -35,8 +48,8 @@ impl Options {
         if options.embed_fonts && format != "html" {
             return Err("Choose HTML to embed bundled fonts. Nothing was exported.".into());
         }
-        if options.full_css && !matches!(format, "html" | "tsx" | "jsx") {
-            return Err("Choose HTML, TSX or JSX to export full CSS. Nothing was exported.".into());
+        if options.full_css && !matches!(format, "html" | "tsx" | "jsx" | "effect-ui") {
+            return Err("Choose HTML, TSX, JSX or Effect UI to export full CSS. Nothing was exported.".into());
         }
         Ok(options)
     }
@@ -63,9 +76,9 @@ pub fn code(
     doc: &Document,
     root: Option<&str>,
     styling: Styling,
-    react: Option<Lang>,
+    target: Target,
 ) -> Result<String, String> {
-    export(db, doc, root, styling, react, Options::default()).map(|out| out.code)
+    export(db, doc, root, styling, target, Options::default()).map(|out| out.code)
 }
 
 pub fn export(
@@ -73,15 +86,16 @@ pub fn export(
     doc: &Document,
     root: Option<&str>,
     styling: Styling,
-    react: Option<Lang>,
+    target: Target,
     options: Options,
 ) -> Result<Export, String> {
-    if options.embed_fonts && react.is_some() {
+    let component_code = target.is_component_code();
+    if options.embed_fonts && component_code {
         return Err("Choose HTML to embed bundled fonts. Nothing was exported.".into());
     }
-    let mut out = project(doc, root, react.is_some())?;
+    let mut out = project(doc, root, component_code)?;
     let mut warnings = Vec::new();
-    if !options.full_css && projection::compact(&mut out, styling, react.is_some()) {
+    if !options.full_css && projection::compact(&mut out, styling, component_code) {
         warnings.push("Kept CSS with uncertain selectors or dynamic dependencies. Use fullCss for all authored rules.");
     }
     if root.and_then(|id| doc.nodes.get(id)).and_then(Node::parent_id).is_some() {
@@ -98,7 +112,7 @@ pub fn export(
         warnings.push("Tailwind HTML still uses its CDN. Choose CSS styling for offline use.");
     }
     let responsive = if options.embed_fonts { fonts::responsive(&out, &fonts) } else { Vec::new() };
-    let mut code = inline_code(db, out, root, styling, react, !options.full_css)?;
+    let mut code = inline_code(db, out, root, styling, target, !options.full_css)?;
     if options.embed_fonts { fonts::embed(&mut code, &fonts, &responsive); }
     Ok(Export { code, fonts, warnings })
 }
@@ -194,11 +208,11 @@ fn project(doc: &Document, root: Option<&str>, react: bool) -> Result<Document, 
     Ok(out)
 }
 
-fn inline_code(db: &Db, mut out: Document, root: Option<&str>, styling: Styling, react: Option<Lang>, scoped: bool) -> Result<String, String> {
+fn inline_code(db: &Db, mut out: Document, root: Option<&str>, styling: Styling, target: Target, scoped: bool) -> Result<String, String> {
     let mut inline = Inline { db, cache: HashMap::new() };
     let mut stylesheets = std::mem::take(&mut out.stylesheets);
     {
-        let reachable = projection::assets_reachable(&out, react.is_some());
+        let reachable = projection::assets_reachable(&out, target.is_component_code());
         for sheet in stylesheets.values_mut() {
             for rule in sheet.rules.values_mut() {
                 if scoped && !reachable(rule) {
@@ -223,8 +237,8 @@ fn inline_code(db: &Db, mut out: Document, root: Option<&str>, styling: Styling,
             }
         }
     }
-    if let Some(lang) = react {
-        // Hidden layers are left out of the projection, and so out of the JSX.
+    if target.is_component_code() {
+        // Hidden layers are left out of the projection, and so out of component code.
         let nodes = &out.nodes;
         for i in out.instances.values_mut().filter(|i| nodes.contains_key(&i.root_id)) {
             if let Some(component) = out.components.get(&i.component_id) {
@@ -252,7 +266,11 @@ fn inline_code(db: &Db, mut out: Document, root: Option<&str>, styling: Styling,
                 }
             }
         }
-        out.to_react(root, styling, lang)
+        match target {
+            Target::React(lang) => out.to_react(root, styling, lang),
+            Target::EffectUi => out.to_effect_ui(root, styling),
+            Target::Html => unreachable!(),
+        }
     } else if styling == Styling::Tailwind {
         Ok(out.to_tailwind_page())
     } else {

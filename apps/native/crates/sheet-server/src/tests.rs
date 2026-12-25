@@ -1365,13 +1365,15 @@ fn web_exports_keep_the_selected_page_and_embed_assets_across_formats() {
     let other = tool("exportDesign", json!({"designId": design, "rootId":page["pageId"], "format":"html"}));
     let text = other["data"].as_str().expect("page 2");
     assert!(text.contains("Print assets") && !text.contains("Book a place") && !text.contains("aW1hZ2UgYnl0ZXM="));
-    for format in ["html", "tsx", "jsx"] {
+    for format in ["html", "tsx", "jsx", "effect-ui"] {
         let export = tool("exportDesign", json!({"designId":design, "rootId":selected, "format":format}));
         let file = export["data"].as_str().expect("source");
         assert!(file.contains("data:image/png;base64,") && !file.contains("/api/asset/"));
     }
-    let module = tool("exportCode", json!({"designId":design,"rootId":selected}));
-    assert!(module["code"].as_str().expect("React").contains("data:image/png;base64,"));
+    for format in ["react", "effect-ui"] {
+        let module = tool("exportCode", json!({"designId":design,"rootId":selected,"format":format}));
+        assert!(module["code"].as_str().expect("module").contains("data:image/png;base64,"));
+    }
     let (_, error) = call(addr, &sid, "exportDesign", json!({"designId":design,"rootId":"missing","format":"html"}));
     assert!(error);
     db.delete_asset(&asset).expect("simulate missing image");

@@ -132,6 +132,48 @@ impl FilePatch {
         }
     }
 
+    fn effect_prop(
+        &mut self,
+        code: &str,
+        usage: &sheet_jsx::Usage,
+        key: &str,
+        value: Option<String>,
+        inserted: &mut Vec<String>,
+    ) {
+        let prop_key = crate::effect_ui::obj_key(key);
+        if let Some(range) = usage.attrs.get(key) {
+            if let Some(val) = value {
+                self.replace(code, range.clone(), format!("{prop_key}: {val}"));
+            } else {
+                // Remove property and any immediate trailing comma/whitespace.
+                let mut end = range.end;
+                let rest = &code[end..];
+                if let Some(after_comma) = rest.strip_prefix(',') {
+                    end += 1 + (after_comma.len() - after_comma.trim_start().len());
+                }
+                self.replace(code, range.start..end, String::new());
+            }
+        } else if let Some(val) = value {
+            inserted.push(format!("{prop_key}: {val}"));
+        }
+    }
+
+    fn flush_effect_props(&mut self, code: &str, usage: &sheet_jsx::Usage, inserted: &[String]) {
+        if inserted.is_empty() {
+            return;
+        }
+        let at = usage.insert_at;
+        let joined = inserted.join(", ");
+        let call = &code[usage.range.clone()];
+        if call.contains('{') {
+            let before = code[..at].trim_end();
+            let sep = if before.ends_with('{') || before.ends_with(',') { " " } else { ", " };
+            self.replace(code, at..at, format!("{sep}{joined} "));
+        } else {
+            self.replace(code, at..at, format!(", {{ {joined} }}"));
+        }
+    }
+
     pub fn apply(&mut self, code: &str) -> Result<String, String> {
         if digest(code) != self.base_revision {
             return Err(format!("`{}` changed. Re-read the file instead of applying this patch.", self.path));
@@ -336,13 +378,20 @@ impl Document {
     fn patch_usage(&self, inst: &Instance, link: &UsageLink, code: &str, request: &Sync) -> Result<FilePatch, String> {
         let mut file = FilePatch::new(&link.path, &link.revision, code)?;
         let usage = link.locate(code)?;
+        let is_effect_ui = !code[usage.range.clone()].trim_start().starts_with('<');
+        let mut inserted_effect_props = Vec::new();
         let component = &self.components[&inst.component_id];
         if request.scope == Scope::Variant {
             let (name, value) = request.variant()?;
             if usage.attrs.contains_key(name) && !usage.literals.contains_key(name) {
                 return Err(format!("`{name}` is computed at the call site. Update its input in code instead."));
             }
-            file.attribute(code, &usage, name, Some(crate::code::jsx_value(&PropValue::Text(value.into()))));
+            if is_effect_ui {
+                file.effect_prop(code, &usage, name, Some(crate::effect_ui::ts_value(&PropValue::Text(value.into()))), &mut inserted_effect_props);
+                file.flush_effect_props(code, &usage, &inserted_effect_props);
+            } else {
+                file.attribute(code, &usage, name, Some(crate::code::jsx_value(&PropValue::Text(value.into()))));
+            }
             return Ok(file);
         }
         if inst.overrides.iter().any(|(id, value)| value.placement(*id == inst.root_id).as_ref() != Some(value)) {
@@ -356,7 +405,11 @@ impl Document {
             if usage.attrs.contains_key(key) && !usage.literals.contains_key(key) {
                 return Err(format!("`{key}` is a dynamic expression in {}. Update the expression in code instead of replacing it with a literal.", link.path));
             }
-            file.attribute(code, &usage, key, inst.props.get(key).map(crate::code::jsx_value));
+            if is_effect_ui {
+                file.effect_prop(code, &usage, key, inst.props.get(key).map(crate::effect_ui::ts_value), &mut inserted_effect_props);
+            } else {
+                file.attribute(code, &usage, key, inst.props.get(key).map(crate::code::jsx_value));
+            }
         }
         for (name, hash) in self.slot_digests(inst)? {
             if link.slots.get(&name) == Some(&hash) { continue }
@@ -365,12 +418,20 @@ impl Document {
             }
             let Some(PropKind::Slot { target }) = component.prop(&name).map(|p| &p.kind) else { continue };
             let live = self.bound_clone(&inst.id, target).ok_or("Missing slot target.")?;
-            let body = self.slot_jsx(&live)?;
-            if name == "children" && let Some(children) = &usage.children {
-                file.replace(code, children.clone(), if body.is_empty() { "{<></>}".into() } else { format!("\n{body}") });
+            if is_effect_ui {
+                let body = self.slot_effect_ui(&live)?;
+                file.effect_prop(code, &usage, &name, Some(body), &mut inserted_effect_props);
             } else {
-                file.attribute(code, &usage, &name, Some(format!("{{<>{body}</>}}")));
+                let body = self.slot_jsx(&live)?;
+                if name == "children" && let Some(children) = &usage.children {
+                    file.replace(code, children.clone(), if body.is_empty() { "{<></>}".into() } else { format!("\n{body}") });
+                } else {
+                    file.attribute(code, &usage, &name, Some(format!("{{<>{body}</>}}")));
+                }
             }
+        }
+        if is_effect_ui {
+            file.flush_effect_props(code, &usage, &inserted_effect_props);
         }
         Ok(file)
     }

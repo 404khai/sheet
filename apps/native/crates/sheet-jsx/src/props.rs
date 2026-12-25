@@ -14,6 +14,8 @@ pub(super) struct Inputs<'t> {
     /// The local name each prop is read through, which differs for `'aria-label': ariaLabel`.
     pub locals: BTreeMap<&'t str, usize>,
     pub fallbacks: BTreeMap<String, Node<'t>>,
+    /// Effect UI view helper parameter name (e.g. `h` in `(h: Html.H<M>, props) => ...`).
+    pub helper: Option<&'t str>,
 }
 
 impl Inputs<'_> {
@@ -60,6 +62,29 @@ impl<'t> Types<'t> {
                 "type_annotation" | "parenthesized_type" => first(node)?,
                 "type_identifier" if self.local.contains_key(text(self.source, node)) => {
                     let declaration = self.local[text(self.source, node)];
+                    self.remaining = self
+                        .remaining
+                        .checked_sub(declaration.byte_range().len())
+                        .ok_or_else(|| {
+                            error(
+                                node,
+                                "Expanded type limit exceeded; simplify the prop types",
+                            )
+                        })?;
+                    validate(self.source, declaration)?;
+                    if declaration.kind() == "interface_declaration" {
+                        field(declaration, "body")?
+                    } else {
+                        field(declaration, "value")?
+                    }
+                }
+                "generic_type"
+                    if node
+                        .child_by_field_name("name")
+                        .is_some_and(|n| self.local.contains_key(text(self.source, n))) =>
+                {
+                    let name = field(node, "name")?;
+                    let declaration = self.local[text(self.source, name)];
                     self.remaining = self
                         .remaining
                         .checked_sub(declaration.byte_range().len())
@@ -135,11 +160,28 @@ impl<'t> Types<'t> {
                 }
                 _ => {
                     let kind = match text(self.source, node) {
+                        "undefined" | "null" => continue,
                         "string" => Kind::Text,
                         "number" => Kind::Number,
                         "boolean" => Kind::Bool,
                         "ReactNode" | "React.ReactNode" | "ReactElement" | "React.ReactElement"
                         | "JSX.Element" => Kind::Slot,
+                        _ if node.kind() == "generic_type"
+                            && node.child_by_field_name("name").is_some_and(|n| {
+                                matches!(
+                                    text(self.source, n),
+                                    "View.Input"
+                                        | "View.Children"
+                                        | "View.Content"
+                                        | "View.Node"
+                                        | "Input"
+                                        | "Children"
+                                        | "Content"
+                                )
+                            }) =>
+                        {
+                            Kind::Slot
+                        }
                         _ if matches!(
                             node.kind(),
                             "type_identifier" | "nested_type_identifier"
@@ -174,7 +216,32 @@ impl<'t> Types<'t> {
     }
 }
 
-fn parameter(function: Node<'_>) -> Result<Option<Node<'_>>, String> {
+fn is_effect_helper<'t>(source: &'t str, param: Node<'t>) -> Option<&'t str> {
+    let pattern = param.child_by_field_name("pattern")?;
+    if pattern.kind() != "identifier" || param.child_by_field_name("value").is_some() {
+        return None;
+    }
+    let name = text(source, pattern);
+    let ty = param.child_by_field_name("type");
+    let typed_helper = ty.is_some_and(|t| {
+        let raw = text(source, t);
+        raw.contains("Html.H") || raw.contains("View.Helper") || raw.contains("View.WithTags")
+    });
+    if typed_helper || (ty.is_none() && name == "h") {
+        Some(name)
+    } else {
+        None
+    }
+}
+
+fn is_empty_object_default(param: Node<'_>) -> bool {
+    let Some(val) = param.child_by_field_name("value") else {
+        return true;
+    };
+    val.kind() == "object" && children(val).next().is_none()
+}
+
+fn parameter<'t>(source: &'t str, function: Node<'t>) -> Result<(Option<&'t str>, Option<Node<'t>>), String> {
     let invalid = || {
         error(
             function,
@@ -184,25 +251,56 @@ fn parameter(function: Node<'_>) -> Result<Option<Node<'_>>, String> {
     let params = function
         .child_by_field_name("parameters")
         .ok_or_else(invalid)?;
-    let mut params = children(params);
-    let Some(param) = params.next() else {
-        return Ok(None);
-    };
-    let pattern = field(param, "pattern")?;
-    if pattern.kind() != "object_pattern"
-        || params.next().is_some()
-        || param.child_by_field_name("value").is_some()
-    {
-        return Err(invalid());
+    let list: Vec<_> = children(params).collect();
+    match list.as_slice() {
+        [] => Ok((None, None)),
+        [only] => {
+            if let Some(helper) = is_effect_helper(source, *only) {
+                return Ok((Some(helper), None));
+            }
+            let pattern = field(*only, "pattern")?;
+            if pattern.kind() != "object_pattern" || only.child_by_field_name("value").is_some() {
+                return Err(invalid());
+            }
+            Ok((None, Some(*only)))
+        }
+        [first_p, second_p] => {
+            let Some(helper) = is_effect_helper(source, *first_p) else {
+                return Err(invalid());
+            };
+            let pattern = field(*second_p, "pattern")?;
+            if pattern.kind() == "object_pattern" && is_empty_object_default(*second_p) {
+                Ok((Some(helper), Some(*second_p)))
+            } else if pattern.kind() == "identifier" {
+                // `Html.component`'s `view: (h, _model) => ...`
+                Ok((Some(helper), None))
+            } else {
+                Err(invalid())
+            }
+        }
+        [first_p, second_p, third_p] => {
+            let Some(helper) = is_effect_helper(source, *first_p) else {
+                return Err(invalid());
+            };
+            if field(*second_p, "pattern")?.kind() != "identifier" {
+                return Err(invalid());
+            }
+            let pattern = field(*third_p, "pattern")?;
+            if pattern.kind() != "object_pattern" || !is_empty_object_default(*third_p) {
+                return Err(invalid());
+            }
+            Ok((Some(helper), Some(*third_p)))
+        }
+        _ => Err(invalid()),
     }
-    Ok(Some(param))
 }
 
 /// Refuse named props types: changing a shared type is not a local function edit.
 pub fn parameters(source: &str, symbol: &str) -> Result<Parameters, String> {
     let tree = tree(source)?;
     let node = function(source, tree.root_node(), symbol)?.node;
-    let param = parameter(node)?
+    let (_, param) = parameter(source, node)?;
+    let param = param
         .ok_or_else(|| error(node, "Destructure props in the component parameter first"))?;
     parameter_ranges(param)
 }
@@ -231,7 +329,14 @@ pub fn variant_parameter(
 ) -> Result<VariantParameter, String> {
     let tree = tree(source)?;
     let node = function(source, tree.root_node(), symbol)?.node;
-    let Some(param) = parameter(node)? else {
+    let (helper, param) = parameter(source, node)?;
+    let Some(param) = param else {
+        if helper.is_some() {
+            return Err(error(
+                node,
+                "Supply a proposedDefinition to add a variant to a 0-prop Effect UI component",
+            ));
+        }
         return Ok(VariantParameter::Empty(
             field(node, "parameters")?.start_byte() + 1,
         ));
@@ -276,7 +381,9 @@ pub(super) fn inputs<'t>(
     function: Node<'t>,
 ) -> Result<Inputs<'t>, String> {
     let mut inputs = Inputs::default();
-    let Some(param) = parameter(function)? else {
+    let (helper, param) = parameter(source, function)?;
+    inputs.helper = helper;
+    let Some(param) = param else {
         return Ok(inputs);
     };
     let pattern = field(param, "pattern")?;
