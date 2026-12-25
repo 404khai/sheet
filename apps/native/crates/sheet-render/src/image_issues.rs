@@ -173,9 +173,9 @@ fn svg_element<'a>(styled: &'a sheet_css::StyledTree, root: usize, i: usize, tag
                 _ => None,
             },
             "opacity" => {
-                let alpha = v.strip_suffix('%').and_then(|s| s.parse::<f32>().ok()).map(|p| p / 100.)
+                let alpha = v.strip_suffix('%').and_then(|s| s.trim().parse::<f32>().ok()).map(|p| p / 100.)
                     .or_else(|| v.parse::<f32>().ok());
-                transparent = alpha.is_some_and(|a| a <= 0.001);
+                transparent = alpha.is_some_and(|a| a.is_finite() && a <= 0.001);
             }
             "fill" | "stroke" | "mask" | "filter" | "clip-path" | "marker" | "marker-start" | "marker-mid" | "marker-end" => {
                 paints.retain(|(property, _)| property != name);
