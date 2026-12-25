@@ -18,17 +18,27 @@ fn pill(t: &Theme, color: rune::Color, text: &'static str, help: String) -> El {
 
 const AWAY: &str = "Sheet on your computer isn’t answering. Keep this page open: your edits are sent once it is back.";
 
+fn cloud_help() -> &'static str { tr!("Sheet on your computer is offline. Cloud edits sync when it reconnects.") }
+
 pub fn button(t: &Theme, s: &App, ed: &Editor) -> El {
     let Some(session) = s.page.as_ref().and_then(|p| p.sessions.get(&ed.design.id)) else { return el() };
     let remote = &session.remote;
+    if remote.conflict {
+        let id = ed.design.id.clone();
+        return ghost(t, "remote/recover", tr!("Recover edits"))
+            .help(tr!("Your computer couldn’t apply some cloud edits. Click to download them as JSON."))
+            .on_press(move |s: &mut App| super::recover(s, &id));
+    }
     let mut others: Vec<_> = remote.guests.iter().filter(|g| g.name != remote.you).map(|g| g.name.as_str()).collect();
     others.sort_unstable();
     others.dedup();
     let (color, text, help) = match (&remote.line, remote.unsaved()) {
-        (Line::Live, n) => (t.success, if n == 0 { "Saved" } else { "Saving…" }, if others.is_empty() { "Edits save to Sheet on your computer.".into() }
+        (_, _) if remote.full => (t.destructive, tr!("Not saved"), tr!("Cloud storage is full or this edit is too large. Keep this page open and reconnect your computer.").into()),
+        (Line::Live, n) if remote.cloud => (t.success, if n == 0 { tr!("Saved to cloud") } else { tr!("Saving…") }, cloud_help().into()),
+        (Line::Live, n) => (t.success, if n == 0 { tr!("Saved") } else { tr!("Saving…") }, if others.is_empty() { tr!("Edits save to Sheet on your computer.").into() }
             else { format!("Edits save to Sheet on your computer. Also open in {}.", others.join(", ")) }),
-        (Line::Opening, _) => (t.muted_fg, "Saving…", "Edits save to Sheet on your computer.".into()),
-        (Line::Reconnecting, _) => (t.destructive, "Offline", AWAY.into()),
+        (Line::Opening, _) => (t.muted_fg, tr!("Saving…"), tr!("Edits save to Sheet on your computer.").into()),
+        (Line::Reconnecting, _) => (t.destructive, tr!("Offline"), AWAY.into()),
     };
     pill(t, color, text, help)
         .children((!others.is_empty()).then(|| row().items_center().gap(3.)
@@ -37,9 +47,11 @@ pub fn button(t: &Theme, s: &App, ed: &Editor) -> El {
 
 /// On the home screen, only while the desktop is away.
 pub fn connection(t: &Theme, s: &App) -> Option<El> {
-    let page = s.page.as_ref().filter(|p| p.line == Line::Reconnecting)?;
+    let page = s.page.as_ref()?;
+    if page.cloud && page.line == Line::Live { return Some(pill(t, t.success, tr!("Cloud"), cloud_help().into())); }
+    if page.line != Line::Reconnecting { return None; }
     let help = if page.unsaved() > 0 { AWAY } else { "Sheet on your computer isn’t answering. Check that it is open; this page reconnects by itself." };
-    Some(pill(t, t.destructive, "Offline", help.into()))
+    Some(pill(t, t.destructive, tr!("Offline"), help.into()))
 }
 
 /// Covers the app until it has something to show, and once this browser may not go on.
@@ -51,10 +63,13 @@ pub fn cover(t: &Theme, page: &Page) -> Option<El> {
             Some(primary(t, "remote/pair", "Pair again").on_press(|_: &mut App| sheet_web::unpair())))
     } else if let Some(session) = opening {
         let away = session.remote.line == Line::Reconnecting;
-        ("Opening the design…", if away { "Sheet on your computer isn’t answering. This page keeps trying.".into() } else { String::new() },
-            Some(ghost(t, "remote/cancel", "Cancel").on_press(|s: &mut App| if let Some(page) = &mut s.page { page.opening = None; })))
+        let notice = if !away { String::new() }
+            else if page.cloud { tr!("This design isn’t available in the cloud yet. Open Sheet on your computer to sync it.").into() }
+            else { tr!("Sheet on your computer isn’t answering. This page keeps trying.").into() };
+        (tr!("Opening the design…"), notice,
+            Some(ghost(t, "remote/cancel", tr!("Cancel")).on_press(|s: &mut App| if let Some(page) = &mut s.page { page.opening = None; })))
     } else if page.line == Line::Opening {
-        ("Opening your designs…", String::new(), None)
+        (tr!("Opening your designs…"), String::new(), None)
     } else {
         return None;
     };

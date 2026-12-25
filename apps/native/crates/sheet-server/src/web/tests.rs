@@ -337,6 +337,47 @@ fn a_code_pairs_one_browser_once_and_nothing_opens_without_it() {
 }
 
 #[test]
+fn only_the_desktop_can_opt_a_seven_day_session_into_sync() {
+    let rig = Rig::new();
+    rig.web.new_code().expect("default code");
+    let code = rig.web.code().expect("shown").0;
+    let body = serde_json::json!({"code": code, "name": "Phone", "sync": true}).to_string();
+    let (status, reader) = request(&rig.web, "POST", "/pair", "", 0, "", body.as_bytes());
+    assert_eq!(status, 200);
+    let credentials: serde_json::Value = serde_json::from_reader(reader).expect("credentials");
+    assert_eq!(credentials["sync"], false);
+    assert!(!rig.browser().sync);
+
+    rig.web.new_code_with_sync(true).expect("sync code");
+    let (status, json) = redeem(&rig.web, &rig.web.code().expect("shown").0, "Laptop");
+    assert_eq!(status, 200);
+    let credentials: serde_json::Value = serde_json::from_str(&json).expect("credentials");
+    let saved = rig.db.paired_browsers().expect("saved").remove(0);
+    assert!(saved.sync);
+    assert_eq!(credentials["sync"], true);
+    assert_eq!(credentials["browserId"], saved.id);
+    assert_eq!(credentials["expiresAt"], saved.created_at + 7 * 86_400_000);
+    assert!(!rig.web.code_sync());
+}
+
+#[test]
+fn expired_sessions_lose_access_and_open_streams_end() {
+    let rig = Rig::new();
+    let mut saved = rig.db.paired_browsers().expect("saved").remove(0);
+    saved.created_at = sheet_db::now_ms() - sheet_db::PairedBrowser::SESSION_MS + 1500;
+    lock(&rig.web.state.browsers)[0] = Arc::new(saved.into());
+    let browser = rig.browser();
+    let mut stream = rig.join(1);
+    event(&mut stream).expect("open");
+    let end = Instant::now() + Duration::from_secs(8);
+    while message(&mut stream, end).is_some() {}
+    assert!(rig.web.browsers().is_empty());
+    assert!(browser.allowed().is_none());
+    assert_eq!(rig.get("/library", ""), 403);
+    assert_eq!(rig.post(&rig.at("edit"), b"").0, 403);
+}
+
+#[test]
 fn a_paired_browser_survives_a_restart_and_a_removed_one_loses_everything() {
     let rig = Rig::new();
     let Rig { path, db, id, web, token, dir } = rig;
@@ -362,6 +403,70 @@ fn a_paired_browser_survives_a_restart_and_a_removed_one_loses_everything() {
     assert_eq!(db.paired_browsers().expect("saved").len(), 1);
     assert_eq!(request(&web, "POST", &format!("/design/{id}/edit"), &other, 2, "", &name).0, 200);
     drop((web, dir));
+}
+
+#[test]
+fn cloud_mirror_sends_unopened_active_designs_without_a_browser_stream() {
+    let rig = Rig::new();
+    rig.insert("<div>After reopening</div>");
+    let expected = rig.db.live_document(&rig.id).expect("design").1;
+    let archived = rig.db.create("Archived").expect("second").id;
+    rig.db.set_archived(&archived, true).expect("archive");
+    let (send, receive) = std::sync::mpsc::sync_channel(2);
+    let cancelled = AtomicBool::new(false);
+    rig.web.state.mirror(send.clone(), &cancelled);
+    assert!(receive.try_recv().is_err());
+    rig.web.set_appearance("blue", "ko");
+    rig.web.new_code_with_sync(true).expect("sync code");
+    assert_eq!(redeem(&rig.web, &rig.web.code().expect("shown").0, "Tablet").0, 200);
+    let state = &rig.web.state;
+    let frames = std::thread::scope(|scope| {
+        scope.spawn(|| state.mirror(send, &cancelled));
+        let frames = [(); 2].map(|_| receive.recv_timeout(Duration::from_secs(5)));
+        cancelled.store(true, Ordering::Release);
+        drop(receive);
+        rig.db.rename(&rig.id, "Done").expect("wake");
+        frames
+    });
+    let [list, snapshot] = frames.map(|msg| {
+        serde_json::from_str::<serde_json::Value>(msg.expect("mirror").to_text().expect("text")).expect("json")
+    });
+    assert_eq!(list["copy"], "/library");
+    let list: Library = serde_json::from_value(list["data"].clone()).expect("library");
+    assert_eq!(list.language, "ko");
+    assert_eq!(list.designs.len(), 1);
+    assert_eq!(list.designs[0].id, rig.id);
+    assert_eq!(snapshot["copy"], rig.at("live"));
+    let event: Update = serde_json::from_value(snapshot["data"].clone()).expect("browser update");
+    assert_eq!(*event.document.expect("document"), *expected);
+    assert!(event.guests.is_none() && event.git.is_none());
+}
+
+#[test]
+fn paired_pages_receive_language_changes_without_a_design_edit() {
+    let rig = Rig::new();
+    rig.web.set_appearance("blue", "en");
+    let (status, mut list) = request(&rig.web, "GET", "/library", &rig.token, 1, "", b"");
+    assert_eq!(status, 200);
+    let mut receive = || {
+        let text = message(&mut list, Instant::now() + Duration::from_secs(5)).expect("list");
+        serde_json::from_str::<Library>(&text).expect("library").language
+    };
+    assert_eq!(receive(), "en");
+    for language in ["ja", "ko", "zh-Hans", "en"] {
+        rig.web.set_appearance("blue", language);
+        assert_eq!(receive(), language);
+    }
+}
+
+#[test]
+fn create_accepts_a_bounded_browser_preview_but_creates_an_empty_design() {
+    let rig = Rig::new();
+    let create = |n| serde_json::json!({"id":"design_preview","name":"New","document":{"preview":"x".repeat(n)}}).to_string();
+    assert_eq!(rig.post("/designs", create(33 * 1024).as_bytes()).0, 413);
+    assert_eq!(rig.post("/designs", create(25 * 1024).as_bytes()).0, 200);
+    let (_, doc) = rig.db.live_document("design_preview").expect("design");
+    assert_eq!(doc.node_count(), 0);
 }
 
 #[test]

@@ -10,22 +10,22 @@ sheet-css = { workspace = true }
 sheet-layout = { workspace = true }
 sheet-shaders = { workspace = true }
 rune = { workspace = true }
+rune-host = { workspace = true, features = ["cpu-boot"] }
+sheet-db = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rune = { workspace = true, features = ["default"] }
-rune-host = { workspace = true, features = ["cpu-boot"] }
 rune-image = { workspace = true }
 rune-staging = { workspace = true }
 rayon = "1.12"
-sheet-db = { workspace = true }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+image = { version = "0.25", default-features = false, features = ["gif"] }
 webp = { version = "0.3.1", default-features = false }
 ureq = "2.12"
 
 # Pictures a person pastes or uploads are read in the page.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = "0.4"
-image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 sheet-appkit = { workspace = true }

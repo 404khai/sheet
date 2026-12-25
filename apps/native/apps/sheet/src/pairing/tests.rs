@@ -42,6 +42,27 @@ fn pair_sits_beside_search_and_its_code_ends_with_the_panel() {
 }
 
 #[test]
+fn cloud_sync_applies_only_to_the_replacement_code() {
+    let dir = tempfile::tempdir().expect("data");
+    let (mut app, path) = app(&dir);
+    app.pairing.phase = live(&path);
+    let mut rt = rune::Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
+    rt.frame(0.);
+    rt.click("home/pair");
+    rt.settle_all();
+    rt.frame(0.1);
+    let sync = |s: &App| matches!(&s.pairing.phase, Phase::Live(web) if web.code_sync());
+    let first = code(&rt.state).expect("code");
+    assert!(!sync(&rt.state));
+    rt.click("pair/sync");
+    rt.frame(0.2);
+    assert!(sync(&rt.state));
+    assert_ne!(first, code(&rt.state).expect("replacement"));
+    rt.click("pair/new-code");
+    assert!(!sync(&rt.state));
+}
+
+#[test]
 fn clicking_the_code_copies_only_the_live_code_and_retires_it_safely() {
     let dir = tempfile::tempdir().expect("data");
     let (mut app, path) = app(&dir);

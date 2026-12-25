@@ -196,6 +196,8 @@ pub struct Library {
     #[serde(default)]
     pub public: Vec<String>,
     pub accent: String,
+    #[serde(default)]
+    pub language: String,
 }
 
 /// What makes a database a page's copy: the edits it owes the owner, by design, and the list of

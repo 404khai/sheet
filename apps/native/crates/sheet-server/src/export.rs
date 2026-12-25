@@ -1,5 +1,4 @@
-//! One file a design exports to. A browser cannot draw every format itself, so its page sends
-//! the same request to the owner's desktop.
+//! One file a design exports to, on the desktop or from the browser's copy.
 
 use std::sync::Arc;
 
@@ -86,13 +85,12 @@ impl Request {
             Format::Webp => drawn(ImageFormat::Webp),
             Format::Svg => sheet_render::vector::svg(doc.clone(), &capture(ImageFormat::Png)).map(|v| v.svg.into_bytes()).map_err(|e| e.to_string()),
             Format::Pdf => sheet_render::vector::pdf(doc.clone(), &capture(ImageFormat::Jpeg)).map_err(|e| e.to_string()),
-            Format::Html => {
-                let options = web_export::Options { embed_fonts: self.embed_fonts, full_css: false };
-                web_export::export(db, doc, root, sheet_model::code::Styling::Inline, web_export::Target::Html, options).map(|e| e.code.into_bytes())
-            }
-            Format::EffectUi => {
-                let options = web_export::Options { embed_fonts: false, full_css: false };
-                web_export::export(db, doc, root, sheet_model::code::Styling::Inline, web_export::Target::EffectUi, options).map(|e| e.code.into_bytes())
+            Format::Html | Format::EffectUi => {
+                let html = self.format == Format::Html;
+                let target = if html { web_export::Target::Html } else { web_export::Target::EffectUi };
+                let options = web_export::Options { embed_fonts: html && self.embed_fonts, full_css: false };
+                let cache = cfg!(target_arch = "wasm32").then_some(images);
+                web_export::export_with_images(db, doc, root, sheet_model::code::Styling::Inline, target, options, cache).map(|e| e.code.into_bytes())
             }
             Format::Json => serde_json::to_vec_pretty(&**doc).map_err(|e| e.to_string()),
         }

@@ -16,6 +16,7 @@ pub(super) struct Code {
     pub(super) text: String,
     made: Instant,
     wrong: u8,
+    sync: bool,
 }
 
 /// A browser that may open and change this library.
@@ -23,7 +24,8 @@ pub struct Browser {
     pub id: String,
     pub name: String,
     pub created_at: i64,
-    hash: Vec<u8>,
+    pub sync: bool,
+    pub(super) hash: Vec<u8>,
     removed: AtomicBool,
     pub(super) streams: AtomicUsize,
     /// Held while an edit is saved. Removing the browser waits for it, so none is saved afterwards.
@@ -32,7 +34,7 @@ pub struct Browser {
 
 impl From<PairedBrowser> for Browser {
     fn from(b: PairedBrowser) -> Self {
-        Self { id: b.id, name: b.name, created_at: b.created_at, hash: b.token_hash, removed: AtomicBool::new(false), streams: AtomicUsize::new(0), saving: Mutex::default() }
+        Self { id: b.id, name: b.name, created_at: b.created_at, sync: b.sync, hash: b.token_hash, removed: AtomicBool::new(false), streams: AtomicUsize::new(0), saving: Mutex::default() }
     }
 }
 
@@ -40,12 +42,25 @@ impl Browser {
     /// Whether a page of it is open now.
     pub fn connected(&self) -> bool { self.streams.load(Ordering::Acquire) > 0 }
 
-    pub(super) fn removed(&self) -> bool { self.removed.load(Ordering::Acquire) }
+    pub(super) fn expires_at(&self) -> i64 { self.created_at.saturating_add(PairedBrowser::SESSION_MS) }
+
+    pub(super) fn ended(&self) -> bool { self.removed.load(Ordering::Acquire) || sheet_db::now_ms() >= self.expires_at() }
 
     /// Permission to save, for as long as the guard is held.
     pub(super) fn allowed(&self) -> Option<MutexGuard<'_, ()>> {
+        self.allowed_at(None)
+    }
+
+    pub(super) fn allowed_at(&self, accepted: Option<i64>) -> Option<MutexGuard<'_, ()>> {
         let saving = lock(&self.saving);
-        (!self.removed()).then_some(saving)
+        if self.removed.load(Ordering::Acquire) { return None; }
+        let now = sheet_db::now_ms();
+        let valid = match accepted {
+            None => now < self.expires_at(),
+            Some(at) => self.sync && (self.created_at..self.expires_at()).contains(&at)
+                && (now - PairedBrowser::REPLAY_MS..=now).contains(&at),
+        };
+        valid.then_some(saving)
     }
 }
 
@@ -60,10 +75,16 @@ struct Asked {
 impl Web {
     /// A new code for one browser. The one before it stops working.
     pub fn new_code(&self) -> Result<(), String> {
+        self.new_code_with_sync(false)
+    }
+
+    pub fn code_sync(&self) -> bool { lock(&self.state.code).as_ref().is_some_and(|c| c.sync) }
+
+    pub fn new_code_with_sync(&self, sync: bool) -> Result<(), String> {
         let mut bytes = [0; 8];
         getrandom::getrandom(&mut bytes).map_err(|_| "This computer gave no random numbers. Restart Sheet and try again.")?;
         let text = bytes.iter().map(|b| char::from(LETTERS[usize::from(b % 32)])).collect();
-        *lock(&self.state.code) = Some(Code { text, made: Instant::now(), wrong: 0 });
+        *lock(&self.state.code) = Some(Code { text, made: Instant::now(), wrong: 0, sync });
         Ok(())
     }
 
@@ -78,7 +99,9 @@ impl Web {
     pub fn end_code(&self) { *lock(&self.state.code) = None; }
 
     /// The paired browsers, newest first.
-    pub fn browsers(&self) -> Vec<Arc<Browser>> { lock(&self.state.browsers).clone() }
+    pub fn browsers(&self) -> Vec<Arc<Browser>> {
+        lock(&self.state.browsers).iter().filter(|b| !b.ended()).cloned().collect()
+    }
 
     /// Ends everything the browser `id` has open. It needs a new code to come back.
     pub fn remove(&self, id: &str) -> Result<(), String> {
@@ -98,25 +121,27 @@ impl Web {
 impl State {
     pub(super) fn authorized(&self, req: &Request) -> Option<Arc<Browser>> {
         let hash = hash(header(req, "Authorization")?.strip_prefix("Bearer ")?);
-        lock(&self.browsers).iter().find(|b| b.hash == hash).cloned()
+        lock(&self.browsers).iter().find(|b| b.hash == hash && !b.ended()).cloned()
     }
 
     pub(super) fn pair(self: &Arc<Self>, req: Request) {
         self.apart(Slot::take(&PAIRING, PAIRINGS), req, |state, req| {
             let asked: Asked = serde_json::from_slice(&body(req, 1024)?).map_err(|_| error(400))?;
-            state.redeem(&asked.code).map_err(|why| refused(403, why))?;
+            let sync = state.redeem(&asked.code).map_err(|why| refused(403, why))?;
             let name: String = asked.name.chars().filter(|c| !c.is_control()).take(60).collect();
             let name = if name.trim().is_empty() { "Browser" } else { name.trim() };
             let token = random_key().map_err(|e| refused(503, &e))?;
-            let paired = Db::open_worker(&state.path).and_then(|db| db.pair_browser(name, &hash(&token)))
+            let paired = Db::open_worker(&state.path).and_then(|db| db.pair_browser_with_sync(name, &hash(&token), sync))
                 .map_err(|_| refused(503, "Sheet could not save this browser. Make a new code and try again."))?;
-            lock(&state.browsers).insert(0, Arc::new(paired.into()));
-            Ok(reply(200, "application/json", format!("{{\"token\":\"{token}\"}}").into_bytes()))
+            let browser = Arc::new(Browser::from(paired));
+            let credentials = serde_json::json!({ "token": token, "expiresAt": browser.expires_at(), "browserId": browser.id, "sync": sync });
+            lock(&state.browsers).insert(0, browser);
+            Ok(reply(200, "application/json", credentials.to_string().into_bytes()))
         });
     }
 
     /// Uses up the code when `typed` is it.
-    fn redeem(&self, typed: &str) -> Result<(), &'static str> {
+    fn redeem(&self, typed: &str) -> Result<bool, &'static str> {
         const OVER: &str = "That code has expired. Click Pair in Sheet on your computer for a new one.";
         let typed: String = typed.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect();
         let mut held = lock(&self.code);
@@ -130,8 +155,9 @@ impl State {
             if code.wrong >= TRIES { *held = None; }
             return Err("That code doesn’t match. Check it in Sheet on your computer.");
         }
+        let sync = code.sync;
         *held = None;
-        Ok(())
+        Ok(sync)
     }
 
     #[cfg(test)]

@@ -34,18 +34,37 @@ impl State {
 
     pub(super) fn edit(self: &Arc<Self>, browser: Arc<Browser>, id: &str, req: Request) {
         let id = id.to_owned();
-        self.apart(Slot::take(&WRITING, WRITERS), req, move |state, req| state.save(&browser, &id, req));
+        self.apart(Slot::take(&WRITING, WRITERS), req, move |state, req| {
+            let bytes = body(req, MAX_EDIT).map_err(|reply| if reply.status_code().0 == 413 {
+                refused(413, "This edit is larger than 64 MB. Add smaller pictures, or fewer at a time.")
+            } else { reply })?;
+            state.save(&browser, &id, bytes, None)
+        });
     }
 
-    fn save(&self, browser: &Browser, id: &str, req: &mut Request) -> Result<Reply, Reply> {
-        let too_big = || refused(413, "This edit is larger than 64 MB. Add smaller pictures, or fewer at a time.");
-        let body = body(req, MAX_EDIT).map_err(|reply| if reply.status_code().0 == 413 { too_big() } else { reply })?;
+    pub(super) fn replay(&self, replay: &relay::Replay, path: &str, bytes: Vec<u8>) -> Result<Reply, Reply> {
+        let browser = lock(&self.browsers).iter().find(|b| b.id == replay.browser_id).cloned().ok_or_else(|| error(403))?;
+        drop(browser.allowed_at(Some(replay.accepted_at)).ok_or_else(|| error(403))?);
+        if path == "/designs" { return self.replay_library(&browser, replay, None, &bytes); }
+        let (id, action) = path.strip_prefix("/design/").and_then(|p| p.split_once('/'))
+            .filter(|(id, _)| valid_id(id)).ok_or_else(|| error(403))?;
+        match action {
+            "edit" => {
+                let _slot = Slot::take(&WRITING, WRITERS).ok_or_else(busy)?;
+                self.save(&browser, id, bytes, Some(replay.accepted_at))
+            }
+            "delete" | "visibility" => self.replay_library(&browser, replay, Some((id, action)), &bytes),
+            _ => Err(error(403)),
+        }
+    }
+
+    fn save(&self, browser: &Browser, id: &str, body: Vec<u8>, accepted: Option<i64>) -> Result<Reply, Reply> {
         let out = Outgoing::decode(&body).map_err(|e| refused(400, &e.to_string()))?;
         drop(body);
         let db = Db::open_worker(&self.path).map_err(|_| busy())?;
         let design = self.design(&db, id).map_err(failed)?;
         // Removing the browser while an edit arrived stops the edit too.
-        let saving = browser.allowed().ok_or_else(|| error(403))?;
+        let saving = browser.allowed_at(accepted).ok_or_else(|| error(403))?;
         // Comments are the owner's own, here as on the desktop.
         let author = if matches!(out.edit, Edit::Comment { .. } | Edit::Reply { .. }) { "user".to_owned() } else { format!("guest:{}", browser.name) };
         match db.apply_outgoing(id, &out, &author) {
