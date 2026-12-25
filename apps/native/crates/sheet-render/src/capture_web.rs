@@ -60,7 +60,7 @@ pub fn thumbnail_prepared(_: Arc<Document>, _: (StyledTree, Layout, DisplayLists
     Err(CaptureError::Unavailable)
 }
 
-pub fn box_pixels(_: &Document, _: &StyledTree, _: &Layout, _: &crate::Images, _: usize, _: bool, _: f32) -> Option<rune::Pixels> {
+pub fn box_pixels(_: &Document, _: &StyledTree, _: &Layout, _: &crate::Images, _: usize, _: rune::Color, _: rune::Env) -> Option<rune::Pixels> {
     None
 }
 

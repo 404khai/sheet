@@ -2015,17 +2015,20 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     // Only cache frames into offscreen textures when the visible set fits inside Rune's
     // layer cache budget; caching hundreds of zoomed-out frames thrashes GPU memory.
     let allow_cache = lod.is_none() && visible.len() <= 24;
-    let allow_raster = raster_allowed && ed.frame_cache.enabled() && allow_cache
-        && playing.is_none() && ed.motion_frame.is_none();
-    let raster_scale = frame_cache::zoom_tier(effective_zoom) * scale;
+    let raster_tier = frame_cache::zoom_tier(effective_zoom).filter(|_| raster_allowed && ed.frame_cache.enabled()
+        && allow_cache && playing.is_none() && ed.motion_frame.is_none());
+    let allow_raster = raster_tier.is_some();
+    let raster_scale = raster_tier.unwrap_or(1.0) * scale;
     let raster_gen = ed.frame_cache.generation();
+    let raster_stage = rune::Color { a: 1.0, ..t.canvas.mix(stage, stage.a) };
+    let stage_bits = [raster_stage.r, raster_stage.g, raster_stage.b].map(f32::to_bits);
     let frame_gens_sum = ed.frame_gens.values().copied().fold(0u64, u64::wrapping_add);
     let world_version = (
         (&ed.design.id, &ed.page, ed.canvas_gen, frame_gens_sum),
         (ed.live_root.as_deref(), ed.live_gen, ed.motion_root.as_deref(), ed.motion_gen),
         (selected.as_deref(), &dragged, lifted, &edited, playing.as_ref().and_then(|p| p.as_deref())),
         (lod.map(f32::to_bits), allow_cache, visible_hash, visible.len(), t.dark, scale.to_bits(), ed.agent_motion.has_reveal()),
-        allow_raster.then_some((raster_scale.to_bits(), raster_gen)),
+        allow_raster.then_some((raster_scale.to_bits(), raster_gen, stage_bits)),
     );
     let world = memo("canvas/world", world_version, || {
         let mut lists = ed.take_display_lists(&paint);
@@ -2078,13 +2081,13 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
             let version = (
                 (&ed.design.id, &ed.page, ed.canvas_gen, frame_gen, live_gen, motion_gen, holds_selection, t.dark, (lifting, editing)),
                 (scale.to_bits(), lod.map(f32::to_bits), cache_frame),
-                use_raster.then_some((raster_scale.to_bits(), raster_gen)),
+                use_raster.then_some((raster_scale.to_bits(), raster_gen, stage_bits)),
             );
             let paint_awaits = &ed.paint_awaits;
             let lists = &mut lists;
             let raster_key = use_raster.then(|| FrameKey {
                 design: ed.design.id.clone(), page: ed.page.clone(), frame: key.clone(),
-                canvas_gen: ed.canvas_gen, frame_gen, dark: t.dark,
+                canvas_gen: ed.canvas_gen, frame_gen, dark: t.dark, stage: raster_stage,
             });
             let source = || Source {
                 doc: doc.clone(), styled: styled.clone(), layout: layout.clone(), images: ed.images.clone(),
@@ -2096,6 +2099,8 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                     ed.frame_cache.request(frame.clone(), raster_scale, r, source);
                     let [x, y, w, h] = rect;
                     let mut raster = el().absolute(x, y).size(w, h).pixels(&px);
+                    let text = frame_cache::frame_text(paint.styled, paint.layout, r);
+                    if !text.is_empty() { raster = raster.label(text); }
                     if let Some(id) = id {
                         let style = &paint.styled.nodes[paint.layout.boxes[r].styled].style;
                         raster = wrap(id, rect, frame_cache::clips(style), raster);

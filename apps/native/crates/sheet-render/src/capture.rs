@@ -180,12 +180,14 @@ pub fn thumbnail_prepared(doc: Arc<Document>, prepared: (StyledTree, Layout, Dis
     Ok(Some(rune::Pixels::from_rgba(pw, ph, pixels)))
 }
 
-/// Renders one laid-out box and its descendants to straight-alpha pixels, without a window
-/// or a stage backdrop. Returns `None` for an undrawable box, unsettled images or GPU failure.
+/// Renders one laid-out box and its descendants to straight-alpha pixels, without a window.
+/// `stage` is only the color a backdrop blur picks up from around the box. Returns `None` for
+/// an undrawable box, unsettled images, WARP or GPU failure.
 pub fn box_pixels(
     doc: &Document, styled: &StyledTree, layout: &Layout, images: &crate::Images,
-    root: usize, dark: bool, scale: f32,
+    root: usize, stage: Color, env: rune::Env,
 ) -> Option<rune::Pixels> {
+    let scale = env.scale;
     let [x, y, w, h] = layout.boxes.get(root)?.rect;
     let (pw, ph) = ((w * scale).ceil(), (h * scale).ceil());
     if !scale.is_finite() || scale <= 0.0 || !(1.0..=4096.0).contains(&pw)
@@ -199,13 +201,38 @@ pub fn box_pixels(
         crate::Images::awaiting(|| paint.boxed(root, [x, y], &|_| None))
     });
     if awaits || failed { return None; }
-    let mut rt = Runtime::new(content?, |content, _| content.clone(), (w, h), rune::Env::new(dark, scale));
+    // Device pixels drawn around the box: as far as its widest backdrop blur samples.
+    let pad = (blur_reach(styled, layout, root) * scale).ceil();
+    let (dw, dh) = (pw + 2.0 * pad, ph + 2.0 * pad);
+    if dw.max(dh) > MAX_SIDE as f32 { return None; }
+    let margin = pad / scale;
+    let mut view = el().size(dw / scale, dh / scale).child(el().absolute(margin, margin).size(w, h).child(content?));
+    if pad > 0.0 { view = view.fill(stage); }
+    let mut rt = Runtime::new(view, |view, _| view.clone(), (dw / scale, dh / scale), env);
     rt.set_transparent(true);
     let gpu = gpu().ok()?;
-    let (pw, ph) = (pw as u32, ph as u32);
-    let mut rgba = draw_gpu_pixels(&gpu, pw, ph, &mut rt)?;
+    if skip_warp(&gpu) { return None; }
+    let (pw, ph, pad) = (pw as u32, ph as u32, pad as usize);
+    let mut rgba = draw_gpu_pixels(&gpu, dw as u32, dh as u32, &mut rt)?;
+    if pad > 0 {
+        let (row, line) = (dw as usize * 4, pw as usize * 4);
+        rgba = rgba.chunks_exact(row).skip(pad).take(ph as usize).flat_map(|r| &r[pad * 4..pad * 4 + line]).copied().collect();
+    }
     straight_alpha(&mut rgba);
     Some(rune::Pixels::from_rgba(pw, ph, rgba))
+}
+
+/// How far outside a box the backdrop blurs in it sample, in CSS px: Rune reads 3σ + 2.
+fn blur_reach(styled: &StyledTree, layout: &Layout, root: usize) -> f32 {
+    let mut reach = 0.0_f32;
+    let mut stack = vec![root];
+    while let Some(i) = stack.pop() {
+        let b = &layout.boxes[i];
+        let blur = if b.anonymous { 0.0 } else { styled.nodes[b.styled].style.backdrop_blur() };
+        if blur > 0.0 { reach = reach.max(3.0 * blur + 2.0); }
+        stack.extend(&b.children);
+    }
+    reach
 }
 
 fn straight_alpha(pixels: &mut [u8]) {
@@ -547,14 +574,19 @@ struct Drawn {
     on_gpu: bool,
 }
 
+/// Whether `gpu` is WARP. Newer Windows' WARP draws shaders, but a page can crash it inside
+/// `d3d10warp.dll`, so no page is drawn on it.
+fn skip_warp(gpu: &Arc<Gpu>) -> bool {
+    let warp = sheet_shaders::gpu::is_warp(gpu);
+    // Keep it for the next capture's shaders. Polling starts wgpu's thread locals, which
+    // `retain_gpu` needs first, and shows whether the device is still there.
+    if warp && gpu.device.poll(wgpu::PollType::Poll).is_ok() && !gpu.is_lost() { retain_gpu(gpu); }
+    warp
+}
+
 /// The frame's pixels from `gpu`, or painted on the CPU when there is none, it is WARP, or it was lost.
 fn draw_pixels<S: 'static>(gpu: Option<&Arc<Gpu>>, width: u32, height: u32, rt: &mut Runtime<S>, transparent: bool) -> Result<Drawn, CaptureError> {
-    // Newer Windows' WARP draws shaders, but a page can crash it inside `d3d10warp.dll`.
-    if let Some(gpu) = gpu.filter(|gpu| sheet_shaders::gpu::is_warp(gpu)) {
-        // Keep it for the next capture's shaders. Polling starts wgpu's thread locals, which
-        // `retain_gpu` needs first, and shows whether the device is still there.
-        if gpu.device.poll(wgpu::PollType::Poll).is_ok() && !gpu.is_lost() { retain_gpu(gpu); }
-    } else if let Some(gpu) = gpu {
+    if let Some(gpu) = gpu.filter(|gpu| !skip_warp(gpu)) {
         if let Some(rgba) = draw_gpu_pixels(gpu, width, height, rt) { return Ok(Drawn { rgba, approximate: false, on_gpu: true }); }
         eprintln!("[sheet] the GPU was lost during a capture; drawing it on the CPU");
     }

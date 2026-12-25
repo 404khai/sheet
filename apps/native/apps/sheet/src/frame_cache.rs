@@ -2,8 +2,8 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
 
-use rune::Pixels;
-use sheet_css::{StyledTree, style::Overflow};
+use rune::{Color, Pixels};
+use sheet_css::{ComputedStyle, StyledTree, paint::Blend, style::Overflow};
 use sheet_layout::{Content, Layout};
 use sheet_model::{Document, frames::DeviceFrame};
 use sheet_render::{Images, Paint};
@@ -12,7 +12,7 @@ pub(crate) const PIXEL_BUDGET: usize = 16 * 1024 * 1024;
 const ENTRY_LIMIT: usize = 48;
 const QUEUE_LIMIT: usize = 24;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FrameKey {
     pub design: String,
     pub page: Option<String>,
@@ -20,9 +20,18 @@ pub(crate) struct FrameKey {
     pub canvas_gen: u64,
     pub frame_gen: u64,
     pub dark: bool,
+    /// The canvas color behind the frame, which its backdrop blurs pick up.
+    pub stage: Color,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl FrameKey {
+    /// Whether both name one frame, whatever version of it.
+    fn same_frame(&self, other: &Self) -> bool {
+        (&self.design, &self.page, &self.frame) == (&other.design, &other.page, &other.frame)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 struct Key {
     frame: FrameKey,
     scale: u32,
@@ -58,7 +67,7 @@ impl Worker {
             while let Ok(Job { key, source, root }) = queue.recv() {
                 let pixels = sheet_render::capture::box_pixels(
                     &source.doc, &source.styled, &source.layout, &source.images, root,
-                    key.frame.dark, f32::from_bits(key.scale),
+                    key.frame.stage, rune::Env::new(key.frame.dark, f32::from_bits(key.scale)),
                 );
                 if done.send((key, pixels)).is_err() { break; }
                 wake();
@@ -103,9 +112,9 @@ impl FrameCache {
 
     pub fn get(&self, frame: &FrameKey, scale: f32) -> Option<Pixels> {
         let mut state = self.state.borrow_mut();
-        let matches = |(key, pixels): &Raster| &key.frame == frame && pixels.is_some();
-        let exact = state.rasters.iter().rposition(|entry| matches(entry) && entry.0.scale == scale.to_bits());
-        let index = exact.or_else(|| state.rasters.iter().rposition(matches))?;
+        // A tier that failed is found here too, so the frame draws live instead of blurred.
+        let exact = state.rasters.iter().rposition(|(key, _)| &key.frame == frame && key.scale == scale.to_bits());
+        let index = exact.or_else(|| state.rasters.iter().rposition(|(key, pixels)| &key.frame == frame && pixels.is_some()))?;
         let entry = state.rasters.remove(index)?;
         let pixels = entry.1.clone();
         state.rasters.push_back(entry);
@@ -116,7 +125,8 @@ impl FrameCache {
         let Some(wake) = &self.wake else { return };
         let mut state = self.state.borrow_mut();
         let key = Key { frame, scale: scale.to_bits() };
-        if state.pending.contains(&key) || state.rasters.iter().any(|entry| entry.0 == key) {
+        // One raster at a time per frame: the redraw after it asks for the version shown then.
+        if state.pending.iter().any(|pending| pending.frame.same_frame(&key.frame)) || state.rasters.iter().any(|entry| entry.0 == key) {
             return;
         }
         if state.worker.is_none() {
@@ -134,6 +144,12 @@ impl FrameCache {
         let mut changed = false;
         while let Some(result) = state.worker.as_ref().and_then(|worker| worker.results.try_recv().ok()) {
             state.pending.retain(|key| key != &result.0);
+            let frame = &result.0.frame;
+            state.rasters.retain(|(key, pixels)| {
+                let keep = &key.frame == frame || !key.frame.same_frame(frame);
+                if !keep { state.pixels -= pixel_count(pixels); }
+                keep
+            });
             state.pixels += pixel_count(&result.1);
             state.rasters.push_back(result);
             while state.pixels > PIXEL_BUDGET || state.rasters.len() > ENTRY_LIMIT {
@@ -154,11 +170,10 @@ fn pixel_count(pixels: &Option<Pixels>) -> usize {
     })
 }
 
-pub(crate) fn zoom_tier(zoom: f32) -> f32 {
-    if zoom <= 0.625 { 0.5 }
-    else if zoom <= 1.25 { 1.0 }
-    else if zoom <= 2.5 { 2.0 }
-    else { 4.0 }
+/// The scale a frame is rastered at for `zoom`, or `None` when it is too close for a raster
+/// to look sharp.
+pub(crate) fn zoom_tier(zoom: f32) -> Option<f32> {
+    [0.5, 1.0, 2.0, 4.0].into_iter().find(|tier| zoom <= tier * 1.25)
 }
 
 pub(crate) fn raster_size([_, _, w, h]: [f32; 4], scale: f32) -> Option<usize> {
@@ -167,23 +182,24 @@ pub(crate) fn raster_size([_, _, w, h]: [f32; 4], scale: f32) -> Option<usize> {
         .then_some((w * h) as usize)
 }
 
-pub(crate) fn clips(style: &sheet_css::style::ComputedStyle) -> bool {
+pub(crate) fn clips(style: &ComputedStyle) -> bool {
     style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible
 }
 
 pub(crate) fn eligible(paint: &Paint<'_>, root: usize) -> bool {
     let b = &paint.layout.boxes[root];
     let style = &paint.styled.nodes[b.styled].style;
+    let blends = |style: &ComputedStyle| style.effects.as_deref().is_some_and(|fx| fx.blend != Blend::Normal);
     // A root backdrop is painted before its own fill, unlike a descendant's backdrop.
-    if !style.transforms().is_empty() || style.backdrop_blur() > 0.0 {
+    if !style.transforms().is_empty() || style.backdrop_blur() > 0.0 || blends(style) {
         return false;
     }
     let [rx, ry, rw, rh] = b.rect;
     let opaque_backdrop = clips(style) && style.background_color.a >= 0.999 && style.opacity >= 0.999
         && style.radius.iter().all(|r| r.fixed() == Some(0.0));
     let (mut backdrop, mut blur, mut image) = (false, false, false);
-    let mut stack = vec![root];
-    while let Some(i) = stack.pop() {
+    let mut stack = vec![(root, false)];
+    while let Some((i, mut moved)) = stack.pop() {
         let b = &paint.layout.boxes[i];
         let node = &paint.styled.nodes[b.styled];
         if !b.anonymous {
@@ -193,10 +209,15 @@ pub(crate) fn eligible(paint: &Paint<'_>, root: usize) -> bool {
             {
                 return false;
             }
+            // Without an opaque root, a blended layer mixes with the canvas behind the frame.
+            if blends(&node.style) && !opaque_backdrop {
+                return false;
+            }
+            moved |= !node.style.transforms().is_empty();
             if let Some(fx) = &node.style.effects {
                 if fx.backdrop_blur > 0.0 {
                     let [bx, by, bw, bh] = b.rect;
-                    if !opaque_backdrop || [bx - rx, by - ry, (rx + rw) - (bx + bw), (ry + rh) - (by + bh)]
+                    if moved || !opaque_backdrop || [bx - rx, by - ry, (rx + rw) - (bx + bw), (ry + rh) - (by + bh)]
                         .into_iter().any(|inset| inset < fx.backdrop_blur)
                     {
                         return false;
@@ -207,9 +228,28 @@ pub(crate) fn eligible(paint: &Paint<'_>, root: usize) -> bool {
             }
         }
         image |= matches!(b.content, Content::Image { .. });
-        stack.extend(&b.children);
+        stack.extend(b.children.iter().map(|&child| (child, moved)));
     }
     backdrop || (blur && image)
+}
+
+/// The words a frame shows, one text box per line, for the screen readers its raster hides
+/// them from. Text cut off by a limit is read whole.
+pub(crate) fn frame_text(styled: &StyledTree, layout: &Layout, root: usize) -> String {
+    let mut lines = Vec::new();
+    let mut stack = vec![root];
+    while let Some(i) = stack.pop() {
+        let b = &layout.boxes[i];
+        let style = &styled.nodes[b.styled].style;
+        if !b.anonymous && (!style.visible || style.opacity <= 0.001) { continue; }
+        if let Content::Text(run) | Content::Field(run) = &b.content
+            && !run.is_blank()
+        {
+            lines.push(run.text.trim());
+        }
+        stack.extend(b.children.iter().rev());
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]

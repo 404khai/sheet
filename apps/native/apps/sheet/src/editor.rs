@@ -1756,6 +1756,8 @@ impl Editor {
         self.paint_awaits.set(false);
         self.canvas_gen = cached.canvas_gen;
         self.frame_gens = cached.frame_gens;
+        // Going back to an earlier generation lets the next layout repeat one already rastered.
+        self.frame_cache.clear();
         self.laid_out(false);
         true
     }
@@ -5762,7 +5764,9 @@ mod tests {
         ed.set_page(None);
         let page1_layout = ed.layout.clone();
         let page1_gen = ed.canvas_gen;
+        let rasters = ed.frame_cache.generation();
         ed.set_page(page2.clone());
+        assert!(ed.frame_cache.generation() > rasters, "a restored generation drops the frame rasters");
         assert!(Arc::ptr_eq(&ed.layout, &page2_layout), "page 2 should reuse its cached layout");
         assert_eq!(ed.canvas_gen, page2_gen, "page 2 should keep its canvas_gen for memo hits");
         ed.set_page(None);
