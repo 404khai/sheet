@@ -61,6 +61,39 @@ fn phosphor_variant_edits_leave_custom_artwork_intact() {
     assert!(crate::variant_operations(&doc, &id, Variant::Fill).is_err());
 }
 
+#[test]
+fn replacing_the_same_glyph_refuses_custom_path_opacity() {
+    use crate::{Library::Phosphor, Options, Variant};
+    use sheet_model::{Document, Node, Operation, Transaction};
+    let mut nodes = crate::nodes(Phosphor, "heart", &Options::default()).expect("heart");
+    let id = nodes[0].id().to_owned();
+    let Node::Element(path) = &mut nodes[1] else { panic!("path") };
+    path.attributes.insert("opacity".into(), "0.8".into());
+    let doc = Document::empty("d", "D", 0.0)
+        .apply(&Transaction::new("Insert", nodes.into_iter().map(|node| Operation::NodeInsert { node }).collect())).expect("insert").document;
+    let result = crate::replace_operations(&doc, &id, Phosphor, "Heart", Variant::Duotone);
+    assert!(result.expect_err("edited path").contains("customized shapes"));
+}
+
+#[test]
+fn replacing_an_icon_preserves_its_explicit_paint_and_undo() {
+    use crate::{Library::{Hugeicons, Lucide, Phosphor}, Options, Variant};
+    use sheet_model::{Document, Node, Operation, Transaction};
+    let mut nodes = crate::nodes(Lucide, "heart", &Options::default()).expect("heart");
+    let id = nodes[0].id().to_owned();
+    let Node::Element(svg) = &mut nodes[0] else { panic!("svg") };
+    svg.attributes.insert("stroke".into(), "#ff0000".into());
+    let mut doc = Document::empty("d", "D", 0.0)
+        .apply(&Transaction::new("Insert", nodes.into_iter().map(|node| Operation::NodeInsert { node }).collect())).expect("insert").document;
+    for (lib, paint) in [(Lucide, "stroke"), (Phosphor, "fill"), (Hugeicons, "stroke")] {
+        let ops = crate::replace_operations(&doc, &id, lib, "star", Variant::Regular).expect("replace");
+        let applied = doc.apply(&Transaction::new("Replace", ops)).expect("apply");
+        assert_eq!(applied.document.element(&id).expect("same root").attributes[paint], "#ff0000");
+        assert_eq!(applied.document.apply(&applied.inverse).expect("undo").document.nodes, doc.nodes);
+        doc = applied.document;
+    }
+}
+
 mod custom_svg {
     use crate::svg::{SvgError, custom_nodes, looks_like_svg, parse, preview};
     use crate::Options;

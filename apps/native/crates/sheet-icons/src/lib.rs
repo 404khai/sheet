@@ -579,9 +579,6 @@ pub fn replace_operations(doc: &Document, id: &str, library: Library, name: &str
     let node = doc.nodes.get(id);
     let (old_lib, old_name) = info(node).ok_or("Choose a bundled icon, not a custom SVG. Nothing was changed.")?;
     let next = icon(library, name, variant).ok_or_else(|| unavailable(library, name, variant))?;
-    if library == old_lib && next.name == old_name {
-        return variant_operations(doc, id, variant);
-    }
     let root = doc.element(id).ok_or("The icon is missing. Read the selection again.")?;
     let old = icon(old_lib, &old_name, crate::variant(node)).ok_or("The original drawing is unavailable. Nothing was changed.")?;
     let index = doc.index();
@@ -591,7 +588,14 @@ pub fn replace_operations(doc: &Document, id: &str, library: Library, name: &str
     }) {
         return Err("This icon has customized shapes. Insert a separate icon to keep the edits.".into());
     }
+    if library == old_lib && next.name == old_name {
+        return variant_operations(doc, id, variant);
+    }
     let mut fresh = svg_attributes(library, &next, variant, None);
+    let paint = |lib| if lib == Library::Phosphor { "fill" } else { "stroke" };
+    if let Some(color) = root.attributes.get(paint(old_lib)) {
+        fresh.insert(paint(library).into(), color.clone());
+    }
     if root.attributes.get("aria-label").is_some_and(|label| label != &old_name) {
         fresh.remove("aria-label");
     }
