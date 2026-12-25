@@ -60,6 +60,10 @@ pub fn thumbnail_prepared(_: Arc<Document>, _: (StyledTree, Layout, DisplayLists
     Err(CaptureError::Unavailable)
 }
 
+pub fn box_pixels(_: &Document, _: &StyledTree, _: &Layout, _: &crate::Images, _: usize, _: rune::Color, _: rune::Env) -> Option<rune::Pixels> {
+    None
+}
+
 pub fn encode_png(pixels: &rune::Pixels) -> Result<Vec<u8>, CaptureError> {
     let (w, h, rgba) = pixels.to_rgba().ok_or_else(|| CaptureError::Encode("the image holds no pixels".into()))?;
     let image = image::RgbaImage::from_raw(w, h, rgba).ok_or_else(|| CaptureError::Encode("the image is incomplete".into()))?;

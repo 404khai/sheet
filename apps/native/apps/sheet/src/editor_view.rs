@@ -11,6 +11,7 @@ use crate::window_material::GUTTER;
 use crate::App;
 use crate::shortcuts::{Bindings, Command};
 use crate::editor::{Editor, Gesture, IconFilter, LeftTab, RightTab, Tool};
+use crate::frame_cache::{self, FrameKey, Source};
 use sheet_icons::{Library, Variant};
 use crate::icons::{icon, solid};
 use crate::menu::{Item, Menu};
@@ -1101,11 +1102,13 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
     let surface = if matches!(ed.gesture, Gesture::Resizing { .. }) {
         surface.retained(&ed.resize_region, |s: &App, cx| {
             s.editor().map_or_else(el, |e| {
-                canvas(&s.view_theme.get(), e, cx.env().scale, s.zoom_key.is_some(), s.zoom_alt)
+                let raster_allowed = cx.blur_allowed() && !cx.system_reduced_transparency();
+                canvas(&s.view_theme.get(), e, cx.env().scale, s.zoom_key.is_some(), s.zoom_alt, raster_allowed)
             })
         })
     } else {
-        surface.child(canvas(t, ed, cx.env().scale, zoom_held, zoom_out))
+        let raster_allowed = cx.blur_allowed() && !cx.system_reduced_transparency();
+        surface.child(canvas(t, ed, cx.env().scale, zoom_held, zoom_out, raster_allowed))
     };
     let mut center = el().key("canvas-card").grow(1.0).h_full().min_w(0.0).child(surface);
     if !playing {
@@ -1970,7 +1973,7 @@ pub fn ruler_label(v: f32) -> String {
 }
 
 /// Whether a zoom step can be served purely by `live_pan` / `live_zoom` without rebuilding
-/// the view tree (no screen-space selection/hover outline, same LOD tier, same zoom %,
+/// the view tree (no screen-space selection/hover outline, same LOD and raster tier, same zoom %,
 /// same dot pitch, and all newly visible frames already mounted).
 fn can_live_zoom(ed: &Editor, prev_zoom: f32) -> bool {
     if ed.zoom == prev_zoom { return true; }
@@ -1982,14 +1985,15 @@ fn can_live_zoom(ed: &Editor, prev_zoom: f32) -> bool {
     }
     let same_pct = (prev_zoom * 100.0).round() as i32 == (ed.zoom * 100.0).round() as i32;
     let same_lod = sheet_render::canvas_lod(prev_zoom, 999).map(f32::to_bits) == sheet_render::canvas_lod(ed.zoom, 999).map(f32::to_bits);
+    let same_raster = !ed.frame_cache.enabled() || frame_cache::zoom_tier(prev_zoom) == frame_cache::zoom_tier(ed.zoom);
     #[cfg(target_os = "macos")]
     let same_dots = prev_zoom.log2().round() == ed.zoom.log2().round();
     #[cfg(not(target_os = "macos"))]
     let same_dots = true;
-    same_pct && same_lod && same_dots
+    same_pct && same_lod && same_raster && same_dots
 }
 
-fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -> El {
+fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, raster_allowed: bool) -> El {
     ed.frame_grids.sync_tiles(ed, scale);
     let (doc, styled, layout) = ed.prototype.as_ref().and_then(|play| play.render.clone())
         .or_else(|| ed.motion_frame.clone()).unwrap_or_else(|| (ed.doc.clone(), ed.styled.clone(), ed.layout.clone()));
@@ -2046,12 +2050,20 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
     // Only cache frames into offscreen textures when the visible set fits inside Rune's
     // layer cache budget; caching hundreds of zoomed-out frames thrashes GPU memory.
     let allow_cache = lod.is_none() && visible.len() <= 24;
+    let raster_tier = frame_cache::zoom_tier(effective_zoom).filter(|_| raster_allowed && ed.frame_cache.enabled()
+        && allow_cache && playing.is_none() && ed.motion_frame.is_none());
+    let allow_raster = raster_tier.is_some();
+    let raster_scale = raster_tier.unwrap_or(1.0) * scale;
+    let raster_gen = ed.frame_cache.generation();
+    let raster_stage = rune::Color { a: 1.0, ..t.canvas.mix(stage, stage.a) };
+    let stage_bits = [raster_stage.r, raster_stage.g, raster_stage.b].map(f32::to_bits);
     let frame_gens_sum = ed.frame_gens.values().copied().fold(0u64, u64::wrapping_add);
     let world_version = (
         (&ed.design.id, &ed.page, ed.canvas_gen, frame_gens_sum),
         (ed.live_root.as_deref(), ed.live_gen, ed.motion_root.as_deref(), ed.motion_gen),
         (selected.as_deref(), &dragged, lifted, &edited, playing.as_ref().and_then(|p| p.as_deref())),
         (lod.map(f32::to_bits), allow_cache, visible_hash, visible.len(), t.dark, scale.to_bits(), ed.agent_motion.has_reveal()),
+        allow_raster.then_some((raster_scale.to_bits(), raster_gen, stage_bits)),
     );
     let world = memo("canvas/world", world_version, || {
         let mut lists = ed.take_display_lists(&paint);
@@ -2072,6 +2084,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
             }
         };
         let mut world = el().key("canvas/world").size(layout.size.0, layout.size.1);
+        let mut raster_budget = frame_cache::PIXEL_BUDGET;
         for &(n, r) in &visible {
             let id = styled.nodes[layout.boxes[r].styled].node_id();
             let holds_selection = id.is_some_and(|id| dragged_roots.iter().any(|root| root == id));
@@ -2090,16 +2103,57 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool) -
             let frame_gen = id.and_then(|id| ed.frame_gens.get(id)).copied().unwrap_or(0);
             // A cached texture would freeze its children's live reveal opacity.
             let cache_frame = allow_cache && !id.is_some_and(|id| ed.agent_motion.revealing_frame(id));
-            let version = (&ed.design.id, ed.canvas_gen, frame_gen, live_gen, motion_gen, holds_selection, t.dark, (lifting, editing), scale.to_bits(), lod.map(f32::to_bits), cache_frame);
+            let rect = layout.boxes[r].rect;
+            let use_raster = allow_raster && cache_frame && live_gen == 0 && motion_gen == 0
+                && lifting.is_none() && editing.is_none()
+                && holds_selection.is_none_or(|(_, dragged)| dragged.len() == 1 && id == dragged.first().map(String::as_str))
+                && layout.boxes[r].paints_inside()
+                && frame_cache::raster_size(rect, raster_scale).is_some_and(|area| {
+                    if area > raster_budget || !frame_cache::eligible(paint, r) { return false; }
+                    raster_budget -= area;
+                    true
+                });
+            let version = (
+                (&ed.design.id, &ed.page, ed.canvas_gen, frame_gen, live_gen, motion_gen, holds_selection, t.dark, (lifting, editing)),
+                (scale.to_bits(), lod.map(f32::to_bits), cache_frame),
+                use_raster.then_some((raster_scale.to_bits(), raster_gen, stage_bits)),
+            );
             let paint_awaits = &ed.paint_awaits;
             let lists = &mut lists;
+            let raster_key = use_raster.then(|| FrameKey {
+                design: ed.design.id.clone(), page: ed.page.clone(), frame: key.clone(),
+                canvas_gen: ed.canvas_gen, frame_gen, dark: t.dark, stage: raster_stage,
+            });
+            let source = || Source {
+                doc: doc.clone(), styled: styled.clone(), layout: layout.clone(), images: ed.images.clone(),
+            };
             world = world.child(memo(key.clone(), version, move || {
-                let (painted, awaits) = sheet_render::Images::awaiting(|| match lod {
+                if let Some(frame) = &raster_key
+                    && let Some(px) = ed.frame_cache.get(frame, raster_scale)
+                {
+                    ed.frame_cache.request(frame.clone(), raster_scale, r, source);
+                    let [x, y, w, h] = rect;
+                    let mut raster = el().absolute(x, y).size(w, h).pixels(&px);
+                    let text = frame_cache::frame_text(paint.styled, paint.layout, r);
+                    if !text.is_empty() { raster = raster.label(text); }
+                    if let Some(id) = id {
+                        let style = &paint.styled.nodes[paint.layout.boxes[r].styled].style;
+                        raster = wrap(id, rect, frame_cache::clips(style), raster);
+                        if let Some(wrapper) = live(id) { raster = wrapper.child(raster); }
+                    }
+                    return raster.key(key);
+                }
+                let ((painted, awaits), failed) = sheet_render::Images::failing(|| sheet_render::Images::awaiting(|| match lod {
                     Some(lod) => paint.boxed_lod(r, [0.0, 0.0], lod, live, wrap),
                     None => lists.paint(paint, r, [0.0, 0.0], live, wrap),
-                });
+                }));
                 if awaits {
                     paint_awaits.set(true);
+                }
+                if !awaits && !failed && painted.is_some()
+                    && let Some(frame) = raster_key
+                {
+                    ed.frame_cache.request(frame, raster_scale, r, source);
                 }
                 let painted = painted.unwrap_or_else(el).key(key);
                 // Settled frames rasterize once and composite as a texture while the camera pans,
