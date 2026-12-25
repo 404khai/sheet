@@ -38,6 +38,26 @@ fn step(t: &Theme, number: &'static str, text: &'static str, control: El) -> El 
         .child(col().grow(1.).min_w(0.).gap(8.).pt(2.).child(label(text, ty::SM, t.muted_fg)).child(control))
 }
 
+fn code_button(t: &Theme, code: Option<String>, copied: bool) -> El {
+    let tile = row().key("pair/code").w_full().h(58.).radius(12.).continuous_corners().center()
+        .fill(t.selection.alpha(if t.dark { 0.16 } else { 0.08 }))
+        .child(label(code.clone().unwrap_or_else(|| "····-····".into()), TextStyle { size: 28., weight: 600., tracking: 2., ..ty::MONO_SM }, t.ink));
+    let Some(code) = code else { return tile };
+    tile.focusable(true).role("button").label(tr!("Pairing code {{0}}", code))
+        .help(if copied { tr!("Copied") } else { tr!("Copy pairing code") })
+        .hover(t.selection.alpha(if t.dark { 0.24 } else { 0.14 })).press_scale(0.98)
+        .child(icon(if copied { "check" } else { "copy" }, 17., if copied { t.success } else { t.muted_fg })
+            .pin(None, Some(20.5), Some(16.), None).inert())
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            let Phase::Live(web) = &s.pairing.phase else { return };
+            let Some((active, left)) = web.ready_code() else { return };
+            if active != code { return; }
+            s.pairing.copied = None;
+            s.pairing.code_copy = Some(tx.copy_secret(active, left));
+            tx.wake_after(std::time::Duration::from_millis(50));
+        })
+}
+
 fn live(t: &Theme, pairing: &Pairing, web: &Web) -> El {
     let copied = matches!(pairing.copied, Some(Ok(_)));
     let address = row().w_full().gap(8.).items_center()
@@ -51,10 +71,10 @@ fn live(t: &Theme, pairing: &Pairing, web: &Web) -> El {
         None if web.online() => tr!("Getting a new code…").into(),
         None => tr!("Connecting… Check your internet connection.").into(),
     };
+    let status = pairing.code_copy.as_ref().map(rune::SecretCopy::state);
     let code = col().w_full().gap(6.)
-        .child(row().w_full().h(58.).radius(12.).continuous_corners().center().fill(t.selection.alpha(if t.dark { 0.16 } else { 0.08 }))
-            .child(label(code.clone().unwrap_or_else(|| "····-····".into()), TextStyle { size: 28., weight: 600., tracking: 2., ..ty::MONO_SM }, t.ink)
-                .key("pair/code").label(tr!("Pairing code {{0}}", code.unwrap_or_default()))))
+        .child(code_button(t, code, matches!(status, Some(rune::SecretState::Holding))))
+        .children(matches!(status, Some(rune::SecretState::Failed(_))).then(|| label(tr!("Couldn’t copy the code. Type it in the browser instead."), ty::SM, t.destructive).wrap().w_full()))
         .child(row().w_full().items_center().justify_between().child(label(left, ty::SM, t.muted_fg))
             .child(ghost(t, "pair/new-code", tr!("New code")).on_press(|s: &mut App| s.pairing.renew())));
     let mut panel = col().key("pair/live").w_full().gap(16.)

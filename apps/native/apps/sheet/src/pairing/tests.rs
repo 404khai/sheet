@@ -42,6 +42,38 @@ fn pair_sits_beside_search_and_its_code_ends_with_the_panel() {
 }
 
 #[test]
+fn clicking_the_code_copies_only_the_live_code_and_retires_it_safely() {
+    let dir = tempfile::tempdir().expect("data");
+    let (mut app, path) = app(&dir);
+    app.pairing.phase = live(&path);
+    app.pairing.shown = true;
+    let board = rune::clipboard::memory();
+    let mut rt = rune::Runtime::new(app, crate::view, (1100., 760.), rune::Env::default());
+    rt.use_clipboard(&board);
+    rt.frame(0.);
+    rt.click("pair/code");
+    assert!(board.text().is_none());
+    rt.click("pair/new-code");
+    rt.frame(0.1);
+    let first = code(&rt.state).expect("ready code");
+    rt.click("pair/code");
+    rt.frame(0.2);
+    assert!(board.text().as_deref() == Some(&first));
+    assert!(rt.state.pairing.code_copy.as_ref().is_some_and(rune::SecretCopy::holds));
+    rt.click("pair/new-code");
+    rt.frame(0.3);
+    assert!(board.text().is_none());
+    let next = code(&rt.state).expect("new code");
+    rt.click("pair/code");
+    rt.frame(0.4);
+    assert!(board.text().as_deref() == Some(&next));
+    rt.click("pair/copy");
+    rt.frame(0.5);
+    rt.click("pair/close");
+    assert_eq!(board.text().as_deref(), Some(&format!("https://{HOST}")));
+}
+
+#[test]
 fn a_paired_browser_is_listed_until_it_is_removed() {
     let dir = tempfile::tempdir().expect("data");
     let (mut app, path) = app(&dir);

@@ -46,6 +46,7 @@ pub struct Pairing {
     angle: f32,
     /// When the address was copied, or that it couldn't be.
     copied: Option<Result<f64, ()>>,
+    code_copy: Option<rune::SecretCopy>,
     problem: Option<String>,
     /// The browsers and whether each is open, as last drawn.
     seen: Vec<(String, bool)>,
@@ -83,10 +84,16 @@ impl Pairing {
         self.shown = false;
         self.problem = None;
         self.copied = None;
+        self.clear_code_copy();
         if let Phase::Live(web) = &self.phase { web.end_code(); }
     }
 
+    fn clear_code_copy(&mut self) {
+        if let Some(copy) = self.code_copy.take() { copy.clear_now(); }
+    }
+
     fn renew(&mut self) {
+        self.clear_code_copy();
         if let Phase::Live(web) = &self.phase { self.problem = web.new_code().err(); }
     }
 
@@ -120,8 +127,8 @@ impl Pairing {
                     changed = self.shown;
                 }
                 if self.shown && self.problem.is_none() && web.code().is_none() {
-                    self.problem = web.new_code().err();
-                    changed = true;
+                    self.renew();
+                    return Ok(true);
                 }
                 let seen: Vec<_> = web.browsers().iter().map(|b| (b.id.clone(), b.connected())).collect();
                 changed |= seen != self.seen;
