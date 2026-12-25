@@ -2,7 +2,7 @@
 //! The page holds the desktop's list of designs and a copy of each one it has open (`remote.rs`).
 //! Fonts, shaders, pictures and thumbnails come from the desktop as they are needed.
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -92,11 +92,34 @@ pub struct Page {
     drawing: HashSet<String>,
     /// The address and title the browser shows.
     place: (String, String),
-    /// What the last view drew: the open editor's design, the one awaited and whether that said so.
-    drawn: RefCell<Drawn>,
+    /// Something arrived that no view has drawn yet.
+    undrawn: Cell<bool>,
 }
 
-type Drawn = (Option<String>, Option<String>, bool);
+/// Changes the app from outside its own turn, and has the page drawn again. An update that lands just after
+/// another turn's can lose its redraw until the next input, so [`poll`] asks for it as well.
+pub(crate) trait Change {
+    fn change(&self, run: impl FnOnce(&mut App, &mut Tx) + Send + 'static);
+    /// The same when `run` says something changed.
+    fn change_if(&self, run: impl FnOnce(&mut App, &mut Tx) -> bool + Send + 'static);
+}
+
+impl Change for Handle {
+    fn change(&self, run: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
+        self.change_if(move |s, tx| {
+            run(s, tx);
+            true
+        });
+    }
+
+    fn change_if(&self, run: impl FnOnce(&mut App, &mut Tx) -> bool + Send + 'static) {
+        self.update_if(move |s, tx| {
+            let changed = run(s, tx);
+            if changed && let Some(page) = &s.page { page.undrawn.set(true); }
+            changed
+        });
+    }
+}
 
 impl Page {
     fn unsaved(&self) -> usize { self.sessions.values().map(|s| s.remote.unsaved() + usize::from(s.creating)).sum() }
@@ -142,7 +165,7 @@ pub fn start() {
     let handle = app.handle();
     let back = handle.clone();
     app.init(move || state(access.clone(), handle.clone())).run();
-    let moved = Closure::<dyn Fn()>::new(move || back.update(|s, _| s.go_to(addressed())));
+    let moved = Closure::<dyn Fn()>::new(move || back.change(|s, _| s.go_to(addressed())));
     let _ = window().add_event_listener_with_callback("popstate", moved.as_ref().unchecked_ref());
     moved.forget();
     guard();
@@ -167,7 +190,7 @@ fn state(access: Access, handle: Handle) -> App {
     app.page = Some(Page {
         access, handle: handle.clone(), line: Line::Opening, listed: false, cloud: false, removed: false, sessions: HashMap::new(), opening: None, slow: false, ahead: HashMap::new(), fetching: 0,
         asked: HashSet::new(), looked: HashMap::new(), drawing: HashSet::new(), place: (window().location().pathname().unwrap_or_default(), String::new()),
-        drawn: RefCell::default(),
+        undrawn: Cell::new(false),
     });
     reduced_motion(&handle, &app);
     // The last visit's list and design show while the desktop is asked for today's.
@@ -187,7 +210,7 @@ fn reduced_motion(handle: &Handle, app: &App) {
     let (handle, media) = (handle.clone(), query.clone());
     let change = Closure::<dyn Fn()>::new(move || {
         let reduced = media.matches();
-        handle.update(move |s, _| {
+        handle.change(move |s, _| {
             s.player.set_reduced_motion(reduced);
             if let Some(ed) = s.editor_mut() { ed.redraw_shaders(); }
         });
@@ -203,7 +226,7 @@ async fn program(handle: Handle, name: &'static str) {
         source = shader(name).await.ok();
         if source.is_some() { break; }
     }
-    handle.update(move |s, _| {
+    handle.change(move |s, _| {
         s.player.supply(name, source);
         if let Some(ed) = s.editor_mut() { ed.redraw_shaders(); }
     });
@@ -216,7 +239,7 @@ async fn load(handle: Handle, access: Access, src: String) {
     let asset = sheet_render::images::asset_id(&src).map(str::to_owned);
     if let Some(id) = asset.clone() {
         let (send, take) = futures_channel::oneshot::channel();
-        handle.update_if(move |s, _| {
+        handle.change_if(move |s, _| {
             let _ = send.send(s.db.as_ref().ok().and_then(|db| db.asset_bytes(&id).ok().flatten()));
             false
         });
@@ -230,7 +253,7 @@ async fn load(handle: Handle, access: Access, src: String) {
             result => { found = result.ok().flatten(); break; }
         }
     }
-    handle.update(move |s, _| s.images.supply(&src, found));
+    handle.change(move |s, _| s.images.supply(&src, found));
 }
 
 async fn follow_library(handle: Handle, access: Access) {
@@ -238,13 +261,13 @@ async fn follow_library(handle: Handle, access: Access) {
     loop {
         let trouble = listen(&access, "/library", |lists: Vec<Library>, info| {
             failures = 0;
-            handle.update_if(move |s, _| s.receive_library(lists, info.cloud));
+            handle.change_if(move |s, _| s.receive_library(lists, info.cloud));
             true
         }).await;
         match trouble {
-            Trouble::Removed => return handle.update(|s, _| s.removed()),
+            Trouble::Removed => return handle.change(|s, _| s.removed()),
             Trouble::Fatal(message) => return sheet_web::fail(message),
-            Trouble::Gone | Trouble::Lost => handle.update(|s, _| if let Some(page) = &mut s.page { page.line = Line::Reconnecting; }),
+            Trouble::Gone | Trouble::Lost => handle.change(|s, _| if let Some(page) = &mut s.page { page.line = Line::Reconnecting; }),
         }
         failures += 1;
         // The computer may be asleep for a while. Edits made meanwhile are kept.
@@ -261,17 +284,17 @@ async fn follow_design(handle: Handle, access: Access, design: String, closed: A
             let going = !closed.load(Ordering::Relaxed);
             if going {
                 let design = design.clone();
-                handle.update_if(move |s, _| s.receive(&design, updates, info));
+                handle.change_if(move |s, _| s.receive(&design, updates, info));
             }
             going
         }).await;
         if closed.load(Ordering::Relaxed) { return; }
         let id = design.clone();
         match trouble {
-            Trouble::Removed => return handle.update(|s, _| s.removed()),
-            Trouble::Gone => return handle.update(move |s, _| s.gone(&id)),
+            Trouble::Removed => return handle.change(|s, _| s.removed()),
+            Trouble::Gone => return handle.change(move |s, _| s.gone(&id)),
             Trouble::Fatal(message) => return sheet_web::fail(message),
-            Trouble::Lost => handle.update(move |s, _| if let Some(session) = s.session(&id) { session.remote.line = Line::Reconnecting; }),
+            Trouble::Lost => handle.change(move |s, _| if let Some(session) = s.session(&id) { session.remote.line = Line::Reconnecting; }),
         }
         failures += 1;
         wait(backoff(failures)).await;
@@ -286,16 +309,16 @@ async fn make(handle: Handle, access: Access, design: String, name: String, clos
         match post(&access, "/designs", body.as_bytes(), EDIT_MS).await.map(|(response, text)| (response.status(), text)) {
             Ok((200 | 202, _)) => {
                 let id = design.clone();
-                handle.update(move |s, _| if let Some(session) = s.session(&id) { session.creating = false; });
+                handle.change(move |s, _| if let Some(session) = s.session(&id) { session.creating = false; });
                 return follow_design(handle, access, design, closed).await;
             }
             Ok((507, _)) => {
-                handle.update(|s, _| s.show_error(tr!("Cloud storage is full. Keep this page open and reconnect your computer.").into()));
+                handle.change(|s, _| s.show_error(tr!("Cloud storage is full. Keep this page open and reconnect your computer.").into()));
             }
-            Ok((403, _)) => return handle.update(|s, _| s.removed()),
+            Ok((403, _)) => return handle.change(|s, _| s.removed()),
             Ok((400..=499, reason)) => {
                 let reason = String::from_utf8_lossy(&reason).into_owned();
-                return handle.update(move |s, _| {
+                return handle.change(move |s, _| {
                     s.drop_design(&design);
                     s.show_error(format!("The design could not be made. {reason}"));
                 });
@@ -317,25 +340,25 @@ async fn send(handle: Handle, access: Access, design: String, body: Vec<u8>) {
         Ok((202, text)) if serde_json::from_slice::<serde_json::Value>(&text).is_ok_and(|v| v["queued"] == true) => Answer::Queued,
         Ok((507, _)) => Answer::Full,
         Ok((400 | 409 | 413, text)) => Answer::Refused(String::from_utf8_lossy(&text).into_owned()),
-        Ok((403, _)) => return handle.update(|s, _| s.removed()),
-        Ok((410, _)) => return handle.update(move |s, _| s.gone(&design)),
+        Ok((403, _)) => return handle.change(|s, _| s.removed()),
+        Ok((410, _)) => return handle.change(move |s, _| s.gone(&design)),
         _ => Answer::Lost,
     };
     if matches!(answer, Answer::Lost) { wait(RETRY_MS).await; }
     if matches!(answer, Answer::Full) { wait(8 * RETRY_MS).await; }
-    handle.update(move |s, _| s.answered(&design, answer));
+    handle.change(move |s, _| s.answered(&design, answer));
 }
 
 /// Fetches a kit the owner added. One that never comes is asked for again when the list next arrives.
 async fn bring_kit(handle: Handle, access: Access, kit: sheet_kits::Saved) {
     for delay in [RETRY_MS, 4 * RETRY_MS, 0] {
         match get(&access, &format!("/kit/{}", kit.id), None).await {
-            Ok((200, bytes)) if let Some(read) = sheet_kits::Kit::unpack(&bytes) => return handle.update(move |s, _| s.kits.supply(&kit, read)),
+            Ok((200, bytes)) if let Some(read) = sheet_kits::Kit::unpack(&bytes) => return handle.change(move |s, _| s.kits.supply(&kit, read)),
             Ok((200 | 404, _)) => break,
             _ => wait(delay).await,
         }
     }
-    handle.update(move |s, _| s.kits.missed(&kit));
+    handle.change(move |s, _| s.kits.missed(&kit));
 }
 
 const NO_ANSWER: &str = "Sheet on your computer isn’t answering. Check that it is open and try again.";
@@ -375,7 +398,7 @@ pub fn remove_kit(s: &App, id: String, done: impl FnOnce(&mut App, Result<(), St
     let Some((handle, access)) = s.page.as_ref().map(|p| (p.handle.clone(), p.access.clone())) else { return };
     spawn_local(async move {
         let answer = post(&access, &format!("/kit/{id}/delete"), b"", EDIT_MS).await.map(|(response, bytes)| (response.status(), bytes));
-        handle.update(move |s, _| done(s, said(answer).map(drop)));
+        handle.change(move |s, _| done(s, said(answer).map(drop)));
     });
 }
 
@@ -385,7 +408,7 @@ fn recover(s: &mut App, design: &str) {
     spawn_local(async move {
         if let Ok((200, data)) = get(&access, &format!("/design/{id}/recovery"), None).await
             && sheet_web::download(&format!("{id}-recovery.json"), &data).is_ok() { return; }
-        handle.update(|s, _| s.show_error(tr!("Could not download your cloud edits. Try again.").into()));
+        handle.change(|s, _| s.show_error(tr!("Could not download your cloud edits. Try again.").into()));
     });
 }
 
@@ -413,7 +436,7 @@ fn preview_of(png: &[u8]) -> Option<Preview> {
 /// Shows the picture this browser kept. The desktop is asked for a newer one afterwards, if there is any.
 async fn recall_thumbnail(handle: Handle, design: String) {
     let kept = recalled(&format!("thumbnail/{design}")).await.and_then(|(of, png)| Some((of, preview_of(&png)?)));
-    handle.update(move |s, _| {
+    handle.change(move |s, _| {
         if let Some(page) = &mut s.page { page.looked.insert(design.clone(), true); }
         if let (Some((of, preview)), Screen::Home(home)) = (kept, &mut s.screen) && home.preview(&design).is_none() {
             home.supply(design, of, Some(preview));
@@ -429,7 +452,7 @@ async fn thumbnail(handle: Handle, access: Access, design: String, revision: i64
             Some(preview_of(&png))
         }
         Ok((203, state)) => {
-            handle.update(move |s, _| {
+            handle.change(move |s, _| {
                 if let Some(page) = &mut s.page { page.drawing.remove(&design); }
                 let Screen::Home(home) = &mut s.screen else { return };
                 let (preview, missing) = sheet_render::Images::awaiting(|| cloud_preview(&state, &s.images));
@@ -451,7 +474,7 @@ async fn thumbnail(handle: Handle, access: Access, design: String, revision: i64
         Ok((500, _)) => Some(None),
         _ => { wait(RETRY_MS).await; None }
     };
-    handle.update(move |s, _| {
+    handle.change(move |s, _| {
         if let Some(page) = &mut s.page { page.drawing.remove(&design); }
         if let (Some(preview), Screen::Home(home)) = (preview, &mut s.screen) { home.supply(design, revision, preview); }
     });
@@ -461,7 +484,7 @@ async fn thumbnail(handle: Handle, access: Access, design: String, revision: i64
 async fn recall(handle: Handle, design: String) {
     let Some((_, bytes)) = recalled(&format!("design/{design}")).await else { return };
     let Ok(kept) = serde_json::from_slice::<Kept>(&bytes) else { return };
-    handle.update(move |s, _| {
+    handle.change(move |s, _| {
         let App { page: Some(page), db: Ok(db), .. } = s else { return };
         let Some(session) = page.sessions.get_mut(&design).filter(|session| !session.remote.open()) else { return };
         if session.remote.recall(db, kept).is_ok() && page.opening.as_ref() == Some(&design) { s.open(&design); }
@@ -483,7 +506,7 @@ async fn fetch_ahead(handle: Handle, access: Access, design: String, revision: i
             false
         }).await;
     }
-    handle.update_if(|s, _| {
+    handle.change_if(|s, _| {
         if let Some(page) = &mut s.page { page.fetching -= 1; }
         true
     });
@@ -529,7 +552,7 @@ pub fn arrived(s: &mut App, id: &str) -> bool {
     let (handle, id) = (page.handle.clone(), id.to_owned());
     spawn_local(async move {
         wait(SLOW_MS).await;
-        handle.update(move |s, _| if let Some(page) = &mut s.page && page.opening.as_ref() == Some(&id) { page.slow = true; });
+        handle.change(move |s, _| if let Some(page) = &mut s.page && page.opening.as_ref() == Some(&id) { page.slow = true; });
     });
     false
 }
@@ -558,7 +581,7 @@ pub fn delete(s: &mut App, id: &str) {
             Ok((response, reason)) if response.status() == 409 => String::from_utf8_lossy(&reason).into_owned(),
             _ => "Sheet on your computer isn’t answering. Check that it is open and try again.".into(),
         };
-        handle.update(move |s, _| s.show_error(format!("The design was not deleted. {failed}")));
+        handle.change(move |s, _| s.show_error(format!("The design was not deleted. {failed}")));
     });
 }
 
@@ -581,7 +604,7 @@ impl App {
         spawn_local(async move {
             let body: &[u8] = if public { b"true" } else { b"false" };
             if !post(&access, &url, body, EDIT_MS).await.is_ok_and(|(r, _)| r.ok()) {
-                handle.update(|s, _| s.show_error("Could not confirm visibility. Check Sheet on your computer before sharing this link.".into()));
+                handle.change(|s, _| s.show_error("Could not confirm visibility. Check Sheet on your computer before sharing this link.".into()));
             }
         });
     }
@@ -663,7 +686,7 @@ impl App {
         let (handle, design) = (page.handle.clone(), design.to_owned());
         spawn_local(async move {
             wait(KEEP_MS).await;
-            handle.update_if(move |s, _| {
+            handle.change_if(move |s, _| {
                 s.keep_now(&design);
                 false
             });
@@ -832,7 +855,7 @@ async fn saved(handle: &Handle, design: &str) -> bool {
     for _ in 0..120 {
         let (send, take) = futures_channel::oneshot::channel();
         let id = design.to_owned();
-        handle.update_if(move |s, _| {
+        handle.change_if(move |s, _| {
             let _ = send.send(s.session(&id).map(|s| (s.remote.unsaved(), s.remote.line == Line::Live && !s.remote.cloud && !s.remote.full)));
             false
         });
@@ -881,7 +904,7 @@ pub fn export(s: &mut App, _: &mut Tx, files: Vec<(String, Request)>, then: impl
     s.show_error("Exporting…".into());
     spawn_local(async move {
         let result = drawn(&handle, &access, &design, &files).await;
-        handle.update(move |s, tx| {
+        handle.change(move |s, tx| {
             let made = result.and_then(|made| {
                 if let Some(made) = made { return Ok(made); }
                 let db = s.db.as_ref().map_err(|e| e.to_string())?;
@@ -903,7 +926,7 @@ async fn comment_picture(handle: Handle, access: Access, design: String, thread:
         _ => None,
     };
     if thumbnail && found.is_none() { wait(PICTURE_MS).await; }
-    handle.update(move |s, _| {
+    handle.change(move |s, _| {
         if thumbnail && let Some(page) = &mut s.page { page.asked.remove(&pic.id); }
         let Some(ed) = s.editor_of(&design) else { return };
         match found {
@@ -947,20 +970,14 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     s.look_ahead();
     fetch_comment_thumbnails(s);
     s.show_place(tx);
-    let stale = s.page.as_ref().is_some_and(|page| *page.drawn.borrow() != shown(s, page));
+    let stale = s.page.as_ref().is_some_and(|page| page.undrawn.get());
     changed || stale || before != waits(s)
-}
-
-/// What the page shows now. A design that arrives between a press and its release would otherwise wait for
-/// the next input to be drawn.
-fn shown(s: &App, page: &Page) -> Drawn {
-    (s.editor().map(|e| e.design.id.clone()), page.opening.clone(), page.slow)
 }
 
 fn view(s: &App, cx: &mut rune::Cx<App>) -> El {
     let t = s.theme(cx);
     let root = crate::view(s, cx);
     let Some(page) = &s.page else { return root };
-    page.drawn.replace(shown(s, page));
+    page.undrawn.set(false);
     root.children(status::cover(&t, s, page))
 }

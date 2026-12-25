@@ -126,7 +126,7 @@ mod place {
                     Err(e) => problems.push(format!("{} could not be read ({e})", file.name())),
                 }
             }
-            handle.update(move |s, tx| {
+            crate::web::Change::change(&handle, move |s, tx| {
                 if !read.is_empty() { then(s, read, tx); }
                 if !problems.is_empty() { s.show_error(format!("{}.", problems.join(". "))); }
             });
