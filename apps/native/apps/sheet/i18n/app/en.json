@@ -1571,5 +1571,5 @@
   "Loading shadcn’s directory…": "Loading shadcn’s directory…",
   "No kit matches. Paste the kit’s registry link to add it.": "No kit matches. Paste the kit’s registry link to add it.",
   "Stay connected when Sheet is closed": "Stay connected when Sheet is closed",
-  "Agents and paired browsers keep working without a window. Sheet starts in the background when you log in.": "Agents and paired browsers keep working without a window. Sheet starts in the background when you log in."
+  "Agents and paired browsers keep working without a window. Installed releases also start in the background at login when needed.": "Agents and paired browsers keep working without a window. Installed releases also start in the background at login when needed."
 }

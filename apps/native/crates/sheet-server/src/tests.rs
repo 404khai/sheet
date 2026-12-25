@@ -3285,8 +3285,10 @@ fn mcp_document_exports_replace_invalid_xml_characters_with_a_warning() {
 fn the_app_takes_the_address_from_a_background_server_and_agents_keep_their_sessions() {
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("sheet.db");
+    let other = dir.path().join("other.db");
+    assert_ne!(crate::background::sessions_path(&path), crate::background::sessions_path(&other));
     let (stop, stopped) = std::sync::mpsc::sync_channel(1);
-    let addr = crate::serve("127.0.0.1:0", path.clone(), Default::default(), Some(stop)).expect("background");
+    let (addr, handle) = crate::serve("127.0.0.1:0", path.clone(), Default::default(), Some(stop)).expect("background");
     let codex = client(addr, "codex");
     let claude = client(addr, "claude-code");
     disconnect(addr, &claude);
@@ -3295,8 +3297,16 @@ fn the_app_takes_the_address_from_a_background_server_and_agents_keep_their_sess
     let foreign = ureq::post(&format!("http://{addr}{}", crate::background::STOP)).set("Origin", "https://example.com").call();
     assert!(matches!(foreign, Err(ureq::Error::Status(403, _))));
     assert!(stopped.try_recv().is_err());
-    ureq::post(&format!("http://{addr}{}", crate::background::STOP)).call().expect("asked to stop");
-    stopped.try_recv().expect("stopping");
+
+    // Another library must not stop this background server or steal its address.
+    assert!(crate::background::claim(&addr.to_string(), other.clone(), Default::default()).is_err());
+    assert!(stopped.try_recv().is_err());
+
+    ureq::post(&format!("http://{addr}{}", crate::background::STOP))
+        .set(crate::background::LIBRARY_HEADER, &crate::background::library_id(&path))
+        .call().expect("asked to stop");
+    stopped.recv_timeout(std::time::Duration::from_secs(2)).expect("stopping");
+    handle.finish().expect("saved");
     assert!(crate::background::used(&path));
 
     let presence = crate::Presence::default();
@@ -3307,7 +3317,9 @@ fn the_app_takes_the_address_from_a_background_server_and_agents_keep_their_sess
     assert!(presence.connected_clients(sheet_db::now_ms()).contains(&crate::AgentKind::Codex));
 
     // Only a background server gives its address away.
-    let refused = ureq::post(&format!("http://{next}{}", crate::background::STOP)).call();
+    let refused = ureq::post(&format!("http://{next}{}", crate::background::STOP))
+        .set(crate::background::LIBRARY_HEADER, &crate::background::library_id(&path))
+        .call();
     assert!(matches!(refused, Err(ureq::Error::Status(404, _))));
     assert!(crate::background::claim(&next.to_string(), path, Default::default()).is_err());
 }

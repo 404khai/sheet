@@ -4,41 +4,64 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::Condvar;
 use std::time::{Duration, Instant};
+
+use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::web::Web;
 
 pub(crate) const STOP: &str = "/api/background/stop";
+pub(crate) const LIBRARY_HEADER: &str = "X-Sheet-Library";
 /// How long to wait for the app that started this to let go of the port.
 const HANDOVER: Duration = Duration::from_secs(15);
 /// How long calls already running may take to finish once the app wants the port.
-const DRAIN: Duration = Duration::from_secs(1);
+pub(crate) const DRAIN: Duration = Duration::from_secs(1);
 const TAKEOVER: Duration = Duration::from_secs(4);
 const RETRY: Duration = Duration::from_secs(20);
 /// Agents idle for longer than this open a new session.
 const REMEMBER_MS: i64 = 7 * 24 * 60 * 60_000;
 
-static CALLS: AtomicUsize = AtomicUsize::new(0);
+/// Tracks an in-flight request on a server instance.
+pub(crate) struct InFlight<'a>(&'a AtomicUsize);
 
-/// A request being answered.
-pub(crate) struct Call;
-
-impl Call {
-    pub(crate) fn begin() -> Call {
-        CALLS.fetch_add(1, Ordering::AcqRel);
-        Call
+impl<'a> InFlight<'a> {
+    pub(crate) fn begin(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(counter)
     }
 }
 
-impl Drop for Call {
-    fn drop(&mut self) { CALLS.fetch_sub(1, Ordering::AcqRel); }
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) { self.0.fetch_sub(1, Ordering::AcqRel); }
 }
 
-fn sessions_path(db: &Path) -> PathBuf { db.with_file_name("mcp-sessions.json") }
+/// Stable identifier for a library database, used to ensure a takeover only stops the same library.
+pub(crate) fn library_id(db: &Path) -> String {
+    let resolved = std::fs::canonicalize(db).unwrap_or_else(|_| db.to_path_buf());
+    format!("{:x}", Sha256::digest(resolved.as_os_str().as_encoded_bytes()))
+}
+
+pub(crate) fn sessions_path(db: &Path) -> PathBuf {
+    match db.file_name().and_then(|n| n.to_str()) {
+        Some(name) if name != "sheet.db" => db.with_file_name(format!("mcp-sessions-{name}.json")),
+        _ => db.with_file_name("mcp-sessions.json"),
+    }
+}
 
 /// Whether an agent has ever worked in this library through its server.
 pub fn used(db: &Path) -> bool { sessions_path(db).is_file() }
+
+/// Stops admitting requests on the app's server, drains in-flight calls, saves sessions, and
+/// releases the port so the background server can take over cleanly.
+pub fn shutdown_and_save(db: &Path, presence: &Presence) -> Result<(), String> {
+    if let Some(handle) = presence.take_server() {
+        handle.finish()
+    } else {
+        save_sessions(db, presence)
+    }
+}
 
 /// Keeps the open sessions for the next server, so agents carry on without reconnecting.
 pub fn save_sessions(db: &Path, presence: &Presence) -> Result<(), String> {
@@ -76,13 +99,13 @@ pub(crate) fn restore(db: &Path, sessions: &Mutex<Sessions>) {
     }
 }
 
-/// [`spawn`] for the app: a background server on the address gives it up first.
+/// [`spawn`] for the app: a background server on the address gives it up first if it serves the same library.
 pub fn claim(addr: &str, db_path: PathBuf, presence: Presence) -> Result<SocketAddr, ServeError> {
     let busy = match spawn(addr, db_path.clone(), presence.clone()) {
         Err(e @ ServeError::Bind { .. }) => e,
         other => return other,
     };
-    if !ask_to_stop(addr) { return Err(busy); }
+    if !ask_to_stop(addr, &db_path) { return Err(busy); }
     let until = Instant::now() + TAKEOVER;
     loop {
         match spawn(addr, db_path.clone(), presence.clone()) {
@@ -92,20 +115,27 @@ pub fn claim(addr: &str, db_path: PathBuf, presence: Presence) -> Result<SocketA
     }
 }
 
-fn ask_to_stop(addr: &str) -> bool {
+fn ask_to_stop(addr: &str, db_path: &Path) -> bool {
     if !addr.parse::<SocketAddr>().is_ok_and(|a| a.ip().is_loopback()) { return false; }
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(3)).redirects(0).try_proxy_from_env(false).build();
-    agent.post(&format!("http://{addr}{STOP}")).call().is_ok()
+    agent.post(&format!("http://{addr}{STOP}"))
+        .set(LIBRARY_HEADER, &library_id(db_path))
+        .call().is_ok()
 }
 
 /// `sheet mcp --background`: serves until the app asks for the address.
 pub(crate) fn run(path: PathBuf) -> i32 {
+    let prefs: Value = std::fs::read(path.with_file_name("settings.json")).ok()
+        .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    if prefs["backgroundAgents"].as_bool() == Some(false) {
+        return 0;
+    }
     let addr = std::env::var("SHEET_MCP_ADDR").unwrap_or_else(|_| DEFAULT_ADDR.into());
     let (stop, stopped) = sync_channel(1);
     let until = Instant::now() + HANDOVER;
-    let bound = loop {
+    let (bound, handle) = loop {
         match serve(&addr, path.clone(), Presence::default(), Some(stop.clone())) {
-            Ok(bound) => break bound,
+            Ok(started) => break started,
             Err(ServeError::Bind { .. }) if Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
             Err(e) => {
                 eprintln!("[sheet-mcp] {e}");
@@ -116,31 +146,44 @@ pub(crate) fn run(path: PathBuf) -> i32 {
     eprintln!("[sheet-mcp] background MCP on http://{bound}/mcp, database {}", path.display());
     let _projects = sheet_db::repository::projects::SyncWorker::start(&path)
         .inspect_err(|e| eprintln!("[sheet-mcp] project folders are not syncing ({e})"));
+    let web_stop = Arc::new((Mutex::new(false), Condvar::new()));
     let library = path.clone();
-    if let Err(e) = std::thread::Builder::new().name("sheet-browsers".into()).spawn(move || connect_browsers(&library)) {
-        eprintln!("[sheet-mcp] paired browsers are not connected ({e})");
-    }
+    let web_gate = web_stop.clone();
+    let browsers = std::thread::Builder::new().name("sheet-browsers".into())
+        .spawn(move || connect_browsers(&library, &web_gate, &prefs))
+        .inspect_err(|e| eprintln!("[sheet-mcp] paired browsers are not connected ({e})"))
+        .ok();
     let _ = stopped.recv();
-    let until = Instant::now() + DRAIN;
-    while CALLS.load(Ordering::Acquire) > 0 && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(5));
+    {
+        let mut done = web_stop.0.lock().unwrap_or_else(|e| e.into_inner());
+        *done = true;
+        web_stop.1.notify_all();
+    }
+    if let Some(thread) = browsers {
+        let _ = thread.join();
+    }
+    if let Err(e) = handle.finish() {
+        eprintln!("[sheet-mcp] agents will have to reconnect ({e})");
     }
     0
 }
 
-fn connect_browsers(path: &Path) {
+fn connect_browsers(path: &Path, stop: &(Mutex<bool>, Condvar), prefs: &Value) {
     if !Db::open_worker(path).is_ok_and(|db| Web::needed(&db)) { return; }
     let web = loop {
+        if *stop.0.lock().unwrap_or_else(|e| e.into_inner()) { return; }
         match Web::hosted(path) {
             Ok(web) => break web,
             Err(e) => eprintln!("[sheet-mcp] paired browsers are not connected ({e})"),
         }
-        std::thread::sleep(RETRY);
+        let done = stop.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (done, _) = stop.1.wait_timeout_while(done, RETRY, |done| !*done).unwrap_or_else(|e| e.into_inner());
+        if *done { return; }
     };
-    let prefs: Value = std::fs::read(path.with_file_name("settings.json")).ok()
-        .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     web.set_appearance(prefs["accent"].as_str().unwrap_or_default(), prefs["language"].as_str().unwrap_or_default());
-    loop { std::thread::park(); }
+    let done = stop.0.lock().unwrap_or_else(|e| e.into_inner());
+    drop(stop.1.wait_while(done, |done| !*done));
+    drop(web);
 }
 
 pub(crate) type Stop = SyncSender<()>;

@@ -32,7 +32,7 @@ Quitting Sheet leaves its server running without a window, at the same address, 
 - Quitting to install an update doesn't start it. Open Sheet once afterwards.
 - Development builds never start at login, nor does Sheet with `SHEET_DATA_DIR`, `SHEET_SQLITE_PATH` or `SHEET_MCP_ADDR` set.
 
-The server's messages are in `background.log` beside the database.
+When started as Sheet quits, the server writes its messages to `background.log` beside the database. Login-started servers write to stderr.
 
 ## Connecting supported agents
 
@@ -169,7 +169,7 @@ Everything Sheet saves lives in your OS application-data folder:
 - `settings.json` — UI preferences (theme, accent, interface size, vibrancy, shared assets, onboarding state).
 - `handoff.key` — Random 32-byte local secret created on demand to sign hand-off and browser Play tokens.
 - `mcp-sessions.json` — Open agent sessions, handed over when Sheet opens or closes.
-- `background.log` — Messages from the server that runs while Sheet is closed.
+- `background.log` — Messages from the background server started when Sheet quits.
 - `thumbnails*` — Cached Home grid thumbnails (safe to regenerate).
 
 Never write to `sheet.db` directly from external scripts while Sheet or `sheet-mcp` is running; use MCP tools or work on a copy pointed to by `SHEET_DATA_DIR`.

@@ -388,7 +388,7 @@ fn background(_: &Theme, _: &App) -> Option<El> { None }
 fn background(t: &Theme, app: &App) -> Option<El> {
     let name = tr!("Stay connected when Sheet is closed");
     let toggle = switch(t, "settings/agents/background", name, app.prefs.background_agents, |app, on, _| crate::background::choose(app, on));
-    Some(setting(t, name, tr!("Agents and paired browsers keep working without a window. Sheet starts in the background when you log in."), toggle))
+    Some(setting(t, name, tr!("Agents and paired browsers keep working without a window. Installed releases also start in the background at login when needed."), toggle))
 }
 
 /// What a check finds shows in the update toast, so this row never changes under the pointer.

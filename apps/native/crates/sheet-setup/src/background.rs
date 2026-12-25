@@ -31,10 +31,17 @@ fn stays(exe: &Path) -> bool {
 
 /// Starts the server at login from now on, or no longer does.
 pub fn at_login(exe: &Path, home: &Path, on: bool) -> io::Result<()> {
-    if on && !stays(exe) {
+    if cfg!(windows) {
+        return registry(exe, on);
+    }
+    let path = login_path(home);
+    if !on {
+        return login_file(&path, "", false);
+    }
+    if !stays(exe) {
         return Ok(());
     }
-    if cfg!(windows) { registry(exe, on) } else { login_file(&login_path(home), &login_text(exe)?, on) }
+    login_file(&path, &login_text(exe)?, true)
 }
 
 fn login_path(home: &Path) -> PathBuf {
@@ -97,24 +104,33 @@ fn login_file(path: &Path, text: &str, on: bool) -> io::Result<()> {
     }
 }
 
-fn registry(exe: &Path, on: bool) -> io::Result<()> {
-    const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+fn reg_command(args: &[&str]) -> io::Result<std::process::ExitStatus> {
     let mut command = Command::new("reg");
-    if on {
-        let run = format!("\"{}\" {}", exe.display(), ARGS.join(" "));
-        command.args(["add", RUN, "/v", LABEL, "/t", "REG_SZ", "/d", &run, "/f"]);
-    } else {
-        command.args(["delete", RUN, "/v", LABEL, "/f"]);
-    }
+    command.args(args);
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
     }
-    let status = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
-    // Deleting a value that is not there fails too.
-    if on && !status.success() {
-        return Err(io::Error::other("Windows refused the change"));
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()
+}
+
+fn registry(exe: &Path, on: bool) -> io::Result<()> {
+    const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    if on {
+        let run = format!("\"{}\" {}", exe.display(), ARGS.join(" "));
+        let status = reg_command(&["add", RUN, "/v", LABEL, "/t", "REG_SZ", "/d", &run, "/f"])?;
+        if !status.success() {
+            return Err(io::Error::other("Windows refused the change"));
+        }
+        return Ok(());
+    }
+    let status = reg_command(&["delete", RUN, "/v", LABEL, "/f"])?;
+    if !status.success() {
+        // Deleting an absent value fails too; report an error only if it is still there.
+        if reg_command(&["query", RUN, "/v", LABEL])?.success() {
+            return Err(io::Error::other("Windows refused the change"));
+        }
     }
     Ok(())
 }
@@ -140,6 +156,16 @@ mod tests {
             assert!(std::fs::read_to_string(&path).expect("entry").contains(exe));
         }
         login_file(&path, "", false).expect("removed");
+        assert!(!path.exists());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn disabling_login_entry_does_not_require_a_valid_executable_path() {
+        let dir = tempfile::tempdir().expect("home");
+        let path = login_path(dir.path());
+        login_file(&path, "entry", true).expect("written");
+        at_login(Path::new("/bad\npath/sheet"), dir.path(), false).expect("removed");
         assert!(!path.exists());
     }
 }

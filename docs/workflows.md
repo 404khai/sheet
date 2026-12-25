@@ -122,7 +122,7 @@ Git is the only version history. Keep the design in a [project folder](./project
 
 ## Open Sheet in a browser
 
-The web version is the desktop editor running in a browser. Your desktop library is the source of truth. Open Sheet to pair. After that, browsers and public links stay connected [while its window is closed](mcp-and-agents.md#when-sheet-is-closed), as long as the computer is on and online.
+The web version is the desktop editor running in a browser. Your desktop library is the source of truth. Open Sheet to pair. After that, browsers and public links stay connected [while its window is closed](mcp-and-agents.md#when-sheet-is-closed), as long as **Stay connected when Sheet is closed** is enabled and the computer is on and online.
 
 1. On the desktop home screen, click **Pair** beside search.
 2. Optional: enable **Cloud sync for this code** to keep editing while the computer is off or offline. This generates a replacement code and lets [Cloudflare store temporary copies](legal/PRIVACY.md). Leave it off to use the live connection only.

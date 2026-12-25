@@ -1571,5 +1571,5 @@
   "Loading shadcn’s directory…": "shadcn 디렉터리를 불러오는 중…",
   "No kit matches. Paste the kit’s registry link to add it.": "일치하는 키트가 없습니다. 레지스트리 링크를 붙여넣어 추가하세요.",
   "Stay connected when Sheet is closed": "Sheet을 닫아도 연결 유지",
-  "Agents and paired browsers keep working without a window. Sheet starts in the background when you log in.": "창이 없어도 에이전트와 페어링된 브라우저가 계속 작동합니다. 로그인하면 Sheet이 백그라운드에서 시작됩니다."
+  "Agents and paired browsers keep working without a window. Installed releases also start in the background at login when needed.": "창이 없어도 에이전트와 페어링된 브라우저가 계속 작동합니다. 설치된 릴리스는 필요할 때 로그인 시 백그라운드에서도 시작됩니다."
 }

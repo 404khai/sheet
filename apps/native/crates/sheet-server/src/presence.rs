@@ -195,6 +195,8 @@ type Activities = HashMap<String, Room>;
 struct Active {
     designs: Activities,
     sessions: std::sync::Weak<Mutex<crate::Sessions>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    server: Option<Arc<crate::ServerHandle>>,
     sweep_at: i64,
 }
 
@@ -215,6 +217,16 @@ impl Presence {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn sessions(&self) -> Option<Arc<Mutex<crate::Sessions>>> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).sessions.upgrade()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn attach_server(&self, handle: Arc<crate::ServerHandle>) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).server = Some(handle);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_server(&self) -> Option<Arc<crate::ServerHandle>> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).server.take()
     }
 
     pub fn connected_clients(&self, now: i64) -> HashSet<AgentKind> {
