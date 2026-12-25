@@ -1887,6 +1887,30 @@ fn moni73_import_closes_optional_end_tags() {
 }
 
 #[test]
+fn component_tags_keep_their_nesting_when_their_names_match_html_tags() {
+    let element = |id: &str, parent: Option<&str>, tag: &str| Node::Element(ElementNode {
+        id: id.into(), parent_id: parent.map(str::to_owned), order: 1.0, namespace: Namespace::Html, tag: tag.into(),
+        attributes: Default::default(), styles: Default::default(),
+    });
+    let comp = Operation::ComponentDefine {
+        component: Component {
+            id: "c".into(), name: "P".into(), template_root_ids: vec!["pt".into()], stylesheet_id: None,
+            description: None, program: None,
+            props: vec![crate::components::PropDef { name: "content".into(), kind: PropKind::Slot { target: "pbody".into() } }],
+        },
+        template: vec![element("pt", None, "section"), element("pbody", Some("pt"), "div")],
+        stylesheet: None,
+    };
+    let empty = Document::empty("d", "D", 0.0);
+    let doc = empty.apply(&Transaction::new("Component", vec![comp])).expect("define").document;
+    let plan = doc.import_html("<div><P><b>one</b><P><b>two</b></div>", crate::html::Target::Append { parent: None }).expect("import");
+    let doc = doc.apply(&Transaction::new("Import", plan.operations)).expect("apply").document;
+    let block = doc.ordered_roots()[0].clone();
+    assert_eq!(doc.index().children(&block).len(), 1, "a <P> component tag does not close the previous <P>");
+    assert_eq!(doc.instances.len(), 2, "both component tags become instances");
+}
+
+#[test]
 fn a_pre_keeps_its_line_breaks_indentation_and_blank_lines() {
     let empty = Document::empty("d", "Pre", 0.0);
     let html = "<pre>a\n  b\n\nc</pre><p>one\n  two</p><pre>\nlead</pre><pre>a\n<span>  b</span></pre>";

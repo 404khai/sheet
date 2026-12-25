@@ -86,6 +86,11 @@ const P_CLOSERS: [&str; 32] = [
     "hgroup", "hr", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "table", "ul",
 ];
 
+/// Whether a tag names a registered component (`<P>`), whose markup the native HTML rules leave alone.
+fn is_component_tag(tag: &str, components: &HashSet<String>) -> bool {
+    tag.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && components.contains(&squash(tag))
+}
+
 /// Whether `next` ends `open` under the HTML Standard's optional end-tag rules (13.1.2.4) and
 /// the start-tag handlers that imply the same ends.
 fn implies_end_tag(open: &str, next: &str) -> bool {
@@ -185,7 +190,7 @@ fn push_raw(out: &mut Vec<Raw>, mut raw: Raw, remaining: &mut usize, icons: Opti
 }
 
 /// Markup parsed into raw elements, plus the CSS of its `<style>` blocks.
-fn parse(html: &str, warnings: &mut Vec<String>, icons: Option<IconResolver>) -> Result<(Vec<Raw>, String), String> {
+fn parse(html: &str, warnings: &mut Vec<String>, icons: Option<IconResolver>, components: &HashSet<String>) -> Result<(Vec<Raw>, String), String> {
     let lower = html.to_ascii_lowercase();
     let b = html.as_bytes();
     let mut css = String::new();
@@ -309,7 +314,9 @@ fn parse(html: &str, warnings: &mut Vec<String>, icons: Option<IconResolver>) ->
         if stack.len() > MAX_ELEMENT_DEPTH {
             return Err(format!("The markup exceeds {MAX_ELEMENT_DEPTH} nested elements. Flatten the wrappers and try again. Nothing was imported."));
         }
-        if let Some(at) = stack.iter().rposition(|(open, _, _)| implies_end_tag(&open.to_ascii_lowercase(), &low)) {
+        if !is_component_tag(&tag, components)
+            && let Some(at) = stack.iter().rposition(|(open, _, _)| !is_component_tag(open, components) && implies_end_tag(&open.to_ascii_lowercase(), &low))
+        {
             while stack.len() > at {
                 if let Some((tag, attrs, children)) = stack.pop() {
                     push(&mut stack, Raw::El { tag, attrs, children })?;
@@ -1206,7 +1213,8 @@ impl Document {
 
     pub fn plan_html(&self, html: &str, target: Target<'_>, scope: CssScope, icons: Option<IconResolver>, positioning: FramePositioning) -> Result<Import, String> {
         let mut warnings = Vec::new();
-        let (raws, css) = parse(html, &mut warnings, icons)?;
+        let components: HashSet<String> = self.components.values().map(|c| squash(&c.name)).collect();
+        let (raws, css) = parse(html, &mut warnings, icons, &components)?;
         self.import_raw(&raws, &css, target, scope, warnings, positioning)
     }
 
