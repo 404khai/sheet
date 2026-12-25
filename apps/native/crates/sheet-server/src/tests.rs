@@ -3112,7 +3112,7 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     assert_eq!(restored["complete"], false);
     let links = export(r##"<defs><rect id="ok" width="20" height="20"/><image id="bad" href="/api/asset/missing"/></defs><use href="#ok" xlink:href="#bad"/>"##, "pdf");
     assert_eq!(links["complete"], true);
-    let symbol = export(r##"<symbol display="none" id="s"><image href="/api/asset/missing"/></symbol><use href="#s"/>"##, "pdf");
+    let symbol = export(r##"<symbol display="NONE" id="s"><image href="/api/asset/missing"/></symbol><use href="#s"/>"##, "pdf");
     assert_eq!(symbol["complete"], true);
     let upper = export(r#"<defs><mask id="m"><image href="/api/asset/missing"/></mask></defs><rect mask="URL(#m)" width="30" height="30"/>"#, "pdf");
     assert_eq!(upper["complete"], false);
@@ -3124,6 +3124,12 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     assert_eq!(primitive["complete"], false);
     let paint = export(r#"<defs><pattern id="pat" visibility="hidden"><image href="/api/asset/missing"/></pattern></defs><rect fill="url(#pat)" width="30" height="30"/>"#, "pdf");
     assert_eq!(paint["complete"], false);
+    let trimmed = export(r##"<defs><image id=" d " href="/api/asset/missing"/><view id="d"/></defs><use href="#d"/>"##, "pdf");
+    assert_eq!(trimmed["complete"], false);
+    for attr in [r#"display="NONE""#, r#"opacity="0""#] {
+        let suppressed = export(&format!(r##"{pattern}<defs><g id="x" visibility="hidden"><rect visibility="visible" width="30" height="30"/></g></defs><g visibility="hidden" fill="url(#p)"><use {attr} href="#x"/></g>"##), "pdf");
+        assert_eq!(suppressed["complete"], true);
+    }
     let invisible = export(r##"<image id="p" visibility="hidden" href="/api/asset/missing"/><use href="#p"/>"##, "pdf");
     assert_eq!(invisible["complete"], true);
     let cycle = export(r##"<use id="loop" href="#loop"/>"##, "pdf");

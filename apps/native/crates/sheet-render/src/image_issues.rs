@@ -69,11 +69,7 @@ fn nested_svg_images(styled: &sheet_css::StyledTree, root: usize, id: &str, skip
         // of the visibility of the element that references them.
         let paint = (resource && child.tag() != Some("symbol")) || child.tag() == Some("feimage");
         let visible = paint || inherited_visible;
-        if !paint
-            && (child.attributes.get("display").is_some_and(|v| v.trim() == "none") || child.style.opacity <= 0.001)
-        {
-            continue;
-        }
+        if !paint && suppressed(child) { continue; }
         if !visited.insert((i, visible)) { continue; }
         if matches!(child.tag(), Some("image" | "feimage")) && visible {
             skipped.push(SkippedImage { node_id: child.node_id().unwrap_or(id).to_owned(), reason: "unverified" });
@@ -115,13 +111,14 @@ fn svg_references(styled: &sheet_css::StyledTree, root: usize) -> (std::collecti
     use std::collections::{HashMap, HashSet};
     let mut index = HashMap::new();
     let mut uses: HashMap<&str, Vec<usize>> = HashMap::new();
-    let mut nodes = vec![root];
+    let mut nodes = vec![(root, true)];
     let mut visible = Vec::new();
-    while let Some(i) = nodes.pop() {
+    while let Some((i, namespace)) = nodes.pop() {
         let node = &styled.nodes[i];
         // picture::write omits CSS display:none subtrees entirely.
         if node.style.display == sheet_css::style::Display::None { continue; }
-        if let Some(name) = node.attributes.get("id") { index.insert(name.as_str(), i); }
+        let svg = node.attributes.get("xmlns").map_or(namespace, |v| v == "http://www.w3.org/2000/svg");
+        if svg && let Some(name) = svg_id(node) { index.insert(name, i); }
         if node.tag() == Some("use")
             && let Some(target) = node.attributes.get("href").or_else(|| node.attributes.get("xlink:href"))
                 .and_then(|v| v.trim().strip_prefix('#'))
@@ -132,16 +129,38 @@ fn svg_references(styled: &sheet_css::StyledTree, root: usize) -> (std::collecti
             visible.push(i);
         }
         // Rune resolves duplicate ids to the last element in document order.
-        nodes.extend(node.children.iter().rev().copied());
+        nodes.extend(node.children.iter().rev().map(|&j| (j, svg)));
     }
     let mut restored = HashSet::new();
     while let Some(i) = visible.pop() {
         if !restored.insert(i) || i == root { continue; }
         let node = &styled.nodes[i];
-        if let Some(name) = node.attributes.get("id") && let Some(refs) = uses.remove(name.as_str()) {
+        if suppressed(node) { continue; }
+        if let Some(name) = svg_id(node) && index.get(name) == Some(&i) && let Some(refs) = uses.remove(name) {
             visible.extend(refs);
         }
-        if let Some(parent) = node.parent { visible.push(parent); }
+        if !matches!(node.tag(), Some("defs" | "symbol" | "pattern" | "marker" | "filter" | "mask" | "clippath"))
+            && let Some(parent) = node.parent { visible.push(parent); }
     }
     (index, restored)
+}
+
+fn suppressed(node: &sheet_css::Styled) -> bool {
+    node.attributes.get("display").is_some_and(|v| v.trim().eq_ignore_ascii_case("none")) || node.style.opacity <= 0.001
+}
+
+// Match Rune's SVG definition table. Unknown elements must not shadow a valid target.
+fn svg_id(node: &sheet_css::Styled) -> Option<&str> {
+    let id = node.attributes.get("id")?.trim();
+    if id.is_empty() { return None; }
+    matches!(node.tag()?,
+        "svg" | "g" | "defs" | "symbol" | "use" | "switch" | "a" | "path" | "rect" | "circle"
+        | "ellipse" | "line" | "polyline" | "polygon" | "image" | "text" | "tspan" | "tref"
+        | "textpath" | "foreignobject" | "lineargradient" | "radialgradient" | "stop" | "pattern"
+        | "clippath" | "mask" | "marker" | "filter" | "fegaussianblur" | "fedropshadow" | "feoffset"
+        | "feflood" | "fecolormatrix" | "feblend" | "fecomposite" | "femerge" | "femergenode"
+        | "feimage" | "fecomponenttransfer" | "fefuncr" | "fefuncg" | "fefuncb" | "fefunca"
+        | "femorphology" | "feconvolvematrix" | "fetile" | "feturbulence" | "fedisplacementmap"
+        | "fediffuselighting" | "fespecularlighting" | "style" | "title" | "desc" | "metadata"
+    ).then_some(id)
 }
