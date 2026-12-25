@@ -103,6 +103,7 @@ impl View {
         let mut pages = Vec::with_capacity(views.len());
         let mut shots = Vec::with_capacity(views.len());
         let mut skipped = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         let mut complete = true;
         for (i, view) in views.iter().enumerate() {
             let shot = preview(doc.clone(), &view.options(ImageFormat::Jpeg, &images), PreviewOptions::for_pdf_page(remaining))
@@ -114,7 +115,10 @@ impl View {
             let mut page = json!({"page": i + 1, "rootId": view.root, "width": w, "height": h});
             add_diagnostics(&mut page, &shot);
             complete &= page["complete"] == true;
-            if let Some(items) = page["skippedImages"].as_array() { skipped.extend(items.iter().cloned()); }
+            // Repeated roots keep their own diagnostics, but each issue appears once in the summary.
+            for issue in shot.skipped_images {
+                if seen.insert((issue.node_id.clone(), issue.reason)) { skipped.push(issue); }
+            }
             if let Some(note) = page.get("limitation") { meta["limitation"] = note.clone(); }
             pages.push(page);
             shots.push(shot.image);
@@ -124,7 +128,7 @@ impl View {
         meta["pageCount"] = json!(pages.len());
         meta["pages"] = Value::Array(pages);
         meta["complete"] = json!(complete);
-        meta["skippedImages"] = Value::Array(skipped);
+        meta["skippedImages"] = skipped_images(&skipped);
         Ok(pdf)
     }
 

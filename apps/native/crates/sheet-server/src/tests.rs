@@ -3039,7 +3039,11 @@ fn mcp_pdf_pages_preserve_order_scope_and_file_safety() {
     }
     assert_eq!(file["pages"][0]["width"], 80);
     assert_eq!(file["pages"][1]["height"], 120);
-    assert!(!file["skippedImages"].as_array().unwrap().is_empty());
+    assert_eq!(file["skippedImages"].as_array().unwrap().len(), 1);
+    for i in [0, 2, 3] {
+        assert_eq!(file["pages"][i]["skippedImages"], file["skippedImages"]);
+    }
+    assert_eq!(file["pages"][1]["skippedImages"], json!([]));
     let pdf = sheet_db::b64::decode(file["data"].as_str().unwrap()).unwrap();
     assert!(String::from_utf8_lossy(&pdf).contains("/Count 4 "));
     let target = dir.path().join("deck.pdf");
