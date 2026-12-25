@@ -914,6 +914,15 @@ fn initial_wrapping_inherited_outlines_and_clear_hues_resolve() {
 }
 
 #[test]
+fn transform_origin_keeps_its_depth_apart_from_its_position() {
+    let origin = |value: &str| style_of(&format!("<div style='transform:rotate(9deg);transform-origin:{value}'></div>")).transform_origin();
+    assert_eq!(origin("50% 50% 0"), origin("center"));
+    assert_eq!(origin("top left 4px"), origin("0% 0%"));
+    assert_eq!(origin("10px 20px 0"), origin("10px 20px"));
+    assert_eq!(origin("10px 20px 30%"), origin("center"), "a percentage is not a depth");
+}
+
+#[test]
 fn background_shorthand_inherits_its_size_and_drops_invalid_values() {
     let base = Document::empty("b", "Background", 0.0);
     let html = "<style>.size{background-size:20px}.reset{background:inherit}.bad{background:bogus}\
