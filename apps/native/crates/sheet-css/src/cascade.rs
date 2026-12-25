@@ -1117,6 +1117,7 @@ impl StyledTree {
 pub fn drops_declaration(name: &str, value: &str) -> bool {
     match name {
         "background" => !valid_background(value),
+        "object-position" => !supports_declaration(name, value),
         _ if name.starts_with("border-") && name.ends_with("-radius") => !supports_declaration(name, value),
         _ => false,
     }

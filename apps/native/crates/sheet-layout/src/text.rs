@@ -71,8 +71,8 @@ pub struct InlineBox {
     pub background: Option<Rgba>,
     /// The left border's colour and width, drawn on every side.
     pub border: Option<(Rgba, f32)>,
-    /// Corner radii: top-left, top-right, bottom-right, bottom-left.
-    pub radius: [f32; 4],
+    /// Corner radii: top-left, top-right, bottom-right, bottom-left as `[rx, ry]` pairs.
+    pub radius: [[f32; 2]; 4],
     pub node: Option<String>,
 }
 
@@ -83,9 +83,9 @@ impl InlineBox {
         let px = |l: &sheet_css::Length| l.fixed().unwrap_or(0.0).max(0.0);
         let (pad_left, pad_right) = (px(&s.padding.left), px(&s.padding.right));
         let border = (s.border.left.width > 0.0 && s.border.left.style != sheet_css::style::BorderStyle::None && s.border.left.color.is_visible()).then_some((s.border.left.color, s.border.left.width));
-        let radius = s.radius.map(|[x, y]| px(&x).min(px(&y)));
+        let radius = s.radius.map(|[x, y]| [px(&x), px(&y)]);
         let background = s.box_color();
-        let rounded = background.is_some() && radius.iter().any(|r| *r > 0.0);
+        let rounded = background.is_some() && radius.iter().any(|&[x, y]| x > 0.0 && y > 0.0);
         let pictured = s.effects.as_deref().is_some_and(EffectsStyle::has_box_image);
         let split_text = background.is_some() && s.effects.as_deref().is_some_and(|fx| fx.lowest_text_layer().is_some());
         (pad_left > 0.0 || pad_right > 0.0 || border.is_some() || rounded || pictured || split_text).then_some(InlineBox { start: 0, end: 0, pad_left, pad_right, background, border, radius, node: None })

@@ -156,7 +156,7 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
             !parts.is_empty() && parts.into_iter().all(|t| {
                 if !s && matches!(t, "none" | "hidden" | "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset") {
                     s = true; true
-                } else if !w && (matches!(t, "thin" | "medium" | "thick") || (!t.starts_with('-') && size(t))) {
+                } else if !w && (matches!(t, "thin" | "medium" | "thick") || (!crate::length::negative_literal(t) && size(t))) {
                     w = true; true
                 } else if !c && parse_color(t).is_some() {
                     c = true; true
@@ -166,13 +166,13 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
             })
         }
         "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" =>
-            matches!(v, "thin" | "medium" | "thick") || (!v.starts_with('-') && size(v)),
+            matches!(v, "thin" | "medium" | "thick") || (!crate::length::negative_literal(v) && size(v)),
         "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style" =>
             matches!(v, "none" | "hidden" | "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset"),
         "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" =>
             parse_color(v).is_some(),
         "border-top-left-radius" | "border-top-right-radius" | "border-bottom-left-radius" | "border-bottom-right-radius" =>
-            tokens::split_ws(v).len() <= 2 && tokens::split_ws(v).into_iter().all(|r| !r.starts_with('-') && size(r)),
+            tokens::split_ws(v).len() <= 2 && tokens::split_ws(v).into_iter().all(|r| !crate::length::negative_literal(r) && size(r)),
         "direction" => matches!(v, "ltr" | "rtl"),
         "unicode-bidi" => matches!(v, "normal" | "embed" | "isolate" | "bidi-override" | "isolate-override" | "plaintext"),
         "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline" | "inset-block"

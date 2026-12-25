@@ -313,12 +313,12 @@ fn box_runs(run: &TextRun) -> Cow<'_, [InlineBox]> {
         // All rings in an overlapping run use their original box and padding.
         b.border = None;
         if inner.start != start {
-            b.radius[0] = 0.0;
-            b.radius[3] = 0.0;
+            b.radius[0] = [0.0; 2];
+            b.radius[3] = [0.0; 2];
         }
         if inner.end != *end {
-            b.radius[1] = 0.0;
-            b.radius[2] = 0.0;
+            b.radius[1] = [0.0; 2];
+            b.radius[2] = [0.0; 2];
         }
         boxes.push(b);
     }
@@ -330,7 +330,7 @@ pub fn span_boxes(run: &TextRun, decorations: bool) -> Vec<(std::ops::Range<usiz
     box_runs(run)
         .iter()
         .map(|b| {
-            let mut sb = rune::text::SpanBox::new().pad_x(b.pad_left, b.pad_right).corners(b.radius);
+            let mut sb = rune::text::SpanBox::new().pad_x(b.pad_left, b.pad_right).corners(b.radius.map(|[x, y]| x.min(y)));
             if decorations && let Some(bg) = b.background {
                 sb = sb.bg(color(bg));
             }
@@ -352,7 +352,7 @@ pub(crate) struct Fragment<'a> {
     /// How wide the border and the padding are at the top, right, bottom and left.
     pub border: [f32; 4],
     pub padding: [f32; 4],
-    pub corners: [f32; 4],
+    pub corners: [[f32; 2]; 4],
 }
 
 /// The parts of the `wanted` inline elements, line by line and outer ones first, in the
@@ -380,20 +380,24 @@ fn fragments(run: &TextRun, width: f32, wanted: impl Fn(&InlineBox) -> bool) -> 
     let align = alignment(run);
     let style = style(run);
     with_box_layout(run, &spans(run), style, &starts, Some(width), align, |layout| {
+        let visible = visible_lines(run, layout.len());
+        let collect = |probe: &[SpanBoxRun]| {
+            let mut pieces = Vec::new();
+            rune::text::span_box_decorations_in_lines(layout, 0..visible, probe, style.size, 1.0, [0.0, 0.0], &mut pieces);
+            pieces
+        };
+        // Whether a rounded side of a piece is its right one.
+        let at_right = |corners: Option<[f32; 4]>| corners.and_then(|[left, right, ..]| if left > 0.0 { Some(false) } else { (right > 0.0).then_some(true) });
+        let mut by_line: Vec<Vec<_>> = vec![Vec::new(); visible];
+        for (start, end) in collect(&starts).into_iter().zip(collect(&ends)) {
+            let line = start.line_index as usize;
+            let Some(slot) = by_line.get_mut(line) else { continue };
+            let Some(of) = flat.iter().find(|b| (b.start..b.end).contains(&(start.byte as usize))) else { continue };
+            slot.push((start.rect, of, at_right(start.corners), at_right(end.corners)));
+        }
         let mut parts = Vec::new();
-        for line in 0..visible_lines(run, layout.len()) {
+        for (line, mut pieces) in by_line.into_iter().enumerate() {
             let Some(bytes) = layout.get(line).map(|line| line.text_range()) else { continue };
-            let pieces = |probe: &[SpanBoxRun]| {
-                let mut pieces = Vec::new();
-                rune::text::span_box_decorations_in_lines(layout, line..line + 1, probe, style.size, 1.0, [0.0, 0.0], &mut pieces);
-                pieces
-            };
-            // Whether a rounded side of a piece is its right one.
-            let at_right = |corners: Option<[f32; 4]>| corners.and_then(|[left, right, ..]| if left > 0.0 { Some(false) } else { (right > 0.0).then_some(true) });
-            let mut pieces: Vec<_> = pieces(&starts).into_iter().zip(pieces(&ends)).filter_map(|(start, end)| {
-                let of = flat.iter().find(|b| (b.start..b.end).contains(&(start.byte as usize)))?;
-                Some((start.rect, of, at_right(start.corners), at_right(end.corners)))
-            }).collect();
             pieces.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
             for &(b, leading, trailing) in &wanted {
                 let stroke = b.border.map_or(0.0, |(_, width)| width);
@@ -408,7 +412,7 @@ fn fragments(run: &TextRun, width: f32, wanted: impl Fn(&InlineBox) -> bool) -> 
                             rect: [x, y, w, h],
                             border: [stroke, 0.0, stroke, 0.0],
                             padding: [0.0; 4],
-                            corners: [0.0; 4],
+                            corners: [[0.0; 2]; 4],
                         }, [0.0; 2]));
                     }
                     let Some((part, beyond)) = on_line.last_mut() else { continue };
@@ -443,8 +447,12 @@ pub(crate) fn box_fragments(run: &TextRun, size: [f32; 2]) -> Vec<Fragment<'_>> 
     if let Some(turned) = turned {
         for part in &mut parts {
             part.rect = turned.to_box(part.rect);
-            for around in [&mut part.border, &mut part.padding, &mut part.corners] {
+            for around in [&mut part.border, &mut part.padding] {
                 turned.turn(around);
+            }
+            turned.turn(&mut part.corners);
+            for pair in &mut part.corners {
+                pair.swap(0, 1);
             }
         }
     }
@@ -458,7 +466,7 @@ pub(crate) fn nested_borders(run: &TextRun, width: f32) -> Vec<([f32; 4], [f32; 
     if !nests(run) { return Vec::new(); }
     fragments(run, width, |b| b.border.is_some()).into_iter().filter_map(|part| {
         let (ink, _) = part.inline.border?;
-        Some((part.rect, part.corners, color(ink), part.border))
+        Some((part.rect, part.corners.map(|[x, y]| x.min(y)), color(ink), part.border))
     }).collect()
 }
 
@@ -591,7 +599,7 @@ impl Turned {
 
     /// Moves what goes around a rectangle of the lines, clockwise from its top or its top left
     /// corner, to where those are in the box.
-    fn turn(&self, around: &mut [f32; 4]) {
+    fn turn<T>(&self, around: &mut [T; 4]) {
         if self.left { around.rotate_left(1) } else { around.rotate_right(1) }
     }
 }

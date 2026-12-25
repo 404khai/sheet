@@ -1276,3 +1276,43 @@ fn a_background_told_to_inherit_takes_its_boxes_too() {
     // A value CSS can't read takes nothing back.
     assert!(style_over(text, "background:linear-gradient(red,blue) sideways").clips_to_text());
 }
+
+#[test]
+fn signed_zero_radii_override_earlier_corners_while_negative_radii_do_not() {
+    use crate::cascade::supports_declaration;
+    for ok in ["-0", "-0px", "-0%", "-0.0rem", "0px -0px", "calc(-10px)"] {
+        assert!(supports_declaration("border-top-left-radius", ok), "should accept {ok}");
+    }
+    for bad in ["-3px", "-.5px", "-1%", "-1e-3px", "10px -2px"] {
+        assert!(!supports_declaration("border-top-left-radius", bad), "should reject {bad}");
+    }
+    assert!(supports_declaration("border-top-width", "-0px"));
+    assert!(!supports_declaration("border-top-width", "-1px"));
+
+    assert_eq!(style_over("border-top-left-radius:20px", "border-top-left-radius:-0px").radius[0], [Length::px(0.0); 2]);
+    assert_eq!(style_over("border-top-left-radius:20px", "border-top-left-radius:-0%").radius[0], [Length::pct(0.0); 2]);
+    assert_eq!(style_over("border-top-left-radius:20px", "border-top-left-radius:-3px").radius[0], [Length::px(20.0); 2]);
+}
+
+#[test]
+fn position_grammar_rejects_same_axis_and_misordered_keywords() {
+    use crate::cascade::supports_declaration;
+    for ok in [
+        "left", "top", "center", "25%",
+        "left top", "top left", "center left", "top center", "left 20%", "20% top", "center 20%", "20% 30%",
+        "left 10px top", "top 10px left", "top left 10px", "center bottom 4px", "left 10px center",
+        "right 4px bottom 25%", "bottom 25% right 4px",
+    ] {
+        assert!(supports_declaration("object-position", ok), "should accept {ok}");
+    }
+    for bad in ["left right", "right left", "top bottom", "10px left", "top 10px", "center 10px bottom", "left 10px right 10px"] {
+        assert!(!supports_declaration("object-position", bad), "should reject {bad}");
+    }
+    // Invalid `object-position` leaves both initial and earlier valid declarations intact.
+    assert_eq!(style_of(r#"<img style="object-position:left right">"#).object_position, [Length::pct(50.0); 2]);
+    assert_eq!(style_over("object-position:right", "object-position:left right").object_position, [Length::pct(100.0), Length::pct(50.0)]);
+    assert_eq!(style_of(r#"<img style="object-position:right 4px bottom 25%">"#).object_position, [
+        Length::Calc { px: -4.0, pct: 100.0 },
+        Length::Calc { px: 0.0, pct: 75.0 },
+    ]);
+}

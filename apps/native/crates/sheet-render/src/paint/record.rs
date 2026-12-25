@@ -198,7 +198,7 @@ impl Chip {
         let [top, right, bottom, left] = part.border.map(|width| Border { width, style: BorderStyle::Solid, color: ink });
         let mut style = s.clone();
         style.border = Edges { top, right, bottom, left };
-        style.radius = part.corners.map(|r| [Length::px(r); 2]);
+        style.radius = part.corners.map(|[x, y]| [Length::px(x), Length::px(y)]);
         // Lines leave room for the padding alone, and the border lies over it.
         let padding = std::array::from_fn(|i| (part.padding[i] - part.border[i]).max(0.0));
         Self { rect: part.rect, padding, style: Arc::new(style) }
@@ -281,6 +281,7 @@ impl Text {
         // one whose background fills its letters has to lie below those. Then the others are drawn
         // apart as well, since they can hold that box or be in it.
         let apart = tint.is_none() && !run.boxes.is_empty() && (run.spans.iter().any(|s| s.clip_text)
+            || run.boxes.iter().any(|b| b.radius.iter().any(|&[x, y]| (x - y).abs() > 0.01))
             || run.boxes.iter().filter_map(|b| style_of(&b.node)?.effects.as_deref()).any(EffectsStyle::has_box_image));
         let parts = if apart { crate::text_host::box_fragments(run, [w, h]) } else { Vec::new() };
         let parts: Vec<_> = parts.iter().filter_map(|part| Some((part, Chip::new(part, style_of(&part.inline.node)?)))).collect();

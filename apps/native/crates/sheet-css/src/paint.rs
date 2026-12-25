@@ -646,14 +646,37 @@ impl BackgroundClip {
     }
 }
 
-/// Whether `s` is one to four of the words a position is written with.
+/// Whether `s` matches the CSS `<position>` 1-, 2-, 3-, or 4-value grammar.
 pub(crate) fn is_position(s: &str, u: &Units) -> bool {
+    #[derive(Clone, Copy)]
+    enum Part {
+        H,
+        V,
+        C,
+        L,
+    }
     let words = split_ws(s);
-    (1..=4).contains(&words.len())
-        && words.iter().all(|w| {
-            matches!(w.to_ascii_lowercase().as_str(), "left" | "right" | "top" | "bottom" | "center")
-                || matches!(parse_length(w, u), Some(Length::Calc { px, pct }) if px.is_finite() && pct.is_finite())
-        })
+    if !(1..=4).contains(&words.len()) {
+        return false;
+    }
+    let mut parts = [Part::C; 4];
+    for (i, w) in words.iter().enumerate() {
+        parts[i] = match w.to_ascii_lowercase().as_str() {
+            "left" | "right" => Part::H,
+            "top" | "bottom" => Part::V,
+            "center" => Part::C,
+            _ if matches!(parse_length(w, u), Some(Length::Calc { px, pct }) if px.is_finite() && pct.is_finite()) => Part::L,
+            _ => return false,
+        };
+    }
+    use Part::*;
+    match &parts[..words.len()] {
+        [_] => true,
+        [H | C | L, V | C | L] | [V, H | C] | [C, H] => true,
+        [H, L, V | C] | [V, L, H | C] | [V | C, H, L] | [H | C, V, L] => true,
+        [H, L, V, L] | [V, L, H, L] => true,
+        _ => false,
+    }
 }
 
 /// A `background-position`, `object-position` or the center of a clip shape: an offset on each

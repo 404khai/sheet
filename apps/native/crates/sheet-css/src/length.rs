@@ -230,3 +230,11 @@ fn calc(body: &str, u: &Units) -> Option<Length> {
         V::Num(n) => Some(Length::px(n)),
     }
 }
+
+/// Whether a CSS dimension or percentage token has a negative non-zero literal magnitude (`-3px`,
+/// not `-0px` or `calc(...)`).
+pub(crate) fn negative_literal(s: &str) -> bool {
+    let Some(rest) = s.trim().strip_prefix('-') else { return false };
+    let num = rest.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
+    num.parse::<f32>().is_ok_and(|n| n > 0.0)
+}

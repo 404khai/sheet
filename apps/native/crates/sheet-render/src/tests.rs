@@ -3241,6 +3241,9 @@ fn the_element_that_blurs_is_the_one_kept_as_a_texture() {
 /// to frame. Gives the last pixels of each, with the textures the window kept in the end.
 fn window_or_skip(views: Vec<rune::El>) -> Option<(Vec<Vec<u8>>, usize)> {
     use rune::render::{OFFSCREEN_FORMAT, Offscreen, Renderer};
+    if sheet_shaders::gpu::cpu_only() {
+        return None;
+    }
     let gpu = match sheet_shaders::gpu::offscreen_gpu() {
         Ok(gpu) if sheet_shaders::gpu::is_warp(&gpu) => return None,
         Ok(gpu) => gpu,
@@ -3319,4 +3322,27 @@ fn shadows_show_while_the_blurred_box_that_casts_them_is_out_of_view() {
         assert!(middle[2] > 200 && middle[0] < 100, "{css}: the shadow falls in view: {middle:?}");
         assert!(most_apart(&kept[0], &redrawn[0]) <= Some(2), "{css} is off by {:?}", most_apart(&kept[0], &redrawn[0]));
     }
+}
+
+#[test]
+fn elliptical_radii_apply_to_inline_backgrounds_and_svg_export() {
+    // SVG export carries both axes of elliptical corners (`200x40` with `border-radius: 50%` -> `100 20`).
+    let base = Document::empty("ell", "Ell", 0.0);
+    let html = r#"<main style="width:200px;height:40px;background:#f00;border-radius:50%"></main>"#;
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = base.apply(&sheet_model::Transaction::new("Ell", plan.operations)).expect("apply").document;
+    let out = crate::vector::svg(Arc::new(doc), &opts(None, 1.0)).expect("svg");
+    assert!(out.svg.contains("A100 20"), "expected elliptical arc radii 100 20 in svg: {}", out.svg);
+
+    // Inline span keeps both axes of `border-radius: 40px / 10px` through layout and chip painting.
+    let base = Document::empty("inline-ell", "InlineEll", 0.0);
+    let html = r#"<main style="width:160px;height:40px;background:#fff;font:16px/40px sans-serif"><span style="padding:0 36px;background:linear-gradient(#f00,#f00);border-radius:40px / 10px;color:transparent">wide</span></main>"#;
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = base.apply(&sheet_model::Transaction::new("InlineEll", plan.operations)).expect("apply").document;
+    let (_styled, layout) = lay_out(&doc, &None, no_images());
+    let ibox = layout.boxes.iter().find_map(|b| match &b.content {
+        sheet_layout::Content::Text(run) => run.boxes.first().cloned(),
+        _ => None,
+    }).expect("inline box");
+    assert_eq!(ibox.radius, [[40.0, 10.0]; 4]);
 }

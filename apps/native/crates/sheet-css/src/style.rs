@@ -1307,7 +1307,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     "border-bottom-right-radius" => 2,
                     _ => 3,
                 };
-                let radii = split_ws(v).into_iter().map(|w| len(w).filter(|l| matches!(l, Length::Calc { .. }) && !w.starts_with('-'))).collect::<Option<Vec<_>>>();
+                let radii = split_ws(v).into_iter().map(|w| len(w).filter(|l| matches!(l, Length::Calc { .. }) && !crate::length::negative_literal(w))).collect::<Option<Vec<_>>>();
                 match radii.as_deref() {
                     Some(&[r]) => s.radius[i] = [r; 2],
                     Some(&[x, y]) => s.radius[i] = [x, y],
