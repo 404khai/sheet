@@ -241,6 +241,7 @@ pub struct Editor {
     /// The page and component lists of the document they were read from; see [`Editor::lists`].
     lists: std::cell::RefCell<Option<(std::sync::Weak<Document>, Rc<Lists>)>>,
     pub assets: Vec<AssetItem>,
+    asset_stamp: Option<(i64, bool)>,
     /// Lists every design's uploads instead of this design's (Settings → Shared assets).
     pub global_assets: bool,
     pub right: RightTab,
@@ -801,6 +802,7 @@ impl Editor {
             lists: std::cell::RefCell::new(None),
             images,
             assets: Vec::new(),
+            asset_stamp: None,
             global_assets: false,
             right: RightTab::Design,
             files: None,
@@ -1234,12 +1236,39 @@ impl Editor {
         }).collect())
     }
 
-    pub fn refresh_assets(&mut self, db: &Db) {
-        let scope = if self.global_assets { sheet_db::AssetScope::All } else { sheet_db::AssetScope::Design(&self.design.id) };
-        match db.assets(scope) {
-            Ok(list) => self.assets = list.into_iter().map(|(id, name, media_type, size)| AssetItem { id, name, size, media_type }).collect(),
-            Err(e) => self.status = Some(e.to_string()),
+    pub fn refresh_assets(&mut self, db: &Db) -> bool {
+        if let Err(error) = self.sync_assets(db) {
+            self.status = Some(error.to_string());
+            return false;
         }
+        true
+    }
+
+    pub fn refresh_open_assets(&mut self, db: &Db, changed: &mut bool) -> bool {
+        if self.left != LeftTab::Assets { return true; }
+        match self.sync_assets(db) {
+            Ok(updated) => { *changed |= updated; true }
+            Err(error) if error.is_busy() => false,
+            Err(error) => {
+                let message = error.to_string();
+                *changed |= self.status.as_ref() != Some(&message);
+                self.status = Some(message);
+                false
+            }
+        }
+    }
+
+    fn sync_assets(&mut self, db: &Db) -> Result<bool, sheet_db::DbError> {
+        // Read the clock first so a concurrent upload can never mark a stale list current.
+        let stamp = (db.asset_stamp()?, self.global_assets);
+        if self.asset_stamp == Some(stamp) { return Ok(false); }
+        let scope = if self.global_assets { sheet_db::AssetScope::All } else { sheet_db::AssetScope::Design(&self.design.id) };
+        let assets: Vec<_> = db.assets(scope)?.into_iter()
+            .map(|(id, name, media_type, size)| AssetItem { id, name, size, media_type }).collect();
+        self.asset_stamp = Some(stamp);
+        if assets == self.assets { return Ok(false); }
+        self.assets = assets;
+        Ok(true)
     }
 
     pub fn import_images(&mut self, db: &Db, files: &[FileHandle], at: Option<[f32; 2]>) {

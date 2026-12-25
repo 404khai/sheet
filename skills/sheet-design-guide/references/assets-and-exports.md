@@ -5,11 +5,18 @@
 1. Use `listAssets { designId }` for this design's uploads plus shared assets.
    Omitting `designId` lists the whole library; only do that when requested.
    Use the returned `url` (`/api/asset/<id>`) rather than guessing a filename.
-2. If needed, call `uploadAsset` with the target `designId`, a display `name`
+2. Before each upload, save the IDs from a fresh `listAssets { designId }`.
+   Call `uploadAsset` with the target `designId`, a display `name`
    and raw standard base64 `data` from an authorised image. Use a still PNG,
    JPEG or WebP up to 5 MiB, 8192px per side and 16 million pixels. Never send
    a path or URL. Uploading creates a new asset without placing it or changing
-   the canvas revision. Check `listAssets` before retrying a lost response.
+   the canvas revision. If the response is lost, list the same design again.
+   Only new IDs matching the trimmed name, media type and byte size are
+   candidates. Even a single match could be another caller’s upload. If
+   authorised, verify the bytes at the returned Sheet URL before reuse.
+   Matching bytes prove content only. If ownership matters or you cannot
+   verify a match, ask the user before choosing or retrying. Never retry
+   automatically, even with no matches.
    Use the returned `url` in `writeHtml`. For larger files use the Assets tab.
 3. For an `img`, set `alt`, reserve dimensions and choose `object-fit:cover`
    for an intentional crop or `contain` when the whole object must survive.
