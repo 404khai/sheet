@@ -10,7 +10,7 @@ use sheet_model::{Condition, Document, Node, NodeId};
 
 use crate::container::{Container, ContainerQuery, ContainerSizes};
 use crate::selector::{AttrOp, Element, Selector, Specificity, matches, parse_list};
-use crate::shorthand::expand_into;
+use crate::shorthand::{expand_into, valid_background};
 use crate::style::{ComputedStyle, compute_slice};
 
 /// Reusable flat declaration map that retains String capacities across nodes in a cascade,
@@ -185,12 +185,12 @@ impl RuleIndex {
                     index.by_id.entry(id.clone()).or_default()
                 } else if let Some(class) = subject.classes.first() {
                     index.by_class.entry(class.clone()).or_default()
-                } else if let Some((name, val)) = subject.attrs.iter().find_map(|(name, op)| match op {
-                    AttrOp::Equals(val) => Some((name, val)),
+                } else if let Some((name, val)) = subject.attrs.iter().find_map(|(name, op, insensitive)| match op {
+                    AttrOp::Equals(val) if !insensitive => Some((name, val)),
                     _ => None,
                 }) {
                     index.by_attr_eq.entry(name.clone()).or_default().entry(val.clone()).or_default()
-                } else if let Some((name, _)) = subject.attrs.first() {
+                } else if let Some((name, _, _)) = subject.attrs.first() {
                     index.by_attr.entry(name.clone()).or_default()
                 } else if let Some(tag) = subject.tag.as_deref().filter(|t| *t != "*") {
                     index.by_tag.entry(tag.to_ascii_lowercase()).or_default()
@@ -1016,6 +1016,11 @@ impl StyledTree {
                             Cow::Owned(format!("{}px", v.trim()))
                         } else {
                             v
+                        };
+                        let v = match k == "background" && !valid_background(&v) {
+                            true if raw.contains("var(") => Cow::Borrowed("unset"),
+                            true => continue,
+                            false => v,
                         };
                         expand_into(k, &v, |lk, lv| {
                             let invalid = matches!(lk, "font-variant-numeric" | "font-feature-settings") && !supports_declaration(lk, lv);

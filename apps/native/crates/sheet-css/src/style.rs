@@ -568,7 +568,7 @@ pub struct EffectsStyle {
     /// `filter: drop-shadow(…)` layers, drawn under the shape itself.
     pub drop_shadows: Vec<Shadow>,
     pub transforms: Vec<Transform>,
-    pub transform_origin: [f32; 2],
+    pub transform_origin: [Length; 2],
     pub filter_blur: f32,
     /// `filter: brightness(…)` as a factor; 1 leaves colours unchanged.
     pub brightness: f32,
@@ -600,7 +600,7 @@ impl Default for EffectsStyle {
             text_shadows: Vec::new(),
             drop_shadows: Vec::new(),
             transforms: Vec::new(),
-            transform_origin: [0.5, 0.5],
+            transform_origin: [Length::pct(50.0); 2],
             filter_blur: 0.0,
             brightness: 1.0,
             backdrop_blur: 0.0,
@@ -791,8 +791,8 @@ impl ComputedStyle {
     }
 
     #[inline]
-    pub fn transform_origin(&self) -> [f32; 2] {
-        self.effects.as_deref().map_or([0.5, 0.5], |e| e.transform_origin)
+    pub fn transform_origin(&self) -> [Length; 2] {
+        self.effects.as_deref().map_or([Length::pct(50.0); 2], |e| e.transform_origin)
     }
 
     #[inline]
@@ -1318,6 +1318,10 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             }
             "background-size" => {
                 let sizes: Vec<String> = crate::tokens::split_top(v, ',').into_iter().map(str::to_owned).collect();
+                // The initial value, which a plain `background` sets, adds no effects to a box without any.
+                if s.effects.is_none() && sizes.iter().all(|size| size == "auto") {
+                    continue;
+                }
                 if !sizes.is_empty() || s.effects.is_some() {
                     s.effects_mut().background_size = sizes;
                 }
@@ -1417,16 +1421,13 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                 }
             }
             "transform-origin" => {
-                let mut o = [0.5, 0.5];
-                for (i, w) in split_ws(v).into_iter().take(2).enumerate() {
-                    o[i] = match w {
-                        "left" | "top" => 0.0,
-                        "right" | "bottom" => 1.0,
-                        "center" => 0.5,
-                        x => x.strip_suffix('%').and_then(|p| p.parse::<f32>().ok()).map(|p| p / 100.0).unwrap_or(0.5),
-                    };
-                }
-                if o != [0.5, 0.5] || s.effects.is_some() {
+                // A third value is the depth of the origin, which a flat transform doesn't use.
+                let o = match split_ws(v).as_slice() {
+                    [_] | [_, _] => parse_position(v, &u),
+                    [x, y, z] if len(z).is_some_and(|z| z.fixed().is_some()) => parse_position(&format!("{x} {y}"), &u),
+                    _ => continue,
+                };
+                if o != [Length::pct(50.0); 2] || s.effects.is_some() {
                     s.effects_mut().transform_origin = o;
                 }
             }
@@ -1650,7 +1651,7 @@ fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
                 s.effects_mut().background_repeat = repeats;
             }
         }
-        "background-position" | "background-blend-mode" | "mix-blend-mode" | "clip-path" | "-webkit-clip-path" | "outline-width" | "outline-style"
+        "background-image" | "background-size" | "background-position" | "background-blend-mode" | "mix-blend-mode" | "clip-path" | "-webkit-clip-path" | "outline-width" | "outline-style"
         | "outline-color" | "outline-offset" | "mask-image" | "-webkit-mask-image" | "mask-size" | "-webkit-mask-size" | "mask-position"
         | "-webkit-mask-position" | "mask-repeat" | "-webkit-mask-repeat"
             if s.effects.is_some() || p.effects.is_some() =>
@@ -1658,6 +1659,11 @@ fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
             let from = p.effects.clone().unwrap_or_default();
             let fx = s.effects_mut();
             match name.trim_start_matches("-webkit-") {
+                "background-image" => {
+                    fx.background_images = from.background_images.clone();
+                    fx.background_layers = from.background_layers.clone();
+                }
+                "background-size" => fx.background_size = from.background_size.clone(),
                 "background-position" => fx.background_position = from.background_position.clone(),
                 "background-blend-mode" => fx.background_blend = from.background_blend.clone(),
                 "mix-blend-mode" => fx.blend = from.blend,

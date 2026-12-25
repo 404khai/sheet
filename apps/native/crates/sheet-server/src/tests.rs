@@ -1033,6 +1033,11 @@ fn legacy_deep_design_can_be_inspected_and_repaired_without_rendering() {
     }));
     assert!(apply("1", false).is_err());
     assert_eq!(apply("2", true).unwrap_or_else(|e| panic!("{}", e.0))["valid"], true);
+    let error = ctx.call("applyWebTransaction", &json!({
+        "designId":design,"expectedRevision":revision,"dryRun":true,"checkOverflowIn":"0",
+        "transaction":{"id":"preview","label":"Flatten","operations":[{"type":"node.move","id":"2","parentId":"0","order":2}]}
+    })).expect_err("cannot lay out the original deep tree");
+    assert!(error.0.contains("nested elements"), "{}", error.0);
     assert!(db.snapshot_at(&design, revision).is_none());
     assert!(ctx.call("getWebScreenshot", &json!({"designId":design})).is_err());
     assert_eq!(apply("2", false).unwrap_or_else(|e| panic!("{}", e.0))["revision"], revision + 1);
@@ -1095,6 +1100,75 @@ fn write_html_resolves_bundled_icons_and_rejects_invalid_requests_atomically() {
     assert_eq!(result["nodes"], doc.nodes.len());
     assert!(!doc.portable_html().contains("sheet-icon"));
     assert!(ctx.call("styleIcon", &json!({"designId":design,"nodeId":id,"color":"#123456"})).is_ok());
+}
+
+#[test]
+fn phosphor_icons_insert_restyle_and_import_in_a_variant() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let design = db.create("Phosphor").expect("create").id;
+    let found = ctx.call("searchIcons", &json!({"query":"heart","variant":"duotone"})).unwrap_or_else(|e| panic!("{}", e.0));
+    assert_eq!(found[0]["name"], "Heart");
+    assert!(found.as_array().expect("results").iter().all(|m| m["library"] == "phosphor"));
+    let insert = |extra: Value| {
+        let mut args = json!({"designId":design,"library":"phosphor","name":"heart"});
+        args.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+        ctx.call("insertIcon", &args).map_err(|e| e.0)
+    };
+    let id = insert(json!({"variant":"fill"})).expect("insert")["nodeId"].as_str().expect("id").to_owned();
+    let variant = |id: &str| sheet_icons::variant(db.get(&design).expect("get").document.nodes.get(id));
+    assert_eq!(variant(&id), sheet_icons::Variant::Fill);
+    ctx.call("styleIcon", &json!({"designId":design,"nodeId":id,"variant":"duotone","color":"red"})).unwrap_or_else(|e| panic!("{}", e.0));
+    assert_eq!(variant(&id), sheet_icons::Variant::Duotone);
+    assert!(insert(json!({"strokeWidth":2})).unwrap_err().to_string().contains("pass variant"));
+    assert!(insert(json!({"variant":"heavy"})).unwrap_err().to_string().contains("`variant` must be"));
+    assert!(insert(json!({"library":"lucide","variant":"fill"})).unwrap_err().to_string().contains("no fill variant"));
+    ctx.call("writeHtml", &json!({"designId":design,"html":"<div><sheet-icon library='phosphor' name='heart' variant='bold'/></div>"})).unwrap_or_else(|e| panic!("{}", e.0));
+    let doc = db.get(&design).expect("get").document;
+    assert!(doc.nodes.values().any(|n| sheet_icons::is_icon(Some(n)) && sheet_icons::variant(Some(n)) == sheet_icons::Variant::Bold));
+}
+
+#[test]
+fn agents_can_compare_candidates_and_replace_a_selected_library_icon() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let call = |tool, args: Value| ctx.call(tool, &args).unwrap_or_else(|e| panic!("{}", e.0));
+    let design = db.create("Controls").expect("create").id;
+    let libraries = call("listIconLibraries", json!({}));
+    assert_eq!(libraries.as_array().expect("families").len(), 3);
+    assert_eq!(libraries[2]["variants"], json!(["thin","light","regular","bold","fill","duotone"]));
+    let preview = call("previewIcons", json!({"icons":[
+        {"library":"phosphor","name":"bookmark","variant":"regular"},
+        {"library":"phosphor","name":"bookmark","variant":"fill"}
+    ],"size":20}));
+    let blocks = &preview[crate::tools::CONTENT_KEY];
+    let png = crate::base64_decode(blocks[0]["data"].as_str().expect("image")).expect("base64");
+    let pixels = image::load_from_memory(&png).expect("png").to_rgb8();
+    assert_eq!((pixels.width(), pixels.height()), (176, 88));
+    assert!(pixels.get_pixel(44, 37)[0] > 220 && pixels.get_pixel(132, 37)[0] < 40);
+    assert!(ctx.call("previewIcons", &json!({"icons":[]})).is_err());
+    assert!(ctx.call("previewIcons", &json!({"icons":[{"library":"lucide","name":"bell","variant":"fill"}]})).is_err());
+    assert_eq!(db.revision(&design).expect("unchanged"), Some(0));
+    let inserted = call("insertIcon", json!({"designId":design,"library":"lucide","name":"heart","color":"red","size":18}));
+    let id = inserted["nodeId"].as_str().expect("id");
+    let before = db.get(&design).expect("get").document;
+    let mut swap = json!({"designId":design,"nodeId":id,"expectedRevision":1,"library":"phosphor","name":"bookmark","variant":"duotone"});
+    assert!(ctx.call("replaceIcon", &swap).is_err());
+    swap["confirmed"] = json!(true);
+    let result = call("replaceIcon", swap.clone());
+    assert_eq!(result["nodeId"], id);
+    assert_eq!(result["revision"], 2);
+    assert!(ctx.call("replaceIcon", &swap).is_err());
+    let after = db.get(&design).expect("get").document;
+    let svg = after.element(id).expect("same root");
+    assert_eq!(svg.styles, before.element(id).expect("before").styles);
+    assert_eq!(svg.attributes["viewBox"], "0 0 256 256");
+    assert!(!svg.attributes.contains_key("stroke"));
+    db.set_editor_focus(&sheet_db::EditorFocus { design_id:design, page_id:None, selection:vec![id.to_owned()] }).expect("focus");
+    let selection = call("getSelection", json!({"compact":true}));
+    assert_eq!(selection["selection"][0]["icon"], json!({"library":"phosphor","name":"Bookmark","variant":"duotone"}));
 }
 
 #[test]
@@ -1365,13 +1439,15 @@ fn web_exports_keep_the_selected_page_and_embed_assets_across_formats() {
     let other = tool("exportDesign", json!({"designId": design, "rootId":page["pageId"], "format":"html"}));
     let text = other["data"].as_str().expect("page 2");
     assert!(text.contains("Print assets") && !text.contains("Book a place") && !text.contains("aW1hZ2UgYnl0ZXM="));
-    for format in ["html", "tsx", "jsx"] {
+    for format in ["html", "tsx", "jsx", "effect-ui"] {
         let export = tool("exportDesign", json!({"designId":design, "rootId":selected, "format":format}));
         let file = export["data"].as_str().expect("source");
         assert!(file.contains("data:image/png;base64,") && !file.contains("/api/asset/"));
     }
-    let module = tool("exportCode", json!({"designId":design,"rootId":selected}));
-    assert!(module["code"].as_str().expect("React").contains("data:image/png;base64,"));
+    for format in ["react", "effect-ui"] {
+        let module = tool("exportCode", json!({"designId":design,"rootId":selected,"format":format}));
+        assert!(module["code"].as_str().expect("module").contains("data:image/png;base64,"));
+    }
     let (_, error) = call(addr, &sid, "exportDesign", json!({"designId":design,"rootId":"missing","format":"html"}));
     assert!(error);
     db.delete_asset(&asset).expect("simulate missing image");
@@ -2700,4 +2776,172 @@ fn heavy_reads_take_fields_a_scope_and_a_budget() {
         args["designId"] = design.clone();
         assert!(call(addr, &sid, name, args.clone()).1, "{name} {args}");
     }
+}
+
+#[test]
+fn dry_run_reports_new_frame_overflow_without_writing() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).expect("db");
+    let design = db.create("Overflow").expect("design").id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    let (initial, error) = call(addr, &sid, "writeHtml", json!({
+        "designId":design,
+        "html":"<div style='width:100px;height:80px'><div data-name='first' style='height:30px'></div><div data-name='last' style='height:40px;width:120px'></div></div>"
+    }));
+    assert!(!error, "{initial}");
+    let frame = &initial["rootIds"][0];
+    let mut args = json!({
+        "designId":design,"expectedRevision":initial["revision"],"dryRun":true,
+        "transaction":{"id":"grow","label":"Grow first row","operations":[
+            {"type":"node.patch","id":initial["namedIds"]["first"],"patch":{"kind":"element","styles":{"height":"60px"}}}
+        ]}
+    });
+    let run = |args: &Value| call(addr, &sid, "applyWebTransaction", args.clone());
+    let (plain, error) = run(&args);
+    assert!(!error && plain.get("frameOverflow").is_none(), "{plain}");
+    args["checkOverflowIn"] = frame.clone();
+    let (preview, error) = run(&args);
+    assert!(!error, "{preview}");
+    assert_eq!(preview["frameOverflow"], json!({
+        "frameId":frame,"total":1,"warnings":[
+            {"nodeId":initial["namedIds"]["last"],"edge":"bottom","pixels":20.0}
+        ]
+    }));
+    assert_eq!(preview["applied"], false);
+    assert_eq!(preview["valid"], true);
+
+    let mut exact_fit = args.clone();
+    exact_fit["transaction"]["operations"][0]["patch"]["styles"]["height"] = json!("40px");
+    let (clean, error) = run(&exact_fit);
+    assert!(!error, "{clean}");
+    assert_eq!(clean["frameOverflow"], json!({"frameId":frame,"total":0,"warnings":[]}));
+
+    let mut image = args.clone();
+    image["transaction"]["operations"][0]["patch"] = json!({
+        "kind":"element","tag":"img","attributes":{"src":"https://example.invalid/test.png"}
+    });
+    let (unresolved, error) = run(&image);
+    assert!(!error, "{unresolved}");
+    assert_eq!(unresolved["frameOverflow"]["incomplete"], true, "{unresolved}");
+
+    let mut nested = args.clone();
+    nested["checkOverflowIn"] = initial["namedIds"]["first"].clone();
+    assert!(run(&nested).1);
+    args["dryRun"] = json!(false);
+    assert!(run(&args).1);
+    assert_eq!(json!(db.current_design(&design).unwrap().0.revision), initial["revision"]);
+}
+
+#[test]
+fn dry_run_frame_overflow_handles_multipage_and_moves_across_frames() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).expect("db");
+    let design = db.create("MultiOverflow").expect("design").id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).expect("server");
+    let sid = client(addr, "codex");
+
+    // Multi-frame Page 1: moving a tall child from F0 into F1 must report overflow on F1.
+    let (p1, err) = call(addr, &sid, "writeHtml", json!({
+        "designId": design,
+        "html": "<div data-name='F0' style='position:absolute;left:0px;top:0px;width:200px;height:200px'><div data-name='Tall' style='height:150px'>t</div></div>\
+                 <div data-name='F1' style='position:absolute;left:240px;top:0px;width:200px;height:100px'><div data-name='Base' style='height:40px'>b</div></div>"
+    }));
+    assert!(!err, "{p1}");
+    let (moved, err) = call(addr, &sid, "applyWebTransaction", json!({
+        "designId": design, "expectedRevision": p1["revision"], "dryRun": true,
+        "checkOverflowIn": p1["namedIds"]["F1"],
+        "transaction": {"id": "mv", "label": "Move in", "operations": [
+            {"type": "node.move", "id": p1["namedIds"]["Tall"], "parentId": p1["namedIds"]["F1"], "order": 1000}
+        ]}
+    }));
+    assert!(!err, "{moved}");
+    assert_eq!(moved["frameOverflow"], json!({
+        "frameId": p1["namedIds"]["F1"],
+        "total": 1,
+        "warnings": [{"nodeId": p1["namedIds"]["Tall"], "edge": "bottom", "pixels": 90.0}]
+    }));
+
+    // Page 2 frame: repeated checks preserve Page 2 parent context.
+    let (p2, err) = call(addr, &sid, "createPage", json!({"designId": design, "name": "Page 2", "width": 800, "height": 600}));
+    assert!(!err, "{p2}");
+    let (p2w, err) = call(addr, &sid, "writeHtml", json!({
+        "designId": design, "pageId": p2["pageId"],
+        "html": "<div data-name='P2F' style='width:200px;height:100px'><div data-name='A' style='height:40px'>a</div><div data-name='B' style='height:40px'>b</div></div>"
+    }));
+    assert!(!err, "{p2w}");
+    let grow = |h, revision: &Value| json!({
+        "designId": design, "expectedRevision": revision,
+        "transaction": {"id": format!("p2_{h}"), "label": "Grow", "operations": [
+            {"type": "node.patch", "id": p2w["namedIds"]["A"], "patch": {"kind": "element", "styles": {"height": format!("{h}px")}}}
+        ]}
+    });
+    let preview = |h, revision: &Value| {
+        let mut args = grow(h, revision);
+        args["dryRun"] = json!(true);
+        args["checkOverflowIn"] = p2w["namedIds"]["P2F"].clone();
+        let (out, err) = call(addr, &sid, "applyWebTransaction", args);
+        assert!(!err && out["fresh"] == true, "{out}");
+        out["frameOverflow"].clone()
+    };
+    for h in [80, 90] {
+        assert_eq!(preview(h, &p2w["revision"]), json!({
+            "frameId": p2w["namedIds"]["P2F"],
+            "total": 1,
+            "warnings": [{"nodeId": p2w["namedIds"]["B"], "edge": "bottom", "pixels": (h + 40 - 100) as f64}]
+        }));
+    }
+
+    // Once saved, B already crosses the bottom edge. The old baseline must expire.
+    let (saved, err) = call(addr, &sid, "applyWebTransaction", grow(80, &p2w["revision"]));
+    assert!(!err && saved["applied"] == true, "{saved}");
+    assert_eq!(preview(90, &saved["revision"])["total"], 0);
+}
+
+#[test]
+fn dry_run_frame_overflow_preserves_fractional_offsets() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).expect("db");
+    let design = db.create("Fractional positions").expect("design").id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).expect("server");
+    let sid = client(addr, "codex");
+    let (initial, error) = call(addr, &sid, "writeHtml", json!({
+        "designId":design,
+        "html":"<div style='position:relative;left:0px;width:100px;height:100px'>\
+                <div style='position:relative;left:64.001px;width:36px;height:10px'></div>\
+                <div data-name='outside' style='position:relative;left:0.25px;width:100px;height:20px'></div>\
+                <div data-name='inset' style='position:relative;left:10px;width:90px;height:20px'></div>\
+                <div data-name='flush' style='position:relative;width:100px;height:20px'></div>\
+                <div style='position:relative;left:32px;width:68px;height:20px'>\
+                <div data-name='nested' style='position:relative;left:32px;width:36px;height:20px'></div></div></div>"
+    }));
+    assert!(!error, "{initial}");
+    let frame = &initial["rootIds"][0];
+    let flush = &initial["namedIds"]["flush"];
+    let preview = |id: &Value, left: &str| {
+        let (out, error) = call(addr, &sid, "applyWebTransaction", json!({
+            "designId":design,"expectedRevision":initial["revision"],"dryRun":true,"checkOverflowIn":frame,
+            "transaction":{"id":"move","label":"Move","operations":[
+                {"type":"node.patch","id":id,"patch":{"kind":"element","styles":{"position":"relative","left":left}}}
+            ]}
+        }));
+        assert!(!error, "{out}");
+        out["frameOverflow"].clone()
+    };
+    // Translating the frame leaves the existing quarter-pixel crossing unchanged.
+    assert_eq!(preview(frame, "0.375px")["total"], 0);
+    // Both inset layers fit even when adding nested offsets loses precision.
+    for left in ["64.02px", "0.02px", "120.1px"] {
+        assert_eq!(preview(frame, left)["total"], 0, "{left}");
+    }
+    let nested = &initial["namedIds"]["nested"];
+    assert_eq!(preview(nested, "32.25px")["warnings"], json!([
+        {"nodeId":nested,"edge":"right","pixels":0.25}
+    ]));
+    assert_eq!(preview(flush, "0.25px")["warnings"], json!([
+        {"nodeId":flush,"edge":"right","pixels":0.25}
+    ]));
 }

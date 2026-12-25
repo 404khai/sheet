@@ -68,7 +68,18 @@ impl Call<'_> {
                 "templateRootId":component.template_root_ids.first(), "uses":uses, "instance":instance,
                 "stylesheetId":component.stylesheet_id,
             });
-            if include_code { result["code"] = json!(doc.component_jsx(id, Lang::Tsx)?); }
+            if include_code {
+                let code = match args.get("format").and_then(Value::as_str).unwrap_or("tsx") {
+                    "tsx" => doc.component_jsx(id, Lang::Tsx)?,
+                    "effect-ui" => doc.component_effect_ui(id)?,
+                    other => {
+                        return Err(ToolError(format!(
+                            "`format` must be tsx or effect-ui, not \"{other}\"."
+                        )));
+                    }
+                };
+                result["code"] = json!(code);
+            }
             return Ok(result);
         }
         if name != "previewComponentSync" && args["expectedRevision"].as_i64() != Some(revision) {

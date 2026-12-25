@@ -5,10 +5,10 @@ use tree_sitter::Node;
 use crate::expr::identifier;
 use crate::props::{Inputs, inputs};
 use crate::syntax::{
-    MAX_DEPTH, attributes, children, error, field, first, function, jsx_name, literal, location,
-    opening, text, tree, unescape, unwrap_expr,
+    MAX_DEPTH, attributes, children, effect_call_location, error, field, first, function, jsx_name,
+    literal, location, opening, text, tree, unescape, unwrap_expr,
 };
-use crate::{Child, Definition, Element, Expr, Kind, Value};
+use crate::{Child, Definition, Element, Expr, Kind, Usage, Value};
 
 pub fn parse(source: &str, symbol: &str) -> Result<Definition, String> {
     let tree = tree(source)?;
@@ -219,6 +219,16 @@ impl<'t> Lower<'t> {
                 }
                 Ok(Expr::Concat(parts))
             }
+            "call_expression" if self.inputs.helper.is_some() => {
+                if let Some(expr) = self.effect_expr(node, next)? {
+                    Ok(expr)
+                } else {
+                    Err(error(
+                        node,
+                        "Calls, hooks and map loops cannot be run; pass a result as a prop or use a slot",
+                    ))
+                }
+            }
             "call_expression" | "new_expression" => Err(error(
                 node,
                 "Calls, hooks and map loops cannot be run; pass a result as a prop or use a slot",
@@ -304,6 +314,20 @@ impl<'t> Lower<'t> {
                 }
             }
             "true" | "false" | "null" | "undefined" => return Ok(Vec::new()),
+            "array" if self.inputs.helper.is_some() => {
+                let mut out = Vec::new();
+                for item in children(node) {
+                    out.extend(self.render(item, next)?);
+                }
+                return Ok(out);
+            }
+            "member_expression" | "call_expression" if self.inputs.helper.is_some() => {
+                let helper = self.inputs.helper.unwrap_or("h");
+                if let Some(children) = self.try_effect_render(node, helper, next)? {
+                    return Ok(children);
+                }
+                Child::Text(self.expr(node, 0)?)
+            }
             _ => {
                 if let Some(name) = self.slot(node) {
                     let fallback = match self.inputs.fallbacks.get(&name) {
@@ -444,6 +468,450 @@ impl<'t> Lower<'t> {
             {
                 return Err(error(pair, "Duplicate style property; keep one value"));
             }
+        }
+        Ok(())
+    }
+
+    fn effect_expr(&mut self, node: Node<'t>, depth: usize) -> Result<Option<Expr>, String> {
+        let callee = field(node, "function")?;
+        let args_node = field(node, "arguments")?;
+        let args: Vec<_> = children(args_node).collect();
+        if callee.kind() == "identifier" && text(self.source, callee) == "String" && args.len() == 1 {
+            return Ok(Some(Expr::Concat(vec![self.expr(args[0], depth)?])));
+        }
+        if callee.kind() == "member_expression"
+            && callee.child_by_field_name("property").is_some_and(|p| text(self.source, p) == "classNames")
+        {
+            return Ok(Some(self.class_tokens(&args, depth)?));
+        }
+        Ok(None)
+    }
+
+    fn class_tokens(&mut self, args: &[Node<'t>], depth: usize) -> Result<Expr, String> {
+        let mut parts = Vec::new();
+        for arg in args {
+            let expr = self.expr(*arg, depth)?;
+            if matches!(expr, Expr::Literal(Value::Null | Value::Bool(false))) {
+                continue;
+            }
+            if matches!(&expr, Expr::Literal(Value::Text(s)) if s.is_empty()) {
+                continue;
+            }
+            let prefix = |e: Expr, spaced: bool| {
+                if spaced {
+                    Expr::Concat(vec![Expr::Literal(Value::Text(" ".into())), e])
+                } else {
+                    e
+                }
+            };
+            let spaced = !parts.is_empty();
+            match expr {
+                Expr::Literal(Value::Text(s)) => {
+                    if spaced {
+                        parts.push(Expr::Literal(Value::Text(format!(" {s}"))));
+                    } else {
+                        parts.push(Expr::Literal(Value::Text(s)));
+                    }
+                }
+                Expr::If(cond, yes, no) => {
+                    let branch = |b: Box<Expr>| {
+                        if matches!(*b, Expr::Literal(Value::Null | Value::Bool(false))) {
+                            Expr::Literal(Value::Text(String::new()))
+                        } else if matches!(&*b, Expr::Literal(Value::Text(s)) if s.is_empty()) {
+                            Expr::Literal(Value::Text(String::new()))
+                        } else {
+                            prefix(*b, spaced)
+                        }
+                    };
+                    let y = branch(yes);
+                    let n = if no == cond { Expr::Literal(Value::Text(String::new())) } else { branch(no) };
+                    parts.push(Expr::If(cond, Box::new(y), Box::new(n)));
+                }
+                other => {
+                    parts.push(Expr::If(
+                        Box::new(other.clone()),
+                        Box::new(prefix(other, spaced)),
+                        Box::new(Expr::Literal(Value::Text(String::new()))),
+                    ));
+                }
+            }
+        }
+        match parts.len() {
+            0 => Ok(Expr::Literal(Value::Text(String::new()))),
+            1 => Ok(parts.remove(0)),
+            _ => Ok(Expr::Concat(parts)),
+        }
+    }
+
+    fn try_effect_render(
+        &mut self,
+        node: Node<'t>,
+        helper: &str,
+        depth: usize,
+    ) -> Result<Option<Vec<Child>>, String> {
+        // Check for nested Effect UI component call: `Badge(h)` or `Badge(h, { ... })`
+        if node.kind() == "call_expression" {
+            let callee = field(node, "function")?;
+            if callee.kind() == "identifier" {
+                let tag = text(self.source, callee);
+                let args: Vec<_> = children(field(node, "arguments")?).collect();
+                if tag.starts_with(|c: char| c.is_ascii_uppercase())
+                    && jsx_name(tag)
+                    && args.first().is_some_and(|a| a.kind() == "identifier" && text(self.source, *a) == helper)
+                {
+                    return Ok(Some(vec![self.effect_component_call(node, tag, &args, depth)?]));
+                }
+            }
+        }
+        // Check if rooted at `helper` (e.g. `h.div...`, `h.el(...)`, `h.text(...)`)
+        self.effect_builder(node, helper, depth)
+    }
+
+    fn effect_component_call(
+        &mut self,
+        node: Node<'t>,
+        tag: &str,
+        args: &[Node<'t>],
+        depth: usize,
+    ) -> Result<Child, String> {
+        if args.len() > 2 {
+            return Err(error(
+                node,
+                "Pass component props in one object argument, e.g. Badge(h, { label: \"New\" })",
+            ));
+        }
+        let (location, _) = effect_call_location(self.source, node)?;
+        let mut element = Element {
+            tag: tag.into(),
+            attrs: BTreeMap::new(),
+            styles: BTreeMap::new(),
+            children: Vec::new(),
+            location,
+        };
+        if let Some(&props_arg) = args.get(1) {
+            let obj = unwrap_expr(props_arg)?;
+            if obj.kind() != "object" {
+                return Err(error(
+                    props_arg,
+                    "Pass component props as a literal object, e.g. Badge(h, { label: \"New\" })",
+                ));
+            }
+            for pair in children(obj) {
+                let (key, value) = match pair.kind() {
+                    "pair" => (field(pair, "key")?, field(pair, "value")?),
+                    "shorthand_property_identifier" => (pair, pair),
+                    _ => {
+                        return Err(error(
+                            pair,
+                            "List each component prop explicitly; spreads are unsupported",
+                        ));
+                    }
+                };
+                let name = if key.kind() == "string" {
+                    let raw = text(self.source, key);
+                    unescape(key, &raw[1..raw.len() - 1])?
+                } else {
+                    text(self.source, key).to_owned()
+                };
+                if name == "style" {
+                    self.styles(unwrap_expr(value)?, &mut element)?;
+                } else if name == "children" {
+                    element.children.extend(self.render(value, depth + 1)?);
+                } else {
+                    let expr = self.expr(value, 0)?;
+                    self.check_safe_attr(pair, &name, &expr)?;
+                    element.attrs.insert(name, expr);
+                }
+            }
+        }
+        Ok(Child::Element(element))
+    }
+
+    fn effect_builder(
+        &mut self,
+        root_node: Node<'t>,
+        helper: &str,
+        depth: usize,
+    ) -> Result<Option<Vec<Child>>, String> {
+        enum Step<'a> {
+            /// Direct call on the root builder: `h.div(a, b)` or `h.el("div", a)` or `h.text("hi")`.
+            RootCall(Vec<Node<'a>>),
+            /// Method call on a builder: `.class(...)`, `.attr(...)`, `.children(...)`, etc.
+            Method(&'a str, Node<'a>, Vec<Node<'a>>),
+        }
+
+        // Unwind the fluent chain from outermost call/member back to `h.<tag>`.
+        let mut cur = root_node;
+        let mut steps: Vec<Step<'t>> = Vec::new();
+        let base_tag: &str;
+        loop {
+            cur = unwrap_expr(cur)?;
+            match cur.kind() {
+                "call_expression" => {
+                    let callee = unwrap_expr(field(cur, "function")?)?;
+                    let args: Vec<_> = children(field(cur, "arguments")?).collect();
+                    if callee.kind() == "member_expression" {
+                        let obj = unwrap_expr(field(callee, "object")?)?;
+                        let prop = text(self.source, field(callee, "property")?);
+                        if obj.kind() == "identifier" && text(self.source, obj) == helper {
+                            base_tag = prop;
+                            steps.push(Step::RootCall(args));
+                            break;
+                        }
+                        steps.push(Step::Method(prop, cur, args));
+                        cur = obj;
+                    } else {
+                        return Ok(None);
+                    }
+                }
+                "member_expression" => {
+                    let obj = unwrap_expr(field(cur, "object")?)?;
+                    let prop = text(self.source, field(cur, "property")?);
+                    if obj.kind() == "identifier" && text(self.source, obj) == helper {
+                        base_tag = prop;
+                        break;
+                    }
+                    return Ok(None);
+                }
+                _ => return Ok(None),
+            }
+        }
+        steps.reverse();
+
+        if base_tag == "text" {
+            let Some(Step::RootCall(args)) = steps.first() else {
+                return Err(error(root_node, "Call h.text(...) with a text expression"));
+            };
+            if steps.len() != 1 || args.len() != 1 {
+                return Err(error(root_node, "Pass one text expression to h.text(...)"));
+            }
+            return Ok(Some(vec![Child::Text(self.expr(args[0], 0)?)]));
+        }
+
+        let mut tag = if base_tag == "svgText" {
+            "text".to_owned()
+        } else {
+            base_tag.to_owned()
+        };
+        let mut shorthand_children: Vec<Node<'t>> = Vec::new();
+        let mut method_start = 0;
+
+        if base_tag == "el" {
+            let Some(Step::RootCall(args)) = steps.first() else {
+                return Err(error(root_node, "Pass a literal tag name to h.el(\"tag\")"));
+            };
+            let Some(&first_arg) = args.first() else {
+                return Err(error(root_node, "Pass a literal tag name to h.el(\"tag\")"));
+            };
+            let Value::Text(t) = literal(self.source, first_arg)? else {
+                return Err(error(first_arg, "Pass a literal tag name string to h.el(...)"));
+            };
+            tag = t;
+            shorthand_children.extend_from_slice(&args[1..]);
+            method_start = 1;
+        } else if let Some(Step::RootCall(args)) = steps.first() {
+            shorthand_children.extend_from_slice(args);
+            method_start = 1;
+        }
+
+        if !jsx_name(&tag)
+            || matches!(
+                tag.to_ascii_lowercase().as_str(),
+                "script" | "iframe" | "embed" | "object" | "base" | "meta" | "link" | "style"
+            )
+        {
+            return Err(error(
+                root_node,
+                "Use a safe HTML/SVG tag or a named component, not an active or computed tag",
+            ));
+        }
+
+        let mut element = Element {
+            tag,
+            attrs: BTreeMap::new(),
+            styles: BTreeMap::new(),
+            children: Vec::new(),
+            location: Usage {
+                range: root_node.byte_range(),
+                effect_helper: None,
+                attrs: BTreeMap::new(),
+                literals: BTreeMap::new(),
+                insert_at: root_node.end_byte(),
+                children: None,
+                style_insert: None,
+                style_values: BTreeMap::new(),
+            },
+        };
+
+        for kid in shorthand_children {
+            element.children.extend(self.render(kid, depth + 1)?);
+        }
+
+        for step in &steps[method_start..] {
+            let Step::Method(method, call_node, args) = step else {
+                continue;
+            };
+            match *method {
+                "class" => {
+                    let cls = self.class_tokens(args, 0)?;
+                    self.merge_class_attr(&mut element, cls);
+                }
+                "id" => {
+                    if args.len() != 1 {
+                        return Err(error(*call_node, "Pass one value to .id(...)"));
+                    }
+                    element.attrs.insert("id".into(), self.expr(args[0], 0)?);
+                }
+                "attr" => {
+                    if args.len() != 2 {
+                        return Err(error(*call_node, "Pass a literal name and value to .attr(name, value)"));
+                    }
+                    let Value::Text(name) = literal(self.source, args[0])? else {
+                        return Err(error(args[0], "Use a literal attribute name in .attr(...)"));
+                    };
+                    let expr = self.expr(args[1], 0)?;
+                    self.check_safe_attr(*call_node, &name, &expr)?;
+                    if name == "class" {
+                        self.merge_class_attr(&mut element, expr);
+                    } else {
+                        element.attrs.insert(name, expr);
+                    }
+                }
+                "attrs" => {
+                    if args.len() != 1 {
+                        return Err(error(*call_node, "Pass an object literal to .attrs({ ... })"));
+                    }
+                    let obj = unwrap_expr(args[0])?;
+                    if obj.kind() != "object" {
+                        return Err(error(args[0], "Use an object literal in .attrs({ ... })"));
+                    }
+                    for pair in children(obj) {
+                        let (key, value) = match pair.kind() {
+                            "pair" => (field(pair, "key")?, field(pair, "value")?),
+                            "shorthand_property_identifier" => (pair, pair),
+                            _ => {
+                                return Err(error(
+                                    pair,
+                                    "List each attribute explicitly in .attrs({ ... }); spreads are unsupported",
+                                ));
+                            }
+                        };
+                        let name = if key.kind() == "string" {
+                            let raw = text(self.source, key);
+                            unescape(key, &raw[1..raw.len() - 1])?
+                        } else {
+                            text(self.source, key).to_owned()
+                        };
+                        let expr = self.expr(value, 0)?;
+                        self.check_safe_attr(pair, &name, &expr)?;
+                        if name == "class" {
+                            self.merge_class_attr(&mut element, expr);
+                        } else {
+                            element.attrs.insert(name, expr);
+                        }
+                    }
+                }
+                "style" => {
+                    if args.len() != 1 {
+                        return Err(error(*call_node, "Pass a style object to .style({ ... })"));
+                    }
+                    self.styles(unwrap_expr(args[0])?, &mut element)?;
+                }
+                "children" => {
+                    for arg in args {
+                        element.children.extend(self.render(*arg, depth + 1)?);
+                    }
+                }
+                "value" => {
+                    if args.len() != 1 {
+                        return Err(error(*call_node, "Pass one value to .value(...)"));
+                    }
+                    let expr = self.expr(args[0], 0)?;
+                    if element.tag == "textarea" {
+                        element.children.push(Child::Text(expr));
+                    } else {
+                        element.attrs.insert("value".into(), expr);
+                    }
+                }
+                "disabled" | "checked" | "selected" | "open" => {
+                    if args.len() != 1 {
+                        return Err(error(*call_node, format!("Pass one boolean value to .{method}(...)")));
+                    }
+                    element.attrs.insert((*method).into(), self.expr(args[0], 0)?);
+                }
+                "key" => {
+                    if args.len() != 1 {
+                        return Err(error(*call_node, "Pass a literal string or number to .key(...)"));
+                    }
+                    let val @ (Value::Text(_) | Value::Number(_)) = literal(self.source, args[0])? else {
+                        return Err(error(args[0], "Pass a literal string or number to .key(...)"));
+                    };
+                    element.attrs.insert("key".into(), Expr::Literal(val.clone()));
+                    element.location.literals.insert("key".into(), val);
+                }
+                "on" | "onMount" | "ref" | "prop" | "props" | "draggable" | "dropTarget" | "popover"
+                | "modal" => {
+                    return Err(error(
+                        *call_node,
+                        format!("Unsafe or interactive Effect UI method .{method}(...); remove it before importing"),
+                    ));
+                }
+                other => {
+                    return Err(error(
+                        *call_node,
+                        format!("Unsupported Effect UI builder method .{other}(...)"),
+                    ));
+                }
+            }
+        }
+
+        Ok(Some(vec![Child::Element(element)]))
+    }
+
+    fn merge_class_attr(&self, element: &mut Element, next: Expr) {
+        if matches!(&next, Expr::Literal(Value::Text(s)) if s.is_empty()) {
+            return;
+        }
+        match element.attrs.remove("class") {
+            Some(prev) => {
+                element.attrs.insert(
+                    "class".into(),
+                    Expr::Concat(vec![prev, Expr::Literal(Value::Text(" ".into())), next]),
+                );
+            }
+            None => {
+                element.attrs.insert("class".into(), next);
+            }
+        }
+    }
+
+    fn check_safe_attr(&self, node: Node<'_>, name: &str, expr: &Expr) -> Result<(), String> {
+        if name.is_empty()
+            || name.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '=' | '>' | '<' | '/' | '"' | '\''))
+        {
+            return Err(error(node, "Use a valid HTML/SVG attribute name"));
+        }
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("on")
+            || matches!(
+                lower.as_str(),
+                "dangerouslysetinnerhtml" | "innerhtml" | "srcdoc" | "ref" | "__proto__"
+            )
+        {
+            return Err(error(
+                node,
+                format!("Unsafe or interactive attribute {name}; remove it before importing"),
+            ));
+        }
+        if matches!(
+            lower.as_str(),
+            "src" | "href" | "xlinkhref" | "xlink:href" | "action" | "formaction"
+        ) && unsafe_url(expr, &self.defaults)
+        {
+            return Err(error(
+                node,
+                "Unsafe URL; supply a non-executable resource URL",
+            ));
         }
         Ok(())
     }

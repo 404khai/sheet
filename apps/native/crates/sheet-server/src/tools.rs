@@ -15,6 +15,8 @@ use crate::budget;
 use crate::canvas_tools::{check_selection_args, discovery, selection_guard};
 use crate::presence::{Activity, Agent, Commit, FramePlacement, Intent, Phase, Presence, Target as CanvasTarget};
 
+mod icons;
+
 fn device_json(device: DeviceFrame, scale: f64) -> Value {
     let inset = |px: f32| (f64::from(px) * scale).round();
     json!({
@@ -57,7 +59,7 @@ fn check_write_args(name: &str, args: &Value) -> Result<(), ToolError> {
     if is_read_only(name) { return Ok(()) }
     let properties = &tool["inputSchema"]["properties"];
     let mut destinations = 0;
-    for key in ["expectedRevision", "dryRun", "idempotencyKey", "transactionId", "replaceId", "parentId", "pageId"] {
+    for key in ["expectedRevision", "dryRun", "checkOverflowIn", "idempotencyKey", "transactionId", "replaceId", "parentId", "pageId"] {
         let Some(value) = args.get(key) else { continue };
         if properties.get(key).is_none() {
             return Err(ToolError(format!("`{name}` does not support `{key}`. Check tools/list before retrying. Nothing was changed.")));
@@ -70,6 +72,9 @@ fn check_write_args(name: &str, args: &Value) -> Result<(), ToolError> {
             }
             "dryRun" if !value.is_boolean() => return Err(ToolError("Pass `dryRun` as true or false. Nothing was changed.".into())),
             "dryRun" => {}
+            "checkOverflowIn" if args["dryRun"] != true => {
+                return Err(ToolError("checkOverflowIn requires dryRun:true. Nothing was changed.".into()));
+            }
             _ => {
                 let id = str_arg(args, key)?;
                 if id.trim().is_empty() || key == "idempotencyKey" && id.chars().count() > 256 {
@@ -181,6 +186,16 @@ pub(crate) fn design_images(db: &Db, doc: &Arc<Document>) -> sheet_render::Image
         Some(path) => images.guarded(move |src| Db::is_guest_source(&path, src)),
         None => images,
     }
+}
+
+fn icon_variant(args: &Value) -> Result<Option<sheet_icons::Variant>, ToolError> {
+    let Some(v) = args.get("variant") else { return Ok(None) };
+    v.as_str().and_then(sheet_icons::Variant::parse).map(Some)
+        .ok_or_else(|| ToolError(format!("`variant` must be thin, light, regular, bold, fill or duotone, not {v}. Nothing was changed.")))
+}
+
+fn no_stroke(library: sheet_icons::Library) -> String {
+    format!("{} icons have no strokeWidth; pass variant (thin, light, regular or bold) instead. Nothing was changed.", library.label())
 }
 
 /// Renders the capture `args` asks for (rootId, width, pixelRatio).
@@ -554,8 +569,13 @@ impl Call<'_> {
         let db = self.db;
         let design = str_arg(args, "designId")?;
         let library = str_arg(args, "library")?;
-        let library = sheet_icons::Library::parse(library).ok_or_else(|| ToolError(format!("`library` must be hugeicons or lucide, not \"{library}\". Nothing was inserted.")))?;
+        let library = sheet_icons::Library::parse(library).ok_or_else(|| ToolError(format!("`library` must be {}, not \"{library}\". Nothing was inserted.", sheet_icons::Library::choices())))?;
         let name = str_arg(args, "name")?;
+        let variant = icon_variant(args)?.unwrap_or_default();
+        let stroke_width = args.get("strokeWidth").and_then(Value::as_f64);
+        if stroke_width.is_some() && library.stroke().is_none() {
+            return Err(ToolError(no_stroke(library)));
+        }
         let (doc, read_at) = load(db, design)?;
         let (parent, at) = icon_place(&doc, args)?;
         let opts = sheet_icons::Options {
@@ -563,14 +583,11 @@ impl Call<'_> {
             order: doc.next_order(parent.as_deref()),
             size: args.get("size").and_then(Value::as_f64),
             color: opt_str(args, "color").map(str::to_owned),
-            stroke_width: args.get("strokeWidth").and_then(Value::as_f64),
+            stroke_width,
+            variant,
             at,
         };
-        let Some(nodes) = sheet_icons::nodes(library, name, &opts) else {
-            let hints: Vec<String> = sheet_icons::search(name, Some(library), 8).into_iter().map(|m| m.name).collect();
-            let hints = if hints.is_empty() { "searchIcons with a shorter query".to_owned() } else { hints.join(", ") };
-            return Err(ToolError(format!("No {} icon named \"{name}\". Nothing was inserted. Try: {hints}.", library.id())));
-        };
+        let nodes = sheet_icons::nodes(library, name, &opts).ok_or_else(|| ToolError(sheet_icons::unavailable(library, name, variant)))?;
         let id = nodes[0].id().to_owned();
         let ops = nodes.into_iter().map(|node| Operation::NodeInsert { node }).collect();
         let (revision, changed) = self.apply_ops(design, read_at, &format!("Insert {name} icon"), ops)?;
@@ -595,6 +612,7 @@ impl Call<'_> {
             size: num("size").filter(|s| *s > 0.0 && *s <= 2048.0),
             color: opt_str(args, "color").map(str::to_owned),
             stroke_width: None,
+            variant: Default::default(),
             at,
         };
         let name = opt_str(args, "name").unwrap_or("SVG icon");
@@ -811,8 +829,8 @@ impl Call<'_> {
             "exportDesign" => {
                 let design = str_arg(args, "designId")?;
                 let format = str_arg(args, "format")?;
-                if !matches!(format, "html" | "png" | "jpg" | "webp" | "json" | "tsx" | "jsx") {
-                    return Err(ToolError(format!("`format` must be html, tsx, jsx, png, jpg, webp or json, not \"{format}\". Nothing was exported.")));
+                if !matches!(format, "html" | "png" | "jpg" | "webp" | "json" | "tsx" | "jsx" | "effect-ui") {
+                    return Err(ToolError(format!("`format` must be html, tsx, jsx, effect-ui, png, jpg, webp or json, not \"{format}\". Nothing was exported.")));
                 }
                 let tailwind = match opt_str(args, "styling").unwrap_or("css") {
                     "css" => false,
@@ -839,15 +857,21 @@ impl Call<'_> {
                 }
                 let options = crate::web_export::Options::from_args(args, format).map_err(ToolError)?;
                 let (document, revision) = load(db, design)?;
-                let filename = format!("{}.{format}", slug(&document.name));
+                let ext = if format == "effect-ui" { "ts" } else { format };
+                let filename = format!("{}.{ext}", slug(&document.name));
                 let mut meta = json!({ "filename": filename, "revision": revision });
                 let (mime, bytes, size) = match format {
-                    "html" | "tsx" | "jsx" => {
+                    "html" | "tsx" | "jsx" | "effect-ui" => {
                         let styling = if tailwind { sheet_model::code::Styling::Tailwind } else { sheet_model::code::Styling::Inline };
-                        let lang = match format { "tsx" => Some(sheet_model::code::Lang::Tsx), "jsx" => Some(sheet_model::code::Lang::Jsx), _ => None };
-                        let export = crate::web_export::export(db, &document, opt_str(args, "rootId"), styling, lang, options).map_err(ToolError)?;
+                        let target = match format {
+                            "tsx" => crate::web_export::Target::React(sheet_model::code::Lang::Tsx),
+                            "jsx" => crate::web_export::Target::React(sheet_model::code::Lang::Jsx),
+                            "effect-ui" => crate::web_export::Target::EffectUi,
+                            _ => crate::web_export::Target::Html,
+                        };
+                        let export = crate::web_export::export(db, &document, opt_str(args, "rootId"), styling, target, options).map_err(ToolError)?;
                         export.annotate(&mut meta);
-                        (if lang.is_some() { "text/plain" } else { "text/html" }, export.code.into_bytes(), None)
+                        (if target.is_component_code() { "text/plain" } else { "text/html" }, export.code.into_bytes(), None)
                     }
                     "json" => ("application/json", serde_json::to_string_pretty(&*document)?.into_bytes(), None),
                     _ => {
@@ -1050,13 +1074,17 @@ impl Call<'_> {
                     { "type": "text", "text": meta.to_string() },
                 ] }))
             }
+            "listIconLibraries" => Ok(icons::libraries()),
+            "previewIcons" => icons::preview(args),
+            "replaceIcon" => self.replace_icon(args),
             "searchIcons" => {
                 let library = match opt_str(args, "library") {
-                    Some(l) => Some(sheet_icons::Library::parse(l).ok_or_else(|| ToolError(format!("`library` must be hugeicons or lucide, not \"{l}\"."))) ?),
+                    Some(l) => Some(sheet_icons::Library::parse(l).ok_or_else(|| ToolError(format!("`library` must be {}, not \"{l}\".", sheet_icons::Library::choices()))) ?),
                     None => None,
                 };
                 let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 100) as usize;
-                let found = sheet_icons::search(args.get("query").and_then(Value::as_str).unwrap_or(""), library, limit);
+                let variant = icon_variant(args)?.unwrap_or_default();
+                let found = sheet_icons::search_variant(args.get("query").and_then(Value::as_str).unwrap_or(""), library, variant, limit);
                 Ok(Value::Array(found.into_iter().map(|m| json!({ "library": m.library.id(), "name": m.name })).collect()))
             }
             "insertIcon" => self.insert_icon(args),
@@ -1078,8 +1106,22 @@ impl Call<'_> {
                     size: args.get("size").and_then(Value::as_f64),
                     stroke_width: args.get("strokeWidth").and_then(Value::as_f64),
                 };
-                let op = sheet_icons::style_operation(node, &style).ok_or_else(|| ToolError("Pass at least one of color, size or strokeWidth. Nothing was changed.".into()))?;
-                let (revision, changed) = self.apply_ops(design, read_at, "Style icon", vec![op])?;
+                if style.stroke_width.is_some() && let Some((library, _)) = sheet_icons::info(doc.nodes.get(node)) && library.stroke().is_none() {
+                    return Err(ToolError(no_stroke(library)));
+                }
+                let variant = icon_variant(args)?;
+                let mut ops = match variant {
+                    Some(variant) => sheet_icons::variant_operations(&doc, node, variant).map_err(ToolError)?,
+                    None => Vec::new(),
+                };
+                ops.extend(sheet_icons::style_operation(node, &style));
+                if ops.is_empty() {
+                    if variant.is_some() {
+                        return Ok(json!({ "applied": false, "revision": read_at, "changedNodeIds": [] }));
+                    }
+                    return Err(ToolError("Pass at least one of color, size, strokeWidth or variant. Nothing was changed.".into()));
+                }
+                let (revision, changed) = self.apply_ops(design, read_at, "Style icon", ops)?;
                 Ok(json!({ "applied": true, "revision": revision, "changedNodeIds": changed }))
             }
             "listShaders" => {
@@ -1184,7 +1226,13 @@ impl Call<'_> {
             return Err(ToolError("Use importComponent or linkComponentUsage to set source links. Restore records are reserved for undo.".into()));
         }
         if args.get("dryRun").and_then(Value::as_bool) == Some(true) {
-            let (summary, doc) = self.db.design_for_transaction(design, &tx)?;
+            let frame = discovery::optional_id(args, "checkOverflowIn")?;
+            let (summary, doc) = if frame.is_some() {
+                // A move-only repair may inspect a legacy tree too deep to lay out.
+                self.db.current_design(design)?
+            } else {
+                self.db.design_for_transaction(design, &tx)?
+            };
             let revision = summary.revision;
             let result = (*doc).clone().apply_indexed(&tx)
                 .map_err(|(operation, source)| sheet_db::DbError::Apply { design: design.into(), operation, source })?;
@@ -1193,6 +1241,9 @@ impl Call<'_> {
             let mut out = json!({ "applied": false, "dryRun": true, "valid": true, "checked": "syntax and document",
                 "expectedRevision": expected, "revision": revision, "fresh": expected == revision, "changedNodeIds": changed });
             crate::component_tools::override_effects(&tx, &doc, &result.document, &mut out);
+            if let Some(frame) = frame {
+                out["frameOverflow"] = self.frame_overflow(&doc, result.document, frame)?;
+            }
             return Ok(out);
         }
         let (applied, before) = self.apply_target(design, expected, &tx, None)?;
@@ -1244,7 +1295,7 @@ fn canvas_intent(name: &str, args: &Value, nodes: &[String]) -> Option<Intent> {
         "getTreeSummary" | "getWebDocument" | "getWebScreenshot" | "getWebHTML" | "getWebCSS" => {
             opt_str(args, "rootId").map_or(CanvasTarget::Canvas, |id| CanvasTarget::Layers(vec![id.into()]))
         }
-        "writeHtml" | "editLayer" | "styleTextRange" | "setText" | "insertIcon" | "insertSvg" | "insertShader" | "styleIcon" | "styleShader"
+        "writeHtml" | "editLayer" | "styleTextRange" | "setText" | "insertIcon" | "insertSvg" | "insertShader" | "styleIcon" | "replaceIcon" | "styleShader"
         | "setVariables" | "setInteractions" | "captureWebsite" => {
             let mut ids = nodes.to_vec();
             if ids.is_empty() && let Some(parent) = opt_str(args, "parentId") { ids.push(parent.into()); }

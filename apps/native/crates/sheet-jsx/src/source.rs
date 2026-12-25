@@ -12,6 +12,7 @@ pub(super) const MAX_SOURCE: usize = 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Usage {
     pub range: Range<usize>,
+    pub effect_helper: Option<String>,
     pub attrs: BTreeMap<String, Range<usize>>,
     /// An attribute present in `attrs` but missing here is not a scalar literal.
     pub literals: BTreeMap<String, Value>,

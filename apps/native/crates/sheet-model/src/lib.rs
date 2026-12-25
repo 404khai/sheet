@@ -10,6 +10,7 @@ pub mod annotations;
 pub mod assets;
 pub mod clipboard;
 pub mod code;
+pub mod effect_ui;
 mod component_edits;
 pub mod components;
 pub mod relink;

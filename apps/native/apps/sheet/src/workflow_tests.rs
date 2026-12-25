@@ -1997,6 +1997,24 @@ fn export_format_webp_is_an_image_with_webp_extension() {
 }
 
 #[test]
+fn export_format_effect_ui_exports_ts_and_pasting_effect_ui_creates_component() {
+    use crate::editor::ExportFormat;
+    assert_eq!(ExportFormat::EffectUi.ext(), "ts");
+    assert_eq!(ExportFormat::EffectUi.label(), "Effect UI");
+    assert!(!ExportFormat::EffectUi.is_image());
+    let mut app = editor_with_text();
+    app.with_editor(|ed, db| {
+        ed.export_format = ExportFormat::EffectUi;
+        ed.export_selection = false;
+        let (bytes, name) = ed.export_file(db).expect("effect ui export");
+        assert_eq!(name, "untitled.ts");
+        let code = String::from_utf8(bytes).expect("utf8");
+        assert!(code.contains("Html.component("), "{code}");
+        assert!(code.contains("export default"), "{code}");
+    });
+}
+
+#[test]
 fn export_file_webp_writes_a_riff_webp_when_gpu_is_available() {
     use crate::editor::ExportFormat;
     let mut app = editor_with_text();

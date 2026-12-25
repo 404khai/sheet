@@ -500,23 +500,40 @@ impl Ctx<'_> {
     pub fn export_code(&self, args: &Value) -> Out {
         let design = str_arg(args, "designId")?;
         let (doc, revision) = load(self.db, design)?;
-        let styling = match opt_str(args, "format").unwrap_or("react") {
-            "react" => Styling::Inline,
-            "tailwind" => Styling::Tailwind,
-            other => return Err(ToolError(format!("`format` must be react or tailwind, not \"{other}\". Nothing was exported."))),
-        };
-        let lang = match opt_str(args, "language").unwrap_or("tsx") {
-            "tsx" => Lang::Tsx,
-            "jsx" => Lang::Jsx,
-            other => return Err(ToolError(format!("`language` must be tsx or jsx, not \"{other}\". Nothing was exported."))),
+        let raw_format = opt_str(args, "format").unwrap_or("react");
+        let raw_lang = opt_str(args, "language");
+        let (styling, target) = match (raw_format, raw_lang) {
+            ("effect-ui", None | Some("effect-ui" | "tsx")) => (Styling::Inline, crate::web_export::Target::EffectUi),
+            ("effect-ui", Some(other)) => {
+                return Err(ToolError(format!(
+                    "`language` must be effect-ui or omitted when format is effect-ui, not \"{other}\". Nothing was exported."
+                )));
+            }
+            ("tailwind", Some("effect-ui")) => (Styling::Tailwind, crate::web_export::Target::EffectUi),
+            ("react", Some("effect-ui")) => (Styling::Inline, crate::web_export::Target::EffectUi),
+            ("react", None | Some("tsx")) => (Styling::Inline, crate::web_export::Target::React(Lang::Tsx)),
+            ("react", Some("jsx")) => (Styling::Inline, crate::web_export::Target::React(Lang::Jsx)),
+            ("tailwind", None | Some("tsx")) => (Styling::Tailwind, crate::web_export::Target::React(Lang::Tsx)),
+            ("tailwind", Some("jsx")) => (Styling::Tailwind, crate::web_export::Target::React(Lang::Jsx)),
+            ("react" | "tailwind", Some(other)) => {
+                return Err(ToolError(format!(
+                    "`language` must be tsx, jsx or effect-ui, not \"{other}\". Nothing was exported."
+                )));
+            }
+            (other, _) => {
+                return Err(ToolError(format!(
+                    "`format` must be react, tailwind or effect-ui, not \"{other}\". Nothing was exported."
+                )));
+            }
         };
         let root = opt_str(args, "rootId");
         let mut result = json!({ "revision": revision });
-        let target = opt_str(args, "path").map(crate::tools::export_path).transpose()?;
-        let options = crate::web_export::Options::from_args(args, "jsx").map_err(ToolError)?;
-        let export = crate::web_export::export(self.db, &doc, root, styling, Some(lang), options).map_err(ToolError)?;
+        let target_path = opt_str(args, "path").map(crate::tools::export_path).transpose()?;
+        let format_tag = if matches!(target, crate::web_export::Target::EffectUi) { "effect-ui" } else { "jsx" };
+        let options = crate::web_export::Options::from_args(args, format_tag).map_err(ToolError)?;
+        let export = crate::web_export::export(self.db, &doc, root, styling, target, options).map_err(ToolError)?;
         export.annotate(&mut result);
-        if let Some(path) = target {
+        if let Some(path) = target_path {
             std::fs::write(&path, &export.code).map_err(|e| ToolError(format!("Could not write {} ({e}). The design is unchanged; pass a path you can write to.", path.display())))?;
             result["path"] = json!(path.display().to_string());
             result["bytes"] = json!(export.code.len());

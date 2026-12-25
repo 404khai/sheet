@@ -5,7 +5,7 @@
 # crates/sheet-layout  our own CSS layout (block, flex, grid, inline text) on Taffy
 # crates/sheet-setup   connect agents: their MCP configs and the design skill
 # crates/sheet-db      the SQLite file the desktop app already keeps
-# crates/sheet-icons   Hugeicons and Lucide: search, svg nodes, restyling
+# crates/sheet-icons   Hugeicons, Lucide and Phosphor: search, svg nodes, restyling
 # crates/sheet-shaders Paper shaders: registry, params, GLSL compiled by naga, GPU frames
 # crates/sheet-paper   layers copied in Paper, as HTML for the importer
 # crates/sheet-render  laid-out boxes drawn as Rune elements; offscreen PNG/JPG/WebP captures

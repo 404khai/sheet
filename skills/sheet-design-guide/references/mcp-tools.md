@@ -71,7 +71,7 @@ share links, and create a hand-off link only when the person asks for one.
 
 | Tool | Required arguments | Optional arguments |
 |---|---|---|
-| `applyWebTransaction` | `designId`, `expectedRevision`, `transaction` | `dryRun`, `verbose` |
+| `applyWebTransaction` | `designId`, `expectedRevision`, `transaction` | `dryRun`, `checkOverflowIn`, `verbose` |
 | `writeHtml` | `designId`, `html` | `parentId`, `pageId`, `replaceId`, `label`, `expectedRevision`, `idempotencyKey`, `cssScope`, `preview` |
 | `editLayer` | `designId`, `expectedRevision`, `nodeId`, `action` | `idempotencyKey`, `mapIds`, `targetId`, `position` |
 | `setText` | `designId`, `nodeId`, `text` | `expectedRevision`, `idempotencyKey` |
@@ -80,7 +80,7 @@ share links, and create a hand-off link only when the person asks for one.
 | `listVariables` | `designId` | — |
 | `setVariables` | `designId` | `modes`, `deleteModes`, `variables`, `rename`, `changedOnly` |
 | `listComponents` | `designId` | — |
-| `getComponent` | `designId` | `componentId`, `instanceId`, `includeCode` |
+| `getComponent` | `designId` | `componentId`, `instanceId`, `includeCode`, `format` |
 | `importComponent` | `designId`, `symbol`, `code`, `expectedRevision` | `repository`, `path`, `componentId`, `baseRevision`, `css`, `dependencies`, `defaults`, `options`, `reviewedBaseline`, `confirmed` |
 | `linkComponentUsage` | `designId`, `instanceId`, `expectedRevision` | `path`, `owner`, `code`, `tag`, `key`, `baseRevision`, `unlink`, `confirmed` |
 | `previewComponentSync` | `designId`, `scope`, `code` | `instanceId`, `componentId`, `usageCode`, `variantName`, `variantValue`, `proposedDefinition`, `includeSlots` |
@@ -90,7 +90,8 @@ share links, and create a hand-off link only when the person asks for one.
 The table lists unconditional schema requirements. Choose the other inputs by intent:
 
 - `getComponent` needs `componentId` for a definition or `instanceId` for a placed use.
-  With `includeCode:false`, check `instance.textBindings` without the TSX. A
+  Pass `format: "effect-ui"` to return the definition as Effect UI instead of TSX.
+  With `includeCode:false`, check `instance.textBindings` without the code. A
   prop and its visible text may differ. Changing that prop clears its mapped
   text overrides. To reveal the existing value without resetting the slot or
   other props, use `instance.clearOverride` on that live `nodeId`.
@@ -119,10 +120,13 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 
 | Tool | Required arguments | Optional arguments |
 |---|---|---|
-| `searchIcons` | — | `query`, `library`, `limit` |
-| `insertIcon` | `designId`, `library`, `name` | `parentId`, `pageId`, `color`, `size`, `strokeWidth` |
+| `listIconLibraries` | — | — |
+| `searchIcons` | — | `query`, `library`, `variant`, `limit` |
+| `previewIcons` | `icons` (1–12 choices with library, name and optional variant) | `size` (12–64) |
+| `replaceIcon` | `designId`, `nodeId`, `expectedRevision`, `confirmed`, `library`, `name` | `variant` |
+| `insertIcon` | `designId`, `library`, `name` | `parentId`, `pageId`, `color`, `size`, `strokeWidth`, `variant` |
 | `insertSvg` | `designId`, `svg` | `name`, `parentId`, `pageId`, `size`, `color`, `left`, `top` |
-| `styleIcon` | `designId`, `nodeId` | `color`, `size`, `strokeWidth` |
+| `styleIcon` | `designId`, `nodeId` | `color`, `size`, `strokeWidth`, `variant` |
 | `listShaders` | — | `compact`, `shader` |
 | `insertShader` | `designId`, `shader` | `parentId`, `pageId`, `width`, `height`, `left`, `top`, `params` |
 | `styleShader` | `designId`, `nodeId` | `width`, `height`, `params` |

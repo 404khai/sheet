@@ -625,6 +625,36 @@ fn attribute_bucketing_and_precomputed_sibling_positions_match_semantics() {
     assert_eq!((style(&mixed_els[4]).padding.left, style(&mixed_els[4]).padding.right), (Length::px(0.0), Length::px(11.0)));
 }
 
+/// Selectors 4 §6.3: the `i` flag makes an attribute value comparison ASCII case-insensitive;
+/// `s` keeps it case-sensitive. The cascade index must not bucket `i` selectors by exact value.
+#[test]
+fn moni60_attribute_selector_i_flag_matches_case_insensitively() {
+    let html = r#"<style>
+        [data-kind="Hero" i] { color: #ff0000; }
+        [data-kind="Hero" s] { padding-top: 5px; }
+        [data-tag~="Big" i] { margin-top: 3px; }
+    </style>
+    <div data-kind="hero" data-tag="small BIG"></div>
+    <div data-kind="HERO"></div>
+    <div data-kind="Hero" data-tag="small"></div>
+    <div data-kind="hero" data-tag="small"></div>"#;
+    let base = Document::empty("d", "AttrFlag", 0.0);
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("plan");
+    let d = base.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let style = |id: &str| &tree.nodes[tree.by_id[id]].style;
+
+    let lower = style(&plan.roots[0]);
+    assert_eq!(lower.color.to_hex(), "#ff0000", "the i-flag selector matches a lowercase value");
+    assert_eq!(lower.padding.top, Length::px(0.0), "the s flag stays case-sensitive");
+    assert_eq!(lower.margin.top, Length::px(3.0), "i applies to ~= as well");
+
+    assert_eq!(style(&plan.roots[1]).color.to_hex(), "#ff0000", "the i flag ignores case in both directions");
+    assert_eq!(style(&plan.roots[2]).padding.top, Length::px(5.0), "the s flag matches the exact value");
+    assert_eq!(style(&plan.roots[3]).color.to_hex(), "#ff0000");
+    assert_eq!(style(&plan.roots[3]).margin.top, Length::px(0.0));
+}
+
 #[test]
 fn numeric_variants_parse_like_css() {
     use crate::style::NumericVariant;
@@ -881,4 +911,40 @@ fn initial_wrapping_inherited_outlines_and_clear_hues_resolve() {
     let hue = |c: Rgba| { let [_, a, b] = c.to_oklab(); b.atan2(a).to_degrees() };
     assert!((hue(mixed) - hue(solid)).abs() < 3.0, "{} and {}", hue(mixed), hue(solid));
     assert_eq!(mixed.a, 0.5);
+}
+
+#[test]
+fn transform_origin_keeps_its_depth_apart_from_its_position() {
+    let origin = |value: &str| style_of(&format!("<div style='transform:rotate(9deg);transform-origin:{value}'></div>")).transform_origin();
+    assert_eq!(origin("50% 50% 0"), origin("center"));
+    assert_eq!(origin("top left 4px"), origin("0% 0%"));
+    assert_eq!(origin("10px 20px 0"), origin("10px 20px"));
+    assert_eq!(origin("10px 20px 30%"), origin("center"), "a percentage is not a depth");
+}
+
+#[test]
+fn background_shorthand_inherits_its_size_and_drops_invalid_values() {
+    let base = Document::empty("b", "Background", 0.0);
+    let html = "<style>.size{background-size:20px}.reset{background:inherit}.bad{background:bogus}\
+        .late{background:var(--late)}.image{background-image:linear-gradient(red,blue)}</style>\
+        <div style='background:linear-gradient(red,blue) 0 0/30px'><p class='size reset'></p><p class='size reset image'></p></div>\
+        <div class='size bad image'></div><div class='size late image' style='--late:bogus'></div>";
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("markup");
+    let d = base.apply(&sheet_model::Transaction::new("Background", plan.operations)).expect("insert").document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let effects = |id: &str| tree.nodes[tree.by_id[id]].style.effects.clone().expect("effects");
+    let size = |id: &str| effects(id).background_size_for(0).cloned();
+    let kids = d.index().children(&plan.roots[0]).to_vec();
+    assert_eq!(effects(&kids[0]).background_images, effects(&plan.roots[0]).background_images);
+    assert_eq!((size(&kids[0]).as_deref(), size(&kids[1]).as_deref()), (Some("30px"), Some("30px")), "inherit copies the parent's size");
+    assert_eq!(size(&plan.roots[1]).as_deref(), Some("20px"), "an invalid shorthand resets nothing");
+    assert!(size(&plan.roots[2]).is_none_or(|size| size == "auto"), "one its variables make invalid is unset");
+
+    for good in ["#fff", "NONE", "0 0", "url(/a/b.png) No-Repeat center / COVER, #fff", "linear-gradient(red, blue) 0 0/20px 20px",
+        "url(a) right 4px top 2px fixed padding-box", "repeating-conic-gradient(red, blue 10%), lab(50% 0 0)", "calc(100% - 4px) min(1px, 2px) red"] {
+        assert!(crate::shorthand::valid_background(good), "{good}");
+    }
+    for bad in ["", "bogus", "red bogus", "red, url(a)", "red blue", "url(a) / 20px", "url(a) 0 0 /", "url(a) url(b)", "10bogus", "url(a),"] {
+        assert!(!crate::shorthand::valid_background(bad), "{bad}");
+    }
 }

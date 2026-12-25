@@ -1,7 +1,8 @@
 //! Shorthands into longhands, after `var()` substitution.
 
 use crate::color::parse_color;
-use crate::tokens::{split_top, split_ws};
+use crate::length::{Length, Units, parse_length};
+use crate::tokens::{function, split_top, split_ws};
 
 fn four(v: &str) -> Option<[String; 4]> {
     let p = split_ws(v);
@@ -329,18 +330,15 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
             let end = p.get(1).copied().unwrap_or("auto");
             vec![(format!("{name}-start"), start.into()), (format!("{name}-end"), end.into())]
         }
+        "background" if global => ["color", "image", "position", "repeat", "size"].map(|part| (format!("background-{part}"), v.to_owned())).to_vec(),
         "background" => background(v),
         "mask" | "-webkit-mask" if global => ["image", "position", "size", "repeat"].map(|part| (format!("mask-{part}"), v.to_owned())).to_vec(),
         "-webkit-text-stroke" if global => ["width", "color"].map(|part| (format!("-webkit-text-stroke-{part}"), v.to_owned())).to_vec(),
         "mask" | "-webkit-mask" => {
-            let mut parts: Vec<_> = background(v).into_iter().filter_map(|(k, v)| {
+            background(v).into_iter().filter_map(|(k, v)| {
                 let part = k.strip_prefix("background-").filter(|part| *part != "color")?;
                 Some((format!("mask-{part}"), v))
-            }).collect();
-            if parts.iter().all(|(k, _)| k != "mask-size") {
-                parts.push(("mask-size".into(), "auto".into()));
-            }
-            parts
+            }).collect()
         }
         "font" => font(v),
         "text-decoration" => {
@@ -405,6 +403,69 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
     }
 }
 
+/// The words of one background layer; `0 0/20px` needs no spaces around its slash.
+fn layer_parts(layer: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    for part in split_ws(layer) {
+        for (k, piece) in split_top(part, '/').into_iter().enumerate() {
+            parts.extend((k > 0).then_some("/"));
+            parts.extend((!piece.is_empty()).then_some(piece));
+        }
+    }
+    parts
+}
+
+/// Whether `v` is a `background` value. CSS drops the whole declaration when any part of it is not.
+pub(crate) fn valid_background(v: &str) -> bool {
+    let lower = v.trim().to_ascii_lowercase();
+    if matches!(lower.as_str(), "inherit" | "initial" | "unset" | "revert") {
+        return true;
+    }
+    let units = Units { em: 16.0, rem: 16.0, vw: 1280.0, vh: 720.0 };
+    let length = |p: &str| matches!(parse_length(p, &units), Some(Length::Calc { .. }));
+    let layers = split_top(&lower, ',');
+    let last = layers.len() - 1;
+    layers.iter().enumerate().all(|(i, layer)| {
+        let parts = layer_parts(layer);
+        let (mut images, mut colors, mut positions, mut repeats, mut boxes, mut attachments, mut sized) = (0, 0, 0, 0, 0, 0, false);
+        let mut after_position = false;
+        let mut j = 0;
+        while j < parts.len() {
+            let p = parts[j];
+            let positioned = std::mem::take(&mut after_position);
+            j += 1;
+            if p == "/" {
+                let sizes = parts[j..].iter().take(2).take_while(|p| matches!(**p, "auto" | "cover" | "contain") || length(p)).count();
+                if !positioned || sized || sizes == 0 {
+                    return false;
+                }
+                sized = true;
+                j += sizes;
+            } else if matches!(p, "left" | "right" | "top" | "bottom" | "center") || length(p) {
+                positions += 1;
+                after_position = true;
+            } else if is_repeat_keyword(p) {
+                repeats += 1;
+            } else if matches!(p, "border-box" | "padding-box" | "content-box" | "text") {
+                boxes += 1;
+            } else if matches!(p, "scroll" | "fixed" | "local") {
+                attachments += 1;
+            } else if parse_color(p).is_some() {
+                colors += 1;
+            } else {
+                match function(p) {
+                    // Real CSS this renderer doesn't draw must not take the rest of the value with it.
+                    Some((name, _)) if matches!(name.as_str(), "lab" | "lch" | "oklab" | "hwb" | "color" | "light-dark") => colors += 1,
+                    Some((name, _)) if name == "url" || name.ends_with("gradient") || name.ends_with("image-set") || name.ends_with("cross-fade") => images += 1,
+                    None if p == "none" => images += 1,
+                    _ => return false,
+                }
+            }
+        }
+        !parts.is_empty() && images <= 1 && positions <= 4 && repeats <= 2 && boxes <= 2 && attachments <= 1 && colors <= usize::from(i == last)
+    })
+}
+
 fn background(v: &str) -> Vec<(String, String)> {
     let lower = v.to_ascii_lowercase();
     if lower == "none" || lower == "transparent" {
@@ -413,6 +474,7 @@ fn background(v: &str) -> Vec<(String, String)> {
             ("background-image".into(), "none".into()),
             ("background-position".into(), "0% 0%".into()),
             ("background-repeat".into(), "repeat".into()),
+            ("background-size".into(), "auto".into()),
         ];
     }
     let layers = split_top(v, ',');
@@ -426,14 +488,7 @@ fn background(v: &str) -> Vec<(String, String)> {
         let mut size = "auto".to_owned();
         let mut position = Vec::new();
         let mut repeat = Vec::new();
-        // `0 0/20px` needs no spaces around its slash.
-        let mut parts = Vec::new();
-        for part in split_ws(layer) {
-            for (k, piece) in split_top(part, '/').into_iter().enumerate() {
-                parts.extend((k > 0).then_some("/"));
-                parts.extend((!piece.is_empty()).then_some(piece));
-            }
-        }
+        let parts = layer_parts(layer);
         let mut j = 0;
         while j < parts.len() {
             let p = parts[j];
@@ -464,16 +519,13 @@ fn background(v: &str) -> Vec<(String, String)> {
         positions.push(if position.is_empty() { "0% 0%".to_owned() } else { position.join(" ") });
         repeats.push(if repeat.is_empty() { "repeat".to_owned() } else { repeat.join(" ") });
     }
-    let mut out = vec![
+    vec![
         ("background-color".to_owned(), color.unwrap_or_else(|| "transparent".into())),
         ("background-image".to_owned(), images.join(", ")),
         ("background-position".to_owned(), positions.join(", ")),
         ("background-repeat".to_owned(), repeats.join(", ")),
-    ];
-    if sizes.iter().any(|s| s != "auto") {
-        out.push(("background-size".into(), sizes.join(", ")));
-    }
-    out
+        ("background-size".to_owned(), sizes.join(", ")),
+    ]
 }
 
 fn font(v: &str) -> Vec<(String, String)> {

@@ -354,7 +354,7 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
         });
     let formats: Vec<_> = ExportFormat::ALL.into_iter()
         .filter(|f| f.is_image() == image)
-        .map(|f| Seg { id: f.ext().to_owned(), icon: None, label: f.ext().to_uppercase(), help: None })
+        .map(|f| Seg { id: f.ext().to_owned(), icon: None, label: f.label().to_owned(), help: None })
         .collect();
     let formats = segmented(t, "export/format", formats, ed.export_format.ext(), |s: &mut App, id, _| {
         if let (Some(e), Some(f)) = (s.editor_mut(), ExportFormat::ALL.into_iter().find(|f| f.ext() == id)) {
@@ -362,7 +362,7 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
         }
     });
     let mut body = col().key("export/body").w_full().gap(10.0).px(12.0).py(10.0).child(group).child(formats);
-    if image || ed.export_format == ExportFormat::Html {
+    if image || matches!(ed.export_format, ExportFormat::Html | ExportFormat::EffectUi) {
         let what = segmented(t, "export/what", segs(&[("page", tr!("Page")), ("selection", tr!("Selection"))]), if ed.export_selection { "selection" } else { "page" }, |s: &mut App, id, _| {
             if let Some(e) = s.editor_mut() {
                 e.export_selection = id == "selection";
@@ -395,9 +395,11 @@ pub fn export(t: &Theme, ed: &Editor) -> El {
                 tr!("Only {{0}}.", page)
             };
             body = body.child(label(tr!("{{0}} Local images are embedded.", scope), ty::XS, t.muted_fg).key("export/scope-label").wrap().w_full());
-            body = body.child(crate::inspector::checkbox(t, "export/embed-fonts", tr!("Embed licensed fonts"), ed.export_embed_fonts, |s, on| {
-                if let Some(e) = s.editor_mut() { e.export_embed_fonts = on; }
-            }).key("export/embed-fonts-row").help(tr!("Package supported Inter, IBM Plex Mono and Space Mono faces with their licenses. System fonts are never copied.")));
+            if ed.export_format == ExportFormat::Html {
+                body = body.child(crate::inspector::checkbox(t, "export/embed-fonts", tr!("Embed licensed fonts"), ed.export_embed_fonts, |s, on| {
+                    if let Some(e) = s.editor_mut() { e.export_embed_fonts = on; }
+                }).key("export/embed-fonts-row").help(tr!("Package supported Inter, IBM Plex Mono and Space Mono faces with their licenses. System fonts are never copied.")));
+            }
             if ed.export_selection && ed.selected.as_deref().and_then(|id| ed.doc.nodes.get(id)).and_then(sheet_model::Node::parent_id).is_some() {
                 body = body.child(label(tr!("The parent isn’t included. Check inherited styles and layout in the destination."), ty::XS, t.muted_fg).key("export/parent-note").wrap().w_full());
             }

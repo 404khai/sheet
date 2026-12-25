@@ -1,9 +1,9 @@
 use super::*;
-use sheet_model::{Transaction, html::Target};
+use sheet_model::{Transaction, html::Target as HtmlTarget};
 
 fn sample(html: &str) -> (Document, String) {
     let doc = Document::empty("d", "Export", 0.);
-    let plan = doc.import_html(html, Target::Append { parent: None }).expect("import");
+    let plan = doc.import_html(html, HtmlTarget::Append { parent: None }).expect("import");
     let doc = doc.apply(&Transaction::new("Fixture", plan.operations)).expect("apply").document;
     (doc, plan.roots[0].clone())
 }
@@ -16,17 +16,17 @@ fn a_single_frame_uses_the_viewport_for_both_page_and_selection_exports() {
     </div>"#);
     let before = doc.to_json();
     for styling in [Styling::Inline, Styling::Tailwind] {
-        for lang in [None, Some(Lang::Jsx), Some(Lang::Tsx)] {
+        for target in [Target::Html, Target::React(Lang::Jsx), Target::React(Lang::Tsx), Target::EffectUi] {
             for root in [None, Some(frame.as_str())] {
-                let file = code(&db, &doc, root, styling, lang).expect("export");
+                let file = code(&db, &doc, root, styling, target).expect("export");
                 for offset in ["80px", "1440px", "900px", "left-20", "top-20"] {
                     assert!(!file.contains(offset), "{file}");
                 }
                 assert!(file.contains("margin:0"), "{file}");
-                let full_width = match (styling, lang) {
+                let full_width = match (styling, target) {
                     (Styling::Tailwind, _) => "w-full",
-                    (_, Some(_)) => "width: \"100%\"",
-                    (_, None) => "width:100%",
+                    (_, Target::Html) => "width:100%",
+                    (_, _) => "width: \"100%\"",
                 };
                 assert_eq!(file.matches(full_width).count(), 2, "{file}");
                 assert!(file.contains("relative") && file.contains("100dvh"), "{file}");
@@ -46,11 +46,11 @@ fn hidden_content_does_not_load_assets_or_escape_through_a_direct_export() {
     let doc = doc.apply(&Transaction::new("Hide", vec![sheet_model::Operation::LayerSetState {
         id: hidden, state: sheet_model::LayerState { hidden: true, locked: false },
     }])).expect("hide").document;
-    for lang in [None, Some(Lang::Jsx)] {
-        let content = code(&db, &doc, Some(&root), Styling::Inline, lang).expect("portable");
+    for target in [Target::Html, Target::React(Lang::Jsx), Target::EffectUi] {
+        let content = code(&db, &doc, Some(&root), Styling::Inline, target).expect("portable");
         assert!(content.contains("Visible"));
         assert!(!content.contains("Private"));
-        assert!(code(&db, &doc, Some(&child), Styling::Inline, lang).is_err());
+        assert!(code(&db, &doc, Some(&child), Styling::Inline, target).is_err());
     }
 }
 
@@ -108,8 +108,8 @@ fn conservative_css_keeps_future_states_aliases_modes_keyframes_and_conditional_
         .row199{{background-image:url(asset:missing);color:var(--lost)}}
         </style><div class='card'>Radio</div>"#));
     let before = doc.to_json();
-    for react in [None, Some(Lang::Jsx)] {
-        let export = export(&db, &doc, Some(&root), Styling::Inline, react, Options::default()).expect("export");
+    for target in [Target::Html, Target::React(Lang::Jsx), Target::EffectUi] {
+        let export = export(&db, &doc, Some(&root), Styling::Inline, target, Options::default()).expect("export");
         for expected in ["--ink:var(--blue)", "--blue:navy", "--dim:gray", "--key:red", "--unknown:yellow",
             "@media", ".card:hover", "@container", ".panel > .card:focus", "@supports", ".card::before",
             "@keyframes pulse", "data:image/png;base64,cG5n"] {
@@ -127,7 +127,7 @@ fn fragments_keep_inherited_custom_properties_for_descendants() {
     let (doc, parent) = sample(r#"<style>.parent{--tone:#2248e8;--alias:var(--tone)}</style>
         <section class="parent"><div><b style="background:var(--alias)">Radio</b></div></section>"#);
     let child = doc.index().children(&parent)[0].clone();
-    let exported = export(&db, &doc, Some(&child), Styling::Inline, None, Options::default()).expect("fragment");
+    let exported = export(&db, &doc, Some(&child), Styling::Inline, Target::Html, Options::default()).expect("fragment");
     assert!(exported.code.contains("--alias:var(--tone)") && exported.code.contains("--tone:#2248e8"), "{}", exported.code);
     assert!(exported.warnings.contains(&FRAGMENT_CONTEXT));
     assert!(doc.element(&child).expect("child").styles.is_empty());
@@ -218,19 +218,19 @@ fn scoped_exports_skip_assets_of_rules_that_cannot_match_but_resolve_reachable_o
         .other-page .card{{background-image:url(asset:missing);color:red}}
         .card{{background-image:url(asset:{image})}}
         </style><div class='card'>Radio</div>"#));
-    for react in [None, Some(Lang::Jsx)] {
-        let out = export(&db, &doc, Some(&root), Styling::Inline, react, Options::default()).expect("scoped");
+    for target in [Target::Html, Target::React(Lang::Jsx), Target::EffectUi] {
+        let out = export(&db, &doc, Some(&root), Styling::Inline, target, Options::default()).expect("scoped");
         assert!(out.code.contains(".other-page .card") && out.code.contains("color:red"), "{}", out.code);
         assert!(out.code.contains("data:image/png;base64,cG5n") && !out.code.contains("asset:"), "{}", out.code);
     }
     let (hover, root) = sample("<style>.card:hover{background-image:url(asset:missing)}</style><div class='card'>Radio</div>");
-    assert!(export(&db, &hover, Some(&root), Styling::Inline, None, Options::default()).is_err());
+    assert!(export(&db, &hover, Some(&root), Styling::Inline, Target::Html, Options::default()).is_err());
     let (toggled, root) = sample("<style>.card.on{background-image:url(asset:missing)}</style><div class='card'>Radio</div>");
     let toggled = toggled.apply(&Transaction::new("Toggle", vec![sheet_model::Operation::InteractionAdd {
         id: root.clone(),
         interaction: serde_json::from_value(json!({"id":"a","trigger":{"kind":"click"},"action":{"kind":"toggleClass","class":"on","target":root}})).expect("interaction"),
     }])).expect("interactions").document;
-    assert!(export(&db, &toggled, Some(&root), Styling::Inline, None, Options::default()).is_err());
+    assert!(export(&db, &toggled, Some(&root), Styling::Inline, Target::Html, Options::default()).is_err());
 }
 
 #[test]
@@ -243,7 +243,7 @@ fn hidden_instance_layers_do_not_resolve_their_override_assets() {
     let written = call("writeHtml", json!({"html":"<section><Cover /></section>"}));
     let root = written["rootIds"][0].as_str().expect("root").to_owned();
     let doc = db.get(&design).expect("design").document;
-    assert!(export(&db, &doc, Some(&root), Styling::Inline, Some(Lang::Jsx), Options::default()).is_ok());
+    assert!(export(&db, &doc, Some(&root), Styling::Inline, Target::React(Lang::Jsx), Options::default()).is_ok());
     let instance = doc.instances.values().find(|i| doc.nodes.contains_key(&i.root_id) && doc.template_owner(&i.root_id).is_none()).expect("instance");
     let image = instance.bindings.keys().find(|id| doc.element(id).is_some_and(|e| e.tag == "img")).expect("live image").clone();
     let missing = "/api/asset/asset_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -251,11 +251,11 @@ fn hidden_instance_layers_do_not_resolve_their_override_assets() {
         instance_id: instance.id.clone(), id: image.clone(),
         value: sheet_model::Override::Attributes { attributes: [("src".into(), Some(missing.into()))].into(), properties: Default::default() },
     }])).expect("override").document;
-    assert!(export(&db, &doc, Some(&root), Styling::Inline, Some(Lang::Jsx), Options::default()).is_err());
+    assert!(export(&db, &doc, Some(&root), Styling::Inline, Target::React(Lang::Jsx), Options::default()).is_err());
     let hidden = doc.apply(&Transaction::new("Hide", vec![sheet_model::Operation::LayerSetState {
         id: image, state: sheet_model::LayerState { hidden: true, locked: false },
     }])).expect("hide").document;
-    let out = export(&db, &hidden, Some(&root), Styling::Inline, Some(Lang::Jsx), Options::default()).expect("hidden image");
+    let out = export(&db, &hidden, Some(&root), Styling::Inline, Target::React(Lang::Jsx), Options::default()).expect("hidden image");
     assert!(out.code.contains("Night") && !out.code.contains("asset_bbbb"), "{}", out.code);
 }
 
@@ -270,7 +270,7 @@ fn container_rules_feed_the_font_report_and_responsive_rules_feed_embedding() {
         @media (min-width:9000px){.t{font-weight:700}}
         </style><div class='box'><p class='t'>Air</p></div>"#);
     let options = Options { embed_fonts: true, full_css: false };
-    let out = export(&db, &doc, Some(&root), Styling::Inline, None, options).expect("embedded");
+    let out = export(&db, &doc, Some(&root), Styling::Inline, Target::Html, options).expect("embedded");
     assert!(out.fonts.iter().any(|f| f.family.contains("IBM Plex Mono") && f.weight == 500), "{:?}", out.fonts);
     assert!(out.fonts.iter().all(|f| !f.family.contains("Space Mono")), "{:?}", out.fonts);
     for face in ["font-family:'IBM Plex Mono';font-weight:500", "font-family:'IBM Plex Mono';font-weight:700", "font-family:'Space Mono';font-weight:700"] {
@@ -290,11 +290,11 @@ fn html_embeds_only_explicit_licensed_faces_once_and_reports_substitutions() {
         <div style="font-family:Space Mono">Air</div>
         <div style="font-family:Definitely Missing Family, Inter">Fallback</div>
         <div style="font-family:Geist">Not licensed here</div></article>"#);
-    let plain = export(&db, &doc, Some(&root), Styling::Inline, None, Options::default()).expect("plain");
+    let plain = export(&db, &doc, Some(&root), Styling::Inline, Target::Html, Options::default()).expect("plain");
     assert!(!plain.code.contains("@font-face"));
     assert!(plain.fonts.iter().all(|f| !f.embedded));
     let options = Options { embed_fonts: true, full_css: false };
-    let packaged = export(&db, &doc, Some(&root), Styling::Inline, None, options).expect("packaged");
+    let packaged = export(&db, &doc, Some(&root), Styling::Inline, Target::Html, options).expect("packaged");
     assert_eq!(font_requirements(&doc, Some(&root), true).expect("preflight"), packaged.fonts);
     assert_eq!(packaged.code.matches("@font-face").count(), 3);
     assert_eq!(packaged.code.matches(sheet_render::fonts::WEB_FONT_LICENSE).count(), 1);
@@ -310,7 +310,74 @@ fn html_embeds_only_explicit_licensed_faces_once_and_reports_substitutions() {
     let missing = packaged.fonts.iter().find(|f| f.family.contains("Definitely Missing")).expect("missing");
     assert!(!missing.embedded && missing.fallback && !missing.rendered.is_empty());
     assert!(packaged.warnings.iter().any(|w| w.contains("cannot be embedded")));
-    assert!(export(&db, &doc, Some(&root), Styling::Inline, Some(Lang::Jsx), options).is_err());
+    assert!(export(&db, &doc, Some(&root), Styling::Inline, Target::React(Lang::Jsx), options).is_err());
+    assert!(export(&db, &doc, Some(&root), Styling::Inline, Target::EffectUi, options).is_err());
     assert!(Options::from_args(&json!({"embedFonts":"yes"}), "html").is_err());
     assert!(Options::from_args(&json!({"fullCss":1}), "tsx").is_err());
+}
+
+#[test]
+fn effect_ui_embeds_image_prop_defaults_and_values_but_not_plain_text() {
+    let db = Db::in_memory().expect("db");
+    let (_, call) = mcp(&db);
+    let default = db.create_asset(None, "Default", "image/png", b"png").unwrap();
+    let custom = db.create_asset(None, "Custom", "image/png", b"abc").unwrap();
+    let source = format!(r#"export const Photo = (h: Html.H<M>,
+        {{ url = "/api/asset/{default}", caption = "/api/asset/plain-text" }}: {{ url?: string; caption?: string }} = {{}}) =>
+        h.figure(h.img.attr("src", url), h.figcaption.children(caption))"#);
+    call("importComponent", json!({"symbol": "Photo", "expectedRevision": 0, "code": source}));
+    let written = call("writeHtml", json!({
+        "html": format!(r#"<section><Photo url="/api/asset/{custom}" caption="/api/asset/usage-text" /></section>"#)
+    }));
+    let exported = call("exportCode", json!({"format": "effect-ui", "rootId": written["rootIds"][0]}));
+    let code = exported["code"].as_str().expect("Effect UI code");
+    for expected in [r#"url = "data:image/png;base64,cG5n""#, r#"url: "data:image/png;base64,YWJj""#,
+        r#"caption = "/api/asset/plain-text""#, r#"caption: "/api/asset/usage-text""#] {
+        assert!(code.contains(expected), "missing {expected} in {code}");
+    }
+    assert!(!code.contains(&default) && !code.contains(&custom), "{code}");
+}
+
+#[test]
+fn mcp_tools_and_native_export_support_effect_ui_end_to_end() {
+    let db = Db::in_memory().expect("db");
+    let (design, call) = mcp(&db);
+    let badge_source = r#"
+export const Badge = <M>(h: Html.H<M>, { label = "New" }: { readonly label?: string } = {}) =>
+  h.span.class("badge").children(label);
+"#;
+    let imported = call("importComponent", json!({
+        "symbol": "Badge",
+        "path": "src/Badge.ts",
+        "code": badge_source,
+        "expectedRevision": 0,
+    }));
+    let cid = imported["componentId"].as_str().expect("componentId");
+    let inspected = call("getComponent", json!({ "componentId": cid, "format": "effect-ui" }));
+    assert!(inspected["code"].as_str().expect("code").contains("export const Badge = <M>(h: Html.H<M>,"), "{inspected}");
+
+    let written = call("writeHtml", json!({
+        "html": r#"<style>.badge{color:navy}</style><section style="display:flex"><Badge label="Live" /></section>"#
+    }));
+    let root = &written["rootIds"][0];
+
+    let exported = call("exportCode", json!({ "format": "effect-ui", "rootId": root }));
+    let code = exported["code"].as_str().expect("effect-ui code");
+    assert!(code.contains("import { Html, HtmlHead } from \"effect/ui/html\";"), "{code}");
+    assert!(code.contains("export const Badge = <M>(h: Html.H<M>,"), "{code}");
+    assert!(code.contains("Badge(h, { label: \"Live\" })"), "{code}");
+    assert!(code.contains("HtmlHead.style(css)"), "{code}");
+
+    let tw = call("exportCode", json!({ "format": "tailwind", "language": "effect-ui", "rootId": root }));
+    assert!(tw["code"].as_str().expect("tw code").contains(".class(\"flex"), "{tw}");
+
+    let design_export = call("exportDesign", json!({ "format": "effect-ui", "styling": "tailwind", "rootId": root }));
+    assert!(design_export["filename"].as_str().expect("filename").ends_with(".ts"), "{design_export}");
+    assert!(design_export["data"].as_str().expect("data").contains("Html.component("), "{design_export}");
+
+    let doc = std::sync::Arc::new(db.get(&design).expect("design").document);
+    let req = crate::export::Request { format: crate::export::Format::EffectUi, root: None, scale: 1.0, embed_fonts: false };
+    let bytes = req.run(&db, &doc, &Default::default()).expect("native export effect-ui");
+    let text = String::from_utf8(bytes).expect("utf8");
+    assert!(text.contains("Html.component("), "{text}");
 }

@@ -2,6 +2,12 @@
 
 use rune::{Color, El, Icon};
 
+pub fn library_icon(lib: sheet_icons::Library, name: &str, variant: sheet_icons::Variant, size: f32, ink: Color) -> El {
+    let Some(icon) = sheet_icons::icon(lib, name, variant) else { return rune::el() };
+    let side = lib.view_box();
+    sheet_render::icon_el_in(&icon.shapes, (side, side), size, lib.stroke().unwrap_or_default() as f32, ink)
+}
+
 static SHARE: Icon = Icon::svg("sheet/share", r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14.5V2.2m-4.2 4.2L12 2.2l4.2 4.2M7 9.7H6a2.5 2.5 0 0 0-2.5 2.5v7A2.5 2.5 0 0 0 6 21.7h12a2.5 2.5 0 0 0 2.5-2.5v-7A2.5 2.5 0 0 0 18 9.7h-1"/></svg>"#);
 
 // Optical pair for the library's two views.
