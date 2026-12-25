@@ -206,13 +206,16 @@ fn icon_number(args: &Value, key: &str, max: f64, verb: &str) -> Result<Option<f
     })
 }
 
-/// An icon colour as CSS accepts it; a raw string would be written into `color` as-is.
+/// An icon colour as CSS accepts it, including a `var(--token)` reference; anything else
+/// would be written into `color` as-is.
 fn icon_color(args: &Value, verb: &str) -> Result<Option<String>, ToolError> {
-    let Some(color) = opt_str(args, "color") else { return Ok(None) };
-    if sheet_css::color::parse_color(color).is_none() {
-        return Err(ToolError(format!("Pass `color` as a CSS color (a hex value, rgb(), hsl(), oklch() or color name), not \"{color}\". {verb}")));
+    let Some(value) = args.get("color").filter(|v| !v.is_null()) else { return Ok(None) };
+    let color = value.as_str().map(str::trim).filter(|s| !s.is_empty());
+    let token = color.is_some_and(|c| c.strip_prefix("var(--").and_then(|rest| rest.strip_suffix(')')).is_some_and(sheet_model::variables::valid_name));
+    if !color.is_some_and(|c| sheet_css::color::parse_color(c).is_some()) && !token {
+        return Err(ToolError(format!("Pass `color` as a CSS color (a hex value, rgb(), hsl(), oklch() or color name) or a token reference like var(--ink), not {value}. {verb}")));
     }
-    Ok(Some(color.to_owned()))
+    Ok(color.map(str::to_owned))
 }
 
 /// Renders the capture `args` asks for (rootId, width, pixelRatio).

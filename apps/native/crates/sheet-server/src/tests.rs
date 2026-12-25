@@ -1276,6 +1276,9 @@ fn moni73_insert_icon_rejects_out_of_range_size() {
         (json!({"strokeWidth": -1}), "`strokeWidth`"),
         (json!({"strokeWidth": 12}), "`strokeWidth`"),
         (json!({"color": "not a color;}"}), "`color`"),
+        (json!({"color": false}), "`color`"),
+        (json!({"color": 123}), "`color`"),
+        (json!({"color": ""}), "`color`"),
     ] {
         let mut insert = json!({"designId":design, "library":"lucide", "name":"heart"});
         insert.as_object_mut().expect("object").extend(args.as_object().expect("object").clone());
@@ -1323,6 +1326,9 @@ fn moni73_style_icon_rejects_out_of_range_options() {
     assert_eq!(after.element(&id).expect("icon").styles, before.element(&id).expect("icon").styles);
     assert_eq!(after.element(&id).expect("icon").attributes, before.element(&id).expect("icon").attributes);
     assert!(ctx.call("styleIcon", &json!({"designId":design, "nodeId":id, "color":"#123456", "size":32, "strokeWidth":1.5})).is_ok());
+    ctx.call("styleIcon", &json!({"designId":design, "nodeId":id, "color":"var(--ink)"})).unwrap_or_else(|e| panic!("{}", e.0));
+    assert_eq!(db.get(&design).expect("get").document.element(&id).expect("icon").styles.get("color").map(String::as_str), Some("var(--ink)"));
+    assert!(ctx.call("styleIcon", &json!({"designId":design, "nodeId":id, "color":"var(bad)"})).is_err());
 }
 
 #[test]
