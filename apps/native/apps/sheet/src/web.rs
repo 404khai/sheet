@@ -2,6 +2,7 @@
 //! The page holds the desktop's list of designs and a copy of each one it has open (`remote.rs`).
 //! Fonts, shaders, pictures and thumbnails come from the desktop as they are needed.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,14 +15,14 @@ use sheet_db::remote::{Library, Outgoing};
 use sheet_db::repository::history::{Changes, Commit, History};
 use sheet_model::Document;
 use sheet_model::guest::{Git, Update};
-use sheet_web::{Access, Trouble, access, decode, get, keep, listen, pause, picture, post, shader, stored, window};
+use sheet_web::{Access, Trouble, access, decode, get, keep, listen, pause, picture, post, shader, window};
 use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
 use crate::editor::{Editor, Request};
 use crate::files::{Exported, Made};
 use crate::home::Preview;
-use crate::remote::{Answer, Line, Remote};
+use crate::remote::{Answer, Kept, Line, Remote};
 use crate::{App, Screen, Startup};
 
 mod status;
@@ -34,8 +35,14 @@ const UPLOAD_BYTES_PER_MS: usize = 50;
 const EXPORT_MS: i32 = 180_000;
 /// How long a comment picture that could not be loaded is left alone.
 const PICTURE_MS: i32 = 10_000;
-const PREFS: &str = "sheet-settings";
-const THUMBNAILS: usize = 3;
+const THUMBNAILS: usize = 6;
+/// How many designs on the home screen are fetched before anyone opens them.
+const AHEAD: usize = 24;
+const FETCHING: usize = 2;
+/// How long a design rests before the browser keeps it again.
+const KEEP_MS: i32 = 2_000;
+/// A design that opens faster than this never shows that it is opening.
+const SLOW_MS: i32 = 180;
 
 type Handle = AppHandle<App>;
 
@@ -45,7 +52,15 @@ static UNSAVED: AtomicBool = AtomicBool::new(false);
 struct Session {
     remote: Remote,
     creating: bool,
+    /// Will be kept for the next visit shortly.
+    keeping: bool,
     closed: Arc<AtomicBool>,
+}
+
+impl Session {
+    fn new(remote: Remote, creating: bool) -> Self {
+        Self { remote, creating, keeping: false, closed: Arc::default() }
+    }
 }
 
 /// Where the page is connected, and how it draws again when something arrives.
@@ -54,19 +69,32 @@ pub struct Page {
     pub handle: Handle,
     /// The list's connection, which says whether the desktop is there.
     line: Line,
+    /// There is a list to show, from the desktop or from the last visit.
+    listed: bool,
     cloud: bool,
     /// The desktop removed this browser.
     removed: bool,
     sessions: HashMap<String, Session>,
     /// The design to show once it arrives.
     opening: Option<String>,
+    /// It has taken long enough to say so.
+    slow: bool,
+    /// The revision of each design last fetched ahead, and how many are on their way.
+    ahead: HashMap<String, i64>,
+    fetching: usize,
     /// Comment pictures asked for once already.
     asked: HashSet<String>,
+    /// Designs whose kept thumbnail was looked for, and whether that is done.
+    looked: HashMap<String, bool>,
     /// Thumbnails on their way.
     drawing: HashSet<String>,
     /// The address and title the browser shows.
     place: (String, String),
+    /// What the last view drew: the open editor's design, the one awaited and whether that said so.
+    drawn: RefCell<Drawn>,
 }
+
+type Drawn = (Option<String>, Option<String>, bool);
 
 impl Page {
     fn unsaved(&self) -> usize { self.sessions.values().map(|s| s.remote.unsaved() + usize::from(s.creating)).sum() }
@@ -77,10 +105,6 @@ async fn wait(ms: i32) {
 }
 
 fn backoff(failures: i32) -> i32 { if failures <= 1 { 250 } else { RETRY_MS * failures.min(8) } }
-
-pub fn saved_prefs() -> Option<String> { stored(PREFS) }
-
-pub fn save_prefs(text: &str) { keep(PREFS, text); }
 
 /// The design the page's address names.
 fn addressed() -> Option<String> {
@@ -106,6 +130,8 @@ pub fn start() {
         quit.quit();
         sheet_web::fail("The browser’s graphics stopped working. Turn on hardware acceleration in its settings, or open this page in a current version of Chrome, Edge or Safari.");
     });
+    // The interface's own face, which the page is set in too. The first frame waits for it.
+    app = app.font_url(sheet_web::INTERFACE_FONT);
     for face in sheet_render::fonts::FACE_FILES {
         let url = format!("/font/{}?v={}", face.file, env!("CARGO_PKG_VERSION"));
         app = if matches!(face.family, "Geist" | sheet_render::fonts::CANVAS_INTER) { app.font_url_later(&url) }
@@ -137,10 +163,14 @@ fn state(access: Access, handle: Handle) -> App {
     }
     spawn_local(follow_library(handle.clone(), access.clone()));
     app.page = Some(Page {
-        access, handle: handle.clone(), line: Line::Opening, cloud: false, removed: false, sessions: HashMap::new(), opening: None,
-        asked: HashSet::new(), drawing: HashSet::new(), place: (window().location().pathname().unwrap_or_default(), String::new()),
+        access, handle: handle.clone(), line: Line::Opening, listed: false, cloud: false, removed: false, sessions: HashMap::new(), opening: None, slow: false, ahead: HashMap::new(), fetching: 0,
+        asked: HashSet::new(), looked: HashMap::new(), drawing: HashSet::new(), place: (window().location().pathname().unwrap_or_default(), String::new()),
+        drawn: RefCell::default(),
     });
     reduced_motion(&handle, &app);
+    // The last visit's list and design show while the desktop is asked for today's.
+    if let Some(library) = sheet_web::kept_library().and_then(|bytes| serde_json::from_slice(&bytes).ok()) { app.show_library(library); }
+    if let Some(id) = addressed() { app.open(&id); }
     app
 }
 
@@ -176,17 +206,19 @@ async fn program(handle: Handle, name: &'static str) {
 /// may still be waiting for the edit that brings it.
 async fn load(handle: Handle, access: Access, src: String) {
     let mut found = None;
-    if let Some(id) = sheet_render::images::asset_id(&src).map(str::to_owned) {
+    let asset = sheet_render::images::asset_id(&src).map(str::to_owned);
+    if let Some(id) = asset.clone() {
         let (send, take) = futures_channel::oneshot::channel();
         handle.update_if(move |s, _| {
             let _ = send.send(s.db.as_ref().ok().and_then(|db| db.asset_bytes(&id).ok().flatten()));
             false
         });
         if let Ok(Some((media, bytes))) = take.await { found = decode(&bytes, &media).await.ok(); }
+        if found.is_none() { found = sheet_web::kept_picture(asset.as_deref().unwrap_or_default()).await; }
     }
     for delay in [150, 400, 1_000, 2_500, 0] {
         if found.is_some() { break; }
-        match picture(&access, &src).await {
+        match picture(&access, &src, asset.as_deref()).await {
             Ok(None) if delay > 0 => wait(delay).await,
             result => { found = result.ok().flatten(); break; }
         }
@@ -350,24 +382,100 @@ fn recover(s: &mut App, design: &str) {
     });
 }
 
+/// What was kept as `key` and the revision it is of.
+async fn recalled(key: &str) -> Option<(i64, Vec<u8>)> {
+    let mut bytes = sheet_web::kept(key).await?;
+    let end = bytes.iter().position(|b| *b == b'\n')?;
+    let revision = std::str::from_utf8(&bytes[..end]).ok()?.parse().ok()?;
+    bytes.drain(..=end);
+    Some((revision, bytes))
+}
+
+fn keep_at(key: &str, revision: i64, bytes: &[u8]) {
+    let mut held = format!("{revision}\n").into_bytes();
+    held.extend_from_slice(bytes);
+    sheet_web::keep_bytes(key, &held);
+}
+
+/// An empty picture is of a design that shows nothing.
+fn preview_of(png: &[u8]) -> Option<Preview> {
+    if png.is_empty() { return Some(Preview::Empty); }
+    sheet_render::capture::decode_png(png).ok().map(Preview::Image)
+}
+
+/// Shows the picture this browser kept. The desktop is asked for a newer one afterwards, if there is any.
+async fn recall_thumbnail(handle: Handle, design: String) {
+    let kept = recalled(&format!("thumbnail/{design}")).await.and_then(|(of, png)| Some((of, preview_of(&png)?)));
+    handle.update(move |s, _| {
+        if let Some(page) = &mut s.page { page.looked.insert(design.clone(), true); }
+        if let (Some((of, preview)), Screen::Home(home)) = (kept, &mut s.screen) && home.preview(&design).is_none() {
+            home.supply(design, of, Some(preview));
+        }
+    });
+}
+
 async fn thumbnail(handle: Handle, access: Access, design: String, revision: i64) {
-    let answer = get(&access, &format!("/design/{design}/thumbnail"), None).await;
-    let preview = match answer {
-        Ok((200, png)) => Some(sheet_render::capture::decode_png(&png).ok().map(Preview::Image)),
+    let key = format!("thumbnail/{design}");
+    let preview = match get(&access, &format!("/design/{design}/thumbnail"), None).await {
+        Ok((200, png)) => {
+            keep_at(&key, revision, &png);
+            Some(preview_of(&png))
+        }
         Ok((203, state)) => {
             handle.update(move |s, _| {
                 if let Some(page) = &mut s.page { page.drawing.remove(&design); }
-                if let Screen::Home(home) = &mut s.screen { home.supply(design, revision, cloud_preview(&state, &s.images)); }
+                let Screen::Home(home) = &mut s.screen else { return };
+                let (preview, missing) = sheet_render::Images::awaiting(|| cloud_preview(&state, &s.images));
+                match &preview {
+                    // A picture it shows is still on its way.
+                    _ if missing => {}
+                    Some(Preview::Empty) => keep_at(&key, revision, &[]),
+                    Some(Preview::Image(pixels)) => if let Ok(png) = sheet_render::capture::encode_png(pixels) { keep_at(&key, revision, &png); },
+                    None => {}
+                }
+                home.supply(design, revision, preview);
             });
             return;
         }
-        Ok((204, _)) => Some(Some(Preview::Empty)),
+        Ok((204, _)) => {
+            keep_at(&key, revision, &[]);
+            Some(Some(Preview::Empty))
+        }
         Ok((500, _)) => Some(None),
         _ => { wait(RETRY_MS).await; None }
     };
     handle.update(move |s, _| {
         if let Some(page) = &mut s.page { page.drawing.remove(&design); }
         if let (Some(preview), Screen::Home(home)) = (preview, &mut s.screen) { home.supply(design, revision, preview); }
+    });
+}
+
+/// Opens the copy this browser kept. The desktop's state replaces it when it comes.
+async fn recall(handle: Handle, design: String) {
+    let Some((_, bytes)) = recalled(&format!("design/{design}")).await else { return };
+    let Ok(kept) = serde_json::from_slice::<Kept>(&bytes) else { return };
+    handle.update(move |s, _| {
+        let App { page: Some(page), db: Ok(db), .. } = s else { return };
+        let Some(session) = page.sessions.get_mut(&design).filter(|session| !session.remote.open()) else { return };
+        if session.remote.recall(db, kept).is_ok() && page.opening.as_ref() == Some(&design) { s.open(&design); }
+    });
+}
+
+/// Fetches a design nobody has opened yet, so that it is here when they do.
+async fn fetch_ahead(handle: Handle, access: Access, design: String, revision: i64) {
+    let key = format!("design/{design}");
+    if recalled(&key).await.is_none_or(|(of, _)| of != revision) {
+        listen(&access, &format!("/design/{design}/live"), |updates: Vec<Update>, info| {
+            let Some(document) = updates.into_iter().find(|u| u.document.is_some()) else { return true };
+            let mut remote = Remote::new(design.clone());
+            let edits = info.edits.iter().filter_map(|s| Outgoing::decode(&sheet_db::b64::decode(s)?).ok()).collect();
+            if let Some(bytes) = remote.preview(document, edits).and_then(|kept| serde_json::to_vec(&kept).ok()) { keep_at(&key, revision, &bytes); }
+            false
+        }).await;
+    }
+    handle.update_if(|s, _| {
+        if let Some(page) = &mut s.page { page.fetching -= 1; }
+        true
     });
 }
 
@@ -402,10 +510,17 @@ pub fn arrived(s: &mut App, id: &str) -> bool {
     }
     page.opening = Some(id.to_owned());
     if !page.sessions.contains_key(id) {
-        let closed = Arc::new(AtomicBool::new(false));
-        page.sessions.insert(id.to_owned(), Session { remote: Remote::new(id.to_owned()), creating: false, closed: closed.clone() });
-        spawn_local(follow_design(page.handle.clone(), page.access.clone(), id.to_owned(), closed));
+        let session = Session::new(Remote::new(id.to_owned()), false);
+        spawn_local(recall(page.handle.clone(), id.to_owned()));
+        spawn_local(follow_design(page.handle.clone(), page.access.clone(), id.to_owned(), session.closed.clone()));
+        page.sessions.insert(id.to_owned(), session);
     }
+    page.slow = false;
+    let (handle, id) = (page.handle.clone(), id.to_owned());
+    spawn_local(async move {
+        wait(SLOW_MS).await;
+        handle.update(move |s, _| if let Some(page) = &mut s.page && page.opening.as_ref() == Some(&id) { page.slow = true; });
+    });
     false
 }
 
@@ -415,8 +530,9 @@ pub fn create(s: &mut App, name: &str) -> Result<String, String> {
     let id = sheet_model::new_id("design");
     let doc = Document::empty(id.clone(), name, sheet_db::now_ms() as f64);
     db.seed(&id, &doc).map_err(|e| e.to_string())?;
-    let closed = Arc::new(AtomicBool::new(false));
-    page.sessions.insert(id.clone(), Session { remote: Remote::made(doc), creating: true, closed: closed.clone() });
+    let session = Session::new(Remote::made(doc), true);
+    let closed = session.closed.clone();
+    page.sessions.insert(id.clone(), session);
     spawn_local(make(page.handle.clone(), page.access.clone(), id.clone(), name.to_owned(), closed));
     Ok(id)
 }
@@ -501,23 +617,69 @@ impl App {
     }
 
     fn receive_library(&mut self, mut lists: Vec<Library>, cloud: bool) -> bool {
-        let App { page: Some(page), db: Ok(db), prefs, kits: shelf, .. } = self else { return false };
-        let first = page.line == Line::Opening;
+        let App { page: Some(page), kits: shelf, .. } = self else { return false };
         let changed = std::mem::replace(&mut page.line, Line::Live) != Line::Live || page.cloud != cloud;
         page.cloud = cloud;
         let Some(library) = lists.pop() else { return changed };
-        if stored(PREFS).is_none() && let Some(accent) = crate::theme::Accent::parse(&library.accent) { prefs.accent = accent; }
-        let kits = library.kits.into_iter().map(|k| sheet_kits::Saved { id: k.id, at: k.at }).collect();
+        let kits = library.kits.iter().map(|k| sheet_kits::Saved { id: k.id.clone(), at: k.at }).collect();
         for kit in shelf.follow(kits) { spawn_local(bring_kit(page.handle.clone(), page.access.clone(), kit)); }
+        if let Ok(bytes) = serde_json::to_vec(&library) { sheet_web::keep_bytes("library", &bytes); }
+        sheet_web::prune(library.designs.iter().map(|d| d.id.as_str()));
+        self.show_library(library);
+        true
+    }
+
+    fn show_library(&mut self, library: Library) {
+        let App { page: Some(page), db: Ok(db), prefs, .. } = self else { return };
+        page.listed = true;
+        if let Some(accent) = crate::theme::Accent::parse(&library.accent) {
+            prefs.accent = accent;
+            keep("sheet-accent", &accent.css());
+        }
         db.take_public(library.public);
         db.take_list(library.designs);
-        if let Some(language) = crate::i18n::Language::parse(&library.language) {
-            self.choose_language(language);
-        }
+        if let Some(language) = crate::i18n::Language::parse(&library.language) { self.choose_language(language); }
         self.refresh_pending = true;
         self.last_home_poll = 0.;
-        if first && let Some(id) = addressed() { self.open(&id); }
-        true
+    }
+
+    /// Keeps `design` for the next visit once it has rested.
+    fn keep_design(&mut self, design: &str) {
+        let Some(page) = &mut self.page else { return };
+        let Some(session) = page.sessions.get_mut(design).filter(|s| !s.keeping) else { return };
+        session.keeping = true;
+        let (handle, design) = (page.handle.clone(), design.to_owned());
+        spawn_local(async move {
+            wait(KEEP_MS).await;
+            handle.update_if(move |s, _| {
+                s.keep_now(&design);
+                false
+            });
+        });
+    }
+
+    fn keep_now(&mut self, design: &str) {
+        let App { page: Some(page), db: Ok(db), .. } = self else { return };
+        let Some(session) = page.sessions.get_mut(design) else { return };
+        if !std::mem::take(&mut session.keeping) { return; }
+        let revision = db.listed(design).map_or(-1, |d| d.revision);
+        if let Some(bytes) = session.remote.kept().and_then(|kept| serde_json::to_vec(&kept).ok()) {
+            keep_at(&format!("design/{design}"), revision, &bytes);
+            page.ahead.insert(design.to_owned(), revision);
+        }
+    }
+
+    /// Fetches the designs on screen that this browser has no current copy of.
+    fn look_ahead(&mut self) {
+        let App { page: Some(page), screen: Screen::Home(home), .. } = self else { return };
+        if page.line != Line::Live || page.opening.is_some() || !page.drawing.is_empty() { return; }
+        for (id, revision) in home.on_screen().into_iter().take(AHEAD) {
+            if page.fetching >= FETCHING { break; }
+            if page.sessions.contains_key(&id) || page.ahead.get(&id) == Some(&revision) { continue; }
+            page.ahead.insert(id.clone(), revision);
+            page.fetching += 1;
+            spawn_local(fetch_ahead(page.handle.clone(), page.access.clone(), id, revision));
+        }
     }
 
     fn receive(&mut self, design: &str, updates: Vec<Update>, info: sheet_web::StreamInfo) -> bool {
@@ -527,6 +689,7 @@ impl App {
         let before = (remote.line.clone(), remote.guests.clone(), remote.cloud, remote.conflict);
         remote.conflict = info.conflict;
         let assets = remote.open() && updates.iter().any(|u| u.assets.is_some());
+        let news = updates.iter().any(|u| u.document.is_some() || u.change.is_some() || u.beside.is_some());
         let git = updates.iter().rev().find_map(|u| u.git.clone());
         let result = if info.cloud {
             let edits = info.edits.iter().map(|s| {
@@ -544,6 +707,7 @@ impl App {
             self.show_error(error.to_string());
             changed = true;
         }
+        if news { self.keep_design(design); }
         if arrived {
             self.open(design);
             changed = true;
@@ -590,11 +754,13 @@ impl App {
 
     /// Lets go of designs whose tab is closed, once the desktop has all of their edits.
     fn release_closed(&mut self) {
-        let App { page: Some(page), db: Ok(db), tab_order, .. } = self else { return };
+        let App { page: Some(page), tab_order, .. } = self else { return };
         let done: Vec<_> = page.sessions.iter()
             .filter(|(id, s)| !s.creating && s.remote.unsaved() == 0 && page.opening.as_ref() != Some(*id) && !tab_order.contains(id))
             .map(|(id, _)| id.clone()).collect();
         for id in done {
+            self.keep_now(&id);
+            let App { page: Some(page), db: Ok(db), .. } = self else { return };
             if let Some(session) = page.sessions.remove(&id) { session.closed.store(true, Ordering::Relaxed); }
             if let Err(error) = db.drop_copy(&id) { eprintln!("Sheet could not close its copy of {id} ({error})."); }
         }
@@ -602,10 +768,17 @@ impl App {
 
     fn fetch_thumbnails(&mut self) {
         let App { page: Some(page), screen: Screen::Home(home), .. } = self else { return };
-        if page.line != Line::Live { return; }
+        if !page.listed { return; }
         for (id, revision) in home.wanted() {
-            if page.drawing.len() >= THUMBNAILS { break; }
-            if page.drawing.insert(id.clone()) { spawn_local(thumbnail(page.handle.clone(), page.access.clone(), id, revision)); }
+            match page.looked.get(&id) {
+                None => {
+                    page.looked.insert(id.clone(), false);
+                    spawn_local(recall_thumbnail(page.handle.clone(), id));
+                }
+                Some(true) if page.line == Line::Live && page.drawing.len() < THUMBNAILS && page.drawing.insert(id.clone()) =>
+                    spawn_local(thumbnail(page.handle.clone(), page.access.clone(), id, revision)),
+                Some(_) => {}
+            }
         }
     }
 
@@ -617,7 +790,7 @@ impl App {
         };
         let Some(page) = &mut self.page else { return };
         // The address already names a design that is on its way.
-        if page.opening.is_some() || page.line == Line::Opening { return; }
+        if page.opening.is_some() || !page.listed { return; }
         if page.place.0 != path {
             if window().location().pathname().as_deref() != Ok(path.as_str()) && let Ok(history) = window().history() {
                 let _ = history.push_state_with_url(&JsValue::NULL, "", Some(&path));
@@ -759,14 +932,23 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     s.send_edits();
     s.release_closed();
     s.fetch_thumbnails();
+    s.look_ahead();
     fetch_comment_thumbnails(s);
     s.show_place(tx);
-    changed || before != waits(s)
+    let stale = s.page.as_ref().is_some_and(|page| *page.drawn.borrow() != shown(s, page));
+    changed || stale || before != waits(s)
+}
+
+/// What the page shows now. A design that arrives between a press and its release would otherwise wait for
+/// the next input to be drawn.
+fn shown(s: &App, page: &Page) -> Drawn {
+    (s.editor().map(|e| e.design.id.clone()), page.opening.clone(), page.slow)
 }
 
 fn view(s: &App, cx: &mut rune::Cx<App>) -> El {
     let t = s.theme(cx);
     let root = crate::view(s, cx);
     let Some(page) = &s.page else { return root };
-    root.children(status::cover(&t, page))
+    page.drawn.replace(shown(s, page));
+    root.children(status::cover(&t, s, page))
 }

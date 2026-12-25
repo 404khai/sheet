@@ -14,6 +14,11 @@ use web_sys::{AbortController, Response};
 /// The desktop writes at least every four seconds.
 const SILENCE_MS: i32 = 12_000;
 const MAX_SIDE: f64 = 2048.0;
+/// The largest picture kept between visits.
+const MAX_KEPT: f64 = 8.0 * 1024.0 * 1024.0;
+
+/// Allo at every size and weight, with its roundness fixed where the interface has it. `index.html` loads the same file.
+pub const INTERFACE_FONT: &str = "/font/allo-interface.ttf?v=1.205";
 
 const TOKEN: &str = "sheet-token";
 const GUEST: &str = "sheet-guest";
@@ -78,14 +83,46 @@ pub fn access() -> Option<Access> {
 
 /// Goes back to the page's code screen.
 pub fn unpair() {
-    page("unpair", &JsValue::UNDEFINED);
-    let _ = window().location().replace("/");
+    if page("unpair", &JsValue::UNDEFINED).is_none() { let _ = window().location().replace("/"); }
 }
 
 /// Calls one of the page's own functions (`boot.js`).
-fn page(name: &str, argument: &JsValue) {
+fn page(name: &str, argument: &JsValue) -> Option<JsValue> {
+    let boot = js_sys::Reflect::get(&window(), &"sheetPage".into()).ok()?;
+    let call: js_sys::Function = js_sys::Reflect::get(&boot, &name.into()).ok()?.dyn_into().ok()?;
+    call.call1(&boot, argument).ok()
+}
+
+/// The list this browser was last shown, which the page read before the app started.
+pub fn kept_library() -> Option<Vec<u8>> {
+    let boot = js_sys::Reflect::get(&window(), &"sheetPage".into()).ok()?;
+    js_sys::Reflect::get(&boot, &"library".into()).ok()?.dyn_into::<Uint8Array>().ok().map(|b| b.to_vec())
+}
+
+/// What the browser kept under `key` on an earlier visit. All of it goes when the pairing ends.
+pub async fn kept(key: &str) -> Option<Vec<u8>> {
+    let read = page("read", &key.into())?.dyn_into::<Promise>().ok()?;
+    JsFuture::from(read).await.ok()?.dyn_into::<Uint8Array>().ok().map(|b| b.to_vec())
+}
+
+pub fn keep_bytes(key: &str, bytes: &[u8]) {
     let Ok(boot) = js_sys::Reflect::get(&window(), &"sheetPage".into()) else { return };
-    if let Ok(call) = js_sys::Reflect::get(&boot, &name.into()).and_then(|f| f.dyn_into::<js_sys::Function>()) { let _ = call.call1(&boot, argument); }
+    let Ok(write) = js_sys::Reflect::get(&boot, &"write".into()).and_then(|f| f.dyn_into::<js_sys::Function>()) else { return };
+    let _ = write.call2(&boot, &key.into(), &Uint8Array::from(bytes));
+}
+
+/// Lets go of what is kept for designs other than these.
+pub fn prune<'a>(designs: impl Iterator<Item = &'a str>) {
+    let list = js_sys::Array::new();
+    for id in designs { list.push(&id.into()); }
+    page("prune", &list);
+}
+
+/// The answer to `url` when the page asked for it while the app was starting, and what stops it.
+fn early(url: &str) -> Option<(Promise, AbortController)> {
+    let asked = page("early", &url.into()).filter(|a| a.is_object())?;
+    let part = |name: &str| js_sys::Reflect::get(&asked, &name.into()).ok();
+    Some((part("response")?.dyn_into().ok()?, part("stop")?.dyn_into().ok()?))
 }
 
 /// Uncovers the app, which has something to show.
@@ -146,8 +183,7 @@ pub struct Snapshot<T> {
 
 /// Hands over each batch of messages as it arrives. An empty one says the desktop is still there.
 /// Stops when `show` returns false.
-async fn read<T: DeserializeOwned>(headers: &[(&str, &str)], url: &str, show: &mut impl FnMut(Vec<T>, StreamInfo) -> bool, stop: &AbortController) -> Result<(), Trouble> {
-    let response = timed(fetch(url, headers, Some(&stop.signal())), stop).await?;
+async fn read<T: DeserializeOwned>(response: Response, show: &mut impl FnMut(Vec<T>, StreamInfo) -> bool, stop: &AbortController) -> Result<(), Trouble> {
     match response.status() {
         200 => {}
         403 => return Err(Trouble::Removed),
@@ -218,8 +254,21 @@ pub async fn listen_public<T: DeserializeOwned>(url: &str, mut show: impl FnMut(
 }
 
 async fn stream<T: DeserializeOwned>(headers: &[(&str, &str)], url: &str, mut show: impl FnMut(Vec<T>, StreamInfo) -> bool) -> Trouble {
-    let Ok(stop) = AbortController::new() else { return Trouble::Lost };
-    let trouble = read(headers, url, &mut show, &stop).await.err().unwrap_or(Trouble::Lost);
+    let (asked, stop) = match early(url) {
+        Some((response, stop)) => (Some(response), stop),
+        None => match AbortController::new() {
+            Ok(stop) => (None, stop),
+            Err(_) => return Trouble::Lost,
+        },
+    };
+    let response = match asked {
+        Some(response) => timed(async { JsFuture::from(response).await?.dyn_into() }, &stop).await,
+        None => timed(fetch(url, headers, Some(&stop.signal())), &stop).await,
+    };
+    let trouble = match response {
+        Ok(response) => read(response, &mut show, &stop).await.err().unwrap_or(Trouble::Lost),
+        Err(_) => Trouble::Lost,
+    };
     stop.abort();
     trouble
 }
@@ -241,15 +290,22 @@ pub async fn shader(name: &str) -> Result<String, JsValue> {
 
 /// Fetches and decodes a picture. The browser's own decoders do the work, on an image and a
 /// canvas that are never part of the page.
-pub async fn picture(access: &Access, src: &str) -> Result<Option<(Pixels, (f32, f32))>, JsValue> {
-    load_picture("/image", src, Some(access)).await
+/// One stored in the library never changes, so it is kept under `asset`.
+pub async fn picture(access: &Access, src: &str, asset: Option<&str>) -> Result<Option<(Pixels, (f32, f32))>, JsValue> {
+    load_picture("/image", src, Some(access), asset).await
+}
+
+pub async fn kept_picture(asset: &str) -> Option<(Pixels, (f32, f32))> {
+    let held = kept(&format!("asset/{asset}")).await?;
+    let end = held.iter().position(|b| *b == b'\n')?;
+    decode(&held[end + 1..], std::str::from_utf8(&held[..end]).ok()?).await.ok()
 }
 
 pub async fn picture_public(url: &str, src: &str) -> Result<Option<(Pixels, (f32, f32))>, JsValue> {
-    load_picture(url, src, None).await
+    load_picture(url, src, None, None).await
 }
 
-async fn load_picture(url: &str, src: &str, access: Option<&Access>) -> Result<Option<(Pixels, (f32, f32))>, JsValue> {
+async fn load_picture(url: &str, src: &str, access: Option<&Access>, asset: Option<&str>) -> Result<Option<(Pixels, (f32, f32))>, JsValue> {
     let image = web_sys::HtmlImageElement::new()?;
     let blob = if src.starts_with("data:") {
         image.set_src(src);
@@ -271,6 +327,11 @@ async fn load_picture(url: &str, src: &str, access: Option<&Access>) -> Result<O
         if !response.ok() { return Err(JsValue::NULL); }
         let blob = JsFuture::from(response.blob()?).await?.unchecked_into::<web_sys::Blob>();
         let vector = blob.type_() == "image/svg+xml";
+        if let Some(asset) = asset.filter(|_| blob.size() <= MAX_KEPT) {
+            let mut held = format!("{}\n", blob.type_()).into_bytes();
+            held.extend(Uint8Array::new(&JsFuture::from(blob.array_buffer()).await?).to_vec());
+            keep_bytes(&format!("asset/{asset}"), &held);
+        }
         let url = web_sys::Url::create_object_url_with_blob(&blob)?;
         image.set_src(&url);
         Some((url, vector))

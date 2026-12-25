@@ -1,10 +1,11 @@
 //! Whether edits are reaching the desktop, and what covers the page while they can't.
 
-use rune::{El, col, el, row};
+use rune::{El, LoopSpec, col, el, row};
 
 use super::Page;
-use crate::App;
+use crate::{App, Screen};
 use crate::editor::Editor;
+use crate::home::Preview;
 use crate::icons::icon;
 use crate::remote::Line;
 use crate::theme::{Theme, ty};
@@ -37,6 +38,7 @@ pub fn button(t: &Theme, s: &App, ed: &Editor) -> El {
         (Line::Live, n) if remote.cloud => (t.success, if n == 0 { tr!("Saved to cloud") } else { tr!("Saving…") }, cloud_help().into()),
         (Line::Live, n) => (t.success, if n == 0 { tr!("Saved") } else { tr!("Saving…") }, if others.is_empty() { tr!("Edits save to Sheet on your computer.").into() }
             else { format!("Edits save to Sheet on your computer. Also open in {}.", others.join(", ")) }),
+        (Line::Opening, 0) => (t.muted_fg, tr!("Connecting to Sheet…"), String::new()),
         (Line::Opening, _) => (t.muted_fg, tr!("Saving…"), tr!("Edits save to Sheet on your computer.").into()),
         (Line::Reconnecting, _) => (t.destructive, tr!("Offline"), AWAY.into()),
     };
@@ -55,28 +57,42 @@ pub fn connection(t: &Theme, s: &App) -> Option<El> {
 }
 
 /// Covers the app until it has something to show, and once this browser may not go on.
-pub fn cover(t: &Theme, page: &Page) -> Option<El> {
-    let opening = page.opening.as_ref().and_then(|id| page.sessions.get(id));
-    let (title, text, action) = if page.removed {
+pub fn cover(t: &Theme, s: &App, page: &Page) -> Option<El> {
+    let shell = || el().key("remote/cover").pin(Some(0.), Some(0.), Some(0.), Some(0.)).hit().center();
+    if page.removed {
         let lost = match page.unsaved() { 1 => "Your last edit".to_owned(), n => format!("Your last {n} edits") };
-        ("This browser was removed", format!("{lost} did not reach your computer. Pair again to go on."),
-            Some(primary(t, "remote/pair", "Pair again").on_press(|_: &mut App| sheet_web::unpair())))
-    } else if let Some(session) = opening {
-        let away = session.remote.line == Line::Reconnecting;
-        let notice = if !away { String::new() }
-            else if page.cloud { tr!("This design isn’t available in the cloud yet. Open Sheet on your computer to sync it.").into() }
-            else { tr!("Sheet on your computer isn’t answering. This page keeps trying.").into() };
-        (tr!("Opening the design…"), notice,
-            Some(ghost(t, "remote/cancel", tr!("Cancel")).on_press(|s: &mut App| if let Some(page) = &mut s.page { page.opening = None; })))
-    } else if page.line == Line::Opening {
-        (tr!("Opening your designs…"), String::new(), None)
-    } else {
-        return None;
+        let card = col().key("remote/card").w(360.).gap(10.).padding(20.).radius(16.).items_center().fill(t.surface).role("status")
+            .child(label("This browser was removed", ty::MEDIUM, t.ink))
+            .child(label(format!("{lost} did not reach your computer. Pair again to go on."), ty::SM, t.muted_fg).wrap())
+            .child(primary(t, "remote/pair", "Pair again").on_press(|_: &mut App| sheet_web::unpair()));
+        return Some(shell().fill(t.background.alpha(0.7)).child(card));
+    }
+    let Some((id, session)) = page.opening.as_ref().and_then(|id| Some((id, page.sessions.get(id)?))) else {
+        // The list is on its way for the first time.
+        return (!page.listed).then(|| shell().fill(t.background).child(waiting(t, tr!("Opening your designs…"))));
     };
-    let card = col().key("remote/card").w(360.).gap(10.).padding(20.).radius(16.).items_center().fill(t.surface).role("status")
-        .child(label(title, ty::MEDIUM, t.ink))
-        .children((!text.is_empty()).then(|| label(text, ty::SM, t.muted_fg).wrap()))
-        .children(action);
-    Some(el().key("remote/cover").pin(Some(0.), Some(0.), Some(0.), Some(0.)).hit().center()
-        .fill(t.background.alpha(if page.line == Line::Opening { 1. } else { 0.7 })).child(card))
+    // A design that is here in a moment opens with nothing in between.
+    if !page.slow && page.listed { return None; }
+    let away = session.remote.line == Line::Reconnecting;
+    let notice = if !away { "" }
+        else if page.cloud { tr!("This design isn’t available in the cloud yet. Open Sheet on your computer to sync it.") }
+        else { tr!("Sheet on your computer isn’t answering. This page keeps trying.") };
+    let picture = match &s.screen { Screen::Home(home) => home.preview(id), Screen::Editor(_) => None }
+        .and_then(|p| match p { Preview::Image(pixels) => Some(pixels), Preview::Empty => None });
+    let name = s.db.as_ref().ok().and_then(|db| db.listed(id)).map(|d| d.name);
+    let card = col().key("remote/card").w(320.).gap(16.).items_center().role("status")
+        .children(picture.map(|pixels| el().w(288.).h(162.).radius(12.).continuous_corners().clip_rounded(12.)
+            .fill(t.canvas).border(1., t.edge).child(el().w_full().h_full().pixels(pixels))))
+        .children(name.map(|name| label(name, ty::TITLE, t.ink).truncate().max_w(320.)))
+        .child(waiting(t, tr!("Opening the design…")))
+        .children((!notice.is_empty()).then(|| label(notice, ty::SM, t.muted_fg).wrap().align(rune::Align::Center)))
+        .child(ghost(t, "remote/cancel", tr!("Cancel")).on_press(|s: &mut App| if let Some(page) = &mut s.page { page.opening = None; }));
+    Some(shell().fill(t.background).child(card))
+}
+
+/// The accent turning beside what is being waited for.
+fn waiting(t: &Theme, text: &'static str) -> El {
+    row().gap(8.).items_center()
+        .child(icon("loader-ring", 16., t.accent).looping(LoopSpec::rotation(0.85).essential(true)))
+        .child(label(text, ty::MEDIUM, t.muted_fg))
 }

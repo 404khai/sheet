@@ -41,7 +41,11 @@ QuickJS is C, so it runs only in child processes, which the app starts and never
 
 ### Web version
 
-`apps/native/apps/web-editor` is the desktop app itself (`apps/sheet`) compiled to WebAssembly. `sheet::LINKED` is true in that build and hides what needs a library, a file system or Cloudflare. Rune draws it on one WebGPU canvas. `index.html` and `boot.js` are plain HTML around it: the code form, the download progress and the reason when a browser can't run it, so the page is never blank.
+The browser keeps two Cache Storage caches: `sheet-program` (the WebAssembly, by build) and `sheet-kept` (the library, thumbnails, designs and pictures, each with its revision). `web.rs` shows a kept copy at once and `Remote` holds edits until the owner's live copy arrives. `boot.js` asks for the library, and a linked design, before the program starts. The relay sends compressed streams when asked with `gzip`; its cloud copy answers while a desktop is silent.
+
+The interface font there is `Allo Interface`, a subset of Allo Variable with its roundness fixed (`crates/sheet-server/web/allo-interface.ttf.gz`).
+
+`apps/native/apps/web-editor` is the desktop app itself (`apps/sheet`) compiled to WebAssembly. `sheet::LINKED` is true in that build and hides what needs a library, a file system or Cloudflare. Rune draws it on one WebGPU canvas. `index.html` and `boot.js` are plain HTML around it: the code form, a home-shaped placeholder while the program loads and the reason when a browser can't run it, so the page is never blank.
 
 `apps/web` hosts the editor and routes requests to `sheet_server::web::Web` through an outbound secure WebSocket. The desktop forwards only the web API to its own random loopback port, never MCP. The marketing site is a separate Worker.
 

@@ -27,6 +27,7 @@ Sheet itself is open source under the [MIT License](../LICENSE). Bundled third-p
 | **Paper Shaders** (30 GLSL shaders) | `apps/native/crates/sheet-shaders/data/` | [Apache License 2.0](../apps/native/crates/sheet-shaders/data/LICENSE-paper-shaders) |
 | **Stack Sans** (bundled desktop font) | `apps/native/apps/sheet/fonts/` | [SIL Open Font License 1.1](../apps/native/apps/sheet/fonts/OFL.txt) |
 | **Canvas fonts** (listed below) | `apps/native/crates/sheet-render/fonts/` | [Copyright notices and SIL Open Font License 1.1](../apps/native/crates/sheet-render/fonts/OFL.txt) |
+| **Allo Interface** (web editor; Allo Variable subset, renamed, roundness axis fixed) | `apps/native/crates/sheet-server/web/allo-interface.ttf.gz` | [allo-license.txt](../apps/site/public/fonts/allo-license.txt) |
 | **Website fonts & icons** (Allo, Geist, Devicon, LobeHub) | `apps/site/public/` | [allo-license.txt](../apps/site/public/fonts/allo-license.txt), [geist-license.txt](../apps/site/public/fonts/geist-license.txt), [LICENSE-Devicon](../apps/site/public/licenses/LICENSE-Devicon), [LICENSE-LobeHub](../apps/site/public/licenses/LICENSE-LobeHub) |
 
 The renderer bundles Allo Variable, Archivo, DM Sans, Fira Code, Geist, Geist Mono,

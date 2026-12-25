@@ -1,7 +1,8 @@
-use std::io;
+use std::io::{self, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{SyncSender, sync_channel};
 
+use flate2::{Compression, write::GzEncoder};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -80,6 +81,9 @@ struct RequestHead {
     image: String,
     guest: String,
     replay: Option<Replay>,
+    /// The relay passes a compressed answer on as it is.
+    #[serde(default)]
+    gzip: bool,
     #[serde(skip)]
     too_large: bool,
     #[serde(skip)]
@@ -172,10 +176,10 @@ impl State {
             }
             let batch: Vec<_> = receive.try_iter().take(128).collect();
             if let Some(frame) = self.roster(&mut roster) { socket.send(frame)?; }
-            if let Ok(frame) = copies.try_recv()
-                && roster.iter().any(|(b, _)| b.sync && !b.ended()) {
-                socket.write(frame)?;
-            }
+            let copy = copies.try_recv().ok().filter(|_| roster.iter().any(|(b, _)| b.sync && !b.ended()));
+            // More copies are likely right behind this one.
+            let copying = copy.is_some();
+            if let Some(frame) = copy { socket.write(frame)?; }
             for msg in batch {
                 let msg = match msg {
                     Out::Send(data) => data,
@@ -187,7 +191,7 @@ impl State {
                 socket.write(msg)?;
             }
             socket.flush()?;
-            let wait = Duration::from_millis(if running.is_empty() { 250 } else { 15 });
+            let wait = Duration::from_millis(if running.is_empty() && !copying { 250 } else { 15 });
             if timeout != Some(wait) {
                 let stream = match socket.get_ref() {
                     MaybeTlsStream::Rustls(tls) => tls.get_ref(),
@@ -298,18 +302,32 @@ impl RequestHead {
             Ok(r) | Err(ureq::Error::Status(_, r)) => r,
             Err(e) => return Err(e.into()),
         };
+        // A design is mostly repeated text, and a home connection sends far slower than it receives.
+        let gzip = self.gzip && reply.status() == 200 && matches!(reply.content_type(), "text/event-stream" | "application/json");
         let head = json!({
-            "id": self.id, "status": reply.status(), "mime": reply.content_type(),
+            "id": self.id, "gzip": gzip, "status": reply.status(), "mime": reply.content_type(),
             "missing": reply.header("X-Sheet-Images").is_some(), "stale": reply.header("X-Sheet-Stale").is_some(),
         });
         send.send(Out::Send(Message::text(head.to_string())))?;
         let mut reader = reply.into_reader();
         let mut frame = vec![0u8; 64 * 1024 + 4];
         frame[..4].copy_from_slice(&self.id.to_be_bytes());
+        let mut packed = gzip.then(|| GzEncoder::new(Vec::new(), Compression::fast()));
         while !cancelled.load(Ordering::Acquire) {
             let n = reader.read(&mut frame[4..])?;
+            let Some(packer) = &mut packed else {
+                if n == 0 { break; }
+                send.send(Out::Send(Message::binary(frame[..n + 4].to_vec())))?;
+                continue;
+            };
+            if n == 0 { packer.try_finish()?; } else {
+                packer.write_all(&frame[4..n + 4])?;
+                packer.flush()?;
+            }
+            let mut out = frame[..4].to_vec();
+            out.append(packer.get_mut());
+            if out.len() > 4 { send.send(Out::Send(Message::binary(out)))?; }
             if n == 0 { break; }
-            send.send(Out::Send(Message::binary(frame[..n + 4].to_vec())))?;
         }
         Ok(())
     }
@@ -321,7 +339,7 @@ mod tests {
 
     fn request(path: &str, method: &str) -> RequestHead {
         RequestHead { id: 17, path: path.into(), method: method.into(), auth: String::new(),
-            guest: String::new(), image: String::new(), replay: None, too_large: false, bytes: Vec::new() }
+            guest: String::new(), image: String::new(), replay: None, gzip: false, too_large: false, bytes: Vec::new() }
     }
 
     #[test]
@@ -336,6 +354,43 @@ mod tests {
         assert!(request("/design/test/visibility", "POST").allowed());
         assert!(request("/kit/magicui", "GET").allowed() && request("/kit/magicui/delete", "POST").allowed());
         assert!(!request("/kit/magicui/delete", "GET").allowed() && !request("/kit/..%2fsheet", "GET").allowed());
+    }
+
+    #[test]
+    fn a_compressed_stream_delivers_each_change_as_it_happens() {
+        let rig = super::super::tests::Rig::new();
+        let browser = rig.db.pair_browser_with_sync("Tablet", &{
+            let mut hash = [0u8; 32];
+            hash.copy_from_slice(&Sha256::digest("k".repeat(43)));
+            hash
+        }, false).expect("paired");
+        let web = Web::start(&rig.path, HOST.into(), 0).expect("web");
+        let mut req = request(&rig.at("live"), "GET");
+        req.auth = format!("Bearer {}", "k".repeat(43));
+        req.guest = "a".repeat(32);
+        req.gzip = true;
+        let (tx, rx) = sync_channel(64);
+        let addr = web.server.server_addr().to_ip().expect("loopback");
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (state, stop) = (web.state.clone(), cancelled.clone());
+        let stream = std::thread::spawn(move || { let _ = req.forward(&state, &ureq::Agent::new(), addr, &tx, &stop); });
+        let next = || match rx.recv_timeout(Duration::from_secs(10)).expect("frame") { Out::Send(m) => m, Out::End(..) => panic!("ended") };
+        let head: serde_json::Value = serde_json::from_str(next().to_text().expect("head")).expect("json");
+        assert_eq!((head["status"].as_u64(), head["gzip"].as_bool()), (Some(200), Some(true)));
+        let mut plain = flate2::write::GzDecoder::new(Vec::new());
+        let mut until = |text: &str| while !String::from_utf8_lossy(plain.get_ref()).contains(text) {
+            plain.write_all(&next().into_data()[4..]).expect("gzip");
+            plain.flush().expect("gzip");
+        };
+        until("\"document\"");
+        until("\n\n");
+        rig.db.rename(&rig.id, "Renamed while open").expect("rename");
+        until("Renamed while open");
+        cancelled.store(true, Ordering::Release);
+        drop(until);
+        web.remove(&browser.id).expect("remove");
+        drop(rx);
+        stream.join().expect("stream");
     }
 
     #[test]
@@ -475,10 +530,17 @@ mod tests {
         let id = db.create("Sample").expect("design").id;
         let route = format!("/design/{id}/visibility");
         assert_eq!(answer(request(&route, "POST")).0, 403);
-        let mut publish = request(&route, "POST");
-        publish.auth = format!("Bearer {}", token["token"].as_str().expect("token"));
-        publish.bytes = b"true".to_vec();
-        assert_eq!(answer(publish).0, 200);
+        // Tests share the process-wide slots, so this can find them busy.
+        let status = (0..50).map(|_| {
+            let mut publish = request(&route, "POST");
+            publish.auth = format!("Bearer {}", token["token"].as_str().expect("token"));
+            publish.bytes = b"true".to_vec();
+            answer(publish).0
+        }).find(|status| {
+            if *status == 503 { std::thread::sleep(std::time::Duration::from_millis(100)); }
+            *status != 503
+        });
+        assert_eq!(status, Some(200));
         assert!(db.is_public(&id).expect("published"));
     }
 }

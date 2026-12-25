@@ -348,6 +348,13 @@ impl Accent {
         }
     }
 
+    /// The fill and the ink on it as the web version's page writes them, for what shows before the app does.
+    #[cfg(target_arch = "wasm32")]
+    pub fn css(self) -> String {
+        let (light, dark, ink) = self.colors();
+        format!("light-dark({light}, {dark});light-dark(#ffffff, {ink})")
+    }
+
     /// The swatch shown in Settings.
     pub fn swatch(self, dark: bool) -> Color {
         Color::srgb(match self {
@@ -368,7 +375,11 @@ pub mod ty {
     use super::TextStyle;
     use rune::Family;
     // Every listed family is loaded whole: installed SF Pro Text alone is 18 files, 112 MB.
+    #[cfg(not(target_arch = "wasm32"))]
     const UI: Family = Family::Named("Allo Variable, Geist, Helvetica Neue");
+    // The same face at its usual roundness, which makes it a far smaller download.
+    #[cfg(target_arch = "wasm32")]
+    const UI: Family = Family::Named("Allo Interface, Geist");
     const CODE: Family = Family::Named("Geist Mono, Menlo");
     const TRACK: f32 = -0.15;
     pub const XS: TextStyle = TextStyle::new(11.0, 400.0).family(UI).tracking(TRACK);

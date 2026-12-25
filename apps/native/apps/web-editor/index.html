@@ -8,10 +8,12 @@
     <title>Sheet</title>
     <link rel="icon" href="data:,">
     <style>
+      @font-face { font-family: Allo; font-weight: 100 900; font-display: block; src: url(/font/allo-interface.ttf?v=1.205) format("truetype") }
+      html { --accent: light-dark(#171717, #e5e5e5); --on-accent: light-dark(#fff, #161616) }
       html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: none }
       body { background: light-dark(#f4f4f2, #161616) }
       #boot { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 24px; box-sizing: border-box;
-        font: 14px/1.5 ui-sans-serif, -apple-system, "Segoe UI", sans-serif; color: light-dark(#1b1b1a, #ededec); background: light-dark(#f4f4f2, #161616) }
+        font: 14px/1.5 Allo, ui-sans-serif, -apple-system, "Segoe UI", sans-serif; color: light-dark(#1b1b1a, #ededec); background: light-dark(#f4f4f2, #161616) }
       #boot[hidden], #boot [hidden] { display: none }
       #boot main { width: 100%; max-width: 340px; text-align: center }
       #boot h1 { margin: 0 0 6px; font-size: 20px; font-weight: 600; letter-spacing: -.02em }
@@ -20,15 +22,26 @@
       #boot input { box-sizing: border-box; width: 100%; height: 52px; border: 1px solid light-dark(#d9d9d5, #383836); border-radius: 12px; background: light-dark(#fff, #212120);
         color: inherit; font: 600 22px ui-monospace, Menlo, monospace; letter-spacing: .12em; text-align: center; text-transform: uppercase; outline: none }
       #boot input::placeholder { color: light-dark(#c4c4c0, #4d4d4a) }
-      #boot input:focus { border-color: light-dark(#1b1b1a, #ededec) }
-      #boot button { height: 42px; border: 0; border-radius: 12px; background: light-dark(#1b1b1a, #ededec); color: light-dark(#fff, #161616); font: 600 14px inherit; font-family: inherit; cursor: pointer }
+      #boot input:focus { border-color: var(--accent) }
+      #boot button { height: 42px; border: 0; border-radius: 12px; background: var(--accent); color: var(--on-accent); font: 600 14px inherit; font-family: inherit; cursor: pointer }
       #boot button:disabled { opacity: .5; cursor: default }
-      #boot button:focus-visible { outline: 2px solid light-dark(#1b1b1a, #ededec); outline-offset: 2px }
+      #boot button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
       #boot [role=alert] { min-height: 21px; color: light-dark(#b3261e, #ff8a80) }
-      #bar { height: 4px; margin: 20px auto 10px; width: 220px; border-radius: 2px; overflow: hidden; background: light-dark(#dfdfdb, #30302e) }
-      #bar i { display: block; height: 100%; width: 0; border-radius: 2px; background: light-dark(#1b1b1a, #ededec); transition: width .2s }
+      /* The home screen's outline, so the page has its shape while the app starts. */
+      #boot #loading { position: fixed; inset: 0; max-width: none; overflow: hidden }
+      #loading .grid { position: absolute; inset: 48px 10px 10px; box-sizing: border-box; overflow: hidden; border-radius: 20px; background: light-dark(#fff, #1c1c1c);
+        display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); grid-auto-rows: min-content; gap: 70px 20px; padding: 20px 24px }
+      #loading .grid i { aspect-ratio: 16 / 9; border-radius: 16px; background: light-dark(#f1f1ef, #242424) }
+      .design #loading .grid i { display: none }
+      #bar { position: absolute; top: 0; left: 0; right: 0; height: 2px; overflow: hidden }
+      #bar b { display: block; width: 36%; height: 100%; background: var(--accent); animation: slide 1.3s ease-in-out infinite }
+      #boot #first { position: absolute; left: 0; right: 0; bottom: 32px; opacity: 0; animation: appear .3s 3s forwards }
+      @keyframes slide { from { transform: translateX(-100%) } to { transform: translateX(280%) } }
+      @keyframes appear { to { opacity: 1 } }
+      @media (prefers-reduced-motion: reduce) { #bar b { width: 100%; animation: none } }
     </style>
-    <script type="module" src="/app.js?v=BUILD_ID" data-wasm="/app.wasm?v=BUILD_ID" data-bytes="APP_BYTES"></script>
+    <link rel="preload" as="font" type="font/ttf" crossorigin href="/font/allo-interface.ttf?v=1.205">
+    <script type="module" src="/app.js?v=BUILD_ID" data-wasm="/app.wasm?v=BUILD_ID"></script>
   </head>
   <body>
     <div id="boot">
@@ -41,10 +54,10 @@
           <div role="alert"></div>
         </form>
       </main>
-      <main id="loading" role="status">
-        <h1>Opening Sheet</h1>
-        <div id="bar"><i></i></div>
-        <p id="progress">Connecting…</p>
+      <main id="loading" role="status" aria-label="Opening Sheet">
+        <div id="bar"><b></b></div>
+        <div class="grid"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <p id="first">Getting Sheet ready. Next time it opens right away.</p>
       </main>
       <main id="failed" role="alert" hidden>
         <h1>Sheet can’t open here</h1>

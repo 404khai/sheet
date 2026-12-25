@@ -288,3 +288,42 @@ fn a_design_made_on_the_page_keeps_edits_from_before_the_owner_had_it() {
     remote.receive(&db, owner.state()).expect("state");
     assert!(same(&owner.doc(), &shown(&db, "design_page")));
 }
+
+#[test]
+fn a_kept_design_opens_at_once_and_its_edits_wait_for_the_owner() {
+    let mut owner = Owner::new();
+    let mut mine = Db::in_memory().expect("page");
+    mine.record_edits();
+    let mut first = Remote::new(owner.design.clone());
+    assert!(first.kept().is_none());
+    first.receive(&mine, owner.state()).expect("state");
+    let kept = serde_json::to_vec(&first.kept().expect("kept")).expect("json");
+
+    // The next visit starts with nothing but what was kept, and the owner has moved on.
+    owner.edit("Moved on");
+    owner.sent = None;
+    let mut mine = Db::in_memory().expect("page");
+    mine.record_edits();
+    let mut remote = Remote::new(owner.design.clone());
+    remote.recall(&mine, serde_json::from_slice(&kept).expect("kept")).expect("recall");
+    assert!(remote.open() && remote.line == Line::Opening);
+    let revision = mine.revision(&owner.design).expect("read").expect("here");
+    assert!(matches!(mine.apply(&owner.design, revision, &stage("#123456"), "user"), Ok(Applied::Applied { .. })));
+    assert!(remote.next(&mine).is_none());
+    assert_eq!(remote.unsaved(), 1);
+    // Only what the owner has is kept again.
+    assert_eq!(serde_json::to_vec(&remote.kept().expect("kept")).expect("json"), kept);
+
+    remote.receive(&mine, owner.state()).expect("state");
+    let doc = mine.current_design(&owner.design).expect("design").1;
+    assert_eq!(doc.pages()[0].name, "Moved on");
+    assert_ne!(*doc, *owner.doc());
+    let out = remote.next(&mine).expect("edit");
+    let answer = owner.answer(&out);
+    remote.answered(&mine, answer).expect("answered");
+    remote.receive(&mine, owner.state()).expect("state");
+    assert_eq!(remote.unsaved(), 0);
+    // A late copy never replaces what the owner sent.
+    remote.recall(&mine, serde_json::from_slice(&kept).expect("kept")).expect("recall");
+    assert_eq!(mine.current_design(&owner.design).expect("design").1.pages()[0].name, "Moved on");
+}

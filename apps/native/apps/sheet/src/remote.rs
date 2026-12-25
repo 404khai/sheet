@@ -40,6 +40,23 @@ pub enum Answer {
     Lost,
 }
 
+/// A design as a browser keeps it between visits.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Kept {
+    pub document: Box<Document>,
+    #[serde(default)]
+    pub beside: Beside,
+}
+
+/// Applies an edit the owner's state doesn't have yet. One that no longer fits is left for the owner to refuse.
+fn overlay(doc: &mut Document, edit: &Edit) {
+    match edit {
+        Edit::Canvas { transaction, .. } => if let Ok(applied) = doc.apply(transaction) { *doc = applied.document; },
+        Edit::Rename { name } => doc.name.clone_from(name),
+        _ => {}
+    }
+}
+
 #[derive(Default)]
 pub struct Remote {
     pub design: String,
@@ -69,6 +86,30 @@ impl Remote {
     /// A design made here, which the owner hasn't heard of yet.
     pub fn made(document: Document) -> Self {
         Self { design: document.id.clone(), base: Some(Box::new(document)), ..Self::default() }
+    }
+
+    /// Shows the design as this browser last had it until the owner's state comes.
+    pub fn recall(&mut self, db: &Db, kept: Kept) -> Result<(), DbError> {
+        if self.open() { return Ok(()); }
+        self.base = Some(kept.document);
+        self.beside = kept.beside;
+        self.beside_moved = true;
+        self.show(db, Vec::new())
+    }
+
+    /// What to keep of a design fetched before it is opened.
+    pub fn preview(&mut self, update: Update, edits: Vec<Outgoing>) -> Option<Kept> {
+        self.base = update.document;
+        self.beside = update.beside.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        self.durable = edits;
+        self.kept()
+    }
+
+    /// What to keep for the next visit: what the owner or the cloud has, without edits only this page knows.
+    pub fn kept(&self) -> Option<Kept> {
+        let mut document = self.base.clone()?;
+        for out in &self.durable { overlay(&mut document, &out.edit); }
+        Some(Kept { document, beside: self.beside.clone() })
     }
 
     pub fn open(&self) -> bool { self.base.is_some() }
@@ -182,15 +223,8 @@ impl Remote {
             waits
         });
         let mut doc = Document::clone(base);
-        let overlay = self.durable.iter().chain(self.waiting.iter().map(|w| &w.out));
-        for out in overlay.clone() {
-            match &out.edit {
-                // One that no longer applies is left for the owner to refuse.
-                Edit::Canvas { transaction, .. } => if let Ok(applied) = doc.apply(transaction) { doc = applied.document; },
-                Edit::Rename { name } => doc.name.clone_from(name),
-                _ => {}
-            }
-        }
+        let edits = self.durable.iter().chain(self.waiting.iter().map(|w| &w.out));
+        for out in edits.clone() { overlay(&mut doc, &out.edit); }
         db.unrecorded(|db| {
             if db.revision(&self.design)?.is_none() {
                 doc.id.clone_from(&self.design);
@@ -200,7 +234,7 @@ impl Remote {
             }
             if std::mem::take(&mut self.beside_moved) {
                 db.take_beside(&self.design, &self.beside)?;
-                for Outgoing { edit, files, .. } in overlay {
+                for Outgoing { edit, files, .. } in edits {
                     let replayed = match edit {
                         Edit::Rename { .. } => Ok(()),
                         Edit::Canvas { assets, .. } => assets.iter().zip(files).try_for_each(|(asset, bytes)| {

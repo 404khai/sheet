@@ -141,7 +141,7 @@ The browser signs out **seven days after pairing**, even if you use it every day
 - Pictures, `.fig` and HTML files are uploaded from the computer the browser is on, and exports download to it. An edit can be up to 64 MB.
 - Project folders, switching branches, comparing or restoring commits, Figma link import, component relinking, web-page prototype play, agent setup and updates stay on the desktop.
 
-The browser needs WebGPU, which current versions of Chrome, Edge and Safari have. The editor is a download of about 20 MB the first time.
+The browser needs WebGPU, which current versions of Chrome, Edge and Safari have. The first visit fetches the editor, about 20 MB. After that the browser keeps it, along with your list of designs, their thumbnails and the designs it has opened or fetched ahead, so later visits start from those copies and catch up with the desktop (or its cloud copy) in the background. Signing out or pairing again clears them. Settings has only Shortcuts there; accent and language follow the desktop.
 
 ### Let someone view a design
 

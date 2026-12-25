@@ -171,6 +171,15 @@ impl Home {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub fn preview(&self, id: &str) -> Option<&Preview> { self.previews.get(id)?.preview.as_deref() }
+
+    /// The designs on screen, which are the likely ones to be opened next.
+    #[cfg(target_arch = "wasm32")]
+    pub fn on_screen(&self) -> Vec<(String, i64)> {
+        self.preview_designs().map(|d| (d.id.clone(), d.revision)).collect()
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub fn supply(&mut self, id: String, revision: i64, preview: Option<Preview>) {
         self.install(Finished { id, revision, awaiting: None, preview });
         self.redraw_rows();

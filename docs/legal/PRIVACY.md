@@ -2,7 +2,7 @@
 
 Effective date: 30 July 2026
 
-Last updated: 19 December 2026
+Last updated: 25 December 2026
 
 This Privacy Policy explains what Sheet does with your data. Sheet is operated by Deepanshu Mishra ("we", "us", or "our"). It is a desktop app that runs on your machine, with a website at [https://sheet.dipxsy.app](https://sheet.dipxsy.app) and source code at [https://github.com/DeepanshuMishraa/sheet](https://github.com/DeepanshuMishraa/sheet).
 
@@ -48,7 +48,7 @@ Data can leave your machine when you use these features.
 
   A paired browser has access to your whole library: every design with its hidden layers, components, comments, pictures and export settings, and for Git projects the current branch, change status and each design’s commit history (short IDs, subjects, author names and dates). It can change and delete designs.
 
-  Sheet stores each paired browser's name, pairing time, cloud sync choice and a hash of its credential in your library. The browser keeps the credential, expiry and settings in its own storage. Access expires seven days after pairing. Clearing site data signs out that browser but does not revoke a copied credential.
+  Sheet stores each paired browser's name, pairing time, cloud sync choice and a hash of its credential in your library. The browser keeps the credential, expiry and settings in its own storage, together with copies of the library list, thumbnails, designs and pictures so it can open them quickly. Those copies stay on that device until the browser signs out, pairs again, learns its access has ended, or its site data is cleared. Access expires seven days after pairing. Clearing site data signs out that browser but does not revoke a copied credential.
 
   **Cloud sync for this code** lets Cloudflare store a browser ID, credential hash and expiry, the library list, interface language and accent, and copies of all active designs (including hidden layers, comments, assets and pictures) in a Durable Object for that library. Sheet sends these copies even if the browser isn't open. They are shared by cloud-enabled browsers paired to the same library and expire with the session that cached them unless refreshed by another such browser. They are not end-to-end encrypted.
 
