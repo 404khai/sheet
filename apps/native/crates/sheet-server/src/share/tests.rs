@@ -66,3 +66,12 @@ fn shares_refuse_missing_designs_without_changing_visibility() {
     assert!(call(&db, "listShares", json!({})).expect("listed")["shares"].as_array().expect("shares").is_empty());
     let _ = design;
 }
+
+#[test]
+fn archived_designs_are_refused_with_the_restore_step() {
+    let (_dir, db, design) = library();
+    db.set_archived(&design, true).expect("archive");
+    let refused = call(&db, "shareDesign", json!({ "designId": design })).expect_err("archived");
+    assert!(refused.contains("archived") && refused.contains("Restore"), "{refused}");
+    assert!(!db.is_public(&design).expect("still private"));
+}

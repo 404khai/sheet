@@ -14,10 +14,14 @@ fn link(ctx: &Ctx<'_>, design: &str) -> Result<String, ToolError> {
 pub(crate) fn share(ctx: &Ctx<'_>, args: &Value) -> Out {
     let design = str_arg(args, "designId")?;
     let (_, revision) = load(ctx.db, design)?;
-    ctx.db.set_public(design, true).map_err(|_| {
-        ToolError("This design is archived, so it cannot be shared. Restore it first, then share again. Nothing was changed.".into())
-    })?;
     let url = link(ctx, design)?;
+    match ctx.db.set_public(design, true) {
+        Ok(()) => {}
+        Err(sheet_db::DbError::NotFound { .. }) => {
+            return Err(ToolError("This design is archived, so it cannot be shared. Restore it first, then share again. Nothing was changed.".into()));
+        }
+        Err(error) => return Err(error.into()),
+    }
     Ok(json!({ "designId": design, "public": true, "url": url, "revision": revision, "localOnly": false }))
 }
 
