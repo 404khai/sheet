@@ -450,10 +450,8 @@ pub(crate) fn box_fragments(run: &TextRun, size: [f32; 2]) -> Vec<Fragment<'_>> 
             for around in [&mut part.border, &mut part.padding] {
                 turned.turn(around);
             }
+            // Corner radii stay in physical `[rx, ry]` axes from `ComputedStyle::radius`.
             turned.turn(&mut part.corners);
-            for pair in &mut part.corners {
-                pair.swap(0, 1);
-            }
         }
     }
     parts

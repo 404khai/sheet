@@ -3345,4 +3345,18 @@ fn elliptical_radii_apply_to_inline_backgrounds_and_svg_export() {
         _ => None,
     }).expect("inline box");
     assert_eq!(ibox.radius, [[40.0, 10.0]; 4]);
+
+    // Vertical writing mode keeps physical `[rx, ry]` axes on turned inline fragments.
+    let base = Document::empty("vert-ell", "VertEll", 0.0);
+    let html = r#"<main style="width:60px;height:160px;writing-mode:vertical-rl;font:16px/40px sans-serif"><span style="padding:0 12px;background:#f00;border-radius:40px / 10px">tall</span></main>"#;
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("import");
+    let doc = base.apply(&sheet_model::Transaction::new("VertEll", plan.operations)).expect("apply").document;
+    let (_styled, layout) = lay_out(&doc, &None, no_images());
+    let (run, size) = layout.boxes.iter().find_map(|b| match &b.content {
+        sheet_layout::Content::Text(run) if !run.boxes.is_empty() && run.is_vertical() => Some((run, [b.rect[2], b.rect[3]])),
+        _ => None,
+    }).expect("vertical text run");
+    let parts = crate::text_host::box_fragments(run, size);
+    assert!(!parts.is_empty(), "vertical inline fragment");
+    assert!(parts.iter().all(|part| part.corners == [[40.0, 10.0]; 4]), "expected physical [40, 10] radii: {:?}", parts.iter().map(|p| p.corners).collect::<Vec<_>>());
 }
