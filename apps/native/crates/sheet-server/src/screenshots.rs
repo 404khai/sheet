@@ -79,6 +79,10 @@ impl View {
     }
 
     pub fn pdf_pages(&self, db: &Db, doc: Arc<Document>, roots: &Value, inline: bool, meta: &mut Value) -> Result<Vec<u8>, ToolError> {
+        self.pdf_pages_with_limits(db, doc, roots, inline, 64_000_000, if inline { 8 } else { 64 } * 1024 * 1024, meta)
+    }
+
+    pub(crate) fn pdf_pages_with_limits(&self, db: &Db, doc: Arc<Document>, roots: &Value, inline: bool, max_pixels: u64, limit: usize, meta: &mut Value) -> Result<Vec<u8>, ToolError> {
         let roots = roots.as_array().filter(|ids| (1..=32).contains(&ids.len()))
             .ok_or("Pass 1 to 32 entries in rootIds. Use null for Page 1.")?;
         let mut views = Vec::with_capacity(roots.len());
@@ -92,8 +96,7 @@ impl View {
         }
 
         let images = design_images(db, &doc);
-        let mut remaining = 64_000_000_u64;
-        let limit = if inline { 8 } else { 64 } * 1024 * 1024;
+        let mut remaining = max_pixels;
         let too_large = if inline {
             "PDF exceeds 8 MiB inline. Pass an absolute path or export fewer pages."
         } else {

@@ -3070,6 +3070,52 @@ fn mcp_pdf_pages_preserve_order_scope_and_file_safety() {
 }
 
 #[test]
+fn mcp_pdf_pages_enforce_cumulative_pixel_and_byte_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sheet.db");
+    let db = sheet_db::Db::open(&path).unwrap();
+    let design = db.create("DeckLimits").unwrap().id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).unwrap();
+    let sid = client(addr, "codex");
+    let (written, err) = call(addr, &sid, "writeHtml", json!({
+        "designId":design,
+        "html":"<div style='width:120px;height:60px;background:red'></div><div style='width:120px;height:60px;background:blue'></div><div style='width:100px;height:8200px;background:green'></div>"
+    }));
+    assert!(!err, "{written}");
+    let ids = &written["rootIds"];
+    let doc = std::sync::Arc::new(db.get(&design).unwrap().document);
+    let view = crate::screenshots::View::from_args(&json!({"pixelRatio": 1}));
+    let two = json!([ids[0], ids[1]]);
+
+    let mut meta = json!({});
+    let pixel_err = view.pdf_pages_with_limits(&db, doc.clone(), &two, true, 10_000, 8 * 1024 * 1024, &mut meta).unwrap_err().0;
+    assert!(pixel_err.starts_with("PDF page 2:"), "{pixel_err}");
+
+    let mut meta = json!({});
+    let inline_err = view.pdf_pages_with_limits(&db, doc.clone(), &two, true, 64_000_000, 100, &mut meta).unwrap_err().0;
+    assert_eq!(inline_err, "PDF exceeds 8 MiB inline. Pass an absolute path or export fewer pages.");
+
+    let mut meta = json!({});
+    let disk_err = view.pdf_pages_with_limits(&db, doc.clone(), &two, false, 64_000_000, 100, &mut meta).unwrap_err().0;
+    assert_eq!(disk_err, "PDF exceeds 64 MiB. Use fewer pages or a lower pixelRatio.");
+
+    let mut meta = json!({});
+    let full = view.pdf_pages_with_limits(&db, doc.clone(), &two, true, 64_000_000, 8 * 1024 * 1024, &mut meta).unwrap_or_else(|e| panic!("{}", e.0));
+    let mut meta = json!({});
+    let assembled_err = view.pdf_pages_with_limits(&db, doc, &two, true, 64_000_000, full.len() - 1, &mut meta).unwrap_err().0;
+    assert_eq!(assembled_err, "PDF exceeds 8 MiB inline. Pass an absolute path or export fewer pages.");
+
+    let target = dir.path().join("kept.pdf");
+    std::fs::write(&target, b"keep").unwrap();
+    let (res, err) = call(addr, &sid, "exportDesign", json!({
+        "designId":design,"format":"pdf","rootIds":[ids[0], ids[2]],"path":target,"confirmed":true
+    }));
+    assert!(err, "{res}");
+    assert!(res.as_str().unwrap_or_default().contains("PDF page 2:"), "{res}");
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+}
+
+#[test]
 fn mcp_export_design_svg_and_pdf_keep_scope_and_overwrite_guards() {
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("sheet.db");
