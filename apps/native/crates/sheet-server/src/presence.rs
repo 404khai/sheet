@@ -398,6 +398,10 @@ impl Presence {
         let (changed, crossed) = self.with(Some(now), |map| {
             let Some(room) = map.get_mut(design) else { return (false, Vec::new()) };
             room.expire(now);
+            if room.empty() {
+                map.remove(design);
+                return (false, Vec::new());
+            }
             let Some(call) = call else {
                 return (false, commit.map_or_else(Vec::new, |c| room.crossings("", &c)));
             };
@@ -668,6 +672,16 @@ mod tests {
         presence.with(None, |map| assert!(!map.contains_key("d")));
         presence.complete("d", start(), false);
         presence.with(None, |map| assert!(!map.contains_key("d")));
+        for (success, replay) in [(false, false), (true, true)] {
+            let call = start();
+            // Expire the upload between global sweeps.
+            presence.with(None, |map| {
+                let pending = map.get_mut("d").unwrap().pending_uploads.get_mut(&call).unwrap();
+                Arc::make_mut(&mut pending.badge).at_ms -= IDLE_MS;
+            });
+            presence.conclude("d", Some(call), success, replay, None);
+            presence.with(None, |map| assert!(!map.contains_key("d")));
+        }
         assert_eq!(wakes.load(Ordering::Relaxed), 0);
         presence.complete("d", start(), true);
         assert_eq!(wakes.load(Ordering::Relaxed), 1);
