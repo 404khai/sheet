@@ -575,6 +575,35 @@ pub fn variant_operations(doc: &Document, id: &str, variant: Variant) -> Result<
     Ok(ops)
 }
 
+pub fn replace_operations(doc: &Document, id: &str, library: Library, name: &str, variant: Variant) -> Result<Vec<Operation>, String> {
+    let node = doc.nodes.get(id);
+    let (old_lib, old_name) = info(node).ok_or("Choose a bundled icon, not a custom SVG. Nothing was changed.")?;
+    let next = icon(library, name, variant).ok_or_else(|| unavailable(library, name, variant))?;
+    if library == old_lib && next.name == old_name {
+        return variant_operations(doc, id, variant);
+    }
+    let root = doc.element(id).ok_or("The icon is missing. Read the selection again.")?;
+    let old = icon(old_lib, &old_name, crate::variant(node)).ok_or("The original drawing is unavailable. Nothing was changed.")?;
+    let index = doc.index();
+    let children = index.children(id);
+    if children.len() != old.shapes.len() || children.iter().zip(&old.shapes).any(|(child, (tag, attrs))| {
+        !index.children(child).is_empty() || !doc.element(child).is_some_and(|e| e.tag == *tag && e.attributes == *attrs && e.styles.is_empty())
+    }) {
+        return Err("This icon has customized shapes. Insert a separate icon to keep the edits.".into());
+    }
+    let mut fresh = svg_attributes(library, &next, variant, None);
+    if root.attributes.get("aria-label").is_some_and(|label| label != &old_name) {
+        fresh.remove("aria-label");
+    }
+    let mut attributes: BTreeMap<String, Option<String>> = ["stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", VARIANT]
+        .map(|key| (key.to_owned(), None)).into();
+    attributes.extend(fresh.into_iter().map(|(k, v)| (k.into(), Some(v))));
+    let mut ops = vec![Operation::NodePatch { id: id.to_owned(), patch: NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() } }];
+    ops.extend(children.iter().map(|child| Operation::NodeDelete { id: child.clone() }));
+    ops.extend(shape_nodes(id, &next).map(|node| Operation::NodeInsert { node }));
+    Ok(ops)
+}
+
 /// Why `icon` found nothing: the variant, or the name with the closest ones.
 pub fn unavailable(library: Library, name: &str, variant: Variant) -> String {
     if !library.has(variant) {

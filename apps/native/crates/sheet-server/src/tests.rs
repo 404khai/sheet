@@ -1130,6 +1130,48 @@ fn phosphor_icons_insert_restyle_and_import_in_a_variant() {
 }
 
 #[test]
+fn agents_can_compare_candidates_and_replace_a_selected_library_icon() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let call = |tool, args: Value| ctx.call(tool, &args).unwrap_or_else(|e| panic!("{}", e.0));
+    let design = db.create("Controls").expect("create").id;
+    let libraries = call("listIconLibraries", json!({}));
+    assert_eq!(libraries.as_array().expect("families").len(), 3);
+    assert_eq!(libraries[2]["variants"], json!(["thin","light","regular","bold","fill","duotone"]));
+    let preview = call("previewIcons", json!({"icons":[
+        {"library":"phosphor","name":"bookmark","variant":"regular"},
+        {"library":"phosphor","name":"bookmark","variant":"fill"}
+    ],"size":20}));
+    let blocks = &preview[crate::tools::CONTENT_KEY];
+    let png = crate::base64_decode(blocks[0]["data"].as_str().expect("image")).expect("base64");
+    let pixels = image::load_from_memory(&png).expect("png").to_rgb8();
+    assert_eq!((pixels.width(), pixels.height()), (176, 88));
+    assert!(pixels.get_pixel(44, 44)[0] > 220 && pixels.get_pixel(132, 44)[0] < 40);
+    assert!(ctx.call("previewIcons", &json!({"icons":[]})).is_err());
+    assert!(ctx.call("previewIcons", &json!({"icons":[{"library":"lucide","name":"bell","variant":"fill"}]})).is_err());
+    assert_eq!(db.revision(&design).expect("unchanged"), Some(0));
+    let inserted = call("insertIcon", json!({"designId":design,"library":"lucide","name":"heart","color":"red","size":18}));
+    let id = inserted["nodeId"].as_str().expect("id");
+    let before = db.get(&design).expect("get").document;
+    let mut swap = json!({"designId":design,"nodeId":id,"expectedRevision":1,"library":"phosphor","name":"bookmark","variant":"duotone"});
+    assert!(ctx.call("replaceIcon", &swap).is_err());
+    swap["confirmed"] = json!(true);
+    let result = call("replaceIcon", swap.clone());
+    assert_eq!(result["nodeId"], id);
+    assert_eq!(result["revision"], 2);
+    assert!(ctx.call("replaceIcon", &swap).is_err());
+    let after = db.get(&design).expect("get").document;
+    let svg = after.element(id).expect("same root");
+    assert_eq!(svg.styles, before.element(id).expect("before").styles);
+    assert_eq!(svg.attributes["viewBox"], "0 0 256 256");
+    assert!(!svg.attributes.contains_key("stroke"));
+    db.set_editor_focus(&sheet_db::EditorFocus { design_id:design, page_id:None, selection:vec![id.to_owned()] }).expect("focus");
+    let selection = call("getSelection", json!({"compact":true}));
+    assert_eq!(selection["selection"][0]["icon"], json!({"library":"phosphor","name":"Bookmark","variant":"duotone"}));
+}
+
+#[test]
 fn inline_icons_keep_their_size_in_stretched_rows_and_headless_pngs() {
     let dir = tempfile::tempdir().expect("temp");
     let addr = crate::spawn("127.0.0.1:0", dir.path().join("icons.db"), Default::default()).expect("server");

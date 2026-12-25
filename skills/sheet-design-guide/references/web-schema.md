@@ -296,10 +296,14 @@ Path, Link, Button, Input. Set it with `node.patch`
 
 Prefer dedicated tools over hand-built nodes.
 
-- `searchIcons { query, library?, variant?, limit? }` then
+- `listIconLibraries {}` reports names, counts, styles and stroke support.
+  `searchIcons { query, library?, variant?, limit? }` finds names. Compare
+  `previewIcons { icons: [{library, name, variant?}], size? }` before writing.
+- For a new icon,
   `insertIcon { designId, library, name, parentId?, color?, size?, strokeWidth?, variant? }`
   inserts a validated `svg` node tagged `data-icon-library` / `data-icon-name`.
   Restyle with `styleIcon { designId, nodeId, color?, size?, strokeWidth?, variant? }`.
+  For another glyph use `replaceIcon { designId, nodeId, library, name, variant?, expectedRevision, confirmed:true }` after confirmation. This retains the SVG root, not its paths.
 - `listShaders` returns every Paper shader's name; `listShaders {shader}` adds
   its params' type, range or options, and default. `insertShader { designId, shader, parentId?,
   left?, top?, width?, height?, params? }` inserts a `div` tagged `data-shader` /

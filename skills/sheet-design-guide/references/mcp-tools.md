@@ -120,7 +120,10 @@ The table lists unconditional schema requirements. Choose the other inputs by in
 
 | Tool | Required arguments | Optional arguments |
 |---|---|---|
+| `listIconLibraries` | — | — |
 | `searchIcons` | — | `query`, `library`, `variant`, `limit` |
+| `previewIcons` | `icons` (1–12 × `library`, `name`, optional `variant`) | `size` (12–64) |
+| `replaceIcon` | `designId`, `nodeId`, `expectedRevision`, `confirmed`, `library`, `name` | `variant` |
 | `insertIcon` | `designId`, `library`, `name` | `parentId`, `pageId`, `color`, `size`, `strokeWidth`, `variant` |
 | `insertSvg` | `designId`, `svg` | `name`, `parentId`, `pageId`, `size`, `color`, `left`, `top` |
 | `styleIcon` | `designId`, `nodeId` | `color`, `size`, `strokeWidth`, `variant` |

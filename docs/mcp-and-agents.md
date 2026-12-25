@@ -47,11 +47,11 @@ Connecting the MCP server and installing the design skill are separate steps. Cl
 
 If any managed guide file was modified locally, Sheet shows the changed paths and backs them up outside skill discovery before updating.
 
-## MCP tool catalog (56 tools)
+## MCP tool catalog (59 tools)
 
 ### Code mode (opt-in)
 
-Code mode lists two tools, `search` and `execute`, in place of all 56, so a session starts with about 2,000 characters of tool schemas rather than 24,000. The agent looks up the operations it needs, then writes JavaScript that calls them as `sheet.<name>(args)`. Turn it on with `sheet mcp --stdio --code` (or `sheet-mcp --stdio --code`), or point an HTTP client at `http://127.0.0.1:4100/mcp?mode=code`.
+Code mode lists two tools, `search` and `execute`, in place of all 59. The agent looks up the operations it needs, then writes JavaScript that calls them as `sheet.<name>(args)`. Turn it on with `sheet mcp --stdio --code` (or `sheet-mcp --stdio --code`), or point an HTTP client at `http://127.0.0.1:4100/mcp?mode=code`.
 
 - A script can be a function body or an async arrow function. `await` is optional, since calls finish at once. What it logs with `console` comes back with the result (up to 4 KB), and a failed promise nothing caught fails the script.
 - Scripts run in a separate process with no filesystem or network access of their own. It is stopped after 5 seconds of computing, and on Linux and macOS above 512 MB.
@@ -66,7 +66,7 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 | **Pages, frames & editing** | `listPages`, `createPage`, `listFramePresets`, `createFrame`, `writeHtml`, `editLayer`, `setText`, `styleTextRange`, `applyWebTransaction`, `captureWebsite` |
 | **Variables & prototypes** | `listVariables`, `setVariables`, `setInteractions`, `getPlayState` |
 | **Components & code sync** | `listComponents`, `getComponent`, `importComponent`, `linkComponentUsage`, `previewComponentSync`, `confirmComponentSync`, `resetInstance` |
-| **Icons, shaders & assets** | `searchIcons`, `insertIcon`, `insertSvg`, `styleIcon`, `listShaders`, `insertShader`, `styleShader`, `listAssets` |
+| **Icons, shaders & assets** | `listIconLibraries`, `searchIcons`, `previewIcons`, `insertIcon`, `insertSvg`, `styleIcon`, `replaceIcon`, `listShaders`, `insertShader`, `styleShader`, `listAssets` |
 | **Comments & multi-agent** | `listComments`, `waitForComments`, `getCommentContext`, `createComment`, `replyToComment`, `editCommentMessage`, `reactToComment`, `claimComment`, `resolveComment`, `listAgents`, `finishWork` |
 | **Screenshots & exports** | `getWebScreenshot`, `exportDesign`, `exportCode` |
 | **Local links** | `createHandOffLink`, `getPlayUrl` |
@@ -82,6 +82,7 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 
 ### Working on an existing design
 
+- **Icons:** `getSelection` reports `icon` on bundled SVG roots. Match the surrounding family, check `listIconLibraries`, filter `searchIcons` by `variant` and compare up to 12 candidates with `previewIcons` without writing. Use `styleIcon` to change weight or colour. `replaceIcon` needs the current revision and `confirmed:true`; it keeps the SVG root and refuses customized shapes.
 - To preview an edit, pass `dryRun:true` and `checkOverflowIn:"<frameId>"` to `applyWebTransaction`. The top-level frame must have a layout box before and after the edit. `frameOverflow.total` counts new crossings of frame edges by descendant elements. `warnings` lists the first 20 with `nodeId`, `edge` and `pixels` beyond that edge. Distances of 0.001px or less count as a fit to allow for fractional layout error. An element already outside the same edge is skipped even if it moves farther out. These are layout boxes before transforms or clipping, so intentional overflow can appear. The preview uses local assets and embedded images only. If either layout lacks an image, `frameOverflow.incomplete:true` means the measurements may change when it loads. Warnings leave `valid` unchanged. Omit `checkOverflowIn` when applying the edit.
 - Whole-design reads are large. Give `getWebDocument` `fields` for only the parts you need, and `getWebCSS` a `rootId` for only the rules and variables one subtree can use. `maxBytes` on `getWebDocument`, `getWebHTML` and `getWebCSS` returns the size and the layers to scope to instead of a longer response.
 - With `getSelection` use `strict:true` and the intended design, plus `compact:true` for IDs without markup. Search with `getTreeSummary` and `query`, then use `getWebDocument` with `nodeIds` for exact records. Continue with the returned cursor and the same scope, filters and revision.

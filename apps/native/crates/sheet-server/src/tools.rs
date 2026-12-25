@@ -15,6 +15,8 @@ use crate::budget;
 use crate::canvas_tools::{check_selection_args, discovery, selection_guard};
 use crate::presence::{Activity, Agent, Commit, FramePlacement, Intent, Phase, Presence, Target as CanvasTarget};
 
+mod icons;
+
 fn device_json(device: DeviceFrame, scale: f64) -> Value {
     let inset = |px: f32| (f64::from(px) * scale).round();
     json!({
@@ -1072,6 +1074,9 @@ impl Call<'_> {
                     { "type": "text", "text": meta.to_string() },
                 ] }))
             }
+            "listIconLibraries" => Ok(icons::libraries()),
+            "previewIcons" => icons::preview(args),
+            "replaceIcon" => self.replace_icon(args),
             "searchIcons" => {
                 let library = match opt_str(args, "library") {
                     Some(l) => Some(sheet_icons::Library::parse(l).ok_or_else(|| ToolError(format!("`library` must be {}, not \"{l}\".", sheet_icons::Library::choices()))) ?),
@@ -1290,7 +1295,7 @@ fn canvas_intent(name: &str, args: &Value, nodes: &[String]) -> Option<Intent> {
         "getTreeSummary" | "getWebDocument" | "getWebScreenshot" | "getWebHTML" | "getWebCSS" => {
             opt_str(args, "rootId").map_or(CanvasTarget::Canvas, |id| CanvasTarget::Layers(vec![id.into()]))
         }
-        "writeHtml" | "editLayer" | "styleTextRange" | "setText" | "insertIcon" | "insertSvg" | "insertShader" | "styleIcon" | "styleShader"
+        "writeHtml" | "editLayer" | "styleTextRange" | "setText" | "insertIcon" | "insertSvg" | "insertShader" | "styleIcon" | "replaceIcon" | "styleShader"
         | "setVariables" | "setInteractions" | "captureWebsite" => {
             let mut ids = nodes.to_vec();
             if ids.is_empty() && let Some(parent) = opt_str(args, "parentId") { ids.push(parent.into()); }

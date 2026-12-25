@@ -132,6 +132,7 @@ Build in few calls:
 - Desktop screen: one writeHtml with a sized root (<div data-name="…" style="width:1200px;height:800px">), shared <style> classes and preview:"final".
 - Mobile or multi-section: createFrame (omit left/top; respect device.safeArea), then 1-2 writeHtml calls inside frameId, preview:"final" on the last.
 - Keep markup lean: <sheet-icon name='search'/> for icons, <i class='bar' data-sheet-repeat='height:14 28 20'/> for repeated marks, CSS gradients, and simple inline <svg> (no <defs>, url(#...) or clip-path).
+- Match nearby icons. Use listIconLibraries for styles, searchIcons for names and previewIcons to compare ambiguous choices. Pick a familiar action, not decoration. Use insertIcon, styleIcon or a confirmed replaceIcon on the SVG root.
 - A separate screen or variant: omit parentId and replaceId, use cssScope:"local".
 
 Inspect the returned PNG once and fix a real defect in at most one targeted call. When preview:"final" returns finished:true, stop; do not call finishWork.
