@@ -4,8 +4,8 @@
 use std::cell::RefCell;
 
 use rune::{BlendMode, ColorMatrix, ElementShader, ShaderSpec};
-use sheet_css::paint::{Blend, ClipRadius, ClipShape, ColorFilter, Mix};
-use sheet_css::style::{BackgroundRepeat, Border, EffectsStyle};
+use sheet_css::paint::{Blend, ClipRadius, ClipShape, ColorFilter, FilterOp, Mix};
+use sheet_css::style::{BackgroundRepeat, EffectsStyle};
 
 use super::*;
 
@@ -19,6 +19,20 @@ pub(super) struct Tiles {
     pub repeat: BackgroundRepeat,
 }
 
+/// Which layers of a background to draw.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Part {
+    /// The ones that show in the box, around its letters and through them.
+    Box,
+    /// The ones that show only in the letters.
+    Letters,
+    /// All of them, as the letters show them.
+    Both,
+}
+
+/// A rectangle and the radii of its corners.
+type Clip = ([f32; 4], Radii);
+
 /// How the layers of one property are sized, placed and repeated.
 pub(super) struct Placement<'a> {
     pub size: &'a [String],
@@ -26,19 +40,52 @@ pub(super) struct Placement<'a> {
     pub repeat: &'a [BackgroundRepeat],
     /// Which CSS layer each picture is, where a `none` still counts as one.
     layers: &'a [usize],
+    /// The box whose backgrounds these are, and its padding. Masks fill the whole box, border and
+    /// all.
+    owner: Option<(&'a ComputedStyle, &'a EffectsStyle, [f32; 4])>,
 }
 
 impl<'a> Placement<'a> {
-    pub fn background(fx: &'a EffectsStyle) -> Self {
-        Self { size: &fx.background_size, position: &fx.background_position, repeat: &fx.background_repeat, layers: &fx.background_layers }
+    pub fn background(s: &'a ComputedStyle, fx: &'a EffectsStyle, padding: [f32; 4]) -> Self {
+        Self { size: &fx.background_size, position: &fx.background_position, repeat: &fx.background_repeat, layers: &fx.background_layers, owner: Some((s, fx, padding)) }
     }
 
     fn mask(fx: &'a EffectsStyle) -> Self {
-        Self { size: &fx.mask_size, position: &fx.mask_position, repeat: &fx.mask_repeat, layers: &fx.mask_layers }
+        Self { size: &fx.mask_size, position: &fx.mask_position, repeat: &fx.mask_repeat, layers: &fx.mask_layers, owner: None }
     }
 
     fn layer(&self, k: usize) -> usize {
         self.layers.get(k).copied().unwrap_or(k)
+    }
+
+    /// The part of a `w`×`h` box that picture `k` is sized and placed in.
+    pub fn origin(&self, k: usize, w: f32, h: f32) -> [f32; 4] {
+        let whole = [0.0, 0.0, w, h];
+        self.owner.map_or(whole, |(s, fx, padding)| area_box(fx.background_origin_for(self.layer(k)), whole, s, padding))
+    }
+
+    /// Where picture `k` shows in a `w`×`h` box, or `None` for one that `part` leaves out.
+    fn clip(&self, k: usize, part: Part, w: f32, h: f32) -> Option<Clip> {
+        let clip = self.owner.map_or(BackgroundClip::Box(BoxArea::Border), |(_, fx, _)| fx.background_clip_for(self.layer(k)));
+        self.clipped(clip, part, w, h)
+    }
+
+    /// Where a background clipped to `clip` shows. The corners of the box itself, and the letters,
+    /// are cut out of the finished picture.
+    fn clipped(&self, clip: BackgroundClip, part: Part, w: f32, h: f32) -> Option<Clip> {
+        let whole = [0.0, 0.0, w, h];
+        match (clip, self.owner) {
+            (BackgroundClip::Text, _) if part == Part::Box => None,
+            (BackgroundClip::Box(_), _) if part == Part::Letters => None,
+            (BackgroundClip::Box(area), Some((s, _, padding))) if cuts(area, s, padding) => Some(area_shape(area, whole, s, padding)),
+            _ => Some((whole, Radii::default())),
+        }
+    }
+
+    /// The color below the pictures and where it shows.
+    fn ground(&self, part: Part, w: f32, h: f32) -> Option<(sheet_css::Rgba, Clip)> {
+        let (s, fx, _) = self.owner?;
+        Some((s.background_color, self.clipped(fx.color_clip(), part, w, h)?))
     }
 
     /// Where picture `k` lands in a `w`×`h` box. `natural` is a picture's own size.
@@ -47,6 +94,7 @@ impl<'a> Placement<'a> {
         fn at<T>(list: &[T], k: usize) -> Option<&T> {
             if list.is_empty() { None } else { list.get(k % list.len()) }
         }
+        let [ox, oy, w, h] = self.origin(k, w, h);
         let k = self.layer(k);
         let (tw, th) = match (at(self.size, k).map(|s| s.trim()), natural) {
             (Some(fit @ ("cover" | "contain")), Some((nw, nh))) => {
@@ -59,7 +107,7 @@ impl<'a> Placement<'a> {
         };
         let [x, y] = at(self.position, k).copied().unwrap_or([Length::ZERO; 2]);
         let place = |l: Length, room: f32| l.resolve(room).unwrap_or(0.0);
-        Tiles { rect: [place(x, w - tw), place(y, h - th), tw, th], repeat: at(self.repeat, k).copied().unwrap_or_default() }
+        Tiles { rect: [ox + place(x, w - tw), oy + place(y, h - th), tw, th], repeat: at(self.repeat, k).copied().unwrap_or_default() }
     }
 }
 
@@ -87,31 +135,29 @@ impl Tiles {
     }
 }
 
-/// How long the dashes and gaps of a border are, as Chromium draws them.
+/// How long the dashes and gaps of a border are.
 pub(super) fn dash(border: &Border) -> Option<[f32; 2]> {
-    let width = border.width.max(1.0);
-    match border.style {
-        BorderStyle::Dashed if width >= 3.0 => Some([width * 2.0, width]),
-        BorderStyle::Dashed => Some([width * 3.0, width * 2.0]),
-        BorderStyle::Dotted => Some([width; 2]),
-        _ => None,
-    }
+    dash_lengths(border.width, border.style)
 }
 
-/// Whether the sides need drawing one by one: colors or styles differ, or a line is doubled.
-pub(super) fn split_border(sides: &[Border; 4]) -> bool {
+/// Whether the sides need drawing one by one: colors or styles differ, a line is doubled, or it is
+/// dashed around square corners. Browsers start the dashes of each such side at its corner, where
+/// Rune goes around the whole box, as they do too once a corner is round.
+pub(super) fn split_border(sides: &[Border; 4], radii: &Radii) -> bool {
     let mut seen = sides.iter().filter(|side| side.used_width() > 0.0 && side.color.is_visible());
     let Some(first) = seen.next() else { return false };
     let uneven = sides.iter().any(|side| side.used_width() != first.used_width());
-    first.style == BorderStyle::Double || (uneven && dash(first).is_some())
+    first.style == BorderStyle::Double || dash(first).is_some() && (uneven || *radii == [[0.0; 2]; 4])
         || seen.any(|side| side.color != first.color || side.style != first.style)
 }
 
 /// A border whose sides differ, over a `w`×`h` box.
-pub(super) fn border_layers(sides: &[Border; 4], radii: [f32; 4], w: f32, h: f32) -> Vec<El> {
+pub(super) fn border_layers(sides: &[Border; 4], radii: &Radii, w: f32, h: f32) -> Vec<El> {
     let widths = sides.map(|side| side.used_width());
     let first = sides[0];
-    if first.style == BorderStyle::Double && sides.iter().all(|side| *side == first) {
+    if first.style == BorderStyle::Double && sides.iter().all(|side| *side == first)
+        && let Some(radii) = plain_corners(radii, w, h)
+    {
         let line = (first.width / 3.0).ceil();
         let inset = first.width - line;
         let inner = el().absolute(inset, inset).size((w - inset * 2.0).max(0.0), (h - inset * 2.0).max(0.0));
@@ -120,14 +166,20 @@ pub(super) fn border_layers(sides: &[Border; 4], radii: [f32; 4], w: f32, h: f32
             inner.corners(radii.map(|r| (r - inset).max(0.0))).border(line, color(first.color)),
         ];
     }
-    let rounded = radii.iter().any(|r| *r > 0.0);
+    let rounded = radii.iter().flatten().any(|r| *r > 0.0);
     let [top, right, bottom, left] = widths;
-    (0..4).filter(|&i| widths[i] > 0.0 && sides[i].color.is_visible()).map(|i| {
-        let ink = color(sides[i].color);
-        let base = el().absolute(0.0, 0.0).size(w, h);
+    // Sides of one color share a path, so a see-through color is no darker where their dashes cross.
+    let mut inks: Vec<(sheet_css::Rgba, String)> = Vec::new();
+    for i in (0..4).filter(|&i| widths[i] > 0.0 && sides[i].color.is_visible()) {
+        let ink = sides[i].color;
+        let at = inks.iter().position(|(other, _)| *other == ink).unwrap_or_else(|| {
+            inks.push((ink, String::new()));
+            inks.len() - 1
+        });
+        let d = &mut inks[at].1;
         if rounded {
-            let d = RoundSide::new(i, widths, radii, w, h).path(&sides[i]);
-            return base.shape(Shape::new().view_box(w.max(1.0), h.max(1.0)).fill_svg(&d, ink));
+            d.push_str(&RoundSide::new(i, widths, radii, w, h).path(&sides[i]));
+            continue;
         }
         // Across the side from its outer to its inner edge, meeting its neighbors on a diagonal.
         let point = |along: f32, depth: f32| match i {
@@ -139,22 +191,30 @@ pub(super) fn border_layers(sides: &[Border; 4], radii: [f32; 4], w: f32, h: f32
         let length = if i % 2 == 0 { w } else { h };
         let (before, after) = if i % 2 == 0 { (left, right) } else { (top, bottom) };
         let width = widths[i];
-        let mut d = String::new();
-        let mut quad = |points: [[f32; 2]; 4]| {
+        let quad = |d: &mut String, mut points: [[f32; 2]; 4]| {
+            // Every piece turns the same way, or two crossing ones would cancel out.
+            if i >= 2 {
+                points.reverse();
+            }
             for (k, [x, y]) in points.into_iter().enumerate() {
                 d.push_str(&format!("{}{x} {y}", if k == 0 { "M" } else { "L" }));
             }
             d.push('Z');
         };
-        match dash(&sides[i]) {
-            Some([dash, gap]) => dashes(length, dash, gap, |from, to| {
-                quad([point(from, 0.0), point(to, 0.0), point(to, width), point(from, width)]);
-            }),
+        match chrome_dash_pattern(length, width, sides[i].style) {
+            Some(pattern) => for [from, to] in dashes(pattern) {
+                if round_dots(&sides[i]) {
+                    let ([x, y], r) = (point((from + to) / 2.0, width / 2.0), width / 2.0);
+                    d.push_str(&format!("M{} {y}a{r} {r} 0 1 0 {width} 0a{r} {r} 0 1 0 {} 0Z", x - r, -width));
+                } else {
+                    quad(d, [point(from, 0.0), point(to, 0.0), point(to, width), point(from, width)]);
+                }
+            },
             None => {
                 let mut band = |from: f32, to: f32| {
                     let edge = |depth: f32| (before * depth / width, length - after * depth / width);
                     let ((a, b), (c, e)) = (edge(from), edge(to));
-                    quad([point(a, from), point(b, from), point(e, to), point(c, to)]);
+                    quad(d, [point(a, from), point(b, from), point(e, to), point(c, to)]);
                 };
                 if sides[i].style == BorderStyle::Double && width >= 3.0 {
                     band(0.0, width / 3.0);
@@ -164,7 +224,9 @@ pub(super) fn border_layers(sides: &[Border; 4], radii: [f32; 4], w: f32, h: f32
                 }
             }
         }
-        base.shape(Shape::new().view_box(w.max(1.0), h.max(1.0)).fill_svg(&d, ink))
+    }
+    inks.into_iter().map(|(ink, d)| {
+        el().absolute(0.0, 0.0).size(w, h).shape(Shape::new().view_box(w.max(1.0), h.max(1.0)).fill_svg(&d, color(ink)))
     }).collect()
 }
 
@@ -172,11 +234,13 @@ pub(super) fn border_layers(sides: &[Border; 4], radii: [f32; 4], w: f32, h: f32
 struct RoundSide {
     /// Points on the outer and inner edge, and how far along the middle of the line they are.
     points: Vec<([f32; 2], [f32; 2], f32)>,
+    /// Whether its pieces turn the other way than those of the top and right sides.
+    mirrored: bool,
 }
 
 impl RoundSide {
     /// Side `i` of a `w`×`h` box: the top, right, bottom or left.
-    fn new(i: usize, widths: [f32; 4], radii: [f32; 4], w: f32, h: f32) -> Self {
+    fn new(i: usize, widths: [f32; 4], radii: &Radii, w: f32, h: f32) -> Self {
         /// How many straight pieces half a corner is drawn with.
         const PIECES: usize = 12;
         let width = widths[i];
@@ -190,22 +254,24 @@ impl RoundSide {
             _ => [depth, along],
         };
         // Half a corner at the start of the side, from its middle to where the side is straight.
-        let corner = |radius: f32, next: f32| {
-            let inner = [radius - next, radius - width];
+        // `reach` and `drop` are its radii along the side and across it.
+        let corner = |[reach, drop]: [f32; 2], next: f32| {
+            let inner = [reach - next, drop - width];
             let inner = if inner[0] > 0.0 && inner[1] > 0.0 { inner } else { [0.0; 2] };
             // Both edges are straight from here on, so what crosses the line stays square to it.
-            let straight = radius.max(next + inner[0]).min(length / 2.0);
+            let straight = reach.max((next + inner[0]).min(length / 2.0));
             let turn = (0..=PIECES).map(move |k| {
                 let (sin, cos) = (std::f32::consts::FRAC_PI_4 * (1.0 - k as f32 / PIECES as f32)).sin_cos();
                 (
-                    [radius * (1.0 - sin), radius * (1.0 - cos)],
+                    [reach * (1.0 - sin), drop * (1.0 - cos)],
                     [next + inner[0] * (1.0 - sin), width + inner[1] * (1.0 - cos)],
                 )
             });
             turn.chain([([straight, 0.0], [straight, width])])
         };
         let flip = |[along, depth]: [f32; 2]| [length - along, depth];
-        let edges = corner(radii[from], widths[before]).chain(corner(radii[to], widths[after]).rev().map(|(outer, inner)| (flip(outer), flip(inner))));
+        let radii = |k: usize| if i % 2 == 0 { radii[k] } else { [radii[k][1], radii[k][0]] };
+        let edges = corner(radii(from), widths[before]).chain(corner(radii(to), widths[after]).rev().map(|(outer, inner)| (flip(outer), flip(inner))));
         let mut points: Vec<([f32; 2], [f32; 2], f32)> = Vec::with_capacity(PIECES * 2 + 4);
         for (outer, inner) in edges {
             let middle = |(a, b): ([f32; 2], [f32; 2])| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
@@ -216,7 +282,7 @@ impl RoundSide {
             });
             points.push((outer, inner, at));
         }
-        Self { points }
+        Self { points, mirrored: i >= 2 }
     }
 
     /// The part between two distances along the side and two depths, from 0 outside to 1 inside.
@@ -230,8 +296,11 @@ impl RoundSide {
         });
         let between = self.points.iter().filter(|(.., at)| *at > start && *at < end).map(|&(outer, inner, _)| (outer, inner));
         let edges: Vec<_> = cut(start).into_iter().chain(between).chain(cut(end)).collect();
-        let outline = edges.iter().map(|&(outer, inner)| mix(outer, inner, top)).chain(edges.iter().rev().map(|&(outer, inner)| mix(outer, inner, bottom)));
-        for (k, [x, y]) in outline.enumerate() {
+        let mut outline: Vec<_> = edges.iter().map(|&(outer, inner)| mix(outer, inner, top)).chain(edges.iter().rev().map(|&(outer, inner)| mix(outer, inner, bottom))).collect();
+        if self.mirrored {
+            outline.reverse();
+        }
+        for (k, [x, y]) in outline.into_iter().enumerate() {
             let _ = write!(d, "{}{x} {y}", if k == 0 { "M" } else { "L" });
         }
         d.push('Z');
@@ -240,8 +309,10 @@ impl RoundSide {
     fn path(&self, side: &Border) -> String {
         let length = self.points.last().map_or(0.0, |(.., at)| *at);
         let mut d = String::new();
-        match dash(side) {
-            Some([dash, gap]) => dashes(length, dash, gap, |from, to| self.strip([from, to], [0.0, 1.0], &mut d)),
+        match chrome_dash_pattern(length, side.width, side.style) {
+            Some(pattern) => for dash in dashes(pattern) {
+                self.strip(dash, [0.0, 1.0], &mut d);
+            },
             None if side.style == BorderStyle::Double && side.width >= 3.0 => {
                 self.strip([0.0, length], [0.0, 1.0 / 3.0], &mut d);
                 self.strip([0.0, length], [2.0 / 3.0, 1.0], &mut d);
@@ -252,35 +323,34 @@ impl RoundSide {
     }
 }
 
-/// Where the dashes of a line go: a whole number of them, starting and ending with one.
-fn dashes(length: f32, dash: f32, gap: f32, mut draw: impl FnMut(f32, f32)) {
-    let count = ((length + gap) / (dash + gap)).round().max(1.0);
-    let gap = if count > 1.0 { (length - dash * count) / (count - 1.0) } else { 0.0 };
-    for k in 0..count.min(4_000.0) as usize {
-        let at = k as f32 * (dash + gap);
-        draw(at, at + dash);
-    }
+/// Whether the dots of a side are round: thinner ones are square.
+fn round_dots(side: &Border) -> bool {
+    side.style == BorderStyle::Dotted && side.width > 3.0
+}
+
+/// Where each dash of a pattern starts and ends.
+fn dashes((dash, gap, count): (f32, f32, usize)) -> impl Iterator<Item = [f32; 2]> {
+    (0..count.min(4_000)).map(move |k| k as f32 * (dash + gap)).map(move |at| [at, at + dash])
 }
 
 /// The outline as a ring outside the box: `Err` for one Rune draws itself.
-pub(super) fn outline(fx: &EffectsStyle, radii: [f32; 4], w: f32, h: f32) -> Option<Result<El, (f32, f32, Color)>> {
+pub(super) fn outline(fx: &EffectsStyle, radii: &Radii, w: f32, h: f32) -> Option<Result<El, (f32, f32, Color)>> {
     let line = fx.outline;
     if line.used_width() <= 0.0 || !line.color.is_visible() {
         return None;
     }
     let ink = color(line.color);
-    if matches!(line.style, BorderStyle::Solid) {
+    if line.style == BorderStyle::Solid && plain_corners(radii, w, h).is_some() {
         return Some(Err((line.width, fx.outline_offset, ink)));
     }
     let out = fx.outline_offset + line.width;
-    let radii = radii.map(|r| if r > 0.0 { (r + out).max(0.0) } else { 0.0 });
-    let ring = el().absolute(-out, -out).size((w + out * 2.0).max(0.0), (h + out * 2.0).max(0.0));
-    Some(Ok(match dash(&line) {
-        Some([on, off]) => ring.corners(radii).border(line.width, ink).border_dash(on, off),
-        None => {
-            let ring_size = [w + out * 2.0, h + out * 2.0];
-            border_layers(&[line; 4], radii, ring_size[0], ring_size[1]).into_iter().fold(ring, El::child)
-        }
+    let [w, h] = [(w + out * 2.0).max(0.0), (h + out * 2.0).max(0.0)];
+    let radii = fit_radii(shadow_spread_radii(*radii, out), w, h);
+    let ring = el().absolute(-out, -out).size(w, h);
+    Some(Ok(match (dash(&line), plain_corners(&radii, w, h)) {
+        (Some([on, off]), Some(radii)) => ring.corners(radii).border(line.width, ink).border_dash(on, off),
+        _ if line.style == BorderStyle::Solid => ring.child(self::ring([line.width; 4], ink, &radii, w, h)),
+        _ => border_layers(&[line; 4], &radii, w, h).into_iter().fold(ring, El::child),
     }))
 }
 
@@ -560,19 +630,161 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// Applies `mix-blend-mode`, `clip-path`, `mask` and color filters to a drawn box.
-pub(super) fn apply(e: El, s: &ComputedStyle, w: f32, h: f32, images: &crate::Images) -> El {
-    let Some(fx) = s.effects.as_deref() else { return e };
-    let e = e.blend_mode(blend_mode(fx.blend));
-    let masked = fx.clip.is_some() || !fx.mask_images.is_empty();
-    if !masked && fx.color_filters.is_empty() {
+/// What one element does to its finished subtree. Rune recolors it, then blurs that, then casts
+/// the shadow of both, so a filter in another order takes an element for each part.
+#[derive(Default)]
+struct Pass {
+    colors: Vec<ColorFilter>,
+    blur: f32,
+    shadow: Option<sheet_css::paint::Shadow>,
+}
+
+/// Which element Rune may keep a finished blur of as a texture. Before it draws one, it looks for
+/// the box and the shadows of that same element, not for what the elements in it cast.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Keep {
+    /// None: something in the box moves, or it shows outside of that.
+    Never,
+    /// Only the box itself, which casts a shadow.
+    Itself,
+    /// The box, and any element that holds it.
+    Any,
+}
+
+/// Sorts the steps of a `filter` into as few passes as keep them in order. A recolored element
+/// can't be kept as a texture, so `apart` gives a blur after the colors its own.
+fn passes<'a>(steps: impl Iterator<Item = &'a FilterOp>, apart: bool) -> Vec<Pass> {
+    let mut passes = vec![Pass::default()];
+    for step in steps {
+        let last = passes.len() - 1;
+        let pass = &mut passes[last];
+        let after = match step {
+            FilterOp::Color(_) => pass.blur > 0.0 || pass.shadow.is_some(),
+            FilterOp::Blur(blur) if *blur <= 0.0 => continue,
+            FilterOp::Blur(_) => pass.shadow.is_some() || apart && !pass.colors.is_empty(),
+            FilterOp::DropShadow(_) => pass.shadow.is_some(),
+        };
+        if after {
+            passes.push(Pass::default());
+        }
+        let last = passes.len() - 1;
+        let pass = &mut passes[last];
+        match *step {
+            FilterOp::Color(step) => pass.colors.push(step),
+            FilterOp::Blur(blur) => pass.blur = pass.blur.hypot(filter_blur_sigma(blur)),
+            FilterOp::DropShadow(shadow) => pass.shadow = Some(shadow),
+        }
+    }
+    passes
+}
+
+/// The effects of a box, from the first step of its `filter` to its blend mode and opacity.
+pub(super) struct Effects<'a> {
+    s: &'a ComputedStyle,
+    fx: Option<&'a EffectsStyle>,
+    /// The first is the box itself. Each one after it holds the one before.
+    passes: Vec<Pass>,
+    /// The one color step is `brightness()`, which Rune applies to each paint as it draws it.
+    brightness: Option<f32>,
+    keep: Keep,
+}
+
+impl<'a> Effects<'a> {
+    /// All the effects of `s`. The zoomed-out view leaves blurs and shadows out (`plain`).
+    /// `pictures` tells that the box holds one, whose pixels `brightness()` has to change too.
+    pub fn new(s: &'a ComputedStyle, plain: bool, keep: Keep, pictures: impl FnOnce() -> bool) -> Self {
+        let Some(fx) = s.effects.as_deref() else { return Self { s, fx: None, passes: vec![Pass::default()], brightness: None, keep } };
+        let apart = keep == Keep::Any;
+        let colors = |op: &&FilterOp| matches!(op, FilterOp::Color(_));
+        // Rune's own brightness reaches everything one element draws, its shadow too. So it can
+        // stand in for the filter's only where no shadow is cast after it, no blur precedes a
+        // color step (brightness clamps before vs after blur), and one element does all the rest.
+        let lit = fx.filter.iter().rev().find(|op| !matches!(op, FilterOp::Blur(_))).is_some_and(|op| colors(&op));
+        let mut seen_blur = false;
+        let blur_before_color = fx.filter.iter().any(|op| match op {
+            FilterOp::Blur(r) if !plain && *r > 0.0 => {
+                seen_blur = true;
+                false
+            }
+            FilterOp::Color(_) => seen_blur,
+            _ => false,
+        });
+        let rest = passes(fx.filter.iter().filter(|op| !plain && !colors(op)), apart);
+        let brightness = Some(fx.brightness()).filter(|b| lit && !blur_before_color && rest.len() == 1 && (b - 1.0).abs() > 0.001 && !pictures());
+        let mut passes = if brightness.is_some() { rest } else { passes(fx.filter.iter().filter(|op| !plain || colors(op)), apart) };
+        // A clip and a mask cut what the filter drew, and a blend mode takes its shadow along.
+        let masked = fx.clip.is_some() || !fx.mask_images.is_empty();
+        let last = &passes[passes.len() - 1];
+        if masked && (last.blur > 0.0 || last.shadow.is_some()) || blend_mode(fx.blend) != BlendMode::Normal && last.shadow.is_some() {
+            passes.push(Pass::default());
+        }
+        Self { s, fx: Some(fx), passes, brightness, keep }
+    }
+
+    /// Whether the box is drawn inside other elements, which take its place.
+    pub fn nested(&self) -> bool {
+        self.passes.len() > 1
+    }
+
+    /// Whether the box's own edge is blurred, so that nothing may be cut off along it afterwards.
+    pub fn soft(&self) -> bool {
+        self.passes[0].blur > 0.0
+    }
+
+    /// Applies them to the drawn box `e`. `outer` is the element that takes its place when it is
+    /// nested. `layered` tells that the box draws more than one thing, which fade together.
+    pub fn apply(self, mut e: El, w: f32, h: f32, images: &crate::Images, layered: bool, outer: impl FnOnce() -> El) -> El {
+        let Self { s, fx, passes, brightness, mut keep } = self;
+        if let Some(brightness) = brightness {
+            e = e.brightness(brightness);
+        }
+        let last = passes.len() - 1;
+        let mut outer = Some(outer);
+        for (i, pass) in passes.into_iter().enumerate() {
+            if i > 0 {
+                let holder = if i == last { outer.take().map_or_else(el, |outer| outer()) } else { el().absolute(0.0, 0.0).size(w, h) };
+                e = holder.child(e);
+                if keep == Keep::Itself {
+                    keep = Keep::Never;
+                }
+            }
+            if let Some(fx) = fx {
+                e = recolor(e, s, fx, &pass.colors, i == last, [w, h], images);
+            }
+            if pass.blur > 0.0 {
+                e = e.blur(pass.blur);
+                if keep != Keep::Never && pass.colors.is_empty() {
+                    e = e.cache();
+                }
+            }
+            if let Some(shadow) = pass.shadow {
+                keep = Keep::Never;
+                // Rune takes the length a `box-shadow` has.
+                e = e.drop_shadow(shadow.x, shadow.y, drop_shadow_sigma(shadow.blur) * 2.0, color(shadow.color.resolve(s.color)));
+            }
+        }
+        if let Some(fx) = fx {
+            e = e.blend_mode(blend_mode(fx.blend));
+        }
+        if s.opacity < 0.999 {
+            e = if layered || last > 0 { e.layer_opacity(s.opacity) } else { e.opacity(s.opacity) };
+        }
+        e
+    }
+}
+
+/// Applies color filters to a finished subtree, and the box's `clip-path` and `mask` when it is
+/// `cut` here.
+fn recolor(e: El, s: &ComputedStyle, fx: &EffectsStyle, colors: &[ColorFilter], cut: bool, [w, h]: [f32; 2], images: &crate::Images) -> El {
+    let masked = cut && (fx.clip.is_some() || !fx.mask_images.is_empty());
+    if !masked && colors.is_empty() {
         return e;
     }
     thread_local! {
         static SPEC: ShaderSpec = ShaderSpec::new(SUBTREE);
     }
     let mask = if masked { mask(s, fx, w, h, images) } else { None };
-    let steps = color_steps(&fx.color_filters);
+    let steps = color_steps(colors);
     // Opacity is the one filter that changes alpha, and it changes nothing else.
     let alpha = steps.iter().map(|step| step.to_rows()[3][3]).product::<f32>();
     let mut shader = ElementShader::new(&SPEC.with(ShaderSpec::clone))
@@ -594,8 +806,9 @@ pub(crate) fn clip_path(shape: &ClipShape, w: f32, h: f32) -> (String, bool) {
             let (top, bottom) = (t.resolve(h).unwrap_or(0.0), b.resolve(h).unwrap_or(0.0));
             let (left, right) = (l.resolve(w).unwrap_or(0.0), r.resolve(w).unwrap_or(0.0));
             let (iw, ih) = ((w - left - right).max(0.0), (h - top - bottom).max(0.0));
-            let radii = radii.map(|r| r.resolve(w).unwrap_or(0.0).max(0.0).min(iw.min(ih) / 2.0));
-            (crate::path::rounded_path([left, top, iw, ih], radii), false)
+            // Their percentages are of the whole box, and they shrink to fit the shape.
+            let radii = radii.map(|[x, y]| [x.resolve(w), y.resolve(h)].map(|r| Length::px(r.unwrap_or(0.0))));
+            (rounded_rect_path([left, top, iw, ih], resolve_radii(&radii, iw, ih)), false)
         }
         ClipShape::Ellipse { circle, radii, center } => {
             let [cx, cy] = point(*center);
@@ -673,16 +886,58 @@ pub(super) fn kept(key: String, draw: impl FnOnce() -> Option<rune::Pixels>) -> 
     Some(pixels)
 }
 
-/// The shape of `picture` in one color, for the shadow it drops.
-pub(super) fn silhouette(picture: &rune::Pixels, ink: sheet_css::Rgba) -> Option<rune::Pixels> {
-    let [r, g, b] = [ink.r, ink.g, ink.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-    kept(format!("silhouette {:?} {r} {g} {b}", picture.signature()), || {
-        let (w, h, mut rgba) = picture.to_rgba()?;
-        for pixel in rgba.chunks_exact_mut(4) {
-            pixel[..3].copy_from_slice(&[r, g, b]);
+/// Keeps what is inside the corners of the element, or with `hole` what is outside the box itself.
+/// Rune's own corners are round, and no larger than half the shorter side.
+const CORNERS: &str = r#"
+@fragment
+fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
+    let size = u_rune.pixel_size;
+    let p = in.uv * size;
+    let hole = u_rune.params[2].x > 0.5;
+    let edge = min(p, size - p);
+    // Without a hole the element's own clip cuts the straight sides.
+    var inside = select(1.0, clamp(min(edge.x, edge.y) + 0.5, 0.0, 1.0), hole);
+    for (var i = 0; i < 4; i++) {
+        let r = vec2<f32>(u_rune.params[0][i], u_rune.params[1][i]) * size;
+        // How far short of the middle of its ellipse this is, going in from the corner.
+        let q = r - select(p, size - p, vec2<bool>(i == 1 || i == 2, i >= 2));
+        if (min(r.x, r.y) > 0.0 && min(q.x, q.y) > 0.0) {
+            let k = length(q / r);
+            inside = min(inside, clamp(0.5 - k * (k - 1.0) / length(q / (r * r)), 0.0, 1.0));
         }
-        Some(rune::Pixels::from_rgba(w, h, rgba))
-    })
+    }
+    return rune_sample(in.uv) * select(inside, 1.0 - inside, hole);
+}
+"#;
+
+/// Cuts everything a `w`×`h` element draws off along `radii`, or with `hole` everything it draws
+/// over the box with those corners.
+pub(super) fn cut_corners(e: El, radii: &Radii, w: f32, h: f32, hole: bool) -> El {
+    thread_local! {
+        static SPEC: ShaderSpec = ShaderSpec::new(CORNERS);
+    }
+    let e = if hole { e } else { e.clip_corners([0.0; 4]) };
+    e.shader(ElementShader::new(&SPEC.with(ShaderSpec::clone))
+        .uniform_vec4(radii.map(|[x, _]| x / w.max(f32::EPSILON)))
+        .uniform_vec4(radii.map(|[_, y]| y / h.max(f32::EPSILON)))
+        .uniform_vec4([if hole { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]))
+}
+
+/// A solid border of one color, with these widths at the top, right, bottom and left, in a `w`×`h`
+/// box whose corners Rune can't round.
+pub(super) fn ring(widths: [f32; 4], ink: Color, radii: &Radii, w: f32, h: f32) -> El {
+    cut_corners(el().absolute(0.0, 0.0).size(w, h).child(around_hole(ink, widths, &inner_radii(*radii, widths), w, h)), radii, w, h, false)
+}
+
+/// Fills a `w`×`h` box but for a hole this far from its top, right, bottom and left, rounded by
+/// `radii`.
+pub(super) fn around_hole(ink: Color, insets: [f32; 4], radii: &Radii, w: f32, h: f32) -> El {
+    let solid = el().size(w, h).fill(ink);
+    let [x, y, iw, ih] = inset([0.0, 0.0, w, h], insets);
+    if iw <= 0.0 || ih <= 0.0 {
+        return solid.absolute(0.0, 0.0);
+    }
+    cut_corners(el().absolute(x, y).size(iw, ih).child(solid.absolute(-x, -y)), radii, iw, ih, true)
 }
 
 /// Letters filled with a picture of the background behind them.
@@ -711,34 +966,49 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// Fills the letters drawn in a `w`×`h` box with the box's background.
-pub(super) fn fill_text(e: El, s: &ComputedStyle, w: f32, h: f32, images: &crate::Images) -> Option<El> {
+/// Fills the letters drawn in a `w`×`h` box with the backgrounds clipped to them.
+pub(super) fn fill_text(e: El, s: &ComputedStyle, w: f32, h: f32, padding: [f32; 4], images: &crate::Images) -> Option<El> {
     thread_local! {
         static SPEC: ShaderSpec = ShaderSpec::new(FILL);
     }
     let fx = s.effects.as_deref()?;
     let pictures = pictures(&fx.background_images, images);
-    let fill = backgrounds(s, fx, w, h, 1_024.0, &pictures)?;
+    let fill = backgrounds(s, fx, Part::Letters, [w, h], padding, 1_024.0, &pictures)?;
     Some(e.shader(ElementShader::new(&SPEC.with(ShaderSpec::clone)).texture(&fill)))
 }
 
-/// A box's backgrounds and their color mixed by `background-blend-mode`, as one picture.
-pub(super) fn blended(s: &ComputedStyle, w: f32, h: f32, images: &crate::Images) -> Option<rune::Pixels> {
+/// The backgrounds and the color a box shows, mixed by `background-blend-mode`, as one picture.
+pub(super) fn blended(s: &ComputedStyle, w: f32, h: f32, padding: [f32; 4], images: &crate::Images) -> Option<rune::Pixels> {
     let fx = s.effects.as_deref()?;
     let pictures = pictures(&fx.background_images, images);
     let most = if pictures.iter().any(Option::is_some) { MASK_SIDE } else { 1_024.0 };
-    backgrounds(s, fx, w, h, most, &pictures)
+    backgrounds(s, fx, Part::Box, [w, h], padding, most, &pictures)
 }
 
-fn backgrounds(s: &ComputedStyle, fx: &EffectsStyle, w: f32, h: f32, most: f32, pictures: &[Picture]) -> Option<rune::Pixels> {
-    let key = format!("backgrounds {w} {h} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}", drawn_from(pictures), fx.background_images, fx.background_layers, fx.background_size, fx.background_position, fx.background_repeat, fx.background_blend, s.background_color, s.color);
+fn backgrounds(s: &ComputedStyle, fx: &EffectsStyle, part: Part, [w, h]: [f32; 2], padding: [f32; 4], most: f32, pictures: &[Picture]) -> Option<rune::Pixels> {
+    let placement = Placement::background(s, fx, padding);
+    // Letters show the layers over their own too, and mix with what lies below them.
+    let mixed = part == Part::Letters
+        && (!fx.background_blend.is_empty() || fx.lowest_text_layer().is_some_and(|lowest| box_images(fx).any(|(k, ..)| fx.background_layer(k) < lowest)));
+    let shown = if mixed { Part::Both } else { part };
+    let places: Vec<_> = (0..fx.background_images.len()).map(|k| (fx.image_clip(k), placement.origin(k, w, h), placement.clip(k, shown, w, h))).collect();
+    let ground = (fx.color_clip(), placement.ground(shown, w, h));
+    let key = format!("backgrounds {part:?} {w} {h} {places:?} {ground:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}", drawn_from(pictures), fx.background_images, fx.background_layers, fx.background_size, fx.background_position, fx.background_repeat, fx.background_blend, s.color);
     kept(key, || {
-        let (pw, ph) = raster(w, h, (w.max(h) * 2.0).clamp(64.0, most))?;
-        let under = premultiplied(s.background_color);
-        let rgba = compose(&fx.background_images, &Placement::background(fx), &fx.background_blend, under, s, [w, h], (pw, ph), pictures).into_iter().flat_map(|[r, g, b, a]| {
+        let size = raster(w, h, (w.max(h) * 2.0).clamp(64.0, most))?;
+        let draw = |part| compose(&fx.background_images, &placement, &fx.background_blend, part, s, [w, h], size, pictures);
+        let mut drawn = draw(part);
+        if mixed {
+            // What the letters add to the box they lie on, so that it doesn't show in them twice.
+            for ((out, all), below) in drawn.iter_mut().zip(draw(Part::Both)).zip(draw(Part::Box)) {
+                let a = out[3];
+                *out = std::array::from_fn(|i| if i < 3 { (all[i] - below[i] * (1.0 - a)).clamp(0.0, a) } else { a });
+            }
+        }
+        let rgba = drawn.into_iter().flat_map(|[r, g, b, a]| {
             [r / a.max(1e-6), g / a.max(1e-6), b / a.max(1e-6), a].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
         }).collect();
-        Some(rune::Pixels::from_rgba(pw, ph, rgba))
+        Some(rune::Pixels::from_rgba(size.0, size.1, rgba))
     })
 }
 
@@ -814,11 +1084,36 @@ fn blend_colors(blend: Blend, b: [f32; 3], s: [f32; 3]) -> [f32; 3] {
     }
 }
 
-/// Layers painted over each other and over `under`, the first on top, as premultiplied pixels.
+/// How much `clip` covers of the pixel around a point, `sx` wide and `sy` high. Its corners are cut
+/// as [`CORNERS`] cuts them.
+fn coverage(([left, top, w, h], radii): &Clip, (x, y): (f32, f32), [sx, sy]: [f32; 2]) -> f32 {
+    let (x, y, w, h) = ((x - left) / sx, (y - top) / sy, w / sx, h / sy);
+    let along = |at: f32, side: f32| ((at + 0.5).min(side) - (at - 0.5).max(0.0)).clamp(0.0, 1.0);
+    let mut inside = along(x, w) * along(y, h);
+    for (i, [rx, ry]) in radii.iter().enumerate() {
+        let (rx, ry) = (rx / sx, ry / sy);
+        // How far short of the middle of its ellipse this is, going in from the corner.
+        let qx = rx - if matches!(i, 1 | 2) { w - x } else { x };
+        let qy = ry - if i >= 2 { h - y } else { y };
+        if rx.min(ry) > 0.0 && qx.min(qy) > 0.0 {
+            let k = (qx / rx).hypot(qy / ry);
+            inside = inside.min((0.5 - k * (k - 1.0) / (qx / (rx * rx)).hypot(qy / (ry * ry))).clamp(0.0, 1.0));
+        }
+    }
+    inside
+}
+
+/// The layers of `part` painted over each other and over the color below them, the first on top,
+/// as premultiplied pixels.
 #[allow(clippy::too_many_arguments)]
-fn compose(layers: &[Image], placement: &Placement, blends: &[Blend], under: [f32; 4], s: &ComputedStyle, [w, h]: [f32; 2], size: (u32, u32), pictures: &[Picture]) -> Vec<[f32; 4]> {
-    let mut out = vec![under; (size.0 * size.1) as usize];
-    let (sx, sy) = (w / size.0 as f32, h / size.1 as f32);
+fn compose(layers: &[Image], placement: &Placement, blends: &[Blend], part: Part, s: &ComputedStyle, [w, h]: [f32; 2], size: (u32, u32), pictures: &[Picture]) -> Vec<[f32; 4]> {
+    let pixel @ [sx, sy] = [w / size.0 as f32, h / size.1 as f32];
+    let point = |i: usize| ((i as u32 % size.0) as f32 * sx + sx / 2.0, (i as u32 / size.0) as f32 * sy + sy / 2.0);
+    let count = (size.0 * size.1) as usize;
+    let mut out: Vec<[f32; 4]> = match placement.ground(part, w, h) {
+        Some((color, clip)) => (0..count).map(|i| premultiplied(color).map(|v| v * coverage(&clip, point(i), pixel))).collect(),
+        None => vec![[0.0; 4]; count],
+    };
     for (k, image) in layers.iter().enumerate().rev() {
         let blend = if blends.is_empty() { Blend::Normal } else { blends[placement.layer(k) % blends.len()] };
         let picture = pictures.get(k).and_then(Option::as_ref);
@@ -828,14 +1123,19 @@ fn compose(layers: &[Image], placement: &Placement, blends: &[Blend], under: [f3
         if tw <= 0.0 || th <= 0.0 {
             continue;
         }
+        let Some(clip) = placement.clip(k, part, w, h) else { continue };
         let sample = sampler(image, picture, s, tw, th);
         for (i, out) in out.iter_mut().enumerate() {
-            let (px, py) = (i as u32 % size.0, i as u32 / size.0);
-            let (mut x, mut y) = ((px as f32 + 0.5) * sx - tx, (py as f32 + 0.5) * sy - ty);
+            let at = point(i);
+            let covered = coverage(&clip, at, pixel);
+            if covered <= 0.0 {
+                continue;
+            }
+            let (mut x, mut y) = (at.0 - tx, at.1 - ty);
             if across { x = x.rem_euclid(tw) }
             if down { y = y.rem_euclid(th) }
             if x >= 0.0 && y >= 0.0 && x <= tw && y <= th {
-                *out = blend_over(blend, *out, sample(x, y));
+                *out = blend_over(blend, *out, sample(x, y).map(|v| v * covered));
             }
         }
     }
@@ -857,7 +1157,7 @@ fn draw_mask(s: &ComputedStyle, fx: &EffectsStyle, w: f32, h: f32, pictures: &[P
         alpha = Some(rgba.chunks_exact(4).map(|p| f32::from(p[3]) / 255.0).collect());
     }
     if !fx.mask_images.is_empty() {
-        let layers: Vec<f32> = compose(&fx.mask_images, &Placement::mask(fx), &[], [0.0; 4], s, [w, h], size, pictures).into_iter().map(|c| c[3]).collect();
+        let layers: Vec<f32> = compose(&fx.mask_images, &Placement::mask(fx), &[], Part::Box, s, [w, h], size, pictures).into_iter().map(|c| c[3]).collect();
         alpha = Some(match alpha {
             Some(shape) => shape.iter().zip(&layers).map(|(a, b)| a * b).collect(),
             None => layers,
@@ -869,10 +1169,8 @@ fn draw_mask(s: &ComputedStyle, fx: &EffectsStyle, w: f32, h: f32, pictures: &[P
 
 /// The premultiplied color of a layer at a point of its `w`×`h` tile.
 fn sampler(image: &Image, picture: Option<&(rune::Pixels, (f32, f32))>, s: &ComputedStyle, w: f32, h: f32) -> Box<dyn Fn(f32, f32) -> [f32; 4]> {
+    let ramp = |stops: &Stops, line: f32| gradient_stops_exact(stops, s.color, line, false, Some(MAX_STOPS));
     // A repeating gradient goes on with its pattern on both sides of its stops.
-    let ramp = |stops: &Stops, line: f32, repeating: bool| {
-        if repeating { authored_stops(stops, s.color, line, MAX_STOPS) } else { gradient_stops(stops, s.color, line) }
-    };
     let along = |stops: Vec<(f32, sheet_css::Rgba)>, repeating: bool| move |t: f32| {
         let t = match (stops.first(), stops.last()) {
             (Some((first, _)), Some((last, _))) if repeating && last - first > 1e-6 => first + (t - first).rem_euclid(last - first),
@@ -890,21 +1188,20 @@ fn sampler(image: &Image, picture: Option<&(rune::Pixels, (f32, f32))>, s: &Comp
         }
     };
     match image {
-        Image::Linear { angle, stops, repeating } => {
-            let (dx, dy) = (angle.sin(), -angle.cos());
-            let line = (w * dx).abs() + (h * dy).abs();
-            let at = along(ramp(stops, line, *repeating), *repeating);
+        Image::Linear { direction, stops, repeating } => {
+            let (dx, dy, line) = linear_gradient_line(*direction, w, h);
+            let at = along(ramp(stops, line), *repeating);
             Box::new(move |x, y| at(((x - w / 2.0) * dx + (y - h / 2.0) * dy) / line.max(f32::EPSILON) + 0.5))
         }
         Image::Radial { center: [cx, cy], circle, reach, stops, repeating } => {
             let [rx, ry] = reach.radii([*cx, *cy], *circle, w, h);
             let (cx, cy) = (cx * w, cy * h);
-            let at = along(ramp(stops, rx, *repeating), *repeating);
+            let at = along(ramp(stops, rx), *repeating);
             Box::new(move |x, y| at(((x - cx) / rx.max(0.01)).hypot((y - cy) / ry.max(0.01))))
         }
         Image::Conic { from, center: [cx, cy], stops } => {
             let (from, cx, cy) = (*from, cx * w, cy * h);
-            let at = along(ramp(stops, 0.0, false), false);
+            let at = along(ramp(stops, 0.0), false);
             Box::new(move |x, y| at(((x - cx).atan2(cy - y) - from).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU))
         }
         Image::Url(_) => {

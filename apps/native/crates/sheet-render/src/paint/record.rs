@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use super::*;
+use crate::text_host::Fragment;
 use rune::text::{Span, SpanBox, SpanStyle, TextDecoration};
+use sheet_css::style::Edges;
 
 #[derive(Default)]
 pub struct DisplayLists {
@@ -129,7 +131,7 @@ pub(super) enum Op {
 }
 
 pub(super) struct Group {
-    pub radii: [f32; 4],
+    pub radii: Radii,
     pub clips: bool,
     pub fill: Option<Color>,
     pub border: Option<([f32; 4], Color, Option<[f32; 2]>)>,
@@ -142,9 +144,9 @@ pub(super) struct Group {
 }
 
 pub(super) enum Leaf {
-    Svg(Shape, Vec<(f32, f32, f32, f32, Shape)>),
-    /// An SVG drawn whole, over its shadows: offset, opacity, blur and shape.
-    Picture(rune::Pixels, Vec<(f32, f32, f32, f32, rune::Pixels)>),
+    Svg(Shape),
+    /// An SVG drawn whole.
+    Picture(rune::Pixels),
     Field([f32; 4], Text),
 }
 
@@ -156,6 +158,10 @@ pub(crate) enum Layer {
     Image(usize),
     /// Every background with its color, mixed by `background-blend-mode`.
     Blended,
+    /// The background color, where it ends before the box does.
+    Fill,
+    /// A layer that only shows in one part of the box.
+    Within(BoxArea, Box<Layer>),
 }
 
 pub(super) struct Text {
@@ -164,15 +170,45 @@ pub(super) struct Text {
     pub spans: Vec<Span>,
     pub styles: Vec<SpanStyle>,
     pub boxes: Vec<(std::ops::Range<usize>, SpanBox)>,
-    pub rings: Vec<([f32; 4], [f32; 4], Color, f32)>,
+    pub rings: Vec<([f32; 4], [f32; 4], Color, [f32; 4])>,
     pub lines: Vec<TextDecoration>,
-    /// Inline elements whose background fills their letters: each line's part of one, and the
-    /// element's node.
-    pub fills: Vec<([f32; 4], usize)>,
+    /// The boxes of inline elements, the lowest first, where the text can't draw them itself.
+    pub chips: Vec<Chip>,
+    /// The letters that the background of their inline element fills, line by line, and the part of
+    /// the element they are in.
+    pub fills: Vec<([f32; 4], Chip)>,
     /// The whole paragraph's letters are filled by its box's background.
     pub filled: bool,
     /// The text as its line limit cuts it, drawn instead of the whole.
     pub cut: Option<Box<TextRun>>,
+}
+
+/// One line's part of an inline element, with a style that draws it there. Frames are recorded
+/// before their nodes get the places they have in the page, so it keeps that style itself.
+#[derive(Clone)]
+pub(super) struct Chip {
+    pub rect: [f32; 4],
+    pub padding: [f32; 4],
+    pub style: Arc<ComputedStyle>,
+}
+
+impl Chip {
+    fn new(part: &Fragment<'_>, s: &ComputedStyle) -> Self {
+        let ink = part.inline.border.map_or(sheet_css::Rgba::TRANSPARENT, |(ink, _)| ink);
+        let [top, right, bottom, left] = part.border.map(|width| Border { width, style: BorderStyle::Solid, color: ink });
+        let mut style = s.clone();
+        style.border = Edges { top, right, bottom, left };
+        style.radius = part.corners.map(|[x, y]| [Length::px(x), Length::px(y)]);
+        // Lines leave room for the padding alone, and the border lies over it.
+        let padding = std::array::from_fn(|i| (part.padding[i] - part.border[i]).max(0.0));
+        Self { rect: part.rect, padding, style: Arc::new(style) }
+    }
+}
+
+/// How far the middle of `inside` is from the rectangle `[x, y, w, h]`.
+fn apart_from([x, y, w, h]: [f32; 4], inside: [f32; 4]) -> f32 {
+    let beyond = |from: f32, side: f32, at: f32| (from - at).max(at - from - side).max(0.0);
+    beyond(x, w, inside[0] + inside[2] / 2.0) + beyond(y, h, inside[1] + inside[3] / 2.0)
 }
 
 impl Text {
@@ -184,7 +220,7 @@ impl Text {
         }
         Self {
             font: style(run), ink: Color::BLACK, spans, styles: crate::text_host::span_styles(run), boxes: span_boxes(run, false),
-            rings: Vec::new(), lines: Vec::new(), fills: Vec::new(), filled: false, cut: None,
+            rings: Vec::new(), lines: Vec::new(), chips: Vec::new(), fills: Vec::new(), filled: false, cut: None,
         }
     }
 
@@ -240,18 +276,41 @@ impl Text {
                 span.underline = span.underline.map(|color| tint.alpha(tint.a * color.a));
             }
         }
+        let style_of = |node: &Option<String>| Some(&styled.nodes[*styled.by_id.get(node.as_deref()?)?].style);
+        // The text draws a box in one color, below all letters. A box with pictures needs more, and
+        // one whose background fills its letters has to lie below those. Then the others are drawn
+        // apart as well, since they can hold that box or be in it.
+        let apart = tint.is_none() && !run.boxes.is_empty() && (run.spans.iter().any(|s| s.clip_text)
+            || run.boxes.iter().any(|b| b.radius.iter().any(|&[x, y]| (x - y).abs() > 0.01))
+            || run.boxes.iter().filter_map(|b| style_of(&b.node)?.effects.as_deref()).any(EffectsStyle::has_box_image));
+        let parts = if apart { crate::text_host::box_fragments(run, [w, h]) } else { Vec::new() };
+        let parts: Vec<_> = parts.iter().filter_map(|part| Some((part, Chip::new(part, style_of(&part.inline.node)?)))).collect();
+        let fills = run.spans.iter().filter(|s| s.clip_text && tint.is_none()).flat_map(|s| {
+            let letters = |start, end| crate::text_host::review_text_boxes(run, [w, h], start, end).into_iter();
+            let own: Vec<_> = parts.iter().filter(|(part, _)| part.inline.node == s.node).collect();
+            let boxed: Vec<_> = own.chunk_by(|(a, _), (b, _)| a.range == b.range).flat_map(|line| {
+                let range = &line[0].0.range;
+                letters(s.start.max(range.start), s.end.min(range.end)).filter_map(move |rect| {
+                    let (_, chip) = line.iter().min_by(|(a, _), (b, _)| apart_from(a.rect, rect).total_cmp(&apart_from(b.rect, rect)))?;
+                    Some((rect, chip.clone()))
+                })
+            }).collect();
+            match style_of(&s.node) {
+                Some(style) if boxed.is_empty() => letters(s.start, s.end)
+                    .map(|rect| (rect, Chip { rect, padding: fixed_padding(style), style: style.clone() })).collect(),
+                _ => boxed,
+            }
+        }).collect();
         Self {
             font: style(run),
             ink: tint.map_or_else(|| color(run.base.color), |tint| tint.alpha(tint.a * run.base.color.a)),
             spans,
             styles: crate::text_host::span_styles(run),
-            boxes: span_boxes(run, tint.is_none()),
-            rings: if tint.is_none() { crate::text_host::nested_borders(run, length) } else { Vec::new() },
+            boxes: span_boxes(run, tint.is_none() && !apart),
+            rings: if tint.is_none() && !apart { crate::text_host::nested_borders(run, length) } else { Vec::new() },
             lines,
-            fills: run.spans.iter().filter(|s| s.clip_text && tint.is_none()).filter_map(|s| {
-                let node = *styled.by_id.get(s.node.as_deref()?)?;
-                Some(crate::text_host::review_text_boxes(run, [w, h], s.start, s.end).into_iter().map(move |rect| (rect, node)))
-            }).flatten().collect(),
+            chips: parts.into_iter().map(|(_, chip)| chip).collect(),
+            fills,
             filled: false,
             cut: cut.clone().map(Box::new),
         }
@@ -299,6 +358,13 @@ pub(super) fn plain_label(doc: &Document, id: &str, s: &ComputedStyle, clips: bo
         && doc.nodes.get(id).and_then(sheet_model::frames::DeviceFrame::of).is_none()
 }
 
+/// The box shadows of an element. CSS puts the first on top, Rune the last.
+pub(super) fn shadows(s: &ComputedStyle, fx: &EffectsStyle) -> Vec<Shadow> {
+    fx.shadows.iter().rev().map(|sh| Shadow {
+        x: sh.x, y: sh.y, blur: sh.blur, spread: sh.spread, color: color(sh.color.resolve(s.color)), inset: sh.inset,
+    }).collect()
+}
+
 impl Op {
     pub(super) fn new(doc: &Document, styled: &StyledTree, layout: &Layout, i: usize) -> Self {
         let b = &layout.boxes[i];
@@ -320,7 +386,7 @@ impl Op {
         let clips = s.overflow_x != sheet_css::style::Overflow::Visible
             || s.overflow_y != sheet_css::style::Overflow::Visible;
         let sides = [s.border.top, s.border.right, s.border.bottom, s.border.left];
-        let widths = sides.map(|side| side.used_width());
+        let widths = border_widths(s);
         if let [only] = b.children.as_slice()
             && !b.anonymous && matches!(b.content, Content::Box)
             && let child = &layout.boxes[*only]
@@ -331,26 +397,17 @@ impl Op {
         {
             return Self::Label(Text::new(run, styled, [child.rect[2], child.rect[3]], None));
         }
-        let split = effect::split_border(&sides);
+        let radii = corners_elliptical(s, w, h);
+        let split = effect::split_border(&sides, &radii);
         let border = sides.iter().find(|side| !split && side.used_width() > 0.0 && side.color.is_visible())
             .map(|side| (widths, color(side.color), effect::dash(side)));
-        let mut shadows = Vec::new();
-        let mut layers = Vec::new();
-        let fills_text = s.clips_to_text();
-        if !b.anonymous && let Some(fx) = s.effects.as_deref() {
-            shadows.extend(fx.shadows.iter().rev().map(|sh| Shadow {
-                x: sh.x, y: sh.y, blur: sh.blur, spread: sh.spread, color: color(sh.color.resolve(s.color)), inset: sh.inset,
-            }));
-            if !fills_text {
-                layers = background_layers(s, w, h, fx);
-            }
-        }
+        let fx = s.effects.as_deref().filter(|_| !b.anonymous);
+        let shadows = fx.map_or(Vec::new(), |fx| shadows(s, fx));
+        let layers = fx.filter(|_| has_layers(s, b.padding)).map_or(Vec::new(), |fx| background_layers(s, w, h, b.padding, fx));
         let leaf = match &b.content {
             Content::Svg => Some(Box::new(svg(doc, styled, b))),
             Content::Field(run) => {
-                let pl = s.padding.left.fixed().unwrap_or(0.0) + widths[3];
-                let pt = s.padding.top.fixed().unwrap_or(0.0) + widths[0];
-                let pr = s.padding.right.fixed().unwrap_or(0.0) + widths[1];
+                let [pt, pr, _, pl] = content_insets(s, b.padding);
                 let inner_w = (w - pl - pr).max(0.0);
                 let line = run.base.line_height;
                 let top = if run.wrap { pt } else { ((h - line) / 2.0).max(0.0) };
@@ -359,7 +416,7 @@ impl Op {
             _ => None,
         };
         Self::Group(Group {
-            radii: corners(s, w, h), clips, fill: own_fill(s).map(color),
+            radii, clips, fill: own_fill(s, b.padding).map(color),
             border, sides: split, shadows, layers, transform: (!s.transforms().is_empty()).then(|| BoxTransform::new(b.rect, s)), leaf,
         })
     }

@@ -6,11 +6,17 @@ use rune::{Color, El, LineCap, Path, Shadow, Shape, StrokeStyle, el, rich};
 use sheet_css::cascade::StyledTree;
 use sheet_css::color::{ColorValue, parse_color};
 use sheet_css::length::{Length, Units, parse_length};
-use sheet_css::paint::{Blend, Image, Mix, Space, Stops, Transform};
-use sheet_css::style::{BackgroundRepeat, BorderStyle, ComputedStyle, EffectsStyle, Position, TextAlign, Writing};
+use sheet_css::paint::{BackgroundClip, Blend, BoxArea, Image, Mix, Stops, Transform};
+use sheet_css::style::{BackgroundRepeat, Border, BorderStyle, ComputedStyle, EffectsStyle, Position, TextAlign, Writing};
 use sheet_layout::{Content, LaidBox, Layout, TextRun};
 use sheet_model::Document;
 
+use crate::css_geom::{
+    Radii, Ramp, area_box, area_insets, area_shape, border_widths, box_shadow_sigma, chrome_dash_pattern, circular, content_insets, corners_elliptical,
+    cut_stops, dash_lengths, drop_shadow_sigma, filter_blur_sigma, fit_radii, fixed_padding, gradient_stops_exact, inner_radii, inset,
+    line_around_stops, linear_gradient_angle, linear_gradient_line, object_fit_rect, padding_box, plain_corners, resolve_radii,
+    rounded_rect_path, shadow_spread_radii, stops_within_line, text_shadow_sigma,
+};
 use crate::text_host::{color, span_boxes, spans, style};
 
 pub(crate) mod effect;
@@ -19,7 +25,7 @@ mod record;
 pub use record::DisplayLists;
 use effect::{Placement, Tiles};
 pub(crate) use record::Layer;
-use record::{Frame, Leaf, Op, Text};
+use record::{Chip, Frame, Leaf, Op, Text};
 
 /// The transform the canvas painter applies to a laid-out box and its subtree: the CSS
 /// `transform` list composed into one 2×3 matrix about `transform-origin`.
@@ -180,104 +186,28 @@ impl Media for NoMedia {
     }
 }
 
-fn radius(l: Length, w: f32, h: f32) -> f32 {
-    l.resolve(w.min(h)).unwrap_or(0.0).max(0.0).min(w.min(h) / 2.0)
-}
-
-pub(crate) fn corners(s: &ComputedStyle, w: f32, h: f32) -> [f32; 4] {
-    s.radius.map(|r| radius(r, w, h))
-}
-
 /// Rune draws at most this many stops, mixing between them in sRGB.
 const MAX_STOPS: usize = 16;
 
-/// Stops resolved to 0..=1 along a gradient line `line` points long.
-pub(crate) fn gradient_stops(stops: &Stops, current: sheet_css::Rgba, line: f32) -> Vec<(f32, sheet_css::Rgba)> {
-    let mut out = authored_stops(stops, current, line, MAX_STOPS);
-    out.truncate(MAX_STOPS);
-    let (Some(&first), Some(&last)) = (out.first(), out.last()) else { return out };
-    // The part of the line inside the box, keeping the colors where it is cut.
-    let cut = |edge: f32| {
-        let i = out.iter().rposition(|(t, _)| *t <= edge)?;
-        let (&(t0, a), &(t1, b)) = (&out[i], out.get(i + 1)?);
-        Some((edge, a.mix(b, (edge - t0) / (t1 - t0).max(f32::EPSILON), false)))
-    };
-    let start = (first.0 < 0.0).then(|| cut(0.0).unwrap_or((0.0, last.1)));
-    let end = (last.0 > 1.0).then(|| cut(1.0).unwrap_or((1.0, first.1)));
-    let inside = out.iter().copied().filter(|(t, _)| (0.0..=1.0).contains(t));
-    let mut cut: Vec<_> = start.into_iter().chain(inside).chain(end).collect();
-    cut.truncate(MAX_STOPS);
-    cut
+/// The stops of a gradient whose line is `line` points long, cut to the part of it Rune draws.
+pub(crate) fn gradient_stops(stops: &Stops, current: sheet_css::Rgba, line: f32) -> Ramp {
+    let mut ramp = stops_within_line(gradient_stops_exact(stops, current, line, false, Some(MAX_STOPS)));
+    ramp.truncate(MAX_STOPS);
+    ramp
 }
 
-/// Every stop at the fraction of `line` it was authored at, which can lie outside 0 to 1. Colors
-/// mixed in a space Rune doesn't draw, and uneven halfway points, are followed with stops in
-/// between, up to `most` in all.
-pub(crate) fn authored_stops(stops: &Stops, current: sheet_css::Rgba, line: f32, most: usize) -> Vec<(f32, sheet_css::Rgba)> {
-    let list = &stops.list;
-    let n = list.len();
-    if n == 0 {
-        return Vec::new();
-    }
-    let mut at: Vec<Option<f32>> = list.iter().map(|s| s.at.map(|a| a.resolve(line))).collect();
-    if at[0].is_none() {
-        at[0] = Some(0.0);
-    }
-    if at[n - 1].is_none() {
-        at[n - 1] = Some(1.0);
-    }
-    // Spread unpositioned stops evenly between their positioned neighbours.
-    let mut i = 0;
-    while i < n {
-        if at[i].is_some() {
-            i += 1;
-            continue;
-        }
-        let start = i - 1;
-        let mut end = i;
-        while at[end].is_none() {
-            end += 1;
-        }
-        let (a, b) = (at[start].unwrap_or(0.0), at[end].unwrap_or(1.0));
-        for (k, slot) in at.iter_mut().enumerate().take(end).skip(i) {
-            *slot = Some(a + (b - a) * (k - start) as f32 / (end - start) as f32);
-        }
-        i = end;
-    }
-    let mut last = f32::NEG_INFINITY;
-    let at: Vec<f32> = at.into_iter().map(|t| {
-        last = t.unwrap_or(0.0).max(last);
-        last
-    }).collect();
-    let colors: Vec<sheet_css::Rgba> = list.iter().map(|s| s.color.resolve(current)).collect();
-    // The color between stops `i` and `i + 1` at `t`.
-    let between = |i: usize, t: f32| {
-        let span = at[i + 1] - at[i];
-        let mut k = if span > 0.0 { ((t - at[i]) / span).clamp(0.0, 1.0) } else { 1.0 };
-        if let Some(hint) = list[i].hint {
-            let half = ((hint.resolve(line) - at[i]) / span.max(f32::EPSILON)).clamp(0.0, 1.0);
-            k = if half <= 0.0 { 1.0 } else if half >= 1.0 { 0.0 } else { k.powf(0.5f32.ln() / half.ln()) };
-        }
-        stops.space.mix(colors[i], colors[i + 1], k)
-    };
-    let curved = |i: usize| at[i + 1] > at[i] && colors[i] != colors[i + 1] && (stops.space != Space::Srgb || list[i].hint.is_some());
-    let bends = (0..n - 1).filter(|&i| curved(i)).count();
-    let extra = if bends == 0 { 0 } else { most.saturating_sub(n) / bends };
-    let mut out = Vec::with_capacity(n.max(most));
-    for i in 0..n {
-        out.push((at[i], colors[i]));
-        if i + 1 < n && curved(i) {
-            for k in 1..=extra {
-                let t = at[i] + (at[i + 1] - at[i]) * k as f32 / (extra + 1) as f32;
-                out.push((t, between(i, t)));
-            }
-        }
-    }
-    out
+fn paints(ramp: impl IntoIterator<Item = (f32, sheet_css::Rgba)>) -> Vec<(f32, Color)> {
+    ramp.into_iter().map(|(at, rgba)| (at, color(rgba))).collect()
 }
 
-fn stops(list: &Stops, current: sheet_css::Rgba, line: f32) -> Vec<(f32, Color)> {
-    gradient_stops(list, current, line).into_iter().map(|(at, rgba)| (at, color(rgba))).collect()
+/// The stops of a radial gradient `r` points across, and how much further out its last one is. A
+/// smaller reach than the box leaves the part past it in sight.
+fn radial_stops(stops: &Stops, current: sheet_css::Rgba, r: f32) -> (f32, Vec<(f32, Color)>) {
+    let ramp = gradient_stops_exact(stops, current, r, false, Some(MAX_STOPS));
+    let mut ramp = if ramp.first().is_some_and(|first| first.0 < 0.0) { cut_stops(&ramp, 0.0, f32::INFINITY) } else { ramp };
+    ramp.truncate(MAX_STOPS);
+    let (_, reach, ramp) = line_around_stops(&ramp);
+    (reach, paints(ramp))
 }
 
 /// One tile of a layer under `background-size`, or `None` when it names no size the painter
@@ -305,54 +235,79 @@ fn tile_size(size: &str, w: f32, h: f32, natural: Option<(f32, f32)>) -> Option<
     }
 }
 
+/// Whether the background color of a box with `padding` leaves nothing of the box clear, up to its
+/// corners. It doesn't where `background-clip` ends it inside the box or keeps it to the letters.
+pub fn color_fills_box(s: &ComputedStyle, padding: [f32; 4]) -> bool {
+    match s.color_clip() {
+        BackgroundClip::Box(area) => !cuts(area, s, padding),
+        BackgroundClip::Text => false,
+    }
+}
+
+/// Whether the background color of box `b` lies under all of `[left, top, right, bottom]`, though
+/// it may end inside the box.
+fn color_lies_under(s: &ComputedStyle, b: &LaidBox, [left, top, right, bottom]: [f32; 4]) -> bool {
+    let BackgroundClip::Box(area) = s.color_clip() else { return false };
+    let [x, y, w, h] = area_box(area, b.rect, s, b.padding);
+    left >= x && top >= y && right <= x + w && bottom <= y + h
+}
+
 /// The color drawn as the box's own fill, unless its backgrounds need it.
-fn own_fill(s: &ComputedStyle) -> Option<sheet_css::Rgba> {
-    let blended = s.effects.as_deref().is_some_and(blends);
-    (!s.clips_to_text() && !blended && s.background_color.is_visible()).then_some(s.background_color)
+fn own_fill(s: &ComputedStyle, padding: [f32; 4]) -> Option<sheet_css::Rgba> {
+    s.box_color().filter(|_| color_fills_box(s, padding) && !s.effects.as_deref().is_some_and(blends))
+}
+
+/// The background images that show in the box around its letters, each with the box it ends at.
+fn box_images(fx: &EffectsStyle) -> impl DoubleEndedIterator<Item = (usize, &Image, BoxArea)> {
+    fx.background_images.iter().enumerate().filter_map(|(k, image)| match fx.image_clip(k) {
+        BackgroundClip::Box(area) => Some((k, image, area)),
+        BackgroundClip::Text => None,
+    })
 }
 
 fn blends(fx: &EffectsStyle) -> bool {
-    !fx.background_blend.is_empty() && !fx.background_images.is_empty()
+    !fx.background_blend.is_empty() && fx.has_box_image()
 }
 
-/// The backgrounds of a `w`×`h` box, the lowest first.
-fn background_layers(s: &ComputedStyle, w: f32, h: f32, fx: &EffectsStyle) -> Vec<Layer> {
+/// Whether nothing under the border of a box shows through it.
+fn border_hides(s: &ComputedStyle) -> bool {
+    [s.border.top, s.border.right, s.border.bottom, s.border.left].iter()
+        .all(|side| side.used_width() <= 0.0 || side.style == BorderStyle::Solid && side.color.a >= 1.0)
+}
+
+/// Whether a background that ends at `area` looks different from one that fills the box.
+fn cuts(area: BoxArea, s: &ComputedStyle, padding: [f32; 4]) -> bool {
+    area_insets(area, s, padding) != [0.0; 4] && !(area == BoxArea::Padding && border_hides(s))
+}
+
+/// Whether a box paints backgrounds beyond its own fill.
+fn has_layers(s: &ComputedStyle, padding: [f32; 4]) -> bool {
+    s.effects.as_deref().is_some_and(EffectsStyle::has_box_image) || s.box_color().is_some() && !color_fills_box(s, padding)
+}
+
+/// The backgrounds of a `w`×`h` box, the lowest first. Those in its letters come with the text.
+fn background_layers(s: &ComputedStyle, w: f32, h: f32, padding: [f32; 4], fx: &EffectsStyle) -> Vec<Layer> {
     if blends(fx) {
         return vec![Layer::Blended];
     }
-    fx.background_images.iter().enumerate().rev().flat_map(|(k, img)| background_layer(img, s, w, h, fx, k)).collect()
+    let within = |area: BoxArea, layer: Layer| if cuts(area, s, padding) { Layer::Within(area, Box::new(layer)) } else { layer };
+    let ground = match fx.color_clip() {
+        BackgroundClip::Box(area) if s.box_color().is_some() && cuts(area, s, padding) => Some(within(area, Layer::Fill)),
+        _ => None,
+    };
+    let images = box_images(fx).rev().flat_map(|(k, img, area)| {
+        background_layer(img, s, w, h, padding, fx, k).into_iter().map(move |layer| within(area, layer))
+    });
+    ground.into_iter().chain(images).collect()
 }
 
 /// The period, along a gradient line `natural` points long, that a `repeating-*` gradient's stops
 /// repeat over.
 pub(crate) fn period(list: &Stops, current: sheet_css::Rgba, natural: f32) -> Option<f32> {
-    let base = authored_stops(list, current, natural, MAX_PERIOD);
+    let base = gradient_stops_exact(list, current, natural, false, Some(MAX_PERIOD));
     let (first, last) = (base.first()?, base.last()?);
     let period = (last.0 - first.0) * natural;
     (period.is_finite() && period > 0.01).then_some(period)
-}
-
-/// The part of a ramp `base` (positions in points) between `lo` and `hi`: the stops inside it and
-/// the colours the ramp has at the two edges, so a cut gradient keeps its slope.
-fn cut(base: &[(f32, sheet_css::Rgba)], lo: f32, hi: f32) -> Vec<(f32, sheet_css::Rgba)> {
-    let between = |a: &(f32, sheet_css::Rgba), b: &(f32, sheet_css::Rgba), x: f32| {
-        let t = ((x - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
-        // CSS mixes premultiplied colours: a transparent stop adds none of its own.
-        let alpha = a.1.a + (b.1.a - a.1.a) * t;
-        if alpha <= 0.0 {
-            return sheet_css::Rgba { a: 0.0, ..if t < 0.5 { a.1 } else { b.1 } };
-        }
-        let mix = |x: f32, y: f32| (x * a.1.a * (1.0 - t) + y * b.1.a * t) / alpha;
-        sheet_css::Rgba { r: mix(a.1.r, b.1.r), g: mix(a.1.g, b.1.g), b: mix(a.1.b, b.1.b), a: alpha }
-    };
-    // At a hard stop the first edge takes the colour after it and the last edge the one before.
-    let first = base.windows(2).find(|p| p[0].0 <= lo && lo < p[1].0).map(|p| between(&p[0], &p[1], lo));
-    let last = base.windows(2).rev().find(|p| p[0].0 < hi && hi <= p[1].0).map(|p| between(&p[0], &p[1], hi));
-    let mut out = Vec::with_capacity(base.len() + 2);
-    out.extend(first.map(|c| (lo, c)));
-    out.extend(base.iter().copied().filter(|(x, _)| *x > lo && *x < hi));
-    out.extend(last.map(|c| (hi, c)));
-    out
 }
 
 /// The most periods of a pattern one gradient line repeats.
@@ -390,7 +345,7 @@ pub(crate) fn repeated(list: &Stops, current: sheet_css::Rgba, natural: f32, fro
     // A pattern too fine to see repeated keeps its plain ramp.
     let fits = |period: &f32| line.is_finite() && line > 0.0 && line / period <= MAX_COPIES;
     let Some(period) = period(list, current, natural).filter(fits) else { return gradient_stops(list, current, natural) };
-    let base = authored_stops(list, current, natural, MAX_PERIOD);
+    let base = gradient_stops_exact(list, current, natural, false, Some(MAX_PERIOD));
     let ramp: Vec<_> = base.iter().map(|&(at, rgba)| (at * natural - from, rgba)).collect();
     let start = ramp[0].0;
     let mut out = Vec::new();
@@ -399,7 +354,7 @@ pub(crate) fn repeated(list: &Stops, current: sheet_css::Rgba, natural: f32, fro
         let offset = copy as f32 * period;
         let (lo, hi) = ((start + offset).max(0.0), (start + offset + period).min(line));
         if hi - lo > 0.001 {
-            out.extend(cut(&ramp, lo - offset, hi - offset).into_iter().map(|(x, rgba)| ((x + offset) / line, rgba)));
+            out.extend(cut_stops(&ramp, lo - offset, hi - offset).into_iter().map(|(x, rgba)| ((x + offset) / line, rgba)));
         }
         copy += 1;
     }
@@ -407,13 +362,13 @@ pub(crate) fn repeated(list: &Stops, current: sheet_css::Rgba, natural: f32, fro
 }
 
 fn repeated_stops(list: &Stops, current: sheet_css::Rgba, natural: f32, from: f32, line: f32) -> Vec<(f32, Color)> {
-    repeated(list, current, natural, from, line).into_iter().take(16).map(|(at, rgba)| (at, color(rgba))).collect()
+    paints(repeated(list, current, natural, from, line).into_iter().take(16))
 }
 
 /// A repeating linear gradient over `tile`, or the whole box: one layer while its stops fit in one
 /// Rune gradient, else one per stretch of the line, each transparent outside its own.
 fn linear_segments(angle: f32, ramp: &[(f32, sheet_css::Rgba)], tile: Option<(f32, f32)>, spot: Spot, most: usize) -> Vec<Layer> {
-    let paint = |st: &[(f32, sheet_css::Rgba)]| st.iter().map(|&(at, rgba)| (at, color(rgba))).collect::<Vec<_>>();
+    let paint = |st: &[(f32, sheet_css::Rgba)]| paints(st.iter().copied());
     if ramp.len() <= 16 || ramp.len().div_ceil(SEGMENT - 1) > most {
         return if ramp.is_empty() { Vec::new() } else { vec![Layer::Linear(angle, paint(&ramp[..ramp.len().min(16)]), tile, spot)] };
     }
@@ -442,10 +397,10 @@ fn linear_segments(angle: f32, ramp: &[(f32, sheet_css::Rgba)], tile: Option<(f3
 /// The tile a `repeating-*` gradient paints when `background-size` leaves it `auto`: whole periods
 /// of its pattern along the gradient line, grown to the box's edges so the tiles join seamlessly.
 /// One period, or as many as keep a fine pattern's tiles few enough to paint.
-fn pattern_tile(angle: f32, list: &Stops, current: sheet_css::Rgba, w: f32, h: f32) -> Option<(f32, f32)> {
-    let (sin, cos) = (angle.sin().abs(), angle.cos().abs());
-    let period = period(list, current, w * sin + h * cos)?;
-    let each = authored_stops(list, current, w * sin + h * cos, MAX_PERIOD).len();
+fn pattern_tile((dx, dy, line): (f32, f32, f32), list: &Stops, current: sheet_css::Rgba, w: f32, h: f32) -> Option<(f32, f32)> {
+    let (sin, cos) = (dx.abs(), dy.abs());
+    let period = period(list, current, line)?;
+    let each = gradient_stops_exact(list, current, line, false, Some(MAX_PERIOD)).len();
     let mut periods = 1.0;
     loop {
         let tw = if sin > 0.001 { (periods * period / sin).min(w) } else { w };
@@ -465,7 +420,7 @@ fn pattern_tile(angle: f32, list: &Stops, current: sheet_css::Rgba, w: f32, h: f
 /// `repeating-radial-gradient` rings: a gradient carries at most 16 stops, so each period paints as
 /// its own radial layer, transparent inside the ring it covers.
 fn radial_rings(center: [f32; 2], r: [f32; 2], list: &Stops, current: sheet_css::Rgba, tile: Option<(f32, f32)>, spot: Spot, w: f32, h: f32) -> Vec<Layer> {
-    let ramp: Vec<_> = authored_stops(list, current, r[0], MAX_PERIOD).into_iter().map(|(at, rgba)| (at * r[0], rgba)).collect();
+    let ramp: Vec<_> = gradient_stops_exact(list, current, r[0], false, Some(MAX_PERIOD)).into_iter().map(|(at, rgba)| (at * r[0], rgba)).collect();
     let single = || {
         let st = repeated_stops(list, current, r[0], 0.0, r[0]);
         if st.is_empty() { Vec::new() } else { vec![Layer::Radial(center, r, st, tile, spot)] }
@@ -491,7 +446,7 @@ fn radial_rings(center: [f32; 2], r: [f32; 2], list: &Stops, current: sheet_css:
             if hi - lo <= 0.001 {
                 return None;
             }
-            let band = cut(&ramp, lo - offset, hi - offset);
+            let band = cut_stops(&ramp, lo - offset, hi - offset);
             let (inner, outer) = (band.first()?.1, band.last()?.1);
             let mut st = Vec::with_capacity(band.len() + 3);
             if lo > 0.0 {
@@ -513,58 +468,76 @@ fn radial_rings(center: [f32; 2], r: [f32; 2], list: &Stops, current: sheet_css:
 /// Where a tiled layer starts in its box, and the axes it repeats on.
 pub(crate) type Spot = ([f32; 2], BackgroundRepeat);
 
-pub(crate) fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, fx: &EffectsStyle, index: usize) -> Vec<Layer> {
+/// Where the line of a gradient over the box `[x, y, w, h]` starts, as a distance along `dx, dy`.
+fn line_start([x, y, w, h]: [f32; 4], dx: f32, dy: f32) -> f32 {
+    x * dx + y * dy + (w * dx).min(0.0) + (h * dy).min(0.0)
+}
+
+pub(crate) fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, padding: [f32; 4], fx: &EffectsStyle, index: usize) -> Vec<Layer> {
+    let placement = Placement::background(s, fx, padding);
     // A layer tiled by `background-size` (grid paper, dots) repeats its first tile on the axes
     // `background-repeat` names; `no-repeat` paints that one tile at its position in the box.
-    let Tiles { rect: [x, y, ..], repeat } = Placement::background(fx).tiles(index, w, h, None);
-    let moved = x.abs() > 0.01 || y.abs() > 0.01;
-    let tile = fx.background_size_for(index).and_then(|size| tile_size(size, w, h, None)).or_else(|| moved.then_some((w, h)));
+    let Tiles { rect: [x, y, ..], repeat } = placement.tiles(index, w, h, None);
+    let origin @ [ox, oy, ow, oh] = placement.origin(index, w, h);
+    let moved = (x - ox).abs() > 0.01 || (y - oy).abs() > 0.01;
+    // CSS sizes a layer to the box inside the border and repeats it under the border. A border
+    // that hides that lets one gradient run on beneath it, which leaves no seam along its edge.
+    let small = origin != [0.0, 0.0, w, h] && !(origin == padding_box([0.0, 0.0, w, h], s) && border_hides(s));
+    let tile = fx.background_size_for(index).and_then(|size| tile_size(size, ow, oh, None)).or_else(|| (moved || small).then_some((ow, oh)));
     let spot = ([x, y], repeat);
     // Only an axis that tiles needs a tile wide enough to repeat: a `no-repeat` rule can be 1px.
     let (across, down) = repeat.tiles();
     let sized = tile.filter(|&(tw, th)| {
         tw >= if across { 1.0 } else { 0.0 } && th >= if down { 1.0 } else { 0.0 } && tile_total(repeat, w, h, tw, th) <= MAX_TILES
     });
+    // The box each gradient belongs to, and the size of the element that draws it.
+    let own @ [gx, gy, gw, gh] = sized.map_or(origin, |(tw, th)| [0.0, 0.0, tw, th]);
+    let (ew, eh) = sized.unwrap_or((w, h));
+    let centered = |center: [f32; 2]| match own == [0.0, 0.0, ew, eh] {
+        true => center,
+        false => [(gx + center[0] * gw) / ew.max(f32::EPSILON), (gy + center[1] * gh) / eh.max(f32::EPSILON)],
+    };
     match img {
-        Image::Linear { angle, stops: st, repeating } => {
-            // The gradient line: as long as the box's projection onto the angle.
-            let line = |(bw, bh): (f32, f32)| (bw * angle.sin()).abs() + (bh * angle.cos()).abs();
+        Image::Linear { direction, stops: st, repeating } => {
+            let angle = linear_gradient_angle(*direction, gw, gh);
+            let (dx, dy, line) = linear_gradient_line(*direction, gw, gh);
+            let along = |w: f32, h: f32| (w * dx).abs() + (h * dy).abs();
             if !*repeating {
-                let st = stops(st, s.color, line(sized.unwrap_or((w, h))));
-                return if st.is_empty() { Vec::new() } else { vec![Layer::Linear(*angle, st, sized, spot)] };
+                let mut ramp = gradient_stops(st, s.color, line);
+                if own != [0.0, 0.0, ew, eh] {
+                    let (from, whole) = (line_start(own, dx, dy) - line_start([0.0, 0.0, ew, eh], dx, dy), along(ew, eh));
+                    ramp.iter_mut().for_each(|(at, _)| *at = (from + *at * line) / whole.max(f32::EPSILON));
+                }
+                return if ramp.is_empty() { Vec::new() } else { vec![Layer::Linear(angle, paints(ramp), sized, spot)] };
             }
             // A repeating gradient without a size of its own tiles its pattern. Its line starts at
             // the box's corner the angle points away from, while the tiles start at the top left:
             // `from` is how far along the line the first tile begins. Those tiles are the painter's
             // own, so they cover the box whatever `background-repeat` says.
-            let (tile, natural, from, spot) = match tile {
-                Some(_) => (sized, line(sized.unwrap_or((w, h))), 0.0, spot),
-                None => {
-                    let tile = pattern_tile(*angle, st, s.color, w, h);
-                    let from = tile.map_or(0.0, |(tw, th)| (w - tw) * (-angle.sin()).max(0.0) + (h - th) * angle.cos().max(0.0));
-                    (tile, line((w, h)), from, ([0.0; 2], BackgroundRepeat::Repeat))
-                }
+            let (tile, spot) = match tile {
+                Some(_) => (sized, spot),
+                None => (pattern_tile((dx, dy, line), st, s.color, w, h), ([0.0; 2], BackgroundRepeat::Repeat)),
             };
             let (tw, th) = tile.unwrap_or((w, h));
-            let ramp = repeated(st, s.color, natural, from, line((tw, th)));
-            linear_segments(*angle, &ramp, tile, spot, MAX_TILES / tile_total(spot.1, w, h, tw, th).max(1))
+            let from = line_start([0.0, 0.0, tw, th], dx, dy) - line_start(own, dx, dy);
+            let ramp = repeated(st, s.color, line, from, along(tw, th));
+            linear_segments(angle, &ramp, tile, spot, MAX_TILES / tile_total(spot.1, w, h, tw, th).max(1))
         }
         Image::Radial { center, circle, reach, stops: st, repeating } => {
             // `background-size` shrinks the gradient to its tile, which then repeats (dot grids).
-            let (bw, bh) = sized.unwrap_or((w, h));
-            let r = reach.radii(*center, *circle, bw, bh);
+            let r = reach.radii(*center, *circle, gw, gh);
             if *repeating {
-                return radial_rings(*center, r, st, s.color, sized, spot, w, h);
+                return radial_rings(centered(*center), r, st, s.color, sized, spot, w, h);
             }
-            let st = stops(st, s.color, r[0]);
+            let (out, st) = radial_stops(st, s.color, r[0]);
             if st.is_empty() {
                 return Vec::new();
             }
-            vec![Layer::Radial(*center, r, st, sized, spot)]
+            vec![Layer::Radial(centered(*center), r.map(|r| r * out), st, sized, spot)]
         }
         Image::Conic { from, center, stops: st } => {
-            let st = stops(st, s.color, 0.0);
-            if st.is_empty() { Vec::new() } else { vec![Layer::Conic(*center, *from, st, sized, spot)] }
+            let st = paints(gradient_stops(st, s.color, 0.0));
+            if st.is_empty() { Vec::new() } else { vec![Layer::Conic(centered(*center), *from, st, sized, spot)] }
         }
         Image::Url(_) => vec![Layer::Image(index)],
     }
@@ -577,17 +550,16 @@ fn tiled(base: El, tile: Option<(f32, f32)>, (at, repeat): Spot, w: f32, h: f32,
     base.clip_corners(radii).children(tiles.corners(w, h).into_iter().map(|[x, y]| paint(el().absolute(x, y).size(tw, th))))
 }
 
-fn draw_layer(layer: Layer, s: &ComputedStyle, w: f32, h: f32, radii: [f32; 4], images: &crate::Images) -> Option<El> {
+fn draw_layer(layer: Layer, s: &ComputedStyle, w: f32, h: f32, padding: [f32; 4], radii: [f32; 4], images: &crate::Images) -> Option<El> {
     let base = el().absolute(0.0, 0.0).size(w, h);
     match layer {
-        Layer::Blended => {
-            let base = base.corners(radii);
-            match effect::blended(s, w, h, images) {
-                Some(mixed) => Some(base.pixels(&mixed)),
-                // A picture is missing: the color below still shows.
-                None => s.background_color.is_visible().then(|| base.fill(color(s.background_color))),
-            }
+        Layer::Within(area, layer) => {
+            let ([x, y, cw, ch], inner) = area_shape(area, [0.0, 0.0, w, h], s, padding);
+            let layer = draw_layer(*layer, s, w, h, padding, [0.0; 4], images)?;
+            Some(clipped(el().absolute(x, y).size(cw, ch).child(layer.absolute(-x, -y)), &inner, cw, ch))
         }
+        Layer::Fill => Some(base.corners(radii).fill(color(s.background_color))),
+        Layer::Blended => effect::blended(s, w, h, padding, images).map(|mixed| base.corners(radii).pixels(&mixed)),
         Layer::Linear(angle, st, tile, spot) => Some(tiled(base, tile, spot, w, h, radii, |e| e.linear_gradient(angle, &st))),
         Layer::Radial(center, r, st, tile, spot) => Some(tiled(base, tile, spot, w, h, radii, |e| e.radial_gradient(center, r, &st))),
         Layer::Conic(center, from, st, tile, spot) => Some(tiled(base, tile, spot, w, h, radii, |e| e.conic_gradient(center, from, &st))),
@@ -595,30 +567,22 @@ fn draw_layer(layer: Layer, s: &ComputedStyle, w: f32, h: f32, radii: [f32; 4], 
             let fx = s.effects.as_deref()?;
             let Image::Url(src) = fx.background_images.get(index)? else { return None };
             let (px, natural) = images.get(src)?;
-            let tiles = Placement::background(fx).tiles(index, w, h, Some(natural));
+            let tiles = Placement::background(s, fx, padding).tiles(index, w, h, Some(natural));
             let Tiles { rect: [x, y, tw, th], repeat } = tiles;
             let layer = base.clip_corners(radii);
+            // A picture that fills what shows of the box has no neighbors to blend its edges with.
+            let hidden = border_hides(s);
+            let [left, top, across, down] = if hidden { padding_box([0.0, 0.0, w, h], s) } else { [0.0, 0.0, w, h] };
+            let fills = x <= left + 0.01 && y <= top + 0.01 && x + tw >= left + across - 0.01 && y + th >= top + down - 0.01;
+            if fills && (repeat == BackgroundRepeat::Repeat || hidden && [across, down] != [w, h]) {
+                return Some(layer.pixels_wrap(&px, [x, y, tw, th], rune::PixelsWrap::Extend));
+            }
             if repeat == BackgroundRepeat::Repeat {
                 return Some(layer.pixels_wrap(&px, [x, y, tw, th], rune::PixelsWrap::Repeat));
             }
             Some(layer.children(tiles.corners(w, h).into_iter().map(|[x, y]| el().absolute(x, y).size(tw, th).pixels(&px))))
         }
     }
-}
-
-/// Where an image of `natural` size lands in a `w`×`h` box under `object-fit`.
-pub(crate) fn fitted(fit: sheet_css::style::ObjectFit, natural: (f32, f32), w: f32, h: f32) -> [f32; 4] {
-    use sheet_css::style::ObjectFit;
-    let (nw, nh) = (natural.0.max(1.0), natural.1.max(1.0));
-    let k = match fit {
-        ObjectFit::Fill => return [0.0, 0.0, w, h],
-        ObjectFit::Contain => (w / nw).min(h / nh),
-        ObjectFit::Cover => (w / nw).max(h / nh),
-        ObjectFit::None => 1.0,
-        ObjectFit::ScaleDown => (w / nw).min(h / nh).min(1.0),
-    };
-    let (dw, dh) = (nw * k, nh * k);
-    [(w - dw) / 2.0, (h - dh) / 2.0, dw, dh]
 }
 
 #[derive(Clone, Copy)]
@@ -1256,12 +1220,7 @@ pub fn svg_paints(styled: &StyledTree, id: &str) -> Vec<(String, SvgPaintKind, O
 
 fn svg(doc: &Document, styled: &StyledTree, b: &LaidBox) -> Leaf {
     if let Some(px) = picture::draw(doc, styled, b) {
-        let s = &styled.nodes[b.styled].style;
-        let shadows = s.drop_shadows().iter().rev().filter_map(|shadow| {
-            let ink = shadow.color.resolve(s.color);
-            Some((shadow.x, shadow.y, ink.a, shadow.blur, effect::silhouette(&px, ink)?))
-        }).collect();
-        return Leaf::Picture(px, shadows);
+        return Leaf::Picture(px);
     }
     let node = &styled.nodes[b.styled];
     let (w, h) = (b.rect[2], b.rect[3]);
@@ -1273,33 +1232,23 @@ fn svg(doc: &Document, styled: &StyledTree, b: &LaidBox) -> Leaf {
     let (vw, vh) = if vb.len() == 4 && vb[2] > 0.0 && vb[3] > 0.0 { (vb[2], vb[3]) } else { (w.max(1.0), h.max(1.0)) };
     let mut geometry = Vec::new();
     svg_paths(styled, b.styled, &mut |path| geometry.push(path));
-    let paths = |ink: Option<Color>| {
-        let mut shape = Shape::new().view_box(vw, vh);
-        for path in &geometry {
-            let tint = |paint: sheet_css::Rgba, alpha: f32| match ink {
-                Some(ink) => ink.alpha(paint.a * alpha * path.opacity),
-                None => color(paint.with_alpha(paint.a * alpha * path.opacity)),
-            };
-            if let Some(fill) = path.fill {
-                shape = shape.fill_svg(&path.data, tint(fill, path.fill_alpha));
-            }
-            if let Some(stroke) = path.stroke {
-                let cap = if path.round { LineCap::Round } else { LineCap::Butt };
-                let ink = tint(stroke, path.stroke_alpha);
-                shape = if let Some(dashes) = path.dashes {
-                    stroke_dashed(shape, path, dashes, cap, ink)
-                } else {
-                    shape.stroke_svg(&path.data, path.width, cap, ink)
-                };
-            }
+    let mut shape = Shape::new().view_box(vw, vh);
+    for path in &geometry {
+        let tint = |paint: sheet_css::Rgba, alpha: f32| color(paint.with_alpha(paint.a * alpha * path.opacity));
+        if let Some(fill) = path.fill {
+            shape = shape.fill_svg(&path.data, tint(fill, path.fill_alpha));
         }
-        shape
-    };
-    let shadows = node.style.drop_shadows().iter().rev().map(|shadow| {
-        let ink = color(shadow.color.resolve(node.style.color));
-        (shadow.x, shadow.y, ink.a, shadow.blur, paths(Some(ink)))
-    }).collect();
-    Leaf::Svg(paths(None), shadows)
+        if let Some(stroke) = path.stroke {
+            let cap = if path.round { LineCap::Round } else { LineCap::Butt };
+            let ink = tint(stroke, path.stroke_alpha);
+            shape = if let Some(dashes) = path.dashes {
+                stroke_dashed(shape, path, dashes, cap, ink)
+            } else {
+                shape.stroke_svg(&path.data, path.width, cap, ink)
+            };
+        }
+    }
+    Leaf::Svg(shape)
 }
 
 thread_local! {
@@ -1317,16 +1266,22 @@ impl Paint<'_> {
         }
     }
 
+    /// Whether the color of box `i` hides everything behind the box, up to its corners.
+    fn solid(&self, i: usize) -> bool {
+        let b = &self.layout.boxes[i];
+        let s = &self.styled.nodes[b.styled].style;
+        !b.anonymous && s.background_color.a >= 1.0 && color_fills_box(s, b.padding)
+    }
+
     /// Whether what lies behind box `i` shows through it and mixes with its layers: it has no
     /// solid color, and no effect or place in the stack that makes a group of them.
     fn see_through(&self, i: usize) -> bool {
         let b = &self.layout.boxes[i];
         let s = &self.styled.nodes[b.styled].style;
-        b.anonymous || s.background_color.a < 1.0 && s.opacity >= 1.0 && s.transforms().is_empty()
+        b.anonymous || !self.solid(i) && s.opacity >= 1.0 && s.transforms().is_empty()
             && (s.position == Position::Static || s.z_index.is_none())
             && s.effects.as_deref().is_none_or(|fx| {
-                fx.blend == Blend::Normal && fx.clip.is_none() && fx.mask_images.is_empty() && fx.color_filters.is_empty()
-                    && fx.filter_blur == 0.0 && fx.backdrop_blur == 0.0 && fx.brightness == 1.0 && fx.drop_shadows.is_empty()
+                fx.blend == Blend::Normal && fx.clip.is_none() && fx.mask_images.is_empty() && fx.filter.is_empty() && fx.backdrop_blur == 0.0
             })
     }
 
@@ -1359,18 +1314,71 @@ impl Paint<'_> {
             under.push((parent, at));
         }
         let lowest = under[under.len() - 1].0;
+        // Ancestors from `lowest` up to the first full-box opaque color. Only ancestors below the
+        // earliest spatially clipped fill flatten into uniform `ground`; that clipped fill and any
+        // nearer visible ancestors paint in order into `behind` above `ground`.
+        let mut chain = Vec::new();
+        for idx in std::iter::successors(Some(self.layout.boxes[lowest].styled), |&i| self.styled.nodes[i].parent) {
+            let node = &self.styled.nodes[idx];
+            let box_idx = node.node_id().and_then(|id| self.layout.by_node.get(id)).copied();
+            let full_cover = match box_idx {
+                Some(at) => {
+                    let b = &self.layout.boxes[at];
+                    color_fills_box(&node.style, b.padding) || (at != lowest && color_lies_under(&node.style, b, area))
+                }
+                None => true,
+            };
+            let opaque_cover = full_cover && node.style.background_color.a >= 1.0;
+            chain.push((idx, box_idx, full_cover));
+            if opaque_cover {
+                break;
+            }
+        }
+        let earliest_clipped = chain.iter().rposition(|&(idx, box_idx, full_cover)| {
+            !full_cover
+                && box_idx.is_some_and(|at| at != lowest)
+                && self.styled.nodes[idx].style.box_color().is_some()
+        });
+        let ground_start = earliest_clipped.map_or(0, |cut| cut + 1);
+        let mut ground = sheet_css::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+        for &(idx, _, full_cover) in &chain[ground_start..] {
+            if !full_cover {
+                continue;
+            }
+            let under = self.styled.nodes[idx].style.background_color;
+            let a = ground.a + under.a * (1.0 - ground.a);
+            if a > 0.0 {
+                let over = |top: f32, below: f32| (top * ground.a + below * under.a * (1.0 - ground.a)) / a;
+                ground = sheet_css::Rgba { r: over(ground.r, under.r), g: over(ground.g, under.g), b: over(ground.b, under.b), a };
+            }
+            if a >= 1.0 {
+                break;
+            }
+        }
         let mut behind = Vec::new();
+        if let Some(cut) = earliest_clipped {
+            for &(idx, box_idx, full_cover) in chain[..=cut].iter().rev() {
+                let Some(at) = box_idx.filter(|&at| at != lowest) else { continue };
+                let node = &self.styled.nodes[idx];
+                if node.style.box_color().is_none() {
+                    continue;
+                }
+                let b = &self.layout.boxes[at];
+                let [bx, by, bw, bh] = b.rect;
+                let fill = if full_cover { own_fill(&node.style, b.padding) } else { None };
+                let parts = self.coat(fill, &node.style, bw, bh, b.padding);
+                if !parts.is_empty() {
+                    behind.push(el().absolute(bx - x, by - y).size(bw, bh).children(parts));
+                }
+            }
+        }
         for &(at, next) in under.iter().rev() {
             let b = &self.layout.boxes[at];
             let s = &self.styled.nodes[b.styled].style;
             let [bx, by, w, h] = b.rect;
-            let mut parts = Vec::new();
-            if !b.anonymous && at != lowest && let Some(fill) = own_fill(s) {
-                parts.push(el().absolute(0.0, 0.0).size(w, h).corners(corners(s, w, h)).fill(color(fill)));
-            }
-            if let Some(fx) = s.effects.as_deref().filter(|fx| !b.anonymous && !fx.clip_text) {
-                parts.extend(background_layers(s, w, h, fx).into_iter().filter_map(|layer| draw_layer(layer, s, w, h, corners(s, w, h), self.images)));
-            }
+            // The lowest box's own fill is part of `ground` only when no clipped ancestor sits under it.
+            let fill = own_fill(s, b.padding).filter(|_| at != lowest || earliest_clipped.is_some());
+            let mut parts = if b.anonymous { Vec::new() } else { self.coat(fill, s, w, h, b.padding) };
             if at == i {
                 parts.extend(drawn.iter().cloned());
                 behind.append(&mut parts);
@@ -1388,29 +1396,15 @@ impl Paint<'_> {
                 behind.push(el().absolute(bx - x, by - y).size(w, h).children(parts));
             }
         }
-        // The color all that stands on, through any clear boxes around it.
-        let mut ground = sheet_css::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
-        for i in std::iter::successors(Some(self.layout.boxes[lowest].styled), |&i| self.styled.nodes[i].parent) {
-            let under = self.styled.nodes[i].style.background_color;
-            let a = ground.a + under.a * (1.0 - ground.a);
-            if a > 0.0 {
-                let over = |top: f32, below: f32| (top * ground.a + below * under.a * (1.0 - ground.a)) / a;
-                ground = sheet_css::Rgba { r: over(ground.r, under.r), g: over(ground.g, under.g), b: over(ground.b, under.b), a };
-            }
-            if a >= 1.0 {
-                break;
-            }
-        }
         let mixed = effect::Mixed { mix, behind, layer: child, ground, area: [x0 - x, y0 - y, x1 - x0, y1 - y0] };
-        let own = !b.anonymous && s.background_color.a >= 1.0;
-        drawn.push(match mixed.exact().filter(|_| own && whole) {
-            Some(layer) => el().absolute(0.0, 0.0).size(w, h).clip_corners(corners(s, w, h)).child(layer),
+        drawn.push(match mixed.exact().filter(|_| self.solid(i) && whole) {
+            Some(layer) => clipped(el().absolute(0.0, 0.0).size(w, h).child(layer), &corners_elliptical(s, w, h), w, h),
             None => mixed.packed(),
         });
     }
 
     /// A paragraph as box `i` shows it: its text, the backgrounds that fill letters, and its outline.
-    fn text(&self, text: Text, run: &TextRun, i: usize, w: f32, h: f32) -> El {
+    fn text(&self, mut text: Text, run: &TextRun, i: usize, w: f32, h: f32) -> El {
         if self.skips_text(i) {
             return el().size(w, h);
         }
@@ -1418,7 +1412,7 @@ impl Paint<'_> {
         let whole = run;
         let run = cut.as_deref().unwrap_or(run);
         let strokes = record::strokes(run);
-        if text.fills.is_empty() && !text.filled && strokes.is_empty() {
+        if text.chips.is_empty() && text.fills.is_empty() && !text.filled && strokes.is_empty() {
             return text_el(text, whole, w, h, self.scale);
         }
         let ink = || text_el(record::Text::plain(run), run, w, h, self.scale);
@@ -1434,18 +1428,33 @@ impl Paint<'_> {
         if text.filled {
             let b = &self.layout.boxes[i];
             let owner = &self.styled.nodes[b.styled];
-            let rect = owner.node_id().and_then(|id| self.layout.by_node.get(id)).map_or(b.rect, |&o| self.layout.boxes[o].rect);
+            let around = owner.node_id().and_then(|id| self.layout.by_node.get(id)).map_or(b, |&o| &self.layout.boxes[o]);
+            let rect = around.rect;
             let [x, y] = [rect[0] - b.rect[0], rect[1] - b.rect[1]];
             let letters = el().absolute(x, y).size(rect[2], rect[3]).child(ink().absolute(-x, -y));
-            out = out.children(effect::fill_text(letters, &owner.style, rect[2], rect[3], self.images));
+            out = out.children(effect::fill_text(letters, &owner.style, rect[2], rect[3], around.padding, self.images));
         }
-        for &([x, y, fw, fh], node) in &text.fills {
-            let letters = el().absolute(x, y).size(fw, fh).clip_corners([0.0; 4]).child(ink().absolute(-x, -y));
-            out = out.children(effect::fill_text(letters, &self.styled.nodes[node].style, fw, fh, self.images));
+        // The boxes of inline elements lie below the letters their backgrounds fill. CSS puts their
+        // borders around the lines, so a box in another never covers the border of that.
+        let chips = std::mem::take(&mut text.chips);
+        out = out.children(chips.iter().map(|chip| self.chip(chip))).children(chips.iter().filter_map(chip_border));
+        for ([x, y, across, down], Chip { rect: [left, top, w, h], padding, style }) in &text.fills {
+            let letters = el().absolute(x - left, y - top).size(*across, *down).clip_corners([0.0; 4]).child(ink().absolute(-x, -y));
+            let letters = el().absolute(*left, *top).size(*w, *h).child(letters);
+            out = out.children(effect::fill_text(letters, style, *w, *h, *padding, self.images));
         }
         out = out.child(text_el(text, whole, w, h, self.scale).absolute(0.0, 0.0));
         out.children(strokes.iter().filter(|s| !s.under).map(outline))
     }
+}
+
+/// The border of an inline element on one line, which has one color all around.
+fn chip_border(Chip { rect: [x, y, w, h], style: s, .. }: &Chip) -> Option<El> {
+    let (radii, widths, ink) = (corners_elliptical(s, *w, *h), border_widths(s), color(s.border.top.color));
+    (widths != [0.0; 4]).then(|| match plain_corners(&radii, *w, *h) {
+        Some(corners) => el().absolute(*x, *y).size(*w, *h).corners(corners).border_sides(widths, ink),
+        None => el().absolute(*x, *y).size(*w, *h).child(effect::ring(widths, ink, &radii, *w, *h)),
+    })
 }
 
 fn text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
@@ -1477,8 +1486,8 @@ fn flat_text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
     }
     if !text.rings.is_empty() {
         let mut painted = el().size(w, h).child(t.absolute(0.0, 0.0));
-        for ([x, y, w, h], radius, ink, stroke) in text.rings {
-            painted = painted.child(el().absolute(x, y).size(w, h).corners(radius).border(stroke, ink));
+        for ([x, y, w, h], radius, ink, widths) in text.rings {
+            painted = painted.child(el().absolute(x, y).size(w, h).corners(radius).border_sides(widths, ink));
         }
         return painted;
     }
@@ -1506,7 +1515,7 @@ pub fn in_paint_order<'a>(layout: &Layout, styled: &StyledTree, kids: &'a [usize
     Cow::Owned(sorted)
 }
 
-fn outlined(e: El, s: &ComputedStyle, radii: [f32; 4], w: f32, h: f32) -> El {
+fn outlined(e: El, s: &ComputedStyle, radii: &Radii, w: f32, h: f32) -> El {
     match s.effects.as_deref().and_then(|fx| effect::outline(fx, radii, w, h)) {
         Some(Ok(ring)) => e.child(ring),
         Some(Err((width, offset, ink))) => e.outline(width, offset, ink),
@@ -1514,12 +1523,206 @@ fn outlined(e: El, s: &ComputedStyle, radii: [f32; 4], w: f32, h: f32) -> El {
     }
 }
 
-fn media_layer(frame: MediaFrame, w: f32, h: f32, radii: [f32; 4]) -> El {
+/// Cuts a `w`×`h` element and everything in it off along `radii`.
+fn clipped(e: El, radii: &Radii, w: f32, h: f32) -> El {
+    match plain_corners(radii, w, h) {
+        Some(radii) => e.clip_corners(radii),
+        None => effect::cut_corners(e, radii, w, h, false),
+    }
+}
+
+/// Fills a `w`×`h` element up to `radii`.
+fn filled(e: El, radii: &Radii, w: f32, h: f32, ink: Color) -> El {
+    match plain_corners(radii, w, h) {
+        Some(radii) => e.corners(radii).fill(ink),
+        None => effect::cut_corners(e.fill(ink), radii, w, h, false),
+    }
+}
+
+/// An outer shadow of a `w`×`h` box, apart from the box. A see-through box needs a `hole` in it:
+/// CSS draws no shadow under the box that casts it.
+fn cast(shadow: &Shadow, radii: &Radii, w: f32, h: f32, hole: bool) -> Option<El> {
+    let (grown, [gw, gh]) = (shadow.spread, [w, h].map(|side| side + shadow.spread * 2.0));
+    if gw <= 0.0 || gh <= 0.0 {
+        return None;
+    }
+    let shape = el().absolute(shadow.x - grown, shadow.y - grown).size(gw, gh);
+    let corners = fit_radii(shadow_spread_radii(*radii, grown), gw, gh);
+    let shape = match plain_corners(&corners, gw, gh) {
+        // Rune blurs a shadow it draws itself without a layer. This one is already in its place.
+        Some(corners) if shadow.blur > 0.0 => shape.corners(corners).box_shadow(Shadow { x: 0.0, y: 0.0, spread: 0.0, ..*shadow }),
+        _ if shadow.blur > 0.0 => shape.child(filled(el().size(gw, gh), &corners, gw, gh, shadow.color)).blur(box_shadow_sigma(shadow.blur)),
+        _ => filled(shape, &corners, gw, gh, shadow.color),
+    };
+    let layer = el().absolute(0.0, 0.0).size(w, h).child(shape);
+    Some(if hole { effect::cut_corners(layer, radii, w, h, true) } else { layer })
+}
+
+/// An inner shadow of a box whose border ends at `[x, y, w, h]`, rounded by `radii`. It reaches
+/// over that edge.
+fn inner_shadow(shadow: &Shadow, [x, y, w, h]: [f32; 4], radii: &Radii) -> El {
+    // The shadow of everything around a hole, far enough out that its other edge blurs unseen.
+    let room = shadow.blur * 2.0 + shadow.x.abs() + shadow.y.abs() + shadow.spread.abs() + 1.0;
+    let [hx, hy] = [shadow.x + shadow.spread, shadow.y + shadow.spread];
+    let [hw, hh] = [w, h].map(|side| side - shadow.spread * 2.0);
+    let solid = el().absolute(-room, -room).size(w + room * 2.0, h + room * 2.0).fill(shadow.color);
+    let around = if hw > 0.0 && hh > 0.0 {
+        let corners = fit_radii(shadow_spread_radii(*radii, -shadow.spread), hw, hh);
+        effect::cut_corners(el().absolute(hx, hy).size(hw, hh).child(solid.absolute(-room - hx, -room - hy)), &corners, hw, hh, true)
+    } else {
+        solid
+    };
+    let around = el().absolute(x, y).size(w, h).child(around);
+    if shadow.blur > 0.0 { around.blur(box_shadow_sigma(shadow.blur)) } else { around }
+}
+
+/// What a box draws around its content.
+struct Shell {
+    radii: Radii,
+    fill: Option<Color>,
+    /// The width of each side, the color, and the dashes.
+    border: Option<([f32; 4], Color, Option<[f32; 2]>)>,
+    /// The border's sides differ, so each is drawn on its own.
+    sides: bool,
+    shadows: Vec<Shadow>,
+    layers: Vec<El>,
+    clips: bool,
+    /// The whole box is blurred, and nothing may be cut off along its edge after that.
+    soft: bool,
+}
+
+impl Shell {
+    /// Whether the box casts an outer shadow Rune gives other corners than CSS does: it adds the
+    /// whole spread to each radius, and only draws plain corners.
+    fn casts_apart(&self, w: f32, h: f32) -> bool {
+        self.shadows.iter().filter(|shadow| !shadow.inset).any(|shadow| {
+            plain_corners(&self.radii, w, h).is_none()
+                || shadow_spread_radii(self.radii, shadow.spread).iter().zip(&self.radii).any(|(grown, r)| r[0] > 0.0 && (grown[0] - (r[0] + shadow.spread).max(0.0)).abs() > 0.05)
+        })
+    }
+
+    /// Which elements around the box Rune may keep a blur of, by the shadows that reach out of it.
+    fn keep(&self, w: f32, h: f32) -> effect::Keep {
+        if self.casts_apart(w, h) {
+            effect::Keep::Never
+        } else if self.shadows.iter().any(|shadow| !shadow.inset) {
+            effect::Keep::Itself
+        } else {
+            effect::Keep::Any
+        }
+    }
+
+    /// Whether the box is drawn by several elements even without a border or content.
+    fn layered(&self, w: f32, h: f32) -> bool {
+        plain_corners(&self.radii, w, h).is_none() || self.casts_apart(w, h)
+    }
+
+    /// Draws the `w`×`h` box `e` with `content` in it. CSS stacks the color, the backgrounds, the
+    /// inner shadows, the border and the content in this order.
+    fn around(mut self, e: El, s: &ComputedStyle, w: f32, h: f32, content: Vec<El>) -> El {
+        let over = || el().absolute(0.0, 0.0).size(w, h);
+        let round = |e: El, radii: [f32; 4]| if radii.iter().any(|r| *r > 0.0) { e.corners(radii) } else { e };
+        if self.casts_apart(w, h) {
+            let hole = self.fill.is_none_or(|ink| ink.a < 1.0);
+            let (inner, outer): (Vec<_>, Vec<_>) = std::mem::take(&mut self.shadows).into_iter().partition(|shadow| shadow.inset);
+            self.shadows = inner;
+            let e = round(e, circular(&self.radii)).children(outer.iter().filter_map(|shadow| cast(shadow, &self.radii, w, h, hole)));
+            return e.child(self.around(over(), s, w, h, content));
+        }
+        let Self { radii, fill, border, sides, shadows, layers, clips, soft } = self;
+        let all = [s.border.top, s.border.right, s.border.bottom, s.border.left];
+        let inside @ [x, y, pw, ph] = padding_box([0.0, 0.0, w, h], s);
+        let inner_radii = inner_radii(radii, border_widths(s));
+        // The content cut off along the inside of the border.
+        let within = |content: Vec<El>| clipped(el().absolute(x, y).size(pw, ph).child(over().absolute(-x, -y).children(content)), &inner_radii, pw, ph);
+        let Some(corners) = plain_corners(&radii, w, h) else {
+            // Rune can't round this box, so its parts are cut off together. Cut one by one, each
+            // would show a little of the one below along the edge.
+            let within = |parts: Vec<El>| if parts.is_empty() || inside == [0.0, 0.0, w, h] { parts } else { vec![within(parts)] };
+            let line = border.filter(|(.., dash)| dash.is_none());
+            let mut coat = over().children(fill.map(|ink| over().fill(ink))).children(layers)
+                .children(within(shadows.iter().map(|shadow| inner_shadow(shadow, inside, &inner_radii)).collect()))
+                .children(line.map(|(widths, ink, _)| effect::around_hole(ink, widths, &inner_radii, w, h)));
+            let mut beyond = Vec::new();
+            if clips {
+                coat = coat.children(within(content));
+            } else {
+                beyond = content;
+            }
+            let mut e = round(e, circular(&radii)).child(clipped(coat, &radii, w, h));
+            if line.is_none() {
+                e = e.children(effect::border_layers(&all, &radii, w, h));
+            }
+            return outlined(e, s, &radii, w, h).children(beyond);
+        };
+        let round = |e: El| round(e, corners);
+        let (inner, outer): (Vec<_>, Vec<_>) = shadows.into_iter().partition(|shadow| shadow.inset);
+        // Rune draws an element's own border and inner shadows below its children, so where the
+        // backgrounds are children too, another element over them draws both. It also cuts the
+        // content off after it blurs an element, and along a border only when that is its own.
+        let above = !layers.is_empty() && (border.is_some() || !inner.is_empty());
+        let front = above || clips && (soft || sides);
+        let line = |mut e: El| {
+            for shadow in &inner {
+                e = e.shadow_outside().box_shadow(*shadow);
+            }
+            if let Some((widths, ink, dash)) = border {
+                e = e.border_sides(widths, ink);
+                if let Some([on, off]) = dash {
+                    e = e.border_dash(on, off);
+                }
+            }
+            e
+        };
+        let mut e = round(e);
+        if let Some(ink) = fill {
+            e = e.fill(ink);
+        }
+        for shadow in outer {
+            e = e.shadow_outside().box_shadow(shadow);
+        }
+        if !front && !sides {
+            e = line(e);
+            if clips {
+                e = e.clip_corners(corners);
+            }
+        }
+        e = e.children(layers);
+        if sides {
+            if !inner.is_empty() && pw > 0.0 && ph > 0.0 {
+                let inset_shadows = match plain_corners(&inner_radii, pw, ph) {
+                    Some(ic) => {
+                        let mut pad = el().absolute(x, y).size(pw, ph);
+                        if ic.iter().any(|r| *r > 0.0) {
+                            pad = pad.corners(ic);
+                        }
+                        for shadow in &inner {
+                            pad = pad.shadow_outside().box_shadow(*shadow);
+                        }
+                        pad
+                    }
+                    None => within(inner.iter().map(|shadow| inner_shadow(shadow, inside, &inner_radii)).collect()),
+                };
+                e = e.child(inset_shadows);
+            }
+            e = e.children(effect::border_layers(&all, &radii, w, h));
+        }
+        e = outlined(e, s, &radii, w, h);
+        match (front, sides, clips) {
+            (true, false, true) => e.child(line(round(over())).clip_corners(corners).children(content)),
+            (true, false, false) => e.child(line(round(over()))).children(content),
+            (true, true, true) => e.child(within(content)),
+            _ => e.children(content),
+        }
+    }
+}
+
+fn media_layer(frame: MediaFrame, w: f32, h: f32, radii: &Radii) -> El {
     let layer = el().size(w, h);
-    el().absolute(0.0, 0.0).size(w, h).clip_corners(radii).child(match frame {
+    clipped(el().absolute(0.0, 0.0).size(w, h).child(match frame {
         MediaFrame::Pixels(px) => layer.pixels_fit(&px, rune::SurfaceFit::Fill),
         MediaFrame::Shader(shader) => layer.fill(Color::BLACK).shader(shader.hide_while_compiling()),
-    })
+    }), radii, w, h)
 }
 
 fn outside(b: &LaidBox, [left, top, right, bottom]: [f32; 4]) -> bool {
@@ -1528,6 +1731,58 @@ fn outside(b: &LaidBox, [left, top, right, bottom]: [f32; 4]) -> bool {
 }
 
 impl Paint<'_> {
+    /// The color and the backgrounds of an inline element on one line.
+    fn chip(&self, Chip { rect: [x, y, w, h], padding, style: s }: &Chip) -> El {
+        el().absolute(*x, *y).size(*w, *h).children(self.coat(own_fill(s, *padding), s, *w, *h, *padding))
+    }
+
+    /// What a box paints below its content: `fill`, then its backgrounds, up to its corners.
+    fn coat(&self, fill: Option<sheet_css::Rgba>, s: &ComputedStyle, w: f32, h: f32, padding: [f32; 4]) -> Vec<El> {
+        let radii = corners_elliptical(s, w, h);
+        let corners = plain_corners(&radii, w, h);
+        let over = || el().absolute(0.0, 0.0).size(w, h);
+        let mut parts: Vec<_> = fill.map(|fill| over().corners(corners.unwrap_or_default()).fill(color(fill))).into_iter().collect();
+        if let Some(fx) = s.effects.as_deref() {
+            parts.extend(self.layers(background_layers(s, w, h, padding, fx), s, w, h, padding, &radii));
+        }
+        if corners.is_none() && !parts.is_empty() {
+            parts = vec![clipped(over().children(parts), &radii, w, h)];
+        }
+        parts
+    }
+
+    /// The backgrounds of a box, up to its corners when Rune can round those.
+    fn layers(&self, layers: Vec<Layer>, s: &ComputedStyle, w: f32, h: f32, padding: [f32; 4], radii: &Radii) -> Vec<El> {
+        let corners = plain_corners(radii, w, h).unwrap_or_default();
+        layers.into_iter().filter_map(|layer| draw_layer(layer, s, w, h, padding, corners, self.images)).collect()
+    }
+
+    /// The picture of an image element, inside its border and padding.
+    fn picture(&self, src: &str, s: &ComputedStyle, w: f32, h: f32, padding: [f32; 4]) -> El {
+        let [x, y, cw, ch] = area_box(BoxArea::Content, [0.0, 0.0, w, h], s, padding);
+        let frame = el().absolute(x, y).size(cw, ch);
+        let frame = match self.images.get(src) {
+            Some((px, natural)) => {
+                let [x, y, dw, dh] = object_fit_rect(s.object_fit, s.object_position, natural, cw, ch);
+                frame.child(el().absolute(x, y).size(dw, dh).pixels(&px))
+            }
+            // Loading, or broken: a quiet box the image's size, as a browser leaves.
+            None => frame.fill(Color::BLACK.alpha(0.06)),
+        };
+        clipped(frame, &inner_radii(corners_elliptical(s, w, h), content_insets(s, padding)), cw, ch)
+    }
+
+    /// Whether box `i` or anything in it draws pixels, which Rune's own brightness leaves alone.
+    fn holds_pictures(&self, i: usize) -> bool {
+        let b = &self.layout.boxes[i];
+        let node = &self.styled.nodes[b.styled];
+        matches!(b.content, Content::Image { .. } | Content::Svg)
+            || !b.anonymous && (node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE)
+                || node.style.background_images().iter().any(|image| matches!(image, Image::Url(_)))
+                || node.style.effects.as_deref().is_some_and(blends))
+            || b.children.iter().any(|&c| self.holds_pictures(c))
+    }
+
     fn skips_text(&self, i: usize) -> bool {
         matches!(self.skip, Some(Skip::Text(boxes)) if boxes.contains(&i))
     }
@@ -1639,14 +1894,13 @@ impl Paint<'_> {
         };
         // Short rows and narrow rails often contain the most distinctive controls.
         let recurse = depth == 0 || text_wrapper || (sw.max(sh) >= 10.0 && sw.min(sh) >= 4.0);
-        let fills_text = s.clips_to_text();
-        let fill = own_fill(s).filter(|_| !b.anonymous).map(color);
+        let fill = own_fill(s, b.padding).filter(|_| !b.anonymous).map(color);
         let border = (!b.anonymous).then(|| {
             sides.iter().find(|side| side.used_width() > 0.0 && side.color.is_visible()).map(|side| (widths, color(side.color)))
         }).flatten();
         let has_image = matches!(b.content, Content::Image { .. });
         let has_svg = matches!(b.content, Content::Svg);
-        let has_bg_layers = !b.anonymous && !fills_text && s.effects.as_deref().is_some_and(|fx| !fx.background_images.is_empty());
+        let has_bg_layers = !b.anonymous && has_layers(s, b.padding);
         let has_visual = fill.is_some() || border.is_some() || media.is_some() || has_image || has_svg || has_bg_layers;
         if depth > 0 && !recurse && !has_visual {
             return None;
@@ -1666,65 +1920,45 @@ impl Paint<'_> {
         if let Some(id) = id {
             e = e.key(id.to_owned());
         }
-        let radii = corners(s, w, h);
-        if !b.anonymous {
-            if radii.iter().any(|r| *r > 0.0) {
-                e = e.corners(radii);
-            }
-            if let Some(ink) = fill {
-                e = e.fill(ink);
-            }
-            if let Some((widths, ink)) = border {
-                e = e.border_sides(widths, ink);
-            }
-            if s.opacity < 0.999 {
-                e = if children.is_empty() && !has_svg { e.opacity(s.opacity) } else { e.layer_opacity(s.opacity) };
-            }
-            if depth == 0 && lod > 0.15 && let Some(fx) = s.effects.as_deref() {
-                // CSS puts the first shadow on top, Rune the last.
-                for sh in fx.shadows.iter().rev() {
-                    e = e.shadow_outside().box_shadow(Shadow {
-                        x: sh.x, y: sh.y, blur: sh.blur, spread: sh.spread,
-                        color: color(sh.color.resolve(s.color)), inset: sh.inset,
-                    });
-                }
-            }
-            e = outlined(effect::apply(e, s, w, h, self.images), s, radii, w, h);
-            if clips && !children.is_empty() {
-                e = e.clip_corners(radii);
-            }
-            if has_bg_layers && let Some(fx) = s.effects.as_deref() {
-                e = e.children(background_layers(s, w, h, fx).into_iter().filter_map(|layer| draw_layer(layer, s, w, h, radii, self.images)));
-            }
-        }
-        if let Some(px) = media {
-            e = e.child(media_layer(px, w, h, radii));
-        }
+        let radii = corners_elliptical(s, w, h);
+        let mut content = Vec::with_capacity(children.len() + 1);
+        content.extend(media.map(|px| media_layer(px, w, h, &radii)));
         if has_svg {
             let layer = el().absolute(0.0, 0.0).size(w, h);
-            e = e.child(match svg(self.doc, self.styled, b) {
-                Leaf::Svg(shape, _) => layer.shape(shape),
-                Leaf::Picture(px, _) => layer.pixels_fit(&px, rune::SurfaceFit::Fill),
+            content.push(match svg(self.doc, self.styled, b) {
+                Leaf::Svg(shape) => layer.shape(shape),
+                Leaf::Picture(px) => layer.pixels_fit(&px, rune::SurfaceFit::Fill),
                 Leaf::Field(..) => layer,
             });
         } else if let Content::Image { src } = &b.content {
-            let frame = el().absolute(0.0, 0.0).size(w, h).clip_corners(radii);
-            e = e.child(match self.images.get(src) {
-                Some((px, natural)) => {
-                    let [ix, iy, dw, dh] = fitted(s.object_fit, natural, w, h);
-                    frame.child(el().absolute(ix, iy).size(dw, dh).pixels(&px))
-                }
-                None => frame.fill(Color::BLACK.alpha(0.06)),
-            });
+            content.push(self.picture(src, s, w, h, b.padding));
         }
-        for child in children {
-            e = e.child(child);
-        }
+        let holds = !children.is_empty();
+        content.extend(children);
         // Separate near-black previews from the dark stage without tinting the artwork.
         if depth == 0 && sw.min(sh) >= 12. && border.is_none()
             && fill.is_some_and(|ink| ink.a > 0.95 && ink.luminance() < 0.025)
         {
-            e = e.child(el().absolute(0., 0.).size(w, h).corners(radii).border(0.6 / lod, Color::WHITE.alpha(0.15)));
+            let (line, over) = (0.6 / lod, el().absolute(0., 0.).size(w, h));
+            let ink = Color::WHITE.alpha(0.15);
+            content.push(match plain_corners(&radii, w, h) {
+                Some(radii) => over.corners(radii).border(line, ink),
+                None => effect::ring([line; 4], ink, &radii, w, h),
+            });
+        }
+        if b.anonymous {
+            e = e.children(content);
+        } else {
+            let fx = s.effects.as_deref();
+            let shell = Shell {
+                radii, fill, border: border.map(|(widths, ink)| (widths, ink, None)), sides: false,
+                shadows: fx.filter(|_| depth == 0 && lod > 0.15).map_or(Vec::new(), |fx| record::shadows(s, fx)),
+                layers: self.layers(fx.filter(|_| has_bg_layers).map_or(Vec::new(), |fx| background_layers(s, w, h, b.padding, fx)), s, w, h, b.padding, &radii),
+                clips: clips && holds, soft: false,
+            };
+            let effects = effect::Effects::new(s, true, effect::Keep::Never, || self.holds_pictures(i));
+            let layered = holds || has_svg || has_bg_layers || shell.layered(w, h);
+            e = effects.apply(shell.around(e, s, w, h, content), w, h, self.images, layered, el);
         }
         if let Some(id) = id {
             e = wrap(id, rect, clips, e);
@@ -1778,7 +2012,7 @@ impl Paint<'_> {
                 let mut e = base();
                 for (x, y, blur, shadow) in shadows {
                     let shadow = text_el(shadow, run, w, h, self.scale);
-                    e = e.child(el().absolute(x, y).size(w, h).blur(blur).child(shadow));
+                    e = e.child(el().absolute(x, y).size(w, h).blur(text_shadow_sigma(blur)).child(shadow));
                 }
                 return Some(e.child(text.absolute(0.0, 0.0)));
             }
@@ -1789,9 +2023,7 @@ impl Paint<'_> {
                 let [tx, ty, tw, th] = child.rect;
                 let text = self.text(text, run, b.children[0], tw, th);
                 let text = if let Some(px) = media {
-                    let radii = corners(s, w, h);
-                    let e = if radii.iter().any(|r| *r > 0.0) { base().corners(radii) } else { base() };
-                    e.child(media_layer(px, w, h, radii)).child(text.absolute(tx - x, ty - y))
+                    base().child(media_layer(px, w, h, &corners_elliptical(s, w, h))).child(text.absolute(tx - x, ty - y))
                 } else {
                     text.key(id.to_owned()).absolute(tx - parent[0], ty - parent[1])
                 };
@@ -1803,85 +2035,19 @@ impl Paint<'_> {
             }
             Op::Group(group) => group,
         };
-        let mut e = base();
         let radii = group.radii;
-        if !b.anonymous {
-            if radii.iter().any(|r| *r > 0.0) {
-                e = e.corners(radii);
+        let mut content = Vec::with_capacity(b.children.len() + 1);
+        content.extend(media.map(|px| media_layer(px, w, h, &radii)));
+        match group.leaf.map(|leaf| *leaf) {
+            Some(Leaf::Svg(shape)) => content.push(el().absolute(0.0, 0.0).size(w, h).shape(shape)),
+            Some(Leaf::Picture(px)) => content.push(el().absolute(0.0, 0.0).size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill)),
+            Some(Leaf::Field([left, top, inner, line], text)) => {
+                let Content::Field(run) = &b.content else { return None };
+                content.push(self.text(text, run, i, inner, line).absolute(left, top));
             }
-            if let Some(ink) = group.fill {
-                e = e.fill(ink);
-            }
-            if let Some((widths, ink, dash)) = group.border {
-                e = e.border_sides(widths, ink);
-                if let Some([on, off]) = dash {
-                    e = e.border_dash(on, off);
-                }
-            }
-            for shadow in group.shadows {
-                e = e.shadow_outside().box_shadow(shadow);
-            }
-            e = effect::apply(e, s, w, h, self.images);
-            if s.opacity < 0.999 {
-                e = if b.children.is_empty() && !matches!(b.content, Content::Svg) { e.opacity(s.opacity) } else { e.layer_opacity(s.opacity) };
-            }
-            if let Some(fx) = s.effects.as_deref() {
-                if fx.filter_blur > 0.0 {
-                    e = e.blur(fx.filter_blur);
-                }
-                if (fx.brightness - 1.0).abs() > 0.001 {
-                    e = e.brightness(fx.brightness);
-                }
-                if fx.backdrop_blur > 0.0 {
-                    e = e.backdrop_blur(fx.backdrop_blur);
-                }
-            }
-            if group.clips {
-                e = e.clip_corners(radii);
-            }
-            for layer in group.layers {
-                if let Some(layer) = draw_layer(layer, s, w, h, radii, self.images) {
-                    e = e.child(layer);
-                }
-            }
-            if group.sides {
-                e = effect::border_layers(&[s.border.top, s.border.right, s.border.bottom, s.border.left], radii, w, h).into_iter().fold(e, El::child);
-            }
-            e = outlined(e, s, radii, w, h);
-        }
-        if let Some(px) = media {
-            e = e.child(media_layer(px, w, h, radii));
-        }
-        if let Some(leaf) = group.leaf {
-            match *leaf {
-                Leaf::Svg(shape, shadows) => {
-                    let mut svg = el().size(w, h);
-                    for (x, y, alpha, blur, path) in shadows {
-                        svg = svg.child(el().absolute(x, y).size(w, h).shape(path).layer_opacity(alpha).blur(blur));
-                    }
-                    e = e.child(svg.child(el().absolute(0.0, 0.0).size(w, h).shape(shape)).absolute(0.0, 0.0));
-                }
-                Leaf::Picture(px, shadows) => {
-                    for (x, y, alpha, blur, shape) in shadows {
-                        e = e.child(el().absolute(x, y).size(w, h).pixels_fit(&shape, rune::SurfaceFit::Fill).layer_opacity(alpha).blur(blur));
-                    }
-                    e = e.child(el().absolute(0.0, 0.0).size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill));
-                }
-                Leaf::Field([left, top, inner, line], text) => {
-                    let Content::Field(run) = &b.content else { return None };
-                    e = e.child(self.text(text, run, i, inner, line).absolute(left, top));
-                }
-            }
-        } else if let Content::Image { src } = &b.content {
-            let frame = el().absolute(0.0, 0.0).size(w, h).clip_corners(radii);
-            e = e.child(match self.images.get(src) {
-                Some((px, natural)) => {
-                    let [x, y, dw, dh] = fitted(s.object_fit, natural, w, h);
-                    frame.child(el().absolute(x, y).size(dw, dh).pixels(&px))
-                }
-                // Loading, or broken: a quiet box the image's size, as a browser leaves.
-                None => frame.fill(Color::BLACK.alpha(0.06)),
-            });
+            None => if let Content::Image { src } = &b.content {
+                content.push(self.picture(src, s, w, h, b.padding));
+            },
         }
         let mut drawn = Vec::with_capacity(b.children.len());
         if let Some(frame) = frame {
@@ -1898,18 +2064,36 @@ impl Paint<'_> {
                 }
             }
         }
-        e = e.children(drawn);
+        content.append(&mut drawn);
         let wrapper = id.and_then(live);
-        if !b.anonymous && wrapper.is_none() && !b.unclipped_svg
-            && s.effects.as_deref().is_some_and(|fx| fx.filter_blur > 0.0 && fx.backdrop_blur <= 0.0)
-            && b.children.iter().all(|&child| {
-                let [left, top, right, bottom] = self.layout.boxes[child].paint_bounds;
-                left >= x && top >= y && right <= x + w && bottom <= y + h
-            })
-            && !self.holds_live(i, live)
-        {
-            e = e.cache();
-        }
+        let mut e = if b.anonymous {
+            base().children(content)
+        } else {
+            let layered = !b.children.is_empty() || matches!(b.content, Content::Svg) || !group.layers.is_empty();
+            let mut shell = Shell {
+                radii, fill: group.fill, border: group.border, sides: group.sides, shadows: group.shadows,
+                layers: self.layers(group.layers, s, w, h, b.padding, &radii), clips: group.clips, soft: false,
+            };
+            let still = wrapper.is_none() && !b.unclipped_svg
+                && s.effects.as_deref().is_some_and(|fx| fx.filter_blur() > 0.0 && fx.backdrop_blur <= 0.0)
+                && b.children.iter().all(|&child| {
+                    let [left, top, right, bottom] = self.layout.boxes[child].paint_bounds;
+                    left >= x && top >= y && right <= x + w && bottom <= y + h
+                })
+                && !self.holds_live(i, live);
+            let keep = if still { shell.keep(w, h) } else { effect::Keep::Never };
+            let effects = effect::Effects::new(s, false, keep, || self.holds_pictures(i));
+            let nested = effects.nested();
+            shell.soft = effects.soft();
+            let own = if nested { el().absolute(0.0, 0.0).size(w.max(0.0), h.max(0.0)) } else { base() };
+            let layered = layered || shell.layered(w, h);
+            let e = effects.apply(shell.around(own, s, w, h, content), w, h, self.images, layered, &base);
+            match s.backdrop_blur() {
+                // The outermost element is the one with something behind it.
+                blur if blur > 0.0 => (if nested { e.corners(circular(&radii)) } else { e }).backdrop_blur(blur),
+                _ => e,
+            }
+        };
         if let Some(id) = id {
             e = wrap(id, rect, group.clips, e);
         }

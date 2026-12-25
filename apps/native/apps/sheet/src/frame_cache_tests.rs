@@ -33,6 +33,29 @@ fn backdrop_requires_an_opaque_clipped_root() {
 }
 
 #[test]
+fn a_background_that_ends_inside_the_frame_is_no_opaque_backdrop() {
+    let glass = "<aside style='margin:16px;width:305px;height:172px;backdrop-filter:blur(16px)'>Glass</aside>";
+    let cached = |css: &str| fixture(css, glass, false);
+    // Frames behind this one show through what its color leaves clear.
+    assert!(cached("padding:24px;background:white"));
+    assert!(!cached("padding:24px;background:white content-box"));
+    assert!(!cached("padding:0 0 1px;background:white content-box"));
+    assert!(!cached("padding:10%;background:white content-box"), "padding of a percentage counts too");
+    assert!(!cached("border:4px dashed black;background:white content-box"));
+    assert!(!cached("border:4px dashed black;background:white padding-box"));
+    assert!(!cached("border:4px solid #0008;background:white padding-box"));
+    assert!(!cached("background:white text"));
+    assert!(!cached("padding:24px;background:linear-gradient(red,blue), white content-box"), "the color ends where the lowest layer does");
+    // Nothing of these is clear.
+    assert!(cached("background:white content-box"));
+    assert!(cached("padding:24px;background:white padding-box"));
+    assert!(cached("border:4px dashed black;padding:24px;background:white"));
+    assert!(cached("border:4px solid black;background:white padding-box"));
+    assert!(cached("padding:24px;background:linear-gradient(red,blue) content-box, white"));
+    assert!(cached("padding:24px;background:linear-gradient(red,blue) text, white"));
+}
+
+#[test]
 fn backdrop_must_be_inset_from_every_frame_edge() {
     let inset = |left, top, right, bottom| {
         let glass = format!("<aside style='position:absolute;left:{left}px;top:{top}px;right:{right}px;bottom:{bottom}px;backdrop-filter:blur(16px)'>Glass</aside>");

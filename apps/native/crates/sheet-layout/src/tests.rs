@@ -244,3 +244,24 @@ fn an_inline_block_takes_a_percentage_of_its_containers_height() {
     // A block below the inline content keeps its place.
     assert_eq!(named("below")[1] - named("mixed")[1], named("half")[3]);
 }
+
+#[test]
+fn a_box_keeps_the_padding_its_percentages_resolve_to() {
+    let json = r##"{
+      "model":"web","schemaVersion":3,"id":"d","name":"Padding",
+      "nodes":{
+        "frame":{"kind":"element","id":"frame","parentId":null,"order":1,"namespace":"html","tag":"div","attributes":{},"styles":{"position":"relative","width":"200px","height":"90px"}},
+        "a":{"kind":"element","id":"a","parentId":"frame","order":1,"namespace":"html","tag":"div","attributes":{},"styles":{"width":"50px","height":"20px","padding":"10% 5px 2.5px 5%"}},
+        "plain":{"kind":"element","id":"plain","parentId":"frame","order":2,"namespace":"html","tag":"div","attributes":{},"styles":{"height":"10px"}},
+        "out":{"kind":"element","id":"out","parentId":"frame","order":3,"namespace":"html","tag":"div","attributes":{},"styles":{"position":"absolute","width":"50px","height":"20px","padding":"1%"}},
+        "pic":{"kind":"element","id":"pic","parentId":"frame","order":4,"namespace":"html","tag":"img","attributes":{"src":"asset:a"},"styles":{"display":"block","width":"50px","height":"20px","padding":"0 25%"}}
+      },
+      "roots":["frame"],"stylesheets":{},"stylesheetOrder":[],"components":{},"instances":{},"metadata":{"createdAt":0,"updatedAt":0}
+    }"##;
+    let (_, l) = lay(json);
+    let padding = |id: &str| l.boxes[l.by_node[id]].padding;
+    // All four sides are of the width of the box around it, not of its own or of any height.
+    assert_eq!(padding("a"), [20.0, 5.0, 2.5, 10.0]);
+    assert_eq!((padding("plain"), padding("pic")), ([0.0; 4], [0.0, 50.0, 0.0, 50.0]));
+    assert_eq!(padding("out"), [2.0; 4]);
+}

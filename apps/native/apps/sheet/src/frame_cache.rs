@@ -206,7 +206,8 @@ pub(crate) fn eligible(paint: &Paint<'_>, root: usize) -> bool {
     }
     let [rx, ry, rw, rh] = b.rect;
     let opaque_backdrop = clips(style) && style.background_color.a >= 0.999 && style.opacity >= 0.999
-        && style.radius.iter().all(|r| r.fixed() == Some(0.0));
+        && sheet_render::paint::color_fills_box(style, b.padding)
+        && style.radius.iter().flatten().all(|r| r.fixed() == Some(0.0));
     let (mut backdrop, mut blur, mut image) = (false, false, false);
     let mut stack = vec![(root, false)];
     while let Some((i, mut moved)) = stack.pop() {
@@ -235,7 +236,7 @@ pub(crate) fn eligible(paint: &Paint<'_>, root: usize) -> bool {
                     }
                     backdrop = true;
                 }
-                blur |= fx.filter_blur > 0.0;
+                blur |= fx.filter_blur() > 0.0;
             }
         }
         image |= matches!(b.content, Content::Image { .. });

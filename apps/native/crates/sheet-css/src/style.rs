@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::color::{ColorValue, Rgba, parse_color};
 use crate::length::{Length, Units, parse_length};
-use crate::paint::{Blend, ClipShape, ColorFilter, Image, Shadow, Transform, parse_blend, parse_clip, parse_color_filters, parse_image_layers, parse_position, parse_shadows, parse_transforms};
+use crate::paint::{BackgroundClip, Blend, BoxArea, ClipShape, ColorFilter, FilterOp, Image, Shadow, Transform, is_position, parse_blend, parse_clip, parse_filter, parse_image_layers, parse_position, parse_shadows, parse_transforms};
 use crate::tokens::split_ws;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -541,21 +541,25 @@ pub struct EffectsStyle {
     pub background_images: Vec<Image>,
     /// The CSS layer each of those images is: `none` paints nothing but still counts as a layer.
     pub background_layers: Vec<usize>,
-    /// `background-clip: text`: the background fills the letters instead of the box.
-    pub clip_text: bool,
+    /// How many layers `background-image` names, each `none` included.
+    pub background_layer_count: usize,
     /// `background-size` per layer, raw (the paint pass resolves it against the box).
     pub background_size: Vec<String>,
     /// `background-position` per layer.
     pub background_position: Vec<[Length; 2]>,
     /// `background-repeat` per layer.
     pub background_repeat: Vec<BackgroundRepeat>,
+    /// `background-origin` per layer: the box its position and size are measured in.
+    pub background_origin: Vec<BoxArea>,
+    /// `background-clip` per layer. The color follows the lowest layer's.
+    pub background_clip: Vec<BackgroundClip>,
     /// `background-blend-mode` per layer. Empty when every layer simply covers the ones below.
     pub background_blend: Vec<Blend>,
     pub outline: Border,
     pub outline_offset: f32,
     pub blend: Blend,
-    /// `filter`'s color steps when there is more to them than one `brightness()`.
-    pub color_filters: Vec<ColorFilter>,
+    /// The functions of `filter` in order: each works on what the ones before it drew.
+    pub filter: Vec<FilterOp>,
     pub clip: Option<ClipShape>,
     pub mask_images: Vec<Image>,
     /// Which CSS layer each mask picture is, where a `none` still counts as one.
@@ -565,13 +569,8 @@ pub struct EffectsStyle {
     pub mask_repeat: Vec<BackgroundRepeat>,
     pub shadows: Vec<Shadow>,
     pub text_shadows: Vec<Shadow>,
-    /// `filter: drop-shadow(…)` layers, drawn under the shape itself.
-    pub drop_shadows: Vec<Shadow>,
     pub transforms: Vec<Transform>,
     pub transform_origin: [Length; 2],
-    pub filter_blur: f32,
-    /// `filter: brightness(…)` as a factor; 1 leaves colours unchanged.
-    pub brightness: f32,
     pub backdrop_blur: f32,
 }
 
@@ -580,16 +579,18 @@ impl Default for EffectsStyle {
         Self {
             background_images: Vec::new(),
             background_layers: Vec::new(),
-            clip_text: false,
+            background_layer_count: 1,
             background_size: Vec::new(),
             background_position: Vec::new(),
             background_repeat: Vec::new(),
+            background_origin: Vec::new(),
+            background_clip: Vec::new(),
             background_blend: Vec::new(),
             // `medium`; its color starts as the text's once that is known.
             outline: Border { width: 3.0, ..Border::NONE },
             outline_offset: 0.0,
             blend: Blend::Normal,
-            color_filters: Vec::new(),
+            filter: Vec::new(),
             clip: None,
             mask_images: Vec::new(),
             mask_layers: Vec::new(),
@@ -598,11 +599,8 @@ impl Default for EffectsStyle {
             mask_repeat: Vec::new(),
             shadows: Vec::new(),
             text_shadows: Vec::new(),
-            drop_shadows: Vec::new(),
             transforms: Vec::new(),
             transform_origin: [Length::pct(50.0); 2],
-            filter_blur: 0.0,
-            brightness: 1.0,
             backdrop_blur: 0.0,
         }
     }
@@ -610,7 +608,7 @@ impl Default for EffectsStyle {
 
 impl EffectsStyle {
     /// The CSS layer the painted image at `index` is.
-    fn background_layer(&self, index: usize) -> usize {
+    pub fn background_layer(&self, index: usize) -> usize {
         self.background_layers.get(index).copied().unwrap_or(index)
     }
 
@@ -629,6 +627,61 @@ impl EffectsStyle {
             self.background_repeat[self.background_layer(index) % self.background_repeat.len()]
         }
     }
+
+    /// The `background-origin` of the CSS layer `layer`.
+    pub fn background_origin_for(&self, layer: usize) -> BoxArea {
+        if self.background_origin.is_empty() { BoxArea::Padding } else { self.background_origin[layer % self.background_origin.len()] }
+    }
+
+    /// The `background-clip` of the CSS layer `layer`.
+    pub fn background_clip_for(&self, layer: usize) -> BackgroundClip {
+        if self.background_clip.is_empty() { BackgroundClip::Box(BoxArea::Border) } else { self.background_clip[layer % self.background_clip.len()] }
+    }
+
+    /// The `background-clip` of the painted image at `index`.
+    pub fn image_clip(&self, index: usize) -> BackgroundClip {
+        self.background_clip_for(self.background_layer(index))
+    }
+
+    /// Whether a background image shows in the box around the letters, not only in them.
+    pub fn has_box_image(&self) -> bool {
+        (0..self.background_images.len()).any(|index| self.image_clip(index) != BackgroundClip::Text)
+    }
+
+    /// The `background-clip` of the background color, which the lowest layer sets.
+    pub fn color_clip(&self) -> BackgroundClip {
+        self.background_clip_for(self.background_layer_count.saturating_sub(1))
+    }
+
+    /// The lowest CSS layer that shows only in the letters.
+    pub fn lowest_text_layer(&self) -> Option<usize> {
+        (0..self.background_layer_count.max(1)).rev().find(|&layer| self.background_clip_for(layer) == BackgroundClip::Text)
+    }
+
+    /// The standard deviation of `filter`'s blurs, taken together.
+    pub fn filter_blur(&self) -> f32 {
+        self.filter.iter().fold(0.0, |all, op| if let FilterOp::Blur(v) = op { all.hypot(*v) } else { all })
+    }
+
+    /// `filter: brightness(…)` as a factor when it is the only color step; else 1, which leaves
+    /// colors unchanged.
+    pub fn brightness(&self) -> f32 {
+        let mut steps = self.color_filters();
+        match (steps.next(), steps.next()) {
+            (Some(ColorFilter::Brightness(factor)), None) => factor,
+            _ => 1.0,
+        }
+    }
+
+    /// `filter`'s color steps in order.
+    pub fn color_filters(&self) -> impl Iterator<Item = ColorFilter> + '_ {
+        self.filter.iter().filter_map(|op| if let FilterOp::Color(step) = op { Some(*step) } else { None })
+    }
+
+    /// `filter`'s drop shadows in order.
+    pub fn drop_shadows(&self) -> impl Iterator<Item = Shadow> + '_ {
+        self.filter.iter().filter_map(|op| if let FilterOp::DropShadow(shadow) = op { Some(*shadow) } else { None })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -646,8 +699,9 @@ pub struct ComputedStyle {
     pub margin: Edges<Length>,
     pub padding: Edges<Length>,
     pub border: Edges<Border>,
-    /// Corner radii: top-left, top-right, bottom-right, bottom-left.
-    pub radius: [Length; 4],
+    /// Corner radii, the horizontal and then the vertical one: top-left, top-right, bottom-right,
+    /// bottom-left. Percentages are of the box's width and height.
+    pub radius: [[Length; 2]; 4],
     pub box_sizing_border: bool,
 
     pub flex_direction: FlexDirection,
@@ -676,6 +730,8 @@ pub struct ComputedStyle {
     pub background_color: Rgba,
     pub effects: Option<Box<EffectsStyle>>,
     pub object_fit: ObjectFit,
+    /// Where `object-fit` puts the picture: percentages are of the space left over.
+    pub object_position: [Length; 2],
 
     // Inherited.
     pub color: Rgba,
@@ -727,7 +783,7 @@ impl ComputedStyle {
             margin: Edges { top: Length::ZERO, right: Length::ZERO, bottom: Length::ZERO, left: Length::ZERO },
             padding: Edges { top: Length::ZERO, right: Length::ZERO, bottom: Length::ZERO, left: Length::ZERO },
             border: Edges::default(),
-            radius: [Length::ZERO; 4],
+            radius: [[Length::ZERO; 2]; 4],
             box_sizing_border: false,
             flex_direction: FlexDirection::Row,
             flex_wrap: Wrap::NoWrap,
@@ -753,6 +809,7 @@ impl ComputedStyle {
             background_color: Rgba::TRANSPARENT,
             effects: None,
             object_fit: ObjectFit::Fill,
+            object_position: [Length::pct(50.0); 2],
             color: Rgba::BLACK,
             font_size: 16.0,
             font_weight: 400.0,
@@ -811,18 +868,18 @@ impl ComputedStyle {
     }
 
     #[inline]
-    pub fn drop_shadows(&self) -> &[Shadow] {
-        self.effects.as_deref().map_or(&[], |e| &e.drop_shadows)
+    pub fn drop_shadows(&self) -> Vec<Shadow> {
+        self.effects.as_deref().map_or(Vec::new(), |e| e.drop_shadows().collect())
     }
 
     #[inline]
     pub fn filter_blur(&self) -> f32 {
-        self.effects.as_deref().map_or(0.0, |e| e.filter_blur)
+        self.effects.as_deref().map_or(0.0, EffectsStyle::filter_blur)
     }
 
     #[inline]
     pub fn brightness(&self) -> f32 {
-        self.effects.as_deref().map_or(1.0, |e| e.brightness)
+        self.effects.as_deref().map_or(1.0, EffectsStyle::brightness)
     }
 
     #[inline]
@@ -830,9 +887,21 @@ impl ComputedStyle {
         self.effects.as_deref().map_or(0.0, |e| e.backdrop_blur)
     }
 
+    /// Whether part of the background shows only in the letters.
     #[inline]
     pub fn clips_to_text(&self) -> bool {
-        self.effects.as_deref().is_some_and(|e| e.clip_text)
+        self.effects.as_deref().is_some_and(|e| e.lowest_text_layer().is_some())
+    }
+
+    /// Where the background color shows.
+    #[inline]
+    pub fn color_clip(&self) -> BackgroundClip {
+        self.effects.as_deref().map_or(BackgroundClip::Box(BoxArea::Border), EffectsStyle::color_clip)
+    }
+
+    /// The background color behind the letters, which is not one that only fills them.
+    pub fn box_color(&self) -> Option<Rgba> {
+        (self.background_color.is_visible() && self.color_clip() != BackgroundClip::Text).then_some(self.background_color)
     }
 
     fn set_text(&mut self, change: impl FnOnce(&mut TextDetail)) {
@@ -1238,9 +1307,11 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     "border-bottom-right-radius" => 2,
                     _ => 3,
                 };
-                let first = split_ws(v).first().copied().unwrap_or(v);
-                if let Some(l) = len(first) {
-                    s.radius[i] = l;
+                let radii = split_ws(v).into_iter().map(|w| len(w).filter(|l| matches!(l, Length::Calc { .. }) && !crate::length::negative_literal(w))).collect::<Option<Vec<_>>>();
+                match radii.as_deref() {
+                    Some(&[r]) => s.radius[i] = [r; 2],
+                    Some(&[x, y]) => s.radius[i] = [x, y],
+                    _ => {}
                 }
             }
             "box-sizing" => s.box_sizing_border = lower == "border-box",
@@ -1310,10 +1381,12 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             "background-color" => s.background_color = color(v).unwrap_or(s.background_color),
             "background-image" => {
                 let (layers, imgs): (Vec<_>, Vec<_>) = parse_image_layers(v).into_iter().unzip();
-                if !imgs.is_empty() || s.effects.is_some() {
+                let count = crate::tokens::split_top(v, ',').len().max(1);
+                if !imgs.is_empty() || count > 1 || s.effects.is_some() {
                     let effects = s.effects_mut();
                     effects.background_images = imgs;
                     effects.background_layers = layers;
+                    effects.background_layer_count = count;
                 }
             }
             "background-size" => {
@@ -1326,7 +1399,7 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     s.effects_mut().background_size = sizes;
                 }
             }
-            "background-repeat" | "mask-repeat" | "-webkit-mask-repeat" => {
+            "background-repeat" | "mask-repeat" => {
                 let repeats = crate::tokens::split_top(&lower, ',').into_iter().map(BackgroundRepeat::parse).collect::<Option<Vec<_>>>();
                 // A plain `background` sets the initial value, which adds no effects to a box without any.
                 if let Some(repeats) = repeats.filter(|r| !r.is_empty() && (s.effects.is_some() || lower != "repeat")) {
@@ -1334,20 +1407,26 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     if name == "background-repeat" { fx.background_repeat = repeats } else { fx.mask_repeat = repeats }
                 }
             }
-            "background-position" | "mask-position" | "-webkit-mask-position" | "mask-size" | "-webkit-mask-size" => {
+            "background-origin" => {
+                let areas = crate::tokens::split_top(&lower, ',').into_iter().map(BoxArea::parse).collect::<Option<Vec<_>>>();
+                if let Some(areas) = areas.filter(|areas| s.effects.is_some() || areas.iter().any(|area| *area != BoxArea::Padding)) {
+                    s.effects_mut().background_origin = areas;
+                }
+            }
+            "background-position" | "mask-position" | "mask-size" => {
                 // The initial value, which a plain `background` sets, adds no effects to a box without any.
                 if s.effects.is_none() && matches!(lower_str, "0% 0%" | "auto") {
                     continue;
                 }
                 let layers = crate::tokens::split_top(v, ',');
                 let fx = s.effects_mut();
-                match name.trim_start_matches("-webkit-") {
+                match name {
                     "background-position" => fx.background_position = layers.into_iter().map(|l| parse_position(l, &u)).collect(),
                     "mask-position" => fx.mask_position = layers.into_iter().map(|l| parse_position(l, &u)).collect(),
                     _ => fx.mask_size = layers.into_iter().map(str::to_owned).collect(),
                 }
             }
-            "mask-image" | "-webkit-mask-image" => {
+            "mask-image" => {
                 let (layers, images): (Vec<_>, Vec<_>) = parse_image_layers(v).into_iter().unzip();
                 if !images.is_empty() || s.effects.is_some() {
                     let fx = s.effects_mut();
@@ -1431,41 +1510,19 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
                     s.effects_mut().transform_origin = o;
                 }
             }
-            "filter" | "backdrop-filter" | "-webkit-backdrop-filter" => {
-                let blur = split_ws(v).into_iter().find_map(|f| {
-                    let (n, body) = crate::tokens::function(f)?;
-                    if n == "blur" { len(body).and_then(|l| l.fixed()) } else { None }
-                });
-                if name == "filter" {
-                    let fb = blur.unwrap_or(0.0);
-                    let mut steps = parse_color_filters(v);
-                    let br = match steps.as_slice() {
-                        [ColorFilter::Brightness(b)] => *b,
-                        _ => 1.0,
-                    };
-                    if br != 1.0 {
-                        steps.clear();
-                    }
-                    let ds: Vec<Shadow> = split_ws(v)
-                        .into_iter()
-                        .filter_map(crate::tokens::function)
-                        .filter(|(name, _)| name == "drop-shadow")
-                        .filter_map(|(_, body)| crate::paint::parse_drop_shadow(body, &u))
-                        .collect();
-                    if fb != 0.0 || br != 1.0 || !ds.is_empty() || !steps.is_empty() || s.effects.is_some() {
-                        let fx = s.effects_mut();
-                        fx.filter_blur = fb;
-                        fx.brightness = br;
-                        fx.color_filters = steps;
-                        fx.drop_shadows = ds;
-                    }
-                } else {
-                    let bb = blur.unwrap_or(0.0);
-                    if bb != 0.0 || s.effects.is_some() {
-                        s.effects_mut().backdrop_blur = bb;
-                    }
+            "filter" => {
+                let filter = parse_filter(v, &u);
+                if !filter.is_empty() || s.effects.is_some() {
+                    s.effects_mut().filter = filter;
                 }
             }
+            "backdrop-filter" | "-webkit-backdrop-filter" => {
+                let blur = parse_filter(v, &u).into_iter().find_map(|op| if let FilterOp::Blur(v) = op { Some(v) } else { None }).unwrap_or(0.0);
+                if blur != 0.0 || s.effects.is_some() {
+                    s.effects_mut().backdrop_blur = blur;
+                }
+            }
+            "object-position" if is_position(v, &u) => s.object_position = parse_position(v, &u),
             "object-fit" => {
                 s.object_fit = match lower.as_ref() {
                     "contain" => ObjectFit::Contain,
@@ -1560,10 +1617,10 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
             "text-decoration-color" => { let to = ink(v); s.set_text(|t| t.line.color = to) }
             "text-decoration-thickness" => { let to = len(v).and_then(|l| l.resolve(s.font_size)); s.set_text(|t| t.line.thickness = to) }
             "text-underline-offset" => { let to = len(v).and_then(|l| l.resolve(s.font_size)); s.set_text(|t| t.line.offset = to) }
-            "background-clip" | "-webkit-background-clip" => {
-                let clip = lower.split(',').any(|part| part.trim() == "text");
-                if clip || s.clips_to_text() {
-                    s.effects_mut().clip_text = clip;
+            "background-clip" => {
+                let clips = crate::tokens::split_top(&lower, ',').into_iter().map(BackgroundClip::parse).collect::<Option<Vec<_>>>();
+                if let Some(clips) = clips.filter(|clips| s.effects.is_some() || clips.iter().any(|clip| *clip != BackgroundClip::Box(BoxArea::Border))) {
+                    s.effects_mut().background_clip = clips;
                 }
             }
             "text-wrap-style" => { let to = lower == "balance"; s.set_text(|t| t.balance = to) }
@@ -1645,15 +1702,16 @@ pub(crate) fn compute_slice(declared: &[(String, String)], parent: &ComputedStyl
 fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
     match name {
         "background-color" => s.background_color = p.background_color,
+        "object-fit" => s.object_fit = p.object_fit,
+        "object-position" => s.object_position = p.object_position,
         "background-repeat" => {
             let repeats = p.effects.as_deref().map(|e| e.background_repeat.clone()).unwrap_or_default();
             if !repeats.is_empty() || s.effects.is_some() {
                 s.effects_mut().background_repeat = repeats;
             }
         }
-        "background-image" | "background-size" | "background-position" | "background-blend-mode" | "mix-blend-mode" | "clip-path" | "-webkit-clip-path" | "outline-width" | "outline-style"
-        | "outline-color" | "outline-offset" | "mask-image" | "-webkit-mask-image" | "mask-size" | "-webkit-mask-size" | "mask-position"
-        | "-webkit-mask-position" | "mask-repeat" | "-webkit-mask-repeat"
+        "background-image" | "background-size" | "background-position" | "background-origin" | "background-clip" | "background-blend-mode" | "mix-blend-mode" | "filter"
+        | "clip-path" | "-webkit-clip-path" | "outline-width" | "outline-style" | "outline-color" | "outline-offset" | "mask-image" | "mask-size" | "mask-position" | "mask-repeat"
             if s.effects.is_some() || p.effects.is_some() =>
         {
             let from = p.effects.clone().unwrap_or_default();
@@ -1662,10 +1720,14 @@ fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, name: &str) {
                 "background-image" => {
                     fx.background_images = from.background_images.clone();
                     fx.background_layers = from.background_layers.clone();
+                    fx.background_layer_count = from.background_layer_count;
                 }
                 "background-size" => fx.background_size = from.background_size.clone(),
                 "background-position" => fx.background_position = from.background_position.clone(),
+                "background-origin" => fx.background_origin = from.background_origin.clone(),
+                "background-clip" => fx.background_clip = from.background_clip.clone(),
                 "background-blend-mode" => fx.background_blend = from.background_blend.clone(),
+                "filter" => fx.filter = from.filter.clone(),
                 "mix-blend-mode" => fx.blend = from.blend,
                 "clip-path" => fx.clip = from.clip.clone(),
                 "outline-width" => fx.outline.width = from.outline.width,

@@ -6,6 +6,7 @@
 pub mod annotations;
 pub mod capture;
 mod comparison;
+pub mod css_geom;
 pub mod device;
 pub mod fonts;
 mod image_issues;

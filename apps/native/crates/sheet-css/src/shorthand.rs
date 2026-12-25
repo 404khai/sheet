@@ -1,22 +1,23 @@
 //! Shorthands into longhands, after `var()` substitution.
 
+use std::borrow::Cow;
+
 use crate::color::parse_color;
 use crate::length::{Length, Units, parse_length};
-use crate::tokens::{function, split_top, split_ws};
-
-fn four(v: &str) -> Option<[String; 4]> {
-    let p = split_ws(v);
-    let s = |i: usize| p[i].to_owned();
-    Some(match p.len() {
-        1 => [s(0), s(0), s(0), s(0)],
-        2 => [s(0), s(1), s(0), s(1)],
-        3 => [s(0), s(1), s(2), s(1)],
-        4 => [s(0), s(1), s(2), s(3)],
-        _ => return None,
-    })
-}
+use crate::paint::BoxArea;
+use crate::tokens::{corner_radii, four, function, split_top, split_ws};
 
 const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+
+/// The longhands of a `border-radius`: one radius for a round corner, two for an elliptical one.
+fn corner_longhands(v: &str) -> Option<[(&'static str, Cow<'_, str>); 4]> {
+    let names = ["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"];
+    let radii = corner_radii(v)?;
+    Some(std::array::from_fn(|i| {
+        let [x, y] = radii[i];
+        (names[i], if x == y { Cow::Borrowed(x) } else { Cow::Owned(format!("{x} {y}")) })
+    }))
+}
 
 fn is_border_style(s: &str) -> bool {
     matches!(s, "none" | "hidden" | "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset")
@@ -78,7 +79,6 @@ fn is_shorthand(name: &str) -> bool {
             | "grid-row"
             | "background"
             | "mask"
-            | "-webkit-mask"
             | "font"
             | "text-decoration"
             | "-webkit-text-stroke"
@@ -104,9 +104,24 @@ fn is_shorthand(name: &str) -> bool {
     )
 }
 
+/// The property `name` is another name for: the prefixed ones a shorthand sets go by the standard
+/// one, so the shorthand and the longhand reset each other.
+fn standard_name(name: &str) -> &str {
+    let standard = name.strip_prefix("-webkit-");
+    standard.filter(|n| matches!(*n, "background-clip" | "mask" | "mask-image" | "mask-position" | "mask-size" | "mask-repeat")).unwrap_or(name)
+}
+
+/// Where the declaration of `name` goes in a block. Blocks are kept by name, which puts
+/// `border-bottom-left-radius` ahead of `border-radius`; a longhand beside its shorthand counts
+/// over it, so every shorthand goes first.
+pub fn declaration_order(name: &str) -> (bool, &str) {
+    let name = standard_name(name);
+    (!is_shorthand(name), name)
+}
+
 /// Expands `name: value` into `emit(longhand, value)` with zero allocations for non-shorthands.
 pub fn expand_into(name: &str, value: &str, mut emit: impl FnMut(&str, &str)) {
-    let v = value.trim();
+    let (name, v) = (standard_name(name), value.trim());
     if !is_shorthand(name) {
         emit(name, v);
         return;
@@ -166,39 +181,14 @@ pub fn expand_into(name: &str, value: &str, mut emit: impl FnMut(&str, &str)) {
                 }
                 return;
             }
-            let p = split_ws(v);
-            let vals = match p.len() {
-                1 => [p[0], p[0], p[0], p[0]],
-                2 => [p[0], p[1], p[0], p[1]],
-                3 => [p[0], p[1], p[2], p[1]],
-                4 => [p[0], p[1], p[2], p[3]],
-                _ => return,
-            };
-            for (k, val) in keys.into_iter().zip(vals) {
+            for (k, val) in keys.into_iter().zip(four(&split_ws(v)).into_iter().flatten()) {
                 emit(k, val);
             }
             return;
         }
         "border-radius" => {
-            let h = split_top(v, '/').into_iter().next().unwrap_or(v);
-            let p = split_ws(h);
-            let vals = match p.len() {
-                1 => [p[0], p[0], p[0], p[0]],
-                2 => [p[0], p[1], p[0], p[1]],
-                3 => [p[0], p[1], p[2], p[1]],
-                4 => [p[0], p[1], p[2], p[3]],
-                _ => return,
-            };
-            for (k, val) in [
-                "border-top-left-radius",
-                "border-top-right-radius",
-                "border-bottom-right-radius",
-                "border-bottom-left-radius",
-            ]
-            .into_iter()
-            .zip(vals)
-            {
-                emit(k, val);
+            for (k, val) in corner_longhands(v).into_iter().flatten() {
+                emit(k, &val);
             }
             return;
         }
@@ -211,7 +201,7 @@ pub fn expand_into(name: &str, value: &str, mut emit: impl FnMut(&str, &str)) {
 
 /// Expands `name: value` into longhands; anything that is not a shorthand passes through.
 pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
-    let v = value.trim();
+    let (name, v) = (standard_name(name), value.trim());
     let one = |n: &str, v: &str| vec![(n.to_owned(), v.to_owned())];
     let lower = v.to_ascii_lowercase();
     let global = matches!(lower.as_str(), "inherit" | "initial" | "unset" | "revert");
@@ -219,8 +209,8 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
         if global {
             return SIDES.iter().map(|s| (format!("{prefix}{s}{suffix}"), v.to_owned())).collect();
         }
-        match four(v) {
-            Some(vals) => SIDES.iter().zip(vals).map(|(s, x)| (format!("{prefix}{s}{suffix}"), x)).collect(),
+        match four(&split_ws(v)) {
+            Some(vals) => SIDES.iter().zip(vals).map(|(s, x)| (format!("{prefix}{s}{suffix}"), x.to_owned())).collect(),
             None => Vec::new(),
         }
     };
@@ -251,19 +241,7 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
                 })
                 .collect()
         }
-        "border-radius" => {
-            // Elliptical radii (`a / b`) take the horizontal part.
-            let h = split_top(v, '/').into_iter().next().unwrap_or(v);
-            match four(h) {
-                Some([a, b, c, d]) => vec![
-                    ("border-top-left-radius".into(), a),
-                    ("border-top-right-radius".into(), b),
-                    ("border-bottom-right-radius".into(), c),
-                    ("border-bottom-left-radius".into(), d),
-                ],
-                None => Vec::new(),
-            }
-        }
+        "border-radius" => corner_longhands(v).into_iter().flatten().map(|(k, v)| (k.to_owned(), v.into_owned())).collect(),
         "gap" | "grid-gap" => {
             let p = split_ws(v);
             match p.len() {
@@ -330,13 +308,13 @@ pub fn expand(name: &str, value: &str) -> Vec<(String, String)> {
             let end = p.get(1).copied().unwrap_or("auto");
             vec![(format!("{name}-start"), start.into()), (format!("{name}-end"), end.into())]
         }
-        "background" if global => ["color", "image", "position", "repeat", "size"].map(|part| (format!("background-{part}"), v.to_owned())).to_vec(),
+        "background" if global => ["color", "image", "position", "repeat", "size", "origin", "clip"].map(|part| (format!("background-{part}"), v.to_owned())).to_vec(),
         "background" => background(v),
-        "mask" | "-webkit-mask" if global => ["image", "position", "size", "repeat"].map(|part| (format!("mask-{part}"), v.to_owned())).to_vec(),
+        "mask" if global => ["image", "position", "size", "repeat"].map(|part| (format!("mask-{part}"), v.to_owned())).to_vec(),
         "-webkit-text-stroke" if global => ["width", "color"].map(|part| (format!("-webkit-text-stroke-{part}"), v.to_owned())).to_vec(),
-        "mask" | "-webkit-mask" => {
+        "mask" => {
             background(v).into_iter().filter_map(|(k, v)| {
-                let part = k.strip_prefix("background-").filter(|part| *part != "color")?;
+                let part = k.strip_prefix("background-").filter(|part| !matches!(*part, "color" | "origin" | "clip"))?;
                 Some((format!("mask-{part}"), v))
             }).collect()
         }
@@ -467,27 +445,21 @@ pub(crate) fn valid_background(v: &str) -> bool {
 }
 
 fn background(v: &str) -> Vec<(String, String)> {
-    let lower = v.to_ascii_lowercase();
-    if lower == "none" || lower == "transparent" {
-        return vec![
-            ("background-color".into(), "transparent".into()),
-            ("background-image".into(), "none".into()),
-            ("background-position".into(), "0% 0%".into()),
-            ("background-repeat".into(), "repeat".into()),
-            ("background-size".into(), "auto".into()),
-        ];
-    }
     let layers = split_top(v, ',');
     let mut images = Vec::new();
     let mut sizes = Vec::new();
     let mut positions = Vec::new();
     let mut repeats = Vec::new();
+    let mut origins = Vec::new();
+    let mut clips = Vec::new();
     let mut color: Option<String> = None;
     for (i, layer) in layers.iter().enumerate() {
         let mut image = "none".to_owned();
         let mut size = "auto".to_owned();
         let mut position = Vec::new();
         let mut repeat = Vec::new();
+        let mut boxes = Vec::new();
+        let mut text = false;
         let parts = layer_parts(layer);
         let mut j = 0;
         while j < parts.len() {
@@ -509,6 +481,10 @@ fn background(v: &str) -> Vec<(String, String)> {
                 position.push(p);
             } else if is_repeat_keyword(&pl) && repeat.len() < 2 {
                 repeat.push(pl);
+            } else if BoxArea::parse(&pl).is_some() && boxes.len() < 2 {
+                boxes.push(pl);
+            } else if pl == "text" {
+                text = true;
             } else if i + 1 == layers.len() && parse_color(p).is_some() {
                 color = Some(p.to_owned());
             }
@@ -518,13 +494,19 @@ fn background(v: &str) -> Vec<(String, String)> {
         sizes.push(size);
         positions.push(if position.is_empty() { "0% 0%".to_owned() } else { position.join(" ") });
         repeats.push(if repeat.is_empty() { "repeat".to_owned() } else { repeat.join(" ") });
+        // One box is both where the layer starts and where it ends; two are one of each.
+        origins.push(boxes.first().map_or("padding-box", String::as_str).to_owned());
+        clips.push(if text { "text" } else { boxes.last().map_or("border-box", String::as_str) }.to_owned());
     }
+    // Every longhand, so that what the shorthand leaves out goes back to its initial value.
     vec![
         ("background-color".to_owned(), color.unwrap_or_else(|| "transparent".into())),
         ("background-image".to_owned(), images.join(", ")),
         ("background-position".to_owned(), positions.join(", ")),
         ("background-repeat".to_owned(), repeats.join(", ")),
         ("background-size".to_owned(), sizes.join(", ")),
+        ("background-origin".to_owned(), origins.join(", ")),
+        ("background-clip".to_owned(), clips.join(", ")),
     ]
 }
 
