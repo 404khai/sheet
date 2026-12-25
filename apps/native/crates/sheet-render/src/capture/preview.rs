@@ -309,7 +309,7 @@ fn skipped_images(scene: &Scene, painted: &crate::images::Painted, check_nested_
         Some(reason) => *reason,
         None => scene.images.skipped(src),
     };
-    image_issues(&scene.styled, &scene.layout, check_nested_svg, reason, |id, rect| in_frame(scene, id, rect))
+    image_issues(&scene.styled, &scene.layout, check_nested_svg.then_some(scene.doc.as_ref()), reason, |id, rect| in_frame(scene, id, rect))
 }
 
 #[cfg(test)]

@@ -1,5 +1,7 @@
 //! Images an export would leave out, found from the layout on screen.
 
+use std::collections::{HashMap, HashSet};
+
 use sheet_css::paint::Image;
 use sheet_layout::Content;
 
@@ -10,7 +12,7 @@ pub struct SkippedImage {
 }
 
 pub fn export_image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout, images: &crate::Images, root: Option<&str>) -> Vec<SkippedImage> {
-    image_issues(styled, layout, false, |src| images.skipped(src), |id, _| {
+    image_issues(styled, layout, None, |src| images.skipped(src), |id, _| {
         for i in std::iter::successors(Some(id), |&i| styled.nodes[i].parent) {
             let node = &styled.nodes[i];
             if !node.style.visible || node.style.opacity <= 0.001 { return false; }
@@ -20,15 +22,15 @@ pub fn export_image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout
     })
 }
 
-pub(crate) fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout, check_nested_svg: bool, reason_for: impl Fn(&str) -> Option<&'static str>, visible: impl Fn(usize, [f32; 4]) -> bool) -> Vec<SkippedImage> {
+pub(crate) fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout::Layout, svg_doc: Option<&sheet_model::Document>, reason_for: impl Fn(&str) -> Option<&'static str>, visible: impl Fn(usize, [f32; 4]) -> bool) -> Vec<SkippedImage> {
     let mut skipped = Vec::new();
     for b in layout.boxes.iter().filter(|b| !b.anonymous) {
         let node = &styled.nodes[b.styled];
         let Some(id) = node.node_id() else { continue };
         // SVG is drawn as one picture. Its nested image references bypass
         // the ordinary image loader, so it cannot vouch for their pixels.
-        if check_nested_svg && matches!(b.content, Content::Svg) && visible(b.styled, b.rect) {
-            nested_svg_images(styled, b.styled, id, &mut skipped);
+        if let Some(doc) = svg_doc && matches!(b.content, Content::Svg) && visible(b.styled, b.rect) {
+            nested_svg_images(doc, styled, b.styled, id, &mut skipped);
         }
         let image = match &b.content {
             Content::Image { src } => Some(src),
@@ -51,46 +53,47 @@ pub(crate) fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout
     skipped
 }
 
-fn nested_svg_images(styled: &sheet_css::StyledTree, root: usize, id: &str, skipped: &mut Vec<SkippedImage>) {
+fn nested_svg_images(doc: &sheet_model::Document, styled: &sheet_css::StyledTree, root: usize, id: &str, skipped: &mut Vec<SkippedImage>) {
     let mut pending = vec![(root, true, false)];
-    let mut references = None;
-    let mut visited = std::collections::HashSet::new();
+    let (index, restored, tags) = svg_references(doc, styled, root);
+    if !tags.values().any(|&tag| matches!(tag, "image" | "feImage")) { return; }
+    let mut visited = HashSet::new();
     while let Some((i, inherited, referenced)) = pending.pop() {
         let child = &styled.nodes[i];
+        let tag = tags.get(&i).copied();
+        if tag.is_none() { continue; }
         // picture::write serializes only changes from the original parent.
         // A reused subtree inherits visibility from its use instead.
         let parent_visible = child.parent.is_none_or(|p| styled.nodes[p].style.visible);
         let inherited_visible = if child.style.visible == parent_visible { inherited } else { child.style.visible };
         // Resources are instantiated by references, not drawn at their definition site.
-        let resource = matches!(child.tag(), Some("pattern" | "mask" | "filter" | "marker" | "clippath" | "symbol"));
-        if child.style.display == sheet_css::style::Display::None || child.tag() == Some("defs") { continue; }
+        let resource = matches!(tag, Some("pattern" | "mask" | "filter" | "marker" | "clipPath" | "symbol"));
+        if child.style.display == sheet_css::style::Display::None || tag == Some("defs") { continue; }
         if resource && !referenced { continue; }
         // Paint servers and filter primitives are evaluated independently
         // of the visibility of the element that references them.
-        let paint = (resource && child.tag() != Some("symbol")) || child.tag() == Some("feimage");
+        let paint = (resource && tag != Some("symbol")) || tag == Some("feImage");
         let visible = paint || inherited_visible;
         if !paint && suppressed(child) { continue; }
         if !visited.insert((i, visible)) { continue; }
-        if matches!(child.tag(), Some("image" | "feimage")) && visible {
+        if matches!(tag, Some("image" | "feImage")) && visible {
             skipped.push(SkippedImage { node_id: child.node_id().unwrap_or(id).to_owned(), reason: "unverified" });
         }
         // Local references can instantiate descendants of hidden groups.
-        // Build the index only for an SVG that actually uses references.
         for (key, value) in &child.attributes {
             // A hidden use or group can have descendants that restore visibility.
             let target = match key.as_str() {
                 "xlink:href" if child.attributes.contains_key("href") => None,
-                "href" | "xlink:href" if matches!(child.tag(), Some("use" | "pattern" | "filter")) => value.trim().strip_prefix('#'),
+                "href" | "xlink:href" if matches!(tag, Some("use" | "pattern" | "filter")) => value.trim().strip_prefix('#'),
                 "fill" | "stroke" | "mask" | "filter" | "clip-path" | "marker" | "marker-start" | "marker-mid" | "marker-end" =>
                     paint_target(value),
                 _ => None,
             };
             let Some(target) = target else { continue };
             let link = matches!(key.as_str(), "href" | "xlink:href");
-            let (index, restored) = references.get_or_insert_with(|| svg_references(styled, root));
             if !visible && !link && key.as_str() != "filter" && !restored.contains(&i) { continue; }
             if let Some(&j) = index.get(target) {
-                let inherit = !link || child.tag() != Some("use") || visible;
+                let inherit = !link || tag != Some("use") || visible;
                 pending.push((j, inherit, true));
             }
         }
@@ -107,8 +110,8 @@ fn paint_target(value: &str) -> Option<&str> {
 
 // A descendant may restore visibility through any number of local use links.
 // Walk the reverse links once, so cyclic references are bounded too.
-fn svg_references(styled: &sheet_css::StyledTree, root: usize) -> (std::collections::HashMap<&str, usize>, std::collections::HashSet<usize>) {
-    use std::collections::{HashMap, HashSet};
+fn svg_references<'a>(doc: &'a sheet_model::Document, styled: &'a sheet_css::StyledTree, root: usize) -> (HashMap<&'a str, usize>, HashSet<usize>, HashMap<usize, &'a str>) {
+    let mut tags = HashMap::new();
     let mut index = HashMap::new();
     let mut uses: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut nodes = vec![(root, true)];
@@ -117,9 +120,15 @@ fn svg_references(styled: &sheet_css::StyledTree, root: usize) -> (std::collecti
         let node = &styled.nodes[i];
         // picture::write omits CSS display:none subtrees entirely.
         if node.style.display == sheet_css::style::Display::None { continue; }
-        let svg = node.attributes.get("xmlns").map_or(namespace, |v| v == "http://www.w3.org/2000/svg");
-        if svg && let Some(name) = svg_id(node) { index.insert(name, i); }
-        if node.tag() == Some("use")
+        // picture::write forces the root namespace and preserves authored tag case.
+        let svg = i == root || node.attributes.get("xmlns").map_or(namespace, |v| v == SVG_NS);
+        // Rune resolves duplicate ids to the last element in document order.
+        nodes.extend(node.children.iter().rev().map(|&j| (j, svg)));
+        let Some(element) = node.node_id().and_then(|id| doc.element(id)) else { continue };
+        let Some(tag) = svg_tag(styled, root, i, &element.tag, svg) else { continue };
+        tags.insert(i, tag);
+        if let Some(name) = svg_id(node) { index.insert(name, i); }
+        if tag == "use"
             && let Some(target) = node.attributes.get("href").or_else(|| node.attributes.get("xlink:href"))
                 .and_then(|v| v.trim().strip_prefix('#'))
         {
@@ -128,8 +137,6 @@ fn svg_references(styled: &sheet_css::StyledTree, root: usize) -> (std::collecti
         if node.style.visible && node.parent.is_some_and(|p| !styled.nodes[p].style.visible) {
             visible.push(i);
         }
-        // Rune resolves duplicate ids to the last element in document order.
-        nodes.extend(node.children.iter().rev().map(|&j| (j, svg)));
     }
     let mut restored = HashSet::new();
     while let Some(i) = visible.pop() {
@@ -139,28 +146,43 @@ fn svg_references(styled: &sheet_css::StyledTree, root: usize) -> (std::collecti
         if let Some(name) = svg_id(node) && index.get(name) == Some(&i) && let Some(refs) = uses.remove(name) {
             visible.extend(refs);
         }
-        if !matches!(node.tag(), Some("defs" | "symbol" | "pattern" | "marker" | "filter" | "mask" | "clippath"))
+        if !matches!(tags.get(&i).copied(), Some("defs" | "symbol" | "pattern" | "marker" | "filter" | "mask" | "clipPath"))
             && let Some(parent) = node.parent { visible.push(parent); }
     }
-    (index, restored)
+    (index, restored, tags)
 }
 
 fn suppressed(node: &sheet_css::Styled) -> bool {
     node.attributes.get("display").is_some_and(|v| v.trim().eq_ignore_ascii_case("none")) || node.style.opacity <= 0.001
 }
 
-// Match Rune's SVG definition table. Unknown elements must not shadow a valid target.
+const SVG_NS: &str = "http://www.w3.org/2000/svg";
+
 fn svg_id(node: &sheet_css::Styled) -> Option<&str> {
-    let id = node.attributes.get("id")?.trim();
-    if id.is_empty() { return None; }
-    matches!(node.tag()?,
+    node.attributes.get("id").map(|s| s.trim()).filter(|s| !s.is_empty())
+}
+
+// Match Rune's SVG definition table. Unknown elements must not shadow a valid target.
+fn svg_tag<'a>(styled: &sheet_css::StyledTree, root: usize, i: usize, tag: &'a str, svg: bool) -> Option<&'a str> {
+    let local = if let Some((prefix, local)) = tag.split_once(':') {
+        let key = format!("xmlns:{prefix}");
+        let namespace = std::iter::successors(Some(i), |&j| (j != root).then_some(styled.nodes[j].parent).flatten())
+            .find_map(|j| styled.nodes[j].attributes.get(key.as_str()));
+        if !namespace.is_some_and(|v| v == SVG_NS) { return None; }
+        local
+    } else if svg {
+        tag
+    } else {
+        return None;
+    };
+    matches!(local,
         "svg" | "g" | "defs" | "symbol" | "use" | "switch" | "a" | "path" | "rect" | "circle"
         | "ellipse" | "line" | "polyline" | "polygon" | "image" | "text" | "tspan" | "tref"
-        | "textpath" | "foreignobject" | "lineargradient" | "radialgradient" | "stop" | "pattern"
-        | "clippath" | "mask" | "marker" | "filter" | "fegaussianblur" | "fedropshadow" | "feoffset"
-        | "feflood" | "fecolormatrix" | "feblend" | "fecomposite" | "femerge" | "femergenode"
-        | "feimage" | "fecomponenttransfer" | "fefuncr" | "fefuncg" | "fefuncb" | "fefunca"
-        | "femorphology" | "feconvolvematrix" | "fetile" | "feturbulence" | "fedisplacementmap"
-        | "fediffuselighting" | "fespecularlighting" | "style" | "title" | "desc" | "metadata"
-    ).then_some(id)
+        | "textPath" | "foreignObject" | "linearGradient" | "radialGradient" | "stop" | "pattern"
+        | "clipPath" | "mask" | "marker" | "filter" | "feGaussianBlur" | "feDropShadow" | "feOffset"
+        | "feFlood" | "feColorMatrix" | "feBlend" | "feComposite" | "feMerge" | "feMergeNode"
+        | "feImage" | "feComponentTransfer" | "feFuncR" | "feFuncG" | "feFuncB" | "feFuncA"
+        | "feMorphology" | "feConvolveMatrix" | "feTile" | "feTurbulence" | "feDisplacementMap"
+        | "feDiffuseLighting" | "feSpecularLighting" | "style" | "title" | "desc" | "metadata"
+    ).then_some(local)
 }

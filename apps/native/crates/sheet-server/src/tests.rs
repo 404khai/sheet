@@ -3130,6 +3130,16 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
         let suppressed = export(&format!(r##"{pattern}<defs><g id="x" visibility="hidden"><rect visibility="visible" width="30" height="30"/></g></defs><g visibility="hidden" fill="url(#p)"><use {attr} href="#x"/></g>"##), "pdf");
         assert_eq!(suppressed["complete"], true);
     }
+    for (attrs, tag, extra) in [
+        (r#"xmlns="""#, "g", ""),
+        (r#"xmlns:s="http://www.w3.org/2000/svg""#, "s:g", ""),
+        ("", "g", r#"<lineargradient id="r"/>"#),
+    ] {
+        let inner = format!(r##"<defs><{tag} id="r"><image href="/api/asset/missing"/></{tag}>{extra}</defs><use href="#r"/>"##);
+        assert_eq!(with_attrs(attrs, &inner, "pdf")["complete"], false, "{attrs}");
+    }
+    let foreign = export(&format!(r##"{pattern}<defs><g id="x" visibility="hidden"><rect visibility="visible"/></g></defs><g visibility="hidden" fill="url(#p)"><use xmlns="urn:other" href="#x"/></g>"##), "pdf");
+    assert_eq!(foreign["complete"], true);
     let invisible = export(r##"<image id="p" visibility="hidden" href="/api/asset/missing"/><use href="#p"/>"##, "pdf");
     assert_eq!(invisible["complete"], true);
     let cycle = export(r##"<use id="loop" href="#loop"/>"##, "pdf");
