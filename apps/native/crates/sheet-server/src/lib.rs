@@ -42,6 +42,8 @@ pub mod web;
 mod screenshots;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tools;
+#[cfg(not(target_arch = "wasm32"))]
+mod upload;
 pub mod export;
 pub mod web_export;
 

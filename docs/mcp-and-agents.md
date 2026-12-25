@@ -47,11 +47,11 @@ Connecting the MCP server and installing the design skill are separate steps. Cl
 
 If any managed guide file was modified locally, Sheet shows the changed paths and backs them up outside skill discovery before updating.
 
-## MCP tool catalog (62 tools)
+## MCP tool catalog (63 tools)
 
 ### Code mode (opt-in)
 
-Code mode lists two tools, `search` and `execute`, in place of all 62. The agent looks up the operations it needs, then writes JavaScript that calls them as `sheet.<name>(args)`. Turn it on with `sheet mcp --stdio --code` (or `sheet-mcp --stdio --code`), or point an HTTP client at `http://127.0.0.1:4100/mcp?mode=code`.
+Code mode lists two tools, `search` and `execute`, in place of all 63. The agent looks up the operations it needs, then writes JavaScript that calls them as `sheet.<name>(args)`. Turn it on with `sheet mcp --stdio --code` (or `sheet-mcp --stdio --code`), or point an HTTP client at `http://127.0.0.1:4100/mcp?mode=code`.
 
 - A script can be a function body or an async arrow function. `await` is optional, since calls finish at once. What it logs with `console` comes back with the result (up to 4 KB), and a failed promise nothing caught fails the script.
 - Scripts run in a separate process with no filesystem or network access of their own. It is stopped after 5 seconds of computing, and on Linux and macOS above 512 MB.
@@ -67,7 +67,7 @@ The live server's `tools/list` response (backed by [apps/native/crates/sheet-ser
 | **Variables & prototypes** | `listVariables`, `setVariables`, `setInteractions`, `getPlayState` |
 | **Components & code sync** | `listComponents`, `getComponent`, `importComponent`, `linkComponentUsage`, `previewComponentSync`, `confirmComponentSync`, `resetInstance` |
 | **UI kits** | `listUiKits`, `addUiKit`, `insertUiKit` |
-| **Icons, shaders & assets** | `listIconLibraries`, `searchIcons`, `previewIcons`, `insertIcon`, `insertSvg`, `styleIcon`, `replaceIcon`, `listShaders`, `insertShader`, `styleShader`, `listAssets` |
+| **Icons, shaders & assets** | `listIconLibraries`, `searchIcons`, `previewIcons`, `insertIcon`, `insertSvg`, `styleIcon`, `replaceIcon`, `listShaders`, `insertShader`, `styleShader`, `listAssets`, `uploadAsset` |
 | **Comments & multi-agent** | `listComments`, `waitForComments`, `getCommentContext`, `createComment`, `replyToComment`, `editCommentMessage`, `reactToComment`, `claimComment`, `resolveComment`, `listAgents`, `finishWork` |
 | **Screenshots & exports** | `getWebScreenshot`, `exportDesign`, `exportCode` |
 | **Local links** | `createHandOffLink`, `getPlayUrl` |
@@ -89,6 +89,14 @@ shadcn/ui is built in. `listUiKits` names the kits in the library. With `kit` it
 - With `component` it places one component, optionally with `props` or a named `example`.
 - Everything arrives as ordinary layers. Simple pieces such as Button and Badge are linked components, so later variant changes are prop changes on the instance. Colours are the kit's variables (`--primary`, `--border`), with dark values under `[data-theme="dark"]`.
 - `addUiKit` adds a kit from shadcn's directory or a registry URL. It takes a few seconds, depending on the connection, and changes the person's library, so call it only when asked. `notDrawable` lists components that need a browser or data the kit has no example of.
+
+### Upload an image
+
+Before each upload, call `listAssets` with the target `designId` and keep the returned IDs. Send `uploadAsset` a live `designId`, a display `name` (1 to 255 characters without controls) and `data` (standard padded base64 without a data URL prefix). Sheet detects still PNG, JPEG and WebP from the bytes. The limits are 5 MiB decoded, 8192 pixels on either side and 16 million pixels total. The server never opens a file or downloads a URL for this tool.
+
+Use the returned `url` as the image source in `writeHtml`. The receipt also includes `id`, `name`, `mediaType`, `size` in bytes, `width` and `height`. Each upload creates an asset without editing the canvas or changing its revision.
+
+If the response is lost, call `listAssets` again for the same design. Compare only new IDs against the trimmed `name`, detected `mediaType` and original byte `size`. Even one match could be another caller’s upload. If authorised, compare the candidate’s bytes from its returned Sheet URL with the original before reusing it. Identical bytes confirm the content. They cannot establish who uploaded it. If ownership matters or you cannot verify a match, ask the user before choosing an asset or retrying. Do not guess or retry automatically, even if no match appears.
 
 ### Working on an existing design
 

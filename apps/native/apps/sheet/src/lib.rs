@@ -533,6 +533,8 @@ impl App {
                     ed.frame_cache.connect(wake.clone());
                 }
                 ed.global_assets = self.prefs.global_assets;
+                // A parked tab can miss uploads while another design consumes the database change.
+                if ed.left == editor::LeftTab::Assets && !ed.refresh_assets(db) { *last_db_stamp = None; }
                 ed.publish_focus(db);
                 if !self.tab_order.iter().any(|t| t == id) {
                     self.tab_order.push(id.to_owned());
@@ -864,9 +866,10 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             }
             #[cfg(target_os = "macos")]
             s.existing_readers.poll(db, clock, tx);
-            // Agents resolve comments over MCP; pick that up when the database has moved.
+            // Agent comments and asset uploads can change without a canvas edit.
             if pending_stamp.is_some() {
                 refresh_ok &= e.refresh_name(db, &mut changed);
+                refresh_ok &= e.refresh_open_assets(db, &mut changed);
                 let before = e.comments.clone();
                 refresh_ok &= e.refresh_comments(db);
                 changed |= before != e.comments;

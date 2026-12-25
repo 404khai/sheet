@@ -18,6 +18,7 @@ serde_json = { workspace = true }
 
 # A browser takes only what the editor shares with the server: presence and web exports.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+base64 = "0.22"
 tiny_http = "0.12"
 socket2 = "0.6"
 flate2 = "1"
@@ -30,7 +31,7 @@ tempfile = "3"
 tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 url = "2"
 ureq = "2.12"
-image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [[bin]]
 name = "sheet-mcp"

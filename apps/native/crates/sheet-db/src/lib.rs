@@ -1126,8 +1126,22 @@ impl Db {
     }
 
     fn add_asset(&self, design: Option<&str>, id: &str, name: &str, media_type: &str, bytes: &[u8]) -> Result<(), DbError> {
+        self.insert_asset(design, id, name, media_type, bytes, false)
+    }
+
+    /// Check liveness in the same transaction as the insert, even if a design
+    /// was archived while an agent was decoding its image.
+    pub fn create_live_asset(&self, design: &str, name: &str, media_type: &str, bytes: &[u8]) -> Result<String, DbError> {
+        let id = sheet_model::new_id("asset");
+        self.insert_asset(Some(design), &id, name, media_type, bytes, true)?;
+        Ok(id)
+    }
+
+    fn insert_asset(&self, design: Option<&str>, id: &str, name: &str, media_type: &str, bytes: &[u8], live_only: bool) -> Result<(), DbError> {
         let write = self.write("begin asset upload")?;
-        if let Some(design) = design && self.revision(design)?.is_none() {
+        if let Some(design) = design
+            && (if live_only { self.live_design_revision(design)? } else { self.revision(design)? }).is_none()
+        {
             return Err(DbError::NotFound { design: design.into() });
         }
         let mut files = Vec::new();
