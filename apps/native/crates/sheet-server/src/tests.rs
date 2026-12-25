@@ -3043,8 +3043,8 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     assert!(!err, "{written}");
     assert_eq!(written["preview"]["complete"], true);
     assert_eq!(written["finished"], true);
-    let export = |inner: &str, format: &str| {
-        let html = format!(r#"<div style="width:80px;height:80px"><svg width="50" height="50">{inner}</svg></div>"#);
+    let with_attrs = |attrs: &str, inner: &str, format: &str| {
+        let html = format!(r#"<div style="width:80px;height:80px"><svg width="50" height="50" {attrs}>{inner}</svg></div>"#);
         let (written, err) = call(addr, &sid, "writeHtml", json!({"designId":design,"html":html}));
         assert!(!err, "{written}");
         let (result, err) = call(addr, &sid, "exportDesign", json!({
@@ -3053,6 +3053,7 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
         assert!(!err, "{format}");
         result
     };
+    let export = |inner: &str, format: &str| with_attrs("", inner, format);
     for gap in ["", " "] {
         let file = export(&format!(r#"<rect width="5" height="5"/>{gap}<circle cx="10" cy="10" r="5"/>"#), "svg");
         assert_eq!(file["complete"], true);
@@ -3094,6 +3095,23 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     }
     let chain = export(r##"<defs display="none"><pattern id="a"><image href="/api/asset/missing"/></pattern><pattern id="b" href="#a"/></defs><rect width="20" height="20" fill="url(#b)"/>"##, "pdf");
     assert_eq!(chain["complete"], false);
+    let pattern = r#"<defs><pattern display="none" id="p"><image href="/api/asset/missing"/></pattern></defs>"#;
+    let root = with_attrs(r#"fill="url(#p)""#, &format!(r#"{pattern}<rect width="20" height="20"/>"#), "pdf");
+    assert_eq!(root["complete"], false);
+    let unused = export(&format!(r#"{pattern}<g visibility="hidden" fill="url(#p)"><rect width="20" height="20"/></g>"#), "pdf");
+    assert_eq!(unused["complete"], true);
+    for tag in ["defs", "symbol", "pattern", "mask", "marker"] {
+        let unused = export(&format!(r#"<{tag}><image href="/api/asset/missing"/></{tag}>"#), "pdf");
+        assert_eq!(unused["complete"], true, "{tag}");
+    }
+    let removed = export(r##"<defs style="display:none"><image id="p" href="/api/asset/missing"/></defs><use href="#p"/>"##, "pdf");
+    assert_eq!(removed["complete"], true);
+    let inherited = export(&format!(r#"{pattern}<g visibility="hidden" fill="url(#p)"><rect visibility="visible" width="20" height="20"/></g>"#), "pdf");
+    assert_eq!(inherited["complete"], false);
+    let restored = export(r##"<defs><g id="x" visibility="hidden"><image visibility="visible" href="/api/asset/missing"/></g></defs><use visibility="hidden" href="#x"/>"##, "pdf");
+    assert_eq!(restored["complete"], false);
+    let links = export(r##"<defs><rect id="ok" width="20" height="20"/><image id="bad" href="/api/asset/missing"/></defs><use href="#ok" xlink:href="#bad"/>"##, "pdf");
+    assert_eq!(links["complete"], true);
     let invisible = export(r##"<image id="p" visibility="hidden" href="/api/asset/missing"/><use href="#p"/>"##, "pdf");
     assert_eq!(invisible["complete"], true);
     let cycle = export(r##"<use id="loop" href="#loop"/>"##, "pdf");
