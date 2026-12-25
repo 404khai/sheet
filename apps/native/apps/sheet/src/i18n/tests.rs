@@ -110,6 +110,7 @@ fn a_cached_icon_search_redraws_in_the_new_language() {
     let mut app = crate::App::init_at(":memory:".into(), true);
     app.create();
     let ed = app.editor_mut().expect("editor");
+    ed.left_open = true;
     ed.left = crate::editor::LeftTab::Icons;
     ed.icon_query = rune::TextEdit::new("zzz-no-such-icon-zzz");
     let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
