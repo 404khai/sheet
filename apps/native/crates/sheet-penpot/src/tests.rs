@@ -430,3 +430,181 @@ fn pastes_a_page_into_the_selected_sheet_page() {
     assert_eq!(dot.styles.get("left").map(String::as_str), Some("100px"));
     assert_eq!(dot.styles.get("top").map(String::as_str), Some("200px"));
 }
+
+#[test]
+fn imports_character_text_runs_without_type_and_keeps_line_height_unitless() {
+    let mut root = shape(ROOT_ID, "frame", "Root Frame", 0.0, 0.0, 0.01, 0.01);
+    root["shapes"] = json!(["board"]);
+    let mut board = shape("board", "frame", "Board", 0.0, 0.0, 300.0, 100.0);
+    board["showContent"] = json!(true);
+    board["shapes"] = json!(["text"]);
+    let mut text = shape("text", "text", "Title", 10.0, 10.0, 200.0, 40.0);
+    text["parentId"] = json!("board");
+    text["content"] = json!({
+        "type": "root",
+        "children": [{
+            "type": "paragraph-set",
+            "children": [{
+                "type": "paragraph",
+                "textAlign": "center",
+                "children": [{
+                    "characters": "Hi there",
+                    "fontSize": "16",
+                    "lineHeight": 1.2,
+                    "fills": []
+                }]
+            }]
+        }]
+    });
+    let bytes = archive(
+        manifest(1),
+        &[
+            (
+                "files/file.json",
+                json!({ "id": "file", "name": "Characters" }),
+            ),
+            page_entry("page", "Page 1"),
+            (
+                "files/file/pages/page/00000000-0000-0000-0000-000000000000.json",
+                root,
+            ),
+            ("files/file/pages/page/board.json", board),
+            ("files/file/pages/page/text.json", text),
+        ],
+    );
+    let import = from_bytes(&bytes).expect("characters archive");
+    let (doc, warnings) = apply(&import);
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let board = element(&doc, "Board");
+    assert_eq!(
+        board.styles.get("overflow").map(String::as_str),
+        Some("visible")
+    );
+    assert_eq!(
+        board.styles.get("box-sizing").map(String::as_str),
+        Some("border-box")
+    );
+    let title = element(&doc, "Title");
+    assert_eq!(
+        title.styles.get("line-height").map(String::as_str),
+        Some("1.2")
+    );
+    assert_eq!(
+        title.styles.get("font-size").map(String::as_str),
+        Some("16px")
+    );
+    assert_eq!(
+        title.styles.get("text-align").map(String::as_str),
+        Some("center")
+    );
+    let text = doc
+        .nodes
+        .values()
+        .filter_map(|node| match node {
+            Node::Text(text) if text.parent_id.as_deref() == Some(title.id.as_str()) => Some(text),
+            _ => None,
+        })
+        .next()
+        .expect("Title holds a text node");
+    assert_eq!(text.text, "Hi there");
+}
+
+#[test]
+fn synthetic_root_is_never_imported_and_dropped_roots_do_not_shift_the_page() {
+    let mut root = shape(ROOT_ID, "frame", "Root Frame", 0.0, 0.0, 0.01, 0.01);
+    root["shapes"] = json!([]);
+    let mut board = shape("board", "frame", "Board", 100.0, 50.0, 200.0, 100.0);
+    board["fills"] = json!([{ "fillColor": "#ffffff", "fillOpacity": 1 }]);
+    let mut path = shape("path", "path", "Far Icon", -500.0, -400.0, 10.0, 10.0);
+    path["parentId"] = json!(ROOT_ID);
+    let bytes = archive(
+        manifest(1),
+        &[
+            ("files/file.json", json!({ "id": "file", "name": "Roots" })),
+            page_entry("page", "Page 1"),
+            (
+                "files/file/pages/page/00000000-0000-0000-0000-000000000000.json",
+                root,
+            ),
+            ("files/file/pages/page/board.json", board),
+            ("files/file/pages/page/path.json", path),
+        ],
+    );
+    let import = from_bytes(&bytes).expect("roots archive");
+    let (doc, warnings) = apply(&import);
+    assert!(
+        !doc.nodes
+            .values()
+            .any(|node| node.as_element().is_some_and(|e| e
+                .attributes
+                .get(NAME_ATTRIBUTE)
+                .map(String::as_str)
+                == Some("Root Frame")))
+    );
+    let board = element(&doc, "Board");
+    assert_eq!(board.styles.get("left").map(String::as_str), Some("0px"));
+    assert_eq!(board.styles.get("top").map(String::as_str), Some("0px"));
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("Far Icon: path layers")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn open_pages_keep_their_penpot_background() {
+    let bytes = archive(
+        manifest(1),
+        &[
+            ("files/file.json", json!({ "id": "file", "name": "Pages" })),
+            (
+                "files/file/pages/page.json",
+                json!({ "id": "page", "name": "One", "index": 0 }),
+            ),
+            (
+                "files/file/pages/page/00000000-0000-0000-0000-000000000000.json",
+                {
+                    let mut root = shape(ROOT_ID, "frame", "Root Frame", 0.0, 0.0, 0.01, 0.01);
+                    root["shapes"] = json!(["a"]);
+                    root
+                },
+            ),
+            (
+                "files/file/pages/page/a.json",
+                shape("a", "rect", "A", 0.0, 0.0, 10.0, 10.0),
+            ),
+            (
+                "files/file/pages/second.json",
+                json!({ "id": "second", "name": "Two", "index": 1, "background": "#112233" }),
+            ),
+            (
+                "files/file/pages/second/00000000-0000-0000-0000-000000000000.json",
+                {
+                    let mut root = shape(ROOT_ID, "frame", "Root Frame", 0.0, 0.0, 0.01, 0.01);
+                    root["shapes"] = json!(["b"]);
+                    root
+                },
+            ),
+            (
+                "files/file/pages/second/b.json",
+                shape("b", "rect", "B", 0.0, 0.0, 10.0, 10.0),
+            ),
+        ],
+    );
+    let import = from_bytes(&bytes).expect("pages archive");
+    let (doc, _) = apply(&import);
+    let pages = doc.pages();
+    assert_eq!(pages.len(), 2);
+    let second = pages
+        .iter()
+        .find(|page| page.name == "Two")
+        .expect("second page");
+    let second_id = second.id.as_deref().expect("page id");
+    let node = doc.element(second_id).expect("page element");
+    assert_eq!(
+        node.styles.get("background").map(String::as_str),
+        Some("#112233")
+    );
+}

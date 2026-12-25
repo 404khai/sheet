@@ -10,7 +10,7 @@ use sheet_model::{
     new_id,
 };
 
-use crate::{Fill, PenpotImport, PenpotPage, Shape};
+use crate::{Fill, PenpotImport, PenpotPage, ROOT_ID, Shape};
 
 pub enum Placement<'a> {
     Pages,
@@ -60,9 +60,19 @@ pub(crate) fn plan(
                     order,
                     width,
                     height,
-                    background: page.background.as_deref(),
+                    background: None,
                     open: true,
                 }))?;
+                if let Some(background) = page
+                    .background
+                    .as_deref()
+                    .and_then(|color| css_color(color, None))
+                    && let Some(Operation::NodeInsert {
+                        node: Node::Element(element),
+                    }) = map.operations.last_mut()
+                {
+                    element.styles.insert("background".into(), background);
+                }
                 map.roots.push(id.clone());
                 order += 1024.0;
                 map.page_roots(page, Some(&id), 1024.0, [0.0, 0.0])?;
@@ -135,7 +145,12 @@ impl Mapper {
     ) -> Result<(), String> {
         let mut min = [f64::INFINITY, f64::INFINITY];
         for id in &page.roots {
-            if let Some(shape) = page.shapes.get(id) {
+            if let Some(shape) = page.shapes.get(id)
+                && matches!(
+                    shape.kind.as_str(),
+                    "frame" | "group" | "rect" | "circle" | "text"
+                )
+            {
                 let (x, y) = shape.position();
                 min[0] = min[0].min(x);
                 min[1] = min[1].min(y);
@@ -209,6 +224,12 @@ impl Mapper {
                 element
                     .styles
                     .insert("background".into(), "transparent".into());
+                element
+                    .styles
+                    .insert("box-sizing".into(), "border-box".into());
+                if shape.show_content == Some(true) {
+                    element.styles.insert("overflow".into(), "visible".into());
+                }
             }
             node
         } else {
@@ -251,7 +272,9 @@ impl Mapper {
                     let mut ids: Vec<String> = page
                         .shapes
                         .iter()
-                        .filter(|(_, child)| child.parent_id.as_deref() == Some(id))
+                        .filter(|(child_id, child)| {
+                            *child_id != ROOT_ID && child.parent_id.as_deref() == Some(id)
+                        })
                         .map(|(child_id, _)| child_id.clone())
                         .collect();
                     ids.sort();
@@ -491,8 +514,11 @@ fn px(value: f64) -> String {
     format!("{}px", number(value))
 }
 
-fn css_color(hex: &str, opacity: Option<f64>) -> Option<String> {
+pub(crate) fn css_color(hex: &str, opacity: Option<f64>) -> Option<String> {
     let hex = hex.trim().strip_prefix('#')?;
+    if !hex.is_ascii() {
+        return None;
+    }
     let (r, g, b, alpha) = match hex.len() {
         3 => {
             let r = u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?;
@@ -567,20 +593,22 @@ fn paragraph_texts(
     runs: &mut usize,
 ) -> Vec<String> {
     let kind = node.get("type").and_then(Value::as_str).unwrap_or_default();
+    let characters = node.get("characters").and_then(Value::as_str);
     let children = node.get("children").and_then(Value::as_array);
-    match kind {
-        "text" => {
-            *runs += 1;
-            if style.is_none() {
-                *style = Some(text_run_style(node));
-            }
-            vec![
-                node.get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            ]
+    if kind == "text" || characters.is_some() {
+        *runs += 1;
+        if style.is_none() {
+            *style = Some(text_run_style(node));
         }
+        return vec![
+            node.get("text")
+                .and_then(Value::as_str)
+                .or(characters)
+                .unwrap_or_default()
+                .to_owned(),
+        ];
+    }
+    match kind {
         "paragraph" => {
             let text = children
                 .into_iter()
@@ -637,14 +665,17 @@ fn text_run_style(node: &Value) -> Vec<(String, String)> {
     {
         styles.push(("font-style".into(), style.to_owned()));
     }
-    if let Some(line) = node.get("lineHeight").and_then(css_length) {
+    if let Some(line) = node.get("lineHeight").and_then(css_line_height) {
         styles.push(("line-height".into(), line));
     }
     if let Some(spacing) = node.get("letterSpacing").and_then(css_length) {
         styles.push(("letter-spacing".into(), spacing));
     }
-    if let Some(Value::Array(fills)) = node.get("fills")
-        && let Ok(fill) = serde_json::from_value::<Fill>(fills[0].clone())
+    if let Some(fill) = node
+        .get("fills")
+        .and_then(Value::as_array)
+        .and_then(|fills| fills.first())
+        && let Ok(fill) = serde_json::from_value::<Fill>(fill.clone())
         && let Some(color) = fill
             .fill_color
             .as_deref()
@@ -653,6 +684,23 @@ fn text_run_style(node: &Value) -> Vec<(String, String)> {
         styles.push(("color".into(), color));
     }
     styles
+}
+
+fn css_line_height(value: &Value) -> Option<String> {
+    match value {
+        Value::Number(value) => value.as_f64().map(number),
+        Value::String(text) => {
+            let text = text.trim();
+            if text.is_empty() {
+                None
+            } else if let Ok(number_value) = text.parse::<f64>() {
+                Some(number(number_value))
+            } else {
+                css_length(value)
+            }
+        }
+        _ => None,
+    }
 }
 
 fn css_length(value: &Value) -> Option<String> {

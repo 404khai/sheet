@@ -79,6 +79,7 @@ pub(crate) struct Shape {
     pub(crate) selrect: Option<Rect>,
     pub(crate) transform: Option<Matrix>,
     pub(crate) rotation: Option<f64>,
+    pub(crate) show_content: Option<bool>,
     pub(crate) parent_id: Option<String>,
     #[serde(default)]
     pub(crate) shapes: Vec<String>,
@@ -385,7 +386,7 @@ fn page_roots(shapes: &BTreeMap<String, Shape>) -> Vec<String> {
         let listed: Vec<String> = root
             .shapes
             .iter()
-            .filter(|id| shapes.contains_key(*id))
+            .filter(|id| *id != ROOT_ID && shapes.contains_key(*id))
             .cloned()
             .collect();
         if !listed.is_empty() {
@@ -395,7 +396,7 @@ fn page_roots(shapes: &BTreeMap<String, Shape>) -> Vec<String> {
     let children_of = |parent: &str| -> Vec<String> {
         let mut ids: Vec<String> = shapes
             .iter()
-            .filter(|(_, shape)| shape.parent_id.as_deref() == Some(parent))
+            .filter(|(id, shape)| *id != ROOT_ID && shape.parent_id.as_deref() == Some(parent))
             .map(|(id, _)| id.clone())
             .collect();
         ids.sort();
