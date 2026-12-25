@@ -3140,6 +3140,11 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     }
     let foreign = export(&format!(r##"{pattern}<defs><g id="x" visibility="hidden"><rect visibility="visible"/></g></defs><g visibility="hidden" fill="url(#p)"><use xmlns="urn:other" href="#x"/></g>"##), "pdf");
     assert_eq!(foreign["complete"], true);
+    let ns = r#"xmlns:s="http://www.w3.org/2000/svg" xmlns:l="http://www.w3.org/1999/xlink""#;
+    let alias = with_attrs(ns, r##"<defs><image s:id="t" href="/api/asset/missing"/><s:use id="r" l:href="#t"/></defs><use href="#r"/>"##, "pdf");
+    assert_eq!(alias["complete"], false);
+    let wrapped = with_attrs(ns, &format!(r##"{pattern}<defs><g id="x" visibility="hidden"><rect visibility="visible"/></g></defs><g visibility="hidden" fill="url(#p)"><g xmlns="urn:other"><s:use l:href="#x"/></g></g>"##), "pdf");
+    assert_eq!(wrapped["complete"], true);
     let invisible = export(r##"<image id="p" visibility="hidden" href="/api/asset/missing"/><use href="#p"/>"##, "pdf");
     assert_eq!(invisible["complete"], true);
     let cycle = export(r##"<use id="loop" href="#loop"/>"##, "pdf");
