@@ -1981,6 +1981,7 @@ pub fn icon_el_in(shapes: &[(String, sheet_model::Props)], view_box: (f32, f32),
     for (tag, attrs) in shapes {
         let Some(d) = shape_d(tag, &|k| attrs.get(k)) else { continue };
         let fill = attrs.get("fill").map(String::as_str);
+        let ink = attrs.get("opacity").and_then(|o| o.parse().ok()).map_or(ink, |o: f32| ink.alpha(o));
         if fill.is_some_and(|f| f != "none") {
             shape = shape.fill_svg(&d, ink);
         }

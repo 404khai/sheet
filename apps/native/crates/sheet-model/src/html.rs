@@ -68,7 +68,7 @@ pub struct InlineIcon {
     pub shapes: Vec<(String, crate::Props)>,
 }
 
-pub type IconResolver = fn(library: &str, name: &str) -> Option<InlineIcon>;
+pub type IconResolver = fn(library: &str, name: &str, variant: Option<&str>) -> Option<InlineIcon>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Raw {
@@ -87,18 +87,20 @@ fn expand_icon(attrs: &mut Vec<(String, String)>, children: &mut Vec<Raw>, resol
     let name = take("name").filter(|s| !s.trim().is_empty() && s.len() <= 128)
         .ok_or("Give sheet-icon a bundled name from searchIcons. Nothing was imported.")?;
     let library = take("library").unwrap_or_else(|| "lucide".into());
+    let variant = take("variant");
     let size = take("size").unwrap_or_else(|| "24".into());
     if !size.parse::<f32>().is_ok_and(|n| n > 0. && n <= 2048.) {
         return Err("Use an icon size in pixels above 0 and up to 2048. Nothing was imported.".into());
     }
-    let Some(mut icon) = resolve(&library, &name) else {
-        return Err(format!("Unknown sheet-icon `{name}`. Check library and name with searchIcons. Nothing was imported."));
+    let Some(mut icon) = resolve(&library, &name, variant.as_deref()) else {
+        let variant = variant.map(|v| format!(" in variant `{v}`")).unwrap_or_default();
+        return Err(format!("Unknown sheet-icon `{name}`{variant}. Check library and name with searchIcons. Nothing was imported."));
     };
     *remaining = remaining.checked_sub(1 + icon.shapes.len()).ok_or("Too many icons. Split the import into sections.")?;
     icon.attributes.insert("width".into(), size.clone());
     icon.attributes.insert("height".into(), size);
     for (key, value) in attrs.drain(..) {
-        if !matches!(key.as_str(), "viewBox" | "data-icon-library" | "data-icon-name") {
+        if !matches!(key.as_str(), "viewBox" | "data-icon-library" | "data-icon-name" | "data-icon-variant") {
             icon.attributes.insert(key.into(), value);
         }
     }

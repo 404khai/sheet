@@ -11,6 +11,7 @@ use crate::window_material::GUTTER;
 use crate::App;
 use crate::shortcuts::{Bindings, Command};
 use crate::editor::{Editor, Gesture, IconFilter, LeftTab, RightTab, Tool};
+use sheet_icons::Variant;
 use crate::icons::{icon, solid};
 use crate::menu::{Item, Menu};
 use crate::theme::{Theme, mo, ty};
@@ -1181,7 +1182,7 @@ fn workspace(t: &Theme, s: &App, ed: &Editor, chrome: rune::ChromeInsets, layout
         .child(panels.key("editor-panels"))
 }
 
-/// The Icons tab: search both libraries (or one), press an icon to insert it.
+/// The Icons tab: search every library (or one) in one variant, press an icon to insert it.
 fn icons(t: &Theme, ed: &Editor) -> El {
     let search = field_input(
         t,
@@ -1194,7 +1195,23 @@ fn icons(t: &Theme, ed: &Editor) -> El {
             .on_edit(|s: &mut App| s.editor_edit(|e| Some(&mut e.icon_query))),
         "icon-search",
     );
-    let mut libs = row().gap(2.0);
+    let library = match ed.icon_filter {
+        IconFilter::Library(l) => Some(l),
+        IconFilter::All | IconFilter::Svg => None,
+    };
+    let variants: Vec<Variant> = Variant::ALL.into_iter()
+        .filter(|v| ed.icon_filter != IconFilter::Svg && sheet_icons::Library::ALL.into_iter().any(|l| library.is_none_or(|only| only == l) && l.has(*v)))
+        .collect();
+    let variant = if variants.contains(&ed.icon_variant) { ed.icon_variant } else { Variant::Regular };
+    let mut find = row().w_full().gap(6.0).items_center().child(col().grow(1.0).min_w(0.0).child(search));
+    if variants.len() > 1 {
+        find = find.child(col().w(92.0).child(crate::inspector::icon_variant_menu(t, "icon-variant", variant, variants, |s, v| {
+            if let Some(e) = s.editor_mut() {
+                e.icon_variant = v;
+            }
+        })));
+    }
+    let mut libs = row().w_full().flex_wrap().gap(2.0);
     let filters = [(IconFilter::All, tr!("All").to_owned())]
         .into_iter()
         .chain(sheet_icons::Library::ALL.map(|l| (IconFilter::Library(l), l.label().to_owned())))
@@ -1206,19 +1223,15 @@ fn icons(t: &Theme, ed: &Editor) -> El {
             }
         }));
     }
-    let top = col().w_full().gap(6.0).px(12.0).pt(8.0).pb(8.0).child(search).child(libs);
-    let library = match ed.icon_filter {
-        IconFilter::Svg => {
-            return col().w_full().grow(1.0).min_h(0.0).child(top).child(col().key("icons").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(crate::inspector::svg_icons(t, ed)));
-        }
-        IconFilter::All => None,
-        IconFilter::Library(l) => Some(l),
-    };
+    let top = col().w_full().gap(6.0).px(12.0).pt(8.0).pb(8.0).child(find).child(libs);
+    if ed.icon_filter == IconFilter::Svg {
+        return col().w_full().grow(1.0).min_h(0.0).child(top).child(col().key("icons").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(crate::inspector::svg_icons(t, ed)));
+    }
     let query = &ed.icon_query.text;
     let ink = t.ink;
     let hover = t.hover;
-    let grid = memo("icon-grid", (query, library, t.dark, crate::i18n::current()), || {
-        let found = std::rc::Rc::new(sheet_icons::search(query, library, usize::MAX));
+    let grid = memo("icon-grid", (query, library, variant, t.dark, crate::i18n::current()), || {
+        let found = std::rc::Rc::new(sheet_icons::search_variant(query, library, variant, usize::MAX));
         if found.is_empty() {
             return label(tr!("No icons match."), ty::SM, ink.alpha(0.5)).px(12.0);
         }
@@ -1230,14 +1243,14 @@ fn icons(t: &Theme, ed: &Editor) -> El {
                 move |_: &App, i| format!("icon/{}/{}", keys[i].library.id(), keys[i].name).into(),
                 move |_: &App, i| {
                     let (lib, name) = (found[i].library, found[i].name.clone());
-                    let Some(icon) = sheet_icons::icon(lib, &name) else { return el() };
+                    let Some(icon) = sheet_icons::icon(lib, &name, variant) else { return el() };
                     el().size(36.0, 36.0).radius(8.0).center().hover(hover).press(hover).focusable(true)
                         .help(format!("{name} · {}", lib.label()))
-                        .child(sheet_render::icon_el(&icon.shapes, 20.0, lib.default_stroke() as f32, ink))
+                        .child(sheet_render::icon_el_in(&icon.shapes, (lib.view_box(), lib.view_box()), 20.0, lib.stroke().unwrap_or_default() as f32, ink))
                         .on_press(move |s: &mut App| s.with_editor(|e, db| e.insert_icon(db, lib, &name)))
                 },
             )
-            .virtual_rows_version((query, library))
+            .virtual_rows_version((query, library, variant))
     });
     let scroll_key = format!("icons/{}/{query}", library.map_or("all", |l| l.id()));
     col().key("icons-panel")
@@ -2683,6 +2696,35 @@ mod tests {
         let ed = rt.state.editor().unwrap();
         let icon = ed.selected.as_ref().and_then(|id| ed.doc.nodes.get(id));
         assert_eq!(sheet_icons::info(icon), Some((last.library, last.name.clone())));
+    }
+
+    #[test]
+    fn the_icon_style_menu_changes_the_grid_and_a_placed_icon() {
+        use sheet_icons::{Library, Variant};
+        let mut app = crate::App::init_at(":memory:".into(), true);
+        app.create();
+        let mut rt = rune::Runtime::new(app, crate::view, (1280., 800.), rune::Env::default());
+        rt.frame(0.);
+        crate::workflow_tests::show_layers(&mut rt);
+        rt.click("left-tabs/icons");
+        rt.frame(0.016);
+        rt.click("icon-lib/Lucide");
+        rt.frame(0.032);
+        assert!(rt.find("icon-variant").is_none(), "one style needs no menu");
+        rt.click("icon-lib/Phosphor");
+        rt.frame(0.048);
+        assert!(rt.find("icon-variant").is_some());
+        rt.update(|s, _| s.with_editor(|e, db| {
+            e.icon_variant = Variant::Fill;
+            e.insert_icon(db, Library::Phosphor, "Heart");
+            assert_eq!(sheet_icons::variant(e.selected.as_ref().and_then(|id| e.doc.nodes.get(id))), Variant::Fill);
+            let id = e.selected.clone();
+            e.set_icon_variant(db, Variant::Duotone);
+            assert_eq!(e.selected, id, "the icon keeps its layer");
+            assert_eq!(sheet_icons::variant(id.as_ref().and_then(|id| e.doc.nodes.get(id))), Variant::Duotone);
+            e.insert_icon(db, Library::Lucide, "Heart");
+            assert_eq!(sheet_icons::variant(e.selected.as_ref().and_then(|id| e.doc.nodes.get(id))), Variant::Regular, "Lucide has no fill");
+        }));
     }
 
     /// Times what a person waits for in a large design: opening it, the left tabs, each page

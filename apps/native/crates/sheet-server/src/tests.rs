@@ -1103,6 +1103,30 @@ fn write_html_resolves_bundled_icons_and_rejects_invalid_requests_atomically() {
 }
 
 #[test]
+fn phosphor_icons_insert_restyle_and_import_in_a_variant() {
+    let db = sheet_db::Db::in_memory().expect("db");
+    let agent = crate::Agent { session: "icons".into(), kind: crate::AgentKind::Other, name: "Test".into() };
+    let ctx = crate::tools::Ctx { db: &db, addr: None, agent: &agent, presence: &Default::default(), screenshots: &Default::default(), pages: &Default::default() };
+    let design = db.create("Phosphor").expect("create").id;
+    let insert = |extra: Value| {
+        let mut args = json!({"designId":design,"library":"phosphor","name":"heart"});
+        args.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+        ctx.call("insertIcon", &args)
+    };
+    let id = insert(json!({"variant":"fill"})).expect("insert")["nodeId"].as_str().expect("id").to_owned();
+    let variant = |id: &str| sheet_icons::variant(db.get(&design).expect("get").document.nodes.get(id));
+    assert_eq!(variant(&id), sheet_icons::Variant::Fill);
+    ctx.call("styleIcon", &json!({"designId":design,"nodeId":id,"variant":"duotone","color":"red"})).expect("restyle");
+    assert_eq!(variant(&id), sheet_icons::Variant::Duotone);
+    assert!(insert(json!({"strokeWidth":2})).unwrap_err().to_string().contains("pass variant"));
+    assert!(insert(json!({"variant":"heavy"})).unwrap_err().to_string().contains("`variant` must be"));
+    assert!(insert(json!({"library":"lucide","variant":"fill"})).unwrap_err().to_string().contains("no fill variant"));
+    ctx.call("writeHtml", &json!({"designId":design,"html":"<div><sheet-icon library='phosphor' name='heart' variant='bold'/></div>"})).expect("import");
+    let doc = db.get(&design).expect("get").document;
+    assert!(doc.nodes.values().any(|n| sheet_icons::is_icon(Some(n)) && sheet_icons::variant(Some(n)) == sheet_icons::Variant::Bold));
+}
+
+#[test]
 fn inline_icons_keep_their_size_in_stretched_rows_and_headless_pngs() {
     let dir = tempfile::tempdir().expect("temp");
     let addr = crate::spawn("127.0.0.1:0", dir.path().join("icons.db"), Default::default()).expect("server");

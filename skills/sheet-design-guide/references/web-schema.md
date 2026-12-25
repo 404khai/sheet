@@ -297,9 +297,9 @@ Path, Link, Button, Input. Set it with `node.patch`
 Prefer dedicated tools over hand-built nodes.
 
 - `searchIcons { query, library?, limit? }` then
-  `insertIcon { designId, library, name, parentId?, color?, size?, strokeWidth? }`
+  `insertIcon { designId, library, name, parentId?, color?, size?, strokeWidth?, variant? }`
   inserts a validated `svg` node tagged `data-icon-library` / `data-icon-name`.
-  Restyle with `styleIcon { designId, nodeId, color?, size?, strokeWidth? }`.
+  Restyle with `styleIcon { designId, nodeId, color?, size?, strokeWidth?, variant? }`.
 - `listShaders` returns every Paper shader's name; `listShaders {shader}` adds
   its params' type, range or options, and default. `insertShader { designId, shader, parentId?,
   left?, top?, width?, height?, params? }` inserts a `div` tagged `data-shader` /

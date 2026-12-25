@@ -4,12 +4,47 @@ fn library_index_searches_and_decodes_on_demand() {
         assert!(crate::count(lib) > 1_000, "{} should have >1000 icons", lib.id());
         let hits = crate::search("arrow", Some(lib), 10);
         assert_eq!(hits.len(), 10);
-        let first = crate::icon(lib, &hits[0].name).expect("matched icon must decode");
+        let first = crate::icon(lib, &hits[0].name, crate::Variant::Regular).expect("matched icon must decode");
         assert_eq!(first.name, hits[0].name);
         assert!(!first.shapes.is_empty(), "decoded icon must have shapes");
         let built = crate::nodes(lib, &hits[0].name, &crate::Options::default()).expect("nodes must build");
         assert_eq!(built.len(), first.shapes.len() + 1);
     }
+}
+
+#[test]
+fn phosphor_draws_every_icon_in_every_variant() {
+    use crate::{Library::{Lucide, Phosphor}, Variant};
+    let names = crate::search("", Some(Phosphor), usize::MAX);
+    assert_eq!(names.len(), 1512);
+    for variant in Variant::ALL {
+        assert_eq!(crate::search_variant("", Some(Phosphor), variant, usize::MAX), names, "{}", variant.id());
+        assert!(crate::icon(Phosphor, "heart", variant).is_some_and(|i| !i.shapes.is_empty()));
+    }
+    assert!(crate::search_variant("heart", None, Variant::Fill, 50).iter().all(|m| m.library == Phosphor));
+    assert!(crate::icon(Lucide, "heart", Variant::Fill).is_none());
+    assert!(crate::unavailable(Lucide, "heart", Variant::Fill).contains("Lucide has no fill variant"));
+}
+
+#[test]
+fn a_placed_icon_changes_variant_in_place_and_undoes() {
+    use crate::{Library::Phosphor, Options, Variant};
+    use sheet_model::{Document, Node, Operation, Transaction};
+    let nodes = crate::nodes(Phosphor, "heart", &Options { size: Some(40.0), color: Some("red".into()), ..Default::default() }).expect("heart");
+    let id = nodes[0].id().to_owned();
+    let doc = Document::empty("d", "D", 0.0)
+        .apply(&Transaction::new("Insert", nodes.into_iter().map(|node| Operation::NodeInsert { node }).collect())).expect("insert").document;
+    let ops = crate::variant_operations(&doc, &id, Variant::Duotone).expect("operations");
+    let applied = doc.apply(&Transaction::new("Variant", ops)).expect("apply");
+    let node = applied.document.nodes.get(&id);
+    assert_eq!((crate::variant(doc.nodes.get(&id)), crate::variant(node)), (Variant::Regular, Variant::Duotone));
+    let (Some(Node::Element(before)), Some(Node::Element(after))) = (doc.nodes.get(&id), node) else { panic!("svg") };
+    assert_eq!((&before.styles, before.attributes.get("viewBox")), (&after.styles, after.attributes.get("viewBox")));
+    let kids = applied.document.index().children(&id).to_vec();
+    assert_eq!(kids.len(), 2);
+    assert!(kids.iter().any(|k| matches!(applied.document.nodes.get(k), Some(Node::Element(e)) if e.attributes.get("opacity").is_some_and(|o| o == "0.2"))));
+    let undone = applied.document.apply(&applied.inverse).expect("undo").document;
+    assert_eq!(undone.nodes, doc.nodes);
 }
 
 mod custom_svg {

@@ -186,6 +186,16 @@ pub(crate) fn design_images(db: &Db, doc: &Arc<Document>) -> sheet_render::Image
     }
 }
 
+fn icon_variant(args: &Value) -> Result<Option<sheet_icons::Variant>, ToolError> {
+    opt_str(args, "variant")
+        .map(|v| sheet_icons::Variant::parse(v).ok_or_else(|| ToolError(format!("`variant` must be thin, light, regular, bold, fill or duotone, not \"{v}\". Nothing was changed."))))
+        .transpose()
+}
+
+fn no_stroke(library: sheet_icons::Library) -> String {
+    format!("{} icons have no strokeWidth; pass variant (thin, light, regular or bold) instead. Nothing was changed.", library.label())
+}
+
 /// Renders the capture `args` asks for (rootId, width, pixelRatio).
 /// Where an icon goes: `parentId`, else the `pageId` root, else Page 1's only top-level frame
 /// (refused when there are several), else top level beside the page's other objects; with the
@@ -557,8 +567,13 @@ impl Call<'_> {
         let db = self.db;
         let design = str_arg(args, "designId")?;
         let library = str_arg(args, "library")?;
-        let library = sheet_icons::Library::parse(library).ok_or_else(|| ToolError(format!("`library` must be hugeicons or lucide, not \"{library}\". Nothing was inserted.")))?;
+        let library = sheet_icons::Library::parse(library).ok_or_else(|| ToolError(format!("`library` must be {}, not \"{library}\". Nothing was inserted.", sheet_icons::Library::choices())))?;
         let name = str_arg(args, "name")?;
+        let variant = icon_variant(args)?.unwrap_or_default();
+        let stroke_width = args.get("strokeWidth").and_then(Value::as_f64);
+        if stroke_width.is_some() && library.stroke().is_none() {
+            return Err(ToolError(no_stroke(library)));
+        }
         let (doc, read_at) = load(db, design)?;
         let (parent, at) = icon_place(&doc, args)?;
         let opts = sheet_icons::Options {
@@ -566,14 +581,11 @@ impl Call<'_> {
             order: doc.next_order(parent.as_deref()),
             size: args.get("size").and_then(Value::as_f64),
             color: opt_str(args, "color").map(str::to_owned),
-            stroke_width: args.get("strokeWidth").and_then(Value::as_f64),
+            stroke_width,
+            variant,
             at,
         };
-        let Some(nodes) = sheet_icons::nodes(library, name, &opts) else {
-            let hints: Vec<String> = sheet_icons::search(name, Some(library), 8).into_iter().map(|m| m.name).collect();
-            let hints = if hints.is_empty() { "searchIcons with a shorter query".to_owned() } else { hints.join(", ") };
-            return Err(ToolError(format!("No {} icon named \"{name}\". Nothing was inserted. Try: {hints}.", library.id())));
-        };
+        let nodes = sheet_icons::nodes(library, name, &opts).ok_or_else(|| ToolError(sheet_icons::unavailable(library, name, variant)))?;
         let id = nodes[0].id().to_owned();
         let ops = nodes.into_iter().map(|node| Operation::NodeInsert { node }).collect();
         let (revision, changed) = self.apply_ops(design, read_at, &format!("Insert {name} icon"), ops)?;
@@ -598,6 +610,7 @@ impl Call<'_> {
             size: num("size").filter(|s| *s > 0.0 && *s <= 2048.0),
             color: opt_str(args, "color").map(str::to_owned),
             stroke_width: None,
+            variant: Default::default(),
             at,
         };
         let name = opt_str(args, "name").unwrap_or("SVG icon");
@@ -1061,7 +1074,7 @@ impl Call<'_> {
             }
             "searchIcons" => {
                 let library = match opt_str(args, "library") {
-                    Some(l) => Some(sheet_icons::Library::parse(l).ok_or_else(|| ToolError(format!("`library` must be hugeicons or lucide, not \"{l}\"."))) ?),
+                    Some(l) => Some(sheet_icons::Library::parse(l).ok_or_else(|| ToolError(format!("`library` must be {}, not \"{l}\".", sheet_icons::Library::choices()))) ?),
                     None => None,
                 };
                 let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 100) as usize;
@@ -1087,8 +1100,18 @@ impl Call<'_> {
                     size: args.get("size").and_then(Value::as_f64),
                     stroke_width: args.get("strokeWidth").and_then(Value::as_f64),
                 };
-                let op = sheet_icons::style_operation(node, &style).ok_or_else(|| ToolError("Pass at least one of color, size or strokeWidth. Nothing was changed.".into()))?;
-                let (revision, changed) = self.apply_ops(design, read_at, "Style icon", vec![op])?;
+                if style.stroke_width.is_some() && let Some((library, _)) = sheet_icons::info(doc.nodes.get(node)) && library.stroke().is_none() {
+                    return Err(ToolError(no_stroke(library)));
+                }
+                let mut ops = match icon_variant(args)? {
+                    Some(variant) => sheet_icons::variant_operations(&doc, node, variant).map_err(ToolError)?,
+                    None => Vec::new(),
+                };
+                ops.extend(sheet_icons::style_operation(node, &style));
+                if ops.is_empty() {
+                    return Err(ToolError("Pass at least one of color, size, strokeWidth or variant. Nothing was changed.".into()));
+                }
+                let (revision, changed) = self.apply_ops(design, read_at, "Style icon", ops)?;
                 Ok(json!({ "applied": true, "revision": revision, "changedNodeIds": changed }))
             }
             "listShaders" => {

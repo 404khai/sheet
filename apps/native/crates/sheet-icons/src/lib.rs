@@ -1,9 +1,9 @@
-//! The icon libraries (Hugeicons free, Lucide) agents and the Icons panel insert from: search
+//! The icon libraries (Hugeicons free, Lucide, Phosphor) agents and the Icons panel insert from: search
 //! by name, the svg nodes an icon becomes, and the patch that restyles one.
 //!
-//! `data/<library>.json.z` is zlib-compressed JSON, `[[name, [[tag, {attr: value}], …]], …]`,
-//! taken from `@hugeicons/core-free-icons` 4.3.5 (MIT) and `lucide` 1.48.0 (ISC); their
-//! licences sit beside the data.
+//! `data/<library>.json.z` (`phosphor-<variant>.json.z` for Phosphor) is zlib-compressed JSON, `[[name, [[tag, {attr: value}], …]], …]`,
+//! taken from `@hugeicons/core-free-icons` 4.3.5 (MIT), `lucide` 1.48.0 (ISC) and
+//! `@phosphor-icons/core` 2.1.1 (MIT); their licences sit beside the data.
 
 #![forbid(unsafe_code)]
 
@@ -13,21 +13,57 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use sheet_model::ops::NodePatch;
-use sheet_model::{ElementNode, Namespace, Node, NodeId, Operation};
+use sheet_model::{Document, ElementNode, Namespace, Node, NodeId, Operation};
+
+/// How heavy an icon is drawn, or how it is filled. Every library has `Regular`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Variant {
+    Thin,
+    Light,
+    #[default]
+    Regular,
+    Bold,
+    Fill,
+    Duotone,
+}
+
+impl Variant {
+    pub const ALL: [Variant; 6] = [Variant::Thin, Variant::Light, Variant::Regular, Variant::Bold, Variant::Fill, Variant::Duotone];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Variant::Thin => "thin",
+            Variant::Light => "light",
+            Variant::Regular => "regular",
+            Variant::Bold => "bold",
+            Variant::Fill => "fill",
+            Variant::Duotone => "duotone",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Variant> {
+        Variant::ALL.into_iter().find(|v| v.id() == id)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Library {
     Hugeicons,
     Lucide,
+    Phosphor,
 }
 
+/// Every packed file: one for each outline library, then one for each Phosphor variant.
+const PACKS: usize = 8;
+
 impl Library {
-    pub const ALL: [Library; 2] = [Library::Hugeicons, Library::Lucide];
+    pub const ALL: [Library; 3] = [Library::Hugeicons, Library::Lucide, Library::Phosphor];
 
     pub fn id(self) -> &'static str {
         match self {
             Library::Hugeicons => "hugeicons",
             Library::Lucide => "lucide",
+            Library::Phosphor => "phosphor",
         }
     }
 
@@ -35,6 +71,7 @@ impl Library {
         match self {
             Library::Hugeicons => "Hugeicons",
             Library::Lucide => "Lucide",
+            Library::Phosphor => "Phosphor",
         }
     }
 
@@ -42,43 +79,78 @@ impl Library {
         Library::ALL.into_iter().find(|l| l.id() == id)
     }
 
-    /// The outline weight an icon is inserted with when none is asked for.
-    pub fn default_stroke(self) -> f64 {
+    /// Every library id, for messages: `hugeicons, lucide or phosphor`.
+    pub fn choices() -> String {
+        choices(&Library::ALL.map(Library::id))
+    }
+
+    /// The variants this library draws, lightest first.
+    pub fn variants(self) -> &'static [Variant] {
         match self {
-            Library::Hugeicons => 1.5,
-            Library::Lucide => 2.0,
+            Library::Hugeicons | Library::Lucide => &[Variant::Regular],
+            Library::Phosphor => &Variant::ALL,
         }
     }
 
-    fn packed(self) -> &'static [u8] {
+    pub fn has(self, variant: Variant) -> bool {
+        self.variants().contains(&variant)
+    }
+
+    /// The outline weight an icon is inserted with when none is asked for; `None` when its
+    /// shapes are filled and have no outline to widen.
+    pub fn stroke(self) -> Option<f64> {
         match self {
-            Library::Hugeicons => include_bytes!("../data/hugeicons.json.z"),
-            Library::Lucide => include_bytes!("../data/lucide.json.z"),
+            Library::Hugeicons => Some(1.5),
+            Library::Lucide => Some(2.0),
+            Library::Phosphor => None,
         }
     }
 
-    fn index(self) -> &'static Index {
-        static HUGE: OnceLock<Index> = OnceLock::new();
-        static LUCIDE: OnceLock<Index> = OnceLock::new();
-        let cell = match self {
-            Library::Hugeicons => &HUGE,
-            Library::Lucide => &LUCIDE,
-        };
-        cell.get_or_init(|| Index::unpack(self.packed()))
+    /// The side of the square its shapes are drawn in.
+    pub fn view_box(self) -> f32 {
+        match self {
+            Library::Hugeicons | Library::Lucide => 24.0,
+            Library::Phosphor => 256.0,
+        }
     }
 
-    fn raw_json(self) -> &'static [u8] {
-        static HUGE_RAW: OnceLock<Box<[u8]>> = OnceLock::new();
-        static LUCIDE_RAW: OnceLock<Box<[u8]>> = OnceLock::new();
-        let cell = match self {
-            Library::Hugeicons => &HUGE_RAW,
-            Library::Lucide => &LUCIDE_RAW,
-        };
-        cell.get_or_init(|| {
-            miniz_oxide::inflate::decompress_to_vec_zlib(self.packed())
+    /// The packed file holding `variant`, and its place among them.
+    fn pack(self, variant: Variant) -> (usize, &'static [u8]) {
+        match (self, variant) {
+            (Library::Hugeicons, _) => (0, include_bytes!("../data/hugeicons.json.z")),
+            (Library::Lucide, _) => (1, include_bytes!("../data/lucide.json.z")),
+            (Library::Phosphor, Variant::Thin) => (2, include_bytes!("../data/phosphor-thin.json.z")),
+            (Library::Phosphor, Variant::Light) => (3, include_bytes!("../data/phosphor-light.json.z")),
+            (Library::Phosphor, Variant::Regular) => (4, include_bytes!("../data/phosphor-regular.json.z")),
+            (Library::Phosphor, Variant::Bold) => (5, include_bytes!("../data/phosphor-bold.json.z")),
+            (Library::Phosphor, Variant::Fill) => (6, include_bytes!("../data/phosphor-fill.json.z")),
+            (Library::Phosphor, Variant::Duotone) => (7, include_bytes!("../data/phosphor-duotone.json.z")),
+        }
+    }
+
+    fn index(self, variant: Variant) -> &'static Index {
+        static INDEXES: [OnceLock<Index>; PACKS] = [const { OnceLock::new() }; PACKS];
+        let (at, packed) = self.pack(variant);
+        INDEXES[at].get_or_init(|| Index::unpack(packed))
+    }
+
+    fn raw_json(self, variant: Variant) -> &'static [u8] {
+        static RAW: [OnceLock<Box<[u8]>>; PACKS] = [const { OnceLock::new() }; PACKS];
+        let (at, packed) = self.pack(variant);
+        RAW[at].get_or_init(|| {
+            miniz_oxide::inflate::decompress_to_vec_zlib(packed)
                 .map(Vec::into_boxed_slice)
                 .unwrap_or_default()
         })
+    }
+}
+
+/// `a, b or c`.
+fn choices(ids: &[&str]) -> String {
+    match ids {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
     }
 }
 
@@ -289,12 +361,17 @@ pub struct Match {
 /// Names containing `query`, shortest first, then alphabetical; every library when `library`
 /// is `None`.
 pub fn search(query: &str, library: Option<Library>, limit: usize) -> Vec<Match> {
+    search_variant(query, library, Variant::Regular, limit)
+}
+
+/// `search` over only the libraries that draw `variant`.
+pub fn search_variant(query: &str, library: Option<Library>, variant: Variant, limit: usize) -> Vec<Match> {
     let needle = normalize(query);
-    let libs: Vec<Library> = library.map(|l| vec![l]).unwrap_or_else(|| Library::ALL.to_vec());
-    let mut out: Vec<Match> = libs
+    let mut out: Vec<Match> = Library::ALL
         .into_iter()
+        .filter(|l| library.is_none_or(|only| only == *l) && l.has(variant))
         .flat_map(|l| {
-            let idx = l.index();
+            let idx = l.index(variant);
             idx.entries
                 .iter()
                 .filter(|e| idx.norm(e).contains(&needle))
@@ -322,13 +399,17 @@ pub fn search(query: &str, library: Option<Library>, limit: usize) -> Vec<Match>
 }
 
 pub fn count(library: Library) -> usize {
-    library.index().entries.len()
+    library.index(Variant::Regular).entries.len()
 }
 
-pub fn icon(library: Library, name: &str) -> Option<Icon> {
-    let idx = library.index();
+/// `None` when the library has no such icon or does not draw `variant`.
+pub fn icon(library: Library, name: &str, variant: Variant) -> Option<Icon> {
+    if !library.has(variant) {
+        return None;
+    }
+    let idx = library.index(variant);
     let entry = idx.get(&normalize(name))?;
-    let raw = library.raw_json();
+    let raw = library.raw_json(variant);
     let slice = raw.get(entry.shapes_start as usize..entry.shapes_end as usize)?;
     let shapes = serde_json::from_slice::<Vec<Shape>>(slice).ok()?;
     Some(Icon { name: idx.name(&entry).to_owned(), shapes })
@@ -343,6 +424,7 @@ pub struct Options {
     /// Any CSS colour; icons draw in `currentColor`.
     pub color: Option<String>,
     pub stroke_width: Option<f64>,
+    pub variant: Variant,
     /// Free-positioned at this point of its parent; in the parent's flow when `None`.
     pub at: Option<(f64, f64)>,
 }
@@ -353,36 +435,62 @@ fn num(v: f64) -> String {
 }
 
 /// Resolve an inline icon to the same editable SVG as the editor's icon picker.
-pub fn inline_icon(library: &str, name: &str) -> Option<sheet_model::html::InlineIcon> {
+pub fn inline_icon(library: &str, name: &str, variant: Option<&str>) -> Option<sheet_model::html::InlineIcon> {
     let library = Library::parse(library)?;
-    let icon = icon(library, name)?;
-    let attributes = svg_attributes(library, &icon, library.default_stroke());
+    let variant = variant.map_or(Some(Variant::Regular), Variant::parse)?;
+    let icon = icon(library, name, variant)?;
+    let attributes = svg_attributes(library, &icon, variant, None);
     Some(sheet_model::html::InlineIcon { attributes, shapes: icon.shapes })
 }
 
-fn svg_attributes(library: Library, icon: &Icon, stroke: f64) -> sheet_model::Props {
+fn svg_attributes(library: Library, icon: &Icon, variant: Variant, stroke: Option<f64>) -> sheet_model::Props {
+    let side = library.view_box();
     let mut attributes = sheet_model::Props::new();
-    for (k, v) in [
-        ("viewBox", "0 0 24 24".to_owned()),
-        ("fill", "none".to_owned()),
-        ("stroke", "currentColor".to_owned()),
-        ("stroke-width", num(stroke)),
-        ("stroke-linecap", "round".to_owned()),
-        ("stroke-linejoin", "round".to_owned()),
-        ("aria-label", icon.name.clone()),
-        ("data-icon-library", library.id().to_owned()),
-        ("data-icon-name", icon.name.clone()),
-    ] {
+    let mut set = |k: &'static str, v: String| {
         attributes.insert(k.into(), v);
+    };
+    set("viewBox", format!("0 0 {side} {side}"));
+    match library.stroke() {
+        Some(default) => {
+            set("fill", "none".into());
+            set("stroke", "currentColor".into());
+            set("stroke-width", num(stroke.unwrap_or(default)));
+            set("stroke-linecap", "round".into());
+            set("stroke-linejoin", "round".into());
+        }
+        None => set("fill", "currentColor".into()),
+    }
+    set("aria-label", icon.name.clone());
+    set("data-icon-library", library.id().into());
+    set("data-icon-name", icon.name.clone());
+    if variant != Variant::Regular {
+        set(VARIANT, variant.id().into());
     }
     attributes
 }
 
+/// The attribute naming an icon's variant; an icon without it is `Regular`.
+const VARIANT: &str = "data-icon-variant";
+
+fn shape_nodes<'a>(svg: &'a str, icon: &'a Icon) -> impl Iterator<Item = Node> + 'a {
+    icon.shapes.iter().enumerate().map(|(i, (tag, attrs))| {
+        Node::Element(ElementNode {
+            id: sheet_model::new_id("element"),
+            parent_id: Some(svg.to_owned()),
+            order: (i as f64 + 1.0) * 1024.0,
+            namespace: Namespace::Svg,
+            tag: tag.clone(),
+            attributes: attrs.clone(),
+            styles: BTreeMap::new(),
+        })
+    })
+}
+
 /// The svg node followed by one child per shape, in `node.insert` order.
 pub fn nodes(library: Library, name: &str, opts: &Options) -> Option<Vec<Node>> {
-    let icon = icon(library, name)?;
+    let icon = icon(library, name, opts.variant)?;
     let size = opts.size.unwrap_or(24.0);
-    let attributes = svg_attributes(library, &icon, opts.stroke_width.unwrap_or(library.default_stroke()));
+    let attributes = svg_attributes(library, &icon, opts.variant, opts.stroke_width);
     let mut styles = sheet_model::Props::new();
     if let Some((x, y)) = opts.at {
         styles.insert("position".into(), "absolute".to_owned());
@@ -396,17 +504,7 @@ pub fn nodes(library: Library, name: &str, opts: &Options) -> Option<Vec<Node>> 
     }
     let svg_id = sheet_model::new_id("element");
     let mut out = vec![Node::Element(ElementNode { id: svg_id.clone(), parent_id: opts.parent.clone(), order: opts.order, namespace: Namespace::Svg, tag: "svg".into(), attributes, styles })];
-    for (i, (tag, attrs)) in icon.shapes.iter().enumerate() {
-        out.push(Node::Element(ElementNode {
-            id: sheet_model::new_id("element"),
-            parent_id: Some(svg_id.clone()),
-            order: (i as f64 + 1.0) * 1024.0,
-            namespace: Namespace::Svg,
-            tag: tag.clone(),
-            attributes: attrs.clone(),
-            styles: BTreeMap::new(),
-        }));
-    }
+    out.extend(shape_nodes(&svg_id, &icon));
     Some(out)
 }
 
@@ -424,6 +522,40 @@ pub fn info(node: Option<&Node>) -> Option<(Library, String)> {
         }
         _ => None,
     }
+}
+
+/// The variant an icon node is drawn in.
+pub fn variant(node: Option<&Node>) -> Variant {
+    match node {
+        Some(Node::Element(e)) => e.attributes.get(VARIANT).and_then(|v| Variant::parse(v)).unwrap_or_default(),
+        _ => Variant::Regular,
+    }
+}
+
+/// Redraws library icon `id` in `variant`, keeping its size, color and place. The error says
+/// why it can't be.
+pub fn variant_operations(doc: &Document, id: &str, variant: Variant) -> Result<Vec<Operation>, String> {
+    let (library, name) = doc.nodes.get(id).and_then(|n| {
+        let Node::Element(e) = n else { return None };
+        Some((Library::parse(e.attributes.get("data-icon-library")?)?, e.attributes.get("data-icon-name")?))
+    }).ok_or("Only icons from a library have variants. Nothing was changed.")?;
+    let Some(icon) = icon(library, name, variant) else { return Err(unavailable(library, name, variant)) };
+    let mut ops: Vec<Operation> = doc.index().children(id).iter().map(|child| Operation::NodeDelete { id: child.clone() }).collect();
+    ops.extend(shape_nodes(id, &icon).map(|node| Operation::NodeInsert { node }));
+    let attributes = BTreeMap::from([(VARIANT.into(), (variant != Variant::Regular).then(|| variant.id().to_owned()))]);
+    ops.push(Operation::NodePatch { id: id.to_owned(), patch: NodePatch::Element { tag: None, attributes, styles: BTreeMap::new() } });
+    Ok(ops)
+}
+
+/// Why `icon` found nothing: the variant, or the name with the closest ones.
+pub fn unavailable(library: Library, name: &str, variant: Variant) -> String {
+    if !library.has(variant) {
+        let ids: Vec<&str> = library.variants().iter().map(|v| v.id()).collect();
+        return format!("{} has no {} variant; use {}. Nothing was changed.", library.label(), variant.id(), choices(&ids));
+    }
+    let hints: Vec<String> = search(name, Some(library), 8).into_iter().map(|m| m.name).collect();
+    let hints = if hints.is_empty() { "searchIcons with a shorter query".to_owned() } else { hints.join(", ") };
+    format!("No {} icon named \"{name}\". Nothing was inserted. Try: {hints}.", library.id())
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

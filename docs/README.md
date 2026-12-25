@@ -20,6 +20,6 @@ Welcome to Sheet's documentation. Start with the root [README](../README.md) for
 ## Reference, legal, and attributions
 
 - [Sheet Design Guide Skill](../skills/sheet-design-guide/SKILL.md) — The authoring, verification, and tool-workflow skill installed by **Settings → Agents → Install skill**
-- [Attributions & Third-Party Licenses](./attributions.md) — Root [MIT License](../LICENSE) plus licenses for Hugeicons, Lucide, Paper Shaders, bundled fonts, agent logos, and vendored crates
+- [Attributions & Third-Party Licenses](./attributions.md) — Root [MIT License](../LICENSE) plus licenses for Hugeicons, Lucide, Phosphor, Paper Shaders, bundled fonts, agent logos, and vendored crates
 - [Privacy Policy](./legal/PRIVACY.md) — Draft privacy policy for the local desktop app and website
 - [Terms of Service](./legal/TERMS.md) — Draft terms of service
