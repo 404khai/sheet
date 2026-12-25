@@ -25,6 +25,19 @@ pub(crate) fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout
     for b in layout.boxes.iter().filter(|b| !b.anonymous) {
         let node = &styled.nodes[b.styled];
         let Some(id) = node.node_id() else { continue };
+        // SVG is drawn as one picture. Its nested image references bypass
+        // the ordinary image loader, so it cannot vouch for their pixels.
+        if matches!(b.content, Content::Svg) && visible(b.styled, b.rect) {
+            let mut pending = node.children.clone();
+            while let Some(i) = pending.pop() {
+                let child = &styled.nodes[i];
+                if child.style.display == sheet_css::style::Display::None { continue; }
+                if child.tag() == Some("image") && child.style.visible && child.style.opacity > 0.001 {
+                    skipped.push(SkippedImage { node_id: child.node_id().unwrap_or(id).to_owned(), reason: "unverified" });
+                }
+                pending.extend_from_slice(&child.children);
+            }
+        }
         let image = match &b.content {
             Content::Image { src } => Some(src),
             _ => None,

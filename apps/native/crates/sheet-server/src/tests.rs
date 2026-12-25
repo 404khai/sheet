@@ -3027,3 +3027,34 @@ fn mcp_document_exports_report_omissions_without_repeating_sources() {
         }
     }
 }
+
+#[test]
+fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sheet.db");
+    let design = sheet_db::Db::open(&path).unwrap().create("Nested artwork").unwrap().id;
+    let addr = crate::spawn("127.0.0.1:0", path, Default::default()).unwrap();
+    let sid = client(addr, "codex");
+    let export = |inner: &str, format: &str| {
+        let html = format!(r#"<div style="width:80px;height:80px"><svg width="50" height="50">{inner}</svg></div>"#);
+        let (written, err) = call(addr, &sid, "writeHtml", json!({"designId":design,"html":html}));
+        assert!(!err, "{written}");
+        let (result, err) = call(addr, &sid, "exportDesign", json!({
+            "designId":design,"rootId":written["rootIds"][0],"format":format
+        }));
+        assert!(!err, "{format}");
+        result
+    };
+    for gap in ["", " "] {
+        let file = export(&format!(r#"<rect width="5" height="5"/>{gap}<circle cx="10" cy="10" r="5"/>"#), "svg");
+        assert_eq!(file["complete"], true);
+        assert!(file["data"].as_str().unwrap().contains("<circle"));
+    }
+    let file = export(r#"<rect width="25" height="20" style="background-image:image-set('relative.png' 1x)"/>"#, "svg");
+    assert_eq!(file["complete"], false);
+    assert!(!file.to_string().contains("relative.png"));
+    let pdf = export(r#"<image href="/api/asset/missing" width="30" height="30"/>"#, "pdf");
+    assert_eq!(pdf["complete"], false);
+    assert_eq!(pdf["skippedImages"][0]["reason"], "unverified");
+    assert!(!pdf.to_string().contains("/api/asset/missing"));
+}
