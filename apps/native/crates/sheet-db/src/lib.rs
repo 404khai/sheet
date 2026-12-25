@@ -1155,7 +1155,7 @@ impl Db {
     }
 
     /// A receipt belongs to this library and design, independently of canvas revisions.
-    pub fn create_live_asset_once(&self, design: &str, key: &str, name: &str, media_type: &str, bytes: &[u8]) -> Result<String, DbError> {
+    pub fn create_live_asset_once(&self, design: &str, key: &str, name: &str, media_type: &str, bytes: &[u8]) -> Result<(String, bool), DbError> {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
         for field in [name.as_bytes(), media_type.as_bytes(), bytes] {
@@ -1184,7 +1184,7 @@ impl Db {
                 return Err(DbError::Invalid("The original upload is missing or changed. Check the design before starting a new upload.".into()));
             }
             write.commit().map_err(sql("finish upload retry"))?;
-            return Ok(id);
+            return Ok((id, true));
         }
         let id = sheet_model::new_id("asset");
         write.execute(
@@ -1192,7 +1192,7 @@ impl Db {
             params![design, LOCAL_USER, key, id, fingerprint.as_slice()],
         ).map_err(sql("save upload receipt"))?;
         self.finish_asset(Some(write), Some(design), &id, name, media_type, bytes)?;
-        Ok(id)
+        Ok((id, false))
     }
 
     fn finish_asset(&self, write: Option<rusqlite::Transaction<'_>>, design: Option<&str>, id: &str, name: &str, media_type: &str, bytes: &[u8]) -> Result<(), DbError> {
@@ -1357,8 +1357,10 @@ mod tests {
         let id = std::thread::scope(|scope| {
             let other = scope.spawn(upload);
             let id = upload();
-            assert_eq!(other.join().unwrap(), id);
-            id
+            let (other_id, replay) = other.join().unwrap();
+            assert_eq!(other_id, id.0);
+            assert_ne!(replay, id.1);
+            id.0
         });
         assert_eq!(db.asset_stamp().unwrap(), stamp + 1);
         db.conn.execute("UPDATE asset SET data = ?1 WHERE id = ?2", params![b64::encode(b"replaced"), id]).unwrap();
@@ -1376,7 +1378,8 @@ mod tests {
         db.conn.execute_batch("CREATE TRIGGER refuse_asset BEFORE INSERT ON asset BEGIN SELECT RAISE(ABORT, 'refused'); END;").unwrap();
         assert!(db.create_live_asset_once(&design, "one", "Cover", "image/png", b"original").is_err());
         db.conn.execute_batch("DROP TRIGGER refuse_asset").unwrap();
-        let id = db.create_live_asset_once(&design, "one", "Other", "image/png", b"changed").unwrap();
+        let (id, replay) = db.create_live_asset_once(&design, "one", "Other", "image/png", b"changed").unwrap();
+        assert!(!replay);
         assert_eq!(db.asset_bytes(&id).unwrap().unwrap().1, b"changed");
     }
 

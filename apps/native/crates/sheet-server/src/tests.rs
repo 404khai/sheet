@@ -683,10 +683,13 @@ fn upload_asset_retries_are_scoped_and_survive_restarts() {
     let (saved, err) = call(addr, &sid, "uploadAsset", args.clone());
     assert!(!err, "{saved}");
     let stamp = db.asset_stamp().unwrap();
+    assert!(saved.get("duplicate").is_none());
+    let mut replay = saved.clone();
+    replay["duplicate"] = json!(true);
     let reopened = sheet_db::Db::open(&path).unwrap();
     let upload = |a: &Value| crate::upload::upload(&reopened, a).map_err(|e| e.0);
     args["name"] = json!("Cover");
-    assert_eq!(upload(&args).unwrap(), saved);
+    assert_eq!(upload(&args).unwrap(), replay);
     for (field, value) in [
         ("name", json!("Other")), ("data", json!(png(3))),
         ("idempotencyKey", Value::Null), ("idempotencyKey", json!(42)),
@@ -702,7 +705,7 @@ fn upload_asset_retries_are_scoped_and_survive_restarts() {
     db.set_archived(&design, true).unwrap();
     assert!(upload(&args).is_err());
     db.set_archived(&design, false).unwrap();
-    assert_eq!(upload(&args).unwrap(), saved);
+    assert_eq!(upload(&args).unwrap(), replay);
     db.delete_asset(saved["id"].as_str().unwrap()).unwrap();
     let deleted = db.asset_stamp().unwrap();
     assert!(upload(&args).is_err());

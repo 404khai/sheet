@@ -67,12 +67,12 @@ pub(super) fn upload(db: &sheet_db::Db, args: &Value) -> Out {
         return Err(ToolError("Upload an image of at most 5 MiB.".into()));
     }
     let (media_type, width, height) = validate(&bytes)?;
-    let id = match key {
+    let (id, duplicate) = match key {
         Some(key) => db.create_live_asset_once(design, key, name, media_type, &bytes)?,
-        None => db.create_live_asset(design, name, media_type, &bytes)?,
+        None => (db.create_live_asset(design, name, media_type, &bytes)?, false),
     };
-    Ok(
-        json!({"id":id,"name":name,"mediaType":media_type,"size":bytes.len(),
-        "width":width,"height":height,"url":format!("/api/asset/{id}")}),
-    )
+    let mut receipt = json!({"id":id,"name":name,"mediaType":media_type,"size":bytes.len(),
+        "width":width,"height":height,"url":format!("/api/asset/{id}")});
+    if duplicate { receipt["duplicate"] = json!(true); }
+    Ok(receipt)
 }
