@@ -159,6 +159,52 @@ pub enum AssetScope<'a> {
     All,
 }
 
+fn upload_digest(fields: &[&[u8]]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for field in fields {
+        hash.update((field.len() as u64).to_be_bytes());
+        hash.update(field);
+    }
+    hash.finalize().into()
+}
+
+// Project files can restore a deleted design under its original ID. Keep only
+// a digest of the key and scope when the receipt cascades away with the design.
+fn migrate_upload_guards(conn: &Connection) -> Result<(), DbError> {
+    let installed = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='asset_upload_guard')",
+        [], |row| row.get::<_, bool>(0),
+    ).map_err(sql("check upload guards"))?;
+    if installed { return Ok(()); }
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql("begin upload guard migration"))?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS asset_upload_guard (token BLOB PRIMARY KEY) WITHOUT ROWID;")
+        .map_err(sql("create upload guards"))?;
+    backfill_upload_guards(&tx, None)?;
+    tx.commit().map_err(sql("commit upload guards"))
+}
+
+fn backfill_upload_guards(conn: &Connection, design: Option<&str>) -> Result<(), DbError> {
+    let query = match design {
+        Some(_) => "SELECT user_id, design_id, retry_key FROM asset_upload_receipt WHERE design_id = ?1 AND user_id = ?2",
+        None => "SELECT user_id, design_id, retry_key FROM asset_upload_receipt",
+    };
+    let mut receipts = conn.prepare(query).map_err(sql("read existing upload keys"))?;
+    let mut save = conn.prepare("INSERT OR IGNORE INTO asset_upload_guard (token) VALUES (?1)")
+        .map_err(sql("prepare upload guards"))?;
+    let mut rows = match design {
+        Some(id) => receipts.query([id, LOCAL_USER]),
+        None => receipts.query([]),
+    }.map_err(sql("list upload keys"))?;
+    while let Some(row) = rows.next().map_err(sql("read upload key"))? {
+        let field = |i: usize| row.get::<_, String>(i).map_err(sql("read upload key field"));
+        let token = upload_digest(&[field(0)?.as_bytes(), field(1)?.as_bytes(), field(2)?.as_bytes()]);
+        save.execute([token.as_slice()]).map_err(sql("backfill upload guard"))?;
+    }
+    Ok(())
+}
+
 /// Adds `asset.design_id` once. Existing uploads move to the first design that references
 /// them; unreferenced ones keep a null design and stay visible everywhere.
 fn migrate_asset_scope(conn: &Connection) -> Result<(), DbError> {
@@ -370,6 +416,7 @@ impl Db {
         conn.execute_batch(repository::projects::SCHEMA).map_err(sql("create project schema"))?;
         comments::migrate(&conn)?;
         migrate_asset_scope(&conn)?;
+        migrate_upload_guards(&conn)?;
         let now = now_ms();
         conn.execute(
             "INSERT OR IGNORE INTO user (id, name, email, created_at, updated_at) VALUES (?1, 'Local', 'local@sheet.local', ?2, ?2)",
@@ -625,6 +672,7 @@ impl Db {
 
     /// The only hard delete, and only for an archived design.
     pub fn delete(&self, id: &str) -> Result<(), DbError> {
+        let write = self.write("begin design deletion")?;
         let archived: Option<Option<i64>> = self
             .conn
             .query_row("SELECT archived_at FROM design WHERE id = ?1 AND user_id = ?2", params![id, LOCAL_USER], |r| r.get(0))
@@ -634,7 +682,11 @@ impl Db {
             None => Err(DbError::NotFound { design: id.into() }),
             Some(None) => Err(DbError::NotArchived { design: id.into() }),
             Some(Some(_)) => {
+                // A previous server version may have added receipts after migration.
+                // Protect them before the foreign key cascade removes them.
+                backfill_upload_guards(&self.conn, Some(id))?;
                 self.conn.execute("DELETE FROM design WHERE id = ?1 AND user_id = ?2", params![id, LOCAL_USER]).map_err(sql("delete design"))?;
+                self.commit(write, "commit design deletion")?;
                 self.release_snapshots(id);
                 self.signal_if_committed();
                 Ok(())
@@ -1156,13 +1208,7 @@ impl Db {
 
     /// A receipt belongs to this library and design, independently of canvas revisions.
     pub fn create_live_asset_once(&self, design: &str, key: &str, name: &str, media_type: &str, bytes: &[u8]) -> Result<(String, bool), DbError> {
-        use sha2::{Digest, Sha256};
-        let mut hash = Sha256::new();
-        for field in [name.as_bytes(), media_type.as_bytes(), bytes] {
-            hash.update((field.len() as u64).to_be_bytes());
-            hash.update(field);
-        }
-        let fingerprint: [u8; 32] = hash.finalize().into();
+        let fingerprint = upload_digest(&[name.as_bytes(), media_type.as_bytes(), bytes]);
         let write = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
             .map_err(sql("begin keyed upload"))?;
         if self.live_design_revision(design)?.is_none() {
@@ -1185,6 +1231,12 @@ impl Db {
             }
             write.commit().map_err(sql("finish upload retry"))?;
             return Ok((id, true));
+        }
+        let token = upload_digest(&[LOCAL_USER.as_bytes(), design.as_bytes(), key.as_bytes()]);
+        if write.execute("INSERT OR IGNORE INTO asset_upload_guard (token) VALUES (?1)", [token.as_slice()])
+            .map_err(sql("reserve upload key"))? == 0
+        {
+            return Err(DbError::Invalid("This upload belongs to a deleted design. Check the restored design before starting a new upload.".into()));
         }
         let id = sheet_model::new_id("asset");
         write.execute(
@@ -1369,6 +1421,44 @@ mod tests {
         }
         db.delete_confirmed(&design).unwrap();
         assert_eq!(db.conn.query_row("SELECT count(*) FROM asset_upload_receipt", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn migration_preserves_old_uploads_and_retires_keys_after_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sheet.db");
+        let db = Db::open(&path).unwrap();
+        let design = db.create("Cover").unwrap().id;
+        let upload = |db: &Db| db.create_live_asset_once(&design, "k", "Cover", "image/png", b"pixels");
+        let (id, _) = upload(&db).unwrap();
+        db.conn.execute_batch("DROP TABLE asset_upload_guard").unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert_eq!(upload(&db).unwrap(), (id, true));
+        db.delete_confirmed(&design).unwrap();
+        db.create_as(design.clone(), "Restored").unwrap();
+        let stamp = db.asset_stamp().unwrap();
+        assert!(matches!(upload(&db), Err(DbError::Invalid(_))));
+        assert_eq!(db.asset_stamp().unwrap(), stamp);
+    }
+
+    #[test]
+    fn deletion_retires_receipts_written_during_a_server_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sheet.db");
+        let db = Db::open(&path).unwrap();
+        let design = db.create("Cover").unwrap().id;
+        let upload = |db: &Db| db.create_live_asset_once(&design, "k", "Cover", "image/png", b"pixels");
+        upload(&db).unwrap();
+        // Older servers write a receipt without populating the existing guard table.
+        db.conn.execute("DELETE FROM asset_upload_guard", []).unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        db.delete_confirmed(&design).unwrap();
+        db.create_as(design.clone(), "Restored").unwrap();
+        let stamp = db.asset_stamp().unwrap();
+        assert!(matches!(upload(&db), Err(DbError::Invalid(_))));
+        assert_eq!(db.asset_stamp().unwrap(), stamp);
     }
 
     #[test]

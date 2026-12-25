@@ -441,7 +441,8 @@ impl crate::Shared {
             }),
             None => canvas_intent(name, args, &nodes),
         };
-        let id = self.begin_call(ctx.agent, design, name, &nodes, intent);
+        let keyed_upload = name == "uploadAsset" && args.get("idempotencyKey").is_some();
+        let id = self.begin_call(ctx.agent, design, name, &nodes, intent, keyed_upload);
         let call = Call { ctx, commit: OnceCell::new(), id };
         let result = if let Some(focus) = &focus {
             ctx.selection_at(args, Some(focus))
@@ -460,7 +461,7 @@ impl crate::Shared {
         (result, self.company(ctx.agent, design, is_read_only(name), crossed))
     }
 
-    pub(super) fn begin_call(&self, agent: &Agent, design: &str, tool: &str, nodes: &[String], intent: Option<Intent>) -> Option<u64> {
+    pub(super) fn begin_call(&self, agent: &Agent, design: &str, tool: &str, nodes: &[String], intent: Option<Intent>, keyed_upload: bool) -> Option<u64> {
         // A long-running tool can outlive its session. Hold the registry lock
         // through touch, in the same order as disconnect, then format outside it.
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -475,10 +476,11 @@ impl crate::Shared {
             current.participation = crate::Participation::OneCall(now_ms());
             return None;
         }
+        let notify = !keyed_upload || !matches!(current.participation, crate::Participation::Established);
         current.participation = crate::Participation::Established;
-        let call = self.presence.enter(design, agent, tool, nodes, intent);
+        let call = self.presence.enter(design, agent, tool, nodes, intent, keyed_upload);
         drop(sessions);
-        self.presence.changed();
+        if notify { self.presence.changed(); }
         Some(call)
     }
 

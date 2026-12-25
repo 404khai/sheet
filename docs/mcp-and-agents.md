@@ -126,7 +126,11 @@ Send `uploadAsset` a live `designId`, a display `name` (1 to 255 characters with
 
 Use the returned `url` as the image source in `writeHtml`. The receipt also includes `id`, `name`, `mediaType`, `size` in bytes, `width` and `height`. Uploading leaves the canvas and its revision unchanged.
 
+Before the first keyed call and after reconnecting, check that the connected server lists `idempotencyKey` on `uploadAsset` using `tools/list` or Code mode's `search`. If support is absent, stop. Never remove the key to retry. Keep standalone servers on the same build as Sheet.
+
 For safe retries, include a fresh `idempotencyKey` (1 to 256 characters, nonblank, no controls) on the first call. If the response is lost, repeat the same request with the same key. Within the same Sheet library and design, the same trimmed name and image bytes return the original receipt with `duplicate: true`, even after restarting Sheet. Changed inputs, a missing or replaced asset, or an archived design cause an error. Check the design before starting a new upload with a new key.
+
+Permanent design deletion removes upload receipts. Sheet keeps a local one-way fingerprint of the user, design ID and key to reject stale retries if project files restore the same design ID. This safeguard cannot recover receipts already lost before the upgrade or moved to a different library. Reconcile outstanding uploads before a rollback or library restore. A key identifies a request, not its author.
 
 Without a key every successful call creates a new asset. Save the IDs from `listAssets` for the target design before uploading without a key. If that response is lost, call `listAssets` again for the same design. Compare only new IDs against the trimmed `name`, detected `mediaType` and original byte `size`. Even one match could be another caller’s upload. If authorised, compare the candidate’s bytes from its returned Sheet URL with the original before reusing it. Identical bytes confirm the content. They cannot establish who uploaded it. If ownership matters or you cannot verify a match, ask the user before choosing an asset or retrying. Do not guess or retry automatically, even if no match appears.
 

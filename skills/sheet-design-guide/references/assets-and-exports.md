@@ -9,9 +9,14 @@
    and raw standard base64 `data` from an authorised image. Use a still PNG,
    JPEG or WebP up to 5 MiB, 8192px per side and 16 million pixels. Never send
    a path or URL. Uploading leaves the canvas revision unchanged.
+   Check the live `uploadAsset` schema for `idempotencyKey` before using
+   retries and after reconnecting. Never retry a keyed call without its key.
    Choose a fresh `idempotencyKey` on the first call. If the reply is lost,
    repeat the same key, design, name and bytes in the same library to recover
-   the original asset. Stop on a conflict or missing asset.
+   the original asset. Stop on a conflict, missing asset or unsupported key.
+   If a deleted design was restored, reconcile the upload before starting
+   a new one. Sheet keeps a local fingerprint of used keys to block stale
+   retries when a restored project reuses a design ID.
    Without a key, save the IDs from `listAssets { designId }` first.
    If the reply is lost, list the same design again.
    Only new IDs matching the trimmed name, media type and byte size are

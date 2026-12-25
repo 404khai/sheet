@@ -270,8 +270,16 @@ impl Shared {
     fn agent(&self, sid: &str) -> Option<Arc<Agent>> {
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let session = sessions.active.get_mut(sid)?;
-        session.last_seen = sheet_db::now_ms();
-        Some(session.agent.clone())
+        let now = sheet_db::now_ms();
+        let returning = matches!(session.participation, Participation::Established)
+            && now.saturating_sub(session.last_seen) >= presence::IDLE_MS;
+        session.last_seen = now;
+        let agent = session.agent.clone();
+        // A replay can restore the connection without changing a design badge.
+        // Observers may read the session registry in response.
+        drop(sessions);
+        if returning { self.presence.changed(); }
+        Some(agent)
     }
 
     fn disconnect(&self, sid: &str) -> bool {
