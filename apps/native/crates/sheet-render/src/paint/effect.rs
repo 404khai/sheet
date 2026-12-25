@@ -120,6 +120,13 @@ impl<'a> Placement<'a> {
 impl Tiles {
     /// The corners of every tile that shows in a `w`×`h` box.
     pub fn corners(&self, w: f32, h: f32) -> Vec<[f32; 2]> {
+        let [columns, rows] = self.grid(w, h);
+        rows.into_iter().flat_map(|y| columns.iter().map(move |&x| [x, y])).collect()
+    }
+
+    /// The left edge of each column and the top of each row of tiles that shows in a `w`×`h` box. There
+    /// is a tile where any two of them meet, which may be a lot more than anyone can draw.
+    pub fn grid(&self, w: f32, h: f32) -> [Vec<f32>; 2] {
         let [x, y, tw, th] = self.rect;
         let axis = |start: f32, step: f32, whole: f32, repeat: bool| -> Vec<f32> {
             if !repeat {
@@ -136,8 +143,7 @@ impl Tiles {
             (0..count.min(MAX_TILES)).map(|k| at + step * k as f32).collect()
         };
         let (across, down) = self.repeat.tiles();
-        let columns = axis(x, tw, w, across);
-        axis(y, th, h, down).into_iter().flat_map(|y| columns.iter().map(move |&x| [x, y])).collect()
+        [axis(x, tw, w, across), axis(y, th, h, down)]
     }
 }
 

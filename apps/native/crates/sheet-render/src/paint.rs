@@ -1136,10 +1136,11 @@ pub(crate) struct SvgPath<'a> {
     pub id: &'a str,
     data: String,
     pub fill: Option<sheet_css::Rgba>,
+    /// What its line is painted with, even if that has no `width`.
     pub stroke: Option<sheet_css::Rgba>,
     editable_fill: bool,
     editable_stroke: bool,
-    pub width: f32,
+    width: f32,
     round: bool,
     dashes: Option<&'a str>,
     dash_offset: f32,
@@ -1201,7 +1202,7 @@ pub(crate) fn svg_paths<'a>(styled: &'a StyledTree, root: usize, visit: &mut imp
                 path_length: a("pathLength").and_then(|v| v.trim().parse().ok()).filter(|v: &f32| v.is_finite() && *v >= 0.0),
                 matrix: here.matrix,
                 fill: here.fill.rgba(node.style.color).filter(|_| can_fill),
-                stroke: here.stroke.rgba(node.style.color).filter(|_| here.width > 0.0),
+                stroke: here.stroke.rgba(node.style.color),
                 editable_fill: can_fill && !matches!(here.fill, SvgPaint::PaintServer(_)),
                 editable_stroke: here.width > 0.0 && !matches!(here.stroke, SvgPaint::PaintServer(_)),
                 fill_alpha: here.fill_alpha, stroke_alpha: here.stroke_alpha,
@@ -1280,7 +1281,7 @@ fn svg(doc: &Document, styled: &StyledTree, b: &LaidBox) -> Leaf {
         if let Some(fill) = path.fill {
             shape = shape.fill_svg(&path.data, tint(fill, path.fill_alpha));
         }
-        if let Some(stroke) = path.stroke {
+        if let Some(stroke) = path.stroke.filter(|_| path.width > 0.0) {
             let cap = if path.round { LineCap::Round } else { LineCap::Butt };
             let ink = tint(stroke, path.stroke_alpha);
             shape = if let Some(dashes) = path.dashes {

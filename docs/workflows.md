@@ -161,7 +161,7 @@ Image and PDF exports use the artwork’s bounds on open pages. A bounded page k
 | Format | Where to use it | Behavior |
 | --- | --- | --- |
 | **PNG / JPG / WebP** | Export panel (WebP), layer presets PNG/JPG (1×/2×/3×), or MCP (`exportDesign`, `getWebScreenshot`) | GPU-rendered raster; WebP keeps alpha like PNG. Paper shaders render a still frame. |
-| **SVG** | Export panel, layer presets or `exportDesign` with `svg` | Editable vector boxes, borders, gradients, shadows, blurs, icons, images, and text. Shaders and other effects SVG 1.1 has no shapes for go in as pictures, and the export says which. |
+| **SVG** | Export panel, layer presets or `exportDesign` with `svg` | Editable vector boxes, borders, gradients, shadows, blurs, icons, images, and text. Shaders go in as still pictures, like other effects SVG 1.1 has no shapes for. Backdrop blur is left out, and some apps ignore blend modes: use PNG, JPG or WebP when those must stay visible. MCP `exportDesign` reports what was flattened or left out in `warnings`. |
 | **PDF** | Export panel, layer presets or `exportDesign` with `pdf` for one page | One flattened raster per page at the selected scale. For a [PDF deck over MCP](./mcp-and-agents.md#export-svg-or-pdf), use `format: "pdf-deck"` with ordered `rootIds` and a `.pdf` filename. |
 | **HTML** | Export panel, right-click → **Copy as HTML**, or MCP (`exportDesign`) | Embeds local images. **Embed licensed fonts** packages supported Inter, IBM Plex Mono and Space Mono faces with notices. Agents can ask for Tailwind classes, whose browser script needs network access. |
 | **React (TSX / JSX)** | MCP (`exportCode`, `exportDesign`) | CSS or Tailwind styling; keeps component props; embeds local images. |

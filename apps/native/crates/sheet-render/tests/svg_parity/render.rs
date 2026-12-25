@@ -1,7 +1,7 @@
 //! One layer drawn twice: by the canvas, and by resvg from the exported SVG.
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Once, OnceLock};
 
 use resvg::{tiny_skia, usvg};
 use sheet_model::html::Target;
@@ -16,6 +16,13 @@ pub const SCALE: f32 = 2.0;
 pub fn images() -> &'static Images {
     static IMAGES: OnceLock<Images> = OnceLock::new();
     IMAGES.get_or_init(Images::default)
+}
+
+/// Makes "Sheet Test Glyphs" known: an outline, a glyph of colored layers and a picture, whatever fonts
+/// this machine has. `glyphs.py` says what each letter looks like.
+pub fn glyphs() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| assert_eq!(rune::text::add_static_font(include_bytes!("glyphs.ttf")), ["Sheet Test Glyphs"]));
 }
 
 /// A design holding `html`.

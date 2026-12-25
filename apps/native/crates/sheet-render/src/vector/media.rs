@@ -34,13 +34,26 @@ const PRESENTATION: &[&str] = &[
     "baseline-shift", "clip-path", "clip-rule", "color-interpolation", "color-interpolation-filters", "direction", "dominant-baseline",
     "fill-rule", "filter", "image-rendering", "mask", "opacity", "overflow", "shape-rendering", "stroke-dasharray", "stroke-dashoffset",
     "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-width", "text-anchor", "text-decoration", "text-rendering",
-    "unicode-bidi", "word-spacing",
+    "unicode-bidi", "word-spacing", "writing-mode",
 ];
 
 /// Those of them that only text has.
 const LETTERS: &[&str] = &[
-    "baseline-shift", "direction", "dominant-baseline", "text-anchor", "text-decoration", "text-rendering", "unicode-bidi", "word-spacing",
+    "baseline-shift", "direction", "dominant-baseline", "text-anchor", "text-decoration", "text-rendering", "unicode-bidi", "word-spacing", "writing-mode",
 ];
+
+/// Maps CSS or SVG `writing-mode` keywords to valid SVG 1.1 values.
+fn svg_writing_mode(v: &str) -> Option<&'static str> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "lr" => Some("lr"),
+        "lr-tb" | "horizontal-tb" | "initial" => Some("lr-tb"),
+        "rl" => Some("rl"),
+        "rl-tb" => Some("rl-tb"),
+        "tb" => Some("tb"),
+        "tb-rl" | "vertical-rl" | "vertical-lr" | "sideways-rl" | "sideways-lr" => Some("tb-rl"),
+        _ => None,
+    }
+}
 
 /// Each paint, its opacity, and what it is when nothing says so.
 const PAINTS: [(&str, &str); 2] = [("fill", "fill-opacity"), ("stroke", "stroke-opacity")];
@@ -112,6 +125,8 @@ pub(super) enum Steady {
 struct Inline<'a> {
     /// Tells it apart from the others.
     n: usize,
+    /// Styled index of the inline `<svg>` root.
+    root: usize,
     /// Every id its elements have, and the ones that already went out.
     ids: HashSet<&'a str>,
     given: HashSet<&'a str>,
@@ -290,7 +305,7 @@ impl Writer<'_> {
     }
 
     /// `pixels` as white where they cover, stretched over `to`.
-    fn whitened(&mut self, pixels: &rune::Pixels, to: [f32; 4]) -> Option<Element> {
+    pub(super) fn whitened(&mut self, pixels: &rune::Pixels, to: [f32; 4]) -> Option<Element> {
         let (w, h) = pixels.size();
         let mut rgba = pixels.rgba().to_vec();
         rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel[..3].fill(255));
@@ -405,7 +420,7 @@ impl Writer<'_> {
             shared.iter().any(|&at| clear(at)) && !shared.iter().any(|&at| alpha(value(at, opacity)).is_some_and(|own| own < 1.0))
         });
         let (view, place) = svg_view(&scene.styled.nodes[b.styled].attributes, w, h);
-        let mut inline = Inline { n: self.inlined, ids, given: HashSet::new(), used, single, shared, folds, view, beyond: BTreeSet::new(), letters: None };
+        let mut inline = Inline { n: self.inlined, root: b.styled, ids, given: HashSet::new(), used, single, shared, folds, view, beyond: BTreeSet::new(), letters: None };
         let start = Inherited {
             ink: [Ink::Color(Rgba::BLACK), Ink::None], apart: [false; 2], opacity: [1.0; 2], written: [1.0; 2], ink_set: [true; 2], written_set: [true; 2],
             line_first: false, line_first_set: true, used: false, clips: false, place: Some(Affine(place.map(f64::from))),
@@ -508,7 +523,14 @@ impl Writer<'_> {
         if node.attributes.get("id").is_some_and(|own| inline.used.contains(own.as_str())) {
             above = Inherited { ink_set: [false; 2], written_set: [false; 2], line_first_set: false, used: true, place: None, ..above };
         }
-        if lower == "text" {
+        // SVG 1.1 has no groups in a clip path, and letters as outlines are one.
+        let cuts = above.clips || node.attributes.get("id").is_some_and(|own| inline.single.contains(own.as_str()));
+        if lower == "text" && cuts {
+            inline.letters = None;
+            if self.outline_text {
+                self.note("Text that clips shapes inside SVG layers was kept as text: SVG 1.1 can't clip along separate letters.");
+            }
+        } else if lower == "text" {
             let declared = self.declared;
             inline.letters = self.outline_text.then(|| lettering::outlines(&scene.styled, at, self.ratio, |at, name| {
                 let node = &scene.styled.nodes[at];
@@ -562,7 +584,13 @@ impl Writer<'_> {
             if root && matches!(name, "opacity" | "overflow") || outlined && LETTERS.contains(&name) {
                 continue;
             }
-            let Some(own) = value(name).filter(|v| !v.is_empty() && *v != "inherit" && !v.starts_with("var(")) else { continue };
+            let Some(own) = value(name).filter(|v| !v.is_empty() && !matches!(*v, "inherit" | "unset" | "revert") && !v.starts_with("var(")) else { continue };
+            if name == "writing-mode" {
+                if let Some(mapped) = svg_writing_mode(own) {
+                    e.set(name, mapped);
+                }
+                continue;
+            }
             let points = matches!(name, "clip-path" | "mask" | "filter");
             // The box does what CSS says, which goes over what the attribute says.
             let styled = if name == "mask" { declared.contains_key("mask-image") } else { declared.get(name).is_some_and(|css| pointed(css).is_none()) };
@@ -628,6 +656,24 @@ impl Writer<'_> {
             }
             if s.letter_spacing != 0.0 || parent.is_some_and(|parent| parent.letter_spacing != 0.0) {
                 e.set("letter-spacing", s.letter_spacing);
+            }
+            // What says so around the SVG isn't in the file; ignore inheritance keywords inside it.
+            if lower == "text" {
+                let effective = |name: &str| {
+                    std::iter::successors(Some(at), |&up| (up != inline.root).then(|| scene.styled.nodes[up].parent).flatten())
+                        .any(|up| said(&scene.styled, self.declared, up, name).is_some_and(|v| !matches!(v, "" | "inherit" | "unset" | "revert")))
+                };
+                if s.direction.is_rtl() && !effective("direction") {
+                    e.set("direction", "rtl");
+                }
+                if let Some(detail) = s.text.as_deref() {
+                    if detail.word_spacing != 0.0 && !effective("word-spacing") {
+                        e.set("word-spacing", detail.word_spacing);
+                    }
+                    if detail.is_vertical() && !effective("writing-mode") {
+                        e.set("writing-mode", "tb-rl");
+                    }
+                }
             }
             if attributes.get("xml:space").is_some_and(|v| v == "preserve") {
                 e.set("xml:space", "preserve");

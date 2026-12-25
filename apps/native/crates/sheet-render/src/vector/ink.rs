@@ -420,11 +420,29 @@ impl<'a> Ink<'a> {
         let fit = Affine(fit.map(f64::from));
         let mut all: Option<Bounds> = None;
         svg_paths(styled, b.styled, &mut |path| {
-            let Some(&at) = styled.by_id.get(path.id).filter(|_| path.fill.is_some() || path.stroke.is_some()) else { return };
+            let Some(&at) = styled.by_id.get(path.id) else { return };
             let node = &styled.nodes[at];
             let Some(d) = node.tag().and_then(|tag| shape_d_in(tag, view, &node.attributes)) else { return };
             // The shape and all that is around it in the SVG, the nearest first.
             let around: Vec<usize> = std::iter::successors(Some(at), |&i| styled.nodes[i].parent.filter(|_| i != b.styled)).collect();
+            let said = |at: usize, name: &str| said(styled, self.declared, at, name);
+            let inherited = |name: &str| around.iter().find_map(|&i| said(i, name).filter(|v| !v.is_empty() && *v != "inherit" && !v.starts_with("var(")));
+            // Shares are of the diagonal of the view.
+            let diag = f64::from(view[0]).hypot(f64::from(view[1])) / std::f64::consts::SQRT_2;
+            let length = |raw: &str| -> Option<f64> {
+                let raw = raw.trim();
+                if let Some(pct) = raw.strip_suffix('%') {
+                    pct.trim().parse::<f64>().ok().filter(|v| v.is_finite()).map(|p| p * diag / 100.0)
+                } else {
+                    svg_length(raw).map(f64::from)
+                }
+            };
+            // The closest width that is one, as a reader of the file finds it.
+            let width = around.iter().find_map(|&i| said(i, "stroke-width").and_then(length)).unwrap_or(1.0);
+            let lined = path.stroke.is_some() && width > 0.0;
+            if path.fill.is_none() && !lined {
+                return;
+            }
             let place = around.iter().rev().skip(1).try_fold(fit, |place, &i| placed(&styled.nodes[i], place, view));
             let to_box = place.unwrap_or_else(|| fit.after(Affine(path.matrix.map(f64::from))));
             // Curves are cut into lines that are right to a part of a unit, so in units a lot smaller
@@ -442,11 +460,9 @@ impl<'a> Ink<'a> {
             };
             let shown = m.after(to_box);
             subpaths.iter().for_each(|(points, _)| cover(points, 0.0, shown));
-            if path.stroke.is_none() {
+            if !lined {
                 return;
             }
-            let said = |at: usize, name: &str| said(styled, self.declared, at, name);
-            let inherited = |name: &str| around.iter().find_map(|&i| said(i, name).filter(|v| !v.is_empty() && *v != "inherit" && !v.starts_with("var(")));
             let join = inherited("stroke-linejoin");
             let round_join = join == Some("round");
             let pointed = !matches!(join, Some("round" | "bevel"));
@@ -456,29 +472,20 @@ impl<'a> Ink<'a> {
                 Some("square") => Cap::Square,
                 _ => Cap::Butt,
             };
-            let diag = f64::from(view[0]).hypot(f64::from(view[1])) / std::f64::consts::SQRT_2;
-            let dash_len = |raw: &str| -> Option<f64> {
-                let raw = raw.trim();
-                if let Some(pct) = raw.strip_suffix('%') {
-                    pct.trim().parse::<f64>().ok().filter(|v| v.is_finite()).map(|p| p * diag / 100.0)
-                } else {
-                    svg_length(raw).map(f64::from)
-                }
-            };
             let mut raw_dash: Vec<f64> = inherited("stroke-dasharray")
                 .filter(|v| !v.eq_ignore_ascii_case("none") && !v.split(',').any(|p| p.trim().is_empty()))
-                .and_then(|v| v.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).map(dash_len).collect::<Option<Vec<_>>>())
+                .and_then(|v| v.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).map(length).collect::<Option<Vec<_>>>())
                 .filter(|d| !d.is_empty() && d.iter().all(|v| v.is_finite() && *v >= 0.0))
                 .unwrap_or_default();
             if raw_dash.len() % 2 == 1 {
                 raw_dash.extend_from_within(..);
             }
-            let raw_offset = inherited("stroke-dashoffset").and_then(dash_len).unwrap_or(0.0);
+            let raw_offset = inherited("stroke-dashoffset").and_then(length).unwrap_or(0.0);
             let steady = said(at, "vector-effect") == Some("non-scaling-stroke");
             // Where the file has no way to keep a line as wide, the line may scale after all.
             let boxed = ["clip-path", "mask", "filter"].iter().any(|name| said(at, name).is_some());
             let scales = !steady || matches!(steadied(styled, at, place, false, boxed), Steady::Never);
-            let half = f64::from(path.width) / 2.0;
+            let half = width / 2.0;
             // A pen draws in pixels of the box or in the units of the shape.
             for (is_steady, to_pen, m) in [steady.then_some((true, to_box, m)), scales.then_some((false, Affine::IDENTITY, shown))].into_iter().flatten() {
                 let mapped: Vec<(Vec<[f64; 2]>, bool)> = subpaths.iter().map(|(pts, closed)| (pts.iter().map(|&p| to_pen.point(p)).collect(), *closed)).collect();

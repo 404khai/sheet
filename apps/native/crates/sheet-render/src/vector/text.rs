@@ -17,6 +17,7 @@ use super::ink::sides;
 use super::space::{Affine, Bounds, between, shape, union};
 use super::typeset::{Line, Mark, Paragraph, Shape};
 use super::xml::{Element, nums};
+use crate::capture::decode_png;
 use crate::css_geom::{border_widths, corners_elliptical, inner_radii, inset};
 use crate::paint::effect::{self, Placement, letters_mix};
 use crate::paint::record::{Apart, Chip, Fill, Stroke, apart_from, strokes};
@@ -211,6 +212,8 @@ pub(super) fn families(css: &str) -> String {
 struct Coat {
     fill: Option<Paint>,
     stroke: Option<(Rgba, f32)>,
+    /// Whether letters with colors of their own only keep how much they cover.
+    over: bool,
 }
 
 impl Coat {
@@ -323,7 +326,7 @@ impl Writer<'_> {
             outlines.iter().find(|s| s.under == under && s.ink.is_visible() && s.ranges.iter().any(|range| range.contains(&at))).map(|s: &Stroke| (s.ink, s.width))
         };
         if outlines.iter().any(|s| s.under) {
-            out.extend(self.letters(&placed, &whole, false, &|span| Coat { fill: None, stroke: outlined(span, true) }));
+            out.extend(self.letters(&placed, &whole, false, &|span| Coat { fill: None, stroke: outlined(span, true), over: false }));
         }
         if s.clips_to_text() {
             out.extend(self.filled(&placed, &whole, s, owner.0, owner.1));
@@ -343,7 +346,7 @@ impl Writer<'_> {
         });
         let words = |writer: &mut Self, outline: bool| {
             let mut out: Vec<Element> = below.iter().filter_map(|mark| writer.drawn(mark)).collect();
-            out.extend(writer.letters(&placed, &whole, lines, &|span| Coat { fill: Some(Paint::Color(color_of(run, span))), stroke: outlined(span, false).filter(|_| outline) }));
+            out.extend(writer.letters(&placed, &whole, lines, &|span| Coat { fill: Some(Paint::Color(color_of(run, span))), stroke: outlined(span, false).filter(|_| outline), over: false }));
             out.extend(above.iter().filter_map(|mark| writer.drawn(mark)));
             out
         };
@@ -397,16 +400,16 @@ impl Writer<'_> {
             let Some(pixels) = effect::lettered(s, rect[2], rect[3], padding, self.images) else { return Vec::new() };
             let (w, h) = pixels.size();
             let Some(data) = self.png(&pixels.rgba(), w, h) else { return Vec::new() };
-            let clip = self.stenciled(placed, only);
-            return vec![Element::new("g").with("clip-path", clip).children(placed.unturned(vec![super::media::image(rect, data)]))];
+            let (cuts, letters) = self.stenciled(placed, only, rect);
+            return vec![Element::new("g").with(cuts, letters).children(placed.unturned(vec![super::media::image(rect, data)]))];
         }
         let mut out = Vec::new();
         if s.background_color.is_visible() && fx.color_clip() == BackgroundClip::Text {
-            out.extend(self.letters(placed, only, false, &|_| Coat { fill: Some(Paint::Color(s.background_color)), stroke: None }));
+            out.extend(self.letters(placed, only, false, &|_| Coat { fill: Some(Paint::Color(s.background_color)), stroke: None, over: false }));
         }
         let layers = Layers { placement: Placement::background(s, fx, padding), s, rect, white: false };
         let area = Area { rect, radii: [[0.0; 2]; 4], seen: rect };
-        let mut mask = None;
+        let mut stencil = None;
         for (k, img) in fx.background_images.iter().enumerate().filter(|(k, _)| fx.image_clip(*k) == BackgroundClip::Text).rev() {
             // One gradient over the whole box paints the letters. Anything else is cut to them.
             let tile = layers.placement.tiles(k, rect[2], rect[3], None).rect;
@@ -414,27 +417,31 @@ impl Writer<'_> {
             // Turned letters would turn their paint as well.
             let upright = placed.turn == Affine::IDENTITY;
             if whole && upright && let Some(fill) = self.gradient(&layers, img, rect, rect) {
-                out.extend(self.letters(placed, only, false, &|_| Coat { fill: Some(fill.clone()), stroke: None }));
+                out.extend(self.letters(placed, only, false, &|_| Coat { fill: Some(fill.clone()), stroke: None, over: false }));
                 continue;
             }
             let drawn = self.layer(&layers, img, k, &area);
             if drawn.is_empty() {
                 continue;
             }
-            let clip = match &mask {
-                Some(clip) => String::clone(clip),
-                None => mask.insert(self.stenciled(placed, only)).clone(),
-            };
-            out.push(Element::new("g").with("clip-path", clip).children(placed.unturned(drawn)));
+            let (cuts, letters) = stencil.get_or_insert_with(|| self.stenciled(placed, only, rect)).clone();
+            out.push(Element::new("g").with(cuts, letters).children(placed.unturned(drawn)));
         }
         out
     }
 
-    /// The value that cuts something off along the letters in `only`.
-    fn stenciled(&mut self, placed: &Placed, only: &Range<usize>) -> String {
-        let letters = self.letters(placed, only, false, &|_| Coat { fill: Some(Paint::Color(Rgba::BLACK)), stroke: None });
-        let id = self.define("clip", Element::new("clipPath").children(letters));
-        format!("url(#{id})")
+    /// The attribute that cuts what is in `rect` off along the letters in `only`, and its value.
+    fn stenciled(&mut self, placed: &Placed, only: &Range<usize>, rect: [f32; 4]) -> (&'static str, String) {
+        let letters = self.letters(placed, only, false, &|_| Coat { fill: Some(Paint::Color(Rgba::WHITE)), stroke: None, over: true });
+        if !letters.iter().any(|e| e.is("image")) {
+            let id = self.define("clip", Element::new("clipPath").children(letters));
+            return ("clip-path", format!("url(#{id})"));
+        }
+        // SVG 1.1 has no pictures in a clip path. A mask shows as much as is white in it.
+        let [x, y, w, h] = placed.turn.inverse().and_then(|m| Bounds::of(rect, m)).map_or(rect, Bounds::whole);
+        let mask = Element::new("mask").with("maskUnits", "userSpaceOnUse").with("x", x).with("y", y).with("width", w).with("height", h);
+        let id = self.define("mask", mask.children(letters));
+        ("mask", format!("url(#{id})"))
     }
 
     /// The letters in `only`, each in the coat of the span they are in, with `lines` those under
@@ -472,7 +479,8 @@ impl Writer<'_> {
                     Shape::Path { d, color, thicker } => {
                         let mut own = own.clone();
                         if let (Some(color), Some(Paint::Color(ink))) = (color, &own.fill) {
-                            own.fill = Some(Paint::Color(color.with_alpha(color.a * ink.a)));
+                            let shade = if own.over { *ink } else { color };
+                            own.fill = Some(Paint::Color(shade.with_alpha(color.a * ink.a)));
                         }
                         let kind = Some((own, thicker));
                         match out.last_mut() {
@@ -480,6 +488,10 @@ impl Writer<'_> {
                             _ => out.push((kind, d, None)),
                         }
                     }
+                    Shape::Picture { png, rect } if own.over => match decode_png(&png) {
+                        Ok(pixels) => out.extend(self.whitened(&pixels, rect).map(|e| (None, String::new(), Some(e)))),
+                        Err(_) => self.note("Images that were still loading or broken were left out."),
+                    },
                     Shape::Picture { png, rect } if own.fill.is_some() => {
                         let mut e = super::media::image(rect, format!("data:image/png;base64,{}", sheet_db::b64::encode(&png)));
                         if let Some(Paint::Color(ink)) = &own.fill && ink.a < 1.0 {

@@ -8,7 +8,7 @@ use sheet_model::{Document as Design, Node as Layer};
 use sheet_render::vector::{SvgOptions, VectorExport, svg, svg_filtered, svg_with};
 use sheet_render::{CaptureError, CaptureOptions, Images, lay_out_in};
 
-use crate::render::{NEAR, SCALE, document, drawn, export, images, node, options};
+use crate::render::{NEAR, SCALE, document, drawn, export, glyphs, images, node, options};
 use crate::strict::check;
 
 const XLINK: &str = "http://www.w3.org/1999/xlink";
@@ -267,6 +267,14 @@ fn a_selection_holds_lines_that_stay_as_wide() {
         ("viewBox='0 0 100 100' width='100' height='100'", "<path d='M30 10L0 50L30 90' fill='none' stroke='red' stroke-width='20' stroke-linejoin='bevel' stroke-linecap='square' stroke-dasharray='49 60'/>".into(), [13.4, 4.0, 0.0, 0.0]),
         ("viewBox='0 0 100 100' width='100' height='100'", "<path d='M30 10L0 50L30 90' fill='none' stroke='red' stroke-width='20' stroke-linejoin='bevel' stroke-linecap='round' stroke-dasharray='49% 60%'/>".into(), [9.4, 0.0, 0.0, 0.0]),
         ("viewBox='0 0 100 100' width='100' height='100'", "<path d='M30 10L0 50L30 90' fill='none' stroke='red' stroke-width='20' stroke-linejoin='bevel' stroke-linecap='square' stroke-dasharray='49% 60%'/>".into(), [13.4, 4.0, 0.0, 0.0]),
+        // A width that is a share of the view, measured along its diagonal, whoever says so.
+        ("viewBox='0 0 100 100' width='100' height='100'", "<path d='M0 0H100' stroke='red' stroke-width='20%'/>".into(), [0.0, 10.0, 0.0, 0.0]),
+        ("viewBox='0 0 20 140' width='20' height='140'", "<path d='M0 0H20' stroke='red' stroke-width='10%'/>".into(), [0.0, 5.0, 0.0, 0.0]),
+        ("viewBox='0 0 100 100' width='50' height='50'", "<path d='M0 0H100' stroke='red' stroke-width='20%'/>".into(), [0.0, 5.0, 0.0, 0.0]),
+        ("viewBox='0 0 100 100' width='100' height='100' stroke-width='20%'", "<g><path d='M0 0H100' stroke='red'/></g>".into(), [0.0, 10.0, 0.0, 0.0]),
+        ("viewBox='0 0 100 100' width='100' height='100' stroke-width='0'", "<path d='M0 0H100' stroke='red' stroke-width='20%'/>".into(), [0.0, 10.0, 0.0, 0.0]),
+        ("viewBox='0 0 100 100' width='100' height='100'", "<g stroke-width='20%'><path d='M0 0H100' stroke='red' stroke-width=' 4px '/></g>".into(), [0.0, 2.0, 0.0, 0.0]),
+        ("viewBox='0 0 100 100' width='100' height='100' stroke-width='20%'", "<path d='M0 0H100' stroke='red' stroke-width='0'/><rect width='9' height='9'/>".into(), [0.0; 4]),
         // What a `<use>` draws comes as a picture of the box.
         (large, format!("<defs><rect id='r' y='25' width='50' height='50' fill='none' stroke='red' {STEADY}/></defs><use href='#r' stroke-width='10'/>"), [0.0; 4]),
     ];
@@ -682,6 +690,142 @@ fn outlined_text_has_a_shape_for_each_letter_and_no_text() {
     assert_eq!(inks, BTreeSet::from(["#000000", "#c81450", "#1450c8"]));
 }
 
+/// An inline SVG of 200 by 200 with its text as outlines, inside `around`.
+fn lettered(around: &str, attributes: &str, inside: &str) -> VectorExport {
+    let doc = document(&format!("<div {around}><svg viewBox='0 0 200 200' width='200' height='200' font-family='Inter' font-size='20' {attributes}>{inside}</svg></div>"));
+    let out = svg_with(doc, &options(None), &SvgOptions { outline_text: true, ..SvgOptions::default() }).expect("export");
+    check(&out.svg);
+    out
+}
+
+/// White space in an SVG is one space, or none at an end, but a space that doesn't break is a letter.
+#[test]
+fn spaces_that_dont_break_stay_in_outlined_text() {
+    // Where the last letter starts. Each is the same one, so they are as far apart as their outlines.
+    let last = |anchor: &str, words: &str| {
+        let out = lettered("", "", &format!("<text x='90' y='30' text-anchor='{anchor}'>{words}</text>"));
+        let doc = Document::parse(&out.svg).expect("XML");
+        let d = doc.descendants().filter_map(|n| n.attribute("d")).next_back().expect("a letter");
+        d[1..].split(' ').next().and_then(|x| x.parse::<f64>().ok()).unwrap_or_else(|| panic!("{d}"))
+    };
+    let (alone, close) = (last("start", "H"), last("start", "HH"));
+    let space = last("start", "H H") - close;
+    assert!(space > 2.0, "{space}");
+    for (anchor, words, want) in [
+        ("start", "H&#160;H", close + space), ("start", "H&#160;&#160;H", close + 2.0 * space), ("start", "H &#160; H", close + 3.0 * space),
+        ("start", "&#160;H", alone + space), ("start", "H<tspan>&#160;</tspan>&#160;H", close + 2.0 * space),
+        ("end", "H&#160;&#160;", last("end", "H") - 2.0 * space),
+        // The others are still one space, and none at an end.
+        ("start", " \n\t H \n\t\r H", close + space), ("end", "H \n\t ", last("end", "H")),
+    ] {
+        let found = last(anchor, words);
+        assert!((found - want).abs() < 0.01, "{words:?} {anchor}: {found} and not {want}");
+    }
+}
+
+/// Text takes some of what places its letters from what is around it.
+#[test]
+fn text_placed_by_what_is_around_it_stays_text() {
+    let text = "<text x='100' y='30'>abc</text>";
+    // What is around the SVG, its attributes and what is in it, and what the text that stays says of
+    // its direction, if it stays.
+    for (around, attributes, inside, kept) in [
+        ("", "", text.to_owned(), None),
+        ("", "direction='rtl'", text.to_owned(), Some("rtl")),
+        ("", "", format!("<g direction='rtl'><g>{text}</g></g>"), Some("rtl")),
+        ("", "", "<text x='100' y='30' direction='rtl'>abc</text>".to_owned(), Some("rtl")),
+        ("", "", "<text x='100' y='30'><tspan direction='rtl'>abc</tspan></text>".to_owned(), Some("ltr")),
+        ("", "style='direction:rtl'", text.to_owned(), Some("rtl")),
+        ("dir='rtl'", "", text.to_owned(), Some("rtl")),
+        ("dir='rtl'", "", "<text x='100' y='30' direction='inherit'>abc</text>".to_owned(), Some("rtl")),
+        ("style='direction:rtl'", "", format!("<g>{text}</g>"), Some("rtl")),
+        // The closest one counts.
+        ("dir='rtl'", "direction='ltr'", text.to_owned(), None),
+        ("", "direction='rtl'", format!("<g direction='ltr'>{text}</g>"), None),
+        ("", "", format!("<g word-spacing='9'>{text}</g>"), Some("ltr")),
+        ("", "", "<g word-spacing='9'><text x='100' y='30' word-spacing='0'>abc</text></g>".to_owned(), None),
+        ("style='word-spacing:12px'", "", text.to_owned(), Some("ltr")),
+        ("", "writing-mode='tb'", text.to_owned(), Some("ltr")),
+        ("", "", format!("<g style='writing-mode:vertical-rl'>{text}</g>"), Some("ltr")),
+        ("style='writing-mode:vertical-rl'", "", text.to_owned(), Some("ltr")),
+        ("", "", format!("<g dominant-baseline='middle'>{text}</g>"), Some("ltr")),
+    ] {
+        let out = lettered(around, attributes, &inside);
+        let doc = Document::parse(&out.svg).expect("XML");
+        let found = texts(&doc);
+        assert_eq!(found.len(), usize::from(kept.is_some()), "{around} {attributes} {inside}: {}", out.svg);
+        let said = found.first().map(|text| text.ancestors().find_map(|n| n.attribute("direction")).unwrap_or("ltr"));
+        assert_eq!(said, kept, "{around} {attributes} {inside}: {}", out.svg);
+        if around.contains("word-spacing:12px") {
+            assert_eq!(found[0].attribute("word-spacing"), Some("12"), "{}", out.svg);
+        }
+        if around.contains("writing-mode:vertical-rl") || inside.contains("writing-mode:vertical-rl") {
+            assert_eq!(found[0].ancestors().find_map(|n| n.attribute("writing-mode")), Some("tb-rl"), "{}", out.svg);
+        }
+        assert!(out.notes.len() == found.len() && out.notes.iter().all(|note| note.contains("kept as text")), "{inside}: {:?}", out.notes);
+    }
+    // `writing-mode: initial` resets an ancestor's vertical mode to `lr-tb`, and `writing-mode: inherit`
+    // overrides a stale raw attribute instead of passing it through.
+    let reset = lettered("", "", "<g style='writing-mode:vertical-rl'><text x='100' y='30' direction='rtl' style='writing-mode:initial'>abc</text></g>");
+    let doc = Document::parse(&reset.svg).expect("XML");
+    let text = texts(&doc)[0];
+    assert_eq!(text.attribute("writing-mode"), Some("lr-tb"), "{}", reset.svg);
+    assert_eq!(text.parent().and_then(|g| g.attribute("writing-mode")), Some("tb-rl"), "{}", reset.svg);
+    let inherited = lettered("", "", "<g writing-mode='tb' style='writing-mode:inherit'><text x='100' y='30'>abc</text></g>");
+    let doc = Document::parse(&inherited.svg).expect("XML");
+    assert!(texts(&doc).is_empty(), "expected outlined text when CSS inherit overrides tb: {}", inherited.svg);
+    assert!(!inherited.svg.contains("writing-mode=\"tb\""), "stale writing-mode leaked: {}", inherited.svg);
+}
+
+/// A picture has no place in a clip path, so letters that are pictures cut with a mask, which takes
+/// how much they cover and not their colors.
+#[test]
+fn letters_that_are_pictures_cut_by_how_much_they_cover() {
+    glyphs();
+    let page = |style: &str, words: &str| {
+        let doc = document(&format!("<div data-t='root' style='position:absolute;left:0;top:0;width:200px;height:200px'>\
+            <p style=\"position:absolute;left:20px;top:20px;margin:0;font:40px/60px 'Sheet Test Glyphs';color:transparent;{style};background-clip:text;-webkit-background-clip:text\">{words}</p></div>"));
+        let out = export(&doc, &[&node(&doc, "root")], true);
+        check(&out.svg);
+        out
+    };
+    // Each of these cuts something to the letters: tiles, and layers that mix.
+    for (name, style) in [
+        ("tiles", "background:linear-gradient(#1450c8,#1450c8) 0 0/20px 20px"),
+        ("a blend", "background:linear-gradient(#1450c8,#1450c8),linear-gradient(#fff,#fff);background-blend-mode:multiply"),
+        ("letters that run down", "writing-mode:vertical-rl;background:linear-gradient(#1450c8,#1450c8) 0 0/20px 20px"),
+    ] {
+        let out = page(style, "ac");
+        let doc = Document::parse(&out.svg).expect("XML");
+        let masks: Vec<Node> = doc.descendants().filter(|n| n.has_tag_name("mask")).collect();
+        let [mask] = masks[..] else { panic!("{name}: {}", out.svg) };
+        assert!(mask.descendants().any(|n| n.has_tag_name("image")) && mask.descendants().any(|n| n.has_tag_name("path")), "{name}: {}", out.svg);
+        // The square, one half of the picture, and the other, which is 128/255 there.
+        let [_, fine] = drawn(&out.svg);
+        let count = |want: [u8; 3]| fine.rgb.iter().filter(|p| p.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2)).count() as f32 / (SCALE * SCALE);
+        let half = [20u32, 80, 200].map(|c| ((c * 128 + 255 * 127) / 255) as u8);
+        let (whole, half) = (count([20, 80, 200]), count(half));
+        assert!((whole - (32.0 * 32.0 + 20.0 * 40.0)).abs() < 60.0, "{name}: {whole} points of ink\n{}", out.svg);
+        assert!((half - 20.0 * 40.0).abs() < 60.0, "{name}: {half} points of half as much\n{}", out.svg);
+        // Letters that are only outlines still cut with those.
+        let plain = page(style, "aa");
+        assert!(plain.svg.contains("<clipPath") && !plain.svg.contains("<mask"), "{name}: {}", plain.svg);
+    }
+}
+
+/// A letter may be nothing but the layers of color in it, which reach past its own place.
+#[test]
+fn a_selection_is_as_large_as_letters_made_of_layers() {
+    glyphs();
+    let doc = document("<p data-t='p' style=\"position:absolute;left:100px;top:100px;width:40px;margin:0;font:40px/40px 'Sheet Test Glyphs'\">b</p>");
+    let out = export(&doc, &[&node(&doc, "p")], true);
+    check(&out.svg);
+    // From 12 points before the letter to 12 after.
+    assert_eq!((out.width, out.height), (64.0, 40.0), "{}", out.svg);
+    let seen = covered(&out);
+    assert_eq!([seen[0], seen[2]], [0.0, 64.0]);
+}
+
 // Everything that isn't a vector says so.
 
 #[test]
@@ -707,6 +851,21 @@ fn what_is_flattened_or_left_out_is_in_the_notes() {
             Some(word) => assert!(out.notes.len() == 1 && out.notes[0].contains(word), "{html}: {:?}", out.notes),
             None => assert_eq!(out.notes, [""; 0], "{html}"),
         }
+    }
+}
+
+/// Tiles are copies of one as long as there are few, counting those that show in part, and one picture
+/// past that, however many there would be.
+#[test]
+fn tiles_are_copies_up_to_a_limit() {
+    for (width, height, tiles, copies) in [
+        (160, 160, "0 0/10px 10px", Some(256)), (170, 160, "0 0/10px 10px", None), (150, 150, "5px 5px/10px 10px", Some(256)), (160, 160, "5px 5px/10px 10px", None),
+        (2560, 10, "0 0/10px 10px", Some(256)), (2570, 10, "0 0/10px 10px", None), (4000, 4000, "0 0/1000px 10px repeat-x", Some(4)), (4000, 4000, "0 0/1px 1px", None),
+    ] {
+        let out = page(&document(&format!("<div style='position:absolute;left:0;top:0;width:{width}px;height:{height}px;background:linear-gradient(45deg,red,blue) {tiles}'></div>")));
+        assert_eq!(out.svg.matches("<use ").count(), copies.unwrap_or(0), "{width} by {height}, {tiles}");
+        assert_eq!(out.svg.matches("<image ").count(), usize::from(copies.is_none()), "{width} by {height}, {tiles}");
+        assert!(out.notes.len() == usize::from(copies.is_none()) && out.notes.iter().all(|note| note.contains("repeat too often")), "{:?}", out.notes);
     }
 }
 
@@ -1021,6 +1180,32 @@ fn nothing_newer_than_svg_1_1_gets_out() {
             assert!(still.attribute((XLINK, "href")).is_some_and(|data| data.starts_with("data:image/png;base64,")));
         }
     }
+}
+
+/// A side or a radius of nothing turns a shape off, line and all, also where it goes out as a path.
+#[test]
+fn shapes_without_a_size_draw_nothing() {
+    let line = "stroke='red' stroke-width='5'";
+    let blank = |inside: &str| {
+        let out = inline("", inside);
+        assert!(!out.svg.contains("<image"), "{inside}: {}", out.svg);
+        assert_eq!(out.notes, [""; 0], "{inside}");
+        drawn(&out.svg)[0].rgb.iter().all(|p| *p == [255; 3])
+    };
+    for (tag, off, on) in [
+        ("rect", "x='10' y='10' width='0' height='50'", "x='10' y='10' width='5' height='50'"), ("rect", "x='10' y='10' width='50'", "x='10' y='10' width='50' height='5'"),
+        ("rect", "x='10' y='10' width='50' height='0' rx='9'", "x='10' y='10' width='50' height='5' rx='9'"), ("rect", "x='60' y='60' width='-20' height='50'", "x='60' y='60' width='20' height='50'"),
+        ("circle", "cx='50' cy='50' r='0'", "cx='50' cy='50' r='5'"), ("circle", "cx='50' cy='50'", "cx='50' cy='50' r='5'"), ("circle", "cx='50' cy='50' r='-9'", "cx='50' cy='50' r='9'"),
+        ("ellipse", "cx='50' cy='50' rx='10' ry='0'", "cx='50' cy='50' rx='10' ry='5'"), ("ellipse", "cx='50' cy='50' rx='0' ry='10'", "cx='50' cy='50' rx='5' ry='10'"),
+    ] {
+        for (around, own) in [("", "pathLength='100'"), ("transform='scale(1 2)'", "vector-effect='non-scaling-stroke'")] {
+            let shape = |size: &str| format!("<g {around}><{tag} {size} {line} {own}/></g>");
+            assert!(blank(&shape(off)), "{}: {}", shape(off), inline("", &shape(off)).svg);
+            assert!(!blank(&shape(on)), "{}", shape(on));
+        }
+    }
+    // A line from a place to the same one is a dot if its ends are round.
+    assert!(!blank(&format!("<line x1='50' y1='50' x2='50' y2='50' {line} stroke-linecap='round' pathLength='100'/>")));
 }
 
 #[test]

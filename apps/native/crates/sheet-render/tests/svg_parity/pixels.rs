@@ -662,6 +662,12 @@ mod masked_boxes {
 mod letters {
     use super::*;
 
+    /// An outline, layers of color and a picture, each with `background` in its shape.
+    fn pictured(background: &str) -> Case {
+        glyphs();
+        text(format!("font:40px/60px Sheet Test Glyphs;color:transparent;background:{background};background-clip:text;-webkit-background-clip:text"), "abc")
+    }
+
     alike! {
         lines: text("font:600 22px/28px Inter", "Hamburg office fjord 123");
         centered: text("font:18px/28px Inter;text-align:center", "Centred lines of text here");
@@ -686,6 +692,8 @@ mod letters {
         filled_over_a_color: text("font:700 40px/48px Inter;color:transparent;background:linear-gradient(90deg,#c81450,#1450c8) text,#f0e0a0", "Shade");
         filled_under_a_background: text("font:700 40px/48px Inter;color:transparent;background:linear-gradient(90deg,rgba(240,192,32,.6),rgba(240,192,32,.2)),linear-gradient(#c81450,#1450c8);background-clip:border-box,text;-webkit-background-clip:border-box,text", "Shade").notes(&["Blended"]);
         filled_with_a_blend: text("font:700 40px/48px Inter;color:transparent;background:linear-gradient(90deg,#f0c020,#1450c8),#c81450;background-blend-mode:multiply;background-clip:text;-webkit-background-clip:text", "Shade").notes(&["Blended"]);
+        tiled_in_letters_that_are_pictures: pictured("linear-gradient(45deg,#c81450,#1450c8) 0 0/20px 20px");
+        blended_in_letters_that_are_pictures: pictured("linear-gradient(90deg,#f0c020,#1450c8),linear-gradient(#c81450,#c81450);background-blend-mode:multiply").notes(&["Blended"]);
         with_a_stroke: text("font:700 40px/48px Inter;-webkit-text-stroke:3px #000", "Cool");
         only_a_stroke: text("font:700 40px/48px Inter;color:transparent;-webkit-text-stroke:3px #000", "Cool").limit("the canvas draws lines around the thicker letters it draws", 0.6);
         in_a_box: text("font:18px/32px Inter", "some <code style='background:#f0c020;padding:2px 6px;border-radius:5px;border:1px solid #1450c8'>code</code> in it");

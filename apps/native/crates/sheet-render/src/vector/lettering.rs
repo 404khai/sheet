@@ -25,9 +25,15 @@ struct Piece {
 /// that change nothing.
 const PLACED: &[(&str, &[&str])] = &[
     ("rotate", &["0"]), ("textLength", &[]), ("baseline-shift", &["baseline", "0"]), ("dominant-baseline", &["auto", "alphabetic", "baseline"]),
-    ("alignment-baseline", &["auto", "alphabetic", "baseline"]), ("writing-mode", &["horizontal-tb", "lr", "lr-tb"]), ("direction", &["ltr"]),
+    ("alignment-baseline", &["auto", "alphabetic", "baseline"]), ("writing-mode", &["horizontal-tb", "lr", "lr-tb", "initial"]), ("direction", &["ltr"]),
     ("text-decoration", &["none"]), ("text-decoration-line", &["none"]), ("word-spacing", &["normal", "0", "0px"]),
 ];
+
+/// Those of them that text also takes from what is around it.
+const INHERITED: &[&str] = &["dominant-baseline", "writing-mode", "direction", "word-spacing"];
+
+/// White space of which SVG makes one space. Any other kind, such as one that doesn't break, is a letter.
+const SPACES: [char; 4] = [' ', '\t', '\n', '\r'];
 
 /// A length without a unit, in pixels or in letters. A list of them places each letter apart.
 fn length(value: &str, s: &ComputedStyle) -> Option<f32> {
@@ -47,7 +53,7 @@ fn collect<'a>(styled: &'a StyledTree, at: usize, value: &impl Fn(usize, &str) -
     if !matches!(node.tag(), Some("text" | "tspan" | "a")) {
         return None;
     }
-    if PLACED.iter().any(|(name, plain)| value(at, name).is_some_and(|v| !plain.contains(&v))) {
+    if PLACED.iter().any(|(name, plain)| value(at, name).filter(|v| !matches!(*v, "" | "inherit" | "unset" | "revert")).is_some_and(|v| !plain.contains(&v))) {
         return None;
     }
     for (k, (to, by)) in [("x", "dx"), ("y", "dy")].into_iter().enumerate() {
@@ -65,7 +71,7 @@ fn collect<'a>(styled: &'a StyledTree, at: usize, value: &impl Fn(usize, &str) -
                 let mut own = String::new();
                 for c in text.chars() {
                     let spaced = own.chars().next_back().or_else(|| out.iter().rev().find_map(|p| p.text.chars().next_back())).is_none_or(|last| last == ' ');
-                    match c.is_whitespace() {
+                    match SPACES.contains(&c) {
                         true if spaced => {}
                         true => own.push(' '),
                         false => own.push(c),
@@ -84,11 +90,26 @@ fn collect<'a>(styled: &'a StyledTree, at: usize, value: &impl Fn(usize, &str) -
 /// The outlines of the `<text>` at `root`, or `None` when something about it can't be followed.
 /// `value` reads an attribute or a CSS property of a node.
 pub(super) fn outlines<'a>(styled: &'a StyledTree, root: usize, ratio: f32, value: impl Fn(usize, &str) -> Option<&'a str>) -> Option<Letters> {
+    // The closest element that sets an effective value counts, ignoring inheritance keywords.
+    let closest = |name: &str| {
+        std::iter::successors(Some(root), |&at| styled.nodes[at].parent)
+            .find_map(|at| value(at, name).filter(|v| !matches!(*v, "" | "inherit" | "unset" | "revert")))
+    };
+    let followed = |name: &str, v: &str| PLACED.iter().any(|(own, plain)| *own == name && plain.contains(&v));
+    let style = &styled.nodes[root].style;
+    let detail = style.text.as_deref();
+    if INHERITED.iter().any(|name| closest(name).is_some_and(|v| !followed(name, v)))
+        || closest("direction").is_none() && style.direction.is_rtl()
+        || closest("word-spacing").is_none() && detail.is_some_and(|d| d.word_spacing != 0.0)
+        || closest("writing-mode").is_none() && detail.is_some_and(|d| d.is_vertical())
+    {
+        return None;
+    }
     let mut pieces = Vec::new();
     let mut start = Piece { node: root, text: String::new(), at: [Some(0.0); 2], by: [0.0; 2] };
     collect(styled, root, &value, &mut start, &mut pieces)?;
     if let Some(last) = pieces.last_mut() {
-        last.text.truncate(last.text.trim_end().len());
+        last.text.truncate(last.text.trim_end_matches(SPACES).len());
     }
     let mut out = Letters::new();
     let mut pen = [0.0f32; 2];

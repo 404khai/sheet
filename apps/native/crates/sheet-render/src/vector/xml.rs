@@ -106,6 +106,10 @@ impl Element {
         self.push(group);
     }
 
+    pub fn is(&self, tag: &str) -> bool {
+        self.tag == tag
+    }
+
     /// Whether it says nothing about how it is drawn.
     pub fn is_plain(&self) -> bool {
         self.attributes.is_empty()

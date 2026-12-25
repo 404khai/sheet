@@ -1753,6 +1753,38 @@ fn an_svg_file_is_fetched_once_and_exported_as_it_was_drawn() {
     assert!(store.get("asset:photo").is_some() && store.svg_file("asset:photo").is_none());
 }
 
+/// A source can change between two sizes of it, and each size is loaded on its own. So the file of a
+/// picture is the one it was drawn from, and not that of another size.
+#[test]
+fn the_file_of_a_picture_is_the_one_its_own_size_was_drawn_from() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(2, 1).write_to(&mut png, image::ImageFormat::Png).expect("png");
+    let logo = |width: usize| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="20"/>"#).into_bytes();
+    // Each load is given the next of these files.
+    let store = |files: Vec<Vec<u8>>| {
+        let loads = AtomicUsize::new(0);
+        Images::web_through(Arc::new(|_| None), move |_| files.get(loads.fetch_add(1, Ordering::SeqCst)).cloned())
+    };
+    let url = "https://example.com/logo";
+    // The preview has a file, and the picture itself is none.
+    let images = store(vec![logo(40), png.get_ref().clone()]);
+    assert!(images.thumb(url, 64).is_some() && images.svg_file(url).is_none(), "the picture isn't there yet");
+    assert_eq!(images.get(url).expect("a picture").1, (2.0, 1.0));
+    assert_eq!(images.svg_file(url), None);
+    // Where the picture is had from another store, so is its file.
+    let shared = store(vec![logo(41), png.into_inner()]);
+    let other = shared.for_thumbnail();
+    assert!(other.thumb(url, 64).is_some() && other.svg_file(url).is_none());
+    assert_eq!(other.get(url).expect("a picture").1, (2.0, 1.0));
+    assert_eq!(other.svg_file(url), None);
+    // A store that draws small only has the file of what it drew.
+    let small = store(vec![logo(43), logo(44)]);
+    assert!(small.thumb(url, 32).is_some());
+    assert_eq!(small.at_most(32).get(url).expect("drawn").1, (44.0, 20.0));
+    assert_eq!(small.at_most(32).svg_file(url), Some(logo(44).into()));
+}
+
 #[test]
 fn the_first_box_shadow_lies_on_top() {
     let base = Document::empty("shadows", "Shadows", 0.);

@@ -245,20 +245,23 @@ impl Writer<'_> {
         }
         let seen = [area.seen[0] - x, area.seen[1] - y, area.seen[2], area.seen[3]];
         let field = Tiles { rect: [tx - seen[0], ty - seen[1], tw, th], repeat };
-        let corners: Vec<[f32; 2]> = field.corners(seen[2], seen[3]).into_iter()
-            .map(|[a, b]| [a + area.seen[0], b + area.seen[1]])
-            .filter(|[a, b]| overlap([*a, *b, tw, th], area.seen)[2..].iter().all(|side| *side > 0.01)).collect();
-        if let [[a, b]] = corners[..] {
-            return self.tile(layers, img, [a, b, tw, th], area, [a, b, tw, th]);
+        // Counted by column and row, because a large box can have millions of small tiles.
+        let shows = |axis: usize, at: f32| (at + first[axis + 2]).min(area.seen[axis] + area.seen[axis + 2]) - at.max(area.seen[axis]) > 0.01;
+        let [mut columns, mut rows] = field.grid(seen[2], seen[3]);
+        for (axis, line) in [&mut columns, &mut rows].into_iter().enumerate() {
+            line.iter_mut().for_each(|at| *at += area.seen[axis]);
+            line.retain(|at| shows(axis, *at));
+        }
+        if let ([a], [b]) = (&columns[..], &rows[..]) {
+            return self.tile(layers, img, [*a, *b, tw, th], area, [*a, *b, tw, th]);
+        }
+        if columns.is_empty() || rows.is_empty() {
+            return if tw < 0.5 || th < 0.5 { self.field(layers, img, k, area) } else { Vec::new() };
         }
         // Between two tiles that meet inside a pixel, what is behind them would shine through.
         let whole = |v: f32| (v - v.round()).abs() < 1e-3;
-        let apart = |axis: usize| corners.iter().any(|c| c[axis] != corners[0][axis]);
-        let meets = |axis: usize| !apart(axis) || whole(first[axis]) && whole(first[axis + 2]);
-        if corners.is_empty() {
-            return if tw < 0.5 || th < 0.5 { self.field(layers, img, k, area) } else { Vec::new() };
-        }
-        if corners.len() > MOST_TILES || !meets(0) || !meets(1) {
+        let meets = |axis: usize, line: &[f32]| line.len() == 1 || whole(first[axis]) && whole(first[axis + 2]);
+        if columns.len() * rows.len() > MOST_TILES || !meets(0, &columns) || !meets(1, &rows) {
             return self.field(layers, img, k, area);
         }
         let own = Area { rect: [0.0, 0.0, tw, th], radii: [[0.0; 2]; 4], seen: [0.0, 0.0, tw, th] };
@@ -268,7 +271,8 @@ impl Writer<'_> {
             _ => Element::new("g").children(tile),
         };
         let id = self.define("tile", tile);
-        let copies = corners.into_iter().map(|[a, b]| Element::new("use").with("x", a).with("y", b).with("xlink:href", format!("#{id}")));
+        let at = rows.iter().flat_map(|b| columns.iter().map(move |a| (*a, *b)));
+        let copies = at.map(|(a, b)| Element::new("use").with("x", a).with("y", b).with("xlink:href", format!("#{id}")));
         let clip = self.clip(area.rect, area.radii);
         vec![Element::new("g").with("clip-path", clip).children(copies)]
     }

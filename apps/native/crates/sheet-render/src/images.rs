@@ -422,8 +422,13 @@ impl Images {
     /// The image `src` names and its natural size in px, starting a load when it is new.
     pub fn get(&self, src: &str) -> Option<(Pixels, (f32, f32))> {
         let src = src.trim();
-        let side = if src.starts_with("https://") || src.starts_with("http://") { MAX_SIDE } else { self.decode_side };
-        self.observed(src, side)
+        self.observed(src, self.side_of(src))
+    }
+
+    /// The size [`Self::get`] loads `src` at. Only stored and local images are scaled down for a store
+    /// that draws small.
+    fn side_of(&self, src: &str) -> u32 {
+        if src.starts_with("https://") || src.starts_with("http://") { MAX_SIDE } else { self.decode_side }
     }
 
     pub(crate) fn fetches_inline(&self, src: &str) -> bool {
@@ -464,14 +469,23 @@ impl Images {
     }
 
     /// The SVG file a picture [`Self::get`] returned was drawn from, as it was read then. `None` for
-    /// any other picture. This never reads a source, which may be slow or have changed since.
+    /// any other picture. This never reads a source, which may be slow or have changed since. Other
+    /// sizes of it were loaded on their own, maybe from another file.
     pub(crate) fn svg_file(&self, src: &str) -> Option<Arc<[u8]>> {
         let src = src.trim();
-        let own = self.slots.lock().ok()?.values().find_map(|entries| match entries.get(src).map(|e| &e.slot) {
-            Some(Slot::Ready { svg, .. }) => svg.clone(),
-            _ => None,
-        });
-        own.or_else(|| self.remote_via.as_ref()?.svg_file(src))
+        self.svg_file_at(src, self.side_of(src))
+    }
+
+    /// The file behind what [`Self::fetch`] has for `src` at `side`, from the store it has that from.
+    fn svg_file_at(&self, src: &str, side: u32) -> Option<Arc<[u8]>> {
+        if let Some(own) = self.slots.lock().ok()?.get(&side).and_then(|entries| entries.get(src)) {
+            return match &own.slot {
+                Slot::Ready { svg, .. } => svg.clone(),
+                Slot::Loading(_) | Slot::Failed(_) => None,
+            };
+        }
+        let remote = src.starts_with("http://") || src.starts_with("https://");
+        self.remote_via.as_ref().filter(|_| remote)?.svg_file_at(src, side)
     }
 
     fn denied(&self, src: &str) -> Option<&'static str> {

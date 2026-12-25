@@ -336,10 +336,18 @@ impl Face {
     /// What a glyph touches.
     fn reach(&self, font: &FontRef<'_>, id: u32, at: [f32; 2]) -> Option<Bounds> {
         let id = GlyphId::new(u16::try_from(id).ok()?);
+        let outlined = |id: GlyphId| self.outline(font, id, at).and_then(|pen| pen.bounds);
+        // Match `glyph`: COLR v0 layers take priority over bitmap strikes, then base outlines.
+        if let (Ok(Some(colors)), Ok(Some(_))) = (font.colr(), font.cpal())
+            && let Some(layers) = colors.v0_layers(id)
+        {
+            let own = layers.map(|layer| outlined(layer.glyph)).fold(None, super::space::union)?;
+            return Some(own.spread(f64::from(self.thicker()) / 2.0, [0.0; 2], super::space::Affine::IDENTITY));
+        }
         if let Some((_, rect)) = self.picture(font, id, at) {
             return Bounds::of(rect, super::space::Affine::IDENTITY);
         }
-        let own = self.outline(font, id, at)?.bounds?;
+        let own = outlined(id)?;
         Some(own.spread(f64::from(self.thicker()) / 2.0, [0.0; 2], super::space::Affine::IDENTITY))
     }
 }

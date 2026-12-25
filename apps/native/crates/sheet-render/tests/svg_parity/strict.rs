@@ -47,6 +47,9 @@ fn has(tag: &str, name: &str) -> bool {
     }
 }
 
+/// What a clip path can hold, next to a `use` that points right at one of these.
+const CUTS: &[&str] = &["path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text"];
+
 const PAINTS: &[&str] = &["fill", "stroke", "stop-color", "flood-color", "lighting-color", "color"];
 const NUMBERS: &[&str] = &[
     "x", "y", "width", "height", "rx", "ry", "cx", "cy", "r", "fx", "fy", "x1", "y1", "x2", "y2", "dx", "dy", "stdDeviation", "offset",
@@ -126,6 +129,12 @@ fn element_faults<'a>(node: &Node<'a, 'a>, root: Node<'a, 'a>, ids: &HashMap<&'a
     }
     if tag == "title" && node.parent() != Some(root) {
         out.push("would show as a tooltip".into());
+    }
+    if node.parent_element().is_some_and(|up| up.has_tag_name("clipPath")) {
+        let used = node.attribute((XLINK, "href")).and_then(|v| v.strip_prefix('#')).and_then(|id| ids.get(id)).filter(|_| tag == "use");
+        if !CUTS.contains(&used.map_or(tag, |used| used.tag_name().name())) {
+            out.push("can't be in a clip path".into());
+        }
     }
     let own = node.attribute("id").unwrap_or_default();
     // What came with an inline SVG keeps its own units.
@@ -313,11 +322,31 @@ mod tests {
         assert!(!out.svg.contains("<title"), "{}", out.svg);
     }
 
+    /// SVG 1.1 has no groups in a clip path, and letters as outlines are one.
+    #[test]
+    fn text_that_cuts_stays_one_shape() {
+        let word = |id: &str| format!("<text id='{id}' x='9' y='40'>Word</text>");
+        for (inside, kept) in [
+            (format!("<clipPath id='c'>{}</clipPath>", word("t")), 1),
+            (format!("<clipPath id='c'><rect width='9' height='9'/><text x='9' y='40'>One <tspan>word</tspan></text></clipPath>{}", word("t")), 1),
+            // What a clip path uses has to be a shape in its own place too.
+            (format!("<defs>{}</defs><clipPath id='c'><use href='#t'/></clipPath>", word("t")), 1),
+            (format!("{}<clipPath id='c'><rect width='90' height='90'/></clipPath><use href='#t'/>", word("t")), 0),
+        ] {
+            let doc = document(&format!("<svg viewBox='0 0 200 100' width='200' height='100' font-family='Inter'>{inside}<rect width='200' height='100' fill='#1450c8' clip-path='url(#c)'/></svg>"));
+            let out = svg_with(doc, &options(None), &SvgOptions { outline_text: true, ..SvgOptions::default() }).expect("export");
+            check(&out.svg);
+            assert_eq!(out.svg.matches("<text").count(), kept, "{inside}: {}", out.svg);
+            assert!(out.notes.len() == kept && out.notes.iter().all(|note| note.contains("kept as text")), "{inside}: {:?}", out.notes);
+        }
+    }
+
     /// The checker itself: each of these has one thing wrong.
     #[test]
     fn the_checker_finds_what_is_wrong() {
         let file = |inside: &str| format!(r#"<svg xmlns="{SVG}" xmlns:xlink="{XLINK}" version="1.1" width="9" height="9" viewBox="0 0 9 9">{inside}</svg>"#);
         assert_eq!(faults(&file(r##"<defs><clipPath id="__sh_a"><rect width="1" height="1"/></clipPath></defs><g clip-path="url(#__sh_a)"/>"##)), [""; 0]);
+        assert_eq!(faults(&file(r##"<text id="a"/><clipPath><path d=""/><text/><use xlink:href="#a"/></clipPath>"##)), [""; 0]);
         for bad in [
             r#"<g id="a"/><g id="a"/>"#, r#"<g id="a" id="b"/>"#, r#"<g id="1a"/>"#, r#"<g id="a b"/>"#, r#"<g id=""/>"#, "<g>", "<g/></g>", "a & b", "\u{b}",
             r##"<g clip-path="url(#gone)"/>"##, r##"<use xlink:href="#gone"/>"##, r##"<g id="a"/><use href="#a"/>"##, r#"<pattern/>"#, r#"<marker/>"#,
@@ -326,6 +355,8 @@ mod tests {
             r#"<defs><mask id="__sh_a"/></defs>"#, r##"<defs><mask id="__sh_a" maskUnits="userSpaceOnUse"/></defs><g clip-path="url(#__sh_a)"/>"##,
             r#"<image xlink:href="https://example.com/a.png"/>"#, r#"<g style="fill:red"/>"#, r#"<path marker-end="none"/>"#, r#"<g onclick="x"/>"#, r#"<script/>"#,
             r#"<path vector-effect="non-scaling-stroke"/>"#, r#"<rect paint-order="stroke"/>"#, r#"<mask mask-type="alpha"/>"#, r#"<g transform-origin="0 0"/>"#,
+            r#"<clipPath><g><rect width="1" height="1"/></g></clipPath>"#, r#"<clipPath><image xlink:href="data:image/png;base64,"/></clipPath>"#,
+            r##"<g id="a"/><clipPath><use xlink:href="#a"/></clipPath>"##, r##"<rect id="a"/><use id="b" xlink:href="#a"/><clipPath><use xlink:href="#b"/></clipPath>"##,
             r#"<radialGradient fr="1"/>"#, r#"<rect pathLength="1"/>"#, r#"<symbol width="1"/>"#, r#"<svg transform="scale(2)"/>"#, r#"<g viewbox="0 0 1 1"/>"#, r#"<g p-id="1"/>"#,
         ] {
             assert!(!faults(&file(bad)).is_empty(), "{bad}");

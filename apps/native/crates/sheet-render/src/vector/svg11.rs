@@ -33,7 +33,7 @@ const ATTRIBUTES: &[&str] = &[
     "preserveAlpha", "preserveAspectRatio", "primitiveUnits", "r", "radius", "requiredExtensions", "requiredFeatures", "result", "rotate", "rx",
     "ry", "scale", "seed", "slope", "spacing", "specularConstant", "specularExponent", "spreadMethod", "startOffset", "stdDeviation",
     "stitchTiles", "surfaceScale", "systemLanguage", "tableValues", "targetX", "targetY", "textLength", "transform", "type", "values", "viewBox",
-    "width", "writing-mode", "x", "x1", "x2", "xChannelSelector", "y", "y1", "y2", "yChannelSelector", "z",
+    "width", "x", "x1", "x2", "xChannelSelector", "y", "y1", "y2", "yChannelSelector", "z",
 ];
 
 const TEXT: &[&str] = &["text", "tspan", "textpath"];
@@ -143,12 +143,15 @@ pub(super) fn about(transform: &str, [x, y]: [f32; 2]) -> String {
     format!("translate({}) {transform} translate({})", nums(&[x, y]), nums(&[-x, -y]))
 }
 
-/// A basic shape as path data, exactly and from where SVG starts to dash it. `None` when it has
-/// lengths that aren't in its own units.
+/// A basic shape as path data, exactly and from where SVG starts to dash it. That is empty for one
+/// without a size, which has no line either. `None` when it has lengths that aren't in its own units.
 pub(super) fn outline(tag: &str, attributes: &Props) -> Option<String> {
     let given = |name: &str| attributes.get(name).map(|v| v.trim()).filter(|v| *v != "auto");
     let length = |name: &str| given(name).map_or(Some(0.0), svg_length);
     let ellipse = |cx: f32, cy: f32, rx: f32, ry: f32| {
+        if rx <= 0.0 || ry <= 0.0 {
+            return String::new();
+        }
         let [left, right, cy, rx, ry] = [cx - rx, cx + rx, cy, rx, ry].map(num);
         format!("M{right} {cy}A{rx} {ry} 0 0 1 {left} {cy}A{rx} {ry} 0 0 1 {right} {cy}Z")
     };
@@ -157,6 +160,9 @@ pub(super) fn outline(tag: &str, attributes: &Props) -> Option<String> {
         "ellipse" => Some(ellipse(length("cx")?, length("cy")?, length("rx")?, length("ry")?)),
         "rect" => {
             let [x, y, w, h] = [length("x")?, length("y")?, length("width")?, length("height")?];
+            if w <= 0.0 || h <= 0.0 {
+                return Some(String::new());
+            }
             // A radius that isn't there is like the other one, and none goes past the middle.
             let [rx, ry] = [given("rx").or(given("ry")), given("ry").or(given("rx"))].map(|r| r.map_or(Some(0.0), svg_length));
             let (rx, ry) = (rx?.min(w / 2.0), ry?.min(h / 2.0));
