@@ -36,10 +36,7 @@ impl Rig {
     pub fn get(&self, route: &str, image: &str) -> u16 { request(&self.web, "GET", route, &self.token, 0, image, b"").0 }
 
     pub fn post(&self, route: &str, body: &[u8]) -> (u16, String) {
-        let (status, mut reader) = request(&self.web, "POST", route, &self.token, 7, "", body);
-        let mut text = String::new();
-        reader.read_to_string(&mut text).expect("text");
-        (status, text)
+        admitted(|| request(&self.web, "POST", route, &self.token, 7, "", body))
     }
 
     pub fn join(&self, guest: usize) -> BufReader<TcpStream> { join(&self.web, &self.token, &self.id, guest) }
@@ -53,12 +50,21 @@ impl Rig {
     }
 }
 
+/// The answer to `send`, sent again while the desktop is busy: tests run together and share its limits.
+fn admitted(send: impl Fn() -> (u16, BufReader<TcpStream>)) -> (u16, String) {
+    for _ in 0..200 {
+        let (status, mut reader) = send();
+        let mut text = String::new();
+        reader.read_to_string(&mut text).expect("text");
+        if status != 503 { return (status, text); }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("the desktop stayed busy");
+}
+
 fn redeem(web: &Web, code: &str, name: &str) -> (u16, String) {
     let body = serde_json::json!({ "code": code, "name": name }).to_string();
-    let (status, mut reader) = request(web, "POST", "/pair", "", 0, "", body.as_bytes());
-    let mut text = String::new();
-    reader.read_to_string(&mut text).expect("text");
-    (status, text)
+    admitted(|| request(web, "POST", "/pair", "", 0, "", body.as_bytes()))
 }
 
 pub(super) fn pair(web: &Web, name: &str) -> String {
