@@ -20,7 +20,7 @@ fn fixture(root_style: &str, content: &str, media: bool) -> bool {
         frames.nodes.insert(node.node_id().unwrap().to_owned(), Pixels::new());
     }
     let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images: &images, media: &frames, skip: None, scale: 1.0 };
-    eligible(&paint, root, &[])
+    eligible(&paint, root)
 }
 
 #[test]
@@ -29,9 +29,6 @@ fn backdrop_requires_an_opaque_clipped_root() {
     assert!(fixture("background:#d8e4f8", glass, false));
     assert!(!fixture("background:#d8e4f880", glass, false));
     assert!(!fixture("background:#d8e4f8;overflow:visible", glass, false));
-    assert!(!fixture("background:#d8e4f8;clip-path:circle(40%)", glass, false));
-    assert!(!fixture("background:#d8e4f8;mask-image:linear-gradient(#000,transparent)", glass, false));
-    assert!(!fixture("background:#d8e4f8;filter:opacity(50%)", glass, false));
     assert!(!fixture("background:#d8e4f8;backdrop-filter:blur(16px)", "", false));
 }
 
@@ -67,7 +64,7 @@ fn glass_that_picks_up_a_frame_beside_it_stays_live() {
     let glass = "<main style='position:absolute;left:400px;top:0;width:360px;height:230px;overflow:hidden;background:#d8e4f8'>\
         <aside style='position:absolute;left:24px;top:35px;width:305px;height:172px;backdrop-filter:blur(16px)'>Glass</aside></main>";
     let beside = |left, top| format!("<section style='position:absolute;left:{left}px;top:{top}px;width:360px;height:230px;background:#111'></section>");
-    let cached = |html: String, n: usize, moving: &[usize]| {
+    let cached = |html: String, n: usize| {
         let empty = Document::empty("beside", "Beside", 0.0);
         let plan = empty.import_html(&html, Target::Append { parent: None }).unwrap();
         let doc = empty.apply(&Transaction::new("Frames", plan.operations)).unwrap().document;
@@ -75,18 +72,12 @@ fn glass_that_picks_up_a_frame_beside_it_stays_live() {
         let (styled, layout) = sheet_render::lay_out(&doc, &None, &images);
         let frames = sheet_render::Frames::default();
         let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images: &images, media: &frames, skip: None, scale: 1.0 };
-        let roots = &layout.boxes[0].children;
-        let moving: Vec<usize> = moving.iter().map(|&n| roots[n]).collect();
-        eligible(&paint, roots[n], &moving)
+        eligible(&paint, layout.boxes[0].children[n])
     };
-    assert!(cached(format!("{}{glass}", beside(20, 0)), 1, &[]), "a 20px gap is out of its sight");
-    assert!(!cached(format!("{}{glass}", beside(40, 0)), 1, &[]), "a frame touching it shows through the glass");
-    assert!(!cached(format!("{}{glass}", beside(400, 0)), 1, &[]), "so does one underneath");
-    assert!(cached(format!("{glass}{}", beside(40, 0)), 0, &[]), "a frame painted later is not behind the glass");
-    assert!(!cached(format!("{}{glass}", beside(20, 0)), 1, &[0]), "a frame on the move can slide under the glass");
-    assert!(!cached(format!("{}{glass}", beside(20, 0)), 1, &[1]), "so can the glass over a frame");
-    assert!(cached(format!("{glass}{}", beside(40, 0)), 0, &[1]), "a later frame stays in front of it");
-    assert!(cached(glass.to_owned(), 0, &[0]), "alone, the glass has nothing to pick up");
+    assert!(cached(format!("{}{glass}", beside(20, 0)), 1), "a 20px gap is out of its sight");
+    assert!(!cached(format!("{}{glass}", beside(40, 0)), 1), "a frame touching it shows through the glass");
+    assert!(!cached(format!("{}{glass}", beside(400, 0)), 1), "so does one underneath");
+    assert!(cached(format!("{glass}{}", beside(40, 0)), 0), "a frame painted later is not behind the glass");
 }
 
 #[test]

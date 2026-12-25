@@ -1978,15 +1978,6 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let paint = Paint { layout: &layout, styled: &styled, doc: &doc, media: &ed.shader_frames, images: &ed.images, skip, scale };
     let dragged_roots: Vec<NodeId> = dragged.iter().filter_map(|id| ed.top_root(&layout, id)).collect();
     let lifted_root = lifted.and_then(|id| ed.top_root(&layout, id));
-    // Frames whose painted area follows the pointer: dragged whole, or left by a dragged layer.
-    let moving: Vec<usize> = if matches!(ed.gesture, Gesture::Moving { .. } | Gesture::Reordering { .. }) {
-        dragged_roots.iter().filter_map(|id| {
-            let root = *layout.by_node.get(id)?;
-            (dragged.contains(id) || !frame_cache::clips(&styled.nodes[layout.boxes[root].styled].style)).then_some(root)
-        }).collect()
-    } else {
-        Vec::new()
-    };
     let playing = ed.prototype.as_ref().map(|play| ed.top_root(&layout, &play.current));
     // Keep selected and lifted subtrees mounted throughout live drags. Prototype and
     // animation previews have their own transforms and may move without another view.
@@ -2035,7 +2026,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let world_version = (
         (&ed.design.id, &ed.page, ed.canvas_gen, frame_gens_sum),
         (ed.live_root.as_deref(), ed.live_gen, ed.motion_root.as_deref(), ed.motion_gen),
-        (selected.as_deref(), &dragged, &moving, lifted, &edited, playing.as_ref().and_then(|p| p.as_deref())),
+        (selected.as_deref(), &dragged, lifted, &edited, playing.as_ref().and_then(|p| p.as_deref())),
         (lod.map(f32::to_bits), allow_cache, visible_hash, visible.len(), t.dark, scale.to_bits(), ed.agent_motion.has_reveal()),
         allow_raster.then_some((raster_scale.to_bits(), raster_gen, stage_bits)),
     );
@@ -2083,7 +2074,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
                 && holds_selection.is_none_or(|(_, dragged)| dragged.len() == 1 && id == dragged.first().map(String::as_str))
                 && layout.boxes[r].paints_inside()
                 && frame_cache::raster_size(rect, raster_scale).is_some_and(|area| {
-                    if area > raster_budget || !frame_cache::eligible(paint, r, &moving) { return false; }
+                    if area > raster_budget || !frame_cache::eligible(paint, r) { return false; }
                     raster_budget -= area;
                     true
                 });
