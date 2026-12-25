@@ -3155,6 +3155,10 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     }
     let stripped = with_attrs(r#"xmlns:data-svg="http://www.w3.org/2000/svg""#, r##"<defs><rect id="ok"/><image id="r" href="/api/asset/missing"/></defs><use data-svg:href="#ok" href="#r"/>"##, "pdf");
     assert_eq!(stripped["complete"], false);
+    let opaque = with_attrs(ns, r#"<image s:opacity="0" s:style="opacity:1" href="/api/asset/missing" width="32" height="32"/>"#, "pdf");
+    assert_eq!(opaque["complete"], false);
+    let styled_paint = with_attrs(ns, &format!(r#"{pattern}<rect fill="url(#p)" s:fill="lime" s:style="fill:url(#p)" width="30" height="30"/>"#), "pdf");
+    assert_eq!(styled_paint["complete"], false);
     let invisible = export(r##"<image id="p" visibility="hidden" href="/api/asset/missing"/><use href="#p"/>"##, "pdf");
     assert_eq!(invisible["complete"], true);
     let cycle = export(r##"<use id="loop" href="#loop"/>"##, "pdf");

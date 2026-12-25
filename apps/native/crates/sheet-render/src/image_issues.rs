@@ -73,7 +73,7 @@ fn nested_svg_images(doc: &sheet_model::Document, styled: &sheet_css::StyledTree
         // Paint servers and filter primitives are evaluated independently
         // of the visibility of the element that references them.
         let paint = (resource && tag != "symbol") || tag == "feImage";
-        let visible = paint || inherited_visible;
+        let visible = paint || element.visibility.unwrap_or(inherited_visible);
         if !paint && element.suppressed { continue; }
         if !visited.insert((i, visible)) { continue; }
         if matches!(tag, "image" | "feImage") && visible {
@@ -83,9 +83,9 @@ fn nested_svg_images(doc: &sheet_model::Document, styled: &sheet_css::StyledTree
         if let Some(&j) = element.target.and_then(|name| index.get(name)) {
             pending.push((j, tag != "use" || visible, true));
         }
-        for &(property, target) in &element.paints {
-            if !visible && property != "filter" && !restored.contains(&i) { continue; }
-            if let Some(&j) = index.get(target) { pending.push((j, true, true)); }
+        for (property, target) in &element.paints {
+            if !visible && property.as_str() != "filter" && !restored.contains(&i) { continue; }
+            if let Some(&j) = index.get(target.as_str()) { pending.push((j, true, true)); }
         }
         pending.extend(child.children.iter().map(|&i| (i, visible, false)));
     }
@@ -156,16 +156,36 @@ struct SvgElement<'a> {
     tag: &'a str,
     id: Option<&'a str>,
     target: Option<&'a str>,
-    paints: Vec<(&'a str, &'a str)>,
+    paints: Vec<(String, String)>,
+    visibility: Option<bool>,
     suppressed: bool,
 }
 
 fn svg_element<'a>(styled: &'a sheet_css::StyledTree, root: usize, i: usize, tag: &'a str) -> SvgElement<'a> {
     let node = &styled.nodes[i];
     let (mut id, mut href, mut xlink) = (None, None, None);
-    let mut paints = Vec::new();
+    let mut inline = None;
+    let mut visibility = None;
+    let mut paints: Vec<(String, String)> = Vec::new();
     let mut hidden = false;
     let mut transparent = node.style.opacity <= 0.001;
+    let mut apply = |name: &str, value: &str| {
+        let v = value.trim();
+        match name {
+            "display" => hidden = v.eq_ignore_ascii_case("none"),
+            "visibility" => visibility = Some(!v.eq_ignore_ascii_case("hidden") && !v.eq_ignore_ascii_case("collapse")),
+            "opacity" => {
+                let alpha = v.strip_suffix('%').and_then(|s| s.parse::<f32>().ok()).map(|p| p / 100.)
+                    .or_else(|| v.parse::<f32>().ok());
+                transparent = alpha.is_some_and(|a| a <= 0.001);
+            }
+            "fill" | "stroke" | "mask" | "filter" | "clip-path" | "marker" | "marker-start" | "marker-mid" | "marker-end" => {
+                paints.retain(|(property, _)| property != name);
+                if let Some(target) = paint_target(v) { paints.push((name.to_owned(), target.to_owned())); }
+            }
+            _ => {}
+        }
+    };
     for (key, value) in &node.attributes {
         // picture::write strips event and data attributes before namespace resolution.
         let raw = key.as_str();
@@ -187,26 +207,23 @@ fn svg_element<'a>(styled: &'a sheet_css::StyledTree, root: usize, i: usize, tag
         match name {
             "id" if id.is_none() => id = Some(value.trim()),
             "href" if href.is_none() => href = Some(value.trim()),
-            // Rune takes the first id and href, but the last presentation attribute.
-            "display" => hidden = value.trim().eq_ignore_ascii_case("none"),
-            "opacity" if i != root => {
-                let v = value.trim();
-                let alpha = v.strip_suffix('%').and_then(|s| s.parse::<f32>().ok()).map(|p| p / 100.)
-                    .or_else(|| v.parse::<f32>().ok());
-                transparent = alpha.is_some_and(|a| a <= 0.001);
-            }
-            "fill" | "stroke" | "mask" | "filter" | "clip-path" | "marker" | "marker-start" | "marker-mid" | "marker-end" => {
-                paints.retain(|&(property, _)| property != name);
-                if let Some(target) = paint_target(value) { paints.push((name, target)); }
-            }
+            "style" if raw != "style" && inline.is_none() => inline = Some(value.as_str()),
+            _ if raw != "visibility" && (raw != "opacity" || i != root) => apply(name, value),
             _ => {}
+        }
+    }
+    // Rune applies inline declarations after presentation attributes.
+    if let Some(css) = inline {
+        for (name, value) in sheet_model::html::parse_declarations(css) {
+            let value = value.strip_suffix("!important").unwrap_or(&value).trim();
+            apply(name.as_str(), value);
         }
     }
     let target = match tag {
         "use" | "pattern" | "filter" => href.or(xlink).and_then(|v| v.strip_prefix('#')),
         _ => None,
     };
-    SvgElement { tag, id: id.filter(|s| !s.is_empty()), target, paints, suppressed: hidden || transparent }
+    SvgElement { tag, id: id.filter(|s| !s.is_empty()), target, paints, visibility, suppressed: hidden || transparent }
 }
 
 // Match Rune's SVG definition table. Unknown elements must not shadow a valid target.
