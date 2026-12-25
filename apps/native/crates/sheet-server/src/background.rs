@@ -78,14 +78,20 @@ pub(crate) fn save(db: &Path, sessions: &Mutex<Sessions>) -> Result<(), String> 
     if open.is_empty() && !path.exists() { return Ok(()); }
     open.sort_by_key(|(number, _)| *number);
     let list = Value::Array(open.into_iter().map(|(_, s)| s).collect());
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-    std::io::Write::write_all(&mut file, list.to_string().as_bytes()).map_err(|e| e.to_string())?;
-    file.persist(&path).map(drop).map_err(|e| e.to_string())
+    let write = || -> Result<(), String> {
+        let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        std::io::Write::write_all(&mut file, list.to_string().as_bytes()).map_err(|e| e.to_string())?;
+        file.persist(&path).map(drop).map_err(|e| e.to_string())
+    };
+    write().inspect_err(|_| { let _ = std::fs::write(&path, "[]"); })
 }
 
 pub(crate) fn restore(db: &Path, sessions: &Mutex<Sessions>) {
-    let Some(Value::Array(saved)) = std::fs::read(sessions_path(db)).ok().and_then(|b| serde_json::from_slice(&b).ok()) else { return };
+    let path = sessions_path(db);
+    let Some(Value::Array(saved)) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()) else { return };
+    // Consume the snapshot once loaded so a crash or failed save can never revive a deleted session.
+    let _ = std::fs::write(&path, "[]");
     let now = sheet_db::now_ms();
     let mut sessions = sessions.lock().unwrap_or_else(|e| e.into_inner());
     for s in &saved {
@@ -115,12 +121,21 @@ pub fn claim(addr: &str, db_path: PathBuf, presence: Presence) -> Result<SocketA
     }
 }
 
+/// Asks a running background server for `db_path` on `addr` to stop.
+pub fn stop_existing(addr: &str, db_path: &Path) -> bool {
+    ask_to_stop(addr, db_path)
+}
+
 fn ask_to_stop(addr: &str, db_path: &Path) -> bool {
-    if !addr.parse::<SocketAddr>().is_ok_and(|a| a.ip().is_loopback()) { return false; }
+    use std::net::ToSocketAddrs;
+    let Ok(addrs) = addr.to_socket_addrs() else { return false };
+    let id = library_id(db_path);
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(3)).redirects(0).try_proxy_from_env(false).build();
-    agent.post(&format!("http://{addr}{STOP}"))
-        .set(LIBRARY_HEADER, &library_id(db_path))
-        .call().is_ok()
+    addrs.filter(|a| a.ip().is_loopback()).any(|sock| {
+        agent.post(&format!("http://{sock}{STOP}"))
+            .set(LIBRARY_HEADER, &id)
+            .call().is_ok()
+    })
 }
 
 /// `sheet mcp --background`: serves until the app asks for the address.

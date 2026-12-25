@@ -34,14 +34,17 @@ pub fn at_login(exe: &Path, home: &Path, on: bool) -> io::Result<()> {
     if cfg!(windows) {
         return registry(exe, on);
     }
-    let path = login_path(home);
+    at_login_file(exe, &login_path(home), on)
+}
+
+fn at_login_file(exe: &Path, path: &Path, on: bool) -> io::Result<()> {
     if !on {
-        return login_file(&path, "", false);
+        return login_file(path, "", false);
     }
     if !stays(exe) {
         return Ok(());
     }
-    login_file(&path, &login_text(exe)?, true)
+    login_file(path, &login_text(exe)?, true)
 }
 
 fn login_path(home: &Path) -> PathBuf {
@@ -163,9 +166,9 @@ mod tests {
     #[test]
     fn disabling_login_entry_does_not_require_a_valid_executable_path() {
         let dir = tempfile::tempdir().expect("home");
-        let path = login_path(dir.path());
+        let path = dir.path().join("autostart/sheet.desktop");
         login_file(&path, "entry", true).expect("written");
-        at_login(Path::new("/bad\npath/sheet"), dir.path(), false).expect("removed");
+        at_login_file(Path::new("/bad\npath/sheet"), &path, false).expect("removed");
         assert!(!path.exists());
     }
 }

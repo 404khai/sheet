@@ -3315,6 +3315,11 @@ fn the_app_takes_the_address_from_a_background_server_and_agents_keep_their_sess
     assert_eq!(mcp_http(next, "POST", Some(&codex), &read).0, 200);
     assert_eq!(mcp_http(next, "POST", Some(&claude), &read).0, 404);
     assert!(presence.connected_clients(sheet_db::now_ms()).contains(&crate::AgentKind::Codex));
+    // Snapshot was consumed on restore: an ungraceful restart after DELETE must not revive codex.
+    disconnect(next, &codex);
+    let after_crash = crate::spawn("127.0.0.1:0", path.clone(), Default::default()).expect("after crash");
+    assert_eq!(mcp_http(after_crash, "POST", Some(&codex), &read).0, 404);
+    assert!(crate::background::used(&path));
 
     // Only a background server gives its address away.
     let refused = ureq::post(&format!("http://{next}{}", crate::background::STOP))

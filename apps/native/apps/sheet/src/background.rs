@@ -1,7 +1,7 @@
 //! Agents and paired browsers stay connected after the window closes: the app leaves
 //! `sheet mcp --background` on its address, which gives it back at the next launch.
 
-use std::net::SocketAddr;
+use std::net::ToSocketAddrs;
 use std::path::Path;
 
 use rune::QuitReason;
@@ -22,8 +22,8 @@ fn wanted(app: &App, path: &Path) -> bool {
 
 fn ephemeral_addr() -> bool {
     std::env::var("SHEET_MCP_ADDR").ok()
-        .and_then(|addr| addr.parse::<SocketAddr>().ok())
-        .is_some_and(|addr| addr.port() == 0)
+        .and_then(|addr| addr.to_socket_addrs().ok())
+        .is_some_and(|mut addrs| addrs.any(|addr| addr.port() == 0))
 }
 
 /// Logins start only the installed app on the library it opens by itself.
@@ -39,6 +39,13 @@ fn at_login(on: bool) -> Result<(), String> {
 
 pub fn choose(app: &mut App, on: bool) {
     app.set_prefs(|p| p.background_agents = on);
+    if !on && app.server.is_err()
+        && let Ok(db) = &app.db
+        && let Some(path) = db.database_path()
+    {
+        let addr = std::env::var("SHEET_MCP_ADDR").unwrap_or_else(|_| sheet_server::DEFAULT_ADDR.into());
+        let _ = background::stop_existing(&addr, path);
+    }
     if let Err(e) = at_login(on) {
         app.show_error(format!("Sheet could not change what starts when you log in ({e})."));
     }
