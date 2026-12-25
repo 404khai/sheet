@@ -18,7 +18,14 @@ pub enum AttrOp {
 }
 
 impl AttrOp {
-    fn matches(&self, v: &str) -> bool {
+    fn matches(&self, v: &str, insensitive: bool) -> bool {
+        let lowered;
+        let v = if insensitive {
+            lowered = v.to_ascii_lowercase();
+            lowered.as_str()
+        } else {
+            v
+        };
         match self {
             Self::Exists => true,
             Self::Equals(x) => v == x,
@@ -59,7 +66,8 @@ pub struct Compound {
     pub tag: Option<String>,
     pub id: Option<String>,
     pub classes: Vec<String>,
-    pub attrs: Vec<(String, AttrOp)>,
+    /// `(name, op, case_insensitive)`: the `i` flag makes the value compare ASCII case-insensitively.
+    pub attrs: Vec<(String, AttrOp, bool)>,
     pub pseudos: Vec<Pseudo>,
 }
 
@@ -303,14 +311,14 @@ fn parse_compound(c: &mut Cursor<'_>) -> Option<Compound> {
     if c.i == start { None } else { Some(out) }
 }
 
-fn parse_attr(c: &mut Cursor<'_>) -> Option<(String, AttrOp)> {
+fn parse_attr(c: &mut Cursor<'_>) -> Option<(String, AttrOp, bool)> {
     c.skip_ws();
     let name = c.ident()?.to_ascii_lowercase();
     c.skip_ws();
     let op = match c.peek()? {
         b']' => {
             c.i += 1;
-            return Some((name, AttrOp::Exists));
+            return Some((name, AttrOp::Exists, false));
         }
         b'=' => {
             c.i += 1;
@@ -337,15 +345,23 @@ fn parse_attr(c: &mut Cursor<'_>) -> Option<(String, AttrOp)> {
         _ => c.ident()?,
     };
     c.skip_ws();
-    // Case flags (`i`, `s`) are accepted and ignored.
-    if c.peek().is_some_and(|x| x == b'i' || x == b's') {
-        c.i += 1;
-        c.skip_ws();
-    }
+    let insensitive = match c.peek()? {
+        x if x.eq_ignore_ascii_case(&b'i') => {
+            c.i += 1;
+            true
+        }
+        x if x.eq_ignore_ascii_case(&b's') => {
+            c.i += 1;
+            false
+        }
+        _ => false,
+    };
+    c.skip_ws();
     if c.peek()? != b']' {
         return None;
     }
     c.i += 1;
+    let value = if insensitive { value.to_ascii_lowercase() } else { value };
     Some((name, match op {
         '=' => AttrOp::Equals(value),
         '~' => AttrOp::Includes(value),
@@ -353,7 +369,7 @@ fn parse_attr(c: &mut Cursor<'_>) -> Option<(String, AttrOp)> {
         '^' => AttrOp::Prefix(value),
         '$' => AttrOp::Suffix(value),
         _ => AttrOp::Substring(value),
-    }))
+    }, insensitive))
 }
 
 fn parse_nth(arg: &str) -> Option<(i32, i32, Option<Vec<Selector>>)> {
@@ -456,9 +472,9 @@ fn compound_matches<E: Element>(c: &Compound, e: E, budget: &mut usize) -> bool 
     if !c.classes.iter().all(|cl| e.has_class(cl)) {
         return false;
     }
-    for (name, op) in &c.attrs {
+    for (name, op, insensitive) in &c.attrs {
         let Some(v) = e.attr(name) else { return false };
-        if !op.matches(v) {
+        if !op.matches(v, *insensitive) {
             return false;
         }
     }

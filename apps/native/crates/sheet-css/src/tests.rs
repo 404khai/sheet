@@ -625,6 +625,36 @@ fn attribute_bucketing_and_precomputed_sibling_positions_match_semantics() {
     assert_eq!((style(&mixed_els[4]).padding.left, style(&mixed_els[4]).padding.right), (Length::px(0.0), Length::px(11.0)));
 }
 
+/// Selectors 4 §6.3: the `i` flag makes an attribute value comparison ASCII case-insensitive;
+/// `s` keeps it case-sensitive. The cascade index must not bucket `i` selectors by exact value.
+#[test]
+fn moni60_attribute_selector_i_flag_matches_case_insensitively() {
+    let html = r#"<style>
+        [data-kind="Hero" i] { color: #ff0000; }
+        [data-kind="Hero" s] { padding-top: 5px; }
+        [data-tag~="Big" i] { margin-top: 3px; }
+    </style>
+    <div data-kind="hero" data-tag="small BIG"></div>
+    <div data-kind="HERO"></div>
+    <div data-kind="Hero" data-tag="small"></div>
+    <div data-kind="hero" data-tag="small"></div>"#;
+    let base = Document::empty("d", "AttrFlag", 0.0);
+    let plan = base.import_html(html, sheet_model::html::Target::Append { parent: None }).expect("plan");
+    let d = base.apply(&sheet_model::Transaction::new("Insert", plan.operations)).expect("apply").document;
+    let tree = StyledTree::build(&d, &d.roots, Env { viewport: (800.0, 600.0) });
+    let style = |id: &str| &tree.nodes[tree.by_id[id]].style;
+
+    let lower = style(&plan.roots[0]);
+    assert_eq!(lower.color.to_hex(), "#ff0000", "the i-flag selector matches a lowercase value");
+    assert_eq!(lower.padding.top, Length::px(0.0), "the s flag stays case-sensitive");
+    assert_eq!(lower.margin.top, Length::px(3.0), "i applies to ~= as well");
+
+    assert_eq!(style(&plan.roots[1]).color.to_hex(), "#ff0000", "the i flag ignores case in both directions");
+    assert_eq!(style(&plan.roots[2]).padding.top, Length::px(5.0), "the s flag matches the exact value");
+    assert_eq!(style(&plan.roots[3]).color.to_hex(), "#ff0000");
+    assert_eq!(style(&plan.roots[3]).margin.top, Length::px(0.0));
+}
+
 #[test]
 fn numeric_variants_parse_like_css() {
     use crate::style::NumericVariant;

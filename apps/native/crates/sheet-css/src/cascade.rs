@@ -185,12 +185,12 @@ impl RuleIndex {
                     index.by_id.entry(id.clone()).or_default()
                 } else if let Some(class) = subject.classes.first() {
                     index.by_class.entry(class.clone()).or_default()
-                } else if let Some((name, val)) = subject.attrs.iter().find_map(|(name, op)| match op {
-                    AttrOp::Equals(val) => Some((name, val)),
+                } else if let Some((name, val)) = subject.attrs.iter().find_map(|(name, op, insensitive)| match op {
+                    AttrOp::Equals(val) if !insensitive => Some((name, val)),
                     _ => None,
                 }) {
                     index.by_attr_eq.entry(name.clone()).or_default().entry(val.clone()).or_default()
-                } else if let Some((name, _)) = subject.attrs.first() {
+                } else if let Some((name, _, _)) = subject.attrs.first() {
                     index.by_attr.entry(name.clone()).or_default()
                 } else if let Some(tag) = subject.tag.as_deref().filter(|t| *t != "*") {
                     index.by_tag.entry(tag.to_ascii_lowercase()).or_default()
