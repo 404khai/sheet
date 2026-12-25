@@ -150,6 +150,8 @@ struct Running {
 #[derive(Default)]
 struct Room {
     badges: Vec<Badge>,
+    // A keyed upload is activity only if it commits a new asset.
+    pending_uploads: HashMap<u64, Badge>,
     edits: Vec<Edit>,
     /// Calls that began and have not concluded, by session. A call's edits count as
     /// claims only while it is here: finishWork and disconnect drop it.
@@ -157,7 +159,20 @@ struct Room {
 }
 
 impl Room {
+    fn empty(&self) -> bool {
+        self.badges.is_empty() && self.pending_uploads.is_empty()
+    }
+
+    fn publish(&mut self, next: Badge) -> Option<i64> {
+        self.pending_uploads.retain(|&id, a| a.agent.session != next.agent.session || id > next.call);
+        let slot = self.badges.iter_mut().find(|a| a.agent.session == next.agent.session);
+        let prior_at_ms = slot.as_ref().map(|a| a.at_ms);
+        if let Some(slot) = slot { *slot = next; } else { self.badges.push(next); }
+        prior_at_ms
+    }
+
     fn expire(&mut self, now: i64) {
+        self.pending_uploads.retain(|_, a| now - a.at_ms < IDLE_MS);
         self.badges.retain(|a| now - a.at_ms < IDLE_MS);
         self.edits.retain(|e| now - e.at_ms < CLAIM_MS);
         let badges = &self.badges;
@@ -165,6 +180,7 @@ impl Room {
     }
 
     fn remove(&mut self, session: &str) {
+        self.pending_uploads.retain(|_, a| a.agent.session != session);
         self.badges.retain(|a| a.agent.session != session);
         self.edits.retain(|e| e.session != session);
         self.running.retain(|_, run| run.session != session);
@@ -270,7 +286,7 @@ impl Presence {
         if let Some(now) = now && now >= active.sweep_at {
             active.designs.retain(|_, room| {
                 room.expire(now);
-                !room.badges.is_empty()
+                !room.empty()
             });
             active.sweep_at = now.saturating_add(CLAIM_MS);
         }
@@ -279,32 +295,33 @@ impl Presence {
 
     /// Announce intent before any expensive layout, rendering or database work.
     pub fn begin(&self, design: &str, agent: &Agent, tool: &str, nodes: &[String], intent: Option<Intent>) -> u64 {
-        let call = self.enter(design, agent, tool, nodes, intent);
+        let call = self.enter(design, agent, tool, nodes, intent, false);
         self.changed();
         call
     }
 
     /// `begin` without notifying observers, for callers holding locks an observer may take.
-    pub(crate) fn enter(&self, design: &str, agent: &Agent, tool: &str, nodes: &[String], intent: Option<Intent>) -> u64 {
+    pub(crate) fn enter(&self, design: &str, agent: &Agent, tool: &str, nodes: &[String], intent: Option<Intent>, keyed_upload: bool) -> u64 {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let call = NEXT.fetch_add(1, Ordering::Relaxed);
         let now = sheet_db::now_ms();
         self.with(Some(now), |map| {
+            let call = NEXT.fetch_add(1, Ordering::Relaxed);
             let room = match map.get_mut(design) {
                 Some(room) => room,
                 None => map.entry(design.to_owned()).or_default(),
             };
             room.expire(now);
-            let list = &mut room.badges;
-            let slot = list.iter_mut().find(|a| a.agent.session == agent.session);
-            let prior_at_ms = slot.as_ref().map(|a| a.at_ms);
             let next = Arc::new(Activity {
                 agent: agent.clone(), tool: tool.to_owned(), node_ids: nodes.to_vec(), at_ms: now, call, phase: Phase::Running, intent,
             });
-            if let Some(slot) = slot { *slot = next; } else { list.push(next); }
-            room.running.insert(call, Running { session: agent.session.clone(), prior_at_ms });
-        });
-        call
+            if keyed_upload {
+                room.pending_uploads.insert(call, next);
+            } else {
+                let prior_at_ms = room.publish(next);
+                room.running.insert(call, Running { session: agent.session.clone(), prior_at_ms });
+            }
+            call
+        })
     }
 
     /// Held from a write's database commit until its claim is registered, so claims
@@ -340,6 +357,14 @@ impl Presence {
             let Some(call) = call else {
                 return (false, commit.map_or_else(Vec::new, |c| room.crossings("", &c)));
             };
+            if let Some(mut upload) = room.pending_uploads.remove(&call) {
+                if !success || inactive { return (false, Vec::new()); }
+                let badge = Arc::make_mut(&mut upload);
+                badge.phase = Phase::Complete;
+                badge.at_ms = now;
+                room.publish(upload);
+                return (true, Vec::new());
+            }
             let Some(Running { session, prior_at_ms }) = room.running.remove(&call) else { return (false, Vec::new()) };
             // A newer call from the same session may own the badge; this call's
             // committed edit still counts, but the badge stays the newer call's.
@@ -371,7 +396,7 @@ impl Presence {
             if room.running.values().any(|run| run.session == badge.agent.session) { return false; }
             let session = badge.agent.session.clone();
             room.remove(&session);
-            if room.badges.is_empty() { map.remove(design); }
+            if room.empty() { map.remove(design); }
             true
         });
         if removed { self.changed(); }
@@ -381,7 +406,7 @@ impl Presence {
         self.with(None, |map| {
             if let Some(room) = map.get_mut(design) {
                 room.remove(session);
-                if room.badges.is_empty() { map.remove(design); }
+                if room.empty() { map.remove(design); }
             }
         });
         self.changed();
@@ -397,7 +422,7 @@ impl Presence {
     pub(crate) fn leave(&self, session: &str) {
         self.with(None, |map| map.retain(|_, room| {
             room.remove(session);
-            !room.badges.is_empty()
+            !room.empty()
         }));
     }
 
@@ -488,6 +513,58 @@ mod tests {
     }
 
     #[test]
+    fn established_upload_replay_does_not_wake_badge_observers() {
+        let presence = Presence::default();
+        let server = crate::Shared::new(Default::default(), presence.clone());
+        let agent = server.sessions.lock().unwrap().add("one", AgentKind::Codex);
+        let wakes = Arc::new(AtomicU64::new(0));
+        let counter = wakes.clone();
+        presence.on_change(move || { counter.fetch_add(1, Ordering::Relaxed); });
+        let start = || server.begin_call(&agent, "d", "uploadAsset", &[], None, true).unwrap();
+        presence.conclude("d", Some(start()), true, true, None);
+        presence.complete("d", start(), false);
+        assert_eq!(wakes.load(Ordering::Relaxed), 0);
+        presence.complete("d", start(), true);
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn keyed_uploads_respect_newer_activity_and_session_lifetime() {
+        let presence = Presence::default();
+        let server = crate::Shared::new(Default::default(), presence.clone());
+        let agent = server.sessions.lock().unwrap().add("helper", AgentKind::Other);
+        let start = || server.begin_call(&agent, "d", "uploadAsset", &[], None, true);
+        let badges = || presence.in_design("d", sheet_db::now_ms());
+        assert!(start().is_none(), "one-shot helper");
+        let slow = start().unwrap();
+        assert!(badges().is_empty());
+        let newer = presence.begin("d", &agent, "listPages", &[], None);
+        presence.complete("d", newer, true);
+        presence.complete("d", slow, true);
+        assert_eq!(badges()[0].call, newer);
+        let failed = start().unwrap();
+        presence.complete("d", failed, false);
+        assert_eq!(badges()[0].call, newer);
+        let finished = start().unwrap();
+        presence.finish_if_current("d", newer);
+        presence.complete("d", finished, true);
+        assert!(badges().is_empty());
+        let slow = start().unwrap();
+        presence.finish("d", "helper");
+        presence.complete("d", slow, true);
+        assert!(badges().is_empty());
+        let first = start().unwrap();
+        let second = start().unwrap();
+        presence.conclude("d", Some(second), true, true, None);
+        presence.complete("d", first, true);
+        assert_eq!(badges()[0].call, first);
+        let slow = start().unwrap();
+        assert!(server.disconnect("helper"));
+        presence.complete("d", slow, true);
+        assert!(badges().is_empty());
+    }
+
+    #[test]
     fn observers_can_read_connected_clients_when_a_tool_starts_or_a_session_leaves() {
         let presence = Presence::default();
         let server = crate::Shared::new(Default::default(), presence.clone());
@@ -495,7 +572,7 @@ mod tests {
         let (observer, log) = (presence.clone(), seen.clone());
         presence.on_change(move || log.lock().expect("log").push(observer.connected_clients(sheet_db::now_ms()).len()));
         let agent = server.sessions.lock().expect("sessions").add("one", AgentKind::Codex);
-        assert!(server.begin_call(&agent, "d", "writeHtml", &[], None).is_some());
+        assert!(server.begin_call(&agent, "d", "writeHtml", &[], None, false).is_some());
         assert!(server.disconnect("one"));
         assert_eq!(*seen.lock().expect("log"), vec![1, 0]);
     }

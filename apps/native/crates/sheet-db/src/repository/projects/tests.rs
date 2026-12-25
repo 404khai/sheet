@@ -153,6 +153,24 @@ fn a_removed_folder_hides_the_design_until_it_returns() {
 }
 
 #[test]
+fn restored_project_rejects_upload_keys_from_a_deleted_design() {
+    let (_tmp, root, db) = setup();
+    let id = design(&db, &root, "Home");
+    let upload = |key| db.create_live_asset_once(&id, key, "Cover", "image/png", b"pixels");
+    let (original, _) = upload("first").unwrap();
+    db.delete_confirmed(&id).unwrap();
+    db.open_project(&root).unwrap();
+    assert!(db.live_design_revision(&id).unwrap().is_some());
+    let stamp = db.asset_stamp().unwrap();
+    assert!(upload("first").is_err());
+    assert_eq!(db.asset_stamp().unwrap(), stamp);
+    let (fresh, duplicate) = upload("new").unwrap();
+    assert!(!duplicate);
+    assert_ne!(fresh, original);
+    assert_eq!(upload("new").unwrap(), (fresh, true));
+}
+
+#[test]
 fn a_clone_opens_with_its_images_in_a_fresh_library() {
     let (_tmp, root, db) = setup();
     let id = db.create_in_project("Home", Some(&root)).expect("create").id;

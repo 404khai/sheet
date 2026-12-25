@@ -177,7 +177,7 @@ fn abandoned_helpers_release_their_labels_without_expiring_active_clients() {
     let helper = open("helper");
     let busy = open("busy");
     let author = open("author");
-    let call = |agent: &crate::Agent, tool: &str| shared.begin_call(agent, "d", tool, &[], None);
+    let call = |agent: &crate::Agent, tool: &str| shared.begin_call(agent, "d", tool, &[], None, false);
     assert!(call(&helper, "listPages").is_none());
     assert!(call(&busy, "writeHtml").is_none());
     assert!(call(&author, "createComment").is_some());
@@ -678,14 +678,24 @@ fn upload_asset_retries_are_scoped_and_survive_restarts() {
         sheet_db::b64::encode(&file.into_inner())
     };
     let mut args = json!({"designId":design,"name":" Cover ","data":png(2),"idempotencyKey":"one"});
-    let addr = crate::spawn("127.0.0.1:0", path.clone(), Default::default()).unwrap();
+    let presence = crate::Presence::default();
+    let addr = crate::spawn("127.0.0.1:0", path.clone(), presence.clone()).unwrap();
     let sid = client(addr, "codex");
+    assert!(!call(addr, &sid, "listPages", json!({"designId":design})).1);
     let (saved, err) = call(addr, &sid, "uploadAsset", args.clone());
     assert!(!err, "{saved}");
     let stamp = db.asset_stamp().unwrap();
     assert!(saved.get("duplicate").is_none());
     let mut replay = saved.clone();
     replay["duplicate"] = json!(true);
+    let before = presence.in_design(&design, sheet_db::now_ms());
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].tool, "uploadAsset");
+    assert_eq!(call(addr, &sid, "uploadAsset", args.clone()).0, replay);
+    assert_eq!(presence.in_design(&design, sheet_db::now_ms()), before);
+    assert!(presence.in_design(&design, before[0].at_ms + crate::presence::IDLE_MS).is_empty());
+    assert_eq!(call(addr, &sid, "uploadAsset", args.clone()).0, replay);
+    assert!(presence.in_design(&design, sheet_db::now_ms()).is_empty());
     let reopened = sheet_db::Db::open(&path).unwrap();
     let upload = |a: &Value| crate::upload::upload(&reopened, a).map_err(|e| e.0);
     args["name"] = json!("Cover");
