@@ -3071,15 +3071,31 @@ fn mcp_document_exports_check_nested_svg_without_losing_spaced_shapes() {
     let filter = export(r#"<defs><filter id="f"><feImage href="/api/asset/missing"/></filter></defs><rect width="20" height="20" filter="url(#f)"/>"#, "pdf");
     assert_eq!(filter["complete"], false);
     assert_eq!(filter["skippedImages"][0]["reason"], "unverified");
-    for (tag, attr) in [("g", r#"style="opacity:0""#), ("g", r#"display="none""#), ("defs", r#"display="none""#)] {
+    for (tag, attr) in [
+        ("g", r#"style="opacity:0""#), ("g", r#"display="none""#), ("defs", r#"display="none""#),
+        ("g", r#"visibility="hidden""#), ("g", r#"style="visibility:hidden""#),
+    ] {
         let group = format!(r#"<{tag} {attr}><image id="p" href="/api/asset/missing" width="30" height="30"/></{tag}>"#);
         let hidden = export(&group, "pdf");
         assert_eq!(hidden["complete"], true);
         assert_eq!(hidden["skippedImages"], json!([]));
-        let used = export(&format!(r##"{group}<use href="#p"/><use href="#p"/>"##), "pdf");
-        assert_eq!(used["complete"], false);
-        assert_eq!(used["skippedImages"].as_array().unwrap().len(), 1);
+        let refs = r##"<use href="#p"/><use href="#p"/>"##;
+        for inner in [format!("{group}{refs}"), format!("{refs}{group}")] {
+            let used = export(&inner, "pdf");
+            assert_eq!(used["complete"], false);
+            assert_eq!(used["skippedImages"].as_array().unwrap().len(), 1);
+        }
     }
+    for (attr, tag) in [("fill", "pattern"), ("stroke", "pattern"), ("mask", "mask"), ("filter", "filter"), ("marker-start", "marker")] {
+        let image = if tag == "filter" { "feImage" } else { "image" };
+        let inner = format!(r#"<defs display="none"><{tag} id="paint"><{image} href="/api/asset/missing"/></{tag}></defs><rect width="20" height="20" {attr}="url(#paint)"/>"#);
+        let file = export(&inner, "pdf");
+        assert_eq!(file["skippedImages"][0]["reason"], "unverified", "{attr}");
+    }
+    let chain = export(r##"<defs display="none"><pattern id="a"><image href="/api/asset/missing"/></pattern><pattern id="b" href="#a"/></defs><rect width="20" height="20" fill="url(#b)"/>"##, "pdf");
+    assert_eq!(chain["complete"], false);
+    let invisible = export(r##"<image id="p" visibility="hidden" href="/api/asset/missing"/><use href="#p"/>"##, "pdf");
+    assert_eq!(invisible["complete"], true);
     let cycle = export(r##"<use id="loop" href="#loop"/>"##, "pdf");
     assert_eq!(cycle["skippedImages"], json!([]));
 }

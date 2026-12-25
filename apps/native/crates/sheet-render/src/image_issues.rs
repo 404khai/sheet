@@ -52,26 +52,36 @@ pub(crate) fn image_issues(styled: &sheet_css::StyledTree, layout: &sheet_layout
 }
 
 fn nested_svg_images(styled: &sheet_css::StyledTree, roots: &[usize], id: &str, skipped: &mut Vec<SkippedImage>) {
-    let mut pending = roots.to_vec();
+    let mut pending: Vec<_> = roots.iter().map(|&i| (i, true)).collect();
     let mut ids = None;
     let mut visited = std::collections::HashSet::new();
-    while let Some(i) = pending.pop() {
+    while let Some((i, inherited)) = pending.pop() {
         let child = &styled.nodes[i];
-        if !visited.insert(i) || child.style.display == sheet_css::style::Display::None
+        // picture::write serializes only changes from the original parent.
+        // A reused subtree inherits visibility from its use instead.
+        let parent_visible = child.parent.is_none_or(|p| styled.nodes[p].style.visible);
+        let visible = if child.style.visible == parent_visible { inherited } else { child.style.visible };
+        if !visited.insert((i, visible)) || child.style.display == sheet_css::style::Display::None
             || child.attributes.get("display").is_some_and(|v| v.trim() == "none")
             || (child.tag() != Some("defs") && child.style.opacity <= 0.001)
         {
             continue;
         }
-        if matches!(child.tag(), Some("image" | "feimage")) && child.style.visible {
+        if matches!(child.tag(), Some("image" | "feimage")) && visible {
             skipped.push(SkippedImage { node_id: child.node_id().unwrap_or(id).to_owned(), reason: "unverified" });
         }
-        // A visible use can instantiate a descendant of a hidden group.
-        // Index only this SVG, and only when a local reference needs it.
-        if child.tag() == Some("use") && child.style.visible
-            && let Some(target) = child.attributes.get("href").or_else(|| child.attributes.get("xlink:href"))
-                .and_then(|v| v.trim().strip_prefix('#'))
-        {
+        // Local references can instantiate descendants of hidden groups.
+        // Build the index only for an SVG that actually uses references.
+        for (key, value) in &child.attributes {
+            if !visible { break; }
+            let target = match key.as_str() {
+                "href" | "xlink:href" if matches!(child.tag(), Some("use" | "pattern" | "filter")) => value.trim().strip_prefix('#'),
+                "fill" | "stroke" | "mask" | "filter" | "clip-path" | "marker" | "marker-start" | "marker-mid" | "marker-end" =>
+                    value.trim().strip_prefix("url(").and_then(|v| v.split_once(')'))
+                        .and_then(|(v, _)| v.trim().trim_matches(['\'', '"']).strip_prefix('#')),
+                _ => None,
+            };
+            let Some(target) = target else { continue };
             let index = ids.get_or_insert_with(|| {
                 let mut index = std::collections::HashMap::new();
                 let mut nodes = roots.to_vec();
@@ -82,8 +92,8 @@ fn nested_svg_images(styled: &sheet_css::StyledTree, roots: &[usize], id: &str, 
                 }
                 index
             });
-            if let Some(&j) = index.get(target) { pending.push(j); }
+            if let Some(&j) = index.get(target) { pending.push((j, visible)); }
         }
-        pending.extend_from_slice(&child.children);
+        pending.extend(child.children.iter().map(|&i| (i, visible)));
     }
 }
