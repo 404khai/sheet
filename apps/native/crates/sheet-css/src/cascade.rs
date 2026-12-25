@@ -10,7 +10,7 @@ use sheet_model::{Condition, Document, Node, NodeId};
 
 use crate::container::{Container, ContainerQuery, ContainerSizes};
 use crate::selector::{AttrOp, Element, Selector, Specificity, matches, parse_list};
-use crate::shorthand::expand_into;
+use crate::shorthand::{expand_into, valid_background};
 use crate::style::{ComputedStyle, compute_slice};
 
 /// Reusable flat declaration map that retains String capacities across nodes in a cascade,
@@ -1016,6 +1016,11 @@ impl StyledTree {
                             Cow::Owned(format!("{}px", v.trim()))
                         } else {
                             v
+                        };
+                        let v = match k == "background" && !valid_background(&v) {
+                            true if raw.contains("var(") => Cow::Borrowed("unset"),
+                            true => continue,
+                            false => v,
                         };
                         expand_into(k, &v, |lk, lv| {
                             let invalid = matches!(lk, "font-variant-numeric" | "font-feature-settings") && !supports_declaration(lk, lv);
