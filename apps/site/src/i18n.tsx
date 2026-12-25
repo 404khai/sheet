@@ -28,7 +28,7 @@ export function applyLanguage() {
   document.documentElement.lang = language
   document.title = t('Sheet | Open-source UI design with your coding agent')
   document.querySelector('meta[name="description"]')?.setAttribute('content',
-    t('Work with Claude Code, Codex, or Cursor on the same canvas. Edit any layer, review drafts, and export React or HTML. Free for macOS, Windows, and Linux.'))
+    t('Work with Claude Code, Codex, or Grok Build on the same canvas. Edit any layer, review drafts, and export React or HTML. Free for macOS, Windows, and Linux.'))
 }
 
 export function chooseLanguage(name: LanguageName) {

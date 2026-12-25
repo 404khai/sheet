@@ -178,7 +178,7 @@ Open Settings with `⌘,` (`Ctrl+,` on Windows/Linux):
 
 - **General** includes appearance, accent color, app icon, interface size (80%–150% in 5% steps), and shared assets. Pick an icon thumbnail to change the running app and remember it on this device. Choose **Field Kit** to restore the default. The installed app and pinned shortcuts keep their original artwork.
 - On macOS, **Always show editor title bar** is on by default. Turn it off to reveal the window controls and file switcher by moving the pointer to the top-left corner. Transparency follows the macOS Reduce Transparency setting. Windows and Linux offer a **Vibrancy** switch.
-- **Agents:** Live local MCP server status and address, one-click configuration/repair for all 7 supported agents, and **Install skill**.
+- **Agents:** Live local MCP server status and address, one-click configuration/repair for all nine supported agents, and **Install skill**.
 - **Shortcuts:** In-app shortcut reference.
 - **About:** Version, update checks (answered by a card in the bottom-right corner), the Check automatically toggle, and local SQLite database path with copy button.
 

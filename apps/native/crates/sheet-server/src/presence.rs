@@ -14,12 +14,13 @@ pub const IDLE_MS: i64 = 5 * 60_000;
 pub enum AgentKind {
     Claude,
     Codex,
-    Cursor,
+    Grok,
     VsCode,
     Copilot,
     Opencode,
     Antigravity,
     Pi,
+    Prime,
     Other,
 }
 
@@ -29,12 +30,15 @@ impl AgentKind {
         if n.split(|c: char| !c.is_ascii_alphanumeric()).next() == Some("pi") {
             // A substring match would also claim names such as "api".
             AgentKind::Pi
+        } else if n.contains("prime-agent") || n.contains("prime agent") {
+            AgentKind::Prime
         } else if n.contains("claude") {
             AgentKind::Claude
         } else if n.contains("codex") || n.contains("openai") {
             AgentKind::Codex
-        } else if n.contains("cursor") {
-            AgentKind::Cursor
+        } else if n.contains("grok") || n.contains("cursor") {
+            // Grok Build was called Cursor, and its app may still say so.
+            AgentKind::Grok
         } else if n.contains("copilot") {
             AgentKind::Copilot
         } else if n.contains("vscode") || n.contains("vs code") || n.contains("visual studio code") {
@@ -52,12 +56,13 @@ impl AgentKind {
         match self {
             AgentKind::Claude => "Claude",
             AgentKind::Codex => "Codex",
-            AgentKind::Cursor => "Cursor",
+            AgentKind::Grok => "Grok",
             AgentKind::VsCode => "VS Code",
             AgentKind::Copilot => "Copilot",
             AgentKind::Opencode => "OpenCode",
             AgentKind::Antigravity => "Antigravity",
             AgentKind::Pi => "Pi",
+            AgentKind::Prime => "Prime",
             AgentKind::Other => "Agent",
         }
     }
@@ -429,6 +434,17 @@ mod tests {
         }
         assert_eq!(AgentKind::from_client("github-copilot"), AgentKind::Copilot);
         for name in ["api", "pipeline", "raspberry-pi", ""] {
+            assert_eq!(AgentKind::from_client(name), AgentKind::Other, "{name}");
+        }
+    }
+
+    #[test]
+    fn grok_build_and_prime_agent_are_recognised() {
+        for name in ["grok-build", "grok-cli", "Grok", "cursor-vscode", "Cursor"] {
+            assert_eq!(AgentKind::from_client(name), AgentKind::Grok, "{name}");
+        }
+        assert_eq!(AgentKind::from_client("prime-agent"), AgentKind::Prime);
+        for name in ["primer", "groq"] {
             assert_eq!(AgentKind::from_client(name), AgentKind::Other, "{name}");
         }
     }

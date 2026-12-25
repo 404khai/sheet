@@ -4,7 +4,7 @@
 export const messages = {
   // Page
   'Sheet | Open-source UI design with your coding agent': ['Sheet | 코딩 에이전트와 함께하는 오픈소스 UI 디자인', 'Sheet | コーディングエージェントと作るオープンソースのUIデザイン', 'Sheet | 与编程智能体一起做开源 UI 设计'],
-  'Work with Claude Code, Codex, or Cursor on the same canvas. Edit any layer, review drafts, and export React or HTML. Free for macOS, Windows, and Linux.': ['Claude Code, Codex, Cursor와 같은 캔버스에서 작업하세요. 모든 레이어를 편집하고, 초안을 검토하고, React나 HTML로 내보낼 수 있습니다. macOS, Windows, Linux에서 무료입니다.', 'Claude Code、Codex、Cursorと同じキャンバスで作業できます。どのレイヤーも編集でき、下書きを確認して、ReactやHTMLに書き出せます。macOS、Windows、Linuxで無料です。', '与 Claude Code、Codex 或 Cursor 在同一画布上协作。编辑任意图层、审阅草稿，并导出 React 或 HTML。macOS、Windows 和 Linux 均可免费使用。'],
+  'Work with Claude Code, Codex, or Grok Build on the same canvas. Edit any layer, review drafts, and export React or HTML. Free for macOS, Windows, and Linux.': ['Claude Code, Codex, Grok Build와 같은 캔버스에서 작업하세요. 모든 레이어를 편집하고, 초안을 검토하고, React나 HTML로 내보낼 수 있습니다. macOS, Windows, Linux에서 무료입니다.', 'Claude Code、Codex、Grok Buildと同じキャンバスで作業できます。どのレイヤーも編集でき、下書きを確認して、ReactやHTMLに書き出せます。macOS、Windows、Linuxで無料です。', '与 Claude Code、Codex 或 Grok Build 在同一画布上协作。编辑任意图层、审阅草稿，并导出 React 或 HTML。macOS、Windows 和 Linux 均可免费使用。'],
   'Skip to content': ['본문으로 건너뛰기', '本文へスキップ', '跳到正文'],
   'Sheet home': ['Sheet 홈', 'Sheet ホーム', 'Sheet 首页'],
   'Language': ['언어', '言語', '语言'],
@@ -120,11 +120,9 @@ export const messages = {
   'Supported agents': ['지원되는 에이전트', '対応エージェント', '支持的智能体'],
   'Choose agent': ['에이전트 선택', 'エージェントを選択', '选择智能体'],
   'Copy command': ['명령어 복사', 'コマンドをコピー', '复制命令'],
-  'Open in Cursor': ['Cursor에서 열기', 'Cursorで開く', '在 Cursor 中打开'],
-  'Or open <b>Settings → Agents</b> in Sheet and choose <b>Connect</b> next to Cursor.': ['또는 Sheet에서 <b>설정 → 에이전트</b>를 열고 Cursor 옆의 <b>설정</b>을 선택하세요.', 'または、Sheetで<b>設定 → エージェント</b>を開き、Cursorの横の<b>設定する</b>を選択します。', '或在 Sheet 中打开<b>设置 → 智能体</b>，然后选择 Cursor 旁边的<b>设置</b>。'],
+  'Open in Grok Build': ['Grok Build에서 열기', 'Grok Buildで開く', '在 Grok Build 中打开'],
   'Run this in your terminal, then restart {0}.': ['터미널에서 실행한 뒤 {0}을(를) 다시 시작하세요.', 'ターミナルで実行してから、{0}を再起動してください。', '在终端中运行此命令，然后重启 {0}。'],
   'Run this in Bash or PowerShell, then restart {0}.': ['Bash나 PowerShell에서 실행한 뒤 {0}을(를) 다시 시작하세요.', 'BashまたはPowerShellで実行してから、{0}を再起動してください。', '在 Bash 或 PowerShell 中运行此命令，然后重启 {0}。'],
-  'Restart Cursor after connecting to use Sheet’s tools.': ['연결한 뒤 Cursor를 다시 시작하면 Sheet의 도구를 사용할 수 있습니다.', '接続後にCursorを再起動すると、Sheetのツールを使えます。', '连接后重启 Cursor，即可使用 Sheet 的工具。'],
 
   // Review
   'Review edits<br>on the canvas.': ['캔버스에서<br>편집을 검토하세요.', 'キャンバスの上で<br>編集をレビュー。', '在画布上<br>审阅编辑。'],

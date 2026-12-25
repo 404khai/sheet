@@ -23,26 +23,29 @@ After updating Sheet, restart standalone MCP servers with the matching build. Ol
 
 ## Connecting supported agents
 
-Open **Settings → Agents** in Sheet to inspect, connect, or repair configurations for all eight supported clients. Sheet writes each config file atomically (write temp file beside target, preserve permissions, rename) and refuses to overwrite unreadable configs or symlinks.
+Open **Settings → Agents** in Sheet to inspect, connect, or repair configurations for all nine supported clients. Sheet writes each config file atomically (write temp file beside target, preserve permissions, rename) and refuses to overwrite unreadable configs or symlinks.
 
 | Agent | User-level config file | Format & key written |
 | --- | --- | --- |
 | **Claude Code** | `~/.claude.json` | JSON `mcpServers.sheet` (`{ "type": "http", "url": "http://127.0.0.1:4100/mcp" }`) |
 | **Codex** | `~/.codex/config.toml` | TOML `[mcp_servers.sheet]` (`url = "http://127.0.0.1:4100/mcp"`) |
-| **Cursor** | `~/.cursor/mcp.json` | JSON `mcpServers.sheet` (`{ "url": "http://127.0.0.1:4100/mcp" }`) |
+| **Grok Build** (formerly Cursor) | `~/.cursor/mcp.json`, which both its app and its terminal client read | JSON `mcpServers.sheet` (`{ "url": "http://127.0.0.1:4100/mcp" }`) |
 | **VS Code** | macOS: `~/Library/Application Support/Code/User/mcp.json`<br>Windows: `%APPDATA%\Code\User\mcp.json`<br>Linux: `~/.config/Code/User/mcp.json` | JSON `servers.sheet` (`{ "type": "http", "url": "http://127.0.0.1:4100/mcp" }`) |
 | **GitHub Copilot** | Same VS Code user `mcp.json` path above | JSON `servers.sheet` (`{ "type": "http", "url": "http://127.0.0.1:4100/mcp" }`) |
 | **OpenCode** | `~/.config/opencode/opencode.json` | JSON `mcp.sheet` (`{ "type": "remote", "url": "http://127.0.0.1:4100/mcp", "enabled": true }`) |
 | **Antigravity** | `~/.gemini/antigravity/mcp_config.json` | JSON `mcpServers.sheet` (`{ "serverUrl": "http://127.0.0.1:4100/mcp" }`) |
 | **Pi** | `~/.pi/agent/mcp.json` | JSON `mcpServers.sheet` (`{ "url": "http://127.0.0.1:4100/mcp" }`) |
+| **Prime Agent** | `~/.prime/agent/settings.json` | JSON `mcpServers.sheet` (`{ "type": "http", "url": "http://127.0.0.1:4100/mcp?client=prime-agent" }`) |
 
 Restart your agent or refresh its MCP tools after connecting or changing the server port.
+
+Sheet recognises an agent by the name its client sends. Prime Agent's client sends none of its own, so its address carries `?client=prime-agent`; without it, Sheet shows it as “Agent” and it can't claim comments assigned to Prime Agent.
 
 ### Installing the Sheet Design Guide skill
 
 Connecting the MCP server and installing the design skill are separate steps. Click **Install skill** in **Settings → Agents** to copy [skills/sheet-design-guide](../skills/sheet-design-guide/SKILL.md) (including its `references/` docs and `mcp-tools.json` schema snapshot) into:
 
-- `~/.agents/skills/sheet-design-guide` (shared folder for Codex, OpenCode, Copilot, Cursor, Pi)
+- `~/.agents/skills/sheet-design-guide` (shared folder for Codex, OpenCode, Copilot, Grok Build, Pi, Prime Agent)
 - Tool-specific folders that already exist on your machine: `~/.claude/skills`, `~/.cursor/skills`, `~/.codex/skills`, `~/.config/opencode/skills`, `~/.copilot/skills`, and `~/.gemini/antigravity/skills`
 
 If any managed guide file was modified locally, Sheet shows the changed paths and backs them up outside skill discovery before updating.

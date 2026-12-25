@@ -357,7 +357,7 @@ impl Status {
     pub fn claimable(&self, kind: &str, session: &str, now: i64) -> bool {
         match self {
             Self::Open => true,
-            Self::Assigned { agent, .. } => agent == "any" || agent.eq_ignore_ascii_case(kind),
+            Self::Assigned { agent, .. } => assigned_kind(agent, kind),
             Self::Working {
                 session: owner,
                 expires,
@@ -366,9 +366,7 @@ impl Status {
             } => {
                 owner == session
                     || (*expires <= now
-                        && assigned_to.as_deref().is_none_or(|target| {
-                            target == "any" || target.eq_ignore_ascii_case(kind)
-                        }))
+                        && assigned_to.as_deref().is_none_or(|target| assigned_kind(target, kind)))
             }
             _ => false,
         }
@@ -481,15 +479,22 @@ fn display_author(key: String) -> String {
     }
 }
 
+/// Comments assigned to Cursor before it became Grok Build are Grok's.
+fn assigned_kind(target: &str, kind: &str) -> bool {
+    let target = if target == "cursor" { "grok" } else { target };
+    target == "any" || target.eq_ignore_ascii_case(kind)
+}
+
 pub fn mention(body: &str) -> Option<&'static str> {
     body.split(|c: char| !c.is_ascii_alphanumeric() && c != '@' && c != '-')
         .find_map(|word| {
-            ["claude", "codex", "cursor", "pi", "any"]
+            let name = word.strip_prefix('@')?;
+            [
+                ("claude", "claude"), ("codex", "codex"), ("grok", "grok"), ("grok-build", "grok"), ("cursor", "grok"),
+                ("pi", "pi"), ("prime", "prime"), ("prime-agent", "prime"), ("any", "any"),
+            ]
                 .into_iter()
-                .find(|agent| {
-                    word.strip_prefix('@')
-                        .is_some_and(|word| word.eq_ignore_ascii_case(agent))
-                })
+                .find_map(|(alias, agent)| name.eq_ignore_ascii_case(alias).then_some(agent))
         })
 }
 

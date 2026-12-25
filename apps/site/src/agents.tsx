@@ -1,22 +1,24 @@
 import { CopyButton } from './copy-button'
-import { rich, t } from './i18n'
+import { t } from './i18n'
 import { Icon } from './icons'
 import { AgentMark, type Agent } from './marks'
 import { Picker } from './picker'
 import './agents.css'
 
 const url = 'http://127.0.0.1:4100/mcp'
-const cursorLink = `cursor://anysphere.cursor-deeplink/mcp/install?name=sheet&config=${encodeURIComponent(btoa(JSON.stringify({ url })))}`
+// Grok Build's app was Cursor, and still opens Cursor's links.
+const grokBuildLink = `cursor://anysphere.cursor-deeplink/mcp/install?name=sheet&config=${encodeURIComponent(btoa(JSON.stringify({ url })))}`
 const commands = {
   'Claude Code': `claude mcp add --transport http --scope user sheet ${url}`,
   Codex: `codex mcp add sheet --url ${url}`,
-  Cursor: null,
+  'Grok Build': `grok mcp add --transport http sheet ${url}`,
   OpenCode: `opencode mcp add sheet --global --url ${url}`,
   'GitHub Copilot': `copilot mcp add --transport http sheet ${url}`,
   'VS Code': `code --add-mcp '${JSON.stringify({ name: 'sheet', type: 'http', url })}'`,
   Antigravity: `agy mcp add --type http sheet ${url}`,
   Pi: `pi mcp add sheet --url ${url}`,
-} satisfies Record<Agent, string | null>
+  'Prime Agent': `prime-agent mcp add sheet --url '${url}?client=prime-agent'`,
+} satisfies Record<Agent, string>
 
 const clients = Object.keys(commands) as Agent[]
 
@@ -56,20 +58,15 @@ export function Agents({ active, select }: { active: Agent; select: (agent: Agen
               onChange={select}
               icon={(name) => <AgentMark key={name} name={name} />}
             />
-            {command
-              ? <CopyButton key={active} text={command} label={t('Copy command')} />
-              : <a className="copy-button" href={cursorLink}>{t('Open in Cursor')} <Icon name="external" /></a>}
+            {active === 'Grok Build' && <a className="copy-button" href={grokBuildLink}>{t('Open in Grok Build')} <Icon name="external" /></a>}
+            <CopyButton key={active} text={command} label={t('Copy command')} />
           </div>
           <div className="connection-body">
-            {command
-              ? <pre key={active}><code>{command}</code></pre>
-              : <p>{rich('Or open <b>Settings → Agents</b> in Sheet and choose <b>Connect</b> next to Cursor.')}</p>}
+            <pre key={active}><code>{command}</code></pre>
           </div>
           <p className="connection-tip" aria-live="polite">
             <span key={active}>
-              {command
-                ? t(active === 'VS Code' ? 'Run this in Bash or PowerShell, then restart {0}.' : 'Run this in your terminal, then restart {0}.', client)
-                : t('Restart Cursor after connecting to use Sheet’s tools.')}
+              {t(active === 'VS Code' ? 'Run this in Bash or PowerShell, then restart {0}.' : 'Run this in your terminal, then restart {0}.', client)}
             </span>
           </p>
         </div>

@@ -680,9 +680,10 @@ pub fn overlay(t: &Theme, ed: &Editor, mut layer: El) -> El {
                 let logo = match kind {
                     sheet_server::AgentKind::Claude => Some(sheet_setup::Agent::ClaudeCode),
                     sheet_server::AgentKind::Codex => Some(sheet_setup::Agent::Codex),
-                    sheet_server::AgentKind::Cursor => Some(sheet_setup::Agent::Cursor),
+                    sheet_server::AgentKind::Grok => Some(sheet_setup::Agent::GrokBuild),
                     sheet_server::AgentKind::Opencode => Some(sheet_setup::Agent::OpenCode),
                     sheet_server::AgentKind::Pi => Some(sheet_setup::Agent::Pi),
+                    sheet_server::AgentKind::Prime => Some(sheet_setup::Agent::PrimeAgent),
                     _ => None,
                 };
                 logo.map_or_else(number, |agent| {
@@ -813,9 +814,10 @@ fn assign_menu(s: &mut App, anchor: &str, ids: Vec<String>) {
     })
     .item(Item::agent("claude", Agent::ClaudeCode))
     .item(Item::agent("codex", Agent::Codex))
-    .item(Item::agent("cursor", Agent::Cursor))
+    .item(Item::agent("grok", Agent::GrokBuild))
     .item(Item::agent("opencode", Agent::OpenCode))
-    .item(Item::agent("pi", Agent::Pi)));
+    .item(Item::agent("pi", Agent::Pi))
+    .item(Item::agent("prime", Agent::PrimeAgent)));
 }
 
 pub fn panel(t: &Theme, ed: &Editor) -> El {

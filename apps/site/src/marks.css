@@ -36,12 +36,12 @@
   object-fit: contain;
   filter: drop-shadow(0 .5px .35px #0001);
 }
-.app-tile:is([data-app="Claude Code"], [data-app="Codex"], [data-app="Cursor"], [data-app="GitHub Copilot"], [data-app="VS Code"], [data-app="React"]) .tile-face > * {
+.app-tile:is([data-app="Claude Code"], [data-app="Codex"], [data-app="Grok Build"], [data-app="Prime Agent"], [data-app="GitHub Copilot"], [data-app="VS Code"], [data-app="React"]) .tile-face > * {
   filter: brightness(0) invert(1) drop-shadow(0 .5px .45px #0002);
 }
 .app-tile[data-app="Claude Code"] { --enamel: #e56439; }
 .app-tile[data-app="Codex"] { --enamel: #5865e9; }
-.app-tile[data-app="Cursor"] { --enamel: #18191a; }
+.app-tile:is([data-app="Grok Build"], [data-app="Prime Agent"]) { --enamel: #18191a; }
 .app-tile[data-app="GitHub Copilot"] { --enamel: #7441cc; }
 .app-tile[data-app="VS Code"] { --enamel: #087fce; }
 .app-tile[data-app="Figma"] { --enamel: #212125; }

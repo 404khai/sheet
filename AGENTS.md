@@ -27,7 +27,7 @@ apps/native/crates/sheet-server MCP over Streamable HTTP (127.0.0.1:4100) and st
 apps/native/crates/sheet-icons  Hugeicons, Lucide and Phosphor data, search, svg nodes
 apps/native/crates/sheet-kits   UI kits from shadcn registries: drawn in a sandboxed worker, placed as operations
 apps/native/crates/sheet-shaders Paper shaders: GLSL → WGSL via naga, GPU renderer, live player
-apps/native/crates/sheet-setup  Writes MCP config for Claude Code, Codex, Cursor, opencode, VS Code, Pi, …
+apps/native/crates/sheet-setup  Writes MCP config for Claude Code, Codex, Grok Build, opencode, VS Code, Pi, Prime Agent, …
 apps/native/apps/web-editor     The web version: apps/sheet compiled to WebAssembly, plus its pairing and loading page
 apps/native/crates/sheet-web    What the web version needs from the browser: its token, requests to the desktop, picture decoding
 apps/web                        Hosted editor assets and device relay (Cloudflare Worker, Durable Objects)
